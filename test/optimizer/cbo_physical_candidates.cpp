@@ -920,6 +920,21 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 	}
 }
 
+TEST_CASE("CBO selected projection layouts resume through a wide limit",
+          "[cbo][cbo_native_physical][cbo_projection_omission]") {
+	const auto prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	string sql = "SELECT * FROM (SELECT i AS c0";
+	for (idx_t i = 1; i < 32; i++) {
+		sql += ", i AS c" + to_string(i);
+	}
+	CheckSelectedCostResume(con, sql + " FROM range(8) t(i) LIMIT 4) q", prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO selected CTE costs resume wide producer storage layouts",
           "[cbo][cbo_native_physical][cbo_cte_finalize]") {
 	const auto prune = GENERATE(false, true);

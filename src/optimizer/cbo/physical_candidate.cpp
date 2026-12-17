@@ -3002,161 +3002,280 @@ struct NativePhysicalCandidateProvider::State {
 		return candidate;
 	}
 
-	bool CTEReorderSafe(const CostContext &plan, bool query, NativeCandidateWork &work, idx_t depth, idx_t &nodes) {
-		work.Step();
-		if (depth >= 1000 || ++nodes > 100000) {
-			throw InvalidInputException("Native CTE requirement graph exceeds its limit");
+	struct CTESafetyFrame {
+		CTESafetyFrame(const CostContext &plan, bool query) : plan(plan), query(query) {
 		}
-		const auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
-		const auto &op = snapshot.GetOperator();
-		if (op.HasLocalSideEffects() || (op.type == LogicalOperatorType::LOGICAL_GET &&
-		                                 op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
-			return false;
+		reference<const CostContext> plan;
+		bool query;
+		bool entered = false;
+		bool checked = false;
+		idx_t child = 0;
+	};
+
+	struct CTEColumnFrame {
+		explicit CTEColumnFrame(const CostContext &plan) : plan(plan) {
 		}
-		if (query &&
-		    (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N ||
-		     op.type == LogicalOperatorType::LOGICAL_SAMPLE || op.type == LogicalOperatorType::LOGICAL_WINDOW ||
-		     op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-		     op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)) {
-			return false;
-		}
-		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
-		if (!scalar.supported_bindings || !scalar.can_push_order) {
-			return false;
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto input = CTEBinding(plan);
-			if (!input || !CTEReorderSafe(*input->producer, false, work, depth + 1, nodes)) {
+		reference<const CostContext> plan;
+		bool entered = false;
+		optional<MemoSlotMapping> outputs;
+		optional<MemoSlotMapping> inputs;
+		column_binding_map_t<optional_idx> bindings;
+		idx_t child = 0;
+		idx_t column = 0;
+	};
+
+	struct CTERequestProgress {
+		CostContextId id;
+		optional_ptr<SearchBudget> budget;
+		idx_t version = 0;
+		GroupExpressionId physical;
+		GroupExpressionId expression;
+		vector<shared_ptr<const CostContext>> children;
+		vector<CTESafetyFrame> safety;
+		idx_t root = 0;
+		vector<CTEColumnFrame> path;
+		idx_t nodes = 0;
+		Memo::SlotMappingProgress walk;
+		//! Completed child slots are consumed by the parent before advancing to the next child.
+		optional<vector<optional_idx>> columns;
+		optional<MemoSlotMapping> output;
+		optional<MemoSlotMapping> remap;
+		optional<RequiredProperties> required;
+		idx_t column = 0;
+		idx_t distribution = 0;
+		idx_t partition = 0;
+		idx_t order = 0;
+		OrderSpec requested;
+	};
+	unique_ptr<CTERequestProgress> cte_request;
+
+	bool CTEReorderSafe(CTERequestProgress &cursor, NativeCandidateWork &work) {
+		auto &stack = cursor.safety;
+		while (!stack.empty()) {
+			auto &frame = stack.back();
+			auto &plan = frame.plan.get();
+			if (!frame.entered) {
+				work.Step();
+				if (stack.size() > 1000 || ++cursor.nodes > 100000) {
+					throw InvalidInputException("Native CTE requirement graph exceeds its limit");
+				}
+				frame.entered = true;
+			}
+			if (!frame.checked) {
+				const auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
+				const auto &op = snapshot.GetOperator();
+				if (op.HasLocalSideEffects() ||
+				    (op.type == LogicalOperatorType::LOGICAL_GET &&
+				     op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
+					return false;
+				}
+				if (frame.query &&
+				    (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N ||
+				     op.type == LogicalOperatorType::LOGICAL_SAMPLE || op.type == LogicalOperatorType::LOGICAL_WINDOW ||
+				     op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
+				     op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)) {
+					return false;
+				}
+				const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
+				if (!scalar.supported_bindings || !scalar.can_push_order) {
+					return false;
+				}
+				frame.checked = true;
+				if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+					auto input = CTEBinding(plan);
+					if (!input) {
+						return false;
+					}
+					stack.emplace_back(*input->producer, false);
+					continue;
+				}
+			}
+			if (frame.child == plan.children.size()) {
+				stack.pop_back();
+				continue;
+			}
+			auto &child = plan.children[frame.child++];
+			if (!child) {
 				return false;
 			}
-		}
-		for (auto &child : plan.children) {
-			if (!child || !CTEReorderSafe(*child, query, work, depth + 1, nodes)) {
-				return false;
-			}
+			const bool query = frame.query;
+			stack.emplace_back(*child, query);
 		}
 		return true;
 	}
 
-	vector<optional_idx> CTEOutputColumns(const CostContext &plan, TableIndex cte, NativeCandidateWork &work,
-	                                      idx_t depth, idx_t &nodes) {
-		work.Step();
-		if (depth >= 1000 || ++nodes > 100000) {
-			throw InvalidInputException("Native CTE column mapping exceeds its limit");
-		}
-		if (plan.enforcer) {
-			if (plan.children.size() != 1 || plan.children[0]->key.group != plan.key.group) {
-				throw InternalException("Native CTE order mapping has an invalid enforcer");
-			}
-			return CTEOutputColumns(*plan.children[0], cte, work, depth + 1, nodes);
-		}
-		auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
-		auto &op = snapshot.GetOperator();
-		auto outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key.group, work);
-		vector<optional_idx> result(outputs.GetColumnCount());
-		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			if (op.Cast<LogicalCTERef>().cte_index == cte) {
-				for (idx_t i = 0; i < outputs.GetColumnCount(); i++) {
-					work.Step();
-					result[outputs.GetTarget(i)] = i;
-				}
-			}
-			return result;
-		}
-		auto &groups = memo.GetChildGroups(plan.expression);
-		if (groups.size() != plan.children.size()) {
-			throw InternalException("Native CTE order mapping has an invalid child graph");
-		}
-		column_binding_map_t<optional_idx> columns;
-		for (idx_t i = 0; i < plan.children.size(); i++) {
-			auto child = CTEOutputColumns(*plan.children[i], cte, work, depth + 1, nodes);
-			auto slots = Slots(groups[i], plan.children[i]->key.group, work);
-			auto &bindings = snapshot.GetChildOutputBindings()[i];
-			for (idx_t j = 0; j < bindings.size(); j++) {
+	void CTEOutputColumns(TableIndex cte, NativeCandidateWork &work, CTERequestProgress &cursor) {
+		auto &path = cursor.path;
+		while (!path.empty()) {
+			auto &frame = path.back();
+			auto &plan = frame.plan.get();
+			if (!frame.entered) {
 				work.Step();
-				auto value = child[slots.GetTarget(j)];
-				auto inserted = columns.emplace(bindings[j], value);
-				auto &previous = inserted.first->second;
-				if (!inserted.second && (previous.IsValid() != value.IsValid() ||
-				                         (previous.IsValid() && previous.GetIndex() != value.GetIndex()))) {
-					previous = optional_idx();
+				if (path.size() > 1000 || ++cursor.nodes > 100000) {
+					throw InvalidInputException("Native CTE column mapping exceeds its limit");
 				}
+				frame.entered = true;
 			}
-		}
-		for (idx_t i = 0; i < outputs.GetColumnCount(); i++) {
-			work.Step();
-			auto binding = snapshot.GetOutputBindings()[i];
-			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-				auto &expression = *op.expressions[i];
-				if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-				    expression.Cast<BoundColumnRefExpression>().Depth()) {
+			if (plan.enforcer) {
+				if (plan.children.size() != 1 || plan.children[0]->key.group != plan.key.group) {
+					throw InternalException("Native CTE order mapping has an invalid enforcer");
+				}
+				if (!cursor.columns) {
+					path.emplace_back(*plan.children[0]);
+				} else {
+					path.pop_back();
+				}
+				continue;
+			}
+			auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
+			auto &op = snapshot.GetOperator();
+			if (!frame.outputs) {
+				frame.outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key.group, work, cursor.walk);
+			}
+			auto &outputs = *frame.outputs;
+			const bool ref = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
+			if (!ref && memo.GetChildGroups(plan.expression).size() != plan.children.size()) {
+				throw InternalException("Native CTE order mapping has an invalid child graph");
+			}
+			if (!ref && frame.child < plan.children.size()) {
+				auto &groups = memo.GetChildGroups(plan.expression);
+				auto &child = *plan.children[frame.child];
+				if (!cursor.columns) {
+					path.emplace_back(child);
 					continue;
 				}
-				binding = expression.Cast<BoundColumnRefExpression>().Binding();
+				if (!frame.inputs) {
+					frame.inputs = Slots(groups[frame.child], child.key.group, work, cursor.walk);
+				}
+				auto &bindings = snapshot.GetChildOutputBindings()[frame.child];
+				for (auto &j = frame.column; j < bindings.size(); j++) {
+					work.Step();
+					auto value = (*cursor.columns)[frame.inputs->GetTarget(j)];
+					auto inserted = frame.bindings.emplace(bindings[j], value);
+					auto &previous = inserted.first->second;
+					if (!inserted.second && (previous.IsValid() != value.IsValid() ||
+					                         (previous.IsValid() && previous.GetIndex() != value.GetIndex()))) {
+						previous = optional_idx();
+					}
+				}
+				cursor.columns.reset();
+				frame.inputs.reset();
+				frame.column = 0;
+				frame.child++;
+				continue;
 			}
-			auto found = columns.find(binding);
-			if (found != columns.end()) {
-				result[outputs.GetTarget(i)] = found->second;
+			if (!cursor.columns) {
+				cursor.columns.emplace(outputs.GetColumnCount());
 			}
+			if (!ref || op.Cast<LogicalCTERef>().cte_index == cte) {
+				for (auto &i = frame.column; i < outputs.GetColumnCount(); i++) {
+					work.Step();
+					if (ref) {
+						(*cursor.columns)[outputs.GetTarget(i)] = i;
+						continue;
+					}
+					auto binding = snapshot.GetOutputBindings()[i];
+					if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+						auto &expression = *op.expressions[i];
+						if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+						    expression.Cast<BoundColumnRefExpression>().Depth()) {
+							continue;
+						}
+						binding = expression.Cast<BoundColumnRefExpression>().Binding();
+					}
+					auto found = frame.bindings.find(binding);
+					if (found != frame.bindings.end()) {
+						(*cursor.columns)[outputs.GetTarget(i)] = found->second;
+					}
+				}
+			}
+			path.pop_back();
 		}
-		return result;
 	}
 
-	optional<RequiredProperties> CTEProducerRequest(const CostContext &selected, NativeCandidateWork &work) {
-		work.Step();
-		if (selected.children.size() != 2 || !selected.IsExecutable()) {
-			throw InternalException("Native CTE reoptimization requires a complete selected sequence");
+	optional<RequiredProperties> CTEProducerRequest(const CostContext &selected, NativeCandidateWork &work,
+	                                                CTERequestProgress &cursor) {
+		if (cursor.children.empty()) {
+			work.Step();
+			if (selected.children.size() != 2 || !selected.IsExecutable()) {
+				throw InternalException("Native CTE reoptimization requires a complete selected sequence");
+			}
+			if (selected.children[1]->properties.order.keys.empty()) {
+				return nullopt;
+			}
+			cursor.children = selected.children;
 		}
 		auto &producer = *selected.children[0];
 		auto &query = *selected.children[1];
-		if (query.properties.order.keys.empty()) {
-			return nullopt;
+		while (cursor.root < cursor.children.size()) {
+			if (cursor.safety.empty()) {
+				cursor.safety.emplace_back(*cursor.children[cursor.root], cursor.root == 1);
+			}
+			if (!CTEReorderSafe(cursor, work)) {
+				return nullopt;
+			}
+			cursor.root++;
 		}
-		idx_t nodes = 0;
-		if (!CTEReorderSafe(producer, false, work, 0, nodes) || !CTEReorderSafe(query, true, work, 0, nodes)) {
-			return nullopt;
+		if (cursor.path.empty() && !cursor.columns) {
+			cursor.nodes = 0;
+			cursor.path.emplace_back(query);
 		}
-		auto &op = memo.GetOperatorSnapshot(selected.expression).GetOperator().Cast<LogicalMaterializedCTE>();
-		nodes = 0;
-		auto columns = CTEOutputColumns(query, op.table_index, work, 0, nodes);
+		if (!cursor.path.empty()) {
+			auto &op = memo.GetOperatorSnapshot(selected.expression).GetOperator().Cast<LogicalMaterializedCTE>();
+			CTEOutputColumns(op.table_index, work, cursor);
+		}
 		auto physical_child = memo.GetChildGroups(selected.physical_expression)[0];
-		auto declared = memo.GetChildGroups(selected.expression)[0];
-		auto output = Slots(declared, physical_child, work);
-		auto remap = Slots(producer.key.group, physical_child, work);
-		auto required = producer.key.required;
-		for (auto &column : required.columns) {
-			work.Step();
-			column.slot = remap.GetTarget(column.slot);
+		if (!cursor.output) {
+			auto declared = memo.GetChildGroups(selected.expression)[0];
+			cursor.output = Slots(declared, physical_child, work, cursor.walk);
 		}
-		for (auto &key : required.distribution.keys) {
+		if (!cursor.remap) {
+			cursor.remap = Slots(producer.key.group, physical_child, work, cursor.walk);
+			cursor.required = producer.key.required;
+			cursor.requested.scope = query.properties.order.scope;
+		}
+		auto &required = *cursor.required;
+		auto &remap = *cursor.remap;
+		for (auto &i = cursor.column; i < required.columns.size(); i++) {
 			work.Step();
+			auto &slot = required.columns[i].slot;
+			slot = remap.GetTarget(slot);
+		}
+		for (auto &i = cursor.distribution; i < required.distribution.keys.size(); i++) {
+			work.Step();
+			auto &key = required.distribution.keys[i];
 			key = remap.GetTarget(key);
 		}
-		for (auto &key : required.single_value_partitions) {
+		for (auto &i = cursor.partition; i < required.single_value_partitions.size(); i++) {
 			work.Step();
+			auto &key = required.single_value_partitions[i];
 			key = remap.GetTarget(key);
 		}
-		for (auto &key : required.order.keys) {
+		for (auto &i = cursor.order; i < required.order.keys.size(); i++) {
 			work.Step();
-			key.slot = remap.GetTarget(key.slot);
+			auto &slot = required.order.keys[i].slot;
+			slot = remap.GetTarget(slot);
 		}
-		auto previous = required;
-		required.order = OrderSpec();
-		required.order.scope = query.properties.order.scope;
-		for (auto key : query.properties.order.keys) {
+		auto &keys = cursor.requested.keys;
+		auto &columns = *cursor.columns;
+		while (keys.size() < query.properties.order.keys.size()) {
 			work.Step();
+			auto key = query.properties.order.keys[keys.size()];
 			if (key.slot >= columns.size() || !columns[key.slot].IsValid()) {
 				break;
 			}
 			auto source = columns[key.slot].GetIndex();
-			if (source >= output.GetColumnCount()) {
+			if (source >= cursor.output->GetColumnCount()) {
 				throw InternalException("Native CTE order mapping changes producer arity");
 			}
-			key.slot = output.GetTarget(source);
-			required.order.keys.push_back(std::move(key));
+			key.slot = cursor.output->GetTarget(source);
+			keys.push_back(std::move(key));
 		}
-		return required.order.keys.empty() || required == previous ? nullopt
-		                                                           : optional<RequiredProperties>(std::move(required));
+		if (keys.empty() || cursor.requested == required.order) {
+			return nullopt;
+		}
+		required.order = std::move(cursor.requested);
+		return std::move(required);
 	}
 
 	NativePhysicalSourceCapabilities CTESourceCapabilities(const NativePhysicalSourceCapabilities &producer,
@@ -3251,27 +3370,57 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	};
 
-	SelectedInputLayout GetSelectedChildLayout(const CostContext &owner, idx_t child_index, NativeCandidateWork &work,
-	                                           idx_t depth) {
-		work.Step();
-		auto &groups = memo.GetChildGroups(owner.expression);
-		if (owner.children.size() != groups.size() || child_index >= groups.size()) {
-			throw InternalException("Invalid selected native layout graph");
+	struct SelectedLayoutProgress {
+		shared_ptr<const CostContext> owner;
+		idx_t depth = 0;
+		bool entered = false;
+		Memo::SlotMappingProgress walk;
+		optional<MemoSlotMapping> mapping;
+		unique_ptr<SelectedLayout> pending;
+		unique_ptr<SelectedLayoutProgress> first;
+		unique_ptr<SelectedLayoutProgress> second;
+		optional<SelectedInputLayout> result;
+		idx_t position = 0;
+		struct TableInputs {
+			unordered_map<idx_t, vector<idx_t>> positions;
+			unordered_map<idx_t, idx_t> used;
+			vector<idx_t> remapped;
+			idx_t next = 0;
+		};
+		unique_ptr<TableInputs> table;
+	};
+
+	const SelectedInputLayout &GetSelectedChildLayout(const CostContext &owner, idx_t child_index,
+	                                                  NativeCandidateWork &work, idx_t depth,
+	                                                  unique_ptr<SelectedLayoutProgress> &progress) {
+		if (!progress) {
+			work.Step();
+			auto &groups = memo.GetChildGroups(owner.expression);
+			if (owner.children.size() != groups.size() || child_index >= groups.size()) {
+				throw InternalException("Invalid selected native layout graph");
+			}
+			auto &child = owner.children[child_index];
+			if (!child || child->key.group != memo.ResolveGroup(groups[child_index])) {
+				throw InternalException("Selected native layout has a foreign child");
+			}
+			progress = make_uniq<SelectedLayoutProgress>();
+			progress->owner = child;
+			progress->depth = depth + 1;
 		}
-		auto &child = owner.children[child_index];
-		if (!child || child->key.group != memo.ResolveGroup(groups[child_index])) {
-			throw InternalException("Selected native layout has a foreign child");
+		if (!progress->result) {
+			auto &layout = GetSelectedLayout(*progress, work);
+			auto group = memo.GetChildGroups(owner.expression)[child_index];
+			auto mapping = Slots(group, progress->owner->key.group, work, progress->walk);
+			if (layout.size() != mapping.GetColumnCount()) {
+				throw InternalException("Selected native child layout arity changed");
+			}
+			progress->result.emplace(SelectedInputLayout {layout, std::move(mapping)});
 		}
-		auto &layout = GetSelectedLayout(child, work, depth + 1);
-		auto mapping = Slots(groups[child_index], child->key.group, work);
-		if (layout.size() != mapping.GetColumnCount()) {
-			throw InternalException("Selected native child layout arity changed");
-		}
-		return {layout, std::move(mapping)};
+		return *progress->result;
 	}
 
 	void MapSelectedOutputPositions(const CostContext &owner, vector<idx_t> &positions, NativeCandidateWork &work,
-	                                idx_t depth) {
+	                                SelectedLayoutProgress &cursor) {
 		auto &op = memo.GetOperatorSnapshot(owner.expression).GetOperator();
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_LIMIT:
@@ -3282,13 +3431,14 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
 			const idx_t first_child = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? 1 : 0;
-			auto first = GetSelectedChildLayout(owner, first_child, work, depth);
+			auto &first = GetSelectedChildLayout(owner, first_child, work, cursor.depth, cursor.first);
 			const auto first_count = first.GetColumnCount();
-			optional<SelectedInputLayout> second;
+			optional_ptr<const SelectedInputLayout> second;
 			if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-				second.emplace(GetSelectedChildLayout(owner, 1, work, depth));
+				second = GetSelectedChildLayout(owner, 1, work, cursor.depth, cursor.second);
 			}
-			for (auto &slot : positions) {
+			for (auto &i = cursor.position; i < positions.size(); i++) {
+				auto &slot = positions[i];
 				work.Step();
 				if (slot < first_count) {
 					slot = first.GetPosition(slot);
@@ -3303,16 +3453,20 @@ struct NativePhysicalCandidateProvider::State {
 			if (projected.empty()) {
 				break;
 			}
-			auto child = GetSelectedChildLayout(owner, 0, work, depth);
-			unordered_map<idx_t, vector<idx_t>> projected_positions;
-			for (idx_t i = 0; i < projected.size(); i++) {
+			auto &child = GetSelectedChildLayout(owner, 0, work, cursor.depth, cursor.first);
+			if (!cursor.table) {
+				cursor.table = make_uniq<SelectedLayoutProgress::TableInputs>();
+			}
+			auto &projected_positions = cursor.table->positions;
+			for (auto &i = cursor.table->next; i < projected.size(); i++) {
 				work.Step();
 				projected_positions[projected[i]].push_back(i);
 			}
-			vector<idx_t> remapped;
-			unordered_map<idx_t, idx_t> used;
-			for (auto input : projected) {
+			auto &remapped = cursor.table->remapped;
+			auto &used = cursor.table->used;
+			while (remapped.size() < projected.size()) {
 				work.Step();
+				auto input = projected[remapped.size()];
 				auto actual = child.GetPosition(input);
 				auto found = projected_positions.find(actual);
 				auto occurrence = used[actual]++;
@@ -3322,7 +3476,8 @@ struct NativePhysicalCandidateProvider::State {
 				remapped.push_back(found->second[occurrence]);
 			}
 			const auto offset = op.types.size() - projected.size();
-			for (auto &slot : positions) {
+			for (auto &i = cursor.position; i < positions.size(); i++) {
+				auto &slot = positions[i];
 				work.Step();
 				if (slot >= offset) {
 					slot = offset + remapped.at(slot - offset);
@@ -3350,37 +3505,57 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	const vector<idx_t> &GetSelectedLayout(const shared_ptr<const CostContext> &owner, NativeCandidateWork &work,
-	                                       idx_t depth) {
-		work.Step();
-		if (depth >= 1000) {
-			throw InvalidInputException("Selected native layout depth limit exceeded");
-		}
-		if (owner->enforcer) {
+	const vector<idx_t> &GetSelectedLayout(SelectedLayoutProgress &cursor, NativeCandidateWork &work) {
+		auto &owner = cursor.owner;
+		while (!cursor.entered) {
+			work.Step();
+			if (cursor.depth >= 1000) {
+				throw InvalidInputException("Selected native layout depth limit exceeded");
+			}
+			if (!owner->enforcer) {
+				cursor.entered = true;
+				break;
+			}
 			if (owner->children.size() != 1 || !owner->children[0] ||
 			    owner->key.group != owner->children[0]->key.group) {
 				throw InternalException("Selected native layout has an invalid enforcer");
 			}
-			return GetSelectedLayout(owner->children[0], work, depth + 1);
+			owner = owner->children[0];
+			cursor.depth++;
 		}
 		auto found = selected_layouts.find(*owner);
 		if (found != selected_layouts.end()) {
 			return found->second->positions;
 		}
-		auto result = make_uniq<SelectedLayout>();
-		result->owner = owner;
-		auto mapping = Slots(owner->key.group, memo.GetExpressionGroup(owner->expression), work);
-		result->positions.resize(mapping.GetColumnCount());
-		for (idx_t slot = 0; slot < result->positions.size(); slot++) {
-			work.Step();
-			result->positions[slot] = mapping.GetTarget(slot);
+		if (!cursor.mapping) {
+			cursor.mapping = Slots(owner->key.group, memo.GetExpressionGroup(owner->expression), work, cursor.walk);
+			cursor.pending = make_uniq<SelectedLayout>();
+			cursor.pending->owner = owner;
+			cursor.pending->positions.reserve(cursor.mapping->GetColumnCount());
 		}
-		MapSelectedOutputPositions(*owner, result->positions, work, depth);
-		auto inserted = selected_layouts.emplace(*owner, std::move(result));
+		auto &positions = cursor.pending->positions;
+		while (positions.size() < cursor.mapping->GetColumnCount()) {
+			work.Step();
+			positions.push_back(cursor.mapping->GetTarget(positions.size()));
+		}
+		MapSelectedOutputPositions(*owner, positions, work, cursor);
+		auto inserted = selected_layouts.emplace(*owner, std::move(cursor.pending));
 		return inserted.first->second->positions;
 	}
 
-	bool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work) {
+	struct ProjectionLayoutProgress {
+		unique_ptr<SelectedLayoutProgress> child;
+		column_binding_map_t<idx_t> slots;
+		idx_t binding = 0;
+		idx_t column = 0;
+		optional<bool> omitted;
+	};
+
+	bool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work,
+	                             ProjectionLayoutProgress &cursor) {
+		if (cursor.omitted) {
+			return *cursor.omitted;
+		}
 		auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
 		auto &projection = snapshot.GetOperator().Cast<LogicalProjection>();
 		auto &bindings = snapshot.GetChildOutputBindings()[0];
@@ -3388,17 +3563,18 @@ struct NativePhysicalCandidateProvider::State {
 		if (projection.types.size() != bindings.size()) {
 			return false;
 		}
-		auto layout = GetSelectedChildLayout(owner, 0, work, 0);
-		column_binding_map_t<idx_t> slots;
-		for (idx_t i = 0; i < bindings.size(); i++) {
+		auto &layout = GetSelectedChildLayout(owner, 0, work, 0, cursor.child);
+		auto &slots = cursor.slots;
+		for (auto &i = cursor.binding; i < bindings.size(); i++) {
 			work.Step();
 			auto inserted = slots.emplace(bindings[i], i);
 			if (!inserted.second && layout.GetPosition(inserted.first->second) != layout.GetPosition(i)) {
 				throw InternalException("Ambiguous native projection input binding");
 			}
 		}
-		return CanOmitNativeProjection(
-		    projection.types, layout.GetColumnCount(), [&](idx_t i) -> optional_ptr<const LogicalType> {
+		cursor.omitted = CanOmitNativeProjection(
+		    projection.types, layout.GetColumnCount(),
+		    [&](idx_t i) -> optional_ptr<const LogicalType> {
 			    work.Step();
 			    auto &reference = projection.expressions[i]->Cast<BoundColumnRefExpression>();
 			    auto found = slots.find(reference.Binding());
@@ -3407,7 +3583,9 @@ struct NativePhysicalCandidateProvider::State {
 			    }
 			    return layout.GetPosition(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
 			                                                  : nullptr;
-		    });
+		    },
+		    cursor.column);
+		return *cursor.omitted;
 	}
 
 	struct CTEStorageProgress {
@@ -3569,6 +3747,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<shared_ptr<const CostContext>> children;
 		FinalizedCandidate result;
 		ProjectionCostProgress projection;
+		unique_ptr<ProjectionLayoutProgress> layout;
 		unique_ptr<CTEStorageProgress> cte;
 		unique_ptr<CTEOrderProgress> consumer;
 		NativeCandidateProgram program;
@@ -3663,7 +3842,10 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::PROJECTION) {
-					if (projection.column_references_only && OmitsSelectedProjection(owner, work)) {
+					if (projection.column_references_only && !cursor.layout) {
+						cursor.layout = make_uniq<ProjectionLayoutProgress>();
+					}
+					if (cursor.layout && OmitsSelectedProjection(owner, work, *cursor.layout)) {
 						result.cost.operation = CostOperation::PASS_THROUGH;
 						result.cost.extra_cpu_work = 0;
 						result.cost.projection_memory_bytes.reset();
@@ -5505,10 +5687,28 @@ optional<RequiredProperties> NativePhysicalCandidateProvider::GetCTEProducerRequ
 		return nullopt;
 	}
 	NativeCandidateWork work {budget, false};
+	const auto version = state->GetVersion();
+	auto saved = std::move(state->cte_request);
+	if (saved && (saved->budget.get() != &budget || saved->version != version || saved->id != selected.id ||
+	              saved->expression != selected.expression || saved->physical != selected.physical_expression ||
+	              saved->children != selected.children)) {
+		saved.reset();
+	}
+	State::CTERequestProgress scratch;
 	try {
-		state->GetVersion();
-		return state->CTEProducerRequest(selected, work);
+		return state->CTEProducerRequest(selected, work, saved ? *saved : scratch);
 	} catch (const NativeCandidateBudgetExhausted &) {
+		if (selected.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit()) {
+			if (!saved) {
+				saved = make_uniq<State::CTERequestProgress>(std::move(scratch));
+				saved->budget = budget;
+				saved->version = version;
+				saved->id = selected.id;
+				saved->expression = selected.expression;
+				saved->physical = selected.physical_expression;
+			}
+			state->cte_request = std::move(saved);
+		}
 		return nullopt;
 	}
 }

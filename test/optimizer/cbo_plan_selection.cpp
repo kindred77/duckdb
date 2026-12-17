@@ -2245,6 +2245,89 @@ TEST_CASE("CBO CTE consumer sort keeps its enforced order through fixed native e
 	CHECK(collections == 3);
 }
 
+TEST_CASE("CBO staged CTE producer requests preserve job counts and selected costs",
+          "[cbo][cbo_plan_selection][cbo_a54_cte_reoptimization]") {
+	const auto pruning = GENERATE(false, true);
+	const auto effects = GENERATE(false, true);
+	CAPTURE(pruning, effects);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE t(k INTEGER,v INTEGER); INSERT INTO t VALUES (1,2),(0,3); CREATE SEQUENCE seq"));
+	con.BeginTransaction();
+	const string sql = "WITH q AS MATERIALIZED (SELECT k,v" + string(effects ? ",nextval('seq') n" : "") +
+	                   " FROM t) SELECT v,k FROM q";
+	struct Metrics {
+		double cost;
+		idx_t generated;
+		idx_t jobs;
+		idx_t records;
+	};
+	auto run = [&](idx_t allowance) {
+		Memo memo;
+		shared_ptr<Binder> binder;
+		auto root = BindSelectedQuery(con, memo, sql, binder);
+		SearchBudget budget(*con.context, 200000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""},
+		                       {1, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
+		required.order.scope = PropertyScope::GLOBAL;
+		SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, nullptr, true);
+		SearchResult result;
+		for (idx_t step = 0; step < 4096; step++) {
+			auto start = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, required, {{SearchStageId(0), nullopt, allowance}});
+			CHECK(budget.GetConsumedWork() - start <= allowance);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			CHECK(result.best->properties.order == required.order);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		auto &records = engine.GetOptimizationContext(result.best->context).cost_contexts;
+		Metrics metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), 0, records.size()};
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::OPTIMIZE_CTE) {
+				metrics.jobs++;
+			}
+		}
+		CHECK((metrics.jobs > 0) == !effects);
+		bool refined = false;
+		for (auto &plan : records) {
+			if (!plan->IsExecutable() || plan->enforcer || plan->children.size() != 2) {
+				continue;
+			}
+			auto &order = plan->children[0]->key.required.order;
+			if (order.keys.empty()) {
+				continue;
+			}
+			auto expected = required.order;
+			expected.keys[0].slot = 1;
+			expected.keys[1].slot = 0;
+			CHECK(order == expected);
+			refined = true;
+		}
+		CHECK(refined == !effects);
+		return metrics;
+	};
+	auto serial = run(200000);
+	for (idx_t allowance : {17, 11, 7, 2}) {
+		CAPTURE(allowance);
+		auto resumed = run(allowance);
+		CHECK(resumed.cost == serial.cost);
+		CHECK(resumed.generated == serial.generated);
+		CHECK(resumed.jobs == serial.jobs);
+		CHECK(resumed.records == serial.records);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete producer and query reselection",
           "[cbo][cbo_plan_selection][cbo_a54_cte_reoptimization]") {
 	const auto quota = GENERATE(0, 200000);
@@ -2352,6 +2435,34 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 		} else {
 			CHECK_FALSE(refined);
 			CHECK(jobs.empty());
+		}
+		if (quota) {
+			REQUIRE(baseline);
+			const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+			auto serial = provider.GetCTEProducerRequest(*baseline, budget);
+			const auto work = budget.GetConsumedWork(SearchWork::GENERATE) - before;
+			REQUIRE(bool(serial) == !effects);
+			if (serial) {
+				REQUIRE(*serial == refined->children[0]->key.required);
+			}
+			for (idx_t allowance : {1, 2, 7}) {
+				CAPTURE(allowance, work);
+				auto start = budget.GetConsumedWork(SearchWork::GENERATE);
+				optional<RequiredProperties> resumed;
+				bool complete = false;
+				for (idx_t step = 0; step <= work; step++) {
+					SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					resumed = provider.GetCTEProducerRequest(*baseline, budget);
+					if (!scope.IsSearchStopped()) {
+						complete = true;
+						break;
+					}
+					REQUIRE_FALSE(resumed);
+				}
+				REQUIRE(complete);
+				REQUIRE(resumed == serial);
+				CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start == work);
+			}
 		}
 		auto chosen = refined ? refined : result.best;
 		auto selected =
