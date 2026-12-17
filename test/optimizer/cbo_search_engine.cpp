@@ -4450,7 +4450,7 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 
 namespace {
 void CheckStagePlan(Connection &con, PreparedStatement &prepared, PhysicalOperator &fixed,
-                    const std::function<void(QueryResult &)> &check) {
+                    const std::function<void(QueryResult &)> &check, idx_t count = 3) {
 	auto &config = ClientConfig::GetConfig(*con.context);
 	idx_t collections = 0;
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
@@ -4463,7 +4463,7 @@ void CheckStagePlan(Connection &con, PreparedStatement &prepared, PhysicalOperat
 		REQUIRE_NO_FAIL(*result);
 		CHECK(result->GetTypes() ==
 		      vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
-		REQUIRE(result->Collection().Count() == 3);
+		REQUIRE(result->Collection().Count() == count);
 		check(*result);
 	}
 	config.get_result_collector = nullptr;
@@ -4505,6 +4505,170 @@ set<string> JoinStageTrees(const Memo &memo, GroupId root) {
 	return collect(memo.GetChildGroups(projection).at(0), 0);
 }
 } // namespace
+
+TEST_CASE("CBO reprices previously optimized groups after two staged projection merges",
+          "[cbo][cbo_stage_sequence][cbo_merge_competition]") {
+	const bool reverse = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	const idx_t slice = GENERATE(1, 7, 10000);
+	enum class Switch { NONE, STAGED, PUBLISHED };
+	const auto cut = slice == 1 ? GENERATE(Switch::NONE, Switch::STAGED, Switch::PUBLISHED) : Switch::NONE;
+	CAPTURE(reverse, pruning, slice, cut);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto prepared = con.Prepare("SELECT 7,9,11");
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	const vector<int32_t> values {7, 9, 11};
+	// Three equivalent roots with different depths and cyclically shifted output layouts.
+	auto make_plan = [&](idx_t variant) {
+		unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
+		for (idx_t level = 0; level < 3 - variant; level++) {
+			vector<unique_ptr<Expression>> expressions;
+			for (idx_t slot = 0; slot < values.size(); slot++) {
+				expressions.push_back(
+				    make_uniq<BoundConstantExpression>(Value::INTEGER(values[(slot + variant) % values.size()])));
+			}
+			auto node = make_uniq<LogicalProjection>(TableIndex(10 * (variant + 1) + level), std::move(expressions));
+			node->children.push_back(std::move(plan));
+			plan = std::move(node);
+		}
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	vector<GroupId> groups(3);
+	vector<GroupExpressionId> roots(3);
+	for (idx_t i = 0; i < 3; i++) {
+		auto variant = reverse ? 2 - i : i;
+		groups[variant] = memo.InsertLogicalPlan(make_plan(variant));
+		roots[variant] = memo.GetRepresentativeExpressionId(groups[variant]);
+	}
+	idx_t staged = 0;
+	NativeRuleRegistry registry;
+	for (idx_t variant = 1; variant < 3; variant++) {
+		NativeRuleDefinition rule;
+		rule.name = "merge_projection_" + to_string(variant);
+		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+		                                                  {MemoPattern::CreateGroupPattern()});
+		rule.legal = [&, variant](const MemoBinding &binding, NativeRuleContext &ctx) {
+			return binding.expression == roots[variant - 1] &&
+			       ctx.memo.ResolveGroup(groups[variant]) != ctx.memo.ResolveGroup(groups[0]);
+		};
+		rule.generate = [&, variant](const MemoBinding &, NativeRuleContext &ctx, NativeCandidateEmitter &emit) {
+			vector<idx_t> mapping;
+			for (idx_t i = 0; i < values.size(); i++) {
+				mapping.push_back((i + variant) % values.size());
+			}
+			if (emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(make_plan(variant)).snapshot,
+			                       ctx.memo.GetChildGroups(roots[variant]), std::move(mapping))) {
+				staged = variant;
+			}
+		};
+		registry.RegisterRule(std::move(rule));
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SearchEngine engine(memo, statistics, budget, provider, pruning, 10000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(groups[0], budget);
+	vector<shared_ptr<const CostContext>> isolated;
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto initial = engine.OptimizeStages(groups[i], required, {{SearchStageId(0), vector<RuleId> {}}});
+		REQUIRE(initial.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(initial.best);
+		REQUIRE(initial.best->expression == roots[i]);
+		if (i) {
+			REQUIRE(initial.best->cost.total < isolated.back()->cost.total);
+		}
+		isolated.push_back(initial.best);
+	}
+	auto winner = isolated[0];
+	for (idx_t variant = 1; variant < 3; variant++) {
+		CAPTURE(variant);
+		auto old = winner;
+		bool switched = false;
+		SearchResult result;
+		for (idx_t attempt = 0; attempt < 2048; attempt++) {
+			const auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(groups[0], required,
+			                               {{SearchStageId(variant), vector<RuleId> {RuleId(variant - 1)}, slice}});
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			REQUIRE(result.best->key.statistics == statistics.GetVersion());
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			const auto published = rules.GetCandidateRecords().size();
+			if (!switched && ((cut == Switch::STAGED && staged == variant && published < variant) ||
+			                  (cut == Switch::PUBLISHED && published == variant))) {
+				auto masked =
+				    engine.OptimizeStages(groups[0], required, {{SearchStageId(10 + variant), vector<RuleId> {}}});
+				REQUIRE(masked.outcome == SearchOutcome::COMPLETED);
+				REQUIRE(masked.best);
+				REQUIRE(masked.best->expression == roots[published]);
+				CHECK(masked.best->cost.total == isolated[published]->cost.total);
+				REQUIRE(rules.GetCandidateRecords().size() == published);
+				CHECK(memo.GetLogicalGroupExpressions(groups[0]).size() == published + 1);
+				switched = true;
+			}
+		}
+		CAPTURE(budget.GetConsumedWork(), budget.GetConsumedWork(SearchWork::SCHEDULE),
+		        budget.GetConsumedWork(SearchWork::GENERATE), budget.GetConsumedWork(SearchWork::CONTEXT),
+		        budget.GetConsumedWork(SearchWork::INSERT));
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(switched == (cut != Switch::NONE));
+		REQUIRE(rules.GetCandidateRecords().size() == variant);
+		REQUIRE(memo.ResolveGroup(groups[variant]) == memo.ResolveGroup(groups[0]));
+		REQUIRE(memo.GetLogicalGroupExpressions(groups[0]).size() == variant + 1);
+		REQUIRE_FALSE(old->key.statistics == statistics.GetVersion());
+		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, groups[0], *old, provider, budget),
+		                    Catch::Contains("provider"));
+		winner = result.best;
+		CHECK(winner->expression == roots[variant]);
+		CHECK(winner->cost.total == isolated[variant]->cost.total);
+		auto &context = engine.GetOptimizationContext(winner->context);
+		REQUIRE(context.state == OptimizationContextState::OPTIMIZED);
+		if (!pruning) {
+			for (idx_t i = 0; i <= variant; i++) {
+				bool found = false;
+				for (auto &cost : context.cost_contexts) {
+					if (cost->expression == roots[i] && cost->IsExecutable()) {
+						found = true;
+						CHECK(cost->cost.total == isolated[i]->cost.total);
+					}
+				}
+				CHECK(found);
+			}
+		}
+	}
+	vector<unique_ptr<PhysicalPlan>> plans;
+	for (auto group : groups) {
+		auto selection = NativePlanSelection::ExtractPhysicalTree(memo, group, *winner, provider, budget, *binder);
+		plans.push_back(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)));
+	}
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.properties.always_require_rebind = false;
+	con.Commit();
+	for (idx_t variant = 0; variant < groups.size(); variant++) {
+		CAPTURE(variant);
+		owner.physical_plan = std::move(plans[variant]);
+		CheckStagePlan(
+		    con, *prepared, owner.physical_plan->Root(),
+		    [&](QueryResult &rows) {
+			    for (idx_t i = 0; i < values.size(); i++) {
+				    CHECK(rows.Collection().GetValue(i, 0) == Value::INTEGER(values[(i + variant) % values.size()]));
+			    }
+		    },
+		    1);
+	}
+}
 
 TEST_CASE("CBO stage switches preserve published joins after an exploration stop",
           "[cbo][cbo_stage_sequence][cbo_stage_partial_join]") {
