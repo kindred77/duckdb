@@ -1087,8 +1087,10 @@ struct BaseSegmentReader::State {
 		return layout;
 	}
 	void ReadPage(const Page &page, const LogicalType &type, DataChunk &decoded, BaseReadMetrics &sample,
-	              optional_ptr<ScanReadMetrics> scan_metrics, optional_ptr<AllocatedData> append_buffer = nullptr) {
+	              optional_ptr<ScanReadMetrics> scan_metrics, optional_ptr<AllocatedData> append_buffer = nullptr,
+	              optional_ptr<Vector> target = nullptr, std::span<const ColumnScatterPosition> positions = {}) {
 		Require(!append_buffer || !retained_owner, "Shared decoded Base pages cannot append into caller output");
+		Require(!target || (!retained_owner && !append_buffer), "Selected Base output requires a private target");
 		if (append_buffer && append_buffer->IsSet() &&
 		    (!page.compression || append_buffer->GetSize() != page.decoded_length)) {
 			append_buffer->Reset();
@@ -1123,7 +1125,9 @@ struct BaseSegmentReader::State {
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
 			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,
 			                           page.null_count,           page.decoded_length, bytes};
-			if (append_buffer) {
+			if (target) {
+				ScatterNumericPageInto(view, allocator, *target, positions, options.max_page_bytes);
+			} else if (append_buffer) {
 				std::span<uint8_t> scratch;
 				if (page.compression && type.id() != LogicalTypeId::VARCHAR && page.decoded_length) {
 					if (!append_buffer->get()) {
@@ -1303,6 +1307,14 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 		const auto &pages = s.columns[column];
 		auto read_selected_page = [&](idx_t index, const vector<ColumnScatterPosition> &positions) {
 			DataChunk decoded;
+			if (!s.retained_owner && (types[column] == LogicalType::BIGINT || types[column] == LogicalType::DOUBLE)) {
+				s.ReadPage(pages[index], types[column], decoded, metrics, scan_metrics, nullptr, &staging.data[column],
+				           positions);
+				if (scan_metrics) {
+					scan_metrics->base_page_cells_decoded_direct += positions.size();
+				}
+				return;
+			}
 			s.ReadPage(pages[index], types[column], decoded, metrics, scan_metrics);
 			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
 			ScatterStorageColumn(decoded.data[0], positions, staging.data[column]);

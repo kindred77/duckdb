@@ -195,6 +195,8 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	}
 	REQUIRE(work.base_pages_decoded == 3 * columns.size());
 	REQUIRE(work.base_selection_page_probes == 4 * columns.size());
+	REQUIRE(work.base_page_cells_decoded_direct == selection.size() * 2);
+	REQUIRE(work.base_page_cells_copied == selection.size() * 2);
 
 	const std::array<uint32_t, 9> ordered {7, 7, 9, 10, 10, 12, 22, 23, 23};
 	ScanReadMetrics ordered_work;
@@ -207,7 +209,8 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	}
 	REQUIRE(ordered_work.base_pages_decoded == 3 * columns.size());
 	REQUIRE(ordered_work.base_selection_page_probes == 3 * columns.size());
-	REQUIRE(ordered_work.base_page_cells_copied == ordered.size() * columns.size());
+	REQUIRE(ordered_work.base_page_cells_decoded_direct == ordered.size() * 2);
+	REQUIRE(ordered_work.base_page_cells_copied == ordered.size() * 2);
 }
 
 TEST_CASE("Base metadata admission respects remaining host memory before opening files", "[rocks_base_admission]") {
@@ -1384,4 +1387,29 @@ TEST_CASE("Base page transfer keeps shared decoded pages independent from mutabl
 	REQUIRE(Value::NotDistinctFrom(second.GetValue(0, 0), original));
 	REQUIRE(work.base_page_cells_reused == 0);
 	REQUIRE(work.base_page_cells_copied == 2 * 2 * input.ColumnCount());
+
+	const std::array<uint32_t, 3> rows {1, 0, 0};
+	ScanReadMetrics selected;
+	reader.ReadSelected(rows, first, &selected);
+	REQUIRE(first.GetValue(0, 0).IsNull());
+	REQUIRE(Value::NotDistinctFrom(first.GetValue(0, 1), original));
+	first.SetValue(0, 1, Value::BIGINT(999));
+	reader.ReadSelected(rows, second, &selected);
+	REQUIRE(Value::NotDistinctFrom(second.GetValue(0, 1), original));
+	REQUIRE(Value::NotDistinctFrom(second.GetValue(0, 2), original));
+	REQUIRE(selected.base_pages_decoded == 0);
+	REQUIRE(selected.base_page_cells_decoded_direct == 0);
+	REQUIRE(selected.base_page_cells_copied == 2 * rows.size() * input.ColumnCount());
+
+	BaseSegmentReader direct(fs, manager, root, file.Reference(), {7, 3}, Columns(), options);
+	ScanReadMetrics private_work;
+	const std::array<uint32_t, 4> probes {2, 1, 0, 2};
+	direct.ReadSelected(probes, second, &private_work);
+	for (idx_t row = 0; row < probes.size(); ++row) {
+		for (idx_t col = 0; col < input.ColumnCount(); ++col) {
+			REQUIRE(Value::NotDistinctFrom(second.GetValue(col, row), input.GetValue(col, probes[row])));
+		}
+	}
+	REQUIRE(private_work.base_page_cells_decoded_direct == 2 * probes.size());
+	REQUIRE(private_work.base_page_cells_copied == 2 * probes.size());
 }
