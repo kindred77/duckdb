@@ -930,6 +930,10 @@ void AppendSynopsis(TransactionCore &transaction, const StorageTableInfo &table,
 void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, TabletId tablet,
                    const StorageRowGroupInfo &group, const MutationColumns &validated, idx_t column_count,
                    std::span<const RowTarget> targets) {
+	const bool ordered = group.page_set_count > 1 &&
+	                     std::is_sorted(targets.begin(), targets.end(), [](const RowTarget &a, const RowTarget &b) {
+		                     return a.location.ordinal < b.location.ordinal;
+	                     });
 	for (idx_t index = 0; index < column_count; ++index) {
 		if (index == validated.primary_index) {
 			continue;
@@ -941,13 +945,23 @@ void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, 
 		                 tablet, group.row_group_id, ordinal, synopsis::GROUP_PAGE, uint32_t(group.row_count));
 		synopsis::MarkDirty(summary);
 		StageSynopsis(transaction, column, table.table_id, tablet, summary);
+		auto next = targets.begin();
 		for (uint32_t i = 0; i < group.page_set_count; ++i) {
 			const auto page = migration::codec::FindGroupPage(group, ordinal, i);
 			Require(page != nullptr, "Invalid update page directory");
-			if (std::none_of(targets.begin(), targets.end(), [&](const RowTarget &target) {
-				    return target.location.ordinal >= page->first_row_ordinal &&
-				           target.location.ordinal - page->first_row_ordinal < page->row_count;
-			    })) {
+			auto contains = [&](const RowTarget &target) {
+				return target.location.ordinal >= page->first_row_ordinal &&
+				       target.location.ordinal - page->first_row_ordinal < page->row_count;
+			};
+			if (ordered) {
+				// Validated pages are contiguous, so a passed target cannot belong to a later page.
+				while (next != targets.end() && next->location.ordinal < page->first_row_ordinal) {
+					++next;
+				}
+				if (next == targets.end() || !contains(*next)) {
+					continue;
+				}
+			} else if (std::none_of(targets.begin(), targets.end(), contains)) {
 				continue;
 			}
 			auto previous =
