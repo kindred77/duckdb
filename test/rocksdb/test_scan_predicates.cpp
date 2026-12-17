@@ -1794,6 +1794,45 @@ TEST_CASE("Column page encoding defines every byte in previously dirty output", 
 	}
 }
 
+TEST_CASE("Nullable numeric pages append across validity words and reject hidden bytes",
+          "[rocks_numeric_page_validity]") {
+	constexpr idx_t count = 131, limit = 1 << 20;
+	auto &allocator = Allocator::DefaultAllocator();
+	for (const auto &type : {LogicalType::BIGINT, LogicalType::DOUBLE}) {
+		Vector input(type, count);
+		for (idx_t i = 0; i < count; ++i) {
+			input.SetValue(i, type == LogicalType::BIGINT ? Value::BIGINT(-42) : Value::DOUBLE(-0.0));
+		}
+		FlatVector::SetSize(input, count);
+		for (idx_t i : {0, 63, 64, 127, 130}) {
+			FlatVector::ValidityMutable(input).SetInvalid(i);
+		}
+		auto plain = EncodeColumnPage(input, 0, count, allocator, limit, false);
+		for (bool compress : {false, true}) {
+			auto page = EncodeColumnPage(input, 0, count, allocator, limit, compress);
+			DataChunk target;
+			target.Initialize(allocator, {type}, count + 3);
+			target.SetChildCardinality(3);
+			FlatVector::ValidityMutable(target.data[0]).SetAllInvalid(count + 3);
+			target.SetValue(0, 1, input.GetValue(1));
+			AppendColumnPageInto(page.View(), allocator, target, {}, limit);
+			REQUIRE(target.size() == count + 3);
+			REQUIRE(target.GetValue(0, 0).IsNull());
+			REQUIRE(target.GetValue(0, 1) == input.GetValue(1));
+			REQUIRE(target.GetValue(0, 2).IsNull());
+			auto appended = EncodeColumnPage(target.data[0], 3, count, allocator, limit, false);
+			REQUIRE(appended.View().bytes == plain.View().bytes);
+		}
+		DataChunk scratch;
+		for (idx_t i : {0, 63, 64, 127, 130}) {
+			auto &byte = plain.bytes.get()[(count + 7) / 8 + i * 8 + 7];
+			byte ^= 1;
+			REQUIRE_THROWS(DecodeColumnPageInto(plain.View(), allocator, scratch, {}, limit));
+			byte ^= 1;
+		}
+	}
+}
+
 TEST_CASE("All-valid numeric pages preserve physical bits and reject invalid validity metadata",
           "[rocks_numeric_page_validity]") {
 	constexpr idx_t count = 65, limit = 1 << 20;

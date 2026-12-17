@@ -228,6 +228,29 @@ struct ScatterRange {
 	std::span<const ColumnScatterPosition> selected = {};
 };
 
+template <class FUNC>
+void CheckNumericNulls(const_data_ptr_t payload, const_data_ptr_t valid, idx_t count, idx_t width, FUNC on_null) {
+	auto check_null = [&](idx_t row) {
+		if (LoadLE(payload + row * width, width) != 0) {
+			throw InvalidInputException("Nonzero payload for a NULL column value");
+		}
+		on_null(row);
+	};
+	idx_t first = 0;
+	for (; count - first >= 64; first += 64) {
+		auto nulls = ~LoadLE(valid + first / 8, sizeof(uint64_t));
+		while (nulls) {
+			check_null(first + std::countr_zero(nulls));
+			nulls &= nulls - 1;
+		}
+	}
+	for (; first < count; ++first) {
+		if (!Valid(valid, first)) {
+			check_null(first);
+		}
+	}
+}
+
 template <class T>
 class ColumnScatterWriter {
 public:
@@ -240,24 +263,7 @@ public:
 		}
 		// BIGINT and DOUBLE accept every bit pattern, but even unselected NULLs require zero payloads.
 		if (!range.all_valid) {
-			auto check_null = [&](idx_t row) {
-				if (LoadLE(payload + row * sizeof(T), sizeof(T)) != 0) {
-					throw InvalidInputException("Nonzero payload for a NULL column value");
-				}
-			};
-			idx_t first = 0;
-			for (; count - first >= 64; first += 64) {
-				auto nulls = ~LoadLE(valid + first / 8, sizeof(uint64_t));
-				while (nulls) {
-					check_null(first + std::countr_zero(nulls));
-					nulls &= nulls - 1;
-				}
-			}
-			for (; first < count; ++first) {
-				if (!Valid(valid, first)) {
-					check_null(first);
-				}
-			}
+			CheckNumericNulls(payload, valid, count, sizeof(T), [](idx_t) {});
 		}
 		auto write = [&](idx_t source, idx_t target) {
 			if (!range.all_valid && !Valid(valid, source)) {
@@ -672,14 +678,20 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		staging.Reset();
 	}
 	if constexpr (std::endian::native == std::endian::little) {
-		if (codec.native_width && valid && valid == page.row_count &&
-		    page.decoded_length - validity_bytes == valid * codec.native_width) {
+		// Visiting individual NULLs costs more than sequential decoding on dense NULL pages.
+		if (codec.native_width && valid > page.row_count / 2 &&
+		    page.decoded_length - validity_bytes == page.row_count * codec.native_width) {
 			auto &output = staging.data[0];
-			output.CheckCapacity(offset + valid);
+			output.CheckCapacity(offset + page.row_count);
+			if (valid != page.row_count) {
+				auto &mask = FlatVector::ValidityMutable(output);
+				CheckNumericNulls(data + validity_bytes, validity, page.row_count, codec.native_width,
+				                  [&](idx_t row) { mask.SetInvalid(offset + row); });
+			}
 			memcpy(FlatVector::GetDataMutable(output) + offset * codec.native_width, data + validity_bytes,
-			       valid * codec.native_width);
-			FlatVector::SetSize(output, offset + valid);
-			staging.CheckCardinality(offset + valid);
+			       page.row_count * codec.native_width);
+			FlatVector::SetSize(output, offset + page.row_count);
+			staging.CheckCardinality(offset + page.row_count);
 			return;
 		}
 	}
