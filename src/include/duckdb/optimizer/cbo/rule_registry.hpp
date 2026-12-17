@@ -285,6 +285,7 @@ private:
 		GroupId target;
 		NativeRuleResult publication_result = NativeRuleResult::COMPLETED;
 		idx_t next_candidate = 0;
+		idx_t next_history = 0;
 		NativeCandidateSink::PublicationProgress publication;
 		idx_t generation_work = 0;
 		optional<idx_t> remaining_rule_work;

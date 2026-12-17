@@ -2344,6 +2344,85 @@ TEST_CASE("CBO exploration jobs resume a partially matched rule", "[cbo][cbo_exp
 	CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
 }
 
+TEST_CASE("CBO history-only publication resumes without matching completed bindings again",
+          "[cbo][cbo_exploration_jobs][cbo_rule_publish][cbo_history_publish]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(2, 9)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(source);
+	constexpr idx_t width = 12;
+	for (idx_t i = 1; i < width; i++) {
+		memo.MergeGroups(children[0], memo.InsertLogicalPlan(RuleConstant(2 * i + 1, 7)));
+		memo.MergeGroups(children[1], memo.InsertLogicalPlan(RuleConstant(2 * i + 2, 9)));
+	}
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("history_only_publication");
+	auto projection = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.binding_limit = width * width;
+	idx_t calls = 0;
+	idx_t last = 0;
+	idx_t context_before_publication = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		calls++;
+		last = context.budget.GetConsumedWork();
+		context_before_publication = context.budget.GetConsumedWork(SearchWork::CONTEXT);
+		return false;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	idx_t publication_start = 0;
+	idx_t match_work = 0;
+	for (bool sliced : {false, true}) {
+		calls = 0;
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto &jobs = search.GetMemoSearch();
+		jobs.Prepare();
+		vector<SearchEvent> events;
+		SearchScheduler scheduler(budget, 100000, events);
+		jobs.ScheduleExploration(scheduler, root);
+		if (sliced) {
+			SearchBudget::WorkScope stage(budget, publication_start + 1,
+			                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+			REQUIRE(stage.IsSearchStopped());
+			REQUIRE(calls == width * width);
+			CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) == context_before_publication + 1);
+			CHECK(budget.GetConsumedWork(SearchWork::MATCH) == match_work);
+		}
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		REQUIRE(calls == width * width);
+		if (!sliced) {
+			publication_start = last;
+			match_work = budget.GetConsumedWork(SearchWork::MATCH);
+		}
+		CHECK(budget.GetConsumedWork(SearchWork::MATCH) == match_work);
+		CHECK(search.GetCandidateRecords().empty());
+		vector<idx_t> states;
+		for (auto &event : events) {
+			if (event.key.type == SearchTaskType::TRANSFORM && event.key.object == source.index &&
+			    event.type == SearchEventType::STATE) {
+				states.push_back(event.state);
+			}
+		}
+		REQUIRE(states.size() == (sliced ? 2 : 1));
+		if (sliced) {
+			CHECK(states.front() == static_cast<idx_t>(NativeRuleResult::BUDGET_EXHAUSTED));
+		}
+		CHECK(states.back() == static_cast<idx_t>(NativeRuleResult::BINDING_LIMIT));
+		REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::BINDING_LIMIT);
+		CHECK(calls == width * width);
+	}
+}
+
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
 	const auto change = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);

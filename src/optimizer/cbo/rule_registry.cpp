@@ -994,7 +994,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	progress.rule = rule_id;
 	progress.target = group;
 	// A rule cap ends enumeration. The outer stage can still pause insertion of the completed prefix.
-	if (!saved && resumable && !progress.staged.empty()) {
+	if (!saved && resumable && (!progress.staged.empty() || !progress.completed_bindings.empty())) {
 		saved = make_uniq<ApplicationProgress>();
 		saved->scope = application_scope;
 		saved->rule = rule_id;
@@ -1042,12 +1042,19 @@ bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress) {
 		}
 		progress.publication = {};
 	}
-	if (!progress.completed_bindings.empty()) {
+	// Key construction already paid for small applications. Bound each additional batch of set insertions.
+	constexpr idx_t history_batch_size = 64;
+	auto &next = progress.next_history;
+	while (next < progress.completed_bindings.size()) {
+		if (next ? !budget.TryConsumeWork(SearchWork::CONTEXT) : budget.DeadlineReached()) {
+			return false;
+		}
 		// A suspended normalization borrows iterators from this set.
 		binding_normalization.reset();
-	}
-	for (auto &key : progress.completed_bindings) {
-		generated_bindings.insert(std::move(key));
+		const auto end = next + MinValue<idx_t>(history_batch_size, progress.completed_bindings.size() - next);
+		for (; next < end; next++) {
+			generated_bindings.insert(std::move(progress.completed_bindings[next]));
+		}
 	}
 	return true;
 }
