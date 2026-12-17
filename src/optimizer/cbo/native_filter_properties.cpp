@@ -6,6 +6,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -57,6 +58,31 @@ struct NativeFilterProperties::SafetyBuild {
 	}
 };
 
+struct NativeFilterProperties::FilterSearch {
+	struct Frame {
+		explicit Frame(GroupId group_p, unique_ptr<Expression> predicate_p = nullptr)
+		    : group(group_p), predicate(std::move(predicate_p)) {
+		}
+
+		GroupId group;
+		unique_ptr<Expression> predicate;
+		optional<vector<GroupExpressionId>> members;
+		idx_t member = 0;
+		bool charged = false;
+		idx_t condition = 0;
+		vector<unique_ptr<Expression>> conditions;
+
+		void Advance() {
+			member++;
+			charged = false;
+			condition = 0;
+			conditions.clear();
+		}
+	};
+	bool hint = false;
+	vector<Frame> pending;
+};
+
 NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p) {
 }
@@ -81,6 +107,7 @@ void NativeFilterProperties::CheckGroup(GroupId group) {
 	dependency_builds.erase(group.index);
 	safe.erase(group.index);
 	safety_builds.erase(group.index);
+	filter_searches.erase(group.index);
 	guarantees.erase(group.index);
 	property_versions.insert_or_assign(group.index, current);
 }
@@ -326,10 +353,15 @@ optional<bool> NativeFilterProperties::BuildRewriteSafety(SafetyBuild &build) {
 	}
 }
 
-optional_ptr<MemoExpressionHandle> NativeFilterProperties::GetExpressionHandle(GroupId group,
-                                                                               GroupExpressionId expression) {
-	if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-		return nullptr;
+optional_ptr<MemoExpressionHandle>
+NativeFilterProperties::GetExpressionHandle(GroupId group, GroupExpressionId expression, optional_ptr<bool> charged) {
+	if (!charged || !*charged) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return nullptr;
+		}
+		if (charged) {
+			*charged = true;
+		}
 	}
 	CheckGroup(group);
 	auto &entry = handles[group.index][expression.index];
@@ -352,7 +384,7 @@ bool NativeFilterProperties::HasAppliedOptionalFilter(GroupId group, const Expre
 	if (!ExpressionFilter::IsOptionalExpression(filter) || !FilterCombiner::CanCopyFilter(filter)) {
 		return false;
 	}
-	return FindInputFilter(group, filter, 0, true);
+	return FindInputFilter(group, filter, true);
 }
 
 bool NativeFilterProperties::IsFilterImplied(GroupId group, const Expression &filter) {
@@ -360,26 +392,84 @@ bool NativeFilterProperties::IsFilterImplied(GroupId group, const Expression &fi
 	if (ExpressionFilter::IsOptionalExpression(filter) || !FilterCombiner::CanCopyFilter(filter)) {
 		return false;
 	}
-	return FindInputFilter(group, filter, 0, false);
+	return FindInputFilter(group, filter, false);
 }
 
-bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint) {
-	if (!budget.TryConsumeWork(SearchWork::GENERATE) || depth >= memo.GetMaximumDepth()) {
-		return false;
-	}
-	auto &bindings = memo.GetOriginalOutputBindings(group);
-	auto representative = memo.GetRepresentativeExpressionId(group);
-	auto slots = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative));
-	auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
-	for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-		auto handle = GetExpressionHandle(group, expression);
-		if (!handle) {
-			if (!budget.GetRemainingWork()) {
-				return false;
+bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &filter, bool hint) {
+	CheckGroup(group);
+	FilterSearch scratch;
+	unique_ptr<FilterSearch> saved;
+	auto found = filter_searches.find(group.index);
+	if (found != filter_searches.end()) {
+		auto &requests = found->second;
+		for (auto it = requests.begin(); it != requests.end(); ++it) {
+			if ((*it)->hint == hint && SharedExpressionEquality {nullptr}(*(*it)->pending.front().predicate, filter)) {
+				saved = std::move(*it);
+				requests.erase(it);
+				break;
 			}
+		}
+		if (requests.empty()) {
+			filter_searches.erase(found);
+		}
+	}
+	if (!saved) {
+		scratch.hint = hint;
+		scratch.pending.emplace_back(group);
+	} else {
+		budget.CheckInterrupt();
+	}
+	auto suspend = [&]() {
+		if (!saved) {
+			scratch.pending.front().predicate = filter.Copy();
+			saved = make_uniq<FilterSearch>(std::move(scratch));
+		}
+		filter_searches[group.index].push_back(std::move(saved));
+	};
+	try {
+		auto result = ResumeInputFilter(saved ? *saved : scratch, filter);
+		if (result) {
+			return *result;
+		}
+		if (budget.HasLocalLimit()) {
+			suspend();
+		}
+		return false;
+	} catch (const SearchBudget::WorkLimitReached &) {
+		suspend();
+		throw;
+	}
+}
+
+optional<bool> NativeFilterProperties::ResumeInputFilter(FilterSearch &search, const Expression &filter) {
+	auto &pending = search.pending;
+	const auto hint = search.hint;
+	while (!pending.empty()) {
+		auto &frame = pending.back();
+		auto group = frame.group;
+		if (!frame.members) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullopt;
+			}
+			if (pending.size() > memo.GetMaximumDepth()) {
+				pending.pop_back();
+				continue;
+			}
+			frame.members = memo.GetLogicalGroupExpressions(group);
+		}
+		if (frame.member == frame.members->size()) {
+			pending.pop_back();
 			continue;
 		}
-		auto mapped = filter.Copy();
+		auto handle = GetExpressionHandle(group, (*frame.members)[frame.member], frame.charged);
+		if (!handle) {
+			return nullopt;
+		}
+		auto &bindings = memo.GetOriginalOutputBindings(group);
+		auto representative = memo.GetRepresentativeExpressionId(group);
+		auto slots = memo.GetSlotMapping(group, memo.GetExpressionGroup(representative), {});
+		auto &types = memo.GetOperatorSnapshot(representative).GetOperator().types;
+		auto mapped = frame.predicate ? frame.predicate->Copy() : filter.Copy();
 		bool compatible = true;
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    mapped, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &value) {
@@ -387,14 +477,16 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 			    while (slot < bindings.size() && bindings[slot] != column.Binding()) {
 				    slot++;
 			    }
-			    if (column.Depth() || slot == bindings.size() || column.GetReturnType() != types[slots[slot]] ||
-			        (hint && !column.GetReturnType().EqualsIncludingCollation(types[slots[slot]]))) {
+			    if (column.Depth() || slot == bindings.size() ||
+			        column.GetReturnType() != types[slots.GetTarget(slot)] ||
+			        (hint && !column.GetReturnType().EqualsIncludingCollation(types[slots.GetTarget(slot)]))) {
 				    compatible = false;
 				    return;
 			    }
 			    value = column.WithBinding(handle->GetOutputBindings()[slot]);
 		    });
 		if (!compatible) {
+			frame.Advance();
 			continue;
 		}
 		auto &op = handle->GetOperator();
@@ -427,15 +519,16 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 		if (!hint && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			auto &join = op.Cast<LogicalComparisonJoin>();
 			if (join.join_type == JoinType::INNER) {
-				for (auto &condition : join.conditions) {
+				for (; frame.condition < join.conditions.size(); frame.condition++) {
 					if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-						return false;
+						return nullopt;
 					}
-					auto predicate = JoinCondition::CreateExpression(condition.Copy());
+					auto predicate = JoinCondition::CreateExpression(join.conditions[frame.condition].Copy());
 					if (FilterCombiner::CanCopyFilter(*predicate)) {
-						guaranteed.push_back(std::move(predicate));
+						frame.conditions.push_back(std::move(predicate));
 					}
 				}
+				guaranteed = std::move(frame.conditions);
 			}
 		}
 		if (!hint && !guaranteed.empty() && FilterSetImplies(optimizer.context, guaranteed, *mapped)) {
@@ -469,10 +562,16 @@ bool NativeFilterProperties::FindInputFilter(GroupId group, const Expression &fi
 					    value = std::move(input);
 				    }
 			    });
-			if (compatible && FindInputFilter(handle->GetChildGroup(0), *mapped, depth + 1, hint)) {
-				return true;
+			if (budget.IsExhausted()) {
+				return nullopt;
+			}
+			if (compatible) {
+				frame.Advance();
+				pending.emplace_back(handle->GetChildGroup(0), std::move(mapped));
+				continue;
 			}
 		}
+		frame.Advance();
 	}
 	return false;
 }

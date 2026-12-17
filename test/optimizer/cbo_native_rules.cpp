@@ -9598,6 +9598,23 @@ TEST_CASE("A locally inferred filter candidate replays its fixed native physical
 	con.Rollback();
 }
 
+namespace {
+bool SlicedFilterLookup(NativeFilterProperties &properties, GroupId group, const Expression &filter,
+                        SearchBudget &budget, bool hint) {
+	for (idx_t i = 0; i < 128; i++) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto found =
+		    hint ? properties.HasAppliedOptionalFilter(group, filter) : properties.IsFilterImplied(group, filter);
+		if (!scope.IsSearchStopped()) {
+			return found;
+		}
+		REQUIRE_FALSE(found);
+	}
+	FAIL("Filter lookup did not finish");
+	return false;
+}
+} // namespace
+
 TEST_CASE("Memo optional input hints remain available without becoming guaranteed row predicates",
           "[cbo][cbo_filter_locality]") {
 	DuckDB db(nullptr);
@@ -9625,7 +9642,8 @@ TEST_CASE("Memo optional input hints remain available without becoming guarantee
 	NativeFilterProperties properties(optimizer, memo, budget);
 	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root)[0]);
 	auto mapped_hint = hint.ToExpression(key);
-	CHECK(properties.HasAppliedOptionalFilter(root, *mapped_hint));
+	CHECK(SlicedFilterLookup(properties, root, *mapped_hint, budget, true));
+	CHECK_FALSE(properties.IsFilterImplied(root, *mapped_hint));
 	vector<unique_ptr<Expression>> constraints;
 	REQUIRE(properties.CollectGuaranteedFilters(root, key, constraints));
 	CHECK(constraints.empty());
@@ -9636,7 +9654,7 @@ TEST_CASE("Memo optional input hints remain available without becoming guarantee
 	auto other_comparison =
 	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(9));
 	ExpressionFilter other_hint(CreateOptionalFilterExpression(other_comparison->expr->Copy(), LogicalType::INTEGER));
-	CHECK_FALSE(properties.HasAppliedOptionalFilter(root, *other_hint.ToExpression(key)));
+	CHECK_FALSE(SlicedFilterLookup(properties, root, *other_hint.ToExpression(key), budget, true));
 	auto native_plan = memo.ExtractLogicalPlan(root, *planner.binder, budget);
 	FilterPushdown pushdown(optimizer);
 	native_plan = pushdown.Rewrite(std::move(native_plan));
@@ -9943,7 +9961,7 @@ TEST_CASE("Memo filter properties retain full inner join conditions without assu
 	    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().Cast<LogicalComparisonJoin>();
 	REQUIRE(join.conditions.size() == 1);
 	auto condition = JoinCondition::CreateExpression(join.conditions[0].Copy());
-	CHECK(properties.IsFilterImplied(group, *condition) == (mode == 0 || mode == 4));
+	CHECK(SlicedFilterLookup(properties, group, *condition, budget, false) == (mode == 0 || mode == 4));
 	auto equality = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, join.conditions[0].GetLHS().Copy(),
 	                                                  join.conditions[0].GetRHS().Copy());
 	CHECK(properties.IsFilterImplied(group, *equality) == (mode == 0));
@@ -10083,6 +10101,67 @@ struct PropertyReadCopyObserver : public FunctionData {
 	idx_t &copies;
 };
 } // namespace
+
+TEST_CASE("CBO predicate searches retain separate continuations through equivalent projections",
+          "[cbo][cbo_filter_locality][cbo_implication_resume]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE deep_facts(k INTEGER)"));
+	con.BeginTransaction();
+	string sql = "SELECT k FROM deep_facts WHERE k>=9";
+	for (idx_t i = 0; i < 8; i++) {
+		sql = "SELECT k FROM (" + sql + ") t";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root)[0]);
+	auto alternative = memo.GetOperatorSnapshot(head).CopyOperatorWithoutChildren();
+	alternative->Cast<LogicalProjection>().table_index = planner.binder->GenerateTableIndex();
+	alternative->children.push_back(memo.CopyRepresentativePlan(memo.GetChildGroups(head)[0]));
+	alternative->ResolveOperatorTypes();
+	auto other = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+	                                        memo.GetChildGroups(head));
+	vector<bool> done(2, false);
+	for (idx_t round = 0; round < 512 && (!done[0] || !done[1]); round++) {
+		if (round == 4) {
+			memo.MergeGroups(root, other.group);
+			REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+		}
+		for (idx_t i = 0; i < done.size(); i++) {
+			if (done[i]) {
+				continue;
+			}
+			auto predicate = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+			                                                          Value::INTEGER(9 + i));
+			SearchBudget::WorkScope scope(budget, 1, mode);
+			try {
+				auto implied = properties.IsFilterImplied(root, *predicate->ToExpression(key));
+				if (scope.IsSearchStopped()) {
+					REQUIRE_FALSE(implied);
+					continue;
+				}
+				REQUIRE(round > 4);
+				REQUIRE(implied == (i == 0));
+				done[i] = true;
+			} catch (const SearchBudget::WorkLimitReached &) {
+				REQUIRE(mode == SearchBudget::WorkScope::LimitMode::THROW);
+			}
+		}
+	}
+	REQUIRE(done[0]);
+	REQUIRE(done[1]);
+	con.Rollback();
+}
 
 TEST_CASE("CBO wide filter properties resume handle attachment and late child bindings",
           "[cbo][cbo_filter_locality][cbo_handle_resume]") {

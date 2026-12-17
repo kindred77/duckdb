@@ -30,14 +30,17 @@ public:
 private:
 	struct DependencyBuild;
 	struct SafetyBuild;
+	struct FilterSearch;
 	struct DependencyKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
 	void Refresh();
 	void CheckGroup(GroupId group);
 	bool BuildDependencyKey(GroupId group, DependencyBuild &build);
-	optional_ptr<MemoExpressionHandle> GetExpressionHandle(GroupId group, GroupExpressionId expression);
-	bool FindInputFilter(GroupId group, const Expression &filter, idx_t depth, bool hint);
+	optional_ptr<MemoExpressionHandle> GetExpressionHandle(GroupId group, GroupExpressionId expression,
+	                                                       optional_ptr<bool> charged = nullptr);
+	bool FindInputFilter(GroupId group, const Expression &filter, bool hint);
+	optional<bool> ResumeInputFilter(FilterSearch &search, const Expression &filter);
 	optional<bool> BuildRewriteSafety(SafetyBuild &build);
 	bool Collect(GroupId group, const BoundColumnRefExpression &column, vector<unique_ptr<Expression>> &result,
 	             idx_t depth);
@@ -59,6 +62,7 @@ private:
 	unordered_map<idx_t, bool> safe;
 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
 	unordered_map<idx_t, unique_ptr<SafetyBuild>> safety_builds;
+	unordered_map<idx_t, vector<unique_ptr<FilterSearch>>> filter_searches;
 };
 
 } // namespace duckdb
