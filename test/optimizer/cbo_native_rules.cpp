@@ -4655,7 +4655,7 @@ TEST_CASE("Common aggregate remaps each nested reference exactly once across che
 
 TEST_CASE("Common aggregate rewrites resume wide projections without replaying column replacements",
           "[cbo][cbo_native_rules][cbo_common_resume]") {
-	const idx_t slice = GENERATE(63, 64, 65);
+	const idx_t slice = GENERATE(3, 63, 64, 65);
 	CAPTURE(slice);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4670,6 +4670,7 @@ TEST_CASE("Common aggregate rewrites resume wide projections without replaying c
 	REQUIRE(native.WasChanged());
 	Optimizer optimizer(*input.binder, *con.context);
 	Memo memo;
+	auto baseline = input.plan->Copy(*con.context);
 
 	auto root = memo.InsertLogicalPlan(std::move(input.plan));
 	auto original = memo.GetLogicalGroupExpressions(root)[0];
@@ -4687,7 +4688,9 @@ TEST_CASE("Common aggregate rewrites resume wide projections without replaying c
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stages = 0;
-	while (status != SchedulerResult::COMPLETED && stages < 128) {
+	// Keep the three-unit run within the same total allowance as the 63-unit run.
+	const idx_t max_stages = slice == 3 ? 63 * 128 / slice : 128;
+	while (status != SchedulerResult::COMPLETED && stages < max_stages) {
 		const auto before = budget.GetConsumedWork();
 		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		status = search.Explore(root);
@@ -4699,6 +4702,13 @@ TEST_CASE("Common aggregate rewrites resume wide projections without replaying c
 	}
 	REQUIRE(status == SchedulerResult::COMPLETED);
 	REQUIRE(stages > 1);
+	Memo serial_memo;
+	auto serial_root = serial_memo.InsertLogicalPlan(std::move(baseline));
+	SearchBudget serial_budget(*con.context, 20000);
+	NativeRuleSearch serial(optimizer, serial_memo, serial_budget, registry, policy);
+	REQUIRE(serial.Explore(serial_root) == SchedulerResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == serial.GetCandidateRecords().size());
+	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == serial_budget.GetConsumedWork(SearchWork::GENERATE));
 
 	REQUIRE_FALSE(search.GetCandidateRecords().empty());
 	REQUIRE(memo.GetLogicalGroupExpressions(root).front() == original);
@@ -6124,7 +6134,7 @@ TEST_CASE("Aggregate pruning remaps a reversed HAVING layout across every checkp
 
 TEST_CASE("Unused aggregate pruning resumes through wide projections and HAVING",
           "[cbo][cbo_native_rules][cbo_unused_resume]") {
-	const idx_t slice = GENERATE(63, 64, 65);
+	const idx_t slice = GENERATE(3, 63, 64, 65);
 	const bool nested = GENERATE(false, true);
 	CAPTURE(slice, nested);
 	DuckDB db(nullptr);
@@ -6144,6 +6154,7 @@ TEST_CASE("Unused aggregate pruning resumes through wide projections and HAVING"
 	REQUIRE(CommonAggregateCalls(*input.plan, "sum") == 129);
 	Optimizer optimizer(*input.binder, *con.context);
 	Memo memo;
+	auto baseline = input.plan->Copy(*con.context);
 
 	auto root = memo.InsertLogicalPlan(std::move(input.plan));
 	auto original = memo.GetLogicalGroupExpressions(root)[0];
@@ -6158,7 +6169,15 @@ TEST_CASE("Unused aggregate pruning resumes through wide projections and HAVING"
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stages = 0;
-	while (status != SchedulerResult::COMPLETED && stages < 128) {
+	Memo serial_memo;
+	auto serial_root = serial_memo.InsertLogicalPlan(std::move(baseline));
+	SearchBudget serial_budget(*con.context, 20000);
+	NativeRuleSearch serial(optimizer, serial_memo, serial_budget, registry, policy);
+	REQUIRE(serial.Explore(serial_root) == SchedulerResult::COMPLETED);
+	// Each retry pays one scheduler dispatch before it can perform two units of work.
+	const idx_t max_stages = slice == 3 ? serial_budget.GetConsumedWork() / 2 + 128 : 128;
+	CAPTURE(max_stages, serial_budget.GetConsumedWork(SearchWork::GENERATE));
+	while (status != SchedulerResult::COMPLETED && stages < max_stages) {
 		const auto before = budget.GetConsumedWork();
 		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		status = search.Explore(root);
@@ -6168,8 +6187,12 @@ TEST_CASE("Unused aggregate pruning resumes through wide projections and HAVING"
 			REQUIRE(memo.GetVersion() == version);
 		}
 	}
+	CAPTURE(stages, budget.GetConsumedWork(SearchWork::MATCH), budget.GetConsumedWork(SearchWork::GENERATE),
+	        budget.GetConsumedWork(SearchWork::INSERT), budget.GetConsumedWork(SearchWork::CONTEXT));
 	REQUIRE(status == SchedulerResult::COMPLETED);
 	REQUIRE(stages > 1);
+	REQUIRE(search.GetCandidateRecords().size() == serial.GetCandidateRecords().size());
+	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == serial_budget.GetConsumedWork(SearchWork::GENERATE));
 
 	REQUIRE_FALSE(search.GetCandidateRecords().empty());
 	REQUIRE(memo.GetLogicalGroupExpressions(root).front() == original);

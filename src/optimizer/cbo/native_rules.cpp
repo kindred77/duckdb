@@ -64,22 +64,26 @@ struct AggregateShapeProgress {
 };
 
 bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleContext &context) {
-	vector<reference<const MemoBinding>> pending {binding};
-	while (!pending.empty()) {
-		if (!context.budget.TryConsumeWork(SearchWork::MATCH)) {
-			return false;
+	// Both aggregate output patterns bind a unary chain ending in an opaque group.
+	auto check = [next = optional_ptr<const MemoBinding>(binding)](NativeRuleContext &ctx) mutable {
+		while (next) {
+			if (!ctx.budget.TryConsumeWork(SearchWork::MATCH)) {
+				return false;
+			}
+			if (next->children.size() > 1 ||
+			    (next->expression.IsValid() &&
+			     ctx.memo.GetOperatorSnapshot(next->expression).RequiresSeparateEvaluation())) {
+				return false;
+			}
+			next = next->children.empty() ? nullptr : &next->children.front();
 		}
-		auto &node = pending.back().get();
-		pending.pop_back();
-		if (node.expression.IsValid() &&
-		    context.memo.GetOperatorSnapshot(node.expression).RequiresSeparateEvaluation()) {
-			return false;
-		}
-		for (auto &child : node.children) {
-			pending.push_back(child);
-		}
+		return true;
+	};
+	const bool legal = check(context);
+	if (context.resume_legal && (legal || context.budget.IsExhausted())) {
+		*context.resume_legal = std::move(check);
 	}
-	return true;
+	return legal;
 }
 
 struct AggregateProofProgress {
