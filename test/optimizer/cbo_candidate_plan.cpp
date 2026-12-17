@@ -10,9 +10,11 @@
 using namespace duckdb;
 
 namespace {
-unique_ptr<LogicalOperator> CandidateConstant(idx_t table) {
+unique_ptr<LogicalOperator> CandidateConstant(idx_t table, idx_t width = 1) {
 	vector<unique_ptr<Expression>> expressions;
-	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	for (idx_t i = 0; i < width; i++) {
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	}
 	auto node = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
 	node->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	node->ResolveOperatorTypes();
@@ -54,8 +56,75 @@ TEST_CASE("CBO multi-node candidate submission retains originals and deduplicate
 	REQUIRE_FALSE(sink.GetCandidateRecords()[1].invalidates_all);
 }
 
-TEST_CASE("CBO multi-node submission rolls back all prefixes on quota or invalid mapping",
-          "[cbo][cbo_candidate_plan]") {
+TEST_CASE("CBO publishes wide explicit and implicit output mappings intact",
+          "[cbo][cbo_candidate_plan][cbo_plan_admission]") {
+	const bool plan = GENERATE(false, true);
+	const bool implicit = GENERATE(false, true);
+	CAPTURE(plan, implicit);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	constexpr idx_t width = 257;
+	auto target = memo.InsertLogicalPlan(CandidateConstant(1, width));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto child = memo.GetChildGroups(source)[0];
+	SearchBudget budget(*con.context, 1);
+	NativeCandidateSink sink(memo, budget);
+	vector<idx_t> expected;
+	for (idx_t i = 0; i < width; i++) {
+		expected.push_back(implicit ? i : width - 1 - i);
+	}
+	auto mapping = implicit ? vector<idx_t>() : expected;
+	auto snapshot = NativeOperatorSnapshot::CaptureOperator(CandidateConstant(2, width)).snapshot;
+	if (plan) {
+		NativeCandidatePlan candidate;
+		candidate.AddExpression(std::move(snapshot), {NativeCandidateInput::ExistingGroup(child)});
+		REQUIRE(sink.InsertPlanCandidate(RuleId(0), source, target, std::move(candidate), std::move(mapping)));
+	} else {
+		REQUIRE(sink.InsertCandidate(RuleId(0), source, target, std::move(snapshot), {child}, std::move(mapping)));
+	}
+	REQUIRE(sink.GetCandidateRecords().size() == 1);
+	CHECK(sink.GetCandidateRecords().front().output_mapping == expected);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 1);
+}
+
+TEST_CASE("CBO admits a whole plan before entering the Memo transaction",
+          "[cbo][cbo_candidate_plan][cbo_plan_admission]") {
+	const bool expired = GENERATE(false, true);
+	CAPTURE(expired);
+	DuckDB db(nullptr);
+	Connection con(db);
+	MemoProfile profile;
+	Memo memo(1000, 100000, profile);
+	auto target = memo.InsertLogicalPlan(CandidateConstant(1));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto child = memo.GetChildGroups(source)[0];
+	auto epoch = memo.GetLogicalPropertiesEpoch();
+	auto &transactions = profile.counters[static_cast<idx_t>(MemoProfileKind::INSERT_PLAN)].calls;
+	auto &hashes = profile.counters[static_cast<idx_t>(MemoProfileKind::HASH)].calls;
+	auto before = hashes;
+	SearchBudget budget(*con.context, 3);
+	NativeCandidateSink sink(memo, budget);
+	{
+		SearchBudget::WorkScope stage(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH,
+		                              expired ? optional<idx_t>(0) : nullopt);
+		REQUIRE_FALSE(sink.InsertPlanCandidate(RuleId(0), source, target, FilteredCandidate(child)));
+		CHECK(stage.IsSearchStopped());
+		CHECK(stage.IsTimedOut() == expired);
+		CHECK(budget.GetConsumedWork(SearchWork::INSERT) == (expired ? 0 : 1));
+		CHECK(transactions == 0);
+		CHECK(hashes == before);
+		CHECK(memo.GetLogicalPropertiesEpoch() == epoch);
+		CHECK(sink.GetCandidateRecords().empty());
+	}
+	REQUIRE(sink.InsertPlanCandidate(RuleId(0), source, target, FilteredCandidate(child)));
+	CHECK(transactions == 1);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == (expired ? 2 : 3));
+	REQUIRE(sink.GetCandidateRecords().size() == 1);
+	CHECK(sink.GetCandidateRecords().front().output_mapping == vector<idx_t> {0});
+}
+
+TEST_CASE("CBO multi-node submission preserves the Memo on quota or invalid mapping", "[cbo][cbo_candidate_plan]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	Memo memo;
@@ -65,7 +134,7 @@ TEST_CASE("CBO multi-node submission rolls back all prefixes on quota or invalid
 	auto groups = memo.GetGroupCount();
 	auto expressions = memo.GetExpressionCount();
 	auto version = memo.GetVersion();
-	SECTION("quota expires after the first new node") {
+	SECTION("quota only covers the first node") {
 		SearchBudget budget(*con.context, 1);
 		NativeCandidateSink sink(memo, budget);
 		REQUIRE_FALSE(sink.InsertPlanCandidate(RuleId(0), source, target, FilteredCandidate(child)));

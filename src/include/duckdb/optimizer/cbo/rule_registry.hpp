@@ -285,7 +285,7 @@ private:
 		GroupId target;
 		NativeRuleResult publication_result = NativeRuleResult::COMPLETED;
 		idx_t next_candidate = 0;
-		idx_t insert_work = 0;
+		NativeCandidateSink::PublicationProgress publication;
 		idx_t generation_work = 0;
 		optional<idx_t> remaining_rule_work;
 		idx_t finished_bindings = 0;
@@ -325,7 +325,7 @@ private:
 	                           optional<ApplicationCheck> checked = nullopt,
 	                           optional_ptr<unique_ptr<ApplicationProgress>> continuation = nullptr);
 	bool IsCurrentApplication(const ApplicationProgress &progress) const;
-	bool PublishCandidates(ApplicationProgress &progress, bool resumable);
+	bool PublishCandidates(ApplicationProgress &progress);
 	NativeRuleResult PublishApplication(unique_ptr<ApplicationProgress> progress,
 	                                    unique_ptr<ApplicationProgress> &continuation);
 	optional<NativeRuleResult> ResumePublication(unique_ptr<ApplicationProgress> &continuation);

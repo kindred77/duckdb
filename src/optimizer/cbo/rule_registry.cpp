@@ -1009,7 +1009,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		saved->publication_result = stop;
 		return PublishApplication(std::move(saved), *continuation);
 	}
-	if (!PublishCandidates(progress, false)) {
+	if (!PublishCandidates(progress)) {
 		return NativeRuleResult::BUDGET_EXHAUSTED;
 	}
 	if (complete_application && stop == NativeRuleResult::COMPLETED) {
@@ -1024,24 +1024,23 @@ bool NativeRuleSearch::IsCurrentApplication(const ApplicationProgress &progress)
 	       progress.scope == application_scope && !budget.HasThrowingWorkLimit();
 }
 
-bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress, bool resumable) {
+bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress) {
 	PlanningCallbackProfiler<0> profile(optimizer.context, registry.GetRuleName(progress.rule).c_str(),
 	                                    "CBO publication");
-	auto insert_work = resumable ? optional_ptr<idx_t>(progress.insert_work) : nullptr;
 	for (; progress.next_candidate < progress.staged.size(); progress.next_candidate++) {
 		auto &candidate = progress.staged[progress.next_candidate];
 		if (candidate.plan) {
 			if (!sink.TryInsertPlanCandidate(progress.rule, candidate.source, progress.target,
 			                                 std::move(*candidate.plan), std::move(candidate.output_mapping),
-			                                 insert_work)) {
+			                                 progress.publication)) {
 				return false;
 			}
 		} else if (!sink.TryInsertCandidate(progress.rule, candidate.source, progress.target,
 		                                    std::move(candidate.snapshot), std::move(candidate.children),
-		                                    std::move(candidate.output_mapping))) {
+		                                    std::move(candidate.output_mapping), progress.publication)) {
 			return false;
 		}
-		progress.insert_work = 0;
+		progress.publication = {};
 	}
 	if (!progress.completed_bindings.empty()) {
 		// A suspended normalization borrows iterators from this set.
@@ -1055,7 +1054,7 @@ bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress, bool res
 
 NativeRuleResult NativeRuleSearch::PublishApplication(unique_ptr<ApplicationProgress> progress,
                                                       unique_ptr<ApplicationProgress> &continuation) {
-	if (PublishCandidates(*progress, true)) {
+	if (PublishCandidates(*progress)) {
 		return progress->publication_result;
 	}
 	// Earlier candidates from this same application may have changed the Memo.

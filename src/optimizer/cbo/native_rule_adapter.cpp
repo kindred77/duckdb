@@ -619,24 +619,44 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpr
 	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
-static NativeCandidateRecord PrepareCandidateRecord(vector<NativeCandidateRecord> &records, RuleId rule,
-                                                    GroupExpressionId source, GroupId target, idx_t width,
-                                                    vector<idx_t> &output_mapping) {
-	if (output_mapping.empty()) {
-		output_mapping.reserve(width);
-		for (idx_t i = 0; i < width; i++) {
-			output_mapping.push_back(i);
+bool NativeCandidateSink::PrepareRecord(PublicationProgress &progress, idx_t nodes, idx_t width,
+                                        vector<idx_t> &output_mapping) {
+	while (progress.paid < nodes) {
+		if (!budget.TryConsumeWork(SearchWork::INSERT)) {
+			return false;
 		}
+		progress.paid++;
+	}
+	if (output_mapping.empty()) {
+		progress.identity = true;
+		output_mapping.reserve(width);
+	}
+	const auto count = progress.identity ? width : output_mapping.size();
+	progress.mapping.reserve(count);
+	while (progress.mapping.size() < count) {
+		const auto slot = progress.mapping.size();
+		if (slot % 64 == 0 && budget.DeadlineReached()) {
+			return false;
+		}
+		if (progress.identity) {
+			output_mapping.push_back(slot);
+		}
+		progress.mapping.push_back(output_mapping[slot]);
 	}
 	// Reserve before changing the Memo so recording a successful insertion cannot reallocate.
 	if (records.size() == records.capacity()) {
 		records.reserve(NextPowerOfTwo(records.size() + 1));
 	}
+	return !budget.DeadlineReached();
+}
+
+static NativeCandidateRecord MakeCandidateRecord(RuleId rule, GroupExpressionId source, GroupId target,
+                                                 vector<idx_t> mapping) {
 	NativeCandidateRecord record {};
 	record.rule = rule;
 	record.source = source;
 	record.target = target;
-	record.output_mapping = output_mapping;
+	record.output_mapping = std::move(mapping);
 	return record;
 }
 
@@ -646,14 +666,16 @@ NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) :
 optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                              unique_ptr<NativeOperatorSnapshot> snapshot,
                                                              vector<GroupId> children, vector<idx_t> output_mapping) {
-	return TryInsertCandidate(rule, source, target, std::move(snapshot), std::move(children),
-	                          std::move(output_mapping));
+	PublicationProgress progress;
+	return TryInsertCandidate(rule, source, target, std::move(snapshot), std::move(children), std::move(output_mapping),
+	                          progress);
 }
 
 optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                                 unique_ptr<NativeOperatorSnapshot> &&snapshot,
                                                                 vector<GroupId> &&children,
-                                                                vector<idx_t> &&output_mapping) {
+                                                                vector<idx_t> &&output_mapping,
+                                                                PublicationProgress &progress) {
 	budget.CheckInterrupt();
 	if (!rule.IsValid() || !snapshot) {
 		throw InternalException("Native candidate requires a rule and snapshot");
@@ -661,11 +683,10 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, Gro
 	if (memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
 		throw InternalException("Candidate source does not belong to target group");
 	}
-	if (!budget.TryConsumeWork(SearchWork::INSERT)) {
+	if (!PrepareRecord(progress, 1, snapshot->GetOutputBindings().size(), output_mapping)) {
 		return nullopt;
 	}
-	auto record =
-	    PrepareCandidateRecord(records, rule, source, target, snapshot->GetOutputBindings().size(), output_mapping);
+	auto record = MakeCandidateRecord(rule, source, target, std::move(progress.mapping));
 	auto previous_version = memo.GetVersion();
 	auto insertion =
 	    memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children), std::move(output_mapping),
@@ -680,34 +701,26 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, Gro
 optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
                                                                  NativeCandidatePlan candidate,
                                                                  vector<idx_t> output_mapping) {
-	return TryInsertPlanCandidate(rule, source, target, std::move(candidate), std::move(output_mapping), nullptr);
+	PublicationProgress progress;
+	return TryInsertPlanCandidate(rule, source, target, std::move(candidate), std::move(output_mapping), progress);
 }
 
 optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule, GroupExpressionId source,
                                                                     GroupId target, NativeCandidatePlan &&candidate,
                                                                     vector<idx_t> &&output_mapping,
-                                                                    optional_ptr<idx_t> insert_work) {
+                                                                    PublicationProgress &progress) {
 	budget.CheckInterrupt();
 	if (!rule.IsValid() || memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
 		throw InternalException("Native plan candidate requires a rule and source in the target group");
 	}
 	auto &root_bindings = candidate.GetRootOutputBindings();
-	std::function<bool()> permit_insert;
-	if (insert_work) {
-		for (; *insert_work < candidate.GetExpressionCount(); ++*insert_work) {
-			if (!budget.TryConsumeWork(SearchWork::INSERT)) {
-				return nullopt;
-			}
-		}
-	} else {
-		permit_insert = [&]() {
-			return budget.TryConsumeWork(SearchWork::INSERT);
-		};
+	if (!PrepareRecord(progress, candidate.GetExpressionCount(), root_bindings.size(), output_mapping)) {
+		return nullopt;
 	}
-	auto record = PrepareCandidateRecord(records, rule, source, target, root_bindings.size(), output_mapping);
+	auto record = MakeCandidateRecord(rule, source, target, std::move(progress.mapping));
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentPlan(
-	    target, std::move(candidate), std::move(output_mapping), permit_insert, [&]() { budget.CheckInterrupt(); },
+	    target, std::move(candidate), std::move(output_mapping), {}, [&]() { budget.CheckInterrupt(); },
 	    ExpressionOrigin {rule, source, false});
 	if (!insertion) {
 		return nullopt;

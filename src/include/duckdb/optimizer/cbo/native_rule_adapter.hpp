@@ -122,13 +122,20 @@ public:
 
 private:
 	friend class NativeRuleSearch;
+	//! One staged candidate owns both the paid nodes and the output prefix until publication.
+	struct PublicationProgress {
+		idx_t paid = 0;
+		bool identity = false;
+		vector<idx_t> mapping;
+	};
+	bool PrepareRecord(PublicationProgress &progress, idx_t nodes, idx_t width, vector<idx_t> &output_mapping);
 	optional<MemoInsertion> TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
 	                                           unique_ptr<NativeOperatorSnapshot> &&snapshot,
-	                                           vector<GroupId> &&children, vector<idx_t> &&output_mapping);
-	//! With a work counter, admit the entire transaction before moving its candidate into the Memo.
+	                                           vector<GroupId> &&children, vector<idx_t> &&output_mapping,
+	                                           PublicationProgress &progress);
 	optional<MemoInsertion> TryInsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
 	                                               NativeCandidatePlan &&candidate, vector<idx_t> &&output_mapping,
-	                                               optional_ptr<idx_t> insert_work);
+	                                               PublicationProgress &progress);
 	Memo &memo;
 	SearchBudget &budget;
 	vector<NativeCandidateRecord> records;
