@@ -1998,6 +1998,15 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 										    mark_value(slot);
 									    }
 								    }
+							    } else if (!direct_slots && end - index == count) {
+								    // Distinct Delta ordinals fill the interval, so every selected row has a known
+								    // rank.
+								    positions.reserve(selected_order.size());
+								    for (const auto &probe : selected_order) {
+									    positions.push_back({index + (probe.first - first), probe.second});
+									    mark_value(probe.second);
+								    }
+								    index = end;
 							    } else if (direct_slots && index < end) {
 								    positions.reserve(end - index);
 							    }
