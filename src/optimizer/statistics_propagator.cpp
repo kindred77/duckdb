@@ -63,7 +63,10 @@ StatisticsPropagator::PropagateExpressionStatistics(unique_ptr<Expression> &expr
 void StatisticsPropagator::PropagateOperatorExpressions(
     LogicalOperator &node, const vector<ColumnBinding> &bindings, const vector<LogicalType> &types,
     column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics, unique_ptr<NodeStatistics> child_statistics,
-    optional_ptr<vector<bool>> group_key_nullable) {
+    optional_ptr<vector<bool>> group_key_nullable, optional_ptr<OperatorProgress> cursor) {
+	if (cursor && cursor->owner) {
+		throw InvalidInputException("Resumable local statistics require fresh progress");
+	}
 	if (node.type != LogicalOperatorType::LOGICAL_WINDOW &&
 	    node.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		throw NotImplementedException("Local function statistics require an aggregate or Window node");
@@ -89,14 +92,45 @@ void StatisticsPropagator::PropagateOperatorExpressions(
 	}
 	statistics_map = std::move(column_statistics);
 	node_stats = std::move(child_statistics);
+	if (!cursor) {
+		PropagateLocalExpressions(node, group_key_nullable, nullptr);
+		return;
+	}
+	cursor->owner = *this;
+	cursor->node = node;
+	cursor->nullable = group_key_nullable;
+	ResumeOperatorExpressions(*cursor);
+}
+
+void StatisticsPropagator::ResumeOperatorExpressions(OperatorProgress &cursor) {
+	if (cursor.owner.get() != this || !cursor.node) {
+		throw InvalidInputException("Invalid local statistics continuation");
+	}
+	progress = cursor.expression;
+	expression_depth = 0;
+	try {
+		PropagateLocalExpressions(*cursor.node, cursor.nullable, cursor);
+		cursor.node = nullptr;
+	} catch (...) {
+		progress = nullptr;
+		expression_depth = 0;
+		throw;
+	}
+	progress = nullptr;
+}
+
+void StatisticsPropagator::PropagateLocalExpressions(LogicalOperator &node,
+                                                     optional_ptr<vector<bool>> group_key_nullable,
+                                                     optional_ptr<OperatorProgress> cursor) {
 	if (node.type == LogicalOperatorType::LOGICAL_WINDOW) {
-		PropagateWindowExpressions(node.Cast<LogicalWindow>());
-	} else {
-		PropagateAggregateGroups(node.Cast<LogicalAggregate>(), group_key_nullable);
-		for (auto &expression : node.expressions) {
-			context.InterruptCheck();
-			PropagateExpression(expression);
-		}
+		PropagateWindowExpressions(node.Cast<LogicalWindow>(), cursor);
+		return;
+	}
+	PropagateAggregateGroups(node.Cast<LogicalAggregate>(), group_key_nullable, cursor ? &cursor->group : nullptr);
+	idx_t first = 0;
+	for (auto &i = cursor ? cursor->output : first; i < node.expressions.size(); i++) {
+		context.InterruptCheck();
+		PropagateExpression(node.expressions[i]);
 	}
 }
 

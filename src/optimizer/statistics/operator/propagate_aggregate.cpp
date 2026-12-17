@@ -550,7 +550,8 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 }
 
 void StatisticsPropagator::PropagateAggregateGroups(LogicalAggregate &aggr,
-                                                    optional_ptr<vector<bool>> group_key_nullable) {
+                                                    optional_ptr<vector<bool>> group_key_nullable,
+                                                    optional_ptr<idx_t> next_group) {
 	// handle the groups: simply propagate statistics and assign the stats to the group binding
 	aggr.group_stats.resize(aggr.groups.size());
 	if (group_key_nullable) {
@@ -558,7 +559,8 @@ void StatisticsPropagator::PropagateAggregateGroups(LogicalAggregate &aggr,
 	}
 	// with multiple grouping sets a key appearing in several sets is emitted once per set
 	const bool group_rows_can_repeat = aggr.grouping_sets.size() > 1;
-	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
+	idx_t first = 0;
+	for (auto &group_idx = next_group ? *next_group : first; group_idx < aggr.groups.size(); group_idx++) {
 		auto stats = PropagateExpression(aggr.groups[group_idx]);
 		if (group_key_nullable) {
 			(*group_key_nullable)[group_idx] = !stats || stats->CanHaveNull();

@@ -3832,6 +3832,111 @@ TEST_CASE("CBO source-partitioned Window prices the native sort key on each inpu
 	}
 }
 
+TEST_CASE("Local function statistics resume each expression without replaying callbacks",
+          "[cbo][cbo_metadata_resume]") {
+	const bool window = GENERATE(false, true);
+	CAPTURE(window);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE meta_resume(i INTEGER,j INTEGER); INSERT INTO meta_resume VALUES(1,2),(2,3),(3,4)"));
+	auto metadata = make_shared_ptr<NativeWindowMetadataRows>();
+	con.context->GetContext().GetRegisteredState().Insert("cbo-window-rows", metadata);
+	con.BeginTransaction();
+	const string over = " OVER (PARTITION BY i ORDER BY j,i ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING)";
+	const string sql = window ? "SELECT sum(i+j)" + over + ",sum(j+2)" + over + " FROM meta_resume"
+	                          : "SELECT sum(i+j) FILTER (WHERE j>1),sum(j+2) FROM meta_resume GROUP BY i,j";
+	auto run = [&](idx_t allowance) {
+		metadata->rows.clear();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto root = std::move(planner.plan);
+		const auto type =
+		    window ? LogicalOperatorType::LOGICAL_WINDOW : LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+		while (root->type != type) {
+			REQUIRE(root->children.size() == 1);
+			auto child = std::move(root->children[0]);
+			root = std::move(child);
+		}
+		REQUIRE(root->expressions.size() == 2);
+		for (auto &expr : root->expressions) {
+			if (window) {
+				expr->Cast<BoundWindowExpression>().AggregateFunctionMutable()->SetStatisticsCallback(
+				    NativeWindowMetadataRows::Statistics);
+			} else {
+				expr->Cast<BoundAggregateExpression>().FunctionMutable().SetStatisticsCallback(
+				    NativeWindowMetadataRows::Statistics);
+			}
+		}
+		root->ResolveOperatorTypes();
+		auto bindings = root->children[0]->GetColumnBindings();
+		auto types = root->children[0]->types;
+		REQUIRE_FALSE(bindings.empty());
+		REQUIRE(bindings.size() == types.size());
+		column_binding_map_t<unique_ptr<BaseStatistics>> supplied;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			auto stats = make_uniq<BaseStatistics>(BaseStatistics::CreateUnknown(types[i]));
+			stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+			supplied.emplace(bindings[i], std::move(stats));
+		}
+		root->children.clear();
+		idx_t visits = 0;
+		idx_t left = 0;
+		StatisticsPropagator propagator(*con.context, [&]() {
+			if (!left) {
+				throw InterruptException();
+			}
+			left--;
+			visits++;
+		});
+		StatisticsPropagator::OperatorProgress cursor;
+		vector<bool> nullable;
+		bool complete = false;
+		for (idx_t step = 0; step < 128; step++) {
+			left = allowance;
+			try {
+				if (!step) {
+					propagator.PropagateOperatorExpressions(*root, bindings, types, std::move(supplied),
+					                                        make_uniq<NodeStatistics>(3), &nullable, cursor);
+				} else {
+					propagator.ResumeOperatorExpressions(cursor);
+				}
+				complete = true;
+				break;
+			} catch (const InterruptException &) {
+				REQUIRE(left == 0);
+				StatisticsPropagator other(*con.context);
+				REQUIRE_THROWS_WITH(other.ResumeOperatorExpressions(cursor), Catch::Contains("continuation"));
+			}
+		}
+		REQUIRE(complete);
+		REQUIRE_THROWS_WITH(propagator.ResumeOperatorExpressions(cursor), Catch::Contains("continuation"));
+		CHECK(metadata->rows == vector<idx_t> {3, 3});
+		if (window) {
+			for (auto &expr : root->expressions) {
+				auto &bound = expr->Cast<BoundWindowExpression>();
+				REQUIRE(bound.PartitionsStats().size() == 1);
+				REQUIRE(bound.PartitionsStats()[0]);
+				REQUIRE(bound.ExprStats().size() == 2);
+				for (auto &order : bound.OrderBy()) {
+					CHECK(order.stats);
+				}
+			}
+		} else {
+			REQUIRE(nullable.size() == 2);
+			CHECK_FALSE(nullable[0]);
+			CHECK_FALSE(nullable[1]);
+		}
+		return visits;
+	};
+	const auto serial = run(10000);
+	CHECK(run(1) == serial);
+	CHECK(run(3) == serial);
+	con.Rollback();
+}
+
 TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and writes back function changes",
           "[cbo][cbo_aggregate_metadata_local]") {
 	const auto standalone = GENERATE(false, true);
@@ -7794,6 +7899,27 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 				}
 			}
 			CHECK(provider.GetParameters(*finalized).estimated_cardinality == 2);
+			if (blocking && enabled) {
+				metadata->rows.clear();
+				const auto start = control_budget.GetConsumedWork();
+				auto serial = candidate->finalize(owner, control_budget, false);
+				REQUIRE(serial);
+				const auto total = control_budget.GetConsumedWork() - start;
+				REQUIRE(metadata->rows == vector<idx_t> {2});
+				metadata->rows.clear();
+				const auto before = control_budget.GetConsumedWork();
+				for (idx_t i = 0; i < total && metadata->rows.empty(); i++) {
+					SearchBudget::WorkScope scope(control_budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					REQUIRE_FALSE(candidate->finalize(owner, control_budget, false));
+					REQUIRE(scope.IsSearchStopped());
+				}
+				REQUIRE(metadata->rows == vector<idx_t> {2});
+				auto resumed = candidate->finalize(owner, control_budget, false);
+				REQUIRE(resumed);
+				check_rows(resumed->cost);
+				CHECK(metadata->rows == vector<idx_t> {2});
+				CHECK(control_budget.GetConsumedWork() - before == total);
+			}
 			for (idx_t missing = 0; missing < 4; missing++) {
 				owner = *plan;
 				child = make_shared_ptr<CostContext>(*plan->children[0]);

@@ -17,44 +17,46 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 	return std::move(node_stats);
 }
 
-void StatisticsPropagator::PropagateWindowExpressions(LogicalWindow &window) {
-	// then propagate to each of the order expressions
-	for (auto &window_expr : window.expressions) {
+void StatisticsPropagator::PropagateWindowExpressions(LogicalWindow &window, optional_ptr<OperatorProgress> cursor) {
+	idx_t first = 0;
+	for (auto &i = cursor ? cursor->output : first; i < window.expressions.size(); i++) {
 		context.InterruptCheck();
-		auto &over_expr = window_expr->Cast<BoundWindowExpression>();
-		// statistics can be propagated more than once: replace the statistics of an earlier run
-		over_expr.PartitionsStatsMutable().clear();
-		over_expr.ExprStatsMutable().clear();
-		for (auto &expr : over_expr.PartitionsMutable()) {
-			over_expr.PartitionsStatsMutable().push_back(PropagateExpression(expr));
+		auto &over_expr = window.expressions[i]->Cast<BoundWindowExpression>();
+		auto &partitions = over_expr.PartitionsStatsMutable();
+		auto &bounds = over_expr.ExprStatsMutable();
+		if (!cursor || !cursor->window_started) {
+			partitions.clear();
+			bounds.clear();
+			if (cursor) {
+				cursor->window_started = true;
+			}
 		}
-		for (auto &bound_order : over_expr.OrderByMutable()) {
+		while (partitions.size() < over_expr.Partitions().size()) {
+			partitions.push_back(PropagateExpression(over_expr.PartitionsMutable()[partitions.size()]));
+		}
+		idx_t order = 0;
+		for (auto &j = cursor ? cursor->order : order; j < over_expr.OrderBy().size(); j++) {
+			auto &bound_order = over_expr.OrderByMutable()[j];
 			bound_order.stats = PropagateExpression(bound_order.expression);
 		}
-
-		if (over_expr.StartExpr()) {
-			over_expr.ExprStatsMutable().push_back(PropagateExpression(over_expr.StartExprMutable()));
-		} else {
-			over_expr.ExprStatsMutable().push_back(nullptr);
+		if (bounds.empty()) {
+			bounds.push_back(over_expr.StartExpr() ? PropagateExpression(over_expr.StartExprMutable()) : nullptr);
 		}
-
-		if (over_expr.EndExpr()) {
-			over_expr.ExprStatsMutable().push_back(PropagateExpression(over_expr.EndExprMutable()));
-		} else {
-			over_expr.ExprStatsMutable().push_back(nullptr);
+		if (bounds.size() == 1) {
+			bounds.push_back(over_expr.EndExpr() ? PropagateExpression(over_expr.EndExprMutable()) : nullptr);
 		}
-
-		for (auto &bound_order : over_expr.ArgOrdersMutable()) {
+		idx_t argument_order = 0;
+		for (auto &j = cursor ? cursor->argument_order : argument_order; j < over_expr.ArgOrders().size(); j++) {
+			auto &bound_order = over_expr.ArgOrdersMutable()[j];
 			bound_order.stats = PropagateExpression(bound_order.expression);
 		}
-
-		// Aggregate window functions need their statistics callback invoked so that
-		// stats-dependent aggregates such as bitstring_agg receive their required statistics.
 		if (over_expr.AggregateFunction()) {
 			auto &agg_children = over_expr.GetChildrenMutable();
-			vector<BaseStatistics> child_stats;
+			vector<BaseStatistics> local;
+			auto &child_stats = cursor ? cursor->arguments : local;
 			child_stats.reserve(agg_children.size());
-			for (auto &child : agg_children) {
+			while (child_stats.size() < agg_children.size()) {
+				auto &child = agg_children[child_stats.size()];
 				auto stat = PropagateExpression(child);
 				if (!stat) {
 					child_stats.push_back(BaseStatistics::CreateUnknown(child->GetReturnType()));
@@ -77,6 +79,12 @@ void StatisticsPropagator::PropagateWindowExpressions(LogicalWindow &window) {
 				aggregate = synthetic.Function();
 				removed_expressions |= agg_children.size() < child_count;
 			}
+		}
+		if (cursor) {
+			cursor->window_started = false;
+			cursor->order = 0;
+			cursor->argument_order = 0;
+			cursor->arguments.clear();
 		}
 	}
 }

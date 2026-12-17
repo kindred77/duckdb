@@ -1712,37 +1712,66 @@ struct NativePhysicalCandidateProvider::State {
 		return normalized;
 	}
 
+	struct FunctionMetadataProgress {
+		idx_t implementation = 0;
+		StatisticsVersion statistics {};
+		unique_ptr<LogicalOperator> node;
+		Memo::SlotMappingProgress mapping;
+		vector<ColumnBinding> bindings;
+		vector<LogicalType> types;
+		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+		unique_ptr<StatisticsPropagator> propagator;
+		unique_ptr<StatisticsPropagator::OperatorProgress> progress;
+		bool propagated = false;
+		bool checked = false;
+		idx_t output = 0;
+	};
+
 	unique_ptr<LogicalOperator> PrepareFunctionMetadata(GroupExpressionId expression, NativeCandidateWork &work,
 	                                                    optional_ptr<const CostContext> selected_input,
-	                                                    optional<FunctionInputColumns> &child_columns) {
-		work.Step();
-		const auto implementation_version = GetVersion();
-		const auto statistics_version = statistics.GetVersion();
+	                                                    optional<FunctionInputColumns> &child_columns,
+	                                                    optional_ptr<FunctionMetadataProgress> resume = nullptr) {
+		FunctionMetadataProgress scratch;
+		auto &cursor = resume ? *resume : scratch;
+		auto &node = cursor.node;
+		if (!node) {
+			work.Step();
+			cursor.implementation = GetVersion();
+			cursor.statistics = statistics.GetVersion();
+		} else {
+			work.budget.CheckInterrupt();
+			if (cursor.implementation != GetVersion() || !(cursor.statistics == statistics.GetVersion())) {
+				throw InternalException("Stale native function metadata");
+			}
+		}
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &children = memo.GetChildGroups(expression);
 		if (children.size() != 1 || snapshot.GetChildOutputBindings().size() != 1) {
 			throw InternalException("Native function metadata requires one child layout");
 		}
-		auto node = snapshot.CopyOperatorWithoutChildren();
+		if (!node) {
+			node = snapshot.CopyOperatorWithoutChildren();
+		}
 		if (!statistics_enabled) {
-			return node;
+			return std::move(node);
 		}
 		const auto &input_bindings = snapshot.GetChildOutputBindings()[0];
 		if (!child_columns) {
-			child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+			child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input, cursor.mapping));
 		}
 		const auto &input = *child_columns;
 		if (input.GetColumnCount() != input_bindings.size()) {
 			throw InternalException("Native function metadata has a different input column count");
 		}
 		auto dependencies = snapshot.GetChildStatisticsColumns([&]() { work.Step(); });
-		vector<ColumnBinding> bindings;
-		vector<LogicalType> types;
-		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+		auto &bindings = cursor.bindings;
+		auto &types = cursor.types;
+		auto &columns = cursor.columns;
 		const auto &read_slots = dependencies->local[0];
 		bindings.reserve(read_slots.size());
 		types.reserve(read_slots.size());
-		for (const auto &dependency : read_slots) {
+		while (bindings.size() < read_slots.size()) {
+			const auto &dependency = read_slots[bindings.size()];
 			work.Step();
 			const auto &column = input.GetColumn(dependency.slot);
 			if (!dependency.type.EqualsIncludingCollation(column.type)) {
@@ -1755,26 +1784,46 @@ struct NativePhysicalCandidateProvider::State {
 				columns.emplace(binding, column.statistics->ToUnique());
 			}
 		}
-		auto rows =
-		    input.rows.IsValid() ? make_uniq<NodeStatistics>(input.rows.GetIndex()) : make_uniq<NodeStatistics>();
-		StatisticsPropagator propagator(context, [&]() { work.Step(); });
-		propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns), std::move(rows));
-		work.Step();
-		if (GetVersion() != implementation_version || !(statistics.GetVersion() == statistics_version)) {
-			throw InternalException("Stale native aggregate function metadata");
+		if (!cursor.propagated) {
+			if (cursor.propagator) {
+				cursor.propagator->ResumeOperatorExpressions(*cursor.progress);
+			} else {
+				auto rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.rows.GetIndex())
+				                                 : make_uniq<NodeStatistics>();
+				if (resume) {
+					cursor.propagator = make_uniq<StatisticsPropagator>(context, [work]() mutable { work.Step(); });
+					cursor.progress = make_uniq<StatisticsPropagator::OperatorProgress>();
+					cursor.propagator->PropagateOperatorExpressions(*node, bindings, types, std::move(columns),
+					                                                std::move(rows), nullptr, *cursor.progress);
+				} else {
+					StatisticsPropagator propagator(context, [&]() { work.Step(); });
+					propagator.PropagateOperatorExpressions(*node, bindings, types, std::move(columns),
+					                                        std::move(rows));
+				}
+			}
+			cursor.propagated = true;
+			cursor.propagator.reset();
+			cursor.progress.reset();
+		}
+		if (!cursor.checked) {
+			work.Step();
+			if (GetVersion() != cursor.implementation || !(statistics.GetVersion() == cursor.statistics)) {
+				throw InternalException("Stale native aggregate function metadata");
+			}
+			cursor.checked = true;
 		}
 		auto &original = snapshot.GetOperator();
 		if (node->expressions.size() != original.expressions.size()) {
 			throw InternalException("Native function metadata changed its output arity");
 		}
-		for (idx_t i = 0; i < node->expressions.size(); i++) {
+		for (auto &i = cursor.output; i < node->expressions.size(); i++) {
 			work.Step();
 			if (!node->expressions[i]->GetReturnType().EqualsIncludingCollation(
 			        original.expressions[i]->GetReturnType())) {
 				throw InternalException("Native function metadata changed its output type");
 			}
 		}
-		return node;
+		return std::move(node);
 	}
 
 	void PrepareSetOperationCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
@@ -2127,13 +2176,36 @@ struct NativePhysicalCandidateProvider::State {
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
 	}
 
+	struct WindowDescriptionProgress {
+		unique_ptr<FunctionMetadataProgress> metadata;
+		optional<FunctionInputColumns> columns;
+		unique_ptr<LogicalOperator> prepared;
+		optional<NativeWindowPlan> program;
+	};
+
 	NativeWindowPlan DescribeWindow(GroupExpressionId expression, optional_ptr<const CostContext> input,
-	                                NativeCandidateWork &work) {
+	                                NativeCandidateWork &work,
+	                                optional_ptr<WindowDescriptionProgress> resume = nullptr) {
+		if (resume && resume->program) {
+			work.Step();
+			return std::move(*resume->program);
+		}
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto child = memo.GetChildGroups(expression)[0];
 		auto &bindings = snapshot.GetChildOutputBindings()[0];
 		optional<FunctionInputColumns> input_columns;
-		auto node = PrepareFunctionMetadata(expression, work, input, input_columns);
+		unique_ptr<LogicalOperator> scratch;
+		auto &prepared = resume ? resume->prepared : scratch;
+		if (!prepared) {
+			if (resume && !resume->metadata) {
+				resume->metadata = make_uniq<FunctionMetadataProgress>();
+			}
+			prepared = PrepareFunctionMetadata(expression, work, input, resume ? resume->columns : input_columns,
+			                                   resume ? resume->metadata.get() : nullptr);
+			if (resume) {
+				resume->metadata.reset();
+			}
+		}
 		idx_t nodes = 0;
 		unordered_set<idx_t> active;
 		vector<column_binding_set_t> unique_sets;
@@ -2146,10 +2218,11 @@ struct NativePhysicalCandidateProvider::State {
 			unique_sets.push_back(std::move(native));
 		}
 		auto child_slots = Slots(child, memo.ResolveGroup(child), work);
+		work.Step();
+		auto node = std::move(prepared);
 		ColumnBindingResolver resolver(bindings, snapshot.GetChildOutputTypes()[0]);
 		LogicalOperatorVisitor::EnumerateExpressions(
 		    *node, [&](unique_ptr<Expression> *expr) { resolver.VisitExpression(expr); });
-		work.Step();
 		auto result = CreateNativeWindowPlan(
 		    context, node->Cast<LogicalWindow>(), unique_sets, bindings, input && input->properties.single_source,
 		    [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
@@ -2175,6 +2248,11 @@ struct NativePhysicalCandidateProvider::State {
 			    normalized = std::move(*columns);
 			    return true;
 		    });
+		if (resume) {
+			resume->program.emplace(std::move(result));
+			work.Step();
+			return std::move(*resume->program);
+		}
 		work.Step();
 		return result;
 	}
@@ -2651,6 +2729,16 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	struct WindowFinalizationProgress {
+		CostContextId id;
+		optional_ptr<SearchBudget> budget;
+		shared_ptr<const NativeStatisticsSnapshot> statistics;
+		shared_ptr<const NativeStatisticsSnapshot> baseline;
+		shared_ptr<const CostContext> input;
+		WindowDescriptionProgress description;
+		optional<NativeWindowPlan> program;
+	};
+
 	optional<SearchCandidate> Window(GroupExpressionId expression, const RequiredProperties &required,
 	                                 const SearchEnvironment &environment, NativeCandidateWork &work,
 	                                 optional_ptr<CandidateLayout> resume) {
@@ -2665,7 +2753,12 @@ struct NativePhysicalCandidateProvider::State {
 		auto &request = layout.requests[0];
 		if (required.single_source || !required.single_value_partitions.empty()) {
 			if (!layout.window_passthrough) {
-				layout.window_passthrough = DescribeWindow(expression, nullptr, work).groups.empty();
+				if (resume && !layout.window) {
+					layout.window = make_uniq<WindowDescriptionProgress>();
+				}
+				layout.window_passthrough =
+				    DescribeWindow(expression, nullptr, work, layout.window.get()).groups.empty();
+				layout.window.reset();
 			}
 			if (*layout.window_passthrough) {
 				request.single_source = required.single_source;
@@ -2699,17 +2792,41 @@ struct NativePhysicalCandidateProvider::State {
 		                                const vector<reference<const DerivedProperties>> &) {
 			return properties;
 		};
-		candidate.finalize = [this, expression, version, properties = std::move(properties),
-		                      outputs = std::move(outputs), inputs = std::move(inputs),
+		candidate.finalize = [this, expression, version, suspended = shared_ptr<WindowFinalizationProgress>(),
+		                      properties = std::move(properties), outputs = std::move(outputs),
+		                      inputs = std::move(inputs),
 		                      request = std::move(request)](const CostContext &cost_context, SearchBudget &budget,
-		                                                    bool initial) -> optional<FinalizedCandidate> {
+		                                                    bool initial) mutable -> optional<FinalizedCandidate> {
 			const auto &context_key = cost_context.key;
 			const auto &selected = cost_context.children;
 			const auto &required = context_key.required;
 			const auto &environment = context_key.environment;
 			NativeCandidateWork work {budget, initial};
+			auto saved = initial ? nullptr : std::move(suspended);
+			if (saved &&
+			    (saved.use_count() != 1 || saved->id != cost_context.id || saved->budget.get() != &budget ||
+			     saved->statistics != cost_context.statistics || saved->baseline != cost_context.baseline_statistics ||
+			     selected.size() != 1 || saved->input != selected[0])) {
+				saved.reset();
+			}
+			const bool resumable =
+			    !initial && cost_context.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
 			try {
-				work.Step();
+				if (!saved) {
+					work.Step();
+					if (resumable) {
+						saved = make_shared_ptr<WindowFinalizationProgress>();
+						saved->id = cost_context.id;
+						saved->budget = budget;
+						saved->statistics = cost_context.statistics;
+						saved->baseline = cost_context.baseline_statistics;
+						if (selected.size() == 1) {
+							saved->input = selected[0];
+						}
+					}
+				} else {
+					budget.CheckInterrupt();
+				}
 				GetVersion();
 				if (version != GetMemoVersion() || !cost_context.statistics || !cost_context.baseline_statistics ||
 				    selected.size() != 1 || !selected[0] || !selected[0]->statistics ||
@@ -2720,7 +2837,13 @@ struct NativePhysicalCandidateProvider::State {
 				    !std::isfinite(selected[0]->cost.local_rows) || selected[0]->cost.local_rows < 0) {
 					throw InternalException("Invalid selected child row estimate");
 				}
-				auto program = DescribeWindow(expression, *selected[0], work);
+				optional<NativeWindowPlan> scratch;
+				auto &description = saved ? saved->program : scratch;
+				if (!description) {
+					description.emplace(
+					    DescribeWindow(expression, *selected[0], work, saved ? &saved->description : nullptr));
+				}
+				auto &program = *description;
 				FinalizedCandidate result;
 				result.properties = properties;
 				const auto &input = selected[0]->properties;
@@ -2779,6 +2902,9 @@ struct NativePhysicalCandidateProvider::State {
 				                                 make_shared_ptr<const NativeWindowRecipe>(std::move(program)), false));
 				return result;
 			} catch (const NativeCandidateBudgetExhausted &) {
+				if (resumable) {
+					suspended = std::move(saved);
+				}
 				return nullopt;
 			}
 		};
@@ -4184,6 +4310,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<NativeTopKeyMemoryBuilder> top_key;
 		unique_ptr<OrderProgress> ordered;
 		optional<bool> window_passthrough;
+		unique_ptr<WindowDescriptionProgress> window;
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;

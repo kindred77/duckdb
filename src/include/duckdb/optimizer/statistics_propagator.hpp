@@ -69,6 +69,21 @@ public:
 		deque<Frame> frames;
 	};
 
+	//! Scoped to one propagator and its private aggregate or Window node.
+	class OperatorProgress {
+		friend class StatisticsPropagator;
+		optional_ptr<StatisticsPropagator> owner;
+		optional_ptr<LogicalOperator> node;
+		optional_ptr<vector<bool>> nullable;
+		ExpressionProgress expression;
+		idx_t group = 0;
+		idx_t output = 0;
+		bool window_started = false;
+		idx_t order = 0;
+		idx_t argument_order = 0;
+		vector<BaseStatistics> arguments;
+	};
+
 public:
 	StatisticsPropagator(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
 	                     StatisticsPropagationMode mode = StatisticsPropagationMode::FULL,
@@ -89,7 +104,10 @@ public:
 	                                  const vector<LogicalType> &types,
 	                                  column_binding_map_t<unique_ptr<BaseStatistics>> column_statistics,
 	                                  unique_ptr<NodeStatistics> child_statistics,
-	                                  optional_ptr<vector<bool>> group_key_nullable = nullptr);
+	                                  optional_ptr<vector<bool>> group_key_nullable = nullptr,
+	                                  optional_ptr<OperatorProgress> cursor = nullptr);
+	//! Continue after the expression checkpoint stopped a local pass. Input statistics remain installed.
+	void ResumeOperatorExpressions(OperatorProgress &cursor);
 
 	column_binding_map_t<unique_ptr<BaseStatistics>> GetStatisticsMap() {
 		return std::move(statistics_map);
@@ -155,8 +173,11 @@ private:
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalLimit &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalOrder &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalWindow &op, unique_ptr<LogicalOperator> &node_ptr);
-	void PropagateWindowExpressions(LogicalWindow &window);
-	void PropagateAggregateGroups(LogicalAggregate &op, optional_ptr<vector<bool>> group_key_nullable = nullptr);
+	void PropagateWindowExpressions(LogicalWindow &window, optional_ptr<OperatorProgress> cursor = nullptr);
+	void PropagateAggregateGroups(LogicalAggregate &op, optional_ptr<vector<bool>> group_key_nullable = nullptr,
+	                              optional_ptr<idx_t> next_group = nullptr);
+	void PropagateLocalExpressions(LogicalOperator &node, optional_ptr<vector<bool>> group_key_nullable,
+	                               optional_ptr<OperatorProgress> cursor);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalUnnest &op, unique_ptr<LogicalOperator> &node_ptr);
 
 	unique_ptr<NodeStatistics> PropagateChildren(LogicalOperator &node, unique_ptr<LogicalOperator> &node_ptr);
