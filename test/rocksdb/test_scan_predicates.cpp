@@ -599,6 +599,22 @@ TEST_CASE("Original synopsis scratch reuses native allocations after bounded war
 			input.SetValue(1, endpoints[1]);
 			FlatVector::SetSize(input, 2);
 			auto summary = synopsis::Build(column, 1, 1, synopsis::GROUP_PAGE, input);
+			auto dirty = summary;
+			synopsis::MarkDirty(dirty);
+			auto dirty_bytes = synopsis::Encode(column, dirty, Allocator::DefaultAllocator());
+			const auto before_dirty = counts.calls;
+			auto decoded_dirty = synopsis::Decode(column, dirty_bytes, 1, 1, synopsis::GROUP_PAGE, 2, allocator);
+			REQUIRE(decoded_dirty.coverage == synopsis::Coverage::DIRTY);
+			REQUIRE_FALSE(decoded_dirty.minimum);
+			REQUIRE_FALSE(decoded_dirty.maximum);
+			REQUIRE(counts.calls == before_dirty);
+			DataChunk cold;
+			auto cached_dirty =
+			    synopsis::Decode(column, dirty_bytes, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &cold, bytes);
+			REQUIRE(cached_dirty.coverage == synopsis::Coverage::DIRTY);
+			REQUIRE(counts.calls == before_dirty);
+			dirty_bytes.back() ^= 1;
+			REQUIRE_THROWS(synopsis::Decode(column, dirty_bytes, 1, 1, synopsis::GROUP_PAGE, 2, allocator));
 			auto encoded = synopsis::Encode(column, summary, Allocator::DefaultAllocator());
 			auto first = synopsis::Decode(column, encoded, 1, 1, synopsis::GROUP_PAGE, 2, allocator, &scratch, bytes);
 			REQUIRE(Value::NotDistinctFrom(*first.minimum, endpoints[0]));

@@ -370,6 +370,11 @@ ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint3
 	auto encoded =
 	    ReadOriginalColumnPage(bytes.substr(32, bytes.size() - 64), group, ordinal, page, count, MAX_ENCODED_BYTES);
 	Require(encoded.physical_type == StoragePhysicalType(column.type), "Invalid synopsis endpoint physical type");
+	if (!count) {
+		// ReadOriginalColumnPage already checked the empty payload and any string offset.
+		Validate(column, s);
+		return s;
+	}
 	Vector values(column.type, nullptr);
 	if (scratch) {
 		DecodeColumnPageInto(encoded, allocator, *scratch, scratch_bytes, MAX_ENCODED_BYTES);
