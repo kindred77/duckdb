@@ -2269,6 +2269,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	}
 	vector<unique_ptr<DataChunk>> batches;
 	vector<vector<ColumnScatterPosition>> output_positions;
+	idx_t output_payload = 0;
 	for (const auto &entry : pages) {
 		stop();
 		const auto &group = groups.at(entry.first.first);
@@ -2276,18 +2277,28 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		Require(page, "Lookup primary page disappeared");
 		vector<uint32_t> selected;
 		vector<ColumnScatterPosition> output;
+		selected.reserve(entry.second.size());
+		output.reserve(entry.second.size());
+		bool increasing = true;
 		for (idx_t i = 0; i < entry.second.size(); ++i) {
-			selected.push_back(entry.second[i].first);
+			const auto ordinal = entry.second[i].first;
+			if (i && ordinal <= selected.back()) {
+				increasing = false;
+			}
+			selected.push_back(ordinal);
 			output.push_back({i, entry.second[i].second});
 		}
-		auto sorted = selected;
-		std::sort(sorted.begin(), sorted.end());
-		idx_t multiplicity = 1, run = 0;
-		uint32_t previous = 0;
-		for (auto row : sorted) {
-			run = run && row == previous ? run + 1 : 1;
-			previous = row;
-			multiplicity = MaxValue(multiplicity, run);
+		idx_t multiplicity = 1;
+		if (!increasing) {
+			auto sorted = selected;
+			std::sort(sorted.begin(), sorted.end());
+			idx_t run = 0;
+			uint32_t previous = 0;
+			for (auto row : sorted) {
+				run = run && row == previous ? run + 1 : 1;
+				previous = row;
+				multiplicity = MaxValue(multiplicity, run);
+			}
 		}
 		idx_t work = 0;
 		auto bound = [&](idx_t count, idx_t width) {
@@ -2322,6 +2333,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		}
 		RequireStorageCapacity(payload <= limit / 4, "Lookup retained output exceeds workspace");
 		resident = Add(resident, Add(header, payload * 4, limit), limit);
+		output_payload = Add(output_payload, payload, limit);
 		retained.Resize(Add(retained.bytes, header, limit));
 		result.metrics.base_ranges += batch.metrics.base_ranges;
 		result.metrics.base_decoded_pages += batch.metrics.base_decoded_pages;
@@ -2337,12 +2349,6 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	}
 	stop();
 	const auto output_header = Add(65536, (result.positions.size() + 1) * columns.size() * 256, limit);
-	idx_t output_payload = 0;
-	for (const auto &batch : batches) {
-		for (const auto &column : batch->data) {
-			output_payload = Add(output_payload, ColumnPageDecodedSize(column, 0, batch->size(), idx_t(INT32_MAX)), limit);
-		}
-	}
 	RequireStorageCapacity(output_payload <= limit / 4, "Lookup gathered output exceeds workspace");
 	Add(resident, Add(output_header, output_payload * 4, limit), limit);
 	retained.Resize(Add(retained.bytes, output_header, limit));

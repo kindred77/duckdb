@@ -1,5 +1,28 @@
 # PK受控组批
 
+## PK 键分布与页内准备
+
+2026-12-17，a1623b21b63，Windows Release，原 32768 行只读表。选取非 NULL、等长 64 B 的值，每组键全命中，同键数的 count、非空数及长度和相同。集中组在一页内间隔取键，分散组轮流落到 32 个页范围。A/B 各 24 项独立诊断覆盖 Rocks RBO、Rocks CBO 和 Native CBO。全部结果通过，Rocks 读取方式、批数、拆分、页数、字节及复制量一致。
+
+| 键数 | RBO 集中解码页 / B | RBO 分散解码页 / B | CBO 集中 / 分散解码页 | CBO 读取方式 |
+| --- | --- | --- | --- | --- |
+| 8 | 2 / 73156 | 16 / 585312 | 2 / 16 | PK |
+| 16 | 2 / 73156 | 32 / 1170688 | 2 / 32 | PK |
+| 32 | 2 / 73156 | 64 / 2341440 | 64 / 64 | full |
+| 128 | 2 / 73156 | 64 / 2341440 | 64 / 64 | full |
+
+复核 EstimateRocksScanWork、GetLookupScan、LookupColumnsData、ReadData 和 CostModel。lookup 对每 tablet 的每个有 Base 的投影列按两遍、每键一页、该列最大编码页字节估算。本例含 PK 两列，按 4N 个 Base get 计。执行时一次批读、零容量拆分，按 RG 和主键页归组。128 键集中只需解码 2 页，分散需要 64 页。get 估算与物理解码页口径有别。即使键数、命中数和输出字节相同，实际页数也差 32 倍，不能仅据键的数值间距推断 ordinal。保留估算与选路，后续核对两遍计价对应的实际工作，覆盖落地 Base、Delta、多 tablet 和拆批后再评估改动。
+
+### 执行端改动与验证
+
+LookupColumnsData 原先为每个命中页复制并排序选中行号以计算最大重复次数，又在汇总前重新调用 ColumnPageDecodedSize。现按已知条数预留两份位置向量，填充时检查严格递增，成立时最大重复次数必为 1，否则沿用原排序副本。输出字节直接累计各页已验证的 payload。页批从测长至汇总仅转移所有权，原 resident 已按每页四倍 payload 累加，汇总仍用相同上限和 Add 检查。保留最终输出和页内两道容量检查、取消、重复探针、顺序及所有权规则。无需额外缓存。按实际批次和页数，128 键集中与分散分别省去 2 和 64 次列测长，均省去第二次遍历 128 个字符串长度。无序及重复行不省略重数计算。
+
+普通 RBO ABBA 共 512 次计时，128 键集中中位 3/4/6/3 ms，分散 6/4/4/4 ms。保留 B 慢化。另以每组 80 次累计复核，预编译 BAAB 集中 240/241/240/241 ms，分散 329/320/330/320 ms。普通 ABBA 集中 240/320/240/240 ms，分散 338/334/662/324 ms，分散第三轮进程 CPU 344 ms。诊断单独进行，首次脚本漏算关闭剖析的 Success 行，原运行标失败，verify.py 复核原 8 份输出及 320 个剖析文件。
+
+增加同进程非 PK 列 length 条件全表扫描对照，ABBA BAAB 共 8 个进程，每进程 3 次预热、20 次正式，交替集中和分散先后顺序。480 份剖析全部核对。按每进程 ROCKS_SCAN 算子中位数除以同进程对照中位数，再取各版中位数，集中 A/B 为 0.1544/0.1553，分散为 0.7054/0.6936。最慢的 A 轮三路径同步升至 503/2314/3281 µs。未发现可稳定归因的算子回退，普通 SQL 时延仍有波动，本次只接受重复工作减少，不宣称端到端提速。
+
+证据在 `F:/db_test_data/storage_tuning_20261213/evidence/pk_locality_20261217a`。measure.py、compare.py、normal.py、prepared.py、repeat.py、control.py 和 control_check.py 对应上述各窗口。A 使用 pk_pushdown_20261217a/pk_filter_b，B 为 lookup_b。六目标构建通过，lookup_locality_tests1 定向 11 项通过、零跳过，含重复、旧快照、私有回滚、容量拆分、bitmap、PK SQL 和冻结。Linux 未测。
+
 2026-12-16，P1/P2进行中，承接常量多键候选及Lookup单页输出复用。真正批取、CBO/JOIN/动态过滤仍开放；本项先修复已有SQL静态键集逐键调用LookupColumns，重复同页读取/bitmap及Native准备的已知成本。不改已确认table/tablet/RG/ordinal、Base/Delta/delete bitmap、快照、提交、格式、默认设置或资源权威。
 
 检索复用LookupColumnsData的ResolveRows/LookupRowLocations原生MultiGet、每RG一次bitmap与页分组、ReadPageWorkspaceBound、StorageReadCapacityException、StorageReservation及SelectNativeRows。原公开StorageReadCapacityException专用于隐藏行目标的物理前缀，不改其职责；沿用已有CompactionInputCapacityException的私有分型模式，在storage_reservation.hpp增加StorageWorkspaceCapacityException，只标记明确的字节工作区超额，仍为INVALID_INPUT且原消息保持。共同Add/Reservation::Take及显式读元数据/页/Lookup累计预算使用该类型，原公式与普通异常不变。Lookup计算原输出payload时先按codec既有INT32_MAX格式上界计量，再走原请求累计检查，使合批输出超额同样有明确类型；不是提高实际预算。
