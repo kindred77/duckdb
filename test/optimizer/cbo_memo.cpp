@@ -1376,20 +1376,26 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 
 TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
-	const idx_t nodes = GENERATE(4, 5, 6);
+	const idx_t profile = GENERATE(4, 5, 6, 7);
+	const bool layered = profile == 7;
+	const idx_t nodes = layered ? 6 : profile;
 	const bool compact = nodes == 6;
 	const auto layout = compact ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
 	const bool reordered = nodes == 5;
-	CAPTURE(nodes);
+	CAPTURE(profile);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
 	con.BeginTransaction();
-	const string branch = compact ? "SELECT k, count(*), k FROM a GROUP BY k" : "SELECT k, count(*) FROM a GROUP BY k";
+	const string branch = layered   ? "SELECT k,n,k FROM (SELECT count(*) AS n,k FROM a GROUP BY k) t"
+	                      : compact ? "SELECT k, count(*), k FROM a GROUP BY k"
+	                                : "SELECT k, count(*) FROM a GROUP BY k";
 	Parser parser(*con.context);
-	const string other_branch = compact     ? "SELECT count(*), count(*), count(*) FROM a GROUP BY k"
-	                            : reordered ? "SELECT count(*), k FROM a GROUP BY k"
-	                                        : branch;
+	const string other_branch =
+	    layered   ? "SELECT n,n,n FROM (SELECT k,n,k AS duplicate FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t) u"
+	    : compact ? "SELECT count(*), count(*), count(*) FROM a GROUP BY k"
+	    : reordered ? "SELECT count(*), k FROM a GROUP BY k"
+	                : branch;
 	parser.ParseQuery(branch + " UNION ALL " + other_branch);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
@@ -1451,6 +1457,9 @@ TEST_CASE("CBO certifies two aggregate consumers in the original UNION ALL group
 	CHECK(left.table_index != right.table_index);
 	CHECK(shared->GetColumnBindings() == memo.GetOriginalOutputBindings(root));
 	auto producer = compact ? memo.GetChildGroups(memo.GetRepresentativeExpressionId(branches[0]))[0] : branches[0];
+	if (layered) {
+		producer = memo.GetChildGroups(memo.GetRepresentativeExpressionId(producer))[0];
+	}
 	CHECK(memo.GetChildGroups(inserted->expression)[0] == producer);
 	con.Rollback();
 }
@@ -1475,6 +1484,10 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	    ordered + " UNION ALL " + ordered,
 	    plain + " UNION ALL " + plain,
 	    external + " UNION ALL " + external,
+	    "SELECT k,n,k FROM (SELECT k,count(*) AS n,42 AS unused FROM a GROUP BY k) t UNION ALL "
+	    "SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u",
+	    "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>1 UNION ALL "
+	    "SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u",
 	};
 	for (auto &sql : queries) {
 		CAPTURE(sql);
@@ -1504,6 +1517,10 @@ struct SharedAggregateInput {
 };
 
 static string SharedAggregateBranch(idx_t key_columns, bool constant) {
+	if (key_columns == 3) {
+		return "SELECT k,dup,k,k FROM (SELECT n AS dup,k,n,k AS unused FROM (SELECT "
+		       "k,count(*) AS n FROM a GROUP BY k) s) t";
+	}
 	string branch = "SELECT k, count(*)";
 	for (idx_t i = 1; i < key_columns; i++) {
 		branch += constant && i == 1 ? ", 42" : ", k";
@@ -1514,8 +1531,9 @@ static string SharedAggregateBranch(idx_t key_columns, bool constant) {
 TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
 	const SharedAggregateInput inputs[] = {{100, 4, 1}, {1024, 4, 640},       {1024, 1024, 640},
-	                                       {100, 4, 2}, {1024, 4, 640, true}, {1024, 1024, 640, true}};
-	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5)];
+	                                       {100, 4, 2}, {1024, 4, 640, true}, {1024, 1024, 640, true},
+	                                       {100, 4, 3}};
+	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
 	CAPTURE(rows, groups, key_columns, constant);
 	DuckDB db(nullptr);
@@ -1654,8 +1672,9 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 TEST_CASE("CBO common aggregate sharing competes with independent execution under pruning",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
 	const SharedAggregateInput inputs[] = {{4, 4, 1},         {100000, 4, 1},       {1024, 4, 640},
-	                                       {1024, 1024, 640}, {1024, 4, 640, true}, {1024, 1024, 640, true}};
-	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5)];
+	                                       {1024, 1024, 640}, {1024, 4, 640, true}, {1024, 1024, 640, true},
+	                                       {100, 4, 3}};
+	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	CAPTURE(rows, groups, key_columns, constant);
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -107,33 +107,61 @@ static optional_ptr<const LogicalGet> SharedAggregateScan(const Memo &memo, Grou
 	}
 }
 
-// Move only direct column reads across the CTE boundary. Computed expressions stay with the producer.
-static vector<idx_t> SharedAggregateProjection(const LogicalOperator &branch, SearchBudget &budget) {
-	if (branch.type != LogicalOperatorType::LOGICAL_PROJECTION || branch.children.size() != 1 ||
-	    branch.children[0]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		return {};
+optional<NativeCandidatePlan::SharedProjection>
+NativeCandidatePlan::ResolveSharedProjection(const Memo &memo, GroupId branch,
+                                             const std::function<bool()> &checkpoint) {
+	vector<GroupExpressionId> projections;
+	auto group = branch;
+	while (true) {
+		if (!checkpoint() || projections.size() >= memo.GetMaximumDepth() || memo.ResolveGroup(group) != group) {
+			return nullopt;
+		}
+		auto id = memo.GetRepresentativeExpressionId(group);
+		const auto &snapshot = memo.GetOperatorSnapshot(id);
+		if (snapshot.GetOutputBindings() != memo.GetOriginalOutputBindings(group)) {
+			return nullopt;
+		}
+		const auto type = snapshot.GetOperator().type;
+		if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			break;
+		}
+		const auto &children = memo.GetChildGroups(id);
+		if (type != LogicalOperatorType::LOGICAL_PROJECTION || children.size() != 1) {
+			return nullopt;
+		}
+		projections.push_back(id);
+		group = children[0];
 	}
-	auto &child = *branch.children[0];
-	auto bindings = child.GetColumnBindings();
-	column_binding_map_t<idx_t> slots;
-	for (idx_t i = 0; i < bindings.size(); i++) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE) || !slots.emplace(bindings[i], i).second) {
-			return {};
-		}
+	if (projections.empty() ||
+	    memo.GetOriginalOutputBindings(group).size() >= memo.GetOriginalOutputBindings(branch).size()) {
+		return nullopt;
 	}
-	vector<idx_t> result;
-	for (auto &expression : branch.expressions) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE) ||
-		    expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return {};
+	// Compose from the aggregate outward. Check even unused expressions before dropping a layer.
+	SharedProjection result {group, projections.size(), {}};
+	for (auto it = projections.rbegin(); it != projections.rend(); ++it) {
+		const auto &snapshot = memo.GetOperatorSnapshot(*it);
+		const auto &bindings = snapshot.GetChildOutputBindings()[0];
+		const auto &types = snapshot.GetChildOutputTypes()[0];
+		column_binding_map_t<idx_t> slots;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			if (!checkpoint() || !slots.emplace(bindings[i], i).second) {
+				return nullopt;
+			}
 		}
-		auto &column = expression->Cast<BoundColumnRefExpression>();
-		auto found = slots.find(column.Binding());
-		if (column.Depth() || found == slots.end() ||
-		    !column.GetReturnType().EqualsIncludingCollation(child.types[found->second])) {
-			return {};
+		vector<idx_t> outputs;
+		for (auto &expression : snapshot.GetOperator().expressions) {
+			if (!checkpoint() || expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return nullopt;
+			}
+			const auto &column = expression->Cast<BoundColumnRefExpression>();
+			auto found = slots.find(column.Binding());
+			if (column.Depth() || found == slots.end() ||
+			    !column.GetReturnType().EqualsIncludingCollation(types[found->second])) {
+				return nullopt;
+			}
+			outputs.push_back(it == projections.rbegin() ? found->second : result.slots.at(found->second));
 		}
-		result.push_back(found->second);
+		result.slots = std::move(outputs);
 	}
 	return result;
 }
@@ -150,15 +178,6 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 		return nullopt;
 	}
 	const bool compact = layout == SharedAggregateLayout::AGGREGATE_OUTPUT;
-	if (compact) {
-		for (auto branch : branches) {
-			auto &snapshot = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(branch));
-			if (snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION ||
-			    snapshot.GetChildOutputTypes()[0].size() >= snapshot.GetOutputBindings().size()) {
-				return nullopt;
-			}
-		}
-	}
 	auto version = memo.GetLogicalPropertiesVersion(target);
 	for (auto member : memo.GetLogicalGroupExpressions(target)) {
 		auto origin = memo.GetExpressionOrigin(member);
@@ -166,6 +185,17 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 		    memo.GetOperatorSnapshot(member).GetOperator().type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
 		    (memo.GetChildGroups(member)[0] != branches[0]) == compact) {
 			return nullopt;
+		}
+	}
+	vector<SharedProjection> projections;
+	if (compact) {
+		for (auto branch : branches) {
+			auto projection =
+			    ResolveSharedProjection(memo, branch, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+			if (!projection) {
+				return nullopt;
+			}
+			projections.push_back(std::move(*projection));
 		}
 	}
 	auto left = SharedAggregateScan(memo, branches[0], budget);
@@ -184,14 +214,18 @@ optional<NativeCandidatePlan> NativeCandidatePlan::CreateSharedAggregate(const M
 	auto producer_group = branches[0];
 	vector<vector<idx_t>> outputs(2);
 	if (compact) {
-		producer_group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(branches[0]))[0];
+		producer_group = projections[0].producer;
 		for (idx_t i = 0; i < body.children.size(); i++) {
-			auto projection = std::move(body.children[i]);
-			outputs[i] = SharedAggregateProjection(*projection, budget);
-			if (outputs[i].empty()) {
-				return nullopt;
+			outputs[i] = std::move(projections[i].slots);
+			auto &child = body.children[i];
+			for (idx_t depth = 0; depth < projections[i].depth; depth++) {
+				if (!budget.TryConsumeWork(SearchWork::GENERATE) ||
+				    child->type != LogicalOperatorType::LOGICAL_PROJECTION || child->children.size() != 1) {
+					return nullopt;
+				}
+				auto projection = std::move(child);
+				child = std::move(projection->children[0]);
 			}
-			body.children[i] = std::move(projection->children[0]);
 		}
 	}
 	auto right_slots = CommonSubplanOptimizer::MatchSiblingOutputs(binder.context, plan);

@@ -817,15 +817,20 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			              candidate.expressions[0].snapshot->GetOperator().Cast<LogicalCTERef>().table_index)) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
 			}
-			auto branch = GetRepresentativeExpressionId(branches[i]);
-			auto &original = GetOperatorSnapshot(branch);
-			if (compact && (original.GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION ||
-			                GetChildGroups(branch).size() != 1 ||
-			                original.GetChildOutputBindings()[0].size() != cte.column_count ||
-			                original.GetOperator().expressions.size() != setop.column_count)) {
-				throw InvalidInputException("Shared aggregate lost its source projection");
+			optional<NativeCandidatePlan::SharedProjection> original;
+			if (compact) {
+				original = NativeCandidatePlan::ResolveSharedProjection(*this, branches[i], [&]() {
+					if (check_interrupt) {
+						check_interrupt();
+					}
+					return true;
+				});
+				if (!original || original->slots.size() != setop.column_count ||
+				    GetOriginalOutputBindings(original->producer).size() != cte.column_count) {
+					throw InvalidInputException("Shared aggregate lost its source projection");
+				}
 			}
-			if (i == 0 && root.children[0].group != (compact ? GetChildGroups(branch)[0] : branches[0])) {
+			if (i == 0 && root.children[0].group != (compact ? original->producer : branches[0])) {
 				throw InvalidInputException("Shared aggregate changed its producer");
 			}
 			if (!projected) {
@@ -856,8 +861,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				auto original_slot = i && !inverse.empty() ? inverse[slot] : slot;
 				if (compact) {
 					// A repeated slot is legal only at the exact positions that read it in the source projection.
-					auto &input = original.GetOperator().expressions[col]->Cast<BoundColumnRefExpression>();
-					if (input.Depth() || input.Binding() != original.GetChildOutputBindings()[0][original_slot]) {
+					if (original->slots[col] != original_slot) {
 						throw InvalidInputException("Shared aggregate changed an original column read");
 					}
 				} else if (original_slot != col) {

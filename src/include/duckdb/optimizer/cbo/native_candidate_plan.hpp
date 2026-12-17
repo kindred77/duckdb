@@ -85,6 +85,13 @@ private:
 		GroupExpressionId scan_source;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
+	struct SharedProjection {
+		GroupId producer;
+		idx_t depth;
+		vector<idx_t> slots;
+	};
+	static optional<SharedProjection> ResolveSharedProjection(const Memo &memo, GroupId branch,
+	                                                          const std::function<bool()> &checkpoint);
 	struct SharedAggregateCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
