@@ -83,7 +83,21 @@ public:
 			//! A LEFT join's RHS is one leaf even when it contains further joins.
 			bool leaf;
 		};
+		struct TreeStep {
+			reference<LogicalOperator> op;
+			bool finish;
+		};
+		//! A completed subtree occupies a contiguous postorder range of join operators.
+		struct Subtree {
+			reference<JoinRelationSet> relations;
+			idx_t begin;
+			idx_t end;
+		};
 		struct EdgeProgress {
+			vector<TreeStep> pending;
+			vector<Subtree> completed;
+			unordered_set<RelationIndex> syntactic_relations;
+			idx_t condition = 0;
 			JoinOrderExtraction result;
 			reference_map_t<LogicalOperator, vector<idx_t>> operator_predicates;
 			reference_map_t<LogicalOperator, vector<JoinCondition>> operator_conditions;

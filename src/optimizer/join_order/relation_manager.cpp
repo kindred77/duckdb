@@ -1427,31 +1427,61 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		}
 	}
 
-	progress.Checkpoint();
-	struct ExtractedOperatorSubtree {
-		reference<JoinRelationSet> relations;
-		vector<reference<JoinOrderOperator>> operators;
-	};
+	if (state.pending.empty()) {
+		state.pending.push_back({op, false});
+	}
 	RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS, context,
 	                              cte_scope ? &*cte_scope : nullptr);
-	std::function<ExtractedOperatorSubtree(LogicalOperator &)> extract_operator_tree;
-	extract_operator_tree = [&](LogicalOperator &current) -> ExtractedOperatorSubtree {
-		auto relation_entry = operator_relations.find(current);
-		if (relation_entry != operator_relations.end()) {
-			return {set_manager.GetJoinRelation(relation_entry->second), {}};
-		}
-		if (current.children.size() == 1) {
-			return extract_operator_tree(*current.children[0]);
-		}
-		// The preceding extraction owns the region boundary, including read-only estimation.
-		if (current.children.size() != 2 ||
-		    (current.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT && !operator_conditions.count(current))) {
-			throw InternalException("Could not map operator %s into the extracted join-order tree",
-			                        EnumUtil::ToChars(current.type));
+	while (!state.pending.empty()) {
+		auto &step = state.pending.back();
+		auto &current = step.op.get();
+		if (!step.finish) {
+			progress.Checkpoint();
+			auto relation_entry = operator_relations.find(current);
+			if (relation_entry != operator_relations.end()) {
+				state.completed.push_back({set_manager.GetJoinRelation(relation_entry->second), join_operators.size(),
+				                           join_operators.size()});
+				state.pending.pop_back();
+				continue;
+			}
+			if (current.children.size() == 1) {
+				step.op = *current.children[0];
+				continue;
+			}
+			if (current.children.size() != 2 ||
+			    (current.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT && !operator_conditions.count(current))) {
+				throw InternalException("Could not map operator %s into the extracted join-order tree",
+				                        EnumUtil::ToChars(current.type));
+			}
+			step.finish = true;
+			state.pending.push_back({*current.children[1], false});
+			state.pending.push_back({*current.children[0], false});
+			continue;
 		}
 
-		auto left = extract_operator_tree(*current.children[0]);
-		auto right = extract_operator_tree(*current.children[1]);
+		// Keep both children and the condition vector intact until the descriptor can be published.
+		auto conditions_entry = operator_conditions.find(current);
+		auto &syntactic_relations = state.syntactic_relations;
+		if (conditions_entry != operator_conditions.end()) {
+			auto &conditions = conditions_entry->second;
+			for (; state.condition < conditions.size(); state.condition++) {
+				progress.Checkpoint();
+				auto &condition = conditions[state.condition];
+				if (condition.IsComparison()) {
+					ExtractBindings(condition.GetLHS(), syntactic_relations);
+					ExtractBindings(condition.GetRHS(), syntactic_relations);
+				} else {
+					ExtractBindings(condition.GetJoinExpression(), syntactic_relations);
+				}
+			}
+		}
+		progress.Checkpoint();
+		D_ASSERT(state.completed.size() >= 2);
+		auto right = state.completed.back();
+		state.completed.pop_back();
+		auto left = state.completed.back();
+		state.completed.pop_back();
+		D_ASSERT(left.end == right.begin && right.end == join_operators.size());
 		JoinOrderOperatorType operator_type;
 		if (current.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			operator_type = JoinOrderOperatorType::CROSS_PRODUCT;
@@ -1479,24 +1509,14 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 		}
 
 		auto predicate_entry = operator_predicates.find(current);
-		auto conditions_entry = operator_conditions.find(current);
 		vector<JoinCondition> conditions;
 		if (conditions_entry != operator_conditions.end()) {
 			conditions = std::move(conditions_entry->second);
 		}
-		unordered_set<RelationIndex> syntactic_relations;
-		for (auto &condition : conditions) {
-			if (condition.IsComparison()) {
-				ExtractBindings(condition.GetLHS(), syntactic_relations);
-				ExtractBindings(condition.GetRHS(), syntactic_relations);
-			} else {
-				ExtractBindings(condition.GetJoinExpression(), syntactic_relations);
-			}
-		}
 		auto &syntactic_set = set_manager.GetJoinRelation(syntactic_relations);
 		vector<idx_t> predicate_indices;
 		if (predicate_entry != operator_predicates.end()) {
-			predicate_indices = predicate_entry->second;
+			predicate_indices = std::move(predicate_entry->second);
 		}
 		auto descriptor = make_uniq<JoinOrderOperator>(join_operators.size(), operator_type, left.relations,
 		                                               right.relations, syntactic_set, std::move(conditions));
@@ -1510,21 +1530,26 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 			descriptor->mark_index = join.mark_index;
 			descriptor->mark_types = join.mark_types;
 		}
-		descriptor->left_operators = left.operators;
-		descriptor->right_operators = right.operators;
+		descriptor->left_operators.reserve(left.end - left.begin);
+		for (idx_t i = left.begin; i < left.end; i++) {
+			descriptor->left_operators.push_back(*join_operators[i]);
+		}
+		descriptor->right_operators.reserve(right.end - right.begin);
+		for (idx_t i = right.begin; i < right.end; i++) {
+			descriptor->right_operators.push_back(*join_operators[i]);
+		}
 		descriptor->costing_predicate_indices = std::move(predicate_indices);
 		for (auto predicate_index : descriptor->costing_predicate_indices) {
 			filters_and_bindings[predicate_index]->source_operator_index = optional_idx(descriptor->index);
 		}
-		auto &current_operator = *descriptor;
 		join_operators.push_back(std::move(descriptor));
-
-		auto subtree_operators = std::move(left.operators);
-		subtree_operators.insert(subtree_operators.end(), right.operators.begin(), right.operators.end());
-		subtree_operators.push_back(current_operator);
-		return {set_manager.Union(left.relations, right.relations), std::move(subtree_operators)};
-	};
-	extract_operator_tree(op);
+		state.completed.push_back(
+		    {set_manager.Union(left.relations, right.relations), left.begin, join_operators.size()});
+		state.pending.pop_back();
+		state.condition = 0;
+		syntactic_relations.clear();
+	}
+	D_ASSERT(state.completed.size() == 1);
 	auto extraction = std::move(result);
 	progress.edges.reset();
 	return extraction;

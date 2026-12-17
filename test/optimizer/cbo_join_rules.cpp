@@ -12,6 +12,7 @@
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/optimizer/join_order/filter_info.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/query_graph.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
@@ -176,7 +177,7 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	QueryGraphManager graph(*con.context);
 	const auto slice = GENERATE(idx_t(1), idx_t(100));
 	auto work = BuildSlicedGraph(graph, *plan, slice);
-	CHECK(work == 21);
+	CHECK(work == 29);
 	CHECK(graph.GetPredicateModel().GetEqualityClosure().GetClasses().empty());
 	QueryGraphManager estimation(*con.context);
 	RelationStatsExtractor extractor(*con.context);
@@ -220,7 +221,7 @@ TEST_CASE("CBO Join graph resumes between repeated conditions and operator confl
 	const auto slice = GENERATE(idx_t(1), idx_t(100));
 	QueryGraphManager graph(*con.context);
 	auto work = BuildSlicedGraph(graph, *plan, slice);
-	CHECK(work == 22);
+	CHECK(work == 31);
 	const auto &operators = graph.GetJoinOperators();
 	REQUIRE(operators.size() == 2);
 	CHECK(operators[0]->conditions.size() == 1);
@@ -232,6 +233,41 @@ TEST_CASE("CBO Join graph resumes between repeated conditions and operator confl
 	}
 	CHECK(graph.GetPredicateModel().GetPredicates().size() == 2);
 	CHECK(graph.GetPredicateModel().GetGraphPredicates().size() == 2);
+	con.Rollback();
+}
+
+TEST_CASE("CBO Join graph resumes postorder extraction with two completed subtrees",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con,
+	                          "SELECT * FROM (cbo_ja a JOIN cbo_jb b ON a.k=b.k) "
+	                          "JOIN (cbo_jc c JOIN cbo_ja d ON c.k=d.k) ON b.k=c.k");
+	QueryGraphManager graph(*con.context);
+	const auto slice = GENERATE(idx_t(1), idx_t(3), idx_t(100));
+	auto work = BuildSlicedGraph(graph, *plan, slice);
+	CHECK(work == 42);
+	const auto &operators = graph.GetJoinOperators();
+	REQUIRE(operators.size() == 3);
+	const auto &root = *operators[2];
+	REQUIRE(root.left_operators.size() == 1);
+	REQUIRE(root.right_operators.size() == 1);
+	CHECK(root.left_operators[0].get().index == 0);
+	CHECK(root.right_operators[0].get().index == 1);
+	const auto &predicates = graph.GetPredicateModel().GetPredicates();
+	REQUIRE(predicates.size() == 3);
+	const vector<idx_t> owners {2, 0, 1};
+	for (idx_t i = 0; i < owners.size(); i++) {
+		auto owner = predicates[i].get().GetFilter().source_operator_index;
+		REQUIRE(owner.IsValid());
+		CHECK(owner.GetIndex() == owners[i]);
+		auto &indices = operators[owners[i]]->costing_predicate_indices;
+		REQUIRE(indices.size() == 1);
+		CHECK(indices[0] == i);
+	}
 	con.Rollback();
 }
 
@@ -296,7 +332,7 @@ TEST_CASE("CBO Join binding batches retain the final projected key across pauses
 	plan->ResolveOperatorTypes();
 	QueryGraphManager graph(*con.context);
 	auto work = BuildSlicedGraph(graph, *plan, 1);
-	CHECK(work == 12 + 2 * ((width - 1) / 64));
+	CHECK(work == 16 + 2 * ((width - 1) / 64));
 	for (idx_t i = 0; i < 2; i++) {
 		auto bindings = plan->children[i]->GetColumnBindings();
 		REQUIRE(bindings.size() == width);
