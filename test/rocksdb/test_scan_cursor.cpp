@@ -567,7 +567,7 @@ TEST_CASE("Cursor target batches own complete keys across page advance cancellat
 	REQUIRE(snapshot->RowGroups(table, 1).size() == 4);
 	ScanReadPlan plan;
 	plan.output_columns = {2};
-	plan.batch_rows = 3;
+	plan.batch_rows = GENERATE(3, 11);
 	plan.defer_row_targets = defer_targets;
 	auto validate = [&](const StorageReadBatch &batch) {
 		REQUIRE(batch.data.ColumnCount() == 1);

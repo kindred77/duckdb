@@ -305,7 +305,10 @@ idx_t StorageReadBatch::TargetPrefixBytes(idx_t offset, idx_t &count, idx_t over
 		return prefix([&](idx_t row) { return targets[row].identity.encoded_primary_key.size(); });
 	}
 	if (deferred_targets->primary.GetType() == LogicalType::BIGINT) {
-		return prefix([](idx_t) { return EncodedPrimaryKeySize(int64_t(0)); });
+		const auto width = Add(overhead, EncodedPrimaryKeySize(int64_t(0)), limit);
+		count = MinValue<idx_t>(count, limit / width);
+		Require(count > 0, "Scan target has no native metadata row capacity");
+		return count * width;
 	}
 	auto values = deferred_targets->primary.Values<string_t>();
 	return prefix([&](idx_t row) { return values[row].GetValue().GetSize(); });
@@ -2552,8 +2555,13 @@ struct ColumnScanCursor::State {
 			result.data.Slice(page->offset, count);
 			if (targets) {
 				result.state->metadata = make_uniq<Reservation>(snapshot.state->core->domain->manager, target_bytes);
-				if (page->batch.deferred_targets) {
-					const auto &source = *page->batch.deferred_targets;
+				// Transfer complete batches without retaining excess capacity from a filtered page.
+				auto &deferred = page->batch.deferred_targets;
+				const bool whole = !page->offset && count == page->batch.TargetCount();
+				if (whole && deferred && deferred->ordinals.capacity() == count) {
+					result.deferred_targets = std::move(deferred);
+				} else if (deferred) {
+					const auto &source = *deferred;
 					auto primary = Vector::Ref(source.primary);
 					if (page->offset || count != primary.size()) {
 						primary.Slice(source.primary, page->offset, page->offset + count);
@@ -2562,6 +2570,8 @@ struct ColumnScanCursor::State {
 					                           source.ordinals.begin() + page->offset + count);
 					result.SetValidatedTargets(source.identity, source.location, std::move(primary),
 					                           std::move(locations), target_bytes - count * (width + sizeof(string)));
+				} else if (whole && page->batch.targets.capacity() == count) {
+					result.targets = std::move(page->batch.targets);
 				} else {
 					// Each page slot is returned once; the batch takes ownership of its encoded key.
 					auto begin = page->batch.targets.begin() + page->offset;
