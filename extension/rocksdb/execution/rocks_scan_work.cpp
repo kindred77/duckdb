@@ -292,6 +292,12 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context,
 	}
 }
 
+std::pair<uint32_t, uint64_t> DeltaRangeBounds(const BaseScanPageLayout &page, uint32_t rows_per_range) {
+	D_ASSERT(page.row_count && rows_per_range);
+	return {page.first_row_ordinal / rows_per_range,
+	        (uint64_t(page.first_row_ordinal) + page.row_count - 1) / rows_per_range};
+}
+
 unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint32_t> &columns,
                                    optional_ptr<const vector<ColumnPredicate>> predicates, idx_t filter_count,
                                    ClientContext &context, optional_ptr<const StagedScanWork> staged) {
@@ -426,9 +432,7 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 					if (!column) {
 						continue;
 					}
-					const auto first = value.first_row_ordinal / layout.stats.base_layout->delta_page_rows;
-					const auto last = (uint64_t(value.first_row_ordinal) + value.row_count - 1) /
-					                  layout.stats.base_layout->delta_page_rows;
+					const auto [first, last] = DeltaRangeBounds(value, layout.stats.base_layout->delta_page_rows);
 					work->delta_gets += reads * (last - first + 1);
 					const auto key = std::make_tuple(group, column, first);
 					auto found = std::lower_bound(layout.delta.begin(), layout.delta.end(), key,
@@ -532,20 +536,26 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 						values[index] = MaxValue(values[index], bytes);
 					}
 				};
+				uint64_t max_ranges = 0;
 				for (const auto &page : layout.stats.base_layout->pages) {
 					context.FastInterruptCheck();
 					observe(page.column_ordinal, page.encoded_bytes, base_bytes);
+					if (!page.column_ordinal && columns.size() > 1) {
+						const auto [first, last] = DeltaRangeBounds(page, layout.stats.base_layout->delta_page_rows);
+						max_ranges = MaxValue(max_ranges, last - first + 1);
+					}
 				}
 				for (const auto &chunk : layout.stats.delta_layout->chunks) {
 					context.FastInterruptCheck();
 					observe(chunk.column_ordinal, chunk.encoded_bytes, delta_bytes);
 				}
+				// Budget a separate hit page per key and every Delta range that page can intersect.
+				const auto delta_reads = double(lookup_keys) * double(max_ranges);
 				for (idx_t index = 0; index < columns.size(); ++index) {
-					// Conservative two-pass page allowance; this is a cost estimate, never a visibility proof.
-					result->base_gets += base_bytes[index] ? 2 * double(lookup_keys) : 0;
-					result->base_bytes += 2 * double(lookup_keys) * double(base_bytes[index]);
-					result->delta_gets += columns[index] ? 2 * double(lookup_keys) : 0;
-					result->delta_bytes += 2 * double(lookup_keys) * double(delta_bytes[index]);
+					result->base_gets += base_bytes[index] ? double(lookup_keys) : 0;
+					result->base_bytes += double(lookup_keys) * double(base_bytes[index]);
+					result->delta_gets += columns[index] ? delta_reads : 0;
+					result->delta_bytes += delta_reads * double(delta_bytes[index]);
 				}
 			}
 			return result;

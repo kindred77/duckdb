@@ -3559,7 +3559,7 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 	}
 }
 
-static void SeedTwoTabletLookup(DuckDB &db, Connection &connection) {
+static void SeedTwoTabletLookup(DuckDB &db, Connection &connection, idx_t first_tablet_rows = 1) {
 	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value VARCHAR)");
 	connection.BeginTransaction();
 	{
@@ -3570,17 +3570,23 @@ static void SeedTwoTabletLookup(DuckDB &db, Connection &connection) {
 		storage.BeginStatement();
 		const auto table = ReplaceEmptyTableTablets(storage, {1, 2});
 		for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+			const auto count = tablet == 1 ? first_tablet_rows : 1;
 			DataChunk rows;
 			rows.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
-			                {LogicalType::BIGINT, LogicalType::VARCHAR});
+			                {LogicalType::BIGINT, LogicalType::VARCHAR}, count);
 			{
-				auto keys = FlatVector::Writer<int64_t>(rows.data[0], 1);
+				auto keys = FlatVector::Writer<int64_t>(rows.data[0], count);
 				keys.WriteValue(tablet == 1 ? 2 : 1);
+				for (idx_t i = 1; i < count; ++i) {
+					keys.WriteValue(1000 + int64_t(i));
+				}
 			}
 			{
-				auto values = FlatVector::Writer<string_t>(rows.data[1], 1);
+				auto values = FlatVector::Writer<string_t>(rows.data[1], count);
 				if (tablet == 1) {
-					values.WriteNull();
+					for (idx_t i = 0; i < count; ++i) {
+						values.WriteNull();
+					}
 				} else {
 					auto text = string("retained-");
 					text.resize(8192, 'z');
@@ -3626,6 +3632,12 @@ static vector<unique_ptr<DataChunk>> ReadTwoTabletLookup(DuckDB &db, Connection 
 
 TEST_CASE("PK batches read only matching tablet pages across Base flush and Delta updates",
           "[rocks_lookup_tablet_work]") {
+	bool multiple_ranges = false;
+	SECTION("default Delta ranges") {
+	}
+	SECTION("one primary page spans three Delta ranges") {
+		multiple_ranges = true;
+	}
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
@@ -3633,10 +3645,10 @@ TEST_CASE("PK batches read only matching tablet pages across Base flush and Delt
 	Execute(connection,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
 	auto native = domain_detail::CreateHostNativeResources(BufferManager::GetBufferManager(*db.instance));
-	RegisterTestNativeStorage(*db.instance, "rocks_lookup_work", native, true);
-	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("lookup-tablet-work")) +
-	                        " AS rocks (TYPE rocks_lookup_work)");
-	SeedTwoTabletLookup(db, connection);
+	RegisterTestNativeStorage(*db.instance, "rocks_lookup_work", native, true, nullptr, multiple_ranges ? 128 : 0);
+	const auto path = TestCreatePath(multiple_ranges ? "lookup-multiple-ranges" : "lookup-tablet-work");
+	Execute(connection, "ATTACH " + SQLString::ToString(path) + " AS rocks (TYPE rocks_lookup_work)");
+	SeedTwoTabletLookup(db, connection, multiple_ranges ? 257 : 1);
 	connection.BeginTransaction();
 	auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
 	connection.Commit();
@@ -3664,8 +3676,8 @@ TEST_CASE("PK batches read only matching tablet pages across Base flush and Delt
 		auto lookup = function.get_lookup_scan(*connection.context, get, facts);
 		REQUIRE(lookup);
 		REQUIRE(lookup->work.index_gets == 6);
-		REQUIRE(lookup->work.base_gets == 24);
-		REQUIRE(lookup->work.delta_gets == 12);
+		REQUIRE(lookup->work.base_gets == 12);
+		REQUIRE(lookup->work.delta_gets == (multiple_ranges ? 12 : 6));
 		REQUIRE((lookup->work.delta_bytes > 0) == changed);
 		lookup->Bind(*connection.context, get);
 		OperatorMetrics observed;
@@ -3675,7 +3687,7 @@ TEST_CASE("PK batches read only matching tablet pages across Base flush and Delt
 		REQUIRE(RocksCounter(info, "rocks_scan.native.primary_lookup_requests") == 6);
 		REQUIRE(RocksCounter(info, "rocks_scan.native.primary_lookup_batches") == 2);
 		REQUIRE(RocksCounter(info, "rocks_scan.lookup.base_decoded_pages") == 4);
-		REQUIRE(RocksCounter(info, "rocks_scan.lookup.delta_ranges") == 2);
+		REQUIRE(RocksCounter(info, "rocks_scan.lookup.delta_ranges") == (multiple_ranges ? 4 : 2));
 		REQUIRE(RocksCounter(info, "rocks_scan.lookup.delta_records") == (changed ? 1 : 0));
 		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
 		connection.Rollback();
