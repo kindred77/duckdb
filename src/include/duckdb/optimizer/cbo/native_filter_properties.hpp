@@ -31,6 +31,7 @@ private:
 	struct DependencyBuild;
 	struct SafetyBuild;
 	struct FilterSearch;
+	struct GuaranteeBuild;
 	struct DependencyKeyHash {
 		idx_t operator()(const vector<idx_t> &key) const;
 	};
@@ -42,8 +43,7 @@ private:
 	bool FindInputFilter(GroupId group, const Expression &filter, bool hint);
 	optional<bool> ResumeInputFilter(FilterSearch &search, const Expression &filter);
 	optional<bool> BuildRewriteSafety(SafetyBuild &build);
-	bool Collect(GroupId group, const BoundColumnRefExpression &column, vector<unique_ptr<Expression>> &result,
-	             idx_t depth);
+	bool Collect(GuaranteeBuild &build);
 
 private:
 	Optimizer &optimizer;
@@ -63,6 +63,7 @@ private:
 	unordered_map<idx_t, unordered_map<idx_t, vector<unique_ptr<Expression>>>> guarantees;
 	unordered_map<idx_t, unique_ptr<SafetyBuild>> safety_builds;
 	unordered_map<idx_t, vector<unique_ptr<FilterSearch>>> filter_searches;
+	unordered_map<idx_t, column_binding_map_t<unique_ptr<GuaranteeBuild>>> guarantee_builds;
 };
 
 } // namespace duckdb

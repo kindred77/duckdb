@@ -10102,6 +10102,86 @@ struct PropertyReadCopyObserver : public FunctionData {
 };
 } // namespace
 
+TEST_CASE("CBO guaranteed filters resume nested collection and deduplication without leaking partial facts",
+          "[cbo][cbo_filter_locality][cbo_collect_resume]") {
+	const auto mode =
+	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
+	const bool join = GENERATE(false, true);
+	CAPTURE(mode, join);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE nested_facts(k INTEGER, v INTEGER)"));
+	con.BeginTransaction();
+	string sql = "SELECT k,v FROM nested_facts WHERE k>=9 AND k<30 AND k<>13";
+	if (join) {
+		sql = "SELECT a.k,a.v FROM (" + sql + ") a JOIN (SELECT k FROM nested_facts WHERE k<23) b ON a.k=b.k";
+	}
+	for (idx_t i = 0; i < 6; i++) {
+		sql = "SELECT k,v FROM (" + sql + ") t";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties sliced(optimizer, memo, budget);
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(root)[0]);
+	vector<unique_ptr<Expression>> filters;
+	filters.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	{
+		SearchBudget::WorkScope scope(budget, 3, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(sliced.CollectGuaranteedFilters(root, key, filters));
+		REQUIRE(scope.IsSearchStopped());
+	}
+	auto alternative = memo.GetOperatorSnapshot(head).CopyOperatorWithoutChildren();
+	alternative->Cast<LogicalProjection>().table_index = planner.binder->GenerateTableIndex();
+	std::swap(alternative->expressions[0], alternative->expressions[1]);
+	alternative->children.push_back(memo.CopyRepresentativePlan(memo.GetChildGroups(head)[0]));
+	alternative->ResolveOperatorTypes();
+	auto other = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+	                                        memo.GetChildGroups(head));
+	memo.MergeGroups(root, other.group, {1, 0});
+	NativeFilterProperties continuous(optimizer, memo, budget);
+	vector<unique_ptr<Expression>> expected;
+	const auto start = budget.GetConsumedWork();
+	REQUIRE(continuous.CollectGuaranteedFilters(root, key, expected));
+	const auto cold_work = budget.GetConsumedWork() - start;
+	REQUIRE(expected.size() >= 3);
+	for (auto cached : {false, true}) {
+		CAPTURE(cached);
+		idx_t pauses = 0;
+		for (; pauses < 1024; pauses++) {
+			SearchBudget::WorkScope scope(budget, 1, mode);
+			try {
+				if (sliced.CollectGuaranteedFilters(root, key, filters)) {
+					break;
+				}
+				REQUIRE(scope.IsSearchStopped());
+			} catch (const SearchBudget::WorkLimitReached &) {
+				REQUIRE(mode == SearchBudget::WorkScope::LimitMode::THROW);
+			}
+			REQUIRE(filters.size() == 1);
+		}
+		REQUIRE(pauses < 1024);
+		CHECK(pauses + 1 == (cached ? expected.size() + 1 : cold_work));
+		REQUIRE(filters.size() == expected.size() + 1);
+		CHECK(filters.front()->Cast<BoundConstantExpression>().GetValue() == Value::BOOLEAN(true));
+		for (idx_t i = 0; i < expected.size(); i++) {
+			CHECK(filters[i + 1]->Equals(*expected[i]));
+			CHECK(FilterCombiner::IsKeyConstraint(*filters[i + 1], {key}));
+			for (idx_t j = 0; j < i; j++) {
+				CHECK_FALSE(filters[i + 1]->Equals(*filters[j + 1]));
+			}
+		}
+		filters.resize(1);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO predicate searches retain separate continuations through equivalent projections",
           "[cbo][cbo_filter_locality][cbo_implication_resume]") {
 	const auto mode =

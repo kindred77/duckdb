@@ -1,4 +1,5 @@
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/deque.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -83,6 +84,35 @@ struct NativeFilterProperties::FilterSearch {
 	vector<Frame> pending;
 };
 
+struct NativeFilterProperties::GuaranteeBuild {
+	using Filters = vector<unique_ptr<Expression>>;
+	struct Frame {
+		Frame(GroupId group_p, unique_ptr<Expression> column_p) : group(group_p), column(std::move(column_p)) {
+		}
+		GroupId group;
+		unique_ptr<Expression> column;
+		optional_idx slot;
+		bool cached = false;
+		vector<GroupExpressionId> members;
+		idx_t member = 0;
+		bool entered = false;
+		bool handle_charged = false;
+		vector<Filters> inputs;
+		optional<Filters> filters;
+		idx_t next = 0;
+		idx_t compared = 0;
+		Filters inferred;
+	};
+	// Native callbacks borrow their parent's frame while collecting a new input.
+	deque<Frame> pending;
+
+	void FinishInput() {
+		auto filters = std::move(pending.back().inferred);
+		pending.pop_back();
+		pending.back().inputs.push_back(std::move(filters));
+	}
+};
+
 NativeFilterProperties::NativeFilterProperties(Optimizer &optimizer_p, const Memo &memo_p, SearchBudget &budget_p)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p) {
 }
@@ -109,6 +139,7 @@ void NativeFilterProperties::CheckGroup(GroupId group) {
 	safety_builds.erase(group.index);
 	filter_searches.erase(group.index);
 	guarantees.erase(group.index);
+	guarantee_builds.erase(group.index);
 	property_versions.insert_or_assign(group.index, current);
 }
 
@@ -579,119 +610,185 @@ optional<bool> NativeFilterProperties::ResumeInputFilter(FilterSearch &search, c
 bool NativeFilterProperties::CollectGuaranteedFilters(GroupId group, const BoundColumnRefExpression &column,
                                                       vector<unique_ptr<Expression>> &result) {
 	Refresh();
-	vector<unique_ptr<Expression>> pending;
-	if (!Collect(group, column, pending, 0)) {
-		return false;
+	CheckGroup(group);
+	unique_ptr<GuaranteeBuild> saved;
+	auto requests = guarantee_builds.find(group.index);
+	if (requests != guarantee_builds.end()) {
+		auto found = requests->second.find(column.Binding());
+		if (found != requests->second.end() &&
+		    SharedExpressionEquality {nullptr}(*found->second->pending.front().column, column)) {
+			saved = std::move(found->second);
+			requests->second.erase(found);
+			if (requests->second.empty()) {
+				guarantee_builds.erase(requests);
+			}
+		}
 	}
-	for (auto &filter : pending) {
+	if (!saved) {
+		saved = make_uniq<GuaranteeBuild>();
+		saved->pending.emplace_back(group, column.Copy());
+	} else {
+		budget.CheckInterrupt();
+	}
+	auto suspend = [&]() {
+		guarantee_builds[group.index][column.Binding()] = std::move(saved);
+	};
+	try {
+		// Finish the interrupted input before re-entering the native collector on its parent.
+		while (true) {
+			if (!Collect(*saved)) {
+				if (budget.IsExhausted() && budget.HasLocalLimit()) {
+					suspend();
+				}
+				return false;
+			}
+			if (saved->pending.size() == 1) {
+				break;
+			}
+			saved->FinishInput();
+		}
+	} catch (const SearchBudget::WorkLimitReached &) {
+		suspend();
+		throw;
+	}
+	for (auto &filter : saved->pending.front().inferred) {
 		result.push_back(std::move(filter));
 	}
 	return true;
 }
 
-bool NativeFilterProperties::Collect(GroupId group, const BoundColumnRefExpression &column,
-                                     vector<unique_ptr<Expression>> &result, idx_t depth) {
-	if (!budget.TryConsumeWork(SearchWork::GENERATE) || depth >= memo.GetMaximumDepth()) {
-		return false;
-	}
-	CheckGroup(group);
-	auto &bindings = memo.GetOriginalOutputBindings(group);
-	idx_t slot = 0;
-	while (slot < bindings.size() && bindings[slot] != column.Binding()) {
-		slot++;
-	}
-	if (slot == bindings.size() || column.Depth()) {
-		throw InternalException("Native filter property requested an invalid group column");
-	}
-	auto representative = memo.GetRepresentativeExpressionId(group);
-	auto slots = memo.GetGroupSlotMapping(group, memo.GetExpressionGroup(representative));
-	auto &type = memo.GetOperatorSnapshot(representative).GetOperator().types[slots[slot]];
-	if (!column.GetReturnType().EqualsIncludingCollation(type)) {
-		if (column.GetReturnType() == type) {
-			return true;
-		}
-		throw InternalException("Native filter property requested an incompatible group column type");
-	}
-	auto cached = guarantees.find(group.index);
-	if (cached != guarantees.end()) {
-		auto found = cached->second.find(slot);
-		if (found != cached->second.end()) {
-			for (auto &filter : found->second) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-					return false;
-				}
-				result.push_back(filter->Copy());
-			}
-			return true;
-		}
-	}
-	vector<unique_ptr<Expression>> inferred;
-	for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+bool NativeFilterProperties::Collect(GuaranteeBuild &build) {
+	auto &frame = build.pending.back();
+	auto group = frame.group;
+	const auto &column = frame.column->Cast<BoundColumnRefExpression>();
+	auto step = [&]() {
+		return budget.TryConsumeWork(SearchWork::GENERATE);
+	};
+	if (!frame.slot.IsValid()) {
+		if (!step() || build.pending.size() > memo.GetMaximumDepth()) {
 			return false;
 		}
-		auto handle = GetExpressionHandle(group, expression);
-		if (!handle) {
-			if (!budget.GetRemainingWork()) {
+		CheckGroup(group);
+		auto &bindings = memo.GetOriginalOutputBindings(group);
+		idx_t slot = 0;
+		while (slot < bindings.size() && bindings[slot] != column.Binding()) {
+			slot++;
+		}
+		if (slot == bindings.size() || column.Depth()) {
+			throw InternalException("Native filter property requested an invalid group column");
+		}
+		auto layout = memo.GetOutputLayout(group);
+		const auto &type = layout.GetType(slot);
+		if (!column.GetReturnType().EqualsIncludingCollation(type)) {
+			if (column.GetReturnType() == type) {
+				return true;
+			}
+			throw InternalException("Native filter property requested an incompatible group column type");
+		}
+		frame.slot = slot;
+		auto cached = guarantees.find(group.index);
+		frame.cached = cached != guarantees.end() && cached->second.count(slot);
+		if (!frame.cached) {
+			frame.members = memo.GetLogicalGroupExpressions(group);
+		}
+	}
+	const auto slot = frame.slot.GetIndex();
+	if (frame.cached) {
+		const auto &filters = guarantees.at(group.index).at(slot);
+		while (frame.inferred.size() < filters.size()) {
+			if (!step()) {
 				return false;
 			}
-			continue;
+			frame.inferred.push_back(filters[frame.inferred.size()]->Copy());
 		}
-		auto mapped = column.WithBinding(handle->GetOutputBindings()[slot]);
-		vector<unique_ptr<Expression>> filters;
-		bool complete = true;
-		auto &children = handle->GetChildBindings();
-		FilterPushdown::CollectGuaranteedFilters(
-		    handle->GetOperator(), children.size(),
-		    [&](idx_t child, const ColumnBinding &binding) {
-			    const auto present = handle->HasChildBinding(child, binding);
-			    complete = complete && !budget.IsExhausted();
-			    return present;
-		    },
-		    [&](idx_t child, const BoundColumnRefExpression &key, vector<unique_ptr<Expression>> &values) {
-			    auto input = handle->MapChildColumn(child, key, false);
-			    if (!input) {
-				    complete = false;
-				    return;
-			    }
-			    vector<unique_ptr<Expression>> supplied;
-			    complete = Collect(handle->GetChildGroup(child), input->Cast<BoundColumnRefExpression>(), supplied,
-			                       depth + 1) &&
-			               complete;
-			    for (auto &value : supplied) {
-				    values.push_back(ExpressionIterator::ReplaceExpression(*value, *input, key));
-			    }
-		    },
-		    mapped->Cast<BoundColumnRefExpression>(), filters);
-		if (!complete) {
-			return false;
+		return true;
+	}
+	for (; frame.member < frame.members.size(); frame.member++) {
+		if (!frame.entered) {
+			if (!step()) {
+				return false;
+			}
+			frame.entered = true;
 		}
-		for (auto &filter : filters) {
-			auto value = ExpressionIterator::ReplaceExpression(*filter, *mapped, column);
-			bool duplicate = false;
-			for (auto &existing : inferred) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+		if (!frame.filters) {
+			auto handle = GetExpressionHandle(group, frame.members[frame.member], frame.handle_charged);
+			if (!handle) {
+				return false;
+			}
+			auto mapped = column.WithBinding(handle->GetOutputBindings()[slot]);
+			GuaranteeBuild::Filters filters;
+			bool complete = true;
+			idx_t input_index = 0;
+			FilterPushdown::CollectGuaranteedFilters(
+			    handle->GetOperator(), handle->GetChildBindings().size(),
+			    [&](idx_t child, const ColumnBinding &binding) {
+				    if (!complete) {
+					    return false;
+				    }
+				    const auto present = handle->HasChildBinding(child, binding);
+				    complete = !budget.IsExhausted();
+				    return present;
+			    },
+			    [&](idx_t child, const BoundColumnRefExpression &key, vector<unique_ptr<Expression>> &values) {
+				    if (!complete) {
+					    return;
+				    }
+				    auto input = handle->MapChildColumn(child, key, false);
+				    if (!input) {
+					    complete = false;
+					    return;
+				    }
+				    // Frozen operators issue input requests in the same order on retry.
+				    if (input_index == frame.inputs.size()) {
+					    build.pending.emplace_back(handle->GetChildGroup(child), input->Copy());
+					    if (!Collect(build)) {
+						    complete = false;
+						    return;
+					    }
+					    build.FinishInput();
+				    }
+				    for (auto &value : frame.inputs[input_index++]) {
+					    values.push_back(ExpressionIterator::ReplaceExpression(*value, *input, key));
+				    }
+			    },
+			    mapped->Cast<BoundColumnRefExpression>(), filters);
+			if (!complete) {
+				return false;
+			}
+			frame.inputs.clear();
+			for (auto &filter : filters) {
+				filter = ExpressionIterator::ReplaceExpression(*filter, *mapped, column);
+			}
+			frame.filters = std::move(filters);
+		}
+		for (; frame.next < frame.filters->size(); frame.next++) {
+			auto &value = (*frame.filters)[frame.next];
+			for (; frame.compared < frame.inferred.size(); frame.compared++) {
+				if (!step()) {
 					return false;
 				}
-				duplicate = duplicate || existing->Equals(*value);
+				if (frame.inferred[frame.compared]->Equals(*value)) {
+					break;
+				}
 			}
-			if (!duplicate) {
-				inferred.push_back(std::move(value));
+			if (frame.compared == frame.inferred.size()) {
+				frame.inferred.push_back(std::move(value));
 			}
+			frame.compared = 0;
 		}
+		frame.filters.reset();
+		frame.next = 0;
+		frame.entered = false;
+		frame.handle_charged = false;
 	}
 	if (memo.GetVersion() != version) {
 		throw InternalException("Memo changed during native filter property derivation");
 	}
-	if (!budget.GetRemainingWork()) {
-		return false;
+	GuaranteeBuild::Filters cached;
+	for (auto &value : frame.inferred) {
+		cached.push_back(value->Copy());
 	}
-	vector<unique_ptr<Expression>> saved;
-	for (auto &value : inferred) {
-		saved.push_back(value->Copy());
-		result.push_back(std::move(value));
-	}
-	guarantees[group.index].emplace(slot, std::move(saved));
+	guarantees[group.index].emplace(slot, std::move(cached));
 	return true;
 }
 
