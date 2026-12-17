@@ -27,7 +27,7 @@ using FilterKernel = uint32_t (*)(const int32_t *const *columns, const int32_t *
 
 ## 每次调用的顺序
 
-1. 检查租约、绑定、列槽、输入表示、有效性和容量。空批直接结束。连续读取能力在 [VectorIterator](../../src/include/duckdb/common/vector/vector_iterator.hpp) 边界检查。首测通过迭代器填充有界暂存区，明确计入拷贝，不从非连续迭代器推断原始地址。
+1. 检查租约、绑定、列槽、输入表示、有效性和容量。空批直接结束。连续读取能力在 [VectorIterator](../../src/include/duckdb/common/vector/vector_iterator.hpp) 边界检查。[暂存对照](m0.md)已测。当前[Int32ColumnView](../../src/include/duckdb/selfevol/runtime/int32_column_view.hpp)在完整检查后通过 FlatVector 的 const 接口借用，不从非连续迭代器推断地址。
 2. 不符合快路径的批，如可能含 NULL、Dictionary、Constant，整批进入计划声明的原生 SelectExpression，不消耗有效样本。适配属于已选策略的一部分。版本或 ABI 错误不能按输入适配处理。
 3. 可用批只调用一个入口一次。入口不得分配、抛错、发起回调、持有跨批引用或越界写入。检查命中数，差分和诊断测试逐项验证行号。出口检查无法防止错误机器码越界，准入前还须验证生成规则、索引上界和独立进程中的边界用例。
 4. 全中由宿主 Reference，部分命中 Slice，无命中保留空结果。中断或错误不提交半批，不通过另一个版本重跑。由宿主维持输出引用的所有权。

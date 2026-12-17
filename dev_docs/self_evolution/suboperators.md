@@ -4,7 +4,7 @@
 
 ## 定义放在哪里
 
-拟在 `src/include/duckdb/selfevol/program/` 下定义 `iu.hpp`、`suboperator.hpp` 和 `program.hpp`。具体原语的参数约束及语义行为放在 `src/selfevol/suboperators/`。源表达式分解放在 `lowering/`，LLVM 实现放在 `compiler/llvm/`。这些路径是实施约定，尚未创建。
+拟在 `src/include/duckdb/selfevol/program/` 下定义 `iu.hpp`、`suboperator.hpp` 和 `program.hpp`。具体原语的参数约束及语义行为放在 `src/selfevol/suboperators/`。源表达式分解放在 `lowering/`，LLVM 实现放在 `compiler/llvm/`。这些路径是目标结构。当前[实验切片](llvm_filter.md)使用紧凑的 FilterProgram 表达单区域，通用 IU 和 Suboperator 尚未独立实现。
 
 参考 InkFuse 的 [IU](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/IU.h) 和 [Suboperator](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/suboperators/Suboperator.h)。保留值的类型及生产消费关系。使用程序内 ID 表达引用，节点中不保存虚函数回调、宿主对象地址、线程状态或 LLVM 指针。
 

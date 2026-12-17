@@ -1,8 +1,14 @@
 #include "catch.hpp"
+#ifdef SELFEVOL_TEST_LLVM
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#endif
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/selfevol/runtime/int32_column_view.hpp"
 #include "test_helpers.hpp"
 #include <algorithm>
 #include <array>
@@ -15,7 +21,17 @@ using namespace duckdb;
 namespace {
 using Row = std::array<int32_t, 6>;
 using Clock = std::chrono::steady_clock;
-enum class Mode { NATIVE, SHORT_CIRCUIT, EAGER, COPY_SHORT, COPY_EAGER };
+enum class Mode {
+	NATIVE,
+	SHORT_CIRCUIT,
+	EAGER,
+	COPY_SHORT,
+	COPY_EAGER,
+	BORROW_SHORT,
+	BORROW_EAGER,
+	LLVM_SHORT,
+	LLVM_EAGER
+};
 
 int Pattern(const Row &row) {
 	return (row[0] < row[1]) * 4 + (row[2] >= row[3]) * 2 + (row[4] == row[5]);
@@ -61,6 +77,9 @@ struct Input {
 };
 
 struct Fixture {
+#ifdef SELFEVOL_TEST_LLVM
+	unique_ptr<selfevol::CompiledFilter> compiled;
+#endif
 	unique_ptr<Expression> predicate;
 	ExpressionExecutor executor;
 	SelectionVector sel;
@@ -68,13 +87,39 @@ struct Fixture {
 	explicit Fixture(ClientContext &context)
 	    : predicate(MakePredicate(context)), executor(context, *predicate), sel(STANDARD_VECTOR_SIZE),
 	      scratch(6 * STANDARD_VECTOR_SIZE) {
+#ifdef SELFEVOL_TEST_LLVM
+		auto program = selfevol::FilterProgram::Lower(*predicate);
+		REQUIRE(program.has_value());
+		auto start = Clock::now();
+		compiled = make_uniq<selfevol::CompiledFilter>(std::move(*program));
+		std::printf("LLVM_COMPILE_MS,%.4f\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+#endif
 	}
 
 	idx_t Execute(DataChunk &chunk, Mode mode) {
 		if (mode == Mode::NATIVE) {
 			return executor.SelectExpression(chunk, sel);
 		}
+#ifdef SELFEVOL_TEST_LLVM
+		if (mode == Mode::LLVM_SHORT || mode == Mode::LLVM_EAGER) {
+			return compiled->TrySelect(chunk, sel, mode == Mode::LLVM_EAGER).value();
+		}
+#endif
 		auto &v = chunk.data;
+		if (mode == Mode::BORROW_SHORT || mode == Mode::BORROW_EAGER) {
+			const int32_t *cols[6];
+			for (idx_t k = 0; k < 6; k++) {
+				auto view = selfevol::Int32ColumnView::TryBorrow(v[k], chunk.size());
+				if (!view) {
+					throw InternalException("Unexpected non-contiguous benchmark column");
+				}
+				cols[k] = view->data;
+			}
+			if (mode == Mode::BORROW_SHORT) {
+				return SelectRows<false>(cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], chunk.size(), sel);
+			}
+			return SelectRows<true>(cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], chunk.size(), sel);
+		}
 		Input a(v[0]), b(v[1]), c(v[2]), d(v[3]), e(v[4]), f(v[5]);
 		auto n = chunk.size();
 		if (mode == Mode::SHORT_CIRCUIT) {
@@ -99,8 +144,50 @@ struct Fixture {
 	}
 };
 
+#ifdef SELFEVOL_TEST_LLVM
+void CheckBoundaries(ClientContext &context) {
+	vector<unique_ptr<Expression>> terms;
+	for (auto op : {ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO}) {
+		auto limit = op == ExpressionType::COMPARE_GREATERTHAN ? -1 : 1;
+		terms.push_back(BoundComparisonExpression::Create(op,
+		                                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+		                                                  make_uniq<BoundConstantExpression>(Value::INTEGER(limit))));
+	}
+	REQUIRE_FALSE(selfevol::FilterProgram::Lower(*terms.front()).has_value());
+	auto expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+	auto program = selfevol::FilterProgram::Lower(*expr);
+	REQUIRE(program.has_value());
+	REQUIRE(program->Columns().size() == 1);
+	selfevol::CompiledFilter compiled(std::move(*program));
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::INTEGER});
+	SelectionVector output(6), small(1);
+	REQUIRE(compiled.TrySelect(chunk, output, true).value() == 0);
+	{
+		auto writer = FlatVector::Writer<int32_t>(chunk.data[0], 6);
+		for (int32_t value : {INT32_MIN, -1, 0, 1, 2, INT32_MAX}) {
+			writer.WriteValue(value);
+		}
+	}
+	chunk.CheckCardinality(6);
+	REQUIRE_FALSE(compiled.TrySelect(chunk, small, false).has_value());
+	for (bool eager : {true, false}) {
+		REQUIRE(compiled.TrySelect(chunk, output, eager).value() == 2);
+		REQUIRE(output.get_index(0) == 2);
+		REQUIRE(output.get_index(1) == 3);
+	}
+	FlatVector::ValidityMutable(chunk.data[0]).SetInvalid(0);
+	REQUIRE_FALSE(compiled.TrySelect(chunk, output, true).has_value());
+}
+#endif
+
 void Measure(ClientContext &context, const string &order, idx_t domain) {
 	Fixture fixture(context);
+#ifdef SELFEVOL_TEST_LLVM
+	constexpr int arms = 9;
+#else
+	constexpr int arms = 7;
+#endif
 	std::mt19937 rng(42);
 	vector<unique_ptr<DataChunk>> chunks;
 	idx_t total = 0;
@@ -128,13 +215,17 @@ void Measure(ClientContext &context, const string &order, idx_t domain) {
 			}
 		}
 		chunk->CheckCardinality(rows.size());
+		auto view = selfevol::Int32ColumnView::TryBorrow(chunk->data[0], rows.size());
+		REQUIRE(view.has_value());
+		REQUIRE(view->data == FlatVector::GetData<int32_t>(chunk->data[0]));
 		vector<idx_t> expected;
 		for (idx_t i = 0; i < rows.size(); i++) {
 			if (Pattern(rows[i]) == 7) {
 				expected.push_back(i);
 			}
 		}
-		for (auto mode : {Mode::NATIVE, Mode::SHORT_CIRCUIT, Mode::EAGER, Mode::COPY_SHORT, Mode::COPY_EAGER}) {
+		for (int arm = 0; arm < arms; arm++) {
+			auto mode = static_cast<Mode>(arm);
 			REQUIRE(fixture.Execute(*chunk, mode) == expected.size());
 			for (idx_t i = 0; i < expected.size(); i++) {
 				if (fixture.sel.get_index(i) != expected[i]) {
@@ -145,11 +236,12 @@ void Measure(ClientContext &context, const string &order, idx_t domain) {
 		total += expected.size();
 		chunks.push_back(std::move(chunk));
 	}
-	const char *names[] = {"native", "short", "eager", "copy_short", "copy_eager"};
+	const char *names[] = {"native",       "short",        "eager",      "copy_short", "copy_eager",
+	                       "borrow_short", "borrow_eager", "llvm_short", "llvm_eager"};
 	// Warm up, then reverse each pass to balance run order.
 	for (int pass = 0; pass <= 8; pass++) {
-		for (int j = 0; j < 5; j++) {
-			int arm = pass % 2 ? j : 4 - j;
+		for (int j = 0; j < arms; j++) {
+			int arm = pass % 2 ? j : arms - 1 - j;
 			idx_t hits = 0;
 			auto start = Clock::now();
 			for (int repeat = 0; repeat < 8; repeat++) {
@@ -180,11 +272,34 @@ TEST_CASE("Self evolution native filter baseline", "[.][selfevol]") {
 	auto result = setting->Fetch();
 	REQUIRE(result);
 	REQUIRE_FALSE(result->data[0].Values<bool>()[0].GetValue());
+	using selfevol::Int32ColumnView;
+	Vector flat(LogicalType::INTEGER);
+	{
+		auto writer = FlatVector::Writer<int32_t>(flat, 2);
+		writer.WriteValue(1);
+		writer.WriteValue(2);
+	}
+	REQUIRE_FALSE(Int32ColumnView::TryBorrow(flat, 0).has_value());
+	REQUIRE_FALSE(Int32ColumnView::TryBorrow(flat, 3).has_value());
+	Vector constant(Value::INTEGER(5), count_t(1));
+	REQUIRE_FALSE(Int32ColumnView::TryBorrow(constant, 1).has_value());
+	Vector wrong(LogicalType::BIGINT);
+	REQUIRE_FALSE(Int32ColumnView::TryBorrow(wrong, 2).has_value());
+	SelectionVector selection(2);
+	selection.set_index(0, 1);
+	selection.set_index(1, 1);
+	Vector dict(flat, selection, 2);
+	REQUIRE_FALSE(Int32ColumnView::TryBorrow(dict, 2).has_value());
+	FlatVector::ValidityMutable(flat).SetInvalid(1);
+	REQUIRE_FALSE(Int32ColumnView::TryBorrow(flat, 2).has_value());
 	std::printf("FILTER_VECTOR_SIZE,%llu\n", static_cast<unsigned long long>(STANDARD_VECTOR_SIZE));
 	for (auto order : {"random", "grouped", "reverse", "drift"}) {
 		Measure(*con.context, order, 2);
 	}
 	Measure(*con.context, "random", 64);
 	Measure(*con.context, "random", 1);
+#ifdef SELFEVOL_TEST_LLVM
+	CheckBoundaries(*con.context);
+#endif
 	std::fflush(stdout);
 }
