@@ -567,9 +567,7 @@ static bool PassesProjectionBatch(const Expression &expr, idx_t child) {
 	}
 }
 
-NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
-                                                      const std::function<void()> &checkpoint,
-                                                      optional_ptr<vector<ColumnBinding>> used_columns) {
+struct NativeScalarWalk {
 	NativeScalarProperties result;
 	struct PendingExpression {
 		reference<const Expression> expression;
@@ -577,124 +575,210 @@ NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
 		bool full_batch;
 	};
 	vector<PendingExpression> pending;
-	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
-		checkpoint();
-		result.can_push_order = result.can_push_order && !(*root)->IsVolatile() && !(*root)->CanThrow();
-		pending.push_back({**root, 0, op.type == LogicalOperatorType::LOGICAL_PROJECTION});
-	});
-	while (!pending.empty()) {
-		checkpoint();
-		auto entry = pending.back();
-		pending.pop_back();
-		if (entry.depth >= 1000 || ++result.node_count > 100000) {
-			throw InvalidInputException("Native physical candidate expression limit exceeded");
-		}
-		const auto &expression = entry.expression.get();
-		if (entry.full_batch && IsBatchProjection(expression)) {
-			result.batch_projection_nodes++;
-		}
-		switch (expression.GetExpressionClass()) {
-		case ExpressionClass::BOUND_FUNCTION: {
-			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
-			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				if (auto input = GetStringScanInput(expression)) {
-					result.string_scan_inputs.push_back(input->Binding());
+
+	idx_t next_root = 0;
+	bool roots_ready = false;
+
+	void Run(const LogicalOperator &op, const std::function<void()> &checkpoint,
+	         optional_ptr<vector<ColumnBinding>> used_columns) {
+		const bool projection = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		if (!roots_ready) {
+			if (projection || op.type == LogicalOperatorType::LOGICAL_FILTER) {
+				while (next_root < op.expressions.size()) {
+					checkpoint();
+					auto &root = *op.expressions[next_root++];
+					result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
+					pending.push_back({root, 0, projection});
+				}
+			} else {
+				if (pending.empty()) {
+					LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
+						pending.push_back({**root, 0, false});
+					});
+				}
+				while (next_root < pending.size()) {
+					checkpoint();
+					auto &root = pending[next_root++].expression.get();
+					result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
 				}
 			}
-			break;
+			roots_ready = true;
 		}
-		case ExpressionClass::BOUND_COLUMN_REF: {
-			const auto &column = expression.Cast<BoundColumnRefExpression>();
-			if (column.Depth()) {
-				result.supported_bindings = false;
-			} else if (used_columns) {
-				used_columns->push_back(column.Binding());
+		while (!pending.empty()) {
+			checkpoint();
+			auto entry = pending.back();
+			pending.pop_back();
+			if (entry.depth >= 1000 || ++result.node_count > 100000) {
+				throw InvalidInputException("Native physical candidate expression limit exceeded");
 			}
-			break;
+			const auto &expression = entry.expression.get();
+			if (entry.full_batch && NativeScalarProperties::IsBatchProjection(expression)) {
+				result.batch_projection_nodes++;
+			}
+			switch (expression.GetExpressionClass()) {
+			case ExpressionClass::BOUND_FUNCTION: {
+				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+					if (auto input = GetStringScanInput(expression)) {
+						result.string_scan_inputs.push_back(input->Binding());
+					}
+				}
+				break;
+			}
+			case ExpressionClass::BOUND_COLUMN_REF: {
+				const auto &column = expression.Cast<BoundColumnRefExpression>();
+				if (column.Depth()) {
+					result.supported_bindings = false;
+				} else if (used_columns) {
+					used_columns->push_back(column.Binding());
+				}
+				break;
+			}
+			case ExpressionClass::BOUND_REF:
+			case ExpressionClass::BOUND_SUBQUERY:
+				result.supported_bindings = false;
+				break;
+			default:
+				break;
+			}
+			idx_t child_index = 0;
+			ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+				const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
+				pending.push_back({child, entry.depth + 1, full_batch});
+				child_index++;
+			});
 		}
-		case ExpressionClass::BOUND_REF:
-		case ExpressionClass::BOUND_SUBQUERY:
-			result.supported_bindings = false;
-			break;
-		default:
-			break;
-		}
-		idx_t child_index = 0;
-		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
-			const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
-			pending.push_back({child, entry.depth + 1, full_batch});
-			child_index++;
-		});
 	}
-	return result;
+};
+
+NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
+                                                      const std::function<void()> &checkpoint,
+                                                      optional_ptr<vector<ColumnBinding>> used_columns) {
+	NativeScalarWalk walk;
+	walk.Run(op, checkpoint, used_columns);
+	return std::move(walk.result);
 }
+
+struct NativeOperatorSnapshot::ScalarProgress {
+	NativeScalarWalk walk;
+	vector<ColumnBinding> columns;
+};
 
 const NativeScalarProperties &
 NativeOperatorSnapshot::GetScalarProperties(const std::function<void()> &checkpoint) const {
 	if (!scalar_properties) {
-		vector<ColumnBinding> columns;
-		auto properties = NativeScalarProperties::Derive(GetOperator(), checkpoint, columns);
-		used_columns = std::move(columns);
-		scalar_properties = std::move(properties);
+		ScalarProgress scratch;
+		auto saved = std::move(scalar_progress);
+		auto &progress = saved ? *saved : scratch;
+		try {
+			progress.walk.Run(GetOperator(), checkpoint, progress.columns);
+		} catch (const NativeCandidateBudgetExhausted &) {
+			scalar_progress = saved ? std::move(saved) : make_uniq<ScalarProgress>(std::move(scratch));
+			throw;
+		}
+		used_columns = std::move(progress.columns);
+		scalar_properties = std::move(progress.walk.result);
 	}
 	return *scalar_properties;
 }
 
-shared_ptr<const NativeChildStatisticsColumns>
-NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &checkpoint) const {
-	if (statistics_columns) {
-		return statistics_columns;
-	}
-	auto result = make_shared_ptr<NativeChildStatisticsColumns>();
-	result->local.resize(child_bindings.size());
-	result->forwarded.resize(bindings.size());
+struct NativeOperatorSnapshot::StatisticsProgress {
 	struct ChildColumns {
 		vector<NativeChildStatisticsColumns::Input> slots;
 		bool referenced = false;
 	};
 	column_binding_map_t<ChildColumns> columns;
-	const bool propagates_functions = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-	                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
-	for (idx_t child = 0; child < child_bindings.size(); child++) {
-		for (idx_t slot = 0; slot < child_bindings[child].size(); slot++) {
-			checkpoint();
-			auto &slots = columns[child_bindings[child][slot]].slots;
-			auto &type = child_types[child][slot];
-			if (propagates_functions && !slots.empty() && !slots.front().second.type.EqualsIncludingCollation(type)) {
-				throw InvalidInputException("Local function statistics have conflicting input binding types");
-			}
-			slots.push_back({child, {slot, type}});
+
+	shared_ptr<NativeChildStatisticsColumns> result;
+	idx_t child = 0;
+	idx_t input = 0;
+	idx_t used = 0;
+	idx_t output = 0;
+	idx_t positional_child = 0;
+	bool started = false;
+
+	void Run(const NativeOperatorSnapshot &snapshot, const std::function<void()> &checkpoint) {
+		auto &child_bindings = snapshot.child_bindings;
+		auto &child_types = snapshot.child_types;
+		auto &bindings = snapshot.bindings;
+		auto &node = snapshot.node;
+		if (!result) {
+			result = make_shared_ptr<NativeChildStatisticsColumns>();
+			result->local.resize(child_bindings.size());
+			result->forwarded.resize(bindings.size());
 		}
-	}
-	GetScalarProperties(checkpoint);
-	for (auto &binding : used_columns) {
-		checkpoint();
-		auto found = columns.find(binding);
-		if (found != columns.end() && !found->second.referenced) {
-			found->second.referenced = true;
-			for (auto &dependency : found->second.slots) {
-				result->local[dependency.first].push_back(dependency.second);
-			}
-		}
-	}
-	const bool positional = node->type == LogicalOperatorType::LOGICAL_UNION ||
-	                        node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	                        node->type == LogicalOperatorType::LOGICAL_INTERSECT;
-	for (idx_t slot = 0; slot < bindings.size(); slot++) {
-		checkpoint();
-		auto &forwarded = result->forwarded[slot];
-		auto found = columns.find(bindings[slot]);
-		if (found != columns.end()) {
-			forwarded = found->second.slots;
-		}
-		if (positional) {
-			for (idx_t child = 0; child < child_types.size(); child++) {
+		const bool propagates_functions = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
+		for (; child < child_bindings.size(); child++) {
+			for (; input < child_bindings[child].size(); input++) {
 				checkpoint();
-				forwarded.push_back({child, {slot, child_types[child][slot]}});
+				auto slot = input;
+				auto &slots = columns[child_bindings[child][slot]].slots;
+				auto &type = child_types[child][slot];
+				if (propagates_functions && !slots.empty() &&
+				    !slots.front().second.type.EqualsIncludingCollation(type)) {
+					throw InvalidInputException("Local function statistics have conflicting input binding types");
+				}
+				slots.push_back({child, {slot, type}});
+			}
+
+			input = 0;
+		}
+		for (; used < snapshot.used_columns.size(); used++) {
+			checkpoint();
+			auto &binding = snapshot.used_columns[used];
+			auto found = columns.find(binding);
+			if (found != columns.end() && !found->second.referenced) {
+				found->second.referenced = true;
+				for (auto &dependency : found->second.slots) {
+					result->local[dependency.first].push_back(dependency.second);
+				}
 			}
 		}
+		const bool positional = node->type == LogicalOperatorType::LOGICAL_UNION ||
+		                        node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
+		                        node->type == LogicalOperatorType::LOGICAL_INTERSECT;
+
+		for (; output < bindings.size(); output++) {
+			auto &forwarded = result->forwarded[output];
+			if (!started) {
+				checkpoint();
+				auto found = columns.find(bindings[output]);
+				if (found != columns.end()) {
+					forwarded = found->second.slots;
+				}
+				started = true;
+			}
+			if (positional) {
+				for (; positional_child < child_types.size(); positional_child++) {
+					checkpoint();
+					forwarded.push_back({positional_child, {output, child_types[positional_child][output]}});
+				}
+			}
+			positional_child = 0;
+			started = false;
+		}
 	}
-	statistics_columns = std::move(result);
+};
+
+NativeOperatorSnapshot::NativeOperatorSnapshot() = default;
+NativeOperatorSnapshot::~NativeOperatorSnapshot() = default;
+
+shared_ptr<const NativeChildStatisticsColumns>
+NativeOperatorSnapshot::GetChildStatisticsColumns(const std::function<void()> &checkpoint) const {
+	if (!statistics_columns) {
+		GetScalarProperties(checkpoint);
+		StatisticsProgress scratch;
+		auto saved = std::move(statistics_progress);
+		auto &progress = saved ? *saved : scratch;
+		try {
+			progress.Run(*this, checkpoint);
+		} catch (const NativeCandidateBudgetExhausted &) {
+			statistics_progress = saved ? std::move(saved) : make_uniq<StatisticsProgress>(std::move(scratch));
+			throw;
+		}
+		statistics_columns = std::move(progress.result);
+	}
 	return statistics_columns;
 }
 

@@ -322,6 +322,106 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
+TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
+          "[cbo][cbo_native_physical][cbo_prepare_resume]") {
+	const auto warm_scalar = GENERATE(false, true);
+	CAPTURE(warm_scalar);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_predicate(k INTEGER, v INTEGER)"));
+	con.BeginTransaction();
+	string sql = "SELECT k,v FROM wide_predicate WHERE v<200";
+	for (idx_t i = 0; i < 128; i++) {
+		sql += " AND k<>" + to_string(i);
+	}
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, sql);
+	auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(templates.complete);
+	REQUIRE_FALSE(templates.expressions.empty());
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	if (warm_scalar) {
+		snapshot.GetScalarProperties([]() {});
+	}
+	idx_t stops = 0;
+	SearchCandidateBatch result;
+	for (; stops < 128; stops++) {
+		SearchBudget::WorkScope slice(budget, 32, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		result = provider.PrepareCandidate(physical->expression, required, {}, budget);
+		if (result.complete) {
+			break;
+		}
+		REQUIRE(slice.IsSearchStopped());
+		REQUIRE(result.candidates.empty());
+	}
+	REQUIRE(stops < 128);
+	CHECK(stops > 1);
+	REQUIRE(result.candidates.size() == 1);
+	auto &candidate = result.candidates.front();
+	CHECK(candidate.physical_expression == physical->expression);
+	auto &scalar = snapshot.GetScalarProperties([]() { FAIL("Lost frozen scalar properties"); });
+	auto expected = NativeScalarProperties::Derive(snapshot.GetOperator(), []() {});
+	CHECK(scalar.node_count == expected.node_count);
+	CHECK(scalar.can_push_order == expected.can_push_order);
+	auto deps = snapshot.GetChildStatisticsColumns([]() { FAIL("Lost child dependencies"); });
+	REQUIRE(deps->local.size() == 1);
+	REQUIRE(deps->local[0].size() == 2);
+	CHECK(deps->local[0][0].slot != deps->local[0][1].slot);
+	REQUIRE(deps->forwarded.size() == 2);
+	for (idx_t i = 0; i < 2; i++) {
+		REQUIRE(deps->forwarded[i].size() == 1);
+		CHECK(deps->forwarded[i][0].second.slot == i);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO positional statistics resume inside each output slot",
+          "[cbo][cbo_native_physical][cbo_prepare_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT 1,2,3 UNION ALL SELECT 4,5,6");
+	auto &snapshot = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(root));
+	REQUIRE(snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_UNION);
+	shared_ptr<const NativeChildStatisticsColumns> result;
+	idx_t steps = 0;
+	for (idx_t i = 0; i < 32 && !result; i++) {
+		try {
+			result = snapshot.GetChildStatisticsColumns([&]() {
+				if (steps != i) {
+					throw NativeCandidateBudgetExhausted();
+				}
+				steps++;
+			});
+		} catch (const NativeCandidateBudgetExhausted &) {
+			REQUIRE_FALSE(result);
+		}
+	}
+	REQUIRE(result);
+	CHECK(steps == 15);
+	REQUIRE(result->forwarded.size() == 3);
+	for (idx_t i = 0; i < 3; i++) {
+		REQUIRE(result->forwarded[i].size() == 2);
+		for (idx_t j = 0; j < 2; j++) {
+			CHECK(result->forwarded[i][j].first == j);
+			CHECK(result->forwarded[i][j].second.slot == i);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO physical requests reuse native child statistics dependencies",
           "[cbo][cbo_physical_statistics_dependencies]") {
 	const bool alias = GENERATE(false, true);

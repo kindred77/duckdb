@@ -79,7 +79,6 @@
 
 namespace duckdb {
 namespace {
-struct NativeCandidateBudgetExhausted {};
 idx_t NextNativeProviderVersion() {
 	static std::atomic<idx_t> next {1};
 	return next.fetch_add(1);

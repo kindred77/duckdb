@@ -9,6 +9,9 @@ namespace duckdb {
 class NativeOperatorSnapshot;
 class LogicalGet;
 
+//! Only this stop preserves private derivation cursors. Other exceptions discard them.
+struct NativeCandidateBudgetExhausted {};
+
 //! Equal frozen scan descriptions; callers also preserve the source evaluation occurrence.
 bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint);
 
@@ -39,7 +42,8 @@ struct NativeScalarProperties {
 
 class NativeOperatorSnapshot {
 public:
-	NativeOperatorSnapshot() = default;
+	NativeOperatorSnapshot();
+	~NativeOperatorSnapshot();
 	NativeOperatorSnapshot(const NativeOperatorSnapshot &) = delete;
 	NativeOperatorSnapshot &operator=(const NativeOperatorSnapshot &) = delete;
 	NativeOperatorSnapshot(NativeOperatorSnapshot &&) = delete;
@@ -75,6 +79,10 @@ private:
 	//! Only fully checked roots of this immutable snapshot can be skipped on resume.
 	mutable idx_t checked_roots = 0;
 	mutable unique_ptr<vector<reference<const Expression>>> rewrite_roots;
+	struct ScalarProgress;
+	struct StatisticsProgress;
+	mutable unique_ptr<ScalarProgress> scalar_progress;
+	mutable unique_ptr<StatisticsProgress> statistics_progress;
 	mutable optional<NativeScalarProperties> scalar_properties;
 	mutable vector<ColumnBinding> used_columns;
 	mutable shared_ptr<const NativeChildStatisticsColumns> statistics_columns;
