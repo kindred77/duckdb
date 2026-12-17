@@ -12,6 +12,7 @@
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/rocksdb/row_target_codec.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
+#include "duckdb/common/vector_operations/null_selection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -2202,16 +2203,10 @@ struct ColumnScanCursor::State {
 				default:
 					throw InternalException("Unvalidated scan comparison");
 				}
+			} else if (select_null) {
+				remaining -= NullSelection::Select(input, selected, remaining, nullptr, &next);
 			} else {
-				Vector mask(LogicalType::BOOLEAN, remaining);
-				if (select_null) {
-					VectorOperations::IsNull(input, mask);
-				} else {
-					VectorOperations::IsNotNull(input, mask);
-				}
-				Vector yes(Value::BOOLEAN(true), count_t(remaining));
-				remaining = VectorOperations::Equals(mask, yes, selected.IsSet() ? &selected : nullptr, remaining,
-				                                     &next, nullptr);
+				remaining = NullSelection::Select(input, selected, remaining, &next, nullptr);
 			}
 			selected.Initialize(next);
 			if (!remaining) {

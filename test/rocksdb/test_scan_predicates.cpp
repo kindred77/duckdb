@@ -1288,6 +1288,65 @@ TEST_CASE("Original NULL bitmap normalization uses only bitmap workspace", "[roc
 	REQUIRE(counts.live == 0);
 }
 
+TEST_CASE("Nullable predicates preserve input positions across validity words and a short tail",
+          "[rocks_predicate_null_selection]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("null-selection"), 1);
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::BIGINT, true}}, 1, {1}});
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+	constexpr idx_t count = 131;
+	const auto is_null = [](idx_t row) {
+		return row < 64 || row == 127 || row == 130;
+	};
+	{
+		auto keys = FlatVector::Writer<int64_t>(rows.data[0], count);
+		auto values = FlatVector::Writer<int64_t>(rows.data[1], count);
+		for (idx_t i = 0; i < count; ++i) {
+			keys.WriteValue(int64_t(i + 1));
+			if (is_null(i)) {
+				values.WriteNull();
+			} else {
+				values.WriteValue(int64_t(i));
+			}
+		}
+	}
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto view = domain.CaptureSnapshot();
+	for (const idx_t start : {0, 61}) {
+		for (const auto op : {PredicateOperator::IS_NULL, PredicateOperator::IS_NOT_NULL}) {
+			ScanReadPlan plan;
+			plan.output_columns = {1};
+			if (start) {
+				plan.predicates.push_back({1, PredicateOperator::GREATER, Value::BIGINT(start)});
+			}
+			plan.predicates.push_back({2, op, std::nullopt});
+			auto cursor = view->OpenColumnScan(table, 1, plan);
+			auto result = cursor->Next();
+			REQUIRE(result);
+			idx_t matched = 0;
+			for (idx_t i = start; i < count; ++i) {
+				if (is_null(i) == (op == PredicateOperator::IS_NULL)) {
+					REQUIRE(matched < result->data.size());
+					REQUIRE(result->data.GetValue(0, matched) == Value::BIGINT(int64_t(i + 1)));
+					++matched;
+				}
+			}
+			REQUIRE(result->data.size() == matched);
+			REQUIRE_FALSE(cursor->Next());
+		}
+	}
+}
+
 TEST_CASE("Repeated predicate columns validate one immutable source batch once", "[rocks_predicate_validation_once]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
