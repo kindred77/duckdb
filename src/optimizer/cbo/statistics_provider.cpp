@@ -1547,16 +1547,6 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    node, [&](optional_ptr<unique_ptr<Expression>> expression) { scalar.emplace_back(*expression); });
 	unordered_set<TableIndex> used;
-	for (auto &child : children) {
-		for (auto &column : child.relation.columns) {
-			budget.RecordMandatoryWork();
-			used.insert(column.binding.table_index);
-		}
-	}
-	for (auto &binding : node.GetColumnBindings()) {
-		budget.RecordMandatoryWork();
-		used.insert(binding.table_index);
-	}
 	vector<idx_t> correlated;
 	for (idx_t i = 0; i < scalar.size(); i++) {
 		budget.RecordMandatoryWork();
@@ -1585,6 +1575,16 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 		throw NotImplementedException("No native outer statistics service for %s", node.GetName());
 	}
 	auto &input = children[join_input.IsValid() ? join_input.GetIndex() : 0];
+	for (auto &child : children) {
+		for (auto &column : child.relation.columns) {
+			budget.RecordMandatoryWork();
+			used.insert(column.binding.table_index);
+		}
+	}
+	for (auto &binding : node.GetColumnBindings()) {
+		budget.RecordMandatoryWork();
+		used.insert(binding.table_index);
+	}
 	idx_t table = 0;
 	while (used.count(TableIndex(table))) {
 		budget.RecordMandatoryWork();
@@ -1660,27 +1660,34 @@ DeriveAggregateGroupMetadata(ClientContext &context, const LogicalAggregate &sou
 	}
 	vector<ColumnBinding> bindings;
 	vector<LogicalType> types;
-	for (idx_t i = 0; i < input.columns.size(); i++) {
-		budget.RecordMandatoryWork();
-		bindings.push_back(input.relation.columns[i].binding);
-		types.push_back(input.columns[i].type);
-	}
+	column_binding_set_t required;
 	unique_ptr<LogicalOperator> node =
 	    make_uniq<LogicalAggregate>(source.group_index, source.aggregate_index, vector<unique_ptr<Expression>> {});
 	auto &aggregate = node->Cast<LogicalAggregate>();
 	aggregate.grouping_sets = source.grouping_sets;
 	for (auto &group : source.groups) {
 		budget.RecordMandatoryWork();
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*group, [&](const BoundColumnRefExpression &ref) {
+			budget.RecordMandatoryWork();
+			required.insert(ref.Binding());
+		});
 		aggregate.groups.push_back(group->Copy());
 	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
-	for (idx_t i = 0; i < bindings.size(); i++) {
+	bindings.reserve(input.columns.size());
+	types.reserve(input.columns.size());
+	for (idx_t i = 0; i < input.columns.size(); i++) {
 		budget.RecordMandatoryWork();
-		if (input.columns[i].statistics && !input.columns[i].statistics->GetType().EqualsIncludingCollation(types[i])) {
+		const auto binding = input.relation.columns[i].binding;
+		const auto &column = input.columns[i];
+		bindings.push_back(binding);
+		types.push_back(column.type);
+		if (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type)) {
 			throw InternalException("Native group metadata changed its selected input type");
 		}
-		if (input.columns[i].statistics) {
-			columns.emplace(bindings[i], make_uniq<BaseStatistics>(input.columns[i].statistics->Copy()));
+		// Validate the complete layout, but only isolate statistics consumed by the group expressions.
+		if (column.statistics && required.erase(binding)) {
+			columns.emplace(binding, column.statistics->ToUnique());
 		}
 	}
 	auto rows =

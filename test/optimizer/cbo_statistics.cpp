@@ -876,17 +876,19 @@ TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	auto input = StatisticsScan(make_shared_ptr<idx_t>(0), true);
-	input->function.statistics = [](ClientContext &, const FunctionData *, column_t) {
+	const idx_t width = GENERATE(1, 64);
+	const auto key = width - 1;
+	auto input = StatisticsScan(make_shared_ptr<idx_t>(0), true, LogicalType::INTEGER, width);
+	input->function.statistics = [](ClientContext &, const FunctionData *, column_t slot) {
 		auto metadata = NumericStats::CreateUnknown(LogicalType::INTEGER);
-		NumericStats::SetMin(metadata, Value::INTEGER(10));
-		NumericStats::SetMax(metadata, Value::INTEGER(13));
+		NumericStats::SetMin(metadata, Value::INTEGER(10 + NumericCast<int32_t>(slot)));
+		NumericStats::SetMax(metadata, Value::INTEGER(13 + NumericCast<int32_t>(slot)));
 		metadata.SetDistinctCount(10);
 		return make_uniq<BaseStatistics>(std::move(metadata));
 	};
 	auto aggregate = make_uniq<LogicalAggregate>(TableIndex(2), TableIndex(3), vector<unique_ptr<Expression>> {});
 	aggregate->groups.push_back(
-	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input->GetColumnBindings().front()));
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, input->GetColumnBindings().back()));
 	if (grouping_sets) {
 		aggregate->grouping_sets = {GroupingSet {ProjectionIndex(0)}, GroupingSet {}};
 	}
@@ -899,6 +901,19 @@ TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_
 	auto result = provider.GetGroupStatistics(root);
 	CHECK(result.GetEstimatedRows() == (grouping_sets ? 6 : 5));
 	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = provider.GetGroupStatisticsSnapshot(memo.GetChildGroups(expression)[0]);
+	const auto before = budget.GetMandatoryWorkCount();
+	auto selected = provider.GetPlanStatistics(expression, {child});
+	const auto work = budget.GetMandatoryWorkCount() - before;
+	CAPTURE(width, grouping_sets, work);
+	REQUIRE(selected.GetEstimatedRows() == result.GetEstimatedRows());
+	REQUIRE(selected.columns[0].statistics);
+	CHECK(NumericStats::Min(*selected.columns[0].statistics) == Value::INTEGER(10 + NumericCast<int32_t>(key)));
+	CHECK(NumericStats::Max(*selected.columns[0].statistics) == Value::INTEGER(13 + NumericCast<int32_t>(key)));
+	if (width > 1) {
+		// Validation, isolation, remapping and group layout checks still visit the full input.
+		CHECK(work < 5 * width);
+	}
 	auto estimate = provider.GetExpressionEstimate(expression);
 	REQUIRE(estimate.grouping_set_rows.size() == result.grouping_set_rows.size());
 	if (grouping_sets) {
