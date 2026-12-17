@@ -326,18 +326,27 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
-TEST_CASE("CBO native ORDER and TopN resume wide keys and projected sort costs",
+TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and projected sort costs",
           "[cbo][cbo_native_physical][cbo_order_resume]") {
-	const bool topn = GENERATE(false, true);
+	const auto implementation = GENERATE(NativePhysicalImplementation::ORDER, NativePhysicalImplementation::TOP_N,
+	                                     NativePhysicalImplementation::UNION_ALL);
+	const bool topn = implementation == NativePhysicalImplementation::TOP_N;
+	const bool partitioned = implementation == NativePhysicalImplementation::UNION_ALL;
 	const auto allowance = GENERATE(idx_t(16), idx_t(31), idx_t(100000));
-	CAPTURE(topn, allowance);
+	CAPTURE(topn, partitioned, allowance);
 	DuckDB db(nullptr);
 	Connection con(db);
+	if (partitioned) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE range_order(k INTEGER)"));
+	}
 	con.BeginTransaction();
 	Memo memo;
-	string sql = "SELECT 0";
+	string sql = partitioned ? "SELECT k" : "SELECT 0";
 	for (idx_t i = 1; i < 64; i++) {
 		sql += ", " + to_string(i);
+	}
+	if (partitioned) {
+		sql += " FROM range_order";
 	}
 	auto input = BindCandidateQuery(con, memo, sql);
 	auto bindings = memo.GetOriginalOutputBindings(input);
@@ -368,10 +377,19 @@ TEST_CASE("CBO native ORDER and TopN resume wide keys and projected sort costs",
 	op->ResolveOperatorTypes();
 	auto group =
 	    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(op)).snapshot, {input}).group;
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	if (partitioned) {
+		auto plan =
+		    NativeCandidatePlan::CreatePartitionedOrder(memo, expression, {Value::INTEGER(0)}, TableIndex(1000000));
+		auto inserted = memo.InsertEquivalentPlan(group, std::move(plan));
+		REQUIRE(inserted);
+		REQUIRE(memo.GetPartitionedOrderSource(inserted->expression) == expression);
+		expression = inserted->expression;
+	}
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(memo.GetRepresentativeExpressionId(group), budget);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE_FALSE(templates.expressions.empty());
 	auto &entry = templates.expressions.front();
@@ -402,16 +420,25 @@ TEST_CASE("CBO native ORDER and TopN resume wide keys and projected sort costs",
 	REQUIRE(reference.candidates.size() == 1);
 	auto &baseline = reference.candidates.front();
 	CHECK(candidate.derive(key.required, {}).order == expected);
-	CHECK(candidate.child_request(0, key, {}).required.columns == provider.GetOutputColumns(input, budget));
-	CHECK(candidate.cost.operation == (topn ? CostOperation::TOP_N : CostOperation::SORT));
-	if (topn) {
-		CHECK(candidate.cost.retained_rows == 22);
+	REQUIRE(candidate.children.size() == (partitioned ? 2 : 1));
+	for (idx_t i = 0; i < candidate.children.size(); i++) {
+		CHECK(candidate.child_request(i, key, {}).required.columns ==
+		      provider.GetOutputColumns(candidate.children[i], budget));
+	}
+	if (partitioned) {
+		CHECK(candidate.cost.operation == CostOperation::UNION_ALL);
+		CHECK(candidate.derive(key.required, {}).order == baseline.derive(key.required, {}).order);
 	} else {
-		CHECK(candidate.cost.sort_key_bytes > 0);
-		CHECK(candidate.cost.sort_payload_bytes > 0);
-		CHECK(candidate.cost.sort_key_bytes == baseline.cost.sort_key_bytes);
-		CHECK(candidate.cost.sort_payload_bytes == baseline.cost.sort_payload_bytes);
-		CHECK(candidate.cost.variable_state == baseline.cost.variable_state);
+		CHECK(candidate.cost.operation == (topn ? CostOperation::TOP_N : CostOperation::SORT));
+		if (topn) {
+			CHECK(candidate.cost.retained_rows == 22);
+		} else {
+			CHECK(candidate.cost.sort_key_bytes > 0);
+			CHECK(candidate.cost.sort_payload_bytes > 0);
+			CHECK(candidate.cost.sort_key_bytes == baseline.cost.sort_key_bytes);
+			CHECK(candidate.cost.sort_payload_bytes == baseline.cost.sort_payload_bytes);
+			CHECK(candidate.cost.variable_state == baseline.cost.variable_state);
+		}
 	}
 	con.Rollback();
 }

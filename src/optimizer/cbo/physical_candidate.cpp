@@ -48,6 +48,7 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/set_operation_plan.hpp"
@@ -3780,6 +3781,7 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	struct OrderProgress {
+		BindingPrefixIndex partition_outputs;
 		OrderSpec order;
 		bool key_paid = false;
 		bool prefix_complete = false;
@@ -4088,26 +4090,41 @@ struct NativePhysicalCandidateProvider::State {
 				child_requests[0].single_value_partitions.push_back(slot.GetIndex());
 			}
 		}
-		if (ordered) {
+		const auto partition_source = memo.GetPartitionedOrderSource(expression);
+		if (ordered || partition_source.IsValid()) {
 			if (!layout.ordered) {
 				layout.ordered = make_uniq<OrderProgress>();
 			}
 			auto &cursor = *layout.ordered;
 			cursor.order.scope = PropertyScope::GLOBAL;
-			const auto &orders = implementation == NativePhysicalImplementation::ORDER ? op.Cast<LogicalOrder>().orders
-			                                                                           : op.Cast<LogicalTopN>().orders;
+			const auto &source = partition_source.IsValid() ? memo.GetOperatorSnapshot(partition_source) : snapshot;
+			const auto &orders = implementation == NativePhysicalImplementation::TOP_N
+			                         ? op.Cast<LogicalTopN>().orders
+			                         : source.GetOperator().Cast<LogicalOrder>().orders;
 			while (!cursor.prefix_complete && cursor.order.keys.size() < orders.size()) {
 				auto &key = orders[cursor.order.keys.size()];
 				if (!cursor.key_paid) {
 					work.Step();
 					cursor.key_paid = true;
 				}
-				auto slot = InputSlot(input_slots, *key.expression, work);
-				cursor.key_paid = false;
 				optional_idx output;
-				if (slot.IsValid() && slot.GetIndex() < input_to_output.size()) {
-					output = input_to_output[child_slots->GetTarget(slot.GetIndex())];
+				if (partition_source.IsValid()) {
+					// The partition UNION inherits the visible prefix of its original ORDER.
+					if (key.expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+						auto binding = key.expression->Cast<BoundColumnRefExpression>().Binding();
+						auto slot =
+						    cursor.partition_outputs.Find(source.GetOutputBindings(), binding, [&]() { work.Step(); });
+						if (slot.IsValid()) {
+							output = output_slots.GetTarget(slot.GetIndex());
+						}
+					}
+				} else {
+					auto slot = InputSlot(input_slots, *key.expression, work);
+					if (slot.IsValid() && slot.GetIndex() < input_to_output.size()) {
+						output = input_to_output[child_slots->GetTarget(slot.GetIndex())];
+					}
 				}
+				cursor.key_paid = false;
 				if (!output.IsValid()) {
 					cursor.prefix_complete = true;
 					break;
@@ -4118,28 +4135,6 @@ struct NativePhysicalCandidateProvider::State {
 				     type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
 			}
 			properties.order = resume ? cursor.order : std::move(cursor.order);
-		}
-		auto partition_source = memo.GetPartitionedOrderSource(expression);
-		if (partition_source.IsValid()) {
-			const auto &source_snapshot = memo.GetOperatorSnapshot(partition_source);
-			const auto &source_order = source_snapshot.GetOperator().Cast<LogicalOrder>();
-			const auto &source_outputs = source_snapshot.GetOutputBindings();
-			properties.order.scope = PropertyScope::GLOBAL;
-			for (auto &key : source_order.orders) {
-				work.Step();
-				if (key.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-					break;
-				}
-				auto binding = key.expression->Cast<BoundColumnRefExpression>().Binding();
-				auto found = std::find(source_outputs.begin(), source_outputs.end(), binding);
-				if (found == source_outputs.end()) {
-					break;
-				}
-				const auto &type = key.expression->GetReturnType();
-				properties.order.keys.push_back(
-				    {output_slots.GetTarget(idx_t(found - source_outputs.begin())), key.type, key.null_order,
-				     type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
-			}
 		}
 		const bool push_order = transparent && can_push_order;
 		vector<optional_idx> order_inputs;
