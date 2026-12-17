@@ -1,5 +1,27 @@
 # Delta供数分项画像
 
+## 无 NULL 字符串页的部分散写
+
+2026-12-17，基于 2d686650c1b，Windows Release。下节实测每次检查 60492 行，只写 15123 行。复用 DecodeColumnPageBuffer 已核实的有效位计数，不依赖 Delta 中缺省的 null_count。仅对于全有效且部分散写的 VARCHAR 页，先验证首尾偏移，再检查每对相邻偏移非递减。两端限定在 0 和 payload_size，因此区间外所有偏移也受界限约束。只遍历目标区间构造字符串并写入，仍按目标顺序覆盖重复槽，保留向量所有权。无新缓冲区，只给栈上 ScatterRange 增加布尔标志。含 NULL 的页继续逐行检查空载荷。整页、借用合并、固定宽度和普通输出路径保持原实现。回退可移除 TryWriteValidRange 及其标志。
+
+F:/db_test_data/storage_tuning_20261213/evidence/pk_cost_pass_20261217a 下 A 为 dense_range_clean17a，B 为 scatter_valid17a。16 项定向通过。新增 rocks_page_direct_scatter 覆盖无声明 NULL 数、重复目标、空区间，以及区间前、中、后偏移损坏。沿用长字符串、分配、原始位图、NULL、压缩、Delta 和选路相邻测试。
+
+默认压缩 runs/scatter_valid_17a_{a1,b1,b2,a2} 各 545 条流水线和 280 条阶段记录。evidence/pk_dense_check_20261217a/validanalysis.py 对比计划、阶段计数与流水线非计时字段均一致，冻结检查通过，未触发内存停止线。下表单位 ms。前三项为各状态八个查询的剖析中位数。最后两项为密集 query 3 预热后三次普通 SQL 中位数。
+
+| 指标 | A1 | B1 | B2 | A2 |
+| --- | ---: | ---: | ---: | ---: |
+| 密集散写 | 2.288 | 1.823 | 1.817 | 2.287 |
+| 热点删除散写 | 1.854 | 1.599 | 1.601 | 1.852 |
+| 密集 Delta 阶段 | 6.148 | 5.705 | 5.649 | 6.095 |
+| 密集 Rocks SQL | 56.409 | 55.122 | 55.270 | 56.482 |
+| 密集原生 SQL | 21.795 | 20.708 | 20.800 | 20.637 |
+
+稀疏散写 0.041–0.043 ms。密集 query 3 四轮均为 1040 页、6807284 B，BaseSegmentReader 每页调用一次 HashBuffer，认证 22.003、22.072、22.046、24.016 ms，约 270–295 MiB/s。小表 64 页 410924 B、约 1.33 ms，约 295 MiB/s。两组平均页长接近，无法分离每次调用和随字节增长的成本。后续用不同页长同字节量核对，保留逐页认证。
+
+小表关闭 CBO 的 pk_dense_17a_profile_valid17 与 profile_vrev17 合计 320 次诊断，解码行数和字节保持一致。散写中位 µs 正向 A 307.5、B 318.6、B 249.4、A 308.3，反向 B 253.9、A 305.4、A 353.9、B 251.9。norm_valid17 中 B 第二进程四项 SQL 同时升至 8–10 ms，A 为 5–6 ms。保留波动，仅接受五状态散写成本下降，未判定端到端稳定收益。
+
+valid_ctrl17 八进程混排原生与 Rocks，每进程 16 轮。七个进程分组和条件聚合均为 Rocks 5 ms、原生 2 ms，另一个 A 两引擎同步升至 Rocks 9–10 ms、原生 4 ms，未复现 B 特有回退。合入 904c071b467 后 scatter_valid_merge17a 六目标重建，18 项通过，零跳过。
+
 ## 1024 行扫描批次与 4096 行范围
 
 2026-12-17，89a7449c98d，Windows Release 单线程，关闭 CBO 分离执行。复用[同一扫描交替捕获的绑定复用](PK受控组批.md#同一扫描交替捕获的绑定复用)的数据、CLI 和指标。F:/db_test_data/storage_tuning_20261213/evidence/pk_dense_check_20261217a 下的 pk_dense_17a_profile_range17 使用临时探针，镜像和源码在相邻 pk_cost_pass_20261217a/dense_range17a。探针仅记录本次只读库的表、tablet、RG、列序、范围、字节、起点、行数与目标槽。未输出值。r17check.py 逐条配对 640 次读取和散写。未逐字节比较记录，结论限于同次只读扫描同一逻辑键。探针已撤下，dense_range_clean17a 重建六目标成功。

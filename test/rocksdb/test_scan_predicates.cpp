@@ -1832,6 +1832,34 @@ TEST_CASE("Delta merge borrows only pinned plain strings through encoding", "[ro
 	}
 }
 
+TEST_CASE("Partial string scatter checks offsets outside its source range", "[rocks_page_direct_scatter]") {
+	constexpr idx_t count = 9, limit = 4096;
+	auto &allocator = Allocator::DefaultAllocator();
+	Vector input(LogicalType::VARCHAR, count);
+	{
+		auto writer = FlatVector::Writer<string_t>(input, count);
+		for (idx_t i = 0; i < count; ++i) {
+			writer.WriteValue(string_t(string(i * 4, 'a' + i)));
+		}
+	}
+	auto encoded = EncodeColumnPage(input, 0, count, allocator, limit, false);
+	auto page = encoded.View();
+	page.null_count.reset();
+	Vector output(LogicalType::VARCHAR, count);
+	FlatVector::SetSize(output, count);
+	const idx_t targets[] = {3, 0, 3};
+	ScatterColumnRangeInto(page, allocator, output, 3, targets, limit);
+	REQUIRE(output.GetValue(0) == input.GetValue(4));
+	REQUIRE(output.GetValue(3) == input.GetValue(5));
+	for (idx_t offset : {2, 4, 7}) {
+		auto &byte = encoded.bytes.get()[(count + 7) / 8 + offset * sizeof(uint32_t)];
+		byte ^= 0xff;
+		REQUIRE_THROWS(ScatterColumnRangeInto(page, allocator, output, 3, targets, limit));
+		REQUIRE_THROWS(ScatterColumnRangeInto(page, allocator, output, count, {}, limit));
+		byte ^= 0xff;
+	}
+}
+
 TEST_CASE("Plain column direct scatter removes the intermediate string allocation",
           "[rocks_page_direct_scatter_allocations]") {
 	constexpr idx_t count = 64, limit = 1024 * 1024;

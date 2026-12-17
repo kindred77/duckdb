@@ -160,6 +160,11 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 	if (LoadLE(offsets, 4) != 0 || LoadLE(offsets + count * 4, 4) != payload_size) {
 		throw InvalidInputException("Invalid string column offset endpoints");
 	}
+	if constexpr (std::is_same_v<WRITER, ColumnScatterWriter<string_t>>) {
+		if (writer.TryWriteValidRange(offsets, payload, count)) {
+			return;
+		}
+	}
 	bool owns_payload = false;
 	idx_t output = 0;
 	idx_t previous = 0;
@@ -212,6 +217,7 @@ struct ScatterRange {
 	std::span<const idx_t> positions;
 	optional_ptr<ScanReadMetrics> delta_metrics;
 	bool borrow_strings = false;
+	bool all_valid = false;
 };
 
 template <class T>
@@ -219,6 +225,28 @@ class ColumnScatterWriter {
 public:
 	ColumnScatterWriter(Vector &target, const ScatterRange &range)
 	    : writer(target), validity(FlatVector::ValidityMutable(target)), range(range) {
+	}
+	bool TryWriteValidRange(const_data_ptr_t offsets, const_data_ptr_t payload, idx_t count) {
+		if (!range.all_valid || range.positions.size() == count) {
+			return false;
+		}
+		// With both endpoints checked, monotonicity bounds every offset, including skipped rows.
+		uint32_t invalid = 0;
+		for (idx_t i = 0; i < count; ++i) {
+			invalid |= LoadLE(offsets + i * 4, 4) > LoadLE(offsets + (i + 1) * 4, 4);
+		}
+		if (invalid) {
+			throw InvalidInputException("Invalid string column offset range");
+		}
+		auto previous = LoadLE(offsets + range.first * 4, 4);
+		for (idx_t i = 0; i < range.positions.size(); ++i) {
+			const auto end = LoadLE(offsets + (range.first + i + 1) * 4, 4);
+			const auto index = range.positions[i];
+			writer[index] = string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(end - previous));
+			validity.SetValid(index);
+			previous = end;
+		}
+		return true;
 	}
 	template <class... ARGS>
 	void WriteValue(ARGS... args) {
@@ -532,6 +560,7 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 			}
 		}
 		// The scatter pass also validates every value, including those outside the requested range.
+		range.all_valid = valid == page.row_count;
 		decode_time.reset();
 		ScanReadTimer scatter_time(range.delta_metrics, &ScanReadMetrics::delta_scatter_ns);
 		codec.decode(data, validity, page.row_count, page.decoded_length, *scatter_target, 0, nullptr, &range);
