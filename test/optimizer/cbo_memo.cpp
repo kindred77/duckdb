@@ -12,7 +12,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/random_engine.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/window_planner.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
@@ -2388,6 +2388,31 @@ TEST_CASE("CBO window round trips preserve multirow frames and evaluation counts
 	REQUIRE(CHECK_COLUMN(counters, 1, {12}));
 }
 
+static NativeWindowPlan PlanWindowAcrossDeadlines(ClientContext &context, LogicalWindow &window,
+                                                  const vector<column_binding_set_t> &unique_sets,
+                                                  const vector<ColumnBinding> &bindings, bool single_source,
+                                                  const NativeWindowPartitionCheck &check, idx_t interval) {
+	NativeWindowPlanner planner(context, window, bindings.size());
+	idx_t steps = 0;
+	struct Pause {};
+	auto checkpoint = [&]() {
+		steps++;
+		if (interval && steps % interval == 0) {
+			throw Pause();
+		}
+	};
+	for (idx_t attempt = 0; attempt < 128; attempt++) {
+		try {
+			auto recipe = planner.Plan(unique_sets, bindings, single_source, check, checkpoint);
+			CHECK(steps > window.expressions.size());
+			return recipe;
+		} catch (const Pause &) {
+			// Give the next slice to the same planner.
+		}
+	}
+	throw InternalException("Window planning did not finish within the fixture bound");
+}
+
 TEST_CASE("Native Window recipes own modes output restoration and independent copies", "[cbo][cbo_window_program]") {
 	const auto single_source = GENERATE(false, true);
 	DuckDB db(nullptr);
@@ -2414,11 +2439,18 @@ TEST_CASE("Native Window recipes own modes output restoration and independent co
 	resolver.VisitOperator(*logical);
 	auto &window = logical->Cast<LogicalWindow>();
 	window.partition_limit = optional_idx(5);
-	auto recipe = CreateNativeWindowPlan(*con.context, window, unique_sets, bindings, single_source,
-	                                     [](const vector<unique_ptr<Expression>> &, vector<column_t> &columns) {
-		                                     columns = {1};
-		                                     return true;
-	                                     });
+	const auto interval = GENERATE(idx_t(0), idx_t(1));
+	CAPTURE(interval);
+	idx_t calls = 0;
+	auto recipe = PlanWindowAcrossDeadlines(
+	    *con.context, window, unique_sets, bindings, single_source,
+	    [&](const vector<unique_ptr<Expression>> &, vector<column_t> &columns) {
+		    calls++;
+		    columns = {1};
+		    return true;
+	    },
+	    interval);
+	CHECK(calls == 1);
 	REQUIRE(recipe.groups.size() == 2);
 	REQUIRE(recipe.groups[0].mode == (can_stream ? NativeWindowMode::STREAMING : NativeWindowMode::PARTITIONED));
 	REQUIRE(recipe.groups[1].mode == NativeWindowMode::BLOCKING);
@@ -2551,9 +2583,17 @@ TEST_CASE("Native Window recipes freeze compatible order groups and duplicate ou
 	Connection con(db);
 	vector<ColumnBinding> bindings;
 	auto logical = BindWindowWithDuplicate(con, bindings);
-	auto recipe =
-	    CreateNativeWindowPlan(*con.context, logical->Cast<LogicalWindow>(), {}, bindings, true,
-	                           [](const vector<unique_ptr<Expression>> &, vector<column_t> &) { return false; });
+	const auto interval = GENERATE(idx_t(0), idx_t(1), idx_t(3));
+	CAPTURE(interval);
+	idx_t calls = 0;
+	auto recipe = PlanWindowAcrossDeadlines(
+	    *con.context, logical->Cast<LogicalWindow>(), {}, bindings, true,
+	    [&](const vector<unique_ptr<Expression>> &, vector<column_t> &) {
+		    calls++;
+		    return false;
+	    },
+	    interval);
+	CHECK(calls == 4);
 	REQUIRE(recipe.groups.size() == 2);
 	REQUIRE(recipe.groups[0].mode == NativeWindowMode::BLOCKING);
 	REQUIRE(recipe.groups[0].expressions.size() == 2);

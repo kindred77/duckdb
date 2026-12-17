@@ -340,7 +340,8 @@ NativeWindowPlanner::NativeWindowPlanner(ClientContext &context_p, LogicalWindow
 
 NativeWindowPlan NativeWindowPlanner::Plan(const vector<column_binding_set_t> &uccs,
                                            const vector<ColumnBinding> &bindings, bool single_source,
-                                           const NativeWindowPartitionCheck &partition_check) {
+                                           const NativeWindowPartitionCheck &partition_check,
+                                           const std::function<void()> &checkpoint) {
 	context.InterruptCheck();
 	const auto input_width = bindings.size();
 	if (input_width != result.child_types.size()) {
@@ -365,15 +366,15 @@ NativeWindowPlan NativeWindowPlanner::Plan(const vector<column_binding_set_t> &u
 		context.FastInterruptCheck();
 		const auto expr_idx = partitioned_columns.size();
 		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
+		optional<NativeWindowMode> mode = NativeWindowMode::BLOCKING;
 		if (!checking_partition) {
 			if (HasDegenerateFrame(context, wexpr, uccs, bindings)) {
-				degenerate_frames.emplace_back(expr_idx);
+				mode.reset();
 			} else if (can_stream && PhysicalStreamingWindow::IsStreamingFunction(context, wexpr)) {
-				streaming_windows.emplace_back(expr_idx);
+				mode = NativeWindowMode::STREAMING;
+				has_streaming = true;
 			} else if (can_partition(wexpr.Partitions())) {
 				checking_partition = true;
-			} else {
-				blocking_windows.emplace_back(expr_idx);
 			}
 		}
 		vector<column_t> columns;
@@ -381,172 +382,142 @@ NativeWindowPlan NativeWindowPlanner::Plan(const vector<column_binding_set_t> &u
 			const auto supported = partition_check(wexpr.Partitions(), columns);
 			context.InterruptCheck();
 			if (supported) {
-				partitioned_windows.emplace_back(expr_idx);
-			} else {
-				blocking_windows.emplace_back(expr_idx);
+				mode = NativeWindowMode::PARTITIONED;
+				if (!widest.IsValid() || columns.size() > partitioned_columns[widest.GetIndex()].size()) {
+					widest = expr_idx;
+				}
 			}
 			checking_partition = false;
 		}
+		modes.push_back(mode);
 		partitioned_columns.emplace_back(std::move(columns));
+		Checkpoint(checkpoint);
 	}
-	auto types = input_types;
-	// 	Streaming takes priority over partitioning
-	const bool has_streaming = !streaming_windows.empty();
-	if (has_streaming) {
-		for (auto &expr_idx : partitioned_windows) {
-			context.FastInterruptCheck();
-			blocking_windows.emplace_back(expr_idx);
+	GroupWindows(checkpoint);
+	while (next_input < input_width) {
+		auto i = next_input++;
+		result.projection[i] = make_uniq<BoundReferenceExpression>(op.types[i], i);
+		Checkpoint(checkpoint);
+	}
+	if (next_frame < degenerate_frames.size()) {
+		FunctionBinder binder(context);
+		while (next_frame < degenerate_frames.size()) {
+			auto idx = degenerate_frames[next_frame++];
+			auto &wexpr = op.expressions[idx]->Cast<BoundWindowExpression>();
+			result.projection[input_width + idx] = binder.BindScalarWindowFunction(wexpr, input_types);
+			Checkpoint(checkpoint);
 		}
-		partitioned_windows.clear();
 	}
+	context.InterruptCheck();
+	return std::move(result);
+}
 
-	//	Find the widest partitioning supported by the input
-	if (!partitioned_windows.empty()) {
-		vector<idx_t> remaining;
-		auto widest = *std::max_element(partitioned_windows.begin(), partitioned_windows.end(),
-		                                [&](const idx_t lhs, const idx_t rhs) {
-			                                context.FastInterruptCheck();
-			                                return partitioned_columns[lhs].size() < partitioned_columns[rhs].size();
-		                                });
-		for (auto &expr_idx : partitioned_windows) {
-			context.FastInterruptCheck();
-			if (partitioned_columns[expr_idx] == partitioned_columns[widest]) {
-				remaining.emplace_back(expr_idx);
-			} else {
-				blocking_windows.emplace_back(expr_idx);
-			}
+void NativeWindowPlanner::GroupWindows(const std::function<void()> &checkpoint) {
+	const auto input_width = result.child_types.size();
+	if (result.projection.empty()) {
+		result.projection.resize(op.types.size());
+	}
+	// Preserve expression order when a streaming or wider source displaces a partitioned window.
+	while (next_mode < modes.size()) {
+		auto idx = next_mode++;
+		auto mode = modes[idx];
+		if (!mode) {
+			degenerate_frames.push_back(idx);
+		} else if (*mode == NativeWindowMode::STREAMING ||
+		           (*mode == NativeWindowMode::PARTITIONED && !has_streaming &&
+		            partitioned_columns[idx] == partitioned_columns[widest.GetIndex()])) {
+			special_windows.push_back(idx);
+		} else {
+			blocking_windows.push_back(idx);
 		}
-		remaining.swap(partitioned_windows);
+		Checkpoint(checkpoint);
 	}
-
-	//	Restore blocking function order
-	std::sort(blocking_windows.begin(), blocking_windows.end(), [&](idx_t lhs, idx_t rhs) {
-		context.FastInterruptCheck();
-		return lhs < rhs;
-	});
-
-	// Process the window functions by sharing the partition/order definitions
-	unordered_map<idx_t, idx_t> projection_map;
-	vector<vector<idx_t>> window_expressions;
-	idx_t special_count = 0;
-	auto output_pos = input_types.size();
-	auto &special_windows = streaming_windows.empty() ? partitioned_windows : streaming_windows;
 	while (!blocking_windows.empty() || !special_windows.empty()) {
 		context.InterruptCheck();
-		const bool process_blocking = special_windows.empty();
-		auto &remaining = process_blocking ? blocking_windows : special_windows;
-		special_count += process_blocking ? 0 : 1;
-
-		// Find all functions that share the partitioning of the first remaining expression
-		auto over_idx = remaining[0];
-
-		vector<idx_t> matching;
-		vector<idx_t> unprocessed;
-		for (const auto &expr_idx : remaining) {
-			context.FastInterruptCheck();
-			D_ASSERT(op.expressions[expr_idx]->GetExpressionClass() == ExpressionClass::BOUND_WINDOW);
-			auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
-
-			// Just record the first one (it defines the partition)
-			if (over_idx == expr_idx) {
-				matching.emplace_back(expr_idx);
-				continue;
+		const bool blocking = special_windows.empty();
+		auto &remaining = blocking ? blocking_windows : special_windows;
+		const auto &input_types = result.groups.empty() ? result.input_types : result.groups.back().types;
+		const auto output_pos = input_types.size();
+		while (next_expression < remaining.size()) {
+			const auto idx = remaining[next_expression];
+			if (matching.empty()) {
+				over_idx = idx;
+				matching.push_back(idx);
+			} else {
+				MatchWindow(idx, output_pos, checkpoint);
 			}
-
-			// If it is in a different partition, skip it
-			const auto &over_expr = op.expressions[over_idx]->Cast<BoundWindowExpression>();
-			if (!over_expr.PartitionsAreEquivalent(wexpr)) {
-				unprocessed.emplace_back(expr_idx);
-				continue;
-			}
-
-			// CSE Elimination: Search for a previous match (volatile expressions must not be deduplicated)
-			bool cse = false;
-			if (!wexpr.IsVolatile()) {
-				for (idx_t i = 0; i < matching.size(); ++i) {
-					context.FastInterruptCheck();
-					const auto match_idx = matching[i];
-					auto &match_expr = op.expressions[match_idx]->Cast<BoundWindowExpression>();
-					if (wexpr.Equals(match_expr)) {
-						projection_map[input_width + expr_idx] = output_pos + i;
-						cse = true;
-						break;
-					}
+			next_expression++;
+			Checkpoint(checkpoint);
+		}
+		if (!pending_group) {
+			pending_group.emplace();
+			pending_group->types = input_types;
+			if (!blocking) {
+				pending_group->mode = has_streaming ? NativeWindowMode::STREAMING : NativeWindowMode::PARTITIONED;
+				if (!has_streaming) {
+					pending_group->partition_columns = std::move(partitioned_columns[matching.front()]);
 				}
 			}
-			if (cse) {
-				continue;
-			}
-
-			// Is there a common sort prefix?
-			const auto prefix = over_expr.GetSharedOrders(wexpr);
-			if (prefix != MinValue<idx_t>(over_expr.OrderBy().size(), wexpr.OrderBy().size())) {
-				unprocessed.emplace_back(expr_idx);
-				continue;
-			}
-			matching.emplace_back(expr_idx);
-
-			// Switch to the longer prefix
-			if (prefix < wexpr.OrderBy().size()) {
-				over_idx = expr_idx;
-			}
 		}
-		remaining.swap(unprocessed);
-
-		// Remember the projection order
-		for (const auto &expr_idx : matching) {
-			context.FastInterruptCheck();
-			projection_map[input_width + expr_idx] = output_pos++;
-		}
-
-		window_expressions.emplace_back(std::move(matching));
-	}
-
-	// Freeze the groups before constructing any physical operator.
-	for (idx_t i = 0; i < window_expressions.size(); ++i) {
-		context.FastInterruptCheck();
-		const auto &matching = window_expressions[i];
-		NativeWindowGroup group;
-		for (const auto &expr_idx : matching) {
-			context.FastInterruptCheck();
-			group.expressions.emplace_back(std::move(op.expressions[expr_idx]));
-			types.emplace_back(op.types[input_width + expr_idx]);
-		}
-		group.types = types;
-		if (i >= special_count) {
-			group.mode = NativeWindowMode::BLOCKING;
-		} else if (has_streaming) {
-			group.mode = NativeWindowMode::STREAMING;
-		} else {
-			group.mode = NativeWindowMode::PARTITIONED;
-			group.partition_columns = std::move(partitioned_columns[matching[0]]);
+		auto &group = *pending_group;
+		while (group.expressions.size() < matching.size()) {
+			auto idx = matching[group.expressions.size()];
+			auto slot = input_width + idx;
+			result.projection[slot] = make_uniq<BoundReferenceExpression>(op.types[slot], group.types.size());
+			group.expressions.emplace_back(std::move(op.expressions[idx]));
+			group.types.emplace_back(op.types[slot]);
+			Checkpoint(checkpoint);
 		}
 		result.groups.emplace_back(std::move(group));
+		pending_group.reset();
+		remaining.swap(unprocessed);
+		unprocessed.clear();
+		matching.clear();
+		next_expression = 0;
 	}
+}
 
-	// Put everything back into place if it moved
-	vector<unique_ptr<Expression>> select_list(op.types.size());
-	// The inputs don't move
-	for (idx_t i = 0; i < input_width; ++i) {
-		context.FastInterruptCheck();
-		select_list[i] = make_uniq<BoundReferenceExpression>(op.types[i], i);
+void NativeWindowPlanner::MatchWindow(idx_t idx, idx_t output_pos, const std::function<void()> &checkpoint) {
+	auto &window = op.expressions[idx]->Cast<BoundWindowExpression>();
+	const auto &over = op.expressions[over_idx]->Cast<BoundWindowExpression>();
+	if (!next_match.IsValid()) {
+		if (!over.PartitionsAreEquivalent(window)) {
+			unprocessed.push_back(idx);
+			return;
+		}
+		// Volatile expressions always need their own output slot.
+		next_match = window.IsVolatile() ? matching.size() : 0;
 	}
-	// The outputs have been rearranged
-	for (const auto &p : projection_map) {
-		context.FastInterruptCheck();
-		select_list[p.first] = make_uniq<BoundReferenceExpression>(op.types[p.first], p.second);
+	while (next_match.GetIndex() < matching.size()) {
+		auto i = next_match.GetIndex();
+		auto &other = op.expressions[matching[i]]->Cast<BoundWindowExpression>();
+		if (window.Equals(other)) {
+			auto slot = result.child_types.size() + idx;
+			result.projection[slot] = make_uniq<BoundReferenceExpression>(op.types[slot], output_pos + i);
+			next_match = optional_idx();
+			return;
+		}
+		next_match = i + 1;
+		Checkpoint(checkpoint);
 	}
-	// Evaluate the degenerate functions as scalar window functions
-	FunctionBinder binder(context);
-	for (const auto &expr_idx : degenerate_frames) {
-		context.FastInterruptCheck();
-		auto &wexpr = op.expressions[expr_idx]->Cast<BoundWindowExpression>();
-		select_list[input_width + expr_idx] = binder.BindScalarWindowFunction(wexpr, input_types);
+	next_match = optional_idx();
+	const auto prefix = over.GetSharedOrders(window);
+	if (prefix != MinValue<idx_t>(over.OrderBy().size(), window.OrderBy().size())) {
+		unprocessed.emplace_back(idx);
+		return;
 	}
+	matching.emplace_back(idx);
+	if (prefix < window.OrderBy().size()) {
+		over_idx = idx;
+	}
+}
 
-	context.InterruptCheck();
-	result.projection = std::move(select_list);
-	return std::move(result);
+void NativeWindowPlanner::Checkpoint(const std::function<void()> &checkpoint) const {
+	if (checkpoint) {
+		checkpoint();
+	} else {
+		context.FastInterruptCheck();
+	}
 }
 
 PhysicalOperator &BuildNativeWindowPlan(ClientContext &context, PhysicalPlanGenerator &generator,

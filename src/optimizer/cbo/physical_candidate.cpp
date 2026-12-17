@@ -2328,30 +2328,39 @@ struct NativePhysicalCandidateProvider::State {
 			    *prepared, [&](unique_ptr<Expression> *expr) { resolver.VisitExpression(expr); });
 			state.planner = make_uniq<NativeWindowPlanner>(context, prepared->Cast<LogicalWindow>(), bindings.size());
 		}
-		auto result =
-		    state.planner->Plan(unique_sets, bindings, input && input->properties.single_source,
-		                        [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
-			                        if (!input) {
-				                        return false;
-			                        }
-			                        auto &slots = state.partition_slots;
-			                        while (slots.size() < partitions.size()) {
-				                        work.Step();
-				                        auto index = partitions[slots.size()]->Cast<BoundReferenceExpression>().Index();
-				                        if (index >= child_slots.GetColumnCount()) {
-					                        slots.clear();
-					                        return false;
-				                        }
-				                        slots.push_back(child_slots.GetTarget(index));
-			                        }
-			                        auto columns = PartitionColumns(*input, slots, work.budget);
-			                        slots.clear();
-			                        if (!columns) {
-				                        return false;
-			                        }
-			                        normalized = std::move(*columns);
-			                        return true;
-		                        });
+		std::function<void()> checkpoint;
+		if (!work.mandatory && work.budget.HasLocalLimit()) {
+			checkpoint = [&]() {
+				if (work.budget.DeadlineReached()) {
+					throw NativeCandidateBudgetExhausted();
+				}
+			};
+		}
+		auto result = state.planner->Plan(
+		    unique_sets, bindings, input && input->properties.single_source,
+		    [&](const vector<unique_ptr<Expression>> &partitions, vector<column_t> &normalized) {
+			    if (!input) {
+				    return false;
+			    }
+			    auto &slots = state.partition_slots;
+			    while (slots.size() < partitions.size()) {
+				    work.Step();
+				    auto index = partitions[slots.size()]->Cast<BoundReferenceExpression>().Index();
+				    if (index >= child_slots.GetColumnCount()) {
+					    slots.clear();
+					    return false;
+				    }
+				    slots.push_back(child_slots.GetTarget(index));
+			    }
+			    auto columns = PartitionColumns(*input, slots, work.budget);
+			    slots.clear();
+			    if (!columns) {
+				    return false;
+			    }
+			    normalized = std::move(*columns);
+			    return true;
+		    },
+		    checkpoint);
 		state.planner.reset();
 		prepared.reset();
 		if (resume) {

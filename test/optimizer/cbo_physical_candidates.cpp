@@ -3095,6 +3095,7 @@ struct WindowPartitionSourceFunction {
 		return result;
 	}
 	struct Checks : ClientContextState {
+		std::function<void()> on_request;
 		bool interrupt = false;
 		vector<vector<column_t>> requests;
 	};
@@ -3102,6 +3103,9 @@ struct WindowPartitionSourceFunction {
 		auto checks = context.GetContext().GetRegisteredState().Get<Checks>("cbo-partition-checks");
 		if (checks) {
 			checks->requests.push_back(input.partition_ids);
+			if (checks->on_request) {
+				checks->on_request();
+			}
 			if (checks->interrupt) {
 				context.Interrupt();
 			}
@@ -3797,6 +3801,29 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 				con.context->ClearInterrupt();
 				REQUIRE(checks->requests.size() == 1);
 				checks->interrupt = false;
+				checks->requests.clear();
+				{
+					SearchBudget::WorkScope stage(control, total, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					unique_ptr<SearchBudget::WorkScope> deadline;
+					checks->on_request = [&]() {
+						deadline = make_uniq<SearchBudget::WorkScope>(
+						    control, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(0));
+					};
+					const auto before = control.GetConsumedWork();
+					for (idx_t i = 0; i < requests.size(); i++) {
+						REQUIRE_FALSE(candidate->finalize(*selected, control, false));
+						REQUIRE(deadline);
+						CHECK(deadline->IsTimedOut());
+						REQUIRE(checks->requests.size() == i + 1);
+						deadline.reset();
+					}
+					checks->on_request = {};
+					auto finished = candidate->finalize(*selected, control, false);
+					REQUIRE(finished);
+					CHECK(finished->properties == serial->properties);
+					CHECK(control.GetConsumedWork() - before == total);
+					CHECK(checks->requests == requests);
+				}
 				checks->requests.clear();
 				auto resumed = ResumeWindowFinalization(*candidate, *selected, control, total, *serial);
 				CHECK(checks->requests == requests);
