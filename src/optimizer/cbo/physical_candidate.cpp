@@ -531,13 +531,14 @@ struct NativePhysicalCandidateProvider::State {
 		return memo.GetSlotMapping(from, to, [&]() { work.Step(); });
 	}
 
-	void AppendColumns(GroupId group, NativeCandidateWork &work, vector<PropertyColumn> &result) const {
+	void AppendColumns(GroupId group, NativeCandidateWork &work, vector<PropertyColumn> &result,
+	                   optional_ptr<const MemoSlotMapping> slots = nullptr) const {
 		auto layout = memo.GetOutputLayout(group, [&]() { work.Step(); });
 		result.reserve(layout.GetColumnCount());
 		while (result.size() < layout.GetColumnCount()) {
 			work.Step();
 			auto slot = result.size();
-			result.push_back({slot, layout.GetType(slot)});
+			result.push_back({slot, layout.GetType(slots ? slots->GetTarget(slot) : slot)});
 		}
 	}
 
@@ -3771,6 +3772,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
+		vector<optional_idx> partition_slots;
 		Memo::SlotMappingProgress walk;
 		vector<PropertyColumn> columns;
 		vector<optional_idx> partitions;
@@ -3920,7 +3922,17 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				layout.requests.emplace_back();
 			}
-			AppendColumns(children[layout.child], work, layout.requests.back().columns);
+			const auto child = children[layout.child];
+			const auto root = memo.ResolveGroup(child);
+			if (!layout.child_slots) {
+				layout.child_slots = memo.GetSlotMapping(
+				    child, root, [&]() { work.Step(); }, layout.walk);
+			}
+			// Requests use the declared child coordinates. Keep the last mapping for unary and CTE properties.
+			AppendColumns(root, work, layout.requests.back().columns, *layout.child_slots);
+			if (layout.child + 1 < children.size()) {
+				layout.child_slots.reset();
+			}
 			layout.child++;
 		}
 		const bool transparent = cte || implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
@@ -3969,11 +3981,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto &child_slots = layout.child_slots;
 		if ((transparent || ordered) && (children.size() == 1 || cte)) {
 			const auto &outputs = snapshot.GetOutputBindings();
-			if (!child_slots) {
-				child_slots = memo.GetSlotMapping(
-				    children[source_child], memo.ResolveGroup(children[source_child]), [&]() { work.Step(); },
-				    layout.walk);
-			}
+			D_ASSERT(child_slots && source_child + 1 == children.size());
 			const bool is_projection = implementation == NativePhysicalImplementation::PROJECTION;
 			if (transparent) {
 				layout.output_to_input.resize(layout.columns.size());
@@ -4114,12 +4122,14 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		// Selected children deliver properties in canonical coordinates.
 		if (partition_transparent && child_slots && !child_slots->IsIdentity()) {
-			for (auto &slot : output_to_input) {
+			auto &mapped = layout.partition_slots;
+			mapped.reserve(output_to_input.size());
+			while (mapped.size() < output_to_input.size()) {
 				work.Step();
-				if (slot.IsValid()) {
-					slot = child_slots->GetTarget(slot.GetIndex());
-				}
+				auto slot = output_to_input[mapped.size()];
+				mapped.push_back(slot.IsValid() ? optional_idx(child_slots->GetTarget(slot.GetIndex())) : slot);
 			}
+			output_to_input = resume ? mapped : std::move(mapped);
 		}
 		result.derive = [this, expression, implementation, properties = std::move(properties),
 		                 input_to_output = std::move(input_to_output), output_to_input = std::move(output_to_input),

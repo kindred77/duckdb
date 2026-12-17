@@ -305,7 +305,11 @@ void ReverseCandidateProjection(Memo &memo, GroupId input) {
 	reversed->ResolveOperatorTypes();
 	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(reversed));
 	auto alias = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
-	memo.MergeGroups(alias, input, {1, 0});
+	vector<idx_t> mapping {1, 0};
+	for (idx_t i = 2; i < snapshot.GetOutputBindings().size(); i++) {
+		mapping.push_back(i);
+	}
+	memo.MergeGroups(alias, input, mapping);
 }
 
 GroupId FindCandidateJoin(const Memo &memo) {
@@ -409,30 +413,38 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 
 TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
           "[cbo][cbo_native_physical][cbo_layout_resume]") {
-	const auto shape = GENERATE(0, 1, 2);
+	const auto shape = GENERATE(0, 1, 2, 3);
 	const auto allowance = GENERATE(idx_t(100000), idx_t(32), idx_t(16));
 	CAPTURE(shape, allowance);
 	DuckDB db(nullptr);
 	Connection con(db);
 	string schema = "c0 INTEGER";
 	for (idx_t i = 1; i < 96; i++) {
-		schema += ",c" + to_string(i) + " INTEGER";
+		schema += ",c" + to_string(i) + (shape == 3 && i == 1 ? " VARCHAR" : " INTEGER");
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_request(" + schema + ")"));
 	con.BeginTransaction();
 	Memo memo;
 	string sql = "SELECT * FROM wide_request";
-	if (shape == 1) {
+	if (shape == 1 || shape == 3) {
 		sql = "SELECT *,c0 AS repeated FROM wide_request";
 	}
 	if (shape == 2) {
 		sql += " UNION ALL SELECT * FROM wide_request";
+	}
+	if (shape == 3) {
+		sql = "SELECT *,c0 AS repeated FROM (SELECT * FROM wide_request) t";
 	}
 	auto group = BindCandidateQuery(con, memo, sql);
 	if (shape == 0) {
 		group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group))[0];
 	}
 	auto expression = memo.GetRepresentativeExpressionId(group);
+	if (shape == 3) {
+		auto input = memo.GetChildGroups(expression)[0];
+		ReverseCandidateProjection(memo, input);
+		REQUIRE(memo.ResolveGroup(input) != input);
+	}
 	SearchBudget budget(*con.context, 1000000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
@@ -445,8 +457,8 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	OptimizationContextKey key;
 	key.group = group;
 	key.required.columns = provider.GetOutputColumns(group, budget);
-	REQUIRE(key.required.columns.size() == (shape == 1 ? 97 : 96));
-	if (shape == 1) {
+	REQUIRE(key.required.columns.size() == (shape == 1 || shape == 3 ? 97 : 96));
+	if (shape == 1 || shape == 3) {
 		key.required.order.keys = {{96, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
 	}
 	auto prepare = [&]() {
@@ -477,11 +489,36 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	REQUIRE(result.candidates.size() == 1);
 	auto &candidate = result.candidates.front();
 	CHECK(candidate.physical_expression == physical->expression);
-	REQUIRE(candidate.children.size() == idx_t(shape));
+	REQUIRE(candidate.children.size() == idx_t(shape == 3 ? 1 : shape));
 	for (idx_t child = 0; child < candidate.children.size(); child++) {
 		auto request = candidate.child_request(child, key, {});
-		CHECK(request.required.columns == provider.GetOutputColumns(candidate.children[child], budget));
-		if (shape == 1) {
+		auto declared = memo.GetOutputLayout(candidate.children[child]);
+		REQUIRE(request.required.columns.size() == declared.GetColumnCount());
+		for (idx_t i = 0; i < declared.GetColumnCount(); i++) {
+			CHECK(request.required.columns[i].slot == i);
+			CHECK(request.required.columns[i].type.EqualsIncludingCollation(declared.GetType(i)));
+		}
+		if (shape == 3) {
+			DerivedProperties selected;
+			selected.columns = provider.GetOutputColumns(candidate.children[child], budget);
+			REQUIRE(selected.columns.size() == 96);
+			CHECK(selected.columns[0].type == LogicalType::VARCHAR);
+			CHECK(selected.columns[1].type == LogicalType::INTEGER);
+			selected.partition_source.source = optional_idx(3);
+			selected.partition_source.columns.resize(96);
+			selected.partition_source.columns[1] = optional_idx(5);
+			selected.order = key.required.order;
+			selected.order.keys[0].slot = 1;
+			auto derived = candidate.derive(key.required, {selected});
+			REQUIRE(derived.partition_source.columns.size() == 97);
+			CHECK(derived.partition_source.columns[0].GetIndex() == 5);
+			CHECK_FALSE(derived.partition_source.columns[1].IsValid());
+			CHECK(derived.partition_source.columns[96].GetIndex() == 5);
+			auto expected = key.required.order;
+			expected.keys[0].slot = 0;
+			CHECK(derived.order == expected);
+		}
+		if (shape == 1 || shape == 3) {
 			auto expected = key.required.order;
 			expected.keys[0].slot = 0;
 			CHECK(request.required.order == expected);
