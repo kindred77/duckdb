@@ -1,5 +1,24 @@
 # 无 ACK 窗口请求审计
 
+## UPDATE 和 DELETE 共用批内行目标编码
+
+2026-12-17，基于 2ec405aec2d，Windows Release。StageData 在 PrimaryLookupBytes 准入后按输入顺序检查同批主键、语句内已操作目标，并执行 ResolveRows 和全部身份、位置核对。批内集合借用只在调用内有效的主键视图。保留 EncodeRowTarget 的完整结果，按原 RG 连续段切片，StageGroupData 核对组号后移入 statement_targets，保留插入失败检查和主键不可更改检查。原整批校验在任何分组写入前完成。无需再复制整个 RowTarget 或重复核对同一份 resolved。重写只进入 INSERT 分支。调用结束后仍由事务持有独立编码。
+
+按原工作区每键 512 + 2×31 字节及两份键载荷计费，新增留存的编码用一份键载荷和 66 字节固定头，替代同批查重集合的自有键。另一份键载荷用于 Native 查询。原事务预留与低预算拒绝不变。成功 N 行的完整行目标编码从 2N 次降至 N 次。移除失去写入点的 primary_target_copied_bytes 诊断字段，改用 primary_target_encoded_bytes 记录实际完整编码量，含头部。两字段口径不同。
+
+F:/db_test_data/storage_tuning_20261213 下 runs/stage40a、stage40b、stage40br、stage40ar，复算脚本 evidence/pk_dense_check_20261217a/stage40summary.py。单 tablet 每种主键先提交 512 行，按真实 Lookup 获取行目标，每轮交替暂存 512 行非键列自增结果与整批删除，各自独立事务，FinishStatement 后回滚。每格 15 次去掉前 3 次，表中为 Stage 中位数 µs，不含提交、同步或 SQL 规划。A 逐批核对临时目标主键复制量，B 核对实际目标编码量。1024 字节键时 A 临时目标额外复制 524288 B，B 单次编码总量 558080 B。冻结镜像未变，未触发内存停止。
+
+| 主键 | 操作 | A | B | B 复测 | A 复测 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| BIGINT | UPDATE | 542.1 | 508.4 | 496.1 | 549.8 |
+| BIGINT | DELETE | 631.5 | 598.2 | 587.7 | 639.5 |
+| VARCHAR 64 B | UPDATE | 660.6 | 547.5 | 582.3 | 685.5 |
+| VARCHAR 64 B | DELETE | 750.3 | 629.6 | 666.6 | 774.8 |
+| VARCHAR 1024 B | UPDATE | 1357.3 | 1168.4 | 1184.9 | 1323.5 |
+| VARCHAR 1024 B | DELETE | 1467.8 | 1270.5 | 1287.8 | 1417.1 |
+
+撤下临时基准后 stage40green 定向 42 项通过，无跳过。新增交错 RG 2、3、1 号键的 UPDATE、DELETE，验证调用方释放输入、跨批查重、旧快照和完整编码字节。低预算拒绝同时核对未编码目标。
+
 ## INSERT 复用目标 tablet 的查重键
 
 2026-12-17，aea9ff02914，Windows Release。CompactInputs 首遍仍按旧位置核对主键和可见性。可见行进入 StageGroupData 时与普通 INSERT 一样，逐 tablet ResolveRows 后又单独生成目标索引键。现将原始主键移入本批查重集合，探测视图引用集合元素，扩桶不影响元素引用。复用原向量存储目标 tablet 的完整键。私有命中直接按输入位置移交，Native 结果按 native_probes 回填。MultiGet 完成后才移交其键。其余 tablet 仍按原始主键查重，所有位置与 bitmap 校验保留。查重全部通过后才将完整索引键移入 pending.primary。DELETE 新生成的键也移入原映射。查重集合和视图不跨调用，预留、拒绝及冲突顺序保持。

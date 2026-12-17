@@ -6246,7 +6246,7 @@ TEST_CASE("Storage zero column projections scan bitmap visibility across Base an
 	REQUIRE(moved.data.size() == 2);
 }
 
-TEST_CASE("Storage rejects oversized primary preparation before encoding or target copies",
+TEST_CASE("Storage rejects oversized primary preparation before key or target encoding",
           "[rocks_primary_admission]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -6314,7 +6314,7 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 		FlatVector::Writer<int64_t>(input.data[0], 1).WriteValue(2);
 		REQUIRE_THROWS(transaction->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY,
 		                                  std::span<const RowTarget>(&target, 1)));
-		REQUIRE(transaction->WriteMetrics().primary_target_copied_bytes == 0);
+		REQUIRE(transaction->WriteMetrics().primary_target_encoded_bytes == 0);
 		transaction->Rollback();
 	}
 	SECTION("DELETE target") {
@@ -6323,7 +6323,7 @@ TEST_CASE("Storage rejects oversized primary preparation before encoding or targ
 		DataChunk input;
 		REQUIRE_THROWS(
 		    transaction->Stage(table, 1, MutationKind::DELETE, input, {}, std::span<const RowTarget>(&target, 1)));
-		REQUIRE(transaction->WriteMetrics().primary_target_copied_bytes == 0);
+		REQUIRE(transaction->WriteMetrics().primary_target_encoded_bytes == 0);
 		transaction->Rollback();
 	}
 	SECTION("remaining transaction capacity after earlier statement") {

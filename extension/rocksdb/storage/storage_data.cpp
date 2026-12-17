@@ -1024,7 +1024,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
                            std::span<const RowTarget> targets, const TabletMetadata &policy,
                            optional_ptr<const MutationColumns> batch_columns,
                            std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
-                           std::span<const std::optional<PrimaryLocation>> resolved = {},
+                           std::span<string> encoded_targets = {},
                            const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {}) {
 	auto &logger = Logger::Get(transaction.snapshot->domain->manager.GetDatabase());
 	MutationStageProfiler stage_profile(logger);
@@ -1104,7 +1104,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		}
 		Require(keys.size() == count, "Missing destination tablet for primary keys");
 	} else {
-		Require(resolved.size() == count, "Mutation batch is missing its resolved primary locations");
+		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
 	}
 	struct Group {
 		vector<DeltaPosition> positions;
@@ -1114,19 +1114,15 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	vector<uint32_t> delete_positions;
 	stage_profile.Mark(0);
 	for (idx_t index = 0; index < count; ++index) {
-		RowTarget target;
+		RowLocation location;
 		if (kind == MutationKind::INSERT) {
-			target.location = {tablet, group_id, row_group.row_count};
+			location = {tablet, group_id, row_group.row_count};
 			row_group.row_count = NextVersion(row_group.row_count);
 		} else {
-			target = targets[index];
-			transaction.write_metrics.primary_target_copied_bytes += target.identity.encoded_primary_key.size();
-			const auto &current = resolved[index];
-			Require(current && target.identity.catalog_id == domain.catalog && target.identity.table_id == table_id &&
-			            target.location.tablet_id == tablet && current->group_id == target.location.row_group_id &&
-			            current->row_ordinal == target.location.ordinal && target.location.row_group_id == group_id,
-			        "Storage target identity or layout is stale");
-			Require(transaction.pending.statement_targets.insert(EncodeRowTarget(target)).second,
+			const auto &target = targets[index];
+			location = target.location;
+			Require(location.row_group_id == group_id, "Storage target identity or layout is stale");
+			Require(transaction.pending.statement_targets.insert(std::move(encoded_targets[index])).second,
 			        "A storage statement targeted the same row more than once");
 			if (primary_index < columns.size()) {
 				Require(keys[index] == target.identity.encoded_primary_key,
@@ -1137,25 +1133,24 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			auto key = kind == MutationKind::INSERT
 			               ? std::move(keys[index])
 			               : EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet},
-			                                       target.identity.encoded_primary_key);
-			Require(target.location.row_group_id > 0 && target.location.row_group_id < UINT32_MAX &&
-			            target.location.ordinal < UINT32_MAX,
+			                                       targets[index].identity.encoded_primary_key);
+			Require(location.row_group_id > 0 && location.row_group_id < UINT32_MAX && location.ordinal < UINT32_MAX,
 			        "Original primary location capacity exceeded");
 			using Location = migration::codec::RowLocation;
 			transaction.pending.primary.insert_or_assign(
-			    std::move(key), kind == MutationKind::DELETE
-			                        ? std::nullopt
-			                        : std::optional<Location>(Location {uint32_t(target.location.row_group_id),
-			                                                            uint32_t(target.location.ordinal)}));
+			    std::move(key),
+			    kind == MutationKind::DELETE
+			        ? std::nullopt
+			        : std::optional<Location>(Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)}));
 		}
 		if (kind == MutationKind::DELETE) {
-			Require(target.location.ordinal < UINT32_MAX, "Delete ordinal exceeds original uint32 domain");
-			delete_positions.push_back(uint32_t(target.location.ordinal));
+			Require(location.ordinal < UINT32_MAX, "Delete ordinal exceeds original uint32 domain");
+			delete_positions.push_back(uint32_t(location.ordinal));
 			continue;
 		}
 		if (kind == MutationKind::UPDATE) {
-			auto &group = groups[target.location.ordinal / row_group.delta_rows_per_range];
-			group.positions.push_back({uint32_t(target.location.ordinal)});
+			auto &group = groups[location.ordinal / row_group.delta_rows_per_range];
+			group.positions.push_back({uint32_t(location.ordinal)});
 			group.selection.push_back(sel_t(index));
 		}
 	}
@@ -1521,7 +1516,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	transaction.TouchTablet(table, tablet);
 	stage_profile.Mark(0);
 	unique_ptr<Reservation> lookup_metadata;
-	vector<std::optional<PrimaryLocation>> resolved;
+	vector<string> encoded_targets;
 	if (kind != MutationKind::INSERT) {
 		const auto limit = transaction.Budget();
 		const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
@@ -1540,14 +1535,18 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		lookup_metadata = make_uniq<Reservation>(domain.manager, PrimaryLookupBytes(count, key_bytes, limit));
 		vector<std::string_view> probes;
 		probes.reserve(count);
-		std::unordered_set<string> unique;
+		encoded_targets.reserve(count);
+		std::unordered_set<std::string_view> unique;
 		for (const auto &target : targets) {
-			Require(unique.insert(target.identity.encoded_primary_key).second &&
-			            !transaction.pending.statement_targets.count(EncodeRowTarget(target)),
+			Require(unique.insert(target.identity.encoded_primary_key).second,
+			        "A storage statement targeted the same row more than once");
+			encoded_targets.push_back(EncodeRowTarget(target));
+			transaction.write_metrics.primary_target_encoded_bytes += encoded_targets.back().size();
+			Require(!transaction.pending.statement_targets.count(encoded_targets.back()),
 			        "A storage statement targeted the same row more than once");
 			probes.push_back(target.identity.encoded_primary_key);
 		}
-		resolved =
+		const auto resolved =
 		    ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending, table, tablet, probes);
 		for (idx_t i = 0; i < count; ++i) {
 			const auto &target = targets[i];
@@ -1581,9 +1580,8 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		StageGroupData(transaction, table, tablet, id, kind, slice ? selected : input, columns,
 		               kind == MutationKind::INSERT ? std::span<const RowTarget>() : targets.subspan(offset, length),
 		               policy, &validated, page_sizes, page_bytes,
-		               kind == MutationKind::INSERT
-		                   ? std::span<const std::optional<PrimaryLocation>>()
-		                   : std::span<const std::optional<PrimaryLocation>>(resolved).subspan(offset, length));
+		               kind == MutationKind::INSERT ? std::span<string>()
+		                                            : std::span<string>(encoded_targets).subspan(offset, length));
 		offset += length;
 	}
 	stage_profile.Mark(2);

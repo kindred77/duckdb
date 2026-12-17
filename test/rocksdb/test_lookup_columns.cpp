@@ -69,6 +69,78 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 	duplicate->Rollback();
 }
 
+TEST_CASE("Mutation target encodings follow interleaved row groups and survive caller release",
+          "[rocks_mutation_targets][rocks_lookup_columns]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	StorageOptions options;
+	options.rowgroup_max_rows = 2;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("interleaved-targets"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk first, second;
+	Rows(first, allocator, {{1, 10}, {2, 20}});
+	Rows(second, allocator, {{3, 30}, {4, 40}});
+	insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
+	insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	REQUIRE(old->RowGroups(table, 1).size() == 2);
+	vector<RowTarget> targets;
+	for (int64_t id : {2, 3, 1}) {
+		auto target = old->Lookup(table, 1, EncodePrimaryKey(id));
+		REQUIRE(target);
+		targets.push_back(*target);
+	}
+	DataChunk values;
+	values.Initialize(allocator, {LogicalType::BIGINT}, 3);
+	{
+		auto writer = FlatVector::Writer<int64_t>(values.data[0], 3);
+		for (auto value : {200, 300, 100}) {
+			writer.WriteValue(value);
+		}
+	}
+	auto change = domain.Begin();
+	change->BeginStatement();
+	{
+		auto batch = targets;
+		change->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, batch);
+	}
+	const auto encoded = targets.size() * (ROW_TARGET_FIXED_BYTES + 8);
+	REQUIRE(change->WriteMetrics().primary_target_encoded_bytes == encoded);
+	change->FinishStatement();
+	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+	auto updated = domain.CaptureSnapshot();
+	auto rows = updated->LookupColumns(table, 1, first.data[0], VALUE_ONLY);
+	REQUIRE(rows.batch.GetValue(1, 0) == Value::BIGINT(100));
+	REQUIRE(rows.batch.GetValue(1, 1) == Value::BIGINT(200));
+	DataChunk empty;
+	auto duplicate = domain.Begin();
+	duplicate->BeginStatement();
+	{
+		auto batch = targets;
+		duplicate->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, batch);
+	}
+	REQUIRE_THROWS_MATCHES(duplicate->Stage(table, 1, MutationKind::DELETE, empty, {}, {&targets[1], 1}),
+	                       std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("same row")));
+	duplicate->Rollback();
+	auto remove = domain.Begin();
+	remove->BeginStatement();
+	remove->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
+	targets.clear();
+	REQUIRE(remove->WriteMetrics().primary_target_encoded_bytes == encoded);
+	remove->FinishStatement();
+	REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->LookupColumns(table, 1, first.data[0], VALUE_ONLY).positions.empty());
+	REQUIRE(current->LookupColumns(table, 1, second.data[0], VALUE_ONLY).positions == vector<idx_t> {1});
+	REQUIRE(updated->LookupColumns(table, 1, second.data[0], VALUE_ONLY).batch.GetValue(1, 0) == Value::BIGINT(300));
+}
+
 TEST_CASE("Read workspace follows original page boundaries and rejects truncated ordinals",
           "[rocks_workspace_page_directory]") {
 	using domain_detail::ReadPageWorkspaceBound;
