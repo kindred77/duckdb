@@ -465,12 +465,22 @@ TEST_CASE("Original synopsis pruning respects physical pages and dirty update vi
 }
 
 TEST_CASE("Sparse updates dirty only touched synopsis pages in either target order", "[rocks_original_synopsis]") {
-	for (bool reverse : {false, true}) {
+	struct UpdateCase {
+		const char *path;
+		vector<int64_t> ids;
+		idx_t skipped;
+	};
+	const UpdateCase cases[] = {{"dirty-forward", {3, 4, 9}, 4},
+	                            {"dirty-reverse", {9, 4, 3}, 4},
+	                            {"dirty-last", {11, 12}, 5},
+	                            {"dirty-edges", {1, 12}, 4},
+	                            {"dirty-middle", {3, 12, 4}, 4}};
+	for (const auto &item : cases) {
+		CAPTURE(item.path);
 		DuckDB db(nullptr);
 		auto &manager = BufferManager::GetBufferManager(*db.instance);
 		auto &allocator = manager.GetBufferAllocator();
-		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
-		                     TestCreatePath(reverse ? "dirty-reverse" : "dirty-forward"), 1);
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath(item.path), 1);
 		const auto table = Seed(domain);
 		auto insert = domain.Begin();
 		insert->BeginStatement();
@@ -483,13 +493,11 @@ TEST_CASE("Sparse updates dirty only touched synopsis pages in either target ord
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 		auto update = domain.Begin();
 		vector<RowTarget> targets;
-		const vector<int64_t> expected {3, 4, 9};
-		for (auto id : expected) {
+		for (auto id : item.ids) {
 			targets.push_back(*update->Lookup(table, 1, EncodePrimaryKey(id)));
 		}
-		if (reverse) {
-			std::reverse(targets.begin(), targets.end());
-		}
+		auto expected = item.ids;
+		std::sort(expected.begin(), expected.end());
 		update->BeginStatement();
 		DataChunk values;
 		values.Initialize(allocator, {LogicalType::BIGINT});
@@ -517,7 +525,7 @@ TEST_CASE("Sparse updates dirty only touched synopsis pages in either target ord
 			}
 		}
 		REQUIRE(actual == expected);
-		REQUIRE(cursor->metrics()->pages_skipped == 4);
+		REQUIRE(cursor->metrics()->pages_skipped == item.skipped);
 	}
 }
 

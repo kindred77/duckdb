@@ -930,10 +930,27 @@ void AppendSynopsis(TransactionCore &transaction, const StorageTableInfo &table,
 void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, TabletId tablet,
                    const StorageRowGroupInfo &group, const MutationColumns &validated, idx_t column_count,
                    std::span<const RowTarget> targets) {
-	const bool ordered = group.page_set_count > 1 &&
+	const bool ordered = group.page_set_count > 1 && !targets.empty() &&
 	                     std::is_sorted(targets.begin(), targets.end(), [](const RowTarget &a, const RowTarget &b) {
 		                     return a.location.ordinal < b.location.ordinal;
 	                     });
+	uint32_t first_page = 0;
+	auto end_page = group.page_set_count;
+	if (ordered) {
+		// All columns in a validated group share the primary page boundaries.
+		const auto last = targets.back().location.ordinal;
+		Require(last < group.row_count, "Update target outside row group");
+		const auto first = migration::codec::FindGroupPrimaryPage(group, uint32_t(targets.front().location.ordinal));
+		Require(first, "Missing first update page");
+		first_page = first->page_ordinal;
+		if (last - first->first_row_ordinal < first->row_count) {
+			end_page = first_page + 1;
+		} else {
+			const auto final_page = migration::codec::FindGroupPrimaryPage(group, uint32_t(last));
+			Require(final_page, "Missing last update page");
+			end_page = final_page->page_ordinal + 1;
+		}
+	}
 	for (idx_t index = 0; index < column_count; ++index) {
 		if (index == validated.primary_index) {
 			continue;
@@ -946,7 +963,7 @@ void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, 
 		synopsis::MarkDirty(summary);
 		StageSynopsis(transaction, column, table.table_id, tablet, summary);
 		auto next = targets.begin();
-		for (uint32_t i = 0; i < group.page_set_count; ++i) {
+		for (uint32_t i = first_page; i < end_page; ++i) {
 			const auto page = migration::codec::FindGroupPage(group, ordinal, i);
 			Require(page != nullptr, "Invalid update page directory");
 			auto contains = [&](const RowTarget &target) {
