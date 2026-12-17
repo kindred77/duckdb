@@ -15,6 +15,7 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/filter_implication.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -8715,6 +8716,126 @@ TEST_CASE("Rewrite-capable fragments reuse unchanged scan boundaries without hid
 		CHECK_FALSE(original.has_pushed_projection);
 		CHECK(original.function.order_preservation_type == original_order);
 		CHECK(original.function.parallelism == original_parallelism);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Column lifetime map checkpoints preserve repeated output slots",
+          "[cbo][cbo_column_locality][cbo_lifetime_resume]") {
+	vector<ColumnBinding> bindings;
+	column_binding_set_t required;
+	vector<ProjectionIndex> expected;
+	for (idx_t i = 0; i < 257; i++) {
+		bindings.emplace_back(TableIndex(1), ProjectionIndex(i % 11));
+		if (i % 11 == 3 || i % 11 == 7) {
+			required.insert(bindings.back());
+			expected.emplace_back(i);
+		}
+	}
+	struct Pause {};
+	column_binding_set_t unused;
+	vector<ProjectionIndex> projection {ProjectionIndex(0)};
+	for (bool project : {false, true}) {
+		idx_t position = 0;
+		while (position < bindings.size()) {
+			auto before = position;
+			bool consumed = false;
+			auto step = [&]() {
+				if (consumed) {
+					throw Pause();
+				}
+				consumed = true;
+			};
+			try {
+				if (project) {
+					ColumnLifetimeAnalyzer::GenerateProjectionMap(bindings, unused, projection, step, position);
+				} else {
+					ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(bindings, required, unused, step, position);
+				}
+			} catch (const Pause &) {
+			}
+			REQUIRE(position > before);
+		}
+	}
+	CHECK(unused.size() == 9);
+	CHECK(projection == expected);
+}
+
+TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a complete candidate",
+          "[cbo][cbo_column_locality][cbo_lifetime_resume]") {
+	const auto allowance = GENERATE(idx_t(100000), idx_t(16), idx_t(10));
+	const auto shape = GENERATE(0, 1, 2);
+	CAPTURE(shape, allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	string columns, predicates;
+	for (idx_t i = 0; i < 65; i++) {
+		columns += ", k AS c" + to_string(i);
+		predicates += " AND c" + to_string(i) + ">0";
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lifetime_wide AS SELECT k" + columns + " FROM range(4) t(k)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string sql = shape == 0 ? "SELECT k FROM lifetime_wide WHERE k<3" : "SELECT count(*) FROM lifetime_wide WHERE k<3";
+	sql += predicates;
+	if (shape == 2) {
+		sql = "SELECT a.k FROM lifetime_wide a JOIN lifetime_wide b ON a.k=b.k AND a.c0=b.c0";
+	}
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	auto &jobs = rules.GetMemoSearch();
+	jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(1)}));
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	auto revision = memo.GetRevision();
+	idx_t pauses = 0;
+	for (; pauses < 1024; pauses++) {
+		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+			break;
+		}
+		if (rules.GetCandidateRecords().empty()) {
+			CHECK(memo.GetRevision() == revision);
+		}
+	}
+	REQUIRE(pauses < 1024);
+	CHECK((pauses > 0) == (allowance < 100000));
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	auto &record = rules.GetCandidateRecords().front();
+	REQUIRE(memo.GetLogicalGroupExpressions(record.target).size() == 2);
+	auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+	auto &input = *plan->children.at(0);
+	if (shape == 2) {
+		auto &join = input.Cast<LogicalComparisonJoin>();
+		REQUIRE(join.left_projection_map.size() == 1);
+	} else {
+		auto &filter = input.Cast<LogicalFilter>();
+		CHECK(filter.project_none == (shape == 1));
+		CHECK(filter.projection_map.size() == (shape == 0 ? 1 : 0));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	if (shape == 2) {
+		REQUIRE(result->Collection().Count() == 4);
+		vector<int64_t> values;
+		for (idx_t i = 0; i < 4; i++) {
+			values.push_back(result->Collection().GetValue(0, i).GetValue<int64_t>());
+		}
+		std::sort(values.begin(), values.end());
+		CHECK(values == vector<int64_t> {0, 1, 2, 3});
+	} else if (shape == 1) {
+		REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	} else {
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
 	}
 	con.Rollback();
 }

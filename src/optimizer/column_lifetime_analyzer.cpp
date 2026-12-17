@@ -22,8 +22,10 @@ static constexpr idx_t COLUMN_LIFETIME_CHECKPOINT_INTERVAL = 16;
 void ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings,
                                                          const column_binding_set_t &required,
                                                          column_binding_set_t &unused_bindings,
-                                                         const std::function<void()> &checkpoint) {
-	for (idx_t i = 0; i < bindings.size(); i++) {
+                                                         const std::function<void()> &checkpoint,
+                                                         optional_ptr<idx_t> position) {
+	idx_t start = 0;
+	for (auto &i = position ? *position : start; i < bindings.size(); i++) {
 		if (checkpoint && i % COLUMN_LIFETIME_CHECKPOINT_INTERVAL == 0) {
 			checkpoint();
 		}
@@ -37,13 +39,17 @@ void ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(const vector<ColumnBind
 void ColumnLifetimeAnalyzer::GenerateProjectionMap(const vector<ColumnBinding> &bindings,
                                                    const column_binding_set_t &unused_bindings,
                                                    vector<ProjectionIndex> &projection_map,
-                                                   const std::function<void()> &checkpoint) {
-	projection_map.clear();
+                                                   const std::function<void()> &checkpoint,
+                                                   optional_ptr<idx_t> position) {
+	if (!position || !*position) {
+		projection_map.clear();
+	}
 	if (unused_bindings.empty()) {
 		return;
 	}
 	// now iterate over the result bindings of the child
-	for (idx_t i = 0; i < bindings.size(); i++) {
+	idx_t start = 0;
+	for (auto &i = position ? *position : start; i < bindings.size(); i++) {
 		if (checkpoint && i % COLUMN_LIFETIME_CHECKPOINT_INTERVAL == 0) {
 			checkpoint();
 		}
