@@ -643,7 +643,7 @@ static TableId SeedStringRows(StorageDomain &domain, BufferManager &manager) {
 	return table;
 }
 
-TEST_CASE("Table conflicts precede capacity rejection for oversized Delta updates", "[rocks_delta_rejection_order]") {
+TEST_CASE("Delta capacity rejection respects conflicts and retained history", "[rocks_delta_rejection_order]") {
 	using namespace test_support;
 	DuckDB host(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*host.instance);
@@ -666,26 +666,80 @@ TEST_CASE("Table conflicts precede capacity rejection for oversized Delta update
 		writer->FinishStatement();
 		return writer;
 	};
-	const string large(128 * 1024, 'x');
-	REQUIRE_FALSE(backend.native_resources->EstimateWrite(large.size(), 0).ok());
-	auto stale = update(1, large);
-	auto prepared = stale->PrepareCommit();
-	auto other = update(2, "short");
-	REQUIRE(Commit(*other).state == CommitState::COMMITTED);
-	REQUIRE(stale->Commit(*prepared).state == CommitState::REJECTED);
-	REQUIRE(string(prepared->RejectionReason()) == "table write version changed");
-	stale->Rollback();
+	FlushBase(domain, table);
+	auto rewrite_group = [&]() {
+		auto rewrite = domain.Begin();
+		rewrite->BeginStatement();
+		rewrite->StageCompaction(table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+	};
+	SECTION("rewriting retained history makes room for the same update in a new transaction") {
+		const string first(40 * 1024, 'a');
+		const string second(40 * 1024, 'b');
+		auto seed = update(1, first);
+		REQUIRE(Commit(*seed).state == CommitState::COMMITTED);
+		auto old = domain.CaptureSnapshot();
+		auto blocked = update(2, second);
+		auto batch = blocked->PrepareCommit();
+		const auto before = batch->Metrics();
+		REQUIRE(before.retained_committed_delta_cells_min == 1);
+		REQUIRE(before.possible_history_put_bytes == before.delta_put_bytes);
+		REQUIRE_THROWS_MATCHES(
+		    blocked->Commit(*batch), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("native write expansion exceeds headroom")));
+		blocked->Rollback();
 
-	auto fresh = update(1, large);
-	auto retry = fresh->PrepareCommit();
-	REQUIRE_THROWS_MATCHES(
-	    fresh->Commit(*retry), std::exception,
-	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("native write expansion exceeds headroom")));
-	fresh->Rollback();
-	REQUIRE(backend.native_resources->stats().write_headroom_in_use_bytes == 0);
-	auto current = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, VALUE_ONLY);
-	REQUIRE(current.data.GetValue(0, 0) == Value("base"));
-	REQUIRE(current.data.GetValue(0, 1) == Value("short"));
+		rewrite_group();
+		auto fresh = update(2, second);
+		auto smaller = fresh->PrepareCommit();
+		REQUIRE(smaller->Metrics().retained_committed_delta_cells_min == 0);
+		REQUIRE(smaller->Metrics().serialized_bytes < before.serialized_bytes);
+		REQUIRE(fresh->Commit(*smaller).state == CommitState::COMMITTED);
+		auto current = domain.CaptureSnapshot();
+		const auto group = current->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))->location.row_group_id;
+		REQUIRE(group != 1);
+		auto rows = current->Read(table, 1, group, 0, 2, VALUE_ONLY);
+		REQUIRE(rows.data.GetValue(0, 0) == Value(first));
+		REQUIRE(rows.data.GetValue(0, 1) == Value(second));
+		REQUIRE(old->Read(table, 1, 1, 1, 1, VALUE_ONLY).data.GetValue(0, 0) == Value("base"));
+		REQUIRE(backend.native_resources->stats().write_headroom_in_use_bytes == 0);
+	}
+	SECTION("table conflicts precede capacity rejection for oversized input") {
+		const string large(128 * 1024, 'x');
+		REQUIRE_FALSE(backend.native_resources->EstimateWrite(large.size(), 0).ok());
+		auto stale = update(1, large);
+		auto prepared = stale->PrepareCommit();
+		auto other = update(2, "short");
+		REQUIRE(Commit(*other).state == CommitState::COMMITTED);
+		REQUIRE(stale->Commit(*prepared).state == CommitState::REJECTED);
+		REQUIRE(string(prepared->RejectionReason()) == "table write version changed");
+		stale->Rollback();
+
+		auto fresh = update(1, large);
+		auto retry = fresh->PrepareCommit();
+		REQUIRE(retry->Metrics().retained_committed_delta_cells_min == 1);
+		REQUIRE(retry->Metrics().possible_history_put_bytes == retry->Metrics().delta_put_bytes);
+		REQUIRE_THROWS_MATCHES(
+		    fresh->Commit(*retry), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("native write expansion exceeds headroom")));
+		fresh->Rollback();
+		rewrite_group();
+		auto clean = update(1, large);
+		auto oversized = clean->PrepareCommit();
+		REQUIRE(oversized->Metrics().possible_history_put_bytes == 0);
+		REQUIRE_THROWS_MATCHES(
+		    clean->Commit(*oversized), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("native write expansion exceeds headroom")));
+		clean->Rollback();
+		REQUIRE(backend.native_resources->stats().write_headroom_in_use_bytes == 0);
+		auto snapshot = domain.CaptureSnapshot();
+		const auto group = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location.row_group_id;
+		REQUIRE(group != 1);
+		auto current = snapshot->Read(table, 1, group, 0, 2, VALUE_ONLY);
+		REQUIRE(current.data.GetValue(0, 0) == Value("base"));
+		REQUIRE(current.data.GetValue(0, 1) == Value("short"));
+	}
 }
 
 TEST_CASE("String Delta updates can miss and hit committed values with no free iterator slots",
