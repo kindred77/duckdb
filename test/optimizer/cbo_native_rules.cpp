@@ -638,10 +638,12 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 	CAPTURE(profile);
-	const bool nested = profile >= 7;
-	const bool aggregate = profile >= 2 && !nested;
+	const bool conjunction = profile >= 10;
+	const bool selection = profile >= 12;
+	const bool nested = profile >= 7 && !conjunction;
+	const bool aggregate = profile >= 2 && profile < 7;
 	const bool filtered = aggregate && profile >= 3;
 	const bool no_values = profile == 4 || profile == 5;
 	const bool distinct = profile == 6;
@@ -650,7 +652,9 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cse_candidates(v BIGINT)"));
-	if (!no_values) {
+	if (conjunction) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO cse_candidates SELECT nullif(i, 10) FROM range(4097) r(i)"));
+	} else if (!no_values) {
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO cse_candidates SELECT i FROM range(4097) r(i)"));
 	} else if (profile == 5) {
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO cse_candidates VALUES (NULL)"));
@@ -678,7 +682,15 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	                          filter + " FROM cse_candidates";
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	if (nested) {
+	if (conjunction) {
+		const string op = profile % 2 ? " OR " : " AND ";
+		auto predicate = [&](string first, string second) {
+			auto expr = profile >= 14 ? second + op + first : first + op + second;
+			return selection ? "CASE WHEN " + expr + " THEN 1 ELSE 0 END" : expr;
+		};
+		parser.ParseQuery("SELECT " + predicate("v<100", "cse_probe(v)>1") + ", " +
+		                  predicate("v>=3997", "cse_probe(v)<4100") + " FROM cse_candidates");
+	} else if (nested) {
 		const string outer = "cse_probe(cse_probe(v))";
 		const string guarded = "CASE WHEN v < 100 THEN cse_probe(v) END";
 		const string inner = profile == 8 ? guarded : "cse_probe(v)";
@@ -716,6 +728,12 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	CHECK(memo.GetVersion() == revision);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers=''"));
 	REQUIRE(search.ApplyRule(original, rule_id) == NativeRuleResult::COMPLETED);
+	if (selection) {
+		CHECK(search.GetCandidateRecords().empty());
+		CHECK(memo.GetVersion() == revision);
+		con.Rollback();
+		return;
+	}
 	REQUIRE(search.GetCandidateRecords().size() == 1);
 	const auto selected = search.GetCandidateRecords()[0].insertion.expression;
 	CHECK(selected != original);
@@ -745,7 +763,7 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	auto baseline = con.Query(make_uniq<LogicalPlanStatement>(std::move(independent_plan)));
 	REQUIRE_NO_FAIL(*baseline);
 	const idx_t per_value = profile == 1 ? 2 : 1;
-	if (profile < 4) {
+	if (profile < 4 || conjunction) {
 		CHECK(*calls == 4097 * per_value * 2);
 		CHECK(*filter_calls == (filtered ? 4097 : 0));
 	}
@@ -762,7 +780,7 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	if (distinct) {
 		CHECK(*calls < baseline_calls);
 	}
-	if (profile < 4) {
+	if (profile < 4 || conjunction) {
 		CHECK(*calls == 4097 * per_value);
 	}
 	if (nested) {

@@ -329,12 +329,24 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		}
 	};
 
-	// Only the first child is guaranteed to run in a short-circuiting expression.
+	// A projected AND/OR executes every child on the same input selection.
+	if (state.analysis && expression_class == ExpressionClass::BOUND_CONJUNCTION &&
+	    state.analysis->op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+	    index == state.analysis->counts.offsets[state.analysis->counts.root]) {
+		ExpressionIterator::EnumerateChildren(expr, count_child);
+		return;
+	}
+
 	if (expression_class == ExpressionClass::BOUND_CONJUNCTION || expression_class == ExpressionClass::BOUND_CASE ||
 	    expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
-		// Save the short circuit reference
 		const auto save_short_circuit = state.short_circuited;
 		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+			// CASE tests use Select, which can reorder a conjunction before evaluating its first child.
+			if (state.analysis && expression_class == ExpressionClass::BOUND_CASE &&
+			    child.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+			    expr.Cast<BoundCaseExpression>().Operand().get() != &child) {
+				state.short_circuited = true;
+			}
 			count_child(child);
 			state.short_circuited = true;
 		});
