@@ -1,0 +1,47 @@
+# Suboperator 定义与扩展规范
+
+[专项入口](README.md) · [SEIR](seir.md) · [代码组织](code_structure.md)
+
+## 定义放在哪里
+
+拟在 `src/include/duckdb/selfevol/program/` 下定义 `iu.hpp`、`suboperator.hpp` 和 `program.hpp`。具体原语的参数约束及语义行为放在 `src/selfevol/suboperators/`。源表达式分解放在 `lowering/`，LLVM 实现放在 `compiler/llvm/`。这些路径是实施约定，尚未创建。
+
+参考 InkFuse 的 [IU](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/IU.h) 和 [Suboperator](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/suboperators/Suboperator.h)。保留值的类型及生产消费关系。使用程序内 ID 表达引用，节点中不保存虚函数回调、宿主对象地址、线程状态或 LLVM 指针。
+
+| 描述对象 | 最小字段和约束 |
+|---|---|
+| IU | IUId、LogicalType、值类别。ID 在一个 Program 内唯一，跨图比较先规范化 |
+| Suboperator | SuboperatorId、操作种类、按语义排序的输入和输出 IUId、类型安全的参数。节点不持有运行时资源 |
+| Region 边界 | 声明输入槽、结果格式与控制条件。Filter 的有序行号通过边界输出，不伪造 SQL 列类型 |
+| 行为定义 | 每个操作种类唯一对应参数、输入输出、类型推导、纯度、异常、NULL、验证和成本所需工作量。LLVM 发射逻辑按同一种类分派 |
+
+## 首期最小集合
+
+| 原语 | 输入 | 结果 | 合法条件 |
+|---|---|---|---|
+| LoadColumn | 列槽 | INTEGER IU | 已绑定、类型精确匹配，调用时验证表示与有效性 |
+| LoadConstant | 常量槽 | INTEGER IU | 同类型非空字面量，由本次绑定提供 |
+| Compare | 两个 INTEGER IU | BOOLEAN IU | 只接受已核对的内建有符号比较 `=`、`<`、`<=`、`>`、`>=` |
+| Conjunction | 有序 BOOLEAN IU 列表 | BOOLEAN IU | 只允许 AND。完全匹配、纯计算且可安全提前求值时开放双策略 |
+| EmitSelection | 一个 BOOLEAN IU | Region 行号输出 | 每行至多写一次，仅保留 TRUE，按逻辑行顺序输出 |
+
+以 `a < b AND c >= d AND e = f` 为例，六个输入列各有独立槽。以下是规范化后的示意图文本。
+
+```text
+u0..u5 = LoadColumn(slot0)..LoadColumn(slot5)
+u6 = Compare(LT, u0, u1)
+u7 = Compare(GE, u2, u3)
+u8 = Compare(EQ, u4, u5)
+u9 = Conjunction(u6, u7, u8)
+EmitSelection(u9)
+```
+
+节点次序给出依赖约束。短路版可按需生成后续比较，全量版可先计算全部安全比较再合并。两者都从这张图生成。原型 Count 属于后者的一种实现，实际分支和访存以目标代码为准。
+
+## 构建、校验和行为注册
+
+- FilterLowering 使用 [BoundComparisonExpression](../../src/include/duckdb/planner/expression/bound_comparison_expression.hpp) 等现有接口检查实际绑定。能力探测和构图共用规则，禁止分别维护两份白名单。拒绝原因应能区分输入形态、语义风险、预算和后端能力。
+- ProgramBuilder 统一分配 ID、维护槽映射与来源。ProgramVerifier 检查唯一生产者、输入已定义、无环、参数和类型一致、输出完整、边界合法及规模上限。另需核对与原绑定谓词的对应关系。缺少任一合取项的图即使类型正确也不得通过。
+- MVP 采用静态登记与分派。语义定义不依赖 LLVM，后端按操作种类声明可生成能力。新增原语须覆盖校验、工作量特征和后端支持性测试。缺实现时拒绝该特殊候选，不允许默认生成空操作。CBO 统一换算成本。
+- 新增策略先证明同一输入域上的语义等价，包括 NULL、异常顺序及外部可见行为。还要提供正例、拒绝例、原生差分和不同分布的性能对照。未来 LLM 只可提议已登记原语及策略，不能注册机器码或自行声明等价。
+- 后续 Projection 需要明确输出 Writer 和异常合同。聚合、Join 还需状态初始化、更新、合并、并行与销毁规则。排序和窗口需要分区、顺序及物化边界。首期不预设这些操作已经能用纯值图表示。

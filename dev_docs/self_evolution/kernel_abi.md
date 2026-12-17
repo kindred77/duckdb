@@ -1,0 +1,40 @@
+# Filter Kernel ABI 与宿主执行合同
+
+[专项入口](README.md) · [SEIR](seir.md) · [MVP 实施设计](mvp.md)
+
+## 调用边界
+
+宿主 [PipelineExecutor](../../src/parallel/pipeline_executor.cpp) 管理任务、取块、阻塞、恢复和取消。[PhysicalFilter](../../src/execution/operator/filter/physical_filter.cpp) 继续接收 DataChunk，局部 FilterState 持有 SelectionVector、原生求值状态及可选的 KernelTrial。Runtime 负责本批适配、调用和结果检查。生成入口只读本批数据并给出命中行号，不获取下一块。
+
+### 首版签名草案
+
+以下为逻辑签名，实施时在 C++ 和 LLVM 两端核实位宽、对齐、调用约定及目标布局。仅支持契约一致的目标。
+
+```cpp
+using FilterKernel = uint32_t (*)(const int32_t *const *columns, const int32_t *constants,
+                                  uint32_t row_count, uint32_t *selection);
+```
+
+| 参数 | 约束 |
+|---|---|
+| columns | 按规范槽序排列的只读连续列，各至少 row_count 个有效元素。槽数量由已验证 Program 固定，不能从未验证的索引读取 |
+| constants | 按本次绑定提供的同类型常量。零常量槽时允许空指针，生成代码不得解引用 |
+| row_count | 从宿主行数受检转换，超过本契约支持范围或为零时不调用 |
+| selection | 独占写缓冲区，容量至少 row_count，与输入不重叠。直接写宿主缓冲区前须确认 sel_t 的实际类型、对齐与 ABI 一致 |
+| 返回值 | 命中数，范围为零至 row_count。有效前缀为严格递增、无重复且小于 row_count 的逻辑行号 |
+
+当前 [sel_t 定义](../../src/include/duckdb/common/typedefs.hpp) 为 `uint32_t`。实施时仍需核对 [SelectionVector](../../src/include/duckdb/common/types/selection_vector.hpp) 的实际类型和容量。ABI 与策略版本随产物记录。入口地址仅在本机租约内有效。签名不传递 DataChunk 的内部布局，也不假定某个固定块长。
+
+## 每次调用的顺序
+
+1. 检查租约、绑定、列槽、输入表示、有效性和容量。空批直接结束。连续读取能力在 [VectorIterator](../../src/include/duckdb/common/vector/vector_iterator.hpp) 边界检查。首测通过迭代器填充有界暂存区，明确计入拷贝，不从非连续迭代器推断原始地址。
+2. 不符合快路径的批，如可能含 NULL、Dictionary、Constant，整批进入计划声明的原生 SelectExpression，不消耗有效样本。适配属于已选策略的一部分。版本或 ABI 错误不能按输入适配处理。
+3. 可用批只调用一个入口一次。入口不得分配、抛错、发起回调、持有跨批引用或越界写入。检查命中数，差分和诊断测试逐项验证行号。出口检查无法防止错误机器码越界，准入前还须验证生成规则、索引上界和独立进程中的边界用例。
+4. 全中由宿主 Reference，部分命中 Slice，无命中保留空结果。中断或错误不提交半批，不通过另一个版本重跑。由宿主维持输出引用的所有权。
+
+## 状态和测试
+
+- 计划固定入口集合、租约和版本化策略。试探状态随局部 OperatorState，复用时 Reset，结束时只归并一次。锁定胜者后不再逐块对内核计时。各批的预热、比较与预算见 [MVP 决策规则](mvp.md)。
+- 实例目录退役版本时先停止发放新租约，等所有实际调用与计划结束才释放模块和额度。隔离已知错误版本时阻止继续进入。编译或校验失败不影响旧的健康版本。
+- 定向验证空输入、零常量、槽重用、不同布局、最大合法行数、短尾、全中全空、混合表示、取消和并发退役。对比每个行号及最终输出，记录适配、内核、结果处理和整条查询耗时。
+- 未来带状态入口单独定义 ABI。Build、Probe、Combine 及 Finalize 的调用顺序由宿主执行阶段保证。不得将本签名扩展为无布局约束的任意指针接口。

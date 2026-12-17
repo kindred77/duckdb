@@ -1,6 +1,6 @@
 # YihuDB 自我进化专项
 
-2026-12-17 · MVP 方案待评审，尚未实施 · 本页为专项主入口
+2026-12-17 · MVP 架构已确认，尚未实施 · 本页为专项主入口
 
 **目标是让一类高频计算持续受益。** 系统从真实负载发现热点，离线合成并验证新的计算实现，交给现有 CBO 与通用实现竞争。用户继续提交原来的 SQL，数据库对结果、资源消耗和实现版本负责。
 
@@ -8,8 +8,12 @@
 |---|---|
 | 复核 Windows 实测、汇编和可复现实验 | [InkFuse 实验证据](experiments.md) |
 | 理解 CBO、LLM、Suboperator、LLVM 和运行时的分工 | [目标架构与接入契约](architecture.md) |
-| 评审首期范围、模块、接口与决策 | [MVP 实施设计](mvp.md) |
-| 评审交付顺序、验证与停止条件 | [实施路线](roadmap.md) |
+| 查看首期范围、模块、接口与决策 | [MVP 实施设计](mvp.md) |
+| 查看交付顺序、验证与停止条件 | [实施路线](roadmap.md) |
+| 理解计算图、编译边界和调度分工 | [SEIR](seir.md) |
+| 查看 IU 定义、原语和新增操作约束 | [Suboperator 规范](suboperators.md) |
+| 核对输入输出、采样及租约 | [Filter Kernel ABI](kernel_abi.md) |
+| 确定目录职责、源码依赖和编码风格 | [代码组织](code_structure.md) |
 
 ## 当前判断
 
@@ -27,13 +31,13 @@
 | YihuDB | 核对了原生表达式、候选、成本和物理计划构建入口 | 尚无本专项 JIT、版本注册或自动发布的产品验收 |
 | LLM 合成 | 已提出受控接口和实验对照 | 尚未证明模型相对固定规则或枚举搜索有增量收益 |
 
-**本轮评审建议** 先用优化后仍存在的多列整数合取过滤验证闭环。相同行序下比较包含 AdaptiveFilter 的原生路径、固定融合与受控双版本。首批查询保持原生，显式维护阶段根据画像准备候选，后续重新规划才参与竞争。原定算术投影保留为热点对照。没有可观覆盖或可归因收益就暂停接线。
+**首期范围** 先用优化后仍存在的多列整数合取过滤验证闭环。相同行序下比较包含 AdaptiveFilter 的原生路径、固定融合与受控双版本。首批查询保持原生，显式维护阶段根据画像准备候选，后续重新规划才参与竞争。原定算术投影保留为热点对照。没有可观覆盖或可归因收益就暂停接线。
 
-**评审顺序** 先看 [MVP 实施设计](mvp.md) 的范围和待决策项，再看[路线与验收](roadmap.md)。[目标架构](architecture.md) 中的模型、带状态算子和多机部署属于长期方向。
+**架构决定** 复用 DuckDB 绑定语义、类型、向量和执行状态。独立 Lowering 层将合格计算分解为声明式 Suboperator 与 IU 图，直接生成 LLVM IR。DuckDB 驱动执行，Region 划分计算边界。下一步是[路线中的 M0](roadmap.md)。[目标架构](architecture.md) 中的模型、带状态算子和多机部署属于长期方向。
 
 ## 设计来源与工程约束
 
 - [Incremental Fusion，ICDE 2024](https://ir.cwi.nl/pub/34359) 将关系算子拆成可枚举的小构件，复用同一份生成逻辑支持预生成向量原语和融合编译。YihuDB 可以复用已有原语，不必重建向量解释器。
 - [LingoDB](https://github.com/lingo-db/lingo-db) 提供分层 IR、显式状态和并行化设计参考。替换状态表示时要一起处理读写、合并和生命周期。
 - [向量化与编译执行对照研究，VLDB 2018](https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf) 解释了减少指令与隐藏访存延迟之间的取舍。
-- YihuDB 源码观察基线为 `cbo_20261204@4951633ec5f`。实施遵循[产品开发规范](../agents/AGENTS.md)、[优化器对齐计划](../new_optimizer/gporca_alignment.md)和[原生物理计划提取边界](../cbo_remove_recipes/README.md)。
+- YihuDB 源码观察基线为 `cbo_20261204@031b7370580`。实施遵循[产品开发规范](../agents/AGENTS.md)、[优化器对齐计划](../new_optimizer/gporca_alignment.md)和[原生物理计划提取边界](../cbo_remove_recipes/README.md)。
