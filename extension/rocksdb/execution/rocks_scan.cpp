@@ -1649,7 +1649,17 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	}
 	if (bind.storage_predicates && !bind.storage_predicates->values.empty() && state->filters.empty() &&
 	    !bind.native_predicate) {
-		throw InvalidInputException("Compiled storage predicates require their complete native evaluator");
+		// Statistics propagation can remove every table filter after storage predicate capture.
+		// Only an ordinary physical scan with the same binding can establish that the filters are gone.
+		bool unfiltered = false;
+		if (bind.read_mode == ScanReadMode::Full && !bind.lookup && !bind.native_filters && !native_filters &&
+		    input.op && input.op->type == PhysicalOperatorType::TABLE_SCAN) {
+			const auto &scan = input.op->Cast<PhysicalTableScan>();
+			unfiltered = scan.bind_data.get() == input.bind_data.get() && !scan.table_filters;
+		}
+		if (!unfiltered) {
+			throw InvalidInputException("Compiled storage predicates require their complete native evaluator");
+		}
 	}
 	if (bind.read_mode == ScanReadMode::EarlySelectionLate) {
 		if (state->filters.empty() && !bind.native_predicate) {
@@ -2479,7 +2489,7 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 			return unique_ptr<TableScanWork>();
 		}
 		optional_ptr<const vector<ColumnPredicate>> predicates;
-		if (binding.storage_predicates) {
+		if (binding.storage_predicates && get.table_filters.ColumnFilterCount()) {
 			predicates = &binding.storage_predicates->values;
 		}
 		return EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,

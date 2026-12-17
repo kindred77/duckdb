@@ -2332,6 +2332,43 @@ TEST_CASE("Native rebind captures original storage filtering policy for each new
 	}
 }
 
+TEST_CASE("Analyzed Rocks scans follow filters retained after statistics propagation",
+          "[rocks_scan_analyzed_filters]") {
+	RocksSqlPolicyEnvironment policy;
+	policy.Set("1");
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-analyzed-filters")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, spread BIGINT, v BIGINT)");
+	Execute(connection, "INSERT INTO rocks.main.t VALUES (1,0,10),(2,1,NULL),(3,2,20),(4,3,30)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &storage = catalog.TransactionFor(*connection.context).Storage();
+	const auto table = *storage.CatalogName(*storage.CatalogName(0, "main"), "t");
+	connection.Rollback();
+	catalog.Domain()->Analyze(table, 1);
+	for (bool cbo : {false, true}) {
+		Execute(connection, cbo ? "SET debug_enable_cbo=true" : "SET debug_enable_cbo=false");
+		auto groups =
+		    RunQuery(connection, "SELECT id%2,count(*) FROM rocks.main.t WHERE spread>=0 GROUP BY 1 ORDER BY 1");
+		REQUIRE(groups->Collection().Count() == 2);
+		for (idx_t row = 0; row < 2; ++row) {
+			REQUIRE(groups->Collection().GetValue(1, row).GetValue<int64_t>() == 2);
+		}
+		auto partial = RunQuery(connection, "SELECT id FROM rocks.main.t WHERE spread>=0 AND v>=20 ORDER BY id");
+		REQUIRE(partial->Collection().Count() == 2);
+		REQUIRE(partial->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+		REQUIRE(partial->Collection().GetValue(0, 1).GetValue<int64_t>() == 4);
+		auto nullable = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE v>=10");
+		REQUIRE(nullable->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+	}
+}
+
 TEST_CASE("Original compiled scan predicate identity survives runtime hints and explicit absence",
           "[rocks_scan_compiled_predicates]") {
 	RocksSqlPolicyEnvironment policy;
