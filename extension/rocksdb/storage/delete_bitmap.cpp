@@ -3,6 +3,7 @@
 #include <roaring/roaring_version.h>
 
 #include <bit>
+#include <numeric>
 
 #include "position_set_codec.h"
 
@@ -43,16 +44,29 @@ Result<std::vector<std::uint8_t>> DeleteBitmap::ProbeVisible(
 
 Result<std::vector<std::uint32_t>> DeleteBitmap::SelectVisible(
     std::uint32_t first_row, std::uint32_t count) const {
+  auto visible = SelectVisibleOrdinals(first_row, count);
+  if (visible.ok() && first_row != 0) {
+    for (auto& row : visible.value()) row -= first_row;
+  }
+  return visible;
+}
+
+Result<std::vector<std::uint32_t>> DeleteBitmap::SelectVisibleOrdinals(
+    std::uint32_t first_row, std::uint32_t count) const {
   const auto end = static_cast<std::uint64_t>(first_row) + count;
   if (end > row_count_)
     return Error{ErrorCode::kCorruption, "page range outside group"};
+  if (deleted_.isEmpty()) {
+    std::vector<std::uint32_t> selection(count);
+    std::iota(selection.begin(), selection.end(), first_row);
+    return selection;
+  }
   roaring::Roaring visible;
   visible.addRange(first_row, end);
   visible -= deleted_;
   std::vector<std::uint32_t> selection(
       static_cast<std::size_t>(visible.cardinality()));
   if (!selection.empty()) visible.toUint32Array(selection.data());
-  for (auto& row : selection) row -= first_row;
   return selection;
 }
 

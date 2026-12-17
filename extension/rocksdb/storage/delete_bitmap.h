@@ -28,6 +28,10 @@ class DeleteBitmap {
   // Output is a sorted selection of offsets relative to first_row.
   Result<std::vector<std::uint32_t>> SelectVisible(std::uint32_t first_row,
                                                    std::uint32_t count) const;
+  // Sorted ordinals in the physical group, for readers that address rows
+  // directly.
+  Result<std::vector<std::uint32_t>> SelectVisibleOrdinals(
+      std::uint32_t first_row, std::uint32_t count) const;
   std::string SerializePortable() const;
   std::size_t PortableSizeUpperBound() const {
     return deleted_.getSizeInBytes();

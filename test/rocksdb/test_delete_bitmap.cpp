@@ -31,6 +31,36 @@ TEST_CASE("Migrated delete bitmap preserves original group and visible selection
 	REQUIRE_FALSE(DeleteBitmap::DeserializePortable(7, 99, bytes).ok());
 }
 
+TEST_CASE("Visible group ordinals and page offsets agree across bitmap boundaries", "[rocks_bitmap_migration]") {
+	DeleteBitmap bitmap(7, 65540);
+	for (bool with_deletes : {false, true}) {
+		if (with_deletes) {
+			const std::array<uint32_t, 5> deleted {0, 65534, 65535, 65536, 65539};
+			REQUIRE(bitmap.AddDeleted(deleted).ok());
+		}
+		for (uint32_t first = 65533; first <= bitmap.row_count(); ++first) {
+			for (uint32_t count = 0; count <= bitmap.row_count() - first; ++count) {
+				const auto absolute = bitmap.SelectVisibleOrdinals(first, count);
+				const auto relative = bitmap.SelectVisible(first, count);
+				REQUIRE(absolute.ok());
+				REQUIRE(relative.ok());
+				uint32_t index = 0;
+				for (uint32_t row = first; row < first + count; ++row) {
+					if (!bitmap.Contains(row)) {
+						REQUIRE(absolute.value().at(index) == row);
+						REQUIRE(relative.value().at(index) == row - first);
+						++index;
+					}
+				}
+				REQUIRE(absolute.value().size() == index);
+				REQUIRE(relative.value().size() == index);
+			}
+		}
+		REQUIRE_FALSE(bitmap.SelectVisibleOrdinals(UINT32_MAX, 2).ok());
+		REQUIRE_FALSE(bitmap.SelectVisible(65539, 2).ok());
+	}
+}
+
 TEST_CASE("Migrated position codec retains original preflight and bounded union admission",
           "[rocks_bitmap_migration]") {
 	roaring::Roaring positions;

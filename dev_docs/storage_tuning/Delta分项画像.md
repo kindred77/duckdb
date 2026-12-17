@@ -1,5 +1,26 @@
 # Delta供数分项画像
 
+## 游标接收 RG 可见序号
+
+2026-12-18，f4355e43067。核对 ColumnScanCursor::State、DeleteBitmap::SelectVisible、ReadDataImpl 和重写两遍选行。游标每页先将 RG 序号减去页起点，复制到 Page::ordinals 后又逐项加回。新增 SelectVisibleOrdinals 返回升序 RG 序号，游标移动接收原向量。无删除时在边界校验后用 iota 填连续序号，有删除仍走原 Roaring 集合差。原 SelectVisible 继续给重写等调用方返回页内偏移。游标仍预留原两份序号空间，不扩大生命周期。回退可恢复原 SelectVisible 实现及游标复制。
+
+复用 rocks_bitmap_migration，增加跨 65536 边界的逐区间检查，两种坐标均与 Contains 逐行对照，覆盖空、全删、尾部、无删除及越界。Windows Release 核对 MSVC 命令及 delete_bitmap、storage_domain、test_delete_bitmap、test_catalog_scan 对象时间。ord49green 35 项通过。移除探针后 ord49restore 六目标重建，增加 compaction 和整 RG 重写，共 42 项通过、0 跳过。
+
+冻结 A 为 scratch48green，B 为 ord49green。四轮各核对 144 条受影响行数及组末有序结果，命中语句的候选、可见、匹配行数和 Base、Delta 计数逐项相同。每阶段每轮 3 次热态范围变更，表中为算子中位数。
+
+| 范围变更 | 可见行中位数 | 扫描 ms（ABBA） |
+| --- | ---: | --- |
+| 初始 UPDATE | 32768 | 5.872 / 5.730 / 5.801 / 6.325 |
+| 密集 UPDATE | 32252 | 6.107 / 6.056 / 6.186 / 6.717 |
+| 删除后 UPDATE | 25390 | 6.960 / 7.063 / 6.830 / 7.044 |
+| 初始 DELETE | 32509 | 4.432 / 4.447 / 4.340 / 4.517 |
+| 密集 DELETE | 31993 | 4.507 / 4.431 / 4.381 / 4.553 |
+| 删除后 DELETE | 25181 | 5.401 / 5.297 / 5.062 / 5.419 |
+
+初始范围 UPDATE 每次 128 页，按可见行数乘 4 B，省去 128 KiB 序号复制和两次逐行坐标转换。仅验收工作量。F:/db_test_data/storage_tuning_20261213 下 runs/ord49 后缀 a、b、br、ar，evidence/pk_dense_check_20261217a 下 probe49.patch、ord49.py 可复核。
+
+跨页 Delta 仍开放。顺序整页读取在 Base 临时区释放后复用其额度，返回前把租约缩至输出保留量。前一页已释放额度不能同时证明下一页可保留旧 Delta。后续需分开量化同一范围的可复用字节与下一页准入余量，保留低预算下的原路径。
+
 ## Delta 散写复用位图工作区
 
 2026-12-17，7e65f75a31d。ReadDataImpl 完成位置提取后，targets 和 positions 均持有数值，原 256 个 uint32_t 的批缓冲区可交给 ScatterColumnRangeInto 和 ScatterSelectedPageInto。复用 DecodeColumnPageBuffer 已有的 NULL 位图转换，不保留指针。1024 B 可容纳 8192 行，超出仍按原分配路径处理。没有增加数组或扩大页缓存，局部数组的生存期覆盖散写调用，选行路径也使用这 1 KiB 栈空间。调用方保证与输入页、位置和目标不重叠。回退可去掉两处 scratch 实参并还原数组作用域。

@@ -2489,12 +2489,9 @@ struct ColumnScanCursor::State {
 				loaded->count = entry->row_count;
 				loaded->ordinal = entry->page_ordinal;
 				auto ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
-				auto visible = deleted->SelectVisible(entry->first_row_ordinal, entry->row_count);
+				auto visible = deleted->SelectVisibleOrdinals(entry->first_row_ordinal, entry->row_count);
 				Require(visible.ok(), "Invalid scan page visibility");
-				loaded->ordinals.assign(visible.value().begin(), visible.value().end());
-				for (auto &row : loaded->ordinals) {
-					row += entry->first_row_ordinal;
-				}
+				loaded->ordinals = std::move(visible.value());
 				// A cardinality-only page still verifies Base coverage without reading a hidden PK payload.
 				const std::span<const uint32_t> selected = read_columns.empty() && !targets
 				                                               ? std::span<const uint32_t> {}
