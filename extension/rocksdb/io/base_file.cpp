@@ -1126,7 +1126,7 @@ struct BaseSegmentReader::State {
 			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,
 			                           page.null_count,           page.decoded_length, bytes};
 			if (target) {
-				ScatterNumericPageInto(view, allocator, *target, positions, options.max_page_bytes);
+				ScatterSelectedPageInto(view, allocator, *target, positions, options.max_page_bytes);
 			} else if (append_buffer) {
 				std::span<uint8_t> scratch;
 				if (page.compression && type.id() != LogicalTypeId::VARCHAR && page.decoded_length) {
@@ -1307,7 +1307,8 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 		const auto &pages = s.columns[column];
 		auto read_selected_page = [&](idx_t index, const vector<ColumnScatterPosition> &positions) {
 			DataChunk decoded;
-			if (!s.retained_owner && (types[column] == LogicalType::BIGINT || types[column] == LogicalType::DOUBLE)) {
+			if (!s.retained_owner && (types[column] == LogicalType::BIGINT || types[column] == LogicalType::DOUBLE ||
+			                          types[column] == LogicalType::VARCHAR)) {
 				s.ReadPage(pages[index], types[column], decoded, metrics, scan_metrics, nullptr, &staging.data[column],
 				           positions);
 				if (scan_metrics) {

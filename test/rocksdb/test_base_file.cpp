@@ -195,8 +195,8 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	}
 	REQUIRE(work.base_pages_decoded == 3 * columns.size());
 	REQUIRE(work.base_selection_page_probes == 4 * columns.size());
-	REQUIRE(work.base_page_cells_decoded_direct == selection.size() * 2);
-	REQUIRE(work.base_page_cells_copied == selection.size() * 2);
+	REQUIRE(work.base_page_cells_decoded_direct == selection.size() * 3);
+	REQUIRE(work.base_page_cells_copied == selection.size());
 
 	const std::array<uint32_t, 9> ordered {7, 7, 9, 10, 10, 12, 22, 23, 23};
 	ScanReadMetrics ordered_work;
@@ -209,8 +209,8 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	}
 	REQUIRE(ordered_work.base_pages_decoded == 3 * columns.size());
 	REQUIRE(ordered_work.base_selection_page_probes == 3 * columns.size());
-	REQUIRE(ordered_work.base_page_cells_decoded_direct == ordered.size() * 2);
-	REQUIRE(ordered_work.base_page_cells_copied == ordered.size() * 2);
+	REQUIRE(ordered_work.base_page_cells_decoded_direct == ordered.size() * 3);
+	REQUIRE(ordered_work.base_page_cells_copied == ordered.size());
 }
 
 TEST_CASE("Base metadata admission respects remaining host memory before opening files", "[rocks_base_admission]") {
@@ -1410,6 +1410,6 @@ TEST_CASE("Base page transfer keeps shared decoded pages independent from mutabl
 			REQUIRE(Value::NotDistinctFrom(second.GetValue(col, row), input.GetValue(col, probes[row])));
 		}
 	}
-	REQUIRE(private_work.base_page_cells_decoded_direct == 2 * probes.size());
-	REQUIRE(private_work.base_page_cells_copied == 2 * probes.size());
+	REQUIRE(private_work.base_page_cells_decoded_direct == 3 * probes.size());
+	REQUIRE(private_work.base_page_cells_copied == probes.size());
 }

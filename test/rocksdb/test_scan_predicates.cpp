@@ -1977,7 +1977,7 @@ TEST_CASE("Partial numeric scatter preserves bit patterns and untouched NULLs", 
 			for (const auto &entry : indexed) {
 				expected.SetValue(entry.target, input.GetValue(entry.source));
 			}
-			ScatterNumericPageInto(encoded.View(), allocator, actual, indexed, limit);
+			ScatterSelectedPageInto(encoded.View(), allocator, actual, indexed, limit);
 			check();
 		}
 	}
@@ -1995,18 +1995,18 @@ TEST_CASE("Indexed numeric scatter checks unselected NULLs and both bounds", "[r
 	auto encoded = EncodeColumnPage(input, 0, 3, allocator, limit, false);
 	auto page = encoded.View();
 	std::array<ColumnScatterPosition, 2> selected {{{1, 0}, {0, 1}}};
-	ScatterNumericPageInto(page, allocator, output, selected, limit);
+	ScatterSelectedPageInto(page, allocator, output, selected, limit);
 	REQUIRE(output.GetValue(0).IsNull());
 	REQUIRE(output.GetValue(1).GetValue<int64_t>() == 42);
 	selected[1] = {3, 0};
-	REQUIRE_THROWS(ScatterNumericPageInto(page, allocator, output, selected, limit));
+	REQUIRE_THROWS(ScatterSelectedPageInto(page, allocator, output, selected, limit));
 	selected[1] = {0, 2};
-	REQUIRE_THROWS(ScatterNumericPageInto(page, allocator, output, selected, limit));
+	REQUIRE_THROWS(ScatterSelectedPageInto(page, allocator, output, selected, limit));
 	selected[1] = {0, 1};
 	string damaged(page.bytes);
 	damaged.back() = 1;
 	page.bytes = damaged;
-	REQUIRE_THROWS(ScatterNumericPageInto(page, allocator, output, selected, limit));
+	REQUIRE_THROWS(ScatterSelectedPageInto(page, allocator, output, selected, limit));
 }
 
 TEST_CASE("Partial numeric scatter checks NULLs across bitmap words and the tail", "[rocks_page_direct_scatter]") {
@@ -2030,7 +2030,7 @@ TEST_CASE("Partial numeric scatter checks NULLs across bitmap words and the tail
 		REQUIRE(output.GetValue(1).IsNull());
 		REQUIRE(output.GetValue(2).IsNull());
 		std::array<ColumnScatterPosition, 3> selected {{{128, 0}, {65, 2}, {65, 1}}};
-		ScatterNumericPageInto(page, allocator, output, selected, limit);
+		ScatterSelectedPageInto(page, allocator, output, selected, limit);
 		REQUIRE(output.GetValue(0).IsNull());
 		REQUIRE(output.GetValue(1) == input.GetValue(65));
 		REQUIRE(output.GetValue(2) == input.GetValue(65));
@@ -2039,11 +2039,47 @@ TEST_CASE("Partial numeric scatter checks NULLs across bitmap words and the tail
 			damaged[(count + 7) / 8 + row * 8 + 7] = 1;
 			auto corrupt = page;
 			corrupt.bytes = damaged;
-			REQUIRE_THROWS(ScatterNumericPageInto(corrupt, allocator, output, selected, limit));
+			REQUIRE_THROWS(ScatterSelectedPageInto(corrupt, allocator, output, selected, limit));
 			REQUIRE_THROWS(ScatterColumnRangeInto(corrupt, allocator, output, 62, targets, limit));
 			REQUIRE_THROWS(ScatterColumnRangeInto(corrupt, allocator, output, 0, {}, limit));
 		}
 	}
+}
+
+TEST_CASE("Indexed string scatter owns selected values and validates skipped offsets", "[rocks_page_direct_scatter]") {
+	constexpr idx_t count = 6, limit = 65536;
+	auto &allocator = Allocator::DefaultAllocator();
+	Vector input(LogicalType::VARCHAR, count);
+	FlatVector::SetSize(input, count);
+	input.SetValue(0, Value("a"));
+	input.SetValue(1, Value());
+	input.SetValue(2, Value(string(4096, 'b')));
+	input.SetValue(3, Value(""));
+	input.SetValue(4, Value());
+	input.SetValue(5, Value(string("x\0y", 3)));
+	const std::array<ColumnScatterPosition, 5> positions {{{5, 0}, {2, 1}, {4, 2}, {2, 3}, {3, 4}}};
+	for (bool compress : {false, true}) {
+		Vector output(LogicalType::VARCHAR, positions.size());
+		FlatVector::SetSize(output, positions.size());
+		{
+			auto encoded = EncodeColumnPage(input, 0, count, allocator, limit, compress);
+			auto page = encoded.View();
+			REQUIRE(bool(page.compression) == compress);
+			ScatterSelectedPageInto(page, allocator, output, positions, limit);
+			memset(encoded.bytes.get(), 0, page.bytes.size());
+		}
+		for (auto &entry : positions) {
+			REQUIRE(Value::NotDistinctFrom(output.GetValue(entry.target), input.GetValue(entry.source)));
+		}
+	}
+	auto plain = EncodeColumnPage(input, 0, count, allocator, limit, false);
+	Vector output(LogicalType::VARCHAR, positions.size());
+	FlatVector::SetSize(output, positions.size());
+	// Keep offsets monotone but assign a byte to the unselected NULL.
+	plain.bytes.get()[1 + 2 * sizeof(uint32_t)] = 2;
+	REQUIRE_THROWS(ScatterSelectedPageInto(plain.View(), allocator, output, positions, limit));
+	plain.bytes.get()[1 + 2 * sizeof(uint32_t)] = 0;
+	REQUIRE_THROWS(ScatterSelectedPageInto(plain.View(), allocator, output, positions, limit));
 }
 
 TEST_CASE("Partial string scatter checks offsets outside its source range", "[rocks_page_direct_scatter]") {
@@ -2088,7 +2124,7 @@ TEST_CASE("Indexed numeric scatter avoids a decoded vector for a plain page",
 			Vector target(LogicalType::BIGINT, positions.size());
 			FlatVector::SetSize(target, positions.size());
 			if (direct) {
-				ScatterNumericPageInto(encoded.View(), allocator, target, positions, limit);
+				ScatterSelectedPageInto(encoded.View(), allocator, target, positions, limit);
 			} else {
 				Vector decoded(LogicalType::BIGINT, nullptr);
 				DecodeColumnPage(encoded.View(), allocator, decoded, limit);

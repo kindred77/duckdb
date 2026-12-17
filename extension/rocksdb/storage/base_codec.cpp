@@ -167,7 +167,7 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 		throw InvalidInputException("Invalid string column offset endpoints");
 	}
 	if constexpr (std::is_same_v<WRITER, ColumnScatterWriter<string_t>>) {
-		if (writer.TryWriteValidRange(offsets, payload, count)) {
+		if (writer.TryWriteStrings(offsets, payload, validity, count)) {
 			return;
 		}
 	}
@@ -277,8 +277,8 @@ public:
 		}
 		return true;
 	}
-	bool TryWriteValidRange(const_data_ptr_t offsets, const_data_ptr_t payload, idx_t count) {
-		if (!range.all_valid || range.positions.size() == count) {
+	bool TryWriteStrings(const_data_ptr_t offsets, const_data_ptr_t payload, const_data_ptr_t valid, idx_t count) {
+		if (range.selected.empty() && (!range.all_valid || range.positions.size() == count)) {
 			return false;
 		}
 		// With both endpoints checked, monotonicity bounds every offset, including skipped rows.
@@ -288,6 +288,26 @@ public:
 		}
 		if (invalid) {
 			throw InvalidInputException("Invalid string column offset range");
+		}
+		if (!range.selected.empty()) {
+			if (!range.all_valid) {
+				for (idx_t i = 0; i < count; ++i) {
+					if (!Valid(valid, i) && LoadLE(offsets + i * 4, 4) != LoadLE(offsets + (i + 1) * 4, 4)) {
+						throw InvalidInputException("Nonempty payload for a NULL string");
+					}
+				}
+			}
+			for (const auto &entry : range.selected) {
+				if (!range.all_valid && !Valid(valid, entry.source)) {
+					writer.SetInvalid(entry.target);
+					continue;
+				}
+				const auto start = LoadLE(offsets + entry.source * 4, 4);
+				const auto end = LoadLE(offsets + (entry.source + 1) * 4, 4);
+				writer[entry.target] = string_t(reinterpret_cast<const char *>(payload + start), uint32_t(end - start));
+				validity.SetValid(entry.target);
+			}
+			return true;
 		}
 		auto previous = LoadLE(offsets + range.first * 4, 4);
 		for (idx_t i = 0; i < range.positions.size(); ++i) {
@@ -612,7 +632,7 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		}
 		for (const auto &entry : range.selected) {
 			if (entry.source >= page.row_count || entry.target >= scatter_target->size()) {
-				throw InvalidInputException("Numeric scatter position is outside its page or vector");
+				throw InvalidInputException("Scatter position is outside its page or vector");
 			}
 		}
 		// The scatter pass also validates every value, including those outside the requested range.
@@ -722,11 +742,12 @@ void ScatterColumnRangeInto(const ColumnPageView &page, Allocator &allocator, Ve
 	                       {first_source, target_positions, delta_metrics});
 }
 
-void ScatterNumericPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
-                            std::span<const ColumnScatterPosition> positions, idx_t limit,
-                            optional_ptr<ScanReadMetrics> delta_metrics) {
-	if (!Codec(page.physical_type).native_width) {
-		throw InvalidInputException("Numeric scatter requires a BIGINT or DOUBLE page");
+void ScatterSelectedPageInto(const ColumnPageView &page, Allocator &allocator, Vector &target,
+                             std::span<const ColumnScatterPosition> positions, idx_t limit,
+                             optional_ptr<ScanReadMetrics> delta_metrics) {
+	const auto &codec = Codec(page.physical_type);
+	if (!codec.native_width && codec.logical_type != LogicalTypeId::VARCHAR) {
+		throw InvalidInputException("Indexed scatter requires a BIGINT, DOUBLE or VARCHAR page");
 	}
 	DataChunk staging;
 	ScatterRange range {0, {}, delta_metrics};

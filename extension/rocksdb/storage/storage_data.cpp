@@ -2051,8 +2051,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
 					    const auto &page = record.Values();
 					    auto &allocator = snapshot.domain->manager.GetBufferAllocator();
 					    if (numeric) {
-						    ScatterNumericPageInto(page, allocator, staging.data[column], positions,
-						                           policy.page_max_bytes, scan_metrics);
+						    ScatterSelectedPageInto(page, allocator, staging.data[column], positions,
+						                            policy.page_max_bytes, scan_metrics);
 					    } else {
 						    ScatterColumnRangeInto(page, allocator, staging.data[column], first_source, targets,
 						                           policy.page_max_bytes, scan_metrics);
