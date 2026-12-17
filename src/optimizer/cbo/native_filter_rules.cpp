@@ -15,6 +15,7 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/logging/planning_callback_profiler.hpp"
@@ -184,7 +185,8 @@ public:
 	      revision(memo.GetRevision()), root(binding) {
 	}
 
-	void Generate(NativeCandidateEmitter &emit) {
+	//! A verification rewrite installs its own continuation after the layout analysis finishes.
+	bool Generate(NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		try {
 			CheckCurrent();
 			if (!read) {
@@ -192,7 +194,13 @@ public:
 				read = true;
 			}
 			if (!Visit(root)) {
-				return;
+				return true;
+			}
+			// Synthetic projections change slot numbers even when no more columns can be removed.
+			if (Settings::Get<DebugVerificationProjectionSetting>(client)) {
+				auto verify = CreateFrozenFragmentGenerator(VerifyProjection, 64, 64);
+				verify(root.binding, context, emit);
+				return true;
 			}
 			if (!root.built.IsValid()) {
 				Build(root);
@@ -205,8 +213,9 @@ public:
 				mapped++;
 			}
 			CheckCurrent();
-			emit.TryEmitPreparedPlan(candidate, output_mapping);
+			return emit.TryEmitPreparedPlan(candidate, output_mapping);
 		} catch (const ColumnLifetimeWorkStopped &) {
+			return !budget.IsExhausted();
 		}
 	}
 
@@ -223,6 +232,14 @@ private:
 	NativeCandidatePlan candidate;
 	vector<idx_t> output_mapping;
 	idx_t mapped = 0;
+
+	static bool VerifyProjection(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		ColumnLifetimeAnalyzer analyzer(optimizer, *plan, true, true);
+		analyzer.VisitOperator(*plan);
+		optimizer.context.InterruptCheck();
+		plan->ResolveOperatorTypes();
+		return true;
+	}
 
 	void CheckCurrent() {
 		budget.CheckInterrupt();
@@ -854,61 +871,12 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		return IsRegionLegal(binding, context);
 	};
 	columns.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		if (!Settings::Get<DebugVerificationProjectionSetting>(context.optimizer.context)) {
-			ColumnLifetimeBindingAnalysis analysis(binding, context);
-			analysis.Generate(emit);
-			if (context.budget.IsExhausted()) {
-				auto saved = make_shared_ptr<ColumnLifetimeBindingAnalysis>(std::move(analysis));
-				emit.Suspend([saved](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &out) {
-					saved->Generate(out);
-				});
-			}
-			return;
-		}
-		auto fragment = NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder,
-		                                                64, 64, true);
-		if (!fragment) {
-			return;
-		}
-		// Projection verification inserts synthetic nodes and rebinds their callers.
-		vector<pair<reference<LogicalFilter>, bool>> filters;
-		vector<pair<reference<vector<ProjectionIndex>>, vector<ProjectionIndex>>> maps;
-		vector<reference<LogicalOperator>> pending {*fragment->GetPlan()};
-		while (!pending.empty()) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return;
-			}
-			auto &op = pending.back().get();
-			pending.pop_back();
-			if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-				auto &filter = op.Cast<LogicalFilter>();
-				filters.emplace_back(filter, filter.project_none);
-			}
-			for (idx_t i = 0; i < op.children.size(); i++) {
-				auto projection = LogicalOperatorVisitor::GetProjectionMap(op, i);
-				if (projection) {
-					maps.emplace_back(*projection, *projection);
-				}
-				pending.emplace_back(*op.children[i]);
-			}
-		}
-		ColumnLifetimeAnalyzer analyzer(context.optimizer, *fragment->GetPlan(), true, true);
-		analyzer.VisitOperator(*fragment->GetPlan());
-		context.budget.CheckInterrupt();
-		bool changed = false;
-		for (auto &filter : filters) {
-			changed = changed || filter.first.get().project_none != filter.second;
-		}
-		for (auto &map : maps) {
-			changed = changed || map.first.get() != map.second;
-		}
-		if (!changed) {
-			return;
-		}
-		fragment->GetPlan()->ResolveOperatorTypes();
-		auto candidate = fragment->CreateCandidatePlan();
-		if (candidate) {
-			emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+		ColumnLifetimeBindingAnalysis analysis(binding, context);
+		if (!analysis.Generate(context, emit)) {
+			auto saved = make_shared_ptr<ColumnLifetimeBindingAnalysis>(std::move(analysis));
+			emit.Suspend([saved](const MemoBinding &, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+				saved->Generate(ctx, out);
+			});
 		}
 	};
 	registry.RegisterRule(std::move(columns));

@@ -8764,8 +8764,9 @@ TEST_CASE("Column lifetime map checkpoints preserve repeated output slots",
 TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a complete candidate",
           "[cbo][cbo_column_locality][cbo_lifetime_resume]") {
 	const auto allowance = GENERATE(idx_t(100000), idx_t(16), idx_t(10));
-	const auto shape = GENERATE(0, 1, 2);
-	CAPTURE(shape, allowance);
+	const auto shape = GENERATE(0, 1, 2, 3);
+	const auto verify = GENERATE(false, true);
+	CAPTURE(shape, allowance, verify);
 	DuckDB db(nullptr);
 	Connection con(db);
 	string columns, predicates;
@@ -8774,12 +8775,18 @@ TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a comp
 		predicates += " AND c" + to_string(i) + ">0";
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lifetime_wide AS SELECT k" + columns + " FROM range(4) t(k)"));
+	if (verify) {
+		REQUIRE_NO_FAIL(con.Query("SET debug_verification_projection=true"));
+	}
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	string sql = shape == 0 ? "SELECT k FROM lifetime_wide WHERE k<3" : "SELECT count(*) FROM lifetime_wide WHERE k<3";
 	sql += predicates;
 	if (shape == 2) {
 		sql = "SELECT a.k FROM lifetime_wide a JOIN lifetime_wide b ON a.k=b.k AND a.c0=b.c0";
+	}
+	if (shape == 3) {
+		sql = "SELECT a.k FROM lifetime_wide a, lifetime_wide b WHERE a.c0>0 AND b.c1>0";
 	}
 	parser.ParseQuery(sql);
 	Planner planner(*con.context);
@@ -8819,19 +8826,35 @@ TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a comp
 	} else {
 		auto &filter = input.Cast<LogicalFilter>();
 		CHECK(filter.project_none == (shape == 1));
-		CHECK(filter.projection_map.size() == (shape == 0 ? 1 : 0));
+		CHECK(filter.projection_map.size() == (shape == 1 ? 0 : 1));
+	}
+	for (auto &child : input.children) {
+		REQUIRE((child->type == LogicalOperatorType::LOGICAL_PROJECTION) == verify);
+		if (verify) {
+			REQUIRE(child->children.size() == 1);
+			auto width = child->children[0]->types.size();
+			REQUIRE(child->expressions.size() == width * 2 + 1);
+			for (idx_t i = 0; i < child->expressions.size(); i += 2) {
+				CHECK(child->expressions[i]->Cast<BoundConstantExpression>().GetValue().IsNull());
+			}
+		}
 	}
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 	REQUIRE_NO_FAIL(*result);
-	if (shape == 2) {
-		REQUIRE(result->Collection().Count() == 4);
+	if (shape >= 2) {
+		auto count = result->Collection().Count();
+		REQUIRE(count == (shape == 2 ? 4 : 9));
 		vector<int64_t> values;
-		for (idx_t i = 0; i < 4; i++) {
+		for (idx_t i = 0; i < count; i++) {
 			values.push_back(result->Collection().GetValue(0, i).GetValue<int64_t>());
 		}
 		std::sort(values.begin(), values.end());
-		CHECK(values == vector<int64_t> {0, 1, 2, 3});
+		if (shape == 2) {
+			CHECK(values == vector<int64_t> {0, 1, 2, 3});
+		} else {
+			CHECK(values == vector<int64_t> {1, 1, 1, 2, 2, 2, 3, 3, 3});
+		}
 	} else if (shape == 1) {
 		REQUIRE(CHECK_COLUMN(result, 0, {2}));
 	} else {

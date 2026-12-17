@@ -589,7 +589,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		                        !binding.children[1].expression.IsValid();
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
 		              (binding.children.size() == 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		               !opaque_set))) {
+		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT && !opaque_set))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}
 	}
@@ -686,7 +686,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (!positional_inputs) {
 			if (unchanged_inputs && !unchanged_child) {
 				for (idx_t previous = 0; previous < i; previous++) {
-					// A resumable binary join can have one previously attached input.
+					// A resumable binary operator can have one previously attached input.
 					const auto &bindings = snapshot.GetChildOutputBindings()[previous];
 					idx_t start = 0;
 					auto &next = frame ? frame->backfilled : start;
