@@ -72,6 +72,9 @@ private:
 	vector<vector<ColumnBinding>> child_bindings;
 	vector<vector<LogicalType>> child_types;
 	mutable optional<bool> local_rewrite_safe;
+	//! Only fully checked roots of this immutable snapshot can be skipped on resume.
+	mutable idx_t checked_roots = 0;
+	mutable unique_ptr<vector<reference<const Expression>>> rewrite_roots;
 	mutable optional<NativeScalarProperties> scalar_properties;
 	mutable vector<ColumnBinding> used_columns;
 	mutable shared_ptr<const NativeChildStatisticsColumns> statistics_columns;

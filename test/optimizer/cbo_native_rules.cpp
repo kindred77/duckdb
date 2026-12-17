@@ -6451,8 +6451,14 @@ TEST_CASE("CBO scan pushdown resumes without publishing a partial scan", "[cbo][
 	    con.Query("CREATE TABLE sliced_scan AS SELECT i::INTEGER AS k, 2::INTEGER AS v FROM range(6) t(i)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(residual ? "SELECT k FROM sliced_scan WHERE k>=3 AND k%v=1"
-	                           : "SELECT k FROM sliced_scan WHERE k>=3");
+	string sql = "SELECT k FROM sliced_scan WHERE k>=3";
+	if (residual) {
+		sql += " AND k%v=1";
+	}
+	for (idx_t i = 1; i <= 16; i++) {
+		sql += " AND k>=-" + to_string(i);
+	}
+	parser.ParseQuery(sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
@@ -9211,7 +9217,8 @@ TEST_CASE("CBO aggregate filter regions retain both input predicates and extract
 	con.Rollback();
 }
 
-TEST_CASE("CBO filter regions share only completed local safety checks across stages", "[cbo][cbo_filter_locality]") {
+TEST_CASE("CBO filter regions resume local safety checks and share completed results across stages",
+          "[cbo][cbo_filter_locality][cbo_safety_resume]") {
 	const auto mode =
 	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
 	DuckDB db(nullptr);
@@ -9242,7 +9249,8 @@ TEST_CASE("CBO filter regions share only completed local safety checks across st
 	}
 	auto start = budget.GetConsumedWork(SearchWork::GENERATE);
 	REQUIRE(properties.IsRewriteSafe(root));
-	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start >= 64);
+	// Two region visits consumed the first two units, leaving 50 expressions and four region visits.
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start == 54);
 	NativeRuleRegistry registry;
 	RegisterNativeFilterRules(registry);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
@@ -9256,6 +9264,50 @@ TEST_CASE("CBO filter regions share only completed local safety checks across st
 		CHECK_FALSE(search.GetRuleTriggers().back().legal);
 	}
 	con.Rollback();
+}
+
+TEST_CASE("CBO local rewrite safety resumes before a late parameter without caching a partial verdict",
+          "[cbo][cbo_filter_locality][cbo_safety_resume]") {
+	const bool parameter = GENERATE(false, true);
+	const bool order = GENERATE(false, true);
+	CAPTURE(parameter, order);
+	vector<unique_ptr<Expression>> expressions;
+	for (idx_t i = 0; i < 32; i++) {
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	}
+	if (parameter) {
+		expressions.push_back(make_uniq<BoundParameterExpression>(Identifier("p")));
+	}
+	unique_ptr<LogicalOperator> op;
+	if (order) {
+		vector<BoundOrderByNode> orders;
+		for (auto &expression : expressions) {
+			orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, std::move(expression));
+		}
+		op = make_uniq<LogicalOrder>(std::move(orders));
+	} else {
+		op = make_uniq<LogicalFilter>();
+		op->expressions = std::move(expressions);
+	}
+	op->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	op->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(op));
+	auto &snapshot = *captured.snapshot;
+	for (idx_t i = 0; i < 32; i++) {
+		idx_t visits = 0;
+		bool safe = snapshot.IsLocalRewriteSafe([&]() { return visits++ == 0; });
+		bool done = !parameter && i == 31;
+		REQUIRE(safe == done);
+		REQUIRE(visits == (done ? 1 : 2));
+	}
+	idx_t remaining = 0;
+	auto check = [&]() {
+		remaining++;
+		return true;
+	};
+	CHECK(snapshot.IsLocalRewriteSafe(check) == !parameter);
+	CHECK(snapshot.IsLocalRewriteSafe(check) == !parameter);
+	CHECK(remaining == (parameter ? 1 : 0));
 }
 
 TEST_CASE("CBO local rewrite safety retains a parameter barrier on repeated reads", "[cbo][cbo_filter_locality]") {

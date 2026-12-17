@@ -702,18 +702,37 @@ bool NativeOperatorSnapshot::IsLocalRewriteSafe(const std::function<bool()> &che
 	if (local_rewrite_safe) {
 		return *local_rewrite_safe;
 	}
-	bool safe = !node->HasLocalSideEffects();
-	bool complete = true;
-	LogicalOperatorVisitor::EnumerateExpressions(GetOperator(), [&](const unique_ptr<Expression> *expression) {
-		if (complete && safe) {
-			complete = checkpoint();
-			safe = complete && !(*expression)->IsVolatile() && !(*expression)->HasParameter();
-		}
-	});
-	if (complete) {
-		local_rewrite_safe = safe;
+	if (node->HasLocalSideEffects()) {
+		local_rewrite_safe = false;
+		return false;
 	}
-	return safe;
+	// Filters and projections store every root in the ordinary expression list.
+	if (node->type != LogicalOperatorType::LOGICAL_FILTER && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
+	    !rewrite_roots) {
+		vector<reference<const Expression>> roots;
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    GetOperator(), [&](const unique_ptr<Expression> *expression) { roots.emplace_back(**expression); });
+		if (!roots.empty()) {
+			rewrite_roots = make_uniq<vector<reference<const Expression>>>(std::move(roots));
+		}
+	}
+	const auto count = rewrite_roots ? rewrite_roots->size() : node->expressions.size();
+	while (checked_roots < count) {
+		if (!checkpoint()) {
+			return false;
+		}
+		const auto &expression =
+		    rewrite_roots ? (*rewrite_roots)[checked_roots].get() : *node->expressions[checked_roots];
+		if (expression.IsVolatile() || expression.HasParameter()) {
+			local_rewrite_safe = false;
+			rewrite_roots.reset();
+			return false;
+		}
+		checked_roots++;
+	}
+	rewrite_roots.reset();
+	local_rewrite_safe = true;
+	return true;
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
