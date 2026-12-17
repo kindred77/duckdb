@@ -166,6 +166,16 @@ struct Page {
 
 // BaseSegmentLayout verifies contiguous, ordered page coverage before any reader can use it.
 auto FindBasePage(const vector<Page> &pages, idx_t first) {
+	// A short page at an append boundary can shift every subsequent page.
+	if (!pages.empty() && first >= pages.front().first_row) {
+		const auto index = (first - pages.front().first_row) / pages.front().row_count;
+		if (index < pages.size()) {
+			const auto &page = pages[index];
+			if (first >= page.first_row && first - page.first_row < page.row_count) {
+				return pages.begin() + index;
+			}
+		}
+	}
 	return std::lower_bound(pages.begin(), pages.end(), first,
 	                        [](const Page &page, idx_t row) { return page.first_row + page.row_count <= row; });
 }

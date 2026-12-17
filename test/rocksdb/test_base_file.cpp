@@ -157,6 +157,19 @@ TEST_CASE("Base logical page lengths normalize physical pagination without decod
 	}
 	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7, 7}, columns, options);
 	writer.Append(input);
+	SECTION("short page between appends") {
+		writer.Append(input);
+		auto prepared = writer.Finish();
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 34, 7}, columns, options);
+		REQUIRE(reader.LogicalPageBytes(1, 24, 3) == 89);
+		REQUIRE_THROWS(reader.LogicalPageBytes(1, 25, 2));
+		DataChunk rows;
+		reader.ReadRange(24, 3, rows);
+		REQUIRE(rows.size() == 3);
+		REQUIRE(rows.GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE(rows.GetValue(0, 2) == Value::BIGINT(2));
+		return;
+	}
 	auto prepared = writer.Finish();
 	BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 17, 7}, columns, options);
 	const std::array<idx_t, 4> expected {203, 203, 84, 163};
