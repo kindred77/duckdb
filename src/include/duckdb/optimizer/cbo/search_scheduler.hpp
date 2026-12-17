@@ -31,6 +31,8 @@ public:
 	bool TryConsumeWork(SearchWork kind);
 	void RecordMandatoryWork();
 	void CheckInterrupt() const;
+	//! Poll cancellation and stage deadlines without charging already dispatched work.
+	bool DeadlineReached();
 	idx_t GetConsumedWork() const;
 	idx_t GetRemainingWork() const;
 	idx_t GetConsumedWork(SearchWork kind) const;
@@ -67,6 +69,7 @@ public:
 
 private:
 	friend class SearchBudget;
+	bool DeadlineReached();
 	SearchBudget &budget;
 	optional<idx_t> limit;
 	LimitMode mode;
@@ -195,6 +198,7 @@ private:
 	idx_t stage;
 	idx_t maximum_tasks;
 	idx_t completed = 0;
+	idx_t next_waiter = 0;
 	bool failed = false;
 	bool running = false;
 	vector<unique_ptr<Task>> tasks;

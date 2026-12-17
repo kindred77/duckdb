@@ -536,3 +536,62 @@ TEST_CASE("CBO timed work scopes restore one shared counter and preserve rule-ow
 	CHECK_FALSE(expired.IsSearchStopped());
 	CHECK(interrupted.GetConsumedWork() == 0);
 }
+
+TEST_CASE("CBO scheduler observes deadlines after a callback without repeating its effects",
+          "[cbo][cbo_scheduler][cbo_callback_deadline]") {
+	const auto parents = GENERATE(idx_t(0), idx_t(128));
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 2 * parents + 1);
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 256, &events);
+	unique_ptr<SearchBudget::WorkScope> deadline;
+	idx_t calls = 0;
+	vector<idx_t> order;
+	for (idx_t i = 0; i < parents; i++) {
+		ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, i, 0, 0}, [&, i]() {
+			order.push_back(i);
+			return true;
+		});
+	}
+	auto child = ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
+		calls++;
+		// Set an expired deadline after dispatch, independent of machine speed.
+		deadline = make_uniq<SearchBudget::WorkScope>(budget, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH,
+		                                              idx_t(0));
+		return true;
+	});
+	for (idx_t i = 0; i < parents; i++) {
+		REQUIRE(scheduler.AddDependency(SearchTaskId(i), child));
+	}
+	CHECK(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+	REQUIRE(deadline);
+	CHECK(deadline->IsTimedOut());
+	CHECK(calls == 1);
+	CHECK(order.empty());
+	CHECK(budget.GetConsumedWork() == parents + 1);
+	CHECK(std::none_of(events.begin(), events.end(),
+	                   [](const SearchEvent &event) { return event.type == SearchEventType::RESUMED; }));
+	deadline.reset();
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 1);
+	REQUIRE(order.size() == parents);
+	for (idx_t i = 0; i < parents; i++) {
+		CHECK(order[i] == i);
+	}
+	CHECK(budget.GetConsumedWork() == 2 * parents + 1);
+}
+
+TEST_CASE("CBO scheduler propagates interruption during the last callback",
+          "[cbo][cbo_scheduler][cbo_callback_deadline]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 1);
+	SearchScheduler scheduler(budget);
+	ScheduleTaskForTest(scheduler, {SearchTaskType::EXPLORE, 0, 0, 0}, [&]() {
+		con.Interrupt();
+		return true;
+	});
+	REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("Interrupted!"));
+	CHECK(budget.GetConsumedWork() == 1);
+}

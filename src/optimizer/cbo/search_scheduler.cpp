@@ -43,6 +43,24 @@ void SearchBudget::CheckInterrupt() const {
 	context.InterruptCheck();
 }
 
+bool SearchBudget::WorkScope::DeadlineReached() {
+	if (time_limit_ms && idx_t(start_time.ElapsedMillis()) >= *time_limit_ms) {
+		stop_reason = StopReason::TIME_LIMIT;
+		return true;
+	}
+	return false;
+}
+
+bool SearchBudget::DeadlineReached() {
+	CheckInterrupt();
+	for (auto scope = work_scope; scope; scope = scope->previous) {
+		if (scope->DeadlineReached()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool SearchBudget::TryConsumeWork(SearchWork kind) {
 	CheckInterrupt();
 	if (kind >= SearchWork::COUNT) {
@@ -53,8 +71,7 @@ bool SearchBudget::TryConsumeWork(SearchWork kind) {
 		return false;
 	}
 	for (auto scope = work_scope; scope; scope = scope->previous) {
-		if (scope->time_limit_ms && idx_t(scope->start_time.ElapsedMillis()) >= *scope->time_limit_ms) {
-			scope->stop_reason = WorkScope::StopReason::TIME_LIMIT;
+		if (scope->DeadlineReached()) {
 			return false;
 		}
 		if (scope->limit && used - scope->start >= *scope->limit) {
@@ -367,6 +384,24 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 			auto id = ready.front();
 			auto &task = GetTask(id);
 			if (task.complete || task.pending) {
+				if (budget.DeadlineReached()) {
+					running = false;
+					return SchedulerResult::BUDGET_EXHAUSTED;
+				}
+				if (task.complete) {
+					while (next_waiter < task.waiters.size()) {
+						if (next_waiter && budget.DeadlineReached()) {
+							running = false;
+							return SchedulerResult::BUDGET_EXHAUSTED;
+						}
+						auto waiter = task.waiters[next_waiter++];
+						auto &parent = GetTask(waiter);
+						D_ASSERT(parent.pending);
+						parent.pending--;
+						EnqueueReadyTask(waiter);
+					}
+					next_waiter = 0;
+				}
 				ready.pop_front();
 				task.queued = false;
 				continue;
@@ -398,8 +433,6 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}
-			ready.pop_front();
-			task.queued = false;
 			if (result == SearchJobResult::COMPLETED) {
 				if (task.pending) {
 					throw InternalException("CBO task completed with unresolved dependencies");
@@ -410,13 +443,10 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				RecordEvent(SearchEventType::COMPLETED, id);
 				task.job.reset();
 				completed++;
-				for (auto waiter : task.waiters) {
-					auto &parent = GetTask(waiter);
-					D_ASSERT(parent.pending);
-					parent.pending--;
-					EnqueueReadyTask(waiter);
-				}
+				// Leave the completed task at the front until all waiters have been notified.
 			} else {
+				ready.pop_front();
+				task.queued = false;
 				RecordEvent(SearchEventType::YIELDED, id);
 				EnqueueReadyTask(id);
 			}
