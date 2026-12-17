@@ -1087,8 +1087,12 @@ struct BaseSegmentReader::State {
 		return layout;
 	}
 	void ReadPage(const Page &page, const LogicalType &type, DataChunk &decoded, BaseReadMetrics &sample,
-	              optional_ptr<ScanReadMetrics> scan_metrics, bool append = false) {
-		Require(!append || !retained_owner, "Shared decoded Base pages cannot append into caller output");
+	              optional_ptr<ScanReadMetrics> scan_metrics, optional_ptr<AllocatedData> append_buffer = nullptr) {
+		Require(!append_buffer || !retained_owner, "Shared decoded Base pages cannot append into caller output");
+		if (append_buffer && append_buffer->IsSet() &&
+		    (!page.compression || append_buffer->GetSize() != page.decoded_length)) {
+			append_buffer->Reset();
+		}
 		if (retained_owner) {
 			const auto found = decoded_pages.find(page.offset);
 			if (found != decoded_pages.end()) {
@@ -1119,8 +1123,18 @@ struct BaseSegmentReader::State {
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
 			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,
 			                           page.null_count,           page.decoded_length, bytes};
-			auto decode = append ? AppendColumnPageInto : DecodeColumnPageInto;
-			decode(view, allocator, decoded, {}, options.max_page_bytes);
+			if (append_buffer) {
+				std::span<uint8_t> scratch;
+				if (page.compression && type.id() != LogicalTypeId::VARCHAR && page.decoded_length) {
+					if (!append_buffer->get()) {
+						*append_buffer = allocator.Allocate(page.decoded_length);
+					}
+					scratch = {append_buffer->get(), page.decoded_length};
+				}
+				AppendColumnPageInto(view, allocator, decoded, scratch, options.max_page_bytes);
+			} else {
+				DecodeColumnPageInto(view, allocator, decoded, {}, options.max_page_bytes);
+			}
 		}
 		if (scan_metrics) {
 			++scan_metrics->base_pages_decoded;
@@ -1205,6 +1219,7 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 			s.ReadPage(*cursor, types[col], column, metrics, scan_metrics);
 		} else {
 			column.Initialize(s.allocator, {types[col]}, MaxValue<idx_t>(count, 1));
+			AllocatedData append_buffer;
 			for (; cursor != pages.end() && cursor->first_row < first + count; ++cursor) {
 				const auto &page = *cursor;
 				const auto begin = MaxValue(first, page.first_row);
@@ -1213,12 +1228,13 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 					continue;
 				}
 				if (!s.retained_owner && begin == page.first_row && end - begin == page.row_count) {
-					s.ReadPage(page, types[col], column, metrics, scan_metrics, true);
+					s.ReadPage(page, types[col], column, metrics, scan_metrics, &append_buffer);
 					if (scan_metrics) {
 						scan_metrics->base_page_cells_decoded_direct += end - begin;
 					}
 					continue;
 				}
+				append_buffer.Reset();
 				DataChunk decoded;
 				s.ReadPage(page, types[col], decoded, metrics, scan_metrics);
 				ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);

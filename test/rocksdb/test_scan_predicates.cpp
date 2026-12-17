@@ -1625,6 +1625,33 @@ TEST_CASE("All-valid numeric pages preserve physical bits and reject invalid val
 	}
 }
 
+TEST_CASE("Compressed fixed page append copies values out of reusable scratch", "[rocks_numeric_page_validity]") {
+	constexpr idx_t count = 1024, limit = 1 << 20;
+	auto &allocator = Allocator::DefaultAllocator();
+	Vector input(LogicalType::BIGINT, count);
+	for (idx_t i = 0; i < count; ++i) {
+		input.SetValue(i, i % 7 ? Value::BIGINT(i % 3) : Value(LogicalType::BIGINT));
+	}
+	FlatVector::SetSize(input, count);
+	auto compressed = EncodeColumnPage(input, 0, count, allocator, limit, true);
+	auto plain = EncodeColumnPage(input, 0, count, allocator, limit, false);
+	auto page = compressed.View();
+	REQUIRE(page.compression == 1);
+	auto bytes = allocator.Allocate(page.decoded_length);
+	DataChunk target;
+	target.Initialize(allocator, {LogicalType::BIGINT}, count * 2);
+	AppendColumnPageInto(page, allocator, target, {bytes.get(), page.decoded_length}, limit);
+	REQUIRE(memcmp(bytes.get(), plain.View().bytes.data(), page.decoded_length) == 0);
+	memset(bytes.get(), 0xa5, page.decoded_length);
+	AppendColumnPageInto(page, allocator, target, {bytes.get(), page.decoded_length - 1}, limit);
+	REQUIRE(bytes.get()[0] == 0xa5);
+	REQUIRE(target.size() == count * 2);
+	for (idx_t offset : {idx_t(0), count}) {
+		auto output = EncodeColumnPage(target.data[0], offset, count, allocator, limit, false);
+		REQUIRE(output.View().bytes == plain.View().bytes);
+	}
+}
+
 TEST_CASE("Complete column decoding scatters directly into owned private values", "[rocks_page_direct_scatter]") {
 	constexpr idx_t count = 9, capacity = 18, limit = 1024 * 1024;
 	auto &allocator = Allocator::DefaultAllocator();

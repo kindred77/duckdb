@@ -467,13 +467,17 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		if (page.bytes.empty() || page.decoded_length == 0) {
 			throw InvalidInputException("Invalid compressed storage column page");
 		}
-		decoded = allocator.Allocate(page.decoded_length);
-		auto length = duckdb_lz4::LZ4_decompress_safe(page.bytes.data(), reinterpret_cast<char *>(decoded.get()),
+		auto destination = scratch_bytes.data();
+		if (!append || codec.logical_type == LogicalTypeId::VARCHAR || scratch_bytes.size() < page.decoded_length) {
+			decoded = allocator.Allocate(page.decoded_length);
+			destination = decoded.get();
+		}
+		auto length = duckdb_lz4::LZ4_decompress_safe(page.bytes.data(), reinterpret_cast<char *>(destination),
 		                                              int32_t(page.bytes.size()), int32_t(page.decoded_length));
 		if (length < 0 || idx_t(length) != page.decoded_length) {
 			throw InvalidInputException("Invalid LZ4 storage column page");
 		}
-		data = decoded.get();
+		data = destination;
 	} else if (page.bytes.size() != page.decoded_length) {
 		throw InvalidInputException("Invalid plain storage column page length");
 	}
