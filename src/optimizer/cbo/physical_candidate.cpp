@@ -531,13 +531,19 @@ struct NativePhysicalCandidateProvider::State {
 		return memo.GetSlotMapping(from, to, [&]() { work.Step(); });
 	}
 
-	vector<PropertyColumn> Columns(GroupId group, NativeCandidateWork &work) const {
+	void AppendColumns(GroupId group, NativeCandidateWork &work, vector<PropertyColumn> &result) const {
 		auto layout = memo.GetOutputLayout(group, [&]() { work.Step(); });
-		vector<PropertyColumn> result(layout.GetColumnCount());
-		for (idx_t slot = 0; slot < result.size(); slot++) {
+		result.reserve(layout.GetColumnCount());
+		while (result.size() < layout.GetColumnCount()) {
 			work.Step();
-			result[slot] = {slot, layout.GetType(slot)};
+			auto slot = result.size();
+			result.push_back({slot, layout.GetType(slot)});
 		}
+	}
+
+	vector<PropertyColumn> Columns(GroupId group, NativeCandidateWork &work) const {
+		vector<PropertyColumn> result;
+		AppendColumns(group, work, result);
 		return result;
 	}
 
@@ -3725,9 +3731,39 @@ struct NativePhysicalCandidateProvider::State {
 		};
 	}
 
+	struct CandidateLayout {
+		optional<MemoSlotMapping> outputs;
+		optional<MemoSlotMapping> child_slots;
+		Memo::SlotMappingProgress walk;
+		vector<PropertyColumn> columns;
+		vector<optional_idx> partitions;
+		idx_t partition = 0;
+		vector<RequiredProperties> requests;
+		idx_t child = 0;
+		column_binding_map_t<idx_t> inputs;
+		idx_t input = 0;
+		ProjectionCostInputs projection;
+		vector<optional_idx> output_to_input;
+		vector<optional_idx> input_to_output;
+		idx_t output = 0;
+		bool output_paid = false;
+	};
+
+	struct Preparation {
+		idx_t version;
+		GroupExpressionId physical;
+		RequiredProperties required;
+		SearchEnvironment environment;
+		optional_ptr<SearchBudget> budget;
+		idx_t validated = 0;
+		CandidateLayout layout;
+	};
+	unique_ptr<Preparation> suspended;
+
 	optional<SearchCandidate> Build(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                                const RequiredProperties &required, const SearchEnvironment &environment,
-	                                NativeCandidateWork &work, optional<bool> implementation_variant = nullopt) {
+	                                NativeCandidateWork &work, optional<bool> implementation_variant = nullopt,
+	                                optional_ptr<CandidateLayout> resume = nullptr) {
 		work.Step();
 		const auto version = GetMemoVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
@@ -3735,7 +3771,6 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &children = memo.GetChildGroups(expression);
 		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
 		auto expression_count = scalar.node_count;
-		ProjectionCostInputs projection;
 		const auto can_push_order = scalar.can_push_order;
 		if (!scalar.supported_bindings ||
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
@@ -3817,8 +3852,15 @@ struct NativePhysicalCandidateProvider::State {
 			result.child_optimization_order = {1, 0};
 		}
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
-		auto output_slots = Slots(memo.GetExpressionGroup(expression), canonical, work);
-		auto properties = NativeCandidateProperties(Columns(canonical, work));
+		CandidateLayout scratch;
+		auto &layout = resume ? *resume : scratch;
+		if (!layout.outputs) {
+			layout.outputs = memo.GetSlotMapping(
+			    memo.GetExpressionGroup(expression), canonical, [&]() { work.Step(); }, layout.walk);
+		}
+		auto &output_slots = *layout.outputs;
+		AppendColumns(canonical, work, layout.columns);
+		auto properties = NativeCandidateProperties({});
 		properties.filter_scan_input = implementation == NativePhysicalImplementation::TABLE_SCAN &&
 		                               bool(op.Cast<LogicalGet>().function.get_staged_filter);
 		properties.sample_scan_input =
@@ -3828,36 +3870,21 @@ struct NativePhysicalCandidateProvider::State {
 		     (implementation == NativePhysicalImplementation::TABLE_SCAN &&
 		      NativeRowGroupWorkers(op.Cast<LogicalGet>()) > 1))) {
 			properties.partition_source.source = optional_idx(expression.index);
-			properties.partition_source.columns.resize(properties.columns.size());
-			for (idx_t i = 0; i < output_slots.GetColumnCount(); i++) {
+			layout.partitions.resize(layout.columns.size());
+			for (auto &i = layout.partition; i < output_slots.GetColumnCount(); i++) {
 				work.Step();
-				properties.partition_source.columns[output_slots.GetTarget(i)] = optional_idx(i);
+				layout.partitions[output_slots.GetTarget(i)] = optional_idx(i);
 			}
 		}
 		// MakeKey canonicalizes requests once, using the physical expression's declared child groups.
-		vector<RequiredProperties> child_requests;
-		for (auto child : children) {
-			work.Step();
-			RequiredProperties request;
-			request.columns = Columns(child, work);
-			child_requests.push_back(std::move(request));
+		while (layout.child < children.size()) {
+			if (layout.requests.size() == layout.child) {
+				work.Step();
+				layout.requests.emplace_back();
+			}
+			AppendColumns(children[layout.child], work, layout.requests.back().columns);
+			layout.child++;
 		}
-		if (staged_filter) {
-			child_requests[0].filter_scan_input = true;
-		}
-		if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
-			child_requests[0].distinct_limit = NativeLimitedDistinctPlan::GetLimit(op.Cast<LogicalLimit>());
-			child_requests[0].allow_distinct_limit_projection = child_requests[0].distinct_limit.IsValid();
-		} else if (implementation == NativePhysicalImplementation::PROJECTION &&
-		           required.allow_distinct_limit_projection) {
-			child_requests[0].distinct_limit = required.distinct_limit;
-		}
-
-		if (source_kind == NativeSourceKind::PROBE) {
-			child_requests[source_child].single_source = required.single_source;
-		}
-		vector<optional_idx> output_to_input;
-		vector<optional_idx> input_to_output;
 		const bool transparent = cte || implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
 		                         implementation == NativePhysicalImplementation::PROJECTION ||
 		                         implementation == NativePhysicalImplementation::FILTER ||
@@ -3893,55 +3920,86 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const bool ordered = implementation == NativePhysicalImplementation::ORDER ||
 		                     implementation == NativePhysicalImplementation::TOP_N;
-		column_binding_map_t<idx_t> input_slots;
+		auto &input_slots = layout.inputs;
 		if ((transparent || ordered || partitioned) && (children.size() == 1 || cte)) {
 			const auto &inputs = snapshot.GetChildOutputBindings()[source_child];
-			for (idx_t i = 0; i < inputs.size(); i++) {
+			for (auto &i = layout.input; i < inputs.size(); i++) {
 				work.Step();
 				input_slots.emplace(inputs[i], i);
 			}
 		}
-		optional<MemoSlotMapping> child_slots;
+		auto &child_slots = layout.child_slots;
 		if ((transparent || ordered) && (children.size() == 1 || cte)) {
 			const auto &outputs = snapshot.GetOutputBindings();
-			child_slots.emplace(Slots(children[source_child], memo.ResolveGroup(children[source_child]), work));
+			if (!child_slots) {
+				child_slots = memo.GetSlotMapping(
+				    children[source_child], memo.ResolveGroup(children[source_child]), [&]() { work.Step(); },
+				    layout.walk);
+			}
 			const bool is_projection = implementation == NativePhysicalImplementation::PROJECTION;
 			if (transparent) {
-				output_to_input.resize(properties.columns.size());
+				layout.output_to_input.resize(layout.columns.size());
 			}
-			input_to_output.resize(child_requests[source_child].columns.size());
+			layout.input_to_output.resize(layout.requests[source_child].columns.size());
 			if (is_projection) {
-				for (const auto &binding : scalar.string_scan_inputs) {
+				while (layout.projection.scans.size() < scalar.string_scan_inputs.size()) {
+					auto &binding = scalar.string_scan_inputs[layout.projection.scans.size()];
 					work.Step();
-					projection.scans.push_back(input_slots.at(binding));
+					layout.projection.scans.push_back(input_slots.at(binding));
 				}
 			}
-			for (idx_t i = 0; i < outputs.size(); i++) {
-				work.Step();
+			for (auto &i = layout.output; i < outputs.size(); i++) {
+				if (!layout.output_paid) {
+					work.Step();
+					layout.output_paid = true;
+				}
 				optional_idx raw;
 				if (is_projection) {
 					const auto &item = *op.expressions[i];
-					projection.AddExpression(item, input_slots);
 					raw = InputSlot(input_slots, item, work);
+					layout.projection.AddExpression(item, input_slots);
 				} else {
 					auto input = input_slots.find(outputs[i]);
 					if (input != input_slots.end()) {
 						raw = input->second;
 					}
 				}
+				layout.output_paid = false;
 				if (!raw.IsValid()) {
 					continue;
 				}
 				const auto target = output_slots.GetTarget(i);
 				if (transparent) {
-					output_to_input[target] = raw;
+					layout.output_to_input[target] = raw;
 				}
 				// Repeated columns use the first canonical output, even after a group permutation.
-				auto &output = input_to_output[child_slots->GetTarget(raw.GetIndex())];
+				auto &output = layout.input_to_output[child_slots->GetTarget(raw.GetIndex())];
 				if (!output.IsValid() || target < output.GetIndex()) {
 					output = target;
 				}
 			}
+		}
+
+		// Later costing and statistics work can still pause. Keep the original layout for that retry.
+		properties.columns = resume ? layout.columns : std::move(layout.columns);
+		properties.partition_source.columns = resume ? layout.partitions : std::move(layout.partitions);
+		auto child_requests = resume ? layout.requests : std::move(layout.requests);
+		auto projection = resume ? layout.projection : std::move(layout.projection);
+		auto output_to_input = resume ? layout.output_to_input : std::move(layout.output_to_input);
+		auto input_to_output = resume ? layout.input_to_output : std::move(layout.input_to_output);
+		if (staged_filter) {
+			child_requests[0].filter_scan_input = true;
+		}
+		if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+			child_requests[0].distinct_limit = NativeLimitedDistinctPlan::GetLimit(op.Cast<LogicalLimit>());
+			child_requests[0].allow_distinct_limit_projection = child_requests[0].distinct_limit.IsValid();
+		} else if (implementation == NativePhysicalImplementation::PROJECTION &&
+		           required.allow_distinct_limit_projection) {
+			child_requests[0].distinct_limit = required.distinct_limit;
+		}
+
+		if (source_kind == NativeSourceKind::PROBE) {
+			child_requests[source_child].single_source = required.single_source;
 		}
 		vector<idx_t> partition_input;
 		if (partition_transparent) {
@@ -4784,16 +4842,21 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	bool SupportsRequest(GroupId group, const RequiredProperties &required, const SearchEnvironment &environment,
-	                     NativeCandidateWork &work) const {
-		required.Validate(environment.topology);
+	                     NativeCandidateWork &work, optional_ptr<idx_t> validated = nullptr) const {
 		work.budget.CheckInterrupt();
+		if (!validated || !*validated) {
+			required.Validate(environment.topology);
+		}
 		const auto properties = NativeCandidateProperties({});
 		if (environment.topology.hosts != 1 || !properties.rewindability.Satisfies(required.rewindability) ||
 		    !properties.distribution.Satisfies(required.distribution)) {
 			return false;
 		}
 		const auto layout = memo.GetOutputLayout(group, [&] { work.Step(); });
-		for (const auto &column : required.columns) {
+		idx_t local = 0;
+		auto &position = validated ? *validated : local;
+		for (; position < required.columns.size(); position++) {
+			auto &column = required.columns[position];
 			work.Step();
 			if (column.slot >= layout.GetColumnCount() ||
 			    !column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
@@ -4968,15 +5031,32 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
                                                                        SearchBudget &budget) {
 	NativeCandidateWork work {budget, false};
 	SearchCandidateBatch result;
+	auto saved = std::move(state->suspended);
+	const auto version = state->GetVersion();
+	if (saved &&
+	    (saved->version != version || saved->physical != physical_expression || saved->budget.get() != &budget ||
+	     !(saved->required == required) || !(saved->environment == environment))) {
+		saved.reset();
+	}
+	const bool resumable = budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
+	idx_t validated = saved ? saved->validated : 0;
+	optional<State::CandidateLayout> scratch;
+	optional_ptr<State::CandidateLayout> progress;
+	if (saved) {
+		progress = saved->layout;
+	} else if (resumable) {
+		scratch.emplace();
+		progress = *scratch;
+	}
 	try {
 		const auto &physical = state->memo.GetPhysicalExpression(physical_expression);
-		if (physical.implementation_version != state->GetVersion()) {
+		if (physical.implementation_version != version) {
 			throw InternalException("Invalid native implementation template");
 		}
 		auto expression = physical.origin;
 		auto implementation = DecodeNativePhysicalOperator(physical.implementation);
 		auto group = state->memo.ResolveGroup(state->memo.GetExpressionGroup(expression));
-		if (!state->SupportsRequest(group, required, environment, work)) {
+		if (!state->SupportsRequest(group, required, environment, work, validated)) {
 			return result;
 		}
 		optional<SearchCandidate> candidate;
@@ -4991,7 +5071,7 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 				throw InternalException("Foreign native implementation template");
 			}
 			candidate = state->Build(expression, implementation, required, environment, work,
-			                         IsAlternateNativePhysicalOperator(physical.implementation));
+			                         IsAlternateNativePhysicalOperator(physical.implementation), progress);
 		}
 		if (candidate) {
 			if (candidate->enforcer != physical.enforcer || candidate->physical_operator != physical.implementation ||
@@ -5002,6 +5082,19 @@ SearchCandidateBatch NativePhysicalCandidateProvider::PrepareCandidate(GroupExpr
 			result.candidates.push_back(std::move(*candidate));
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
+		if (resumable) {
+			if (!saved) {
+				saved = make_uniq<State::Preparation>();
+				saved->version = version;
+				saved->physical = physical_expression;
+				saved->budget = budget;
+				saved->required = required;
+				saved->environment = environment;
+				saved->layout = std::move(*scratch);
+			}
+			saved->validated = validated;
+			state->suspended = std::move(saved);
+		}
 		result.complete = false;
 	}
 	return result;

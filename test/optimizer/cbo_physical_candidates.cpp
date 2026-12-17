@@ -322,6 +322,89 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
+TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
+          "[cbo][cbo_native_physical][cbo_layout_resume]") {
+	const auto shape = GENERATE(0, 1, 2);
+	const auto allowance = GENERATE(idx_t(100000), idx_t(32), idx_t(16));
+	CAPTURE(shape, allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	string schema = "c0 INTEGER";
+	for (idx_t i = 1; i < 96; i++) {
+		schema += ",c" + to_string(i) + " INTEGER";
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_request(" + schema + ")"));
+	con.BeginTransaction();
+	Memo memo;
+	string sql = "SELECT * FROM wide_request";
+	if (shape == 1) {
+		sql = "SELECT *,c0 AS repeated FROM wide_request";
+	}
+	if (shape == 2) {
+		sql += " UNION ALL SELECT * FROM wide_request";
+	}
+	auto group = BindCandidateQuery(con, memo, sql);
+	if (shape == 0) {
+		group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group))[0];
+	}
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 1000000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(templates.complete);
+	REQUIRE_FALSE(templates.expressions.empty());
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+	OptimizationContextKey key;
+	key.group = group;
+	key.required.columns = provider.GetOutputColumns(group, budget);
+	REQUIRE(key.required.columns.size() == (shape == 1 ? 97 : 96));
+	if (shape == 1) {
+		key.required.order.keys = {{96, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
+	}
+	auto prepare = [&]() {
+		return provider.PrepareCandidate(physical->expression, key.required, key.environment, budget);
+	};
+	{
+		SearchBudget::WorkScope slice(budget, 20, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(prepare().complete);
+	}
+	key.required.columns[0].type = LogicalType::VARCHAR;
+	auto invalid = prepare();
+	REQUIRE(invalid.complete);
+	REQUIRE(invalid.candidates.empty());
+	key.required.columns[0].type = LogicalType::INTEGER;
+	idx_t stops = 0;
+	SearchCandidateBatch result;
+	for (; stops < 256; stops++) {
+		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		result = prepare();
+		if (result.complete) {
+			break;
+		}
+		REQUIRE(slice.IsSearchStopped());
+		REQUIRE(result.candidates.empty());
+	}
+	REQUIRE(stops < 256);
+	CHECK((stops > 0) == (allowance < 100000));
+	REQUIRE(result.candidates.size() == 1);
+	auto &candidate = result.candidates.front();
+	CHECK(candidate.physical_expression == physical->expression);
+	REQUIRE(candidate.children.size() == idx_t(shape));
+	for (idx_t child = 0; child < candidate.children.size(); child++) {
+		auto request = candidate.child_request(child, key, {});
+		CHECK(request.required.columns == provider.GetOutputColumns(candidate.children[child], budget));
+		if (shape == 1) {
+			auto expected = key.required.order;
+			expected.keys[0].slot = 0;
+			CHECK(request.required.order == expected);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
           "[cbo][cbo_native_physical][cbo_prepare_resume]") {
 	const auto warm_scalar = GENERATE(false, true);
