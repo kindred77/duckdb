@@ -116,12 +116,21 @@ uint32_t EncodeValues<string_t>(const Vector &input, idx_t offset, idx_t count, 
 	return nulls;
 }
 
+template <class T>
+class ColumnScatterWriter;
+
 template <class T, class WRITER>
 void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, WRITER &writer) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || (size - validity_size) / sizeof(T) != count ||
 	    (size - validity_size) % sizeof(T) != 0) {
 		throw InvalidInputException("Invalid fixed-width column page length");
+	}
+	if constexpr (std::is_same_v<WRITER, ColumnScatterWriter<T>> &&
+	              (std::is_same_v<T, int64_t> || std::is_same_v<T, double>)) {
+		if (writer.TryWriteValidNumbers(data + validity_size, count)) {
+			return;
+		}
 	}
 	for (idx_t i = 0; i < count; ++i) {
 		auto bits = LoadLE(data + validity_size + i * sizeof(T), sizeof(T));
@@ -142,9 +151,6 @@ void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t c
 		}
 	}
 }
-
-template <class T>
-class ColumnScatterWriter;
 
 template <bool MERGE = false, class WRITER>
 void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
@@ -225,6 +231,18 @@ class ColumnScatterWriter {
 public:
 	ColumnScatterWriter(Vector &target, const ScatterRange &range)
 	    : writer(target), validity(FlatVector::ValidityMutable(target)), range(range) {
+	}
+	bool TryWriteValidNumbers(const_data_ptr_t payload, idx_t count) {
+		if (!range.all_valid || range.positions.size() == count) {
+			return false;
+		}
+		// Every BIGINT and DOUBLE bit pattern is valid once the page length and validity are checked.
+		for (idx_t i = 0; i < range.positions.size(); ++i) {
+			const auto index = range.positions[i];
+			writer[index] = std::bit_cast<T>(LoadLE(payload + (range.first + i) * sizeof(T), sizeof(T)));
+			validity.SetValid(index);
+		}
+		return true;
 	}
 	bool TryWriteValidRange(const_data_ptr_t offsets, const_data_ptr_t payload, idx_t count) {
 		if (!range.all_valid || range.positions.size() == count) {

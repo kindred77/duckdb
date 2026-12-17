@@ -1941,6 +1941,39 @@ TEST_CASE("Delta merge borrows only pinned plain strings through encoding", "[ro
 	}
 }
 
+TEST_CASE("Partial numeric scatter preserves bit patterns and untouched NULLs", "[rocks_page_direct_scatter]") {
+	auto &allocator = Allocator::DefaultAllocator();
+	constexpr idx_t count = 257, limit = 1024 * 1024;
+	for (const auto &type : {LogicalType::BIGINT, LogicalType::DOUBLE}) {
+		Vector input(type, count);
+		for (idx_t i = 0; i < count; ++i) {
+			input.SetValue(i, type == LogicalType::BIGINT ? Value::BIGINT(-int64_t(i)) : Value::DOUBLE(-0.0));
+		}
+		if (type == LogicalType::DOUBLE) {
+			input.SetValue(128, Value::DOUBLE(std::bit_cast<double>(uint64_t(0x7ff8000000000001ULL))));
+		} else {
+			input.SetValue(128, Value::BIGINT(std::numeric_limits<int64_t>::min()));
+		}
+		FlatVector::SetSize(input, count);
+		const std::array<idx_t, 4> positions {3, 1, 0, 3};
+		for (bool compress : {false, true}) {
+			auto encoded = EncodeColumnPage(input, 0, count, allocator, limit, compress);
+			Vector actual(type, 5), expected(type, 5);
+			FlatVector::SetSize(actual, 5);
+			FlatVector::SetSize(expected, 5);
+			FlatVector::ValidityMutable(actual).SetAllInvalid(5);
+			FlatVector::ValidityMutable(expected).SetAllInvalid(5);
+			for (idx_t i = 0; i < positions.size(); ++i) {
+				expected.SetValue(positions[i], input.GetValue(127 + i));
+			}
+			ScatterColumnRangeInto(encoded.View(), allocator, actual, 127, positions, limit);
+			const auto lhs = EncodeColumnPage(actual, 0, 5, allocator, limit, false);
+			const auto rhs = EncodeColumnPage(expected, 0, 5, allocator, limit, false);
+			REQUIRE(lhs.View().bytes == rhs.View().bytes);
+		}
+	}
+}
+
 TEST_CASE("Partial string scatter checks offsets outside its source range", "[rocks_page_direct_scatter]") {
 	constexpr idx_t count = 9, limit = 4096;
 	auto &allocator = Allocator::DefaultAllocator();
