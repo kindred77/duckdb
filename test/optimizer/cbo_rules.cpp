@@ -3873,6 +3873,108 @@ TEST_CASE("CBO generated binding history follows retired roots and retains new c
 	con.Rollback();
 }
 
+TEST_CASE("CBO promises stop at entry and return deadlines without closing the rule",
+          "[cbo][cbo_rule_deadline][cbo_exploration_jobs]") {
+	const bool at_entry = GENERATE(false, true);
+	CAPTURE(at_entry);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 100);
+	unique_ptr<SearchBudget::WorkScope> deadline;
+	auto expire = [&]() {
+		deadline = make_uniq<SearchBudget::WorkScope>(budget, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH,
+		                                              idx_t(0));
+	};
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("deadline_promise");
+	idx_t calls = 0;
+	bool retry = false;
+	rule.promise = [&](GroupExpressionId, NativeRuleContext &) {
+		calls++;
+		if (!retry && !at_entry) {
+			expire();
+		}
+		return retry;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	if (at_entry) {
+		expire();
+	}
+	CHECK(search.ApplyRule(source, id) == NativeRuleResult::BUDGET_EXHAUSTED);
+	REQUIRE(deadline);
+	CHECK(deadline->IsTimedOut());
+	CHECK(calls == (at_entry ? 0 : 1));
+	CHECK(budget.GetConsumedWork() == 0);
+	CHECK(search.GetRuleTriggers().empty());
+	CHECK(search.GetCandidateRecords().empty());
+	deadline.reset();
+	retry = true;
+	REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetCandidateRecords().size() == 1);
+}
+
+TEST_CASE("CBO binding enumeration observes deadlines after its last callback",
+          "[cbo][cbo_rule_deadline][cbo_expression_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	SearchBudget budget(*con.context, 100);
+	unique_ptr<SearchBudget::WorkScope> deadline;
+	idx_t calls = 0;
+	auto pattern = RegistryConstantRule("deadline_binding").pattern;
+	auto result = NativeRuleAdapter::EnumerateBindings(
+	    memo, memo.GetRepresentativeExpressionId(root), pattern, budget, [&](const MemoBinding &) {
+		    calls++;
+		    deadline = make_uniq<SearchBudget::WorkScope>(budget, nullopt,
+		                                                  SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(0));
+		    return true;
+	    });
+	REQUIRE(deadline);
+	CHECK(deadline->IsTimedOut());
+	CHECK(result == MemoMatchResult::BUDGET_EXHAUSTED);
+	CHECK(calls == 1);
+	CHECK(budget.GetConsumedWork() == 4);
+}
+
+TEST_CASE("CBO binding reads resume after a deadline without replaying the root",
+          "[cbo][cbo_rule_deadline][cbo_expression_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(source)[0];
+	SearchBudget budget(*con.context, 100);
+	unique_ptr<SearchBudget::WorkScope> deadline;
+	vector<GroupId> reads;
+	NativeBindingCursor cursor(memo, source, RegistryConstantRule("deadline_reads").pattern, budget, 1000,
+	                           [&](GroupId group, bool) {
+		                           reads.push_back(group);
+		                           if (reads.size() == 1) {
+			                           deadline = make_uniq<SearchBudget::WorkScope>(
+			                               budget, nullopt, SearchBudget::WorkScope::LimitMode::STOP_SEARCH, idx_t(0));
+		                           }
+	                           });
+	MemoBinding binding;
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::BUDGET_EXHAUSTED);
+	REQUIRE(deadline);
+	CHECK(deadline->IsTimedOut());
+	CHECK(reads == vector<GroupId> {root});
+	deadline.reset();
+	REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+	CHECK(binding.expression == source);
+	CHECK(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
+	CHECK(reads == vector<GroupId> {root, child, child});
+	CHECK(budget.GetConsumedWork() == 4);
+}
+
 TEST_CASE("CBO expression binding selects the scheduled expression after group merge",
           "[cbo][cbo_expression_binding]") {
 	DuckDB db(nullptr);

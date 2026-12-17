@@ -312,6 +312,9 @@ struct NativeBindingCursor::State {
 
 	bool ReadGroup(GroupId group, bool members) {
 		D_ASSERT(on_read);
+		if (budget.DeadlineReached()) {
+			return false;
+		}
 		return InvokeNativeRuleCallback(memo, [&]() {
 			on_read(group, members);
 			return !budget.IsExhausted();
@@ -537,7 +540,10 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 		if (state->memo.GetVersion() != state->version || state->memo.GetRevision() != state->revision) {
 			throw InternalException("Memo changed during native rule matching");
 		}
-		state->budget.CheckInterrupt();
+		// Finishing the previous binding can leave no more charged work before exhaustion.
+		if (state->budget.DeadlineReached()) {
+			return MemoBindingResult::BUDGET_EXHAUSTED;
+		}
 		if (state->exhausted) {
 			return MemoBindingResult::EXHAUSTED;
 		}

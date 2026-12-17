@@ -716,6 +716,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
                                              optional<ApplicationCheck> checked,
                                              optional_ptr<unique_ptr<ApplicationProgress>> continuation) {
 	ApplicationGuard guard(applying);
+	if (budget.DeadlineReached()) {
+		return NativeRuleResult::BUDGET_EXHAUSTED;
+	}
 	unique_ptr<ApplicationProgress> saved;
 	if (continuation) {
 		saved = std::move(*continuation);
@@ -739,14 +742,13 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (policy) {
 		context.policy = *policy;
 	}
-	budget.CheckInterrupt();
 	if (!RuleMatchesRoot(expression, rule_id) || !RootEligible(expression, rule_id)) {
 		budget.CheckInterrupt();
 		return NativeRuleResult::COMPLETED;
 	}
 	const bool promised =
 	    !rule.promise || InvokeNativeRuleCallback(memo, [&]() { return rule.promise(expression, context); });
-	if (budget.IsExhausted()) {
+	if ((rule.promise && budget.DeadlineReached()) || budget.IsExhausted()) {
 		// A stopped promise must not advance the late-binding rule cursor.
 		if (saved) {
 			*continuation = std::move(saved);
@@ -754,7 +756,6 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		return NativeRuleResult::BUDGET_EXHAUSTED;
 	}
 	if (!promised) {
-		budget.CheckInterrupt();
 		return NativeRuleResult::COMPLETED;
 	}
 	auto binding_limit = rule.binding_limit;
