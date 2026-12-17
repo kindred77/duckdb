@@ -1,5 +1,18 @@
 # Delta供数分项画像
 
+## 密集 UPDATE 逐批记账复算
+
+复算原拒绝样本 F:/db_test_data/storage_tuning_20261213/runs/locality_budget18a/proof.csv.mutation.csv，脚本 evidence/pk_dense_check_20261217a/merge19all.py。前 105 批在事务内准备成功，第 106 批准入失败，整条语句回滚。每批 128 行两列，210 条合并记录都发生变化，历史与本批无重叠。
+
+| 列 | 历史值累计 | 新增值累计 | 编码值累计 | 输出字节累计 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 311808 | 13440 | 325248 | 3010682 |
+| 2 | 96768 | 13440 | 110208 | 1127616 |
+
+编码值数为输入的 16.2 倍。逐批断言 logical 减 reserved_used 等于截至该批全部 output_bytes 之和。末批累计 4138298 B，当前保留 366901 B。ChargeData 在 pending.deltas 替换记录前按完整记录累计，保留量、进程内存与累计准入各有不同口径。本次不调整准入。
+
+单次诊断累计 union_ns 为 6.42 ms，decode_ns 为 14.61 ms，encode_ns 为 1.60 ms。核对 storage_data.cpp，decode_ns 包括预留、向量准备、旧位置 rank 映射和 InitializeDeltaMergeColumn，old_scatter_ns 仅围住计数更新。下一步拆测映射与值散写，并保留[已撤回的历史位置顺序合并试验](累计Delta写入阶段画像.md#历史位置顺序合并试验撤回)作为对照。此样本无法证明某一子阶段主导或预测成功事务延迟。
+
 ## 非连续数值直接散写
 
 2026-12-17，Windows Release，A 为 fcff8ff0eaa，B 为其上候选。检查 ReadData、ScatterStorageColumn、ScatterColumnRangeInto 和 ColumnScatterPosition 后，复用位置对和页解码器。连续源区间接口无法表达跳行和重复源行。无缓存且已有非空位置对的 BIGINT、DOUBLE 直接写入私有平坦向量，保留原顺序。解压、类型、长度、有效位及两端边界校验继续执行，含 NULL 页检查包括未选择行在内的所有 NULL 零载荷。其他类型、缓存、空选择及连续源路径保持原合同。无格式、预算或资源所有权调整。
