@@ -3,6 +3,7 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/sample_plan.hpp"
+#include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_sample.hpp"
 #include "duckdb/execution/operator/helper/physical_reservoir_sample.hpp"
 #include "duckdb/execution/operator/helper/physical_limit.hpp"
@@ -1528,14 +1529,16 @@ static string SharedAggregateBranch(idx_t key_columns, bool constant) {
 	return branch + " FROM a GROUP BY k";
 }
 
-TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
+TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in one Memo",
           "[cbo][cbo_memo][cbo_shared_certificate]") {
 	const SharedAggregateInput inputs[] = {{100, 4, 1}, {1024, 4, 640},       {1024, 1024, 640},
 	                                       {100, 4, 2}, {1024, 4, 640, true}, {1024, 1024, 640, true},
 	                                       {100, 4, 3}};
 	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
-	CAPTURE(rows, groups, key_columns, constant);
+	const bool adaptive = GENERATE(false, true);
+	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
+	CAPTURE(rows, groups, key_columns, constant, adaptive);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % " + to_string(groups) + " AS k FROM range(" +
@@ -1623,7 +1626,7 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 		auto install = [&](PreparedStatement &statement, GroupExpressionId expression, PhysicalOperatorType type) {
 			auto found = std::find_if(candidates.begin(), candidates.end(), [&](const auto &candidate) {
 				return candidate->expression == expression && candidate->IsExecutable() && candidate->cost.feasible &&
-				       (expression == source || candidate->input.cte_policy == CTEExecutionPolicy::MATERIALIZE);
+				       (expression == source || candidate->input.cte_policy == policy);
 			});
 			REQUIRE(found != candidates.end());
 			auto tree =
@@ -1647,6 +1650,15 @@ TEST_CASE("CBO common subplan rule retains both executable plans in one Memo",
 			auto result = statement.get().Execute();
 			REQUIRE_NO_FAIL(*result);
 			REQUIRE(result->Collection().Count() == groups * 2);
+			if (&statement.get() != independent.get()) {
+				auto &owner =
+				    *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.get().GetName()));
+				auto &cte = owner.physical_plan->Root().Cast<PhysicalCTE>();
+				// Both UNION ALL consumers exhaust their input in this single-threaded graph.
+				CHECK(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+				REQUIRE(cte.working_table);
+				CHECK(cte.working_table->Count() == groups);
+			}
 			REQUIRE(result->GetTypes().size() == key_columns + 1);
 			auto values = result->Collection().GetRows();
 			vector<idx_t> counts(groups, 0);
