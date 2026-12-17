@@ -221,25 +221,39 @@ private:
 	struct BindingHistory {
 		explicit BindingHistory(idx_t stage) : stage(stage) {
 		}
-		idx_t stage;
-		vector<idx_t> key;
-		vector<shared_ptr<const NativeStatisticsDependencies>> statistics;
+		void Append(idx_t value);
+		bool AppendFilter(NativeFilterProperties &properties, GroupId group);
+		void AppendStatistics(shared_ptr<const NativeStatisticsDependencies> dependencies);
+		hash_t GetHash() const;
+		const vector<idx_t> &GetKey() const {
+			return key;
+		}
+		const vector<shared_ptr<const NativeStatisticsDependencies>> &GetDependencies() const {
+			return statistics;
+		}
+		const idx_t stage;
 		bool operator==(const BindingHistory &other) const {
 			return stage == other.stage && key == other.key && statistics == other.statistics;
 		}
+
+	private:
+		vector<idx_t> key;
+		vector<shared_ptr<const NativeStatisticsDependencies>> statistics;
+		hash_t hash = 0;
 	};
 	// Unchanged bindings can belong to both the published and the pending history.
 	struct FrozenBinding {
 		shared_ptr<const BindingHistory> history;
 		GroupPropertyVersion root;
-		hash_t hash;
+
 		bool operator==(const FrozenBinding &other) const {
-			return *history == *other.history;
+			return history == other.history ||
+			       (history->GetHash() == other.history->GetHash() && *history == *other.history);
 		}
 	};
 	struct BindingHistoryHash {
 		hash_t operator()(const FrozenBinding &binding) const {
-			return binding.hash;
+			return binding.history->GetHash();
 		}
 	};
 	using BindingHistories = unordered_set<FrozenBinding, BindingHistoryHash>;
@@ -299,7 +313,7 @@ private:
 		idx_t memo_revision = 0;
 		idx_t scope = 0;
 	};
-	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key,
+	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, BindingHistory &history,
 	                       BindingNodeProgress &node);
 	FrozenBinding FreezeBinding(shared_ptr<const BindingHistory> history) const;
 	bool NormalizeGeneratedBindings();

@@ -2423,6 +2423,101 @@ TEST_CASE("CBO history-only publication resumes without matching completed bindi
 	}
 }
 
+TEST_CASE("CBO staged history survives interleaved normalization after its candidate merges groups",
+          "[cbo][cbo_history_publish][cbo_history_normalization]") {
+	const bool partial = GENERATE(false, true);
+	CAPTURE(partial);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto product = [](idx_t table) {
+		return make_uniq<LogicalCrossProduct>(RuleConstant(table, 7), RuleConstant(table + 1, 9));
+	};
+	auto parent = [&](idx_t table) {
+		auto node = RuleConstant(100, 42);
+		node->children[0] = product(table);
+		node->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto left = parent(1);
+	auto right = parent(50);
+	auto root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(left))[0];
+	auto other = memo.GetChildGroups(memo.GetRepresentativeExpressionId(right))[0];
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto alternate = memo.GetRepresentativeExpressionId(other);
+	auto children = memo.GetChildGroups(source);
+	constexpr idx_t width = 12;
+	for (idx_t i = 1; i < width; i++) {
+		memo.MergeGroups(children[0], memo.InsertLogicalPlan(RuleConstant(2 * i + 1, 7)));
+		memo.MergeGroups(children[1], memo.InsertLogicalPlan(RuleConstant(2 * i + 2, 9)));
+	}
+	auto probe = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(RuleConstant(101, 7)));
+	NativeRuleRegistry registry;
+	auto observer = RegistryConstantRule("interleaved_probe");
+	observer.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	observer.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
+		return expression == probe;
+	};
+	observer.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return false;
+	};
+	auto probe_id = registry.RegisterRule(std::move(observer));
+	auto rule = RegistryConstantRule("interleaved_merge");
+	auto projection = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.binding_limit = width * width;
+	rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
+		return expression == source;
+	};
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		return ++calls == width * width;
+	};
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto node = product(50);
+		node->ResolveOperatorTypes();
+		REQUIRE(emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(node)).snapshot,
+		                           memo.GetChildGroups(alternate)));
+		while (context.budget.GetRemainingWork() > 2) {
+			REQUIRE(context.budget.TryConsumeWork(SearchWork::GENERATE));
+		}
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 100000, events);
+	jobs.ScheduleExploration(scheduler, root);
+	auto version = memo.GetNormalizationVersion();
+	{
+		SearchBudget::WorkScope stage(budget, 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		REQUIRE(calls == width * width);
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		REQUIRE(memo.ResolveGroup(left) == memo.ResolveGroup(right));
+		REQUIRE(memo.GetNormalizationVersion() != version);
+	}
+	{
+		SearchBudget::WorkScope stage(budget, partial ? 16 : 2000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(search.ApplyRule(probe, probe_id) ==
+		        (partial ? NativeRuleResult::BUDGET_EXHAUSTED : NativeRuleResult::COMPLETED));
+	}
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(search.ApplyRule(probe, probe_id) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::BINDING_LIMIT);
+	CHECK(calls == width * width);
+	CHECK(search.GetCandidateRecords().size() == 1);
+	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 1);
+}
+
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
 	const auto change = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);

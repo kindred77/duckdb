@@ -162,17 +162,42 @@ idx_t NativeRuleSearch::BindingKeyHash::operator()(const vector<idx_t> &key) con
 	return hash;
 }
 
-NativeRuleSearch::FrozenBinding NativeRuleSearch::FreezeBinding(shared_ptr<const BindingHistory> history) const {
-	auto hash = CombineHash(BindingKeyHash()(history->key), history->stage);
-	for (auto &statistics : history->statistics) {
-		hash = CombineHash(hash, statistics->GetIdentity());
-	}
-	auto root = memo.GetLogicalPropertiesVersion(GroupId(history->key.at(1)));
-	return {std::move(history), root, hash};
+void NativeRuleSearch::BindingHistory::Append(idx_t value) {
+	D_ASSERT(statistics.empty());
+	key.push_back(value);
+	hash = CombineHash(hash, value);
 }
 
-bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, vector<idx_t> &key,
-                                         BindingNodeProgress &node) {
+bool NativeRuleSearch::BindingHistory::AppendFilter(NativeFilterProperties &properties, GroupId group) {
+	D_ASSERT(statistics.empty());
+	const auto start = key.size();
+	if (!properties.AppendDependencyKey(group, key)) {
+		D_ASSERT(key.size() == start);
+		return false;
+	}
+	for (idx_t i = start; i < key.size(); i++) {
+		hash = CombineHash(hash, key[i]);
+	}
+	return true;
+}
+
+void NativeRuleSearch::BindingHistory::AppendStatistics(shared_ptr<const NativeStatisticsDependencies> dependencies) {
+	hash = CombineHash(GetHash(), dependencies->GetIdentity());
+	statistics.push_back(std::move(dependencies));
+}
+
+hash_t NativeRuleSearch::BindingHistory::GetHash() const {
+	// Preserve the key, stage, then statistics order across both construction and normalization.
+	return statistics.empty() ? CombineHash(hash, stage) : hash;
+}
+
+NativeRuleSearch::FrozenBinding NativeRuleSearch::FreezeBinding(shared_ptr<const BindingHistory> history) const {
+	auto root = memo.GetLogicalPropertiesVersion(GroupId(history->GetKey().at(1)));
+	return {std::move(history), root};
+}
+
+bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity,
+                                         BindingHistory &history, BindingNodeProgress &node) {
 	if (!node.started) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return false;
@@ -206,11 +231,11 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 			return false;
 		}
 	}
-	key.push_back(group.index);
-	key.push_back(memo.GetLogicalMembersVersion(group).group_identity);
-	key.push_back(expression.index);
-	key.push_back(expression.IsValid() ? memo.GetLogicalExpressionIdentity(expression) : DConstants::INVALID_INDEX);
-	key.push_back(arity);
+	history.Append(group.index);
+	history.Append(memo.GetLogicalMembersVersion(group).group_identity);
+	history.Append(expression.index);
+	history.Append(expression.IsValid() ? memo.GetLogicalExpressionIdentity(expression) : DConstants::INVALID_INDEX);
+	history.Append(arity);
 	node = BindingNodeProgress();
 	return true;
 }
@@ -235,14 +260,14 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 					return false;
 				}
 				// Parent invalidation covers all matched descendants, but not auxiliary statistics inputs.
-				auto root = GroupId(entry.key.at(1));
-				if (entry.statistics.empty() && root.index < memo.GetGroupCount() &&
+				auto root = GroupId(entry.GetKey().at(1));
+				if (entry.GetDependencies().empty() && root.index < memo.GetGroupCount() &&
 				    binding.root == memo.GetLogicalPropertiesVersion(root)) {
 					progress.normalized.insert(binding);
 					continue;
 				}
 				progress.history = make_shared_ptr<BindingHistory>(entry.stage);
-				progress.history->key.push_back(entry.key.at(0));
+				progress.history->Append(entry.GetKey().at(0));
 				progress.offset = 1;
 				progress.pending_nodes = 1;
 				progress.next_statistics = 0;
@@ -268,8 +293,7 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 
 optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress) {
 	auto &history = *progress.history;
-	auto &key = history.key;
-	const auto &values = entry.key;
+	const auto &values = entry.GetKey();
 	auto &offset = progress.offset;
 	auto &pending = progress.pending_nodes;
 	while (pending) {
@@ -286,7 +310,7 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			return false;
 		}
 		const auto arity = values[offset + 4];
-		if (!AppendBindingNode(group, expression, arity, key, progress.node)) {
+		if (!AppendBindingNode(group, expression, arity, history, progress.node)) {
 			return nullopt;
 		}
 		pending = pending - 1 + arity;
@@ -296,10 +320,10 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return nullopt;
 		}
-		key.push_back(values[offset]);
+		history.Append(values[offset]);
 	}
-	for (; progress.next_statistics < entry.statistics.size(); progress.next_statistics++) {
-		auto &dependencies = entry.statistics[progress.next_statistics];
+	for (; progress.next_statistics < entry.GetDependencies().size(); progress.next_statistics++) {
+		auto &dependencies = entry.GetDependencies()[progress.next_statistics];
 		auto live = GetStatistics().DependenciesAreLive(*dependencies);
 		if (!live) {
 			return nullopt;
@@ -307,7 +331,7 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 		if (!*live) {
 			return false;
 		}
-		history.statistics.push_back(dependencies);
+		history.AppendStatistics(dependencies);
 	}
 	return true;
 }
@@ -326,12 +350,12 @@ bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, Binding
 	const bool reads_statistics = dependency == NativeRuleDependency::BINDING_STATISTICS;
 	const bool reads_root_types = dependency == NativeRuleDependency::BINDING_REGION;
 	const bool reads_filter_properties = dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
-	auto &key = progress.history->key;
+	auto &history = *progress.history;
 	auto &pending = progress.pending;
 	// Visit right children first to collect dependency inputs in their existing read order.
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
-		if (!AppendBindingNode(current.group, current.expression, current.children.size(), key, progress.node)) {
+		if (!AppendBindingNode(current.group, current.expression, current.children.size(), history, progress.node)) {
 			return false;
 		}
 		pending.pop_back();
@@ -358,7 +382,7 @@ bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, Binding
 			}
 			auto input = progress.inputs[progress.next_input];
 			auto representative = memo.GetRepresentativeExpressionId(input);
-			key.push_back(static_cast<idx_t>(memo.GetOperatorSnapshot(representative).GetOperator().type));
+			history.Append(static_cast<idx_t>(memo.GetOperatorSnapshot(representative).GetOperator().type));
 		}
 	}
 	return true;
@@ -377,7 +401,7 @@ bool NativeRuleSearch::ReadStatisticsDependencies(BindingKeyProgress &progress,
 		if (checkpoint) {
 			checkpoint->statistics.emplace(input.index, dependencies);
 		}
-		progress.history->statistics.push_back(std::move(dependencies));
+		progress.history->AppendStatistics(std::move(dependencies));
 	}
 	return true;
 }
@@ -386,7 +410,7 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
                                                 BindingKeyProgress &progress,
                                                 optional_ptr<ApplicationCheckpoint> checkpoint) {
 	PlanningCallbackProfiler<0> profile(optimizer.context, rule.name.c_str(), "CBO filter_key");
-	auto &key = progress.history->key;
+	auto &history = *progress.history;
 	auto append_input = [&](GroupId input) {
 		if (checkpoint && !checkpoint->properties.count(input.index)) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
@@ -394,7 +418,7 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 			}
 			checkpoint->properties.insert(input.index);
 		}
-		return filter_properties->AppendDependencyKey(input, key);
+		return history.AppendFilter(*filter_properties, input);
 	};
 	for (; progress.next_input < progress.inputs.size(); progress.next_input++) {
 		if (!append_input(progress.inputs[progress.next_input])) {
@@ -417,7 +441,7 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 	        ? memo.GetChildGroups(binding.expression)
 	        : progress.additional_filter_inputs;
 	if (!read) {
-		key.push_back(additional.size());
+		history.Append(additional.size());
 		read = true;
 	}
 	for (; progress.next_input - progress.inputs.size() < additional.size(); progress.next_input++) {
@@ -828,7 +852,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			if (once) {
 				if (!binding_key.history) {
 					binding_key.history = make_shared_ptr<BindingHistory>(stage);
-					binding_key.history->key.push_back(rule_id.index);
+					binding_key.history->Append(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}
 				if (!NormalizeGeneratedBindings() || !BuildBindingKey(rule, binding_key)) {
