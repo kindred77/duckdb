@@ -1,6 +1,6 @@
 # 目标架构与接入契约
 
-[返回专项入口](README.md) · 以下均为 YihuDB 设计建议，接口名以现有代码为准
+[返回专项入口](README.md) · 长期设计建议 · 首期范围和拟议接口以 [MVP 实施设计](mvp.md) 为准
 
 ## 一条查询与一次进化
 
@@ -31,10 +31,12 @@ flowchart TD
 | [QueryProfiler](../../src/main/query_profiler.cpp) | 算子级统计 | 对热点抽样，补充分阶段 CPU、输入行、向量表示和中间写入。区分等待和计算 |
 | [ExpressionExecutor](../../src/execution/expression_executor.cpp)、[函数求值](../../src/execution/expression_executor/execute_function.cpp) | 绑定函数、参数向量、字典及常量路径 | 保留语义参考，提取允许融合的纯计算片段 |
 | [Projection](../../src/execution/operator/projection/physical_projection.cpp)、[Filter](../../src/execution/operator/filter/physical_filter.cpp) | 原生批处理、选择向量 | 使用相同输入输出合同，不强制将全部向量展开 |
-| [候选定义](../../src/include/duckdb/optimizer/cbo/physical_candidate.hpp)、[候选生成](../../src/optimizer/cbo/physical_candidate.cpp) | 实现模板、查询级参数和候选资格 | 参考 Filter 与 Staged Filter 竞争，为合格 Projection 增加融合实现，内核版本作为参数 |
+| [候选定义](../../src/include/duckdb/optimizer/cbo/physical_candidate.hpp)、[候选生成](../../src/optimizer/cbo/physical_candidate.cpp) | 实现模板、查询级参数和候选资格 | 保留 Filter 与 Staged Filter，先为残留 Filter 增加融合候选。后续推广至 Projection |
 | [成本模型](../../src/optimizer/cbo/cost_model.cpp) | 初始化、工作量、内存估计 | 计入实际触及的行、输入适配、物化、准备、采样和缓存 |
 | [计划提取](../../src/optimizer/cbo/native_plan_selection.cpp)、[选中节点](../../src/include/duckdb/optimizer/cbo/native_plan_selection.hpp) | 已选择的实现、绑定和程序描述 | 将稳定 ID、版本和必要假设复制给选中节点，核对身份、归档与重放 |
 | [物理构建](../../src/execution/physical_plan/native_physical_plan_builder.cpp) | 按赢家构建原生物理树 | 解析并持有已选实现，不允许构建阶段重新选择算法 |
+
+[原生合取选择](../../src/execution/expression_executor/execute_conjunction.cpp)已调用 [AdaptiveFilter](../../src/execution/adaptive_filter.cpp) 调整谓词顺序。MVP 的变化维度是整个过滤内核的实现策略。原生求值继续使用现有顺序机制，融合内核的顺序随程序固定，同一计时窗口不叠加两种试探。两者都遵守表达式屏障。
 
 保留原生候选和既有消除冗余 Projection 的规则。当前候选程序与选中程序使用各自的类型集合，接入必须贯通二者。新 Join 算法若改变属性、资源需求或代价，需要独立候选。循环展开因子等实现差异通过参数表达，避免为每份机器码增加算子枚举。搜索期间不构造物理执行器。
 
@@ -70,4 +72,4 @@ LLM 只接收最小化、脱敏后的结构与测量信息。不得自行修改 
 
 在线成本按同一单位估算准备与链接、输入适配、各阶段行数乘单位成本、物化、合并及等待。内存预算单独审查。缓存命中可以省去重新编译，未命中必须考虑当前查询真实等待。离线候选按未来累计节省减去合成、评测、分发和保留成本排序，避免重复计费。
 
-只有 CBO 选中明确的自适应候选，执行器才可在预先批准的等价版本间按批切换。计划固定版本集合、采样上限、切换规则与最短驻留期。普通固定计划不重选。先限制在相同输入、输出和状态合同内。记录每种实现的有效行数、耗时、切换及估计误差，反馈给后续规划。
+只有 CBO 选中明确的自适应候选，执行器才可在预先批准的等价版本间按批切换。计划固定版本集合、采样上限、切换规则与最短驻留期。普通固定计划不重选。先限制在相同输入、输出和状态合同内。MVP 在有界采样后一次定版，驻留至局部执行结束。记录每种实现的有效行数、耗时、切换及估计误差，反馈给后续规划。

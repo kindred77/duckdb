@@ -10,6 +10,7 @@
 | [d884c96](https://github.com/kindred77/inkfuse/commit/d884c96) | ORC 最小程序经状态指针把 40 改为 42，回调真实 hash8，Q6 的两个 Pipeline 通过 LLVM 执行 |
 | [a2d3703](https://github.com/kindred77/inkfuse/commit/a2d3703) | 扩展运行时符号、指针、类型转换和 Join，使用 LLVM O2，完成四条查询对比 |
 | [403c41c](https://github.com/kindred77/inkfuse/commit/403c41c) | 导出 COFF 对象、反汇编、条件计数变换和行序对照 |
+| [b723fd7](https://github.com/kindred77/inkfuse/commit/b723fd7) | 同一模块生成双入口，按实际输入块在线竞争，覆盖短输入与双工作线程 |
 
 原型由 C++ 构造物理计划。沿 [Q6](https://github.com/kindred77/inkfuse/blob/403c41c/src/common/TPCH.cpp) 进入 decay，形成由带类型的 IU 传递数据依赖的子算子图。CompilationContext 生成 IR::Program。[BackendLLVM](https://github.com/kindred77/inkfuse/blob/403c41c/src/codegen/backend_llvm/BackendLLVM.cpp) 转换表达式、控制流和运行时调用，验证模块，经 O2 优化后交给 LLJIT。每条 Pipeline 独立查找 `uint8_t execute(void **)`。该接口是实验 ABI。
 
@@ -45,6 +46,25 @@ Intel Core Ultra 5 125H，Windows x64 Release，单工作线程。MinGW GCC 15.2
 
 **可据此保留两个候选。** 提前退出能减少读列，合并跳转可能减轻不可预测分支的代价。尚未采集硬件计数器，无法分离分支误预测、指令调度、内存访问及 FMA 差异。切换率只作为特征。差分一致也无法证明所有浮点输入逐位等价。
 
+## 第三组实验：同一查询在执行中选定 LLVM 版本
+
+在 [b723fd7](https://github.com/kindred77/inkfuse/tree/b723fd7/experiments/orc) 上，[编译器](https://github.com/kindred77/inkfuse/blob/b723fd7/src/codegen/backend_llvm/BackendLLVM.cpp) 在 O2 后克隆入口。只有合取变换确实生效才保留第二份函数。两者共享 ORC 模块、取块游标和算子状态。[CompiledRunner](https://github.com/kindred77/inkfuse/blob/b723fd7/src/exec/runners/CompiledRunner.cpp) 按工作线程分别决策。每个非空块只运行一次，结果直接进入聚合。各预热一块，再以 AB、BA 交替测八对块，按内核耗时除以输入行数的中位数排名，平局选默认。余下块不计时、不复测。6,005 块中前 18 块占 0.30%，其中 16 块计时。
+
+[原始 48 条记录](https://github.com/kindred77/inkfuse/blob/b723fd7/experiments/orc/adaptive.csv)中，两种大输入各 22 条，另有小输入 4 条。下表为每个大输入、每种模式各预热一次后，六种运行顺序的单工作线程中位数，单位 ms。合计取每轮准备加执行后再求中位数。执行包含自适应日志，合计不含启动、装载、物理计划构造和清理。
+
+| 行序 | 策略 | 准备 | 执行 | 合计 | 选择 |
+|---|---|---:|---:|---:|---|
+| 原始 | 默认 | 21.647 | 30.993 | 53.076 | 固定 |
+| 原始 | Count | 21.150 | 12.900 | 34.882 | 固定 |
+| 原始 | 自适应 | 26.226 | 13.208 | 39.937 | 6/6 Count |
+| 分组 | 默认 | 21.209 | 6.578 | 27.755 | 固定 |
+| 分组 | Count | 21.135 | 11.520 | 32.325 | 固定 |
+| 分组 | 自适应 | 26.786 | 7.372 | 33.356 | 6/6 默认 |
+
+- 原始排列自适应相对默认节约约 13.14 ms 合计时间，分组排列反而多用约 5.60 ms。**两组均选中了固定版中位数更快的一方，两组合计时间均慢于事先知道最佳版本的固定方案。** 应分别评估是否值得生成、是否值得采样及哪种实现更快。不能把执行差值全部归于采样。
+- 两组各做一次双工作线程检查，各线程选择与对应单线程一致。小输入 6,005 行共 12 块，报告样本不足。自适应累计行数与输入相符，48 次收入相对各自基线通过 1e-10 容差检查。行数与标量结果不足以证明每个行号恰好处理一次，YihuDB 需比对完整选择序列。
+- 测的是重复模式下的前缀采样。没有验证负载漂移、并发噪声、跨查询复用和原生向量化比较。两个版本处理不同数据块，分布偏斜可能改变排名。18 块、512 行和 O2 后改写均只属于此次实验。
+
 ## 复现
 
 在独立 InkFuse 仓库按[固定版本 README](https://github.com/kindred77/inkfuse/blob/403c41c/README.md) 配置 LLVM 21 和 MinGW64。以下命令在其仓库根目录执行。先确认关闭额外的转储和条件实验开关，测量期间不要并行构建。
@@ -59,5 +79,7 @@ python experiments/orc/predicates.py by_filter
 Copy-Item build-win/predicate.csv build-win/result-grouped.csv
 python experiments/orc/disassemble.py
 ```
+
+以上固定版本用于前两组。第三组使用独立仓库提交 `b723fd7` 对应的构建与数据，运行 `python experiments/orc/q6_data.py` 后执行 [adaptive.py](https://github.com/kindred77/inkfuse/blob/b723fd7/experiments/orc/adaptive.py)，检查 `build-win/adaptive.csv` 和 stderr 的 ADAPT 记录。单次观察可用 `INKFUSE_BENCH=1` 下的 `predicates adaptive` 与 `run q6 mode LLVM`。
 
 保存每轮 CSV、环境和源码版本。反汇编单独运行，避免文件输出污染计时。原型保留 GCC Fragment 启动路径，LLVM 仍缺完整 IR 覆盖、LLVM Hybrid、异步取消及长期缓存。Windows 结果不代表 Linux 验收。
