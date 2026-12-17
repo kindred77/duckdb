@@ -50,7 +50,7 @@ public:
 	uint64_t Fingerprint() const {
 		return fingerprint;
 	}
-	bool Matches(const Program &other) const;
+	DUCKDB_API bool Matches(const Program &other) const;
 
 private:
 	friend class ProgramBuilder;
@@ -62,10 +62,10 @@ private:
 
 class ProgramBuilder {
 public:
-	IUId Append(Suboperator node);
+	DUCKDB_API IUId Append(Suboperator node);
 	//! Freeze only a complete filter. expected_terms comes from the bound
 	//! conjunction.
-	std::optional<Program> Finish(idx_t expected_terms) &&;
+	DUCKDB_API std::optional<Program> Finish(idx_t expected_terms) &&;
 
 private:
 	vector<Suboperator> nodes;

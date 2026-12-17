@@ -1,8 +1,6 @@
 duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp maintenance.cpp
-  ../../src/selfevol/feedback/workload_profile.cpp
-  ../../src/selfevol/runtime/kernel_trial.cpp
-  ../../src/selfevol/program/program.cpp
-  ../../src/selfevol/lowering/filter_lowering.cpp)
+  physical_filter_observation.cpp
+  ../../src/selfevol/runtime/kernel_trial.cpp)
 if(WIN32)
   link_extension_libraries(yihudb_selfevol_tests_loadable_extension "")
 endif()

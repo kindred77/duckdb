@@ -6,7 +6,7 @@ namespace duckdb {
 namespace selfevol {
 class FilterBinding {
 public:
-	static std::optional<FilterBinding> Lower(const Expression &expr);
+	DUCKDB_API static std::optional<FilterBinding> Lower(const Expression &expr);
 	const Program &Graph() const {
 		return *graph;
 	}

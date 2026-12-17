@@ -1,7 +1,10 @@
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/selfevol/feedback/filter_observation.hpp"
+#include <chrono>
+
 namespace duckdb {
 
 PhysicalFilter::PhysicalFilter(PhysicalPlan &physical_plan, vector<LogicalType> types,
@@ -13,15 +16,20 @@ PhysicalFilter::PhysicalFilter(PhysicalPlan &physical_plan, vector<LogicalType> 
 class FilterState : public CachingOperatorState {
 public:
 	explicit FilterState(ExecutionContext &context, Expression &expr)
-	    : executor(context.client, expr), sel(STANDARD_VECTOR_SIZE) {
+	    : executor(context.client, expr), sel(STANDARD_VECTOR_SIZE),
+	      observation(selfevol::FilterObservation::Create(context.client, expr)) {
 	}
 
 	ExpressionExecutor executor;
 	SelectionVector sel;
+	unique_ptr<selfevol::FilterObservation> observation;
 
 public:
 	void Finalize(const PhysicalOperator &op, ExecutionContext &context) override {
 		context.thread.profiler.Flush(op);
+		if (observation) {
+			observation->Finalize();
+		}
 	}
 
 	bool SupportsReuse() const override {
@@ -30,6 +38,9 @@ public:
 
 	void Reset() override {
 		ResetCachingState();
+		if (observation) {
+			observation->Reset();
+		}
 	}
 };
 
@@ -45,7 +56,17 @@ unique_ptr<OperatorState> PhysicalFilter::GetOperatorState(ExecutionContext &con
 OperatorResultType PhysicalFilter::ExecuteInternal(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                                    GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<FilterState>();
-	idx_t result_count = state.executor.SelectExpression(input, state.sel);
+	idx_t result_count;
+	if (!state.observation) {
+		result_count = state.executor.SelectExpression(input, state.sel);
+	} else {
+		const bool eligible = state.observation->Eligible(input);
+		using Clock = std::chrono::steady_clock;
+		auto start = eligible ? Clock::now() : Clock::time_point();
+		result_count = state.executor.SelectExpression(input, state.sel);
+		auto ns = eligible ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+		state.observation->Record(input.size(), result_count, eligible, ns);
+	}
 	if (result_count == input.size()) {
 		// nothing was filtered: skip adding any selection vectors
 		chunk.Reference(input);

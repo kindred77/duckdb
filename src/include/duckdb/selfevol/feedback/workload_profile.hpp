@@ -13,7 +13,7 @@ struct FilterWork {
 	idx_t eligible_rows = 0;
 	uint64_t eligible_ns = 0;
 	idx_t executions = 0;
-	void Add(idx_t count, idx_t selected, bool eligible, uint64_t nanos);
+	DUCKDB_API void Add(idx_t count, idx_t selected, bool eligible, uint64_t nanos);
 };
 
 struct HotFilter {
@@ -26,8 +26,8 @@ struct HotFilter {
 class WorkloadProfile {
 public:
 	static constexpr idx_t CAPACITY = 16;
-	void Merge(const Program &graph, idx_t version, const FilterWork &local);
-	const HotFilter *HottestNative() const;
+	DUCKDB_API void Merge(const Program &graph, idx_t version, const FilterWork &local);
+	DUCKDB_API const HotFilter *HottestNative() const;
 	idx_t Dropped() const {
 		return dropped;
 	}
