@@ -78,9 +78,15 @@ Hash Digest(std::string_view bytes, const EncryptionUtil &provider) {
 	return result;
 }
 
-Hash Digest(std::string_view bytes, BufferManager &manager) {
+Hash MetadataDigest(string &bytes, const EncryptionUtil &provider) {
+	Hash result;
+	provider.HashBuffer(CryptoHashFunction::SHA256, data_ptr_cast(bytes.data()), bytes.size(), result.data());
+	return result;
+}
+
+Hash MetadataDigest(string &bytes, BufferManager &manager) {
 	auto provider = GetHashProvider(manager);
-	return Digest(bytes, *provider);
+	return MetadataDigest(bytes, *provider);
 }
 
 void UInt(string &data, uint64_t value, idx_t width) {
@@ -394,7 +400,7 @@ struct BaseSegmentWriter::State {
 			Require(bytes.capacity() <= encoded * 2, "Unexpected Base directory encoding capacity");
 			directory.offset = position;
 			directory.length = bytes.size();
-			directory.digest = Digest(bytes, *hash_provider);
+			directory.digest = MetadataDigest(bytes, *hash_provider);
 			directory.page_count = uint32_t(directory.pages.size());
 			Write(bytes);
 			const auto released = directory.pages.capacity() * sizeof(Page);
@@ -583,7 +589,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		trailer.append("YHBFEND1", 8);
 		s.Write(trailer);
 		s.owner->reference.file_size = s.position;
-		s.owner->reference.footer_sha256 = Digest(root, *s.hash_provider);
+		s.owner->reference.footer_sha256 = MetadataDigest(root, *s.hash_provider);
 		ValidateBaseFileRef(s.owner->reference);
 		s.fs.FileSync(*s.owner->file);
 		s.fs.DirectorySync(s.base_directory);
@@ -634,7 +640,7 @@ struct BaseFileMetadata {
 		Range(root_offset, root_length, end);
 		Require(root_length >= 16 && root_offset + root_length == end, "Invalid Base footer range");
 		auto root_bytes = ReadMetadata(root_offset, root_length);
-		Require(Digest(root_bytes, manager) == this->reference.footer_sha256, "Base footer checksum mismatch");
+		Require(MetadataDigest(root_bytes, manager) == this->reference.footer_sha256, "Base footer checksum mismatch");
 		Cursor cursor(root_bytes);
 		cursor.Header("YHBDIR01");
 		const auto count = cursor.UInt(4);
@@ -708,7 +714,7 @@ template <class READ, class VISIT>
 void VisitColumnDirectory(const BaseFileMetadata::Entry &entry, const BaseFileMetadata &metadata, READ &&read,
                           VISIT &&visit) {
 	auto bytes = read(entry.offset, entry.length);
-	Require(Digest(bytes, metadata.manager) == entry.digest, "Base column directory checksum mismatch");
+	Require(MetadataDigest(bytes, metadata.manager) == entry.digest, "Base column directory checksum mismatch");
 	Cursor directory(bytes);
 	directory.Header("YHBCOL01");
 	Require(directory.UInt(4) == entry.pages, "Base column directory page count mismatch");
@@ -768,7 +774,7 @@ bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const s
 		string bytes(length, '\0');
 		ReadBase(fs, *file, bytes.data(), bytes.size(), offset, options);
 		completed.file_size = idx_t(size);
-		completed.footer_sha256 = Digest(bytes, manager);
+		completed.footer_sha256 = MetadataDigest(bytes, manager);
 	}
 	// The creation record authenticates ownership, not a checksum of an unfinished footer.
 	BaseFileMetadata metadata(fs, manager, root, completed, options);

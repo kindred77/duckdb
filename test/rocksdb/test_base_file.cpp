@@ -1182,12 +1182,16 @@ TEST_CASE("Base authentication uses configured native SHA256 without changing fi
 	auto legacy = write(legacy_root);
 	REQUIRE(provider->calls.load() == 0);
 	provider->supported = true;
+	const auto before_write = provider->buffer_calls.load();
 	auto configured = write(configured_root);
+	REQUIRE(provider->buffer_calls.load() - before_write == Columns().size() + 1);
 	REQUIRE(provider->calls.load() > 0);
 	REQUIRE(bytes(legacy_root, legacy.Reference()) == bytes(configured_root, configured.Reference()));
 	REQUIRE(legacy.Reference().footer_sha256 == configured.Reference().footer_sha256);
 	DataChunk output;
+	const auto before_metadata = provider->buffer_calls.load();
 	BaseSegmentReader reader(fs, manager, legacy_root, legacy.Reference(), {7, 3}, Columns(), options);
+	REQUIRE(provider->buffer_calls.load() - before_metadata == Columns().size() + 1);
 	const auto before_payload = provider->calls.load();
 	const auto before_buffers = provider->buffer_calls.load();
 	ScanReadMetrics work;
