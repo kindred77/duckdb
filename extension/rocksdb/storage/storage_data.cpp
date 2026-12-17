@@ -3208,7 +3208,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 	Reservation selection(domain.manager, Add(1024, sources.size() * 128, compact.max_workspace_bytes));
 	std::set<RowGroupId> unique;
 	for (const auto source : sources) {
-		EncodeRowLocation({tablet, source, 0});
+		ValidateRowLocation({tablet, source, 0});
 		Require(unique.insert(source).second, "Duplicate compaction input RG");
 	}
 	vector<unique_ptr<CompactionInput>> inputs;

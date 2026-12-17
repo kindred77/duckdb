@@ -1,5 +1,20 @@
 # Delta供数分项画像
 
+## Base 目录校验省去临时编码
+
+2026-12-17，6409847d8e4，Windows Release。BaseFileMetadata 对每个根目录项都调用 EncodeRowLocation，仅需要其校验副作用。BaseSegmentLayout 还校验一次作用域，文件引用也有同类调用。沿用 ValidateDeltaKey 的分离方式，将 storage_contracts.cpp 的 Location 和 Base 原校验函数直接用于读写、发布、回收及重写中的 11 处校验调用。编解码继续调用同一校验函数。没有跨投影复用，文件打开、身份、顺序、完整性校验和预算均保留。
+
+临时测试用两列 BIGINT，每 RG 一行，每组单独 StartRowGroup（首组由构造器创建），同一文件轮流投影各组的两列。每轮 7 批，每批重新构建并析构 256 个 BaseSegmentReader，不取数据页。下表为去掉预热批后 6 批单次均值的中位数，单位 µs。
+
+| RG 数 | 单次元数据字节 | A | B | B 复测 | A 复测 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 466 | 125.82 | 121.12 | 118.69 | 120.18 |
+| 128 | 20786 | 224.94 | 195.42 | 192.66 | 216.53 |
+
+大目录每次省去 256 个目录项和一个作用域的行位置编码及一次文件引用编码。四轮元数据字节逐批一致，单 RG 波动重叠。大目录下降约 11%–13%，仅适用于该构建测试，不外推到端到端 SQL。采样进程峰值工作集约 94–96 MiB，未触发内存停止线。
+
+F:/db_test_data/storage_tuning_20261213 下 runs/bind36a、bind36b、bind36br、bind36ar，冻结镜像未变。复算脚本 evidence/pk_dense_check_20261217a/bind36summary.py。撤下探针后 bind36green 定向 45 项通过，无跳过，含非法 ID、保留版本、非规范路径、目录、未发布文件回收、重写及扫描对照。
+
 ## 双列聚合的估算与实际读取
 
 资格复核见[原迁移 C4 记录](../yihudb_migration/主跟踪文档.md)中 2026-12-10 的 Filter/Get 融合实施计划。rocks_scan.cpp 的 GetStagedFilter 在 PlanStagedSource 前要求 ExactResidualConjunction 成立。它递归拆开 AND，每个非 AND 分量须安全且只引用一个不同的扫描列。packed+spread<3 在同一分量引用两列，即使其他检查通过也不具备该资格。保留原生上层过滤，不扩展迁移合同，也不把缺少该候选归因于成本权重。

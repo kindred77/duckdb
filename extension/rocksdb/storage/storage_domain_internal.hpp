@@ -420,7 +420,7 @@ inline string UnpublishedBaseKey(CatalogId catalog, ObjectId object) {
 	return TaggedKey(KeyDomain::CATALOG, catalog, 'I', object);
 }
 inline string EncodeUnpublishedBase(const UnpublishedBase &entry) {
-	EncodeBaseFileRef(entry.reference);
+	ValidateBaseFileRef(entry.reference);
 	Require(entry.tablet > 0 && entry.tablet != UINT64_MAX && entry.transaction > 0 &&
 	            entry.transaction != UINT64_MAX && entry.header.size() == 64 &&
 	            (entry.level == BaseFileLevel::L0 || entry.level == BaseFileLevel::L1),

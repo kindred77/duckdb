@@ -320,13 +320,13 @@ struct BaseSegmentWriter::State {
 		CheckColumns(this->columns);
 		budget.Take(Add(WRITER_CONTROL_BYTES, this->columns.size() * WRITER_COLUMN_BYTES));
 		active_directories.assign(this->columns.size(), DConstants::INVALID_INDEX);
-		EncodeRowLocation({1, layout.row_group_id, 0});
+		ValidateRowLocation({1, layout.row_group_id, 0});
 		row_groups.push_back(layout.row_group_id);
 		Add(layout.first_row, 0, UINT64_MAX - 1);
 		BaseFileRef reference {layout.catalog_id, layout.table_id, layout.object_id, layout.schema_version};
 		reference.file_size = 112;
 		reference.relative_locator = BaseObjectLocator(layout.object_id);
-		EncodeBaseFileRef(reference);
+		ValidateBaseFileRef(reference);
 		Require(fs.DirectoryExists(this->root), "Base catalog root must already exist");
 		base_directory = fs.JoinPath(this->root, "base");
 		fs.CreateDirectoryExtended(base_directory, {});
@@ -433,7 +433,7 @@ void BaseSegmentWriter::StartRowGroup(RowGroupId group, vector<BaseColumnSpec> c
 	Require(state && !state->failed, "Base writer is closed or failed");
 	auto &s = *state;
 	try {
-		EncodeRowLocation({1, group, 0});
+		ValidateRowLocation({1, group, 0});
 		Add(first_row, 0, UINT64_MAX - 1);
 		Require(s.row_count > 0, "Cannot close an empty Base rowgroup");
 		Require(std::find(s.row_groups.begin(), s.row_groups.end(), group) == s.row_groups.end(),
@@ -584,7 +584,7 @@ PreparedBaseFile BaseSegmentWriter::Finish() {
 		s.Write(trailer);
 		s.owner->reference.file_size = s.position;
 		s.owner->reference.footer_sha256 = Digest(root, *s.hash_provider);
-		EncodeBaseFileRef(s.owner->reference);
+		ValidateBaseFileRef(s.owner->reference);
 		s.fs.FileSync(*s.owner->file);
 		s.fs.DirectorySync(s.base_directory);
 		// Another unfinished writer may have created the Base directory.
@@ -617,7 +617,7 @@ struct BaseFileMetadata {
 	    : fs(fs), manager(manager), reference(std::move(reference)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes), max_input_bytes(max_input_bytes) {
 		budget.Take(sizeof(*this) + 128);
-		EncodeBaseFileRef(this->reference);
+		ValidateBaseFileRef(this->reference);
 		file = fs.OpenFile(fs.JoinPath(root, this->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
 		const auto file_size = fs.GetFileSize(*file);
 		Require(file_size >= 0 && idx_t(file_size) == this->reference.file_size, "Base file length mismatch");
@@ -651,7 +651,7 @@ struct BaseFileMetadata {
 			entry.physical_type = uint8_t(cursor.UInt(1));
 			StorageLogicalType(entry.physical_type);
 			const auto coordinate = std::make_tuple(entry.row_group, entry.batch, entry.column);
-			EncodeRowLocation({1, entry.row_group, 0});
+			ValidateRowLocation({1, entry.row_group, 0});
 			Require(entry.batch > 0 && entry.batch != UINT64_MAX && entry.column != UINT32_MAX &&
 			            (entry.column != 0 || entry.physical_type == 4) && (i == 0 || previous < coordinate) &&
 			            cursor.UInt(3) == 0,
@@ -731,7 +731,7 @@ bool ValidateUnpublishedBaseFile(FileSystem &fs, BufferManager &manager, const s
                                  const BaseFileRef &identity, std::string_view expected_header,
                                  BaseFileOptions options) {
 	options = CheckOptions(options);
-	EncodeBaseFileRef(identity);
+	ValidateBaseFileRef(identity);
 	CheckBaseFileHeader(expected_header, identity);
 	const auto path = fs.JoinPath(root, identity.relative_locator);
 	auto completed = identity;
@@ -975,7 +975,7 @@ struct BaseSegmentLayout {
 	      budget(manager, LayoutMetadataBytes(*this->metadata)) {
 		Require(this->projection.size() <= budget.bytes / 256, "Base projection exceeds its metadata budget");
 		CheckColumns(this->projection, true);
-		EncodeRowLocation({1, scope.row_group_id, 0});
+		ValidateRowLocation({1, scope.row_group_id, 0});
 		const auto row_end = Add(scope.first_row, scope.row_count, UINT64_MAX - 1);
 		budget.Take(Add(512, this->projection.size() * 256));
 		if (include_file_work) {

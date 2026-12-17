@@ -659,7 +659,7 @@ std::optional<BaseFileState> StorageSnapshot::GetBaseFileState(const BaseFileRef
 	Require(!state->overlay, "Base file state requires a committed snapshot");
 	Require(reference.catalog_id == state->core->domain->catalog && tablet > 0 && tablet != UINT64_MAX,
 	        "Invalid Base file state namespace");
-	EncodeBaseFileRef(reference);
+	ValidateBaseFileRef(reference);
 	const auto value = ReadBaseReferences(*state->core, reference, tablet);
 	if (!value) {
 		return std::nullopt;

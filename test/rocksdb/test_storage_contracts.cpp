@@ -126,6 +126,11 @@ TEST_CASE("Rocks row handles preserve namespaces and stable locations", "[rocks_
 	RowIdentity row {1, 2, EncodePrimaryKey(int64_t(42))};
 	REQUIRE(DecodeRowIdentity(EncodeRowIdentity(row)) == row);
 	RowLocation first {1, 3, 0}, moved {2, 5, 100};
+	ValidateRowLocation(first);
+	for (const auto &bad : {RowLocation {0, 3, 0}, RowLocation {1, UINT64_MAX, 0}, RowLocation {1, 3, UINT64_MAX}}) {
+		REQUIRE_THROWS_AS(ValidateRowLocation(bad), std::invalid_argument);
+		REQUIRE_THROWS_AS(EncodeRowLocation(bad), std::invalid_argument);
+	}
 	REQUIRE(DecodeRowLocation(EncodeRowLocation(first)) == first);
 	REQUIRE(DecodeRowLocation(EncodeRowLocation(moved)) == moved);
 	REQUIRE(EncodeRowLocation(first) != EncodeRowLocation(moved));
@@ -229,9 +234,11 @@ TEST_CASE("Rocks descriptors are portable values and Base objects have canonical
 	BaseFileRef file {1, 2, 3, 4, BASE_FORMAT_VERSION, 1024, {}, BaseObjectLocator(3)};
 	file.footer_sha256[0] = 42;
 	REQUIRE(file.relative_locator == "base/0000000000000003.yhb");
+	ValidateBaseFileRef(file);
 	REQUIRE(DecodeBaseFileRef(EncodeBaseFileRef(file)) == file);
 	for (auto path : {"../outside", "C:/data/base", "base/../file", "base\\file", "/absolute"}) {
 		file.relative_locator = path;
+		REQUIRE_THROWS_AS(ValidateBaseFileRef(file), std::invalid_argument);
 		REQUIRE_THROWS_AS(EncodeBaseFileRef(file), std::invalid_argument);
 	}
 	ValidateCommitOutcome({CommitState::COMMITTED, 1, 1});

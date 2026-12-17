@@ -117,11 +117,6 @@ void Identity(const RowIdentity &value) {
 	IdentityFields(value);
 	PrimaryKey(value.encoded_primary_key);
 }
-void Location(const RowLocation &value) {
-	Id(value.tablet_id);
-	Id(value.row_group_id);
-	Version(value.ordinal);
-}
 template <class OUTPUT>
 void AppendRowIdentity(OUTPUT &output, CatalogId catalog, TableId table, std::string_view key) {
 	Header(output, "YRI1");
@@ -145,7 +140,7 @@ size_t RowTargetSize(CatalogId catalog, TableId table, std::string_view key, con
 	Id(catalog);
 	Id(table);
 	PrimaryKey(key);
-	Location(location);
+	ValidateRowLocation(location);
 	Require(key.size() <= UINT32_MAX - ROW_IDENTITY_FIXED_BYTES, "row target exceeds v1 length");
 	return ROW_TARGET_FIXED_BYTES + key.size();
 }
@@ -189,7 +184,15 @@ std::string DeltaPrefix(const KeyNamespace &value, RowGroupId row_group, uint32_
 	Put(result, range, 4);
 	return result;
 }
-void Base(const BaseFileRef &value) {
+} // namespace
+
+void ValidateRowLocation(const RowLocation &value) {
+	Id(value.tablet_id);
+	Id(value.row_group_id);
+	Version(value.ordinal);
+}
+
+void ValidateBaseFileRef(const BaseFileRef &value) {
 	Id(value.catalog_id);
 	Id(value.table_id);
 	Id(value.object_id);
@@ -198,7 +201,6 @@ void Base(const BaseFileRef &value) {
 	Require(value.file_size >= 112 && value.file_size <= uint64_t(INT64_MAX), "invalid Base file length");
 	Require(value.relative_locator == BaseObjectLocator(value.object_id), "noncanonical Base object locator");
 }
-} // namespace
 
 size_t EncodedPrimaryKeySize(int64_t) {
 	return 8;
@@ -246,7 +248,7 @@ RowIdentity DecodeRowIdentity(std::string_view encoded) {
 	return value;
 }
 std::string EncodeRowLocation(const RowLocation &value) {
-	Location(value);
+	ValidateRowLocation(value);
 	std::string result;
 	AppendRowLocation(result, value);
 	return result;
@@ -286,7 +288,7 @@ RowLocation DecodeRowLocation(std::string_view encoded) {
 	input.ReadHeader("YRL1", STORAGE_FORMAT_VERSION);
 	RowLocation value {input.Get(8), input.Get(8), input.Get(8)};
 	input.End();
-	Location(value);
+	ValidateRowLocation(value);
 	return value;
 }
 std::string EncodeNamespace(const KeyNamespace &value) {
@@ -386,7 +388,7 @@ std::string BaseObjectLocator(ObjectId object_id) {
 	return result;
 }
 std::string EncodeBaseFileRef(const BaseFileRef &value) {
-	Base(value);
+	ValidateBaseFileRef(value);
 	std::string result;
 	Header(result, "YRF1");
 	for (auto coordinate : {value.catalog_id, value.table_id, value.object_id, value.schema_version})
@@ -417,7 +419,7 @@ BaseFileRef DecodeBaseFileRef(std::string_view encoded) {
 	Require(length == 25, "invalid Base locator length");
 	value.relative_locator = std::string(input.Take(size_t(length)));
 	input.End();
-	Base(value);
+	ValidateBaseFileRef(value);
 	return value;
 }
 void ValidateCommitOutcome(const CommitOutcome &value) {

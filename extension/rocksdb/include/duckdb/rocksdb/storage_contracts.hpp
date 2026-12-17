@@ -131,6 +131,7 @@ std::string EncodeRowIdentity(const RowIdentity &value);
 RowIdentity DecodeRowIdentity(std::string_view encoded);
 std::string EncodeRowTarget(const RowTarget &value);
 RowTarget DecodeRowTarget(std::string_view encoded);
+void ValidateRowLocation(const RowLocation &value);
 std::string EncodeRowLocation(const RowLocation &value);
 RowLocation DecodeRowLocation(std::string_view encoded);
 std::string EncodeNamespace(const KeyNamespace &value);
@@ -147,6 +148,7 @@ KeyRange DeltaRange(const KeyNamespace &value, RowGroupId row_group, uint32_t co
 std::string EncodeSnapshot(const SnapshotDescriptor &value);
 SnapshotDescriptor DecodeSnapshot(std::string_view encoded);
 std::string BaseObjectLocator(ObjectId object_id);
+void ValidateBaseFileRef(const BaseFileRef &value);
 std::string EncodeBaseFileRef(const BaseFileRef &value);
 BaseFileRef DecodeBaseFileRef(std::string_view encoded);
 void ValidateCommitOutcome(const CommitOutcome &value);
