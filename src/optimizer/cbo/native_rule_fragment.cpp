@@ -186,7 +186,8 @@ void NativeRuleFragment::FinishCopy(CopiedNode copied) {
 unique_ptr<NativeRuleFragment>
 NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget,
                                       Binder &binder, CopyProgress &progress, bool preserve_partition_estimates,
-                                      optional_idx maximum_nodes, optional_idx maximum_depth, bool rewrite_scans) {
+                                      optional_idx maximum_nodes, optional_idx maximum_depth, bool rewrite_scans,
+                                      const CopyNodeObserver &observe_copy) {
 	auto &fragment = progress.fragment;
 	if (!fragment) {
 		if (!binding.expression.IsValid()) {
@@ -207,7 +208,7 @@ NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &bindi
 		throw InternalException("Resumable fragment copy changed search context");
 	}
 	try {
-		fragment->FinishCopy(fragment->CopyNode(binding, 0, progress.nodes, {}, progress));
+		fragment->FinishCopy(fragment->CopyNode(binding, 0, progress.nodes, observe_copy, progress));
 		progress.nodes = 0;
 		return std::move(fragment);
 	} catch (const FragmentBudgetExhausted &) {
@@ -514,9 +515,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw InvalidInputException("Native rule fragment node limit or depth limit exceeded");
 		}
 		if (progress) {
-			if (binding.children.size() > 2) {
-				throw InternalException("Resumable fragment copy requires at most two inputs");
-			}
 			auto &next = progress->frames.emplace_back();
 			next.group = binding.group;
 			next.expression = binding.expression;
@@ -577,19 +575,21 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	if (binding.children.size() != child_groups.size()) {
 		throw InternalException("Native fragment binding has incompatible arity");
 	}
+	const auto type = snapshot.GetOperator().type;
+	const bool positional_inputs = type == LogicalOperatorType::LOGICAL_UNION ||
+	                               type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	                               type == LogicalOperatorType::LOGICAL_INTERSECT;
 	unique_ptr<LogicalOperator> local_node;
 	auto &node = frame ? frame->node : local_node;
 	if (!node) {
 		node = snapshot.CopyOperatorWithoutChildren();
 		CheckCurrent();
-		// Opaque inputs already expose their original slot order, even after a reordered group merge.
-		const bool opaque_set = (node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
-		                         node->type == LogicalOperatorType::LOGICAL_INTERSECT) &&
-		                        binding.children.size() == 2 && !binding.children[0].expression.IsValid() &&
-		                        !binding.children[1].expression.IsValid();
+		if (frame && positional_inputs) {
+			frame->unchanged = false;
+		}
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
-		              (binding.children.size() == 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT && !opaque_set))) {
+		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT && !positional_inputs))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}
 	}
@@ -611,9 +611,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		}
 		ref.cte_index = producer->second;
 	}
-	const bool positional_inputs = node->type == LogicalOperatorType::LOGICAL_UNION ||
-	                               node->type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	                               node->type == LogicalOperatorType::LOGICAL_INTERSECT;
 	const bool restore_input_layout = positional_inputs || node->type == LogicalOperatorType::LOGICAL_WINDOW;
 	if (positional_inputs && !node->expressions.empty()) {
 		throw InternalException("Native set operation has unexpected scalar expressions");
@@ -669,11 +666,24 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		}
 		if ((restore_input_layout || (original_cte.IsValid() && i == 0)) &&
 		    (!preserves_order || actual.size() != original.size())) {
-			if (++nodes > maximum_nodes) {
+			if (nodes >= maximum_nodes) {
 				throw InvalidInputException("Native rule fragment layout node limit exceeded");
 			}
-			auto projection = CreateLayoutProjection(binder, child.plan->types, actual, *child.output_positions,
-			                                         [&]() { ConsumeWork(); });
+			if (frame) {
+				while (frame->layout_paid < child.OutputCount()) {
+					ConsumeWork();
+					frame->layout_paid++;
+				}
+				frame->layout_paid = 0;
+			}
+			nodes++;
+			auto projection = CreateLayoutProjection(binder, child.plan->types, actual, *child.output_positions, [&]() {
+				if (frame) {
+					CheckCurrent();
+				} else {
+					ConsumeWork();
+				}
+			});
 			projection->estimated_cardinality = child.plan->estimated_cardinality;
 			projection->has_estimated_cardinality = child.plan->has_estimated_cardinality;
 			projection->children.push_back(std::move(child.plan));
@@ -807,13 +817,10 @@ const vector<idx_t> &NativeRuleFragment::GetOutputMapping() const {
 	return output_mapping;
 }
 
-optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
+optional<NativeCandidatePlan> NativeRuleFragment::ResumeScanPushdownCapture() {
 	CheckCurrent();
-	if (boundaries.empty()) {
-		throw InternalException("Resumable capture requires fragment boundaries");
-	}
-	if (rewrite_scans && !changed_scan) {
-		if (boundaries.size() != 1 || !boundaries.begin()->second.scan_source.IsValid() ||
+	if (!scan_estimate_ready) {
+		if (!rewrite_scans || boundaries.size() != 1 || !boundaries.begin()->second.scan_source.IsValid() ||
 		    preserve_partition_estimates) {
 			throw InternalException("Resumable scan pushdown requires one scan boundary");
 		}
@@ -837,8 +844,51 @@ optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
 			return nullopt;
 		}
 		propagate_partition_to_scan = projection_only && root_partition_estimate && get.children.empty();
-		changed_scan = true;
+		boundaries.begin()->second.reuse_scan = false;
+		scan_estimate_ready = true;
 		scan_cursor = nullptr;
+	}
+	return ResumeCandidateCapture();
+}
+
+void NativeRuleFragment::PrepareScanEstimate() {
+	if (scan_estimate_ready || !rewrite_scans || !root_partition_estimate) {
+		return;
+	}
+	if (!scan_cursor) {
+		scan_cursor = *plan;
+	}
+	while (scan_cursor->type == LogicalOperatorType::LOGICAL_PROJECTION && scan_cursor->children.size() == 1) {
+		ConsumeWork();
+		scan_cursor = *scan_cursor->children[0];
+	}
+	propagate_partition_to_scan =
+	    scan_cursor->type == LogicalOperatorType::LOGICAL_GET && scan_cursor->children.empty();
+	scan_cursor = nullptr;
+	scan_estimate_ready = true;
+}
+
+bool NativeRuleFragment::CanReuseScan(const LogicalOperator &node, GroupExpressionId source,
+                                      const std::function<void()> &checkpoint) const {
+	if (propagate_partition_to_scan) {
+		auto estimate = memo.GetPartitionEstimate(source);
+		if (!estimate || !root_partition_estimate || !(*estimate == *root_partition_estimate)) {
+			return false;
+		}
+	}
+	return NativeScansEqual(node.Cast<LogicalGet>(), memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>(),
+	                        checkpoint);
+}
+
+optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
+	CheckCurrent();
+	if (boundaries.empty()) {
+		throw InternalException("Resumable capture requires fragment boundaries");
+	}
+	try {
+		PrepareScanEstimate();
+	} catch (const FragmentBudgetExhausted &) {
+		return nullopt;
 	}
 	// CaptureNode consumes ownership. Finish charging the fixed tree before moving any children.
 	if (capture_pending.empty()) {
@@ -847,12 +897,33 @@ optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
 	while (!capture_pending.empty()) {
 		auto &node = capture_pending.back().get();
 		idx_t work = 2;
-		if (!GetInputGroup(node)) {
+		auto boundary = boundaries.find(reinterpret_cast<uintptr_t>(&node));
+		if (boundary == boundaries.end()) {
 			if (node.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				work += node.Cast<LogicalCTERef>().chunk_types.size();
-			} else if (!partition_nodes.empty()) {
+			} else if (!propagate_partition_to_scan && !partition_nodes.empty()) {
 				work++;
 			}
+		} else if (boundary->second.scan_source.IsValid()) {
+			auto &input = boundary->second;
+			if (node.type != input.type || !node.children.empty()) {
+				throw InternalException("Native pass changed a fragment boundary");
+			}
+			if (!input.reuse_scan) {
+				input.reuse_scan = &node != plan.get() && CanReuseScan(node, input.scan_source, [&]() {
+					CheckCurrent();
+					scan_work++;
+				});
+			}
+			if (!*input.reuse_scan && !propagate_partition_to_scan && !partition_nodes.empty()) {
+				work++;
+			}
+		}
+		while (scan_work) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullopt;
+			}
+			scan_work--;
 		}
 		while (node_paid < work) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -911,12 +982,8 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 		}
 		boundary.seen = true;
 		if (boundary.scan_source.IsValid()) {
-			const auto &source = memo.GetOperatorSnapshot(boundary.scan_source).GetOperator().Cast<LogicalGet>();
-			auto estimate = memo.GetPartitionEstimate(boundary.scan_source);
-			const bool same_estimate = !propagate_partition_to_scan ||
-			                           (estimate && root_partition_estimate && *estimate == *root_partition_estimate);
-			if (!changed_scan && depth && same_estimate &&
-			    NativeScansEqual(node->Cast<LogicalGet>(), source, [&]() { ConsumeWork(); })) {
+			if (depth && (boundary.reuse_scan ? *boundary.reuse_scan
+			                                  : CanReuseScan(*node, boundary.scan_source, [&]() { ConsumeWork(); }))) {
 				return NativeCandidateInput::ExistingGroup(boundary.group);
 			}
 			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
@@ -976,15 +1043,7 @@ optional<NativeCandidatePlan> NativeRuleFragment::CreateCandidatePlan() {
 	CheckCurrent();
 	try {
 		NativeCandidatePlan result;
-		if (rewrite_scans && !changed_scan && root_partition_estimate) {
-			optional_ptr<LogicalOperator> current = *plan;
-			while (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
-				ConsumeWork();
-				current = *current->children[0];
-			}
-			propagate_partition_to_scan =
-			    current->type == LogicalOperatorType::LOGICAL_GET && current->children.empty();
-		}
+		PrepareScanEstimate();
 		idx_t nodes = 0;
 		unordered_map<TableIndex, vector<LogicalType>> generated_ctes;
 		auto root = CaptureNode(std::move(plan), result, 0, nodes, generated_ctes);

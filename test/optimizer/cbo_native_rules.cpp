@@ -8695,7 +8695,16 @@ TEST_CASE("Rewrite-capable fragments reuse unchanged scan boundaries without hid
 		default:
 			break;
 		}
-		auto candidate = fragment->CreateCandidatePlan();
+		optional<NativeCandidatePlan> candidate;
+		if (!repeat) {
+			candidate = fragment->CreateCandidatePlan();
+		} else {
+			for (idx_t i = 0; i < 128 && !candidate; i++) {
+				SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				candidate = fragment->ResumeCandidateCapture();
+				REQUIRE((candidate || scope.IsSearchStopped()));
+			}
+		}
 		REQUIRE(candidate);
 		auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
 		REQUIRE(inserted);

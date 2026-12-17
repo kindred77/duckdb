@@ -36,7 +36,7 @@ struct ScanPushdownGeneration {
 				}
 			}
 			if (!candidate) {
-				candidate = fragment->ResumeCandidateCapture();
+				candidate = fragment->ResumeScanPushdownCapture();
 				if (!candidate) {
 					return;
 				}

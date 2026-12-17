@@ -4,6 +4,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -475,6 +476,76 @@ TEST_CASE("CBO opaque fragment layouts preserve permuted group aliases", "[cbo][
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
 }
 
+TEST_CASE("CBO resumed scan fragments distinguish changed and unchanged join inputs",
+          "[cbo][cbo_fragments][cbo_multi_capture]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fragment_pair(k INTEGER); INSERT INTO fragment_pair VALUES (1),(2),(3)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a.k FROM fragment_pair a JOIN fragment_pair b ON a.k=b.k WHERE a.k>=2");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 10000);
+	auto bindings = FragmentBindings(memo, root, budget, MemoPattern::CreateFilterRegionPattern());
+	REQUIRE(bindings.size() == 1);
+	auto &binding = bindings.front();
+	idx_t expected_work = 0;
+	for (bool sliced : {false, true}) {
+		NativeRuleFragment::CopyProgress progress;
+		unique_ptr<NativeRuleFragment> fragment;
+		vector<GroupExpressionId> observed;
+		auto observe = [&](const MemoBinding &input, const LogicalOperator &copy, bool) {
+			CHECK(memo.GetOperatorSnapshot(input.expression).GetOperator().type == copy.type);
+			observed.push_back(input.expression);
+		};
+		for (idx_t i = 0; i < 256 && !fragment; i++) {
+			SearchBudget::WorkScope scope(budget, sliced ? 1 : 1000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			fragment = NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, *planner.binder, progress, false,
+			                                                 64, 64, true, observe);
+		}
+		REQUIRE(observed.size() == 5);
+		REQUIRE(observed.back() == binding.expression);
+		REQUIRE(fragment);
+		auto &join = *fragment->GetPlan()->children.at(0)->children.at(0);
+		REQUIRE(join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+		auto &left = join.children[0]->Cast<LogicalGet>();
+		left.table_filters.PushFilter(
+		    ProjectionIndex(0),
+		    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(2)));
+		auto before = budget.GetConsumedWork();
+		optional<NativeCandidatePlan> candidate;
+		if (!sliced) {
+			candidate = fragment->CreateCandidatePlan();
+			expected_work = budget.GetConsumedWork() - before;
+		} else {
+			for (idx_t i = 0; i < expected_work && !candidate; i++) {
+				SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				candidate = fragment->ResumeCandidateCapture();
+				REQUIRE((candidate || scope.IsSearchStopped()));
+			}
+			CHECK(budget.GetConsumedWork() - before == expected_work);
+		}
+		REQUIRE(candidate);
+		CHECK(candidate->GetExpressionCount() == 4);
+		if (sliced) {
+			auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
+			REQUIRE(inserted);
+			auto plan = memo.ExtractLogicalPlan(inserted->expression, *planner.binder, budget);
+			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == 2);
+			auto first = result->Collection().GetValue(0, 0).GetValue<int32_t>();
+			auto second = result->Collection().GetValue(0, 1).GetValue<int32_t>();
+			CHECK(((first == 2 && second == 3) || (first == 3 && second == 2)));
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO fragment capture finds each boundary within linear work",
           "[cbo][cbo_fragments][cbo_fragment_boundary_work]") {
 	DuckDB db(nullptr);
@@ -494,8 +565,16 @@ TEST_CASE("CBO fragment capture finds each boundary within linear work",
 	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(patterns));
 	auto bindings = FragmentBindings(memo, root, budget, pattern);
 	REQUIRE(bindings.size() == 1);
+	NativeRuleFragment::CopyProgress progress;
+	unique_ptr<NativeRuleFragment> resumed;
+	for (idx_t i = 0; i < 512 && !resumed; i++) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		resumed = NativeRuleFragment::ResumeBindingCopy(memo, bindings[0], budget, *binder, progress);
+	}
+	REQUIRE(resumed);
 	auto fragment = NativeRuleFragment::CopyBinding(memo, bindings[0], budget, *binder);
 	REQUIRE(fragment);
+	CHECK(FragmentBindingTrace(*resumed->GetPlan()) == FragmentBindingTrace(*fragment->GetPlan()));
 	for (idx_t i = 0; i < width; i++) {
 		CHECK(fragment->GetInputGroup(*fragment->GetPlan()->children[i]) == bindings[0].children[i].group);
 	}
@@ -690,6 +769,37 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	logical->ResolveOperatorTypes();
 	auto root = memo.InsertLogicalPlan(std::move(logical));
 	SearchBudget budget(*con.context, 10000);
+	auto bindings = FragmentBindings(memo, root, budget, MemoPattern::CreateFilterRegionPattern());
+	bool restored = false;
+	for (auto &binding : bindings) {
+		if (binding.children[0].expression != binding.children[1].expression) {
+			continue;
+		}
+		NativeRuleFragment::CopyProgress progress;
+		unique_ptr<NativeRuleFragment> copy;
+		for (idx_t i = 0; i < 256 && !copy; i++) {
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			copy = NativeRuleFragment::ResumeBindingCopy(
+			    memo, binding, budget, *binder, progress, false, 6, 64, false,
+			    [&](const MemoBinding &current, const LogicalOperator &, bool unchanged) {
+				    if (current.expression == binding.expression) {
+					    CHECK_FALSE(unchanged);
+				    }
+			    });
+		}
+		REQUIRE(copy);
+		for (auto &child : copy->GetPlan()->children) {
+			if (child->children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				continue;
+			}
+			REQUIRE(child->expressions.size() == 2);
+			auto columns = child->children[0]->GetColumnBindings();
+			CHECK(child->expressions[0]->Cast<BoundColumnRefExpression>().Binding() == columns[1]);
+			CHECK(child->expressions[1]->Cast<BoundColumnRefExpression>().Binding() == columns[0]);
+			restored = true;
+		}
+	}
+	REQUIRE(restored);
 	auto selected = NativeRuleFragment::ExtractLogicalPlan(memo, root, {}, budget, *binder);
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
 	REQUIRE_NO_FAIL(*result);

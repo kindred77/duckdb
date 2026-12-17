@@ -15,13 +15,13 @@ class LogicalProjection;
 class NativeRuleFragment {
 public:
 	class CopyProgress;
-	//! For unary paths, comparison joins, cross products and binary EXCEPT/INTERSECT with two opaque inputs.
+	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
+	//! For unary paths, comparison joins, cross products and positional set operations.
 	static unique_ptr<NativeRuleFragment>
 	ResumeBindingCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &budget, Binder &binder,
 	                  CopyProgress &progress, bool preserve_partition_estimates = false,
 	                  optional_idx maximum_nodes = optional_idx(), optional_idx maximum_depth = optional_idx(),
-	                  bool rewrite_scans = false);
-	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
+	                  bool rewrite_scans = false, const CopyNodeObserver &observe_copy = {});
 	NativeRuleFragment(const NativeRuleFragment &) = delete;
 	NativeRuleFragment &operator=(const NativeRuleFragment &) = delete;
 	NativeRuleFragment(NativeRuleFragment &&) = default;
@@ -64,7 +64,9 @@ public:
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<idx_t> &GetOutputMapping() const;
 	optional<NativeCandidatePlan> CreateCandidatePlan();
-	//! Resume capture of a fixed tree with frozen inputs or a single pushed scan.
+	//! Direct pushdown requires a changed filter on its only scan.
+	optional<NativeCandidatePlan> ResumeScanPushdownCapture();
+	//! Resume capture of a fixed tree with frozen inputs or rewritten scans.
 	optional<NativeCandidatePlan> ResumeCandidateCapture();
 
 private:
@@ -102,10 +104,14 @@ private:
 		vector<LogicalType> types;
 		bool seen = false;
 		GroupExpressionId scan_source;
+		optional<bool> reuse_scan;
 	};
 	NativeRuleFragment(const Memo &memo, SearchBudget &budget, Binder &binder, idx_t maximum_nodes, idx_t maximum_depth,
 	                   bool mandatory = false);
 	void FinishCopy(CopiedNode copied);
+	void PrepareScanEstimate();
+	bool CanReuseScan(const LogicalOperator &node, GroupExpressionId source,
+	                  const std::function<void()> &checkpoint) const;
 	void CheckCurrent() const;
 	void ConsumeWork();
 	CopiedNode CopyNode(const MemoBinding &binding, idx_t depth, idx_t &nodes,
@@ -131,7 +137,8 @@ private:
 	bool propagate_partition_to_scan = false;
 	optional_ptr<LogicalOperator> scan_cursor;
 	bool projection_only = true;
-	bool changed_scan = false;
+	bool scan_estimate_ready = false;
+	idx_t scan_work = 0;
 	struct PartitionNode {
 		LogicalOperatorType type;
 		NativePartitionEstimate estimate;
@@ -157,6 +164,7 @@ class NativeRuleFragment::CopyProgress {
 		bool unchanged = true;
 		bool unchanged_child = true;
 		idx_t backfilled = 0;
+		idx_t layout_paid = 0;
 		column_binding_map_t<ColumnBinding> replacements;
 	};
 	idx_t nodes = 0;
