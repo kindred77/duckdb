@@ -1,6 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/int32_column_view.hpp"
+#include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
@@ -185,6 +186,20 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p)
 }
 
 std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, SelectionVector &output, bool eager) const {
+	return Select(input, output, eager, nullptr);
+}
+
+std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, SelectionVector &output,
+                                               KernelTrial &trial) const {
+	auto result = Select(input, output, false, &trial);
+	if (!result || !input.size()) {
+		trial.Skip();
+	}
+	return result;
+}
+
+std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVector &output, bool eager,
+                                            KernelTrial *trial) const {
 	auto n = input.size();
 	if (!n) {
 		return 0;
@@ -204,7 +219,10 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 		}
 		columns[slot++] = view->data;
 	}
-	auto hits = module->kernels[eager](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
+	auto run = [&](bool arm) {
+		return module->kernels[arm](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
+	};
+	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);
 	if (hits > n) {
 		throw InternalException("Invalid selection count from LLVM");
 	}

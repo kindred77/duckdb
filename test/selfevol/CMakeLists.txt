@@ -1,4 +1,5 @@
 duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp
+  ../../src/selfevol/runtime/kernel_trial.cpp
   ../../src/selfevol/program/program.cpp
   ../../src/selfevol/lowering/filter_lowering.cpp)
 if(WIN32)
