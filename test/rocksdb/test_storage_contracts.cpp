@@ -63,6 +63,14 @@ TEST_CASE("Original Delta keys reject the physical primary column", "[rocks_orig
 
 TEST_CASE("Primary keys retain the original untagged bytes and 1024 byte string limit",
           "[rocks_original_primary_key]") {
+	SECTION("index namespace and binary suffix") {
+		const KeyNamespace pk {KeyDomain::PRIMARY_KEY, 1, 2, 3};
+		for (const auto &key : {std::string(), EncodePrimaryKey(int64_t(-1)), std::string(1024, '\0')}) {
+			REQUIRE(EncodePrimaryIndexKey(pk, key) == EncodeNamespace(pk) + key);
+		}
+		REQUIRE_THROWS(EncodePrimaryIndexKey(pk, std::string(1025, 'x')));
+		REQUIRE_THROWS(EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, 2, 0}, "key"));
+	}
 	SECTION("integer golden") {
 		REQUIRE(bool(EncodePrimaryKey(int64_t(0)) == std::string("\x80\0\0\0\0\0\0\0", 8)));
 		REQUIRE(EncodedPrimaryKeySize(int64_t(0)) == 8);

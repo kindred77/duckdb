@@ -169,6 +169,16 @@ std::string Successor(std::string value) {
 	}
 	throw std::invalid_argument("storage prefix has no finite successor");
 }
+std::string NamespacePrefix(const KeyNamespace &value, size_t suffix_size) {
+	std::string result;
+	result.reserve(NAMESPACE_SIZE + suffix_size);
+	Header(result, "YRK1");
+	Put(result, uint8_t(value.domain), 1);
+	for (auto coordinate : {value.catalog_id, value.table_id, value.tablet_id}) {
+		Put(result, coordinate, 8);
+	}
+	return result;
+}
 void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
 	NameSpace(value);
 	Require(value.domain == KeyDomain::DELTA, "not a Delta namespace");
@@ -178,7 +188,7 @@ void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t 
 }
 std::string DeltaPrefix(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
 	DeltaCoordinates(value, row_group, column, range);
-	auto result = EncodeNamespace(value);
+	auto result = NamespacePrefix(value, 12);
 	Put(result, row_group, 4);
 	Put(result, column, 4);
 	Put(result, range, 4);
@@ -293,12 +303,7 @@ RowLocation DecodeRowLocation(std::string_view encoded) {
 }
 std::string EncodeNamespace(const KeyNamespace &value) {
 	NameSpace(value);
-	std::string result;
-	Header(result, "YRK1");
-	Put(result, uint8_t(value.domain), 1);
-	for (auto coordinate : {value.catalog_id, value.table_id, value.tablet_id})
-		Put(result, coordinate, 8);
-	return result;
+	return NamespacePrefix(value, 0);
 }
 KeyNamespace DecodeNamespace(std::string_view encoded) {
 	Reader input(encoded);
@@ -338,7 +343,8 @@ bool KeyBelongsToNamespace(std::string_view key, const KeyNamespace &value) {
 std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view encoded_primary_key) {
 	Require(value.domain == KeyDomain::PRIMARY_KEY, "not a primary index namespace");
 	PrimaryKey(encoded_primary_key);
-	auto result = EncodeNamespace(value);
+	NameSpace(value);
+	auto result = NamespacePrefix(value, encoded_primary_key.size());
 	result.append(encoded_primary_key);
 	return result;
 }

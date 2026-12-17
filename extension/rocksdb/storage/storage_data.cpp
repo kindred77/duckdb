@@ -3475,9 +3475,9 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 					next_visible += alive;
 					if (alive) {
 						Require(points_here, "Visible row and PK index disagree during rewrite");
-						transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
-					} else if (points_here) {
-						transaction.pending.primary.insert_or_assign(index_keys[row], std::nullopt);
+					}
+					if (points_here) {
+						transaction.pending.primary.insert_or_assign(std::move(index_keys[row]), std::nullopt);
 					}
 				}
 				if (visible.value().empty()) {
