@@ -1510,9 +1510,6 @@ struct SearchEngine::State {
 			}
 			search.CheckStable();
 			if (phase == GroupOptimizationState::OPTIMIZING_CHILDREN) {
-				if (!dispatch.empty()) {
-					return Dispatch();
-				}
 				if (!CollectExpressions()) {
 					return SearchJobResult::YIELD;
 				}
@@ -1520,24 +1517,36 @@ struct SearchEngine::State {
 				auto &expressions = level == OptimizationLevel::HIGH ? high : low;
 				for (; next_template < expressions.size(); next_template++) {
 					auto physical = expressions[next_template];
-					SearchCandidateBatch prepared;
-					if (owner.prepared_seed && owner.prepared_seed->physical_expression == physical) {
-						// Reuse preparation only. The expression job still optimizes children and finalizes cost.
-						prepared.candidates.push_back(std::move(*owner.prepared_seed));
-						owner.prepared_seed.reset();
-					} else {
-						prepared = search.implementations.PrepareCandidate(physical, owner.key.required,
-						                                                   owner.key.environment, search.budget);
-					}
-					search.CheckStable();
-					if (!prepared.complete) {
-						if (!search.budget.IsExhausted()) {
-							throw InternalException("Incomplete CBO candidate enumeration without exhausted budget");
+					if (pending_candidates.empty()) {
+						SearchCandidateBatch batch;
+						if (owner.prepared_seed && owner.prepared_seed->physical_expression == physical) {
+							// Reuse preparation only. The expression job still optimizes children and finalizes cost.
+							batch.candidates.push_back(std::move(*owner.prepared_seed));
+							owner.prepared_seed.reset();
+						} else {
+							batch = search.implementations.PrepareCandidate(physical, owner.key.required,
+							                                                owner.key.environment, search.budget);
 						}
-						// Retry this template without discarding completed siblings or publishing a partial level.
-						return SearchJobResult::YIELD;
+						search.CheckStable();
+						if (!batch.complete) {
+							if (!search.budget.IsExhausted()) {
+								throw InternalException(
+								    "Incomplete CBO candidate enumeration without exhausted budget");
+							}
+							// Retry this template without discarding completed siblings or publishing a partial level.
+							return SearchJobResult::YIELD;
+						}
+
+						if (batch.candidates.size() > 100000 - candidate_heap.size()) {
+							throw InvalidInputException("CBO implementation candidate limit exceeded");
+						}
+						pending_candidates = std::move(batch.candidates);
 					}
-					for (auto &candidate : prepared.candidates) {
+					while (!pending_candidates.empty()) {
+						if (search.budget.DeadlineReached()) {
+							return SearchJobResult::YIELD;
+						}
+						auto &candidate = pending_candidates.back();
 						auto &descriptor = search.memo.GetPhysicalExpression(physical);
 						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
 						    candidate.physical_operator != descriptor.implementation ||
@@ -1545,42 +1554,40 @@ struct SearchEngine::State {
 						    candidate.children != search.memo.GetChildGroups(physical)) {
 							throw InternalException("Prepared CBO candidate differs from its implementation template");
 						}
-						preparing.push_back(std::move(candidate));
-					}
-					if (preparing.size() > 100000) {
-						throw InvalidInputException("CBO implementation candidate limit exceeded");
+						candidate_heap.push_back(std::move(candidate));
+						pending_candidates.pop_back();
+						std::push_heap(candidate_heap.begin(), candidate_heap.end(), LaterCandidate);
 					}
 				}
 				search.CheckStable();
-				vector<SearchCandidate> candidates;
-				candidates.swap(preparing);
-				std::sort(candidates.begin(), candidates.end(),
-				          [](const SearchCandidate &left, const SearchCandidate &right) {
-					          if (left.implementation != right.implementation) {
-						          return left.implementation.index < right.implementation.index;
-					          }
-					          return left.expression != right.expression
-					                     ? left.expression.index < right.expression.index
-					                     : left.optimization_request < right.optimization_request;
-				          });
-				for (idx_t i = 0; i < candidates.size(); i++) {
-					auto &candidate = candidates[i];
+				if (candidate_heap.empty()) {
+					SetPhase(GroupOptimizationState::DAMPING_LEVEL);
+					return SearchJobResult::YIELD;
+				}
+				vector<SearchCandidate>().swap(pending_candidates);
+				search.scheduler->ScheduleChildren(GetTaskId(), candidate_heap.size(), [this](idx_t) {
+					std::pop_heap(candidate_heap.begin(), candidate_heap.end(), LaterCandidate);
+					auto &candidate = candidate_heap.back();
 					search.budget.RecordMandatoryWork();
-					if (i) {
-						auto &last = candidates[i - 1];
-						if (last.implementation == candidate.implementation &&
-						    last.expression == candidate.expression &&
-						    last.optimization_request == candidate.optimization_request) {
+					if (candidate_heap.size() > 1) {
+						auto &next = candidate_heap.front();
+						if (next.implementation == candidate.implementation &&
+						    next.expression == candidate.expression &&
+						    next.optimization_request == candidate.optimization_request) {
 							throw InternalException("Duplicate CBO implementation candidate");
 						}
 					}
 					SearchTaskKey key {candidate.enforcer ? SearchTaskType::ENFORCE
 					                                      : SearchTaskType::OPTIMIZE_EXPRESSION,
 					                   context.index, next_expression++, search.run};
-					dispatch.emplace_back(key,
-					                      make_uniq<ExpressionOptimizationJob>(search, context, std::move(candidate)));
-				}
-				return Dispatch();
+					auto child = make_uniq<ExpressionOptimizationJob>(search, context, std::move(candidate));
+					candidate_heap.pop_back();
+					if (candidate_heap.empty()) {
+						vector<SearchCandidate>().swap(candidate_heap);
+					}
+					return pair<SearchTaskKey, unique_ptr<SearchJob>>(key, std::move(child));
+				});
+				return SearchJobResult::YIELD;
 			}
 			if (phase == GroupOptimizationState::DAMPING_LEVEL) {
 				if (level == OptimizationLevel::HIGH) {
@@ -1595,13 +1602,12 @@ struct SearchEngine::State {
 		}
 
 	private:
-		SearchJobResult Dispatch() {
-			if (dispatch.empty()) {
-				SetPhase(GroupOptimizationState::DAMPING_LEVEL);
-			} else {
-				search.scheduler->ScheduleChildren(GetTaskId(), dispatch);
+		static bool LaterCandidate(const SearchCandidate &left, const SearchCandidate &right) {
+			if (left.implementation != right.implementation) {
+				return left.implementation.index > right.implementation.index;
 			}
-			return SearchJobResult::YIELD;
+			return left.expression != right.expression ? left.expression.index > right.expression.index
+			                                           : left.optimization_request > right.optimization_request;
 		}
 
 		bool CollectExpressions() {
@@ -1663,8 +1669,8 @@ struct SearchEngine::State {
 		idx_t next_template = 0;
 		idx_t next_member = 0;
 		idx_t next_enforcer = 0;
-		vector<SearchCandidate> preparing;
-		vector<pair<SearchTaskKey, unique_ptr<SearchJob>>> dispatch;
+		vector<SearchCandidate> pending_candidates;
+		vector<SearchCandidate> candidate_heap;
 		idx_t next_expression = 0;
 	};
 

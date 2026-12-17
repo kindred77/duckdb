@@ -9,6 +9,7 @@
 #include "duckdb/common/vector.hpp"
 
 #include <array>
+#include <functional>
 
 namespace duckdb {
 
@@ -171,8 +172,9 @@ public:
 	//! Own the action until completion; retain only its identity for subsequent waiters.
 	SearchTaskId ScheduleJob(SearchTaskKey key, unique_ptr<SearchJob> job,
 	                         optional<SearchTaskKey> pending_key = nullopt);
-	//! Reserve the dependency work before publishing any of these fresh jobs.
-	bool ScheduleChildren(SearchTaskId parent, vector<pair<SearchTaskKey, unique_ptr<SearchJob>>> &children);
+	//! Yield after registering a batch. The scheduler creates each fresh child after charging its edge.
+	using ChildFactory = std::function<pair<SearchTaskKey, unique_ptr<SearchJob>>(idx_t)>;
+	void ScheduleChildren(SearchTaskId parent, idx_t count, ChildFactory create);
 	//! Stop sharing a pending job when its original dependencies change.
 	void ReleasePendingJob(SearchTaskId task);
 	//! False means dependency validation exhausted the budget without registering the edge.
@@ -183,6 +185,7 @@ public:
 private:
 	struct Task;
 	struct DependencyTraversal;
+	struct ChildBatch;
 	void RecordEvent(SearchEventType type, SearchTaskId task, SearchTaskId dependency = SearchTaskId(),
 	                 idx_t state = 0);
 	enum class DependencyCheck : uint8_t { ACYCLIC, CYCLE, BUDGET_EXHAUSTED };
@@ -206,6 +209,7 @@ private:
 	unordered_map<SearchTaskKey, SearchTaskId, SearchTaskKeyHash> pending_job_index;
 	deque<SearchTaskId> ready;
 	unique_ptr<DependencyTraversal> traversal;
+	unique_ptr<ChildBatch> batch;
 };
 
 } // namespace duckdb

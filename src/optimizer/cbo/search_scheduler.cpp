@@ -195,10 +195,16 @@ struct SearchScheduler::Task {
 	}
 	vector<SearchTaskId> waiters;
 	idx_t pending = 0;
-	idx_t reserved_edges = 0;
 	bool complete = false;
 	bool queued = false;
 	bool running = false;
+};
+
+struct SearchScheduler::ChildBatch {
+	SearchTaskId parent;
+	idx_t count;
+	idx_t next = 0;
+	ChildFactory create;
 };
 
 struct SearchScheduler::DependencyTraversal {
@@ -336,30 +342,18 @@ SearchScheduler::DependencyCheck SearchScheduler::CheckDependencyCycle(SearchTas
 	return DependencyCheck::ACYCLIC;
 }
 
-bool SearchScheduler::ScheduleChildren(SearchTaskId parent_id,
-                                       vector<pair<SearchTaskKey, unique_ptr<SearchJob>>> &children) {
+void SearchScheduler::ScheduleChildren(SearchTaskId parent_id, idx_t count, ChildFactory create) {
 	auto &parent = GetTask(parent_id);
-	if (!parent.running || parent.reserved_edges > children.size()) {
+	if (!parent.running || batch || !count || !create) {
 		throw InternalException("Invalid CBO child task batch");
 	}
-	// Fresh tasks have no outgoing edges. Charge the same one visit per edge as CheckDependencyCycle.
-	while (parent.reserved_edges < children.size()) {
-		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
-			return false;
-		}
-		parent.reserved_edges++;
+	if (count > maximum_tasks - tasks.size()) {
+		throw InvalidInputException("CBO task limit exceeded");
 	}
-	for (auto &child : children) {
-		auto next = tasks.size();
-		auto id = ScheduleJob(child.first, std::move(child.second));
-		if (id.index != next) {
-			throw InternalException("Duplicate CBO child task key");
-		}
-		LinkDependency(parent_id, id);
-	}
-	parent.reserved_edges = 0;
-	children.clear();
-	return true;
+	batch = make_uniq<ChildBatch>();
+	batch->parent = parent_id;
+	batch->count = count;
+	batch->create = std::move(create);
 }
 
 bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId dependency_id) {
@@ -409,6 +403,29 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 		while (!ready.empty()) {
 			auto id = ready.front();
 			auto &task = GetTask(id);
+			if (batch) {
+				// Keep the parent at the front until its whole batch is linked.
+				D_ASSERT(batch->parent == id);
+				while (batch->next < batch->count) {
+					if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+						running = false;
+						return SchedulerResult::BUDGET_EXHAUSTED;
+					}
+					auto child = batch->create(batch->next);
+					auto next = tasks.size();
+					auto child_id = ScheduleJob(child.first, std::move(child.second));
+					if (child_id.index != next) {
+						throw InternalException("Duplicate CBO child task key");
+					}
+					LinkDependency(id, child_id);
+					batch->next++;
+				}
+				batch.reset();
+				RecordEvent(SearchEventType::YIELDED, id);
+				ready.pop_front();
+				task.queued = false;
+				continue;
+			}
 			if (task.complete || task.pending) {
 				if (budget.DeadlineReached()) {
 					running = false;
@@ -454,6 +471,12 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				}
 			}
 			task.running = false;
+			if (batch) {
+				if (result != SearchJobResult::YIELD || budget.IsExhausted()) {
+					throw InternalException("CBO parent must yield after registering a child batch");
+				}
+				continue;
+			}
 			// A budget stop interrupts the current turn. Only a voluntary yield moves it to the back.
 			if (budget.IsExhausted()) {
 				running = false;
@@ -483,6 +506,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 	} catch (...) {
 		failed = true;
 		running = false;
+		batch.reset();
 		for (auto &task : tasks) {
 			task->running = false;
 			task->job.reset();

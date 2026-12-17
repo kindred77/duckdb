@@ -650,3 +650,61 @@ TEST_CASE("CBO cycle checks resume at each edge of a wide shared dependency grap
 	REQUIRE(order.size() == width + 3);
 	CHECK(order.back() == (cycle ? 0 : 2));
 }
+
+TEST_CASE("CBO child dispatch charges and publishes one fresh job per edge without replaying the parent",
+          "[cbo][cbo_scheduler][cbo_child_dispatch]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t width = 64;
+	SearchBudget budget(*con.context, 2 * width + 2);
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, width + 1, &events);
+	vector<idx_t> order;
+	SearchTaskId parent;
+	idx_t calls = 0;
+	idx_t created = 0;
+	class Child final : public SearchJob {
+	public:
+		Child(vector<idx_t> &order, idx_t index) : order(order), index(index) {
+		}
+		SearchJobResult Execute() override {
+			order.push_back(index);
+			return SearchJobResult::COMPLETED;
+		}
+
+	private:
+		vector<idx_t> &order;
+		idx_t index;
+	};
+	parent = ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 0, 0, 0}, [&]() {
+		calls++;
+		if (!order.empty()) {
+			return true;
+		}
+		scheduler.ScheduleChildren(parent, width, [&](idx_t i) {
+			CHECK(created == i);
+			created++;
+			return pair<SearchTaskKey, unique_ptr<SearchJob>>(
+			    SearchTaskKey {SearchTaskType::OPTIMIZE_EXPRESSION, i, 0, 0}, make_uniq<Child>(order, i));
+		});
+		return false;
+	});
+	for (idx_t i = 0; i <= width; i++) {
+		SearchBudget::WorkScope slice(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		REQUIRE(calls == 1);
+		REQUIRE(order.empty());
+		REQUIRE(created == i);
+		REQUIRE(budget.GetConsumedWork(SearchWork::DEPENDENCY) == i);
+		REQUIRE(std::count_if(events.begin(), events.end(), [](const SearchEvent &event) {
+			        return event.type == SearchEventType::CREATED;
+		        }) == i + 1);
+	}
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(calls == 2);
+	REQUIRE(order.size() == width);
+	for (idx_t i = 0; i < width; i++) {
+		CHECK(order[i] == i);
+	}
+	CHECK(budget.GetConsumedWork() == 2 * width + 2);
+}
