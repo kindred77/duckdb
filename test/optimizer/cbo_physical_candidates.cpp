@@ -738,19 +738,21 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
           "[cbo][cbo_native_physical][cbo_window_resume]") {
 	const bool alias = GENERATE(false, true);
 	const bool blocking = GENERATE(false, true);
-	CAPTURE(alias, blocking);
+	const bool single_source = GENERATE(false, true);
+	CAPTURE(alias, blocking, single_source);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE window_keys(c0 INTEGER, c1 VARCHAR, PRIMARY KEY(c0, c1))"));
 	string sql = "SELECT *, " +
 	             string(blocking ? "sum(c0) OVER (PARTITION BY c1 ORDER BY c2)" : "row_number() OVER ()") +
-	             " FROM (SELECT 0 c0, 'x' c1";
+	             " FROM (SELECT c0, c1";
 	for (idx_t i = 2; i < 48; i++) {
 		sql += ", " + to_string(i) + " c" + to_string(i);
 	}
 	auto prepare = [&](idx_t allowance) {
 		Memo memo;
-		auto root = BindCandidateQuery(con, memo, sql + ") t");
+		auto root = BindCandidateQuery(con, memo, sql + " FROM window_keys) t");
 		auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
 		auto expression = memo.GetRepresentativeExpressionId(group);
 		REQUIRE(memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_WINDOW);
@@ -770,6 +772,7 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 		REQUIRE(physical);
 		OptimizationContextKey key;
 		key.group = group;
+		key.required.single_source = single_source;
 		key.required.columns = provider.GetOutputColumns(group, budget);
 		REQUIRE(key.required.columns.size() == 49);
 		key.inputs.relational.statistics_columns = {key.required.columns[47]};

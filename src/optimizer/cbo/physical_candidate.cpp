@@ -551,104 +551,180 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
-	vector<vector<idx_t>> UniqueSetsForExpression(GroupExpressionId expression, NativeCandidateWork &work, idx_t depth,
-	                                              idx_t &nodes, unordered_set<idx_t> &active) {
-		work.Step();
-		if (depth >= 1000) {
-			throw InvalidInputException("Native unique-set dependency limit exceeded");
-		}
-		const auto version = GetMemoVersion();
-		auto cached = unique_sets_cache.find(expression.index);
-		if (cached == unique_sets_cache.end()) {
-			if (!active.insert(expression.index).second) {
-				return {};
+	using SlotKeys = vector<vector<idx_t>>;
+	struct KeyBindings {
+		optional<SlotKeys> keys;
+		vector<column_binding_set_t> translated;
+		column_binding_set_t columns;
+		idx_t next = 0;
+
+		void Translate(const vector<ColumnBinding> &bindings, NativeCandidateWork &work) {
+			while (translated.size() < keys->size()) {
+				auto &key = (*keys)[translated.size()];
+				while (next < key.size()) {
+					work.Step();
+					auto slot = key[next];
+					if (slot >= bindings.size()) {
+						throw InternalException("Native unique-set child slot is outside its layout");
+					}
+					columns.insert(bindings[slot]);
+					next++;
+				}
+				translated.push_back(std::move(columns));
+				columns.clear();
+				next = 0;
 			}
-			if (++nodes > 100000) {
+		}
+	};
+
+	struct UniqueGroup;
+	struct UniqueExpression {
+		bool entered = false;
+		optional<vector<column_binding_set_t>> native;
+		unique_ptr<UniqueGroup> child;
+		KeyBindings input;
+		column_binding_map_t<idx_t> outputs;
+		idx_t binding = 0;
+		SlotKeys result;
+		vector<idx_t> slots;
+		optional<SlotKeys> keys;
+		Memo::SlotMappingProgress walk;
+		optional<MemoSlotMapping> mapping;
+		idx_t key = 0;
+	};
+	struct UniqueGroup {
+		optional<MemoVersion> version;
+		vector<GroupExpressionId> expressions;
+		idx_t next = 0;
+		unique_ptr<UniqueExpression> current;
+		SlotKeys result;
+	};
+	struct UniqueWalk {
+		idx_t nodes = 0;
+		unordered_set<idx_t> active;
+		UniqueGroup root;
+	};
+
+	SlotKeys UniqueSetsForExpression(GroupExpressionId expression, NativeCandidateWork &work, idx_t depth,
+	                                 UniqueWalk &walk, UniqueExpression &step, const MemoVersion &version) {
+		if (!step.entered) {
+			work.Step();
+			if (depth >= 1000) {
 				throw InvalidInputException("Native unique-set dependency limit exceeded");
 			}
-			auto &snapshot = memo.GetOperatorSnapshot(expression);
-			auto &children = memo.GetChildGroups(expression);
+			auto cached = unique_sets_cache.find(expression.index);
+			if (cached != unique_sets_cache.end()) {
+				return cached->second;
+			}
+			if (!walk.active.insert(expression.index).second) {
+				return {};
+			}
+			if (++walk.nodes > 100000) {
+				throw InvalidInputException("Native unique-set dependency limit exceeded");
+			}
+			step.entered = true;
+		}
+		auto &snapshot = memo.GetOperatorSnapshot(expression);
+		auto &bindings = snapshot.GetOutputBindings();
+		if (!step.native) {
 			auto get_child_keys = [&](idx_t i) {
-				auto keys = UniqueSets(children[i], work, depth + 1, nodes, active);
-				auto &bindings = snapshot.GetChildOutputBindings()[i];
-				vector<column_binding_set_t> translated;
-				for (auto &key : keys) {
-					column_binding_set_t columns;
-					for (auto slot : key) {
-						work.Step();
-						if (slot >= bindings.size()) {
-							throw InternalException("Native unique-set child slot is outside its layout");
-						}
-						columns.insert(bindings[slot]);
+				if (!step.input.keys) {
+					if (!step.child) {
+						step.child = make_uniq<UniqueGroup>();
 					}
-					translated.push_back(std::move(columns));
+					step.input.keys =
+					    UniqueSets(memo.GetChildGroups(expression)[i], work, depth + 1, walk, *step.child);
+					step.child.reset();
 				}
-				return translated;
+				step.input.Translate(snapshot.GetChildOutputBindings()[i], work);
+				return std::move(step.input.translated);
 			};
-			work.Step();
-			auto keys = RelationProperties::GetOperatorUniqueSets(snapshot.GetOperator(), snapshot.GetOutputBindings(),
-			                                                      snapshot.GetChildOutputBindings(), get_child_keys);
-			column_binding_map_t<idx_t> output_slots;
-			auto &bindings = snapshot.GetOutputBindings();
-			for (idx_t i = 0; i < bindings.size(); i++) {
+			if (!step.child && !step.input.keys) {
 				work.Step();
-				output_slots.emplace(bindings[i], i);
 			}
-			vector<vector<idx_t>> result;
-			for (auto &key : keys) {
-				vector<idx_t> slots;
-				for (auto &binding : key) {
-					work.Step();
-					auto found = output_slots.find(binding);
-					if (found == output_slots.end()) {
-						throw InternalException("Native unique-set proof escaped its output layout");
-					}
-					slots.push_back(found->second);
-				}
-				std::sort(slots.begin(), slots.end());
-				slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
-				result.push_back(std::move(slots));
-			}
-			std::sort(result.begin(), result.end());
-			result.erase(std::unique(result.begin(), result.end()), result.end());
+			step.native = RelationProperties::GetOperatorUniqueSets(snapshot.GetOperator(), bindings,
+			                                                        snapshot.GetChildOutputBindings(), get_child_keys);
+			step.input = KeyBindings();
+		}
+		while (step.binding < bindings.size()) {
 			work.Step();
-			if (GetMemoVersion() != version) {
-				throw InternalException("Memo changed during native unique-set derivation");
-			}
-			active.erase(expression.index);
-			cached = unique_sets_cache.emplace(expression.index, std::move(result)).first;
+			step.outputs.emplace(bindings[step.binding], step.binding);
+			step.binding++;
 		}
-		return cached->second;
-	}
-
-	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work, idx_t depth, idx_t &nodes,
-	                                 unordered_set<idx_t> &active) {
-		work.Step();
-		const auto version = GetMemoVersion();
-		vector<vector<idx_t>> result;
-		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-			auto keys = UniqueSetsForExpression(expression, work, depth, nodes, active);
-			auto mapping = Slots(memo.GetExpressionGroup(expression), group, work);
-			for (auto &key : keys) {
-				vector<idx_t> slots;
-				for (auto slot : key) {
-					work.Step();
-					if (slot >= mapping.GetColumnCount()) {
-						throw InternalException("Native unique-set owner slot is outside its layout");
-					}
-					slots.push_back(mapping.GetTarget(slot));
+		while (step.result.size() < step.native->size()) {
+			auto &key = (*step.native)[step.result.size()];
+			while (!key.empty()) {
+				work.Step();
+				auto found = step.outputs.find(*key.begin());
+				if (found == step.outputs.end()) {
+					throw InternalException("Native unique-set proof escaped its output layout");
 				}
-				std::sort(slots.begin(), slots.end());
-				result.push_back(std::move(slots));
+				step.slots.push_back(found->second);
+				key.erase(key.begin());
 			}
+			std::sort(step.slots.begin(), step.slots.end());
+			step.slots.erase(std::unique(step.slots.begin(), step.slots.end()), step.slots.end());
+			step.result.push_back(std::move(step.slots));
+			step.slots.clear();
 		}
-		std::sort(result.begin(), result.end());
-		result.erase(std::unique(result.begin(), result.end()), result.end());
 		work.Step();
 		if (GetMemoVersion() != version) {
+			throw InternalException("Memo changed during native unique-set derivation");
+		}
+		walk.active.erase(expression.index);
+		auto &result = step.result;
+		std::sort(result.begin(), result.end());
+		result.erase(std::unique(result.begin(), result.end()), result.end());
+		return unique_sets_cache.emplace(expression.index, std::move(result)).first->second;
+	}
+
+	SlotKeys UniqueSets(GroupId group, NativeCandidateWork &work, idx_t depth, UniqueWalk &walk, UniqueGroup &frame) {
+		if (!frame.version) {
+			work.Step();
+			frame.version = GetMemoVersion();
+			frame.expressions = memo.GetLogicalGroupExpressions(group);
+		}
+		if (*frame.version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native unique-set remapping");
 		}
-		return result;
+		while (frame.next < frame.expressions.size()) {
+			auto expression = frame.expressions[frame.next];
+			if (!frame.current) {
+				frame.current = make_uniq<UniqueExpression>();
+			}
+			auto &step = *frame.current;
+			if (!step.keys) {
+				step.keys = UniqueSetsForExpression(expression, work, depth, walk, step, *frame.version);
+			}
+			if (!step.mapping) {
+				step.mapping = Slots(memo.GetExpressionGroup(expression), group, work, &step.walk);
+			}
+			while (step.key < step.keys->size()) {
+				auto &key = (*step.keys)[step.key];
+				while (step.slots.size() < key.size()) {
+					work.Step();
+					auto slot = key[step.slots.size()];
+					if (slot >= step.mapping->GetColumnCount()) {
+						throw InternalException("Native unique-set owner slot is outside its layout");
+					}
+					step.slots.push_back(step.mapping->GetTarget(slot));
+				}
+				std::sort(step.slots.begin(), step.slots.end());
+				frame.result.push_back(std::move(step.slots));
+				step.slots.clear();
+				step.key++;
+			}
+			frame.current.reset();
+			frame.next++;
+		}
+		work.Step();
+		if (GetMemoVersion() != *frame.version) {
+			throw InternalException("Memo changed during native unique-set remapping");
+		}
+		auto &result = frame.result;
+		std::sort(result.begin(), result.end());
+		result.erase(std::unique(result.begin(), result.end()), result.end());
+		return std::move(result);
 	}
 
 	void PrepareStatisticsRequests(SearchCandidate &candidate, NativeCandidateWork &work,
@@ -2177,6 +2253,10 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	struct WindowDescriptionProgress {
+		unique_ptr<UniqueWalk> walk;
+		KeyBindings keys;
+		Memo::SlotMappingProgress mapping;
+		optional<MemoSlotMapping> child_slots;
 		unique_ptr<FunctionMetadataProgress> metadata;
 		optional<FunctionInputColumns> columns;
 		unique_ptr<LogicalOperator> prepared;
@@ -2206,18 +2286,21 @@ struct NativePhysicalCandidateProvider::State {
 				resume->metadata.reset();
 			}
 		}
-		idx_t nodes = 0;
-		unordered_set<idx_t> active;
-		vector<column_binding_set_t> unique_sets;
-		for (auto &key : UniqueSets(child, work, 0, nodes, active)) {
-			column_binding_set_t native;
-			for (auto slot : key) {
-				work.Step();
-				native.insert(bindings[slot]);
+		WindowDescriptionProgress local;
+		auto &state = resume ? *resume : local;
+		if (!state.keys.keys) {
+			if (!state.walk) {
+				state.walk = make_uniq<UniqueWalk>();
 			}
-			unique_sets.push_back(std::move(native));
+			state.keys.keys = UniqueSets(child, work, 0, *state.walk, state.walk->root);
+			state.walk.reset();
 		}
-		auto child_slots = Slots(child, memo.ResolveGroup(child), work);
+		state.keys.Translate(bindings, work);
+		auto &unique_sets = state.keys.translated;
+		if (!state.child_slots) {
+			state.child_slots = Slots(child, memo.ResolveGroup(child), work, &state.mapping);
+		}
+		auto &child_slots = *state.child_slots;
 		work.Step();
 		auto node = std::move(prepared);
 		ColumnBindingResolver resolver(bindings, snapshot.GetChildOutputTypes()[0]);
@@ -5757,9 +5840,8 @@ vector<vector<idx_t>> NativePhysicalCandidateProvider::GetUniqueSets(GroupId gro
 	state->GetVersion();
 	state->statistics.GetVersion();
 	NativeCandidateWork work {budget, true};
-	idx_t nodes = 0;
-	unordered_set<idx_t> active;
-	return state->UniqueSets(group, work, 0, nodes, active);
+	State::UniqueWalk walk;
+	return state->UniqueSets(group, work, 0, walk, walk.root);
 }
 
 optional<vector<column_t>> NativePhysicalCandidateProvider::GetSingleValuePartitionColumns(const CostContext &input,
