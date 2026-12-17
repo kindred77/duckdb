@@ -136,18 +136,8 @@ void PauseFirstJoinCopy(NativeRuleDefinition &rule) {
 
 } // namespace
 
-TEST_CASE("CBO native query-graph preparation retains the input and builds enumeration edges",
-          "[cbo][cbo_join_rules]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	JoinRuleTables(con);
-	con.BeginTransaction();
-	Planner planner(*con.context);
-	auto plan = JoinRuleInput(planner, con);
-	auto bindings = plan->GetColumnBindings();
-	QueryGraphManager graph(*con.context);
+static idx_t BuildSlicedGraph(QueryGraphManager &graph, LogicalOperator &plan, idx_t slice) {
 	struct Pause {};
-	const auto slice = GENERATE(idx_t(1), idx_t(100));
 	idx_t remaining = slice;
 	idx_t work = 0;
 	QueryGraphManager::BuildProgress progress([&] {
@@ -159,7 +149,7 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	});
 	for (;;) {
 		try {
-			auto success = graph.BuildForEnumeration(*plan, progress);
+			auto success = graph.BuildForEnumeration(plan, progress);
 			REQUIRE(success);
 			break;
 		} catch (const Pause &) {
@@ -167,6 +157,25 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 			remaining = slice;
 		}
 	}
+	for (idx_t i = 0; i < graph.relation_manager.NumRelations(); i++) {
+		auto bindings = progress.TakeBindings(RelationIndex(i));
+		REQUIRE(bindings == graph.relation_manager.GetRelation(RelationIndex(i)).op.GetColumnBindings());
+	}
+	return work;
+}
+
+TEST_CASE("CBO native query-graph preparation retains the input and builds enumeration edges",
+          "[cbo][cbo_join_rules]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con);
+	auto bindings = plan->GetColumnBindings();
+	QueryGraphManager graph(*con.context);
+	const auto slice = GENERATE(idx_t(1), idx_t(100));
+	auto work = BuildSlicedGraph(graph, *plan, slice);
 	CHECK(work == 17);
 	CHECK(graph.GetPredicateModel().GetEqualityClosure().GetClasses().empty());
 	QueryGraphManager estimation(*con.context);
@@ -191,6 +200,56 @@ TEST_CASE("CBO native query-graph preparation retains the input and builds enume
 	}
 	REQUIRE(graph.relation_manager.NumRelations() == 3);
 	REQUIRE(plan->GetColumnBindings() == bindings);
+	auto &left = graph.set_manager.GetJoinRelation(RelationIndex(0));
+	auto &right = graph.set_manager.GetJoinRelation(RelationIndex(1));
+	REQUIRE_FALSE(graph.GetQueryGraphEdges().GetConnections(left, right).empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO Join binding batches retain the final projected key across pauses",
+          "[cbo][cbo_join_rules][cbo_join_layout_only]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto width = GENERATE(idx_t(64), idx_t(65), idx_t(130));
+	string ddl = "CREATE TABLE wide_join (c0 INTEGER";
+	for (idx_t i = 1; i < width; i++) {
+		ddl += ", c" + to_string(i) + " INTEGER";
+	}
+	REQUIRE_NO_FAIL(con.Query(ddl + ")"));
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto key = "c" + to_string(width - 1);
+	auto plan = JoinRuleInput(planner, con, "SELECT * FROM wide_join a JOIN wide_join b ON a." + key + "=b." + key);
+	// The binder may request the join key before expanding SELECT *.
+	auto &condition = plan->Cast<LogicalComparisonJoin>().conditions.at(0);
+	for (idx_t i = 0; i < 2; i++) {
+		auto &scan = plan->children[i]->Cast<LogicalGet>();
+		auto &side = i ? condition.GetRHS() : condition.GetLHS();
+		auto binding = side.Cast<BoundColumnRefExpression>().Binding();
+		auto outputs = scan.GetColumnBindings();
+		REQUIRE(outputs.size() == width);
+		scan.projection_ids.clear();
+		for (auto &output : outputs) {
+			if (output != binding) {
+				scan.projection_ids.push_back(output.column_index);
+			}
+		}
+		scan.projection_ids.push_back(binding.column_index);
+		REQUIRE(scan.projection_ids.size() == width);
+	}
+	plan->ResolveOperatorTypes();
+	QueryGraphManager graph(*con.context);
+	auto work = BuildSlicedGraph(graph, *plan, 1);
+	CHECK(work == 10 + 2 * ((width - 1) / 64));
+	for (idx_t i = 0; i < 2; i++) {
+		auto bindings = plan->children[i]->GetColumnBindings();
+		REQUIRE(bindings.size() == width);
+		for (idx_t j = 0; j < width; j++) {
+			ColumnBinding normalized;
+			REQUIRE(graph.relation_manager.TryNormalizeBinding(bindings[j], normalized));
+			CHECK(normalized == ColumnBinding(TableIndex(i), ProjectionIndex(j)));
+		}
+	}
 	auto &left = graph.set_manager.GetJoinRelation(RelationIndex(0));
 	auto &right = graph.set_manager.GetJoinRelation(RelationIndex(1));
 	REQUIRE_FALSE(graph.GetQueryGraphEdges().GetConnections(left, right).empty());

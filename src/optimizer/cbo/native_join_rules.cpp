@@ -86,7 +86,7 @@ private:
 			if (!group || leaves.at(index).group.IsValid()) {
 				throw InternalException("Native join fragment requires distinct frozen source relations");
 			}
-			leaves[index] = {*group, node.GetColumnBindings(), node.types};
+			leaves[index] = {*group, graph_progress.TakeBindings(RelationIndex(index)), node.types};
 		}
 		const auto &original = fragment->GetOutputBindings();
 		while (original_positions.size() < original.size()) {

@@ -64,6 +64,11 @@ public:
 	public:
 		explicit RegionProgress(std::function<void()> consume_p = {}) : consume(std::move(consume_p)) {
 		}
+		//! Transfer a completed enumeration layout to its candidate input.
+		vector<ColumnBinding> TakeBindings(RelationIndex index) {
+			D_ASSERT(index.index < relation);
+			return std::move(layouts.at(index.index));
+		}
 		void Checkpoint() const {
 			if (consume) {
 				consume();
@@ -81,7 +86,9 @@ public:
 		std::function<void()> consume;
 		vector<Input> pending;
 		bool started = false;
+		vector<vector<ColumnBinding>> layouts;
 		idx_t relation = 0;
+		idx_t column = 0;
 	};
 
 	explicit RelationManager(ClientContext &context);
@@ -138,7 +145,9 @@ private:
 
 	void PrepareRelations();
 	void PrepareUniqueKeys(SingleJoinRelation &relation, RelationProperties &properties);
-	void PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id);
+	void PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id,
+	                             const vector<ColumnBinding> &bindings,
+	                             optional_ptr<RegionProgress> progress = nullptr);
 
 	optional_ptr<JoinRelationSet> GetJoinRelations(column_binding_set_t &column_bindings,
 	                                               JoinRelationSetManager &set_manager);

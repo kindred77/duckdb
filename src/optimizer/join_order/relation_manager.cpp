@@ -121,7 +121,7 @@ void RelationManager::PrepareRelations() {
 			has_recursive_relations |= relation.recursive_properties.depends_on_recursive_input;
 		}
 		PrepareUniqueKeys(relation, region_properties);
-		PrepareRelationBindings(relation, RelationIndex(i));
+		PrepareRelationBindings(relation, RelationIndex(i), relation.op.GetColumnBindings());
 	}
 }
 
@@ -149,33 +149,40 @@ void RelationManager::PrepareUniqueKeys(SingleJoinRelation &relation, RelationPr
 	}
 }
 
-void RelationManager::PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id) {
+void RelationManager::PrepareRelationBindings(SingleJoinRelation &relation, RelationIndex relation_id,
+                                              const vector<ColumnBinding> &bindings,
+                                              optional_ptr<RegionProgress> progress) {
 	auto &op = relation.op;
-	unordered_set<TableIndex> relation_bindings;
-	auto bindings = op.GetColumnBindings();
-	relation.stats.Verify(bindings);
-	auto table_indexes = op.GetTableIndex();
-	auto is_mark = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	               op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
-	if (!is_mark) {
-		relation_bindings.insert(table_indexes.begin(), table_indexes.end());
+	auto register_table = [&](TableIndex table) {
+		auto entry = relation_mapping.emplace(table, relation_id);
+		D_ASSERT(entry.second || entry.first->second == relation_id);
+		(void)entry;
+	};
+	idx_t column_idx = progress ? progress->column : 0;
+	if (column_idx == 0) {
+		relation.stats.Verify(bindings);
+		if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.Cast<LogicalComparisonJoin>().join_type != JoinType::MARK) {
+			for (auto table : op.GetTableIndex()) {
+				register_table(table);
+			}
+		}
 	}
-	for (idx_t column_idx = 0; column_idx < bindings.size(); column_idx++) {
+	static constexpr idx_t BINDINGS_PER_STEP = 64;
+	for (; column_idx < bindings.size(); column_idx++) {
+		if (progress && column_idx && column_idx % BINDINGS_PER_STEP == 0) {
+			progress->column = column_idx;
+			progress->Checkpoint();
+		}
 		auto &binding = bindings[column_idx];
-		relation_bindings.insert(binding.table_index);
+		if (!column_idx || binding.table_index != bindings[column_idx - 1].table_index) {
+			register_table(binding.table_index);
+		}
 		auto normalized = ColumnBinding(TableIndex(relation_id.index), ProjectionIndex(column_idx));
 		// Repeated output bindings share the first slot within this relation.
 		auto entry = normalized_bindings.emplace(binding, normalized);
 		D_ASSERT(entry.first->second.table_index == normalized.table_index);
 		(void)entry;
-	}
-	for (auto &binding : relation_bindings) {
-		auto entry = relation_mapping.find(binding);
-		if (entry == relation_mapping.end()) {
-			relation_mapping.emplace(binding, relation_id);
-		} else {
-			D_ASSERT(entry->second == relation_id);
-		}
 	}
 	if (source_stats) {
 		auto sources = source_stats->Resolve(op);
@@ -304,8 +311,13 @@ bool RelationManager::ExtractJoinRegion(optional_ptr<RelationStatsExtractor> ext
 		PrepareRelations();
 	} else {
 		for (; progress.relation < relations.size(); progress.relation++) {
-			progress.Checkpoint();
-			PrepareRelationBindings(*relations[progress.relation], RelationIndex(progress.relation));
+			auto &relation = *relations[progress.relation];
+			if (progress.layouts.size() == progress.relation) {
+				progress.Checkpoint();
+				progress.layouts.push_back(relation.op.GetColumnBindings());
+			}
+			PrepareRelationBindings(relation, RelationIndex(progress.relation), progress.layouts.back(), progress);
+			progress.column = 0;
 		}
 	}
 	return true;
