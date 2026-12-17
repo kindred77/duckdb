@@ -1,5 +1,28 @@
 # Delta供数分项画像
 
+## 普通 SQL 扫描批量编码行目标
+
+2026-12-17，Windows Release，A 为 abe4e8d7c32。复用下节双 tablet 数据的初始及密集更新后删除两种状态。条件 packed<0、packed>998、spread<1、id%1024=7、packed+spread<3、id>=2048 AND id<2176。CBO 开关各执行 UPDATE packed=packed+100 和 DELETE，每轮 48 对。两侧各自开启事务，核对影响行数、事务内按 id 排序的四列全值，随后回滚。全值核验在 DML 画像之外。未测提交成本。
+
+普通 SQL 扫描沿用 StorageReadBatch 已校验的紧凑主键、ordinal 和完整容量预检。复查 SelectNativeRows、EncodeTargets、TargetPrefixBytes、EncodeTargetInto 与游标切片。只有原本允许筛选后编码的路径仍在筛选后编码。其余普通 SQL 目标在原时点写入 BLOB，省去逐行构造再搬移 RowTarget。直接存储 API 默认仍返回原目标。聚合、过滤职责、事务预算和持久格式未改。
+
+首版 b 单独改用紧凑材料，每行重新取得向量迭代器，八条多列条件语句的行目标编码累计从约 10.7 ms 增至 21.26 / 31.86 ms，同期对照也有波动，未采用。c2 将原编码循环移至批次，按主键类型复用一次迭代器，保留最大编码临时预留、原编码函数和选中槽位。完整写入及散写分别维护有效位。行目标编码计数在整批编码成功后累加，失败中断的半批不计。
+
+| 八条 packed+spread<3，累计 | A a2 | C c2 | C c2r | A ac2 |
+| --- | ---: | ---: | ---: | ---: |
+| 中间目标构建数 | 235928 | 0 | 0 | 235928 |
+| rowid 编码 ms | 10.68 | 11.66 | 11.68 | 10.65 |
+| read_data 加 full_prepare ms，已包含编码 | 71.40 | 67.94 | 68.49 | 70.49 |
+| 其余 40 条同口径 ms | 181.05 | 176.22 | 177.28 | 178.80 |
+
+四轮算子序列、输出行数与读页计数一致。上层 FILTER 在初始态将 32768 行筛为 192 行，删除态从 26214 行筛为 76 行。仍需为扫描交出的全部行编码 rowid。只验收中间构建量，未证明端到端提速。双边范围条件在该样本未启动摘要剪枝，既有 BETWEEN 和谓词职责边界保持。
+
+证据在 F:/db_test_data/storage_tuning_20261213/runs/locality_dml23 加上述后缀。a 为首版探针跨库事务写入被拒，已拆成独立事务。c 缺向量写入器头文件构建失败，c2 补齐后通过。复核 MSVC /O2 和 storage_domain、rocks_scan、test_scan_cursor 对象晚于头文件。evidence/pk_dense_check_20261217a 下 dml23ab.py、dml23abc.py、dml23shape.py 复算。删除探针、补完整输出有效位并同步至 732dd61cf4d 后 green 定向 74 项通过，0 跳过。覆盖嵌零长键、整数、稀疏与整体字节对照、越界、旧快照、rowid 依赖、私有写及取消。
+
+## 页摘要对延迟读取估算的限制
+
+复查 tablet_statistics.hpp 与 rocks_scan_work.cpp。Base 布局有页位置、行数和编码字节，Delta 布局有覆盖范围与字节。ScanSynopsisRange 记录删除前的物理槽，可能没有值摘要。现有最小最大值及 NULL 标记可以排除部分页，visible_row_count 是 tablet 级可见数。例如两页的值分别为 [0,1,1,3] 和 [0,2,2,3]，另一份数据两页均为 [0,1,2,3]。页极值、NULL、全局频数、可见数一致，等值 1 分别命中一页和两页。即使行数估计准确，也不能据此证明命中页数。继续沿用原计价和未知回退。
+
 ## 非主键聚合的计划竞争与末批读取
 
 2026-12-17，Windows Release，b78096fa47f。复查 PlanStagedSource、EstimateRocksScanWork、CBO cost_model、现有 DiscountStagedPlan 试验、ColumnScanCursor::ReadSelected、ReadDataCache 和 VisitRange。原生成本模型按估算工作量计价，每 4096 字节折一单位，数值不能换算成毫秒。

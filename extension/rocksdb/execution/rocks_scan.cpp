@@ -1839,45 +1839,9 @@ void EncodeTargets(ClientContext &context, RocksScanState &state, const StorageR
 	if (state.profiled) {
 		timer.Start();
 	}
-	auto encode = [&](auto size_at, auto encode_at) {
-		idx_t largest = 0;
-		for (idx_t index = 0; index < count; ++index) {
-			const auto slot = selection ? selection->get_index(index) : index;
-			largest = MaxValue<idx_t>(largest, size_at(slot));
-		}
-		StorageReservation scratch(BufferManager::GetBufferManager(*context.db), largest * 2 + 256);
-		if (selection) {
-			auto writer = FlatVector::ScatterWriter<string_t>(column);
-			for (idx_t index = 0; index < count; ++index) {
-				const auto slot = selection->get_index(index);
-				auto &encoded = writer[slot].EmptyString(size_at(slot));
-				encode_at(slot, std::span<char>(encoded.GetDataWriteable(), encoded.GetSize()));
-				encoded.Finalize();
-				if (state.profiled) {
-					++state.row_targets_encoded;
-				}
-			}
-		} else {
-			auto writer = FlatVector::Writer<string_t>(column, count);
-			for (idx_t row = 0; row < count; ++row) {
-				auto &encoded = writer.WriteEmptyString(size_at(row));
-				encode_at(row, std::span<char>(encoded.GetDataWriteable(), encoded.GetSize()));
-				encoded.Finalize();
-				if (state.profiled) {
-					++state.row_targets_encoded;
-				}
-			}
-		}
-	};
-	if (batch.targets.empty()) {
-		encode([&](idx_t row) { return batch.EncodedTargetSize(row); },
-		       [&](idx_t row, std::span<char> destination) { batch.EncodeTargetInto(row, destination); });
-	} else {
-		encode(
-		    [&](idx_t row) { return ROW_TARGET_FIXED_BYTES + batch.targets[row].identity.encoded_primary_key.size(); },
-		    [&](idx_t row, std::span<char> destination) { EncodeRowTargetInto(batch.targets[row], destination); });
-	}
+	batch.EncodeTargetsInto(BufferManager::GetBufferManager(*context.db), column, count, selection);
 	if (state.profiled) {
+		state.row_targets_encoded += count;
 		state.row_target_encode_ns += timer.ElapsedNanos();
 	}
 }
@@ -2030,7 +1994,8 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		if (!state.cursor) {
 			ScanReadPlan plan;
 			plan.collect_metrics = state.profiled;
-			plan.defer_row_targets = state.defer_target_encoding && state.read_mode == ScanReadMode::Full;
+			// Ordinary SQL scans can encode rowids directly from validated keys even when filters need them eagerly.
+			plan.defer_row_targets = state.include_targets && state.read_mode == ScanReadMode::Full;
 			plan.project_all_when_empty = false;
 			plan.output_columns = state.read_mode == ScanReadMode::Full ? state.columns : state.final_columns;
 			plan.early_columns = state.early_columns;

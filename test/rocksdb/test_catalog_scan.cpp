@@ -2114,6 +2114,8 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 		auto dependent = RunQuery(connection, "SELECT rowid,id FROM rocks.main.t WHERE octet_length(rowid)>0 "
 		                                      "AND id%1000=7 ORDER BY id");
 		REQUIRE(dependent->RowCount() == 6);
+		info = RocksProfile(connection);
+		REQUIRE(RocksCounter(info, "rocks_scan.total.targets_constructed") == 0);
 		for (idx_t row = 0; row < dependent->RowCount(); ++row) {
 			REQUIRE(Value::NotDistinctFrom(dependent->Collection().GetValue(0, row),
 			                               retained->Collection().GetValue(0, row)));
@@ -2126,6 +2128,8 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 		REQUIRE(all->RowCount() == 6000);
 		info = RocksProfile(connection);
 		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 6000);
+		REQUIRE(RocksCounter(info, "rocks_scan.total.targets_constructed") == 0);
+		REQUIRE(RocksCounter(info, "rocks_scan.total.target_keys_encoded") == 0);
 		auto hidden =
 		    RunQuery(connection, "SELECT rowid,value FROM rocks.main.t WHERE value>=70 AND value<100 ORDER BY value");
 		REQUIRE(hidden->RowCount() == 3);

@@ -578,12 +578,32 @@ TEST_CASE("Cursor target batches own complete keys across page advance cancellat
 		const auto before = untouched;
 		REQUIRE_THROWS(batch.EncodeTargetInto(batch.TargetCount(), std::span<char>(untouched.data(), untouched.size())));
 		REQUIRE(untouched == before);
+		Vector packed(LogicalType::BLOB, batch.TargetCount());
+		FlatVector::ValidityMutable(packed).SetAllInvalid(batch.TargetCount());
+		batch.EncodeTargetsInto(manager, packed, batch.TargetCount(), nullptr);
+		Vector sparse(LogicalType::BLOB, batch.TargetCount());
+		FlatVector::SetSize(sparse, batch.TargetCount());
+		FlatVector::ValidityMutable(sparse).SetAllInvalid(batch.TargetCount());
+		SelectionVector selected(1);
+		selected.set_index(0, batch.TargetCount());
+		REQUIRE_THROWS(batch.EncodeTargetsInto(manager, sparse, 1, &selected));
+		selected.set_index(0, batch.TargetCount() - 1);
+		batch.EncodeTargetsInto(manager, sparse, 1, &selected);
+		Vector invalid(LogicalType::BIGINT, batch.TargetCount());
+		REQUIRE_THROWS(batch.EncodeTargetsInto(manager, invalid, batch.TargetCount(), nullptr));
+		REQUIRE_THROWS(batch.EncodeTargetsInto(manager, packed, batch.TargetCount() + 1, nullptr));
 		for (idx_t row = 0; row < batch.data.size(); ++row) {
 			const auto id = batch.data.GetValue(0, row).GetValue<int64_t>() / 10;
 			const auto encoded = string_primary ? EncodePrimaryKey(key(id)) : EncodePrimaryKey(id);
 			const auto original = snapshot->Lookup(table, 1, encoded);
 			REQUIRE(original);
 			const auto encoded_target = batch.EncodeTarget(row);
+			REQUIRE(StringValue::Get(packed.GetValue(row)) == encoded_target);
+			if (row + 1 == batch.TargetCount()) {
+				REQUIRE(StringValue::Get(sparse.GetValue(row)) == encoded_target);
+			} else {
+				REQUIRE(sparse.GetValue(row).IsNull());
+			}
 			std::string direct(encoded_target.size(), '\0');
 			batch.EncodeTargetInto(row, std::span<char>(direct.data(), direct.size()));
 			REQUIRE(direct == encoded_target);

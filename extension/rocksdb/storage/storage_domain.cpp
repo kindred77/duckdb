@@ -14,6 +14,7 @@
 #include "duckdb/common/types/vector_buffer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "utf8proc_wrapper.hpp"
 #include <array>
 #include <random>
@@ -220,6 +221,68 @@ void StorageReadBatch::EncodeTargetInto(idx_t row, std::span<char> destination) 
 		const auto key = values[row].GetValue();
 		EncodeRowTargetInto(source.identity.catalog_id, source.identity.table_id,
 		                    std::string_view(key.GetData(), key.GetSize()), location, destination);
+	}
+}
+
+void StorageReadBatch::EncodeTargetsInto(BufferManager &manager, Vector &column, idx_t count,
+                                         optional_ptr<const SelectionVector> selection) const {
+	Require(column.GetType() == LogicalType::BLOB && column.GetVectorType() == VectorType::FLAT_VECTOR &&
+	            column.GetBufferRef() && count <= TargetCount(),
+	        "Row targets require a flat BLOB vector and a valid batch size");
+	auto encode = [&](auto size_at, auto encode_at) {
+		idx_t largest = 0;
+		for (idx_t index = 0; index < count; ++index) {
+			const auto slot = selection ? selection->get_index(index) : index;
+			Require(slot < TargetCount() && (!selection || slot < column.size()), "Invalid selected row target");
+			largest = MaxValue<idx_t>(largest, size_at(slot));
+		}
+		StorageReservation scratch(manager, largest * 2 + 256);
+		if (selection) {
+			auto writer = FlatVector::ScatterWriter<string_t>(column);
+			for (idx_t index = 0; index < count; ++index) {
+				const auto slot = selection->get_index(index);
+				auto &encoded = writer[slot].EmptyString(size_at(slot));
+				encode_at(slot, std::span<char>(encoded.GetDataWriteable(), encoded.GetSize()));
+				encoded.Finalize();
+				FlatVector::ValidityMutable(column).SetValid(slot);
+			}
+		} else {
+			auto writer = FlatVector::Writer<string_t>(column, count);
+			auto &validity = FlatVector::ValidityMutable(column);
+			if (!validity.AllValid()) {
+				validity.SetAllValid(count);
+			}
+			for (idx_t row = 0; row < count; ++row) {
+				auto &encoded = writer.WriteEmptyString(size_at(row));
+				encode_at(row, std::span<char>(encoded.GetDataWriteable(), encoded.GetSize()));
+				encoded.Finalize();
+			}
+		}
+	};
+	if (!deferred_targets) {
+		encode([&](idx_t row) { return ROW_TARGET_FIXED_BYTES + targets[row].identity.encoded_primary_key.size(); },
+		       [&](idx_t row, std::span<char> destination) { EncodeRowTargetInto(targets[row], destination); });
+		return;
+	}
+	const auto &source = *deferred_targets;
+	auto write = [&](idx_t row, std::string_view key, std::span<char> destination) {
+		const RowLocation location {source.location.tablet_id, source.location.row_group_id, source.ordinals[row]};
+		EncodeRowTargetInto(source.identity.catalog_id, source.identity.table_id, key, location, destination);
+	};
+	if (source.primary.GetType() == LogicalType::BIGINT) {
+		auto values = source.primary.Values<int64_t>();
+		const auto size = ROW_TARGET_FIXED_BYTES + EncodedPrimaryKeySize(int64_t(0));
+		encode([&](idx_t) { return size; },
+		       [&](idx_t row, std::span<char> destination) {
+			       write(row, EncodePrimaryKey(values[row].GetValue()), destination);
+		       });
+	} else {
+		auto values = source.primary.Values<string_t>();
+		encode([&](idx_t row) { return ROW_TARGET_FIXED_BYTES + values[row].GetValue().GetSize(); },
+		       [&](idx_t row, std::span<char> destination) {
+			       const auto key = values[row].GetValue();
+			       write(row, std::string_view(key.GetData(), key.GetSize()), destination);
+		       });
 	}
 }
 
