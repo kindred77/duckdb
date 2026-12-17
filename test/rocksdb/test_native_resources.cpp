@@ -614,17 +614,8 @@ TEST_CASE("Production metadata iterator admission preserves fixed Delta point re
 	REQUIRE(native->stats().active_iterators == 1);
 }
 
-TEST_CASE("String Delta updates can miss and hit committed values with no free iterator slots",
-          "[rocks_delta_iterator_admission]") {
+static TableId SeedStringRows(StorageDomain &domain, BufferManager &manager) {
 	using namespace test_support;
-	DuckDB host(nullptr);
-	auto &manager = BufferManager::GetBufferManager(*host.instance);
-	migration::NativeResourceOptions limits;
-	limits.max_iterators = 1;
-	NativeDeltaOptions backend;
-	backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
-	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("delta-iterator-admission"),
-	                     1, StorageOptions {}, backend);
 	auto create = domain.Begin();
 	create->BeginStatement();
 	auto definition = Definition();
@@ -649,6 +640,66 @@ TEST_CASE("String Delta updates can miss and hit committed values with no free i
 	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	return table;
+}
+
+TEST_CASE("Table conflicts precede capacity rejection for oversized Delta updates", "[rocks_delta_rejection_order]") {
+	using namespace test_support;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	migration::NativeResourceOptions limits;
+	limits.write_headroom_bytes = 41ULL << 20;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("delta-rejection-order"), 1,
+	                     StorageOptions {}, backend);
+	const auto table = SeedStringRows(domain, manager);
+	auto update = [&](int64_t key, const string &value) {
+		auto writer = domain.Begin();
+		const auto target = writer->Lookup(table, 1, EncodePrimaryKey(key)).value();
+		writer->BeginStatement();
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR}, 1);
+		FlatVector::Writer<string_t>(input.data[0], 1).WriteValue(string_t(value));
+		input.SetChildCardinality(1);
+		writer->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, {&target, 1});
+		writer->FinishStatement();
+		return writer;
+	};
+	const string large(128 * 1024, 'x');
+	REQUIRE_FALSE(backend.native_resources->EstimateWrite(large.size(), 0).ok());
+	auto stale = update(1, large);
+	auto prepared = stale->PrepareCommit();
+	auto other = update(2, "short");
+	REQUIRE(Commit(*other).state == CommitState::COMMITTED);
+	REQUIRE(stale->Commit(*prepared).state == CommitState::REJECTED);
+	REQUIRE(string(prepared->RejectionReason()) == "table write version changed");
+	stale->Rollback();
+
+	auto fresh = update(1, large);
+	auto retry = fresh->PrepareCommit();
+	REQUIRE_THROWS_MATCHES(
+	    fresh->Commit(*retry), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("native write expansion exceeds headroom")));
+	fresh->Rollback();
+	REQUIRE(backend.native_resources->stats().write_headroom_in_use_bytes == 0);
+	auto current = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 2, VALUE_ONLY);
+	REQUIRE(current.data.GetValue(0, 0) == Value("base"));
+	REQUIRE(current.data.GetValue(0, 1) == Value("short"));
+}
+
+TEST_CASE("String Delta updates can miss and hit committed values with no free iterator slots",
+          "[rocks_delta_iterator_admission]") {
+	using namespace test_support;
+	DuckDB host(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*host.instance);
+	migration::NativeResourceOptions limits;
+	limits.max_iterators = 1;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+	StorageDomain domain(FileSystem::GetFileSystem(*host.instance), manager, TestCreatePath("delta-iterator-admission"),
+	                     1, StorageOptions {}, backend);
+	const auto table = SeedStringRows(domain, manager);
 
 	const string large(65536, 'x');
 	for (idx_t i = 0; i < 2; i++) {
