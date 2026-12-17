@@ -873,38 +873,49 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	struct SortCostProgress {
+		vector<ColumnBinding> bindings;
+		vector<idx_t> projections;
 		vector<LogicalType> types;
 		unique_ptr<ColumnBindingResolver> resolver;
 		vector<BoundOrderByNode> orders;
+		double key_bytes = 0;
+		double payload_bytes = 0;
+		bool variable_state = false;
+		bool ready = false;
 	};
 
 	void PrepareSortCost(const vector<BoundOrderByNode> &orders, const vector<PropertyColumn> &columns,
-	                     vector<ColumnBinding> &&bindings, vector<idx_t> projections, NativeCandidateWork &work,
-	                     CostInput &cost, optional_ptr<SortCostProgress> progress = nullptr) {
+	                     NativeCandidateWork &work, CostInput &cost, SortCostProgress &cursor) {
 		if (orders.empty()) {
 			cost.operation = CostOperation::PASS_THROUGH;
 			return;
 		}
-
-		SortCostProgress scratch;
-		auto &cursor = progress ? *progress : scratch;
-		while (cursor.types.size() < columns.size()) {
-			work.Step();
-			cursor.types.push_back(columns[cursor.types.size()].type);
+		if (!cursor.ready) {
+			while (cursor.types.size() < columns.size()) {
+				work.Step();
+				cursor.types.push_back(columns[cursor.types.size()].type);
+			}
+			if (!cursor.resolver) {
+				cursor.resolver = make_uniq<ColumnBindingResolver>(std::move(cursor.bindings), cursor.types);
+			}
+			while (cursor.orders.size() < orders.size()) {
+				work.Step();
+				cursor.orders.push_back(orders[cursor.orders.size()].Copy());
+				cursor.resolver->VisitExpression(&cursor.orders.back().expression);
+			}
+			duckdb::Sort sort(context, cursor.orders, cursor.types, std::move(cursor.projections));
+			cursor.key_bytes = double(sort.GetKeyLayout().GetRowWidth());
+			cursor.payload_bytes = double(sort.GetPayloadLayout().GetRowWidth());
+			cursor.variable_state = !sort.GetKeyLayout().AllConstant() || !sort.GetPayloadLayout().AllConstant();
+			work.budget.CheckInterrupt();
+			cursor.ready = true;
+			cursor.resolver.reset();
+			cursor.orders.clear();
+			cursor.types.clear();
 		}
-		if (!cursor.resolver) {
-			cursor.resolver = make_uniq<ColumnBindingResolver>(std::move(bindings), cursor.types);
-		}
-		while (cursor.orders.size() < orders.size()) {
-			work.Step();
-			cursor.orders.push_back(orders[cursor.orders.size()].Copy());
-			cursor.resolver->VisitExpression(&cursor.orders.back().expression);
-		}
-		duckdb::Sort sort(context, cursor.orders, cursor.types, std::move(projections));
-		cost.sort_key_bytes = double(sort.GetKeyLayout().GetRowWidth());
-		cost.sort_payload_bytes = double(sort.GetPayloadLayout().GetRowWidth());
-		cost.variable_state = !sort.GetKeyLayout().AllConstant() || !sort.GetPayloadLayout().AllConstant();
-		work.budget.CheckInterrupt();
+		cost.sort_key_bytes = cursor.key_bytes;
+		cost.sort_payload_bytes = cursor.payload_bytes;
+		cost.variable_state = cursor.variable_state;
 	}
 
 	double AggregateHashBytes(double rows) {
@@ -3762,15 +3773,21 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<Expression> expression;
 		vector<reference<const Expression>> pending;
 		NativeCandidateProgram program = vector<BoundOrderByNode>();
-		vector<ColumnBinding> bindings;
 		SortCostProgress cost;
 		RegistrationProgress registration;
 		optional<SearchCandidate> candidate;
 		idx_t estimated_rows = 0;
-		bool cost_ready = false;
+	};
+
+	struct OrderProgress {
+		OrderSpec order;
+		bool key_paid = false;
+		bool prefix_complete = false;
+		SortCostProgress cost;
 	};
 
 	struct CandidateLayout {
+		unique_ptr<OrderProgress> ordered;
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
@@ -4072,24 +4089,35 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		if (ordered) {
-			properties.order.scope = PropertyScope::GLOBAL;
+			if (!layout.ordered) {
+				layout.ordered = make_uniq<OrderProgress>();
+			}
+			auto &cursor = *layout.ordered;
+			cursor.order.scope = PropertyScope::GLOBAL;
 			const auto &orders = implementation == NativePhysicalImplementation::ORDER ? op.Cast<LogicalOrder>().orders
 			                                                                           : op.Cast<LogicalTopN>().orders;
-			for (auto &key : orders) {
-				work.Step();
+			while (!cursor.prefix_complete && cursor.order.keys.size() < orders.size()) {
+				auto &key = orders[cursor.order.keys.size()];
+				if (!cursor.key_paid) {
+					work.Step();
+					cursor.key_paid = true;
+				}
 				auto slot = InputSlot(input_slots, *key.expression, work);
+				cursor.key_paid = false;
 				optional_idx output;
 				if (slot.IsValid() && slot.GetIndex() < input_to_output.size()) {
 					output = input_to_output[child_slots->GetTarget(slot.GetIndex())];
 				}
 				if (!output.IsValid()) {
+					cursor.prefix_complete = true;
 					break;
 				}
 				const auto &type = key.expression->GetReturnType();
-				properties.order.keys.push_back(
+				cursor.order.keys.push_back(
 				    {output.GetIndex(), key.type, key.null_order,
 				     type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
 			}
+			properties.order = resume ? cursor.order : std::move(cursor.order);
 		}
 		auto partition_source = memo.GetPartitionedOrderSource(expression);
 		if (partition_source.IsValid()) {
@@ -4340,18 +4368,18 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::SORT;
 			auto &order = op.Cast<LogicalOrder>();
 			const auto &raw_bindings = snapshot.GetChildOutputBindings()[0];
-			vector<ColumnBinding> bindings(raw_bindings.size());
-			for (idx_t i = 0; i < bindings.size(); i++) {
-				work.Step();
-				bindings[i] = raw_bindings[i];
+			auto &cost = layout.ordered->cost;
+			if (!cost.ready && !cost.resolver) {
+				while (cost.bindings.size() < raw_bindings.size()) {
+					work.Step();
+					cost.bindings.push_back(raw_bindings[cost.bindings.size()]);
+				}
+				while (cost.projections.size() < order.projection_map.size()) {
+					work.Step();
+					cost.projections.push_back(order.projection_map[cost.projections.size()]);
+				}
 			}
-			vector<idx_t> projections;
-			for (auto index : order.projection_map) {
-				work.Step();
-				projections.push_back(index);
-			}
-			PrepareSortCost(order.orders, child_requests[0].columns, std::move(bindings), std::move(projections), work,
-			                result.cost);
+			PrepareSortCost(order.orders, child_requests[0].columns, work, result.cost, cost);
 			break;
 		}
 		case NativePhysicalImplementation::TOP_KEY_FILTER: {
@@ -4896,17 +4924,16 @@ struct NativePhysicalCandidateProvider::State {
 			cursor.estimated_rows = estimate.estimated_rows;
 		}
 		auto &result = *cursor.candidate;
-		if (!cursor.cost_ready) {
+		if (!cursor.cost.ready) {
 			if (!cursor.cost.resolver) {
-				while (cursor.bindings.size() < columns.size()) {
+				while (cursor.cost.bindings.size() < columns.size()) {
 					work.Step();
-					cursor.bindings.emplace_back(TableIndex(0), ProjectionIndex(cursor.bindings.size()));
+					cursor.cost.bindings.emplace_back(TableIndex(0), ProjectionIndex(cursor.cost.bindings.size()));
 				}
 			}
-			PrepareSortCost(std::get<vector<BoundOrderByNode>>(cursor.program), columns, std::move(cursor.bindings), {},
-			                work, result.cost, cursor.cost);
+			PrepareSortCost(std::get<vector<BoundOrderByNode>>(cursor.program), columns, work, result.cost,
+			                cursor.cost);
 			result.cost.topology = environment.topology;
-			cursor.cost_ready = true;
 		}
 		if (!result.native_parameters) {
 			BindNativeParameters(result, Register(result.expression, NativePhysicalImplementation::ORDER,

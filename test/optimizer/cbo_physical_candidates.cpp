@@ -326,6 +326,96 @@ GroupId FindCandidateJoin(const Memo &memo) {
 }
 } // namespace
 
+TEST_CASE("CBO native ORDER and TopN resume wide keys and projected sort costs",
+          "[cbo][cbo_native_physical][cbo_order_resume]") {
+	const bool topn = GENERATE(false, true);
+	const auto allowance = GENERATE(idx_t(16), idx_t(31), idx_t(100000));
+	CAPTURE(topn, allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	string sql = "SELECT 0";
+	for (idx_t i = 1; i < 64; i++) {
+		sql += ", " + to_string(i);
+	}
+	auto input = BindCandidateQuery(con, memo, sql);
+	auto bindings = memo.GetOriginalOutputBindings(input);
+	vector<BoundOrderByNode> keys;
+	OrderSpec expected;
+	expected.scope = PropertyScope::GLOBAL;
+	for (idx_t i = 0; i < 48; i++) {
+		auto direction = i % 2 ? OrderType::ASCENDING : OrderType::DESCENDING;
+		auto nulls = i % 3 ? OrderByNullType::NULLS_FIRST : OrderByNullType::NULLS_LAST;
+		keys.emplace_back(direction, nulls, make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[i]));
+		if (topn || i < 40) {
+			expected.keys.push_back({topn ? i : 62 - i, direction, nulls, ""});
+		}
+	}
+	unique_ptr<LogicalOperator> op;
+	if (topn) {
+		op = make_uniq<LogicalTopN>(std::move(keys), 17, 5);
+	} else {
+		auto order = make_uniq<LogicalOrder>(std::move(keys));
+		for (idx_t i = 64; i > 0; i--) {
+			if (i != 41) {
+				order->projection_map.emplace_back(i - 1);
+			}
+		}
+		op = std::move(order);
+	}
+	op->children.push_back(make_uniq<LogicalEmptyResult>(vector<LogicalType>(64, LogicalType::INTEGER), bindings));
+	op->ResolveOperatorTypes();
+	auto group =
+	    memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(op)).snapshot, {input}).group;
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	auto templates = provider.GetImplementationTemplates(memo.GetRepresentativeExpressionId(group), budget);
+	REQUIRE(templates.complete);
+	REQUIRE_FALSE(templates.expressions.empty());
+	auto &entry = templates.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+	OptimizationContextKey key;
+	key.group = group;
+	key.required.columns = provider.GetOutputColumns(group, budget);
+	auto prepare = [&]() {
+		return provider.PrepareCandidate(physical->expression, key.required, key.environment, budget);
+	};
+	SearchCandidateBatch batch;
+	idx_t stops = 0;
+	for (; stops < 256; stops++) {
+		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		batch = prepare();
+		if (batch.complete) {
+			break;
+		}
+		REQUIRE(slice.IsSearchStopped());
+		REQUIRE(batch.candidates.empty());
+	}
+	REQUIRE(batch.complete);
+	CHECK((stops > 0) == (allowance < 100000));
+	REQUIRE(batch.candidates.size() == 1);
+	auto &candidate = batch.candidates.front();
+	auto reference = prepare();
+	REQUIRE(reference.candidates.size() == 1);
+	auto &baseline = reference.candidates.front();
+	CHECK(candidate.derive(key.required, {}).order == expected);
+	CHECK(candidate.child_request(0, key, {}).required.columns == provider.GetOutputColumns(input, budget));
+	CHECK(candidate.cost.operation == (topn ? CostOperation::TOP_N : CostOperation::SORT));
+	if (topn) {
+		CHECK(candidate.cost.retained_rows == 22);
+	} else {
+		CHECK(candidate.cost.sort_key_bytes > 0);
+		CHECK(candidate.cost.sort_payload_bytes > 0);
+		CHECK(candidate.cost.sort_key_bytes == baseline.cost.sort_key_bytes);
+		CHECK(candidate.cost.sort_payload_bytes == baseline.cost.sort_payload_bytes);
+		CHECK(candidate.cost.variable_state == baseline.cost.variable_state);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and preparation",
           "[cbo][cbo_native_physical][cbo_sort_resume]") {
 	const auto allowance = GENERATE(idx_t(1), idx_t(13), idx_t(100000));
