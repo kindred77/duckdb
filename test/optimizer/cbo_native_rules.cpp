@@ -4655,7 +4655,7 @@ TEST_CASE("Common aggregate remaps each nested reference exactly once across che
 
 TEST_CASE("Common aggregate rewrites resume wide projections without replaying column replacements",
           "[cbo][cbo_native_rules][cbo_common_resume]") {
-	const idx_t slice = GENERATE(2, 3, 63, 64, 65);
+	const idx_t slice = GENERATE(1, 2, 3, 63, 64, 65);
 	CAPTURE(slice);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4693,8 +4693,8 @@ TEST_CASE("Common aggregate rewrites resume wide projections without replaying c
 	SearchBudget serial_budget(*con.context, 20000);
 	NativeRuleSearch serial(optimizer, serial_memo, serial_budget, registry, policy);
 	REQUIRE(serial.Explore(serial_root) == SchedulerResult::COMPLETED);
-	// A two-unit stage leaves one unit after dispatch. Keep the existing caps for longer stages.
-	const idx_t max_stages = slice == 2 ? serial_budget.GetConsumedWork() + 128 : (slice == 3 ? 63 * 128 / slice : 128);
+	// Bound the smallest slices by the serial work plus a fixed retry margin.
+	const idx_t max_stages = slice <= 2 ? serial_budget.GetConsumedWork() + 128 : (slice == 3 ? 63 * 128 / slice : 128);
 	CAPTURE(max_stages, serial_budget.GetConsumedWork(SearchWork::GENERATE));
 	while (status != SchedulerResult::COMPLETED && stages < max_stages) {
 		const auto before = budget.GetConsumedWork();
@@ -6138,7 +6138,7 @@ TEST_CASE("Aggregate pruning remaps a reversed HAVING layout across every checkp
 
 TEST_CASE("Unused aggregate pruning resumes through wide projections and HAVING",
           "[cbo][cbo_native_rules][cbo_unused_resume]") {
-	const idx_t slice = GENERATE(2, 3, 63, 64, 65);
+	const idx_t slice = GENERATE(1, 2, 3, 63, 64, 65);
 	const bool nested = GENERATE(false, true);
 	CAPTURE(slice, nested);
 	DuckDB db(nullptr);
@@ -6178,8 +6178,8 @@ TEST_CASE("Unused aggregate pruning resumes through wide projections and HAVING"
 	SearchBudget serial_budget(*con.context, 20000);
 	NativeRuleSearch serial(optimizer, serial_memo, serial_budget, registry, policy);
 	REQUIRE(serial.Explore(serial_root) == SchedulerResult::COMPLETED);
-	// Each retry pays one scheduler dispatch before it can use the remaining units.
-	const idx_t max_stages = slice <= 3 ? serial_budget.GetConsumedWork() / (slice - 1) + 128 : 128;
+	// Preserve the previous bounds for larger slices.
+	const idx_t max_stages = slice <= 3 ? serial_budget.GetConsumedWork() / (slice == 3 ? 2 : 1) + 128 : 128;
 	CAPTURE(max_stages, serial_budget.GetConsumedWork(SearchWork::GENERATE));
 	while (status != SchedulerResult::COMPLETED && stages < max_stages) {
 		const auto before = budget.GetConsumedWork();

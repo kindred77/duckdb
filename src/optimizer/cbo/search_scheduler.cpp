@@ -197,6 +197,7 @@ struct SearchScheduler::Task {
 	idx_t pending = 0;
 	bool complete = false;
 	bool queued = false;
+	bool resume_dispatch = false;
 	bool running = false;
 };
 
@@ -427,6 +428,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				continue;
 			}
 			if (task.complete || task.pending) {
+				task.resume_dispatch = false;
 				if (budget.DeadlineReached()) {
 					running = false;
 					return SchedulerResult::BUDGET_EXHAUSTED;
@@ -449,10 +451,17 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				task.queued = false;
 				continue;
 			}
-			if (!budget.TryConsumeWork(SearchWork::SCHEDULE)) {
+			// A stopped job still owns the front of the queue. Do not charge its dispatch twice.
+			if (task.resume_dispatch && budget.GetRemainingWork()) {
+				if (budget.DeadlineReached()) {
+					running = false;
+					return SchedulerResult::BUDGET_EXHAUSTED;
+				}
+			} else if (!budget.TryConsumeWork(SearchWork::SCHEDULE)) {
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}
+			task.resume_dispatch = false;
 			task.running = true;
 			RecordEvent(SearchEventType::STARTED, id);
 			TimePoint started;
@@ -479,6 +488,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 			}
 			// A budget stop interrupts the current turn. Only a voluntary yield moves it to the back.
 			if (budget.IsExhausted()) {
+				task.resume_dispatch = result == SearchJobResult::YIELD && !task.pending;
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}

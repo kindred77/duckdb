@@ -2557,7 +2557,7 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 
 TEST_CASE("CBO implementation resumes wide logical and physical child lists",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
-	const idx_t limit = GENERATE(2, 32, 10000);
+	const idx_t limit = GENERATE(1, 2, 32, 10000);
 	CAPTURE(limit);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2595,7 +2595,7 @@ TEST_CASE("CBO implementation resumes wide logical and physical child lists",
 			break;
 		}
 		REQUIRE(stage.IsSearchStopped());
-		REQUIRE(++stops < (limit == 2 ? 8192 : 256));
+		REQUIRE(++stops < (limit <= 2 ? 8192 : 256));
 	}
 	CHECK((stops > 0) == (limit < 10000));
 	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
@@ -2636,7 +2636,7 @@ GroupId InsertWideFilter(Memo &memo, idx_t width) {
 TEST_CASE("CBO implementation visits every group member across stage stops",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	const bool native = GENERATE(false, true);
-	const idx_t limit = GENERATE(2, 32, 10000);
+	const idx_t limit = GENERATE(1, 2, 32, 10000);
 	CAPTURE(native, limit);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2672,7 +2672,7 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 			break;
 		}
 		REQUIRE(stage.IsSearchStopped());
-		REQUIRE(++stops < (limit == 2 ? 8192 : 256));
+		REQUIRE(++stops < (limit <= 2 ? 8192 : 256));
 	}
 	CHECK((stops > 0) == (limit < 10000));
 	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
@@ -2880,6 +2880,101 @@ TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates
 		group = memo.GetChildGroups(expression).at(0);
 	}
 	CHECK(result.best->optimization_request == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO prices a late projection against its original tree through single-unit stages",
+          "[cbo][cbo_stage_sequence][cbo_dispatch_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto projection = [](idx_t table, unique_ptr<LogicalOperator> child) {
+		vector<unique_ptr<Expression>> values;
+		values.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(values));
+		plan->children.push_back(std::move(child));
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	auto run = [&](idx_t slice, bool pruning) {
+		CAPTURE(slice, pruning);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(projection(2, projection(1, make_uniq<LogicalDummyScan>(TableIndex(0)))));
+		auto original = memo.GetRepresentativeExpressionId(root);
+		NativeRuleRegistry registry;
+		NativeRuleDefinition rule;
+		rule.name = "late_constant_projection";
+		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+		auto dummy = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+		auto inner = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {dummy});
+		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {inner});
+		rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+			return true;
+		};
+		rule.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+			auto plan = projection(3, make_uniq<LogicalDummyScan>(TableIndex(0)));
+			emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
+			                   context.memo.GetChildGroups(binding.children[0].expression));
+		};
+		registry.RegisterRule(std::move(rule));
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		SearchEngine engine(memo, statistics, budget, provider, pruning, 10000, &rules, true);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto seed = engine.CreateIncumbent(root, required);
+		REQUIRE(seed);
+		REQUIRE(seed->expression == original);
+		SearchResult result;
+		for (idx_t attempt = 0; attempt < 1024; attempt++) {
+			auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, required, {{SearchStageId(0), nullopt, slice}});
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			REQUIRE(result.best->key.statistics == statistics.GetVersion());
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		CAPTURE(budget.GetConsumedWork(), budget.GetConsumedWork(SearchWork::SCHEDULE),
+		        budget.GetConsumedWork(SearchWork::MATCH), budget.GetConsumedWork(SearchWork::GENERATE),
+		        budget.GetConsumedWork(SearchWork::INSERT), budget.GetConsumedWork(SearchWork::CONTEXT),
+		        budget.GetConsumedWork(SearchWork::DEPENDENCY));
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+		REQUIRE(result.best->expression == rules.GetCandidateRecords().front().insertion.expression);
+		REQUIRE(result.best->cost.total < seed->cost.total);
+		REQUIRE(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
+		auto &context = engine.GetOptimizationContext(result.best->context);
+		REQUIRE(context.state == OptimizationContextState::OPTIMIZED);
+		if (!pruning) {
+			bool priced_original = false;
+			bool priced_late = false;
+			for (auto &cost : context.cost_contexts) {
+				if (cost->IsExecutable()) {
+					priced_original |= cost->expression == original;
+					priced_late |= cost->expression == result.best->expression;
+					CHECK(cost->cost.total >= result.best->cost.total);
+				}
+			}
+			CHECK(priced_original);
+			CHECK(priced_late);
+		}
+		return result.best->cost.total;
+	};
+	auto expected = run(10000, false);
+	for (bool pruning : {false, true}) {
+		for (idx_t slice : {1, 2, 7, 17}) {
+			CHECK(run(slice, pruning) == expected);
+		}
+	}
 	con.Rollback();
 }
 

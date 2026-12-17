@@ -537,6 +537,46 @@ TEST_CASE("CBO timed work scopes restore one shared counter and preserve rule-ow
 	CHECK(interrupted.GetConsumedWork() == 0);
 }
 
+TEST_CASE("CBO single-unit stops preserve the current dispatch until a voluntary yield",
+          "[cbo][cbo_scheduler][cbo_dispatch_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 6);
+	SearchScheduler scheduler(budget);
+	idx_t completed = 0;
+	idx_t calls = 0;
+	ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 0, 0, 0}, [&]() {
+		calls++;
+		while (completed < 4) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			completed++;
+			if (completed == 2) {
+				return false;
+			}
+		}
+		return true;
+	});
+	for (idx_t i = 0; i < 6; i++) {
+		auto before = budget.GetConsumedWork();
+		auto previous = calls;
+		{
+			SearchBudget::WorkScope empty(budget, 0, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+			CHECK(calls == previous);
+			CHECK(empty.IsSearchStopped());
+		}
+		SearchBudget::WorkScope slice(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto status = scheduler.ExecuteTasks();
+		CHECK(budget.GetConsumedWork() == before + 1);
+		CHECK(status == (i == 5 ? SchedulerResult::COMPLETED : SchedulerResult::BUDGET_EXHAUSTED));
+	}
+	CHECK(completed == 4);
+	CHECK(budget.GetConsumedWork(SearchWork::SCHEDULE) == 2);
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == 4);
+}
+
 TEST_CASE("CBO scheduler observes deadlines after a callback without repeating its effects",
           "[cbo][cbo_scheduler][cbo_callback_deadline]") {
 	const auto parents = GENERATE(idx_t(0), idx_t(128));

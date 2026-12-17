@@ -891,6 +891,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 					return false;
 				}
+				const auto generation_start = budget.GetConsumedWork();
 				idx_t deferred_work = 0;
 				NativeCandidateEmitter emit(budget, binding.expression,
 				                            saved && !rule.resumable_batch ? &deferred_work : nullptr,
@@ -919,6 +920,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 						progress.batch_candidates = trigger.candidates;
 					}
 					progress.resume_generation = std::move(emit.continuation);
+				} else if (!rule.resumable_batch && !progress.resume_generation && emit.candidates.empty() &&
+				           budget.GetConsumedWork() == generation_start) {
+					// The first work request stopped before the generator could emit anything. Keep its dispatch.
+					progress.resume_generation = std::ref(rule.generate);
 				}
 			}
 			trigger.completed = !budget.IsExhausted();
