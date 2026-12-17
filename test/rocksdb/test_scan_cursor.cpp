@@ -1511,6 +1511,34 @@ TEST_CASE("Original scan ranges partition logical pages over Base Delta and bitm
 		REQUIRE(collect(view, {0, 2, 1, 2}, previous) == vector<int64_t> {3, 4, 7, 8});
 	}
 	{
+		auto cursor = current->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {0, 1, 1, 2});
+		const auto prepared = cursor->PrepareFullPageTask();
+		REQUIRE(prepared.reserved);
+		REQUIRE(prepared.required_workspace_bytes > 0);
+		REQUIRE(cursor->PrepareFullPageTask().required_workspace_bytes == prepared.required_workspace_bytes);
+		auto third = cursor->Next();
+		auto fourth = cursor->Next();
+		REQUIRE(third);
+		REQUIRE(fourth);
+		REQUIRE_FALSE(cursor->Next());
+		REQUIRE(third->data.GetValue(0, 0).GetValue<int64_t>() == 3);
+		REQUIRE(fourth->data.GetValue(1, 0).GetValue<int64_t>() == 444);
+		REQUIRE(cursor->metrics()->pages_considered == 1);
+	}
+	{
+		auto filtered = plan;
+		filtered.allow_pruning = true;
+		filtered.predicates.push_back({1, PredicateOperator::GREATER, Value::BIGINT(2)});
+		auto cursor = current->OpenColumnScan(table, 1, filtered);
+		vector<int64_t> ids;
+		while (auto batch = cursor->Next()) {
+			ids.push_back(batch->data.GetValue(0, 0).GetValue<int64_t>());
+		}
+		REQUIRE(ids == vector<int64_t> {3, 4, 6, 7, 8});
+		REQUIRE(cursor->metrics()->pages_skipped == 1);
+		REQUIRE(cursor->metrics()->pages_considered == 4);
+	}
+	{
 		auto staged = plan;
 		staged.output_columns = {2};
 		staged.early_columns = {1};

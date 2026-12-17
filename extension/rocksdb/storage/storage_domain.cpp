@@ -1923,28 +1923,21 @@ struct ColumnScanCursor::State {
 		}
 		return found;
 	}
-	bool MayRead(uint32_t ordinal) {
+	bool MayRead(optional_ptr<const StoragePageEntry> page_entry) {
 		if (!allow_pruning || predicates.empty()) {
 			return true;
 		}
-		const bool whole_group = ordinal == synopsis::GROUP_PAGE;
-		const StoragePageEntry *page_entry = nullptr;
+		const bool whole_group = !page_entry;
+		const auto ordinal = whole_group ? synopsis::GROUP_PAGE : page_entry->page_ordinal;
 		if (whole_group) {
 			std::fill(page_probe_needed.begin(), page_probe_needed.end(), uint8_t(1));
 			for (auto &binding : predicates) {
 				binding.non_null_match = false;
 			}
-		} else {
-			const auto found =
-			    std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &entry) {
-				    return entry.column_id == 0 && entry.page_ordinal == ordinal;
-			    });
-			Require(found != group->pages.end(), "Synopsis scan page is missing");
-			page_entry = &*found;
 		}
 		bool counted = false;
 		const auto &schema = table_schema.get();
-		for (idx_t index = 0; index < predicate_columns.size(); ++index) {
+		for (idx_t index = 0; index < predicate_ordinals.size(); ++index) {
 			Check();
 			if (!whole_group && !page_probe_needed[index]) {
 				continue;
@@ -1959,28 +1952,26 @@ struct ColumnScanCursor::State {
 				}
 				counted = true;
 			}
-			const auto logical = predicate_columns[index];
-			const auto column = std::find_if(schema.definition.columns.begin(), schema.definition.columns.end(),
-			                                 [&](const StorageColumn &column) { return column.column_id == logical; });
-			const auto physical = uint32_t(column - schema.definition.columns.begin());
+			const auto physical = predicate_ordinals[index];
+			const auto &column = schema.definition.columns[physical];
 			auto summary =
-			    ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, *column, table, tablet,
+			    ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, column, table, tablet,
 			                 group->row_group_id, physical, ordinal,
 			                 whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics(), nullptr, true,
 			                 synopsis::DecodeScratchEnabled() ? &synopsis_values : nullptr, synopsis_bytes);
 			bool all_pages_candidates = whole_group && synopsis::GroupPageProofEnabled();
 			for (auto &binding : predicates) {
-				if (binding.column.column_id != logical) {
+				if (binding.column.column_id != column.column_id) {
 					continue;
 				}
-				if (!synopsis::MayMatch(*column, summary, binding.predicate)) {
+				if (!synopsis::MayMatch(column, summary, binding.predicate)) {
 					return false;
 				}
 				if (whole_group && synopsis::FilterProofEnabled()) {
-					binding.non_null_match = synopsis::AllNonNullValuesMatch(*column, summary, binding.predicate);
+					binding.non_null_match = synopsis::AllNonNullValuesMatch(column, summary, binding.predicate);
 				}
 				if (all_pages_candidates) {
-					all_pages_candidates = synopsis::EveryPageMayMatch(*column, summary, binding.predicate);
+					all_pages_candidates = synopsis::EveryPageMayMatch(column, summary, binding.predicate);
 				}
 			}
 			if (whole_group) {
@@ -2010,11 +2001,10 @@ struct ColumnScanCursor::State {
 				++m->groups_considered;
 			}
 			after_group = *id;
-			const auto start =
-			    std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &entry) {
-				    return entry.column_id == 0 && entry.page_ordinal == range.first_page_ordinal;
-			    });
-			first = start == group->pages.end() ? group->row_count : start->first_row_ordinal;
+			next_page = range.first_page_ordinal;
+			const auto start = migration::codec::FindGroupPage(*group, 0, next_page);
+			Require(start || next_page >= group->page_set_count, "Scan range has no original primary page");
+			first = start ? start->first_row_ordinal : group->row_count;
 			const auto limit = options.max_workspace_bytes;
 			const auto descriptor_bytes = Add(40, group->pages.size() * 20, limit);
 			Require(descriptor_bytes <= limit / 16 && group->row_count <= limit / 64, "Scan group exceeds workspace");
@@ -2023,7 +2013,7 @@ struct ColumnScanCursor::State {
 			if (first == group->row_count) {
 				continue;
 			}
-			if (!MayRead(synopsis::GROUP_PAGE)) {
+			if (!MayRead(nullptr)) {
 				if (auto *m = Metrics()) {
 					++m->groups_skipped;
 					m->rows_pruned += group->row_count;
@@ -2365,6 +2355,7 @@ struct ColumnScanCursor::State {
 			Check();
 			if (page && page->offset == page->batch.data.size()) {
 				first = page->first + page->count;
+				next_page = page->ordinal + 1;
 				late_page.reset();
 				page.reset();
 				page_ordinals_charge.reset();
@@ -2373,11 +2364,8 @@ struct ColumnScanCursor::State {
 				if (!Advance()) {
 					return std::nullopt;
 				}
-				const auto entry =
-				    std::find_if(group->pages.begin(), group->pages.end(), [&](const StoragePageEntry &p) {
-					    return p.column_id == 0 && p.first_row_ordinal == first;
-				    });
-				Require(entry != group->pages.end(), "Scan range has no original primary page");
+				const auto entry = migration::codec::FindGroupPage(*group, 0, next_page);
+				Require(entry && entry->first_row_ordinal == first, "Scan range has no original primary page");
 				if (entry->page_ordinal >= range.past_last_page_ordinal) {
 					first = group->row_count;
 					continue;
@@ -2387,12 +2375,13 @@ struct ColumnScanCursor::State {
 						++m->pages_considered;
 						m->candidate_rows += entry->row_count;
 					}
-					if (!MayRead(entry->page_ordinal)) {
+					if (!MayRead(entry)) {
 						if (auto *m = Metrics()) {
 							++m->pages_skipped;
 							m->rows_pruned += entry->row_count;
 						}
 						first += entry->row_count;
+						++next_page;
 						continue;
 					}
 					if (auto *m = Metrics()) {
@@ -2549,13 +2538,13 @@ struct ColumnScanCursor::State {
 	std::optional<idx_t> reserved_task_peak;
 	vector<uint32_t> output_columns, early_columns, projection, read_columns;
 	vector<PredicateBinding> predicates;
-	vector<uint32_t> predicate_columns;
+	vector<uint32_t> predicate_ordinals;
 	vector<uint8_t> page_probe_needed;
 	DataChunk synopsis_values;
 	std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> synopsis_bytes {};
 	bool allow_pruning = false;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
-	uint32_t last_page = 0;
+	uint32_t next_page = 0, last_page = 0;
 	ColumnScanRange range;
 	RowGroupId after_group = 0;
 	std::optional<StorageRowGroupInfo> group;
@@ -2650,11 +2639,8 @@ ColumnScanTaskPreparation ColumnScanCursor::PrepareFullPageTask() {
 			return {0, true};
 		}
 		Require(s.prepared_page && s.group, "Task preflight did not retain its page");
-		const auto &pages = s.group->pages;
-		const auto page = std::find_if(pages.begin(), pages.end(), [&](const StoragePageEntry &p) {
-			return p.column_id == 0 && p.first_row_ordinal == s.first;
-		});
-		Require(page != pages.end(), "Task page directory missing");
+		const auto page = migration::codec::FindGroupPage(*s.group, 0, s.next_page);
+		Require(page && page->first_row_ordinal == s.first, "Task page directory missing");
 		const auto table = s.snapshot.Table(s.table);
 		const auto &options = s.snapshot.state->core->domain->options;
 		const auto width = ReadMetadataBytesPerRow(options, table.definition, s.output_columns, s.include_targets);
@@ -2910,6 +2896,10 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 		}
 	}
 	s.early_columns = plan.early_columns;
+	s.allow_pruning = plan.allow_pruning;
+	if (s.allow_pruning && !plan.predicates.empty()) {
+		Require(s.control->tryGrow(16384, {}).isOk(), "Scan synopsis exceeds workspace");
+	}
 	s.predicates.reserve(plan.predicates.size());
 	for (const auto &predicate : plan.predicates) {
 		const auto column =
@@ -2919,16 +2909,9 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 			return binding.predicate.column_id == predicate.column_id;
 		});
 		s.predicates.push_back({*column, predicate, false, validate_source});
-	}
-	s.allow_pruning = plan.allow_pruning;
-	if (s.allow_pruning && !s.predicates.empty()) {
-		Require(s.control->tryGrow(16384, {}).isOk(), "Scan synopsis exceeds workspace");
-		for (const auto &binding : s.predicates) {
-			if (std::find(s.predicate_columns.begin(), s.predicate_columns.end(), binding.column.column_id) ==
-			    s.predicate_columns.end()) {
-				s.predicate_columns.push_back(binding.column.column_id);
-				s.page_probe_needed.push_back(1);
-			}
+		if (s.allow_pruning && validate_source) {
+			s.predicate_ordinals.push_back(uint32_t(column - schema.definition.columns.begin()));
+			s.page_probe_needed.push_back(1);
 		}
 	}
 	s.BuildReadProjection(s.output_columns);
