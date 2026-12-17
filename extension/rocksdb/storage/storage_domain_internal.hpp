@@ -1617,8 +1617,16 @@ struct MetadataChanges {
 		for (auto &entry : other.deltas) {
 			deltas.insert_or_assign(entry.first, std::move(entry.second));
 		}
-		for (auto &entry : other.primary) {
-			primary.insert_or_assign(entry.first, std::move(entry.second));
+		if (primary.empty()) {
+			primary.swap(other.primary);
+		} else {
+			while (!other.primary.empty()) {
+				auto result = primary.insert(other.primary.extract(other.primary.begin()));
+				if (!result.inserted) {
+					// The latest statement wins, including a private deletion.
+					result.position->second = std::move(result.node.mapped());
+				}
+			}
 		}
 		for (auto &entry : other.deleted) {
 			auto &target = deleted[entry.first];
