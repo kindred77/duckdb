@@ -420,11 +420,28 @@ void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefin
                        std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {},
                        optional_ptr<ScanReadMetrics> metrics = nullptr) {
 	ScanReadTimer coverage_time(metrics, &ScanReadMetrics::read_coverage_ns);
-	for (const auto &page : group.pages) {
+	if (!count) {
+		return;
+	}
+	// Validated directory entries are ordered by page set, with aligned column ranges.
+	auto cursor = group.pages.begin();
+	if (first && group.page_set_count > 1) {
+		cursor = std::lower_bound(cursor, group.pages.end(), first, [&](const StoragePageEntry &page, idx_t row) {
+			if (metrics) {
+				++metrics->base_coverage_pages_examined;
+			}
+			return uint64_t(page.first_row_ordinal) + page.row_count <= row;
+		});
+	}
+	for (; cursor != group.pages.end(); ++cursor) {
+		const auto &page = *cursor;
 		if (metrics) {
 			++metrics->base_coverage_pages_examined;
 		}
-		if (page.first_row_ordinal >= first + count || uint64_t(page.first_row_ordinal) + page.row_count <= first) {
+		if (page.first_row_ordinal >= first + count) {
+			break;
+		}
+		if (uint64_t(page.first_row_ordinal) + page.row_count <= first) {
 			continue;
 		}
 		const auto column = schema.columns[page.column_id].column_id;

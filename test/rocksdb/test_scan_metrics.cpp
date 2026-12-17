@@ -1091,7 +1091,16 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 	rocksdb::get_perf_context()->Reset();
 	REQUIRE(snapshot.Bases({table_id, 1, 1}).size() == 16);
 	CHECK(rocksdb::get_perf_context()->get_read_bytes == 0);
-	for (const auto range : {std::pair<idx_t, idx_t> {0, 1}, {3, 1}, {15, 1}, {31, 1}, {1, 4}, {0, 32}, {16, 0}}) {
+	for (const auto range : {std::pair<idx_t, idx_t> {0, 1},
+	                         {3, 1},
+	                         {15, 1},
+	                         {31, 1},
+	                         {1, 4},
+	                         {13, 4},
+	                         {0, 32},
+	                         {16, 0},
+	                         {15, 0},
+	                         {32, 0}}) {
 		const auto first = range.first, count = range.second;
 		StorageReadBatch output;
 		Reservation work(manager, options.max_metadata_bytes);
@@ -1111,9 +1120,26 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 		}
 		const auto entries = count ? (first + count - 1) / 2 - first / 2 + 1 : 0;
 		REQUIRE(metrics.base_manifest_entries_copied == entries);
+		if (count <= 4) {
+			REQUIRE(metrics.base_coverage_pages_examined < group.pages.size());
+		}
 	}
 	const RowGroupCoordinate coordinate {table_id, 1, 1};
 	auto &cached = snapshot.bases.at(coordinate);
+	{
+		auto middle = std::find_if(cached.begin(), cached.end(),
+		                           [](const BaseEntry &entry) { return entry.scope.first_row == 14; });
+		REQUIRE(middle != cached.end());
+		const auto columns = middle->columns;
+		middle->columns = {1};
+		StorageReadBatch output;
+		Reservation work(manager, options.max_metadata_bytes);
+		REQUIRE_THROWS_MATCHES(
+		    ReadData(snapshot, nullptr, table, 1, group, 13, 4, BOTH, false, output, work, false, std::nullopt, {},
+		             false, false, nullptr, nullptr),
+		    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("no matching Base column")));
+		middle->columns = columns;
+	}
 	const auto original = cached.front().scope;
 	// A wide source must retain far-edge superseders for its whole-directory validation.
 	cached.front().scope.row_count = group.row_count;
