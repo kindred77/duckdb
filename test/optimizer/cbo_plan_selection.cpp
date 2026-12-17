@@ -3069,28 +3069,32 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 	const idx_t consumers = shape == 0 ? 1 : 2;
 	const bool exhaustive = shape == 2;
 	const bool adaptive = GENERATE(false, true);
-	CAPTURE(consumers, exhaustive, adaptive);
+	const idx_t limit = GENERATE(idx_t(3), idx_t(STANDARD_VECTOR_SIZE + 1));
+	CAPTURE(consumers, exhaustive, adaptive, limit);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto control = CTELifecycleSource::Register(con);
 	string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) ";
-	if (consumers == 2) {
-		sql += "(SELECT i FROM q LIMIT 1) UNION ALL ";
+	const idx_t prefix = consumers == 2 ? (exhaustive ? limit : 1) : 0;
+	if (prefix) {
+		sql += "(SELECT i FROM q LIMIT " + to_string(prefix) + ") UNION ALL ";
 	}
-	sql += exhaustive ? "SELECT i FROM q" : "(SELECT i FROM q LIMIT 3)";
+	sql += exhaustive ? "SELECT i FROM q" : "(SELECT i FROM q LIMIT " + to_string(limit) + ")";
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	for (idx_t run = 0; run < 2; run++) {
 		auto result = plan.prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
-		const idx_t rows = exhaustive ? CTELifecycleSource::ROWS : 3;
-		REQUIRE(result->Collection().Count() == rows + consumers - 1);
+		const idx_t rows = exhaustive ? CTELifecycleSource::ROWS : limit;
+		REQUIRE(result->Collection().Count() == rows + prefix);
 		auto values = result->Collection().GetRows();
-		CHECK(values.GetValue(0, 0) == Value::BIGINT(0));
+		for (idx_t row = 0; row < prefix; row++) {
+			REQUIRE(values.GetValue(0, row) == Value::BIGINT(row));
+		}
 		for (idx_t row = 0; row < rows; row++) {
-			REQUIRE(values.GetValue(0, row + consumers - 1) == Value::BIGINT(row));
+			REQUIRE(values.GetValue(0, row + prefix) == Value::BIGINT(row));
 		}
 		REQUIRE(cte.working_table);
 		const bool streaming = adaptive && !exhaustive;
@@ -3104,7 +3108,19 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 			const auto summary = cte.exchange->GetConsumerSummary();
 			CHECK(summary.unresolved == 0);
 			CHECK(summary.materialized == (exhaustive ? 1 : 0));
-			CHECK(summary.ExchangeConsumerCount() == (exhaustive ? 1 : consumers));
+			CHECK(summary.buffered == (exhaustive ? 1 : consumers));
+			CHECK(summary.direct == 0);
+			// The exchange accounts for whole chunks read, even if LIMIT returns only a prefix.
+			const auto read_rows = ((limit + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE;
+			for (idx_t idx = 0; idx < consumers; idx++) {
+				const auto mode = cte.exchange->GetConsumerMode(idx);
+				const auto expected = idx == 0 && prefix && !exhaustive ? STANDARD_VECTOR_SIZE : read_rows;
+				const auto progress = cte.exchange->ScanProgress(idx, 0);
+				REQUIRE(progress.IsValid());
+				CHECK(progress.total == double(control->emitted.load()));
+				CHECK(progress.done ==
+				      (mode == PipelineBroadcastExchangeConsumerMode::BUFFERED ? double(expected) : 0));
+			}
 			CHECK(cte.GetExecutionMode() ==
 			      (streaming ? CTEExecutionMode::STREAMING_FANOUT : CTEExecutionMode::HYBRID_FANOUT));
 		} else {
