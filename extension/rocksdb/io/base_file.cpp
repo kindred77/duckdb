@@ -1294,33 +1294,48 @@ void BaseSegmentReader::ReadSelected(std::span<const uint32_t> rows, DataChunk &
 		FlatVector::SetSize(column, rows.size());
 	}
 	auto metrics = s.metrics;
+	const bool ordered = std::is_sorted(rows.begin(), rows.end());
+	vector<ColumnScatterPosition> run;
+	if (ordered) {
+		run.reserve(rows.size());
+	}
 	for (idx_t column = 0; column < s.columns.size(); ++column) {
 		const auto &pages = s.columns[column];
+		auto read_selected_page = [&](idx_t index, const vector<ColumnScatterPosition> &positions) {
+			DataChunk decoded;
+			s.ReadPage(pages[index], types[column], decoded, metrics, scan_metrics);
+			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
+			ScatterStorageColumn(decoded.data[0], positions, staging.data[column]);
+			if (scan_metrics) {
+				scan_metrics->base_page_cells_copied += positions.size();
+			}
+		};
 		std::map<idx_t, vector<ColumnScatterPosition>> selected;
-		{
-			ScanReadTimer plan_time(scan_metrics, &ScanReadMetrics::base_selection_plan_ns);
-			for (idx_t probe = 0; probe < rows.size();) {
+		for (idx_t probe = 0; probe < rows.size();) {
+			idx_t index;
+			{
+				ScanReadTimer plan_time(scan_metrics, &ScanReadMetrics::base_selection_plan_ns);
 				if (scan_metrics) {
 					++scan_metrics->base_selection_page_probes;
 				}
 				const auto page = FindBasePage(pages, rows[probe]);
 				Require(page != pages.end() && rows[probe] >= page->first_row, "Base selected row has no page");
-				auto &positions = selected[idx_t(page - pages.begin())];
+				index = idx_t(page - pages.begin());
+				auto &positions = ordered ? run : selected[index];
 				const auto page_end = page->first_row + page->row_count;
 				do {
 					positions.push_back({rows[probe] - page->first_row, probe});
 					++probe;
 				} while (probe < rows.size() && rows[probe] >= page->first_row && rows[probe] < page_end);
 			}
+			// Ordered probes cannot revisit a page, even when the same row occurs more than once.
+			if (ordered) {
+				read_selected_page(index, run);
+				run.clear();
+			}
 		}
 		for (const auto &entry : selected) {
-			DataChunk decoded;
-			s.ReadPage(pages[entry.first], types[column], decoded, metrics, scan_metrics);
-			ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);
-			ScatterStorageColumn(decoded.data[0], entry.second, staging.data[column]);
-			if (scan_metrics) {
-				scan_metrics->base_page_cells_copied += entry.second.size();
-			}
+			read_selected_page(entry.first, entry.second);
 		}
 	}
 	staging.SetChildCardinality(rows.size());
