@@ -2164,12 +2164,20 @@ struct ColumnScanCursor::State {
 					m->predicate_evaluations += remaining;
 				}
 			}
+			const bool null_test = !predicate.value || binding.non_null_match;
+			const bool select_null = !binding.non_null_match && predicate.operation == PredicateOperator::IS_NULL;
+			if (null_test && column.Validity().CannotHaveNull()) {
+				if (select_null) {
+					remaining = 0;
+					break;
+				}
+				continue;
+			}
 			auto input = Vector::Ref(column);
 			input.Slice(selected, remaining);
 			SelectionVector next(remaining);
-			if (predicate.value && !binding.non_null_match) {
-				Vector constant(column.GetType());
-				constant.Reference(*predicate.value, count_t(remaining));
+			if (!null_test) {
+				Vector constant(*predicate.value, count_t(remaining));
 				switch (predicate.operation) {
 				case PredicateOperator::EQUAL:
 					remaining = VectorOperations::Equals(input, constant, selected.IsSet() ? &selected : nullptr,
@@ -2196,13 +2204,12 @@ struct ColumnScanCursor::State {
 				}
 			} else {
 				Vector mask(LogicalType::BOOLEAN, remaining);
-				if (!binding.non_null_match && predicate.operation == PredicateOperator::IS_NULL) {
+				if (select_null) {
 					VectorOperations::IsNull(input, mask);
 				} else {
 					VectorOperations::IsNotNull(input, mask);
 				}
-				Vector yes(LogicalType::BOOLEAN);
-				yes.Reference(Value::BOOLEAN(true), count_t(remaining));
+				Vector yes(Value::BOOLEAN(true), count_t(remaining));
 				remaining = VectorOperations::Equals(mask, yes, selected.IsSet() ? &selected : nullptr, remaining,
 				                                     &next, nullptr);
 			}

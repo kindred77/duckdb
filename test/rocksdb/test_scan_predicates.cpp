@@ -1336,6 +1336,21 @@ TEST_CASE("Repeated predicate columns validate one immutable source batch once",
 	REQUIRE(output->data.GetValue(1, 2).GetValue<string>() == "z");
 	REQUIRE_FALSE(cursor->Next());
 	REQUIRE(cursor->metrics()->predicate_source_utf8_checks == 3);
+	// A null test on an all-valid column must preserve a preceding sparse selection.
+	plan.output_columns = {1};
+	plan.predicates = {{2, PredicateOperator::IS_NOT_NULL, std::nullopt},
+	                   {1, PredicateOperator::IS_NOT_NULL, std::nullopt},
+	                   {1, PredicateOperator::LESS, Value::BIGINT(4)}};
+	auto sparse = snapshot->OpenColumnScan(table, 1, plan);
+	auto matches = sparse->Next();
+	REQUIRE(matches);
+	REQUIRE(matches->data.size() == 2);
+	REQUIRE(matches->data.GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE(matches->data.GetValue(0, 1) == Value::BIGINT(3));
+	REQUIRE_FALSE(sparse->Next());
+	plan.predicates[1].operation = PredicateOperator::IS_NULL;
+	auto empty = snapshot->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(empty->Next());
 }
 
 TEST_CASE("Predicate identity representations compare native first-kernel cost", "[.][rocks_predicate_identity_cost]") {
