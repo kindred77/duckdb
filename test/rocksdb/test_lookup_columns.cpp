@@ -1146,6 +1146,32 @@ TEST_CASE("Column lookup preserves string primary probes and typed Delta values"
 	REQUIRE_THROWS(current->LookupColumns(table, 1, nulls));
 	REQUIRE_THROWS(current->LookupColumns(table, 1, wrong));
 	REQUIRE_THROWS(current->LookupColumns(table, 1, too_long));
+	// Preflight and encoding must visit the same dictionary entries.
+	Vector source(LogicalType::VARCHAR);
+	{
+		auto writer = FlatVector::Writer<string_t>(source, 4);
+		writer.WriteNull();
+		writer.WriteValue(string_t(embedded));
+		writer.WriteValue(string_t(invalid));
+		writer.WriteValue(string_t(long_key));
+	}
+	SelectionVector selection(3);
+	selection.set_index(0, 3);
+	selection.set_index(1, 1);
+	selection.set_index(2, 3);
+	Vector valid(source, selection, 3);
+	auto selected = current->LookupColumns(table, 1, valid);
+	REQUIRE(selected.positions == vector<idx_t>({0, 1, 2}));
+	REQUIRE(selected.batch.GetValue(0, 0).GetValue<string>() == long_key);
+	REQUIRE(selected.batch.GetValue(0, 1).GetValue<string>() == embedded);
+	REQUIRE(selected.batch.GetValue(0, 2).GetValue<string>() == long_key);
+	for (idx_t bad : {0, 2}) {
+		SelectionVector rejected(2);
+		rejected.set_index(0, 1);
+		rejected.set_index(1, bad);
+		Vector malformed(source, rejected, 2);
+		REQUIRE_THROWS(current->LookupColumns(table, 1, malformed));
+	}
 }
 
 TEST_CASE("Original UTF8 and NUL string bytes survive grouped lookup Base Delta rewrite and reopen",

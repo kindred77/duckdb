@@ -411,20 +411,20 @@ void EncodeValidatedPrimaryKeys(const Vector &input, CONSUMER &&consume,
 		consume(std::move(encoded));
 	}
 }
-template <class T>
-vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
-	PrimaryKeyBytes<T>(input, limit, limit);
+// Call after PrimaryKeyBytes validates the same input and before changing its selection.
+vector<string> CollectValidatedPrimaryKeys(const Vector &input, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
 	vector<string> result;
 	result.reserve(input.size());
-	EncodeValidatedPrimaryKeys<T>(input, [&](string &&key) { result.push_back(std::move(key)); }, metrics);
-	return result;
-}
-vector<string> PrimaryKeys(const Vector &input, idx_t limit, optional_ptr<StorageWriteMetrics> metrics = nullptr) {
+	auto append = [&](string &&key) {
+		result.push_back(std::move(key));
+	};
 	if (input.GetType() == LogicalType::BIGINT) {
-		return PrimaryKeys<int64_t>(input, limit, metrics);
+		EncodeValidatedPrimaryKeys<int64_t>(input, append, metrics);
+	} else {
+		D_ASSERT(input.GetType() == LogicalType::VARCHAR);
+		EncodeValidatedPrimaryKeys<string_t>(input, append, metrics);
 	}
-	Require(input.GetType() == LogicalType::VARCHAR, "Unsupported storage primary key type");
-	return PrimaryKeys<string_t>(input, limit, metrics);
+	return result;
 }
 
 using Order = std::tuple<uint64_t, uint32_t, uint32_t>;
@@ -1118,7 +1118,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	transaction.Charge(Add(Add(512, count * 256, limit), primary_bytes * 16, limit));
 	vector<string> keys;
 	if (primary_index < columns.size()) {
-		keys = PrimaryKeys(input.data[primary_index], limit, transaction.write_metrics);
+		keys = CollectValidatedPrimaryKeys(input.data[primary_index], transaction.write_metrics);
 	}
 	if (kind == MutationKind::INSERT) {
 		Require(primary_index < columns.size(), "INSERT omitted its primary key");
@@ -2389,7 +2389,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 	for (auto id : columns) {
 		types.push_back(Column(table, id).type);
 	}
-	auto keys = PrimaryKeys(input_keys, limit);
+	auto keys = CollectValidatedPrimaryKeys(input_keys);
 	vector<std::string_view> views;
 	views.reserve(keys.size());
 	for (const auto &key : keys) {
@@ -3513,19 +3513,17 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				DataChunk physical;
 				read_page(first, count, columns, physical);
 				transaction.Charge(Add(1024, count * 512ULL, transaction.Budget()));
-				auto keys = PrimaryKeys(physical.data[0], transaction.Budget());
-				vector<string> index_keys;
-				index_keys.reserve(keys.size());
-				for (const auto &key : keys) {
-					index_keys.push_back(
-					    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key));
+				PrimaryKeyBytes(physical.data[0], transaction.Budget(), transaction.Budget());
+				auto index_keys = CollectValidatedPrimaryKeys(physical.data[0]);
+				for (auto &key : index_keys) {
+					key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key);
 				}
 				const auto locations =
 				    LookupRowLocations(*domain.db, *domain.db->DefaultColumnFamily(), snapshot.Reads(), index_keys);
 				auto visible = deleted.SelectVisible(first, count);
 				Require(visible.ok(), "Invalid rewrite bitmap selection");
 				idx_t next_visible = 0;
-				for (idx_t row = 0; row < keys.size(); ++row) {
+				for (idx_t row = 0; row < index_keys.size(); ++row) {
 					bool points_here = false;
 					if (locations[row]) {
 						points_here = locations[row]->group_id == source && locations[row]->row_ordinal == first + row;
