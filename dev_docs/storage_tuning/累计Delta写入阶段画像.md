@@ -21,6 +21,28 @@ F:/db_test_data/storage_tuning_20261213/evidence/delete_phase_20261217a 下 phas
 
 上述目录 operators.py 读取 single_delta_reserve_{a1,b1,b2,a2} 的 column_128 普通 SQL 独立剖析样本。RocksDB UPDATE 算子 1.856–2.797 ms，原生 0.109–0.241 ms。TABLE_SCAN 分别为 1.272–1.586 和 0.041–0.047 ms。投影分别为 0.539–0.639 和 0.354–0.457 ms。剖析样本只用于排序，独立计量的写批准备未计入。优先追踪 UPDATE 内部的累计长字符串构建，再查条件扫描和行定位成本。
 
+## 单列 UPDATE 首次绑定及行定位
+
+2026-12-17 基于 6127a8a53a4，Windows Release。复用 wide_delta_stage_compare_smoke 的独立剖析、ScanReadMetrics 和 GetMetrics，对照普通 SQL 和 PREPARE。column_128 仅修改 v0，过滤条件为 id >= 1408 AND id < 1536。两次无探针普通 SQL 结果如下，单位微秒。各阶段可能嵌套，不直接相加。
+
+|指标|A1|恢复后 A2|
+|---|---:|---:|
+|原生 SEQ_SCAN|40.1|50.4|
+|ROCKS_SCAN|1357.1|1314.2|
+|Base 绑定|215.5|200.6|
+|Base 取数|249.5|243.6|
+|读取阶段行定位|33.7|33.0|
+|原生过滤|21.6|20.3|
+|行定位编码|14.1|12.1|
+
+两轮均为 full，投影 id，8 个 Base 页返回 8192 行，过滤后选中 128 行，仅编码 128 个 RowTarget。单行 changed_1 对照读取 1 页、返回 1 行，扫描仍需 924、912 微秒左右。优先分解游标准备、批次切换和结束阶段，核对算子计时边界。现有证据不支持把差距主要归于行定位编码，也不据此修改范围下推职责。
+
+首次绑定和后续绑定原计数合并，临时在 ReadData 加入计时，按测试体剖析窗口分组。四个 case 各两个 Rocks 路径逐次绑定时间之和均与算子 read_base_bind_ns 一致。column_128 普通 SQL 首次 186.9 / 合计 240.1，PREPARE 首次 166.1 / 合计 202.7。首次均读取 2296 字节元数据和 1 个列目录，后七次均为零。SnapshotCore::BaseLayout 已复用物理布局。
+
+第二个临时探针分解 BaseFileMetadata 和 BaseSegmentLayout。八个 Rocks 窗口各构建一次文件元数据。JoinPath 与 OpenFile 合计 110.8–119.8，GetFileSize 3.1–3.6，文件头、尾和根目录读取及校验 26.7–33.5，根目录解析及范围检查 3.7–4.0，随后投影布局构建至预算缩减 9.1–10.5。探针影响墙钟，不能与无探针剖析相减。未更改跨快照句柄、缓存、GC 或认证语义。
+
+证据根 F:/db_test_data/storage_tuning_20261213，evidence/update_scan_bind_20261217a 保存 meta.patch、驱动和核对脚本。用 Python UTF-8 模式运行 check.py 对应 runs/update_scan_bind_{a1,probe,a2}，meta.py 对应 update_scan_bind_meta。A1 使用 base_string_pin_restore，撤回探针后 update_scan_bind_restore 的源码清单哈希与 A1 一致，30 项定向测试零跳过，四轮宽表测试均通过，冻结镜像稳定，未触发内存停止线。
+
 ## 单条 Delta 尾部扩容
 
 30370e07691 的 PutDeltas 只为多条记录提前预留。单条大值写入后仍需追加快照和回执。复用同一 TryReserveDeltas 处理所有非空集合，无新增阈值。空集合不申请。原上限、逐条校验和失败回退保留。单记录估算相对原 ReserveRecord 最多增加 128 字节，按原临时预留公式多至 256 字节，两并发多至 512 字节。实际持有量由字符串容量决定。新增单记录原生字节对比和追加真实快照、回执后容量不变检查。17 项定向通过。
