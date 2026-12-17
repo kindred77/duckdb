@@ -2124,6 +2124,18 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 		REQUIRE(empty->RowCount() == 0);
 		info = RocksProfile(connection);
 		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == 0);
+		auto mixed = RunQuery(connection, "SELECT rowid,id FROM rocks.main.t WHERE id%4096<2049 ORDER BY id");
+		REQUIRE(mixed->RowCount() == 3953);
+		info = RocksProfile(connection);
+		REQUIRE(RocksCounter(info, "rocks_scan.native.row_targets_encoded") == mixed->RowCount());
+		REQUIRE(RocksCounter(info, "rocks_scan.native.filter_input_rows") == 6000);
+		for (idx_t row = 0; row < mixed->RowCount(); ++row) {
+			const auto id = row < 2049 ? row : row + 2047;
+			const auto target = DecodeRowTarget(StringValue::Get(mixed->Collection().GetValue(0, row)));
+			REQUIRE(mixed->Collection().GetValue(1, row).GetValue<int64_t>() == int64_t(id));
+			REQUIRE(target.identity.encoded_primary_key == EncodePrimaryKey(int64_t(id)));
+			REQUIRE(target.location.ordinal == id);
+		}
 		auto all = RunQuery(connection, "SELECT rowid FROM rocks.main.t");
 		REQUIRE(all->RowCount() == 6000);
 		info = RocksProfile(connection);

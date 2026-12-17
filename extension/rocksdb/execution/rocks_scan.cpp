@@ -2067,13 +2067,10 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 				scanned.data[index].Reference(Value::BOOLEAN(true), count_t(batch.data.size()));
 			} else if (column.column_id == COLUMN_IDENTIFIER_ROW_ID) {
 				if (state.defer_target_encoding) {
-					auto writer = FlatVector::Writer<string_t>(scanned.data[index], batch.data.size());
-					for (idx_t row = 0; row < batch.data.size(); ++row) {
-						writer.WriteValue(string_t("", 0));
-					}
-				} else {
-					EncodeTargets(context, state, batch, scanned.data[index], batch.data.size());
+					// No filter reads this column. Leave its lazy buffer untouched until a row survives.
+					continue;
 				}
+				EncodeTargets(context, state, batch, scanned.data[index], batch.data.size());
 			} else {
 				scanned.data[index].Reference(batch.data.data[column.storage_index]);
 			}
@@ -2091,7 +2088,14 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		if (state.defer_target_encoding) {
 			for (idx_t index = 0; index < state.projection.size(); ++index) {
 				if (state.projection[index].column_id == COLUMN_IDENTIFIER_ROW_ID) {
-					EncodeTargets(context, state, batch, scanned.data[index], remaining, &selection);
+					auto &targets = scanned.data[index];
+					if (remaining == scanned.size()) {
+						EncodeTargets(context, state, batch, targets, remaining);
+					} else {
+						FlatVector::ValidityMutable(targets).SetAllInvalid(scanned.size());
+						EncodeTargets(context, state, batch, targets, remaining, &selection);
+					}
+					batch.Pin(targets);
 				}
 			}
 		}

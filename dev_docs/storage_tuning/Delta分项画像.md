@@ -1,5 +1,28 @@
 # Delta供数分项画像
 
+## 普通扫描的 rowid 占位写入
+
+2026-12-17，Windows Release，43cebd1b59d。复用下节两种状态、两种变更与 CBO 开关，增加 id BETWEEN 2048 AND 2175、id<128、packed>=2 AND packed<3、packed=2、id>32639、id>=2048 AND id<2176 AND packed+spread<20，每轮 96 对原生影响行数及事务内四列全值校验。每条语句独立回滚。
+
+复查 ScanInternal、SelectNativeRows、EncodeTargetsInto 和 DuckDB 的 VectorCache、SetChildCardinality、ValidityMutable。只处理已确认过滤器不读 rowid 的普通延迟编码路径。保留向量槽位和批大小，过滤前不再逐行填空 BLOB。空选不分配该列数据和输出引用，全选按原序直接编码，部分命中先标全部无效、按原槽写入并置有效，随后沿原选择切片。输出继续 Pin 原批次。部分命中每列可能增加一张有效位图，2048 行的位数据为 256 B，随原向量释放。原主键、目标及工作区上限和 rowid 依赖回退不变。
+
+F:/db_test_data/storage_tuning_20261213/runs/locality_dml24 后缀 a / c / cr / acr 为 ABBA，每组 8 条语句累计，单位 ms。四轮算子序列、算子输出行数、实际编码量、读页及摘要计数一致。full_prepare 只含筛选前准备，TABLE_SCAN 包含后置编码和切片。
+
+| 条件 | 过滤输入 / 最终编码 | full_prepare | TABLE_SCAN |
+| --- | ---: | --- | --- |
+| id%1024=7 | 235928 / 228 | 2.27 / 0.57 / 0.58 / 2.35 | 56.57 / 54.07 / 54.38 / 60.65 |
+| id>=2048 AND id<2176 | 235928 / 924 | 2.22 / 0.55 / 0.57 / 2.41 | 50.44 / 47.81 / 48.01 / 54.88 |
+| spread<1 | 10648 / 10648 | 1.33 / 0.65 / 0.65 / 1.74 | 76.65 / 74.98 / 76.24 / 90.04 |
+| packed+spread<3，上层残余 | 0 / 235928 | 12.36 / 12.28 / 12.41 / 13.07 | 81.10 / 80.08 / 82.20 / 88.12 |
+
+最后一组过滤输入指扫描内原生过滤器，仍需在上层过滤前编码全部 rowid。末轮多组变慢，验收占位写入消除，不据此推断提交吞吐。另一个固定 8 字节临时缓冲替代 BIGINT 键字符串的候选 b / br 在残余组编码 11.88 / 11.12 ms，对照 a / abr 为 11.51 / 11.65 ms，未见稳定收益，已撤回。
+
+复算脚本在 evidence/pk_dense_check_20261217a 下 dml24compare.py、dml24lazy.py、dml24shape.py、range24.py。移除临时探针并同步至 b9f8691c35d 后 green 定向 79 项通过，0 跳过。检查混合命中与空选、rowid 依赖、长键、保留输出和 DML。
+
+### 双边范围对照
+
+初始 UPDATE 下，id>=2048 AND id<2176 与等价 BETWEEN 各命中 128 行，均解码 256 个 Base 页、摘要读取 0。相同命中量的 id<128 和 id>32639 各解码 2 页、摘要读取 66 次。非主键整数 packed>=2 AND packed<3 与 packed=2 均命中 1024 行，分别解码 256 和 8 页。密集更新及删除后两者均命中 818 行、解码 256 页，等值读取 130 次摘要但无法跳页。CBO 开关下读页及过滤计数一致。保留[范围过滤决策边界](范围过滤执行边界待确认.md)，未调整 BETWEEN、谓词职责或校验。
+
 ## 普通 SQL 扫描批量编码行目标
 
 2026-12-17，Windows Release，A 为 abe4e8d7c32。复用下节双 tablet 数据的初始及密集更新后删除两种状态。条件 packed<0、packed>998、spread<1、id%1024=7、packed+spread<3、id>=2048 AND id<2176。CBO 开关各执行 UPDATE packed=packed+100 和 DELETE，每轮 48 对。两侧各自开启事务，核对影响行数、事务内按 id 排序的四列全值，随后回滚。全值核验在 DML 画像之外。未测提交成本。
