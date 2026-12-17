@@ -332,7 +332,7 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 	                                     NativePhysicalImplementation::UNION_ALL);
 	const bool topn = implementation == NativePhysicalImplementation::TOP_N;
 	const bool partitioned = implementation == NativePhysicalImplementation::UNION_ALL;
-	const auto allowance = GENERATE(idx_t(16), idx_t(31), idx_t(100000));
+	const auto allowance = GENERATE(idx_t(1), idx_t(16), idx_t(31), idx_t(100000));
 	CAPTURE(topn, partitioned, allowance);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -402,8 +402,9 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 		return provider.PrepareCandidate(physical->expression, key.required, key.environment, budget);
 	};
 	SearchCandidateBatch batch;
+	const idx_t max_stops = allowance == 1 ? 4096 : 256;
 	idx_t stops = 0;
-	for (; stops < 256; stops++) {
+	for (; stops < max_stops; stops++) {
 		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		batch = prepare();
 		if (batch.complete) {
@@ -534,7 +535,7 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	const bool child_alias = shape == 3;
 	const bool parent_alias = shape == 4;
 	const bool repeated = shape == 1 || child_alias || parent_alias;
-	const auto allowance = GENERATE(idx_t(100000), idx_t(32), idx_t(16));
+	const auto allowance = GENERATE(idx_t(1), idx_t(100000), idx_t(32), idx_t(16));
 	CAPTURE(shape, allowance);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -601,9 +602,10 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	REQUIRE(invalid.complete);
 	REQUIRE(invalid.candidates.empty());
 	key.required.columns[2].type = LogicalType::INTEGER;
+	const idx_t max_stops = allowance == 1 ? 4096 : 256;
 	idx_t stops = 0;
 	SearchCandidateBatch result;
-	for (; stops < 256; stops++) {
+	for (; stops < max_stops; stops++) {
 		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		result = prepare();
 		if (result.complete) {
@@ -612,7 +614,7 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 		REQUIRE(slice.IsSearchStopped());
 		REQUIRE(result.candidates.empty());
 	}
-	REQUIRE(stops < 256);
+	REQUIRE(stops < max_stops);
 	CHECK((stops > 0) == (allowance < 100000));
 	REQUIRE(result.candidates.size() == 1);
 	auto &candidate = result.candidates.front();
@@ -661,10 +663,75 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	con.Rollback();
 }
 
+TEST_CASE("CBO native UNION ALL preparation charges each child cost once across stops",
+          "[cbo][cbo_native_physical][cbo_prepare_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const idx_t width = 48;
+	auto prepare = [&](idx_t allowance) {
+		Memo memo;
+		vector<unique_ptr<LogicalOperator>> inputs;
+		for (idx_t i = 0; i < width; i++) {
+			vector<unique_ptr<Expression>> columns;
+			columns.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(int32_t(i))));
+			auto project = make_uniq<LogicalProjection>(TableIndex(i + 1), std::move(columns));
+			project->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+			inputs.push_back(std::move(project));
+		}
+		auto plan = make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs),
+		                                           LogicalOperatorType::LOGICAL_UNION, true);
+		plan->ResolveOperatorTypes();
+		auto group = memo.InsertLogicalPlan(std::move(plan));
+		auto source = memo.GetRepresentativeExpressionId(group);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		auto templates = provider.GetImplementationTemplates(source, budget);
+		REQUIRE(templates.complete);
+		auto entry = std::find_if(templates.expressions.begin(), templates.expressions.end(), [](const auto &item) {
+			return item.physical.implementation ==
+			       EncodeNativePhysicalOperator(NativePhysicalImplementation::UNION_ALL);
+		});
+		REQUIRE(entry != templates.expressions.end());
+		auto physical = memo.InsertPhysicalExpression(std::move(entry->physical), std::move(entry->children));
+		REQUIRE(physical);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(group, budget);
+		auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		SearchCandidateBatch batch;
+		for (idx_t step = 0; step < 4096; step++) {
+			SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+			if (batch.complete) {
+				break;
+			}
+			REQUIRE(slice.IsSearchStopped());
+			REQUIRE(batch.candidates.empty());
+		}
+		REQUIRE(batch.complete);
+		REQUIRE(batch.candidates.size() == 1);
+		auto &candidate = batch.candidates.front();
+		REQUIRE(candidate.cost.inputs.size() == width);
+		CHECK(candidate.cost.operation == CostOperation::UNION_ALL);
+		CHECK(candidate.children == memo.GetChildGroups(source));
+		for (auto &input : candidate.cost.inputs) {
+			CHECK(input.local_rows == 1);
+		}
+		return budget.GetConsumedWork(SearchWork::GENERATE) - before;
+	};
+	const auto serial = prepare(10000);
+	REQUIRE(serial >= width);
+	CHECK(prepare(1) == serial);
+	CHECK(prepare(17) == serial);
+	con.Rollback();
+}
+
 TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
           "[cbo][cbo_native_physical][cbo_prepare_resume]") {
 	const auto warm_scalar = GENERATE(false, true);
-	CAPTURE(warm_scalar);
+	const auto allowance = GENERATE(idx_t(1), idx_t(32));
+	CAPTURE(warm_scalar, allowance);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide_predicate(k INTEGER, v INTEGER)"));
@@ -693,10 +760,11 @@ TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
 	if (warm_scalar) {
 		snapshot.GetScalarProperties([]() {});
 	}
+	const idx_t max_stops = allowance == 1 ? 4096 : 128;
 	idx_t stops = 0;
 	SearchCandidateBatch result;
-	for (; stops < 128; stops++) {
-		SearchBudget::WorkScope slice(budget, 32, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	for (; stops < max_stops; stops++) {
+		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		result = provider.PrepareCandidate(physical->expression, required, {}, budget);
 		if (result.complete) {
 			break;
@@ -704,7 +772,7 @@ TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
 		REQUIRE(slice.IsSearchStopped());
 		REQUIRE(result.candidates.empty());
 	}
-	REQUIRE(stops < 128);
+	REQUIRE(stops < max_stops);
 	CHECK(stops > 1);
 	REQUIRE(result.candidates.size() == 1);
 	auto &candidate = result.candidates.front();

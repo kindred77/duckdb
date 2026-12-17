@@ -3472,7 +3472,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
-	                      ProjectionCostInputs projection) {
+	                      ProjectionCostInputs &&projection) {
 		work.Step();
 		candidate.derive_plan_statistics = true;
 		const auto version = GetMemoVersion();
@@ -3790,7 +3790,22 @@ struct NativePhysicalCandidateProvider::State {
 		SortCostProgress cost;
 	};
 
+	struct CandidateCompletion {
+		SearchCandidate candidate;
+		NativeCandidateProgram program;
+		ProjectionCostInputs projection;
+		RegistrationProgress registration;
+		idx_t estimated_rows;
+		idx_t expression_count;
+		bool materialize_cte;
+		bool cost_ready = false;
+	};
+
 	struct CandidateLayout {
+		bool started = false;
+		vector<CostRelation> cost_inputs;
+		shared_ptr<const NativeStatisticsSnapshot> representative_input;
+		unique_ptr<CandidateCompletion> completion;
 		unique_ptr<OrderProgress> ordered;
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
@@ -3827,7 +3842,17 @@ struct NativePhysicalCandidateProvider::State {
 	                                const RequiredProperties &required, const SearchEnvironment &environment,
 	                                NativeCandidateWork &work, optional<bool> implementation_variant = nullopt,
 	                                optional_ptr<CandidateLayout> resume = nullptr) {
-		work.Step();
+		if (resume && resume->completion) {
+			return CompleteCandidate(*resume->completion, implementation, required, environment, work, resume->walk);
+		}
+		if (!resume || !resume->started) {
+			work.Step();
+			if (resume) {
+				resume->started = true;
+			}
+		} else {
+			work.budget.CheckInterrupt();
+		}
 		const auto version = GetMemoVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &op = snapshot.GetOperator();
@@ -4238,20 +4263,26 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.output = EstimateRelation(estimate);
 		const auto rows = result.cost.output.global_rows;
 		result.cost.topology = environment.topology;
-		shared_ptr<const NativeStatisticsSnapshot> representative_input;
-		for (auto child : children) {
+		auto &cost_inputs = resume ? layout.cost_inputs : result.cost.inputs;
+		while (cost_inputs.size() < children.size()) {
+			auto child = children[cost_inputs.size()];
 			work.Step();
 			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 			    (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty())) {
-				representative_input = statistics.GetGroupStatisticsSnapshot(child);
-				const auto child_rows = double(representative_input->estimated_rows);
-				result.cost.inputs.push_back({child_rows, child_rows, representative_input->width_bytes,
-				                              !representative_input->rows.IsValid(),
-				                              representative_input->has_variable_width});
+				layout.representative_input = statistics.GetGroupStatisticsSnapshot(child);
+				const auto child_rows = double(layout.representative_input->estimated_rows);
+				cost_inputs.push_back({child_rows, child_rows, layout.representative_input->width_bytes,
+				                       !layout.representative_input->rows.IsValid(),
+				                       layout.representative_input->has_variable_width});
 			} else {
-				result.cost.inputs.push_back(RepresentativeRelation(child));
+				cost_inputs.push_back(RepresentativeRelation(child));
 			}
 		}
+
+		if (resume) {
+			result.cost.inputs = cost_inputs;
+		}
+		auto representative_input = resume ? layout.representative_input : std::move(layout.representative_input);
 		result.cost.extra_cpu_work =
 		    MinValue(std::numeric_limits<double>::max(),
 		             double(expression_count) * (result.cost.inputs.empty() ? result.cost.output.local_rows
@@ -4451,57 +4482,53 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program), scan_program,
 		                                        table_in_out_program);
-		BindNativeParameters(result, Register(expression, implementation, {}, estimate.estimated_rows, work,
-		                                      std::move(program), materialize_cte));
-		if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE ||
-		    implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN ||
-		    implementation == NativePhysicalImplementation::TABLE_SCAN ||
-		    implementation == NativePhysicalImplementation::STAGED_TABLE_SCAN ||
-		    implementation == NativePhysicalImplementation::LOOKUP_TABLE_SCAN ||
-		    implementation == NativePhysicalImplementation::TABLE_IN_OUT ||
-		    implementation == NativePhysicalImplementation::EXPRESSION_SCAN ||
-		    implementation == NativePhysicalImplementation::DUMMY_SCAN ||
-		    implementation == NativePhysicalImplementation::EMPTY_RESULT ||
-		    implementation == NativePhysicalImplementation::FILTER ||
-		    implementation == NativePhysicalImplementation::STAGED_FILTER ||
-		    implementation == NativePhysicalImplementation::PROJECTION ||
-		    implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
-		    implementation == NativePhysicalImplementation::HASH_JOIN ||
-		    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN ||
-		    implementation == NativePhysicalImplementation::ORDER ||
-		    implementation == NativePhysicalImplementation::STREAMING_LIMIT ||
-		    implementation == NativePhysicalImplementation::TOP_N ||
-		    implementation == NativePhysicalImplementation::UNNEST ||
-		    implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
-		    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
-		    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
-		    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE ||
-		    implementation == NativePhysicalImplementation::UNION_ALL ||
-		    implementation == NativePhysicalImplementation::UNION_DISTINCT ||
-		    implementation == NativePhysicalImplementation::EXCEPT_ALL ||
-		    implementation == NativePhysicalImplementation::EXCEPT_DISTINCT ||
-		    implementation == NativePhysicalImplementation::INTERSECT_ALL ||
-		    implementation == NativePhysicalImplementation::INTERSECT_DISTINCT ||
-		    implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
-			auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
-			                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
-			                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
-			                 : double(expression_count);
-			FinalizePlanCost(result, implementation, units, environment, work, std::move(projection));
+		CandidateCompletion completion {std::move(result),       std::move(program), std::move(projection), {},
+		                                estimate.estimated_rows, expression_count,   materialize_cte};
+		try {
+			return CompleteCandidate(completion, implementation, required, environment, work, layout.walk);
+		} catch (const NativeCandidateBudgetExhausted &) {
+			if (resume) {
+				layout.completion = make_uniq<CandidateCompletion>(std::move(completion));
+			}
+			throw;
 		}
-		if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
-			FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
+	}
+
+	SearchCandidate CompleteCandidate(CandidateCompletion &cursor, NativePhysicalImplementation implementation,
+	                                  const RequiredProperties &required, const SearchEnvironment &environment,
+	                                  NativeCandidateWork &work, Memo::SlotMappingProgress &walk) {
+		auto &result = cursor.candidate;
+		const auto expression = result.expression;
+		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+		if (!result.native_parameters) {
+			BindNativeParameters(result,
+			                     Register(expression, implementation, {}, cursor.estimated_rows, work,
+			                              std::move(cursor.program), cursor.materialize_cte, cursor.registration));
 		}
-		if (staged_filter) {
-			FinalizeStagedFilter(result, expression);
+		if (!cursor.cost_ready) {
+			// Build has already validated the cost operation. Dedicated builders return before this path.
+			if (!result.finalize) {
+				auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
+				                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
+				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
+				                 : double(cursor.expression_count);
+				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection));
+			}
+			if (implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
+				FinalizeTopKeyStateCapacity(result, op.Cast<LogicalTopKeyFilter>(), work);
+			}
+			if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
+				FinalizeStagedFilter(result, expression);
+			}
+			cursor.cost_ready = true;
 		}
 		// All earlier mappings are complete. Reuse the walk for the reverse statistics coordinates.
-		PrepareStatisticsRequests(result, work, layout.walk);
+		PrepareStatisticsRequests(result, work, walk);
 		result.complete_for_template =
 		    !HasNativeSourceRequest(required) && (implementation == NativePhysicalImplementation::PROJECTION ||
 		                                          implementation == NativePhysicalImplementation::FILTER);
 		result.executable = true;
-		return result;
+		return std::move(result);
 	}
 
 	enum class SourceRequestRouting : uint8_t {
