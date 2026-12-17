@@ -16,6 +16,20 @@ struct TrialPolicy {
 	uint64_t budget_ns;
 	double noise_ns_per_row;
 	bool initial_eager;
+	// Zero probes keeps the one-shot policy.
+	idx_t max_probes = 0;
+	idx_t max_rechecks = 0;
+	idx_t residence_blocks = 0;
+};
+
+struct TrialHistory {
+	static constexpr idx_t MAX_RECHECKS = 8;
+	bool initial_eager = false;
+	idx_t probes = 0;
+	idx_t rechecks = 0;
+	idx_t switches = 0;
+	idx_t timed_blocks = 0;
+	std::array<idx_t, MAX_RECHECKS> switch_blocks {};
 };
 
 //! Owned by one local execution state. The caller supplies its share of the
@@ -27,6 +41,9 @@ public:
 	void Reset(idx_t estimated_blocks);
 	void Skip();
 	void Finish();
+	const TrialHistory &History() const {
+		return history;
+	}
 	TrialDecision Decision() const {
 		return decision;
 	}
@@ -48,7 +65,23 @@ public:
 	template <class Kernel, class Now>
 	idx_t Run(idx_t rows, Kernel &&kernel, Now &&now) {
 		if (decision != TrialDecision::SAMPLING) {
-			return kernel(eager);
+			if (!policy.max_probes || finished) {
+				return kernel(eager);
+			}
+			if (rows != policy.rows_per_block) {
+				Skip();
+				return kernel(eager);
+			}
+			++observed;
+			if (!ShouldProbe()) {
+				return kernel(eager);
+			}
+			const bool challenger = IsChallenger();
+			auto start = now();
+			auto result = kernel(challenger ? !eager : eager);
+			auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now() - start).count();
+			Observe(ns > 0 ? static_cast<uint64_t>(ns) : 0);
+			return result;
 		}
 		if (rows != policy.rows_per_block) {
 			Skip();
@@ -71,9 +104,21 @@ public:
 	}
 
 private:
+	bool IsChallenger() const {
+		return probe_step == 1 || probe_step == 2 || probe_step == 5;
+	}
+	bool ShouldProbe();
+	void Observe(uint64_t nanos);
+	bool Charge(uint64_t nanos);
 	void CheckWindow();
 	void Record(bool arm, uint64_t nanos);
 	TrialPolicy policy;
+	TrialHistory history;
+	idx_t estimated = 0;
+	idx_t resident = 0;
+	idx_t probe_step = 0;
+	bool finished = false;
+	std::array<double, 3> advantages {};
 	TrialDecision decision;
 	bool eager;
 	idx_t observed = 0;

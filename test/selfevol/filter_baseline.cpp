@@ -35,7 +35,8 @@ enum class Mode {
 	BORROW_EAGER,
 	LLVM_SHORT,
 	LLVM_EAGER,
-	ADAPTIVE
+	ADAPTIVE,
+	CONTINUOUS
 };
 
 int Pattern(const Row &row) {
@@ -86,6 +87,7 @@ struct Fixture {
 	unique_ptr<selfevol::CompiledFilter> compiled;
 	selfevol::TrialPolicy policy {STANDARD_VECTOR_SIZE, 4, 18, 1000000, 0, true};
 	selfevol::KernelTrial trial {policy, 128};
+	selfevol::KernelTrial continuous_trial {{STANDARD_VECTOR_SIZE, 4, 18, 1000000, 0, true, 8, 3, 12}, 128};
 #endif
 	unique_ptr<Expression> predicate;
 	ExpressionExecutor executor;
@@ -108,8 +110,8 @@ struct Fixture {
 			return executor.SelectExpression(chunk, sel);
 		}
 #ifdef SELFEVOL_TEST_LLVM
-		if (mode == Mode::ADAPTIVE) {
-			auto result = compiled->TrySelect(chunk, sel, trial);
+		if (mode == Mode::ADAPTIVE || mode == Mode::CONTINUOUS) {
+			auto result = compiled->TrySelect(chunk, sel, mode == Mode::CONTINUOUS ? continuous_trial : trial);
 			if (!result) {
 				return executor.SelectExpression(chunk, sel);
 			}
@@ -361,10 +363,87 @@ void CheckTrials() {
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("trial policy")));
 }
 
+void CheckContinuous() {
+	using namespace selfevol;
+	TrialPolicy policy {100, 4, 18, 1000000, 0.5, true, 8, 3, 12};
+	KernelTrial trial(policy, 128);
+	int64_t ns = 0;
+	idx_t calls = 0;
+	auto now = [&] {
+		return std::chrono::nanoseconds(ns);
+	};
+	auto block = [&](bool prefer_eager) {
+		trial.Run(
+		    100,
+		    [&](bool arm) {
+			    ++calls;
+			    ns += arm == prefer_eager ? 100 : 300;
+			    return idx_t(1);
+		    },
+		    now);
+	};
+	for (idx_t i = 0; i < 128; i++) {
+		block(i < 42 || i >= 85);
+	}
+	trial.Finish();
+	REQUIRE(calls == 128);
+	REQUIRE(trial.History().initial_eager);
+	REQUIRE(trial.History().switches == 2);
+	REQUIRE(trial.History().switch_blocks[0] == 56);
+	REQUIRE(trial.History().switch_blocks[1] == 102);
+	REQUIRE(trial.Eager());
+	REQUIRE(trial.History().timed_blocks <= 8 + 2 * 8 + 4 * 3);
+	trial.Reset(128);
+	for (idx_t i = 0; i < 128; i++) {
+		block(i != 22 && i != 23);
+	}
+	REQUIRE(trial.History().switches == 0);
+	REQUIRE(trial.History().rechecks == 1);
+	// One confirmation leaves too few blocks for an eighth probe.
+	REQUIRE(trial.History().probes == 7);
+	trial.Reset(128);
+	for (idx_t i = 0; i < 23; i++) {
+		block(i < 10);
+	}
+	trial.Skip();
+	for (idx_t i = 0; i < 12; i++) {
+		block(false);
+	}
+	REQUIRE(trial.History().rechecks == 0);
+	REQUIRE(trial.History().probes == 1);
+	trial.Finish();
+	REQUIRE(trial.Eager());
+	trial.Reset(26);
+	for (idx_t i = 0; i < 26; i++) {
+		block(i < 10);
+	}
+	REQUIRE(trial.History().probes == 0);
+	trial.Reset(128);
+	for (idx_t i = 0; i < 128; i++) {
+		block((i / 18) % 2 == 0);
+	}
+	REQUIRE(trial.History().rechecks == 3);
+	REQUIRE(trial.History().switches == 3);
+	policy.budget_ns = 1700;
+	KernelTrial limited(policy, 128);
+	for (idx_t i = 0; i < 128; i++) {
+		limited.Run(
+		    100,
+		    [&](bool arm) {
+			    ns += arm ? 100 : 300;
+			    return idx_t(0);
+		    },
+		    now);
+	}
+	REQUIRE(limited.Decision() == TrialDecision::TIME_LIMIT);
+	REQUIRE(limited.History().timed_blocks == 9);
+	REQUIRE(limited.History().switches == 0);
+}
+
 void Measure(ClientContext &context, const string &order, idx_t domain) {
 	Fixture fixture(context);
 #ifdef SELFEVOL_TEST_LLVM
-	constexpr int arms = 10;
+	constexpr int arms = 11;
 #else
 	constexpr int arms = 7;
 #endif
@@ -380,7 +459,8 @@ void Measure(ClientContext &context, const string &order, idx_t domain) {
 			row[4] %= static_cast<int32_t>(domain);
 			row[5] %= static_cast<int32_t>(domain);
 		}
-		if (order == "grouped" || (order == "drift" && block >= 64) || (order == "late_random" && block < 64)) {
+		if ((order == "roundtrip" && block >= 42 && block < 85) || order == "grouped" ||
+		    (order == "drift" && block >= 64) || (order == "late_random" && block < 64)) {
 			std::stable_sort(rows.begin(), rows.end(),
 			                 [](const Row &x, const Row &y) { return Pattern(x) < Pattern(y); });
 		} else if (order == "reverse") {
@@ -435,15 +515,25 @@ void Measure(ClientContext &context, const string &order, idx_t domain) {
 	std::printf("FILTER_NOISE,%s,%llu,%.5f\n", order.c_str(), static_cast<unsigned long long>(domain),
 	            fixture.policy.noise_ns_per_row);
 #endif
-	const char *names[] = {"native",       "short",        "eager",      "copy_short", "copy_eager",
-	                       "borrow_short", "borrow_eager", "llvm_short", "llvm_eager", "adaptive"};
+	const char *names[] = {"native",       "short",      "eager",      "copy_short", "copy_eager", "borrow_short",
+	                       "borrow_eager", "llvm_short", "llvm_eager", "adaptive",   "continuous"};
 	// Warm up, then reverse each pass to balance run order.
 	for (int pass = 0; pass <= 8; pass++) {
 		for (int j = 0; j < arms; j++) {
 			int arm = pass % 2 ? j : arms - 1 - j;
 			idx_t hits = 0;
 #ifdef SELFEVOL_TEST_LLVM
+			const bool continuous = static_cast<Mode>(arm) == Mode::CONTINUOUS;
+			const bool adaptive = static_cast<Mode>(arm) == Mode::ADAPTIVE || continuous;
+			auto &active_trial = continuous ? fixture.continuous_trial : fixture.trial;
+			auto policy = fixture.policy;
+			if (continuous) {
+				policy.max_probes = 8;
+				policy.max_rechecks = 3;
+				policy.residence_blocks = 12;
+			}
 			struct Trace {
+				selfevol::TrialHistory history;
 				int decision;
 				bool eager;
 				idx_t samples;
@@ -455,26 +545,43 @@ void Measure(ClientContext &context, const string &order, idx_t domain) {
 			auto start = Clock::now();
 			for (int repeat = 0; repeat < 8; repeat++) {
 #ifdef SELFEVOL_TEST_LLVM
-				if (static_cast<Mode>(arm) == Mode::ADAPTIVE) {
-					fixture.trial = selfevol::KernelTrial(fixture.policy, chunks.size() - 1);
+				if (adaptive) {
+					active_trial = selfevol::KernelTrial(policy, chunks.size() - 1);
 				}
 #endif
 				for (auto &chunk : chunks) {
 					hits += fixture.Execute(*chunk, static_cast<Mode>(arm));
 				}
 #ifdef SELFEVOL_TEST_LLVM
-				if (static_cast<Mode>(arm) == Mode::ADAPTIVE) {
-					fixture.trial.Finish();
-					auto &t = fixture.trial;
-					traces[repeat] = {int(t.Decision()), t.Eager(), t.Samples(), t.TimedNanos(), t.MedianDifference()};
+				if (adaptive) {
+					active_trial.Finish();
+					auto &t = active_trial;
+					traces[repeat] = {t.History(), int(t.Decision()), t.Eager(),
+					                  t.Samples(), t.TimedNanos(),    t.MedianDifference()};
 				}
 #endif
 			}
 			auto elapsed = std::chrono::duration<double, std::nano>(Clock::now() - start).count();
 			REQUIRE(hits == 8 * total);
 #ifdef SELFEVOL_TEST_LLVM
-			if (pass && static_cast<Mode>(arm) == Mode::ADAPTIVE) {
+			if (pass && adaptive) {
 				for (auto &t : traces) {
+					if (continuous) {
+						auto &h = t.history;
+						REQUIRE(h.switches <= policy.max_rechecks);
+						REQUIRE(h.timed_blocks <= 2 * policy.pairs + 2 * policy.max_probes + 4 * policy.max_rechecks);
+						std::printf(
+						    "FILTER_CONTINUOUS,%s,%llu,%d,%d,%d,%d,%llu,%llu,%llu,%"
+						    "llu,%llu,%llu,%llu,%llu\n",
+						    order.c_str(), static_cast<unsigned long long>(domain), pass, t.decision,
+						    int(h.initial_eager), int(t.eager), static_cast<unsigned long long>(h.probes),
+						    static_cast<unsigned long long>(h.rechecks), static_cast<unsigned long long>(h.switches),
+						    static_cast<unsigned long long>(h.switch_blocks[0]),
+						    static_cast<unsigned long long>(h.switch_blocks[1]),
+						    static_cast<unsigned long long>(h.switch_blocks[2]),
+						    static_cast<unsigned long long>(h.timed_blocks), static_cast<unsigned long long>(t.nanos));
+						continue;
+					}
 					std::printf("FILTER_TRIAL,%s,%llu,%d,%d,%d,%llu,%llu,%.5f\n", order.c_str(),
 					            static_cast<unsigned long long>(domain), pass, t.decision, int(t.eager),
 					            static_cast<unsigned long long>(t.samples), static_cast<unsigned long long>(t.nanos),
@@ -504,6 +611,7 @@ TEST_CASE("Self evolution native filter baseline", "[.][selfevol]") {
 	REQUIRE(result);
 	REQUIRE_FALSE(result->data[0].Values<bool>()[0].GetValue());
 	CheckTrials();
+	CheckContinuous();
 	CheckProgram(*con.context);
 	using selfevol::Int32ColumnView;
 	Vector flat(LogicalType::INTEGER);
@@ -526,7 +634,7 @@ TEST_CASE("Self evolution native filter baseline", "[.][selfevol]") {
 	FlatVector::ValidityMutable(flat).SetInvalid(1);
 	REQUIRE_FALSE(Int32ColumnView::TryBorrow(flat, 2).has_value());
 	std::printf("FILTER_VECTOR_SIZE,%llu\n", static_cast<unsigned long long>(STANDARD_VECTOR_SIZE));
-	for (auto order : {"random", "grouped", "reverse", "drift", "late_random"}) {
+	for (auto order : {"random", "grouped", "reverse", "drift", "late_random", "roundtrip"}) {
 		Measure(*con.context, order, 2);
 	}
 	Measure(*con.context, "random", 64);
