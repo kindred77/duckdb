@@ -3559,16 +3559,7 @@ TEST_CASE("Native PK equality access uses original index and preserves complete 
 	}
 }
 
-TEST_CASE("Frozen PK source rejects changed filters and owns retained string outputs",
-          "[rocks_scan_pk_lookup_frozen]") {
-	DBConfig config;
-	config.SetOptionByName("allow_unsigned_extensions", true);
-	DuckDB db(nullptr, &config);
-	Connection connection(db);
-	Execute(connection,
-	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
-	Execute(connection,
-	        "ATTACH " + SQLString::ToString(TestCreatePath("pk-frozen-source")) + " AS rocks (TYPE rocksdb)");
+static void SeedTwoTabletLookup(DuckDB &db, Connection &connection) {
 	Execute(connection, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY,value VARCHAR)");
 	connection.BeginTransaction();
 	{
@@ -3601,6 +3592,136 @@ TEST_CASE("Frozen PK source rejects changed filters and owns retained string out
 		storage.FinishStatement();
 	}
 	connection.Commit();
+}
+
+static vector<unique_ptr<DataChunk>> ReadTwoTabletLookup(DuckDB &db, Connection &connection, TableFunction &function,
+                                                         LogicalGet &get, OperatorMetrics &observed) {
+	ClientConfig::GetConfig(*connection.context).enable_profiler = true;
+	TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {0, 1}, {}, &get.table_filters);
+	auto global = function.init_global(*connection.context, initialize);
+	RocksSourceLocal local(function.init_local, *connection.context, initialize, global.get());
+	TableFunctionInput input(get.bind_data.get(), local.get(), global.get());
+	DataChunk output;
+	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+	                  {LogicalType::BIGINT, LogicalType::VARCHAR});
+	vector<unique_ptr<DataChunk>> retained;
+	while (true) {
+		function.function(*connection.context, input, output);
+		if (!output.size()) {
+			break;
+		}
+		REQUIRE(output.size() == 1);
+		auto row = make_uniq<DataChunk>();
+		row->InitializeEmpty(output.GetTypes());
+		row->Reference(output);
+		retained.push_back(std::move(row));
+	}
+
+	TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), local.get(), global.get(), observed);
+	function.get_metrics(measure);
+	local.reset();
+	global.reset();
+	return retained;
+}
+
+TEST_CASE("PK batches read only matching tablet pages across Base flush and Delta updates",
+          "[rocks_lookup_tablet_work]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	auto native = domain_detail::CreateHostNativeResources(BufferManager::GetBufferManager(*db.instance));
+	RegisterTestNativeStorage(*db.instance, "rocks_lookup_work", native, true);
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("lookup-tablet-work")) +
+	                        " AS rocks (TYPE rocks_lookup_work)");
+	SeedTwoTabletLookup(db, connection);
+	connection.BeginTransaction();
+	auto domain = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().Domain();
+	connection.Commit();
+	auto old = domain->CaptureSnapshot();
+	const auto table = old->CatalogName(old->CatalogName(0, "main").value(), "t").value();
+	Execute(connection, "SET debug_enable_cbo=false");
+	auto check = [&](bool changed) {
+		connection.BeginTransaction();
+		auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+		auto &transaction = catalog.TransactionFor(*connection.context);
+		const auto schema = *transaction.Storage().CatalogName(0, "main");
+		auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+		unique_ptr<FunctionData> binding;
+		auto function = entry->GetScanFunction(*connection.context, binding);
+		LogicalGet get(TableIndex(74), BoundTableFunction(function), binding->Copy(),
+		               {LogicalType::BIGINT, LogicalType::VARCHAR}, {Identifier("id"), Identifier("value")});
+		get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+		get.ResolveOperatorTypes();
+		get.table_filters.PushFilter(
+		    ProjectionIndex(0),
+		    make_uniq<ExpressionFilter>(ExpressionFilter::CreateInExpression(
+		        make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		        vector<Value> {Value::BIGINT(1), Value::BIGINT(2), Value::BIGINT(1), Value::BIGINT(99)})));
+		shared_ptr<TableFunctionInfo> facts;
+		auto lookup = function.get_lookup_scan(*connection.context, get, facts);
+		REQUIRE(lookup);
+		REQUIRE(lookup->work.index_gets == 6);
+		REQUIRE(lookup->work.base_gets == 24);
+		REQUIRE(lookup->work.delta_gets == 12);
+		REQUIRE((lookup->work.delta_bytes > 0) == changed);
+		lookup->Bind(*connection.context, get);
+		OperatorMetrics observed;
+		auto retained = ReadTwoTabletLookup(db, connection, function, get, observed);
+		REQUIRE(retained.size() == 2);
+		const auto &info = observed.GetExtraInfo();
+		REQUIRE(RocksCounter(info, "rocks_scan.native.primary_lookup_requests") == 6);
+		REQUIRE(RocksCounter(info, "rocks_scan.native.primary_lookup_batches") == 2);
+		REQUIRE(RocksCounter(info, "rocks_scan.lookup.base_decoded_pages") == 4);
+		REQUIRE(RocksCounter(info, "rocks_scan.lookup.delta_ranges") == 2);
+		REQUIRE(RocksCounter(info, "rocks_scan.lookup.delta_records") == (changed ? 1 : 0));
+		transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+		connection.Rollback();
+		auto actual = RunQuery(connection, "SELECT id,value FROM rocks.main.t WHERE id IN (1,2,1,99) ORDER BY id");
+		REQUIRE(actual->RowCount() == 2);
+		REQUIRE(actual->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		auto expected = string("retained-");
+		expected.resize(8192, 'z');
+		REQUIRE(actual->Collection().GetValue(1, 0) == Value(expected));
+		REQUIRE(actual->Collection().GetValue(0, 1) == Value::BIGINT(2));
+		if (changed) {
+			REQUIRE(actual->Collection().GetValue(1, 1) == Value("changed"));
+		} else {
+			REQUIRE(actual->Collection().GetValue(1, 1).IsNull());
+		}
+
+		for (idx_t row = 0; row < 2; ++row) {
+			for (idx_t col = 0; col < 2; ++col) {
+				REQUIRE(Value::NotDistinctFrom(retained[1 - row]->GetValue(col, 0),
+				                               actual->Collection().GetValue(col, row)));
+			}
+		}
+	};
+	REQUIRE(old->GetPendingBaseBytes(table) > 0);
+	check(false);
+	for (TabletId tablet : {TabletId(1), TabletId(2)}) {
+		test_support::FlushBase(*domain, table, tablet);
+	}
+	REQUIRE(domain->CaptureSnapshot()->GetPendingBaseBytes(table) == 0);
+	check(false);
+	Execute(connection, "UPDATE rocks.main.t SET value='changed' WHERE id=2");
+	check(true);
+	REQUIRE(old->Read(table, 1, 1, 0, 1, test_support::VALUE_ONLY).data.GetValue(0, 0).IsNull());
+}
+
+TEST_CASE("Frozen PK source rejects changed filters and owns retained string outputs",
+          "[rocks_scan_pk_lookup_frozen]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("pk-frozen-source")) + " AS rocks (TYPE rocksdb)");
+	SeedTwoTabletLookup(db, connection);
 	connection.BeginTransaction();
 	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
 	auto &transaction = catalog.TransactionFor(*connection.context);
@@ -3669,33 +3790,9 @@ TEST_CASE("Frozen PK source rejects changed filters and owns retained string out
 		REQUIRE(multi->work.index_gets == 4);
 		REQUIRE(multi->work.index_bytes == 64);
 		multi->Bind(*connection.context, get);
-		ClientConfig::GetConfig(*connection.context).enable_profiler = true;
-		TableFunctionInitInput initialize(get.bind_data.get(), vector<column_t> {0, 1}, {}, &get.table_filters);
-		auto global = function.init_global(*connection.context, initialize);
-		RocksSourceLocal local(function.init_local, *connection.context, initialize, global.get());
-		TableFunctionInput input(get.bind_data.get(), local.get(), global.get());
-		DataChunk output;
-		output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
-		                  {LogicalType::BIGINT, LogicalType::VARCHAR});
-		vector<unique_ptr<DataChunk>> retained;
-		while (true) {
-			function.function(*connection.context, input, output);
-			if (!output.size()) {
-				break;
-			}
-			REQUIRE(output.size() == 1);
-			auto row = make_uniq<DataChunk>();
-			row->InitializeEmpty(output.GetTypes());
-			row->Reference(output);
-			retained.push_back(std::move(row));
-		}
 		OperatorMetrics observed;
-		TableFunctionGetMetricsInput measure(*connection.context, get.bind_data.get(), local.get(), global.get(),
-		                                     observed);
-		function.get_metrics(measure);
+		auto retained = ReadTwoTabletLookup(db,connection,function,get,observed);
 		REQUIRE(RocksCounter(observed.GetExtraInfo(), "rocks_scan.native.primary_lookup_requests") == 4);
-		local.reset();
-		global.reset();
 		REQUIRE(retained.size() == 2);
 		REQUIRE(retained[0]->GetValue(0, 0) == Value::BIGINT(2));
 		REQUIRE(retained[0]->GetValue(1, 0).IsNull());

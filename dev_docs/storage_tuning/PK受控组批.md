@@ -1,5 +1,19 @@
 # PK受控组批
 
+## 双 tablet 的估算与实际取数
+
+2026-12-17。新增 rocks_lookup_tablet_work，复用冻结 PK 测试的双 tablet 长串和 NULL 夹具、表函数绑定及输出保留检查。用已有 RegisterTestNativeStorage 隔离自动维护，显式执行 FlushBase。键集 (1,2,1,99) 去重后 3 键，两个 tablet 各命中一行，99 都未命中。独立核对估算、绑定候选的执行计数和普通 SQL 结果，保留原快照到最后。
+
+| 状态 | 估算 index / Base / Delta gets | 实际探测 / 批次 | Base 解码页 | Delta 范围 / 命中记录 |
+| --- | --- | --- | ---: | --- |
+| Pending | 6 / 24 / 12 | 6 / 2 | 4 | 2 / 0 |
+| 两个 tablet 均落地 | 6 / 24 / 12 | 6 / 2 | 4 | 2 / 0 |
+| 将键 2 的 NULL 更新为字符串 | 6 / 24 / 12 | 6 / 2 | 4 | 2 / 1 |
+
+Delta 字节估算仅在第三阶段非零。ResolveRows 负责索引、组描述和 bitmap 可见性。LookupColumnsData 对命中行按 RG 和主键页归组，ReadPageWorkspaceBound 按描述信息计算工作区，没有第二遍数据解码。随后每个命中页组调用一次 ReadData。当前每键两遍的保守估算同时计入未命中键和另一 tablet 的探测。表中 get、解码页、范围查询口径不同，不能把差值直接计为物理 I/O 节省。若工作区超额后缩小前缀重试，之前的页可能重复读取。后续评估单遍估算时保留这项对照，不改变执行端准入。
+
+首次 lookup_work_01 在两行小表上断言普通 SQL 必选 PK，实际为 full，原失败保留。修正后直接绑定候选验证执行计数，再让同一 SQL 自主选路，核对两行全部值、顺序和旧快照。测试不会强制产品计划。Windows Release lookup_work_02 通过，快进至 bc40f248ade 同步 Memo 过滤安全检查续接后 lookup_work_03 六目标实际 8 步重建，12 项通过、零跳过，含容量拆分、旧快照、冻结和多键读取。证据仍在 pk_locality_20261217a 及同名 runs。未修改成本模型，未测 Linux。
+
 ## PK 键分布与页内准备
 
 2026-12-17，a1623b21b63，Windows Release，原 32768 行只读表。选取非 NULL、等长 64 B 的值，每组键全命中，同键数的 count、非空数及长度和相同。集中组在一页内间隔取键，分散组轮流落到 32 个页范围。A/B 各 24 项独立诊断覆盖 Rocks RBO、Rocks CBO 和 Native CBO。全部结果通过，Rocks 读取方式、批数、拆分、页数、字节及复制量一致。
