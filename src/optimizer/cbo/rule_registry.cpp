@@ -851,7 +851,11 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			triggers.push_back({rule_id, group, binding.expression, memo.GetVersion()});
 			auto &trigger = triggers[trigger_index];
 			const bool resume_batch = rule.resumable_batch && progress.resume_generation;
-			trigger.legal = resume_batch || rule.legal(binding, context);
+			if (saved) {
+				context.resume_legal = progress.resume_legal;
+			}
+			trigger.legal =
+			    resume_batch || (progress.resume_legal ? progress.resume_legal(context) : rule.legal(binding, context));
 			if (trigger.legal) {
 				if (!resume_batch && !budget.TryConsumeWork(SearchWork::GENERATE)) {
 					if (saved) {
@@ -938,6 +942,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					return false;
 				}
 				// A resumed binding may now be rejected or already present in the history.
+				progress.resume_legal = nullptr;
 				progress.resume_generation = nullptr;
 				progress.batch_candidates = 0;
 				progress.finished_bindings++;
@@ -998,6 +1003,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	if (saved) {
 		saved->cursor.reset();
+		saved->resume_legal = nullptr;
 		saved->resume_generation = nullptr;
 		saved->publication_result = stop;
 		return PublishApplication(std::move(saved), *continuation);

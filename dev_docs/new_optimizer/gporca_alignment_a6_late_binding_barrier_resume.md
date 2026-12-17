@@ -1649,3 +1649,22 @@ native_filter_output_columns 的常规路径沿用冻结绑定分析。原来每
 本步只验收公共片段接口。native_relation_filter_pushdown 仍使用 CopyBinding 和 CreateCandidatePlan。
 后续接入时须验证原生改写遇到属性暂停后不会重复修改计划，继续保留原预算及闭包对照。
 最终复验分别通过专项 13 项、相关回归 22 项、相邻回归 652 项，零跳过。72 行规划输出与 sum_eligibility.tsv 逐字节一致。
+
+## 关系过滤规则恢复
+
+`native_relation_filter_pushdown` 已接入上述公共片段接口。旧路径在每轮 8 或 16 个工作单位下，
+直接扫描和嵌套投影四组都无法在 4096 轮内结束。仅保存生成进度后，8 单位的嵌套投影仍停滞。
+
+- 复用 ApplicationProgress 保存当前绑定的合法性检查。过滤区域按节点、聚合表达式位置和已扣费状态
+  续跑。完成检查后可在同一绑定上复用结论。只有显式登记续跑函数的检查采用此行为，其他规则仍能在
+  恢复时拒绝绑定。绑定结束即清理，Memo 版本、修订或应用范围变化沿用 IsCurrentApplication 失效机制。
+- 复用 NativeFilterProperties 和 ResumeBindingCopy。根谓词、输入遍历、改写后谓词检查各自保留游标。
+  转移计划所有权前按不透明输入、列绑定准备约束。原生回调只读本次生成的结果并核对类型和排序规则。
+  即使关闭 FILTER_PULLUP 也预读这些列，宽输入可能增加规划开销。改写后的蕴含检查和可选过滤检查
+  分开续跑，完成比较后再 ResumeCandidateCapture、TryEmitPreparedPlan。
+- `[cbo_relation_resume]` 覆盖 100000、16、8 三档和两种输入，检查首次发布前 Memo 修订不变、
+  调度收敛、选择生成候选并在关闭优化器后执行，结果为 3、4、5。专项 14 项、相关回归 22 项、
+  相邻回归 653 项分别通过，零跳过。72 行规划输出与 sum_eligibility.tsv 逐字节一致。
+
+原生 FilterPullup、FilterPushdown、单节点表达式比较与类型解析仍同步执行。上述结果不能证明
+任意时间片内可抢占，也未覆盖所有宽输入的闭包与开销。后续继续核对超时响应及小空间穷举。

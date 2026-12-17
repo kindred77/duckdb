@@ -37,6 +37,9 @@ struct NativeRuleContext {
 	SearchBudget &budget;
 	optional_ptr<const NativeRulePolicy> policy = nullptr;
 	optional_ptr<NativeFilterProperties> filter_properties;
+	//! Only for checks that remain valid for the lifetime of the suspended binding.
+	using LegalityCheck = std::function<bool(NativeRuleContext &)>;
+	optional_ptr<LegalityCheck> resume_legal;
 	bool OptimizerDisabled(OptimizerType type) const;
 	NativeStatisticsProvider &GetStatistics();
 
@@ -289,6 +292,7 @@ private:
 		idx_t batch_candidates = 0;
 		idx_t batch_work = 0;
 		optional<NativeRuleTrigger> pending_trigger;
+		NativeRuleContext::LegalityCheck resume_legal;
 		NativeCandidateEmitter::Generator resume_generation;
 		idx_t memo_version = 0;
 		idx_t memo_revision = 0;

@@ -6503,6 +6503,77 @@ TEST_CASE("CBO scan pushdown resumes without publishing a partial scan", "[cbo][
 	con.Rollback();
 }
 
+TEST_CASE("CBO relation filter resumes across opaque inputs and scan rewrites",
+          "[cbo][cbo_native_rules][cbo_relation_resume]") {
+	const auto allowance = GENERATE(idx_t(100000), idx_t(8), idx_t(16));
+	const auto opaque = GENERATE(false, true);
+	CAPTURE(allowance, opaque);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE sliced_scan AS SELECT i::INTEGER AS k, 2::INTEGER AS v FROM range(6) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string sql = "SELECT k FROM sliced_scan WHERE k>=3";
+	if (opaque) {
+		sql = "SELECT k FROM (SELECT k FROM (SELECT k FROM sliced_scan WHERE k>=1) a) b WHERE k>=3";
+	}
+	for (idx_t i = 1; i <= 16; i++) {
+		sql += " AND k>=-" + to_string(i);
+	}
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(0)}));
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	auto revision = memo.GetRevision();
+	idx_t pauses = 0;
+	for (; pauses < 4096; pauses++) {
+		SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+			break;
+		}
+		if (search.GetCandidateRecords().empty()) {
+			CHECK(memo.GetRevision() == revision);
+		}
+	}
+	REQUIRE(pauses < 4096);
+	CHECK((pauses > 0) == (allowance < 100000));
+	REQUIRE_FALSE(search.GetCandidateRecords().empty());
+	bool selected = false;
+	auto plan = NativeRuleFragment::ExtractLogicalPlan(
+	    memo, root,
+	    [&](GroupId group) {
+		    for (auto &record : search.GetCandidateRecords()) {
+			    if (record.target == group) {
+				    selected = true;
+				    return record.insertion.expression;
+			    }
+		    }
+		    return GroupExpressionId();
+	    },
+	    budget, *planner.binder);
+	REQUIRE(selected);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 3);
+	for (idx_t i = 0; i < result->Collection().Count(); i++) {
+		CHECK(result->Collection().GetValue(0, i) == Value::INTEGER(3 + i));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO full registry propagates aggregate consumers across HAVING before pruning unused states",
           "[cbo][cbo_native_rules][cbo_a58_aggregate_output_context]") {
 	DuckDB db(nullptr);
