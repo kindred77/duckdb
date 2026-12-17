@@ -1736,6 +1736,10 @@ TabletStats StorageSnapshot::GetStats(
 			CheckRead(deltas->status());
 		}
 		if (!incomplete && limits.collect_synopsis) {
+			DataChunk endpoints;
+			// At most four endpoints share one validity byte. Published ranges own their Values.
+			std::array<uint8_t, 1> validity {};
+			const auto reuse = synopsis::DecodeScratchEnabled();
 			auto append = [&](uint32_t ordinal, uint32_t page, uint32_t rows) {
 				if (incomplete) {
 					return;
@@ -1744,7 +1748,7 @@ TabletStats StorageSnapshot::GetStats(
 				const auto &column = table.definition.columns[ordinal];
 				uint64_t bytes = 0;
 				auto summary = ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal,
-				                            page, rows, nullptr, &bytes, true);
+				                            page, rows, nullptr, &bytes, true, reuse ? &endpoints : nullptr, validity);
 				if (!input(bytes)) {
 					return;
 				}

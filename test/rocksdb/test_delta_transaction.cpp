@@ -7818,7 +7818,10 @@ TEST_CASE("Original synopsis layout owns Native string bounds after snapshots re
 	{
 		auto create = domain.Begin();
 		create->BeginStatement();
-		table = create->CreateTable({{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}}, 1, {1}});
+		table = create->CreateTable(
+		    {{{1, LogicalType::BIGINT, false}, {2, LogicalType::VARCHAR, true}, {3, LogicalType::VARCHAR, true}},
+		     1,
+		     {1}});
 		create->FinishStatement();
 		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
 	}
@@ -7826,7 +7829,8 @@ TEST_CASE("Original synopsis layout owns Native string bounds after snapshots re
 		auto insert = domain.Begin();
 		insert->BeginStatement();
 		DataChunk input;
-		input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::VARCHAR});
+		input.Initialize(manager.GetBufferAllocator(),
+		                 {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::VARCHAR});
 		{
 			auto keys = FlatVector::Writer<int64_t>(input.data[0], 3);
 			keys.WriteValue(1);
@@ -7836,8 +7840,13 @@ TEST_CASE("Original synopsis layout owns Native string bounds after snapshots re
 			values.WriteValue(string(100, 'a'));
 			values.WriteNull();
 			values.WriteValue(string(100, 'z'));
+			auto other = FlatVector::Writer<string_t>(input.data[2], 3);
+			other.WriteValue(string(100, 'b'));
+			other.WriteValue(string(100, 'c'));
+			other.WriteValue(string(100, 'd'));
 		}
-		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		const std::array<uint32_t, 3> columns {1, 2, 3};
+		insert->Stage(table, 1, MutationKind::INSERT, input, columns);
 		insert->FinishStatement();
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
@@ -7852,6 +7861,9 @@ TEST_CASE("Original synopsis layout owns Native string bounds after snapshots re
 	REQUIRE(retained->ranges[1].values->has_null);
 	REQUIRE(retained->ranges[1].values->minimum->GetValue<string>() == string(100, 'a'));
 	REQUIRE(retained->ranges[1].values->maximum->GetValue<string>() == string(100, 'z'));
+	REQUIRE_FALSE(retained->ranges[2].values->has_null);
+	REQUIRE(retained->ranges[2].values->minimum->GetValue<string>() == string(100, 'b'));
+	REQUIRE(retained->ranges[2].values->maximum->GetValue<string>() == string(100, 'd'));
 }
 
 TEST_CASE("Original optional statistics distinguish capacity from invalid input and cancellation",
