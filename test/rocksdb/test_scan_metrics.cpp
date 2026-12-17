@@ -928,6 +928,62 @@ TEST_CASE("Original Base proofs preserve directory schema and private overlay va
 	}
 }
 
+TEST_CASE("Delta merge preserves interleaved old values and NULLs across updates", "[rocks_original_delta_chunk]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("delta-interleave"), 1);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	Rows(rows, allocator, {{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {8, 8}});
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto apply = [&](std::initializer_list<std::pair<int64_t, std::optional<int64_t>>> changes) {
+		auto tx = domain.Begin();
+		vector<RowTarget> targets;
+		for (const auto &entry : changes) {
+			targets.push_back(*tx->Lookup(table, 1, EncodePrimaryKey(entry.first)));
+		}
+		tx->BeginStatement();
+		DataChunk input;
+		input.Initialize(allocator, {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(input.data[0], changes.size());
+			for (const auto &entry : changes) {
+				if (entry.second) {
+					writer.WriteValue(*entry.second);
+				} else {
+					writer.WriteNull();
+				}
+			}
+		}
+		tx->Stage(table, 1, MutationKind::UPDATE, input, VALUE_ONLY, targets);
+		tx->FinishStatement();
+		REQUIRE(Commit(*tx).state == CommitState::COMMITTED);
+	};
+	apply({{3, std::nullopt}});
+	apply({{7, 70}, {1, 10}, {5, 50}});
+	auto before = domain.CaptureSnapshot();
+	apply({{8, 80}, {2, 20}, {0, 90}, {5, 55}});
+	apply({{7, 77}, {2, std::nullopt}});
+	const auto old = before->Read(table, 1, 1, 0, 9, VALUE_ONLY);
+	const auto current = domain.CaptureSnapshot()->Read(table, 1, 1, 0, 9, VALUE_ONLY);
+	const std::array<int64_t, 9> expected {90, 10, 0, 0, 4, 55, 6, 77, 80};
+	for (idx_t i = 0; i < expected.size(); ++i) {
+		const auto value = current.data.GetValue(0, i);
+		if (i == 2 || i == 3) {
+			REQUIRE(value.IsNull());
+		} else {
+			REQUIRE(value.GetValue<int64_t>() == expected[i]);
+		}
+	}
+	REQUIRE(old.data.GetValue(0, 3).IsNull());
+	REQUIRE(old.data.GetValue(0, 5).GetValue<int64_t>() == 50);
+}
+
 TEST_CASE("Delta subrange traversal preserves value offsets and repeated selected ordinals",
           "[rocks_delta_range_walk]") {
 	using namespace domain_detail;

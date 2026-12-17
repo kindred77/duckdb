@@ -1347,8 +1347,28 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				FlatVector::SetSize(merged, count);
 				vector<idx_t> old_targets;
 				old_targets.reserve(old.Count());
-				for (auto ordinal : old.Positions()) {
-					old_targets.push_back(presence.rank(ordinal) - 1);
+				if (count == old.Count()) {
+					for (idx_t index = 0; index < count; ++index) {
+						old_targets.push_back(index);
+					}
+				} else if (old.Count() >= positions.size()) {
+					// The union contains every old ordinal and has at most twice as many entries here.
+					auto next = old.Positions().begin();
+					idx_t index = 0;
+					for (auto ordinal : presence) {
+						if (ordinal == *next) {
+							old_targets.push_back(index);
+							if (old_targets.size() == old.Count()) {
+								break;
+							}
+							++next;
+						}
+						++index;
+					}
+				} else {
+					for (auto ordinal : old.Positions()) {
+						old_targets.push_back(presence.rank(ordinal) - 1);
+					}
 				}
 				// previous_bytes stays alive until encoding has copied the merged strings.
 				InitializeDeltaMergeColumn(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,
