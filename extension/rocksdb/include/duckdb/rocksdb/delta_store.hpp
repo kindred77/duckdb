@@ -46,6 +46,7 @@ public:
 	uint32_t Count() const;
 	DeltaPosition Position(idx_t index) const;
 	const roaring::Roaring &Positions() const;
+	roaring::Roaring MergePositions(std::span<const DeltaPosition> updates) const;
 	const ColumnPageView &Values() const;
 
 private:

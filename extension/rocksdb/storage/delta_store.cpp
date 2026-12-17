@@ -126,6 +126,15 @@ DeltaPosition DeltaRecordView::Position(idx_t index) const {
 const roaring::Roaring &DeltaRecordView::Positions() const {
 	return positions;
 }
+roaring::Roaring DeltaRecordView::MergePositions(std::span<const DeltaPosition> updates) const {
+	auto merged = positions;
+	// Start with the same array or bitset containers as individual inserts before choosing the portable encoding.
+	merged.removeRunCompression();
+	for (const auto &update : updates) {
+		merged.add(update.ordinal);
+	}
+	return merged;
+}
 const ColumnPageView &DeltaRecordView::Values() const {
 	return values;
 }

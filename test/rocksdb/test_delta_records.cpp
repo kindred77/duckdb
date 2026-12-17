@@ -151,6 +151,40 @@ TEST_CASE("Delta portable positions preserve absolute rowgroup ordinals", "[rock
 	REQUIRE_THROWS(EncodeDeltaRecord(key, positions, input, range, allocator, RECORD_LIMIT));
 }
 
+TEST_CASE("Merged Delta positions preserve full record bytes across container boundaries",
+          "[rocks_original_delta_positions]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	const DeltaRangeContext range {131072, 131072, 1};
+	for (const uint32_t count : {1U, 4095U, 4096U, 4097U, 65536U, 65537U}) {
+		for (const uint32_t step : {1U, 2U}) {
+			vector<DeltaPosition> original;
+			for (uint32_t i = 0; i < count && i * step < range.row_group_rows; ++i) {
+				original.push_back({i * step});
+			}
+			Vector initial {Value::BIGINT(42), count_t(original.size())};
+			auto encoded = EncodeDeltaRecord(Key(), original, initial, range, allocator, RECORD_LIMIT);
+			auto old = DecodeDeltaRecord(Key(), encoded.View(), range, RECORD_LIMIT);
+			const std::array<DeltaPosition, 5> updates {{{0}, {1}, {65535}, {65536}, {131071}}};
+			auto merged = old.MergePositions(updates);
+			roaring::Roaring reference;
+			for (const auto &entry : original) {
+				reference.add(entry.ordinal);
+			}
+			REQUIRE(old.Positions() == reference);
+			for (const auto &entry : updates) {
+				reference.add(entry.ordinal);
+			}
+			REQUIRE(merged == reference);
+			Vector values {Value::BIGINT(123), count_t(reference.cardinality())};
+			auto expected = EncodeMergedDeltaRecord(Key(), reference, values, range, allocator, RECORD_LIMIT);
+			auto actual = EncodeMergedDeltaRecord(Key(), merged, values, range, allocator, expected.byte_count);
+			REQUIRE(actual.View() == expected.View());
+			REQUIRE_THROWS(EncodeMergedDeltaRecord(Key(), merged, values, range, allocator, expected.byte_count - 1));
+		}
+	}
+}
+
 TEST_CASE("Migrated Delta positions retain compact portable Roaring encoding", "[rocks_position_migration]") {
 	DuckDB db(nullptr);
 	auto &allocator = BufferAllocator::Get(*db.instance);

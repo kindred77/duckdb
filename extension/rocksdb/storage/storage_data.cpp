@@ -1330,13 +1330,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				auto old = DecodeDeltaRecord(key, previous_bytes, range, policy.page_max_bytes);
 				previous_rows = old.Count();
 				durations[0] = mark();
-				roaring::Roaring presence;
-				for (auto ordinal : old.Positions()) {
-					presence.add(ordinal);
-				}
-				for (const auto &position : positions) {
-					presence.add(position.ordinal);
-				}
+				const auto presence = old.MergePositions(positions);
 				const auto count = presence.cardinality();
 				output_rows = count;
 				durations[1] = mark();
