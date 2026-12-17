@@ -2366,16 +2366,23 @@ TEST_CASE("Original compiled scan predicate identity survives runtime hints and 
 		    operation,
 		    make_uniq<BoundColumnRefExpression>(value.type(), ColumnBinding(TableIndex(42), ProjectionIndex(column))),
 		    make_uniq<BoundConstantExpression>(std::move(value))));
+		auto original = get.bind_data;
 		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
 		REQUIRE(filters.size() == 1);
 		auto captured = get.bind_data;
 		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
 		REQUIRE(get.bind_data.shares_with(captured));
-		return get.bind_data->Copy();
+		get.bind_data = original;
+		function.pushdown_complex_filter(*connection.context, get, get.bind_data.get(), filters);
+		REQUIRE(get.bind_data.shares_with(captured));
+		return captured;
 	};
 	auto selected = compile(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59980));
 	auto changed = compile(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59990));
 	auto absent = compile(ExpressionType::COMPARE_NOTEQUAL, Value::BIGINT(0));
+	REQUIRE(compile(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(59990)).shares_with(changed));
+	REQUIRE(compile(ExpressionType::COMPARE_NOTEQUAL, Value::BIGINT(0)).shares_with(absent));
+	REQUIRE_FALSE(selected.shares_with(changed));
 	REQUIRE(selected->Copy()->Equals(*selected));
 	REQUIRE_FALSE(selected->Equals(*changed));
 	REQUIRE_FALSE(absent->Equals(*automatic));

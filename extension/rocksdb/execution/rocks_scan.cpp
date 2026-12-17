@@ -113,11 +113,16 @@ struct BoundScanDependencies {
 	vector<uint32_t> columns;
 };
 
+struct RocksScanBind;
+
 struct BoundScanStatistics {
 	explicit BoundScanStatistics(BufferManager &manager) : reservation(manager, sizeof(*this) + 128) {
 	}
 	StorageReservation reservation;
 	std::mutex lock;
+	// Complex filters and derived table filters can alternate between explicit absence and a compiled range.
+	weak_ptr<RocksScanBind> nonempty_capture;
+	weak_ptr<RocksScanBind> empty_capture;
 	shared_ptr<PlanningFactsState> facts;
 	std::optional<idx_t> facts_source;
 	bool dependencies_prepared = false;
@@ -1503,9 +1508,25 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 	if (binding.storage_predicates && binding.storage_predicates->Equals(*captured)) {
 		return;
 	}
-	get.bind_data = make_uniq<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, binding.statistics,
-	                                         std::move(captured), binding.read_mode, binding.planned_batch_rows,
-	                                         binding.native_predicate, binding.native_filters, binding.lookup);
+	// Rewrites of the same scan can independently capture the same predicates. Memo compares COW identities.
+	auto statistics = binding.statistics;
+	shared_ptr<RocksScanBind> result;
+	{
+		std::lock_guard<std::mutex> guard(statistics->lock);
+		auto &slot = captured->values.empty() ? statistics->empty_capture : statistics->nonempty_capture;
+		result = slot.lock();
+		if (!result || result->entry != binding.entry || result->view != binding.view ||
+		    result->storage_filtering != binding.storage_filtering || result->read_mode != binding.read_mode ||
+		    result->planned_batch_rows != binding.planned_batch_rows ||
+		    result->native_predicate != binding.native_predicate || result->native_filters != binding.native_filters ||
+		    result->lookup != binding.lookup || !result->storage_predicates->Equals(*captured)) {
+			result = make_shared_ptr<RocksScanBind>(binding.entry, binding.view, binding.storage_filtering, statistics,
+			                                        std::move(captured), binding.read_mode, binding.planned_batch_rows,
+			                                        binding.native_predicate, binding.native_filters, binding.lookup);
+			slot = result;
+		}
+	}
+	get.bind_data = cow_ptr<FunctionData>::from_shared(std::move(result));
 }
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
