@@ -677,7 +677,7 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 		rule.remaining_work_divisor = nullopt;
 		rule.binding_limit = 1;
 		rule.work_limit = limited ? 1000 : 30000;
-		if (slice_size && !limited && !invalidate) {
+		if (slice_size > 1 && !limited && !invalidate) {
 			PauseFirstJoinCopy(rule);
 		}
 		rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
@@ -693,17 +693,24 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 		jobs.ScheduleExploration(scheduler, root);
 		if (slice_size) {
 			idx_t pauses = 0;
-			for (; pauses < 20000 && search.GetCandidateRecords().empty(); pauses++) {
-				SearchBudget::WorkScope slice(budget, pauses ? slice_size : 512,
-				                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-				if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+			const bool single = slice_size == 1;
+			for (; pauses < 20000 && (single || search.GetCandidateRecords().empty()); pauses++) {
+				const auto allowance = pauses || single ? slice_size : idx_t(512);
+				const auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				auto status = scheduler.ExecuteTasks();
+				REQUIRE(budget.GetConsumedWork() - before <= allowance);
+				if (status == SchedulerResult::COMPLETED) {
 					break;
 				}
+				REQUIRE(slice.IsSearchStopped());
 				if (search.GetCandidateRecords().empty() && search.GetRuleTriggers().empty()) {
 					CHECK(memo.GetRevision() == revision);
 				}
-				if (invalidate && pauses == 2) {
-					REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) > 256);
+				if (invalidate && (single ? budget.GetConsumedWork(SearchWork::GENERATE) == 2 : pauses == 2)) {
+					if (!single) {
+						REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) > 256);
+					}
 					REQUIRE(search.GetCandidateRecords().empty());
 					REQUIRE(search.GetRuleTriggers().empty());
 					memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(10000)));
@@ -712,6 +719,8 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 				}
 			}
 			REQUIRE(pauses >= 2);
+			CAPTURE(budget.GetConsumedWork(SearchWork::MATCH), budget.GetConsumedWork(SearchWork::GENERATE),
+			        budget.GetConsumedWork(SearchWork::INSERT));
 			REQUIRE(pauses < 20000);
 		}
 		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
@@ -743,13 +752,14 @@ TEST_CASE("CBO Join generation resumes inside a split without refreshing the rul
 		return result;
 	};
 	auto serial = run(0);
-	for (idx_t slice_size : {2, 19}) {
+	for (idx_t slice_size : {1, 2, 19}) {
 		CAPTURE(slice_size);
 		auto resumed = run(slice_size);
 		CHECK(resumed.records == serial.records);
 		CHECK(resumed.generate == serial.generate);
 		CHECK(resumed.insert == serial.insert);
 	}
+	run(1, true);
 	run(19, true);
 	if (!limited && !residual) {
 		CHECK(serial.records.size() == 40);

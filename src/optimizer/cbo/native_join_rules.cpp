@@ -553,24 +553,31 @@ NativeRuleDefinition CreateNativeJoinRule() {
 		return op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		idx_t leaves = 0;
-		vector<reference<const MemoBinding>> pending {binding};
-		while (!pending.empty()) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return false;
-			}
-			auto &current = pending.back().get();
-			pending.pop_back();
-			if (current.children.empty()) {
-				if (++leaves > 8) {
+		// The application owns the binding until this check and its generator dispatch finish.
+		auto check = [pending = vector<reference<const MemoBinding>> {binding},
+		              leaves = idx_t(0)](NativeRuleContext &ctx) mutable {
+			while (!pending.empty()) {
+				if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
+				auto &current = pending.back().get();
+				pending.pop_back();
+				if (current.children.empty()) {
+					if (++leaves > 8) {
+						return false;
+					}
+				}
+				for (auto &child : current.children) {
+					pending.push_back(child);
+				}
 			}
-			for (auto &child : current.children) {
-				pending.push_back(child);
-			}
+			return leaves >= 2;
+		};
+		const bool legal = check(context);
+		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
+			*context.resume_legal = std::move(check);
 		}
-		return leaves >= 2;
+		return legal;
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		NativeJoinEnumeration::Generate(binding, context, emit);
