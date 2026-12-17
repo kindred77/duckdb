@@ -301,22 +301,6 @@ void QueryGraphManager::ExtractJoinOperators(LogicalOperator &op, BuildProgress 
 		    JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
 			candidate_constraints.push_back(*join_operator);
 		}
-		for (auto predicate_index : join_operator->costing_predicate_indices) {
-			filters_and_bindings[predicate_index]->semantic_left_set =
-			    optional_ptr<JoinRelationSet>(join_operator->left_total_set.get());
-			filters_and_bindings[predicate_index]->semantic_right_set =
-			    optional_ptr<JoinRelationSet>(join_operator->right_total_set.get());
-		}
-		if (!JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
-			continue;
-		}
-		for (auto predicate_index : join_operator->costing_predicate_indices) {
-			auto inserted = operator_costing_predicates.insert(predicate_index);
-			if (!inserted.second) {
-				throw InternalException("Join-order predicate %llu belongs to multiple operator occurrences",
-				                        predicate_index);
-			}
-		}
 	}
 }
 
@@ -407,6 +391,14 @@ void QueryGraphManager::BindFilterEndpoints(BuildProgress &progress) {
 		progress.Checkpoint();
 		auto &filter_info = filters_and_bindings[progress.endpoint];
 		context.FastInterruptCheck();
+		if (filter_info->source_operator_index.IsValid()) {
+			auto &owner = *join_operators.at(filter_info->source_operator_index.GetIndex());
+			filter_info->semantic_left_set = owner.left_total_set.get();
+			filter_info->semantic_right_set = owner.right_total_set.get();
+			if (JoinOrderConflictDetector::MustApplyAsOperator(owner)) {
+				operator_costing_predicates.insert(progress.endpoint);
+			}
+		}
 		if (filter_info->must_remain_filter) {
 			D_ASSERT(filter_info->from_logical_filter);
 			D_ASSERT(!filter_info->left_set);

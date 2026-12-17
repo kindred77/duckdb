@@ -44,12 +44,12 @@ static bool ParentMustApplyAsOperator(JoinOrderOperatorType child_type, bool chi
 		operators.push_back(make_uniq<JoinOrderOperator>(0, child_type, r1, r2, r1_r2, vector<JoinCondition>()));
 		operators.push_back(make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::INNER, r0, r1_r2, r0_r1_r2,
 		                                                 vector<JoinCondition>()));
-		operators.back()->right_operators.push_back(*operators[0]);
+		operators.back()->right_operators = {0, 1};
 	} else {
 		operators.push_back(make_uniq<JoinOrderOperator>(0, child_type, r0, r1, r0_r1, vector<JoinCondition>()));
 		operators.push_back(make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::INNER, r0_r1, r2, r0_r1_r2,
 		                                                 vector<JoinCondition>()));
-		operators.back()->left_operators.push_back(*operators[0]);
+		operators.back()->left_operators = {0, 1};
 	}
 
 	const unordered_map<TableIndex, RelationIndex> relation_mapping;
@@ -75,7 +75,7 @@ TEST_CASE("CD-C honors conditional SEMI join associativity", "[optimizer][join_o
 		                                 Comparison(TableIndex(0), TableIndex(1), ExpressionType::COMPARE_EQUAL)));
 		operators.push_back(make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::SEMI, r0_r1, r2, r1_r2,
 		                                                 Comparison(TableIndex(1), TableIndex(2), comparison_type)));
-		operators.back()->left_operators.push_back(*operators[0]);
+		operators.back()->left_operators = {0, 1};
 
 		unordered_map<TableIndex, RelationIndex> relation_mapping;
 		relation_mapping[TableIndex(0)] = RelationIndex(0);
@@ -106,7 +106,7 @@ TEST_CASE("CD-C expands TES for a conflicting non-inner descendant", "[optimizer
 	    make_uniq<JoinOrderOperator>(0, JoinOrderOperatorType::LEFT, r0, r1, r0_r1, vector<JoinCondition>()));
 	operators.push_back(
 	    make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::ANTI, r0_r1, r2, r1_r2, vector<JoinCondition>()));
-	operators.back()->left_operators.push_back(*operators[0]);
+	operators.back()->left_operators = {0, 1};
 
 	const unordered_map<TableIndex, RelationIndex> relation_mapping;
 	JoinOrderConflictDetector::Build(operators, set_manager, relation_mapping);
@@ -136,7 +136,7 @@ TEST_CASE("CD-C tests conditional associativity against the shared input", "[opt
 	operators.push_back(
 	    make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::SEMI, r0, r1_r2, r0_r1,
 	                                 Comparison(TableIndex(0), TableIndex(1), ExpressionType::COMPARE_EQUAL)));
-	operators.back()->right_operators.push_back(*operators[0]);
+	operators.back()->right_operators = {0, 1};
 
 	unordered_map<TableIndex, RelationIndex> relation_mapping;
 	relation_mapping[TableIndex(0)] = RelationIndex(0);
@@ -171,7 +171,7 @@ TEST_CASE("CD-C implements the supported associativity matrix", "[optimizer][joi
 			}
 			operators.push_back(
 			    make_uniq<JoinOrderOperator>(1, parent_type, r0_r1, r2, r1_r2, std::move(parent_conditions)));
-			operators.back()->left_operators.push_back(*operators[0]);
+			operators.back()->left_operators = {0, 1};
 
 			unordered_map<TableIndex, RelationIndex> relation_mapping;
 			relation_mapping[TableIndex(0)] = RelationIndex(0);
@@ -209,7 +209,7 @@ TEST_CASE("CD-C implements the supported right associative-commutative matrix", 
 			    make_uniq<JoinOrderOperator>(0, child_type, r1, r2, r1_r2, std::move(child_conditions)));
 			operators.push_back(
 			    make_uniq<JoinOrderOperator>(1, parent_type, r0, r1_r2, r0_r2, vector<JoinCondition>()));
-			operators.back()->right_operators.push_back(*operators[0]);
+			operators.back()->right_operators = {0, 1};
 
 			unordered_map<TableIndex, RelationIndex> relation_mapping;
 			relation_mapping[TableIndex(0)] = RelationIndex(0);

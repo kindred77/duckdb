@@ -53,9 +53,13 @@ struct JoinOrderOperator {
 	reference<JoinRelationSet> left_total_set;
 	reference<JoinRelationSet> right_total_set;
 	vector<JoinOrderConflictRule> conflict_rules;
-	//! Operators originally below the left and right inputs, used while constructing CD-C rules.
-	vector<reference<JoinOrderOperator>> left_operators;
-	vector<reference<JoinOrderOperator>> right_operators;
+	//! Half-open ranges in the region's postorder operator array.
+	struct OperatorRange {
+		idx_t begin = 0;
+		idx_t end = 0;
+	};
+	OperatorRange left_operators;
+	OperatorRange right_operators;
 	//! Complete semantic conditions owned by this operator occurrence.
 	vector<JoinCondition> conditions;
 	TableIndex mark_index;
@@ -85,6 +89,8 @@ public:
 	static bool IsCommutative(JoinOrderOperatorType type);
 
 private:
+	const vector<unique_ptr<JoinOrderOperator>> &operators;
+	bool inner_only = true;
 	bool has_left_join = false;
 };
 

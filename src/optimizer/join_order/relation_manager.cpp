@@ -1475,7 +1475,25 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 				}
 			}
 		}
-		progress.Checkpoint();
+		if (state.owner_index == 0) {
+			progress.Checkpoint();
+		}
+		auto predicate_entry = operator_predicates.find(current);
+		if (predicate_entry != operator_predicates.end()) {
+			auto &indices = predicate_entry->second;
+			for (; state.owner_index < indices.size(); state.owner_index++) {
+				if (state.owner_index && state.owner_index % 64 == 0) {
+					progress.Checkpoint();
+				}
+				auto index = indices[state.owner_index];
+				auto &owner = filters_and_bindings[index]->source_operator_index;
+				if (owner.IsValid()) {
+					throw InternalException("Join-order predicate %llu belongs to multiple operator occurrences",
+					                        index);
+				}
+				owner = optional_idx(join_operators.size());
+			}
+		}
 		D_ASSERT(state.completed.size() >= 2);
 		auto right = state.completed.back();
 		state.completed.pop_back();
@@ -1508,7 +1526,6 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 			}
 		}
 
-		auto predicate_entry = operator_predicates.find(current);
 		vector<JoinCondition> conditions;
 		if (conditions_entry != operator_conditions.end()) {
 			conditions = std::move(conditions_entry->second);
@@ -1530,23 +1547,15 @@ JoinOrderExtraction RelationManager::ExtractEdges(LogicalOperator &op,
 			descriptor->mark_index = join.mark_index;
 			descriptor->mark_types = join.mark_types;
 		}
-		descriptor->left_operators.reserve(left.end - left.begin);
-		for (idx_t i = left.begin; i < left.end; i++) {
-			descriptor->left_operators.push_back(*join_operators[i]);
-		}
-		descriptor->right_operators.reserve(right.end - right.begin);
-		for (idx_t i = right.begin; i < right.end; i++) {
-			descriptor->right_operators.push_back(*join_operators[i]);
-		}
+		descriptor->left_operators = {left.begin, left.end};
+		descriptor->right_operators = {right.begin, right.end};
 		descriptor->costing_predicate_indices = std::move(predicate_indices);
-		for (auto predicate_index : descriptor->costing_predicate_indices) {
-			filters_and_bindings[predicate_index]->source_operator_index = optional_idx(descriptor->index);
-		}
 		join_operators.push_back(std::move(descriptor));
 		state.completed.push_back(
 		    {set_manager.Union(left.relations, right.relations), left.begin, join_operators.size()});
 		state.pending.pop_back();
 		state.condition = 0;
+		state.owner_index = 0;
 		syntactic_relations.clear();
 	}
 	D_ASSERT(state.completed.size() == 1);

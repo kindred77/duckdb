@@ -179,10 +179,10 @@ static JoinRelationSet &PredicateIntersectionOrInput(JoinRelationSetManager &set
 }
 
 static void BuildConflictRules(JoinOrderOperator &op, JoinRelationSetManager &set_manager,
+                               const vector<unique_ptr<JoinOrderOperator>> &operators,
                                const unordered_map<TableIndex, RelationIndex> &relation_mapping) {
-	op.conflict_rules.clear();
-	for (auto &child_ref : op.left_operators) {
-		auto &child = child_ref.get();
+	for (idx_t i = op.left_operators.begin; i < op.left_operators.end; i++) {
+		auto &child = *operators[i];
 		if (!IsAssociative(child, op, child.right_relations, relation_mapping)) {
 			auto &requirement = PredicateIntersectionOrInput(set_manager, child.left_relations, child.syntactic_set);
 			AddConflictRule(op, child.right_relations, requirement);
@@ -192,8 +192,8 @@ static void BuildConflictRules(JoinOrderOperator &op, JoinRelationSetManager &se
 			AddConflictRule(op, child.left_relations, requirement);
 		}
 	}
-	for (auto &child_ref : op.right_operators) {
-		auto &child = child_ref.get();
+	for (idx_t i = op.right_operators.begin; i < op.right_operators.end; i++) {
+		auto &child = *operators[i];
 		if (!IsAssociative(op, child, child.left_relations, relation_mapping)) {
 			auto &requirement = PredicateIntersectionOrInput(set_manager, child.right_relations, child.syntactic_set);
 			AddConflictRule(op, child.left_relations, requirement);
@@ -244,6 +244,7 @@ static bool ConditionsHaveEffects(const JoinOrderOperator &op) {
 }
 
 static bool ConditionsAreIndependent(const JoinOrderOperator &op, JoinRelationSetManager &set_manager,
+                                     const vector<unique_ptr<JoinOrderOperator>> &operators,
                                      const unordered_map<TableIndex, RelationIndex> &relation_mapping) {
 	if (op.conditions.empty()) {
 		return false;
@@ -251,9 +252,10 @@ static bool ConditionsAreIndependent(const JoinOrderOperator &op, JoinRelationSe
 	vector<reference<JoinOrderOperator>> filtering_children;
 	for (idx_t side = 0; side < 2; side++) {
 		const auto &children = side == 0 ? op.left_operators : op.right_operators;
-		for (auto &child : children) {
-			if (child.get().type == JoinOrderOperatorType::SEMI || child.get().type == JoinOrderOperatorType::ANTI) {
-				if (ConditionsHaveEffects(child.get())) {
+		for (idx_t i = children.begin; i < children.end; i++) {
+			auto &child = *operators[i];
+			if (child.type == JoinOrderOperatorType::SEMI || child.type == JoinOrderOperatorType::ANTI) {
+				if (ConditionsHaveEffects(child)) {
 					return false;
 				}
 				filtering_children.push_back(child);
@@ -310,8 +312,10 @@ static bool ConditionsAreIndependent(const JoinOrderOperator &op, JoinRelationSe
 	return true;
 }
 
-JoinOrderConflictDetector::JoinOrderConflictDetector(const vector<unique_ptr<JoinOrderOperator>> &operators) {
+JoinOrderConflictDetector::JoinOrderConflictDetector(const vector<unique_ptr<JoinOrderOperator>> &operators_p)
+    : operators(operators_p) {
 	for (auto &op : operators) {
+		inner_only &= op->type == JoinOrderOperatorType::INNER;
 		has_left_join |= op->type == JoinOrderOperatorType::LEFT;
 	}
 }
@@ -328,11 +332,17 @@ void JoinOrderConflictDetector::Build(vector<unique_ptr<JoinOrderOperator>> &ope
 void JoinOrderConflictDetector::BuildOperator(JoinOrderOperator &op, JoinRelationSetManager &set_manager,
                                               const unordered_map<TableIndex, RelationIndex> &relation_mapping) const {
 	D_ASSERT(!JoinRelationSet::Intersects(op.left_relations, op.right_relations));
-	BuildConflictRules(op, set_manager, relation_mapping);
+	D_ASSERT(op.left_operators.begin <= op.left_operators.end && op.left_operators.end <= op.index);
+	D_ASSERT(op.right_operators.begin <= op.right_operators.end && op.right_operators.end <= op.index);
+	op.conflict_rules.clear();
+	// All three CD-C associativity tests succeed for an INNER/INNER pair.
+	if (!inner_only) {
+		BuildConflictRules(op, set_manager, operators, relation_mapping);
+	}
 	auto has_conflicts = !op.conflict_rules.empty();
 	// Nullable inputs still require the original operator boundary.
 	auto can_split_conditions = op.type == JoinOrderOperatorType::INNER && !has_left_join && has_conflicts &&
-	                            ConditionsAreIndependent(op, set_manager, relation_mapping);
+	                            ConditionsAreIndependent(op, set_manager, operators, relation_mapping);
 	SimplifyConflictRules(op, set_manager);
 	can_split_conditions &= op.conflict_rules.empty() && op.total_set.get().count == op.syntactic_set.get().count;
 	op.must_apply_as_operator = op.type != JoinOrderOperatorType::CROSS_PRODUCT &&

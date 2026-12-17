@@ -154,7 +154,7 @@ static idx_t BuildSlicedGraph(QueryGraphManager &graph, LogicalOperator &plan, i
 			REQUIRE(success);
 			break;
 		} catch (const Pause &) {
-			REQUIRE(work < 100);
+			REQUIRE(work < 1000);
 			remaining = slice;
 		}
 	}
@@ -243,20 +243,27 @@ TEST_CASE("CBO Join graph resumes postorder extraction with two completed subtre
 	JoinRuleTables(con);
 	con.BeginTransaction();
 	Planner planner(*con.context);
-	auto plan = JoinRuleInput(planner, con,
-	                          "SELECT * FROM (cbo_ja a JOIN cbo_jb b ON a.k=b.k) "
-	                          "JOIN (cbo_jc c JOIN cbo_ja d ON c.k=d.k) ON b.k=c.k");
+	const bool nullable = GENERATE(false, true);
+	auto sql = nullable ? "SELECT * FROM (cbo_ja a JOIN cbo_jb b ON a.k=b.k) "
+	                      "JOIN (cbo_jc c LEFT JOIN cbo_ja d ON c.k=d.k) ON b.k=d.k"
+	                    : "SELECT * FROM (cbo_ja a JOIN cbo_jb b ON a.k=b.k) "
+	                      "JOIN (cbo_jc c JOIN cbo_ja d ON c.k=d.k) ON b.k=c.k";
+	auto plan = JoinRuleInput(planner, con, sql);
 	QueryGraphManager graph(*con.context);
 	const auto slice = GENERATE(idx_t(1), idx_t(3), idx_t(100));
 	auto work = BuildSlicedGraph(graph, *plan, slice);
-	CHECK(work == 42);
+	if (!nullable) {
+		CHECK(work == 42);
+	}
 	const auto &operators = graph.GetJoinOperators();
 	REQUIRE(operators.size() == 3);
 	const auto &root = *operators[2];
-	REQUIRE(root.left_operators.size() == 1);
-	REQUIRE(root.right_operators.size() == 1);
-	CHECK(root.left_operators[0].get().index == 0);
-	CHECK(root.right_operators[0].get().index == 1);
+	CHECK(root.left_operators.begin == 0);
+	CHECK(root.left_operators.end == 1);
+	CHECK(root.right_operators.begin == 1);
+	CHECK(root.right_operators.end == 2);
+	CHECK(root.total_set.get().count == (nullable ? 3 : 2));
+	CHECK(JoinOrderConflictDetector::MustApplyAsOperator(root) == nullable);
 	const auto &predicates = graph.GetPredicateModel().GetPredicates();
 	REQUIRE(predicates.size() == 3);
 	const vector<idx_t> owners {2, 0, 1};
@@ -295,6 +302,42 @@ TEST_CASE("CBO graph keeps a nullable descendant in the parent eligibility set a
 	auto &c = graph.set_manager.GetJoinRelation(RelationIndex(2));
 	CHECK_FALSE(JoinOrderConflictDetector::IsApplicable(parent, b, c));
 	CHECK(JoinOrderConflictDetector::IsApplicable(parent, parent.left_relations, c));
+	con.Rollback();
+}
+
+TEST_CASE("CBO Join batches predicate ownership and binds semantic endpoints once per key",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto width = GENERATE(idx_t(64), idx_t(65), idx_t(130));
+	string ddl = "CREATE TABLE many_keys (";
+	string sql = "SELECT * FROM many_keys a JOIN many_keys b ON ";
+	for (idx_t i = 0; i < width; i++) {
+		auto key = "k" + to_string(i);
+		ddl += (i ? ", " : "") + key + " INTEGER";
+		sql += (i ? " AND a." : "a.") + key + "=b." + key;
+	}
+	REQUIRE_NO_FAIL(con.Query(ddl + ")"));
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con, sql);
+	QueryGraphManager graph(*con.context);
+	const auto slice = GENERATE(idx_t(1), idx_t(1000));
+	auto work = BuildSlicedGraph(graph, *plan, slice);
+	CHECK(work == 16 + 5 * (width - 1) + 3 * ((width - 1) / 64));
+	const auto &predicates = graph.GetPredicateModel().GetPredicates();
+	REQUIRE(predicates.size() == width);
+	REQUIRE(graph.GetJoinOperators().size() == 1);
+	auto &owner = *graph.GetJoinOperators()[0];
+	REQUIRE(owner.costing_predicate_indices.size() == width);
+	for (idx_t i = 0; i < width; i++) {
+		auto &predicate = predicates[i].get();
+		CHECK(owner.costing_predicate_indices[i] == i);
+		REQUIRE(predicate.GetFilter().source_operator_index.IsValid());
+		CHECK(predicate.GetFilter().source_operator_index.GetIndex() == 0);
+		CHECK(predicate.GetSemanticLeftSetOptional().get() == &owner.left_total_set.get());
+		CHECK(predicate.GetSemanticRightSetOptional().get() == &owner.right_total_set.get());
+	}
 	con.Rollback();
 }
 

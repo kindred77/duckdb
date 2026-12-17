@@ -98,6 +98,7 @@ public:
 			vector<Subtree> completed;
 			unordered_set<RelationIndex> syntactic_relations;
 			idx_t condition = 0;
+			idx_t owner_index = 0;
 			JoinOrderExtraction result;
 			reference_map_t<LogicalOperator, vector<idx_t>> operator_predicates;
 			reference_map_t<LogicalOperator, vector<JoinCondition>> operator_conditions;
