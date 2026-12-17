@@ -37,24 +37,28 @@ struct RowNumberGenerationExhausted {};
 struct AggregateGenerationExhausted {};
 
 struct AggregateShapeProgress {
-	vector<pair<reference<const LogicalOperator>, idx_t>> pending;
+	struct Frame {
+		reference<const LogicalOperator> op;
+		idx_t remaining;
+	};
+	vector<Frame> ancestors;
 	idx_t nodes = 0;
 
 	void Validate(const LogicalOperator &root, NativeRuleContext &context, const std::function<void()> &checkpoint) {
-		if (pending.empty()) {
-			pending.emplace_back(root, 0);
-		}
-		while (!pending.empty()) {
+		do {
 			checkpoint();
-			auto entry = pending.back();
-			pending.pop_back();
-			if (entry.second >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
+			if (ancestors.size() >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
 				throw AggregateGenerationExhausted();
 			}
-			for (auto &child : entry.first.get().children) {
-				pending.emplace_back(*child, entry.second + 1);
+			// Enter one child per checkpoint, in the same reverse order as the pending stack.
+			auto &op = ancestors.empty() ? root : *ancestors.back().op.get().children[--ancestors.back().remaining];
+			if (!op.children.empty()) {
+				ancestors.push_back({op, op.children.size()});
 			}
-		}
+			while (!ancestors.empty() && ancestors.back().remaining == 0) {
+				ancestors.pop_back();
+			}
+		} while (!ancestors.empty());
 		nodes = 0;
 	}
 };

@@ -882,7 +882,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			trigger.legal =
 			    resume_batch || (progress.resume_legal ? progress.resume_legal(context) : rule.legal(binding, context));
 			if (trigger.legal) {
-				if (!resume_batch && !budget.TryConsumeWork(SearchWork::GENERATE)) {
+				// A continuation resumes the same dispatch. Recheck the deadline after legality without paying twice.
+				const bool stopped = progress.resume_generation ? budget.DeadlineReached() || budget.IsExhausted()
+				                                                : !budget.TryConsumeWork(SearchWork::GENERATE);
+				if (stopped) {
 					if (saved) {
 						triggers.pop_back();
 					}

@@ -3905,6 +3905,13 @@ TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NU
 	REQUIRE(stages > 1);
 
 	REQUIRE(search.GetCandidateRecords().size() == 1);
+	Memo serial_memo;
+	auto serial_root = serial_memo.InsertLogicalPlan(baseline->Copy(*con.context));
+	SearchBudget serial_budget(*con.context, 20000);
+	NativeRuleSearch serial(optimizer, serial_memo, serial_budget, registry, policy);
+	REQUIRE(serial.Explore(serial_root) == SchedulerResult::COMPLETED);
+	REQUIRE(serial.GetCandidateRecords().size() == 1);
+	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == serial_budget.GetConsumedWork(SearchWork::GENERATE));
 	auto &record = search.GetCandidateRecords().front();
 	REQUIRE(record.source == original);
 	auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
