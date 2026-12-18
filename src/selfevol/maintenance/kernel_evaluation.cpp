@@ -18,7 +18,7 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
-	if (graph.IsSmallIntSet() || graph.IsCheckedCastComparison()) {
+	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -57,11 +57,13 @@ unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program
 		return BoundComparisonExpression::Create(nodes[nodes.size() - 2].operation, std::move(cast),
 		                                         make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
 	}
-	if (graph.IsSmallIntSet()) {
+	if (graph.IsSmallIntSet() || graph.IsBigIntSet()) {
 		for (idx_t j = 0; j < graph.GetRegion().constant_count; j++) {
-			terms.push_back(BoundComparisonExpression::Create(
-			    ExpressionType::COMPARE_EQUAL, make_uniq<BoundReferenceExpression>(LogicalType::SMALLINT, 0),
-			    make_uniq<BoundConstantExpression>(Value::SMALLINT(static_cast<int16_t>(int(j) - 1)))));
+			auto key =
+			    graph.IsBigIntSet() ? Value::BIGINT(int64_t(j) - 1) : Value::SMALLINT(static_cast<int16_t>(int(j) - 1));
+			terms.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+			                                                  make_uniq<BoundReferenceExpression>(key.type(), 0),
+			                                                  make_uniq<BoundConstantExpression>(key)));
 		}
 		return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
 	}
@@ -147,7 +149,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
 		return true;
 	};
-	const bool membership = hot.graph.IsSmallIntSet();
+	const bool small_set = hot.graph.IsSmallIntSet();
 	// Independent seeds, each in random and grouped order. All cases must pass.
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
@@ -193,48 +195,56 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 				}
 				continue;
 			}
-			if (membership) {
-				// Use synthetic bindings only. Exercise both observed and contrasting hit rates.
-				const auto arity = hot.graph.GetRegion().constant_count;
-				const auto rate = seed == 42 ? double(hot.work.hits) / hot.work.rows : 0.5;
-				vector<int16_t> values(STANDARD_VECTOR_SIZE);
-				for (auto &value : values) {
-					value = std::generate_canonical<double, 32>(rng) < rate
-					            ? static_cast<int16_t>(int(rng() % arity) - 1)
-					            : static_cast<int16_t>(-2 - int(rng() % 1024));
-				}
-				if (grouped) {
-					std::sort(values.begin(), values.end());
-				}
-				DataChunk input;
-				input.Initialize(context, {LogicalType::SMALLINT});
-				{
-					auto writer = FlatVector::Writer<int16_t>(input.data[0], values.size());
-					for (auto value : values) {
-						writer.WriteValue(value);
+			if (small_set || hot.graph.IsBigIntSet()) {
+				auto validate_set = [&](auto sample, const LogicalType &type) {
+					using T = decltype(sample);
+					// Use synthetic bindings only. Exercise both observed and contrasting hit rates.
+					const auto arity = hot.graph.GetRegion().constant_count;
+					const auto rate = seed == 42 ? double(hot.work.hits) / hot.work.rows : 0.5;
+					vector<T> values(STANDARD_VECTOR_SIZE);
+					for (auto &value : values) {
+						value = std::generate_canonical<double, 32>(rng) < rate
+						            ? static_cast<T>(int(rng() % arity) - 1)
+						            : static_cast<T>(-2 - int(rng() % 1024));
 					}
-				}
-				input.CheckCardinality(values.size());
-				if (!validate(input) ||
-				    !std::equal(values.begin(), values.end(), FlatVector::GetData<int16_t>(input.data[0]))) {
-					return nullptr;
-				}
-				// Verify nullable dictionary entries and non-monotone row mappings too.
-				Vector child(LogicalType::SMALLINT);
-				{
-					auto writer = FlatVector::Writer<int16_t>(child, arity + 2);
-					for (idx_t j = 0; j < arity + 2; j++) {
-						writer.WriteValue(static_cast<int16_t>(int(j) - 1));
+					if (grouped) {
+						std::sort(values.begin(), values.end());
 					}
-				}
-				FlatVector::ValidityMutable(child).SetInvalid(arity + 1);
-				SelectionVector ids(values.size());
-				for (idx_t j = 0; j < values.size(); j++) {
-					auto v = values[j];
-					ids.set_index(j, v >= -1 ? idx_t(v + 1) : arity + (j % 2));
-				}
-				input.data[0].Slice(child, ids, values.size());
-				if (input.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR || !validate(input)) {
+					DataChunk input;
+					input.Initialize(context, {type});
+					{
+						auto writer = FlatVector::Writer<T>(input.data[0], values.size());
+						for (auto value : values) {
+							writer.WriteValue(value);
+						}
+					}
+					input.CheckCardinality(values.size());
+					if (!validate(input) ||
+					    !std::equal(values.begin(), values.end(), FlatVector::GetData<T>(input.data[0]))) {
+						return false;
+					}
+					// Verify nullable dictionary entries and non-monotone row mappings too.
+					Vector child(type);
+					{
+						auto writer = FlatVector::Writer<T>(child, arity + 2);
+						for (idx_t j = 0; j < arity + 2; j++) {
+							writer.WriteValue(static_cast<T>(int(j) - 1));
+						}
+					}
+					FlatVector::ValidityMutable(child).SetInvalid(arity + 1);
+					SelectionVector ids(values.size());
+					for (idx_t j = 0; j < values.size(); j++) {
+						auto v = values[j];
+						ids.set_index(j, v >= -1 ? idx_t(v + 1) : arity + (j % 2));
+					}
+					input.data[0].Slice(child, ids, values.size());
+					if (input.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR || !validate(input)) {
+						return false;
+					}
+					return true;
+				};
+				if (!(small_set ? validate_set(int16_t(0), LogicalType::SMALLINT)
+				                : validate_set(int64_t(0), LogicalType::BIGINT))) {
 					return nullptr;
 				}
 				continue;

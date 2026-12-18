@@ -7,7 +7,12 @@ namespace duckdb {
 namespace selfevol {
 
 enum class KernelOutput : uint8_t { SELECTION, VALUES };
-enum class KernelLayout : uint8_t { FLAT_ALL_VALID, SMALLINT_FLAT_OR_DICTIONARY, FLAT_WITH_VALIDITY };
+enum class KernelLayout : uint8_t {
+	FLAT_ALL_VALID,
+	SMALLINT_FLAT_OR_DICTIONARY,
+	FLAT_WITH_VALIDITY,
+	BIGINT_FLAT_OR_DICTIONARY
+};
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
 //! Logical boundary of a verified region. Does not imply a compiled implementation.
@@ -66,6 +71,9 @@ struct KernelABI {
 		}
 		if (graph.IsInt32Conjunction()) {
 			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
+		}
+		if (graph.IsBigIntSet()) {
+			return KernelABI {4, KernelLayout::BIGINT_FLAT_OR_DICTIONARY};
 		}
 		if (graph.IsSmallIntSet()) {
 			return KernelABI {2, KernelLayout::SMALLINT_FLAT_OR_DICTIONARY};

@@ -4,11 +4,18 @@
 
 ## 逻辑输出与可执行实现
 
-[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，尚未定义 LLVM 写入 ABI。下述三个选择 ABI 均不能接收值出口。
+[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，尚未定义 LLVM 写入 ABI。下述四个选择 ABI 均不能接收值出口。
 
 ## 调用边界
 
 宿主 [PipelineExecutor](../../src/parallel/pipeline_executor.cpp) 管理任务、取块、阻塞、恢复和取消。[PhysicalFilter](../../src/execution/operator/filter/physical_filter.cpp) 继续接收 DataChunk，局部 FilterState 持有 SelectionVector、原生求值状态及可选的 KernelTrial。Runtime 负责本批适配、调用和结果检查。生成入口只读本批数据并给出命中行号，不获取下一块。
+
+### BIGINT 集合入口（ABI 4）
+
+[H.2](m53h2.md) 沿用四参数调用，常量指针按 ABI 解释。此入口读取 2 至 32 个非空 int64 键，禁止窄化和 NULL 哨兵。只接受正向 WHERE 同列等值 OR。发布使用固定线性比较，位图和预计算字典命中表仍限 SMALLINT。
+
+- Flat 使用与 ABI 3 一致的数据和有效位指针，常量宽度不同。
+- 单层 Dictionary 的第 0、1 项借用 Flat 子向量的数据和有效位，第 2 项借用 sel_t 索引。进入机器码前逐项检查边界，拒绝超出有符号 32 位 GEP 索引范围的偏移。按物理位置检查有效位及取值，输出逻辑行号。借用仅在本批调用内有效，无需逐行展开。
 
 ### BIGINT 受检转换与比较（ABI 3）
 

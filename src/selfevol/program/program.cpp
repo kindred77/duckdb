@@ -193,11 +193,14 @@ bool Program::IsCheckedCastComparison() const {
 	       nodes[3].kind == SuboperatorType::COMPARE && nodes[3].inputs[0].index == 1 && nodes[3].inputs[1].index == 2;
 }
 
-bool Program::IsSmallIntSet() const {
+bool Program::IsIntegerSet(LogicalTypeId type) const {
+	if (type != LogicalTypeId::BIGINT && type != LogicalTypeId::SMALLINT) {
+		return false;
+	}
 	const auto &nodes = region.nodes;
 	if (!EmitsSelection() || region.column_count != 1 || region.constant_count < 2 ||
 	    nodes.size() != region.constant_count + 3 || nodes[0].kind != SuboperatorType::LOAD_COLUMN ||
-	    nodes[0].source_type != LogicalTypeId::SMALLINT) {
+	    nodes[0].source_type != type) {
 		return false;
 	}
 	const auto &root = nodes[nodes.size() - 2];

@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -29,7 +31,99 @@ unique_ptr<Expression> CastPredicate(ClientContext &context, ExpressionType op, 
 	return BoundComparisonExpression::Create(op, std::move(cast),
 	                                         make_uniq<BoundConstantExpression>(Value::INTEGER(threshold)));
 }
+unique_ptr<Expression> BigIntSetPredicate(const vector<int64_t> &keys) {
+	vector<unique_ptr<Expression>> terms;
+	for (auto key : keys) {
+		terms.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                                  make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		                                                  make_uniq<BoundConstantExpression>(Value::BIGINT(key))));
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+}
 } // namespace
+
+TEST_CASE("Self evolution bigint membership", "[.][selfevol]") {
+	auto predicate = BigIntSetPredicate({INT64_MIN, INT64_MAX, INT64_MIN});
+	auto binding = FilterBinding::Lower(*predicate);
+	REQUIRE(binding.has_value());
+	auto abi = KernelABI::PublishedFilter(binding->Graph());
+	REQUIRE(abi.has_value());
+	REQUIRE(abi->version == 4);
+	REQUIRE(binding->Graph().IsBigIntSet());
+	REQUIRE_FALSE(binding->IsSmallIntSet());
+	REQUIRE(binding->BigIntKeys().front() == INT64_MIN);
+	REQUIRE(binding->BigIntKeys()[1] == INT64_MAX);
+	REQUIRE_FALSE(FilterBinding::Lower(*BigIntSetPredicate(vector<int64_t>(Program::MAX_TERMS + 1, 1))).has_value());
+	auto null_key = BigIntSetPredicate({0, 30});
+	auto &last =
+	    null_key->Cast<BoundConjunctionExpression>().GetChildrenMutable().back()->Cast<BoundFunctionExpression>();
+	last.GetChildrenMutable()[1] = make_uniq<BoundConstantExpression>(Value(LogicalType::BIGINT));
+	REQUIRE_FALSE(FilterBinding::Lower(*null_key).has_value());
+#ifdef SELFEVOL_TEST_LLVM
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	CompiledFilter code(*binding);
+	REQUIRE_FALSE(CompiledFilter::Supports(*binding, SetVariant::BITMAP));
+	REQUIRE_FALSE(CompiledFilter::Supports(*binding, SetVariant::DICTIONARY_LOOKUP));
+	SelectionVector expected(STANDARD_VECTOR_SIZE), output(STANDARD_VECTOR_SIZE);
+	auto check = [&](DataChunk &input, const CompiledFilter &kernel, Expression &expr) {
+		ExpressionExecutor native(ctx, expr);
+		auto hits = native.SelectExpression(input, expected);
+		REQUIRE(hits > 0);
+		REQUIRE(hits < input.size());
+		for (bool eager : {true, false}) {
+			REQUIRE(kernel.TrySelect(input, output, eager) == hits);
+			for (idx_t i = 0; i < hits; i++) {
+				REQUIRE(output.get_index(i) == expected.get_index(i));
+			}
+		}
+	};
+	DataChunk input;
+	input.Initialize(ctx, {LogicalType::BIGINT});
+	vector<int64_t> values = {INT64_MIN, INT64_MAX, 0, -1, 32768, int64_t(1) << 40, -(int64_t(1) << 40)};
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 131);
+		for (idx_t i = 0; i < 131; i++) {
+			writer.WriteValue(values[i % values.size()]);
+		}
+	}
+	input.CheckCardinality(131);
+	check(input, code, *predicate);
+	auto &mask = FlatVector::ValidityMutable(input.data[0]);
+	for (idx_t i : {0, 1, 63, 64, 65, 127, 128}) {
+		mask.SetInvalid(i);
+	}
+	check(input, code, *predicate);
+	auto other = BigIntSetPredicate({32768, int64_t(1) << 40, -(int64_t(1) << 40)});
+	auto rebound = code.Rebind(FilterBinding::Lower(*other).value());
+	REQUIRE(rebound != nullptr);
+	check(input, *rebound, *other);
+	auto pair = BigIntSetPredicate({0, 30});
+	REQUIRE_FALSE(code.Rebind(FilterBinding::Lower(*pair).value()));
+	SelectionVector ids(131);
+	for (idx_t j = 0; j < 131; j++) {
+		ids.set_index(j, (130 - j) % 68);
+	}
+	DataChunk dict;
+	dict.Initialize(ctx, {LogicalType::BIGINT});
+	dict.data[0].Slice(input.data[0], ids, 131);
+	dict.CheckCardinality(131);
+	REQUIRE(dict.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR);
+	check(dict, code, *predicate);
+	check(dict, *rebound, *other);
+	SelectionVector too_short(130);
+	REQUIRE_FALSE(code.TrySelect(dict, too_short, true).has_value());
+	auto &mapping = DictionaryVector::SelVector(dict.data[0]);
+	auto previous = mapping.get_index(0);
+	mapping.set_index(0, 131);
+	REQUIRE_FALSE(code.TrySelect(dict, output, true).has_value());
+	mapping.set_index(0, previous);
+	Vector constant(Value::BIGINT(0), count_t(131));
+	dict.data[0].Reference(constant);
+	REQUIRE_FALSE(code.TrySelect(dict, output, true).has_value());
+#endif
+}
 
 TEST_CASE("Self evolution checked cast", "[.][selfevol]") {
 	DuckDB db(nullptr);
@@ -116,16 +210,16 @@ TEST_CASE("Self evolution checked cast", "[.][selfevol]") {
 #ifdef SELFEVOL_TEST_LLVM
 namespace {
 // Test-only fixed arm for checking native diagnostics even if maintenance declines publication.
-class CastProbe final : public FilterKernel {
+class BigIntProbe final : public FilterKernel {
 public:
-	explicit CastProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p)
+	explicit BigIntProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p)
 	    : code(std::move(code_p)), fallbacks(fallbacks_p) {
 	}
 	idx_t Id() const override {
 		return 1;
 	}
 	const char *Implementation() const override {
-		return "cast_probe";
+		return "bigint_probe";
 	}
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
 		auto selected = code->TrySelect(input, output, true);
@@ -151,7 +245,7 @@ void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx
 			if (!rebound) {
 				return nullptr;
 			}
-			return make_uniq<CastProbe>(std::move(rebound), fallbacks);
+			return make_uniq<BigIntProbe>(std::move(rebound), fallbacks);
 		};
 	});
 }
@@ -173,7 +267,7 @@ TEST_CASE("Self evolution checked cast replay", "[.][selfevol]") {
 	auto native = con.Query(sql);
 	REQUIRE(native->HasError());
 	EnableProbe(ctx, code, fallbacks);
-	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("cast_probe") != string::npos);
+	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("bigint_probe") != string::npos);
 	auto actual = con.Query(sql);
 	REQUIRE(actual->HasError());
 	REQUIRE(actual->GetError() == native->GetError());
@@ -185,7 +279,92 @@ TEST_CASE("Self evolution checked cast replay", "[.][selfevol]") {
 	FilterExperiment::Disable(ctx);
 }
 
-TEST_CASE("Self evolution YihuDB checked cast", "[.][selfevol]") {
+static void CheckBigIntQuery(Connection &con, const string &key, const string &sql, bool membership) {
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	FilterObservation::Enable(ctx);
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	REQUIRE_NO_FAIL(con.Query(sql));
+	FilterObservation::Disable(ctx);
+	auto report = catalog->RunMaintenance(ctx);
+	std::printf("%s_GATE,%s,%d,%llu,%.0f,%.0f,%.0f\n", membership ? "SET" : "CAST", key.c_str(), int(report.status),
+	            (unsigned long long)report.elapsed_ns, report.native_ns, report.fixed_ns, report.savings_ns);
+	std::fflush(stdout);
+	REQUIRE(report.selected);
+	REQUIRE((membership ? report.selected->graph.IsBigIntSet() : report.selected->graph.IsCheckedCastComparison()));
+	REQUIRE((report.status == MaintenanceStatus::PUBLISHED || report.status == MaintenanceStatus::UNPROFITABLE));
+	unique_ptr<CompiledFilter> probe;
+	if (report.status == MaintenanceStatus::UNPROFITABLE) {
+		REQUIRE_FALSE(catalog->Capture().Lookup(report.selected->graph));
+		auto &nodes = report.selected->graph.GetRegion().nodes;
+		auto predicate = membership
+		                     ? BigIntSetPredicate(vector<int64_t>(report.selected->graph.GetRegion().constant_count, 0))
+		                     : CastPredicate(ctx, nodes[nodes.size() - 2].operation, 0);
+		probe = make_uniq<CompiledFilter>(FilterBinding::Lower(*predicate).value(), true);
+	}
+	std::atomic<idx_t> fallbacks {0};
+	auto enable = [&]() {
+		if (report.status == MaintenanceStatus::PUBLISHED) {
+			KernelCatalog::EnableExperiment(ctx);
+		} else {
+			EnableProbe(ctx, *probe, fallbacks);
+		}
+	};
+	enable();
+	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("SelfEvol") != string::npos);
+	FilterObservation::Enable(ctx);
+	auto actual = con.Query(sql);
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(expected->Equals(*actual));
+	FilterObservation::Disable(ctx);
+	FilterExperiment::Disable(ctx);
+	auto window = FilterObservation::Take(ctx);
+	REQUIRE(window.profile.Entries().size() == 1);
+	auto &entry = window.profile.Entries().front();
+	REQUIRE(entry.version == (probe ? 1 : report.version));
+	auto &work = entry.work;
+	std::printf("%s_TRACE,%s,%llu,%llu,%llu,%llu,%llu\n", membership ? "SET" : "CAST", key.c_str(),
+	            (unsigned long long)entry.version, (unsigned long long)work.rows, (unsigned long long)work.hits,
+	            (unsigned long long)work.blocks, (unsigned long long)work.eligible_blocks);
+	REQUIRE(work.eligible_rows > 0);
+	for (int round = 0; round < 4; round++) {
+		unique_ptr<QueryResult> results[2];
+		for (int pos = 0; pos < 2; pos++) {
+			auto arm = (round + pos) % 2;
+			if (arm) {
+				enable();
+			}
+			auto start = std::chrono::steady_clock::now();
+			results[arm] = con.Query(sql);
+			auto us =
+			    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+			REQUIRE_FALSE(results[arm]->HasError());
+			if (arm) {
+				FilterExperiment::Disable(ctx);
+			}
+			std::printf("%s_TIME,%s,%d,%d,%d,%lld\n", membership ? "SET" : "CAST", key.c_str(), round, pos, arm,
+			            (long long)us);
+			std::fflush(stdout);
+		}
+		REQUIRE(results[0]->Equals(*results[1]));
+	}
+	catalog->Retire(false);
+}
+TEST_CASE("Self evolution mixed bigint membership", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE mixed AS SELECT CASE WHEN i%11=0 THEN NULL ELSE (i%7-3)*1099511627776 END "
+	                          "AS x FROM range(4000000) t(i)"));
+	// Keep a residual filter above LIMIT. Include NULLs and keys with identical low words.
+	CheckBigIntQuery(
+	    con, "mixed",
+	    "SELECT count(*),sum(x) FROM (SELECT x FROM mixed LIMIT 3999999) t WHERE x IN (-1099511627776,2199023255552)",
+	    true);
+}
+static void CheckBigIntWorkload(const vector<string> &queries, bool membership) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -193,81 +372,20 @@ TEST_CASE("Self evolution YihuDB checked cast", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	SetupYihuDB(con, root);
-	auto &ctx = *con.context;
-	auto catalog = KernelCatalog::Get(ctx);
-	for (string key : {"Q222", "Q294", "Q295"}) {
+	for (const auto &key : queries) {
 		INFO(key);
 		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
 		REQUIRE(file.good());
 		std::stringstream buffer;
 		buffer << file.rdbuf();
 		auto sql = buffer.str();
-		FilterObservation::Enable(ctx);
-		auto expected = con.Query(sql);
-		REQUIRE_FALSE(expected->HasError());
-		REQUIRE_NO_FAIL(con.Query(sql));
-		FilterObservation::Disable(ctx);
-		auto report = catalog->RunMaintenance(ctx);
-		std::printf("CAST_GATE,%s,%d,%llu,%.0f,%.0f,%.0f\n", key.c_str(), int(report.status),
-		            (unsigned long long)report.elapsed_ns, report.native_ns, report.fixed_ns, report.savings_ns);
-		std::fflush(stdout);
-		REQUIRE(report.selected);
-		REQUIRE(report.selected->graph.IsCheckedCastComparison());
-		REQUIRE((report.status == MaintenanceStatus::PUBLISHED || report.status == MaintenanceStatus::UNPROFITABLE));
-		unique_ptr<CompiledFilter> probe;
-		if (report.status == MaintenanceStatus::UNPROFITABLE) {
-			REQUIRE_FALSE(catalog->Capture().Lookup(report.selected->graph));
-			auto &nodes = report.selected->graph.GetRegion().nodes;
-			auto predicate = CastPredicate(ctx, nodes[nodes.size() - 2].operation, 0);
-			probe = make_uniq<CompiledFilter>(FilterBinding::Lower(*predicate).value(), true);
-		}
-		std::atomic<idx_t> fallbacks {0};
-		auto enable = [&]() {
-			if (report.status == MaintenanceStatus::PUBLISHED) {
-				KernelCatalog::EnableExperiment(ctx);
-			} else {
-				EnableProbe(ctx, *probe, fallbacks);
-			}
-		};
-		enable();
-		REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("SelfEvol") != string::npos);
-		FilterObservation::Enable(ctx);
-		auto actual = con.Query(sql);
-		REQUIRE_FALSE(actual->HasError());
-		REQUIRE(expected->Equals(*actual));
-		FilterObservation::Disable(ctx);
-		FilterExperiment::Disable(ctx);
-		auto window = FilterObservation::Take(ctx);
-		REQUIRE(window.profile.Entries().size() == 1);
-		auto &entry = window.profile.Entries().front();
-		REQUIRE(entry.version == (probe ? 1 : report.version));
-		auto &work = entry.work;
-		std::printf("CAST_TRACE,%s,%llu,%llu,%llu,%llu,%llu\n", key.c_str(), (unsigned long long)entry.version,
-		            (unsigned long long)work.rows, (unsigned long long)work.hits, (unsigned long long)work.blocks,
-		            (unsigned long long)work.eligible_blocks);
-		REQUIRE(work.eligible_rows > 0);
-		for (int round = 0; round < 4; round++) {
-			unique_ptr<QueryResult> results[2];
-			for (int pos = 0; pos < 2; pos++) {
-				auto arm = (round + pos) % 2;
-				if (arm) {
-					enable();
-				}
-				auto start = std::chrono::steady_clock::now();
-				results[arm] = con.Query(sql);
-				auto us =
-				    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
-				        .count();
-				REQUIRE_FALSE(results[arm]->HasError());
-				if (arm) {
-					FilterExperiment::Disable(ctx);
-				}
-				std::printf("CAST_TIME,%s,%d,%d,%d,%lld\n", key.c_str(), round, pos, arm, (long long)us);
-				std::fflush(stdout);
-			}
-			REQUIRE(results[0]->Equals(*results[1]));
-		}
-		catalog->Retire(false);
+		CheckBigIntQuery(con, key, sql, membership);
 	}
+}
+TEST_CASE("Self evolution YihuDB checked cast", "[.][selfevol]") {
+	CheckBigIntWorkload({"Q222", "Q294", "Q295"}, false);
+}
+TEST_CASE("Self evolution YihuDB bigint membership", "[.][selfevol]") {
+	CheckBigIntWorkload({"Q274"}, true);
 }
 #endif

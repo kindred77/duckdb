@@ -72,7 +72,13 @@ public:
 	}
 	//! Shape only. Execution also requires compatible non-null bindings and vectors.
 	DUCKDB_API bool IsInt32Conjunction() const;
-	DUCKDB_API bool IsSmallIntSet() const;
+	DUCKDB_API bool IsIntegerSet(LogicalTypeId type) const;
+	bool IsSmallIntSet() const {
+		return IsIntegerSet(LogicalTypeId::SMALLINT);
+	}
+	bool IsBigIntSet() const {
+		return IsIntegerSet(LogicalTypeId::BIGINT);
+	}
 	DUCKDB_API bool IsCheckedCastComparison() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
 	DUCKDB_API bool Matches(const Program &other) const;

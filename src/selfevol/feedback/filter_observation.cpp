@@ -139,6 +139,10 @@ bool FilterObservation::Eligible(const DataChunk &input) const {
 	if (!binding || !input.size() || input.size() > STANDARD_VECTOR_SIZE) {
 		return false;
 	}
+	if (binding->IsBigIntSet()) {
+		auto col = binding->Columns().front();
+		return col < input.ColumnCount() && BigIntInput::TryBorrowSet(input.data[col], input.size()).has_value();
+	}
 	if (binding->Graph().IsCheckedCastComparison()) {
 		auto col = binding->Columns().front();
 		return col < input.ColumnCount() && BigIntInput::TryBorrow(input.data[col], input.size()).has_value();

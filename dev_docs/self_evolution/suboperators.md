@@ -60,7 +60,7 @@ EmitSelection(u9)
 
 ## 按负载扩展的顺序
 
-P0 已在图校验和维护测试参考实现中支持。LoadColumn、LoadConstant 通过 `source_type` 指定类型。Compare 要求同类型，Conjunction 通过 `operation` 选择 AND 或 OR。IsNull、IsNotNull 均读取一个 IU。SetContains 的首个输入为待测值，其余 1 至 32 个输入必须是同类型常量槽。所有谓词产生 BOOLEAN。SQL 入口当前只提取 2 至 32 个非空 SMALLINT 常量的同列等值 OR，其余新形状仍需独立准入。
+P0 已在图校验和维护测试参考实现中支持。LoadColumn、LoadConstant 通过 `source_type` 指定类型。Compare 要求同类型，Conjunction 通过 `operation` 选择 AND 或 OR。IsNull、IsNotNull 均读取一个 IU。SetContains 的首个输入为待测值，其余 1 至 32 个输入必须是同类型常量槽。所有谓词产生 BOOLEAN。SQL 入口当前只提取 2 至 32 个非空 SMALLINT 或 [BIGINT](m53h2.md) 常量的同列等值 OR，其余新形状仍需独立准入。
 
 [机会发现](discovery.md)提供缺失能力及其工作量。分别描述语义原语、IU 类型、输入表示和实现策略。同一个集合判断可以有多种实现，避免按查询、类型与算法的组合增加节点。下表表示优先级，具体交付由热点证据决定。
 

@@ -24,7 +24,13 @@ public:
 		return *graph;
 	}
 	bool IsSmallIntSet() const {
-		return small_int_set;
+		return set_type == LogicalTypeId::SMALLINT;
+	}
+	bool IsBigIntSet() const {
+		return set_type == LogicalTypeId::BIGINT;
+	}
+	const vector<int64_t> &BigIntKeys() const {
+		return bigint_keys;
 	}
 	const vector<idx_t> &Columns() const {
 		return columns;
@@ -36,7 +42,8 @@ public:
 private:
 	FilterBinding() = default;
 	shared_ptr<const Program> graph;
-	bool small_int_set = false;
+	LogicalTypeId set_type = LogicalTypeId::INVALID;
+	vector<int64_t> bigint_keys;
 	vector<idx_t> columns;
 	vector<int32_t> constants;
 };

@@ -108,7 +108,9 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 			}
 			auto &left = BoundComparisonExpression::Left(cmp);
 			auto &right = BoundComparisonExpression::Right(cmp);
-			if (left.GetReturnType() != LogicalType::SMALLINT || right.GetReturnType() != LogicalType::SMALLINT) {
+			auto &type = left.GetReturnType();
+			if ((type != LogicalType::BIGINT && type != LogicalType::SMALLINT) || right.GetReturnType() != type ||
+			    (!args.empty() && binding.set_type != type.id())) {
 				return reject(FilterRejection::TYPE);
 			}
 			auto col = &left;
@@ -124,7 +126,8 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 			auto index = col->Cast<BoundReferenceExpression>().Index();
 			if (args.empty()) {
 				binding.columns.push_back(index);
-				args.push_back(builder.LoadColumn(0, LogicalType::SMALLINT));
+				binding.set_type = type.id();
+				args.push_back(builder.LoadColumn(0, type.id()));
 			} else if (index != binding.columns.front()) {
 				return reject(FilterRejection::OPERAND);
 			}
@@ -133,17 +136,21 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 			if (!cmp.Equals(*canonical)) {
 				return reject(FilterRejection::IMPLEMENTATION);
 			}
-			args.push_back(builder.LoadConstant(binding.constants.size(), LogicalType::SMALLINT));
-			// The runtime transports signed SMALLINT constants as sign-extended int32 values.
-			binding.constants.push_back(literal->Cast<BoundConstantExpression>().GetValue().GetValue<int16_t>());
+			args.push_back(builder.LoadConstant(args.size() - 1, type.id()));
+			auto &key = literal->Cast<BoundConstantExpression>().GetValue();
+			if (binding.IsBigIntSet()) {
+				binding.bigint_keys.push_back(key.GetValue<int64_t>());
+			} else {
+				binding.constants.push_back(key.GetValue<int16_t>());
+			}
 		}
 		auto result = builder.Append({SuboperatorType::SET_CONTAINS, std::move(args)});
 		builder.Append({SuboperatorType::EMIT_SELECTION, {result}});
 		auto program = std::move(builder).FinishFilter();
-		if (!program || !program->IsSmallIntSet()) {
+		if (!program || !program->IsIntegerSet(binding.set_type)) {
 			return reject(FilterRejection::PROGRAM);
 		}
-		binding.small_int_set = true;
+
 		binding.graph = make_shared_ptr<Program>(std::move(*program));
 		return binding;
 	}
