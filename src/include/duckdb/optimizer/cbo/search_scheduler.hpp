@@ -123,6 +123,10 @@ public:
 	SearchJob &operator=(SearchJob &&) = delete;
 	//! Preserve the job's state while yielding to dependencies or the shared budget.
 	virtual SearchJobResult Execute() = 0;
+	//! An interrupted dependency list may finish scheduling before its first child runs.
+	virtual bool CanResumeScheduling() const {
+		return false;
+	}
 
 protected:
 	SearchJob() = default;

@@ -427,7 +427,8 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				task.queued = false;
 				continue;
 			}
-			if (task.complete || task.pending) {
+			// Only a job still building its dependency list may resume with outstanding children.
+			if (task.complete || (task.pending && !(task.resume_dispatch && task.job->CanResumeScheduling()))) {
 				task.resume_dispatch = false;
 				if (budget.DeadlineReached()) {
 					running = false;
@@ -488,7 +489,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 			}
 			// A budget stop interrupts the current turn. Only a voluntary yield moves it to the back.
 			if (budget.IsExhausted()) {
-				task.resume_dispatch = result == SearchJobResult::YIELD && !task.pending;
+				task.resume_dispatch = result == SearchJobResult::YIELD;
 				running = false;
 				return SchedulerResult::BUDGET_EXHAUSTED;
 			}

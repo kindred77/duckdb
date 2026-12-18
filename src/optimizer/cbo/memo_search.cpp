@@ -323,9 +323,12 @@ struct MemoSearch::State {
 					                                                     : SearchJobResult::COMPLETED;
 				}
 			}
-			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
-			    (version != search.CurrentVersion() && !CanUseCurrentInputs())) {
+			if (!search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
+			}
+			if (version != search.CurrentVersion() && !CanUseCurrentInputs()) {
+				// Revalidation may stop between the owner and its children.
+				return search.budget.IsExhausted() ? SearchJobResult::YIELD : SearchJobResult::COMPLETED;
 			}
 			auto result = search.rules->ApplyRule(expression, rule, search.stage.value_or(0), checked, application);
 			scheduler.RecordState(GetTaskId(), static_cast<idx_t>(result));
@@ -356,6 +359,9 @@ struct MemoSearch::State {
 		ExpressionExplorationJob(State &search, SearchScheduler &scheduler, GroupExpressionId expression)
 		    : search(search), scheduler(scheduler), expression(expression),
 		      identity(search.memo.GetLogicalExpressionIdentity(expression)) {
+		}
+		bool CanResumeScheduling() const override {
+			return version == search.CurrentVersion() && (!transformations_scheduled);
 		}
 		SearchJobResult Execute() override {
 			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
@@ -494,6 +500,9 @@ struct MemoSearch::State {
 		GroupExplorationJob(State &search, SearchScheduler &scheduler, GroupId group,
 		                    GroupPropertyVersion queued_properties)
 		    : search(search), scheduler(scheduler), target(search.memo, group), queued_properties(queued_properties) {
+		}
+		bool CanResumeScheduling() const override {
+			return version == search.CurrentVersion() && (!expressions_scheduled || !children_scheduled);
 		}
 		SearchJobResult Execute() override {
 			search.ValidateScope();
@@ -679,6 +688,9 @@ struct MemoSearch::State {
 	class AllExplorationJob final : public SearchJob {
 	public:
 		AllExplorationJob(State &search, SearchScheduler &scheduler) : search(search), scheduler(scheduler) {
+		}
+		bool CanResumeScheduling() const override {
+			return version == search.CurrentVersion() && (group_cursor.next < search.memo.GetGroupCount());
 		}
 		SearchJobResult Execute() override {
 			search.ValidateScope();

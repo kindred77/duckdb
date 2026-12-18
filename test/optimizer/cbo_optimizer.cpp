@@ -1873,6 +1873,93 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
 	con.Rollback();
 }
 
+TEST_CASE("CBO partition publication is atomic at the total work limit", "[cbo][cbo_partition_quota]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_quota AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
+	con.BeginTransaction();
+	struct Outcome {
+		idx_t used;
+		idx_t generated;
+		idx_t inserted;
+		vector<NativePartitionEstimate> estimates;
+	};
+	auto explore = [&](idx_t quota, idx_t slice) {
+		CAPTURE(quota, slice);
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_quota ORDER BY k", binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		const auto version = memo.GetVersion();
+		const auto expressions = memo.GetExpressionCount();
+		Optimizer native(*binder, *con.context);
+		SearchBudget budget(*con.context, quota);
+		NativeRuleRegistry registry;
+		RegisterNativePartitionedExecutionRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		if (!slice) {
+			result = rules.Explore(root);
+		} else {
+			for (idx_t i = 0; i <= quota && !budget.IsExhausted() && result != SchedulerResult::COMPLETED; i++) {
+				auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				result = rules.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+			}
+		}
+		REQUIRE((result == SchedulerResult::COMPLETED || budget.IsExhausted()));
+		REQUIRE(budget.GetConsumedWork() <= quota);
+		Outcome out {budget.GetConsumedWork(),
+		             budget.GetConsumedWork(SearchWork::GENERATE),
+		             budget.GetConsumedWork(SearchWork::INSERT),
+		             {}};
+		if (rules.GetCandidateRecords().empty()) {
+			CHECK(memo.GetVersion() == version);
+			CHECK(memo.GetExpressionCount() == expressions);
+			return out;
+		}
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		auto &record = rules.GetCandidateRecords().front();
+		REQUIRE(memo.GetPartitionedOrderSource(record.insertion.expression) == record.source);
+		for (auto branch : memo.GetChildGroups(record.insertion.expression)) {
+			auto order = memo.GetRepresentativeExpressionId(branch);
+			auto filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(order).at(0));
+			auto estimate = memo.GetPartitionEstimate(filter);
+			REQUIRE(estimate);
+			out.estimates.push_back(*estimate);
+		}
+		REQUIRE(out.estimates.size() > 1);
+		return out;
+	};
+	auto full = explore(100000, 0);
+	REQUIRE_FALSE(full.estimates.empty());
+	idx_t low = 0;
+	idx_t high = full.used;
+	while (low + 1 < high) {
+		const auto mid = low + (high - low) / 2;
+		if (explore(mid, 0).estimates.empty()) {
+			low = mid;
+		} else {
+			high = mid;
+		}
+	}
+	for (auto quota : {idx_t(0), low, high, high + 1, full.used}) {
+		auto expected = explore(quota, 0);
+		REQUIRE(expected.estimates.empty() == (quota < high));
+		for (idx_t slice : {1, 7, 100000}) {
+			auto actual = explore(quota, slice);
+			CAPTURE(quota, slice, high, full.used, expected.generated, actual.generated, expected.inserted,
+			        actual.inserted);
+			CHECK(actual.estimates == expected.estimates);
+			CHECK(actual.used == expected.used);
+			CHECK(actual.generated == expected.generated);
+			CHECK(actual.inserted == expected.inserted);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes a large scan split through range selection and cover construction",
           "[cbo][cbo_partition_resume]") {
 	DuckDB db(nullptr);
