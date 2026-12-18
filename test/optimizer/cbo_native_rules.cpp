@@ -2672,15 +2672,26 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 #else
 	const bool parallel = false;
 #endif
-	CAPTURE(operation, parallel);
-	DuckDB db(nullptr);
+	const bool spill = operation == CostOperation::SORT && !parallel && GENERATE(false, true);
+	CAPTURE(operation, parallel, spill);
+	const idx_t input_rows = spill ? 196609 : 4097;
+	const auto file = spill ? TestCreatePath("cbo_phase_sort.db") : string();
+	if (spill) {
+		DeleteDatabase(file);
+	}
+	DuckDB db(spill ? file.c_str() : nullptr);
 	if (partitioned && ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
 		SKIP_TEST("require parquet");
 	}
 	Connection con(db);
 	REQUIRE_NO_FAIL(
 	    con.Query("SET threads=1; CREATE TABLE phase_input AS SELECT (i%2)::INTEGER g, CASE WHEN i%2=0 THEN 'east' "
-	              "ELSE 'west' END region, repeat('Ab',128)||lpad(i::VARCHAR,4,'0') s FROM range(4097) t(i)"));
+	              "ELSE 'west' END region, repeat('Ab',128)||lpad(i::VARCHAR,6,'0') s FROM range(" +
+	              to_string(input_rows) + ") t(i)"));
+	if (spill) {
+		REQUIRE_NO_FAIL(con.Query(
+		    "CHECKPOINT; SET debug_force_external=true; SET memory_limit='48MB'; SET max_temp_directory_size='192MB'"));
+	}
 	string source = "phase_input";
 	string directory;
 	if (partitioned) {
@@ -2702,9 +2713,10 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 		idx_t input_rows = 0;
 		idx_t output_rows = 0;
 		bool overlapped = false;
+		bool spilled = false;
 	};
 	auto observed = make_shared_ptr<Observation>();
-	auto producer = partitioned ? StrlenFun::GetFunction() : LowerFun::GetFunction();
+	auto producer = (partitioned || spill) ? StrlenFun::GetFunction() : LowerFun::GetFunction();
 	producer.SetName("phase_producer");
 	producer.SetStatisticsCallback(nullptr);
 	auto convert = producer.GetFunctionCallback();
@@ -2741,6 +2753,7 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 		for (const auto &buffer : observed->buffers) {
 			observed->overlapped |= buffer.use_count() > 1;
 		}
+		observed->spilled |= BufferManager::GetBufferManager(state.GetClientContext()).GetUsedSwap() > 0;
 		observed->output_rows += args.size();
 		measure(args, state, result);
 	});
@@ -2751,7 +2764,7 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 	string argument = "v";
 	string suffix;
 	string inner = "SELECT phase_producer(s) v FROM " + source;
-	idx_t expected_rows = 4097;
+	idx_t expected_rows = input_rows;
 	PhysicalOperatorType physical = PhysicalOperatorType::PROJECTION;
 	switch (operation) {
 	case CostOperation::UNGROUPED_AGGREGATE:
@@ -2774,7 +2787,7 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 	}
 	case CostOperation::SORT:
 		physical = PhysicalOperatorType::ORDER_BY;
-		inner += " ORDER BY v";
+		inner = spill ? "SELECT phase_producer(s) k, s v FROM " + source + " ORDER BY k" : inner + " ORDER BY v";
 		break;
 	case CostOperation::TOP_N:
 		physical = PhysicalOperatorType::TOP_N;
@@ -2830,6 +2843,10 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 		observed->interrupt = blocked && execution == 1;
 		observed->input_rows = observed->output_rows = 0;
 		observed->overlapped = false;
+		observed->spilled = false;
+		if (spill) {
+			REQUIRE(BufferManager::GetBufferManager(*con.context).GetUsedSwap() == 0);
+		}
 		AggregateCandidateCollector collector(data);
 		AggregateCandidateExecutor executor(*con.context);
 		executor.Initialize(collector);
@@ -2870,9 +2887,12 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
 		REQUIRE(rows.size() == expected_rows);
 		for (const auto &row : rows) {
-			REQUIRE(row.at(0) == Value::BIGINT(partitioned ? 6 : 260));
+			REQUIRE(row.at(0) == Value::BIGINT(partitioned ? 6 : 262));
 		}
-		CHECK(observed->input_rows == 4097);
+		if (spill) {
+			CHECK(observed->spilled);
+		}
+		CHECK(observed->input_rows == input_rows);
 		CHECK(observed->output_rows == rows.size());
 		CHECK(observed->overlapped == !blocked);
 	}
