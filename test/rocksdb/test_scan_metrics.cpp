@@ -993,14 +993,22 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 	SECTION("sparse positions") {
 		sparse = true;
 	}
+	bool sparse_selection = false;
+	SECTION("few probes in a large non-contiguous update") {
+		sparse_selection = true;
+	}
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	const auto root = TestCreatePath(sparse ? "delta-walk-sparse" : "delta-walk-dense");
 	StorageOptions options;
-	options.delta_rows_per_range = 8;
+	const uint32_t row_count = sparse_selection ? 512 : 12;
+	options.delta_rows_per_range = sparse_selection ? row_count : 8;
 	TableId table_id;
 	const auto updated = [&](idx_t row) {
+		if (sparse_selection) {
+			return row % 3 != 0;
+		}
 		return !sparse || row == 1 || row == 4 || row == 7 || row == 9 || row == 11;
 	};
 	{
@@ -1011,9 +1019,9 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 		DataChunk rows;
 		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
 		{
-			auto keys = FlatVector::Writer<int64_t>(rows.data[0], 12);
-			auto values = FlatVector::Writer<int64_t>(rows.data[1], 12);
-			for (idx_t row = 0; row < 12; ++row) {
+			auto keys = FlatVector::Writer<int64_t>(rows.data[0], row_count);
+			auto values = FlatVector::Writer<int64_t>(rows.data[1], row_count);
+			for (idx_t row = 0; row < row_count; ++row) {
 				keys.WriteValue(int64_t(row));
 				values.WriteValue(int64_t(row * 10));
 			}
@@ -1025,7 +1033,7 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 		auto change = domain.Begin();
 		vector<RowTarget> targets;
 		vector<uint32_t> ordinals;
-		for (uint32_t row = 0; row < 12; ++row) {
+		for (uint32_t row = 0; row < row_count; ++row) {
 			if (updated(row)) {
 				targets.push_back(*change->Lookup(table_id, 1, EncodePrimaryKey(int64_t(row))));
 				ordinals.push_back(row);
@@ -1082,6 +1090,11 @@ TEST_CASE("Delta subrange traversal preserves value offsets and repeated selecte
 			REQUIRE(metrics.delta_selection_comparisons <= 2 * selection->size() + 4);
 		}
 	};
+	if (sparse_selection) {
+		const std::array<uint32_t, 5> probes {511, 4, 3, 4, 17};
+		check(0, row_count, probes, false, false, true);
+		return;
+	}
 	check(3, 2, std::nullopt, false, true, !sparse);
 	check(0, 8, std::nullopt, false, true, !sparse);
 	check(8, 4, std::nullopt, false, true, !sparse);

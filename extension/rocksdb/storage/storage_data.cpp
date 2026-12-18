@@ -2105,6 +2105,17 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 									    mark_value(probe.second);
 								    }
 								    index = end;
+							    } else if (!direct_slots && !selected_order.empty() &&
+							               selected_order.size() <= (end - index) / 64) {
+								    // Probe sparse selections instead of walking many unrelated Delta ordinals.
+								    for (const auto &probe : selected_order) {
+									    const auto source = ordinals.getIndex(probe.first);
+									    if (source >= 0) {
+										    positions.push_back({idx_t(source), probe.second});
+										    mark_value(probe.second);
+									    }
+								    }
+								    index = end;
 							    } else if (direct_slots && index < end) {
 								    positions.reserve(end - index);
 							    }
