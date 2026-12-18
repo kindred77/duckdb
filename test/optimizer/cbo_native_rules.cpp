@@ -15,6 +15,7 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/filter_implication.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
@@ -631,6 +632,89 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 		REQUIRE(result->Collection().Count() == 3);
 		for (idx_t row = 0; row < 3; row++) {
 			CHECK(result->Collection().GetValue(0, row) == baseline->Collection().GetValue(0, row));
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CSE preserves argument evaluation after constant NULL vectors",
+          "[cbo][cbo_native_rules][cbo_cse_null_guard]") {
+	const bool native = GENERATE(false, true);
+	enum class Guard { LITERAL, RUNTIME, THROWING, FIRST, SPECIAL, NON_NULL };
+	const auto guard =
+	    GENERATE(Guard::LITERAL, Guard::RUNTIME, Guard::THROWING, Guard::FIRST, Guard::SPECIAL, Guard::NON_NULL);
+	CAPTURE(native, guard);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE guarded(v INTEGER,s VARCHAR); INSERT INTO guarded VALUES (1,'bad'), (2,'bad')"));
+	auto calls = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("guard_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                     [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *calls += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	con.BeginTransaction();
+	const bool share = guard == Guard::FIRST || guard == Guard::SPECIAL || guard == Guard::NON_NULL;
+	string first = "NULL::INTEGER", second = "NULL::INTEGER";
+	if (guard == Guard::RUNTIME || guard == Guard::THROWING || guard == Guard::FIRST) {
+		first = "(CASE WHEN v>0 THEN NULL::INTEGER ELSE v END)";
+		second = "(CASE WHEN v<5 THEN NULL::INTEGER ELSE v END)";
+	} else if (guard == Guard::NON_NULL) {
+		first = "1";
+		second = "2";
+	}
+	const string argument = guard == Guard::THROWING ? "s::INTEGER" : "guard_probe(v)";
+	string projection = first + " + " + argument + ", " + second + " - " + argument;
+	if (guard == Guard::FIRST) {
+		projection = argument + " + " + first + ", " + argument + " - " + second;
+	}
+	if (guard == Guard::SPECIAL) {
+		projection = "hash(NULL," + argument + "), hash(NULL," + argument + ",v)";
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + projection + " FROM guarded");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto baseline = memo.CopyRepresentativePlan(root);
+	auto plan = memo.CopyRepresentativePlan(root);
+	if (native) {
+		CommonSubExpressionOptimizer cse(*planner.binder);
+		cse.VisitOperator(*plan);
+	} else {
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+		CHECK(search.GetCandidateRecords().size() == (share ? 1 : 0));
+		if (!search.GetCandidateRecords().empty()) {
+			plan =
+			    memo.ExtractLogicalPlan(search.GetCandidateRecords()[0].insertion.expression, *planner.binder, budget);
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto independent = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
+	REQUIRE_NO_FAIL(*independent);
+	CHECK(*calls == (share ? 4 : 0));
+	*calls = 0;
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(*calls == (share ? 2 : 0));
+	REQUIRE(result->RowCount() == 2);
+	REQUIRE(result->ColumnCount() == 2);
+	CHECK(result->GetTypes() == independent->GetTypes());
+	CHECK(result->GetNames() == independent->GetNames());
+	for (idx_t row = 0; row < 2; row++) {
+		for (idx_t col = 0; col < 2; col++) {
+			CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+			                             independent->Collection().GetValue(col, row)));
 		}
 	}
 	con.Rollback();

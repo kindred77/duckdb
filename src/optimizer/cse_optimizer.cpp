@@ -6,6 +6,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
@@ -332,6 +333,22 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 			state.analysis->lookup_work -= work->child_lookup_work;
 		}
 	};
+
+	// A default-null function stops at the first constant NULL vector, even one produced at run time.
+	if (expression_class == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().Function().GetNullHandling() ==
+	        FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		const auto saved = state.short_circuited;
+		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+			count_child(child);
+			if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+			    child.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+				state.short_circuited = true;
+			}
+		});
+		state.short_circuited = saved;
+		return;
+	}
 
 	// A projected AND/OR executes every child on the same input selection.
 	if (full_batch && expression_class == ExpressionClass::BOUND_CONJUNCTION) {
