@@ -64,6 +64,11 @@ struct NativeStatisticsSnapshot {
 private:
 	friend class NativeStatisticsProvider;
 
+	struct FrozenInput {
+		explicit FrozenInput(NativeStatisticsView view_p) : view(std::move(view_p)) {
+		}
+		NativeStatisticsView view;
+	};
 	const NativeStatisticsView statistics;
 	const vector<string> relation_metadata;
 
@@ -71,6 +76,8 @@ public:
 	NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, const NativeStatisticsView &statistics,
 	                         SearchBudget &budget, GroupPropertyVersion group_version,
 	                         vector<NativeStatisticsDependency> dependencies);
+	NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, FrozenInput &&input, SearchBudget &budget,
+	                         GroupPropertyVersion group_version, vector<NativeStatisticsDependency> dependencies);
 	const StatisticsVersion version;
 	const GroupId group;
 	const GroupPropertyVersion group_version;

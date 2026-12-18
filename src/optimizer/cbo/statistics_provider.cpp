@@ -120,14 +120,18 @@ static void FreezeRelationColumns(RelationStats &relation, SearchBudget &budget)
 	}
 }
 
-static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
-	auto result = statistics;
-	for (auto &column : result.columns) {
+static void FreezeNativeColumns(vector<NativeColumnStatistics> &columns, SearchBudget &budget) {
+	for (auto &column : columns) {
 		budget.RecordMandatoryWork();
 		if (column.statistics) {
 			column.statistics = make_shared_ptr<const BaseStatistics>(column.statistics->Copy());
 		}
 	}
+}
+
+static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &statistics, SearchBudget &budget) {
+	auto result = statistics;
+	FreezeNativeColumns(result.columns, budget);
 	FreezeRelationColumns(result.relation, budget);
 	return result;
 }
@@ -170,10 +174,16 @@ NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, Gr
                                                    const NativeStatisticsView &input, SearchBudget &budget,
                                                    GroupPropertyVersion group_version,
                                                    vector<NativeStatisticsDependency> dependencies)
-    : statistics(FreezeSnapshotView(input, budget)),
-      relation_metadata(SnapshotRelationMetadata(statistics.relation, budget)), version(version), group(group),
-      group_version(group_version), dependencies(std::move(dependencies)), source(statistics.source),
-      rows(statistics.rows), estimated_rows(statistics.GetEstimatedRows()),
+    : NativeStatisticsSnapshot(version, group, FrozenInput(FreezeSnapshotView(input, budget)), budget, group_version,
+                               std::move(dependencies)) {
+}
+
+NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, GroupId group, FrozenInput &&input,
+                                                   SearchBudget &budget, GroupPropertyVersion group_version,
+                                                   vector<NativeStatisticsDependency> dependencies)
+    : statistics(std::move(input.view)), relation_metadata(SnapshotRelationMetadata(statistics.relation, budget)),
+      version(version), group(group), group_version(group_version), dependencies(std::move(dependencies)),
+      source(statistics.source), rows(statistics.rows), estimated_rows(statistics.GetEstimatedRows()),
       cardinality(statistics.relation.cardinality), max_cardinality(statistics.relation.max_cardinality),
       width_bytes(statistics.width_bytes), has_variable_width(statistics.has_variable_width),
       bindings(SnapshotBindings(statistics, budget)), column_metadata(SnapshotMetadata(statistics.columns, budget)) {
@@ -1134,17 +1144,36 @@ static NativeStatisticsView RemapGroupStatistics(const Memo &memo, GroupId group
 	return NativeStatisticsView::Remap(std::move(result), mapping, memo.GetOriginalOutputBindings(group), budget);
 }
 
+template <typename Derive>
+static NativeStatisticsView FreezeMappedSnapshot(const Memo &memo, GroupId group, GroupExpressionId expression,
+                                                 optional_ptr<const NativeStatisticsView> cached, SearchBudget &budget,
+                                                 Derive derive) {
+	auto copy = [&](const NativeStatisticsView &input) {
+		auto mapping =
+		    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+		return CopyMappedInput(
+		    input, mapping.GetColumnCount(), mapping.IsIdentity(), [&](idx_t i) { return mapping.GetTarget(i); },
+		    memo.GetOriginalOutputBindings(group), budget);
+	};
+	auto result = cached ? copy(*cached) : copy(derive());
+	FreezeNativeColumns(result.columns, budget);
+	return result;
+}
+
 shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetGroupStatisticsSnapshot(GroupId group) {
 	CheckCurrent();
 	auto found = group_statistics.find(group.index);
 	if (found != group_statistics.end()) {
 		return found->second;
 	}
-	// Remapping only moves column slots. CreateSnapshot isolates the metadata before publication.
 	const auto expression = memo.GetRepresentativeExpressionId(group);
 	auto cached = FindCurrentStatistics(expression, 0);
-	auto view = cached ? RemapGroupStatistics(memo, group, expression, *cached, budget) : DeriveGroup(group, 0);
-	auto result = CreateSnapshot(group, view, budget);
+	NativeStatisticsSnapshot::FrozenInput input(
+	    FreezeMappedSnapshot(memo, group, expression, cached, budget, [&] { return DeriveExpression(expression, 0); }));
+	CheckCurrent();
+	auto dependencies = CaptureDependencies(group);
+	auto result = make_shared_ptr<const NativeStatisticsSnapshot>(
+	    version, group, std::move(input), budget, memo.GetLogicalPropertiesVersion(group), std::move(dependencies));
 	group_statistics.emplace(group.index, result);
 	return result;
 }
@@ -1282,10 +1311,8 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 			}
 		}
 	}
-	auto view = cached ? *cached : GetPlanStatistics(expression, children, outer, ctes);
-	auto mapping =
-	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
-	view = NativeStatisticsView::Remap(std::move(view), mapping, memo.GetOriginalOutputBindings(group), budget);
+	NativeStatisticsSnapshot::FrozenInput input(FreezeMappedSnapshot(
+	    memo, group, expression, cached, budget, [&] { return GetPlanStatistics(expression, children, outer, ctes); }));
 	const auto current = GetVersion();
 	unordered_map<idx_t, GroupPropertyVersion> dependencies;
 	auto add = [&](GroupId source, GroupPropertyVersion version) {
@@ -1362,7 +1389,7 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 	          [](const NativeStatisticsDependency &left, const NativeStatisticsDependency &right) {
 		          return left.group.index < right.group.index;
 	          });
-	return make_shared_ptr<const NativeStatisticsSnapshot>(current, group, view, budget,
+	return make_shared_ptr<const NativeStatisticsSnapshot>(current, group, std::move(input), budget,
 	                                                       memo.GetLogicalPropertiesVersion(group), std::move(proof));
 }
 

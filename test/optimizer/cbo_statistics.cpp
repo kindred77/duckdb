@@ -326,8 +326,8 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	const auto frozen = budget.GetMandatoryWorkCount();
 	auto group = provider.GetGroupStatisticsSnapshot(root);
 	const auto group_work = budget.GetMandatoryWorkCount() - frozen;
-	// Remapping the cached view should cost less than freezing both column arrays a second time.
-	CHECK(group_work < frozen - snapshot_start + 2 * full.columns.size());
+	// Publishing in group coordinates should not add another full column pass.
+	CHECK(group_work < frozen - snapshot_start + full.columns.size());
 	CHECK(*group == *direct);
 	CHECK(provider.GetGroupStatisticsSnapshot(root) == group);
 	for (auto &estimate : {cold, warm}) {
@@ -618,7 +618,7 @@ TEST_CASE("CBO selected scan members freeze cached columns only at publication",
 	                                {});
 	auto before = budget.GetMandatoryWorkCount();
 	auto selected = provider.GetPlanStatisticsSnapshot(member, root, {});
-	CHECK(budget.GetMandatoryWorkCount() - before < before - baseline + 2 * width);
+	CHECK(budget.GetMandatoryWorkCount() - before < before - baseline + width);
 	REQUIRE(selected->bindings == memo.GetOriginalOutputBindings(root));
 	REQUIRE(selected->GetColumns().size() == width);
 	REQUIRE(selected->GetColumns().front().statistics);
@@ -1405,6 +1405,11 @@ TEST_CASE("CBO statistics invalidate on Memo changes and respect stable group sl
 	auto relation = provider.CopyGroupRelation(other);
 	CHECK(relation.MatchesBindings(memo.GetOriginalOutputBindings(other)));
 	auto aliased = provider.GetGroupStatistics(other);
+	auto published = provider.GetGroupStatisticsSnapshot(other);
+	auto direct = provider.CreateSnapshot(other, aliased, budget);
+	CHECK(*published == *direct);
+	CHECK(published->bindings == memo.GetOriginalOutputBindings(other));
+	CHECK(published->GetColumns()[0].statistics != mapped.GetColumn(0).statistics);
 	REQUIRE(aliased.relation.columns[0].binding == ColumnBinding(TableIndex(2), ProjectionIndex(0)));
 	REQUIRE(aliased.relation.columns[1].binding == ColumnBinding(TableIndex(2), ProjectionIndex(1)));
 	REQUIRE_FALSE(provider.GetVersion() == before);
