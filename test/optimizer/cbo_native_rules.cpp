@@ -663,14 +663,7 @@ static unique_ptr<LogicalOperator> ApplyGuardedCSE(Connection &con, Binder &bind
 static void CheckGuardedCSEResult(QueryResult &actual, QueryResult &independent) {
 	REQUIRE(actual.RowCount() == independent.RowCount());
 	REQUIRE(actual.ColumnCount() == 2);
-	CHECK(actual.GetTypes() == independent.GetTypes());
-	CHECK(actual.GetNames() == independent.GetNames());
-	for (idx_t row = 0; row < actual.RowCount(); row++) {
-		for (idx_t col = 0; col < 2; col++) {
-			REQUIRE(Value::NotDistinctFrom(actual.Collection().GetValue(col, row),
-			                               independent.Collection().GetValue(col, row)));
-		}
-	}
+	REQUIRE(actual.Equals(independent));
 }
 
 TEST_CASE("CSE preserves argument evaluation after constant NULL vectors",
@@ -737,15 +730,25 @@ TEST_CASE("CSE distinguishes selected conjunctions from projected values",
 	const auto domain = GENERATE(Domain::WHEN, Domain::FILTER, Domain::PROJECTION);
 	const bool disjunction = GENERATE(false, true);
 	const bool native = GENERATE(false, true);
-	CAPTURE(domain, disjunction, native);
+	const idx_t batches = GENERATE(2, 25, 40);
+	const idx_t count = batches * STANDARD_VECTOR_SIZE + 1;
+	CAPTURE(domain, disjunction, native, batches);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query(
-	    "SET threads=1; CREATE TABLE guarded(v INTEGER); INSERT INTO guarded SELECT i FROM range(1,4098) t(i)"));
-	auto rows = make_shared_ptr<idx_t>(0);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE guarded(v INTEGER); INSERT INTO guarded SELECT i FROM range(1," +
+	              to_string(count + 1) + ") t(i)"));
+	struct Probe {
+		idx_t rows = 0;
+		vector<int32_t> starts;
+	};
+	auto trace = make_shared_ptr<Probe>();
 	ScalarFunction probe("select_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
-	                     [rows](DataChunk &args, ExpressionState &, Vector &result) {
-		                     *rows += args.size();
+	                     [trace](DataChunk &args, ExpressionState &, Vector &result) {
+		                     if (args.size()) {
+			                     trace->starts.push_back(args.GetValue(0, 0).GetValue<int32_t>());
+			                     trace->rows += args.size();
+		                     }
 		                     result.Reference(args.data[0]);
 	                     });
 	CreateScalarFunctionInfo info(std::move(probe));
@@ -759,8 +762,11 @@ TEST_CASE("CSE distinguishes selected conjunctions from projected values",
 		break;
 	case Domain::FILTER: {
 		const string op = disjunction ? " AND " : " OR ";
-		projection =
-		    "sum(v) FILTER (WHERE " + condition + op + "v<100),max(v) FILTER (WHERE " + condition + op + "v>4000)";
+		// Both outer guards let the inner selection run even when the outer order changes.
+		const string first = disjunction ? "v>0" : "v<0";
+		const string second = disjunction ? "v>=1" : "v<=0";
+		projection = "sum(v) FILTER (WHERE " + condition + op + first + "),max(v) FILTER (WHERE " + condition + op +
+		             second + ")";
 		break;
 	}
 	case Domain::PROJECTION:
@@ -787,12 +793,30 @@ TEST_CASE("CSE distinguishes selected conjunctions from projected values",
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	auto independent = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
 	REQUIRE_NO_FAIL(*independent);
-	REQUIRE(*rows == (share ? 8194 : 0));
-	*rows = 0;
+	auto check_trace = [&](bool shared) {
+		if (share) {
+			CHECK(trace->rows == count * (shared ? 1 : 2));
+			return;
+		}
+		// Two predicates swap after five warmup and twenty measured batches.
+		const idx_t initial = 25 * STANDARD_VECTOR_SIZE;
+		if (count <= initial) {
+			CHECK(trace->rows == 0);
+			return;
+		}
+		REQUIRE(trace->starts.size() >= 2);
+		CHECK(trace->starts[0] == int32_t(initial + 1));
+		CHECK(trace->starts[1] == int32_t(initial + 1));
+		// Timing decides whether each trial is kept. Both must reach the first trial batch.
+		CHECK(trace->rows >= 2 * MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - initial));
+		CHECK(trace->rows <= 2 * (count - initial));
+	};
+	check_trace(false);
+	*trace = Probe();
 	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 	REQUIRE_NO_FAIL(*actual);
-	CHECK(*rows == (share ? 4097 : 0));
-	REQUIRE(actual->RowCount() == (filtered ? 1 : 4097));
+	check_trace(true);
+	REQUIRE(actual->RowCount() == (filtered ? 1 : count));
 	CheckGuardedCSEResult(*actual, *independent);
 	con.Rollback();
 }
