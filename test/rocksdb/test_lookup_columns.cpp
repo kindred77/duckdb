@@ -138,6 +138,54 @@ TEST_CASE("An in-flight prepared write outlives its connection until admission o
 	REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == 8);
 }
 
+TEST_CASE("Explicit first writes hand off the table before the next writer takes a snapshot",
+          "[rocks_write_fifo_explicit]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection owner(db), next(db);
+	RunFifoQuery(owner,
+	             "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	RunFifoQuery(owner, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-explicit")) + " AS rocks (TYPE rocksdb)");
+	RunFifoQuery(owner, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT)");
+	RunFifoQuery(owner, "CREATE TABLE rocks.main.u(id BIGINT PRIMARY KEY)");
+	RunFifoQuery(owner, "INSERT INTO rocks.main.t VALUES (1,0),(2,0)");
+	for (auto connection : {std::ref(owner), std::ref(next)}) {
+		RunFifoQuery(connection.get(), "SET max_execution_time=3000");
+	}
+	for (bool commit : {false, true}) {
+		owner.BeginTransaction();
+		RunFifoQuery(owner, "UPDATE rocks.main.t SET v=v+1 WHERE id=1");
+		RunFifoQuery(owner, "DELETE FROM rocks.main.t WHERE id=2");
+		next.BeginTransaction();
+		auto update =
+		    std::async(std::launch::async, [&] { return next.Query("UPDATE rocks.t SET v=v+10 WHERE id=1"); });
+		const auto blocked = update.wait_for(std::chrono::milliseconds(150));
+		if (commit) {
+			owner.Commit();
+		} else {
+			owner.Rollback();
+		}
+		auto result = update.get();
+		REQUIRE(blocked == std::future_status::timeout);
+		REQUIRE_FALSE(result->HasError());
+		auto rows = RunFifoQuery(next, "SELECT count(*),sum(v) FROM rocks.main.t");
+		REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == (commit ? 1 : 2));
+		REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == (commit ? 11 : 10));
+		next.Rollback();
+	}
+	// Neither transaction may wait for another ticket after taking its snapshot.
+	owner.BeginTransaction();
+	next.BeginTransaction();
+	RunFifoQuery(owner, "INSERT INTO rocks.main.t VALUES (3,0)");
+	RunFifoQuery(next, "INSERT INTO rocks.main.u VALUES (1)");
+	RunFifoQuery(owner, "INSERT INTO rocks.main.u VALUES (2)");
+	RunFifoQuery(next, "INSERT INTO rocks.main.t VALUES (4,0)");
+	next.Rollback();
+	owner.Rollback();
+	RunFifoQuery(next, "INSERT INTO rocks.main.t VALUES (3,0)");
+}
+
 TEST_CASE("Joined Rocks writers retain explicit transaction visibility while a table ticket is held",
           "[rocks_write_fifo_shared]") {
 	DBConfig config;

@@ -301,8 +301,13 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 		return;
 	}
 	unique_ptr<RocksWriteAdmission> ticket;
-	const auto resolve = queue && context.transaction.IsAutoCommit() && name.Path().size() == 2;
-	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
+	if (queue && !context.transaction.IsAutoCommit()) {
+		// A shared participant can open the snapshot while we wait. Never queue a second written database.
+		auto &transaction = context.ActiveTransaction();
+		queue = !transaction.IsShared() && !transaction.IsReadOnly() && !transaction.ModifiedDatabase();
+	}
+	const auto resolve = queue && name.Path().size() == 2;
+	if (queue && name.Path().size() <= 3) {
 		auto target = FindWriteQueueTarget(context, name);
 		while (target.catalog && target.catalog->GetCatalogType() == "rocksdb" &&
 		       !context.ActiveTransaction().TryGetTransaction(target.catalog->GetAttached())) {

@@ -5514,7 +5514,7 @@ TEST_CASE("SQL streams thousands of RGs through old snapshots overlays and repea
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
 }
 
-TEST_CASE("Same-table automatic writes wait before binding and can be interrupted", "[rocks_write_fifo_sql]") {
+TEST_CASE("Same-table first writes wait before binding and can be interrupted", "[rocks_write_fifo_sql]") {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
@@ -5565,8 +5565,17 @@ TEST_CASE("Same-table automatic writes wait before binding and can be interrupte
 	check_wait("EXECUTE w(7)");
 	check_wait("EXPLAIN INSERT INTO t VALUES (8)", false);
 	writer.BeginTransaction();
+	check_wait("INSERT INTO t VALUES (6)");
+	writer.Rollback();
+	writer.BeginTransaction();
+	check_wait("SELECT count(*) FROM t", false);
 	check_wait("INSERT INTO t VALUES (6)", false);
 	writer.Rollback();
+	Execute(writer, "SET immediate_transaction_mode=true");
+	writer.BeginTransaction();
+	check_wait("INSERT INTO t VALUES (6)", false);
+	writer.Rollback();
+	Execute(writer, "RESET immediate_transaction_mode");
 	check_wait("UPDATE t SET id=5 WHERE id=3");
 	check_wait("DELETE FROM t WHERE id=3");
 	Execute(writer, "CREATE TEMP TABLE t(id BIGINT)");
