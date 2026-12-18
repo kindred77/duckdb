@@ -1,14 +1,31 @@
 #pragma once
 
 #include "../storage/storage_reservation.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <list>
 #include <map>
 #include <mutex>
+#include <thread>
 
 namespace duckdb {
 namespace rocks_storage {
+
+struct RocksWriteCoordinator {
+	explicit RocksWriteCoordinator(BufferManager &manager) : metadata(manager, 0) {
+	}
+	void CheckNestedWrite() const {
+		if (executing_threads.count(std::this_thread::get_id())) {
+			throw TransactionException("A nested Rocks write cannot wait for its own active statement");
+		}
+	}
+	std::mutex lock;
+	std::condition_variable changed;
+	bool active = false;
+	StorageReservation metadata;
+	std::map<std::thread::id, idx_t> executing_threads;
+};
 
 // One queue registry per storage domain. Keys must already be resolved and normalized.
 class RocksWriteQueue {
@@ -53,6 +70,12 @@ public:
 			}
 		}
 
+		void SetOwner(const shared_ptr<RocksWriteCoordinator> &coordinator) {
+			std::lock_guard<std::mutex> guard(queue.lock);
+			D_ASSERT(position == group->second.begin() && !owner);
+			owner = coordinator;
+		}
+
 		// Report contention so callers can refresh search-path decisions after waiting.
 		template <class CHECK>
 		bool Wait(CHECK check) {
@@ -62,6 +85,11 @@ public:
 				std::unique_lock<std::mutex> guard(queue.lock);
 				if (position == group->second.begin()) {
 					return waited;
+				}
+				const auto &head = group->second.front().get();
+				if (head.owner) {
+					std::lock_guard<std::mutex> owner_guard(head.owner->lock);
+					head.owner->CheckNestedWrite();
 				}
 				waited = true;
 				ready.wait_for(guard, std::chrono::milliseconds(25));
@@ -82,6 +110,7 @@ public:
 		Tables::iterator group;
 		Waiters::iterator position;
 		std::condition_variable ready;
+		shared_ptr<RocksWriteCoordinator> owner;
 	};
 };
 

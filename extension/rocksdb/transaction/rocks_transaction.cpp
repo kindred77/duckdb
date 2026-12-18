@@ -31,7 +31,6 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include <map>
-#include <condition_variable>
 #include <chrono>
 
 namespace duckdb {
@@ -47,29 +46,18 @@ struct RocksWriteAdmission {
 
 void RocksTransaction::HoldAdmission(unique_ptr<RocksWriteAdmission> ticket) {
 	D_ASSERT(!admission);
+	ticket->ticket.SetOwner(write_coordinator);
 	admission = std::move(ticket);
 }
 
 static constexpr idx_t THREAD_NODE_BYTES = 128 + sizeof(std::thread::id) + sizeof(idx_t);
-
-struct RocksWriteCoordinator {
-	explicit RocksWriteCoordinator(BufferManager &manager) : metadata(manager, 0) {
-	}
-	std::mutex lock;
-	std::condition_variable changed;
-	bool active = false;
-	StorageReservation metadata;
-	std::map<std::thread::id, idx_t> executing_threads;
-};
 
 RocksWriteLease::RocksWriteLease(shared_ptr<RocksWriteCoordinator> coordinator, ClientContext &context)
     : coordinator(std::move(coordinator)) {
 	std::unique_lock<std::mutex> guard(this->coordinator->lock);
 	const auto thread = std::this_thread::get_id();
 	while (this->coordinator->active) {
-		if (this->coordinator->executing_threads.count(thread)) {
-			throw TransactionException("A nested Rocks write cannot wait for its own active statement");
-		}
+		this->coordinator->CheckNestedWrite();
 		context.InterruptCheck();
 		this->coordinator->changed.wait_for(guard, std::chrono::milliseconds(25));
 	}

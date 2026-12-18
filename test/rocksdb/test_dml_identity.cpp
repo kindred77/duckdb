@@ -17,6 +17,12 @@
 using namespace duckdb;
 
 TEST_CASE("Rocks nested writes reject waiting on their own active statement", "[rocks_dml_identity]") {
+	bool independent = false;
+	SECTION("inherited transaction") {
+	}
+	SECTION("independent connection on the same execution thread") {
+		independent = true;
+	}
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB database(nullptr, &config);
@@ -28,12 +34,21 @@ TEST_CASE("Rocks nested writes reject waiting on their own active statement", "[
 	};
 	REQUIRE(execute("LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"))
 	            .empty());
-	REQUIRE(execute("ATTACH " + SQLString::ToString(TestCreatePath("rocks-nested-write")) + " AS rocks (TYPE rocksdb)")
-	            .empty());
+	const auto root = TestCreatePath(independent ? "rocks-nested-independent" : "rocks-nested-write");
+	REQUIRE(execute("ATTACH " + SQLString::ToString(root) + " AS rocks (TYPE rocksdb)").empty());
 	REQUIRE(execute("CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, n BIGINT)").empty());
 	ScalarFunction nested("rocks_nested_write", {LogicalType::BIGINT}, LogicalType::BIGINT,
-	                      [](DataChunk &args, ExpressionState &state, Vector &result) {
-		                      auto child = Connection::CreateInTransaction(state.GetClientContext());
+	                      [independent](DataChunk &args, ExpressionState &state, Vector &result) {
+		                      auto &context = state.GetClientContext();
+		                      auto child =
+		                          independent ? Connection(*context.db) : Connection::CreateInTransaction(context);
+		                      if (independent) {
+			                      auto deadline = child.Query("SET max_execution_time=1000");
+			                      deadline->Complete();
+			                      if (deadline->HasError()) {
+				                      deadline->GetErrorObject().Throw();
+			                      }
+		                      }
 		                      auto written = child.Query("INSERT INTO rocks.main.t VALUES (2,20)");
 		                      written->Complete();
 		                      if (written->HasError()) {
@@ -49,12 +64,20 @@ TEST_CASE("Rocks nested writes reject waiting on their own active statement", "[
 	const auto error = execute("INSERT INTO rocks.main.t VALUES (1,rocks_nested_write(10))");
 	INFO(error);
 	REQUIRE(error.find("own active statement") != string::npos);
+	if (independent) {
+		REQUIRE(execute("CREATE TABLE rocks.main.u(id BIGINT PRIMARY KEY, n BIGINT)").empty());
+		REQUIRE(execute("INSERT INTO rocks.main.u VALUES (1,rocks_nested_write(10))").empty());
+		auto other = connection.Query("SELECT n FROM rocks.main.u WHERE id=1");
+		other->Complete();
+		REQUIRE_FALSE(other->HasError());
+		REQUIRE(other->Collection().GetValue(0, 0).GetValue<int64_t>() == 10);
+	}
 	REQUIRE(execute("INSERT INTO rocks.main.t VALUES (3,30)").empty());
 	auto result = connection.Query("SELECT count(*), sum(n) FROM rocks.main.t");
 	result->Complete();
 	REQUIRE_FALSE(result->HasError());
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 1);
-	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == 30);
+	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == (independent ? 2 : 1));
+	REQUIRE(result->Collection().GetValue(1, 0).GetValue<int64_t>() == (independent ? 50 : 30));
 }
 
 TEST_CASE("Rocks inherited connections serialize overlapping write statements", "[rocks_dml_identity]") {
