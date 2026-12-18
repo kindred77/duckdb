@@ -919,6 +919,8 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
                                     idx_t producer_width = 0) {
 	struct Result {
 		double total;
+		double peak;
+		double startup;
 		idx_t generated;
 		vector<idx_t> records;
 		vector<idx_t> storage;
@@ -959,7 +961,12 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 				CHECK(keys[i].null_order == order.keys[i].null_order);
 			}
 		}
-		Result metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), {}, {}};
+		Result metrics {result.best->cost.total,
+		                result.best->cost.peak_memory_bytes,
+		                result.best->cost.startup,
+		                budget.GetConsumedWork(SearchWork::GENERATE),
+		                {},
+		                {}};
 		if (producer_width) {
 			REQUIRE(result.best->input.operation == CostOperation::CTE);
 			auto cte = provider.GetParameters(*result.best).GetProgram<NativeCTEParameters>();
@@ -993,10 +1000,33 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		CAPTURE(allowance);
 		const auto resumed = run(allowance);
 		CHECK(resumed.total == serial.total);
+		CHECK(resumed.peak == serial.peak);
+		CHECK(resumed.startup == serial.startup);
 		CHECK(resumed.generated == serial.generated);
 		CHECK(resumed.records == serial.records);
 		CHECK(resumed.storage == serial.storage);
 	}
+}
+
+TEST_CASE("CBO hash state costing resumes across distinct replays and grouping sets",
+          "[cbo][cbo_native_physical][cbo_hash_state_resume]") {
+	const auto prune = GENERATE(false, true);
+	const auto shape = GENERATE(0, 1, 2, 3, 4);
+	CAPTURE(prune, shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE hash_inputs AS SELECT i, (i%5)::INTEGER k, "
+	                          "(i%7)::VARCHAR s FROM range(8192) t(i)"));
+	con.BeginTransaction();
+	const string distinct = "count(DISTINCT i) FILTER (WHERE k>1), sum(DISTINCT i) FILTER (WHERE k>1), "
+	                        "count(DISTINCT s), sum(k)";
+	const vector<string> queries {"SELECT " + distinct + " FROM hash_inputs",
+	                              "SELECT s," + distinct + " FROM hash_inputs GROUP BY GROUPING SETS ((s),())",
+	                              "SELECT k,sum(i),max(i) FROM hash_inputs GROUP BY k",
+	                              "SELECT s,sum(i),max(i) FROM hash_inputs GROUP BY GROUPING SETS ((s),())",
+	                              "SELECT k,s,sum(i) FROM hash_inputs GROUP BY k,s"};
+	CheckSelectedCostResume(con, queries[shape], prune, {});
+	con.Rollback();
 }
 
 TEST_CASE("CBO selected projection layouts resume through a wide limit",

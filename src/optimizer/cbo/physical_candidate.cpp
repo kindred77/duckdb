@@ -1126,8 +1126,98 @@ struct NativePhysicalCandidateProvider::State {
 		return covered > 0 ? optional<double>(copies / covered) : nullopt;
 	}
 
+	struct DistinctReplayProgress {
+		unique_ptr<LogicalAggregate> grouping;
+		CostRelation replay;
+		double qualifying_rows = 0;
+		bool estimated = false;
+		idx_t width = 0;
+	};
+
+	struct HashGroupingProgress {
+		GroupingSet::const_iterator key;
+		vector<LogicalType> types;
+		vector<ProjectionIndex> keys;
+		shared_ptr<TupleDataLayout> layout;
+		bool regular_done = false;
+		unique_ptr<DistinctAggregateData> data;
+		unordered_set<idx_t> priced;
+		idx_t replay_index = 0;
+		optional<DistinctReplayProgress> replay;
+		idx_t table = 0;
+		bool table_started = false;
+	};
+
+	struct AggregateHashProgress {
+		idx_t binding = 0;
+		bool has_filters = false;
+		bool has_non_distinct = false;
+		bool has_distinct = false;
+		GroupingSet all;
+		vector<unique_ptr<Expression>> expressions;
+		vector<unique_ptr<Expression>> filters;
+		unique_ptr<Expression> copy;
+		idx_t child = 0;
+		idx_t filter = 0;
+		idx_t next_reference = 0;
+		unique_ptr<DistinctAggregateCollectionInfo> info;
+		optional<CostInput> cost;
+		double empty_state_bytes = 0;
+		bool awaiting_first_output = false;
+		idx_t set_index = 0;
+		optional<HashGroupingProgress> grouping;
+
+		void PrepareBindings(LogicalAggregate &aggregate, NativeCandidateWork &work) {
+			for (; binding < aggregate.expressions.size(); binding++) {
+				work.Step();
+				auto &bound = aggregate.expressions[binding]->Cast<BoundAggregateExpression>();
+				has_filters |= bool(bound.GetFilter());
+				has_non_distinct |= !bound.IsDistinct();
+				has_distinct |= bound.IsDistinct();
+			}
+			if (aggregate.grouping_sets.empty()) {
+				while (all.size() < aggregate.groups.size()) {
+					work.Step();
+					all.insert(ProjectionIndex(all.size()));
+				}
+			}
+			while (expressions.size() < aggregate.expressions.size()) {
+				if (!copy) {
+					work.Step();
+					copy = aggregate.expressions[expressions.size()]->Copy();
+				}
+				auto &aggr = copy->Cast<BoundAggregateExpression>();
+				if (aggr.IsDistinct()) {
+					// Native extraction gives each DISTINCT argument its own projected column.
+					auto &arguments = aggr.GetChildrenMutable();
+					for (; child < arguments.size(); child++) {
+						work.Step();
+						auto &argument = arguments[child];
+						argument = make_uniq<BoundReferenceExpression>(argument->GetReturnType(), next_reference++);
+					}
+					if (aggr.GetFilter()) {
+						auto &predicate = aggr.GetFilterMutable();
+						for (; filter < filters.size(); filter++) {
+							work.Step();
+							if (!predicate->IsVolatile() && Expression::Equals(*filters[filter], *predicate)) {
+								break;
+							}
+						}
+						if (filter == filters.size()) {
+							filters.push_back(predicate->Copy());
+						}
+						predicate = make_uniq<BoundReferenceExpression>(predicate->GetReturnType(), filter);
+						next_reference++;
+					}
+				}
+				expressions.push_back(std::move(copy));
+				child = filter = 0;
+			}
+		}
+	};
+
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
-	                               NativeCandidateWork &work, CostInput &cost,
+	                               NativeCandidateWork &work, CostInput &output, AggregateHashProgress &cursor,
 	                               const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const RelationStats> input_statistics,
 	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
@@ -1137,26 +1227,25 @@ struct NativePhysicalCandidateProvider::State {
 		const auto block_size = buffer_manager.GetBlockAllocSize();
 		const auto operator_limit = buffer_manager.GetOperatorMemoryLimit();
 		const auto budget = MinValue(environment.resources.memory_limit_bytes, double(buffer_manager.GetMaxMemory()));
-		vector<BoundAggregateExpression *> bindings;
-		bool has_filters = false;
-		bool has_non_distinct = false;
-		bool has_distinct = false;
-		for (auto &expr : aggregate.expressions) {
-			work.Step();
-			auto &bound = expr->Cast<BoundAggregateExpression>();
-			bindings.push_back(&bound);
-			has_filters = has_filters || bool(bound.GetFilter());
-			has_non_distinct = has_non_distinct || !bound.IsDistinct();
-			has_distinct = has_distinct || bound.IsDistinct();
+		const auto count = MaxValue<idx_t>(1, aggregate.grouping_sets.size());
+		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == count);
+		if (!cursor.cost) {
+			cursor.PrepareBindings(aggregate, work);
+			cursor.info = DistinctAggregateCollectionInfo::Create(cursor.expressions);
+			work.budget.CheckInterrupt();
+			cursor.awaiting_first_output = !cursor.has_distinct && (threads == 1 || count == 1);
+			cursor.empty_state_bytes = ungrouped ? output.group_state_bytes : 0;
+			output.group_state_bytes = cursor.empty_state_bytes;
+			output.fixed_memory_bytes = cursor.empty_state_bytes;
+			output.aggregate_memory_bytes = cursor.empty_state_bytes;
+			output.can_spill = true;
+			output.can_spill_while_scanning = true;
+			output.memory_check_deferred = false;
+			cursor.cost.emplace(output);
 		}
-		const auto scalar_state_bytes = ungrouped ? cost.group_state_bytes : 0;
-		cost.group_state_bytes = scalar_state_bytes;
-		cost.fixed_memory_bytes = scalar_state_bytes;
-		cost.aggregate_memory_bytes = scalar_state_bytes;
-		cost.can_spill = true;
-		cost.can_spill_while_scanning = true;
-		cost.memory_check_deferred = false;
-		double empty_state_bytes = scalar_state_bytes;
+		auto &cost = *cursor.cost;
+		auto &empty_state_bytes = cursor.empty_state_bytes;
+		const auto has_distinct = cursor.has_distinct;
 		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty,
 		                    bool first_output) {
 			work.Step();
@@ -1169,13 +1258,16 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			auto state = AggregateStateSpilling::DescribeStateMemory(layout);
 			work.budget.CheckInterrupt();
-			cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(width));
-			cost.can_spill = cost.can_spill && state.kind != AggregateStateMemoryKind::UNKNOWN;
-			cost.can_spill_while_scanning =
-			    cost.can_spill_while_scanning && layout.AllConstant() && state.kind == AggregateStateMemoryKind::FIXED;
 			const auto empty_state = emits_on_empty ? double(width) : 0;
-			empty_state_bytes = NativeCandidateAdd(empty_state_bytes, empty_state);
+			auto record_layout = [&]() {
+				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(width));
+				cost.can_spill = cost.can_spill && state.kind != AggregateStateMemoryKind::UNKNOWN;
+				cost.can_spill_while_scanning = cost.can_spill_while_scanning && layout.AllConstant() &&
+				                                state.kind == AggregateStateMemoryKind::FIXED;
+				empty_state_bytes = NativeCandidateAdd(empty_state_bytes, empty_state);
+			};
 			if (!cost.inputs[0].has_unknown_rows && cost.inputs[0].local_rows == 0) {
+				record_layout();
 				cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, empty_state);
 				cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, empty_state);
 				return;
@@ -1214,6 +1306,7 @@ struct NativePhysicalCandidateProvider::State {
 			    groups + STANDARD_VECTOR_SIZE < double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))) {
 				sink_copies = EstimateSinkStateCopies(expression, *aggregate.groups[0], *selected_input, work);
 			}
+			record_layout();
 			if (!ungrouped && !has_distinct && (force_export || external_rows || sink_copies)) {
 				auto &state_work = *cost.aggregate_state_work;
 				const auto functions = double(layout.GetAggregates().size());
@@ -1249,130 +1342,121 @@ struct NativePhysicalCandidateProvider::State {
 			cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, resident);
 			cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, MaxValue(peak, resident));
 		};
-		vector<GroupingSet> grouping_sets = aggregate.grouping_sets;
-		if (grouping_sets.empty()) {
-			GroupingSet all;
-			for (auto index : ProjectionIndex::GetIndexes(aggregate.groups.size())) {
-				work.Step();
-				all.insert(index);
-			}
-			grouping_sets.push_back(std::move(all));
-		}
-		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == grouping_sets.size());
-		vector<unique_ptr<Expression>> distinct_expressions;
-		vector<unique_ptr<Expression>> shared_filters;
-		idx_t next_reference = 0;
-		for (auto &expression : aggregate.expressions) {
-			work.Step();
-			auto copy = expression->Copy();
-			auto &aggr = copy->Cast<BoundAggregateExpression>();
-			if (aggr.IsDistinct()) {
-				// Native extraction gives each DISTINCT argument its own projected column.
-				for (auto &child : aggr.GetChildrenMutable()) {
-					work.Step();
-					child = make_uniq<BoundReferenceExpression>(child->GetReturnType(), next_reference++);
-				}
-				if (aggr.GetFilter()) {
-					auto &filter = aggr.GetFilterMutable();
-					idx_t index = next_reference++;
-					for (idx_t i = 0; i < shared_filters.size(); i++) {
-						work.Step();
-						if (!filter->IsVolatile() && Expression::Equals(*shared_filters[i], *filter)) {
-							index = i;
-							break;
-						}
-					}
-					// Only filter equality matters here; no expression is evaluated.
-					if (index >= shared_filters.size()) {
-						index = shared_filters.size();
-						shared_filters.push_back(filter->Copy());
-					}
-					filter = make_uniq<BoundReferenceExpression>(filter->GetReturnType(), index);
-				}
-			}
-			distinct_expressions.push_back(std::move(copy));
-		}
-		auto distinct_info = DistinctAggregateCollectionInfo::Create(distinct_expressions);
-		work.budget.CheckInterrupt();
-		const auto skip_regular_sink =
-		    CanSkipRegularHashAggregateSink(!bindings.empty(), has_non_distinct, has_filters);
-		// Parallel sources may reach a later grouping set while the first set's partitions are being merged.
-		bool awaiting_first_output = !has_distinct && (threads == 1 || grouping_sets.size() == 1);
+		auto &distinct_info = cursor.info;
+		const auto skip_regular_sink = CanSkipRegularHashAggregateSink(!aggregate.expressions.empty(),
+		                                                               cursor.has_non_distinct, cursor.has_filters);
 		auto add_group_key_work = [&](const GroupingSet &set, double rows) {
 			// The synthetic key for the empty grouping set is constant within each chunk.
 			const auto key_work = set.empty() ? std::ceil(rows / STANDARD_VECTOR_SIZE) : double(set.size()) * rows;
 			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, key_work);
 		};
-		for (idx_t set_index = 0; set_index < grouping_sets.size(); set_index++) {
-			work.Step();
-			auto &set = grouping_sets[set_index];
-			vector<LogicalType> types;
-			for (auto index : set) {
+		for (auto &set_index = cursor.set_index; set_index < count; set_index++) {
+			const auto &set = aggregate.grouping_sets.empty() ? cursor.all : aggregate.grouping_sets[set_index];
+			if (!cursor.grouping) {
 				work.Step();
-				types.push_back(aggregate.groups[index]->GetReturnType());
+				cursor.grouping.emplace();
+				cursor.grouping->key = set.begin();
 			}
-			auto layout = RadixPartitionedHashTable::CreateLayout(std::move(types),
-			                                                      AggregateObject::CreateAggregateObjects(bindings),
-			                                                      TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-			if (ungrouped) {
-				const auto state = AggregateStateSpilling::DescribeStateMemory(*layout);
-				work.budget.CheckInterrupt();
-				cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
-				cost.can_spill_while_scanning = false;
-			} else {
-				const auto groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
-				const auto first_output = awaiting_first_output && (set.empty() || groups > 0);
-				awaiting_first_output = awaiting_first_output && !first_output;
-				describe(*layout, set.empty() ? 1 : groups, false, set.empty(), first_output);
-				if (!skip_regular_sink) {
-					add_group_key_work(set, cost.inputs[0].local_rows);
+			auto &group = *cursor.grouping;
+			if (!group.layout) {
+				for (; group.key != set.end(); ++group.key) {
+					work.Step();
+					group.keys.push_back(*group.key);
+					group.types.push_back(aggregate.groups[*group.key]->GetReturnType());
 				}
+				vector<AggregateObject> objects;
+				for (auto &expr : aggregate.expressions) {
+					objects.emplace_back(expr->Cast<BoundAggregateExpression>());
+				}
+				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
+				                                                       TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+			}
+			if (!group.regular_done) {
+				if (ungrouped) {
+					const auto state = AggregateStateSpilling::DescribeStateMemory(*group.layout);
+					work.budget.CheckInterrupt();
+					cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
+					cost.can_spill_while_scanning = false;
+				} else {
+					const auto groups =
+					    grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
+					const auto first_output = cursor.awaiting_first_output && (set.empty() || groups > 0);
+					describe(*group.layout, set.empty() ? 1 : groups, false, set.empty(), first_output);
+					cursor.awaiting_first_output = cursor.awaiting_first_output && !first_output;
+					if (!skip_regular_sink) {
+						add_group_key_work(set, cost.inputs[0].local_rows);
+					}
+				}
+				group.regular_done = true;
 			}
 			if (distinct_info) {
-				DistinctAggregateData data(*distinct_info, set, &aggregate.groups, aggregate.distinct_validity);
-				unordered_set<idx_t> priced;
-				for (auto index : distinct_info->indices) {
-					work.Step();
+				if (!group.data) {
+					group.data = make_uniq<DistinctAggregateData>(*distinct_info, set, &aggregate.groups,
+					                                              aggregate.distinct_validity);
+				}
+				auto &data = *group.data;
+				for (auto &i = group.replay_index; i < distinct_info->indices.size(); i++) {
+					const auto index = distinct_info->indices[i];
 					const auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
-					auto filtered = distinct_filters.find(index);
+					const auto filtered = distinct_filters.find(index);
 					const bool conditioned = filtered != distinct_filters.end();
-					auto rows = cost.inputs[0].local_rows;
-					if (conditioned) {
-						rows = MinValue(rows, filtered->second.GetCardinalityForCost().GetDouble());
-					}
-					const auto qualifying_rows = rows;
-					if (input_statistics && (!conditioned || rows > 0)) {
-						LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
-						for (auto group : set) {
-							work.Step();
-							grouping.groups.push_back(aggregate.groups[group]->Copy());
+					if (!group.replay) {
+						work.Step();
+						group.replay.emplace();
+						auto rows = cost.inputs[0].local_rows;
+						if (conditioned) {
+							rows = MinValue(rows, filtered->second.GetCardinalityForCost().GetDouble());
 						}
-						for (auto &child : bound.GetChildren()) {
-							work.Step();
-							grouping.groups.push_back(child->Copy());
-						}
-						auto groups = RelationStatisticsHelper::ExtractAggregationStats(
-						    grouping, conditioned ? filtered->second : *input_statistics, context);
-						work.budget.CheckInterrupt();
-						GetVersion();
-						if (groups) {
-							rows = MinValue(rows, groups->GetCardinalityForCost().GetDouble());
+						group.replay->qualifying_rows = rows;
+						group.replay->replay.has_unknown_rows = cost.inputs[0].has_unknown_rows;
+						if (input_statistics && (!conditioned || rows > 0)) {
+							group.replay->grouping = make_uniq<LogicalAggregate>(TableIndex(0), TableIndex(1),
+							                                                     vector<unique_ptr<Expression>> {});
 						}
 					}
+					auto &item = *group.replay;
+					auto &replay = item.replay;
+					const auto qualifying_rows = item.qualifying_rows;
+					if (!item.estimated) {
+						auto rows = qualifying_rows;
+						if (item.grouping) {
+							auto &keys = item.grouping->groups;
+							while (keys.size() < group.keys.size() + bound.GetChildren().size()) {
+								work.Step();
+								auto &key = keys.size() < group.keys.size()
+								                ? aggregate.groups[group.keys[keys.size()]]
+								                : bound.GetChildren()[keys.size() - group.keys.size()];
+								keys.push_back(key->Copy());
+							}
+							auto groups = RelationStatisticsHelper::ExtractAggregationStats(
+							    *item.grouping, conditioned ? filtered->second : *input_statistics, context);
+							work.budget.CheckInterrupt();
+							GetVersion();
+							if (groups) {
+								rows = MinValue(rows, groups->GetCardinalityForCost().GetDouble());
+							}
+							item.grouping.reset();
+						}
+						replay.global_rows = replay.local_rows = rows;
+						item.estimated = true;
+					}
+					const auto rows = replay.local_rows;
+					auto table = distinct_info->table_map.at(index);
+					auto &types = data.grouped_aggregate_data[table]->group_types;
+					for (; item.width < types.size(); item.width++) {
+						replay.width_bytes = NativeCandidateAdd(
+						    replay.width_bytes,
+						    NativeStatisticsView::EstimateTypeWidth(types[item.width], replay.has_variable_width,
+						                                            [&]() { work.Step(); }));
+					}
+					cost.distinct_inputs.push_back(replay);
+					group.replay.reset();
 					// Each aggregate replays its input groups after FILTER and deduplication.
 					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, ungrouped);
 					if (!ungrouped) {
 						add_group_key_work(set, rows);
 					}
-					auto table = distinct_info->table_map.at(index);
-					CostRelation replay {rows, rows, 0, cost.inputs[0].has_unknown_rows, false};
-					for (auto &type : data.grouped_aggregate_data[table]->group_types) {
-						replay.width_bytes = NativeCandidateAdd(
-						    replay.width_bytes, NativeStatisticsView::EstimateTypeWidth(type, replay.has_variable_width,
-						                                                                [&]() { work.Step(); }));
-					}
-					cost.distinct_inputs.push_back(replay);
-					if (!priced.insert(table).second) {
+					if (!group.priced.insert(table).second) {
 						continue;
 					}
 					auto keys = data.grouped_aggregate_data[table]->groups.size();
@@ -1396,13 +1480,19 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, estimate.cpu_work);
 				}
-				for (auto &table : data.radix_tables) {
-					work.Step();
+				for (; group.table < data.radix_tables.size(); group.table++) {
+					if (!group.table_started) {
+						work.Step();
+						group.table_started = true;
+					}
+					auto &table = data.radix_tables[group.table];
 					if (table) {
 						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false, false);
 					}
+					group.table_started = false;
 				}
 			}
+			cursor.grouping.reset();
 		}
 		cost.can_spill_while_scanning = cost.can_spill_while_scanning && cost.can_spill;
 		if (cost.fixed_memory_bytes > budget) {
@@ -1412,6 +1502,7 @@ struct NativePhysicalCandidateProvider::State {
 			cost.fixed_memory_bytes = empty_state_bytes;
 			cost.can_spill_while_scanning = false;
 		}
+		output = std::move(cost);
 	}
 
 	static CostRelation EstimateRelation(const NativeStatisticsEstimate &estimate) {
@@ -1662,15 +1753,33 @@ struct NativePhysicalCandidateProvider::State {
 		return true;
 	}
 
+	struct PerfectHashProgress {
+		idx_t group = 0;
+		bool started = false;
+		idx_t dependency = 0;
+		Memo::SlotMappingProgress mapping;
+		optional<vector<idx_t>> bits;
+		idx_t bit = 0;
+		idx_t total_bits = 0;
+		vector<AggregateObject> objects;
+		optional_idx width;
+		vector<shared_ptr<const BaseStatistics>> statistics;
+	};
+
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
-	                                 CostInput &cost, optional<NativeStatisticsColumns> &child_columns) {
+	                                 CostInput &cost, optional<NativeStatisticsColumns> &child_columns,
+	                                 PerfectHashProgress &cursor) {
 		aggregate.group_stats.resize(aggregate.groups.size());
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
 		const auto &bindings = snapshot.GetChildOutputBindings()[0];
-		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
-			work.Step();
+		for (auto &group_idx = cursor.group; group_idx < aggregate.groups.size(); group_idx++, cursor.started = false) {
+			if (!cursor.started) {
+				work.Step();
+				cursor.started = true;
+				cursor.dependency = 0;
+			}
 			auto &key = *aggregate.groups[group_idx];
 			if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				continue;
@@ -1685,11 +1794,11 @@ struct NativePhysicalCandidateProvider::State {
 				continue;
 			}
 			if (!child_columns) {
-				child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input));
+				child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input, cursor.mapping));
 			}
 			const auto dependencies = snapshot.GetChildStatisticsColumns([&]() { work.Step(); });
-			for (const auto &dependency : dependencies->local[0]) {
-				const auto slot = dependency.slot;
+			for (auto &i = cursor.dependency; i < dependencies->local[0].size(); i++) {
+				const auto slot = dependencies->local[0][i].slot;
 				work.Step();
 				if (bindings[slot] != binding) {
 					continue;
@@ -1701,32 +1810,35 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 		}
-		vector<idx_t> bits;
-		if (!PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, aggregate, bits)) {
-			return false;
-		}
-		idx_t total_bits = 0;
-		for (auto value : bits) {
-			work.Step();
-			total_bits += value;
-		}
-		if (total_bits >= 63) {
-			return false;
-		}
-		cost.allocated_groups = double(uint64_t(1) << total_bits);
-		vector<AggregateObject> aggregates;
-		for (auto &item : aggregate.expressions) {
-			work.Step();
-			auto &bound = item->Cast<BoundAggregateExpression>();
-			if (!bound.Function().HasStateSizeCallback()) {
+		if (!cursor.bits) {
+			cursor.bits.emplace();
+			if (!PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, aggregate, *cursor.bits)) {
 				return false;
 			}
-			aggregates.emplace_back(bound);
 		}
-		TupleDataLayout layout;
-		layout.Initialize(std::move(aggregates));
-		cost.group_state_bytes = double(layout.GetRowWidth() + sizeof(bool));
-		work.budget.CheckInterrupt();
+		for (; cursor.bit < cursor.bits->size(); cursor.bit++) {
+			work.Step();
+			cursor.total_bits += (*cursor.bits)[cursor.bit];
+		}
+		if (cursor.total_bits >= 63) {
+			return false;
+		}
+		cost.allocated_groups = double(uint64_t(1) << cursor.total_bits);
+		if (!cursor.width.IsValid()) {
+			while (cursor.objects.size() < aggregate.expressions.size()) {
+				work.Step();
+				auto &bound = aggregate.expressions[cursor.objects.size()]->Cast<BoundAggregateExpression>();
+				if (!bound.Function().HasStateSizeCallback()) {
+					return false;
+				}
+				cursor.objects.emplace_back(bound);
+			}
+			TupleDataLayout layout;
+			layout.Initialize(std::move(cursor.objects));
+			cursor.width = layout.GetRowWidth() + sizeof(bool);
+			work.budget.CheckInterrupt();
+		}
+		cost.group_state_bytes = double(cursor.width.GetIndex());
 		return true;
 	}
 
@@ -2072,6 +2184,10 @@ struct NativePhysicalCandidateProvider::State {
 		bool order_dependent = false;
 		NativeScalarWalk scalar;
 		AggregateProjectionProgress projection;
+		unique_ptr<PerfectHashProgress> perfect;
+		unique_ptr<AggregateHashProgress> hash;
+		idx_t first_set = 0;
+		optional<double> first_groups;
 		idx_t update = 0;
 		bool update_started = false;
 		Memo::SlotMappingProgress relation_mapping;
@@ -2143,8 +2259,14 @@ struct NativePhysicalCandidateProvider::State {
 		cost.extra_cpu_work = AggregateProjectionWork(expression, aggregate, scalar, !ungrouped, input_rows,
 		                                              selected_input, child_columns, work, cursor.projection);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
-		if (perfect && !PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, child_columns)) {
-			return nullptr;
+		if (perfect) {
+			if (!cursor.perfect) {
+				cursor.perfect = make_uniq<PerfectHashProgress>();
+			}
+			if (!PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, child_columns,
+			                                 *cursor.perfect)) {
+				return nullptr;
+			}
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();
 		auto &state_work = *cost.aggregate_state_work;
@@ -2156,19 +2278,19 @@ struct NativePhysicalCandidateProvider::State {
 		const auto output_groups = ungrouped ? 1.0 : cost.output.local_rows;
 		state_work.finalize_states = MinValue(std::numeric_limits<double>::max(), output_groups * functions);
 		if (!ungrouped && !partitioned) {
-			auto first_output_groups = output_groups;
 			// A serial hash source returns a chunk from one grouping set before advancing to the next.
-			if (native_threads == 1) {
-				for (const auto &rows : grouping_set_rows) {
+			if (native_threads == 1 && !cursor.first_groups) {
+				while (cursor.first_set < grouping_set_rows.size()) {
 					work.Step();
+					const auto &rows = grouping_set_rows[cursor.first_set++];
 					if (!rows.IsZero()) {
-						first_output_groups = MinValue(output_groups, MaxValue(1.0, rows.GetDouble()));
+						cursor.first_groups = MinValue(output_groups, MaxValue(1.0, rows.GetDouble()));
 						break;
 					}
 				}
 			}
 			state_work.startup_finalize_states =
-			    MinValue(first_output_groups, double(STANDARD_VECTOR_SIZE)) * functions;
+			    MinValue(cursor.first_groups.value_or(output_groups), double(STANDARD_VECTOR_SIZE)) * functions;
 		}
 		if (ungrouped) {
 			// All functions initialize a global state and one state per sink task.
@@ -2273,16 +2395,21 @@ struct NativePhysicalCandidateProvider::State {
 			if (has_distinct) {
 				input = get_input_statistics();
 			}
-			PrepareAggregateHashState(aggregate, environment, work, cost, grouping_set_rows, input, distinct_filters,
-			                          ungrouped, expression, selected_input);
+			if (!cursor.hash) {
+				cursor.hash = make_uniq<AggregateHashProgress>();
+			}
+			PrepareAggregateHashState(aggregate, environment, work, cost, *cursor.hash, grouping_set_rows, input,
+			                          distinct_filters, ungrouped, expression, selected_input);
 		}
 		if (perfect) {
 			// Only executable candidates retain ranges. Transfer the private metadata after costing.
-			group_statistics.reserve(aggregate.group_stats.size());
-			for (auto &stats : aggregate.group_stats) {
+			auto &ranges = cursor.perfect->statistics;
+			ranges.reserve(aggregate.group_stats.size());
+			while (ranges.size() < aggregate.group_stats.size()) {
 				work.Step();
-				group_statistics.emplace_back(std::move(stats));
+				ranges.emplace_back(std::move(aggregate.group_stats[ranges.size()]));
 			}
+			group_statistics = std::move(ranges);
 		}
 		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions), cursor.order_dependent);
 	}
@@ -2868,7 +2995,9 @@ struct NativePhysicalCandidateProvider::State {
 			CostInput dense;
 			dense.inputs = {CostRelation::FromSingleHostStatistics(*owner.children[0]->statistics)};
 			dense.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
-			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, input_columns) &&
+			PerfectHashProgress perfect;
+			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, input_columns,
+			                                perfect) &&
 			    dense.allocated_groups <= double(program->limit)) {
 				return nullopt;
 			}
@@ -4518,8 +4647,7 @@ struct NativePhysicalCandidateProvider::State {
 				    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
-					if (resumable && implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE &&
-					    !cursor.aggregate) {
+					if (resumable && !cursor.aggregate) {
 						cursor.aggregate = make_uniq<AggregateCostProgress>();
 					}
 					aggregate_program =
@@ -4716,6 +4844,8 @@ struct NativePhysicalCandidateProvider::State {
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
 		vector<optional_idx> partition_slots;
+		vector<idx_t> partition_input;
+		bool partitions_checked = false;
 		Memo::SlotMappingProgress walk;
 		vector<PropertyColumn> columns;
 		vector<optional_idx> partitions;
@@ -4884,8 +5014,9 @@ struct NativePhysicalCandidateProvider::State {
 			if (!get.function.get_partition_data) {
 				return nullopt;
 			}
-			vector<idx_t> positions;
-			for (auto slot : required.single_value_partitions) {
+			auto &positions = layout.partition_input;
+			while (positions.size() < required.single_value_partitions.size()) {
+				auto slot = required.single_value_partitions[positions.size()];
 				work.Step();
 				auto position = output_slots.FindSource(slot);
 				if (!position.IsValid()) {
@@ -4893,10 +5024,12 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				positions.push_back(position.GetIndex());
 			}
-			if (!PhysicalPlanGenerator::HasSingleValuePartitions(context, get, positions)) {
+			if (!layout.partitions_checked &&
+			    !PhysicalPlanGenerator::HasSingleValuePartitions(context, get, positions)) {
 				return nullopt;
 			}
 			work.budget.CheckInterrupt();
+			layout.partitions_checked = true;
 			properties.single_value_partitions = required.single_value_partitions;
 		}
 		const bool ordered = implementation == NativePhysicalImplementation::ORDER ||
@@ -4961,6 +5094,30 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 
+		if (partition_transparent) {
+			while (layout.partition_input.size() < required.single_value_partitions.size()) {
+				work.Step();
+				auto slot = required.single_value_partitions[layout.partition_input.size()];
+				if (slot >= layout.output_to_input.size() || !layout.output_to_input[slot].IsValid()) {
+					return nullopt;
+				}
+				const auto raw = layout.output_to_input[slot].GetIndex();
+				layout.requests[0].single_value_partitions.push_back(raw);
+				layout.partition_input.push_back(child_slots->GetTarget(raw));
+			}
+		}
+		if (partitioned) {
+			const auto &groups = op.Cast<LogicalAggregate>().groups;
+			auto &keys = layout.requests[0].single_value_partitions;
+			while (keys.size() < groups.size()) {
+				auto slot = InputSlot(input_slots, *groups[keys.size()], work);
+				if (!slot.IsValid()) {
+					return nullopt;
+				}
+				keys.push_back(slot.GetIndex());
+			}
+		}
+
 		// Later costing and statistics work can still pause. Keep the original layout for that retry.
 		properties.columns = resume ? layout.columns : std::move(layout.columns);
 		properties.partition_source.columns = resume ? layout.partitions : std::move(layout.partitions);
@@ -4984,25 +5141,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		vector<idx_t> partition_input;
 		if (partition_transparent) {
-			for (auto slot : required.single_value_partitions) {
-				work.Step();
-				if (slot >= output_to_input.size() || !output_to_input[slot].IsValid()) {
-					return nullopt;
-				}
-				const auto raw = output_to_input[slot].GetIndex();
-				child_requests[0].single_value_partitions.push_back(raw);
-				partition_input.push_back(child_slots->GetTarget(raw));
-			}
-		}
-		if (partitioned) {
-			const auto &aggregate = op.Cast<LogicalAggregate>();
-			for (auto &key : aggregate.groups) {
-				auto slot = InputSlot(input_slots, *key, work);
-				if (!slot.IsValid()) {
-					return nullopt;
-				}
-				child_requests[0].single_value_partitions.push_back(slot.GetIndex());
-			}
+			partition_input = resume ? layout.partition_input : std::move(layout.partition_input);
 		}
 		const auto partition_source = memo.GetPartitionedOrderSource(expression);
 		if (ordered || partition_source.IsValid()) {
@@ -5271,7 +5410,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::LIMITED_DISTINCT:
 		case NativePhysicalImplementation::HASH_AGGREGATE:
 		case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-			if (resume && implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE && !layout.aggregate) {
+			if (resume && !layout.aggregate) {
 				layout.aggregate = make_uniq<AggregateCostProgress>();
 			}
 			aggregate_program = PrepareAggregateCost(expression, implementation, environment, nullptr,
