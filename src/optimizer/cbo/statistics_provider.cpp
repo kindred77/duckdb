@@ -1140,7 +1140,9 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 			CheckCurrent();
 			cached = FindCurrentStatistics(expression, 0);
 		} else if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER ||
-		            type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) &&
+		            type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		            type == LogicalOperatorType::LOGICAL_ORDER_BY || type == LogicalOperatorType::LOGICAL_WINDOW ||
+		            type == LogicalOperatorType::LOGICAL_LIMIT) &&
 		           children.size() == 1 && inputs.size() == 1) {
 			// Only this provider's canonical child proves the operator used the same population.
 			CheckCurrent();

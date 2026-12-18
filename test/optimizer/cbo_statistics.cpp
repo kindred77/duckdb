@@ -24,6 +24,8 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -629,18 +631,38 @@ TEST_CASE("CBO wide projections inherit reordered and repeated column bounds",
 	con.Rollback();
 }
 
-TEST_CASE("CBO representative projections, filters and aggregates reuse only the canonical child population",
+TEST_CASE("CBO representative unary operators reuse only the canonical child population",
           "[cbo][cbo_statistics][cbo_representative_projection]") {
 	const bool known = GENERATE(false, true);
-	enum class Shape { PROJECTION, FILTER, GROUP, SETS };
-	const auto shape = GENERATE(Shape::PROJECTION, Shape::FILTER, Shape::GROUP, Shape::SETS);
+	enum class Shape { PROJECTION, FILTER, GROUP, SETS, ORDER, WINDOW, LIMIT };
+	const auto shape = GENERATE(Shape::PROJECTION, Shape::FILTER, Shape::GROUP, Shape::SETS, Shape::ORDER,
+	                            Shape::WINDOW, Shape::LIMIT);
 	CAPTURE(known, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Memo memo;
 	unique_ptr<LogicalOperator> plan;
-	if (shape == Shape::FILTER) {
+	if (shape == Shape::ORDER) {
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(OrderType::DESCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+		                                                        ColumnBinding(TableIndex(1), ProjectionIndex(0))));
+		auto order = make_uniq<LogicalOrder>(std::move(orders));
+		order->projection_map = {ProjectionIndex(63), ProjectionIndex(0)};
+		plan = std::move(order);
+	} else if (shape == Shape::WINDOW) {
+		auto bound = BindStatisticsQuery(con, "SELECT row_number() OVER ()");
+		while (bound->type != LogicalOperatorType::LOGICAL_WINDOW) {
+			auto child = std::move(bound->children.at(0));
+			bound = std::move(child);
+		}
+		auto window = make_uniq<LogicalWindow>(TableIndex(2), optional_idx());
+		window->expressions = std::move(bound->expressions);
+		plan = std::move(window);
+	} else if (shape == Shape::LIMIT) {
+		plan = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(7), BoundLimitNode::ConstantValue(2));
+	} else if (shape == Shape::FILTER) {
 		auto key =
 		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
 		auto predicate = BoundComparisonExpression::Bind(*con.context, ExpressionType::COMPARE_EQUAL, std::move(key),
@@ -683,6 +705,16 @@ TEST_CASE("CBO representative projections, filters and aggregates reuse only the
 	auto selected = provider.GetPlanStatisticsSnapshot(expression, root, {child});
 	CHECK(selected == group);
 	CHECK(budget.GetMandatoryWorkCount() - before < (before - start) / 2);
+	if (shape == Shape::ORDER || shape == Shape::WINDOW || shape == Shape::LIMIT) {
+		auto changed = child->CopyStatistics(budget);
+		RelationStatisticsHelper::ApplyCardinality(changed.relation, CardinalityValue(3));
+		changed.rows = 3;
+		auto alternative = provider.CreateSnapshot(input, changed, budget);
+		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {alternative});
+		REQUIRE(result != group);
+		CHECK(result->estimated_rows == (shape == Shape::LIMIT ? 1 : 3));
+		CHECK(provider.GetPlanStatisticsSnapshot(expression, root, {child}) == group);
+	}
 	auto frame = provider.GetGroupStatisticsSnapshot(outer);
 	auto scoped = provider.GetPlanStatisticsSnapshot(expression, root, {child}, {{frame, 1}});
 	REQUIRE(scoped->dependencies.size() == 1);
