@@ -998,6 +998,46 @@ TEST_CASE("CBO serial CTE refills increase transfers without growing the pool re
 	}
 }
 
+TEST_CASE("CBO prices producer batches separately from exchange capacity and storage vectors",
+          "[cbo][cbo_cost_search][cbo_cte_small_batches]") {
+	const idx_t batch = STANDARD_VECTOR_SIZE / 4;
+	const idx_t batches = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 1;
+	const idx_t rows = batch * batches;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(rows, 8), CostRows(1, 8)};
+	cte.inputs[0].batch_rows = batch;
+	cte.output = CostRows(1, 8);
+	cte.cte_materialization_block =
+	    CostCTEStorageBlock {STANDARD_VECTOR_SIZE * 8, STANDARD_VECTOR_SIZE * 8, {STANDARD_VECTOR_SIZE * 8}};
+	NativeCostModel model;
+	CostResources resources;
+	auto price = [&]() {
+		return model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+	};
+	cte.cte_delivery.direct = 2;
+	auto direct = price();
+	REQUIRE(direct.feasible);
+	REQUIRE(direct.deferred_memory);
+	CHECK(direct.cpu_work == double(2 * batches));
+	CHECK(direct.write_bytes == 0);
+	cte.cte_delivery.direct = 1;
+	cte.cte_delivery.buffered = 1;
+	auto mixed = price();
+	REQUIRE(mixed.feasible);
+	REQUIRE(mixed.deferred_memory);
+	CHECK(mixed.write_bytes == double(2 * rows * 8));
+	const auto storage_vectors = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+	CHECK(mixed.cpu_work == double(batches + 2 * rows + storage_vectors));
+	CHECK(mixed.deferred_memory->conditional_peak_bytes ==
+	      double((storage_vectors + PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * STANDARD_VECTOR_SIZE * 8));
+	CHECK(model.GetLowerBound(cte, resources).total == 0);
+	for (auto invalid : {idx_t(0), idx_t(STANDARD_VECTOR_SIZE + 1)}) {
+		cte.inputs[0].batch_rows = invalid;
+		REQUIRE_THROWS_WITH(price(), Catch::Contains("Invalid CBO relation batch size"));
+	}
+}
+
 TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logical transfers",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	const auto policy = GENERATE(CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE);

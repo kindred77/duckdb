@@ -253,9 +253,10 @@ bool OptimizationContextKey::operator==(const OptimizationContextKey &other) con
 }
 
 namespace {
-// Preserve sources with different finalization costs in the parent projection.
-bool SameProjectionSource(const CostContext &left, const CostContext &right) {
-	return GetFinalizeSource(left.input.operation) == GetFinalizeSource(right.input.operation);
+// Parent costs can depend on both batch size and source finalization.
+bool SameParentCostInputs(const CostContext &left, const CostContext &right) {
+	return left.input.output.batch_rows == right.input.output.batch_rows &&
+	       GetFinalizeSource(left.input.operation) == GetFinalizeSource(right.input.operation);
 }
 
 bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
@@ -874,7 +875,7 @@ struct SearchEngine::State {
 
 	bool Dominates(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
 	               optional_ptr<FrontierCursor> cursor) {
-		if (!SameProjectionSource(*left, *right) || !SamePlanStatistics(*left, *right) ||
+		if (!SameParentCostInputs(*left, *right) || !SamePlanStatistics(*left, *right) ||
 		    !(left->properties == right->properties) || left->cost.total > right->cost.total ||
 		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
 		    !DominatesMemory(left->cost, right->cost) ||
@@ -1037,7 +1038,7 @@ struct SearchEngine::State {
 			if (cost.total < lower.total && !cost.reclaimable_memory_bytes && !cost.memory_check_deferred &&
 			    cost.peak_memory_bytes <= lower.peak_memory_bytes &&
 			    (!cost.memory_is_estimate || lower.memory_is_estimate) && incumbent->properties == plan.properties &&
-			    SameProjectionSource(*incumbent, plan) && SamePlanStatistics(*incumbent, plan)) {
+			    SameParentCostInputs(*incumbent, plan) && SamePlanStatistics(*incumbent, plan)) {
 				return true;
 			}
 		}

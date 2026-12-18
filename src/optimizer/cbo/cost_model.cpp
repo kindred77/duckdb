@@ -137,6 +137,9 @@ void ValidateRelation(const CostRelation &relation, const LocalTopology &topolog
 	ValidateCostNumber(relation.global_rows);
 	ValidateCostNumber(relation.local_rows);
 	ValidateCostNumber(relation.width_bytes);
+	if (!relation.batch_rows || relation.batch_rows > STANDARD_VECTOR_SIZE) {
+		throw InvalidInputException("Invalid CBO relation batch size");
+	}
 	if (relation.local_rows > relation.global_rows ||
 	    (topology.hosts == 1 && relation.local_rows != relation.global_rows)) {
 		throw InvalidInputException("CBO cost local rows must describe the explicit host scope");
@@ -448,7 +451,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		auto same_relation = [](const CostRelation &a, const CostRelation &b) {
 			return a.global_rows == b.global_rows && a.local_rows == b.local_rows && a.width_bytes == b.width_bytes &&
-			       a.has_unknown_rows == b.has_unknown_rows && a.has_variable_width == b.has_variable_width;
+			       a.has_unknown_rows == b.has_unknown_rows && a.has_variable_width == b.has_variable_width &&
+			       a.batch_rows == b.batch_rows;
 		};
 		CostEstimate running;
 		if (!children.empty()) {
@@ -660,7 +664,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		break;
 	case CostOperation::VECTOR_PROJECTION:
 		read_bytes = 0;
-		cpu = AddCost(cpu, std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE)));
+		cpu = AddCost(cpu, std::ceil(input.inputs[0].local_rows / double(input.inputs[0].batch_rows)));
 		break;
 	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::UNNEST:
@@ -819,8 +823,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			break;
 		}
 		const auto &block = input.cte_materialization_block;
-		const auto chunks = std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
 		const auto rows = input.inputs[0].local_rows;
+		const auto batch_rows = double(input.inputs[0].batch_rows);
+		const auto chunks = std::ceil(rows / batch_rows);
 		const auto width = input.inputs[0].width_bytes;
 		const bool table = delivery.materialized || (!delivery.direct && !delivery.buffered);
 		const bool spool = delivery.buffered && chunks > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS &&
@@ -830,9 +835,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		double pool_bytes = 0;
 		if (delivery.buffered) {
 			const auto pool_chunks = MinValue(chunks, double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS));
+			// ChunkPool allocates full vectors even when only part of each vector is copied.
 			const auto pool_rows = MultiplyCost(pool_chunks, double(STANDARD_VECTOR_SIZE));
 			// A serial consumer drains a full window before the producer runs again.
-			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * STANDARD_VECTOR_SIZE;
+			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * batch_rows;
 			const auto fills = MaxValue(1.0, std::ceil(input.consumed_rows / window));
 			const auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
 			cpu = AddCost(cpu, copied);
@@ -842,7 +848,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto collections = double(table) + double(spool);
 		if (collections) {
 			if (!lower_bound && block) {
-				cpu = AddCost(cpu, MultiplyCost(collections, MultiplyCost(chunks, double(block->vector_bytes.size()))));
+				// ColumnDataCollection packs partial appends into full storage vectors.
+				const auto vectors = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+				cpu =
+				    AddCost(cpu, MultiplyCost(collections, MultiplyCost(vectors, double(block->vector_bytes.size()))));
 			}
 			cpu = AddCost(cpu, MultiplyCost(collections, rows));
 			read_bytes = write_bytes = AddCost(write_bytes, MultiplyCost(collections, MultiplyCost(rows, width)));

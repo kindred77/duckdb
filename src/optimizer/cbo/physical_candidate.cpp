@@ -109,8 +109,9 @@ double NativeCandidateAdd(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left + right);
 }
 
-double EstimateProjectionExpressionWork(double rows, double expressions, double vector_expressions) {
-	const auto batches = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+double EstimateProjectionExpressionWork(double rows, double expressions, double vector_expressions,
+                                        idx_t batch_rows = STANDARD_VECTOR_SIZE) {
+	const auto batches = std::ceil(rows / double(batch_rows));
 	return NativeCandidateAdd((expressions - vector_expressions) * rows, vector_expressions * batches);
 }
 
@@ -1674,8 +1675,8 @@ struct NativePhysicalCandidateProvider::State {
 	                           shared_ptr<const NativeStatisticsSnapshot> representative = nullptr,
 	                           optional_ptr<ProjectionCostProgress> progress = nullptr) {
 		const auto rows = cost.inputs[0].local_rows;
-		cost.extra_cpu_work =
-		    EstimateProjectionExpressionWork(rows, expression_work, double(projection.vector_expressions));
+		cost.extra_cpu_work = EstimateProjectionExpressionWork(
+		    rows, expression_work, double(projection.vector_expressions), cost.inputs[0].batch_rows);
 		cost.projection_memory_bytes.reset();
 		cost.finalize_source = projection.integer_finalize && rows > 0 && selected_input
 		                           ? GetFinalizeSource(selected_input->input.operation)
@@ -4642,6 +4643,7 @@ struct NativePhysicalCandidateProvider::State {
 						throw InternalException("Invalid selected child row estimate");
 					}
 					result.cost.inputs[i] = CostRelation::FromSingleHostStatistics(*child->statistics);
+					result.cost.inputs[i].batch_rows = child->input.output.batch_rows;
 					result.cost.inputs[i].has_unknown_rows =
 					    result.cost.inputs[i].has_unknown_rows || child->cost.statistics_unknown;
 					result.cost.output.has_unknown_rows =
@@ -4668,7 +4670,20 @@ struct NativePhysicalCandidateProvider::State {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
+					const auto &left = result.cost.inputs[0];
+					const auto &right = result.cost.inputs[1];
+					// CrossProductExecutor repeats the larger chunk for each row of the smaller one.
+					const auto batch = MaxValue(left.local_rows, right.local_rows);
+					if (!left.has_unknown_rows && !right.has_unknown_rows && left.local_rows > 0 &&
+					    right.local_rows > 0 && left.local_rows <= double(left.batch_rows) &&
+					    right.local_rows <= double(right.batch_rows) &&
+					    batch > CachingPhysicalOperator::CACHE_THRESHOLD) {
+						result.cost.output.batch_rows = idx_t(std::ceil(batch));
+					}
+				}
 				if (implementation == NativePhysicalImplementation::PROJECTION) {
+					result.cost.output.batch_rows = result.cost.inputs[0].batch_rows;
 					if (projection.column_references_only && !cursor.layout) {
 						cursor.layout = make_uniq<ProjectionLayoutProgress>();
 					}

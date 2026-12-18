@@ -2,6 +2,7 @@
 
 #include "duckdb/optimizer/cbo/properties.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/enums/cte_execution_policy.hpp"
 #include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange_policy.hpp"
@@ -70,6 +71,8 @@ struct CostRelation {
 	double width_bytes = 0;
 	bool has_unknown_rows = false;
 	bool has_variable_width = false;
+	//! Expected rows per full output batch of the selected plan, independent of vector allocation capacity.
+	idx_t batch_rows = STANDARD_VECTOR_SIZE;
 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
 	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);
 	static CostRelation FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics);

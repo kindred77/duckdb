@@ -1302,6 +1302,62 @@ TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata",
 	con.Rollback();
 }
 
+TEST_CASE("CBO retains different child batch sizes when a vector projection reverses their ranking",
+          "[cbo][cbo_search_engine][cbo_batch_frontier]") {
+	const bool prune = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	CAPTURE(prune, reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto projection = make_uniq<LogicalProjection>(TableIndex(1), vector<unique_ptr<Expression>> {});
+	projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto group = memo.GetChildGroups(expression)[0];
+	auto child = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto small = FrameworkLeaf(child, 1, 0);
+	auto large = FrameworkLeaf(child, 2, 1);
+	const auto rows = double(2 * STANDARD_VECTOR_SIZE);
+	small.cost.output = {rows, rows, 0};
+	small.cost.output.batch_rows = STANDARD_VECTOR_SIZE / 4;
+	large.cost.output = {rows, rows, 0};
+	auto parent = FrameworkLeaf(expression, 3, 0);
+	parent.children = {group};
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	parent.finalize = [](const CostContext &owner, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(3);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.operation = CostOperation::VECTOR_PROJECTION;
+		result.cost.inputs = {owner.children[0]->input.output};
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {small, large, parent};
+	if (reverse) {
+		std::reverse(provider.candidates.begin(), provider.candidates.end());
+	}
+	provider.seeds = {1, 3};
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	const auto &winner = *result.best->children.at(0);
+	const auto &context = engine.GetOptimizationContext(winner.context);
+	CHECK(context.frontier.size() == 2);
+	CHECK(context.best->implementation == ImplementationId(1));
+	CHECK(winner.implementation == ImplementationId(2));
+	CHECK(result.best->cost.total == rows + 3);
+	con.Rollback();
+}
+
 TEST_CASE("CBO retains a higher cost child when aggregate finalization changes the parent cost",
           "[cbo][cbo_search_engine][cbo_dense_projection_frontier]") {
 	const bool prune = GENERATE(false, true);

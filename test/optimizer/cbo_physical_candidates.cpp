@@ -3972,6 +3972,19 @@ TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters with
 	con.Rollback();
 }
 
+TEST_CASE("CBO small cross product batches survive staged CTE costing",
+          "[cbo][cbo_native_physical][cbo_cte_small_batches]") {
+	const auto prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	const string sql = "WITH q AS MATERIALIZED (SELECT a.i+b.j AS k FROM range(67) a(i),range(512) b(j)) "
+	                   "SELECT k FROM q LIMIT 1 OFFSET 16384";
+	CheckSelectedCostResume(con, sql, prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
           "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
 	const auto prune = GENERATE(false, true);

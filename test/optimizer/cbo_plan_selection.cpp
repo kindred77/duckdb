@@ -3365,6 +3365,41 @@ TEST_CASE("CBO direct and buffered CTE consumers preserve nullable strings acros
 	}
 }
 
+TEST_CASE("CBO prices small producer batches at the selected cross product boundaries",
+          "[cbo][cbo_plan_selection][cbo_cte_small_batches]") {
+	const auto shape = GENERATE(0, 1, 2);
+	const bool swapped = GENERATE(false, true);
+	const idx_t width = STANDARD_VECTOR_SIZE / 4;
+	const idx_t batches = 2 * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 3;
+	const auto rows = width * batches;
+	CAPTURE(shape, swapped, width, batches);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const auto left = swapped ? batches : width;
+	const auto right = swapped ? width : batches;
+	const auto body = "WITH q AS MATERIALIZED (SELECT a.i + b.j AS k FROM range(" + to_string(left) + ") a(i), range(" +
+	                  to_string(right) + ") b(j)) ";
+	const vector<string> queries {"SELECT k FROM q LIMIT 1",
+	                              "SELECT k FROM q LIMIT 1 OFFSET " +
+	                                  to_string(width * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS),
+	                              "(SELECT k FROM q LIMIT 1) UNION ALL (SELECT k FROM q LIMIT 2)"};
+	auto plan = PrepareFixedCTEPlan(con, body + queries[shape], 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	const auto expected = shape == 2 ? batches : (shape + 1) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == (shape == 2 ? 3 : 1));
+		REQUIRE(cte.exchange);
+		REQUIRE(cte.exchange->GetConsumerSummary().buffered == (shape == 2 ? 2 : 1));
+		REQUIRE(cte.exchange->AppendedChunkCount() == expected);
+		CHECK(cte.working_table->Count() == 0);
+		const auto copied = expected * width + (shape == 2 ? rows : 0);
+		CHECK(plan.delivery_writes == double(copied * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO serial CTE prefixes track exchange appends across refills and offsets",
           "[cbo][cbo_plan_selection][cbo_cte_prefix]") {
 	const bool hybrid = GENERATE(false, true);
