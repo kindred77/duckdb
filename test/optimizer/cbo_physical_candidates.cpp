@@ -3680,6 +3680,68 @@ static FinalizedCandidate ResumeSelectedFinalization(SearchCandidate &candidate,
 	return std::move(*resumed);
 }
 
+TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters without replaying metadata",
+          "[cbo][cbo_native_physical][cbo_aggregate_cost_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE inputs AS SELECT i, repeat('X',i+1) s FROM range(32) t(i)"));
+	auto metadata = make_shared_ptr<NativeWindowMetadataRows>();
+	con.context->GetContext().GetRegisteredState().Insert("cbo-window-rows", metadata);
+	con.BeginTransaction();
+	const string sql = "SELECT sum(length(lower(s))) FILTER (WHERE i%3=1), "
+	                   "max(length(lower(s))) FILTER (WHERE i%3=1), sum(i+2), avg(i+2) FROM inputs";
+	CheckSelectedCostResume(con, sql, false, {});
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = std::move(planner.plan);
+	while (root->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(root->children.size() == 1);
+		auto child = std::move(root->children[0]);
+		root = std::move(child);
+	}
+	REQUIRE(root->expressions.size() == 4);
+	for (auto &expr : root->expressions) {
+		expr->Cast<BoundAggregateExpression>().FunctionMutable().SetStatisticsCallback(
+		    NativeWindowMetadataRows::Statistics);
+	}
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(std::move(root));
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(group, required);
+	REQUIRE(result.best);
+	auto &owner = *result.best;
+	REQUIRE(owner.input.operation == CostOperation::UNGROUPED_AGGREGATE);
+	auto candidate = provider.GetSeedCandidate(group, required, owner.key.environment, budget);
+	REQUIRE(candidate);
+	REQUIRE(candidate->finalize);
+	metadata->rows.clear();
+	const auto start = budget.GetConsumedWork();
+	auto serial = candidate->finalize(owner, budget, false);
+	REQUIRE(serial);
+	const auto total = budget.GetConsumedWork() - start;
+	REQUIRE(metadata->rows == vector<idx_t> {32, 32, 32, 32});
+	metadata->rows.clear();
+	auto resumed = ResumeSelectedFinalization(*candidate, owner, budget, total, *serial);
+	CHECK(metadata->rows == vector<idx_t> {32, 32, 32, 32});
+	CHECK(resumed.cost.extra_cpu_work == serial->cost.extra_cpu_work);
+	CHECK(resumed.cost.group_state_bytes == serial->cost.group_state_bytes);
+	REQUIRE(resumed.cost.aggregate_state_work);
+	REQUIRE(serial->cost.aggregate_state_work);
+	CHECK(resumed.cost.aggregate_state_work->update_rows == serial->cost.aggregate_state_work->update_rows);
+	const auto cost =
+	    NativeCostModel().Estimate(resumed.cost, owner.key.environment.resources, {owner.children[0]->cost});
+	CHECK(cost.total == owner.cost.total);
+	con.context->GetContext().GetRegisteredState().Remove("cbo-window-rows");
+	con.Rollback();
+}
+
 TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branches",
           "[cbo][cbo_native_physical][cbo_cte_delivery_resume]") {
 	const auto prune = GENERATE(false, true);
@@ -3689,10 +3751,11 @@ TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branch
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE numbers AS SELECT i FROM range(8192) t(i)"));
 	con.BeginTransaction();
 	Memo memo;
-	auto root = BindCandidateQuery(con, memo,
-	                               "WITH q AS MATERIALIZED (SELECT i FROM numbers) "
-	                               "SELECT a.n,b.n FROM (SELECT sum(i) n FROM q WHERE i%2=0) a, "
-	                               "(SELECT sum(i) n FROM q WHERE i%2=1) b");
+	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM numbers) "
+	                   "SELECT a.n,b.n FROM (SELECT sum(i) n FROM q WHERE i%2=0) a, "
+	                   "(SELECT sum(i) n FROM q WHERE i%2=1) b";
+	CheckSelectedCostResume(con, sql, prune, {});
+	auto root = BindCandidateQuery(con, memo, sql);
 	SearchBudget budget(*con.context, 20000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);

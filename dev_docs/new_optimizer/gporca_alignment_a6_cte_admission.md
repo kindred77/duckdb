@@ -279,3 +279,20 @@ GPORCA 的 `CostCTEProducer` 从选中的物理生产者读取 `FMaterialize`；
 619 和 651。每阶段 2 单位未收敛，累计 7741 个 GENERATE 单位。临时记录 PrepareCandidate
 共 3848 次调用，其中 3839 次未完成，最后的物理实现编号 18 对应 UNGROUPED_AGGREGATE。
 保留 2、17、48 三档全搜索验收，不能用选定分支的单单位定价通过替代。
+
+修复沿用 FinalizationProgress 和 CandidateLayout 的生命周期。原 PrepareAggregateCost 在阶段暂停时
+丢失了私有算子、函数统计和标量遍历位置。现由两条路径分别保留无分组聚合的准备状态。
+
+- 复用 PrepareFunctionMetadata 的统计恢复和 NativeScalarWalk 的根及子表达式栈。
+  将遍历器声明提取至 native_scalar_walk.hpp，Memo 快照和准备后的算子各自持有进度。
+  绑定排序聚合后保留顺序依赖，逐函数保存已计入的更新量和状态大小。
+- 聚合参数与内联 FILTER 保留独立槽表。重复表达式访问、字符串输入映射和扫描从已完成位置继续。
+  参数已移交给登记程序时，恢复只完成登记。原有预算、候选、统计和子计划身份检查仍适用。
+- `[cbo_cte_delivery_resume]` 现在同时检查完整搜索和选定分支定价。开启和关闭剪枝时，
+  2、17、48 单位阶段均在原上限内完成，成本、GENERATE 用量、各上下文候选记录数与串行一致。
+- `[cbo_aggregate_cost_resume]` 另测重复参数、相同内联 FILTER 和字符串求值。选定计划逐单位
+  恢复时四个聚合统计回调各处理一次 32 行输入，核对投影、更新、状态大小、属性和总成本。
+
+本次关闭上述普通无分组聚合复现。DISTINCT 哈希状态准备及其他分组实现仍有各自的预算检查点，
+本次结果不证明这些路径在任意小预算下收敛。
+定向 7 项、扩大回归 699 项通过，零跳过。72 条规划记录与 mapped_snapshot.tsv 逐字节一致。

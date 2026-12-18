@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/projection_batch.hpp"
@@ -544,112 +545,98 @@ bool NativeScalarProperties::IsBatchProjection(const Expression &expression) {
 	        TypeIsConstantSize(expression.GetReturnType().InternalType()));
 }
 
-struct NativeScalarWalk {
-	NativeScalarProperties result;
-	struct PendingExpression {
-		reference<const Expression> expression;
-		idx_t depth;
-		bool full_batch;
-		idx_t case_conversions;
-	};
-	vector<PendingExpression> pending;
-
-	idx_t next_root = 0;
-	bool roots_ready = false;
-
-	void Run(const LogicalOperator &op, const std::function<void()> &checkpoint,
-	         optional_ptr<vector<ColumnBinding>> used_columns) {
-		const bool projection = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
-		if (!roots_ready) {
-			if (projection || op.type == LogicalOperatorType::LOGICAL_FILTER) {
-				while (next_root < op.expressions.size()) {
-					checkpoint();
-					auto &root = *op.expressions[next_root++];
-					result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
-					pending.push_back({root, 0, projection, 0});
-				}
-			} else {
-				if (pending.empty()) {
-					LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
-						pending.push_back({**root, 0, false, 0});
-					});
-				}
-				while (next_root < pending.size()) {
-					checkpoint();
-					auto &root = pending[next_root++].expression.get();
-					result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
-				}
+void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()> &checkpoint,
+                           optional_ptr<vector<ColumnBinding>> used_columns) {
+	const bool projection = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+	if (!roots_ready) {
+		if (projection || op.type == LogicalOperatorType::LOGICAL_FILTER) {
+			while (next_root < op.expressions.size()) {
+				checkpoint();
+				auto &root = *op.expressions[next_root++];
+				result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
+				pending.push_back({root, 0, projection, 0});
 			}
-			roots_ready = true;
+		} else {
+			if (pending.empty()) {
+				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
+					pending.push_back({**root, 0, false, 0});
+				});
+			}
+			while (next_root < pending.size()) {
+				checkpoint();
+				auto &root = pending[next_root++].expression.get();
+				result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
+			}
 		}
-		while (!pending.empty()) {
-			checkpoint();
-			auto entry = pending.back();
-			pending.pop_back();
-			if (entry.depth >= 1000 || ++result.node_count > 100000) {
-				throw InvalidInputException("Native physical candidate expression limit exceeded");
+		roots_ready = true;
+	}
+	while (!pending.empty()) {
+		checkpoint();
+		auto entry = pending.back();
+		pending.pop_back();
+		if (entry.depth >= 1000 || ++result.node_count > 100000) {
+			throw InvalidInputException("Native physical candidate expression limit exceeded");
+		}
+		const auto &expression = entry.expression.get();
+		if (entry.full_batch && NativeScalarProperties::IsBatchProjection(expression)) {
+			result.batch_projection_nodes++;
+		}
+		// FillSwitch writes a separate result vector and references the branches' string heaps.
+		if (projection && (expression.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
+		                   expression.GetExpressionType() == ExpressionType::OPERATOR_COALESCE)) {
+			const auto type = expression.GetReturnType().InternalType();
+			if (TypeIsConstantSize(type) || type == PhysicalType::VARCHAR) {
+				result.fixed_projection_width += GetTypeIdSize(type);
 			}
-			const auto &expression = entry.expression.get();
-			if (entry.full_batch && NativeScalarProperties::IsBatchProjection(expression)) {
-				result.batch_projection_nodes++;
-			}
-			// FillSwitch writes a separate result vector and references the branches' string heaps.
-			if (projection && (expression.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
-			                   expression.GetExpressionType() == ExpressionType::OPERATOR_COALESCE)) {
-				const auto type = expression.GetReturnType().InternalType();
-				if (TypeIsConstantSize(type) || type == PhysicalType::VARCHAR) {
+		}
+		idx_t case_conversions = 0;
+		switch (expression.GetExpressionClass()) {
+		case ExpressionClass::BOUND_FUNCTION: {
+			if (projection) {
+				const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
+				if (!properties.GetGenericProperties().empty() &&
+				    properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
+					const auto type = expression.GetReturnType().InternalType();
+					D_ASSERT(TypeIsConstantSize(type));
 					result.fixed_projection_width += GetTypeIdSize(type);
 				}
 			}
-			idx_t case_conversions = 0;
-			switch (expression.GetExpressionClass()) {
-			case ExpressionClass::BOUND_FUNCTION: {
-				if (projection) {
-					const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
-					if (!properties.GetGenericProperties().empty() &&
-					    properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
-						const auto type = expression.GetReturnType().InternalType();
-						D_ASSERT(TypeIsConstantSize(type));
-						result.fixed_projection_width += GetTypeIdSize(type);
-					}
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				const auto source = GetStringScanSource(expression, entry.case_conversions);
+				case_conversions = source.case_conversions;
+				if (source.column) {
+					result.string_scan_inputs.insert(
+					    result.string_scan_inputs.end(), source.ScanCount(),
+					    NativeScalarProperties::StringScanInput {source.column->Binding(), case_conversions != 0});
 				}
-				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
-				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-					const auto source = GetStringScanSource(expression, entry.case_conversions);
-					case_conversions = source.case_conversions;
-					if (source.column) {
-						result.string_scan_inputs.insert(
-						    result.string_scan_inputs.end(), source.ScanCount(),
-						    NativeScalarProperties::StringScanInput {source.column->Binding(), case_conversions != 0});
-					}
-				}
-				break;
 			}
-			case ExpressionClass::BOUND_COLUMN_REF: {
-				const auto &column = expression.Cast<BoundColumnRefExpression>();
-				if (column.Depth()) {
-					result.supported_bindings = false;
-				} else if (used_columns) {
-					used_columns->push_back(column.Binding());
-				}
-				break;
-			}
-			case ExpressionClass::BOUND_REF:
-			case ExpressionClass::BOUND_SUBQUERY:
-				result.supported_bindings = false;
-				break;
-			default:
-				break;
-			}
-			idx_t child_index = 0;
-			ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
-				const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
-				pending.push_back({child, entry.depth + 1, full_batch, case_conversions});
-				child_index++;
-			});
+			break;
 		}
+		case ExpressionClass::BOUND_COLUMN_REF: {
+			const auto &column = expression.Cast<BoundColumnRefExpression>();
+			if (column.Depth()) {
+				result.supported_bindings = false;
+			} else if (used_columns) {
+				used_columns->push_back(column.Binding());
+			}
+			break;
+		}
+		case ExpressionClass::BOUND_REF:
+		case ExpressionClass::BOUND_SUBQUERY:
+			result.supported_bindings = false;
+			break;
+		default:
+			break;
+		}
+		idx_t child_index = 0;
+		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+			const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
+			pending.push_back({child, entry.depth + 1, full_batch, case_conversions});
+			child_index++;
+		});
 	}
-};
+}
 
 NativeScalarProperties NativeScalarProperties::Derive(const LogicalOperator &op,
                                                       const std::function<void()> &checkpoint,
