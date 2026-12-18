@@ -23,25 +23,28 @@ void FilterWork::Add(idx_t count, idx_t selected, bool eligible, uint64_t nanos)
 	}
 }
 
+void FilterWork::Accumulate(const FilterWork &local) {
+	executions = Sum(executions, local.executions);
+	rows = Sum(rows, local.rows);
+	hits = Sum(hits, local.hits);
+	blocks = Sum(blocks, local.blocks);
+	eligible_rows = Sum(eligible_rows, local.eligible_rows);
+	eligible_blocks = Sum(eligible_blocks, local.eligible_blocks);
+	eligible_ns = Sum(eligible_ns, local.eligible_ns);
+}
+
 void WorkloadProfile::Merge(const Program &graph, idx_t version, const FilterWork &local) {
 	if (!local.rows) {
 		return;
 	}
+	auto work = local;
+	work.executions = 1;
 	for (auto &entry : entries) {
 		if (entry.version == version && graph.Matches(entry.graph)) {
-			auto &w = entry.work;
-			w.executions = Sum(w.executions, 1);
-			w.rows = Sum(w.rows, local.rows);
-			w.hits = Sum(w.hits, local.hits);
-			w.blocks = Sum(w.blocks, local.blocks);
-			w.eligible_rows = Sum(w.eligible_rows, local.eligible_rows);
-			w.eligible_blocks = Sum(w.eligible_blocks, local.eligible_blocks);
-			w.eligible_ns = Sum(w.eligible_ns, local.eligible_ns);
+			entry.work.Accumulate(work);
 			return;
 		}
 	}
-	auto work = local;
-	work.executions = 1;
 	if (entries.size() < CAPACITY) {
 		entries.push_back({graph, version, work});
 		return;

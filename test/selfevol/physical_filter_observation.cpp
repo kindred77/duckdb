@@ -134,3 +134,122 @@ TEST_CASE("Self evolution physical filter observation", "[.][selfevol]") {
 	print("nullable", null_work);
 	FilterObservation::Disable(context);
 }
+
+TEST_CASE("Self evolution residual pattern discovery", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db), peer(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE patterns AS SELECT (i%100)::SMALLINT x, ((i+1)%100)::SMALLINT y, "
+	                          "i::INT a, (i+1)::INT b, (i%10)::INT c FROM range(1000000) t(i)"));
+	auto count = [&](const string &predicate) {
+		auto result = con.Query("SELECT count(*) FROM patterns WHERE " + predicate);
+		REQUIRE_FALSE(result->HasError());
+		return result->Fetch()->data[0].Values<int64_t>()[0].GetValue();
+	};
+	const string small = "x=0 OR x=2 OR x=4";
+	REQUIRE(count(small) == 30000);
+	REQUIRE(FilterObservation::Take(ctx).patterns.Entries().empty());
+	FilterObservation::EnableDiscovery(ctx, 7);
+	REQUIRE(count(small) == 30000);
+	REQUIRE(count("x=1 OR x=3 OR x=5") == 30000);
+	REQUIRE(count("x=1 OR y=3 OR x=5") == 30000);
+	REQUIRE(count("x=0 OR x=4") == 20000);
+	REQUIRE(count("a<b AND c<b") == 1000000);
+	auto window = FilterObservation::Take(*peer.context);
+	REQUIRE(window.profile.Entries().empty());
+	auto &entries = window.patterns.Entries();
+	REQUIRE(entries.size() == 4);
+	auto &first = entries[0];
+	REQUIRE(first.pattern.rejection == FilterRejection::ROOT);
+	REQUIRE_FALSE(first.pattern.opaque);
+	REQUIRE(first.pattern.nodes[0].op == ExpressionType::CONJUNCTION_OR);
+	REQUIRE(first.pattern.nodes[2].type == LogicalTypeId::SMALLINT);
+	REQUIRE(first.stats.work.executions == 2);
+	// The native table scan applies the optional IN filter before the residual.
+	REQUIRE(first.stats.work.rows == 60000);
+	REQUIRE(first.stats.work.hits == 60000);
+	REQUIRE(first.stats.timed_blocks == 14);
+	REQUIRE(first.stats.timed_rows > 0);
+	REQUIRE(first.stats.timed_rows < first.stats.work.rows);
+	REQUIRE(first.stats.sampled_ns > 0);
+	REQUIRE(entries[1].stats.work.executions == 1);
+	REQUIRE(entries[1].stats.work.rows == 1000000);
+	REQUIRE(entries[2].pattern.nodes[0].children == 2);
+	REQUIRE(entries[3].pattern.rejection == FilterRejection::NONE);
+	REQUIRE(entries[3].stats.work.eligible_rows == 1000000);
+	REQUIRE(entries[3].stats.timed_blocks == 7);
+	auto failed = con.Query("SELECT error(count(*)::VARCHAR) FROM patterns WHERE " + small);
+	REQUIRE(failed->HasError());
+	REQUIRE(failed->GetError().find("30000") != string::npos);
+	REQUIRE(FilterObservation::Take(ctx).patterns.Entries().empty());
+	auto cancelled = con.Submit("SELECT * FROM patterns WHERE x<y");
+	con.Interrupt();
+	cancelled->Complete();
+	REQUIRE(cancelled->HasError());
+	REQUIRE(FilterObservation::Take(ctx).patterns.Entries().empty());
+	REQUIRE(count("x<y AND a<b") == 990000);
+	auto rejected = FilterObservation::Take(ctx);
+	REQUIRE(rejected.patterns.Entries().size() == 1);
+	REQUIRE(rejected.patterns.Entries()[0].pattern.rejection == FilterRejection::TYPE);
+	FilterObservation::Disable(ctx);
+	FilterObservation::EnableDiscovery(ctx, 0);
+	REQUIRE(count("(x%2)<y") == 990000);
+	auto opaque = FilterObservation::Take(ctx);
+	REQUIRE(opaque.patterns.Entries().size() == 1);
+	REQUIRE(opaque.patterns.Entries()[0].pattern.opaque);
+	REQUIRE(opaque.patterns.Entries()[0].stats.timed_blocks == 0);
+	REQUIRE(opaque.patterns.Entries()[0].stats.work.rows == 1000000);
+	for (idx_t n = 2; n <= PatternProfile::CAPACITY + 2; n++) {
+		string expr = n == PatternProfile::CAPACITY + 2 ? "x>y" : "x<y";
+		for (idx_t i = 1; i < n; i++) {
+			expr += " OR x=" + to_string(i);
+		}
+		REQUIRE_NO_FAIL(con.Query("SELECT count(*) FROM patterns WHERE a<1000 AND (" + expr + ")"));
+	}
+	auto full = FilterObservation::Take(ctx);
+	REQUIRE(full.patterns.Entries().size() == PatternProfile::CAPACITY);
+	REQUIRE(full.patterns.Overflow().work.rows == 1000);
+	REQUIRE(full.patterns.Entries().back().pattern.truncated);
+	FilterObservation::Disable(ctx);
+}
+
+TEST_CASE("Self evolution discovery overhead", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (auto rows : {2048, 2000000}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE inputs AS SELECT (i%10)::SMALLINT x FROM range(" +
+		                          to_string(rows) + ") t(i)"));
+		for (int pass = 0; pass <= 12; pass++) {
+			for (int arm = 0; arm < 3; arm++) {
+				auto mode = (pass + (pass % 2 ? 2 - arm : arm)) % 3;
+				if (mode) {
+					FilterObservation::EnableDiscovery(ctx, mode == 1 ? 0 : 64);
+				}
+				auto start = std::chrono::steady_clock::now();
+				auto result = con.Query("SELECT count(*) FROM inputs WHERE x=0 OR x=2 OR x=4");
+				auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
+				              .count();
+				REQUIRE_FALSE(result->HasError());
+				REQUIRE(result->Fetch()->data[0].Values<int64_t>()[0].GetValue() == (rows == 2048 ? 615 : 600000));
+				if (mode) {
+					FilterObservation::Disable(ctx);
+				}
+				auto window = FilterObservation::Take(ctx);
+				REQUIRE(window.patterns.Entries().size() == idx_t(mode != 0));
+				if (mode) {
+					auto &stats = window.patterns.Entries()[0].stats;
+					REQUIRE(stats.work.rows == (rows == 2048 ? 615 : 600000));
+					REQUIRE(stats.timed_blocks == (mode == 1 ? 0 : MinValue<idx_t>(stats.work.blocks, 64)));
+				}
+				if (pass) {
+					std::printf("M53A,%d,%d,%d,%lld\n", rows, pass, mode, static_cast<long long>(ns));
+				}
+			}
+		}
+	}
+}

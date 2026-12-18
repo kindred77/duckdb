@@ -8,14 +8,24 @@ namespace duckdb {
 namespace selfevol {
 
 std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
+	FilterRejection reason;
+	return Lower(expr, reason);
+}
+
+std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, FilterRejection &reason) {
+	reason = FilterRejection::NONE;
+	auto reject = [&](FilterRejection why) {
+		reason = why;
+		return std::nullopt;
+	};
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
 	    expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
-		return std::nullopt;
+		return reject(FilterRejection::ROOT);
 	}
 	const auto &children = expr.Cast<BoundConjunctionExpression>().GetChildren();
 	// Bound code growth for the experimental compiler.
 	if (children.size() < 2 || children.size() > Program::MAX_TERMS) {
-		return std::nullopt;
+		return reject(FilterRejection::TERM_COUNT);
 	}
 	FilterBinding binding;
 	ProgramBuilder builder;
@@ -40,23 +50,23 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 	};
 	for (auto &child : children) {
 		if (!BoundComparisonExpression::IsComparison(*child)) {
-			return std::nullopt;
+			return reject(FilterRejection::COMPARISON);
 		}
 		auto type = child->GetExpressionType();
 		auto &cmp = child->Cast<BoundFunctionExpression>();
 		if (cmp.GetChildren().size() != 2) {
-			return std::nullopt;
+			return reject(FilterRejection::ARITY);
 		}
 		for (auto &arg : cmp.GetChildren()) {
 			if (arg->GetReturnType() != LogicalType::INTEGER) {
-				return std::nullopt;
+				return reject(FilterRejection::TYPE);
 			}
 			if (arg->GetExpressionClass() == ExpressionClass::BOUND_REF) {
 				continue;
 			}
 			if (arg->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
 			    arg->Cast<BoundConstantExpression>().GetValue().IsNull()) {
-				return std::nullopt;
+				return reject(FilterRejection::OPERAND);
 			}
 		}
 		const auto &left = BoundComparisonExpression::Left(cmp);
@@ -65,7 +75,7 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 		// opcode.
 		auto canonical = BoundComparisonExpression::Create(type, left.Copy(), right.Copy());
 		if (!cmp.Equals(*canonical)) {
-			return std::nullopt;
+			return reject(FilterRejection::IMPLEMENTATION);
 		}
 		auto lhs = load(left);
 		auto rhs = load(right);
@@ -75,7 +85,7 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 	builder.Append({SuboperatorType::EMIT_SELECTION, {result}});
 	auto program = std::move(builder).Finish(children.size());
 	if (!program) {
-		return std::nullopt;
+		return reject(FilterRejection::PROGRAM);
 	}
 	binding.graph = make_shared_ptr<Program>(std::move(*program));
 	return binding;

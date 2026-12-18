@@ -13,6 +13,7 @@ struct FilterWork {
 	idx_t eligible_rows = 0;
 	uint64_t eligible_ns = 0;
 	idx_t executions = 0;
+	void Accumulate(const FilterWork &other);
 	DUCKDB_API void Add(idx_t count, idx_t selected, bool eligible, uint64_t nanos);
 };
 

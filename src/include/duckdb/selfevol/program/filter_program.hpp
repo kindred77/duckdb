@@ -4,9 +4,22 @@
 
 namespace duckdb {
 namespace selfevol {
+enum class FilterRejection : uint8_t {
+	NONE,
+	ROOT,
+	TERM_COUNT,
+	COMPARISON,
+	ARITY,
+	TYPE,
+	OPERAND,
+	IMPLEMENTATION,
+	PROGRAM
+};
+
 class FilterBinding {
 public:
 	DUCKDB_API static std::optional<FilterBinding> Lower(const Expression &expr);
+	static std::optional<FilterBinding> Lower(const Expression &expr, FilterRejection &reason);
 	const Program &Graph() const {
 		return *graph;
 	}

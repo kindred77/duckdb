@@ -60,23 +60,25 @@ OperatorResultType PhysicalFilter::ExecuteInternal(ExecutionContext &context, Da
 	idx_t result_count;
 	if (kernel) {
 		using Clock = std::chrono::steady_clock;
-		auto start = state.observation ? Clock::now() : Clock::time_point();
+		const bool timed = state.observation && state.observation->ShouldTime(true);
+		auto start = timed ? Clock::now() : Clock::time_point();
 		auto selected = kernel->TrySelect(input, state.sel);
 		// A valid zero count must not trigger a second evaluation.
 		result_count = selected ? *selected : state.executor.SelectExpression(input, state.sel);
 		if (state.observation) {
-			auto ns = selected ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
-			state.observation->Record(input.size(), result_count, selected.has_value(), ns);
+			auto ns = timed ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+			state.observation->Record(input.size(), result_count, selected.has_value(), ns, timed);
 		}
 	} else if (!state.observation) {
 		result_count = state.executor.SelectExpression(input, state.sel);
 	} else {
 		const bool eligible = state.observation->Eligible(input);
 		using Clock = std::chrono::steady_clock;
-		auto start = eligible ? Clock::now() : Clock::time_point();
+		const bool timed = state.observation->ShouldTime(eligible);
+		auto start = timed ? Clock::now() : Clock::time_point();
 		result_count = state.executor.SelectExpression(input, state.sel);
-		auto ns = eligible ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
-		state.observation->Record(input.size(), result_count, eligible, ns);
+		auto ns = timed ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+		state.observation->Record(input.size(), result_count, eligible, ns, timed);
 	}
 	if (result_count == input.size()) {
 		// nothing was filtered: skip adding any selection vectors
