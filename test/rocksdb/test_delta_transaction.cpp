@@ -5925,7 +5925,7 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	}
 }
 
-TEST_CASE("Rewrite verifies consecutive signed keys with missing index entries and releases its iterator",
+TEST_CASE("Rewrite verifies regular signed keys with missing and interleaved entries and releases its iterator",
           "[rocks_compaction][rocks_rewrite_dense_keys]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -5942,7 +5942,27 @@ TEST_CASE("Rewrite verifies consecutive signed keys with missing index entries a
 	auto insert = domain.Begin();
 	insert->BeginStatement();
 	DataChunk input;
-	Rows(input, allocator, {{-2, 10}, {-1, 20}, {0, 30}, {1, 40}, {2, 50}, {high - 1, 60}, {high, 70}, {low, 80}});
+	// The second batch has a missing middle key. The third encounters key 21 from the last batch.
+	Rows(input, allocator,
+	     {{-2, 10},
+	      {-1, 20},
+	      {0, 30},
+	      {1, 40},
+	      {2, 50},
+	      {4, 1},
+	      {6, 2},
+	      {8, 3},
+	      {10, 4},
+	      {12, 5},
+	      {20, 1},
+	      {22, 2},
+	      {24, 3},
+	      {26, 4},
+	      {28, 5},
+	      {21, 6},
+	      {high - 1, 60},
+	      {high, 70},
+	      {low, 80}});
 	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
@@ -5951,7 +5971,7 @@ TEST_CASE("Rewrite verifies consecutive signed keys with missing index entries a
 	deleting->BeginStatement();
 	DataChunk empty;
 	vector<RowTarget> targets;
-	for (int64_t key : {-2, 0}) {
+	for (int64_t key : {-2, 0, 8}) {
 		targets.push_back(*old->Lookup(table, 1, EncodePrimaryKey(key)));
 	}
 	deleting->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
@@ -5966,11 +5986,11 @@ TEST_CASE("Rewrite verifies consecutive signed keys with missing index entries a
 	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
 	REQUIRE(backend.native_resources->stats().active_iterators == 0);
 	auto current = domain.CaptureSnapshot();
-	for (int64_t key : {-2, 0}) {
+	for (int64_t key : {-2, 0, 8}) {
 		REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(key)));
 		REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(key)));
 	}
-	const std::array<int64_t, 6> keys {-1, 1, 2, high - 1, high, low};
+	const std::array<int64_t, 16> keys {-1, 1, 2, 4, 6, 10, 12, 20, 22, 24, 26, 28, 21, high - 1, high, low};
 	for (idx_t i = 0; i < keys.size(); ++i) {
 		const auto target = current->Lookup(table, 1, EncodePrimaryKey(keys[i]));
 		REQUIRE(target);

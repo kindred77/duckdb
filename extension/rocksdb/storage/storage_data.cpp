@@ -3256,16 +3256,20 @@ struct CompactionInput {
 	uint64_t input_bytes = 0;
 };
 
-static bool ConsecutiveRewriteKeys(const Vector &primary) {
+static bool RegularRewriteKeys(const Vector &primary) {
 	if (primary.GetType() != LogicalType::BIGINT || primary.size() < 2) {
 		return false;
 	}
-	// Keys have already passed primary-key validation. Reject gaps and signed overflow.
+	// Tablet partitioning can leave regularly spaced keys. Subtract unsigned to allow crossing zero.
 	auto values = primary.Values<int64_t>();
 	auto previous = values[0].GetValue();
+	const auto stride = uint64_t(values[1].GetValue()) - uint64_t(previous);
+	if (stride != 1 && primary.size() == 2) {
+		return false;
+	}
 	for (idx_t i = 1; i < primary.size(); ++i) {
 		const auto current = values[i].GetValue();
-		if (previous == NumericLimits<int64_t>::Maximum() || current != previous + 1) {
+		if (current <= previous || uint64_t(current) - uint64_t(previous) != stride) {
 			return false;
 		}
 		previous = current;
@@ -3310,7 +3314,7 @@ static std::optional<vector<std::optional<PrimaryLocation>>> TrySequentialLocati
 static vector<std::optional<PrimaryLocation>>
 LookupRewriteLocations(const SnapshotCore &snapshot, const Vector &primary, const vector<string> &keys) {
 	D_ASSERT(keys.size() == primary.size());
-	if (ConsecutiveRewriteKeys(primary)) {
+	if (RegularRewriteKeys(primary)) {
 		auto locations = TrySequentialLocations(snapshot, keys);
 		if (locations) {
 			return std::move(*locations);
