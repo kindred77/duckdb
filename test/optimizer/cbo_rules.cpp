@@ -6422,6 +6422,35 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 	CHECK(scheduled == serial);
 }
 
+static NativeRuleDefinition LateChildProductRule() {
+	NativeRuleDefinition rule;
+	rule.name = "late_child_product";
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	auto projection = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto table = [&](idx_t i) {
+			return context.memo.GetOperatorSnapshot(binding.children[i].expression)
+			    .GetOperator()
+			    .Cast<LogicalProjection>()
+			    .table_index.index;
+		};
+		// Encode the exact binding pair in an equivalent two-column projection.
+		auto plan = RuleConstant(10 * table(0) + table(1), 7);
+		plan->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
+		plan->ResolveOperatorTypes();
+		emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
+		                   context.memo.GetChildGroups(binding.children[0].expression));
+	};
+	return rule;
+}
+
 TEST_CASE("CBO closes every late child product across successive group merges",
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_product_closure]") {
 	const auto order = GENERATE("LLRR", "LRLR", "LRRL", "RLLR", "RLRL", "RRLL");
@@ -6439,32 +6468,7 @@ TEST_CASE("CBO closes every late child product across successive group merges",
 		auto source = memo.GetRepresentativeExpressionId(root);
 		auto children = memo.GetChildGroups(source);
 		NativeRuleRegistry registry;
-		NativeRuleDefinition rule;
-		rule.name = "late_child_product";
-		rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
-		auto projection = MemoPattern::CreateOperatorPattern(
-		    LogicalOperatorType::LOGICAL_PROJECTION,
-		    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
-		rule.pattern =
-		    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, projection});
-		rule.legal = [](const MemoBinding &, NativeRuleContext &) {
-			return true;
-		};
-		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			auto table = [&](idx_t i) {
-				return context.memo.GetOperatorSnapshot(binding.children[i].expression)
-				    .GetOperator()
-				    .Cast<LogicalProjection>()
-				    .table_index.index;
-			};
-			// Encode the exact binding pair in an equivalent two-column projection.
-			auto plan = RuleConstant(10 * table(0) + table(1), 7);
-			plan->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(9)));
-			plan->ResolveOperatorTypes();
-			emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot,
-			                   context.memo.GetChildGroups(binding.children[0].expression));
-		};
-		auto id = registry.RegisterRule(std::move(rule));
+		auto id = registry.RegisterRule(LateChildProductRule());
 		SearchBudget budget(*con.context, 100000);
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		idx_t left = 1;
@@ -6533,6 +6537,102 @@ TEST_CASE("CBO closes every late child product across successive group merges",
 		const auto serial = close(false, directions);
 		CHECK(close(true, directions) == serial);
 	}
+}
+
+TEST_CASE("CBO prices all late child products after alternating representative changes",
+          "[cbo][cbo_exploration_closure][cbo_product_pricing]") {
+	const bool start_left = GENERATE(false, true);
+	const idx_t slice = GENERATE(1, 10000);
+	CAPTURE(start_left, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto price = [&](bool pruning) {
+		CAPTURE(pruning);
+		Memo memo;
+		const auto root =
+		    memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(4, 9)));
+		const auto source = memo.GetRepresentativeExpressionId(root);
+		const auto children = memo.GetChildGroups(source);
+		NativeRuleRegistry registry;
+		const auto rule = registry.RegisterRule(LateChildProductRule());
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		SearchEngine engine(memo, statistics, budget, provider, pruning, 10000, &rules, true);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		vector<pair<idx_t, double>> winners;
+		idx_t left = 1, right = 4;
+		for (idx_t step = 0; step <= 4; step++) {
+			CAPTURE(step);
+			if (step) {
+				const bool add_left = (step % 2 == 1) == start_left;
+				const auto extra =
+				    memo.InsertLogicalPlan(add_left ? RuleConstant(++left, 7) : RuleConstant(++right, 9));
+				const auto previous = memo.ResolveGroup(children[add_left ? 0 : 1]);
+				if (step <= 2) {
+					memo.MergeGroups(extra, previous);
+				} else {
+					memo.MergeGroups(previous, extra);
+				}
+			}
+			SearchResult result;
+			for (idx_t attempt = 0; attempt < 4096; attempt++) {
+				const auto before = budget.GetConsumedWork();
+				result = engine.OptimizeStages(root, required, {{SearchStageId(0), vector<RuleId> {rule}, slice}});
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+				REQUIRE(result.best);
+				REQUIRE(result.best->IsExecutable());
+				REQUIRE(result.best->key.statistics == statistics.GetVersion());
+				if (result.outcome == SearchOutcome::COMPLETED) {
+					break;
+				}
+				REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			}
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			const auto &context = engine.GetOptimizationContext(result.best->context);
+			REQUIRE(context.state == OptimizationContextState::OPTIMIZED);
+			set<idx_t> expected, priced;
+			for (idx_t l = 1; l <= left; l++) {
+				for (idx_t r = 4; r <= right; r++) {
+					expected.insert(10 * l + r);
+				}
+			}
+			REQUIRE(memo.GetLogicalGroupExpressions(root).size() == expected.size() + 1);
+			auto table = [&](GroupExpressionId expression) {
+				return memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalProjection>().table_index.index;
+			};
+			REQUIRE(result.best->expression != source);
+			const auto winner = table(result.best->expression);
+			REQUIRE(expected.count(winner));
+			bool priced_source = false;
+			for (auto &cost : context.cost_contexts) {
+				if (!cost->IsExecutable()) {
+					continue;
+				}
+				CHECK(cost->cost.total >= result.best->cost.total);
+				if (cost->expression == source) {
+					priced_source = true;
+				} else {
+					priced.insert(table(cost->expression));
+					CHECK(cost->cost.total == result.best->cost.total);
+				}
+			}
+			if (!pruning) {
+				CHECK(priced_source);
+				CHECK(priced == expected);
+			}
+			winners.emplace_back(winner, result.best->cost.total);
+		}
+		return winners;
+	};
+	auto reference = price(false);
+	CHECK(price(true) == reference);
+	con.Rollback();
 }
 
 TEST_CASE("CBO exploration retries original expressions after a masked merge stage",
