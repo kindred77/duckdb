@@ -3906,9 +3906,10 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 	enum class Path : uint8_t { DIRECT, DOUBLE_SWAP, SWAPPED, RENAMED };
 	const auto path = GENERATE(Path::DIRECT, Path::DOUBLE_SWAP, Path::SWAPPED, Path::RENAMED);
 	const bool nested = GENERATE(false, true);
-	const bool region = GENERATE(false, true);
+	enum class Read : uint8_t { LAYOUT, REGION, CTE_ONLY, STATISTICS, FILTER };
+	const auto read = GENERATE(Read::LAYOUT, Read::REGION, Read::CTE_ONLY, Read::STATISTICS, Read::FILTER);
 	const idx_t slice = GENERATE(1, 100000);
-	CAPTURE(idx_t(path), nested, region, slice);
+	CAPTURE(idx_t(path), nested, idx_t(read), slice);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -3951,7 +3952,23 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 	const auto retired = memo.GetRepresentativeExpressionId(old);
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("retired_opaque_input");
-	rule.dependency = region ? NativeRuleDependency::BINDING_REGION : NativeRuleDependency::BINDING_LAYOUTS;
+	switch (read) {
+	case Read::LAYOUT:
+		rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+		break;
+	case Read::REGION:
+		rule.dependency = NativeRuleDependency::BINDING_REGION;
+		break;
+	case Read::CTE_ONLY:
+	case Read::STATISTICS:
+		rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+		rule.statistics_boundary_type =
+		    read == Read::CTE_ONLY ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_PROJECTION;
+		break;
+	case Read::FILTER:
+		rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+		break;
+	}
 	rule.root_predicate = [](const LogicalOperator &op) {
 		return op.Cast<LogicalProjection>().table_index == TableIndex(10);
 	};
@@ -4000,7 +4017,7 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(current, budget);
 	vector<GroupId> expected {right};
-	if (path == Path::SWAPPED || path == Path::RENAMED) {
+	if (path == Path::SWAPPED || path == Path::RENAMED || read == Read::STATISTICS || read == Read::FILTER) {
 		expected.push_back(left);
 	}
 	for (idx_t stage = 0; stage < 2; stage++) {

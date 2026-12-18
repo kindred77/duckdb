@@ -345,8 +345,10 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 	auto &offset = progress.offset;
 	auto &parents = progress.parents;
 	const auto dependency = registry.rules.at(values.front()).dependency;
-	const bool layout =
-	    dependency == NativeRuleDependency::BINDING_LAYOUTS || dependency == NativeRuleDependency::BINDING_REGION;
+	// A boundary-restricted rule with no matching input has no statistics provenance to migrate.
+	const bool normalize_opaque =
+	    dependency == NativeRuleDependency::BINDING_LAYOUTS || dependency == NativeRuleDependency::BINDING_REGION ||
+	    (dependency == NativeRuleDependency::BINDING_STATISTICS && entry.GetDependencies().empty());
 	while (offset == 1 || !parents.empty()) {
 		if (offset + 5 > values.size() || values[offset + 4] > (values.size() - offset - 5) / 5) {
 			throw InternalException("Invalid native binding history shape");
@@ -361,7 +363,7 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			return false;
 		}
 		const auto arity = values[offset + 4];
-		if (layout && !expression.IsValid() && !parents.empty()) {
+		if (normalize_opaque && !expression.IsValid() && !parents.empty()) {
 			if (!progress.opaque_input.IsValid()) {
 				auto input = NormalizeOpaqueInput(group, entry, progress);
 				if (!input) {
