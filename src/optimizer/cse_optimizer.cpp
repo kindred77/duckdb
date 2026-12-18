@@ -360,12 +360,12 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	    expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
 		const auto save_short_circuit = state.short_circuited;
 		// Inline filters use Select, which can evaluate any conjunction child first.
-		if (state.analysis && inline_filter && nonvolatile && expression_class == ExpressionClass::BOUND_CONJUNCTION) {
+		if (inline_filter && nonvolatile && expression_class == ExpressionClass::BOUND_CONJUNCTION) {
 			state.short_circuited = true;
 		}
 		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
 			// CASE tests use Select, which can reorder a conjunction before evaluating its first child.
-			if (state.analysis && expression_class == ExpressionClass::BOUND_CASE &&
+			if (expression_class == ExpressionClass::BOUND_CASE &&
 			    child.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
 			    expr.Cast<BoundCaseExpression>().Operand().get() != &child) {
 				state.short_circuited = true;

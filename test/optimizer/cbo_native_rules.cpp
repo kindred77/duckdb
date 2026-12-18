@@ -637,6 +637,42 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 	con.Rollback();
 }
 
+static unique_ptr<LogicalOperator> ApplyGuardedCSE(Connection &con, Binder &binder, Memo &memo, GroupId root,
+                                                   bool native, bool share) {
+	auto plan = memo.CopyRepresentativePlan(root);
+	const bool filtered = plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+	if (native) {
+		CommonSubExpressionOptimizer cse(binder);
+		cse.VisitOperator(*plan);
+	} else {
+		Optimizer optimizer(binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(filtered ? 1 : 0)) ==
+		        NativeRuleResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().size() == (share ? 1 : 0));
+		if (share) {
+			plan = memo.ExtractLogicalPlan(search.GetCandidateRecords()[0].insertion.expression, binder, budget);
+		}
+	}
+	return plan;
+}
+
+static void CheckGuardedCSEResult(QueryResult &actual, QueryResult &independent) {
+	REQUIRE(actual.RowCount() == independent.RowCount());
+	REQUIRE(actual.ColumnCount() == 2);
+	CHECK(actual.GetTypes() == independent.GetTypes());
+	CHECK(actual.GetNames() == independent.GetNames());
+	for (idx_t row = 0; row < actual.RowCount(); row++) {
+		for (idx_t col = 0; col < 2; col++) {
+			REQUIRE(Value::NotDistinctFrom(actual.Collection().GetValue(col, row),
+			                               independent.Collection().GetValue(col, row)));
+		}
+	}
+}
+
 TEST_CASE("CSE preserves argument evaluation after constant NULL vectors",
           "[cbo][cbo_native_rules][cbo_cse_null_guard]") {
 	const bool native = GENERATE(false, true);
@@ -680,25 +716,8 @@ TEST_CASE("CSE preserves argument evaluation after constant NULL vectors",
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
-	auto source = memo.GetRepresentativeExpressionId(root);
 	auto baseline = memo.CopyRepresentativePlan(root);
-	auto plan = memo.CopyRepresentativePlan(root);
-	if (native) {
-		CommonSubExpressionOptimizer cse(*planner.binder);
-		cse.VisitOperator(*plan);
-	} else {
-		Optimizer optimizer(*planner.binder, *con.context);
-		NativeRuleRegistry registry;
-		RegisterNativeCommonSubExpressionRules(registry);
-		SearchBudget budget(*con.context, 100000);
-		NativeRuleSearch search(optimizer, memo, budget, registry);
-		REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
-		CHECK(search.GetCandidateRecords().size() == (share ? 1 : 0));
-		if (!search.GetCandidateRecords().empty()) {
-			plan =
-			    memo.ExtractLogicalPlan(search.GetCandidateRecords()[0].insertion.expression, *planner.binder, budget);
-		}
-	}
+	auto plan = ApplyGuardedCSE(con, *planner.binder, memo, root, native, share);
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	auto independent = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
 	REQUIRE_NO_FAIL(*independent);
@@ -708,15 +727,73 @@ TEST_CASE("CSE preserves argument evaluation after constant NULL vectors",
 	REQUIRE_NO_FAIL(*result);
 	CHECK(*calls == (share ? 2 : 0));
 	REQUIRE(result->RowCount() == 2);
-	REQUIRE(result->ColumnCount() == 2);
-	CHECK(result->GetTypes() == independent->GetTypes());
-	CHECK(result->GetNames() == independent->GetNames());
-	for (idx_t row = 0; row < 2; row++) {
-		for (idx_t col = 0; col < 2; col++) {
-			CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
-			                             independent->Collection().GetValue(col, row)));
-		}
+	CheckGuardedCSEResult(*result, *independent);
+	con.Rollback();
+}
+
+TEST_CASE("CSE distinguishes selected conjunctions from projected values",
+          "[cbo][cbo_native_rules][cbo_cse_select_guard]") {
+	enum class Domain { WHEN, FILTER, PROJECTION };
+	const auto domain = GENERATE(Domain::WHEN, Domain::FILTER, Domain::PROJECTION);
+	const bool disjunction = GENERATE(false, true);
+	const bool native = GENERATE(false, true);
+	CAPTURE(domain, disjunction, native);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE guarded(v INTEGER); INSERT INTO guarded SELECT i FROM range(1,4098) t(i)"));
+	auto rows = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("select_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                     [rows](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *rows += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	con.BeginTransaction();
+	const string condition = disjunction ? "(v>0 OR select_probe(v)>1)" : "(v<0 AND select_probe(v)>1)";
+	string projection;
+	switch (domain) {
+	case Domain::WHEN:
+		projection = "CASE WHEN " + condition + " THEN 1 ELSE 2 END, CASE WHEN " + condition + " THEN 3 ELSE 4 END";
+		break;
+	case Domain::FILTER: {
+		const string op = disjunction ? " AND " : " OR ";
+		projection =
+		    "sum(v) FILTER (WHERE " + condition + op + "v<100),max(v) FILTER (WHERE " + condition + op + "v>4000)";
+		break;
 	}
+	case Domain::PROJECTION:
+		projection = condition + ", " + condition;
+		break;
+	}
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + projection + " FROM guarded");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan);
+	const bool filtered = domain == Domain::FILTER;
+	if (filtered) {
+		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		auto child = std::move(plan->children.at(0));
+		plan = std::move(child);
+		REQUIRE(plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto baseline = memo.CopyRepresentativePlan(root);
+	const bool share = domain == Domain::PROJECTION;
+	plan = ApplyGuardedCSE(con, *planner.binder, memo, root, native, share);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto independent = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
+	REQUIRE_NO_FAIL(*independent);
+	REQUIRE(*rows == (share ? 8194 : 0));
+	*rows = 0;
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*actual);
+	CHECK(*rows == (share ? 4097 : 0));
+	REQUIRE(actual->RowCount() == (filtered ? 1 : 4097));
+	CheckGuardedCSEResult(*actual, *independent);
 	con.Rollback();
 }
 
