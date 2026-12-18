@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/common_subplan_optimizer.hpp"
 
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
@@ -863,7 +864,7 @@ private:
 //===--------------------------------------------------------------------===//
 class CommonSubplanFinder {
 public:
-	explicit CommonSubplanFinder(ClientContext &context) : state(context) {
+	explicit CommonSubplanFinder(ClientContext &context_p) : context(context_p), state(context_p) {
 	}
 
 private:
@@ -978,6 +979,7 @@ public:
 			return {};
 		}
 		for (idx_t i = 0; i < left->types.size(); i++) {
+			context.FastInterruptCheck();
 			if (!left->types[i].EqualsIncludingCollation(right->types[i])) {
 				return {};
 			}
@@ -1001,17 +1003,20 @@ public:
 		slots.reserve(producer.size());
 		if (producer == consumer) {
 			for (idx_t i = 0; i < producer.size(); i++) {
+				context.FastInterruptCheck();
 				slots.push_back(i);
 			}
 			return slots;
 		}
 		column_binding_map_t<idx_t> available;
 		for (idx_t i = 0; i < producer.size(); i++) {
+			context.FastInterruptCheck();
 			if (!available.emplace(producer[i], i).second) {
 				return {};
 			}
 		}
 		for (idx_t i = 0; i < consumer.size(); i++) {
+			context.FastInterruptCheck();
 			auto match = available.find(consumer[i]);
 			if (match == available.end() || !right->types[i].EqualsIncludingCollation(left->types[match->second])) {
 				return {};
@@ -1042,6 +1047,7 @@ private:
 		operator_infos.emplace(root, OperatorInfo(root, 0));
 
 		while (!stack.empty()) {
+			context.InterruptCheck();
 			auto &current = stack.back();
 
 			// Depth-first
@@ -1364,6 +1370,7 @@ private:
 		auto &expressions = canonical_expressions[to_canonical_table_index.at(output_table_index)];
 		unordered_set<idx_t> used_indexes;
 		for (idx_t i = 0; i < op->expressions.size(); i++) {
+			context.FastInterruptCheck();
 			auto expression = op->expressions[i]->Copy();
 			expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
 			    std::move(expression), [&](const BoundColumnRefExpression &ref) {
@@ -1371,6 +1378,7 @@ private:
 			    });
 			idx_t index = 0;
 			for (; index < expressions.size(); index++) {
+				context.FastInterruptCheck();
 				if (used_indexes.find(index) == used_indexes.end() &&
 				    expression->GetReturnType().EqualsIncludingCollation(expressions[index]->GetReturnType()) &&
 				    expression->Equals(*expressions[index])) {
@@ -1406,6 +1414,7 @@ private:
 			for (auto &child : op->children) {
 				auto bindings = child->GetColumnBindings();
 				for (auto &binding : bindings) {
+					context.FastInterruptCheck();
 					binding = GetCanonicalBinding(binding);
 				}
 				positional_inputs.push_back(std::move(bindings));
@@ -1427,6 +1436,7 @@ private:
 	arena_vector<ColumnBinding> GetCanonicalBindings(LogicalOperator &op) {
 		// Compute the canonical column bindings coming out of this operator for convenience later
 		const auto original_bindings = op.GetColumnBindings();
+		context.InterruptCheck();
 		return GetCanonicalBindings(original_bindings);
 	}
 
@@ -1477,6 +1487,7 @@ private:
 	arena_vector<ColumnBinding> GetCanonicalBindings(const vector<ColumnBinding> &original_bindings) {
 		arena_vector<ColumnBinding> canonical_bindings(state.allocator);
 		for (auto &cb : original_bindings) {
+			context.FastInterruptCheck();
 			canonical_bindings.push_back(GetCanonicalBinding(cb));
 		}
 		return canonical_bindings;
@@ -1661,6 +1672,7 @@ private:
 	}
 
 private:
+	ClientContext &context;
 	//! State for creating PlanSignature with reusable data structures
 	PlanSignatureCreateState state;
 	//! Mapping from operator to info

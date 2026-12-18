@@ -1334,6 +1334,68 @@ TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
 }
 
+TEST_CASE("CBO sibling matching observes cancellation between branch signatures", "[cbo][cbo_shared_interrupt]") {
+	const bool timeout = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k, count(*) FROM a GROUP BY k UNION ALL SELECT count(*), k FROM a GROUP BY k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto copy = memo.CopyRepresentativePlan(root);
+	struct ObservedProjection : public LogicalProjection {
+		ObservedProjection(LogicalProjection &source, std::function<void()> observe_p)
+		    : LogicalProjection(source.table_index, std::move(source.expressions)), observe(std::move(observe_p)) {
+			children = std::move(source.children);
+			types = std::move(source.types);
+		}
+		vector<ColumnBinding> GetColumnBindings() override {
+			observe();
+			return LogicalProjection::GetColumnBindings();
+		}
+		std::function<void()> observe;
+	};
+	bool armed = false;
+	idx_t left_reads = 0;
+	idx_t right_reads = 0;
+	for (idx_t i = 0; i < 2; i++) {
+		auto &child = copy->children[i];
+		REQUIRE(child->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		child = make_uniq<ObservedProjection>(child->Cast<LogicalProjection>(), [&, i]() {
+			if (!armed) {
+				return;
+			}
+			if (i) {
+				right_reads++;
+				return;
+			}
+			left_reads++;
+			if (timeout) {
+				con.context->query_deadline = optional_idx(0);
+			} else {
+				con.Interrupt();
+			}
+		});
+	}
+	auto before = copy->ToString();
+	armed = true;
+	REQUIRE_THROWS_WITH(CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy),
+	                    Catch::Contains(timeout ? "Query exceeded maximum execution time" : "Interrupted!"));
+	armed = false;
+	con.context->query_deadline = optional_idx();
+	con.context->ClearInterrupt();
+	CHECK(left_reads == 1);
+	CHECK(right_reads == 0);
+	CHECK(copy->ToString() == before);
+	auto slots = CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy);
+	CHECK(slots == vector<idx_t> {1, 0});
+	con.Rollback();
+}
+
 TEST_CASE("CBO matches the row domain and output permutations of independent aggregate branches",
           "[cbo][cbo_memo][cbo_shared_match]") {
 	DuckDB db(nullptr);
