@@ -906,6 +906,32 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	}
 }
 
+TEST_CASE("CBO direct CTE pushes avoid table transfers while preserving conditional admission",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(STANDARD_VECTOR_SIZE + 1, 16), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.cte_direct_consumers = 2;
+	CostResources resources;
+	CostEstimate producer;
+	producer.write_bytes = 42;
+	producer.read_bytes = 84;
+	const auto cost = model.Estimate(cte, resources, {producer, CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.cpu_work == 4);
+	CHECK(cost.write_bytes == 42);
+	CHECK(cost.read_bytes == 84);
+	CHECK(cost.GetRequiredPeakMemory() == 0);
+	REQUIRE(cost.deferred_memory);
+	CHECK(cost.deferred_memory->conditional_peak_bytes == (STANDARD_VECTOR_SIZE + 1) * 16);
+	CHECK(model.GetLowerBound(cte, resources).total == 0);
+	cte.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+	REQUIRE_THROWS_WITH(model.Estimate(cte, resources, {producer, CostEstimate()}),
+	                    Catch::Contains("Direct consumers require an adaptive CTE cost"));
+}
+
 TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logical transfers",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	const auto policy = GENERATE(CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE);

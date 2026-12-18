@@ -166,6 +166,8 @@ struct CostInput {
 	//! Conditional native allocations still require runtime admission, not spill credit.
 	bool memory_check_deferred = false;
 	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
+	//! Expected pushes per producer batch when every selected consumer accepts direct input.
+	idx_t cte_direct_consumers = 0;
 	//! Selected producer's semantic row bound for required materialization.
 	optional_idx cte_materialization_rows;
 	//! Block capacity and reservation of the selected native materialization allocator.

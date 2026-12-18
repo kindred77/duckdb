@@ -37,8 +37,11 @@ inline bool CanSkipRegularHashAggregateSink(bool has_aggregates, bool has_non_di
 //! Owns prepared aggregate function metadata without mutable execution state.
 class NativeAggregateRecipe {
 public:
-	explicit NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p)
-	    : expressions(std::move(expressions_p)) {
+	NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p, bool order_dependent_p)
+	    : expressions(std::move(expressions_p)), order_dependent(order_dependent_p) {
+	}
+	bool IsOrderDependent() const {
+		return order_dependent;
 	}
 	vector<unique_ptr<Expression>> Copy() const {
 		vector<unique_ptr<Expression>> result;
@@ -50,5 +53,6 @@ public:
 
 private:
 	vector<unique_ptr<Expression>> expressions;
+	bool order_dependent;
 };
 } // namespace duckdb

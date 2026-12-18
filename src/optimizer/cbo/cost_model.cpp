@@ -262,6 +262,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			throw InvalidInputException("Invalid native SAMPLE memory cost");
 		}
 	}
+	if (input.cte_direct_consumers &&
+	    (input.operation != CostOperation::CTE || input.cte_policy != CTEExecutionPolicy::ADAPTIVE)) {
+		throw InvalidInputException("Direct consumers require an adaptive CTE cost");
+	}
 	if (input.cte_materialization_block) {
 		const auto &block = *input.cte_materialization_block;
 		if (input.operation != CostOperation::CTE || !block.payload_bytes ||
@@ -810,15 +814,20 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
 			break;
 		}
-		// Each chunk initializes its vector and heap segments even for a short final batch.
 		const auto &block = input.cte_materialization_block;
-		if (!lower_bound && block) {
-			const auto chunks = std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
-			cpu = AddCost(cpu, MultiplyCost(chunks, double(block->vector_bytes.size())));
+		const auto chunks = std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
+		if (input.cte_direct_consumers) {
+			// PushExternal references one chunk per consumer. Scheduling may still require the conditional table.
+			cpu = AddCost(cpu, MultiplyCost(chunks, double(input.cte_direct_consumers)));
+		} else {
+			// Each chunk initializes its vector and heap segments even for a short final batch.
+			if (!lower_bound && block) {
+				cpu = AddCost(cpu, MultiplyCost(chunks, double(block->vector_bytes.size())));
+			}
+			cpu = AddCost(cpu, input.inputs[0].local_rows);
+			read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
+			write_bytes = read_bytes;
 		}
-		cpu = AddCost(cpu, input.inputs[0].local_rows);
-		read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
-		write_bytes = read_bytes;
 		startup_cpu = cpu;
 		startup_bytes = AddCost(read_bytes, write_bytes);
 		if (!children.empty()) {

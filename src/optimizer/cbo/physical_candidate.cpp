@@ -2086,6 +2086,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto prepared = PrepareFunctionMetadata(expression, work, selected_input, child_columns);
 		auto &aggregate = prepared->Cast<LogicalAggregate>();
+		bool order_dependent = false;
 		for (auto &item : aggregate.expressions) {
 			work.Step();
 			auto &bound = item->Cast<BoundAggregateExpression>();
@@ -2093,6 +2094,7 @@ struct NativePhysicalCandidateProvider::State {
 				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
 				work.budget.CheckInterrupt();
 			}
+			order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
 		const auto scalar = NativeScalarProperties::Derive(aggregate, [&]() { work.Step(); });
 		if (!scalar.supported_bindings ||
@@ -2236,7 +2238,7 @@ struct NativePhysicalCandidateProvider::State {
 				group_statistics.emplace_back(std::move(stats));
 			}
 		}
-		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions));
+		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions), order_dependent);
 	}
 
 	struct WindowDescriptionProgress {
@@ -3999,7 +4001,77 @@ struct NativePhysicalCandidateProvider::State {
 		return *cursor.omitted;
 	}
 
+	struct CTEDeliveryProgress {
+		vector<pair<reference<const CostContext>, bool>> pending;
+		idx_t direct = 0;
+		bool started = false;
+	};
+
+	idx_t DirectCTEConsumers(const CostContext &owner, TableIndex cte, NativeCandidateWork &work,
+	                         CTEDeliveryProgress &cursor) {
+		if (!cursor.started) {
+			cursor.pending.emplace_back(*owner.children[1], false);
+			cursor.started = true;
+		}
+		while (!cursor.pending.empty()) {
+			work.Step();
+			const auto &node = cursor.pending.back().first.get();
+			auto in_pipeline = cursor.pending.back().second;
+			cursor.pending.pop_back();
+			if (!node.native_parameters || node.enforcer) {
+				return 0;
+			}
+			const auto &parameters = *node.native_parameters;
+			switch (parameters.implementation) {
+			case NativePhysicalImplementation::COLUMN_DATA_SCAN: {
+				const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
+				if (!in_pipeline || op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
+					return 0;
+				}
+				const auto binding = CTEBinding(node);
+				if (!binding || binding->cte != cte || binding->producer != owner.children[0] ||
+				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
+					return 0;
+				}
+				cursor.direct++;
+				continue;
+			}
+			case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
+				const auto &recipe = parameters.AggregateProgram().expressions;
+				if (in_pipeline || !recipe || recipe->IsOrderDependent()) {
+					return 0;
+				}
+				in_pipeline = true;
+				break;
+			}
+			case NativePhysicalImplementation::CROSS_PRODUCT:
+				if (in_pipeline || node.children.size() != 2) {
+					return 0;
+				}
+				cursor.pending.emplace_back(*node.children[1], false);
+				cursor.pending.emplace_back(*node.children[0], false);
+				continue;
+			case NativePhysicalImplementation::PROJECTION:
+				if (in_pipeline && node.input.operation != CostOperation::PASS_THROUGH) {
+					return 0;
+				}
+				break;
+			case NativePhysicalImplementation::FILTER:
+				break;
+			default:
+				return 0;
+			}
+			if (node.children.size() != 1) {
+				return 0;
+			}
+			cursor.pending.emplace_back(*node.children[0], in_pipeline);
+		}
+		return cursor.direct;
+	}
+
 	struct CTEStorageProgress {
+		CTEDeliveryProgress delivery;
+		idx_t direct = 0;
 		vector<LogicalType> types;
 		optional<CostCTEStorageBlock> block;
 		optional<NativeStatisticsColumns> columns;
@@ -4358,6 +4430,9 @@ struct NativePhysicalCandidateProvider::State {
 						CTEStorageLayout(recipe.expression, *owner.children[0], work, *cursor.cte);
 						auto &op =
 						    memo.GetOperatorSnapshot(recipe.expression).GetOperator().Cast<LogicalMaterializedCTE>();
+						if (result.cost.cte_policy == CTEExecutionPolicy::ADAPTIVE) {
+							cursor.cte->direct = DirectCTEConsumers(owner, op.table_index, work, cursor.cte->delivery);
+						}
 						auto &producer = owner.children[0]->properties;
 						auto batch_index = producer.native_source_batch_index;
 						if (!batch_index && producer.source_batch_index) {
@@ -4367,6 +4442,7 @@ struct NativePhysicalCandidateProvider::State {
 						                                      producer.native_source_order, batch_index,
 						                                      result.cost.cte_policy);
 					}
+					result.cost.cte_direct_consumers = cursor.cte->direct;
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_JOIN &&

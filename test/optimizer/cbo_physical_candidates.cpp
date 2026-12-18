@@ -3661,9 +3661,9 @@ TEST_CASE("CBO partition source descriptors answer every ordered key vector on s
 	con.Rollback();
 }
 
-static FinalizedCandidate ResumeWindowFinalization(SearchCandidate &candidate, const CostContext &owner,
-                                                   SearchBudget &budget, idx_t total,
-                                                   const FinalizedCandidate &serial) {
+static FinalizedCandidate ResumeSelectedFinalization(SearchCandidate &candidate, const CostContext &owner,
+                                                     SearchBudget &budget, idx_t total,
+                                                     const FinalizedCandidate &serial) {
 	const auto start = budget.GetConsumedWork();
 	optional<FinalizedCandidate> resumed;
 	for (idx_t i = 0; i < total; i++) {
@@ -3677,9 +3677,59 @@ static FinalizedCandidate ResumeWindowFinalization(SearchCandidate &candidate, c
 	REQUIRE(resumed);
 	CHECK(budget.GetConsumedWork() - start == total);
 	CHECK(resumed->properties == serial.properties);
-	REQUIRE(resumed->cost.window_stages.size() == serial.cost.window_stages.size());
+	return std::move(*resumed);
+}
+
+TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branches",
+          "[cbo][cbo_native_physical][cbo_cte_delivery_resume]") {
+	const auto prune = GENERATE(false, true);
+	CAPTURE(prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE numbers AS SELECT i FROM range(8192) t(i)"));
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo,
+	                               "WITH q AS MATERIALIZED (SELECT i FROM numbers) "
+	                               "SELECT a.n,b.n FROM (SELECT sum(i) n FROM q WHERE i%2=0) a, "
+	                               "(SELECT sum(i) n FROM q WHERE i%2=1) b");
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	const auto &owner = *result.best;
+	REQUIRE(owner.input.cte_direct_consumers == 2);
+	auto candidate = provider.GetSeedCandidate(root, required, owner.key.environment, budget);
+	REQUIRE(candidate);
+	REQUIRE(candidate->finalize);
+	const auto start = budget.GetConsumedWork();
+	auto serial = candidate->finalize(owner, budget, false);
+	REQUIRE(serial);
+	const auto total = budget.GetConsumedWork() - start;
+	REQUIRE(total > 2);
+	auto resumed = ResumeSelectedFinalization(*candidate, owner, budget, total, *serial);
+	CHECK(resumed.cost.cte_direct_consumers == 2);
+	CHECK(serial->cost.cte_direct_consumers == 2);
+	const auto cost = NativeCostModel().Estimate(resumed.cost, owner.key.environment.resources,
+	                                             {owner.children[0]->cost, owner.children[1]->cost});
+	CHECK(cost.total == owner.cost.total);
+	CHECK(cost.write_bytes == owner.children[0]->cost.write_bytes + owner.children[1]->cost.write_bytes);
+	CHECK(cost.peak_memory_bytes == owner.cost.peak_memory_bytes);
+	con.Rollback();
+}
+
+static FinalizedCandidate ResumeWindowFinalization(SearchCandidate &candidate, const CostContext &owner,
+                                                   SearchBudget &budget, idx_t total,
+                                                   const FinalizedCandidate &serial) {
+	auto resumed = ResumeSelectedFinalization(candidate, owner, budget, total, serial);
+	REQUIRE(resumed.cost.window_stages.size() == serial.cost.window_stages.size());
 	for (idx_t i = 0; i < serial.cost.window_stages.size(); i++) {
-		auto &actual = resumed->cost.window_stages[i];
+		auto &actual = resumed.cost.window_stages[i];
 		auto &expected = serial.cost.window_stages[i];
 		CHECK(actual.operation == expected.operation);
 		CHECK(actual.extra_cpu_work == expected.extra_cpu_work);
@@ -3687,7 +3737,7 @@ static FinalizedCandidate ResumeWindowFinalization(SearchCandidate &candidate, c
 		CHECK(actual.output.width_bytes == expected.output.width_bytes);
 		CHECK(actual.output.local_rows == expected.output.local_rows);
 	}
-	return std::move(*resumed);
+	return resumed;
 }
 
 TEST_CASE("CBO Window finalization resumes scalar frames, volatile keys and shared arguments",

@@ -264,6 +264,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
+- [ ] [无分组聚合候选的阶段恢复](gporca_alignment_a6_cte_admission.md#无分组聚合候选的阶段恢复)在双分支全搜索中复现。修复后比较两种剪枝配置下 2、17、48 单位和串行的结果、工作量及候选记录。
+
 - [x] [列生命周期的别名槽位合成](gporca_alignment_a6_late_binding_barrier_resume.md#列生命周期的别名槽位合成)复用 Memo 槽位映射，逐列计入预算。核对 2 列和 65 列反序输入的类型、排序规则及候选发布次数。
 
 - [x] [列裁剪复用未改动的展开分支](gporca_alignment_a6_column_lifetime_candidates.md#未改变的展开分支)（`4d66dc0dc5a`）。原生规则只提交变化路径，候选生成期间未变分支绑定复制为零。152 项定向及相邻检查通过，Memo 登记成本和完整适配层改造仍开放。
@@ -310,6 +312,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [定长交换复制量](gporca_alignment_a5_6_expression_sharing.md#定长交换复制量)核对双直接、单缓冲、双缓冲、直接加缓冲和缓冲加物化的交换写入。
 - [x] [可空字符串的交换与驻留采样](gporca_alignment_a5_6_expression_sharing.md#可空字符串的交换与驻留采样)核对非内联字符串复制、两批前缀、固定重放及结果释放后的列存储。
 - [x] [等长可空字符串堆定价](gporca_alignment_a6_cte_admission.md#等长可空字符串堆定价)验证固定与自适应的工作表预留，保留完整扫描来源检查和估计标记。
+- [x] [直接聚合的共享输入定价](gporca_alignment_a6_cte_admission.md#直接聚合的共享输入定价)在已选物理分支上识别全直接消费，保留自适应条件内存和剪枝下界。
 
 - [x] [物化 CTE 的首块预留](gporca_alignment_a6_cte_admission.md#物化-cte-的首块预留)。固定物化和自适应模式把同一 BufferManager 的块分配分别计入必需和条件内存，空生产者保留零预留。
 - [x] [有序物化的留存块计量](gporca_alignment_a6_cte_admission.md#有序物化的留存块计量)。按唯一分配器计量三个扫描批次，在固定根回放中用缓冲池实际留存校验。
