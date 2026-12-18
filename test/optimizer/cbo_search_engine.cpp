@@ -4532,6 +4532,69 @@ TEST_CASE("CBO scoped INNER Join publishes selected and baseline estimates as on
 	con.Rollback();
 }
 
+TEST_CASE("CBO equal peak candidates retain different output pipeline lifetimes",
+          "[cbo][cbo_search_engine][cbo_projection_lifetime]") {
+	const bool pruning = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	CAPTURE(pruning, reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	unique_ptr<LogicalOperator> plan = make_uniq<LogicalDummyScan>(TableIndex(0));
+	for (idx_t i = 1; i <= 3; i++) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(i), std::move(expressions));
+		projection->children.push_back(std::move(plan));
+		plan = std::move(projection);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	CostRelation rows;
+	rows.global_rows = rows.local_rows = 1;
+	rows.width_bytes = 8;
+	auto unary = [&](GroupId group, idx_t id, CostOperation op) {
+		auto item = FrameworkLeaf(memo.GetRepresentativeExpressionId(group), id, 0);
+		item.children = memo.GetChildGroups(item.expression);
+		item.cost.operation = op;
+		item.cost.inputs = {rows};
+		item.cost.output = rows;
+		item.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+			return FrameworkRequest();
+		};
+		return item;
+	};
+	auto parent = unary(root, 5, CostOperation::PROJECTION);
+	parent.cost.projection_memory_bytes = 64;
+	auto streaming = unary(parent.children[0], 3, CostOperation::PASS_THROUGH);
+	streaming.cost.fixed_memory_bytes = 8;
+	auto blocked = unary(parent.children[0], 4, CostOperation::SORT);
+	blocked.cost.extra_cpu_work = 10;
+	auto producer = unary(streaming.children[0], 2, CostOperation::PROJECTION);
+	producer.cost.projection_memory_bytes = 64;
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(producer.children[0]), 1, 0);
+	leaf.cost.output = rows;
+	provider.candidates = {leaf, producer, streaming, blocked, parent};
+	provider.seeds = {1, 2, 3, 5};
+	if (reverse) {
+		std::reverse(provider.candidates.begin(), provider.candidates.end());
+	}
+	SearchEnvironment environment;
+	environment.resources.memory_limit_bytes = 100;
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto selected = engine.Optimize(root, FrameworkRequest(), environment);
+	REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(selected.best);
+	const auto &middle = *selected.best->children.at(0);
+	CHECK(engine.GetOptimizationContext(middle.context).frontier.size() == 2);
+	CHECK(middle.implementation == ImplementationId(4));
+	CHECK(selected.best->cost.peak_memory_bytes == 72);
+	con.Rollback();
+}
+
 TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller required peak",
           "[cbo][cbo_search_engine][cbo_a54_cte_admission]") {
 	const auto pruning = GENERATE(false, true);

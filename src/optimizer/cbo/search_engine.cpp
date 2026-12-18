@@ -264,9 +264,12 @@ bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
 }
 
 bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
-	const auto left_conditional = left.deferred_memory ? left.deferred_memory->conditional_peak_bytes : 0;
-	const auto right_conditional = right.deferred_memory ? right.deferred_memory->conditional_peak_bytes : 0;
-	if (left_conditional != right_conditional) {
+	// Equal peaks can leave different amounts live in the parent pipeline or after its next sink.
+	const auto &a = left.deferred_memory;
+	const auto &b = right.deferred_memory;
+	if (bool(a) != bool(b) ||
+	    (a && (a->conditional_peak_bytes != b->conditional_peak_bytes ||
+	           a->output_pipeline_bytes != b->output_pipeline_bytes || a->retained_bytes != b->retained_bytes))) {
 		return false;
 	}
 	if (left.peak_memory_bytes > right.peak_memory_bytes) {

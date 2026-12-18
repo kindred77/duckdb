@@ -475,7 +475,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	double child_memory = 0;
 	double child_resident_memory = 0;
 	double child_startup = 0;
-	double conditional_memory = input.projection_memory_bytes.value_or(0);
+	CostDeferredMemory conditional;
 	bool has_conditional_memory = adaptive_cte || input.projection_memory_bytes;
 	for (auto &child : children) {
 		ValidateCostNumber(child.total);
@@ -489,13 +489,21 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			auto &deferred = *child.deferred_memory;
 			ValidateCostNumber(deferred.required_peak_bytes);
 			ValidateCostNumber(deferred.conditional_peak_bytes);
+			ValidateCostNumber(deferred.output_pipeline_bytes);
+			ValidateCostNumber(deferred.retained_bytes);
 			if (!child.memory_check_deferred || !child.memory_is_estimate ||
+			    deferred.retained_bytes > deferred.output_pipeline_bytes ||
+			    deferred.output_pipeline_bytes > deferred.conditional_peak_bytes ||
 			    child.peak_memory_bytes != AddCost(deferred.required_peak_bytes, deferred.conditional_peak_bytes) ||
 			    child.reclaimable_memory_bytes > deferred.required_peak_bytes) {
 				throw InvalidInputException("Invalid CBO conditional child memory");
 			}
 			has_conditional_memory = true;
-			conditional_memory = AddCost(conditional_memory, deferred.conditional_peak_bytes);
+			conditional.conditional_peak_bytes =
+			    AddCost(conditional.conditional_peak_bytes, deferred.conditional_peak_bytes);
+			conditional.output_pipeline_bytes =
+			    AddCost(conditional.output_pipeline_bytes, deferred.output_pipeline_bytes);
+			conditional.retained_bytes = AddCost(conditional.retained_bytes, deferred.retained_bytes);
 		}
 		if (child.reclaimable_memory_bytes > child.peak_memory_bytes) {
 			throw InvalidInputException("CBO reclaimable child memory exceeds its peak");
@@ -819,7 +827,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto estimated_bytes =
 		    CTEMaterializationBytes(input.inputs[0].local_rows, input.inputs[0].width_bytes, block);
 		if (adaptive_cte) {
-			conditional_memory = AddCost(conditional_memory, estimated_bytes);
+			conditional.conditional_peak_bytes = AddCost(conditional.conditional_peak_bytes, estimated_bytes);
+			conditional.output_pipeline_bytes = AddCost(conditional.output_pipeline_bytes, estimated_bytes);
+			conditional.retained_bytes = AddCost(conditional.retained_bytes, estimated_bytes);
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
 			const auto rows = input.cte_materialization_rows.GetIndex();
@@ -895,8 +905,28 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	             AddCost(MaxValue(0.0, child_retained - child_resident_memory),
 	                     input.can_spill_while_scanning ? MaxValue(0.0, own_retained - own_resident_memory) : 0));
 	if (has_conditional_memory) {
-		result.deferred_memory = CostDeferredMemory {result.peak_memory_bytes, conditional_memory};
-		result.peak_memory_bytes = AddCost(result.peak_memory_bytes, conditional_memory);
+		// PipelineTask releases local projection buffers before a blocking sink is finalized.
+		switch (input.operation) {
+		case CostOperation::UNGROUPED_AGGREGATE:
+		case CostOperation::HASH_AGGREGATE:
+		case CostOperation::PERFECT_HASH_AGGREGATE:
+		case CostOperation::PARTITIONED_AGGREGATE:
+		case CostOperation::SORT:
+		case CostOperation::TOP_N:
+			conditional.output_pipeline_bytes = conditional.retained_bytes;
+			break;
+		default:
+			break;
+		}
+		if (input.projection_memory_bytes) {
+			conditional.output_pipeline_bytes =
+			    AddCost(conditional.output_pipeline_bytes, *input.projection_memory_bytes);
+			conditional.conditional_peak_bytes =
+			    MaxValue(conditional.conditional_peak_bytes, conditional.output_pipeline_bytes);
+		}
+		conditional.required_peak_bytes = result.peak_memory_bytes;
+		result.deferred_memory = conditional;
+		result.peak_memory_bytes = AddCost(result.peak_memory_bytes, conditional.conditional_peak_bytes);
 	}
 	cpu = MultiplyCost(cpu, input.executions);
 	read_bytes = MultiplyCost(read_bytes, input.executions);

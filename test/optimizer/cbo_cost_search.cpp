@@ -1062,6 +1062,62 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	CHECK(model.Estimate(cte, resources, {CostEstimate(), CostEstimate()}).rejection == CostRejection::UNKNOWN_MEMORY);
 }
 
+TEST_CASE("CBO blocking sinks separate projection peaks while retaining adaptive storage",
+          "[cbo][cbo_cost_search][cbo_projection_lifetime]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.memory_check_deferred = true;
+	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
+	const auto storage = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(storage.deferred_memory);
+	auto project = [&](const CostEstimate &child, double bytes) {
+		CostInput input;
+		input.operation = CostOperation::PROJECTION;
+		input.inputs = {cte.output};
+		input.output = cte.output;
+		input.projection_memory_bytes = bytes;
+		return model.Estimate(input, resources, {child});
+	};
+	const auto first = project(storage, 128);
+	for (auto operation :
+	     {CostOperation::UNGROUPED_AGGREGATE, CostOperation::HASH_AGGREGATE, CostOperation::PARTITIONED_AGGREGATE,
+	      CostOperation::PERFECT_HASH_AGGREGATE, CostOperation::SORT, CostOperation::TOP_N}) {
+		CAPTURE(operation);
+		CostInput sink;
+		sink.operation = operation;
+		sink.inputs = {cte.output};
+		sink.output = cte.output;
+		if (operation == CostOperation::TOP_N) {
+			sink.retained_rows = 1;
+		} else if (operation != CostOperation::SORT) {
+			sink.groups = 1;
+			sink.group_state_bytes = 8;
+			if (operation == CostOperation::PERFECT_HASH_AGGREGATE) {
+				sink.allocated_groups = 1;
+			}
+		}
+		const auto barrier = model.Estimate(sink, resources, {first});
+		REQUIRE(barrier.feasible);
+		REQUIRE(barrier.deferred_memory);
+		CHECK(barrier.deferred_memory->conditional_peak_bytes == 384);
+		CHECK(barrier.deferred_memory->output_pipeline_bytes == 256);
+		CHECK(barrier.deferred_memory->retained_bytes == 256);
+		auto second = project(barrier, 64);
+		REQUIRE(second.deferred_memory);
+		CHECK(second.deferred_memory->conditional_peak_bytes == 384);
+		CHECK(second.deferred_memory->output_pipeline_bytes == 320);
+		auto third = project(second, 96);
+		REQUIRE(third.deferred_memory);
+		CHECK(third.deferred_memory->conditional_peak_bytes == 416);
+		CHECK(third.GetRequiredPeakMemory() == barrier.GetRequiredPeakMemory());
+		CHECK(third.spill_bytes == 0);
+	}
+}
+
 TEST_CASE("CBO conditional memory preserves required bytes when the reported peak saturates",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	NativeCostModel model;
@@ -1135,6 +1191,12 @@ TEST_CASE("CBO conditional child memory rejects inconsistent profiles",
 	child.memory_check_deferred = true;
 	child.memory_is_estimate = true;
 	child.deferred_memory = CostDeferredMemory {16, 112};
+	SECTION("output larger than peak") {
+		child.deferred_memory->output_pipeline_bytes = 113;
+	}
+	SECTION("retained larger than output") {
+		child.deferred_memory->retained_bytes = 113;
+	}
 	SECTION("negative conditional bytes") {
 		child.deferred_memory->conditional_peak_bytes = -1;
 	}

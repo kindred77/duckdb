@@ -2659,6 +2659,104 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	con.Rollback();
 }
 
+TEST_CASE("CBO projection lifetime ends before ungrouped aggregate output",
+          "[cbo][cbo_native_rules][cbo_projection_lifetime]") {
+	const bool blocked = GENERATE(false, true);
+	CAPTURE(blocked);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE phase_input AS SELECT "
+	                          "repeat('Ab',128)||lpad(i::VARCHAR,4,'0') s FROM range(4097) t(i)"));
+	struct Observation {
+		buffer_ptr<VectorBuffer> last;
+		idx_t input_rows = 0;
+		idx_t output_rows = 0;
+		bool overlapped = false;
+	};
+	auto observed = make_shared_ptr<Observation>();
+	auto producer = LowerFun::GetFunction();
+	producer.SetName("phase_producer");
+	producer.SetStatisticsCallback(nullptr);
+	auto convert = producer.GetFunctionCallback();
+	producer.SetFunctionCallback([observed, convert](DataChunk &args, ExpressionState &state, Vector &result) {
+		convert(args, state, result);
+		observed->last = result.GetBufferRef();
+		observed->input_rows += args.size();
+	});
+	CreateScalarFunctionInfo producer_info(std::move(producer));
+	con.context->RegisterFunction(producer_info);
+	auto consumer = StrlenFun::GetFunction();
+	consumer.SetName("phase_consumer");
+	consumer.SetStatisticsCallback(nullptr);
+	auto measure = consumer.GetFunctionCallback();
+	consumer.SetFunctionCallback([observed, measure](DataChunk &args, ExpressionState &state, Vector &result) {
+		observed->overlapped |= observed->last.use_count() > 1;
+		observed->output_rows += args.size();
+		measure(args, state, result);
+	});
+	CreateScalarFunctionInfo consumer_info(std::move(consumer));
+	con.context->RegisterFunction(consumer_info);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(string("SELECT phase_consumer(") + (blocked ? "max(v)" : "v") +
+	                  ") FROM (SELECT phase_producer(s) v FROM phase_input) t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	const auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	const auto &top = *selected.best;
+	const auto &middle = *top.children.at(0);
+	if (blocked) {
+		REQUIRE(middle.input.operation == CostOperation::UNGROUPED_AGGREGATE);
+	}
+	const auto &bottom = blocked ? *middle.children.at(0) : middle;
+	REQUIRE(bottom.input.projection_memory_bytes);
+	REQUIRE(top.input.projection_memory_bytes);
+	const auto before = *bottom.input.projection_memory_bytes;
+	const auto after = *top.input.projection_memory_bytes;
+	auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, top, provider, budget, *planner.binder);
+	PreparedStatementData data(StatementType::SELECT_STATEMENT);
+	data.types = fixed->output_types;
+	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+	AggregateCandidateCollector collector(data);
+	AggregateCandidateExecutor executor(*con.context);
+	executor.Initialize(collector);
+	const auto start = std::chrono::steady_clock::now();
+	for (;;) {
+		const auto state = executor.ExecuteTask();
+		if (IsTerminal(state)) {
+			REQUIRE(state == QueryResultState::FINISHED);
+			break;
+		}
+		REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+		if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+			executor.WaitForTask();
+		}
+	}
+	executor.CancelTasks();
+	const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+	REQUIRE(rows.size() == (blocked ? 1 : 4097));
+	for (const auto &row : rows) {
+		REQUIRE(row.at(0) == Value::BIGINT(260));
+	}
+	CHECK(observed->input_rows == 4097);
+	CHECK(observed->output_rows == rows.size());
+	CHECK(observed->overlapped == !blocked);
+	CHECK(observed->last.use_count() == 1);
+	observed->last.reset();
+	REQUIRE(top.cost.deferred_memory);
+	CHECK(top.cost.deferred_memory->conditional_peak_bytes == (blocked ? MaxValue(before, after) : before + after));
+	con.Rollback();
+}
+
 TEST_CASE("CBO conditional projections retain their result alongside computed branches",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const bool strings = GENERATE(false, true);

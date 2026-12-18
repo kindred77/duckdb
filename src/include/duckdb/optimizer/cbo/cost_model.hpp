@@ -180,6 +180,10 @@ struct CostInput {
 struct CostDeferredMemory {
 	double required_peak_bytes = 0;
 	double conditional_peak_bytes = 0;
+	//! Conditional allocations that can overlap a downstream projection.
+	double output_pipeline_bytes = conditional_peak_bytes;
+	//! Allocations such as adaptive CTE storage that survive a blocking sink.
+	double retained_bytes = output_pipeline_bytes;
 };
 
 struct CostEstimate {
