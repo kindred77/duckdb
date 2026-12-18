@@ -222,29 +222,89 @@ void RocksStatementState::OnTaskStop(Context &) {
 }
 
 namespace {
-Identifier WriteQueueSchema(ClientContext &context, RocksCatalog &catalog, const Identifier &table, bool qualified) {
+struct WriteQueueTarget {
+	optional_ptr<Catalog> catalog;
+	Identifier schema;
+};
+
+WriteQueueTarget FindWriteQueueTarget(ClientContext &context, const QualifiedName &name) {
 	const auto &path = *ClientData::Get(context).catalog_search_path;
-	const auto &entries = path.GetSetPaths();
-	if (entries.empty() || (entries.size() == 1 && (qualified || entries.front().GetSchema() == DEFAULT_SCHEMA))) {
-		return path.GetDefaultSchema(catalog.GetName());
+	// Checking a two-part name for schema ambiguity can already open the target snapshot.
+	auto candidate = name.Path().size() == 2 ? Catalog::GetCatalogEntry(context, name.Schema()) : nullptr;
+	const bool qualified = candidate || !name.Catalog().empty();
+	const auto schema = candidate ? Identifier::InvalidSchema() : name.Schema();
+	if (!candidate) {
+		candidate = Catalog::GetCatalogEntry(context, name.Catalog());
 	}
-	// Probe only catalog names. Release the view before waiting and let binding resolve the actual transaction target.
+	const auto &entries = path.GetSetPaths();
+	if (!candidate || candidate->GetCatalogType() != "rocksdb") {
+		if (qualified || entries.size() < 2) {
+			return {};
+		}
+		bool has_rocks = false;
+		for (const auto &entry : entries) {
+			if (entry.GetCatalog().empty() || (!schema.empty() && schema != entry.GetSchema())) {
+				continue;
+			}
+			auto catalog = Catalog::GetCatalogEntry(context, entry.GetCatalog());
+			if (catalog && catalog->GetCatalogType() == "rocksdb") {
+				has_rocks = true;
+				break;
+			}
+		}
+		if (!has_rocks) {
+			return {};
+		}
+	}
+	if (!qualified && (schema.empty() || schema == Identifier::DefaultSchema())) {
+		QualifiedName temporary(Identifier::TempCatalog(), Identifier::DefaultSchema(), name.Name());
+		if (Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, temporary),
+		                      OnEntryNotFound::RETURN_NULL)) {
+			return {};
+		}
+	}
+	if ((qualified && !schema.empty()) || entries.empty() ||
+	    (entries.size() == 1 && (qualified || !schema.empty() || entries.front().GetSchema() == DEFAULT_SCHEMA))) {
+		return {candidate, schema.empty() && candidate ? path.GetDefaultSchema(candidate->GetName()) : schema};
+	}
+	// Keep at most one catalog view, and release it before waiting for the actual transaction.
+	optional_ptr<Catalog> owner;
 	unique_ptr<StorageSnapshot> view;
 	for (const auto &entry : entries) {
-		if (entry.IsNested() || entry.GetSchema().empty() ||
-		    (entry.GetCatalog() != catalog.GetName() && (qualified || !entry.GetCatalog().empty()))) {
+		if (entry.IsNested() || entry.GetSchema().empty() || (!schema.empty() && schema != entry.GetSchema()) ||
+		    (qualified && (!candidate || entry.GetCatalog() != candidate->GetName()))) {
 			continue;
 		}
-		if (!view) {
-			view = catalog.Domain()->CaptureSnapshot();
+		auto catalog = Catalog::GetCatalogEntry(context, entry.GetCatalog());
+		if (!catalog || catalog->CatalogTypeLookupRule(CatalogType::TABLE_ENTRY) != CatalogLookupBehavior::STANDARD) {
+			continue;
 		}
-		const auto schema = view->CatalogName(0, entry.GetSchema());
-		if (schema && view->CatalogName(*schema, table)) {
-			return entry.GetSchema();
+		if (catalog->GetCatalogType() != "rocksdb") {
+			QualifiedName target(catalog->GetName(), entry.GetSchema(), name.Name());
+			if (Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, target),
+			                      OnEntryNotFound::RETURN_NULL)) {
+				return {};
+			}
+			continue;
+		}
+		if (context.ActiveTransaction().TryGetTransaction(catalog->GetAttached())) {
+			return {};
+		}
+		if (owner.get() != catalog.get()) {
+			view.reset();
+			view = catalog->Cast<RocksCatalog>().Domain()->CaptureSnapshot();
+			owner = catalog;
+		}
+		const auto id = view->CatalogName(0, entry.GetSchema());
+		if (id && view->CatalogName(*id, name.Name())) {
+			return {catalog, entry.GetSchema()};
 		}
 	}
-	// An unqualified search also visits the default database's main schema after the explicit path.
-	return qualified ? path.GetDefaultSchema(catalog.GetName()) : Identifier::DefaultSchema();
+	// Unqualified names can still fall back to the default database's main schema.
+	if (qualified) {
+		return {candidate, path.GetDefaultSchema(candidate->GetName())};
+	}
+	return {candidate, schema.empty() ? Identifier::DefaultSchema() : schema};
 }
 
 void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool queue = false) {
@@ -255,29 +315,12 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 	optional_ptr<Catalog> candidate;
 	const auto resolve = queue && context.transaction.IsAutoCommit() && name.Path().size() == 2;
 	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
-		// Checking a two-part name for schema ambiguity can already open the target snapshot.
-		if (resolve) {
-			candidate = Catalog::GetCatalogEntry(context, name.Schema());
-		}
-		const bool catalog_qualified = candidate || !name.Catalog().empty();
-		if (!candidate) {
-			candidate = Catalog::GetCatalogEntry(context, name.Catalog());
-		}
+		auto target = FindWriteQueueTarget(context, name);
+		candidate = target.catalog;
 		if (candidate && candidate->GetCatalogType() == "rocksdb" &&
 		    !context.ActiveTransaction().TryGetTransaction(candidate->GetAttached())) {
-			// DuckDB searches temp.main first. Resolve only that scope before taking a persistent write ticket.
-			if (!catalog_qualified && (name.Schema().empty() || name.Schema() == Identifier::DefaultSchema())) {
-				QualifiedName temporary(Identifier::TempCatalog(), Identifier::DefaultSchema(), name.Name());
-				if (Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, temporary),
-				                      OnEntryNotFound::RETURN_NULL)) {
-					return;
-				}
-			}
-			auto &catalog = candidate->Cast<RocksCatalog>();
-			const auto schema = (resolve && catalog_qualified) || name.Schema().empty()
-			                        ? WriteQueueSchema(context, catalog, name.Name(), catalog_qualified)
-			                        : name.Schema();
-			ticket = make_uniq<RocksWriteAdmission>(catalog, BufferManager::GetBufferManager(*context.db), schema,
+			ticket = make_uniq<RocksWriteAdmission>(candidate->Cast<RocksCatalog>(),
+			                                        BufferManager::GetBufferManager(*context.db), target.schema,
 			                                        name.Name());
 			ticket->ticket.Wait([&] { context.InterruptCheck(); });
 		}

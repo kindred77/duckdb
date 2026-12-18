@@ -1,5 +1,24 @@
 # 无 ACK 窗口请求审计
 
+## 跨库搜索路径的写入目标
+
+2026-12-18，d0733ad1340，Windows Release。F:/db_test_data/storage_tuning_20261213/runs/path116red 持有 rocks.main.t 队首，搜索路径 other.main,rocks.main，两个 RocksDB 库中只有后者有 t。未限定 INSERT INTO t VALUES (22) 绕过队首。原入口只在默认库内选择 schema。
+
+**定位与边界**。FindWriteQueueTarget 按显式路径顺序同时确定候选库与 schema。先处理 temp.main 遮蔽，带库名时只搜索该库。遇到标准优先级的 DuckDB 表先按完整名称查找，命中即无需 RocksDB 票据。RocksDB 候选按目录名探测，换域时先释放前一视图，等待时不持有探测视图。默认库及候选路径都不涉及 RocksDB 时跳过额外表探测。原绑定仍决定实际表，已建立的事务不换快照。非标准扩展、嵌套 schema、默认表别名和等待期间 DDL 改变目标均未由本轮证明。
+
+**验证**。path117 与最终 path118 各 4 项通过、零跳过。两 RocksDB 库之间覆盖未限定 INSERT、main.t UPDATE、首库出现同名表后的独立写入和显式目标等待。memory.main,rocks.main 覆盖首库缺表回退、首库命中及数据核验。保留同库多 schema、临时表、取消和冲突原因回归。
+
+**开销观察**。evidence/pk_dense_check_20261217a/no118.py，固定 path118 DLL，A path116red、B path118 扩展。每轮独立进程，每档 360 次零行 INSERT，舍弃前 60 次，检查持久表为空。随后分别经内存库和另一 RocksDB 库回退，实际插入、更新、核对 rocks.main.t 和删除，四轮均通过。下表为中位 / p95 微秒。
+
+| 轮次 | 单库 | 双 RocksDB | 内存库在先 |
+| --- | --- | --- | --- |
+| A0 | 600.35 / 623.0 | 628.15 / 650.2 | 628.10 / 650.2 |
+| B1 | 325.85 / 338.7 | 343.55 / 354.7 | 332.85 / 344.2 |
+| B2 | 321.95 / 332.1 | 344.00 / 354.0 | 331.80 / 344.6 |
+| A3 | 322.30 / 335.5 | 338.70 / 350.7 | 322.65 / 334.0 |
+
+A0 三档都偏慢，保留原值，不据此推断整体加速。B 两轮双 RocksDB 相对同轮单库中位增加 17.70、22.05 微秒，内存库在先增加 7.00、9.85 微秒。该差额包含正常绑定和执行，不能单独归于队列探测。
+
 ## 同库多 schema 的写入目标
 
 2026-12-18，c1993866405，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/path113red 固定 rocks.main.t 队首，设置 search_path 为 rocks.alt,rocks.main，只有 main 中存在 t。未限定 INSERT 未等待，队列误选了 alt。
