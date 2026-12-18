@@ -1,0 +1,136 @@
+"""Summarize YihuDB inventory logs. Input is one complete plan run and one or more sampled runs."""
+import csv
+import re
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from statistics import median
+
+
+def records(log):
+    with Path(log).open(encoding="utf-8") as lines:
+        for line in lines:
+            if line.startswith(("INV|", "WALL|", "MEASURE|", "FAIL_PLAN|")):
+                yield line.rstrip("\r\n").split("|", 5 if line.startswith("INV|") else -1)
+
+
+def write(path, header, rows):
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header.split())
+        writer.writerows(rows)
+
+
+def inventory(plans):
+    nodes = {}
+    shapes = defaultdict(list)
+    counts = defaultdict(Counter)
+    signatures = defaultdict(Counter)
+    shape_keys = defaultdict(list)
+    for tag, query, path, op, role, shape in records(plans):
+        key = query, path
+        if tag != "INV":
+            raise ValueError(tag)
+        if role == "node":
+            if key in nodes:
+                raise ValueError(key)
+            nodes[key] = op
+            counts[query][op] += 1
+        else:
+            if nodes[key] != op:
+                raise ValueError(key)
+            counts[query]["window_expr" if role == "window" else role] += 1
+            shapes[key].append((role, shape))
+            slots = {}
+            normalized = re.sub(r"ref(\d+):", lambda m: f"ref{slots.setdefault(m[1], len(slots))}:", shape)
+            signatures[op, role, normalized][query] += 1
+            shape_keys[key].append((op, role, normalized))
+    if len(counts) != 804:
+        raise ValueError("Expected all 804 plans")
+    return nodes, shapes, counts, signatures, shape_keys
+
+
+def measure(sample, nodes, shapes):
+    wall = {}
+    measured = {}
+    observed = defaultdict(list)
+    planned = set()
+    for tag, query, *data in records(sample):
+        if tag == "INV":
+            path, op, role, shape = data
+            if nodes[query, path] != op:
+                raise ValueError((query, path))
+            if role == "node":
+                planned.add((query, path))
+            else:
+                observed[query, path].append((role, shape))
+        elif tag == "WALL":
+            run, ms = data
+            if (query, run) in wall:
+                raise ValueError("Duplicate run")
+            wall[query, run] = ms
+        elif tag == "MEASURE":
+            run, path, op, rows, scanned, ms = data
+            if nodes[query, path] != op or (query, run, path) in measured:
+                raise ValueError((query, run, path, op))
+            measured[query, run, path] = rows, scanned, ms
+        else:
+            raise ValueError(tag)
+    ids = {q for q, _ in wall}
+    if not ids or set(wall) != {(q, r) for q in ids for r in ("1", "2")}:
+        raise ValueError("Expected two runs per sampled query")
+    expected = {(q, p) for q, p in nodes if q in ids}
+    if planned != expected or set(measured) != {(q, r, p) for q, p in expected for r in ("1", "2")}:
+        raise ValueError("Missing or unexpected plan/profile node")
+    rows = []
+    for (q, path), op in nodes.items():
+        if q not in ids:
+            continue
+        if observed[q, path] != shapes[q, path]:
+            raise ValueError((q, path, "changed expressions"))
+        for run in ("1", "2"):
+            returned, scanned, ms = measured[q, run, path]
+            left = measured.get((q, run, path + ".0"), ("",))[0]
+            right = measured.get((q, run, path + ".1"), ("",))[0]
+            rows.append([q, run, wall[q, run] if path == "0" else "", path, op, left, right, returned, scanned, ms])
+    return rows
+
+
+def summarize(plans, samples, output):
+    nodes, shapes, counts, signatures, shape_keys = inventory(plans)
+    codes = {key: i for i, key in enumerate(sorted(signatures), 1)}
+    rows = []
+    timings = defaultdict(list)
+    for batch, sample in enumerate(samples, 1):
+        for row in measure(sample, nodes, shapes):
+            rows.append([batch, *row])
+            timings[row[0], row[3]].append(float(row[-1]))
+    ranked = []
+    for key, times in timings.items():
+        # Charge a node once, even when several expressions share its execution time.
+        labels = " ".join(str(codes[s]) for s in shape_keys[key])
+        ranked.append([*key, nodes[key], labels, len(times), round(median(times), 6)])
+    ranked.sort(key=lambda row: -row[-1])
+    write(output / "m53f_hotspots.csv", "id path operator signatures runs median_worker_ms", ranked)
+    cols = sorted(set().union(*counts.values()))
+    write(
+        output / "m53f_plans.csv",
+        "id " + " ".join(cols),
+        ([q] + [c[k] for k in cols] for q, c in counts.items()),
+    )
+    write(
+        output / "m53f_signatures.csv",
+        "signature operator role shape queries occurrences ids",
+        ([codes[key], *key, len(c), sum(c.values()), " ".join(c)] for key, c in sorted(signatures.items())),
+    )
+    write(
+        output / "m53f_sample.csv",
+        "batch id run wall_ms path operator child0_rows child1_rows output_rows scanned_rows worker_ms",
+        rows,
+    )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 4:
+        sys.exit("Usage: summarize_inventory.py OUTPUT_DIR PLAN_LOG SAMPLE_LOG [REPEAT_LOG ...]")
+    summarize(sys.argv[2], sys.argv[3:], Path(sys.argv[1]))
