@@ -7715,6 +7715,70 @@ TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validat
 	con.Rollback();
 }
 
+TEST_CASE("CBO statistics proof budgets include alias composition and child registration",
+          "[cbo][cbo_rules][cbo_statistics_proof_layout]") {
+	const auto slice = GENERATE(idx_t(1), idx_t(7), idx_t(2000));
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 65;
+	auto wide = [&](idx_t table) {
+		auto projection = RuleConstant(table, 0);
+		for (idx_t i = 1; i < width; i++) {
+			projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+		}
+		projection->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(projection));
+	};
+	auto alias = wide(100);
+	auto owner = wide(101);
+	vector<idx_t> reversed;
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t i = 0; i < width; i++) {
+		reversed.push_back(width - 1 - i);
+		inputs.push_back(RuleConstant(i + 1, NumericCast<int32_t>(i)));
+	}
+	memo.MergeGroups(owner, alias, std::move(reversed));
+	REQUIRE(memo.ResolveGroup(alias) == owner);
+	auto plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(102), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto measure = [&](GroupId group) {
+		const auto start = budget.GetConsumedWork();
+		shared_ptr<const NativeStatisticsDependencies> proof;
+		for (idx_t attempt = 0; attempt < 2000 && !proof; attempt++) {
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			const auto before = budget.GetConsumedWork();
+			proof = statistics.GetDependencies(group);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE((proof || scope.IsSearchStopped()));
+		}
+		REQUIRE(proof);
+		const auto work = budget.GetConsumedWork() - start;
+		CHECK(statistics.GetDependencies(group) == proof);
+		return work;
+	};
+	const auto direct = measure(owner);
+	const auto mapped = measure(alias);
+	CHECK(mapped >= direct + width);
+	const auto branches = measure(root);
+	// Each projection and its dummy input require a visit, an output slot and an incoming edge.
+	CHECK(branches >= 6 * width);
+	SearchBudget serial_budget(*con.context, 20000);
+	NativeStatisticsProvider serial(*con.context, memo, serial_budget);
+	const auto start = serial_budget.GetConsumedWork();
+	REQUIRE(serial.GetDependencies(owner));
+	REQUIRE(serial.GetDependencies(alias));
+	REQUIRE(serial.GetDependencies(root));
+	CHECK(serial_budget.GetConsumedWork() - start == direct + mapped + branches);
+	con.Rollback();
+}
+
 TEST_CASE("CBO statistics dependency proofs resume traversal and output slots",
           "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
 	const bool change_revision = GENERATE(false, true);

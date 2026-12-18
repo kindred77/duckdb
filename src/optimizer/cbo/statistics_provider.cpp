@@ -353,8 +353,10 @@ struct NativeStatisticsProvider::DependencyBuild {
 	struct Visit {
 		Input input;
 		GroupId canonical;
-		vector<idx_t> mapping;
+		optional<MemoSlotMapping> mapping;
 		GroupExpressionId expression;
+		idx_t next_child = 0;
+		bool registered = false;
 		bool consumer = false;
 		idx_t next_slot = 0;
 		idx_t next_definition = 0;
@@ -363,6 +365,7 @@ struct NativeStatisticsProvider::DependencyBuild {
 	shared_ptr<NativeStatisticsDependencies> proof;
 	vector<Input> pending;
 	optional<Visit> visit;
+	Memo::SlotMappingProgress slots;
 	set<pair<idx_t, idx_t>> visited;
 	unordered_set<idx_t> groups;
 };
@@ -766,17 +769,32 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 			key.push_back(capture_group(input.group));
 			key.push_back(canonical.index);
 			key.push_back(capture_group(canonical));
-			auto mapping = memo.GetOutputSlotMapping(input.group);
-			key.push_back(mapping.size());
-			build.visit = DependencyBuild::Visit {input, canonical, std::move(mapping), GroupExpressionId()};
+			build.visit = DependencyBuild::Visit {input, canonical, nullopt, GroupExpressionId()};
 		}
 		auto &visit = *build.visit;
+		if (!visit.mapping) {
+			// Each edge records original-to-canonical coordinates. The proof also visits the representative's inputs.
+			struct Incomplete {};
+			try {
+				visit.mapping = memo.GetSlotMapping(
+				    visit.input.group, visit.canonical,
+				    [&]() {
+					    if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+						    throw Incomplete();
+					    }
+				    },
+				    build.slots);
+			} catch (const Incomplete &) {
+				return false;
+			}
+			key.push_back(visit.mapping->GetColumnCount());
+		}
 		if (!visit.expression.IsValid()) {
-			for (; visit.next_slot < visit.mapping.size(); visit.next_slot++) {
+			for (; visit.next_slot < visit.mapping->GetColumnCount(); visit.next_slot++) {
 				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
 				}
-				key.push_back(visit.mapping[visit.next_slot]);
+				key.push_back(visit.mapping->GetTarget(visit.next_slot));
 			}
 			if (!build.visited.emplace(visit.canonical.index, visit.input.expression.index).second) {
 				key.push_back(DConstants::INVALID_INDEX);
@@ -793,12 +811,20 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 			key.push_back(expression.index);
 			key.push_back(identity);
 			result.expressions.emplace_back(expression, identity);
+			key.push_back(memo.GetChildGroups(expression).size());
+		}
+		if (!visit.registered) {
+			const auto expression = visit.expression;
 			const auto &children = memo.GetChildGroups(expression);
-			key.push_back(children.size());
-			for (auto child : children) {
+			for (; visit.next_child < children.size(); visit.next_child++) {
+				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+					return false;
+				}
+				auto child = children[visit.next_child];
 				key.push_back(child.index);
 				build.pending.push_back({child, GroupExpressionId()});
 			}
+			visit.registered = true;
 			visit.consumer =
 			    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
 			key.push_back(visit.consumer);
