@@ -687,6 +687,8 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 		} else {
 			reader.ReadRange(1, 4, output, &work);
 		}
+		REQUIRE(work.base_page_cells_copied == 0);
+		REQUIRE(work.base_page_cells_decoded_direct == 8);
 		REQUIRE(reader.Metrics().rows_returned == 4);
 		REQUIRE(reader.Metrics().pages_decoded == 6);
 	}
@@ -1316,7 +1318,7 @@ TEST_CASE("Hash utilities select configured and forced capabilities with indepen
 	REQUIRE(CHECK_COLUMN(result, 0, {Value("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")}));
 }
 
-TEST_CASE("Complete Base physical pages avoid a second payload copy while preserving output ownership",
+TEST_CASE("Private Base ranges avoid a second payload copy while preserving output ownership",
           "[rocks_base_page_output]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
@@ -1364,9 +1366,15 @@ TEST_CASE("Complete Base physical pages avoid a second payload copy while preser
 		}
 		DataChunk subsequent;
 		ScanReadMetrics partial;
-		reader.ReadRange(3, 7, subsequent, &partial);
-		REQUIRE(subsequent.size() == 7);
-		REQUIRE(partial.base_page_cells_copied == 14);
+		reader.ReadRange(3, 133, subsequent, &partial);
+		REQUIRE(subsequent.size() == 133);
+		for (idx_t row = 0; row < subsequent.size(); ++row) {
+			for (idx_t col = 0; col < 2; ++col) {
+				REQUIRE(Value::NotDistinctFrom(subsequent.GetValue(col, row), input.GetValue(col, row + 3)));
+			}
+		}
+		REQUIRE(partial.base_page_cells_copied == 0);
+		REQUIRE(partial.base_page_cells_decoded_direct == 266);
 		REQUIRE(partial.base_page_cells_reused == 0);
 		REQUIRE(retained.GetValue(0, 1).GetValue<int64_t>() == 1);
 		REQUIRE(work.base_page_cells_copied == 0);

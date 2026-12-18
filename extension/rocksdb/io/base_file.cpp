@@ -1104,7 +1104,9 @@ struct BaseSegmentReader::State {
 	}
 	void ReadPage(const Page &page, const LogicalType &type, DataChunk &decoded, BaseReadMetrics &sample,
 	              optional_ptr<ScanReadMetrics> scan_metrics, optional_ptr<AllocatedData> append_buffer = nullptr,
-	              optional_ptr<Vector> target = nullptr, std::span<const ColumnScatterPosition> positions = {}) {
+	              optional_ptr<Vector> target = nullptr, std::span<const ColumnScatterPosition> positions = {},
+	              std::optional<ColumnPageSlice> slice = {}) {
+		Require(!slice || append_buffer, "Base page slice requires private append workspace");
 		Require(!append_buffer || !retained_owner, "Shared decoded Base pages cannot append into caller output");
 		Require(!target || (!retained_owner && !append_buffer), "Selected Base output requires a private target");
 		if (append_buffer && append_buffer->IsSet() &&
@@ -1151,7 +1153,7 @@ struct BaseSegmentReader::State {
 					}
 					scratch = {append_buffer->get(), page.decoded_length};
 				}
-				AppendColumnPageInto(view, allocator, decoded, scratch, options.max_page_bytes);
+				AppendColumnPageInto(view, allocator, decoded, scratch, options.max_page_bytes, slice);
 			} else {
 				DecodeColumnPageInto(view, allocator, decoded, {}, options.max_page_bytes);
 			}
@@ -1247,14 +1249,14 @@ void BaseSegmentReader::ReadRange(idx_t first, idx_t count, DataChunk &output,
 				if (begin >= end) {
 					continue;
 				}
-				if (!s.retained_owner && begin == page.first_row && end - begin == page.row_count) {
-					s.ReadPage(page, types[col], column, metrics, scan_metrics, &append_buffer);
+				if (!s.retained_owner) {
+					const ColumnPageSlice slice {begin - page.first_row, end - begin};
+					s.ReadPage(page, types[col], column, metrics, scan_metrics, &append_buffer, nullptr, {}, slice);
 					if (scan_metrics) {
 						scan_metrics->base_page_cells_decoded_direct += end - begin;
 					}
 					continue;
 				}
-				append_buffer.Reset();
 				DataChunk decoded;
 				s.ReadPage(page, types[col], decoded, metrics, scan_metrics);
 				ScanReadTimer copy_time(scan_metrics, &ScanReadMetrics::base_copy_ns);

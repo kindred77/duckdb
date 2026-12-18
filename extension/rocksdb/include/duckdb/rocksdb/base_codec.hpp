@@ -57,9 +57,16 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
                           std::span<uint8_t> scratch_bytes, idx_t max_page_bytes);
 
-// Appends a complete page into admitted private single-column workspace; failure may modify that workspace.
+struct ColumnPageSlice {
+	idx_t first;
+	idx_t count;
+};
+
+// Validate the whole page and append a nonempty slice or the full page.
+// Failure may modify the admitted private single-column workspace.
 void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
-                          std::span<uint8_t> scratch_bytes, idx_t max_page_bytes);
+                          std::span<uint8_t> scratch_bytes, idx_t max_page_bytes,
+                          std::optional<ColumnPageSlice> slice = {});
 
 // Initialize a fresh merge vector in increasing order. Keep the page alive through re-encoding.
 void InitializeDeltaMergeColumn(const ColumnPageView &page, Allocator &allocator, Vector &target,

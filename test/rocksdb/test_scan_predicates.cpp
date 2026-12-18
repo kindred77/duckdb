@@ -2129,6 +2129,41 @@ TEST_CASE("Partial numeric scatter preserves bit patterns and untouched NULLs", 
 	}
 }
 
+TEST_CASE("Column append validates skipped payloads and slice bounds", "[rocks_base_page_output]") {
+	auto &allocator = Allocator::DefaultAllocator();
+	constexpr idx_t limit = 65536;
+	for (auto type : {LogicalType::BIGINT, LogicalType::DOUBLE, LogicalType::BOOLEAN, LogicalType::VARCHAR}) {
+		Vector input(type, 4);
+		FlatVector::SetSize(input, 4);
+		for (idx_t row = 0; row < 4; ++row) {
+			input.SetValue(row, row == 3 ? Value() : Value::BOOLEAN(true).DefaultCastAs(type));
+		}
+		auto encoded = EncodeColumnPage(input, 0, 4, allocator, limit, false);
+		DataChunk target;
+		target.Initialize(allocator, {type}, 3);
+		auto append = [&](idx_t first, idx_t rows) {
+			AppendColumnPageInto(encoded.View(), allocator, target, {}, limit, ColumnPageSlice {first, rows});
+		};
+		REQUIRE_THROWS(append(0, 0));
+		REQUIRE_THROWS(append(5, 1));
+		REQUIRE_THROWS(append(3, 2));
+		REQUIRE_THROWS(append(0, 4));
+		append(1, 1);
+		REQUIRE(Value::NotDistinctFrom(target.GetValue(0, 0), input.GetValue(0)));
+		if (type == LogicalType::VARCHAR) {
+			// Assign a byte to the skipped NULL while keeping offsets monotone.
+			auto &boundary = encoded.bytes.get()[1 + 3 * sizeof(uint32_t)];
+			--boundary;
+			REQUIRE_THROWS(append(1, 1));
+			boundary = 0;
+			REQUIRE_THROWS(append(1, 1));
+		} else {
+			encoded.bytes.get()[encoded.byte_count - 1] = 1;
+			REQUIRE_THROWS(append(1, 1));
+		}
+	}
+}
+
 TEST_CASE("Indexed numeric scatter checks unselected NULLs and both bounds", "[rocks_page_direct_scatter]") {
 	auto &allocator = Allocator::DefaultAllocator();
 	constexpr idx_t limit = 1024 * 1024;

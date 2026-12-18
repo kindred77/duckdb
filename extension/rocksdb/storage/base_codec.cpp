@@ -226,6 +226,15 @@ struct ScatterRange {
 	bool borrow_strings = false;
 	bool all_valid = false;
 	std::span<const ColumnScatterPosition> selected = {};
+	idx_t append_count = 0;
+	idx_t append_offset = 0;
+
+	idx_t Size() const {
+		return append_count ? append_count : positions.size();
+	}
+	idx_t Target(idx_t index) const {
+		return append_count ? append_offset + index : positions[index];
+	}
 };
 
 template <class FUNC>
@@ -278,8 +287,8 @@ public:
 				write(entry.source, entry.target);
 			}
 		} else {
-			for (idx_t i = 0; i < range.positions.size(); ++i) {
-				write(range.first + i, range.positions[i]);
+			for (idx_t i = 0; i < range.Size(); ++i) {
+				write(range.first + i, range.Target(i));
 			}
 		}
 		return true;
@@ -312,9 +321,9 @@ public:
 			return true;
 		}
 		auto previous = LoadLE(offsets + range.first * 4, 4);
-		for (idx_t i = 0; i < range.positions.size(); ++i) {
+		for (idx_t i = 0; i < range.Size(); ++i) {
 			const auto end = LoadLE(offsets + (range.first + i + 1) * 4, 4);
-			const auto index = range.positions[i];
+			const auto index = range.Target(i);
 			writer[index] = string_t(reinterpret_cast<const char *>(payload + previous), uint32_t(end - previous));
 			validity.SetValid(index);
 			previous = end;
@@ -324,18 +333,18 @@ public:
 	template <class... ARGS>
 	void WriteValue(ARGS... args) {
 		const auto source = next++;
-		if (source < range.first || source - range.first >= range.positions.size()) {
+		if (source < range.first || source - range.first >= range.Size()) {
 			return;
 		}
-		const auto index = range.positions[source - range.first];
+		const auto index = range.Target(source - range.first);
 		// Construct strings only after checking the source range.
 		writer[index] = T(args...);
 		validity.SetValid(index);
 	}
 	void WriteNull() {
 		const auto source = next++;
-		if (source >= range.first && source - range.first < range.positions.size()) {
-			writer.SetInvalid(range.positions[source - range.first]);
+		if (source >= range.first && source - range.first < range.Size()) {
+			writer.SetInvalid(range.Target(source - range.first));
 		}
 	}
 
@@ -550,7 +559,8 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 }
 static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
                                    std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false,
-                                   optional_ptr<Vector> scatter_target = nullptr, ScatterRange range = {}) {
+                                   optional_ptr<Vector> scatter_target = nullptr, ScatterRange range = {},
+                                   std::optional<ColumnPageSlice> slice = {}) {
 	std::optional<ScanReadTimer> decode_time;
 	if (range.delta_metrics) {
 		decode_time.emplace(range.delta_metrics, &ScanReadMetrics::delta_value_decode_ns);
@@ -644,6 +654,10 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		codec.decode(data, validity, page.row_count, page.decoded_length, *scatter_target, 0, nullptr, &range);
 		return;
 	}
+	const auto [first, rows] = slice.value_or(ColumnPageSlice {0, page.row_count});
+	if (first > page.row_count || rows > page.row_count - first || (slice && !rows)) {
+		throw InvalidInputException("Invalid column page append range");
+	}
 	idx_t offset = 0;
 	if (append) {
 		if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
@@ -652,12 +666,12 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		}
 		offset = staging.size();
 		const auto capacity = staging.GetCapacity();
-		if (offset > capacity || page.row_count > capacity - offset) {
+		if (offset > capacity || rows > capacity - offset) {
 			throw InvalidInputException("Column page append exceeds workspace capacity");
 		}
-		staging.data[0].CheckCapacity(offset + page.row_count);
-		ValidityMask all_valid(nullptr, page.row_count);
-		FlatVector::ValidityMutable(staging.data[0]).SliceInPlace(all_valid, offset, 0, page.row_count);
+		staging.data[0].CheckCapacity(offset + rows);
+		ValidityMask all_valid(nullptr, rows);
+		FlatVector::ValidityMutable(staging.data[0]).SliceInPlace(all_valid, offset, 0, rows);
 	} else if (staging.ColumnCount() != 1 || staging.data[0].GetType() != type ||
 	           staging.GetCapacity() < MaxValue<idx_t>(page.row_count, 1)) {
 		staging.Destroy();
@@ -682,18 +696,31 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		if (codec.native_width && valid > page.row_count / 2 &&
 		    page.decoded_length - validity_bytes == page.row_count * codec.native_width) {
 			auto &output = staging.data[0];
-			output.CheckCapacity(offset + page.row_count);
+			output.CheckCapacity(offset + rows);
 			if (valid != page.row_count) {
 				auto &mask = FlatVector::ValidityMutable(output);
-				CheckNumericNulls(data + validity_bytes, validity, page.row_count, codec.native_width,
-				                  [&](idx_t row) { mask.SetInvalid(offset + row); });
+				CheckNumericNulls(data + validity_bytes, validity, page.row_count, codec.native_width, [&](idx_t row) {
+					if (row >= first && row - first < rows) {
+						mask.SetInvalid(offset + row - first);
+					}
+				});
 			}
-			memcpy(FlatVector::GetDataMutable(output) + offset * codec.native_width, data + validity_bytes,
-			       page.row_count * codec.native_width);
-			FlatVector::SetSize(output, offset + page.row_count);
-			staging.CheckCardinality(offset + page.row_count);
+			memcpy(FlatVector::GetDataMutable(output) + offset * codec.native_width,
+			       data + validity_bytes + first * codec.native_width, rows * codec.native_width);
+			FlatVector::SetSize(output, offset + rows);
+			staging.CheckCardinality(offset + rows);
 			return;
 		}
+	}
+	if (rows != page.row_count) {
+		range.first = first;
+		range.append_count = rows;
+		range.append_offset = offset;
+		range.all_valid = valid == page.row_count;
+		FlatVector::SetSize(staging.data[0], offset + rows);
+		codec.decode(data, validity, page.row_count, page.decoded_length, staging.data[0], 0, nullptr, &range);
+		staging.CheckCardinality(offset + rows);
+		return;
 	}
 	optional_ptr<AllocatedData> owned;
 	if (page.compression == 1 && decoded.GetAllocator().get() == staging.data[0].Buffer().GetAllocator().get()) {
@@ -713,8 +740,8 @@ void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, Data
 }
 
 void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
-                          std::span<uint8_t> scratch_bytes, idx_t limit) {
-	DecodeColumnPageBuffer(page, allocator, target, scratch_bytes, limit, true);
+                          std::span<uint8_t> scratch_bytes, idx_t limit, std::optional<ColumnPageSlice> slice) {
+	DecodeColumnPageBuffer(page, allocator, target, scratch_bytes, limit, true, nullptr, {}, slice);
 }
 
 void InitializeDeltaMergeColumn(const ColumnPageView &page, Allocator &allocator, Vector &target,
