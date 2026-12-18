@@ -1,5 +1,13 @@
 # 无 ACK 窗口请求审计
 
+## 等待期间搜索路径命中变化
+
+2026-12-18，cbe1e992ed8，Windows Release。F:/db_test_data/storage_tuning_20261213/runs/ddl121red 固定搜索路径 rocks.alt,rocks.main，只创建 main.t 并持有其队首。启动未限定 INSERT 后创建 alt.t 并持有新队首。释放 main.t 时，原请求在 alt.t 仍被占用期间返回，第二次等待断言失败。
+
+**修复**。Ticket::Wait 报告是否实际等待。对经过搜索路径探测且实际等待的请求，在进入绑定前再次核对库和 schema。命中未变则继续持有原票据，命中改变则先销毁原票据，再按新目标的到达顺序入队。在新队列发生等待后同样复核。目录视图不跨队列等待，未引入第二张同时持有的票据或新的持久状态。不重放 SQL，不替换已建立的事务快照。无等待和直接指定库、schema 的请求不增加二次目录探测。
+
+**定向验证**。runs/ddl122，rocks_write_fifo_ddl、rocks_write_fifo_client、rocks_write_fifo、rocks_write_fifo_sql、rocks_commit_conflict_reason 共 6 项通过，零跳过。旧队首释放后 200 ms 内请求仍未完成，控制连接能独立写入 main.t，随后释放 alt.t 队首，原请求完成。两表 id 合计分别为 8 和 7。用例通过未来对象未完成状态观察等待，无内部调度探针。保留最后一次目录探测与实际绑定之间的并发 DDL 窗口，未证明目录与绑定原子化。
+
 ## 客户端预编译写入与队列超时
 
 2026-12-18，5abebcf492f，Windows Release。ClientContext::PrepareInternal 通过生成的内部名称准备语句。PreparedStatement::CreateStatement 对正常具名句柄逐次产生 ExecuteStatement，pre_bind 在 BindExecute 的重绑判定之前按未绑定语句准入。RocksStatementState 对已准入写入请求重绑。复用客户端句柄并不证明物理计划未重绑。

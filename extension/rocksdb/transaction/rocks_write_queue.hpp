@@ -53,14 +53,17 @@ public:
 			}
 		}
 
+		// Report contention so callers can refresh search-path decisions after waiting.
 		template <class CHECK>
-		void Wait(CHECK check) {
+		bool Wait(CHECK check) {
+			bool waited = false;
 			for (;;) {
 				check();
 				std::unique_lock<std::mutex> guard(queue.lock);
 				if (position == group->second.begin()) {
-					return;
+					return waited;
 				}
+				waited = true;
 				ready.wait_for(guard, std::chrono::milliseconds(25));
 			}
 		}

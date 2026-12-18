@@ -19,22 +19,24 @@ using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
 
+static unique_ptr<QueryResult> RunFifoQuery(Connection &connection, const string &sql) {
+	auto result = connection.Query(sql);
+	result->Complete();
+	INFO(sql);
+	REQUIRE_FALSE(result->HasError());
+	return result;
+}
+
 TEST_CASE("Client prepared writes respect queue deadlines and bind after same-name table replacement",
           "[rocks_write_fifo_client]") {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
 	Connection control(db);
-	auto query = [](Connection &connection, const string &sql) {
-		auto response = connection.Query(sql);
-		response->Complete();
-		INFO(sql);
-		REQUIRE_FALSE(response->HasError());
-		return response;
-	};
-	query(control, "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
-	query(control, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-client")) + " AS rocks (TYPE rocksdb)");
-	query(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	RunFifoQuery(control,
+	             "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	RunFifoQuery(control, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-client")) + " AS rocks (TYPE rocksdb)");
+	RunFifoQuery(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
 	control.BeginTransaction();
 	auto &queue = Catalog::GetCatalog(*control.context, "rocks").Cast<RocksCatalog>().WriteQueue();
 	control.Commit();
@@ -44,7 +46,7 @@ TEST_CASE("Client prepared writes respect queue deadlines and bind after same-na
 	};
 	auto head = hold();
 	auto writer = make_uniq<Connection>(db);
-	query(*writer, "SET max_execution_time=200");
+	RunFifoQuery(*writer, "SET max_execution_time=200");
 	auto prepared = writer->Prepare("INSERT INTO rocks.main.t(id) VALUES (?)");
 	REQUIRE_FALSE(prepared->HasError());
 	auto check_deadline = [&](int64_t key) {
@@ -63,18 +65,20 @@ TEST_CASE("Client prepared writes respect queue deadlines and bind after same-na
 	REQUIRE_FALSE(prepared->Execute(int64_t(2))->HasError());
 	head = hold();
 	check_deadline(3);
-	REQUIRE(query(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
-	query(*writer, "SET max_execution_time=5000");
+	REQUIRE(
+	    RunFifoQuery(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+	    2);
+	RunFifoQuery(*writer, "SET max_execution_time=5000");
 	auto pending = std::async(std::launch::async, [&] { return prepared->Execute(int64_t(4)); });
 	const auto blocked = pending.wait_for(std::chrono::milliseconds(150));
-	query(control, "DROP TABLE rocks.main.t");
-	query(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT)");
+	RunFifoQuery(control, "DROP TABLE rocks.main.t");
+	RunFifoQuery(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT)");
 	head.reset();
 	REQUIRE(blocked == std::future_status::timeout);
 	auto result = pending.get();
 	REQUIRE_FALSE(result->HasError());
 	result.reset();
-	REQUIRE(query(control, "SELECT id FROM rocks.main.t WHERE v IS NULL")
+	REQUIRE(RunFifoQuery(control, "SELECT id FROM rocks.main.t WHERE v IS NULL")
 	            ->Collection()
 	            .GetValue(0, 0)
 	            .GetValue<int64_t>() == 4);
@@ -82,8 +86,47 @@ TEST_CASE("Client prepared writes respect queue deadlines and bind after same-na
 	auto closed = prepared->Execute(int64_t(5));
 	REQUIRE(closed->HasError());
 	REQUIRE(closed->GetError().find("connection was closed") != string::npos);
-	query(control, "INSERT INTO rocks.main.t(id) VALUES (6)");
-	REQUIRE(query(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 10);
+	RunFifoQuery(control, "INSERT INTO rocks.main.t(id) VALUES (6)");
+	REQUIRE(
+	    RunFifoQuery(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+	    10);
+}
+
+TEST_CASE("Queued writes follow a newly visible earlier schema before binding", "[rocks_write_fifo_ddl]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection control(db), writer(db);
+	RunFifoQuery(control,
+	             "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	RunFifoQuery(control, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-ddl")) + " AS rocks (TYPE rocksdb)");
+	RunFifoQuery(control, "CREATE SCHEMA rocks.alt");
+	RunFifoQuery(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	RunFifoQuery(writer, "SET search_path='rocks.alt,rocks.main'");
+	RunFifoQuery(writer, "SET max_execution_time=5000");
+	control.BeginTransaction();
+	auto &queue = Catalog::GetCatalog(*control.context, "rocks").Cast<RocksCatalog>().WriteQueue();
+	control.Commit();
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto main_head = make_uniq<RocksWriteQueue::Ticket>(queue, manager, "main", "t");
+	auto pending = std::async(std::launch::async, [&] { return writer.Query("INSERT INTO t VALUES (7)"); });
+	const auto before = pending.wait_for(std::chrono::milliseconds(150));
+	RunFifoQuery(control, "CREATE TABLE rocks.alt.t(id BIGINT PRIMARY KEY)");
+	auto alt_head = make_uniq<RocksWriteQueue::Ticket>(queue, manager, "alt", "t");
+	main_head.reset();
+	const auto after = pending.wait_for(std::chrono::milliseconds(200));
+	RunFifoQuery(control, "SET max_execution_time=2000");
+	RunFifoQuery(control, "INSERT INTO rocks.main.t VALUES (8)");
+	alt_head.reset();
+	auto result = pending.get();
+	REQUIRE(before == std::future_status::timeout);
+	REQUIRE(after == std::future_status::timeout);
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(
+	    RunFifoQuery(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+	    8);
+	REQUIRE(RunFifoQuery(control, "SELECT sum(id) FROM rocks.alt.t")->Collection().GetValue(0, 0).GetValue<int64_t>() ==
+	        7);
 }
 
 TEST_CASE("Short write tickets preserve table order across cancellation and release", "[rocks_write_fifo]") {

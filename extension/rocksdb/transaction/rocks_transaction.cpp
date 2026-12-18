@@ -225,6 +225,7 @@ namespace {
 struct WriteQueueTarget {
 	optional_ptr<Catalog> catalog;
 	Identifier schema;
+	bool searched = false;
 };
 
 WriteQueueTarget FindWriteQueueTarget(ClientContext &context, const QualifiedName &name) {
@@ -297,14 +298,14 @@ WriteQueueTarget FindWriteQueueTarget(ClientContext &context, const QualifiedNam
 		}
 		const auto id = view->CatalogName(0, entry.GetSchema());
 		if (id && view->CatalogName(*id, name.Name())) {
-			return {catalog, entry.GetSchema()};
+			return {catalog, entry.GetSchema(), true};
 		}
 	}
 	// Unqualified names can still fall back to the default database's main schema.
 	if (qualified) {
-		return {candidate, path.GetDefaultSchema(candidate->GetName())};
+		return {candidate, path.GetDefaultSchema(candidate->GetName()), true};
 	}
-	return {candidate, schema.empty() ? Identifier::DefaultSchema() : schema};
+	return {candidate, schema.empty() ? Identifier::DefaultSchema() : schema, true};
 }
 
 void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool queue = false) {
@@ -316,13 +317,23 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 	const auto resolve = queue && context.transaction.IsAutoCommit() && name.Path().size() == 2;
 	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
 		auto target = FindWriteQueueTarget(context, name);
-		candidate = target.catalog;
-		if (candidate && candidate->GetCatalogType() == "rocksdb" &&
-		    !context.ActiveTransaction().TryGetTransaction(candidate->GetAttached())) {
+		while (target.catalog && target.catalog->GetCatalogType() == "rocksdb" &&
+		       !context.ActiveTransaction().TryGetTransaction(target.catalog->GetAttached())) {
+			candidate = target.catalog;
 			ticket = make_uniq<RocksWriteAdmission>(candidate->Cast<RocksCatalog>(),
 			                                        BufferManager::GetBufferManager(*context.db), target.schema,
 			                                        name.Name());
-			ticket->ticket.Wait([&] { context.InterruptCheck(); });
+			const bool waited = ticket->ticket.Wait([&] { context.InterruptCheck(); });
+			if (!waited || !target.searched) {
+				break;
+			}
+			auto current = FindWriteQueueTarget(context, name);
+			if (current.catalog.get() == candidate.get() && current.schema == target.schema) {
+				break;
+			}
+			// DDL changed the target. Never hold one queue while joining another.
+			ticket.reset();
+			target = std::move(current);
 		}
 	}
 	QualifiedName resolved;
