@@ -606,7 +606,10 @@ struct NativeScalarWalk {
 				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 					if (auto input = GetStringScanInput(expression)) {
-						result.string_scan_inputs.push_back(input->Binding());
+						const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
+						result.string_scan_inputs.push_back(
+						    {input->Binding(),
+						     properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY)});
 					}
 				}
 				break;

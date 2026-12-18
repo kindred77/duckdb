@@ -2637,11 +2637,12 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 
 TEST_CASE("CBO fixed common expression candidates price and execute the same input",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4);
-	const idx_t input_rows = profile == 4 ? 4097 : GENERATE(1, 4097);
-	const idx_t depth = profile == 4 ? 3 : 1;
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	const bool nested_string = profile >= 5;
+	const idx_t input_rows = profile >= 4 ? 4097 : GENERATE(1, 4097);
+	const idx_t depth = profile == 4 ? 3 : nested_string ? 2 : 1;
 	const bool strings = profile != 0 && profile != 4;
-	const bool uppercase = profile == 3;
+	const bool uppercase = profile == 3 || profile == 6;
 	const idx_t repeats = strings && profile >= 2 ? 64 : 0;
 	const auto length = repeats * 4 + 4;
 	CAPTURE(profile, input_rows, length);
@@ -2651,9 +2652,12 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	                          to_string(repeats) + ") || lpad(i::VARCHAR,4,'0') AS s FROM range(" +
 	                          to_string(input_rows) + ") r(i)"));
 	con.BeginTransaction();
-	const string expression = profile == 4 ? "sign(sign(sign(a)))"
-	                          : !strings   ? "sign(a)"
-	                                       : (uppercase ? "upper(s)" : "lower(s)");
+	string expression = profile == 4 ? "sign(sign(sign(a)))"
+	                    : !strings   ? "sign(a)"
+	                                 : (uppercase ? "upper(s)" : "lower(s)");
+	if (nested_string) {
+		expression = "length(" + expression + ")";
+	}
 	Parser parser(*con.context);
 	parser.ParseQuery("SELECT " + expression + " AS x," + expression + " AS y,a FROM cse_cost");
 	Planner planner(*con.context);
@@ -2773,18 +2777,32 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			}
 			ExpressionExecutor evaluator(*con.context, expressions);
 			DataChunk input, output;
-			input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
-			input.data[0].Append(Value::BIGINT(-1));
-			input.data[0].Append(Value::BIGINT(1));
-			input.CheckCardinality(2);
-			output.Initialize(Allocator::DefaultAllocator(), vector<LogicalType>(roots, LogicalType::TINYINT));
+			if (nested_string) {
+				input.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR});
+				for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+					input.data[0].Append(Value(string(length, uppercase ? 'a' : 'A')));
+				}
+				input.CheckCardinality(STANDARD_VECTOR_SIZE);
+			} else {
+				input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
+				input.data[0].Append(Value::BIGINT(-1));
+				input.data[0].Append(Value::BIGINT(1));
+				input.CheckCardinality(2);
+			}
+			output.Initialize(Allocator::DefaultAllocator(),
+			                  vector<LogicalType>(roots, nested_string ? LogicalType::BIGINT : LogicalType::TINYINT));
 			evaluator.Execute(input, output);
 			reference_set_t<const VectorBuffer> buffers;
 			idx_t bytes = 0;
 			for (idx_t i = 0; i < roots; i++) {
 				optional_ptr<const ExpressionState> node = evaluator.GetStates().at(i)->root_state.get();
 				optional_ptr<const Vector> value = output.data[i];
-				for (idx_t j = 0; j < depth; j++) {
+				// Only the case conversion carries materialization metadata under length().
+				if (nested_string) {
+					value = node->intermediate_chunk.data.at(0);
+					node = node->child_states.at(0).get();
+				}
+				for (idx_t j = nested_string ? 1 : 0; j < depth; j++) {
 					REQUIRE(value->GetBufferRef());
 					REQUIRE(buffers.insert(*value->GetBufferRef()).second);
 					bytes += value->GetAllocationSize();
@@ -2793,7 +2811,12 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 				}
 				CHECK(value->GetBufferRef() == input.data[0].GetBufferRef());
 			}
-			REQUIRE(bytes == roots * depth * STANDARD_VECTOR_SIZE);
+			if (nested_string) {
+				REQUIRE(bytes > roots * sizeof(string_t) * STANDARD_VECTOR_SIZE);
+				CHECK_FALSE(candidate->input.projection_memory_bytes);
+			} else {
+				REQUIRE(bytes == roots * depth * STANDARD_VECTOR_SIZE);
+			}
 			REQUIRE(cost->input.projection_memory_bytes);
 			CHECK(*cost->input.projection_memory_bytes == double(bytes));
 		}
@@ -2834,9 +2857,11 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			independent_bytes = state.peak_output_buffer_bytes;
 		} else {
 			CHECK(state.peak_output_buffers == 1);
-			const LogicalType type = strings ? LogicalType::VARCHAR : LogicalType::TINYINT;
+			const LogicalType type = nested_string ? LogicalType::BIGINT
+			                         : strings     ? LogicalType::VARCHAR
+			                                       : LogicalType::TINYINT;
 			const auto vector_bytes = GetTypeIdSize(type.InternalType()) * STANDARD_VECTOR_SIZE;
-			if (strings && length > string_t::INLINE_LENGTH) {
+			if (strings && !nested_string && length > string_t::INLINE_LENGTH) {
 				CHECK(state.peak_output_buffer_bytes > vector_bytes);
 			} else {
 				CHECK(state.peak_output_buffer_bytes == vector_bytes);
@@ -2856,8 +2881,9 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 		}
 		for (idx_t i = 0; i < rows.size(); i++) {
 			auto suffix = to_string(i);
-			const auto expected =
-			    strings ? Value(prefix + string(4 - suffix.size(), '0') + suffix) : Value::TINYINT(i > 0);
+			const auto expected = nested_string ? Value::BIGINT(NumericCast<int64_t>(length))
+			                      : strings     ? Value(prefix + string(4 - suffix.size(), '0') + suffix)
+			                                    : Value::TINYINT(i > 0);
 			REQUIRE(rows[i].size() == 3);
 			REQUIRE(rows[i][0] == expected);
 			REQUIRE(rows[i][1] == expected);

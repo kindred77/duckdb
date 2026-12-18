@@ -1526,7 +1526,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<idx_t> scans;
 		vector<idx_t> materializations;
 
-		void AddExpression(const Expression &expression, const column_binding_map_t<idx_t> &input_slots) {
+		void AddExpression(const Expression &expression) {
 			column_references_only =
 			    column_references_only && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 			if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
@@ -1538,11 +1538,6 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			if (properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
 				integer_finalize = integer_finalize || properties.GetBooleanProperty(INTEGER_FINALIZE_PROPERTY);
-			}
-			if (!scans.empty() && properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY)) {
-				if (auto input = GetStringScanInput(expression)) {
-					materializations.push_back(input_slots.at(input->Binding()));
-				}
 			}
 		}
 	};
@@ -2070,7 +2065,8 @@ struct NativePhysicalCandidateProvider::State {
 				input_slots.emplace(input_bindings[slot], slot);
 			}
 			vector<idx_t> string_scan_slots;
-			for (const auto &binding : scalar.string_scan_inputs) {
+			for (const auto &scan : scalar.string_scan_inputs) {
+				const auto &binding = scan.binding;
 				work.Step();
 				auto shared = reused.string_scans.find(binding);
 				if (shared != reused.string_scans.end() && shared->second) {
@@ -4786,9 +4782,13 @@ struct NativePhysicalCandidateProvider::State {
 			layout.input_to_output.resize(layout.requests[source_child].columns.size());
 			if (is_projection) {
 				while (layout.projection.scans.size() < scalar.string_scan_inputs.size()) {
-					auto &binding = scalar.string_scan_inputs[layout.projection.scans.size()];
+					const auto &scan = scalar.string_scan_inputs[layout.projection.scans.size()];
 					work.Step();
-					layout.projection.scans.push_back(input_slots.at(binding));
+					const auto slot = input_slots.at(scan.binding);
+					layout.projection.scans.push_back(slot);
+					if (scan.materializes) {
+						layout.projection.materializations.push_back(slot);
+					}
 				}
 			}
 			for (auto &i = layout.output; i < outputs.size(); i++) {
@@ -4800,7 +4800,7 @@ struct NativePhysicalCandidateProvider::State {
 				if (is_projection) {
 					const auto &item = *op.expressions[i];
 					raw = InputSlot(input_slots, item, work);
-					layout.projection.AddExpression(item, input_slots);
+					layout.projection.AddExpression(item);
 				} else {
 					auto input = input_slots.find(outputs[i]);
 					if (input != input_slots.end()) {

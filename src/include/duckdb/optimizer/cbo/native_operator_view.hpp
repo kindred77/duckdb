@@ -28,6 +28,11 @@ struct NativeChildStatisticsColumns {
 };
 
 struct NativeScalarProperties {
+	struct StringScanInput {
+		ColumnBinding binding;
+		bool materializes;
+	};
+
 	idx_t node_count = 0;
 	idx_t batch_projection_nodes = 0;
 	//! Bytes per row of owned fixed-width result and intermediate vectors in this projection.
@@ -35,7 +40,7 @@ struct NativeScalarProperties {
 	bool supported_bindings = true;
 	bool can_push_order = true;
 	//! Input columns consumed by byte-dependent functions, once per evaluation occurrence.
-	vector<ColumnBinding> string_scan_inputs;
+	vector<StringScanInput> string_scan_inputs;
 
 	static bool IsBatchProjection(const Expression &expression);
 	static NativeScalarProperties Derive(const LogicalOperator &op, const std::function<void()> &checkpoint,
