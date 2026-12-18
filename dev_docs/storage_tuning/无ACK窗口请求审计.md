@@ -1,5 +1,15 @@
 # 无 ACK 窗口请求审计
 
+## 临时表遮蔽与两段名快照顺序
+
+2026-12-18，91ae2fc72f7，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/shadow111red 持有 rocks.main.t 队首，USE rocks 后创建同名临时表，INSERT INTO t VALUES (9) 三秒仍未完成。原入口按默认持久库先排队，未考虑 DuckDB 搜索路径首项 temp.main。
+
+shadow111green 仅补临时表探测后，未限定表名 INSERT、DELETE 和 main.t UPDATE 通过，显式 rocks.t 却绕过队列。两段名歧义检查会在当前默认库查询 schema，RocksCatalog::LookupSchema 取得事务读视图，后续已有事务判断跳过排队。原先在 USE 之前测试 rocks.t 未覆盖该路径。
+
+**修复**。自动提交直接写入先按两段名首项查找已挂载的候选库。仅对未指定库且允许匹配 main 的目标探测 temp.main，临时目标无需持有持久表票据。候选持久表排队后继续执行 Binder::BindSchemaOrCatalog 和原查表逻辑。歧义仍由 Binder 裁决，可能在等待后才报错。显式事务、已有快照和跨域额度行为保持。shadow112 的 rocks_write_fifo_sql、rocks_write_fifo、rocks_commit_conflict_reason 共 4 项通过，零跳过。覆盖临时表数据、两段与三段持久表等待、中断、删除临时表后重新排队、同名 schema 歧义失败和后续写入。多 schema 搜索路径回退和并发 DDL 仍开放。
+
+**开销观察**。evidence/pk_dense_check_20261217a/bench112.py 使用 pk_cost_pass_20261217a 下 shadow112 DLL，A 加载 shadow111red 旧扩展，B 加载 shadow112。每轮独立库 USE rocks，未限定表名，单连接 240 次自动提交单行 INSERT，检查行数与主键和。去掉前 40 次后中位 / p95 毫秒依次为 A0 9.92 / 18.24、B1 9.92 / 13.67、B2 10.91 / 52.91、A3 9.93 / 16.40。两轮 400 次计时合计 4.819 → 5.341 秒，包含同步提交。保留 B2 反向变化，未隔离查表开销。此项按错误等待及绕过队列修复验收，不能认定短写性能改善。
+
 ## 重写主键字节与命名空间校验
 
 2026-12-18，c970c8320a7，Windows Release。F:/db_test_data/storage_tuning_20261213/evidence 下 pk_dense_check_20261217a/prefix109.py 复算 auto98a 和 auto99a 的 BuildPreparedBatch 主键循环前后原生序列化长度。各 8 次，分别为 4175072 条 / 208753600 字节、4176864 条 / 208843200 字节，逐批均为每条 50 字节。

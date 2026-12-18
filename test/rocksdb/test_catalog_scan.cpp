@@ -5569,11 +5569,26 @@ TEST_CASE("Same-table automatic writes wait before binding and can be interrupte
 	writer.Rollback();
 	check_wait("UPDATE t SET id=5 WHERE id=3");
 	check_wait("DELETE FROM t WHERE id=3");
+	Execute(writer, "CREATE TEMP TABLE t(id BIGINT)");
+	check_wait("INSERT INTO t VALUES (9)", false);
+	check_wait("UPDATE main.t SET id=10 WHERE id=9", false);
+	REQUIRE(RunQuery(writer, "SELECT id FROM temp.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 10);
+	check_wait("DELETE FROM t WHERE id=10", false);
+	REQUIRE(RunQuery(writer, "SELECT count(*) FROM temp.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	check_wait("INSERT INTO rocks.t VALUES (11)");
+	check_wait("INSERT INTO rocks.main.t VALUES (11)");
+	Execute(writer, "DROP TABLE temp.main.t");
+	check_wait("INSERT INTO t VALUES (12)");
 	head.reset();
 	Execute(writer, "INSERT INTO t VALUES (4)");
 	REQUIRE(writer.Query("INSERT INTO t VALUES (4)")->HasError());
 	Execute(writer, "INSERT INTO t VALUES (5)");
 	REQUIRE(RunQuery(writer, "SELECT count(*) FROM t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+	Execute(writer, "CREATE SCHEMA rocks.rocks");
+	auto ambiguous = writer.Query("INSERT INTO rocks.t VALUES (13)");
+	REQUIRE(ambiguous->HasError());
+	REQUIRE(ambiguous->GetErrorObject().Type() == ExceptionType::BINDER);
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (13)");
 }
 
 TEST_CASE("SQL reports the original maintenance fence and rejected appends remain unpublished",

@@ -228,26 +228,41 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 	}
 	unique_ptr<RocksWriteAdmission> ticket;
 	optional_ptr<Catalog> candidate;
-	QualifiedName resolved;
 	const auto resolve = queue && context.transaction.IsAutoCommit() && name.Path().size() == 2;
+	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
+		// Checking a two-part name for schema ambiguity can already open the target snapshot.
+		if (resolve) {
+			candidate = Catalog::GetCatalogEntry(context, name.Schema());
+		}
+		const bool catalog_qualified = candidate || !name.Catalog().empty();
+		if (!candidate) {
+			candidate = Catalog::GetCatalogEntry(context, name.Catalog());
+		}
+		if (candidate && candidate->GetCatalogType() == "rocksdb" &&
+		    !context.ActiveTransaction().TryGetTransaction(candidate->GetAttached())) {
+			// DuckDB searches temp.main first. Resolve only that scope before taking a persistent write ticket.
+			if (!catalog_qualified && (name.Schema().empty() || name.Schema() == Identifier::DefaultSchema())) {
+				QualifiedName temporary(Identifier::TempCatalog(), Identifier::DefaultSchema(), name.Name());
+				if (Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, temporary),
+				                      OnEntryNotFound::RETURN_NULL)) {
+					return;
+				}
+			}
+			const auto schema =
+			    (resolve && catalog_qualified) || name.Schema().empty()
+			        ? ClientData::Get(context).catalog_search_path->GetDefaultSchema(candidate->GetName())
+			        : name.Schema();
+			ticket = make_uniq<RocksWriteAdmission>(candidate->Cast<RocksCatalog>(),
+			                                        BufferManager::GetBufferManager(*context.db), schema, name.Name());
+			ticket->ticket.Wait([&] { context.InterruptCheck(); });
+		}
+	}
+	QualifiedName resolved;
 	if (resolve) {
 		resolved = name;
 		Binder::BindSchemaOrCatalog(context, resolved);
 	}
 	const auto &target = resolve ? resolved : name;
-	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
-		candidate = Catalog::GetCatalogEntry(context, target.Catalog());
-		if (candidate && candidate->GetCatalogType() == "rocksdb" &&
-		    !context.ActiveTransaction().TryGetTransaction(candidate->GetAttached())) {
-			const auto schema =
-			    target.Schema().empty()
-			        ? ClientData::Get(context).catalog_search_path->GetDefaultSchema(candidate->GetName())
-			        : target.Schema();
-			ticket = make_uniq<RocksWriteAdmission>(
-			    candidate->Cast<RocksCatalog>(), BufferManager::GetBufferManager(*context.db), schema, target.Name());
-			ticket->ticket.Wait([&] { context.InterruptCheck(); });
-		}
-	}
 	auto entry =
 	    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, target), OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->ParentCatalog().GetCatalogType() != "rocksdb") {
