@@ -20,7 +20,7 @@ struct CompressionGeneration {
 	NativeRuleFragment::CopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
 	statistics_map_t statistics_map;
-	optional<NativeStatisticsView> view;
+	optional<NativeStatisticsColumns> view;
 	vector<ColumnBinding> bindings;
 	idx_t input = 0;
 	idx_t column = 0;
@@ -38,9 +38,9 @@ struct CompressionGeneration {
 		for (; input < binding.children.size(); input++) {
 			auto &child = *plan.children[input];
 			if (!view) {
-				view = statistics.GetGroupStatistics(binding.children[input].group);
+				view.emplace(statistics.GetGroupColumns(binding.children[input].group));
 				bindings = child.GetColumnBindings();
-				if (bindings.size() != view->columns.size()) {
+				if (bindings.size() != view->GetColumnCount()) {
 					throw InternalException("Native compression input statistics changed their group layout");
 				}
 			}
@@ -48,7 +48,7 @@ struct CompressionGeneration {
 				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
-				auto &metadata = view->columns[column];
+				const auto &metadata = view->GetColumn(column);
 				if (!metadata.type.EqualsIncludingCollation(child.types[column])) {
 					throw InternalException("Native compression input statistics changed their group type");
 				}
@@ -56,7 +56,7 @@ struct CompressionGeneration {
 					statistics_map[bindings[column]] = metadata.statistics->ToUnique();
 				}
 			}
-			child.SetEstimatedCardinality(view->GetEstimatedRows());
+			child.SetEstimatedCardinality(view->estimated_rows);
 			view = nullopt;
 			column = 0;
 		}

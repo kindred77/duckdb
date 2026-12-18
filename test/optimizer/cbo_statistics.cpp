@@ -304,12 +304,19 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	const auto after = budget.GetMandatoryWorkCount();
 	CHECK(middle - before >= 2 * full.columns.size());
 	CHECK(after - middle < full.columns.size());
+	auto columns = provider.GetGroupColumns(root);
+	CHECK(budget.GetMandatoryWorkCount() - after < full.columns.size());
+	CHECK(columns.GetColumnCount() == full.columns.size());
+	CHECK(columns.estimated_rows == full.GetEstimatedRows());
+	CHECK(columns.rows.IsValid() == known);
+	CHECK(columns.GetColumn(63).type == full.columns[63].type);
+	const auto snapshot_start = budget.GetMandatoryWorkCount();
 	auto direct = provider.CreateSnapshot(root, full, budget);
 	const auto frozen = budget.GetMandatoryWorkCount();
 	auto group = provider.GetGroupStatisticsSnapshot(root);
 	const auto group_work = budget.GetMandatoryWorkCount() - frozen;
 	// Remapping the cached view should cost less than freezing both column arrays a second time.
-	CHECK(group_work < frozen - after + 2 * full.columns.size());
+	CHECK(group_work < frozen - snapshot_start + 2 * full.columns.size());
 	CHECK(*group == *direct);
 	CHECK(provider.GetGroupStatisticsSnapshot(root) == group);
 	for (auto &estimate : {cold, warm}) {
@@ -1360,11 +1367,22 @@ TEST_CASE("CBO statistics invalidate on Memo changes and respect stable group sl
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider provider(*con.context, memo, budget, 7);
 	auto before = provider.GetVersion();
+	auto initial = provider.GetGroupColumns(root);
+	auto second = provider.GetGroupColumns(root);
+	REQUIRE(initial.GetColumn(0).statistics);
+	CHECK(initial.GetColumn(0).statistics == second.GetColumn(0).statistics);
+	auto detached = initial.GetColumn(0).statistics->ToUnique();
+	detached->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+	CHECK_FALSE(second.GetColumn(0).statistics->CanHaveNull());
 	auto original = provider.GetGroupStatistics(root);
 	REQUIRE(original.rows.GetIndex() == 1);
 	REQUIRE(original.columns[0].distinct_count.GetIndex() == 1);
 	auto other = memo.InsertLogicalPlan(StatisticsConstants(2, true));
 	memo.MergeGroups(root, other, {1, 0});
+	auto mapped = provider.GetGroupColumns(other);
+	CHECK(NumericStats::Min(*mapped.GetColumn(0).statistics) == Value::INTEGER(9));
+	CHECK(NumericStats::Min(*mapped.GetColumn(1).statistics) == Value::INTEGER(7));
+	CHECK(NumericStats::Min(*initial.GetColumn(0).statistics) == Value::INTEGER(7));
 	auto aliased = provider.GetGroupStatistics(other);
 	REQUIRE(aliased.relation.columns[0].binding == ColumnBinding(TableIndex(2), ProjectionIndex(0)));
 	REQUIRE(aliased.relation.columns[1].binding == ColumnBinding(TableIndex(2), ProjectionIndex(1)));

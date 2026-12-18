@@ -993,7 +993,7 @@ A5 Task 8.2。原先每个输出都从头调用 RelationStats::FindColumn，1024
 ## 分区与压缩规则的统计读取
 
 压缩计划和分区范围计算只取所属组的行数，复用 GetExpressionEstimate 读取组代表表达式。
-列置换不改变行数。压缩输入仍需要逐列填充可变的 statistics_map，保留完整统计读取。
+列置换不改变行数。压缩输入仍需要逐列填充可变的 statistics_map，后续改用下节的只读列接口。
 
 HasConstantOrderPrefix 在查询和版本检查后，用 FindCurrentStatistics 读取代表表达式的列。
 缓存未命中仍经 DeriveExpression 完整推导。通过 GetSlotMapping 将排序输入槽映射到代表布局，
@@ -1004,3 +1004,21 @@ HasConstantOrderPrefix 在查询和版本检查后，用 FindCurrentStatistics �
 热读首键修复前两例均为 195 个必需工作单位，修复后均低于 64。交换前两列并归并到新代表组后，
 首键和双键结论保持一致。事务结束后仍拒绝读取。70 项定向、692 项相邻回归通过，零跳过。
 72 条规划记录与 nested_case_conversion.tsv 逐字节一致，本次未测量客户端耗时。
+
+## 共享只读统计列与压缩恢复
+
+原物理候选内部的 FunctionInputColumns 只接受完整快照。将其提取为 NativeStatisticsColumns，
+供压缩输入、排序前缀和物理候选共用。GetGroupColumns 先检查查询及统计依赖，缺失时推导代表表达式。
+通过 shared_ptr 的别名构造保留缓存条目或快照的所有权，仅暴露不可变列和行数，
+按 MemoSlotMapping 从调用组的原始槽读取。视图在暂停期间也会保留所属条目的依赖，
+不能将旧视图当作修订后的新证明。恢复仍由规则的版本和作用域检查控制。
+
+压缩按原有 GENERATE 预算逐列调用 ToUnique，统计副本供后续修改使用。去掉此前完整组视图的
+原生列深拷贝、关系域复制及重排。物理候选读取代表输入列也复用此入口。
+已选孩子仍用其快照、映射和未知行数标记，种子需要完整快照的路径不变。
+
+[cbo_expression_estimate] 覆盖 64 列、已知与未知行数、整数与字符串，热取列视图的必需工作量低于列数。
+[cbo_statistics] 核对缓存指针复用、修改副本的 NULL 边界、归并后换位及旧视图的有效期。
+[cbo_compression_resume] 比较分段与直接生成的排序、分组集及双输入连接候选。
+Linux reldebug 串行重建核对 18 个对象对公共头的依赖与时间戳，74 项定向和 692 项相邻回归通过，
+零跳过。72 条规划记录与 nested_case_conversion.tsv 一致，未测峰值内存或客户端耗时。

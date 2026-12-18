@@ -912,6 +912,44 @@ GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer
 	return found->second.group;
 }
 
+NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &representative)
+    : estimated_rows(representative->estimated_rows),
+      rows(representative->rows.IsValid() ? optional_idx(estimated_rows) : optional_idx()),
+      columns(representative, &representative->GetColumns()) {
+}
+
+NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &selected,
+                                                 MemoSlotMapping mapping_p, bool unknown_rows)
+    : NativeStatisticsColumns(
+          shared_ptr<const vector<NativeColumnStatistics>>(selected, &selected->GetColumns()), std::move(mapping_p),
+          !unknown_rows && selected->rows.IsValid() ? selected->GetCardinalityForPlan() : selected->estimated_rows,
+          unknown_rows || !selected->rows.IsValid()) {
+}
+
+NativeStatisticsColumns::NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>> columns_p,
+                                                 MemoSlotMapping mapping_p, idx_t estimated_rows_p, bool unknown_rows)
+    : estimated_rows(estimated_rows_p), rows(unknown_rows ? optional_idx() : optional_idx(estimated_rows)),
+      columns(std::move(columns_p)), mapping(std::move(mapping_p)) {
+	if (mapping->GetColumnCount() != columns->size()) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
+}
+
+NativeStatisticsColumns NativeStatisticsProvider::GetGroupColumns(GroupId group) {
+	CheckCurrent();
+	const auto expression = memo.GetRepresentativeExpressionId(group);
+	if (!FindCurrentStatistics(expression, 0)) {
+		DeriveExpression(expression, 0);
+	}
+	auto &entry = cache.at(expression.index);
+	const auto &view = *entry->statistics;
+	auto mapping =
+	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+	// Keep the frozen columns alive across a suspended rule without exposing mutable relation statistics.
+	return NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>>(entry, &view.columns),
+	                               std::move(mapping), view.GetEstimatedRows(), !view.rows.IsValid());
+}
+
 NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group) {
 	CheckCurrent();
 	return DeriveGroup(group, 0);
@@ -1400,17 +1438,8 @@ bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo,
 		return false;
 	}
 	const auto &bindings = snapshot.GetChildOutputBindings()[0];
-	const auto child = memo.GetChildGroups(expression)[0];
-	const auto representative = memo.GetRepresentativeExpressionId(child);
-	auto input = FindCurrentStatistics(representative, 0);
-	optional<NativeStatisticsView> derived;
-	if (!input) {
-		derived = DeriveExpression(representative, 0);
-		input = *derived;
-	}
-	auto mapping =
-	    memo.GetSlotMapping(child, memo.GetExpressionGroup(representative), [&]() { budget.RecordMandatoryWork(); });
-	if (mapping.GetColumnCount() != bindings.size() || input->columns.size() != bindings.size()) {
+	auto input = GetGroupColumns(memo.GetChildGroups(expression)[0]);
+	if (input.GetColumnCount() != bindings.size()) {
 		throw InvalidInputException("CBO plan statistics have an invalid output layout");
 	}
 	for (idx_t i = 0; i < count; i++) {
@@ -1424,7 +1453,7 @@ bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo,
 		if (found == bindings.end()) {
 			return false;
 		}
-		const auto &column = input->columns[mapping.GetTarget(idx_t(found - bindings.begin()))];
+		const auto &column = input.GetColumn(idx_t(found - bindings.begin()));
 		if (!column.type.EqualsIncludingCollation(key.GetReturnType()) || !column.statistics ||
 		    column.statistics->CanHaveNull()) {
 			return false;

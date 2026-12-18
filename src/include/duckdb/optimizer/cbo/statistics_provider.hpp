@@ -104,6 +104,32 @@ public:
 	idx_t GetCardinalityForPlan() const;
 };
 
+//! Read-only query-local columns in the input group's original slot order.
+class NativeStatisticsColumns {
+public:
+	explicit NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &representative);
+	NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &selected, MemoSlotMapping mapping,
+	                        bool unknown_rows);
+
+	idx_t GetColumnCount() const {
+		return columns->size();
+	}
+	const NativeColumnStatistics &GetColumn(idx_t slot) const {
+		return columns->at(mapping ? mapping->GetTarget(slot) : slot);
+	}
+
+	const idx_t estimated_rows;
+	const optional_idx rows;
+
+private:
+	friend class NativeStatisticsProvider;
+	NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>> columns, MemoSlotMapping mapping,
+	                        idx_t estimated_rows, bool unknown_rows);
+
+	shared_ptr<const vector<NativeColumnStatistics>> columns;
+	optional<MemoSlotMapping> mapping;
+};
+
 struct NativeStatisticsScope {
 	//! Visible column domains; local rows still come from the selected children.
 	shared_ptr<const NativeStatisticsSnapshot> statistics;
@@ -156,6 +182,7 @@ public:
 	                                                          SearchBudget &snapshot_budget);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
 	NativeStatisticsView GetGroupStatistics(GroupId group);
+	NativeStatisticsColumns GetGroupColumns(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetPlanStatisticsSnapshot(
 	    GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,

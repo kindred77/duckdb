@@ -1423,35 +1423,6 @@ struct NativePhysicalCandidateProvider::State {
 		return EstimateRelation(statistics.GetExpressionEstimate(memo.GetRepresentativeExpressionId(group)));
 	}
 
-	class FunctionInputColumns {
-	public:
-		explicit FunctionInputColumns(shared_ptr<const NativeStatisticsSnapshot> representative)
-		    : rows(representative->rows.IsValid() ? optional_idx(representative->estimated_rows) : optional_idx()),
-		      snapshot(std::move(representative)) {
-		}
-
-		FunctionInputColumns(shared_ptr<const NativeStatisticsSnapshot> selected, MemoSlotMapping mapping_p,
-		                     bool unknown_rows)
-		    : rows(!unknown_rows && selected->rows.IsValid() ? optional_idx(selected->GetCardinalityForPlan())
-		                                                     : optional_idx()),
-		      snapshot(std::move(selected)), mapping(std::move(mapping_p)) {
-		}
-
-		idx_t GetColumnCount() const {
-			return snapshot->GetColumns().size();
-		}
-
-		const NativeColumnStatistics &GetColumn(idx_t slot) const {
-			return snapshot->GetColumns()[mapping ? mapping->GetTarget(slot) : slot];
-		}
-
-		const optional_idx rows;
-
-	private:
-		shared_ptr<const NativeStatisticsSnapshot> snapshot;
-		optional<MemoSlotMapping> mapping;
-	};
-
 	const NativeStatisticsSnapshot &SelectedFunctionInput(GroupId child, const CostContext &selected) {
 		if (!selected.statistics || !selected.baseline_statistics ||
 		    !(selected.statistics->version == statistics.GetVersion()) ||
@@ -1461,12 +1432,12 @@ struct NativePhysicalCandidateProvider::State {
 		return *selected.statistics;
 	}
 
-	FunctionInputColumns GetFunctionInputColumns(GroupExpressionId expression, NativeCandidateWork &work,
-	                                             optional_ptr<const CostContext> selected_input,
-	                                             optional_ptr<Memo::SlotMappingProgress> progress = nullptr) {
+	NativeStatisticsColumns GetFunctionInputColumns(GroupExpressionId expression, NativeCandidateWork &work,
+	                                                optional_ptr<const CostContext> selected_input,
+	                                                optional_ptr<Memo::SlotMappingProgress> progress = nullptr) {
 		const auto child = memo.GetChildGroups(expression)[0];
 		if (!selected_input) {
-			return FunctionInputColumns(statistics.GetGroupStatisticsSnapshot(child));
+			return statistics.GetGroupColumns(child);
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
 		auto mapping = Slots(child, selected.group, work, progress);
@@ -1475,8 +1446,8 @@ struct NativePhysicalCandidateProvider::State {
 		    mapping.GetColumnCount() != bindings.size()) {
 			throw InvalidInputException("CBO plan statistics have an invalid output layout");
 		}
-		return FunctionInputColumns(selected_input->statistics, std::move(mapping),
-		                            selected_input->cost.statistics_unknown);
+		return NativeStatisticsColumns(selected_input->statistics, std::move(mapping),
+		                               selected_input->cost.statistics_unknown);
 	}
 
 	RelationStats FunctionInputRelation(GroupExpressionId expression, NativeCandidateWork &work,
@@ -1496,7 +1467,7 @@ struct NativePhysicalCandidateProvider::State {
 		double bytes_per_row = 0;
 	};
 
-	double StringScanWork(const FunctionInputColumns &input, double rows, const vector<idx_t> &slots,
+	double StringScanWork(const NativeStatisticsColumns &input, double rows, const vector<idx_t> &slots,
 	                      NativeCandidateWork &work, optional_ptr<StringScanProgress> progress = nullptr) {
 		StringScanProgress scratch;
 		auto &cursor = progress ? *progress : scratch;
@@ -1544,7 +1515,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	struct ProjectionCostProgress {
 		StringScanProgress scans;
-		unique_ptr<FunctionInputColumns> input;
+		unique_ptr<NativeStatisticsColumns> input;
 		Memo::SlotMappingProgress mapping;
 		idx_t materialization = 0;
 		double batch_bytes = 0;
@@ -1574,9 +1545,9 @@ struct NativePhysicalCandidateProvider::State {
 		if (!projection.scans.empty()) {
 			if (!cursor.input) {
 				if (representative) {
-					cursor.input = make_uniq<FunctionInputColumns>(std::move(representative));
+					cursor.input = make_uniq<NativeStatisticsColumns>(std::move(representative));
 				} else {
-					cursor.input = make_uniq<FunctionInputColumns>(
+					cursor.input = make_uniq<NativeStatisticsColumns>(
 					    GetFunctionInputColumns(expression, work, selected_input, cursor.mapping));
 				}
 			}
@@ -1691,7 +1662,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
-	                                 CostInput &cost, optional<FunctionInputColumns> &child_columns) {
+	                                 CostInput &cost, optional<NativeStatisticsColumns> &child_columns) {
 		aggregate.group_stats.resize(aggregate.groups.size());
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
@@ -1815,7 +1786,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	unique_ptr<LogicalOperator> PrepareFunctionMetadata(GroupExpressionId expression, NativeCandidateWork &work,
 	                                                    optional_ptr<const CostContext> selected_input,
-	                                                    optional<FunctionInputColumns> &child_columns,
+	                                                    optional<NativeStatisticsColumns> &child_columns,
 	                                                    optional_ptr<FunctionMetadataProgress> resume = nullptr) {
 		FunctionMetadataProgress scratch;
 		auto &cursor = resume ? *resume : scratch;
@@ -2053,7 +2024,7 @@ struct NativePhysicalCandidateProvider::State {
 	double AggregateProjectionWork(GroupExpressionId expression, const LogicalAggregate &aggregate,
 	                               const NativeScalarProperties &scalar, bool extract_filters, double input_rows,
 	                               optional_ptr<const CostContext> selected_input,
-	                               optional<FunctionInputColumns> &child_columns, NativeCandidateWork &work) {
+	                               optional<NativeStatisticsColumns> &child_columns, NativeCandidateWork &work) {
 		auto reused = ReusedAggregateExpressionWork(aggregate, extract_filters, work);
 		const auto state_expressions = aggregate.expressions.size();
 		D_ASSERT(reused.nodes + state_expressions <= scalar.node_count);
@@ -2108,7 +2079,7 @@ struct NativePhysicalCandidateProvider::State {
 		cost.group_state_bytes = 0;
 		cost.can_spill = false;
 		cost.can_spill_while_scanning = false;
-		optional<FunctionInputColumns> child_columns;
+		optional<NativeStatisticsColumns> child_columns;
 		if (representative) {
 			D_ASSERT(!selected_input);
 			child_columns.emplace(std::move(representative));
@@ -2274,7 +2245,7 @@ struct NativePhysicalCandidateProvider::State {
 		Memo::SlotMappingProgress mapping;
 		optional<MemoSlotMapping> child_slots;
 		unique_ptr<FunctionMetadataProgress> metadata;
-		optional<FunctionInputColumns> columns;
+		optional<NativeStatisticsColumns> columns;
 		unique_ptr<LogicalOperator> prepared;
 		unique_ptr<NativeWindowPlanner> planner;
 		vector<idx_t> partition_slots;
@@ -2291,7 +2262,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto child = memo.GetChildGroups(expression)[0];
 		auto &bindings = snapshot.GetChildOutputBindings()[0];
-		optional<FunctionInputColumns> input_columns;
+		optional<NativeStatisticsColumns> input_columns;
 		unique_ptr<LogicalOperator> scratch;
 		auto &prepared = resume ? resume->prepared : scratch;
 		if (!prepared) {
@@ -2409,7 +2380,7 @@ struct NativePhysicalCandidateProvider::State {
 	struct WindowCostProgress {
 		CostRelation current;
 		optional<CostRelation> layout;
-		optional<FunctionInputColumns> columns;
+		optional<NativeStatisticsColumns> columns;
 		Memo::SlotMappingProgress mapping;
 		WindowCharges charges;
 		bool hoisted = false;
@@ -2842,7 +2813,7 @@ struct NativePhysicalCandidateProvider::State {
 			    owner.children.size() != 1 || !owner.children[0] || !owner.children[0]->statistics) {
 				throw InternalException("Limited distinct requires the selected statistics pair");
 			}
-			optional<FunctionInputColumns> input_columns;
+			optional<NativeStatisticsColumns> input_columns;
 			auto node = PrepareFunctionMetadata(expression, work, owner.children[0].get(), input_columns);
 			auto &aggregate = node->Cast<LogicalAggregate>();
 			program->Validate(aggregate);
@@ -4031,7 +4002,7 @@ struct NativePhysicalCandidateProvider::State {
 	struct CTEStorageProgress {
 		vector<LogicalType> types;
 		optional<CostCTEStorageBlock> block;
-		optional<FunctionInputColumns> columns;
+		optional<NativeStatisticsColumns> columns;
 		Memo::SlotMappingProgress mapping;
 		optional_ptr<const CostContext> scan;
 		optional<bool> use_totals;
