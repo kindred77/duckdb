@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 
 namespace duckdb {
 
@@ -10,6 +10,21 @@ inline bool PassesProjectionBatch(const Expression &expr, idx_t child) {
 	case ExpressionClass::BOUND_FUNCTION:
 	case ExpressionClass::BOUND_CONJUNCTION:
 		return true;
+	case ExpressionClass::BOUND_CASE: {
+		const auto &conditional = expr.Cast<BoundCaseExpression>();
+		if (child != 0 || conditional.Operand() || conditional.CaseChecks().empty()) {
+			return false;
+		}
+		// Select can narrow a direct conjunction. These wrappers execute their entire argument first.
+		switch (conditional.CaseChecks().front().when_expr->GetExpressionType()) {
+		case ExpressionType::OPERATOR_NOT:
+		case ExpressionType::OPERATOR_IS_NULL:
+		case ExpressionType::OPERATOR_IS_NOT_NULL:
+			return true;
+		default:
+			return false;
+		}
+	}
 	case ExpressionClass::BOUND_OPERATOR:
 		switch (expr.GetExpressionType()) {
 		case ExpressionType::COMPARE_IN:

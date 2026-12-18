@@ -269,7 +269,7 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 #### 嵌套布尔投影的求值与选择
 
 共享分析与投影计价使用同一份 `PassesProjectionBatch` 判断。只有从投影根沿已核实的整批路径
-到达 AND、OR 时，所有子项才都可提供必求值依据。进入 CASE、错误捕获或 COALESCE 后续参数后，
+到达 AND、OR 时，所有子项才都可提供必求值依据。进入 CASE 条件分支、错误捕获或 COALESCE 后续参数后，
 子节点不能自行恢复整批标记。原生替换入口仍使用原有的短路处理。
 
 `[cbo_cse_candidate]` 在 NOT、COALESCE 首项、IS NULL 和混合布尔嵌套下各覆盖 AND、OR。
@@ -281,6 +281,19 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 八层探针选择共享，开关剪枝均命中对应表达式和最低总成本。专项 105 项、相关回归 23 项、
 相邻回归 667 项通过，零跳过。72 行规划输出与 filter_output_index.tsv 逐字节一致。
 这里只对照模型胜者与固定候选工作量，未据此推断端到端耗时或实际内存峰值。
+
+#### 首个 WHEN 的整批布尔求值
+
+无独立操作数的 CASE 在首个 WHEN 以 NOT、IS NULL、IS NOT NULL 包裹 AND 或 OR 时，
+执行器先在当前批次上执行整个参数。PassesProjectionBatch 仅在上层已确认整批求值时传递
+这一属性。直接作为 WHEN 的合取或析取仍由 Select 调整选择向量，后续 WHEN、THEN、ELSE
+不提供整批依据。普通函数遇到常量 NULL 时可能提前结束参数求值，后续参数的边界仍需验证。
+
+[cbo_cse_candidate] 在修复前复现 NOT 与 IS NULL 四组漏选。增加 IS NOT NULL 后共六组正例，
+在 4097 行含 NULL 输入上固定独立和共享计划，探针处理量从 8194 降到 4097，逐值结果、
+列名及类型一致。开关剪枝均保留成本较低的独立计划。四组后续 WHEN、THEN 对照无新增候选。
+[cbo_projection_batch_work] 核对整批引用的计价及第二个 WHEN 的限制。21 项定向和 683 项
+相邻回归通过，零跳过。72 行规划记录与 selected_input_remap.tsv 一致。未测端到端耗时。
 
 #### 无分组聚合的内联过滤条件
 

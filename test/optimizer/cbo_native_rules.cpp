@@ -639,10 +639,8 @@ TEST_CASE("CSE resumes a single wide expression with repeated sibling arguments"
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-	                               24, 25, 26, 27, 28, 29, 30, 31);
+	                               24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41);
 	CAPTURE(profile);
-	const bool inline_selection = profile >= 28;
-	const bool conjunction = profile >= 10 && !inline_selection;
 	enum class BooleanShape {
 		PLAIN,
 		WHEN_LAST,
@@ -652,12 +650,22 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 		COALESCE_LAST,
 		NULL_TEST,
 		NESTED,
-		DEEP
+		DEEP,
+		INLINE_FIRST,
+		INLINE_LAST,
+		WHEN_NOT,
+		WHEN_NULL_TEST,
+		LATER_WHEN,
+		THEN_ARM,
+		WHEN_NOT_NULL_TEST
 	};
-	const auto shape = conjunction ? static_cast<BooleanShape>((profile - 10) / 2) : BooleanShape::PLAIN;
+	const auto shape = profile >= 10 ? static_cast<BooleanShape>((profile - 10) / 2) : BooleanShape::PLAIN;
+	const bool inline_selection = shape == BooleanShape::INLINE_FIRST || shape == BooleanShape::INLINE_LAST;
+	const bool conjunction = profile >= 10 && !inline_selection;
 	const idx_t depth = shape == BooleanShape::DEEP ? 8 : 1;
 	const bool selection = inline_selection || shape == BooleanShape::WHEN_LAST || shape == BooleanShape::WHEN_FIRST ||
-	                       shape == BooleanShape::COALESCE_LAST;
+	                       shape == BooleanShape::COALESCE_LAST || shape == BooleanShape::LATER_WHEN ||
+	                       shape == BooleanShape::THEN_ARM;
 	const bool nested = profile >= 7 && profile < 10;
 	const bool aggregate = inline_selection || (profile >= 2 && profile < 7);
 	const bool filtered = aggregate && profile >= 3;
@@ -701,7 +709,7 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	if (inline_selection) {
 		const string op = profile % 2 ? " OR " : " AND ";
 		auto condition = [&](const string &probe, const string &guard) -> string {
-			return profile < 30 ? probe + op + guard : guard + op + probe;
+			return shape == BooleanShape::INLINE_FIRST ? probe + op + guard : guard + op + probe;
 		};
 		parser.ParseQuery("SELECT sum(v) FILTER (WHERE " + condition("cse_probe(v)>1", "v<100") +
 		                  "), max(v) FILTER (WHERE " + condition("cse_probe(v)<4100", "v>=3997") +
@@ -711,6 +719,16 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 		auto predicate = [&](const string &first, const string &second, const string &guard) {
 			const auto expr = first + op + second;
 			switch (shape) {
+			case BooleanShape::WHEN_NOT:
+				return "CASE WHEN NOT (" + expr + ") THEN 1 ELSE 0 END";
+			case BooleanShape::WHEN_NOT_NULL_TEST:
+				return "CASE WHEN (" + expr + ") IS NOT NULL THEN 1 ELSE 0 END";
+			case BooleanShape::WHEN_NULL_TEST:
+				return "CASE WHEN (" + expr + ") IS NULL THEN 1 ELSE 0 END";
+			case BooleanShape::LATER_WHEN:
+				return "CASE WHEN v=" + guard + " THEN 2 WHEN NOT (" + expr + ") THEN 1 ELSE 0 END";
+			case BooleanShape::THEN_ARM:
+				return "CASE WHEN v=" + guard + " THEN NOT (" + expr + ") ELSE false END";
 			case BooleanShape::WHEN_FIRST:
 				return "CASE WHEN " + second + op + first + " THEN 1 ELSE 0 END";
 			case BooleanShape::WHEN_LAST:
@@ -2416,6 +2434,8 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	check("a::DOUBLE / b::DOUBLE, a", 3 * rows + 3 * batches);
 	check("a + 2147483648", rows + 2 * batches);
 	check("CASE WHEN a > b THEN a ELSE b END", 6 * rows);
+	check("CASE WHEN NOT (a IS NULL OR b IS NULL) THEN a ELSE b END", 7 * rows + 2 * batches);
+	check("CASE WHEN a IS NULL THEN a WHEN b IS NULL THEN b ELSE a END", 7 * rows + batches);
 	check("coalesce(a, b)", 2 * rows + batches);
 	check("coalesce(a + b, b + a)", 5 * rows + 2 * batches);
 	check("coalesce(a, coalesce(b, a))", 4 * rows + batches);
