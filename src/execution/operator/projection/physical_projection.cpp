@@ -32,17 +32,11 @@ PhysicalProjection::PhysicalProjection(PhysicalPlan &physical_plan, vector<Logic
 }
 
 void PhysicalProjection::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
-	// column references only reference their input vector. Only computed columns need a buffer
+	// Empty cache entries release borrowed buffers on reset without allocating column data.
 	vector<bool> initialize;
-	bool any_computed = false;
-	for (auto &expression : select_list) {
-		const bool computed = expression->GetExpressionClass() != ExpressionClass::BOUND_REF;
-		initialize.push_back(computed);
-		any_computed = any_computed || computed;
-	}
-	if (!any_computed) {
-		chunk.InitializeEmpty(types);
-		return;
+	initialize.reserve(select_list.size());
+	for (const auto &expression : select_list) {
+		initialize.push_back(expression->GetExpressionClass() != ExpressionClass::BOUND_REF);
 	}
 	chunk.Initialize(allocator, types, initialize);
 }

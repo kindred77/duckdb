@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -2806,6 +2807,122 @@ TEST_CASE("CBO case conversion widths survive a projection boundary", "[cbo][cbo
 	con.Rollback();
 }
 
+static idx_t CheckProjectionDictionary(ClientContext &context, const PhysicalOperator &root, bool shared) {
+	REQUIRE(root.type == PhysicalOperatorType::PROJECTION);
+	const auto &compute = shared ? root.GetChildren().at(0).get() : root;
+	REQUIRE(compute.type == PhysicalOperatorType::PROJECTION);
+	const auto &types = compute.GetChildren().at(0).get().GetTypes();
+	REQUIRE(types.size() == 2);
+	const idx_t text_slot = types[0] == LogicalType::VARCHAR ? 0 : 1;
+	REQUIRE(types[text_slot] == LogicalType::VARCHAR);
+	ExpressionExecutor evaluator(context, compute.Cast<PhysicalProjection>().select_list);
+	unique_ptr<ExpressionExecutor> forward;
+	DataChunk input, intermediate, output;
+	input.Initialize(Allocator::DefaultAllocator(), types);
+	if (shared) {
+		forward = make_uniq<ExpressionExecutor>(context, root.Cast<PhysicalProjection>().select_list);
+		compute.InitializeOutputChunk(Allocator::DefaultAllocator(), intermediate);
+	}
+	root.InitializeOutputChunk(Allocator::DefaultAllocator(), output);
+	auto check_references = [&]() {
+		if (shared) {
+			for (const auto &column : output.data) {
+				CHECK_FALSE(column.GetBufferRef());
+			}
+		}
+	};
+	check_references();
+	auto make_dictionary = [](idx_t size, char letter) {
+		auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, size);
+		auto writer = FlatVector::Writer<string_t>(dictionary->data, size);
+		for (idx_t i = 0; i < size; i++) {
+			if (i == 0) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(string_t(string(256, letter) + to_string(1000 + i)));
+			}
+		}
+		return dictionary;
+	};
+	auto execute = [&](const buffer_ptr<DictionaryEntry> &dictionary, idx_t count, idx_t offset, char expected,
+	                   bool cached) {
+		CAPTURE(shared, count, offset, expected, cached);
+		output.Reset();
+		input.Reset();
+		SelectionVector selection(count);
+		for (idx_t i = 0; i < count; i++) {
+			selection.set_index(i, (i + offset) % dictionary->data.size());
+			input.data[1 - text_slot].Append(Value::BIGINT(NumericCast<int64_t>(i)));
+		}
+		input.data[text_slot].Dictionary(dictionary, selection, count);
+		input.CheckCardinality(count);
+		if (shared) {
+			intermediate.Reset();
+			evaluator.Execute(input, intermediate);
+			forward->Execute(intermediate, output);
+		} else {
+			evaluator.Execute(input, output);
+		}
+		for (idx_t i = 0; i < count; i++) {
+			const auto index = selection.get_index(i);
+			const auto value =
+			    index == 0 ? Value(LogicalType::VARCHAR) : Value(string(256, expected) + to_string(1000 + index));
+			REQUIRE(Value::NotDistinctFrom(output.GetValue(0, i), value));
+			REQUIRE(Value::NotDistinctFrom(output.GetValue(1, i), value));
+			REQUIRE(output.GetValue(2, i) == Value::BIGINT(NumericCast<int64_t>(i)));
+		}
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE((output.data[i].GetVectorType() == VectorType::DICTIONARY_VECTOR) == cached);
+		}
+		if (cached) {
+			const auto &first = DictionaryVector::Child(output.data[0]);
+			const auto &second = DictionaryVector::Child(output.data[1]);
+			CHECK((first.GetBufferRef() == second.GetBufferRef()) == shared);
+			CHECK(first.GetAllocationSize() == second.GetAllocationSize());
+		}
+	};
+	auto entry = [&]() {
+		return output.data[0].BufferMutable().Cast<DictionaryBuffer>().GetEntryPtr();
+	};
+	auto small = make_dictionary(3, 'A');
+	execute(small, 4, 0, 'a', true);
+	auto previous = entry();
+	execute(small, 3, 2, 'a', true);
+	CHECK(entry() == previous);
+	auto large = make_dictionary(STANDARD_VECTOR_SIZE + 1, 'B');
+	execute(large, STANDARD_VECTOR_SIZE / 2, 1, 'b', false);
+	execute(small, 3, 1, 'a', true);
+	CHECK(entry() == previous);
+	execute(large, STANDARD_VECTOR_SIZE, 1, 'b', true);
+	CHECK(previous.use_count() == 1);
+	auto current = entry();
+	execute(large, 3, STANDARD_VECTOR_SIZE, 'b', true);
+	CHECK(entry() == current);
+	idx_t bytes = 0;
+	{
+		reference_set_t<const VectorBuffer> buffers;
+		for (idx_t i = 0; i < 2; i++) {
+			const auto &child = DictionaryVector::Child(output.data[i]);
+			if (buffers.insert(*child.GetBufferRef()).second) {
+				bytes += child.GetAllocationSize();
+			}
+		}
+		REQUIRE(bytes > STANDARD_VECTOR_SIZE * sizeof(string_t));
+	}
+	output.Reset();
+	check_references();
+	if (shared) {
+		intermediate.Reset();
+	}
+	CHECK(current.use_count() == 2);
+	for (auto &state : evaluator.GetStates()) {
+		state->root_state->ResetDictionaryStates();
+	}
+	CHECK(current.use_count() == 1);
+	execute(large, 3, 0, 'b', false);
+	return bytes;
+}
+
 TEST_CASE("CBO fixed common expression candidates price and execute the same input",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
@@ -2990,6 +3107,7 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			CHECK(*cost->input.projection_memory_bytes == double(bytes));
 		}
 	}
+	idx_t independent_dictionary_bytes = 0;
 	idx_t independent_bytes = 0;
 	for (const auto cost : {independent, candidate}) {
 		CAPTURE(cost.get() == candidate.get(), cost->cost.total, cost->cost.cpu_work, cost->cost.read_bytes,
@@ -3000,6 +3118,15 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 		PreparedStatementData data(StatementType::SELECT_STATEMENT);
 		data.types = fixed->output_types;
 		data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		if (profile == 2 && input_rows > 1) {
+			const bool shared_plan = cost.get() == candidate.get();
+			const auto bytes = CheckProjectionDictionary(*con.context, data.physical_plan->Root(), shared_plan);
+			if (shared_plan) {
+				CHECK(independent_dictionary_bytes == 2 * bytes);
+			} else {
+				independent_dictionary_bytes = bytes;
+			}
+		}
 		AggregateCandidateCollector collector(data, input_rows > 1 ? 2 : 0);
 		AggregateCandidateExecutor executor(*con.context);
 		executor.Initialize(collector);
