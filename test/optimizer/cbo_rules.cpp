@@ -4165,6 +4165,105 @@ TEST_CASE("CBO opaque history follows both declared edges of a retired binary pa
 	CHECK(calls == 1);
 }
 
+TEST_CASE("CBO interleaved parent retirements distinguish statistics reads on either edge",
+          "[cbo][cbo_history_normalization][cbo_mixed_retirement][cbo_exploration_closure]") {
+	const bool reverse = GENERATE(false, true);
+	const bool statistics_first = GENERATE(false, true);
+	const idx_t slice = GENERATE(1, 100000);
+	CAPTURE(reverse, statistics_first, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto insert = [&](idx_t source, idx_t other) {
+		auto projection = [&](idx_t table, idx_t dummy) {
+			auto plan = RuleConstant(table, 7);
+			plan->children[0] = make_uniq<LogicalDummyScan>(TableIndex(dummy));
+			return plan;
+		};
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->children.push_back(projection(2, other));
+		unique_ptr<LogicalOperator> left = projection(1, source);
+		unique_ptr<LogicalOperator> right = std::move(filter);
+		if (reverse) {
+			left.swap(right);
+		}
+		auto plan = make_uniq<LogicalCrossProduct>(std::move(left), std::move(right));
+		plan->ResolveOperatorTypes();
+		return memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(plan)));
+	};
+	const auto final_parent = insert(10, 20);
+	const auto middle = statistics_first ? insert(10, 21) : insert(11, 20);
+	const auto original = insert(11, 21);
+	const idx_t source_slot = reverse ? 1 : 0;
+	NativeRuleRegistry registry;
+	vector<GroupExpressionId> observed, filters;
+	auto rule = RegistryConstantRule("mixed_statistics_history");
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
+	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.statistics_boundary_type = LogicalOperatorType::LOGICAL_PROJECTION;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		observed.push_back(binding.expression);
+		return false;
+	};
+	registry.RegisterRule(rule);
+	rule.name = "mixed_filter_history";
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.statistics_boundary_type = nullopt;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		filters.push_back(binding.expression);
+		return false;
+	};
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, &statistics);
+	auto explore = [&](GroupExpressionId expression) {
+		auto root = memo.GetExpressionGroup(expression);
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 4096 && result == SchedulerResult::BUDGET_EXHAUSTED; i++) {
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			const auto before = budget.GetConsumedWork();
+			result = search.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		REQUIRE(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+	};
+	explore(original);
+	vector<GroupExpressionId> expected {original};
+	REQUIRE(observed == expected);
+	REQUIRE(filters == expected);
+	auto current = original;
+	for (auto next : {middle, final_parent}) {
+		const bool changed = (next == middle) == statistics_first;
+		const auto slot = changed ? source_slot : 1 - source_slot;
+		auto &before = memo.GetChildGroups(current);
+		auto &after = memo.GetChildGroups(next);
+		REQUIRE(before[slot] != after[slot]);
+		REQUIRE(before[1 - slot] == after[1 - slot]);
+		auto proof = statistics.GetDependencies(before[source_slot]);
+		REQUIRE(proof);
+		memo.MergeGroups(after[slot], before[slot]);
+		REQUIRE(memo.ResolveExpression(original) == next);
+		auto refreshed = statistics.GetDependencies(after[source_slot]);
+		REQUIRE(refreshed);
+		REQUIRE((proof != refreshed) == changed);
+		explore(next);
+		if (changed) {
+			expected.push_back(next);
+		}
+		CHECK(observed == expected);
+		current = next;
+	}
+	CHECK(filters == vector<GroupExpressionId> {original, middle, final_parent});
+	con.Rollback();
+}
+
 TEST_CASE("CBO generated binding history follows retired roots and retains new child bindings",
           "[cbo][cbo_history_normalization]") {
 	const bool stop = GENERATE(false, true);

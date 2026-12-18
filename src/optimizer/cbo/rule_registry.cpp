@@ -347,11 +347,11 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 	const auto &values = entry.GetKey();
 	auto &offset = progress.offset;
 	auto &parents = progress.parents;
-	const auto dependency = registry.rules.at(values.front()).dependency;
-	// A boundary-restricted rule with no matching input has no statistics provenance to migrate.
-	const bool normalize_opaque =
-	    dependency == NativeRuleDependency::BINDING_LAYOUTS || dependency == NativeRuleDependency::BINDING_REGION ||
-	    (dependency == NativeRuleDependency::BINDING_STATISTICS && entry.GetDependencies().empty());
+	const auto &rule = registry.rules.at(values.front());
+	const bool selective_statistics =
+	    rule.dependency == NativeRuleDependency::BINDING_STATISTICS && rule.statistics_boundary_type;
+	const bool normalize_layout = rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
+	                              rule.dependency == NativeRuleDependency::BINDING_REGION;
 	while (offset == 1 || !parents.empty()) {
 		if (offset + 5 > values.size() || values[offset + 4] > (values.size() - offset - 5) / 5) {
 			throw InternalException("Invalid native binding history shape");
@@ -366,7 +366,9 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			return false;
 		}
 		const auto arity = values[offset + 4];
-		if (normalize_opaque && !expression.IsValid() && !parents.empty()) {
+		const bool has_read_flag = selective_statistics && !expression.IsValid();
+		const bool layout_only = normalize_layout || (has_read_flag && !values.at(offset + 5));
+		if (layout_only && !expression.IsValid() && !parents.empty()) {
 			if (!progress.opaque_input.IsValid()) {
 				auto input = NormalizeOpaqueInput(group, entry, progress);
 				if (!input) {
@@ -394,6 +396,9 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			parents.push_back({offset, arity});
 		}
 		offset += 5;
+		if (has_read_flag) {
+			history.Append(values[offset++]);
+		}
 	}
 	for (; offset < values.size(); offset++) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
@@ -445,6 +450,10 @@ bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, Binding
 			    boundary &&
 			    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(current.group)).GetOperator().type ==
 			        *rule.statistics_boundary_type;
+			if (boundary) {
+				// Record the read on its edge. A sibling may expose only its layout.
+				history.Append(needs_statistics);
+			}
 		}
 		if (needs_statistics || ((reads_filter_properties || reads_root_types) && boundary)) {
 			progress.inputs.push_back(current.group);
