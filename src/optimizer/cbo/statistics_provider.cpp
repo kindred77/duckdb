@@ -774,17 +774,9 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 		auto &visit = *build.visit;
 		if (!visit.mapping) {
 			// Each edge records original-to-canonical coordinates. The proof also visits the representative's inputs.
-			struct Incomplete {};
-			try {
-				visit.mapping = memo.GetSlotMapping(
-				    visit.input.group, visit.canonical,
-				    [&]() {
-					    if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-						    throw Incomplete();
-					    }
-				    },
-				    build.slots);
-			} catch (const Incomplete &) {
+			visit.mapping =
+			    memo.TryGetSlotMapping(visit.input.group, visit.canonical, build.slots, budget, SearchWork::CONTEXT);
+			if (!visit.mapping) {
 				return false;
 			}
 			key.push_back(visit.mapping->GetColumnCount());

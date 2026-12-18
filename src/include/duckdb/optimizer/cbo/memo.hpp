@@ -190,6 +190,8 @@ public:
 	//! Read equivalent-group coordinates without allocating a permutation for identity paths.
 	MemoSlotMapping GetSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint = {},
 	                               optional_ptr<SlotMappingProgress> progress = nullptr) const;
+	optional<MemoSlotMapping> TryGetSlotMapping(GroupId from, GroupId to, SlotMappingProgress &progress,
+	                                            SearchBudget &budget, SearchWork work) const;
 	bool HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint = {}) const;
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.

@@ -178,7 +178,9 @@ private:
 	struct GroupDependencyProgress {
 		GroupDependency dependency;
 		vector<idx_t> signature;
-		vector<idx_t> slots;
+		GroupId canonical;
+		optional<MemoSlotMapping> slots;
+		unique_ptr<Memo::SlotMappingProgress> mapping;
 		idx_t next_slot = 0;
 		idx_t next_member = 0;
 	};

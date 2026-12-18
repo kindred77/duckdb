@@ -329,17 +329,11 @@ optional<GroupId> NativeRuleSearch::NormalizeOpaqueInput(GroupId group, const Bi
 	if (!mapping) {
 		mapping = make_uniq<Memo::SlotMappingProgress>();
 	}
-	struct Incomplete {};
-	auto work = [&]() {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			throw Incomplete();
-		}
-	};
-	try {
-		return memo.GetSlotMapping(group, target, work, *mapping).IsIdentity() ? target : GroupId();
-	} catch (const Incomplete &) {
+	auto slots = memo.TryGetSlotMapping(group, target, *mapping, budget, SearchWork::CONTEXT);
+	if (!slots) {
 		return nullopt;
 	}
+	return slots->IsIdentity() ? target : GroupId();
 }
 
 optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress) {
@@ -564,24 +558,35 @@ optional<idx_t> NativeRuleSearch::ReadApplicationGroup(GroupId group, bool membe
 		    found->second.owner_identity == owner_identity && (!members || found->second.version == version)) {
 			return found->second.id;
 		}
-		GroupDependencyProgress current {
+		pending = GroupDependencyProgress {
 		    {version, owner_identity, 0},
 		    {group.index, version.group_identity, canonical.index, owner_identity, idx_t(members)},
-		    {}};
+		    canonical,
+		    nullopt,
+		    nullptr};
 		if (group == canonical) {
-			current.signature.push_back(DConstants::INVALID_INDEX);
+			pending->signature.push_back(DConstants::INVALID_INDEX);
 		} else {
-			current.slots = memo.GetGroupSlotMapping(group, canonical);
-			current.signature.push_back(current.slots.size());
+			pending->mapping = make_uniq<Memo::SlotMappingProgress>();
 		}
-		pending = std::move(current);
 	}
 	auto &current = *pending;
-	for (; current.next_slot < current.slots.size(); current.next_slot++) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+	if (current.mapping) {
+		current.slots = memo.TryGetSlotMapping(group, current.canonical, *current.mapping, budget, SearchWork::CONTEXT);
+		if (!current.slots) {
 			return nullopt;
 		}
-		current.signature.push_back(current.slots[current.next_slot]);
+		current.mapping.reset();
+		current.signature.push_back(current.slots->IsIdentity() ? DConstants::INVALID_INDEX
+		                                                        : current.slots->GetColumnCount());
+	}
+	if (current.slots && !current.slots->IsIdentity()) {
+		for (; current.next_slot < current.slots->GetColumnCount(); current.next_slot++) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+				return nullopt;
+			}
+			current.signature.push_back(current.slots->GetTarget(current.next_slot));
+		}
 	}
 	if (members) {
 		// The slot count delimits the prefix. The remaining signature consists of member/identity pairs.

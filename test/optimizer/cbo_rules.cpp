@@ -5472,8 +5472,8 @@ TEST_CASE("CBO application signatures retain unrelated group dependencies withou
 	SearchBudget budget(*con.context, 100000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.ApplyRule(root.expression, id) == NativeRuleResult::COMPLETED);
-	// One completion check, two group observations, two binding nodes and the alias slots.
-	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) <= 5 + memo.GetOriginalOutputBindings(alias).size());
+	// One completion check, two group observations, two binding nodes and one identity edge.
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) <= 6);
 	REQUIRE(calls == 1);
 	auto matches = budget.GetConsumedWork(SearchWork::MATCH);
 	for (idx_t repeat = 0; repeat < 2; repeat++) {
@@ -5983,6 +5983,95 @@ TEST_CASE("CBO column lifetime dispatch excludes non-consumer roots while explor
 	}
 	CHECK_FALSE(root_job);
 	CHECK(child_job);
+}
+
+TEST_CASE("CBO application checkpoints charge permutations and skip identity slot arrays",
+          "[cbo][cbo_application_dependencies][cbo_application_slots]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	constexpr idx_t width = 65;
+	auto measure = [&](bool alias, bool reverse) {
+		Memo memo;
+		auto wide = [&](idx_t table) {
+			auto projection = RuleConstant(table, 0);
+			for (idx_t i = 1; i < width; i++) {
+				projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+			}
+			projection->ResolveOperatorTypes();
+			return projection;
+		};
+		auto filter = make_uniq<LogicalFilter>();
+		filter->children.push_back(wide(1));
+		auto root = memo.InsertLogicalPlan(std::move(filter));
+		auto head = memo.GetRepresentativeExpressionId(root);
+		auto child = memo.GetChildGroups(head)[0];
+		if (alias) {
+			auto owner = memo.InsertLogicalPlan(wide(2));
+			vector<idx_t> slots;
+			for (idx_t i = 0; i < width; i++) {
+				slots.push_back(reverse ? width - 1 - i : i);
+			}
+			memo.MergeGroups(owner, child, std::move(slots));
+			REQUIRE(memo.ResolveGroup(child) == owner);
+		}
+		if (alias) {
+			SearchBudget read_budget(*con.context, 10000);
+			Memo::SlotMappingProgress progress;
+			idx_t first = 0;
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto start = read_budget.GetConsumedWork();
+				optional<MemoSlotMapping> result;
+				for (idx_t attempt = 0; attempt < 6 * width && !result; attempt++) {
+					SearchBudget::WorkScope scope(read_budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					result = memo.TryGetSlotMapping(child, memo.ResolveGroup(child), progress, read_budget,
+					                                SearchWork::CONTEXT);
+					REQUIRE((result || scope.IsSearchStopped()));
+				}
+				REQUIRE(result);
+				CHECK(result->IsIdentity() == !reverse);
+				for (idx_t i = 0; i < width; i++) {
+					REQUIRE(result->GetTarget(i) == (reverse ? width - 1 - i : i));
+				}
+				auto consumed = read_budget.GetConsumedWork() - start;
+				if (repeat == 0) {
+					first = consumed;
+					CHECK(first > 0);
+				} else {
+					CHECK(consumed == first);
+				}
+			}
+		}
+		NativeRuleRegistry registry;
+		NativeRuleDefinition rule;
+		rule.name = "observe_checkpoint_slots";
+		rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+		rule.pattern = MemoPattern::CreateOperatorPattern(
+		    LogicalOperatorType::LOGICAL_FILTER,
+		    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER,
+		                                        {MemoPattern::CreateGroupPattern()})});
+		rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+			FAIL("Projection matched a filter");
+			return false;
+		};
+		rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+		};
+		auto id = registry.RegisterRule(std::move(rule));
+		SearchBudget budget(*con.context, 10000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+		auto work = budget.GetConsumedWork(SearchWork::CONTEXT);
+		auto matches = budget.GetConsumedWork(SearchWork::MATCH);
+		REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+		CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
+		return work;
+	};
+	const auto direct = measure(false, false);
+	const auto identity = measure(true, false);
+	const auto reversed = measure(true, true);
+	CHECK(identity <= direct + 6);
+	CHECK(reversed >= identity + 2 * width);
 }
 
 TEST_CASE("CBO rule application checkpoints avoid rematching unchanged layout and filter dependencies",

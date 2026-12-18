@@ -239,6 +239,9 @@ MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::functi
 	while (!state.permutation) {
 		if (state.cursor == root) {
 			if (state.checked_from) {
+				if (progress) {
+					state = SlotMappingProgress();
+				}
 				return MemoSlotMapping(groups[from.index]->types.size());
 			}
 			state.checked_from = true;
@@ -258,6 +261,21 @@ MemoSlotMapping Memo::GetSlotMapping(GroupId from, GroupId to, const std::functi
 		state = SlotMappingProgress();
 	}
 	return result;
+}
+
+optional<MemoSlotMapping> Memo::TryGetSlotMapping(GroupId from, GroupId to, SlotMappingProgress &progress,
+                                                  SearchBudget &budget, SearchWork work) const {
+	struct Incomplete {};
+	auto checkpoint = [&]() {
+		if (!budget.TryConsumeWork(work)) {
+			throw Incomplete();
+		}
+	};
+	try {
+		return GetSlotMapping(from, to, checkpoint, progress);
+	} catch (const Incomplete &) {
+		return nullopt;
+	}
 }
 
 GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {
