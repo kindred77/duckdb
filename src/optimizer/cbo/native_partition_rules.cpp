@@ -11,9 +11,10 @@
 namespace duckdb {
 namespace {
 struct PartitionGenerationExhausted {};
+} // namespace
 
 // The application retains the binding and invalidates its continuation on Memo changes.
-struct PartitionGeneration {
+struct NativeCandidatePlan::PartitionGeneration {
 	PartitionGeneration(const Memo &memo, const MemoBinding &binding)
 	    : version(memo.GetVersion()), epoch(memo.GetLogicalPropertiesEpoch()), current(binding) {
 	}
@@ -26,6 +27,7 @@ struct PartitionGeneration {
 	vector<reference<const LogicalOperator>> chain;
 	optional<OrderPartitionInfo> ranges;
 	TableIndex union_index;
+	optional<PartitionCover> cover;
 	optional<NativeCandidatePlan> candidate;
 	Memo::SlotMappingProgress walk;
 	optional<MemoSlotMapping> slots;
@@ -82,35 +84,22 @@ struct PartitionGeneration {
 					    context.optimizer, chain, statistics.GetGroupStatistics(binding.group).GetEstimatedRows(),
 					    map_column, checkpoint);
 				}
-				checkpoint();
-				statistics.GetVersion();
-				if (ranges->boundaries.empty()) {
-					return;
-				}
 				const auto source_type = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().type;
-				if (source_type == LogicalOperatorType::LOGICAL_ORDER_BY && ranges->key_index &&
-				    !statistics.HasConstantOrderPrefix(context.memo, binding.expression, ranges->key_index)) {
-					return;
-				}
-				if (!union_index.IsValid()) {
+				if (!cover) {
+					checkpoint();
+					statistics.GetVersion();
+					if (ranges->boundaries.empty() ||
+					    (source_type == LogicalOperatorType::LOGICAL_ORDER_BY && ranges->key_index &&
+					     !statistics.HasConstantOrderPrefix(context.memo, binding.expression, ranges->key_index))) {
+						return;
+					}
 					union_index = context.optimizer.binder.GenerateTableIndex();
+					cover.emplace(context.memo, binding.expression);
 				}
-				auto partitions = std::move(*ranges);
+				candidate = cover->Build(context.memo, ranges->boundaries, union_index, checkpoint, ranges->row_counts,
+				                         ranges->overlaps, ranges->key_index, statistics, source_type);
+				cover.reset();
 				ranges.reset();
-				candidate = source_type == LogicalOperatorType::LOGICAL_ORDER_BY
-				                ? NativeCandidatePlan::CreatePartitionedOrder(
-				                      context.memo, binding.expression, std::move(partitions.boundaries), union_index,
-				                      checkpoint, std::move(partitions.row_counts), std::move(partitions.overlaps),
-				                      partitions.key_index, statistics)
-				            : source_type == LogicalOperatorType::LOGICAL_WINDOW
-				                ? NativeCandidatePlan::CreatePartitionedWindow(
-				                      context.memo, binding.expression, std::move(partitions.boundaries), union_index,
-				                      partitions.key_index, checkpoint, std::move(partitions.row_counts),
-				                      std::move(partitions.overlaps))
-				                : NativeCandidatePlan::CreatePartitionedAggregate(
-				                      context.memo, binding.expression, std::move(partitions.boundaries), union_index,
-				                      partitions.key_index, checkpoint, std::move(partitions.row_counts),
-				                      std::move(partitions.overlaps));
 			}
 			if (!slots) {
 				slots = context.memo.GetSlotMapping(context.memo.GetExpressionGroup(binding.expression), binding.group,
@@ -125,7 +114,18 @@ struct PartitionGeneration {
 		}
 	}
 };
-} // namespace
+
+void NativeCandidatePlan::GeneratePartition(const MemoBinding &binding, NativeRuleContext &context,
+                                            NativeCandidateEmitter &emit) {
+	PartitionGeneration generation(context.memo, binding);
+	generation.Generate(binding, context, emit);
+	if (context.budget.IsExhausted()) {
+		auto saved = make_shared_ptr<PartitionGeneration>(std::move(generation));
+		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+			saved->Generate(next, ctx, out);
+		});
+	}
+}
 
 void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 	for (auto type : {LogicalOperatorType::LOGICAL_ORDER_BY, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
@@ -183,16 +183,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 			}
 			return legal;
 		};
-		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-			PartitionGeneration generation(context.memo, binding);
-			generation.Generate(binding, context, emit);
-			if (context.budget.IsExhausted()) {
-				auto saved = make_shared_ptr<PartitionGeneration>(std::move(generation));
-				emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
-					saved->Generate(next, ctx, out);
-				});
-			}
-		};
+		rule.generate = NativeCandidatePlan::GeneratePartition;
 		registry.RegisterRule(std::move(rule));
 	}
 }

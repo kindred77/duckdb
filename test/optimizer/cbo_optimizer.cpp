@@ -1804,14 +1804,42 @@ TEST_CASE("CBO filter regions reject native pruning that loses source boundaries
 	con.Rollback();
 }
 
-TEST_CASE("CBO resumes the partition input chain before splitting a large scan", "[cbo][cbo_partition_resume]") {
+TEST_CASE("CBO resumes a large scan split at input validation and cover construction", "[cbo][cbo_partition_resume]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_large AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
 	con.BeginTransaction();
 	idx_t generation = 0;
 	vector<idx_t> rows;
-	for (bool sliced : {false, true}) {
+	// Find the first budget that reaches UNION index allocation without depending on scheduler costs.
+	auto allocated = [&](idx_t quota) {
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_large ORDER BY k", binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		Optimizer native(*binder, *con.context);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleRegistry registry;
+		RegisterNativePartitionedExecutionRules(registry);
+		NativeRuleSearch rules(native, memo, budget, registry);
+		const auto first = binder->GenerateTableIndex();
+		SearchBudget::WorkScope scope(budget, quota, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		rules.Explore(root);
+		return binder->GenerateTableIndex().index > first.index + 1;
+	};
+	idx_t low = 0;
+	idx_t high = 100000;
+	REQUIRE(allocated(high));
+	while (low + 1 < high) {
+		const auto mid = low + (high - low) / 2;
+		if (allocated(mid)) {
+			high = mid;
+		} else {
+			low = mid;
+		}
+	}
+	enum class Slice { NONE, INPUT, COVER };
+	for (auto sliced : {Slice::NONE, Slice::INPUT, Slice::COVER}) {
 		CAPTURE(sliced);
 		shared_ptr<Binder> binder;
 		auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_large ORDER BY k", binder);
@@ -1822,7 +1850,18 @@ TEST_CASE("CBO resumes the partition input chain before splitting a large scan",
 		NativeRuleRegistry registry;
 		RegisterNativePartitionedExecutionRules(registry);
 		NativeRuleSearch rules(native, memo, budget, registry);
-		if (sliced) {
+		const auto first = binder->GenerateTableIndex();
+		if (sliced == Slice::COVER) {
+			for (idx_t i = 0; i < 2048 && rules.GetCandidateRecords().empty(); i++) {
+				const auto allowance = i ? 1 : high;
+				const auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				rules.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= allowance);
+			}
+			CAPTURE(high, budget.GetConsumedWork(SearchWork::GENERATE));
+			REQUIRE(rules.GetCandidateRecords().size() == 1);
+		} else if (sliced == Slice::INPUT) {
 			for (idx_t i = 0; i < 512 && budget.GetConsumedWork(SearchWork::GENERATE) < 10; i++) {
 				SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 				REQUIRE(rules.Explore(root) == SchedulerResult::BUDGET_EXHAUSTED);
@@ -1843,7 +1882,8 @@ TEST_CASE("CBO resumes the partition input chain before splitting a large scan",
 			bounds.push_back(estimate->upper_rows);
 		}
 		REQUIRE(bounds.size() > 1);
-		if (!sliced) {
+		CHECK(binder->GenerateTableIndex().index == first.index + 2);
+		if (sliced == Slice::NONE) {
 			rows = bounds;
 			generation = budget.GetConsumedWork(SearchWork::GENERATE);
 		}

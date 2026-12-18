@@ -751,8 +751,9 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedOrder(const Memo &memo
                                                                 vector<idx_t> row_counts, vector<idx_t> overlaps,
                                                                 idx_t key_index,
                                                                 optional_ptr<NativeStatisticsProvider> statistics) {
-	return CreatePartitionedRange(memo, source, std::move(boundaries), union_index, checkpoint, std::move(row_counts),
-	                              std::move(overlaps), key_index, statistics, LogicalOperatorType::LOGICAL_ORDER_BY);
+	return PartitionCover(memo, source)
+	    .Build(memo, boundaries, union_index, checkpoint, row_counts, overlaps, key_index, statistics,
+	           LogicalOperatorType::LOGICAL_ORDER_BY);
 }
 
 NativeCandidatePlan NativeCandidatePlan::CreatePartitionedAggregate(const Memo &memo, GroupExpressionId source,
@@ -760,9 +761,9 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedAggregate(const Memo &
                                                                     idx_t key_index,
                                                                     const std::function<void()> &checkpoint,
                                                                     vector<idx_t> row_counts, vector<idx_t> overlaps) {
-	return CreatePartitionedRange(memo, source, std::move(boundaries), union_index, checkpoint, std::move(row_counts),
-	                              std::move(overlaps), key_index, nullptr,
-	                              LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	return PartitionCover(memo, source)
+	    .Build(memo, boundaries, union_index, checkpoint, row_counts, overlaps, key_index, nullptr,
+	           LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 }
 
 NativeCandidatePlan NativeCandidatePlan::CreatePartitionedWindow(const Memo &memo, GroupExpressionId source,
@@ -770,64 +771,77 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedWindow(const Memo &mem
                                                                  idx_t key_index,
                                                                  const std::function<void()> &checkpoint,
                                                                  vector<idx_t> row_counts, vector<idx_t> overlaps) {
-	return CreatePartitionedRange(memo, source, std::move(boundaries), union_index, checkpoint, std::move(row_counts),
-	                              std::move(overlaps), key_index, nullptr, LogicalOperatorType::LOGICAL_WINDOW);
+	return PartitionCover(memo, source)
+	    .Build(memo, boundaries, union_index, checkpoint, row_counts, overlaps, key_index, nullptr,
+	           LogicalOperatorType::LOGICAL_WINDOW);
 }
 
-NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
-    const Memo &memo, GroupExpressionId source, vector<Value> boundaries, TableIndex union_index,
-    const std::function<void()> &checkpoint, vector<idx_t> row_counts, vector<idx_t> overlaps, idx_t key_index,
+NativeCandidatePlan::PartitionCover::PartitionCover(const Memo &memo, GroupExpressionId source_p)
+    : version(memo.GetVersion()), revision(memo.GetRevision()), source(source_p), current(source_p) {
+}
+
+NativeCandidatePlan NativeCandidatePlan::PartitionCover::Build(
+    const Memo &memo, const vector<Value> &boundaries, TableIndex union_index, const std::function<void()> &checkpoint,
+    const vector<idx_t> &row_counts, const vector<idx_t> &overlaps, idx_t key_index,
     optional_ptr<NativeStatisticsProvider> statistics, LogicalOperatorType expected_type) {
-	const auto version = memo.GetVersion();
+	auto validate = [&]() {
+		if (version != memo.GetVersion() || revision != memo.GetRevision()) {
+			throw InvalidInputException("Native partition cover has a stale Memo");
+		}
+	};
+	validate();
 	auto step = [&]() {
 		if (checkpoint) {
 			checkpoint();
 		}
-		if (version != memo.GetVersion()) {
-			throw InvalidInputException("Native partition cover has a stale Memo");
-		}
+		validate();
 	};
-	step();
+	if (!entered) {
+		step();
+		entered = true;
+	}
 	const auto &snapshot = memo.GetOperatorSnapshot(source);
 	const auto &op = snapshot.GetOperator();
 	const auto &children = memo.GetChildGroups(source);
 	const bool ordered = expected_type == LogicalOperatorType::LOGICAL_ORDER_BY;
-	if (op.type != expected_type || children.size() != 1 || boundaries.empty() || boundaries.size() > 10000) {
+	if ((!ordered && expected_type != LogicalOperatorType::LOGICAL_WINDOW &&
+	     expected_type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) ||
+	    op.type != expected_type || children.size() != 1 || boundaries.empty() || boundaries.size() > 10000) {
 		throw InvalidInputException("Native partition cover requires a supported operator and bounded cut points");
 	}
-	optional_ptr<const Expression> selected_key;
-	OrderType direction = OrderType::ASCENDING;
-	OrderByNullType null_order = OrderByNullType::NULLS_LAST;
-	if (ordered) {
-		const auto &order = op.Cast<LogicalOrder>();
-		if (key_index >= order.orders.size() ||
-		    (key_index && (!statistics || !statistics->HasConstantOrderPrefix(memo, source, key_index)))) {
-			throw InvalidInputException("Native partition cover requires a certified constant ORDER prefix");
-		}
-		selected_key = *order.orders[key_index].expression;
-		direction = order.orders[key_index].type;
-		null_order = order.orders[key_index].null_order;
-	} else if (expected_type == LogicalOperatorType::LOGICAL_WINDOW) {
-		if (!PartitionedExecution::CanPartitionWindow(op.Cast<LogicalWindow>())) {
-			throw InvalidInputException("Native Window range key requires equivalent nonempty partitions");
-		}
-		const auto &partitions = op.expressions[0]->Cast<BoundWindowExpression>().Partitions();
-		if (key_index >= partitions.size()) {
-			throw InvalidInputException("Native Window range key is outside its partition columns");
-		}
-		selected_key = *partitions[key_index];
-	} else {
-		const auto &aggregate = op.Cast<LogicalAggregate>();
-		if (key_index >= aggregate.groups.size() || aggregate.preserve_input_order) {
-			throw InvalidInputException("Native aggregate cover requires a group-disjoint range key");
-		}
-		for (auto &set : aggregate.grouping_sets) {
-			step();
-			if (!set.count(ProjectionIndex(key_index))) {
-				throw InvalidInputException("Native aggregate range key must occur in every grouping set");
+	if (!selected_key) {
+		if (ordered) {
+			const auto &order = op.Cast<LogicalOrder>();
+			if (key_index >= order.orders.size() ||
+			    (key_index && (!statistics || !statistics->HasConstantOrderPrefix(memo, source, key_index)))) {
+				throw InvalidInputException("Native partition cover requires a certified constant ORDER prefix");
 			}
+			selected_key = *order.orders[key_index].expression;
+			direction = order.orders[key_index].type;
+			null_order = order.orders[key_index].null_order;
+		} else if (expected_type == LogicalOperatorType::LOGICAL_WINDOW) {
+			if (!PartitionedExecution::CanPartitionWindow(op.Cast<LogicalWindow>())) {
+				throw InvalidInputException("Native Window range key requires equivalent nonempty partitions");
+			}
+			const auto &partitions = op.expressions[0]->Cast<BoundWindowExpression>().Partitions();
+			if (key_index >= partitions.size()) {
+				throw InvalidInputException("Native Window range key is outside its partition columns");
+			}
+			selected_key = *partitions[key_index];
+		} else {
+			const auto &aggregate = op.Cast<LogicalAggregate>();
+			if (key_index >= aggregate.groups.size() || aggregate.preserve_input_order) {
+				throw InvalidInputException("Native aggregate cover requires a group-disjoint range key");
+			}
+			for (; grouping_set < aggregate.grouping_sets.size(); grouping_set++) {
+				const auto &set = aggregate.grouping_sets[grouping_set];
+				step();
+				if (!set.count(ProjectionIndex(key_index))) {
+					throw InvalidInputException("Native aggregate range key must occur in every grouping set");
+				}
+			}
+			selected_key = *aggregate.groups[key_index];
 		}
-		selected_key = *aggregate.groups[key_index];
 	}
 	if (selected_key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 	    (direction != OrderType::ASCENDING && direction != OrderType::DESCENDING) ||
@@ -842,16 +856,19 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
 	if (type.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(type).empty()) {
 		throw InvalidInputException("Native partition cover requires the key comparison order");
 	}
-	for (idx_t i = 0; i < boundaries.size(); i++) {
+	for (; boundary < boundaries.size(); boundary++) {
+		const auto i = boundary;
 		step();
 		if (boundaries[i].IsNull() || !boundaries[i].type().EqualsIncludingCollation(type) ||
 		    (i && !ValueOperations::LessThan(boundaries[i - 1], boundaries[i]))) {
 			throw InvalidInputException("Native partition cut points must be typed non-NULL increasing values");
 		}
 	}
-	auto current = source;
-	for (idx_t depth = 0;; depth++) {
-		step();
+	while (current.IsValid()) {
+		if (!input_started) {
+			step();
+			input_started = true;
+		}
 		if (depth >= 1000) {
 			throw InvalidInputException("Native partition cover input depth exceeded");
 		}
@@ -870,6 +887,7 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
 			    ClassifyLogicalOperatorLocalRepeatability(*scan) != LogicalOperatorRepeatability::REPEATABLE) {
 				throw InvalidInputException("Native partition cover requires a repeatable leaf scan");
 			}
+			current = GroupExpressionId();
 			break;
 		}
 		if (inputs.size() != 1 || (current != source && node.type != LogicalOperatorType::LOGICAL_FILTER &&
@@ -877,30 +895,37 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
 			throw InvalidInputException("Native partition cover requires a pure unary scan input");
 		}
 		current = memo.GetRepresentativeExpressionId(inputs[0]);
+		input_started = false;
+		depth++;
 	}
 	const auto &input_types = snapshot.GetChildOutputTypes()[0];
 	const auto &input_bindings = snapshot.GetChildOutputBindings()[0];
 	auto carrier = [](const vector<LogicalType> &types, const vector<ColumnBinding> &bindings) {
 		return make_uniq<LogicalEmptyResult>(types, bindings);
 	};
-	NativeCandidatePlan result;
-	vector<unique_ptr<LogicalOperator>> union_children;
-	vector<NativeCandidateInput> union_inputs;
+	if (result.partitioned_cover_root.IsValid()) {
+		step();
+		return std::move(result);
+	}
 	const auto count = boundaries.size() + 1;
 	if ((!row_counts.empty() && row_counts.size() != count) || (!overlaps.empty() && overlaps.size() != count)) {
 		throw InvalidInputException("Native partition weights have an incompatible range count");
 	}
-	vector<idx_t> cumulative(count + 1, 0);
+	if (cumulative.empty()) {
+		cumulative.reserve(count + 1);
+		cumulative.resize(row_counts.empty() ? count + 1 : 1, 0);
+	}
 	if (!row_counts.empty()) {
-		for (idx_t i = 0; i < count; i++) {
+		while (cumulative.size() <= count) {
+			const auto i = cumulative.size() - 1;
 			step();
 			if (row_counts[i] > std::numeric_limits<idx_t>::max() - cumulative[i]) {
 				throw InvalidInputException("Native partition row weights overflow");
 			}
-			cumulative[i + 1] = cumulative[i] + row_counts[i];
+			cumulative.push_back(cumulative[i] + row_counts[i]);
 		}
 	}
-	for (idx_t branch = 0; branch < count; branch++) {
+	for (idx_t branch = union_inputs.size(); branch < count; branch++) {
 		step();
 		const auto range = direction == OrderType::ASCENDING ? branch : count - branch - 1;
 		vector<unique_ptr<Expression>> comparisons;
@@ -948,7 +973,7 @@ NativeCandidatePlan NativeCandidatePlan::CreatePartitionedRange(
 	result.partitioned_cover_source = source;
 	result.partitioned_cover_memo = memo;
 	step();
-	return result;
+	return std::move(result);
 }
 
 void NativeCandidatePlan::SetPartitionEstimate(CandidateExpressionId expression, NativePartitionEstimate estimate,

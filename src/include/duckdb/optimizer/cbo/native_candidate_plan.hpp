@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
 
 namespace duckdb {
@@ -54,6 +55,7 @@ public:
 	                                                           SharedAggregateLayout layout);
 	static void GenerateSharedAggregate(const MemoBinding &binding, NativeRuleContext &context,
 	                                    NativeCandidateEmitter &emit, SharedAggregateLayout layout);
+	static void GeneratePartition(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static void GenerateRowNumber(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static void GenerateTopKey(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
@@ -71,12 +73,8 @@ public:
 	idx_t GetExpressionCount() const;
 
 private:
-	static NativeCandidatePlan CreatePartitionedRange(const Memo &memo, GroupExpressionId source,
-	                                                  vector<Value> boundaries, TableIndex union_index,
-	                                                  const std::function<void()> &checkpoint, vector<idx_t> row_counts,
-	                                                  vector<idx_t> overlaps, idx_t key_index,
-	                                                  optional_ptr<NativeStatisticsProvider> statistics,
-	                                                  LogicalOperatorType expected_type);
+	struct PartitionGeneration;
+	struct PartitionCover;
 	friend class Memo;
 	friend class NativeRuleFragment;
 	void CheckUnsealed() const;
@@ -133,6 +131,32 @@ private:
 	CandidateExpressionId partitioned_cover_root;
 	optional_ptr<const Memo> partitioned_cover_memo;
 	optional_ptr<const Memo> partition_statistics_memo;
+};
+
+// Owned by one rule application or one synchronous candidate construction.
+struct NativeCandidatePlan::PartitionCover {
+	explicit PartitionCover(const Memo &memo, GroupExpressionId source);
+	NativeCandidatePlan Build(const Memo &memo, const vector<Value> &boundaries, TableIndex union_index,
+	                          const std::function<void()> &checkpoint, const vector<idx_t> &row_counts,
+	                          const vector<idx_t> &overlaps, idx_t key_index,
+	                          optional_ptr<NativeStatisticsProvider> statistics, LogicalOperatorType expected_type);
+
+	idx_t version;
+	idx_t revision;
+	GroupExpressionId source;
+	GroupExpressionId current;
+	bool entered = false;
+	idx_t grouping_set = 0;
+	optional_ptr<const Expression> selected_key;
+	OrderType direction = OrderType::ASCENDING;
+	OrderByNullType null_order = OrderByNullType::NULLS_LAST;
+	idx_t boundary = 0;
+	idx_t depth = 0;
+	bool input_started = false;
+	vector<idx_t> cumulative;
+	vector<unique_ptr<LogicalOperator>> union_children;
+	vector<NativeCandidateInput> union_inputs;
+	NativeCandidatePlan result;
 };
 
 } // namespace duckdb
