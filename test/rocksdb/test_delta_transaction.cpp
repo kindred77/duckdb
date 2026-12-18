@@ -5886,6 +5886,8 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
 	auto current = domain.CaptureSnapshot();
 	REQUIRE(old->Read(table, 1, 1, 0, 2, BOTH).data.size() == 2);
+	REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))->location.ordinal == 1);
 	const auto location = current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
 	REQUIRE(location.row_group_id != 1);
 	REQUIRE(current->BaseFiles(table, 1, location.row_group_id).size() == 1);
@@ -5895,6 +5897,11 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 		auto result = current->Read(table, 1, location.row_group_id, first, count, BOTH, true);
 		REQUIRE(result.data.size() == count);
 		for (idx_t row = 0; row < count; ++row) {
+			const auto key = EncodePrimaryKey(expected[first + row]);
+			const auto remapped = current->Lookup(table, 1, key);
+			REQUIRE(remapped);
+			REQUIRE(remapped->location.row_group_id == location.row_group_id);
+			REQUIRE(remapped->location.ordinal == first + row);
 			REQUIRE(result.targets[row].location.ordinal == first + row);
 			REQUIRE(result.data.GetValue(0, row).GetValue<int64_t>() == expected[first + row]);
 			REQUIRE(result.data.GetValue(1, row).GetValue<int64_t>() == expected[first + row] * 10);

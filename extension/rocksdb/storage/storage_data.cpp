@@ -1057,13 +1057,16 @@ void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, 
 	}
 }
 } // namespace
+using RewriteSlot = decltype(MetadataChanges::primary)::iterator;
+
 static void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
                            MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
                            std::span<const RowTarget> targets, const TabletMetadata &policy,
                            optional_ptr<const MutationColumns> batch_columns,
                            std::span<const uint32_t> append_page_bytes = {}, uint64_t append_bytes = 0,
                            std::span<string> encoded_targets = {}, std::span<string> delete_keys = {},
-                           const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {}) {
+                           const std::function<void(RowGroupId, idx_t, const DataChunk &)> &rewrite_output = {},
+                           std::span<const RewriteSlot> rewrite_slots = {}) {
 	auto &logger = Logger::Get(transaction.snapshot->domain->manager.GetDatabase());
 	MutationStageProfiler stage_profile(logger);
 	transaction.CheckMutation();
@@ -1133,14 +1136,29 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			probes.push_back(*entry.first);
 		}
 		keys.clear();
+		Require(rewrite_slots.empty() || (rewrite_output && rewrite_slots.size() == count),
+		        "Invalid rewrite key count");
+		bool reused = false;
 		for (auto key_tablet : table.definition.tablets) {
+			if (key_tablet == tablet && !rewrite_slots.empty()) {
+				// Each slot was cleared after verifying the source location against this snapshot.
+				for (idx_t i = 0; i < count; ++i) {
+					const auto &slot = *rewrite_slots[i];
+					Require(slot.first == EncodePrimaryIndexKey(
+					                          {KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, probes[i]),
+					        "Rewrite key mismatch");
+					Require(!slot.second, "Duplicate storage primary key");
+				}
+				reused = true;
+				continue;
+			}
 			const auto existing = ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending,
 			                                  table_id, key_tablet, probes, {}, key_tablet == tablet ? &keys : nullptr);
 			for (const auto &location : existing) {
 				Require(!location, "Duplicate storage primary key");
 			}
 		}
-		Require(keys.size() == count, "Missing destination tablet for primary keys");
+		Require(reused || keys.size() == count, "Missing destination tablet for primary keys");
 	} else {
 		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
 		Require(kind != MutationKind::DELETE || delete_keys.size() == count, "Missing resolved delete keys");
@@ -1169,15 +1187,19 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			}
 		}
 		if (kind != MutationKind::UPDATE) {
-			auto &key = kind == MutationKind::INSERT ? keys[index] : delete_keys[index];
 			Require(location.row_group_id > 0 && location.row_group_id < UINT32_MAX && location.ordinal < UINT32_MAX,
 			        "Original primary location capacity exceeded");
 			using Location = migration::codec::RowLocation;
-			transaction.pending.primary.insert_or_assign(
-			    std::move(key),
-			    kind == MutationKind::DELETE
-			        ? std::nullopt
-			        : std::optional<Location>(Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)}));
+			if (!rewrite_slots.empty()) {
+				rewrite_slots[index]->second = Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)};
+			} else {
+				auto &key = kind == MutationKind::INSERT ? keys[index] : delete_keys[index];
+				transaction.pending.primary.insert_or_assign(
+				    std::move(key), kind == MutationKind::DELETE
+				                        ? std::nullopt
+				                        : std::optional<Location>(
+				                              Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)}));
+			}
 		}
 		if (kind == MutationKind::DELETE) {
 			Require(location.ordinal < UINT32_MAX, "Delete ordinal exceeds original uint32 domain");
@@ -3522,6 +3544,9 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				    LookupRowLocations(*domain.db, *domain.db->DefaultColumnFamily(), snapshot.Reads(), index_keys);
 				auto visible = deleted.SelectVisible(first, count);
 				Require(visible.ok(), "Invalid rewrite bitmap selection");
+				WorkspaceLease slot_memory(transaction, visible.value().size() * sizeof(RewriteSlot));
+				vector<RewriteSlot> slots;
+				slots.reserve(visible.value().size());
 				idx_t next_visible = 0;
 				for (idx_t row = 0; row < index_keys.size(); ++row) {
 					bool points_here = false;
@@ -3534,7 +3559,11 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 						Require(points_here, "Visible row and PK index disagree during rewrite");
 					}
 					if (points_here) {
-						transaction.pending.primary.insert_or_assign(std::move(index_keys[row]), std::nullopt);
+						auto slot =
+						    transaction.pending.primary.insert_or_assign(std::move(index_keys[row]), std::nullopt);
+						if (alive) {
+							slots.push_back(slot.first);
+						}
 					}
 				}
 				if (visible.value().empty()) {
@@ -3577,7 +3606,8 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 					part = {current_input, first + replay_first, replay_last - replay_first + 1, length};
 					const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
 					StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {},
-					               policy, nullptr, sizes, bytes, {}, {}, append_rewrite);
+					               policy, nullptr, sizes, bytes, {}, {}, append_rewrite,
+					               std::span<const RewriteSlot>(slots).subspan(offset, length));
 					output_rows += length;
 					offset += length;
 				}
