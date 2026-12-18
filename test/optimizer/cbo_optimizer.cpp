@@ -4422,7 +4422,7 @@ Q16Graph InspectQ16Graph(const Memo &memo, const SearchEngine &engine, const Cos
 			}
 			const auto &resources = key.environment.resources;
 			auto price = model.Estimate(record.input, resources, children);
-			auto stored = record.pruned ? model.GetLowerBound(record.input, resources) : price;
+			auto stored = record.pruned ? model.GetLowerBound(record.input, resources, children) : price;
 			REQUIRE(Q16Price(record.cost) == Q16Price(stored));
 			REQUIRE(record.cost.feasible == stored.feasible);
 			REQUIRE(record.cost.rejection == stored.rejection);

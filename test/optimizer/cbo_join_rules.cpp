@@ -738,6 +738,8 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	REQUIRE_NO_FAIL(*rows);
 	REQUIRE(rows->Collection().Count() == (grouped ? 2 : graph.rows));
 	struct Prices {
+		idx_t comparisons = 0;
+		vector<pair<vector<idx_t>, double>> complete;
 		vector<pair<string, vector<double>>> records;
 		pair<string, vector<double>> best;
 	};
@@ -855,6 +857,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			return make_pair(tree(plan).second, vector<double> {cost.total, cost.startup, cost.peak_memory_bytes,
 			                                                    cost.global_rows, cost.cpu_work, cost.child_cost});
 		};
+		idx_t skipped = 0, tightened = 0;
 		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 			const auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
 			if (context.key.stage != SearchStageId(7) || !(context.key.statistics == version) ||
@@ -862,14 +865,63 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				continue;
 			}
 			for (auto &record : context.cost_contexts) {
-				if (record->IsExecutable()) {
+				vector<idx_t> identity {i, record->expression.index, record->physical_expression.index,
+				                        record->implementation.index, record->optimization_request};
+				for (auto &child : record->children) {
+					identity.push_back(child->id.index);
+				}
+				auto total = record->cost.total;
+				if (record->pruned) {
+					skipped++;
+					vector<CostEstimate> children;
+					for (auto &child : record->children) {
+						children.push_back(child->cost);
+					}
+					const auto &resources = context.key.environment.resources;
+					const auto full = NativeCostModel().Estimate(record->input, resources, children);
+					REQUIRE(full.feasible);
+					total = full.total;
+					auto local = NativeCostModel().GetLowerBound(record->input, resources);
+					auto &bound = record->cost;
+					CHECK(bound.total <= full.total);
+					CHECK(bound.peak_memory_bytes <= full.peak_memory_bytes);
+					CHECK(bound.child_cost == full.child_cost);
+					CHECK(bound.total == local.total + full.child_cost);
+					bool dominated = false;
+					for (auto &other : context.cost_contexts) {
+						if (other == record) {
+							break;
+						}
+						if (other->IsExecutable() && other->cost.total < bound.total &&
+						    other->cost.peak_memory_bytes <= bound.peak_memory_bytes &&
+						    !other->cost.memory_check_deferred && !other->cost.reclaimable_memory_bytes &&
+						    (!other->cost.memory_is_estimate || bound.memory_is_estimate) &&
+						    other->input.output.batch_rows == record->input.output.batch_rows &&
+						    GetFinalizeSource(other->input.operation) == GetFinalizeSource(record->input.operation) &&
+						    other->properties == record->properties && *other->statistics == *record->statistics &&
+						    *other->baseline_statistics == *record->baseline_statistics) {
+							dominated = true;
+							tightened += other->cost.total >= local.total;
+							break;
+						}
+					}
+					REQUIRE(dominated);
+				} else {
+					REQUIRE(record->IsExecutable());
 					if (grouped && memo.GetExpressionGroup(record->expression) == root) {
 						roots.emplace(provider.GetParameters(*record).implementation, record);
 					}
 					prices.records.push_back(price(*record));
 				}
+				prices.complete.emplace_back(std::move(identity), total);
 			}
 		}
+		prices.comparisons = engine.GetFrontierComparisonCount();
+		CAPTURE(skipped, tightened, engine.GetPrunedCandidateCount());
+		if (prune) {
+			CHECK(tightened > 0);
+		}
+		CHECK(skipped == engine.GetPrunedCandidateCount());
 		REQUIRE(tree(*result.best).first == all);
 		prices.best = price(*result.best);
 		if (!prune) {
@@ -913,6 +965,10 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	CHECK(pruned.best == serial.best);
 	CHECK(pruned_sliced.best == serial.best);
 	CHECK(pruned_sliced.records == pruned.records);
+	CHECK(pruned.comparisons <= serial.comparisons);
+	CHECK(pruned_sliced.comparisons <= sliced.comparisons);
+	CHECK(pruned.complete == serial.complete);
+	CHECK(pruned_sliced.complete == sliced.complete);
 	const auto warm = run(false, total, true);
 	CHECK(warm.best == serial.best);
 	CHECK(warm.records == serial.records);

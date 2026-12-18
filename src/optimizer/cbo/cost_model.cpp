@@ -232,8 +232,24 @@ CostEstimate NativeCostModel::Estimate(const CostInput &input, const CostResourc
 	return EstimateInternal(input, resources, children, false);
 }
 
-CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostResources &resources) const {
-	return EstimateInternal(input, resources, {}, true);
+CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostResources &resources,
+                                            const vector<CostEstimate> &children) const {
+	if (!children.empty() && children.size() != input.inputs.size()) {
+		throw InvalidInputException("CBO cost bound requires all selected children");
+	}
+	auto lower = EstimateInternal(input, resources, {}, true);
+	// Fused scans replace child work. Window stages add work in pipeline order, so regrouping can round up.
+	if (!lower.feasible || children.empty() || input.operation == CostOperation::FILTER_SCAN ||
+	    input.operation == CostOperation::WINDOW) {
+		return lower;
+	}
+	// Match the summation order in EstimateInternal. Keep the memory bound local to this operator.
+	for (auto &child : children) {
+		ValidateCostNumber(child.total);
+		lower.child_cost = AddCost(lower.child_cost, child.total);
+	}
+	lower.total = AddCost(lower.child_cost, lower.total);
+	return lower;
 }
 
 CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const CostResources &resources,

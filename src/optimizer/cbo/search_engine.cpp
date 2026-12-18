@@ -812,7 +812,7 @@ struct SearchEngine::State {
 	struct FrontierCursor {
 		unique_ptr<PlanComparison> comparison;
 		bool best_checked = false;
-		idx_t prune = 0;
+		bool comparable = false;
 		idx_t compare = 0;
 		idx_t retain = 0;
 		vector<shared_ptr<const CostContext>> retained;
@@ -873,10 +873,14 @@ struct SearchEngine::State {
 		return false;
 	}
 
-	bool Dominates(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
-	               optional_ptr<FrontierCursor> cursor) {
-		if (!SameParentCostInputs(*left, *right) || !SamePlanStatistics(*left, *right) ||
-		    !(left->properties == right->properties) || left->cost.total > right->cost.total ||
+	static bool Comparable(const CostContext &left, const CostContext &right) {
+		return SameParentCostInputs(left, right) && SamePlanStatistics(left, right) &&
+		       left.properties == right.properties;
+	}
+
+	bool DominatesCost(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
+	                   optional_ptr<FrontierCursor> cursor) {
+		if (left->cost.total > right->cost.total ||
 		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
 		    !DominatesMemory(left->cost, right->cost) ||
 		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
@@ -1029,18 +1033,20 @@ struct SearchEngine::State {
 				return false;
 			}
 		}
-		for (; cursor.prune < context.frontier.size(); cursor.prune++) {
-			auto &incumbent = context.frontier[cursor.prune];
+		// Incompatible entries cannot dominate after pricing either. Resume at the first comparable plan.
+		for (; cursor.compare < context.frontier.size(); cursor.compare++) {
+			auto &incumbent = context.frontier[cursor.compare];
 			if (!VisitFrontier(false)) {
 				return false;
 			}
-			auto &cost = incumbent->cost;
-			if (cost.total < lower.total && !cost.reclaimable_memory_bytes && !cost.memory_check_deferred &&
-			    cost.peak_memory_bytes <= lower.peak_memory_bytes &&
-			    (!cost.memory_is_estimate || lower.memory_is_estimate) && incumbent->properties == plan.properties &&
-			    SameParentCostInputs(*incumbent, plan) && SamePlanStatistics(*incumbent, plan)) {
-				return true;
+			if (!Comparable(*incumbent, plan)) {
+				continue;
 			}
+			cursor.comparable = true;
+			auto &cost = incumbent->cost;
+			return cost.total < lower.total && !cost.reclaimable_memory_bytes && !cost.memory_check_deferred &&
+			       cost.peak_memory_bytes <= lower.peak_memory_bytes &&
+			       (!cost.memory_is_estimate || lower.memory_is_estimate);
 		}
 		return false;
 	}
@@ -1058,8 +1064,9 @@ struct SearchEngine::State {
 			deferred_admission = deferred_admission || deferred_admissions.count(child->id.index) != 0;
 		}
 		auto &input = plan->input;
-		if (pruning && !initial && !context.frontier.empty()) {
-			auto lower = costs.GetLowerBound(input, context.key.environment.resources);
+		// Even a dominated CTE can request a different producer order after costing.
+		if (pruning && !initial && !context.frontier.empty() && input.operation != CostOperation::CTE) {
+			auto lower = costs.GetLowerBound(input, context.key.environment.resources, child_costs);
 			if (CanPrune(context, *plan, lower, child_costs, cursor)) {
 				PublishCost(context, plan, lower, true);
 				pruned++;
@@ -1116,12 +1123,19 @@ struct SearchEngine::State {
 		}
 		for (; cursor.compare < context.frontier.size(); cursor.compare++) {
 			auto &incumbent = context.frontier[cursor.compare];
-			if (!cursor.comparison && !VisitFrontier(initial)) {
+			if (!cursor.comparable) {
+				if (!VisitFrontier(initial)) {
+					return;
+				}
+				if (!Comparable(*incumbent, *plan)) {
+					continue;
+				}
+				cursor.comparable = true;
+			}
+			if (DominatesCost(incumbent, plan, progress) || (!initial && budget.IsExhausted())) {
 				return;
 			}
-			if (Dominates(incumbent, plan, progress) || (!initial && budget.IsExhausted())) {
-				return;
-			}
+			cursor.comparable = false;
 		}
 		auto &retained = cursor.retained;
 		for (; cursor.retain < context.frontier.size(); cursor.retain++) {
@@ -1129,7 +1143,7 @@ struct SearchEngine::State {
 			if (!cursor.comparison && !VisitFrontier(initial)) {
 				return;
 			}
-			auto dominated = Dominates(plan, other, progress);
+			auto dominated = Comparable(*plan, *other) && DominatesCost(plan, other, progress);
 			if (!initial && budget.IsExhausted()) {
 				return;
 			}

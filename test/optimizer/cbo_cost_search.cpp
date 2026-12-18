@@ -70,6 +70,19 @@ TEST_CASE("CBO native cost records work bytes and additive child costs", "[cbo][
 	REQUIRE(result.global_rows == 10);
 	REQUIRE(result.local_rows == 10);
 	REQUIRE(model.GetLowerBound(filter, resources).total <= result.total);
+	auto fixed = model.GetLowerBound(filter, resources, {scan});
+	CHECK(fixed.child_cost == scan.total);
+	CHECK(fixed.total == result.total);
+	CHECK_THROWS(model.GetLowerBound(filter, resources, {scan, scan}));
+	filter.operation = CostOperation::FILTER_SCAN;
+	filter.scan_work = TableScanWork();
+	filter.scan_work->base_bytes = scan.read_bytes;
+	auto fused = model.Estimate(filter, resources, {scan});
+	auto bound = model.GetLowerBound(filter, resources, {scan});
+	REQUIRE(fused.feasible);
+	CHECK(bound.child_cost == 0);
+	CHECK(bound.total == fused.total);
+	CHECK(bound.total < fixed.total);
 }
 
 TEST_CASE("CBO folded VALUES costs the materialized rows and their scan",
@@ -765,6 +778,7 @@ TEST_CASE("CBO Window pipelines compose fixed native stages and retain resource 
 	CHECK(actual.peak_memory_bytes == expected.peak_memory_bytes);
 	CHECK(actual.child_cost == child.total);
 	CHECK(model.GetLowerBound(pipeline, {}).total <= actual.total);
+	CHECK(model.GetLowerBound(pipeline, {}, {child}).total <= actual.total);
 	pipeline.executions = 3;
 	materialize.executions = 3;
 	project.executions = 3;

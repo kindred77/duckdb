@@ -17,6 +17,8 @@
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -5869,6 +5871,80 @@ TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_s
 		auto resumed = run(slice, false);
 		CHECK(resumed.first == continuous.first);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO pruning preserves a producer request from a dominated materialization", "[cbo][cbo_pruning_prices]") {
+	class ProducerProvider final : public FrameworkProvider {
+	public:
+		using FrameworkProvider::FrameworkProvider;
+		optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &) override {
+			if (selected.implementation == ImplementationId(4)) {
+				return FrameworkRequest(true);
+			}
+			return nullopt;
+		}
+	};
+	const auto pruning = GENERATE(false, true);
+	const auto unordered_work = GENERATE(15, 25);
+	CAPTURE(pruning, unordered_work);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto ref = make_uniq<LogicalCTERef>(TableIndex(1), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+	                                    vector<Identifier> {"k"});
+	auto root = memo.InsertLogicalPlan(
+	    make_uniq<LogicalMaterializedCTE>("ct", TableIndex(77), 1, make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                      std::move(ref), CTEMaterialize::CTE_MATERIALIZE_ALWAYS));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	auto producer = memo.GetRepresentativeExpressionId(groups[0]);
+	auto consumer = memo.GetRepresentativeExpressionId(groups[1]);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	ProducerProvider provider(memo);
+	auto parent = FrameworkLeaf(expression, 5, 12);
+	parent.children = groups;
+	parent.cost.operation = CostOperation::CTE;
+	parent.cost.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+	parent.cost.cte_materialization_rows = 0;
+	parent.cost.inputs = {CostRelation(), CostRelation()};
+	parent.child_request = [](idx_t index, const OptimizationContextKey &key,
+	                          const vector<shared_ptr<const CostContext>> &previous) {
+		ChildOptimizationRequest request(FrameworkRequest(false));
+		if (index == 1) {
+			auto inputs = key.inputs;
+			auto &producer = previous.at(0);
+			REQUIRE(producer);
+			inputs.cte_statistics.push_back({TableIndex(77), producer->statistics, producer->baseline_statistics});
+			inputs.cte_plans.push_back({TableIndex(77), producer, CTEExecutionPolicy::MATERIALIZE});
+			request.inputs = std::move(inputs);
+		}
+		return request;
+	};
+	auto alternative = parent;
+	alternative.implementation = ImplementationId(4);
+	alternative.physical_operator = PhysicalOperatorId(4);
+	alternative.finalize = [cost = parent.cost, unordered_work](const CostContext &plan, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost = cost;
+		// Only the larger local cost exceeds the incumbent without the two children.
+		result.cost.extra_cpu_work = plan.children[0]->properties.order.keys.empty() ? unordered_work : 0;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {FrameworkLeaf(producer, 1, 2), FrameworkLeaf(consumer, 2, 2),
+	                       FrameworkSort(producer, groups[0]), parent, alternative};
+	provider.seeds = {1, 2, 5};
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK(result.best->implementation == ImplementationId(4));
+	CHECK(result.best->cost.total == 14);
+	CHECK(result.best->children[0]->enforcer);
 	con.Rollback();
 }
 

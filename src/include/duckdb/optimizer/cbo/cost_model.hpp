@@ -230,7 +230,9 @@ class NativeCostModel {
 public:
 	CostEstimate Estimate(const CostInput &input, const CostResources &resources,
 	                      const vector<CostEstimate> &children) const;
-	CostEstimate GetLowerBound(const CostInput &input, const CostResources &resources) const;
+	//! Supply all selected child costs once the inputs are fixed, or none before child optimization.
+	CostEstimate GetLowerBound(const CostInput &input, const CostResources &resources,
+	                           const vector<CostEstimate> &children = {}) const;
 
 private:
 	CostEstimate EstimateInternal(const CostInput &input, const CostResources &resources,
