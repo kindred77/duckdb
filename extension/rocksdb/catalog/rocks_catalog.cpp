@@ -1,3 +1,4 @@
+#include "../transaction/rocks_write_queue.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
@@ -166,7 +167,11 @@ BaseStorageOverrides BindBaseOptions(ClientContext &context,
 
 RocksCatalog::RocksCatalog(AttachedDatabase &db, shared_ptr<StorageDomain> domain, string path,
                            std::unique_ptr<BaseMaintenanceRegistration> maintenance)
-    : Catalog(db), domain(std::move(domain)), path(std::move(path)), maintenance(std::move(maintenance)) {
+    : Catalog(db), domain(std::move(domain)), write_queue(make_uniq<RocksWriteQueue>()), path(std::move(path)),
+      maintenance(std::move(maintenance)) {
+}
+RocksWriteQueue &RocksCatalog::WriteQueue() {
+	return *write_queue;
 }
 RocksCatalog::~RocksCatalog() = default;
 void RocksCatalog::Initialize(bool) {

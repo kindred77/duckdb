@@ -31,6 +31,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "../../extension/rocksdb/transaction/rocks_write_queue.hpp"
+#include <future>
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/rocksdb/row_target_codec.hpp"
 #include "duckdb/rocksdb/rocks_statement.hpp"
@@ -5510,6 +5512,68 @@ TEST_CASE("SQL streams thousands of RGs through old snapshots overlays and repea
 	REQUIRE(native->stats().active_iterators == 0);
 	REQUIRE(native->stats().active_merges == 0);
 	REQUIRE(native->stats().write_headroom_in_use_bytes == 0);
+}
+
+TEST_CASE("Same-table automatic writes wait before binding and can be interrupted", "[rocks_write_fifo_sql]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(writer,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-write-fifo-sql")) + " AS rocks (TYPE rocksdb)");
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	Execute(writer, "CREATE TABLE rocks.main.u(id BIGINT PRIMARY KEY)");
+	writer.BeginTransaction();
+	auto &queue = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>().WriteQueue();
+	writer.Commit();
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto head = make_uniq<RocksWriteQueue::Ticket>(queue, manager, "main", "t");
+	auto check_wait = [&](const string &sql, bool should_wait = true) {
+		INFO(sql);
+		auto result = std::async(std::launch::async, [&] { return writer.Query(sql); });
+		if (!should_wait) {
+			auto status = result.wait_for(std::chrono::seconds(3));
+			if (status != std::future_status::ready) {
+				head.reset();
+			}
+			REQUIRE(status == std::future_status::ready);
+			REQUIRE_FALSE(result.get()->HasError());
+			return;
+		}
+		auto blocked = result.wait_for(std::chrono::milliseconds(150));
+		writer.Interrupt();
+		auto finished = result.wait_for(std::chrono::seconds(3));
+		if (finished != std::future_status::ready) {
+			head.reset();
+		}
+		auto response = result.get();
+		writer.context->ClearInterrupt();
+		REQUIRE(blocked == std::future_status::timeout);
+		REQUIRE(finished == std::future_status::ready);
+		REQUIRE(response->HasError());
+		REQUIRE(response->GetErrorObject().Type() == ExceptionType::INTERRUPT);
+	};
+	check_wait("INSERT INTO rocks.main.T VALUES (1)");
+	check_wait("INSERT INTO rocks.t VALUES (2)");
+	Execute(writer, "USE rocks");
+	check_wait("INSERT INTO t VALUES (3)");
+	check_wait("SELECT count(*) FROM t", false);
+	check_wait("INSERT INTO u VALUES (1)", false);
+	check_wait("PREPARE w AS INSERT INTO t VALUES ($1)", false);
+	check_wait("EXECUTE w(7)");
+	check_wait("EXPLAIN INSERT INTO t VALUES (8)", false);
+	writer.BeginTransaction();
+	check_wait("INSERT INTO t VALUES (6)", false);
+	writer.Rollback();
+	check_wait("UPDATE t SET id=5 WHERE id=3");
+	check_wait("DELETE FROM t WHERE id=3");
+	head.reset();
+	Execute(writer, "INSERT INTO t VALUES (4)");
+	REQUIRE(writer.Query("INSERT INTO t VALUES (4)")->HasError());
+	Execute(writer, "INSERT INTO t VALUES (5)");
+	REQUIRE(RunQuery(writer, "SELECT count(*) FROM t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
 }
 
 TEST_CASE("SQL reports the original maintenance fence and rejected appends remain unpublished",

@@ -10,6 +10,7 @@ class StorageExtension;
 namespace rocks_storage {
 
 class RocksSchemaEntry;
+class RocksWriteQueue;
 class RocksTableEntry;
 class BaseMaintenanceRegistration;
 
@@ -41,6 +42,7 @@ public:
 	bool InMemory() override;
 	string GetDBPath() override;
 	shared_ptr<StorageDomain> Domain() const;
+	RocksWriteQueue &WriteQueue();
 	RocksTransaction &TransactionFor(ClientContext &context);
 	shared_ptr<RocksSchemaEntry> Schema(RocksTransaction &transaction, ObjectId object,
 	                                    optional_ptr<StorageSnapshot> view = nullptr);
@@ -49,6 +51,7 @@ public:
 
 private:
 	shared_ptr<StorageDomain> domain;
+	unique_ptr<RocksWriteQueue> write_queue;
 	string path;
 	std::unique_ptr<BaseMaintenanceRegistration> maintenance;
 };

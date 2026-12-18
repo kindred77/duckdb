@@ -11,12 +11,14 @@ class RocksTransactionManager;
 struct StorageReservation;
 class RocksStatementState;
 class RocksWriteLease;
+struct RocksWriteAdmission;
 struct RocksWriteCoordinator;
 
 class RocksTransaction final : public Transaction {
 public:
 	RocksTransaction(RocksTransactionManager &manager, Context &context, StorageDomain &domain);
 	~RocksTransaction() override;
+	void HoldAdmission(unique_ptr<RocksWriteAdmission> admission);
 	StorageTransaction &Storage();
 	shared_ptr<StorageTransaction> StorageOwner() const;
 	shared_ptr<RocksStatementState> Statement(ClientContext &context);
@@ -30,6 +32,7 @@ public:
 	shared_ptr<StorageReservation> EntryBudget();
 
 private:
+	unique_ptr<RocksWriteAdmission> admission;
 	shared_ptr<StorageTransaction> storage;
 	struct CatalogState;
 	unique_ptr<CatalogState> catalog_state;

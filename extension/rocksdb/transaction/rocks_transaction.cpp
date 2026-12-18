@@ -1,3 +1,4 @@
+#include "duckdb/planner/binder.hpp"
 #include "../execution/rocks_planning_facts.hpp"
 #include "duckdb/rocksdb/rocks_transaction.hpp"
 #include "duckdb/rocksdb/rocks_transaction_manager.hpp"
@@ -26,12 +27,28 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "../storage/storage_reservation.hpp"
+#include "rocks_write_queue.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include <map>
 #include <condition_variable>
 #include <chrono>
 
 namespace duckdb {
 namespace rocks_storage {
+
+struct RocksWriteAdmission {
+	RocksWriteAdmission(RocksCatalog &catalog, BufferManager &manager, const Identifier &schema, const Identifier &table)
+	    : ticket(catalog.WriteQueue(), manager, StringUtil::Lower(schema.GetIdentifierName()),
+	             StringUtil::Lower(table.GetIdentifierName())) {
+	}
+	RocksWriteQueue::Ticket ticket;
+};
+
+void RocksTransaction::HoldAdmission(unique_ptr<RocksWriteAdmission> ticket) {
+	D_ASSERT(!admission);
+	admission = std::move(ticket);
+}
 
 static constexpr idx_t THREAD_NODE_BYTES = 128 + sizeof(std::thread::id) + sizeof(idx_t);
 
@@ -205,35 +222,60 @@ void RocksStatementState::OnTaskStop(Context &) {
 }
 
 namespace {
-void AdmitWriteTarget(ClientContext &context, const QualifiedName &name) {
+void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool queue = false) {
 	if (name.Name().empty()) {
 		return;
 	}
+	unique_ptr<RocksWriteAdmission> ticket;
+	optional_ptr<Catalog> candidate;
+	QualifiedName resolved;
+	const auto resolve = queue && context.transaction.IsAutoCommit() && name.Path().size() == 2;
+	if (resolve) {
+		resolved = name;
+		Binder::BindSchemaOrCatalog(context, resolved);
+	}
+	const auto &target = resolve ? resolved : name;
+	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
+		candidate = Catalog::GetCatalogEntry(context, target.Catalog());
+		if (candidate && candidate->GetCatalogType() == "rocksdb" &&
+		    !context.ActiveTransaction().TryGetTransaction(candidate->GetAttached())) {
+			const auto schema =
+			    target.Schema().empty()
+			        ? ClientData::Get(context).catalog_search_path->GetDefaultSchema(candidate->GetName())
+			        : target.Schema();
+			ticket = make_uniq<RocksWriteAdmission>(
+			    candidate->Cast<RocksCatalog>(), BufferManager::GetBufferManager(*context.db), schema, target.Name());
+			ticket->ticket.Wait([&] { context.InterruptCheck(); });
+		}
+	}
 	auto entry =
-	    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, name), OnEntryNotFound::RETURN_NULL);
+	    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, target), OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->ParentCatalog().GetCatalogType() != "rocksdb") {
 		return;
 	}
 	auto &transaction = entry->ParentCatalog().Cast<RocksCatalog>().TransactionFor(context);
+	if (ticket && candidate.get() == &entry->ParentCatalog()) {
+		transaction.HoldAdmission(std::move(ticket));
+	}
 	transaction.Statement(context)->Admit(transaction, context);
 }
-void AdmitWriteTarget(ClientContext &context, const unique_ptr<TableRef> &target) {
+void AdmitWriteTarget(ClientContext &context, const unique_ptr<TableRef> &target, bool queue = false) {
 	if (target && target->type == TableReferenceType::BASE_TABLE) {
-		AdmitWriteTarget(context, target->Cast<BaseTableRef>().GetQualifiedName());
+		AdmitWriteTarget(context, target->Cast<BaseTableRef>().GetQualifiedName(), queue);
 	}
 }
-void AdmitStatementWrites(ClientContext &context, SQLStatement &statement);
-void AdmitQueryWrites(ClientContext &context, QueryNode &node) {
+void AdmitStatementWrites(ClientContext &context, SQLStatement &statement, bool direct = false);
+void AdmitQueryWrites(ClientContext &context, QueryNode &node, bool direct = false) {
 	context.InterruptCheck();
 	switch (node.type) {
 	case QueryNodeType::INSERT_QUERY_NODE:
-		AdmitWriteTarget(context, node.Cast<InsertQueryNode>().qualified_name);
+		AdmitWriteTarget(context, node.Cast<InsertQueryNode>().qualified_name, direct && node.cte_map.map.empty());
 		break;
 	case QueryNodeType::UPDATE_QUERY_NODE:
-		AdmitWriteTarget(context, node.Cast<UpdateQueryNode>().table);
+		AdmitWriteTarget(context, node.Cast<UpdateQueryNode>().table, direct && node.cte_map.map.empty());
 		break;
 	case QueryNodeType::DELETE_QUERY_NODE:
-		AdmitWriteTarget(context, node.Cast<DeleteQueryNode>().table);
+		AdmitWriteTarget(context, node.Cast<DeleteQueryNode>().table, direct && node.cte_map.map.empty());
 		break;
 	case QueryNodeType::MERGE_QUERY_NODE:
 		AdmitWriteTarget(context, node.Cast<MergeQueryNode>().target);
@@ -251,19 +293,19 @@ void AdmitQueryWrites(ClientContext &context, QueryNode &node) {
 		}
 	}
 }
-void AdmitStatementWrites(ClientContext &context, SQLStatement &statement) {
+void AdmitStatementWrites(ClientContext &context, SQLStatement &statement, bool direct) {
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT:
 		AdmitQueryWrites(context, *statement.Cast<SelectStatement>().node);
 		break;
 	case StatementType::INSERT_STATEMENT:
-		AdmitQueryWrites(context, *statement.Cast<InsertStatement>().node);
+		AdmitQueryWrites(context, *statement.Cast<InsertStatement>().node, direct);
 		break;
 	case StatementType::UPDATE_STATEMENT:
-		AdmitQueryWrites(context, *statement.Cast<UpdateStatement>().node);
+		AdmitQueryWrites(context, *statement.Cast<UpdateStatement>().node, direct);
 		break;
 	case StatementType::DELETE_STATEMENT:
-		AdmitQueryWrites(context, *statement.Cast<DeleteStatement>().node);
+		AdmitQueryWrites(context, *statement.Cast<DeleteStatement>().node, direct);
 		break;
 	case StatementType::MERGE_INTO_STATEMENT:
 		AdmitQueryWrites(context, *statement.Cast<MergeIntoStatement>().node);
@@ -281,7 +323,7 @@ void AdmitStatementWrites(ClientContext &context, SQLStatement &statement) {
 		auto &statements = ClientData::Get(context).prepared_statements;
 		const auto found = statements.find(statement.Cast<ExecuteStatement>().name);
 		if (found != statements.end()) {
-			AdmitStatementWrites(context, *found->second->unbound_statement);
+			AdmitStatementWrites(context, *found->second->unbound_statement, direct);
 		}
 		break;
 	}
@@ -289,7 +331,8 @@ void AdmitStatementWrites(ClientContext &context, SQLStatement &statement) {
 		AdmitStatementWrites(context, *statement.Cast<PrepareStatement>().statement);
 		break;
 	case StatementType::EXPLAIN_STATEMENT:
-		AdmitStatementWrites(context, *statement.Cast<ExplainStatement>().stmt);
+		AdmitStatementWrites(context, *statement.Cast<ExplainStatement>().stmt,
+		                     direct && statement.Cast<ExplainStatement>().explain_type == ExplainType::EXPLAIN_ANALYZE);
 		break;
 	default:
 		break;
@@ -300,7 +343,7 @@ void AdmitStatementWrites(ClientContext &context, SQLStatement &statement) {
 void RegisterRocksStatementPlanning(DBConfig &config) {
 	PlannerExtension planning;
 	planning.pre_bind_function = [](PlannerExtensionInput &input, SQLStatement &statement) {
-		AdmitStatementWrites(input.context, statement);
+		AdmitStatementWrites(input.context, statement, true);
 	};
 	planning.post_bind_function = [](PlannerExtensionInput &input, BoundStatement &statement) {
 		if (statement.plan) {
