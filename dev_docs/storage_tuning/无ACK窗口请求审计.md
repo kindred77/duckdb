@@ -1,5 +1,35 @@
 # 无 ACK 窗口请求审计
 
+## 迭代器额度竞争与维护写批预留
+
+2026-12-18，1ae75d05d6c，Windows Release。证据根 F:/db_test_data/storage_tuning_20261213。脚本和原始记录在 evidence/pk_dense_check_20261217a，镜像在 evidence/pk_cost_pass_20261217a。
+
+**唯一名额被占用**。新增 rocks_rewrite_iterator_pressure。测试通过真实域的 Delta 页工作区读取时机，在必要的发现扫描结束后用受管迭代器占满唯一名额。观察到本次三键核验只调用一次原生 MultiGet，使用事务原快照及 IO_USER。核对三个新位置与原快照位置，暂存结束时仍只有竞争者占用，释放后归零。runs/pressure96a 五项通过。受控重叠验证的是额度耗尽时的回退；未覆盖任意多任务调度和长期资源公平性。
+
+**同步发布分项**。driver97.py、probe97a、auto97a/probe.log，在 StorageTransaction::Commit 内计量 domain.Write，并记录调用线程 PerfContext 和 IOStats。7 次大批与一次 19 条记录的小批分开。大批中位 523128 条变更、26388190 字节，domain.Write 616.64 ms，进入版本盖章前 0.0074 ms，WAL 532.95 ms，MemTable 83.63 ms，IOStats 同步 411.92 ms，写入 8.49 ms。WAL 包含同步刷盘，IOStats 与 PerfContext 不能相加。未改 WAL、同步 ACK、UNKNOWN、限流或锁粒度。oracle97.py 独立重开对拍通过。
+
+**写批扩容**。driver98.py、driver99.py，probe98a、probe99a。按 BuildPreparedBatch 中主键循环计时，候选含预留调用。GrowBuffer 记录扩容次数及每次扩容前已有序列化长度之和，作为潜在搬移字节，不等同磁盘流量或实际 RSS。每侧 8 次维护重写。oracle99.py 重开两库，核对成功序号生成的完整行及 NULL，双向 EXCEPT ALL 零差异。
+
+| 镜像 | 主键数中位 | 主键阶段 ms 中位 | 扩容次数 | 扩容前累计字节 | 阶段末缓冲容量字节中位 |
+|---|---:|---:|---:|---:|---:|
+| probe98a | 521824 | 84.81 | 11 | 60436882 | 30572074 |
+| probe99a | 522032 | 64.56 | 1 | 282562 | 28994336 |
+
+仅含 compaction 的写批尝试提前预留主键区。按已有长度加条数乘以 55 估算，包含 31 字节命名空间、8 字节位置和 16 字节封装余量，不遍历变长后缀。仅为容量提示，每条 Put 和 Delete 继续按原封装和实际限额检查。估算超过剩余额度、计算可能溢出或宿主 TryGrow 拒绝时，沿用原逐条扩容。与 Delta 复用同一预留逻辑，未将未用的 payload 额度借给元数据。扩容前按 2 倍目标加 128 字节暂计，随后按实际容量回调。本批最大 524160 个键，扩容前宿主短时计费约 55.53 MiB，多个同时准备的批次各自计费，受原宿主预算和各事务写批限额限制。回退可撤除 BuildPreparedBatch 中的 TryReserveRewriteKeys 调用。无新持久字段。
+
+runs/reserve99final 撤除探针后定向 22 项通过，零跳过。新增原生 WriteBatch 字节对照覆盖混合删除与写入、提前预留成功、宿主拒绝、超限条数、不可借用 payload、冻结后拒绝、实际写入越界及预算归还。保留发布及恢复合同。
+
+**无探针 ABBA**。cross99.py 和 summary99.py，自动提交更新删除各 32 秒，固定 reserve99final 主程序和 DLL，A 使用 pressure96a 扩展，B 使用 reserve99final 扩展。各自新库，逐进程校验输入及镜像。共同窗口按最早开始算起，全部请求与 p95 含跨窗返回及拒绝。各轮 8 次 RG 退役拒绝。新进程按成功请求序号重建期望数据，逐行双向 EXCEPT ALL 均无差异。
+
+| 目录 | 窗内 ACK | 全部 ACK/请求 | p95 ms | 进程 CPU 秒 | 私有字节采样峰值 MiB |
+|---|---:|---:|---:|---:|---:|
+| cross99A0 | 230 | 231/240 | 1721.38 | 16.88 | 271.70 |
+| cross99B1 | 279 | 280/288 | 1576.02 | 17.11 | 273.35 |
+| cross99B2 | 248 | 250/260 | 1631.99 | 17.31 | 279.24 |
+| cross99A3 | 239 | 240/250 | 1675.66 | 17.22 | 274.09 |
+
+A、B 两轮 p95 算术平均 1698.52 → 1604.01 ms，下降 5.6%，窗内成功合计 469 → 527。Python 与引擎同进程每 250 ms 采样，最高私有字节增加 5.15 MiB（1.9%），不能据此宣称 RSS 降低。采用依据为可复算的扩容和已有数据搬移量下降，短窗不证明长期公平性，也不覆盖其他写入分布。
+
 ## 连续 BIGINT 键的旧位置核验
 
 2026-12-18，747fcad262c，Windows Release。证据根 F:/db_test_data/storage_tuning_20261213。evidence/pk_dense_check_20261217a 中 driver94.py、driver95.py 复用 auto86b 的自动提交更新删除，独立库各 32 秒。用 evidence/pk_cost_pass_20261217a 下 probe94a、probe95a，只在 CompactInputs 首遍旧位置读取期间临时启用 RocksDB PerfContext 的 kEnableCount。按批差分，整次重写汇总。auto94a、auto95a 各 7 次，每次约 52 万行。下列数字取每项中位数。计数器记录 RocksDB 调用线程上的工作，读块可能命中系统缓存，不能当作物理盘读取。

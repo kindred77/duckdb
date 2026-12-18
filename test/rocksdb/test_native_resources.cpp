@@ -205,6 +205,57 @@ TEST_CASE("Mixed prepared batches retain native write admission publication and 
 	}
 }
 
+TEST_CASE("Rewrite key reservations are optional and preserve native framing", "[rocks_pending_batch_budget]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		Reservation buffer(manager, 0), metadata(manager, 0);
+		PreparedWriteBatch batch(buffer, metadata, 0, 65536, 1ULL << 20);
+		const auto initial = batch.Metrics().native_buffer_capacity;
+		batch.TryReserveRewriteKeys(0);
+		batch.TryReserveRewriteKeys(UINT64_MAX);
+		batch.TryReserveRewriteKeys(2048);
+		REQUIRE(batch.Metrics().native_buffer_capacity == initial);
+		SECTION("preallocate before appending") {
+			batch.TryReserveRewriteKeys(1024);
+			REQUIRE(batch.Metrics().native_buffer_capacity > initial);
+		}
+		SECTION("declined host reservation leaves incremental growth available") {
+			struct RestoreLimit {
+				BufferManager &manager;
+				idx_t limit;
+				~RestoreLimit() {
+					manager.SetMemoryLimit(limit);
+				}
+			} restore {manager, manager.GetMaxMemory()};
+			manager.SetMemoryLimit(manager.GetUsedMemory() + 128);
+			batch.TryReserveRewriteKeys(1024);
+			REQUIRE(batch.Metrics().native_buffer_capacity == initial);
+		}
+		rocksdb::WriteBatch expected;
+		for (uint32_t i = 0; i < 1024; ++i) {
+			const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, 1, 1}, EncodePrimaryKey(int64_t(i)));
+			if (i % 3 == 0) {
+				batch.DeleteRecord(key);
+				REQUIRE(expected.Delete(key).ok());
+			} else {
+				const auto location = migration::codec::EncodeRowLocation({2, i});
+				batch.PutRecord(key, location);
+				REQUIRE(expected.Put(key, location).ok());
+			}
+		}
+		REQUIRE_THROWS(batch.PutRecord("overflow", string(65536, 'x')));
+		batch.Freeze();
+		REQUIRE_THROWS(batch.TryReserveRewriteKeys(1));
+		REQUIRE(batch.Data() == expected.Data());
+		REQUIRE(batch.Count() == expected.Count());
+		REQUIRE(batch.Metrics().reserved_bytes >= batch.Metrics().native_buffer_capacity);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Pending prepared buffer growth obeys the host memory budget before native mutation",
           "[rocks_pending_batch_budget]") {
 	using namespace domain_detail;

@@ -11,6 +11,7 @@
 #include <atomic>
 #include "../../third_party/rocksdb/env/composite_env_wrapper.h"
 #include "rocksdb/system_clock.h"
+#include "rocksdb/utilities/stackable_db.h"
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
@@ -5975,6 +5976,99 @@ TEST_CASE("Rewrite verifies consecutive signed keys with missing index entries a
 		REQUIRE(target);
 		REQUIRE(target->location.row_group_id != 1);
 		REQUIRE(target->location.ordinal == i);
+	}
+}
+
+TEST_CASE("Dense rewrite falls back to the same snapshot when a competing iterator holds the last slot",
+          "[rocks_rewrite_iterator_pressure]") {
+	using namespace domain_detail;
+	struct PressureDB final : rocksdb::StackableDB {
+		explicit PressureDB(DomainCore &owner) : StackableDB(std::move(owner.db)), owner(owner) {
+		}
+
+		rocksdb::Status Get(const rocksdb::ReadOptions &options, rocksdb::ColumnFamilyHandle *column,
+		                    const rocksdb::Slice &key, rocksdb::PinnableSlice *value, std::string *timestamp) override {
+			// Page workspace inspection follows the mandatory Delta discovery scan.
+			if (!held && key.ToStringView() == delta) {
+				held = owner.NewIterator(options);
+				if (!held->status().ok()) {
+					return held->status();
+				}
+			}
+			return StackableDB::Get(options, column, key, value, timestamp);
+		}
+
+		void MultiGet(const rocksdb::ReadOptions &options, const size_t count, rocksdb::ColumnFamilyHandle **columns,
+		              const rocksdb::Slice *keys, rocksdb::PinnableSlice *values, std::string *timestamps,
+		              rocksdb::Status *statuses, const bool sorted) override {
+			if (count == 3 && keys[0].ToStringView() == first) {
+				++batches;
+				original_view = held && owner.native_resources->stats().active_iterators == 1 &&
+				                options.snapshot == expected.get() &&
+				                options.rate_limiter_priority == rocksdb::Env::IO_USER;
+			}
+			StackableDB::MultiGet(options, count, columns, keys, values, timestamps, statuses, sorted);
+		}
+
+		DomainCore &owner;
+		std::unique_ptr<rocksdb::Iterator> held;
+		optional_ptr<const rocksdb::Snapshot> expected;
+		string delta, first;
+		idx_t batches = 0;
+		bool original_view = false;
+	};
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("rewrite-iterator-pressure");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{1, 10}, {2, 20}, {3, 30}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		auto update = domain.Begin();
+		const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(2)));
+		update->BeginStatement();
+		DataChunk value;
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(200);
+		update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+		update->FinishStatement();
+		REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	}
+	migration::NativeResourceOptions limits;
+	limits.max_iterators = 1;
+	NativeDeltaOptions backend;
+	backend.native_resources = CreateHostNativeResources(manager, limits);
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, backend);
+	core->db = std::make_unique<PressureDB>(*core);
+	auto &observer = static_cast<PressureDB &>(*core->db);
+	observer.delta = EncodeDeltaKey({{KeyDomain::DELTA, 1, table, 1}, 1, 1, 0});
+	observer.first = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, EncodePrimaryKey(int64_t(1)));
+	TransactionCore transaction(core);
+	transaction.statement = true;
+	observer.expected = transaction.snapshot->snapshot;
+	const auto result = StageCompactionData(transaction, table, 1, 1, CompactionOptions {CompactionMode::kRewriteRows});
+	REQUIRE(result.output_rows == 3);
+	REQUIRE(observer.batches == 1);
+	REQUIRE(observer.original_view);
+	REQUIRE(core->native_resources->stats().active_iterators == 1);
+	observer.held.reset();
+	REQUIRE(core->native_resources->stats().active_iterators == 0);
+	for (int64_t key : {1, 2, 3}) {
+		const auto encoded = EncodePrimaryKey(key);
+		const auto destination =
+		    transaction.pending.primary.at(EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 1}, encoded));
+		REQUIRE(destination);
+		REQUIRE(destination->group_id != 1);
+		REQUIRE(destination->row_ordinal == uint32_t(key - 1));
+		REQUIRE(LookupPrimary(*transaction.snapshot, nullptr, nullptr, table, 1, encoded)->location.row_group_id == 1);
 	}
 }
 

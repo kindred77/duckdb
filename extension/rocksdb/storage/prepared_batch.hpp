@@ -38,6 +38,15 @@ public:
 		ReserveRecord(key.size(), value.size());
 		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
 	}
+	void TryReserveRewriteKeys(idx_t count) {
+		Require(!frozen, "Cannot append to a prepared batch");
+		// Estimate only the namespace, encoded location and framing. Key suffixes vary.
+		constexpr idx_t per_key = STORAGE_NAMESPACE_BYTES + 8 + 16;
+		const auto limit = Add(metadata_limit, payload_bytes, UINT64_MAX);
+		if (count && count <= (limit - GetDataSize()) / per_key) {
+			TryReserveRecords(GetDataSize() + count * per_key);
+		}
+	}
 	void PutDeltas(const MetadataChanges &changes) {
 		Require(!frozen, "Cannot append to a prepared batch");
 		if (!changes.deltas.empty()) {
@@ -213,7 +222,9 @@ private:
 				needed += size;
 			}
 		}
-		needed += MinValue<idx_t>(128, limit - needed);
+		TryReserveRecords(needed + MinValue<idx_t>(128, limit - needed));
+	}
+	void TryReserveRecords(idx_t needed) {
 		if (needed > rep_.capacity() && needed <= (UINT64_MAX - 128) / 2 && buffer.TryGrow(2 * needed + 128)) {
 			GrowBuffer(needed);
 		}
@@ -502,6 +513,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		}
 		batch.PutRecord(BitmapKey(domain.catalog, table, tablet, group_id, true),
 		                codec::EncodeMergeDebt(group_id, debt));
+	}
+	if (!core.finished.compactions.empty()) {
+		batch.TryReserveRewriteKeys(core.finished.primary.size());
 	}
 	for (const auto &entry : core.finished.primary) {
 		if (entry.second) {
