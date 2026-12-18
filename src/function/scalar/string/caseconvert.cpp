@@ -140,21 +140,29 @@ static unique_ptr<BaseStatistics> CaseConvertPropagateStats(ClientContext &conte
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
 	D_ASSERT(child_stats.size() == 1);
-	// can only propagate stats if the children have stats
-	if (!StringStats::CanContainUnicode(child_stats[0])) {
+	const auto &source = child_stats[0];
+	const bool unicode = StringStats::CanContainUnicode(source);
+	auto result =
+	    unicode ? StringStats::CreateUnknown(expr.GetReturnType()) : StringStats::CreateEmpty(expr.GetReturnType());
+	if (!unicode) {
 		expr.FunctionMutable().SetFunctionCallback(CaseConvertFunctionASCII<IS_UPPER>);
+		// ASCII preserves byte lengths, but the original lexical bounds do not apply.
+		StringStats::SetMin(result, string_t(), StringStatsType::NO_STATS);
+		StringStats::SetMax(result, string_t(), StringStatsType::NO_STATS);
+		StringStats::Merge(result, source);
+	} else if (StringStats::HasMaxStringLength(source)) {
+		const auto bound = MaxCaseConvertedStringLength(StringStats::MaxStringLength(source), true);
+		StringStats::SetMaxStringLength(result, NumericCast<uint32_t>(bound));
 	}
-	// case conversion is not order- or length-preserving, but it never turns a valid string into NULL
-	auto result = StringStats::CreateUnknown(expr.GetReturnType());
-	result.CopyValidity(child_stats[0]);
-	if (!StringStats::HasMinMax(child_stats[0])) {
+	result.CopyValidity(source);
+	if (!StringStats::HasMinMax(source)) {
 		return result.ToUnique();
 	}
 	// All values share the common prefix of min and max; case conversion preserves this property.
-	auto min = StringStats::Min(child_stats[0]);
-	auto max = StringStats::Max(child_stats[0]);
-	const bool is_exact = min == max && StringStats::GetMinType(child_stats[0]) == StringStatsType::EXACT_STATS &&
-	                      StringStats::GetMaxType(child_stats[0]) == StringStatsType::EXACT_STATS;
+	auto min = StringStats::Min(source);
+	auto max = StringStats::Max(source);
+	const bool is_exact = min == max && StringStats::GetMinType(source) == StringStatsType::EXACT_STATS &&
+	                      StringStats::GetMaxType(source) == StringStatsType::EXACT_STATS;
 	if (!is_exact) {
 		min.resize(StringUtil::GetCommonPrefixSize(min, max));
 		// truncated stats can end in the middle of a character - only complete ones can be converted

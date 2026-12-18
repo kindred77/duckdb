@@ -611,8 +611,7 @@ ASCII。独立计划原估 2154496 字节，共享原估 1077248 字节。修复
 均已计入，两种剪枝设置均选择共享，固定执行两个候选的结果和输出引用通过检查。
 
 Linux reldebug 定向 27 项、相邻回归 686 项通过，零跳过。72 行规划记录与
-nested_case_conversion.tsv 一致。尚未覆盖跨投影统计传递、
-未标注的输出、字典缓存和分支间同时驻留。局部测量不能证明整条流水线峰值准确。
+nested_case_conversion.tsv 一致。此处未覆盖未标注的输出、字典缓存和分支间同时驻留。局部测量不能证明整条流水线峰值准确。
 
 ## 聚合参数与过滤器的连续转换
 
@@ -653,8 +652,28 @@ PriceWindowCharges 接收绑定后的 BoundReferenceExpression。原来只识别
 与连续执行核对总工作量、性质、各阶段 CPU、固定内存和输出行宽及行数。
 
 Linux reldebug 定向 33 项通过，另跑相邻回归 686 项，均零跳过。72 行规划记录与
-nested_case_conversion.tsv 一致。上述证据限于槽内扫描定价，跨投影统计传递和
-整条流水线的临时内存峰值仍需验证。
+nested_case_conversion.tsv 一致。上述证据限于槽内扫描定价。
+
+## 跨投影的大小写转换统计
+
+ExtractProjectionStats 经 DeriveExpressionDomain 和 ExpressionFilter 调用绑定函数的统计回调。
+原 CaseConvertPropagateStats 只保留有效性与转换后的公共前缀。即使输入有长度统计，
+父投影扫描该结果时仍会漏掉字节工作量和物化内存。修复沿用 DuckDB 统计回调与
+StringStats，CBO 从选中子计划读取结果，无需另建列统计缓存。
+
+ASCII 每个字节映射为一个字节。先将结果的词典序上下界标为未知，再合并源列长度
+与字符集信息。原始最小值、最大值和不同值数量不直接复制。Unicode 可能扩展或收缩，
+只在已知最大输入长度时按 MaxCaseConvertedStringLength 设上界。两条路径沿用原有
+有效性与公共前缀推导。跨多层投影的 Unicode 上界可能反复放大，不能当成实测均值。
+
+[cbo_cse_candidate] 在两个投影之间传递 lower 或 upper 的结果，65 行、260 字节、
+无公共前缀。旧版四组父投影均缺失物化内存。修复后 ASCII 最短和最长均为 260，
+两层内存相等。Unicode 上界为 390。两种转换顺序均核对父节点扫描工作量，
+并确认未虚构词典序边界。test_caseconvert.test 检查 ASCII 排序反转、NULL 和
+U+023A 从两字节扩为三字节再收缩的过滤结果。
+
+Linux reldebug 定向 42 项、相邻回归 687 项通过，零跳过。72 行规划记录与
+nested_case_conversion.tsv 一致。整条流水线的临时内存峰值仍需验证。
 
 ## 单行投影的内存选择边界
 

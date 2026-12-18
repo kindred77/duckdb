@@ -71,3 +71,25 @@ select UPPER(a), LOWER(a), UCASE(a), LCASE(a) FROM strings WHERE b IS NOT NULL
 HELLO	hello	HELLO	hello
 MOTÖRHEAD	motörhead	MOTÖRHEAD	motörhead
 
+# Conversion can change lexical order even when all lengths are preserved.
+statement ok
+CREATE TABLE case_ascii AS SELECT * FROM (VALUES ('Z'), ('a'), (NULL)) t(s)
+
+query T
+SELECT lower(s) FROM case_ascii WHERE lower(s) > 'a' AND length(lower(s)) = 1
+----
+z
+
+query III
+SELECT count(*), count(upper(s)), count(DISTINCT upper(s)) FROM case_ascii
+----
+3	2	2
+
+# U+023A expands from two bytes to three, and its lowercase form contracts again.
+statement ok
+CREATE TABLE case_utf8 AS SELECT * FROM (VALUES ('Ⱥ'), ('a'), (NULL)) t(s)
+
+query TII
+SELECT lower(s), strlen(lower(s)), strlen(upper(lower(s))) FROM case_utf8 WHERE strlen(lower(s)) > 2
+----
+ⱥ	3	2

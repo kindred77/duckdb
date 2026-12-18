@@ -1,3 +1,4 @@
+#include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -2654,6 +2655,57 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	check("a NOT IN (b, a)", 2 * rows + 3 * batches);
 	check("a IS NULL OR b IS NULL", 3 * rows + 2 * batches);
 	check("CASE WHEN a IS NULL OR b IS NULL THEN coalesce(a, b) ELSE b END", 10 * rows);
+	con.Rollback();
+}
+
+TEST_CASE("CBO case conversion widths survive a projection boundary", "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	const bool unicode = GENERATE(false, true);
+	const bool lower = GENERATE(false, true);
+	CAPTURE(unicode, lower);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string letters = unicode ? "Ⱥ" : "Az";
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE case_input AS SELECT (CASE WHEN i%2=0 THEN 'a' ELSE 'B' END) || repeat('" +
+	    letters + "',128) || lpad(i::VARCHAR,3,'0') AS s FROM range(65) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(lower ? "SELECT upper(v) FROM (SELECT lower(s) v FROM case_input) t"
+	                        : "SELECT lower(v) FROM (SELECT upper(s) v FROM case_input) t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	REQUIRE(result.best->input.operation == CostOperation::PROJECTION);
+	REQUIRE(result.best->children.size() == 1);
+	const auto &child = *result.best->children[0];
+	REQUIRE(child.input.operation == CostOperation::PROJECTION);
+	const auto view = statistics.GetExpressionStatistics(child.expression);
+	REQUIRE(view.columns.size() == 1);
+	const auto &stats = view.columns[0].statistics;
+	REQUIRE(stats);
+	CHECK_FALSE(StringStats::HasMinMax(*stats));
+	CHECK(StringStats::CanContainUnicode(*stats) == unicode);
+	CHECK(result.best->input.projection_memory_bytes);
+	REQUIRE(StringStats::HasMaxStringLength(*stats));
+	const auto bound = MaxCaseConvertedStringLength(260, unicode);
+	CHECK(StringStats::MaxStringLength(*stats) == bound);
+	CHECK(result.best->input.extra_cpu_work == 65 * (1 + double(bound) / sizeof(uint64_t)) + 1);
+	if (!unicode) {
+		REQUIRE(StringStats::MinStringLength(*stats).IsValid());
+		CHECK(StringStats::MinStringLength(*stats).GetIndex() == 260);
+		REQUIRE(child.input.projection_memory_bytes);
+		CHECK(result.best->input.projection_memory_bytes == child.input.projection_memory_bytes);
+	}
 	con.Rollback();
 }
 
