@@ -317,6 +317,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [规则检查点与统计服务共用槽位预算](gporca_alignment_a6_statistics_dependency_handles.md#规则检查点与统计服务共用槽位预算)。原序按路径收费，反序恢复合成及签名登记，连续读取和失败匹配对照通过。
 
+- [x] [过滤性质按成员和槽位恢复](gporca_alignment_a6_memo_property_handle.md#过滤性质按成员和槽位恢复)。依赖、改写安全、蕴含和保证谓词统一读取逻辑成员，核对换序别名、提前命中和阶段工作量。
+
 - [ ] 对齐 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
 - [ ] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与选中物理参数，减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
 - [ ] 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。

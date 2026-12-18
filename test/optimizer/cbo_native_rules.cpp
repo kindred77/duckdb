@@ -11627,6 +11627,105 @@ TEST_CASE("CBO filter properties index wide output bindings once across column r
 	con.Rollback();
 }
 
+TEST_CASE("CBO filter properties resume logical member reads across implementations and reordered aliases",
+          "[cbo][cbo_filter_locality][cbo_filter_member_cursor]") {
+	const auto slice = GENERATE(idx_t(1), idx_t(7), idx_t(10000));
+	CAPTURE(slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cursor_facts(k INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k,42 FROM cursor_facts WHERE k>=9");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	auto add_implementations = [&](GroupExpressionId origin) {
+		for (idx_t i = 0; i < 65; i++) {
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = origin;
+			descriptor.implementation = PhysicalOperatorId(i);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(origin)));
+		}
+	};
+	add_implementations(head);
+	auto alternative = memo.GetOperatorSnapshot(head).CopyOperatorWithoutChildren();
+	alternative->Cast<LogicalProjection>().table_index = planner.binder->GenerateTableIndex();
+	std::swap(alternative->expressions[0], alternative->expressions[1]);
+	alternative->children.push_back(memo.CopyRepresentativePlan(memo.GetChildGroups(head)[0]));
+	alternative->ResolveOperatorTypes();
+	auto alias = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(alternative)).snapshot,
+	                                        memo.GetChildGroups(head))
+	                 .group;
+	memo.MergeGroups(root, alias, {1, 0});
+	REQUIRE(memo.ResolveGroup(alias) == root);
+	REQUIRE(memo.GetLogicalGroupExpressions(alias).size() == 2);
+	Parser unsafe_parser(*con.context);
+	unsafe_parser.ParseQuery("SELECT random()");
+	Planner unsafe_plan(*con.context);
+	unsafe_plan.CreatePlan(std::move(unsafe_parser.statements[0]));
+	const auto unsafe = memo.InsertLogicalPlan(std::move(unsafe_plan.plan));
+	add_implementations(memo.GetRepresentativeExpressionId(unsafe));
+	BoundColumnRefExpression key(LogicalType::INTEGER, memo.GetOriginalOutputBindings(alias)[1]);
+	auto condition = [&](int32_t threshold) {
+		auto predicate = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		                                                          Value::INTEGER(threshold));
+		return predicate->ToExpression(key);
+	};
+	auto weak = condition(8);
+	auto strong = condition(10);
+	auto measure = [&](idx_t limit) {
+		SearchBudget budget(*con.context, 100000);
+		NativeFilterProperties properties(optimizer, memo, budget);
+		auto read = [&](const std::function<bool()> &request, bool expected) {
+			const auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+			for (idx_t i = 0; i < 1000; i++) {
+				SearchBudget::WorkScope scope(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				auto result = request();
+				if (!scope.IsSearchStopped()) {
+					REQUIRE(result == expected);
+					return budget.GetConsumedWork(SearchWork::CONTEXT) - before;
+				}
+				REQUIRE_FALSE(result);
+			}
+			FAIL("Filter property did not resume");
+			return idx_t(0);
+		};
+		vector<idx_t> signature {123};
+		auto dependency = read(
+		    [&]() {
+			    REQUIRE(signature == vector<idx_t> {123});
+			    return properties.AppendDependencyKey(alias, signature);
+		    },
+		    true);
+		CHECK(dependency >= 65);
+		CHECK(read([&]() { return properties.IsRewriteSafe(unsafe); }, false) == 65);
+		CHECK(read([&]() { return properties.IsRewriteSafe(alias); }, true) == 0);
+		CHECK(read([&]() { return properties.IsFilterImplied(alias, *weak); }, true) == 0);
+		CHECK(read([&]() { return properties.IsFilterImplied(alias, *strong); }, false) == 65);
+		vector<unique_ptr<Expression>> filters;
+		auto collected = read(
+		    [&]() {
+			    REQUIRE(filters.empty());
+			    return properties.CollectGuaranteedFilters(alias, key, filters);
+		    },
+		    true);
+		CHECK(collected == 65);
+		REQUIRE(filters.size() == 1);
+		CHECK(FilterSetImplies(*con.context, filters, *weak));
+		CHECK_FALSE(FilterSetImplies(*con.context, filters, *strong));
+		return budget.GetConsumedWork();
+	};
+	// Warm immutable operator safety metadata before comparing fresh property services.
+	measure(10000);
+	const auto serial = measure(10000);
+	CHECK(measure(slice) == serial);
+	con.Rollback();
+}
+
 TEST_CASE("CBO wide filter properties resume handle attachment and late child bindings",
           "[cbo][cbo_filter_locality][cbo_handle_resume]") {
 	const auto mode =
