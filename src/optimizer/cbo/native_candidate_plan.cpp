@@ -55,6 +55,7 @@ bool CheckSharedOutputs(const vector<ColumnBinding> &actual, const vector<Column
 	}
 	return true;
 }
+
 } // namespace
 
 struct NativeCandidatePlan::SharedScanProgress {
@@ -147,6 +148,37 @@ struct NativeCandidatePlan::SharedScanProgress {
 };
 
 struct NativeCandidatePlan::SharedProjectionProgress {
+	struct BranchLayout {
+		Memo::SlotMappingProgress walk;
+		optional<MemoSlotMapping> mapping;
+
+		bool Resolve(const Memo &memo, GroupId branch, const std::function<bool()> &checkpoint) {
+			const auto owner = memo.ResolveGroup(branch);
+			if (owner == branch || mapping) {
+				return true;
+			}
+			const auto &op = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(owner)).GetOperator();
+			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				return false;
+			}
+			struct Incomplete {};
+			try {
+				mapping = memo.GetSlotMapping(
+				    branch, owner,
+				    [&]() {
+					    if (!checkpoint()) {
+						    throw Incomplete();
+					    }
+				    },
+				    walk);
+			} catch (const Incomplete &) {
+				return false;
+			}
+			return true;
+		}
+	};
+
+	BranchLayout layout;
 	vector<GroupExpressionId> projections;
 	optional<SharedProjection> result;
 	column_binding_map_t<idx_t> slots;
@@ -155,9 +187,13 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 	bool started = false;
 	idx_t output = 0;
 
-	optional<SharedProjection> Resolve(const Memo &memo, GroupId branch, const std::function<bool()> &checkpoint) {
+	optional<SharedProjection> Resolve(const Memo &memo, GroupId branch, const std::function<bool()> &checkpoint,
+	                                   optional_ptr<const vector<LogicalType>> expected = nullptr) {
 		if (!result) {
-			auto group = projections.empty() ? branch : memo.GetChildGroups(projections.back())[0];
+			if (!layout.Resolve(memo, branch, checkpoint)) {
+				return nullopt;
+			}
+			auto group = projections.empty() ? memo.ResolveGroup(branch) : memo.GetChildGroups(projections.back())[0];
 			while (true) {
 				if (!started) {
 					if (!checkpoint() || projections.size() >= memo.GetMaximumDepth() ||
@@ -204,15 +240,23 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 			}
 
 			const auto &expressions = snapshot.GetOperator().expressions;
+			const bool outer = composed + 1 == projections.size();
+			if (outer && expected && expected->size() != expressions.size()) {
+				return nullopt;
+			}
 			while (outputs.size() < expressions.size()) {
-				const auto &expression = expressions[outputs.size()];
+				// The outer projection must produce slots in the UNION child's original order.
+				const auto index = outer && layout.mapping ? layout.mapping->GetTarget(outputs.size()) : outputs.size();
+				const auto &expression = expressions.at(index);
 				if (!checkpoint() || expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 					return nullopt;
 				}
 				const auto &column = expression->Cast<BoundColumnRefExpression>();
 				auto found = slots.find(column.Binding());
 				if (column.Depth() || found == slots.end() ||
-				    !column.GetReturnType().EqualsIncludingCollation(types[found->second])) {
+				    !column.GetReturnType().EqualsIncludingCollation(types[found->second]) ||
+				    (outer && expected &&
+				     !column.GetReturnType().EqualsIncludingCollation((*expected)[outputs.size()]))) {
 					return nullopt;
 				}
 				outputs.push_back(composed == 0 ? found->second : result->slots.at(found->second));
@@ -252,6 +296,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	vector<vector<idx_t>> outputs = vector<vector<idx_t>>(2);
 	idx_t branch_index = 0;
 	idx_t stripped = 0;
+	SharedProjectionProgress::BranchLayout layout;
+	vector<unique_ptr<Expression>> ordered;
 	unique_ptr<SiblingOutputMatcher> matcher;
 	vector<idx_t> right_slots;
 	vector<Identifier> names;
@@ -293,11 +339,13 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			checked = true;
-			scan.group = branches[0];
+			scan.group = memo.ResolveGroup(branches[0]);
 		}
 		while (compact && projections.size() < branches.size()) {
-			auto resolved = projection.Resolve(memo, branches[projections.size()],
-			                                   [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+			const auto &expected = memo.GetOperatorSnapshot(source).GetChildOutputTypes()[projections.size()];
+			auto resolved = projection.Resolve(
+			    memo, branches[projections.size()], [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
+			    expected);
 			if (!resolved) {
 				return false;
 			}
@@ -311,13 +359,48 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			scans.push_back(scan.group);
 			if (scans.size() < branches.size()) {
 				scan = SharedScanProgress();
-				scan.group = branches[scans.size()];
+				scan.group = memo.ResolveGroup(branches[scans.size()]);
 			}
 		}
 		if (!Match(memo, source, budget, binder) || !PrepareConsumers(budget)) {
 			return false;
 		}
 		Capture(memo, source, binder);
+		return true;
+	}
+
+	// Only the detached matcher tree is reordered. The producer still refers to the original Memo group.
+	bool RestoreBranch(const Memo &memo, GroupExpressionId source, LogicalOperator &child, SearchBudget &budget) {
+		const auto branch = memo.GetChildGroups(source)[branch_index];
+		auto checkpoint = [&]() {
+			return budget.TryConsumeWork(SearchWork::GENERATE);
+		};
+		if (!layout.Resolve(memo, branch, checkpoint)) {
+			return false;
+		}
+		if (!layout.mapping) {
+			return true;
+		}
+		const auto &bindings = memo.GetOriginalOutputBindings(branch);
+		const auto &types = memo.GetOperatorSnapshot(source).GetChildOutputTypes()[branch_index];
+		auto &projection = child.Cast<LogicalProjection>();
+		if (bindings.empty() || bindings.size() != projection.expressions.size() || types.size() != bindings.size()) {
+			return false;
+		}
+		const auto table = bindings[0].table_index;
+		while (ordered.size() < bindings.size()) {
+			const auto i = ordered.size();
+			const auto slot = layout.mapping->GetTarget(i);
+			if (!checkpoint() || bindings[i] != ColumnBinding(table, ProjectionIndex(i)) ||
+			    !projection.types.at(slot).EqualsIncludingCollation(types[i])) {
+				return false;
+			}
+			ordered.push_back(std::move(projection.expressions.at(slot)));
+		}
+		projection.table_index = table;
+		projection.expressions = std::move(ordered);
+		ordered.clear();
+		projection.types = types;
 		return true;
 	}
 
@@ -341,8 +424,16 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			producer_group = compact ? projections[0].producer : branches[0];
 		}
 		auto &body = plan->Cast<LogicalSetOperation>();
-		while (compact && branch_index < body.children.size()) {
+		while (branch_index < body.children.size()) {
 			auto &child = body.children[branch_index];
+			if (!compact) {
+				if (!RestoreBranch(memo, source, *child, budget)) {
+					return false;
+				}
+				layout = SharedProjectionProgress::BranchLayout();
+				branch_index++;
+				continue;
+			}
 			while (stripped < projections[branch_index].depth) {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE) ||
 				    child->type != LogicalOperatorType::LOGICAL_PROJECTION || child->children.size() != 1) {

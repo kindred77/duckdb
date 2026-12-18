@@ -1778,8 +1778,70 @@ TEST_CASE("CBO shared aggregate checks derive only the scalar properties covered
 	con.Rollback();
 }
 
+static void RotateSharedBranch(Memo &memo, GroupId branch, Binder &binder, bool plain_text = false) {
+	auto expression = memo.GetRepresentativeExpressionId(branch);
+	const auto &snapshot = memo.GetOperatorSnapshot(expression);
+	auto copy = snapshot.CopyOperatorWithoutChildren();
+	auto &projection = copy->Cast<LogicalProjection>();
+	projection.table_index = binder.GenerateTableIndex();
+	auto &columns = projection.expressions;
+	REQUIRE(columns.size() >= 2);
+	if (plain_text) {
+		columns[0]->SetReturnType(LogicalType::VARCHAR);
+	}
+	vector<idx_t> slots {columns.size() - 1};
+	for (idx_t i = 1; i < columns.size(); i++) {
+		std::swap(columns[i - 1], columns[i]);
+		slots.push_back(i - 1);
+	}
+	copy->children.push_back(
+	    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
+	copy->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(copy));
+	auto canonical = memo.InsertGroupExpression(std::move(captured.snapshot), memo.GetChildGroups(expression)).group;
+	memo.MergeGroups(canonical, branch, std::move(slots));
+	REQUIRE(memo.ResolveGroup(branch) == canonical);
+	REQUIRE(canonical != branch);
+}
+
+TEST_CASE("CBO shared projections validate the original UNION input collation after a merge",
+          "[cbo][cbo_memo][cbo_shared_alias_types]") {
+	const auto conflict = GENERATE(false, true);
+	const idx_t side = GENERATE(0, 1);
+	CAPTURE(conflict, side);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k VARCHAR)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const auto branch = SharedAggregateBranch(2, false);
+	parser.ParseQuery(branch + " UNION ALL " + branch);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	if (conflict) {
+		auto &projection = planner.plan->children.at(side)->Cast<LogicalProjection>();
+		projection.expressions.at(0)->SetReturnType(LogicalType::VARCHAR_COLLATION("nocase"));
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	RotateSharedBranch(memo, memo.GetChildGroups(source)[side], *planner.binder, true);
+	SearchBudget budget(*con.context, 100000);
+	for (auto layout : {SharedAggregateLayout::BRANCH_OUTPUT, SharedAggregateLayout::AGGREGATE_OUTPUT}) {
+		auto plan = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder, layout);
+		CHECK(bool(plan) == !conflict);
+		if (plan && !conflict) {
+			REQUIRE(memo.InsertEquivalentPlan(root, std::move(*plan)));
+		}
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == (conflict ? 1 : 3));
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
 	const auto width = GENERATE(2, 3);
+	const auto alias = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
@@ -1789,7 +1851,7 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 	idx_t generation = 0;
 	idx_t indexes = 0;
 	for (idx_t slice : {10000, 1, 7}) {
-		CAPTURE(width, slice);
+		CAPTURE(width, slice, alias);
 		Parser parser(*con.context);
 		parser.ParseQuery(branch + " UNION ALL " + right);
 		Planner planner(*con.context);
@@ -1797,6 +1859,11 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		const auto source = memo.GetRepresentativeExpressionId(root);
+		if (alias) {
+			for (auto branch_group : memo.GetChildGroups(source)) {
+				RotateSharedBranch(memo, branch_group, *planner.binder);
+			}
+		}
 		constexpr idx_t count = 65;
 		auto add_templates = [&](idx_t start) {
 			for (idx_t i = 0; i < count; i++) {
@@ -1864,6 +1931,8 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	                                       {100, 4, 3}};
 	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
+	const auto aliases = reordered ? GENERATE(0, 1, 2, 3) : 0;
+	CAPTURE(aliases);
 	const bool adaptive = GENERATE(false, true);
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	CAPTURE(rows, groups, key_columns, constant, adaptive);
@@ -1893,6 +1962,11 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		auto source = memo.GetRepresentativeExpressionId(root);
+		for (idx_t i = 0; i < 2; i++) {
+			if (aliases & (1 << i)) {
+				RotateSharedBranch(memo, memo.GetChildGroups(source)[i], *planner.binder);
+			}
+		}
 		Optimizer optimizer(*planner.binder, *con.context);
 		NativeRuleRegistry registry;
 		RegisterNativeCommonSubExpressionRules(registry);
