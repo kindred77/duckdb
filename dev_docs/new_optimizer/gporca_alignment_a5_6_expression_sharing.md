@@ -232,7 +232,7 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 - [x] [后续阶段在刷新根组时生成种子](gporca_alignment_a5_6_cse_planning_work.md#后续阶段在刷新根组时生成种子)。已验证发布后预算耗尽与计时保护。
 - [x] [推迟后续阶段种子后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#推迟后续阶段种子后的客户端复测)。六组两轮均在规划阈值内。
 - [x] [根条件后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#共享规则根条件后的客户端复测)已按 ABBA 块分离物理规划和执行 CPU，短查询相对开销仍在。
-- [ ] 继续核对短串候选落选及单行长串候选胜出时的候选准备与 Memo 搜索工作。削减工作后用原生客户端 ABBA 和 Unicode 留出保持验收边界。
+- [ ] 统计接口批次提交后，按[一次性归因与关闭条件](gporca_alignment_a5_6_cse_planning_work.md#短查询规划开销的一次性归因)核对短串落选和单行过滤胜出的规划开销。完成逐例归因后转回 GPORCA 对齐主线，未通过的验收门继续跟踪。
 - [x] [单行投影的内存选择边界](#单行投影的内存选择边界)已验证紧预算下共享胜出、独立候选可执行和两种剪枝模式的覆盖。
 - [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
