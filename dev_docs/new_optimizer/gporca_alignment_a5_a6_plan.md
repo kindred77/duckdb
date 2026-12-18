@@ -264,6 +264,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
+- [x] [列生命周期的别名槽位合成](gporca_alignment_a6_late_binding_barrier_resume.md#列生命周期的别名槽位合成)复用 Memo 槽位映射，逐列计入预算。核对 2 列和 65 列反序输入的类型、排序规则及候选发布次数。
+
 - [x] [列裁剪复用未改动的展开分支](gporca_alignment_a6_column_lifetime_candidates.md#未改变的展开分支)（`4d66dc0dc5a`）。原生规则只提交变化路径，候选生成期间未变分支绑定复制为零。152 项定向及相邻检查通过，Memo 登记成本和完整适配层改造仍开放。
 
 - [x] [聚合和 Window 按 Memo 列依赖准备函数统计](gporca_alignment_a6_local_stat_columns.md)只为表达式读到的槽取得统计副本。64 列场景消除 63 个未用列带来的额外生成单位，48 项定向及相邻检查通过。

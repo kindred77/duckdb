@@ -5470,17 +5470,26 @@ TEST_CASE("CBO column lifetime reuses unchanged expanded siblings",
 
 TEST_CASE("CBO emits typed column lifetime candidates for reordered input groups",
           "[cbo][cbo_rules][cbo_column_lifetime]") {
+	const idx_t width = GENERATE(2, 65);
+	const bool reverse = GENERATE(false, true);
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(width, reverse, sliced);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
 	const auto text_type = LogicalType::VARCHAR_COLLATION("nocase");
-	const auto first_columns = LogicalOperator::GenerateColumnBindings(TableIndex(1), 2);
-	const auto swapped_columns = LogicalOperator::GenerateColumnBindings(TableIndex(2), 2);
+	const auto first_columns = LogicalOperator::GenerateColumnBindings(TableIndex(1), width);
+	const auto swapped_columns = LogicalOperator::GenerateColumnBindings(TableIndex(2), width);
+	vector<LogicalType> types(width, LogicalType::INTEGER);
+	types[0] = text_type;
+	vector<idx_t> mapping;
+	for (idx_t i = 0; i < width; i++) {
+		mapping.push_back(width - 1 - i);
+	}
 	auto filter = make_uniq<LogicalFilter>();
 	filter->projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
-	filter->children.push_back(
-	    make_uniq<LogicalEmptyResult>(vector<LogicalType> {text_type, LogicalType::INTEGER}, first_columns));
+	filter->children.push_back(make_uniq<LogicalEmptyResult>(types, first_columns));
 	vector<unique_ptr<Expression>> outputs;
 	outputs.push_back(make_uniq<BoundColumnRefExpression>(text_type, first_columns[0]));
 	auto projection = make_uniq<LogicalProjection>(TableIndex(3), std::move(outputs));
@@ -5491,21 +5500,46 @@ TEST_CASE("CBO emits typed column lifetime candidates for reordered input groups
 	auto expression = memo.GetRepresentativeExpressionId(root);
 	auto original_filter = memo.GetRepresentativeExpressionId(memo.GetChildGroups(expression)[0]);
 	auto original_input = memo.GetChildGroups(original_filter)[0];
-	auto swapped_input = memo.InsertLogicalPlan(
-	    make_uniq<LogicalEmptyResult>(vector<LogicalType> {LogicalType::INTEGER, text_type}, swapped_columns));
-	memo.MergeGroups(original_input, swapped_input, {1, 0});
+	std::reverse(types.begin(), types.end());
+	auto swapped_input = memo.InsertLogicalPlan(make_uniq<LogicalEmptyResult>(types, swapped_columns));
+	memo.MergeGroups(reverse ? swapped_input : original_input, reverse ? original_input : swapped_input, mapping);
 	REQUIRE_FALSE(memo.HasSameOutputCoordinates(original_input, swapped_input));
 
 	NativeRuleRegistry registry;
 	RegisterNativeFilterRules(registry);
 	SearchBudget budget(*con.context, 100000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
-	REQUIRE(search.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
-	REQUIRE(search.GetRuleTriggers().size() == 2);
-	for (auto &trigger : search.GetRuleTriggers()) {
-		CHECK(trigger.legal);
-		CHECK(trigger.candidates == 1);
+	if (sliced) {
+		auto &jobs = search.GetMemoSearch();
+		jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(1)}));
+		SearchScheduler scheduler(budget);
+		jobs.ScheduleExploration(scheduler, root);
+		auto status = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 4096 && status != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			status = scheduler.ExecuteTasks();
+			REQUIRE(budget.GetConsumedWork() - before <= 1);
+		}
+		REQUIRE(status == SchedulerResult::COMPLETED);
+	} else {
+		REQUIRE(search.ApplyRule(expression, RuleId(1)) == NativeRuleResult::COMPLETED);
 	}
+	idx_t source_triggers = 0;
+	for (const auto &trigger : search.GetRuleTriggers()) {
+		REQUIRE(trigger.completed);
+		if (trigger.expression == expression) {
+			source_triggers++;
+			CHECK(trigger.legal);
+			CHECK(trigger.candidates == 1);
+		} else {
+			// Scheduled exploration also visits the pruned projections.
+			CHECK(sliced);
+			CHECK(trigger.candidates == 0);
+		}
+	}
+	REQUIRE(source_triggers == 2);
+	REQUIRE(search.GetCandidateRecords().size() == 2);
 	idx_t candidates = 0;
 	for (auto candidate : memo.GetLogicalGroupExpressions(root)) {
 		if (candidate == expression) {

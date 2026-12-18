@@ -164,7 +164,7 @@ struct ColumnLifetimeLayout {
 	optional<vector<ColumnBinding>> projected_outputs;
 	//! Empty positions denote identity in the requested group's layout.
 	vector<idx_t> positions;
-	vector<idx_t> owner_slots;
+	optional<MemoSlotMapping> owner_slots;
 	bool matches_group_layout = false;
 	column_binding_map_t<ColumnBinding> replacements;
 	ColumnLifetimeProjection projection;
@@ -322,7 +322,7 @@ private:
 			}
 			for (auto &slot = state.verified; slot < expected.size(); slot++) {
 				Step();
-				auto owner_slot = child.owner_slots.empty() ? slot : child.owner_slots.at(slot);
+				auto owner_slot = child.owner_slots ? child.owner_slots->GetTarget(slot) : slot;
 				if (!child.op) {
 					owner_slot = state.opaque_slots->GetTarget(slot);
 				}
@@ -398,6 +398,8 @@ private:
 		column_binding_map_t<vector<idx_t>> positions;
 		column_binding_map_t<idx_t> used;
 		vector<idx_t> owner_positions;
+		bool owner_identity = true;
+		bool composed_identity = true;
 		idx_t indexed = 0;
 		Memo::SlotMappingProgress walk;
 	} reading;
@@ -504,32 +506,33 @@ private:
 				if (offset >= occurrences.size()) {
 					throw InternalException("Native column lifetime lost an output binding");
 				}
+				state.owner_identity = state.owner_identity && occurrences[offset] == owner_positions.size();
 				owner_positions.push_back(occurrences[offset]);
 			}
 		}
 		auto owner = memo.GetExpressionGroup(binding.expression);
 		if (binding.group == owner) {
-			layout.positions = std::move(owner_positions);
-			// A snapshot's output layout is the original layout of its owner.
 			layout.matches_group_layout = !layout.projected_outputs;
-		} else {
-			auto mapping = memo.GetSlotMapping(
+		} else if (!layout.owner_slots) {
+			layout.owner_slots = memo.GetSlotMapping(
 			    binding.group, owner, [&] { Step(); }, state.walk);
-			for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
-				auto slot = mapping.GetTarget(i);
-				layout.owner_slots.push_back(slot);
-				layout.positions.push_back(owner_positions.empty() ? slot : owner_positions[slot]);
-			}
 		}
-		bool identity = true;
-		for (idx_t i = 0; i < layout.positions.size(); i++) {
-			if (layout.positions[i] != i) {
-				identity = false;
-				break;
+		if (!layout.owner_slots || layout.owner_slots->IsIdentity()) {
+			if (!state.owner_identity) {
+				layout.positions = std::move(owner_positions);
 			}
-		}
-		if (identity) {
-			layout.positions.clear();
+		} else {
+			// Compose the requested slots with the rewritten outputs one budgeted position at a time.
+			while (layout.positions.size() < layout.owner_slots->GetColumnCount()) {
+				Step();
+				const auto slot = layout.owner_slots->GetTarget(layout.positions.size());
+				const auto position = state.owner_identity ? slot : owner_positions.at(slot);
+				state.composed_identity = state.composed_identity && position == layout.positions.size();
+				layout.positions.push_back(position);
+			}
+			if (state.composed_identity) {
+				layout.positions.clear();
+			}
 		}
 		reading = ReadProgress();
 	}
