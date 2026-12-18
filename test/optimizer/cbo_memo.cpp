@@ -1415,7 +1415,35 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 		const auto before = copy->ToString();
 		auto result = CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy);
 		CHECK(copy->ToString() == before);
-		CHECK(CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy) == result);
+		idx_t reference_work = 0;
+		for (idx_t slice : {10000, 1, 3}) {
+			CAPTURE(slice);
+			SiblingOutputMatcher matcher(*con.context, copy);
+			idx_t work = 0;
+			optional<vector<idx_t>> resumed;
+			for (idx_t stage = 0; stage < 256 && !resumed; stage++) {
+				idx_t spent = 0;
+				resumed = matcher.Resume([&]() {
+					if (spent == slice) {
+						return false;
+					}
+					spent++;
+					return true;
+				});
+				work += spent;
+				CHECK(copy->ToString() == before);
+				if (!resumed) {
+					REQUIRE(spent == slice);
+				}
+			}
+			REQUIRE(resumed);
+			CHECK(*resumed == result);
+			if (slice == 10000) {
+				reference_work = work;
+			}
+			CHECK(work == reference_work);
+			REQUIRE_THROWS(matcher.Resume([]() { return true; }));
+		}
 		return result;
 	};
 	const string branch = "SELECT k, count(*) FROM a GROUP BY k";

@@ -221,6 +221,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	vector<vector<idx_t>> outputs = vector<vector<idx_t>>(2);
 	idx_t branch_index = 0;
 	idx_t stripped = 0;
+	unique_ptr<SiblingOutputMatcher> matcher;
 	vector<idx_t> right_slots;
 	vector<Identifier> names;
 	bool reordered = false;
@@ -321,7 +322,15 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			stripped = 0;
 		}
 		if (right_slots.empty()) {
-			right_slots = CommonSubplanOptimizer::MatchSiblingOutputs(binder.context, plan);
+			if (!matcher) {
+				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan);
+			}
+			auto result = matcher->Resume([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+			if (!result) {
+				return false;
+			}
+			matcher.reset();
+			right_slots = std::move(*result);
 			if (right_slots.empty()) {
 				return false;
 			}
@@ -418,10 +427,10 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 
 void NativeCandidatePlan::GenerateSharedAggregate(const MemoBinding &binding, NativeRuleContext &context,
                                                   NativeCandidateEmitter &emit, SharedAggregateLayout layout) {
-	SharedAggregateGeneration generation(context.memo, layout);
-	generation.Generate(binding, context, emit);
+	// The matching stack borrows the plan owner across stage boundaries.
+	auto saved = make_shared_ptr<SharedAggregateGeneration>(context.memo, layout);
+	saved->Generate(binding, context, emit);
 	if (context.budget.IsExhausted()) {
-		auto saved = make_shared_ptr<SharedAggregateGeneration>(std::move(generation));
 		emit.Suspend([saved](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
 			saved->Generate(next, ctx, out);
 		});

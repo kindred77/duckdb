@@ -969,84 +969,122 @@ private:
 	};
 
 public:
-	vector<idx_t> MatchSiblingOutputs(unique_ptr<LogicalOperator> &root) {
+	struct SiblingProgress {
+		explicit SiblingProgress(ArenaAllocator &allocator)
+		    : stack(allocator), producer(allocator), consumer(allocator) {
+		}
+		arena_vector<StackNode> stack;
+		idx_t checked = 0;
+		bool identity = false;
+		arena_vector<ColumnBinding> producer;
+		arena_vector<ColumnBinding> consumer;
+		column_binding_map_t<idx_t> available;
+		vector<idx_t> slots;
+	};
+
+	ArenaAllocator &GetAllocator() {
+		return state.allocator;
+	}
+
+	optional<vector<idx_t>> MatchSiblingOutputs(unique_ptr<LogicalOperator> &root, SiblingProgress &progress,
+	                                            const std::function<bool()> &checkpoint) {
 		if (root->children.size() != 2) {
-			return {};
+			return vector<idx_t>();
 		}
 		auto &left = root->children[0];
 		auto &right = root->children[1];
-		if (left->types.empty() || left->types.size() != right->types.size()) {
-			return {};
+		const auto count = left->types.size();
+		if (!count || count != right->types.size()) {
+			return vector<idx_t>();
 		}
-		for (idx_t i = 0; i < left->types.size(); i++) {
+		while (progress.checked < count) {
+			if (!checkpoint()) {
+				return nullopt;
+			}
 			context.FastInterruptCheck();
+			const auto i = progress.checked++;
 			if (!left->types[i].EqualsIncludingCollation(right->types[i])) {
-				return {};
+				return vector<idx_t>();
 			}
 		}
-
-		// Compare before the native materialization heuristic filters the candidates.
-		subplan_stats_map_t stats;
-		CollectCommonSubplans(root, stats);
-		auto lhs = operator_infos.at(left).signature;
-		auto rhs = operator_infos.at(right).signature;
-		if (!lhs || !rhs || !RefersToSameObject(*lhs, *rhs)) {
-			return {};
+		if (progress.producer.empty()) {
+			if (!CollectCommonSubplans(root, nullptr, progress.stack, checkpoint)) {
+				return nullopt;
+			}
+			auto lhs = operator_infos.at(left).signature;
+			auto rhs = operator_infos.at(right).signature;
+			if (!lhs || !rhs || !RefersToSameObject(*lhs, *rhs)) {
+				return vector<idx_t>();
+			}
+			progress.producer = GetCanonicalBindings(*left);
+			progress.consumer = GetCanonicalBindings(*right);
+			if (progress.producer.size() != count || progress.consumer.size() != count) {
+				return vector<idx_t>();
+			}
+			progress.slots.reserve(count);
+			progress.identity = progress.producer == progress.consumer;
 		}
-		// Expandable projections can have the same row domain but different output slots.
-		auto producer = GetCanonicalBindings(*left);
-		auto consumer = GetCanonicalBindings(*right);
-		if (producer.size() != left->types.size() || consumer.size() != producer.size()) {
-			return {};
-		}
-		vector<idx_t> slots;
-		slots.reserve(producer.size());
-		if (producer == consumer) {
-			for (idx_t i = 0; i < producer.size(); i++) {
+		auto &slots = progress.slots;
+		auto &available = progress.available;
+		if (!progress.identity && slots.empty()) {
+			while (available.size() < count) {
+				if (!checkpoint()) {
+					return nullopt;
+				}
 				context.FastInterruptCheck();
+				const auto i = available.size();
+				if (!available.emplace(progress.producer[i], i).second) {
+					return vector<idx_t>();
+				}
+			}
+		}
+		while (slots.size() < count) {
+			if (!checkpoint()) {
+				return nullopt;
+			}
+			context.FastInterruptCheck();
+			const auto i = slots.size();
+			if (progress.identity) {
 				slots.push_back(i);
+				continue;
 			}
-			return slots;
-		}
-		column_binding_map_t<idx_t> available;
-		for (idx_t i = 0; i < producer.size(); i++) {
-			context.FastInterruptCheck();
-			if (!available.emplace(producer[i], i).second) {
-				return {};
-			}
-		}
-		for (idx_t i = 0; i < consumer.size(); i++) {
-			context.FastInterruptCheck();
-			auto match = available.find(consumer[i]);
+			auto match = available.find(progress.consumer[i]);
 			if (match == available.end() || !right->types[i].EqualsIncludingCollation(left->types[match->second])) {
-				return {};
+				return vector<idx_t>();
 			}
 			slots.push_back(match->second);
 			available.erase(match);
 		}
-		return slots;
+		return std::move(slots);
 	}
 
 	void FindCommonSubplans(reference<unique_ptr<LogicalOperator>> root) {
 		// Filtering does not change the tree. Discard its statistics before CTE extraction starts.
 		subplan_stats_map_t subplan_stats;
-		CollectCommonSubplans(root, subplan_stats);
+		arena_vector<StackNode> stack(state.allocator);
+		CollectCommonSubplans(root, &subplan_stats, stack, []() { return true; });
 		FilterSubplans(subplan_stats);
 	}
 
 private:
-	void CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root, subplan_stats_map_t &subplan_stats) {
+	bool CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root,
+	                           optional_ptr<subplan_stats_map_t> subplan_stats, arena_vector<StackNode> &stack,
+	                           const std::function<bool()> &checkpoint) {
 		// Find first operator with more than 1 child
 		while (root.get()->children.size() == 1) {
 			root = root.get()->children[0];
 		}
 
 		// Recurse through query plan using stack-based recursion
-		arena_vector<StackNode> stack(state.allocator);
-		stack.emplace_back(root);
-		operator_infos.emplace(root, OperatorInfo(root, 0));
+		if (stack.empty()) {
+			stack.emplace_back(root);
+			operator_infos.emplace(root, OperatorInfo(root, 0));
+		}
 
 		while (!stack.empty()) {
+			if (!checkpoint()) {
+				return false;
+			}
 			context.InterruptCheck();
 			auto &current = stack.back();
 
@@ -1058,10 +1096,13 @@ private:
 				continue;
 			}
 
-			subplan_stats.emplace(
-			    *current.op, GetSubplanStats(*current.op, [&](const LogicalOperator &child) -> const SubplanStats & {
-				    return subplan_stats.at(child);
-			    }));
+			if (subplan_stats) {
+				subplan_stats->emplace(
+				    *current.op,
+				    GetSubplanStats(*current.op, [&](const LogicalOperator &child) -> const SubplanStats & {
+					    return subplan_stats->at(child);
+				    }));
+			}
 
 			if (!RefersToSameObject(current.op, root.get())) {
 				// We have all child information for this operator now, compute signature
@@ -1108,6 +1149,7 @@ private:
 			// Done with current
 			stack.pop_back();
 		}
+		return true;
 	}
 
 	void FilterSubplans(const subplan_stats_map_t &subplan_stats) {
@@ -1943,9 +1985,35 @@ unique_ptr<LogicalOperator> CommonSubplanOptimizer::ProjectCTERef(Binder &binder
 	return projection;
 }
 
+struct SiblingOutputMatcher::State {
+	State(ClientContext &context, unique_ptr<LogicalOperator> &root_p)
+	    : root(root_p), finder(context), progress(finder.GetAllocator()) {
+	}
+	unique_ptr<LogicalOperator> &root;
+	CommonSubplanFinder finder;
+	CommonSubplanFinder::SiblingProgress progress;
+};
+SiblingOutputMatcher::SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root)
+    : state(make_uniq<State>(context, root)) {
+}
+SiblingOutputMatcher::~SiblingOutputMatcher() = default;
+
+optional<vector<idx_t>> SiblingOutputMatcher::Resume(const std::function<bool()> &checkpoint) {
+	if (!state) {
+		throw InternalException("Cannot resume a completed sibling match");
+	}
+	auto current = std::move(state);
+	auto result = current->finder.MatchSiblingOutputs(current->root, current->progress, checkpoint);
+	if (!result) {
+		state = std::move(current);
+	}
+	return result;
+}
+
 vector<idx_t> CommonSubplanOptimizer::MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root) {
-	CommonSubplanFinder finder(context);
-	return finder.MatchSiblingOutputs(root);
+	SiblingOutputMatcher matcher(context, root);
+	auto result = matcher.Resume([]() { return true; });
+	return std::move(*result);
 }
 
 unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalOperator> op) {

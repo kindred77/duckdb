@@ -16,6 +16,19 @@ class Binder;
 class Optimizer;
 class LogicalOperator;
 
+//! The resolved plan and its owning pointer must stay unchanged until matching finishes.
+class SiblingOutputMatcher {
+public:
+	SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root);
+	~SiblingOutputMatcher();
+	//! No result means suspended. An empty mapping means the branches cannot share outputs.
+	optional<vector<idx_t>> Resume(const std::function<bool()> &checkpoint);
+
+private:
+	struct State;
+	unique_ptr<State> state;
+};
+
 //! The CommonSubplanOptimizer optimizer detects common subplans, and converts them to refs of a materialized CTE
 class CommonSubplanOptimizer {
 public:
