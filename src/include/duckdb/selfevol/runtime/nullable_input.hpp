@@ -7,16 +7,17 @@ namespace duckdb {
 namespace selfevol {
 
 //! Synchronous read-only borrow. A null mask means that every row is valid.
-struct BigIntInput {
-	const int64_t *data;
+template <class T, LogicalTypeId TYPE>
+struct NullableInput {
+	const T *data;
 	const validity_t *validity;
 	const sel_t *indices = nullptr;
 
-	static std::optional<BigIntInput> TryBorrowSet(const Vector &column, idx_t count) {
+	static std::optional<NullableInput> TryBorrowIndexed(const Vector &column, idx_t count) {
 		if (!column.GetBufferRef() || column.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 			return TryBorrow(column, count);
 		}
-		if (!count || !column.GetBufferRef() || column.GetType() != LogicalType::BIGINT || column.size() != count) {
+		if (!count || !column.GetBufferRef() || column.GetType() != LogicalType(TYPE) || column.size() != count) {
 			return std::nullopt;
 		}
 		auto &child = DictionaryVector::Child(column);
@@ -34,21 +35,23 @@ struct BigIntInput {
 		view->indices = sel.data();
 		return view;
 	}
-	static std::optional<BigIntInput> TryBorrow(const Vector &column, idx_t count) {
+	static std::optional<NullableInput> TryBorrow(const Vector &column, idx_t count) {
 		static_assert(ValidityMask::BITS_PER_VALUE == 64, "Unexpected validity word width");
-		if (!count || !column.GetBufferRef() || column.GetType() != LogicalType::BIGINT ||
+		if (!count || !column.GetBufferRef() || column.GetType() != LogicalType(TYPE) ||
 		    column.GetVectorType() != VectorType::FLAT_VECTOR || column.size() != count) {
 			return std::nullopt;
 		}
-		auto data = FlatVector::GetData<int64_t>(column);
+		auto data = FlatVector::GetData<T>(column);
 		auto &mask = FlatVector::Validity(column);
 		auto bits = mask.GetData();
-		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(int64_t) ||
+		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(T) ||
 		    (bits && (mask.Capacity() < count || reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
 			return std::nullopt;
 		}
-		return BigIntInput {data, bits};
+		return NullableInput {data, bits};
 	}
 };
+using BigIntInput = NullableInput<int64_t, LogicalTypeId::BIGINT>;
+using DateInput = NullableInput<date_t, LogicalTypeId::DATE>;
 } // namespace selfevol
 } // namespace duckdb

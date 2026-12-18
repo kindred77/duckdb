@@ -1,5 +1,8 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/enums/date_part_specifier.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -60,7 +63,47 @@ bool BindProduct(const Expression &expr, vector<idx_t> &slots) {
 	slots = {left.Cast<BoundReferenceExpression>().Index(), args[1]->Cast<BoundReferenceExpression>().Index()};
 	return true;
 }
+
+bool BindMonth(ClientContext &context, const Expression &expr, vector<idx_t> &slots) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+	    expr.GetReturnType() != LogicalType::TIMESTAMP) {
+		return false;
+	}
+	auto &fn = expr.Cast<BoundFunctionExpression>();
+	auto &args = fn.GetChildren();
+	if (fn.BindInfo() || args.size() != 2 || fn.Function().GetName() != "date_trunc" ||
+	    args[0]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+	    args[0]->GetReturnType() != LogicalType::VARCHAR ||
+	    args[1]->GetExpressionClass() != ExpressionClass::BOUND_REF || args[1]->GetReturnType() != LogicalType::DATE) {
+		return false;
+	}
+	auto &unit = args[0]->Cast<BoundConstantExpression>().GetValue();
+	DatePartSpecifier part;
+	if (unit.IsNull() || !TryGetDatePartSpecifier(unit.GetValue<string>(), part) || part != DatePartSpecifier::MONTH) {
+		return false;
+	}
+	// The original definition and the currently bound callback must both match the system overload.
+	auto builtin = GetBuiltinScalarFunction(context, "date_trunc", {LogicalType::VARCHAR, LogicalType::DATE});
+	using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+	auto actual = fn.Function().GetFunctionCallback();
+	auto expected = builtin->GetFunctionCallback();
+	auto a = actual.target<Callback>();
+	auto b = expected.target<Callback>();
+	if (fn.Function().GetDefinition() != builtin || !a || !b || *a != *b) {
+		return false;
+	}
+	slots = {args[1]->Cast<BoundReferenceExpression>().Index()};
+	return true;
+}
 } // namespace
+
+Program ProjectionExperiment::Month() {
+	ProgramBuilder b;
+	auto input = b.LoadColumn(0, LogicalType::DATE);
+	auto month = b.Append({SuboperatorType::DATE_TRUNC_MONTH, {input}});
+	b.Append({SuboperatorType::EMIT_VALUES, {month}});
+	return std::move(b).FinishProjection().value();
+}
 
 Program ProjectionExperiment::Product() {
 	ProgramBuilder b;
@@ -73,7 +116,7 @@ Program ProjectionExperiment::Product() {
 }
 
 void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code) {
-	if (!code || !Product().Matches(code->Graph())) {
+	if (!code || (!Product().Matches(code->Graph()) && !Month().Matches(code->Graph()))) {
 		throw InvalidInputException("Unsupported projection program");
 	}
 	auto state = make_shared_ptr<ProjectionExperimentState>(std::move(code));
@@ -99,12 +142,14 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
 		return nullptr;
 	}
 	auto binding = make_uniq<ProjectionBinding>();
+	const bool month = Month().Matches(code->Graph());
 	for (idx_t i = 0; i < expressions.size(); i++) {
 		auto &expr = *expressions[i];
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 			binding->references.emplace_back(i, expr.Cast<BoundReferenceExpression>().Index());
 		} else {
-			if (!binding->slots.empty() || !BindProduct(expr, binding->slots)) {
+			if (!binding->slots.empty() ||
+			    !(month ? BindMonth(context, expr, binding->slots) : BindProduct(expr, binding->slots))) {
 				return nullptr;
 			}
 			binding->output = i;

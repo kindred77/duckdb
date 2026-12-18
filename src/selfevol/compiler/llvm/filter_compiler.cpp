@@ -1,7 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"
-#include "duckdb/selfevol/runtime/bigint_input.hpp"
+#include "duckdb/selfevol/runtime/nullable_input.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
@@ -304,7 +304,7 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			return std::nullopt;
 		}
 		if (module->checked_cast || binding.IsBigIntSet()) {
-			auto view = binding.IsBigIntSet() ? BigIntInput::TryBorrowSet(input.data[column], n)
+			auto view = binding.IsBigIntSet() ? BigIntInput::TryBorrowIndexed(input.data[column], n)
 			                                  : BigIntInput::TryBorrow(input.data[column], n);
 			if (!view) {
 				return std::nullopt;

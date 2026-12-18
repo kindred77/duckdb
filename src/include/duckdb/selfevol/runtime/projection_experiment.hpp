@@ -28,6 +28,7 @@ struct ProjectionBinding {
 class ProjectionExperiment {
 public:
 	DUCKDB_API static Program Product();
+	DUCKDB_API static Program Month();
 	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code);
 	DUCKDB_API static void Disable(ClientContext &context);
 	static unique_ptr<ProjectionBinding> Bind(ClientContext &context,

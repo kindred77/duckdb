@@ -24,7 +24,7 @@
 | CHECKED_INT32_CAST | BIGINT | INTEGER，越界报错，NULL 传播。[H.1](m53h.md) 已接入单列比较 Filter |
 | BIGINT_TO_DOUBLE | BIGINT | DOUBLE，按宿主转换规则求值 |
 | MULTIPLY_DOUBLE | 两个 DOUBLE | DOUBLE，任一输入 NULL 则结果 NULL |
-| DATE_TRUNC_MONTH | DATE | 月首零点的 TIMESTAMP，保留 NULL 和正负无穷 |
+| DATE_TRUNC_MONTH | DATE | 月首零点的 TIMESTAMP，保留 NULL 和正负无穷。[I.2](m53i2.md) 已接入 LLVM 投影 |
 | EMIT_VALUES | 1 到 32 个 IU | 按列序输出值及有效性，每输入行对应一行 |
 
 ## 已接入 LLVM 的首期最小集合

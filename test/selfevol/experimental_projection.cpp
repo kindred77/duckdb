@@ -1,6 +1,9 @@
 #include "catch.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "test_helpers.hpp"
 #include "yihudb_fixture.hpp"
 #include <atomic>
@@ -35,7 +38,7 @@ public:
 			compiled_rows += input.size();
 		} else {
 			left = int(input.data[slots[0]].GetVectorType());
-			right = int(input.data[slots[1]].GetVectorType());
+			right = slots.size() > 1 ? int(input.data[slots[1]].GetVectorType()) : -1;
 		}
 		return success;
 	}
@@ -207,5 +210,120 @@ TEST_CASE("Self evolution YihuDB projection", "[.][selfevol]") {
 		buffer << file.rdbuf();
 		auto sql = buffer.str();
 		MeasureProjection(con, code, key, sql);
+	}
+}
+
+TEST_CASE("Self evolution month dictionary", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto code = CompileProjection(ProjectionExperiment::Month());
+	Vector child(LogicalType::DATE);
+	{
+		auto writer = FlatVector::Writer<date_t>(child, 6);
+		writer.WriteValue(date_t(-1));
+		writer.WriteNull();
+		writer.WriteValue(date_t::infinity());
+		writer.WriteValue(date_t::ninfinity());
+		writer.WriteValue(Date::FromDate(2000, 2, 29));
+		// A non-referenced value must not trigger native replay.
+		writer.WriteValue(date_t(INT32_MAX - 1));
+	}
+	SelectionVector ids(131);
+	for (idx_t i = 0; i < 131; i++) {
+		ids.set_index(i, (i * 3 + 2) % 5);
+	}
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::DATE});
+	input.data[0].Slice(child, ids, 131);
+	input.CheckCardinality(131);
+	REQUIRE(input.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR);
+	Vector output(LogicalType::TIMESTAMP);
+	REQUIRE(code->TryProject(input, {0}, output));
+	REQUIRE(output.size() == 131);
+	vector<date_t> expected = {Date::FromDate(1969, 12, 1), date_t(0), date_t::infinity(), date_t::ninfinity(),
+	                           Date::FromDate(2000, 2, 1)};
+	for (idx_t i = 0; i < 131; i++) {
+		auto pos = ids.get_index(i);
+		REQUIRE(FlatVector::Validity(output).RowIsValid(i) == (pos != 1));
+		if (pos != 1) {
+			auto stamp = Value::DATE(expected[pos]).DefaultCastAs(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
+			REQUIRE(FlatVector::GetData<timestamp_t>(output)[i] == stamp);
+		}
+	}
+	auto &mapping = DictionaryVector::SelVector(input.data[0]);
+	mapping.set_index(130, 5);
+	REQUIRE_FALSE(code->TryProject(input, {0}, output));
+	mapping.set_index(130, 6);
+	REQUIRE_FALSE(code->TryProject(input, {0}, output));
+	mapping.set_index(130, 0);
+	Vector small(LogicalType::TIMESTAMP, 10);
+	REQUIRE_FALSE(code->TryProject(input, {0}, small));
+}
+
+TEST_CASE("Self evolution month projection", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto code = CompileProjection(ProjectionExperiment::Month());
+	// Every day of a full Gregorian cycle on each side of the epoch, plus a partial last batch.
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE calendar AS SELECT i AS id, DATE '1970-01-01' + i::INTEGER AS d, 'tag' AS "
+	                          "label FROM range(-146097,146097) t(i)"));
+	auto check = [&](const string &sql, idx_t expected_rows) {
+		INFO(sql);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto probe = make_shared_ptr<ProjectionProbe>(code);
+		ProjectionExperiment::Enable(*con.context, probe);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		REQUIRE(probe->compiled_rows.load() == expected_rows);
+		if (!expected_rows) {
+			REQUIRE(probe->blocks.load() == 0);
+		}
+	};
+	check("SELECT id,date_trunc('month',d),label FROM calendar ORDER BY id", 292194);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE special AS SELECT i, CASE WHEN i IN (1,63,64,127) THEN NULL WHEN i=0 THEN "
+	                          "DATE 'infinity' WHEN i=3 THEN DATE '-infinity' WHEN i=5 THEN DATE '0001-02-23 (BC)' "
+	                          "ELSE DATE '2000-02-29' END AS d FROM range(131) t(i)"));
+	check("SELECT date_trunc('MONTH',d),i FROM special ORDER BY i", 131);
+	check("SELECT date_trunc('quarter',d),i FROM special ORDER BY i", 0);
+	check("SELECT date_trunc('month',d::TIMESTAMP),i FROM special ORDER BY i", 0);
+	check("SELECT date_trunc('month',d),i+1 FROM special ORDER BY i", 0);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE extreme(d DATE); INSERT INTO extreme VALUES ('1970-01-05'), ('400000-01-01')"));
+	string sql = "SELECT date_trunc('month',d) FROM extreme";
+	auto native = con.Query(sql);
+	REQUIRE(native->HasError());
+	auto probe = make_shared_ptr<ProjectionProbe>(code);
+	ProjectionExperiment::Enable(*con.context, probe);
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(*con.context);
+	REQUIRE(actual->HasError());
+	REQUIRE(native->GetError() == actual->GetError());
+	REQUIRE(probe->blocks.load() == 1);
+	REQUIRE(probe->compiled.load() == 0);
+}
+
+TEST_CASE("Self evolution YihuDB month projection", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto start = Clock::now();
+	auto code = CompileProjection(ProjectionExperiment::Month());
+	std::printf("PROJ_BUILD,%lld\n", (long long)Elapsed(start));
+	for (string key : {"Q545", "Q552"}) {
+		INFO(key);
+		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buffer;
+		buffer << file.rdbuf();
+		MeasureProjection(con, code, key, buffer.str());
 	}
 }
