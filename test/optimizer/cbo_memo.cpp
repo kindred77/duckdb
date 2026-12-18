@@ -1402,6 +1402,7 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
 	con.BeginTransaction();
+	idx_t last_work = 0;
 	auto matches = [&](const string &left, const string &right) {
 		CAPTURE(left);
 		CAPTURE(right);
@@ -1444,6 +1445,7 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 			CHECK(work == reference_work);
 			REQUIRE_THROWS(matcher.Resume([]() { return true; }));
 		}
+		last_work = reference_work;
 		return result;
 	};
 	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
@@ -1462,6 +1464,21 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 	CHECK(matches(filtered + "1 GROUP BY k", filtered + "2 GROUP BY k").empty());
 	const string random = "SELECT k, random() FROM a GROUP BY k";
 	CHECK(matches(random, random).empty());
+	const idx_t width = 16;
+	string keys;
+	vector<idx_t> permutation {width - 1};
+	for (idx_t i = 0; i < width - 1; i++) {
+		if (i) {
+			keys += ",";
+		}
+		keys += "k";
+		permutation.push_back(i);
+	}
+	CHECK(matches("SELECT " + keys + ",count(*) FROM a GROUP BY k", "SELECT count(*)," + keys + " FROM a GROUP BY k") ==
+	      permutation);
+	// Types and two slot passes, both projection lists, then the last slot and the remaining keys.
+	CHECK(last_work >= 3 * width + 2 * width + 2 * width - 1);
+	CHECK(last_work <= 10 * width);
 	con.Rollback();
 }
 

@@ -1067,6 +1067,60 @@ public:
 	}
 
 private:
+	struct PendingSignature {
+		PendingSignature(ArenaAllocator &allocator, const PlanSignature &signature_p)
+		    : signature(signature_p), tables(allocator) {
+		}
+		const PlanSignature &signature;
+		arena_vector<idx_t> tables;
+		optional_ptr<SubplanInfo> existing;
+		optional<TableIndex> output;
+		idx_t original_count = 0;
+		idx_t position = 0;
+		idx_t first_unused = 0;
+		idx_t candidate = 0;
+		unordered_set<idx_t> used;
+		unique_ptr<Expression> expression;
+	};
+
+	void BeginSignature(unique_ptr<LogicalOperator> &op, const PlanSignature &signature, bool expandable) {
+		pending.emplace(state.allocator, signature);
+		auto &entry = *pending;
+		auto tables = op->GetTableIndex();
+		auto it = subplans.find(signature);
+		if (it == subplans.end()) {
+			for (auto &table : tables) {
+				const auto index = to_canonical_table_index.size();
+				entry.tables.push_back(index);
+				D_ASSERT(to_canonical_table_index.find(table) == to_canonical_table_index.end());
+				to_canonical_table_index.emplace(table, index);
+			}
+		} else {
+			entry.existing = &it->second;
+			D_ASSERT(tables.size() == entry.existing->canonical_table_indices.size());
+			for (idx_t i = 0; i < tables.size(); i++) {
+				to_canonical_table_index.emplace(tables[i], entry.existing->canonical_table_indices[i]);
+			}
+		}
+		if (expandable) {
+			entry.output = GetExpressionOutputTableIndex(*op);
+			entry.original_count = canonical_expressions[to_canonical_table_index.at(*entry.output)].size();
+		}
+	}
+
+	void FinishSignature(unique_ptr<LogicalOperator> &op) {
+		auto &entry = *pending;
+		if (entry.existing) {
+			auto &info = *entry.existing;
+			info.subplans.push_back({op, GetCanonicalBindings(*op)});
+			info.lowest_common_ancestor = LowestCommonAncestor(info.lowest_common_ancestor, op);
+		} else {
+			SubplanInfo info(state.allocator, op, std::move(entry.tables), GetCanonicalBindings(*op));
+			subplans.emplace(entry.signature, std::move(info));
+		}
+		pending.reset();
+	}
+
 	bool CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root,
 	                           optional_ptr<subplan_stats_map_t> subplan_stats, arena_vector<StackNode> &stack,
 	                           const std::function<bool()> &checkpoint) {
@@ -1082,6 +1136,15 @@ private:
 		}
 
 		while (!stack.empty()) {
+			if (pending) {
+				auto &op = stack.back().op;
+				if (pending->output && !RegisterExpressionBindings(op, checkpoint)) {
+					return false;
+				}
+				FinishSignature(op);
+				stack.pop_back();
+				continue;
+			}
 			if (!checkpoint()) {
 				return false;
 			}
@@ -1105,44 +1168,12 @@ private:
 			}
 
 			if (!RefersToSameObject(current.op, root.get())) {
-				// We have all child information for this operator now, compute signature
-				D_ASSERT(operator_infos.find(current.op) != operator_infos.end());
-				auto &signature = operator_infos.find(current.op)->second.signature;
-				signature = CreatePlanSignature(current.op);
-
-				// Add to subplans (if we got actually got a signature)
+				auto &signature = operator_infos.at(current.op).signature;
+				bool expandable = false;
+				signature = CreatePlanSignature(current.op, expandable);
 				if (signature) {
-					const auto current_op_table_index = current.op->GetTableIndex();
-					auto it = subplans.find(*signature);
-					if (it == subplans.end()) {
-						// New subplan, map table indices
-						arena_vector<idx_t> canonical_table_indices(state.allocator);
-						for (auto &table_index : current_op_table_index) {
-							const auto next_canonical_table_index = to_canonical_table_index.size();
-							canonical_table_indices.push_back(next_canonical_table_index);
-							D_ASSERT(to_canonical_table_index.find(table_index) == to_canonical_table_index.end());
-							to_canonical_table_index.emplace(table_index, next_canonical_table_index);
-						}
-						RegisterExpressionBindings(current.op);
-
-						// Add new subplan
-						SubplanInfo subplan_info(state.allocator, current.op, std::move(canonical_table_indices),
-						                         GetCanonicalBindings(*current.op));
-						subplans.emplace(*signature, std::move(subplan_info));
-					} else {
-						auto &info = it->second;
-						// Matches existing subplan, map already existing table indices
-						D_ASSERT(current_op_table_index.size() == info.canonical_table_indices.size());
-						for (idx_t i = 0; i < current_op_table_index.size(); i++) {
-							to_canonical_table_index.emplace(current_op_table_index[i],
-							                                 info.canonical_table_indices[i]);
-						}
-						RegisterExpressionBindings(current.op);
-
-						// Add subplan to existing
-						info.subplans.push_back({current.op, GetCanonicalBindings(*current.op)});
-						info.lowest_common_ancestor = LowestCommonAncestor(info.lowest_common_ancestor, current.op);
-					}
+					BeginSignature(current.op, *signature, expandable);
+					continue;
 				}
 			}
 
@@ -1404,38 +1435,56 @@ private:
 		return true;
 	}
 
-	void RegisterExpressionBindings(unique_ptr<LogicalOperator> &op) {
-		if (!CanExpandExpressionOutputs(*op)) {
-			return;
-		}
-		const auto output_table_index = GetExpressionOutputTableIndex(*op);
-		auto &expressions = canonical_expressions[to_canonical_table_index.at(output_table_index)];
-		unordered_set<idx_t> used_indexes;
-		for (idx_t i = 0; i < op->expressions.size(); i++) {
-			context.FastInterruptCheck();
-			auto expression = op->expressions[i]->Copy();
-			expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-			    std::move(expression), [&](const BoundColumnRefExpression &ref) {
-				    return ref.WithBinding(GetCanonicalBinding(ref.Binding()));
-			    });
-			idx_t index = 0;
-			for (; index < expressions.size(); index++) {
+	bool RegisterExpressionBindings(unique_ptr<LogicalOperator> &op, const std::function<bool()> &checkpoint) {
+		auto &entry = *pending;
+		const auto output = *entry.output;
+		auto &expressions = canonical_expressions.at(to_canonical_table_index.at(output));
+		while (entry.position < op->expressions.size()) {
+			if (!entry.expression) {
+				if (!checkpoint()) {
+					return false;
+				}
 				context.FastInterruptCheck();
-				if (used_indexes.find(index) == used_indexes.end() &&
-				    expression->GetReturnType().EqualsIncludingCollation(expressions[index]->GetReturnType()) &&
-				    expression->Equals(*expressions[index])) {
+				entry.expression = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+				    op->expressions[entry.position]->Copy(), [&](const BoundColumnRefExpression &ref) {
+					    return ref.WithBinding(GetCanonicalBinding(ref.Binding()));
+				    });
+				entry.candidate = entry.first_unused;
+			}
+			// Slots appended for this operator already belong to earlier output occurrences.
+			while (entry.candidate < entry.original_count) {
+				if (!checkpoint()) {
+					return false;
+				}
+				context.FastInterruptCheck();
+				const auto index = entry.candidate;
+				const auto &other = *expressions[index];
+				if (!entry.used.count(index) &&
+				    entry.expression->GetReturnType().EqualsIncludingCollation(other.GetReturnType()) &&
+				    entry.expression->Equals(other)) {
 					break;
 				}
+				entry.candidate++;
 			}
-			if (index == expressions.size()) {
-				expressions.push_back(std::move(expression));
+			idx_t index = entry.candidate;
+			if (index == entry.original_count) {
+				index = expressions.size();
+				expressions.push_back(std::move(entry.expression));
+			} else {
+				entry.expression.reset();
+				if (index == entry.first_unused) {
+					entry.first_unused++;
+				} else {
+					entry.used.insert(index);
+				}
 			}
-			used_indexes.insert(index);
-			state.table_index_map.AddColumnMapping(output_table_index, ProjectionIndex(i), ProjectionIndex(index));
+			state.table_index_map.AddColumnMapping(output, ProjectionIndex(entry.position), ProjectionIndex(index));
+			entry.position++;
 		}
+		return true;
 	}
 
-	optional_ptr<const PlanSignature> CreatePlanSignature(unique_ptr<LogicalOperator> &op) {
+	optional_ptr<const PlanSignature> CreatePlanSignature(unique_ptr<LogicalOperator> &op, bool &expandable) {
 		vector<reference<const PlanSignature>> child_signatures;
 		for (auto &child : op->children) {
 			auto it = operator_infos.find(child);
@@ -1465,7 +1514,8 @@ private:
 		default:
 			break;
 		}
-		if (CanExpandExpressionOutputs(*op)) {
+		expandable = CanExpandExpressionOutputs(*op);
+		if (expandable) {
 			// Match the row domain separately from the expandable expression outputs.
 			auto expressions = std::move(op->expressions);
 			auto signature = PlanSignature::Create(state, *op, std::move(child_signatures), positional_inputs);
@@ -1721,6 +1771,7 @@ private:
 	reference_map_t<unique_ptr<LogicalOperator>, OperatorInfo> operator_infos;
 	//! Mapping from subplan signature to subplan information
 	subplan_map_t subplans;
+	optional<PendingSignature> pending;
 	//! Mapping from original table index to canonical table index
 	unordered_map<TableIndex, TableIndex> to_canonical_table_index;
 	//! Mapping from generated CTE bindings to canonical bindings
