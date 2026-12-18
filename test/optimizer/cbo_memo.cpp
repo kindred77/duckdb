@@ -1860,19 +1860,37 @@ TEST_CASE("CBO shared projections validate the original UNION input collation af
 	con.Rollback();
 }
 
+enum class SharedInput { TABLE, PROJECTION, FILTER };
+
+static string SharedInputBranch(SharedInput input, bool reversed) {
+	string sql = reversed ? "SELECT count(v), k, k" : "SELECT k, count(v), k";
+	sql += " FROM (SELECT k, 1::BIGINT AS v, NULL::BIGINT AS unused FROM a) t";
+	if (input == SharedInput::FILTER) {
+		sql += " WHERE v=1";
+	}
+	return sql + " GROUP BY k";
+}
+
 TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
 	const auto width = GENERATE(2, 3);
-	const auto alias = width == 3 ? GENERATE(0, 1, 2, 4, 7) : GENERATE(0, 1);
+	const auto input =
+	    width == 2 ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER) : SharedInput::TABLE;
+	const auto alias = input != SharedInput::TABLE ? (input == SharedInput::FILTER ? 9 : 5)
+	                   : width == 3                ? GENERATE(0, 1, 2, 4, 7)
+	                                               : GENERATE(0, 1);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
 	con.BeginTransaction();
-	const auto branch = SharedAggregateBranch(width, false);
-	const auto right = width == 2 ? "SELECT count(*), k, k FROM a GROUP BY k" : branch;
+	const auto branch =
+	    input == SharedInput::TABLE ? SharedAggregateBranch(width, false) : SharedInputBranch(input, false);
+	const auto right = input != SharedInput::TABLE ? SharedInputBranch(input, true)
+	                   : width == 2                ? "SELECT count(*), k, k FROM a GROUP BY k"
+	                                               : branch;
 	idx_t generation = 0;
 	idx_t indexes = 0;
 	for (idx_t slice : {10000, 1, 7}) {
-		CAPTURE(width, slice, alias);
+		CAPTURE(width, slice, alias, input);
 		Parser parser(*con.context);
 		parser.ParseQuery(branch + " UNION ALL " + right);
 		Planner planner(*con.context);
@@ -1952,9 +1970,11 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	                                       {100, 4, 3}};
 	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
+	const auto input =
+	    reordered ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER) : SharedInput::TABLE;
 	const auto aliases = (reordered || key_columns == 3) ? GENERATE(0, 1, 2, 3) : 0;
 	const bool keep_table = key_columns == 3 && aliases ? GENERATE(false, true) : false;
-	CAPTURE(aliases, keep_table);
+	CAPTURE(aliases, keep_table, input);
 	const bool adaptive = GENERATE(false, true);
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	CAPTURE(rows, groups, key_columns, constant, adaptive);
@@ -1962,8 +1982,12 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i % " + to_string(groups) + " AS k FROM range(" +
 	                          to_string(rows) + ") t(i)"));
-	const string branch = SharedAggregateBranch(key_columns, constant);
-	const string sql = branch + " UNION ALL " + (reordered ? "SELECT count(*), k, k FROM a GROUP BY k" : branch);
+	const string branch =
+	    input == SharedInput::TABLE ? SharedAggregateBranch(key_columns, constant) : SharedInputBranch(input, false);
+	const string right = input != SharedInput::TABLE ? SharedInputBranch(input, true)
+	                     : reordered                 ? "SELECT count(*), k, k FROM a GROUP BY k"
+	                                                 : branch;
+	const string sql = branch + " UNION ALL " + right;
 	auto independent = con.Prepare(sql);
 	auto shared = con.Prepare(sql);
 	const bool compact = !constant && key_columns > 1;
@@ -1986,7 +2010,10 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 		auto source = memo.GetRepresentativeExpressionId(root);
 		for (idx_t i = 0; i < 2; i++) {
 			if (aliases & (1 << i)) {
-				const auto levels = key_columns == 3 ? (i == 0 ? 7 : 6) : 1;
+				const auto levels = input == SharedInput::FILTER       ? 8
+				                    : input == SharedInput::PROJECTION ? 4
+				                    : key_columns == 3                 ? (i == 0 ? 7 : 6)
+				                                                       : 1;
 				RotateSharedLayers(memo, memo.GetChildGroups(source)[i], keep_table ? nullptr : planner.binder.get(),
 				                   levels);
 			}

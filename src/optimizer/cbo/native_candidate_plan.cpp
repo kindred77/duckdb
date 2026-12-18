@@ -7,7 +7,6 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -62,7 +61,7 @@ bool CheckSharedOutputs(const vector<ColumnBinding> &actual, const vector<Column
 struct NativeCandidatePlan::SharedScanProgress {
 	GroupId group;
 	bool aggregated = false;
-	bool projection_prefix = true;
+	vector<GroupId> path;
 	MemoExpressionHandle::InputProgress input;
 	idx_t output = 0;
 
@@ -72,10 +71,19 @@ struct NativeCandidatePlan::SharedScanProgress {
 		};
 		for (;;) {
 			budget.CheckInterrupt();
-			auto id = memo.GetRepresentativeExpressionId(group);
-			auto handle = MemoExpressionHandle::Attach(memo, group, id, budget, input,
+			if (path.size() + 1 >= memo.GetMaximumDepth()) {
+				return false;
+			}
+			const auto owner = memo.ResolveGroup(group);
+			auto id = memo.GetRepresentativeExpressionId(owner);
+			if (memo.ContainsCircularDependencies(id) ||
+			    (owner != group &&
+			     memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION)) {
+				return false;
+			}
+			auto handle = MemoExpressionHandle::Attach(memo, owner, id, budget, input,
 			                                           MemoExpressionHandle::CollationMismatch::REJECT);
-			if (!handle || !CheckSharedOutputs(handle->GetOutputBindings(), memo.GetOriginalOutputBindings(group),
+			if (!handle || !CheckSharedOutputs(handle->GetOutputBindings(), memo.GetOriginalOutputBindings(owner),
 			                                   output, checkpoint)) {
 				return false;
 			}
@@ -120,6 +128,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 				    bind.index_template || !bind.table.IsDuckTable()) {
 					return false;
 				}
+				path.push_back(group);
 				return true;
 			}
 			if (children.size() != 1) {
@@ -141,15 +150,8 @@ struct NativeCandidatePlan::SharedScanProgress {
 				return false;
 			}
 
-			const auto child = handle->GetChildGroup(0);
-			group = memo.ResolveGroup(child);
-			projection_prefix = projection_prefix && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
-			if (group != child &&
-			    (!projection_prefix ||
-			     memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().type !=
-			         LogicalOperatorType::LOGICAL_PROJECTION)) {
-				return false;
-			}
+			path.push_back(group);
+			group = handle->GetChildGroup(0);
 			output = 0;
 		}
 	}
@@ -306,18 +308,14 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	SharedProjectionProgress projection;
 	vector<SharedProjection> projections;
 	SharedScanProgress scan;
-	vector<GroupId> scans;
+	vector<vector<GroupId>> paths;
 	unique_ptr<LogicalOperator> plan;
 	GroupId producer_group;
 	vector<vector<idx_t>> outputs = vector<vector<idx_t>>(2);
-	idx_t branch_index = 0;
-	idx_t stripped = 0;
 	SharedProjectionProgress::BranchLayout layout;
-	vector<unique_ptr<Expression>> ordered;
-	optional_ptr<LogicalProjection> parent;
-	GroupExpressionId parent_id;
-	column_binding_map_t<ColumnBinding> replacements;
-	idx_t rebound = 0;
+	vector<unique_ptr<Expression>> expressions;
+	vector<unique_ptr<Expression>> groups;
+	unique_ptr<LogicalOperator> subtree;
 	unique_ptr<SiblingOutputMatcher> matcher;
 	vector<idx_t> right_slots;
 	vector<Identifier> names;
@@ -359,7 +357,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			checked = true;
-			scan.group = memo.ResolveGroup(branches[0]);
+			scan.group = branches[0];
 		}
 		while (compact && projections.size() < branches.size()) {
 			const auto &expected = memo.GetOperatorSnapshot(source).GetChildOutputTypes()[projections.size()];
@@ -372,14 +370,14 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			projections.push_back(std::move(*resolved));
 			projection = SharedProjectionProgress();
 		}
-		while (scans.size() < branches.size()) {
+		while (paths.size() < branches.size()) {
 			if (!scan.Advance(memo, budget)) {
 				return false;
 			}
-			scans.push_back(scan.group);
-			if (scans.size() < branches.size()) {
+			paths.push_back(std::move(scan.path));
+			if (paths.size() < branches.size()) {
 				scan = SharedScanProgress();
-				scan.group = memo.ResolveGroup(branches[scans.size()]);
+				scan.group = branches[paths.size()];
 			}
 		}
 		if (!Match(memo, source, budget, binder) || !PrepareConsumers(budget)) {
@@ -389,73 +387,73 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		return true;
 	}
 
-	// Only the detached matcher tree is reordered. The producer still refers to the original Memo group.
-	bool RestoreBranch(const Memo &memo, GroupExpressionId source, LogicalOperator &root, SearchBudget &budget) {
+	// Build the matcher input in each edge's declared coordinates. Parent expressions and filter maps
+	// already reference those slots, including when an input projection has since been merged.
+	bool BuildBranch(const Memo &memo, GroupExpressionId source, idx_t index, SearchBudget &budget) {
 		auto checkpoint = [&]() {
 			return budget.TryConsumeWork(SearchWork::GENERATE);
 		};
-		while (true) {
-			const auto owner = parent ? parent_id : source;
-			const auto index = parent ? 0 : branch_index;
-			const auto branch = memo.GetChildGroups(owner)[index];
-			auto &child = parent ? *parent->children[0] : root;
-			if (!layout.Resolve(memo, branch, checkpoint)) {
+		auto &path = paths[index];
+		const auto skip = compact ? projections[index].depth : idx_t(0);
+		while (path.size() > skip) {
+			const auto group = path.back();
+			if (!layout.Resolve(memo, group, checkpoint)) {
 				return false;
 			}
-			if (child.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-				parent = nullptr;
-				return true;
+			const auto &snapshot = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group));
+			const auto &op = snapshot.GetOperator();
+			const auto &bindings = memo.GetOriginalOutputBindings(group);
+			const auto parent = path.size() == 1 ? source : memo.GetRepresentativeExpressionId(path[path.size() - 2]);
+			const auto &types = memo.GetOperatorSnapshot(parent).GetChildOutputTypes()[path.size() == 1 ? index : 0];
+			if (layout.mapping &&
+			    (bindings.empty() || bindings.size() != op.expressions.size() || bindings.size() != types.size())) {
+				return false;
 			}
-			auto &projection = child.Cast<LogicalProjection>();
-			if (layout.mapping) {
-				const auto &types = memo.GetOperatorSnapshot(owner).GetChildOutputTypes()[index];
-				if (!RestoreProjection(memo.GetOriginalOutputBindings(branch), types, projection, budget)) {
+			while (expressions.size() < op.expressions.size()) {
+				if (!checkpoint()) {
 					return false;
 				}
-				layout = SharedProjectionProgress::BranchLayout();
-			} else if (!checkpoint()) {
+				const auto i = expressions.size();
+				const auto slot = layout.mapping ? layout.mapping->GetTarget(i) : i;
+				if (layout.mapping && (bindings[i] != ColumnBinding(bindings[0].table_index, ProjectionIndex(i)) ||
+				                       !op.types.at(slot).EqualsIncludingCollation(types[i]))) {
+					return false;
+				}
+				expressions.push_back(op.expressions.at(slot)->Copy());
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				const auto &keys = op.Cast<LogicalAggregate>().groups;
+				while (groups.size() < keys.size()) {
+					if (!checkpoint()) {
+						return false;
+					}
+					groups.push_back(keys[groups.size()]->Copy());
+				}
+			}
+			if (!checkpoint()) {
 				return false;
 			}
-			parent = projection;
-			parent_id = memo.GetRepresentativeExpressionId(branch);
+			auto node = snapshot.CopyOperatorWithExpressions(std::move(expressions), std::move(groups));
+			expressions.clear();
+			groups.clear();
+			if (layout.mapping) {
+				node->Cast<LogicalProjection>().table_index = bindings[0].table_index;
+				node->types = types;
+				layout = SharedProjectionProgress::BranchLayout();
+			}
+			if (subtree) {
+				node->children.push_back(std::move(subtree));
+			}
+			subtree = std::move(node);
+			path.pop_back();
 		}
-	}
-
-	bool RestoreProjection(const vector<ColumnBinding> &bindings, const vector<LogicalType> &types,
-	                       LogicalProjection &projection, SearchBudget &budget) {
-		if (bindings.empty() || bindings.size() != projection.expressions.size() || types.size() != bindings.size()) {
+		if (!subtree) {
 			return false;
 		}
-		const auto table = bindings[0].table_index;
-		while (ordered.size() < bindings.size()) {
-			const auto i = ordered.size();
-			const auto slot = layout.mapping->GetTarget(i);
-			if (!budget.TryConsumeWork(SearchWork::GENERATE) ||
-			    bindings[i] != ColumnBinding(table, ProjectionIndex(i)) ||
-			    !projection.types.at(slot).EqualsIncludingCollation(types[i])) {
-				return false;
-			}
-			if (parent) {
-				replacements.emplace(ColumnBinding(projection.table_index, ProjectionIndex(slot)), bindings[i]);
-			}
-			ordered.push_back(std::move(projection.expressions.at(slot)));
+		plan->children.push_back(std::move(subtree));
+		if (compact) {
+			outputs[index] = std::move(projections[index].slots);
 		}
-		// Apply a permutation once per reference, even when the old and new table indexes coincide.
-		while (parent && rebound < parent->expressions.size()) {
-			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return false;
-			}
-			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-			    parent->expressions[rebound++], [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &expr) {
-				    expr = ref.WithBinding(replacements.at(ref.Binding()));
-			    });
-		}
-		replacements.clear();
-		rebound = 0;
-		projection.table_index = table;
-		projection.expressions = std::move(ordered);
-		ordered.clear();
-		projection.types = types;
 		return true;
 	}
 
@@ -467,39 +465,26 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				    .GetOperator()
 				    .Cast<LogicalGet>();
 			};
-			auto &left = get(scans[0]);
-			auto &right = get(scans[1]);
+			auto &left = get(paths[0].back());
+			auto &right = get(paths[1].back());
 			if (left.GetTable() != right.GetTable() || left.table_index == right.table_index) {
 				return false;
 			}
-			plan = memo.CopyRepresentativePlan(source);
+			if (paths[0].size() + paths[1].size() >= memo.GetMaximumNodes() ||
+			    !budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			plan = memo.GetOperatorSnapshot(source).CopyOperatorWithoutChildren();
 			if (plan->Cast<LogicalSetOperation>().correlated_column_count) {
 				return false;
 			}
 			producer_group = compact ? projections[0].producer : branches[0];
 		}
 		auto &body = plan->Cast<LogicalSetOperation>();
-		while (branch_index < body.children.size()) {
-			auto &child = body.children[branch_index];
-			if (!compact) {
-				if (!RestoreBranch(memo, source, *child, budget)) {
-					return false;
-				}
-				branch_index++;
-				continue;
+		while (body.children.size() < branches.size()) {
+			if (!BuildBranch(memo, source, body.children.size(), budget)) {
+				return false;
 			}
-			while (stripped < projections[branch_index].depth) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE) ||
-				    child->type != LogicalOperatorType::LOGICAL_PROJECTION || child->children.size() != 1) {
-					return false;
-				}
-				auto layer = std::move(child);
-				child = std::move(layer->children[0]);
-				stripped++;
-			}
-			outputs[branch_index] = std::move(projections[branch_index].slots);
-			branch_index++;
-			stripped = 0;
 		}
 		if (right_slots.empty()) {
 			if (!matcher) {
