@@ -2874,12 +2874,7 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			for (idx_t i = 0; i < roots; i++) {
 				optional_ptr<const ExpressionState> node = evaluator.GetStates().at(i)->root_state.get();
 				optional_ptr<const Vector> value = output.data[i];
-				// Only the case conversion carries materialization metadata under length().
-				if (length_result) {
-					value = node->intermediate_chunk.data.at(0);
-					node = node->child_states.at(0).get();
-				}
-				for (idx_t j = length_result ? 1 : 0; j < depth; j++) {
+				for (idx_t j = 0; j < depth; j++) {
 					REQUIRE(value->GetBufferRef());
 					REQUIRE(buffers.insert(*value->GetBufferRef()).second);
 					bytes += value->GetAllocationSize();
@@ -3015,11 +3010,13 @@ TEST_CASE("CBO case conversion width covers every native Unicode mapping", "[cbo
 TEST_CASE("CBO fixed common expression candidates admit and release wide projection buffers",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 #ifndef DUCKDB_NO_THREADS
-	const auto profile = GENERATE(0, 1, 2, 3);
+	const auto profile = GENERATE(0, 1, 2, 3, 4, 5);
 #else
-	const auto profile = GENERATE(0, 1, 2);
+	const auto profile = GENERATE(0, 1, 2, 4);
 #endif
-	const bool parallel = profile == 3;
+	const bool lengths = profile >= 4;
+	const idx_t length_columns = lengths ? 8 : 0;
+	const bool parallel = profile == 3 || profile == 5;
 	const idx_t workers = parallel ? 2 : 1;
 	const auto unicode = profile != 0;
 	const idx_t repetitions = unicode ? 495 : 256;
@@ -3030,9 +3027,10 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t input_rows = 2 * STANDARD_VECTOR_SIZE + 1;
+	const string inputs = lengths ? "i::BIGINT::BIT AS bits, encode(lpad(i::VARCHAR,10,'0')) AS bytes, " : "";
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='64MB'; SET temp_directory=''; "
-	                          "CREATE TABLE cse_memory AS SELECT i AS id, repeat('" +
-	                          input_prefix + "'," + to_string(repetitions) +
+	                          "CREATE TABLE cse_memory AS SELECT i AS id, " +
+	                          inputs + "repeat('" + input_prefix + "'," + to_string(repetitions) +
 	                          ") || "
 	                          "lpad(i::VARCHAR,10,'0') AS s FROM range(" +
 	                          to_string(input_rows) + ") r(i)"));
@@ -3042,7 +3040,10 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	}
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT " + function + "(s) AS x, " + function + "(s) AS y, id FROM cse_memory");
+	const string extra = lengths ? "length(s), length_grapheme(s), strlen(s), bit_length(s), length(bits), "
+	                               "bit_length(bits), octet_length(bits), octet_length(bytes), "
+	                             : "";
+	parser.ParseQuery("SELECT " + function + "(s) AS x, " + function + "(s) AS y, " + extra + "id FROM cse_memory");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -3099,7 +3100,7 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	}
 	CHECK(prefix.size() + 10 == (unicode ? 1495 : 1034));
 	const auto execute = [&](PreparedStatementData &data, idx_t expected_buffers, bool interrupt = false) {
-		AggregateCandidateCollector collector(data, 2, parallel, interrupt);
+		AggregateCandidateCollector collector(data, 2 + length_columns, parallel, interrupt);
 		AggregateCandidateExecutor executor(*con.context);
 		executor.Initialize(collector);
 		const auto run = [&] {
@@ -3134,10 +3135,10 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 			return make_pair(result.peak_pool_bytes, output_bytes);
 		}
 		REQUIRE(result.rows.size() == input_rows);
-		CHECK(result.peak_output_buffers == expected_buffers);
+		CHECK(result.peak_output_buffers == expected_buffers + length_columns);
 		vector<bool> seen(input_rows, false);
 		for (idx_t row = 0; row < input_rows; row++) {
-			const auto id = result.rows[row][2].GetValue<int64_t>();
+			const auto id = result.rows[row][2 + length_columns].GetValue<int64_t>();
 			REQUIRE(id >= 0);
 			REQUIRE(idx_t(id) < input_rows);
 			if (!parallel) {
@@ -3149,6 +3150,17 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 			const Value expected(prefix + string(10 - suffix.size(), '0') + suffix);
 			CHECK(result.rows[row][0] == expected);
 			CHECK(result.rows[row][1] == expected);
+			if (lengths) {
+				const auto chars = Value::BIGINT(NumericCast<int64_t>(repetitions + 10));
+				CHECK(result.rows[row][2] == chars);
+				CHECK(result.rows[row][3] == chars);
+				CHECK(result.rows[row][4] == Value::BIGINT(1000));
+				CHECK(result.rows[row][5] == Value::BIGINT(8000));
+				CHECK(result.rows[row][6] == Value::BIGINT(64));
+				CHECK(result.rows[row][7] == Value::BIGINT(64));
+				CHECK(result.rows[row][8] == Value::BIGINT(8));
+				CHECK(result.rows[row][9] == Value::BIGINT(10));
+			}
 		}
 		return make_pair(result.peak_pool_bytes, output_bytes);
 	};
@@ -3158,7 +3170,13 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	const auto shared_peak = execute(*shared_plan, 1);
 	REQUIRE(buffers.GetUsedMemory() == baseline);
 	CAPTURE(baseline, independent_peak.first, independent_peak.second, shared_peak.first, shared_peak.second);
-	CHECK(independent_peak.second == 2 * shared_peak.second);
+	const auto length_bytes = workers * length_columns * sizeof(int64_t) * STANDARD_VECTOR_SIZE;
+	CHECK(independent_peak.second + length_bytes == 2 * shared_peak.second);
+	if (lengths) {
+		CHECK(selection.best->input.projection_memory_bytes.value_or(0) == double(length_bytes));
+		CHECK(selection.best->children[0]->input.projection_memory_bytes.value_or(0) ==
+		      double(shared_peak.second - length_bytes));
+	}
 	REQUIRE(independent_peak.first > shared_peak.first);
 	REQUIRE(shared_peak.first > baseline);
 	if (parallel) {

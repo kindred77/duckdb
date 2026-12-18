@@ -10,6 +10,7 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
+#include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -309,6 +310,11 @@ unique_ptr<FunctionData> ArrayOrListLengthBinaryBind(BindScalarFunctionInput &in
 	return nullptr;
 }
 
+void SetLengthInput(ScalarFunction &function, Identifier name, LogicalType type) {
+	function.GetSignature().AddParameter(std::move(name), std::move(type));
+	function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));
+}
+
 } // namespace
 
 ScalarFunctionSet LengthFun::GetFunctions() {
@@ -317,12 +323,12 @@ ScalarFunctionSet LengthFun::GetFunctions() {
 	ScalarFunction string_fun({}, LogicalType::BIGINT,
 	                          ScalarFunction::UnaryFunction<string_t, int64_t, StringLengthOperator>, nullptr,
 	                          LengthPropagateStats<true>);
-	string_fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	SetLengthInput(string_fun, "string", LogicalType::VARCHAR);
 	length.AddFunction(string_fun);
 
 	ScalarFunction bit_fun({}, LogicalType::BIGINT,
 	                       ScalarFunction::UnaryFunction<string_t, int64_t, BitStringLenOperator>);
-	bit_fun.GetSignature().AddParameter("bit", LogicalType::BIT);
+	SetLengthInput(bit_fun, "bit", LogicalType::BIT);
 	length.AddFunction(bit_fun);
 
 	ScalarFunction list_fun({}, LogicalType::BIGINT, nullptr);
@@ -338,7 +344,7 @@ ScalarFunctionSet LengthGraphemeFun::GetFunctions() {
 	ScalarFunctionSet length_grapheme("length_grapheme");
 	ScalarFunction fun({}, LogicalType::BIGINT, ScalarFunction::UnaryFunction<string_t, int64_t, GraphemeCountOperator>,
 	                   nullptr, LengthPropagateStats<false>);
-	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	SetLengthInput(fun, "string", LogicalType::VARCHAR);
 	length_grapheme.AddFunction(fun);
 	return (length_grapheme);
 }
@@ -367,7 +373,7 @@ ScalarFunction StrlenFun::GetFunction() {
 	ScalarFunction fun("strlen", {}, LogicalType::BIGINT,
 	                   ScalarFunction::UnaryFunction<string_t, int64_t, StrLenOperator>, nullptr,
 	                   ByteLengthPropagateStats);
-	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	SetLengthInput(fun, "string", LogicalType::VARCHAR);
 	return fun;
 }
 
@@ -376,12 +382,12 @@ ScalarFunctionSet BitLengthFun::GetFunctions() {
 
 	ScalarFunction string_fun({}, LogicalType::BIGINT, ScalarFunction::UnaryFunction<string_t, int64_t, BitLenOperator>,
 	                          nullptr, BitLengthPropagateStats);
-	string_fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	SetLengthInput(string_fun, "string", LogicalType::VARCHAR);
 	bit_length.AddFunction(string_fun);
 
 	ScalarFunction bit_fun({}, LogicalType::BIGINT,
 	                       ScalarFunction::UnaryFunction<string_t, int64_t, BitStringLenOperator>);
-	bit_fun.GetSignature().AddParameter("bit", LogicalType::BIT);
+	SetLengthInput(bit_fun, "bit", LogicalType::BIT);
 	bit_length.AddFunction(bit_fun);
 
 	return (bit_length);
@@ -393,12 +399,12 @@ ScalarFunctionSet OctetLengthFun::GetFunctions() {
 
 	ScalarFunction blob_fun({}, LogicalType::BIGINT, ScalarFunction::UnaryFunction<string_t, int64_t, StrLenOperator>,
 	                        nullptr, ByteLengthPropagateStats);
-	blob_fun.GetSignature().AddParameter("blob", LogicalType::BLOB);
+	SetLengthInput(blob_fun, "blob", LogicalType::BLOB);
 	octet_length.AddFunction(blob_fun);
 
 	ScalarFunction bitstring_fun({}, LogicalType::BIGINT,
 	                             ScalarFunction::UnaryFunction<string_t, int64_t, OctetLenOperator>);
-	bitstring_fun.GetSignature().AddParameter("bitstring", LogicalType::BIT);
+	SetLengthInput(bitstring_fun, "bitstring", LogicalType::BIT);
 	octet_length.AddFunction(bitstring_fun);
 
 	return (octet_length);
