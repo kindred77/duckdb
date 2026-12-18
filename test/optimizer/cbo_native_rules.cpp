@@ -2496,17 +2496,23 @@ TEST_CASE("CBO Window aggregate arguments price native sink and collection slots
 
 TEST_CASE("CBO aggregate string work follows native argument and filter slots",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5);
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
 	CAPTURE(profile);
 	const string filter = " FILTER (WHERE aggregate_bytes_lower(s) <> 'never')";
+	const string chain = "aggregate_bytes_lower(aggregate_bytes_lower(s))";
+	const string nested_filter = " FILTER (WHERE " + chain + " <> 'never')";
 	const vector<string> projections {
 	    "min(length(aggregate_bytes_lower(s))),max(length(aggregate_bytes_lower(s)))",
 	    "min(a)" + filter + ",max(a)" + filter,
 	    "count(a)" + filter + ",count(DISTINCT a)" + filter,
 	    "count(DISTINCT aggregate_bytes_lower(s)),count(DISTINCT length(aggregate_bytes_lower(s)))",
 	    "min(a)" + filter + ",max(a)" + filter,
-	    "min(length(aggregate_bytes_lower(s)))" + filter + ",max(length(aggregate_bytes_lower(s)))" + filter};
-	const vector<idx_t> scans {1, 1, 2, 2, 1, 2};
+	    "min(length(aggregate_bytes_lower(s)))" + filter + ",max(length(aggregate_bytes_lower(s)))" + filter,
+	    "min(length(" + chain + ")),max(length(" + chain + "))",
+	    "min(a)" + nested_filter + ",max(a)" + nested_filter,
+	    "count(a)" + nested_filter + ",count(DISTINCT a)" + nested_filter,
+	    "min(a)" + nested_filter + ",max(a)" + nested_filter};
+	const vector<idx_t> scans {1, 1, 2, 2, 1, 2, 2, 2, 4, 2};
 	const idx_t row_count = 65;
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2532,7 +2538,7 @@ TEST_CASE("CBO aggregate string work follows native argument and filter slots",
 		con.BeginTransaction();
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT " + projections[profile] + " FROM aggregate_bytes" +
-		                  (profile == 4 ? " GROUP BY g" : ""));
+		                  (profile == 4 || profile == 9 ? " GROUP BY g" : ""));
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
@@ -2581,8 +2587,10 @@ TEST_CASE("CBO aggregate string work follows native argument and filter slots",
 		CHECK(*scanned_rows == scans[profile] * row_count);
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
 		REQUIRE(rows.size() == 1);
-		const vector<vector<idx_t>> expected {{length, length}, {0, row_count - 1},    {row_count, row_count},
-		                                      {row_count, 1},   {0, 0, row_count - 1}, {length, length}};
+		const vector<vector<idx_t>> expected {{length, length},     {0, row_count - 1},    {row_count, row_count},
+		                                      {row_count, 1},       {0, 0, row_count - 1}, {length, length},
+		                                      {length, length},     {0, row_count - 1},    {row_count, row_count},
+		                                      {0, 0, row_count - 1}};
 		REQUIRE(rows[0].size() == expected[profile].size());
 		for (idx_t col = 0; col < rows[0].size(); col++) {
 			CHECK(rows[0][col] == Value::BIGINT(NumericCast<int64_t>(expected[profile][col])));

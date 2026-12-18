@@ -607,20 +607,12 @@ struct NativeScalarWalk {
 				}
 				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-					if (auto argument = GetStringScanArgument(expression)) {
-						const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
-						const bool converts = properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY);
-						if (projection && converts) {
-							case_conversions = entry.case_conversions + 1;
-						}
-						if (argument->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-							const auto binding = argument->Cast<BoundColumnRefExpression>().Binding();
-							// Each unary conversion has paid its traversal step. Only contiguous chains share the
-							// source bound.
-							result.string_scan_inputs.insert(
-							    result.string_scan_inputs.end(), case_conversions ? case_conversions : 1,
-							    NativeScalarProperties::StringScanInput {binding, converts});
-						}
+					const auto source = GetStringScanSource(expression, entry.case_conversions);
+					case_conversions = source.case_conversions;
+					if (source.column) {
+						result.string_scan_inputs.insert(
+						    result.string_scan_inputs.end(), source.ScanCount(),
+						    NativeScalarProperties::StringScanInput {source.column->Binding(), case_conversions != 0});
 					}
 				}
 				break;

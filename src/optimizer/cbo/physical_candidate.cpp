@@ -1969,10 +1969,33 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t vector_expressions = 0;
 		column_binding_map_t<idx_t> string_scans;
 
-		void Add(const Expression &node) {
-			nodes++;
-			if (auto input = GetStringScanInput(node)) {
-				string_scans[input->Binding()]++;
+		template <class COLUMN_HANDLER>
+		void Visit(const Expression &root, bool reused, NativeCandidateWork &work, COLUMN_HANDLER handle_column) {
+			struct Pending {
+				reference<const Expression> expression;
+				idx_t case_conversions;
+			};
+			vector<Pending> pending {{root, 0}};
+			while (!pending.empty()) {
+				const auto entry = pending.back();
+				pending.pop_back();
+				const auto &node = entry.expression.get();
+				if (node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF && handle_column(node)) {
+					continue;
+				}
+				work.Step();
+				idx_t conversions = 0;
+				if (reused) {
+					nodes++;
+					const auto source = GetStringScanSource(node, entry.case_conversions);
+					conversions = source.case_conversions;
+					if (source.column) {
+						string_scans[source.column->Binding()] += source.ScanCount();
+					}
+				}
+				ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) {
+					pending.push_back({child, conversions});
+				});
 			}
 		}
 	};
@@ -1991,15 +2014,7 @@ struct NativePhysicalCandidateProvider::State {
 				reused.vector_expressions += NativeScalarProperties::IsBatchProjection(expression);
 				return;
 			}
-			vector<reference<const Expression>> pending {expression};
-			while (!pending.empty()) {
-				work.Step();
-				auto &node = pending.back().get();
-				pending.pop_back();
-				reused.Add(node);
-				ExpressionIterator::EnumerateChildren(node,
-				                                      [&](const Expression &child) { pending.emplace_back(child); });
-			}
+			reused.Visit(expression, true, work, [](const Expression &) { return false; });
 		};
 		for (auto &group : aggregate.groups) {
 			bind_projection(*group, false);
@@ -2025,21 +2040,11 @@ struct NativePhysicalCandidateProvider::State {
 					next_filter++;
 				}
 			}
-			vector<reference<const Expression>> pending {*filter};
-			while (!pending.empty()) {
-				auto &node = pending.back().get();
-				pending.pop_back();
-				if (node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-					bind_projection(node, true);
-					continue;
-				}
-				work.Step();
-				if (reused_filter) {
-					reused.Add(node);
-				}
-				ExpressionIterator::EnumerateChildren(node,
-				                                      [&](const Expression &child) { pending.emplace_back(child); });
-			}
+			// Inline filters read projected columns even when the filter itself is shared.
+			reused.Visit(*filter, reused_filter, work, [&](const Expression &column) {
+				bind_projection(column, true);
+				return true;
+			});
 		}
 		return reused;
 	}
