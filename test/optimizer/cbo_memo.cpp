@@ -1754,6 +1754,22 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 		planner.CreatePlan(std::move(parser.statements[0]));
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		const auto source = memo.GetRepresentativeExpressionId(root);
+		constexpr idx_t count = 65;
+		auto add_templates = [&](idx_t start) {
+			for (idx_t i = 0; i < count; i++) {
+				PhysicalExpressionDescriptor descriptor;
+				descriptor.origin = source;
+				descriptor.implementation = PhysicalOperatorId(start + i);
+				REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
+			}
+		};
+		add_templates(0);
+		SearchBudget partial(*con.context, count);
+		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, partial, *planner.binder,
+		                                                       SharedAggregateLayout::BRANCH_OUTPUT));
+		CHECK(partial.IsExhausted());
+		CHECK(partial.GetConsumedWork(SearchWork::CONTEXT) == count - 1);
 		Optimizer optimizer(*planner.binder, *con.context);
 		NativeRuleRegistry registry;
 		RegisterNativeCommonSubExpressionRules(registry);
@@ -1780,7 +1796,14 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 		}
 		CHECK(generation == budget.GetConsumedWork(SearchWork::GENERATE));
 		CHECK(indexes == allocated);
+		add_templates(count);
 		for (idx_t i = 0; i < 2; i++) {
+			const auto layout = i ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
+			SearchBudget duplicate(*con.context, 10000);
+			CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, duplicate, *planner.binder, layout));
+			CHECK_FALSE(duplicate.IsExhausted());
+			CHECK(duplicate.GetConsumedWork(SearchWork::CONTEXT) == count);
+			CHECK(duplicate.GetConsumedWork(SearchWork::GENERATE) == 2 + i);
 			auto plan = memo.CopyRepresentativePlan(search.GetCandidateRecords()[i].insertion.expression);
 			auto &cte = plan->Cast<LogicalMaterializedCTE>();
 			CHECK(cte.column_count == (i ? 2 : width + 1));

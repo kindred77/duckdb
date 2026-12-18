@@ -210,6 +210,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 	idx_t revision;
 	bool compact;
+	idx_t member_position = 0;
 	bool checked = false;
 	GroupPropertyVersion version {};
 	SharedProjectionProgress projection;
@@ -247,16 +248,20 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 
 			version = memo.GetLogicalPropertiesVersion(target);
-			for (auto member : memo.GetLogicalGroupExpressions(target)) {
-				auto origin = memo.GetExpressionOrigin(member);
+			while (auto member =
+			           memo.NextLogicalGroupExpression(target, member_position, budget, SearchWork::GENERATE)) {
+				auto origin = memo.GetExpressionOrigin(*member);
 				if (origin && origin->source == source &&
-				    memo.GetOperatorSnapshot(member).GetOperator().type ==
+				    memo.GetOperatorSnapshot(*member).GetOperator().type ==
 				        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
-				    (memo.GetChildGroups(member)[0] != branches[0]) == compact) {
+				    (memo.GetChildGroups(*member)[0] != branches[0]) == compact) {
 					return false;
 				}
 			}
 
+			if (budget.IsExhausted()) {
+				return false;
+			}
 			checked = true;
 			scan.group = branches[0];
 		}
