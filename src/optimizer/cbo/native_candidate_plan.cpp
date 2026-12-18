@@ -19,6 +19,7 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -40,48 +41,70 @@ namespace duckdb {
 namespace {
 struct RowNumberGenerationExhausted {};
 struct TopKeyGenerationExhausted {};
+
+bool CheckSharedOutputs(const vector<ColumnBinding> &actual, const vector<ColumnBinding> &expected, idx_t &position,
+                        const std::function<bool()> &checkpoint) {
+	if (actual.size() != expected.size()) {
+		return false;
+	}
+	while (position < actual.size()) {
+		if (!checkpoint() || actual[position] != expected[position]) {
+			return false;
+		}
+		position++;
+	}
+	return true;
+}
 } // namespace
 
 struct NativeCandidatePlan::SharedScanProgress {
 	GroupId group;
 	bool aggregated = false;
-	bool started = false;
-	optional_idx remaining;
+	MemoExpressionHandle::InputProgress input;
+	idx_t output = 0;
 
 	bool Advance(const Memo &memo, SearchBudget &budget) {
+		auto checkpoint = [&]() {
+			return budget.TryConsumeWork(SearchWork::GENERATE);
+		};
 		for (;;) {
 			budget.CheckInterrupt();
-			if (!started) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE) || memo.ResolveGroup(group) != group) {
-					return false;
-				}
-				started = true;
+			if (memo.ResolveGroup(group) != group) {
+				return false;
 			}
 			auto id = memo.GetRepresentativeExpressionId(group);
+			auto handle = MemoExpressionHandle::Attach(memo, group, id, budget, input);
+			if (!handle || !CheckSharedOutputs(handle->GetOutputBindings(), memo.GetOriginalOutputBindings(group),
+			                                   output, checkpoint)) {
+				return false;
+			}
 			auto &snapshot = memo.GetOperatorSnapshot(id);
-			auto &op = snapshot.GetOperator();
+			if (!snapshot.IsLocalRewriteSafe(checkpoint)) {
+				return false;
+			}
+			try {
+				auto &scalar = snapshot.GetScalarProperties([&]() {
+					if (!checkpoint()) {
+						throw NativeCandidateBudgetExhausted();
+					}
+				});
+				if (!scalar.supported_bindings || !scalar.can_push_order) {
+					return false;
+				}
+			} catch (const NativeCandidateBudgetExhausted &) {
+				return false;
+			}
+			auto &op = handle->GetOperator();
+			if (ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
+				return false;
+			}
+			bool barrier = false;
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    op, [&](const unique_ptr<Expression> *expr) { barrier |= ExpressionBarrier::Contains(**expr); });
+			if (barrier) {
+				return false;
+			}
 			auto &children = memo.GetChildGroups(id);
-			if (!remaining.IsValid()) {
-				if (snapshot.GetOutputBindings() != memo.GetOriginalOutputBindings(group) ||
-				    !snapshot.IsLocalRewriteSafe([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }) ||
-				    ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
-					return false;
-				}
-				auto &scalar = snapshot.GetScalarProperties([&]() { budget.CheckInterrupt(); });
-				bool barrier = false;
-				LogicalOperatorVisitor::EnumerateExpressions(
-				    op, [&](const unique_ptr<Expression> *expr) { barrier |= ExpressionBarrier::Contains(**expr); });
-				if (barrier || !scalar.supported_bindings || !scalar.can_push_order) {
-					return false;
-				}
-				remaining = scalar.node_count;
-			}
-			while (remaining.GetIndex()) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-					return false;
-				}
-				remaining = remaining.GetIndex() - 1;
-			}
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
 				auto &get = op.Cast<LogicalGet>();
 				if (!aggregated || !children.empty() || !TableScanFunction::SupportsBindDataCopy(get.function) ||
@@ -117,9 +140,8 @@ struct NativeCandidatePlan::SharedScanProgress {
 				return false;
 			}
 
-			group = children[0];
-			remaining = optional_idx();
-			started = false;
+			group = handle->GetChildGroup(0);
+			output = 0;
 		}
 	}
 };
@@ -130,18 +152,24 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 	column_binding_map_t<idx_t> slots;
 	vector<idx_t> outputs;
 	idx_t composed = 0;
+	bool started = false;
+	idx_t output = 0;
 
 	optional<SharedProjection> Resolve(const Memo &memo, GroupId branch, const std::function<bool()> &checkpoint) {
 		if (!result) {
 			auto group = projections.empty() ? branch : memo.GetChildGroups(projections.back())[0];
 			while (true) {
-				if (!checkpoint() || projections.size() >= memo.GetMaximumDepth() ||
-				    memo.ResolveGroup(group) != group) {
-					return nullopt;
+				if (!started) {
+					if (!checkpoint() || projections.size() >= memo.GetMaximumDepth() ||
+					    memo.ResolveGroup(group) != group) {
+						return nullopt;
+					}
+					started = true;
 				}
 				auto id = memo.GetRepresentativeExpressionId(group);
 				const auto &snapshot = memo.GetOperatorSnapshot(id);
-				if (snapshot.GetOutputBindings() != memo.GetOriginalOutputBindings(group)) {
+				if (!CheckSharedOutputs(snapshot.GetOutputBindings(), memo.GetOriginalOutputBindings(group), output,
+				                        checkpoint)) {
 					return nullopt;
 				}
 				const auto type = snapshot.GetOperator().type;
@@ -154,6 +182,8 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 				}
 				projections.push_back(id);
 				group = children[0];
+				started = false;
+				output = 0;
 			}
 			if (projections.empty() ||
 			    memo.GetOriginalOutputBindings(group).size() >= memo.GetOriginalOutputBindings(branch).size()) {

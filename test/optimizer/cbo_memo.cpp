@@ -27,6 +27,7 @@
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
+#include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -1734,6 +1735,47 @@ static string SharedAggregateBranch(idx_t key_columns, bool constant) {
 		branch += constant && i == 1 ? ", 42" : ", k";
 	}
 	return branch + " FROM a GROUP BY k";
+}
+
+TEST_CASE("CBO shared aggregate checks derive only the scalar properties covered by the stage",
+          "[cbo][cbo_memo][cbo_shared_properties]") {
+	const idx_t allowance = GENERATE(0, 1, 64, 65, 66, 129, 130);
+	CAPTURE(allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	constexpr idx_t width = 65;
+	const auto branch = SharedAggregateBranch(width - 1, false);
+	Parser parser(*con.context);
+	parser.ParseQuery(branch + " UNION ALL " + branch);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto group = memo.GetChildGroups(source)[0];
+	auto projection = memo.GetRepresentativeExpressionId(group);
+	const auto &snapshot = memo.GetOperatorSnapshot(projection);
+	REQUIRE(snapshot.GetOutputBindings().size() == width);
+	REQUIRE(snapshot.IsLocalRewriteSafe([]() { return true; }));
+	SearchBudget layout(*con.context, 10000);
+	REQUIRE(MemoExpressionHandle::Attach(memo, group, projection, layout));
+	// Visit the UNION member, attach its first branch and check the original output slots.
+	SearchBudget budget(*con.context, 1 + layout.GetConsumedWork() + width + allowance);
+	const auto before = planner.binder->GenerateTableIndex();
+	CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,
+	                                                       SharedAggregateLayout::BRANCH_OUTPUT));
+	CHECK(budget.IsExhausted());
+	CHECK(planner.binder->GenerateTableIndex().index == before.index + 1);
+	idx_t remaining = 0;
+	const auto &properties = snapshot.GetScalarProperties([&]() { remaining++; });
+	REQUIRE(properties.node_count == width);
+	CHECK(remaining == 2 * width - allowance);
+	SearchBudget retry(*con.context, 100000);
+	REQUIRE(NativeCandidatePlan::CreateSharedAggregate(memo, source, retry, *planner.binder,
+	                                                   SharedAggregateLayout::BRANCH_OUTPUT));
+	con.Rollback();
 }
 
 TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
