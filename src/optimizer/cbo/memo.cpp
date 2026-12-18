@@ -799,6 +799,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
 	const auto &shared = candidate.shared_aggregate;
 	if (shared) {
+		const auto &members = shared->consumers;
 		const auto &mappings = shared->consumer_slots;
 		if (&shared->memo.get() != this || insertion_target != target || (origin && origin->source != shared->source) ||
 		    !IsCurrentLogicalExpression(shared->source, shared->source_identity) ||
@@ -814,7 +815,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		auto &cte = root.snapshot->GetOperator().Cast<LogicalMaterializedCTE>();
 		auto &setop = body.snapshot->GetOperator().Cast<LogicalSetOperation>();
 		const bool compact = cte.column_count < setop.column_count;
-		if (branches.size() < 2 || mappings.size() != branches.size() || !mappings[0].empty() ||
+		if (members.size() < 2 || mappings.size() != members.size() || !mappings[0].empty() ||
 		    root.children.size() != 2 || root.children[1].expression != CandidateExpressionId(body_index) ||
 		    body.children.size() != branches.size() || !setop.setop_all || setop.correlated_column_count ||
 		    !OperatorParametersEqual(setop, GetOperatorSnapshot(shared->source).GetOperator()) ||
@@ -822,12 +823,19 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
 		}
 		unordered_set<TableIndex> references;
+		idx_t member = 0;
 		idx_t next = 0;
 		for (idx_t i = 0; i < branches.size(); i++) {
 			if (check_interrupt) {
 				check_interrupt();
 			}
-			const auto &slots = mappings[i];
+			if (member == members.size() || members[member] != i) {
+				if (body.children[i].group != branches[i] || body.children[i].expression.IsValid()) {
+					throw InvalidInputException("Shared aggregate changed an independent branch");
+				}
+				continue;
+			}
+			const auto &slots = mappings[member++];
 			if (!slots.empty() && slots.size() != cte.column_count) {
 				throw InvalidInputException("Shared aggregate has an incompatible consumer width");
 			}
@@ -861,7 +869,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 					throw InvalidInputException("Shared aggregate lost its source projection");
 				}
 			}
-			if (i == 0 && root.children[0].group != (compact ? original->producer : branches[0])) {
+			if (i == members[0] && root.children[0].group != (compact ? original->producer : branches[i])) {
 				throw InvalidInputException("Shared aggregate changed its producer");
 			}
 			if (!projected) {
@@ -900,7 +908,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				}
 			}
 		}
-		if (next != body_index) {
+		if (member != members.size() || next != body_index) {
 			throw InvalidInputException("Shared aggregate has unexpected consumer expressions");
 		}
 	}
@@ -2174,22 +2182,38 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 		if (expression.shared_aggregate_source.IsValid()) {
 			auto &source = *expressions[expression.shared_aggregate_source.index];
 			const auto &producer = collect(expression.children[0], level + 1).occurrences;
-			if (producer.size() != 1 || result.occurrences != producer || source.occurrence ||
-			    source.children.size() > maximum_nodes) {
+			const auto &body = GetChildGroups(GetOriginalRepresentativeExpressionId(expression.children[1]));
+			if (producer.size() != 1 || source.occurrence || source.children.size() > maximum_nodes ||
+			    body.size() != source.children.size()) {
 				throw InvalidInputException("Memo shared aggregate changed evaluation coverage");
 			}
-			// Each original scan must be covered by exactly one consumer of the proven producer.
-			result.occurrences.clear();
-			for (auto branch : source.children) {
+			// Independent edges retain their original scan. Only CTE consumers share the producer scan.
+			vector<idx_t> expected = producer;
+			idx_t consumers = 0;
+			vector<idx_t> covered;
+			for (idx_t i = 0; i < source.children.size(); i++) {
 				if (merge) {
 					merge->Step();
 				}
-				const auto &original = collect(branch, level + 1).occurrences;
-				if (original.size() != 1 || (result.occurrences.empty() && original != producer)) {
+				const auto &original = collect(source.children[i], level + 1).occurrences;
+				if (original.size() != 1) {
 					throw InvalidInputException("Memo shared aggregate changed evaluation coverage");
 				}
-				result.occurrences.push_back(original[0]);
+				if (source.children[i] == body[i]) {
+					expected.push_back(original[0]);
+				} else {
+					if (!consumers && original != producer) {
+						throw InvalidInputException("Memo shared aggregate changed its producer scan");
+					}
+					consumers++;
+				}
+				covered.push_back(original[0]);
 			}
+			std::sort(expected.begin(), expected.end());
+			if (consumers < 2 || result.occurrences != expected) {
+				throw InvalidInputException("Memo shared aggregate changed independent scan coverage");
+			}
+			result.occurrences = std::move(covered);
 			std::sort(result.occurrences.begin(), result.occurrences.end());
 			if (std::adjacent_find(result.occurrences.begin(), result.occurrences.end()) != result.occurrences.end()) {
 				throw InvalidInputException("Memo shared aggregate repeated a scan occurrence");

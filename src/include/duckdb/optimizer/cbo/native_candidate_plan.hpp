@@ -101,6 +101,7 @@ private:
 		GroupExpressionId source;
 		idx_t source_identity;
 		GroupPropertyVersion version;
+		vector<idx_t> consumers;
 		vector<vector<idx_t>> consumer_slots;
 	};
 	struct RowNumberGeneration;

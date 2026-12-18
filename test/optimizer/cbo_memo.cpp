@@ -1613,11 +1613,11 @@ TEST_CASE("CBO maps every sibling independently after a suspended common subplan
 	for (idx_t slice : {10000, 1, 7}) {
 		CAPTURE(mismatch, slice);
 		SiblingOutputMatcher matcher(*con.context, plan);
-		optional<vector<vector<idx_t>>> result;
+		optional<SiblingOutputMatcher::Group> result;
 		idx_t work = 0;
 		for (idx_t stage = 0; stage < 1024 && !result; stage++) {
 			idx_t spent = 0;
-			result = matcher.ResumeAll([&]() {
+			result = matcher.ResumeGroup([&]() {
 				if (spent == slice) {
 					return false;
 				}
@@ -1628,12 +1628,50 @@ TEST_CASE("CBO maps every sibling independently after a suspended common subplan
 			CHECK(plan->ToString() == before);
 		}
 		REQUIRE(result);
-		CHECK(*result == (mismatch ? vector<vector<idx_t>>() : mappings));
+		CHECK(result->members == (mismatch ? vector<idx_t> {0, 1} : vector<idx_t> {0, 1, 2}));
+		CHECK(result->mappings == (mismatch ? vector<vector<idx_t>> {{}, {1, 2, 0}} : mappings));
 		if (!reference_work) {
 			reference_work = work;
 		}
 		CHECK(work == reference_work);
-		REQUIRE_THROWS(matcher.ResumeAll([]() { return true; }));
+		REQUIRE_THROWS(matcher.ResumeGroup([]() { return true; }));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO ranks repeated aggregate groups by saved operators and first occurrence",
+          "[cbo][cbo_shared_match][cbo_shared_certificate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT); CREATE TABLE b(k BIGINT)"));
+	con.BeginTransaction();
+	const bool more = GENERATE(false, true);
+	const string left = "SELECT k, count(*) FROM a GROUP BY k";
+	const string right = "SELECT k, count(*) FROM b GROUP BY k";
+	const string separator = " UNION ALL ";
+	// The second group reaches two occurrences first. Equal savings must still favor the first group.
+	const auto sql = left + separator + right + separator + right + separator + left + (more ? separator + right : "");
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	const auto source = memo.GetRepresentativeExpressionId(root);
+	const auto branches = memo.GetChildGroups(source);
+	SearchBudget budget(*con.context, 100000);
+	auto candidate = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,
+	                                                            SharedAggregateLayout::BRANCH_OUTPUT);
+	REQUIRE(candidate);
+	auto inserted = memo.InsertEquivalentPlan(root, std::move(*candidate));
+	REQUIRE(inserted);
+	const auto &cte = memo.GetChildGroups(inserted->expression);
+	REQUIRE(cte[0] == branches[more ? 1 : 0]);
+	const auto &body = memo.GetChildGroups(memo.GetRepresentativeExpressionId(cte[1]));
+	REQUIRE(body.size() == branches.size());
+	for (idx_t i = 0; i < branches.size(); i++) {
+		const bool from_a = i == 0 || i == 3;
+		CHECK((body[i] == branches[i]) == (from_a == more));
 	}
 	con.Rollback();
 }
@@ -1748,11 +1786,10 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	const string external = "SELECT i, count(*) FROM range(10) t(i) GROUP BY i";
 	const vector<string> queries {
 	    // Grouped aggregates with different internal expression orders have distinct native signatures.
-	    "SELECT k,count(*),count(v) FROM a GROUP BY k UNION ALL SELECT count(*),count(v),k FROM a GROUP BY k "
-	    "UNION ALL SELECT count(v),k,count(*) FROM a GROUP BY k",
+	    "SELECT k,count(*),count(v) FROM a GROUP BY k UNION ALL SELECT count(v),k,count(*) FROM a GROUP BY k",
 	    branch + " UNION " + branch,
-	    branch + " UNION ALL " + branch + " UNION ALL SELECT k, count(*) FROM b GROUP BY k",
-	    branch + " UNION ALL " + branch + " UNION ALL SELECT k, count(*) FROM a WHERE v > 0 GROUP BY k",
+	    branch + " UNION ALL SELECT k, count(*) FROM b GROUP BY k UNION ALL SELECT k, count(*) FROM a WHERE v > 0 "
+	             "GROUP BY k",
 	    branch + " INTERSECT ALL SELECT k, count(*) FROM b GROUP BY k",
 	    branch + " EXCEPT ALL SELECT k, count(*) FROM a WHERE v > 0 GROUP BY k",
 	    ordered + " INTERSECT ALL " + ordered,
@@ -2014,10 +2051,15 @@ TEST_CASE("CBO checks predicates and aggregate arguments through merged filter o
 	con.Rollback();
 }
 
-static string SharedSetQuery(const string &left, const string &operation, const string &right, idx_t branches) {
-	auto sql = left;
-	for (idx_t i = 1; i < branches; i++) {
-		sql += operation + (i % 2 ? right : left);
+static string SharedSetQuery(const string &left, const string &operation, const string &right, idx_t branches,
+                             idx_t separate) {
+	string sql;
+	for (idx_t i = 0; i < branches; i++) {
+		if (i) {
+			sql += operation;
+		}
+		auto branch = i % 2 ? right : left;
+		sql += i == separate ? StringUtil::Replace(branch, " GROUP BY k", " WHERE k <> 3 GROUP BY k") : branch;
 	}
 	return sql;
 }
@@ -2030,6 +2072,7 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 	const idx_t extra = input == SharedInput::AGGREGATE ? 1 : 0;
 	const string operation = extra ? GENERATE(" UNION ALL ", " EXCEPT ALL ", " INTERSECT ALL ") : " UNION ALL ";
 	const idx_t branches = extra && operation == " UNION ALL " ? GENERATE(2, 3, 5) : 2;
+	const idx_t separate = branches == 3 ? GENERATE(0, 1, 2, 3) : branches;
 	const auto alias = input != SharedInput::TABLE ? (SharedInputLevels(input) | 1)
 	                   : width == 3                ? GENERATE(0, 1, 2, 4, 7)
 	                                               : GENERATE(0, 1);
@@ -2045,9 +2088,9 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 	idx_t generation = 0;
 	idx_t indexes = 0;
 	for (idx_t slice : {10000, 1, 7}) {
-		CAPTURE(width, slice, alias, input, operation, branches);
+		CAPTURE(width, slice, alias, input, operation, branches, separate);
 		Parser parser(*con.context);
-		parser.ParseQuery(SharedSetQuery(branch, operation, right, branches));
+		parser.ParseQuery(SharedSetQuery(branch, operation, right, branches, separate));
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		Memo memo;
@@ -2137,9 +2180,10 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	    extra && !aliases ? GENERATE(" UNION ALL ", " EXCEPT ALL ", " INTERSECT ALL ") : " UNION ALL ";
 	const bool is_union = operation == " UNION ALL ";
 	const idx_t branches = extra && is_union && !aliases ? GENERATE(2, 3, 5) : 2;
+	const idx_t separate = branches == 3 ? GENERATE(0, 1, 2, 3) : branches;
 	const bool swap_right = is_union ? reordered : GENERATE(false, true);
 	const bool duplicates = !is_union && GENERATE(false, true);
-	CAPTURE(aliases, keep_table, input, operation, swap_right, duplicates, branches);
+	CAPTURE(aliases, keep_table, input, operation, swap_right, duplicates, branches, separate);
 	const bool adaptive = GENERATE(false, true);
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	CAPTURE(rows, groups, key_columns, constant, adaptive);
@@ -2152,7 +2196,7 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	const string right = input != SharedInput::TABLE ? SharedInputBranch(input, swap_right, duplicates)
 	                     : reordered                 ? "SELECT count(*), k, k FROM a GROUP BY k"
 	                                                 : branch;
-	const string sql = SharedSetQuery(branch, operation, right, branches);
+	const string sql = SharedSetQuery(branch, operation, right, branches, separate);
 	auto independent = con.Prepare(sql);
 	auto shared = con.Prepare(sql);
 	const bool compact = !constant && key_columns > 1;
@@ -2215,7 +2259,13 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 		CHECK(cte.children[0]->types.size() == cte.column_count);
 		if (compact) {
 			CHECK(cte.children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
-			for (auto &consumer : cte.children[1]->children) {
+			for (idx_t i = 0; i < branches; i++) {
+				auto &consumer = body.children[i];
+				if (i == separate) {
+					auto body_id = memo.GetRepresentativeExpressionId(memo.GetChildGroups(aggregate)[1]);
+					CHECK(memo.GetChildGroups(body_id)[i] == memo.GetChildGroups(source)[i]);
+					continue;
+				}
 				REQUIRE(consumer->type == LogicalOperatorType::LOGICAL_PROJECTION);
 				CHECK(consumer->types.size() == key_columns + 1 + extra);
 				REQUIRE(consumer->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF);
@@ -2276,7 +2326,8 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			// Swapping the right columns makes the two inputs disjoint.
 			const bool keep_left = operation == " EXCEPT ALL " ? swap_right : !swap_right;
 			const idx_t copies = is_union ? branches : idx_t(keep_left);
-			REQUIRE(result->Collection().Count() == groups * copies);
+			const auto expected_rows = groups * copies - idx_t(separate < branches);
+			REQUIRE(result->Collection().Count() == expected_rows);
 			if (&statement.get() != independent.get()) {
 				auto &owner =
 				    *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.get().GetName()));
@@ -2289,7 +2340,7 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			REQUIRE(result->GetTypes().size() == key_columns + 1 + extra);
 			auto values = result->Collection().GetRows();
 			if (duplicates) {
-				for (idx_t row = 0; row < groups * copies; row++) {
+				for (idx_t row = 0; row < expected_rows; row++) {
 					for (idx_t col = 0; col < 4; col++) {
 						CHECK(values.GetValue(col, row) == Value::BIGINT(col < 2 ? rows / groups : 0));
 					}
@@ -2298,7 +2349,7 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			}
 			vector<idx_t> counts(groups, 0);
 			vector<idx_t> reversed(groups, 0);
-			for (idx_t row = 0; row < groups * copies; row++) {
+			for (idx_t row = 0; row < expected_rows; row++) {
 				if (extra) {
 					CHECK(values.GetValue(3, row) == Value::BIGINT(0));
 				}
@@ -2313,8 +2364,13 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 				}
 				CHECK(values.GetValue(swapped ? 0 : 1, row) == Value::BIGINT(rows / groups));
 			}
-			CHECK(counts == vector<idx_t>(groups, is_union && reordered ? (branches + 1) / 2 : copies));
-			CHECK(reversed == vector<idx_t>(groups, is_union && reordered ? branches / 2 : 0));
+			vector<idx_t> expected(groups, is_union && reordered ? (branches + 1) / 2 : copies);
+			vector<idx_t> expected_reversed(groups, is_union && reordered ? branches / 2 : 0);
+			if (separate < branches) {
+				(separate % 2 ? expected_reversed : expected).at(3)--;
+			}
+			CHECK(counts == expected);
+			CHECK(reversed == expected_reversed);
 		}
 	}
 }

@@ -977,6 +977,10 @@ public:
 		optional_ptr<const vector<ColumnBinding>> expected_producer;
 		idx_t checked = 0;
 		idx_t normalized = 0;
+		vector<vector<ColumnBinding>> layouts;
+		idx_t primary = 0;
+		bool first = true;
+		bool collected = false;
 		idx_t sibling = 1;
 		bool reordered = false;
 		vector<ColumnBinding> producer;
@@ -989,12 +993,81 @@ public:
 		return state.allocator;
 	}
 
+	struct SiblingSelection {
+		using OutputKey = vector<pair<idx_t, idx_t>>;
+		reference_map_t<const PlanSignature, map<OutputKey, idx_t>> classes;
+		vector<vector<idx_t>> groups;
+		idx_t position = 0;
+		idx_t best = 0;
+		idx_t savings = 0;
+		OutputKey key;
+	};
+
+	bool SelectSiblings(unique_ptr<LogicalOperator> &root, SiblingProgress &progress, SiblingSelection &selection,
+	                    vector<idx_t> &members, const std::function<bool()> &checkpoint) {
+		if (!progress.collected) {
+			if (!CollectCommonSubplans(root, nullptr, progress.stack, checkpoint)) {
+				return false;
+			}
+			progress.collected = true;
+		}
+		for (; selection.position < root->children.size(); selection.position++) {
+			auto &child = root->children[selection.position];
+			const auto signature = operator_infos.at(child).signature;
+			if (selection.position == progress.layouts.size()) {
+				if (!checkpoint()) {
+					return false;
+				}
+				context.FastInterruptCheck();
+				if (!signature || child->types.empty()) {
+					progress.layouts.emplace_back();
+					continue;
+				}
+				progress.layouts.push_back(child->GetColumnBindings());
+				if (progress.layouts.back().size() != child->types.size()) {
+					members.clear();
+					return true;
+				}
+			}
+			// Expandable projections can have the same row signature but different output multisets.
+			auto &key = selection.key;
+			const auto &bindings = progress.layouts.back();
+			while (key.size() < bindings.size()) {
+				if (!checkpoint()) {
+					return false;
+				}
+				const auto binding = GetCanonicalBinding(bindings[key.size()]);
+				key.emplace_back(binding.table_index.index, binding.column_index.GetIndex());
+			}
+			std::sort(key.begin(), key.end());
+			auto &classes = selection.classes[*signature];
+			const auto entry = classes.emplace(std::move(key), selection.groups.size());
+			if (entry.second) {
+				selection.groups.emplace_back();
+			}
+			const auto index = entry.first->second;
+			auto &group = selection.groups[index];
+			group.push_back(selection.position);
+			// Rank by eliminated operator instances. Physical alternatives still compete on cost.
+			const auto savings = (group.size() - 1) * signature->OperatorCount();
+			if (savings > selection.savings || (savings == selection.savings && index < selection.best)) {
+				selection.best = index;
+				selection.savings = savings;
+			}
+			key.clear();
+		}
+		if (selection.savings) {
+			members = std::move(selection.groups[selection.best]);
+		}
+		return true;
+	}
+
 	optional<vector<idx_t>> MatchSiblingOutputs(unique_ptr<LogicalOperator> &root, SiblingProgress &progress,
 	                                            const std::function<bool()> &checkpoint) {
 		if (progress.sibling >= root->children.size()) {
 			return vector<idx_t>();
 		}
-		auto &left = root->children[0];
+		auto &left = root->children[progress.primary];
 		auto &right = root->children[progress.sibling];
 		const auto count = left->types.size();
 		const auto expected = progress.expected_producer;
@@ -1012,19 +1085,22 @@ public:
 			}
 		}
 		if (progress.consumer.empty()) {
-			if (progress.sibling == 1 && !CollectCommonSubplans(root, nullptr, progress.stack, checkpoint)) {
+			if (!progress.collected && !CollectCommonSubplans(root, nullptr, progress.stack, checkpoint)) {
 				return nullopt;
 			}
+			progress.collected = true;
 			auto lhs = operator_infos.at(left).signature;
 			auto rhs = operator_infos.at(right).signature;
 			if (!lhs || !rhs || !RefersToSameObject(*lhs, *rhs)) {
 				return vector<idx_t>();
 			}
-			if (progress.sibling == 1) {
-				progress.producer = left->GetColumnBindings();
+			if (progress.first) {
+				progress.producer = progress.layouts.empty() ? left->GetColumnBindings()
+				                                             : std::move(progress.layouts[progress.primary]);
 				context.InterruptCheck();
 			}
-			progress.consumer = right->GetColumnBindings();
+			progress.consumer =
+			    progress.layouts.empty() ? right->GetColumnBindings() : std::move(progress.layouts[progress.sibling]);
 			context.InterruptCheck();
 			if (progress.producer.size() != count || progress.consumer.size() != count) {
 				return vector<idx_t>();
@@ -1041,10 +1117,10 @@ public:
 			const auto i = progress.normalized++;
 			auto &producer = progress.producer[i];
 			auto &consumer = progress.consumer[i];
-			if (progress.sibling == 1 && expected && producer != (*expected)[i]) {
+			if (progress.first && expected && producer != (*expected)[i]) {
 				return vector<idx_t>();
 			}
-			if (progress.sibling == 1) {
+			if (progress.first) {
 				producer = GetCanonicalBinding(producer);
 			}
 			consumer = GetCanonicalBinding(consumer);
@@ -1064,7 +1140,7 @@ public:
 				context.FastInterruptCheck();
 				const auto i = available.size();
 				auto &binding = progress.producer[i];
-				if (progress.sibling == 1 && i >= progress.normalized) {
+				if (progress.first && i >= progress.normalized) {
 					if (expected && binding != (*expected)[i]) {
 						return vector<idx_t>();
 					}
@@ -2094,7 +2170,8 @@ struct SiblingOutputMatcher::State {
 	unique_ptr<LogicalOperator> &root;
 	CommonSubplanFinder finder;
 	CommonSubplanFinder::SiblingProgress progress;
-	vector<vector<idx_t>> mappings;
+	unique_ptr<CommonSubplanFinder::SiblingSelection> selection;
+	Group group;
 };
 SiblingOutputMatcher::SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root,
                                            optional_ptr<const vector<ColumnBinding>> expected_producer)
@@ -2117,37 +2194,60 @@ optional<vector<idx_t>> SiblingOutputMatcher::Resume(const std::function<bool()>
 	return result;
 }
 
-optional<vector<vector<idx_t>>> SiblingOutputMatcher::ResumeAll(const std::function<bool()> &checkpoint) {
+optional<SiblingOutputMatcher::Group>
+SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
+                                  const std::function<const vector<ColumnBinding> &(idx_t)> &expected) {
 	if (!state) {
 		throw InternalException("Cannot resume a completed sibling match");
 	}
 	auto current = std::move(state);
 	auto &progress = current->progress;
-	auto &mappings = current->mappings;
-	if (current->root->children.size() < 2) {
-		return vector<vector<idx_t>>();
-	}
+	auto &members = current->group.members;
+	auto &mappings = current->group.mappings;
 	if (mappings.empty()) {
+		if (current->root->children.size() < 2) {
+			return Group();
+		}
+		if (current->root->children.size() == 2) {
+			members = {0, 1};
+		} else {
+			if (!current->selection) {
+				current->selection = make_uniq<CommonSubplanFinder::SiblingSelection>();
+			}
+			if (!current->finder.SelectSiblings(current->root, progress, *current->selection, members, checkpoint)) {
+				state = std::move(current);
+				return nullopt;
+			}
+			current->selection.reset();
+			if (members.empty()) {
+				return Group();
+			}
+		}
+		progress.primary = members[0];
+		if (expected) {
+			progress.expected_producer = expected(progress.primary);
+		}
 		mappings.emplace_back();
 	}
-	while (progress.sibling < current->root->children.size()) {
+	while (mappings.size() < members.size()) {
+		progress.sibling = members[mappings.size()];
 		auto result = current->finder.MatchSiblingOutputs(current->root, progress, checkpoint);
 		if (!result) {
 			state = std::move(current);
 			return nullopt;
 		}
 		if (result->empty()) {
-			return vector<vector<idx_t>>();
+			return Group();
 		}
 		mappings.push_back(progress.reordered ? std::move(*result) : vector<idx_t>());
 		// Keep the canonical producer and the signatures collected for the entire sibling list.
-		progress.sibling++;
+		progress.first = false;
 		progress.checked = progress.normalized = 0;
 		progress.reordered = false;
 		progress.consumer.clear();
 		progress.slots.clear();
 	}
-	return std::move(mappings);
+	return std::move(current->group);
 }
 
 vector<idx_t> CommonSubplanOptimizer::MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root) {

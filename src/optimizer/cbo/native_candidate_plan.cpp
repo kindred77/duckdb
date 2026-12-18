@@ -290,13 +290,14 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	GroupId producer_group;
 	idx_t nodes = 1;
 	unordered_set<TableIndex> scan_tables;
-	optional_ptr<TableCatalogEntry> table;
+	vector<optional_ptr<TableCatalogEntry>> tables;
 	bool merged = false;
 	MemoExpressionHandle::InputProgress root_input;
 	vector<unique_ptr<Expression>> expressions;
 	vector<unique_ptr<Expression>> groups;
 	unique_ptr<LogicalOperator> subtree;
 	unique_ptr<SiblingOutputMatcher> matcher;
+	vector<idx_t> members;
 	vector<vector<idx_t>> consumer_slots;
 	vector<Identifier> names;
 	idx_t consumer = 0;
@@ -328,7 +329,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				if (origin && origin->source == source &&
 				    memo.GetOperatorSnapshot(*member).GetOperator().type ==
 				        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
-				    (memo.GetChildGroups(*member)[0] != branches[0]) == compact) {
+				    (memo.GetOperatorSnapshot(*member).GetOperator().Cast<LogicalMaterializedCTE>().column_count <
+				     op.Cast<LogicalSetOperation>().column_count) == compact) {
 					return false;
 				}
 			}
@@ -356,11 +358,10 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			const auto id = memo.GetOriginalRepresentativeExpressionId(scan.path.back());
 			const auto &get = memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalGet>();
-			if (scan.path.size() > memo.GetMaximumNodes() - nodes || !scan_tables.insert(get.table_index).second ||
-			    (table && table != get.GetTable())) {
+			if (scan.path.size() > memo.GetMaximumNodes() - nodes || !scan_tables.insert(get.table_index).second) {
 				return false;
 			}
-			table = get.GetTable();
+			tables.push_back(get.GetTable());
 			nodes += scan.path.size();
 			const auto branch = branches[paths.size()];
 			merged |= memo.ResolveGroup(branch) != branch;
@@ -436,7 +437,6 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			if (plan->Cast<LogicalSetOperation>().correlated_column_count) {
 				return false;
 			}
-			producer_group = compact ? projections[0].producer : branches[0];
 		}
 		auto &body = plan->Cast<LogicalSetOperation>();
 		while (body.children.size() < branches.size()) {
@@ -446,20 +446,25 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		}
 		if (consumer_slots.empty()) {
 			if (!matcher) {
-				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan,
-				                                          memo.GetOriginalOutputBindings(producer_group));
+				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan);
 			}
-			auto result = matcher->ResumeAll([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+			auto result = matcher->ResumeGroup([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
+			                                   [&](idx_t first) -> const vector<ColumnBinding> & {
+				                                   producer_group =
+				                                       compact ? projections[first].producer : branches[first];
+				                                   return memo.GetOriginalOutputBindings(producer_group);
+			                                   });
 			if (!result) {
 				return false;
 			}
 			matcher.reset();
-			consumer_slots = std::move(*result);
-			if (consumer_slots.empty()) {
+			members = std::move(result->members);
+			consumer_slots = std::move(result->mappings);
+			if (members.empty()) {
 				return false;
 			}
 			budget.CheckInterrupt();
-			if (!compact && body.children[0]->types.size() != body.column_count) {
+			if (!compact && body.children[members[0]]->types.size() != body.column_count) {
 				return false;
 			}
 		}
@@ -467,12 +472,12 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 
 	const vector<idx_t> &ConsumerSlots(idx_t index) const {
-		return compact ? projections[index].slots : consumer_slots[index];
+		return compact ? projections[members[index]].slots : consumer_slots[index];
 	}
 
 	bool PrepareConsumers(SearchBudget &budget) {
 		const auto &body = plan->Cast<LogicalSetOperation>();
-		const auto &types = body.children[0]->types;
+		const auto &types = body.children[members[0]]->types;
 		while (names.size() < types.size()) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return false;
@@ -481,13 +486,16 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			names.emplace_back("col" + to_string(i));
 		}
 		while (consumer < consumer_slots.size()) {
+			if (tables[members[consumer]] != tables[members[0]]) {
+				return false;
+			}
 			const auto &slots = ConsumerSlots(consumer);
 			while (position < slots.size()) {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
 				if (compact && !consumer_slots[consumer].empty()) {
-					projections[consumer].slots[position] = consumer_slots[consumer].at(slots[position]);
+					projections[members[consumer]].slots[position] = consumer_slots[consumer].at(slots[position]);
 				}
 				position++;
 			}
@@ -500,13 +508,22 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	void Capture(const Memo &memo, GroupExpressionId source, Binder &binder) {
 		auto &body = plan->Cast<LogicalSetOperation>();
 		// Allocate binder indexes only once the full consumer layout is ready.
-		auto producer = std::move(body.children[0]);
+		const auto &branches = memo.GetChildGroups(source);
+		const auto &snapshot = memo.GetOperatorSnapshot(source);
+		auto producer = std::move(body.children[members[0]]);
 		const auto &types = producer->types;
 		auto index = binder.GenerateTableIndex();
+		idx_t next = 0;
 		for (idx_t i = 0; i < body.children.size(); i++) {
 			auto &child = body.children[i];
+			if (next == members.size() || members[next] != i) {
+				// Preserve the declared edge when compact matching has stripped its projections.
+				child = make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i],
+				                                      snapshot.GetChildOutputBindings()[i]);
+				continue;
+			}
 			child = make_uniq<LogicalCTERef>(binder.GenerateTableIndex(), index, types, names);
-			const auto &slots = ConsumerSlots(i);
+			const auto &slots = ConsumerSlots(next++);
 			if (!slots.empty()) {
 				child = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(child), slots);
 			}
@@ -518,8 +535,14 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		auto query = NativeOperatorSnapshot::CaptureOperator(std::move(root.children[1]));
 		NativeCandidatePlan result;
 		vector<NativeCandidateInput> inputs;
-		for (auto &child : query.children) {
-			auto consumer = NativeOperatorSnapshot::CaptureOperator(std::move(child));
+		next = 0;
+		for (idx_t i = 0; i < query.children.size(); i++) {
+			if (next == members.size() || members[next] != i) {
+				inputs.push_back(NativeCandidateInput::ExistingGroup(branches[i]));
+				continue;
+			}
+			next++;
+			auto consumer = NativeOperatorSnapshot::CaptureOperator(std::move(query.children[i]));
 			vector<NativeCandidateInput> children;
 			if (!consumer.children.empty()) {
 				auto ref = NativeOperatorSnapshot::CaptureOperator(std::move(consumer.children[0]));
@@ -532,8 +555,9 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		auto consumers = result.AddExpression(std::move(query.snapshot), std::move(inputs));
 		result.AddExpression(std::move(root.snapshot), {NativeCandidateInput::ExistingGroup(producer_group),
 		                                                NativeCandidateInput::NewExpression(consumers)});
-		result.shared_aggregate = make_uniq<SharedAggregateCertificate>(SharedAggregateCertificate {
-		    memo, source, memo.GetLogicalExpressionIdentity(source), version, std::move(consumer_slots)});
+		result.shared_aggregate = make_uniq<SharedAggregateCertificate>(
+		    SharedAggregateCertificate {memo, source, memo.GetLogicalExpressionIdentity(source), version,
+		                                std::move(members), std::move(consumer_slots)});
 
 		candidate = std::move(result);
 	}

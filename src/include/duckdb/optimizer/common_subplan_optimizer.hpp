@@ -24,8 +24,14 @@ public:
 	~SiblingOutputMatcher();
 	//! No result means suspended. An empty mapping means the branches cannot share outputs.
 	optional<vector<idx_t>> Resume(const std::function<bool()> &checkpoint);
-	//! One mapping per child to the first child's slots. Identity mappings are empty, no match returns an empty list.
-	optional<vector<vector<idx_t>>> ResumeAll(const std::function<bool()> &checkpoint);
+	//! One repeated group in input order. Each mapping is relative to the first member, empty for identity.
+	struct Group {
+		vector<idx_t> members;
+		vector<vector<idx_t>> mappings;
+	};
+	//! No result means suspended. An empty group means no compatible siblings.
+	optional<Group> ResumeGroup(const std::function<bool()> &checkpoint,
+	                            const std::function<const vector<ColumnBinding> &(idx_t)> &expected = {});
 
 private:
 	struct State;
