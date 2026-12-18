@@ -4237,76 +4237,105 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	struct CTEDeliveryProgress {
-		vector<pair<reference<const CostContext>, bool>> pending;
-		idx_t direct = 0;
+		using Mode = PipelineBroadcastExchangeConsumerMode;
+		vector<pair<reference<const CostContext>, Mode>> pending;
+		PipelineBroadcastExchangeConsumerSummary consumers;
 		bool started = false;
 	};
 
-	idx_t DirectCTEConsumers(const CostContext &owner, TableIndex cte, NativeCandidateWork &work,
-	                         CTEDeliveryProgress &cursor) {
+	PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(const CostContext &owner, TableIndex cte,
+	                                                             NativeCandidateWork &work,
+	                                                             CTEDeliveryProgress &cursor) {
+		using Mode = CTEDeliveryProgress::Mode;
 		if (!cursor.started) {
-			cursor.pending.emplace_back(*owner.children[1], false);
+			cursor.pending.emplace_back(*owner.children[1], Mode::UNRESOLVED);
 			cursor.started = true;
 		}
+		auto &consumers = cursor.consumers;
 		while (!cursor.pending.empty()) {
 			work.Step();
 			const auto &node = cursor.pending.back().first.get();
-			auto in_pipeline = cursor.pending.back().second;
+			auto mode = cursor.pending.back().second;
 			cursor.pending.pop_back();
 			if (!node.native_parameters || node.enforcer) {
-				return 0;
+				return {};
 			}
 			const auto &parameters = *node.native_parameters;
 			switch (parameters.implementation) {
 			case NativePhysicalImplementation::COLUMN_DATA_SCAN: {
 				const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
-				if (!in_pipeline || op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
-					return 0;
+				if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
+					return {};
 				}
 				const auto binding = CTEBinding(node);
 				if (!binding || binding->cte != cte || binding->producer != owner.children[0] ||
 				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
-					return 0;
+					return {};
 				}
-				cursor.direct++;
+				if (mode == Mode::DIRECT) {
+					consumers.direct++;
+				} else if (mode == Mode::BUFFERED) {
+					consumers.buffered++;
+				} else {
+					consumers.materialized++;
+				}
 				continue;
 			}
 			case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 				const auto &recipe = parameters.AggregateProgram().expressions;
-				if (in_pipeline || !recipe || recipe->IsOrderDependent()) {
-					return 0;
+				if (mode != Mode::UNRESOLVED || !recipe || recipe->IsOrderDependent()) {
+					return {};
 				}
-				in_pipeline = true;
+				mode = Mode::DIRECT;
 				break;
 			}
-			case NativePhysicalImplementation::CROSS_PRODUCT:
-				if (in_pipeline || node.children.size() != 2) {
-					return 0;
+			case NativePhysicalImplementation::STREAMING_LIMIT: {
+				// A serial limit can stop the exchange before the first low-watermark refill.
+				const auto &limit = memo.GetOperatorSnapshot(node.expression).GetOperator().Cast<LogicalLimit>();
+				if (native_threads != 1 || mode != Mode::UNRESOLVED ||
+				    limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+				    limit.offset_val.Type() != LimitNodeType::UNSET || !limit.limit_val.GetConstantValue() ||
+				    limit.limit_val.GetConstantValue() >
+				        PIPELINE_BROADCAST_LOW_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE) {
+					return {};
 				}
-				cursor.pending.emplace_back(*node.children[1], false);
-				cursor.pending.emplace_back(*node.children[0], false);
+				mode = Mode::BUFFERED;
+				break;
+			}
+			case NativePhysicalImplementation::UNION_ALL:
+			case NativePhysicalImplementation::CROSS_PRODUCT:
+				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
+					return {};
+				}
+				cursor.pending.emplace_back(*node.children[1], mode);
+				cursor.pending.emplace_back(*node.children[0], mode);
 				continue;
 			case NativePhysicalImplementation::PROJECTION:
-				if (in_pipeline && node.input.operation != CostOperation::PASS_THROUGH) {
-					return 0;
+				if (mode == Mode::DIRECT && node.input.operation != CostOperation::PASS_THROUGH) {
+					return {};
 				}
 				break;
 			case NativePhysicalImplementation::FILTER:
+				if (mode == Mode::BUFFERED) {
+					return {};
+				}
 				break;
 			default:
-				return 0;
+				return {};
 			}
 			if (node.children.size() != 1) {
-				return 0;
+				return {};
 			}
-			cursor.pending.emplace_back(*node.children[0], in_pipeline);
+			cursor.pending.emplace_back(*node.children[0], mode);
 		}
-		return cursor.direct;
+		if (consumers.materialized && !consumers.buffered) {
+			return {};
+		}
+		return consumers;
 	}
 
 	struct CTEStorageProgress {
 		CTEDeliveryProgress delivery;
-		idx_t direct = 0;
 		vector<LogicalType> types;
 		optional<CostCTEStorageBlock> block;
 		optional<NativeStatisticsColumns> columns;
@@ -4683,7 +4712,8 @@ struct NativePhysicalCandidateProvider::State {
 						auto &op =
 						    memo.GetOperatorSnapshot(recipe.expression).GetOperator().Cast<LogicalMaterializedCTE>();
 						if (result.cost.cte_policy == CTEExecutionPolicy::ADAPTIVE) {
-							cursor.cte->direct = DirectCTEConsumers(owner, op.table_index, work, cursor.cte->delivery);
+							result.cost.cte_delivery =
+							    EstimateCTEDelivery(owner, op.table_index, work, cursor.cte->delivery);
 						}
 						auto &producer = owner.children[0]->properties;
 						auto batch_index = producer.native_source_batch_index;
@@ -4694,7 +4724,6 @@ struct NativePhysicalCandidateProvider::State {
 						                                      producer.native_source_order, batch_index,
 						                                      result.cost.cte_policy);
 					}
-					result.cost.cte_direct_consumers = cursor.cte->direct;
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_JOIN &&

@@ -262,9 +262,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			throw InvalidInputException("Invalid native SAMPLE memory cost");
 		}
 	}
-	if (input.cte_direct_consumers &&
+	const auto &delivery = input.cte_delivery;
+	if (delivery.unresolved) {
+		throw InvalidInputException("Unresolved CTE delivery cost");
+	}
+	if ((delivery.direct || delivery.buffered || delivery.materialized) &&
 	    (input.operation != CostOperation::CTE || input.cte_policy != CTEExecutionPolicy::ADAPTIVE)) {
-		throw InvalidInputException("Direct consumers require an adaptive CTE cost");
+		throw InvalidInputException("Consumer delivery requires an adaptive CTE cost");
 	}
 	if (input.cte_materialization_block) {
 		const auto &block = *input.cte_materialization_block;
@@ -816,17 +820,29 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		const auto &block = input.cte_materialization_block;
 		const auto chunks = std::ceil(input.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE));
-		if (input.cte_direct_consumers) {
-			// PushExternal references one chunk per consumer. Scheduling may still require the conditional table.
-			cpu = AddCost(cpu, MultiplyCost(chunks, double(input.cte_direct_consumers)));
-		} else {
-			// Each chunk initializes its vector and heap segments even for a short final batch.
+		const auto rows = input.inputs[0].local_rows;
+		const auto width = input.inputs[0].width_bytes;
+		const bool table = delivery.materialized || (!delivery.direct && !delivery.buffered);
+		const bool spool = delivery.buffered && chunks > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS &&
+		                   BroadcastFanoutNeedsSpool(delivery.direct, delivery.buffered);
+		// Direct pipelines reference the input. Buffered pipelines share one chunk pool and at most one spool.
+		cpu = AddCost(cpu, MultiplyCost(chunks, double(delivery.direct)));
+		double pool_bytes = 0;
+		if (delivery.buffered) {
+			const auto pool_chunks = MinValue(chunks, double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS));
+			const auto pool_rows = MultiplyCost(pool_chunks, double(STANDARD_VECTOR_SIZE));
+			const auto copied = spool ? rows : MinValue(rows, pool_rows);
+			cpu = AddCost(cpu, copied);
+			read_bytes = write_bytes = MultiplyCost(copied, width);
+			pool_bytes = MultiplyCost(pool_rows, width);
+		}
+		const auto collections = double(table) + double(spool);
+		if (collections) {
 			if (!lower_bound && block) {
-				cpu = AddCost(cpu, MultiplyCost(chunks, double(block->vector_bytes.size())));
+				cpu = AddCost(cpu, MultiplyCost(collections, MultiplyCost(chunks, double(block->vector_bytes.size()))));
 			}
-			cpu = AddCost(cpu, input.inputs[0].local_rows);
-			read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
-			write_bytes = read_bytes;
+			cpu = AddCost(cpu, MultiplyCost(collections, rows));
+			read_bytes = write_bytes = AddCost(write_bytes, MultiplyCost(collections, MultiplyCost(rows, width)));
 		}
 		startup_cpu = cpu;
 		startup_bytes = AddCost(read_bytes, write_bytes);
@@ -836,9 +852,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto estimated_bytes =
 		    CTEMaterializationBytes(input.inputs[0].local_rows, input.inputs[0].width_bytes, block);
 		if (adaptive_cte) {
-			conditional.conditional_peak_bytes = AddCost(conditional.conditional_peak_bytes, estimated_bytes);
-			conditional.output_pipeline_bytes = AddCost(conditional.output_pipeline_bytes, estimated_bytes);
-			conditional.retained_bytes = AddCost(conditional.retained_bytes, estimated_bytes);
+			// Keep the alternative working table reservation even when streaming is expected.
+			auto retained = table && spool ? AddCost(estimated_bytes, estimated_bytes) : estimated_bytes;
+			auto peak = AddCost(retained, pool_bytes);
+			conditional.conditional_peak_bytes = AddCost(conditional.conditional_peak_bytes, peak);
+			conditional.output_pipeline_bytes = AddCost(conditional.output_pipeline_bytes, peak);
+			conditional.retained_bytes = AddCost(conditional.retained_bytes, retained);
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
 			const auto rows = input.cte_materialization_rows.GetIndex();

@@ -12,9 +12,6 @@
 
 namespace duckdb {
 
-static constexpr const idx_t PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS = 32;
-static constexpr const idx_t PIPELINE_BROADCAST_LOW_WATERMARK_CHUNKS = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS / 2;
-
 static bool RequiresResetForReuse(const vector<LogicalType> &types) {
 	for (auto &type : types) {
 		if (!TypeIsConstantSize(type.InternalType())) {
@@ -1899,8 +1896,8 @@ bool PipelineBroadcastExchange::ShouldCreateSharedSpoolLocked() const {
 		return false;
 	}
 	// the spool holds the rows outside of the in-memory buffer, spilling to disk if required
-	return buffer_mode == PipelineBroadcastExchangeBufferMode::BUFFER_ALL || !direct_pipelines.empty() ||
-	       active_consumers > 1;
+	return buffer_mode == PipelineBroadcastExchangeBufferMode::BUFFER_ALL ||
+	       BroadcastFanoutNeedsSpool(direct_pipelines.size(), active_consumers);
 }
 
 void PipelineBroadcastExchange::CreateSharedSpoolLocked(vector<ExchangeLogEntry> &log_entries) {

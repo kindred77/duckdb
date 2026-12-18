@@ -3972,6 +3972,24 @@ TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters with
 	con.Rollback();
 }
 
+TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
+          "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
+	const auto prune = GENERATE(false, true);
+	const auto shape = GENERATE(0, 1, 2, 3);
+	CAPTURE(prune, shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE numbers AS SELECT i FROM range(131072) t(i)"));
+	con.BeginTransaction();
+	const string prefix = "WITH q AS MATERIALIZED (SELECT i FROM numbers) ";
+	const vector<string> bodies {
+	    "SELECT i FROM q LIMIT 3", "(SELECT i FROM q LIMIT 1) UNION ALL (SELECT i FROM q LIMIT 2049)",
+	    "(SELECT i FROM q LIMIT 3) UNION ALL SELECT i FROM q",
+	    "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q WHERE i%2=0) a,(SELECT i FROM q LIMIT 1) b"};
+	CheckSelectedCostResume(con, prefix + bodies[shape], prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branches",
           "[cbo][cbo_native_physical][cbo_cte_delivery_resume]") {
 	const auto prune = GENERATE(false, true);
@@ -3996,7 +4014,7 @@ TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branch
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best);
 	const auto &owner = *result.best;
-	REQUIRE(owner.input.cte_direct_consumers == 2);
+	REQUIRE(owner.input.cte_delivery.direct == 2);
 	auto candidate = provider.GetSeedCandidate(root, required, owner.key.environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->finalize);
@@ -4006,8 +4024,8 @@ TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branch
 	const auto total = budget.GetConsumedWork() - start;
 	REQUIRE(total > 2);
 	auto resumed = ResumeSelectedFinalization(*candidate, owner, budget, total, *serial);
-	CHECK(resumed.cost.cte_direct_consumers == 2);
-	CHECK(serial->cost.cte_direct_consumers == 2);
+	CHECK(resumed.cost.cte_delivery.direct == 2);
+	CHECK(serial->cost.cte_delivery.direct == 2);
 	const auto cost = NativeCostModel().Estimate(resumed.cost, owner.key.environment.resources,
 	                                             {owner.children[0]->cost, owner.children[1]->cost});
 	CHECK(cost.total == owner.cost.total);

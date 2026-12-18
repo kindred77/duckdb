@@ -913,7 +913,7 @@ TEST_CASE("CBO direct CTE pushes avoid table transfers while preserving conditio
 	cte.operation = CostOperation::CTE;
 	cte.inputs = {CostRows(STANDARD_VECTOR_SIZE + 1, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
-	cte.cte_direct_consumers = 2;
+	cte.cte_delivery.direct = 2;
 	CostResources resources;
 	CostEstimate producer;
 	producer.write_bytes = 42;
@@ -929,7 +929,43 @@ TEST_CASE("CBO direct CTE pushes avoid table transfers while preserving conditio
 	CHECK(model.GetLowerBound(cte, resources).total == 0);
 	cte.cte_policy = CTEExecutionPolicy::MATERIALIZE;
 	REQUIRE_THROWS_WITH(model.Estimate(cte, resources, {producer, CostEstimate()}),
-	                    Catch::Contains("Direct consumers require an adaptive CTE cost"));
+	                    Catch::Contains("Consumer delivery requires an adaptive CTE cost"));
+}
+
+TEST_CASE("CBO buffered CTE delivery shares one pool and creates a spool above the watermark",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission][cbo_cte_buffered_cost]") {
+	const auto shape = GENERATE(0, 1, 2, 3);
+	const auto capacity = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const auto rows =
+	    GENERATE(idx_t(0), idx_t(1), idx_t(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE),
+	             idx_t(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE + 1));
+	CAPTURE(shape, rows);
+	NativeCostModel model;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(rows, 8), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.cte_delivery.buffered = shape == 1 ? 2 : 1;
+	cte.cte_delivery.direct = shape == 2;
+	cte.cte_delivery.materialized = shape == 3;
+	CostResources resources;
+	const auto cost = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(cost.feasible);
+	const auto chunks = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+	const bool spool = (shape == 1 || shape == 2) && rows > capacity;
+	const auto pool = spool ? rows : MinValue<idx_t>(rows, capacity);
+	const auto copied = pool + (spool || shape == 3 ? rows : 0);
+	CHECK(cost.read_bytes == double(copied * 8));
+	CHECK(cost.write_bytes == double(copied * 8));
+	CHECK(cost.cpu_work == double(copied + (shape == 2 ? chunks : 0)));
+	CHECK(cost.GetRequiredPeakMemory() == 0);
+	REQUIRE(cost.deferred_memory);
+	const auto buffered_rows = MinValue<idx_t>(chunks * STANDARD_VECTOR_SIZE, capacity);
+	CHECK(cost.deferred_memory->conditional_peak_bytes == double((rows + buffered_rows) * 8));
+	CHECK(model.GetLowerBound(cte, resources).total == 0);
+	cte.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+	REQUIRE_THROWS_WITH(model.Estimate(cte, resources, {CostEstimate(), CostEstimate()}),
+	                    Catch::Contains("Consumer delivery requires an adaptive CTE cost"));
 }
 
 TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logical transfers",

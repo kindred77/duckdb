@@ -4,6 +4,7 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/enums/cte_execution_policy.hpp"
 #include "duckdb/function/table_scan_work.hpp"
+#include "duckdb/parallel/pipeline_broadcast_exchange_policy.hpp"
 
 #include <limits>
 
@@ -166,8 +167,8 @@ struct CostInput {
 	//! Conditional native allocations still require runtime admission, not spill credit.
 	bool memory_check_deferred = false;
 	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
-	//! Expected pushes per producer batch when every selected consumer accepts direct input.
-	idx_t cte_direct_consumers = 0;
+	//! Expected delivery of the selected CTE branches. Empty means use the working table estimate.
+	PipelineBroadcastExchangeConsumerSummary cte_delivery;
 	//! Selected producer's semantic row bound for required materialization.
 	optional_idx cte_materialization_rows;
 	//! Block capacity and reservation of the selected native materialization allocator.

@@ -19,6 +19,7 @@
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/parallel/pipeline_broadcast_exchange_policy.hpp"
 #include "duckdb/parallel/sharded_counter.hpp"
 
 namespace duckdb {
@@ -38,19 +39,7 @@ enum class PipelineBroadcastExchangeBufferMode { THROTTLE_PRODUCER, BUFFER_ALL }
 enum class PipelineBroadcastExchangeOrderMode : uint8_t { UNORDERED, SEQUENTIAL, BATCH_INDEX };
 enum class PipelineBroadcastExchangeLocalMode : uint8_t { DIRECT_ONLY, BUFFERED };
 enum class PipelineBroadcastExchangeDirectPushState : uint8_t { NOT_STARTED, RESUMING, ACTIVE, FINISHED };
-enum class PipelineBroadcastExchangeConsumerMode : uint8_t { UNRESOLVED, BUFFERED, DIRECT, MATERIALIZED };
 enum class PipelineBroadcastExchangeScanMode : uint8_t { CHUNK, BATCH };
-
-struct PipelineBroadcastExchangeConsumerSummary {
-	idx_t unresolved = 0;
-	idx_t buffered = 0;
-	idx_t direct = 0;
-	idx_t materialized = 0;
-
-	idx_t ExchangeConsumerCount() const {
-		return buffered + direct;
-	}
-};
 
 class PipelineBroadcastExchangeLocalState {
 public:

@@ -338,6 +338,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [按列向量跨块追加](gporca_alignment_a6_cte_admission.md#按列向量跨块追加)。用单分配器逐向量对照替代整批容量近似，验证两列误拒和宽批次少计。
 - [x] [字符串描述符和外置数据](gporca_alignment_a6_cte_admission.md#字符串描述符和外置数据)。核对内联边界两侧及[等长字符串的跨块分配](gporca_alignment_a6_cte_admission.md#等长字符串的跨块分配)和[单条超块的独占分配](gporca_alignment_a6_cte_admission.md#单条超块的独占分配)的物化块数和自适应条件峰值，保留变长估计标记。
 - [x] [固定构造校验选中的 CTE 策略](gporca_alignment_a6_cte_admission.md#固定计划校验选中的-cte-策略)。在依赖回调前拒绝物理实现标识与冻结策略错配，原生构造直接消费策略枚举。52 项定向及相邻测试通过。
+- [x] [短前缀缓冲与混合交付定价](gporca_alignment_a6_cte_admission.md#短前缀缓冲与混合交付定价)。单线程对照单缓冲、双缓冲、直接加缓冲及缓冲加物化的写入，核对条件峰值模型与阶段恢复。
+
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。

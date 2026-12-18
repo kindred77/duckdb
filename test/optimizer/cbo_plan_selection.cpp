@@ -2846,7 +2846,8 @@ struct CTELifecycleSource {
 };
 
 struct CTELifecyclePlan {
-	idx_t direct_consumers = 0;
+	double delivery_writes = 0;
+	PipelineBroadcastExchangeConsumerSummary delivery;
 	unique_ptr<PreparedStatement> prepared;
 	optional_ptr<PhysicalOperator> root;
 	CostEstimate cost;
@@ -2946,7 +2947,13 @@ CTELifecyclePlan PrepareFixedSharingPlan(Connection &con, const string &sql, idx
 			CHECK_FALSE(engine.Optimize(root, required, strict).best);
 		}
 
-		result.direct_consumers = selected.best->input.cte_direct_consumers;
+		if (selected.best->input.operation == CostOperation::CTE) {
+			result.delivery_writes = selected.best->cost.write_bytes;
+			for (auto &child : selected.best->children) {
+				result.delivery_writes -= child->cost.write_bytes;
+			}
+		}
+		result.delivery = selected.best->input.cte_delivery;
 		result.cost = selected.best->cost;
 		auto artifact =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
@@ -3281,9 +3288,12 @@ TEST_CASE("CBO direct CTE consumers share producer chunks with independent filte
 	const auto sql = body + "SELECT a.n,b.n FROM " + left + ", " + right;
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
-	CHECK(plan.direct_consumers == (adaptive && !buffered ? 2 : 0));
+	CHECK(plan.delivery.direct == (adaptive ? (buffered ? 1 : 2) : 0));
+	CHECK(plan.delivery.buffered == idx_t(adaptive && buffered));
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	const auto rows = CTELifecycleSource::ROWS;
+	const auto copies = adaptive ? (buffered ? 2 : 0) : 1;
+	CHECK(plan.delivery_writes == double(copies * rows * sizeof(int64_t)));
 	const auto half = rows / 2;
 	for (idx_t run = 0; run < 2; run++) {
 		auto result = plan.prepared->Execute();
@@ -3312,7 +3322,8 @@ TEST_CASE("CBO direct and buffered CTE consumers preserve nullable strings acros
 	const auto sql = body + "SELECT a.n,b.i,b.s FROM " + left + ", " + right;
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
-	CHECK(plan.direct_consumers == (adaptive && !buffered ? 2 : 0));
+	CHECK(plan.delivery.direct == (adaptive ? (buffered ? 1 : 2) : 0));
+	CHECK(plan.delivery.buffered == idx_t(adaptive && buffered));
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	const auto rows = CTELifecycleSource::ROWS;
 	const auto valid = rows - (rows + 16) / 17;
@@ -3354,6 +3365,28 @@ TEST_CASE("CBO direct and buffered CTE consumers preserve nullable strings acros
 	}
 }
 
+TEST_CASE("CBO keeps the working table estimate for uncertain buffered CTE prefixes",
+          "[cbo][cbo_plan_selection][cbo_cte_buffered_fallback]") {
+	const auto shape = GENERATE(0, 1, 2, 3);
+	CAPTURE(shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(shape == 0 ? "SET threads=2" : "SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	const auto long_prefix = PIPELINE_BROADCAST_LOW_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE + 1;
+	const vector<string> inputs {"LIMIT 1", "LIMIT 1 OFFSET 5", "WHERE i>=5 LIMIT 1",
+	                             "LIMIT " + to_string(long_prefix)};
+	const string body = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) SELECT i FROM q ";
+	auto plan = PrepareFixedCTEPlan(con, body + inputs[shape], 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	CHECK(plan.delivery.ExchangeConsumerCount() == 0);
+	CHECK(plan.delivery_writes == double(CTELifecycleSource::ROWS * sizeof(int64_t)));
+	auto result = plan.prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == (shape == 3 ? long_prefix : 1));
+	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(shape == 1 || shape == 2 ? 5 : 0));
+	CHECK(control->active == 0);
+}
+
 TEST_CASE("CBO retains exchange cost for an order-dependent CTE aggregate",
           "[cbo][cbo_plan_selection][cbo_cte_direct]") {
 	DuckDB db(nullptr);
@@ -3362,7 +3395,7 @@ TEST_CASE("CBO retains exchange cost for an order-dependent CTE aggregate",
 	auto control = CTELifecycleSource::Register(con);
 	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) SELECT first(i) FROM q";
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
-	CHECK(plan.direct_consumers == 0);
+	CHECK(plan.delivery.direct == 0);
 	auto result = plan.prepared->Execute();
 	REQUIRE_NO_FAIL(*result);
 	CHECK(CHECK_COLUMN(result, 0, {Value::BIGINT(0)}));
@@ -3392,6 +3425,12 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 	sql += exhaustive ? "SELECT i FROM q" : "(SELECT i FROM q LIMIT " + to_string(limit) + ")";
 	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
+	const auto rows = CTELifecycleSource::ROWS;
+	const auto pool =
+	    adaptive ? (shape == 1 ? rows : PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE) : 0;
+	const auto spool = adaptive && shape == 1 ? rows : 0;
+	const auto table = !adaptive || exhaustive ? rows : 0;
+	CHECK(plan.delivery_writes == double((pool + spool + table) * sizeof(int64_t)));
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	for (idx_t run = 0; run < 2; run++) {
 		auto result = plan.prepared->Execute();
@@ -3418,6 +3457,8 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 			CHECK(summary.unresolved == 0);
 			CHECK(summary.materialized == (exhaustive ? 1 : 0));
 			CHECK(summary.buffered == (exhaustive ? 1 : consumers));
+			CHECK(summary.buffered == plan.delivery.buffered);
+			CHECK(summary.materialized == plan.delivery.materialized);
 			CHECK(summary.direct == 0);
 			// The exchange accounts for whole chunks read, even if LIMIT returns only a prefix.
 			const auto read_rows = ((limit + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE) * STANDARD_VECTOR_SIZE;
@@ -4131,7 +4172,7 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	vector<optional_ptr<PhysicalCTE>> fixed_roots;
 	for (const auto &candidate : {adaptive, materialized}) {
 		const auto logical_bytes = rows * (mixed ? width : sizeof(int32_t));
-		CHECK(candidate->input.cte_direct_consumers == (candidate == adaptive ? 1 : 0));
+		CHECK(candidate->input.cte_delivery.direct == (candidate == adaptive ? 1 : 0));
 		CHECK(candidate->cost.write_bytes == (candidate == adaptive ? 0 : logical_bytes));
 		auto parameters = provider.GetParameters(*candidate).GetProgram<NativeCTEParameters>();
 		REQUIRE(parameters);
