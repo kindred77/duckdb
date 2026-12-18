@@ -1,5 +1,30 @@
 # 无 ACK 窗口请求审计
 
+## 两域同时写入与维护重叠
+
+2026-12-18，0ccd56a2fb4，Windows Release。rocks_catalog.cpp 中 RocksStorageInfo 在同一实例内复用 NativeResources 和 BaseMaintenance。base_maintenance.cpp 的 State::Loop 在排入 Work 前设置全局 busy，Complete 清除。RunRequested 和四阶段自动维护共用该入口。实际并发边界是前台多域写入、后台单个维护任务与旧快照共存。此结论不涉及独立实例、直接调用底层 API 或 RocksDB 内部线程。
+
+**测量**。F:/db_test_data/storage_tuning_20261213/evidence 下 pk_cost_pass_20261217a/overlap103a 冻结镜像，pk_dense_check_20261217a 中 dual104.py、dual104b.py、metric104.py、gates104.py。固定两个已挂载域，各 532480 行偶数 BIGINT 键，保留同一连接上两域写入前快照。16 线程，分别启用一个和两个写端，每端独写一域，连续两条独立自动提交 UPDATE 和 DELETE 各 32 行，轮间等待 20 ms。32 秒窗口从最早请求起算，进展含窗口两端。退出前复查旧快照原值模式行数，关闭后独立重开各库，按全部成功记录做双向 EXCEPT ALL。两组共四次零差异，脚本和镜像哈希不变。
+
+首次双域 domains104_2 遇到 native write gate busy，两端提前退出，脚本失败，不计入对照。domains104b_2 仅额外识别完整的该项提交前错误，单独计数并进入下一请求，无自动重试。其他未识别错误仍中止。单写组 domains104_1 未触发该错误。各一次，结果用于定位竞争。
+
+| 组 / 域 | 窗内 ACK | 每 8 秒 ACK | 最长无 ACK 秒 | 全请求成功 / 请求 | 全请求 p95 ms | 额度 / 退役 / 版本拒绝 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 单写 0 | 324 | 73、81、80、90 | 1.956 | 325 / 330 | 87.40 | 0 / 4 / 1 |
+| 双写 0 | 258 | 59、77、65、57 | 2.230 | 260 / 322 | 168.21 | 59 / 2 / 1 |
+| 双写 1 | 255 | 61、71、68、55 | 2.113 | 257 / 292 | 202.03 | 31 / 4 / 0 |
+
+总窗内 ACK 增加 58.3%，首域减少 20.4%。双写额度拒绝 90/614（14.66%），单端最长连续 17、16 次，中位请求耗时 25.84、26.09 ms，累计 2.055、1.085 秒。90 次均与另一端最终因 RG 退役被拒的请求相交。DomainCore::Write 在 before_write 和原生提交前调用 TryAdmitWriteBatch，NativeResources::TryAdmitWrite 固定额度不足返回该错误。时段相交无法确定具体持有者。下一步区分维护与普通写入持有的额度及时间，保持既有准入与冲突行为。
+
+**内存**。每约 100 ms 查询 duckdb_memory() 各标签之和，并采集进程工作集和私有字节。两组窗内各 315 个样本，MiB 中位 / 峰值如下。标签按次读取，可能扰动测量，不与进程占用相加。
+
+| 组 | 宿主记账 | 工作集 | 私有字节 |
+| --- | --- | --- | --- |
+| 单写 | 1336.39 / 2677.40 | 185.80 / 264.50 | 175.53 / 257.71 |
+| 双写 | 1440.48 / 2745.49 | 218.89 / 294.27 | 213.79 / 295.66 |
+
+停止写入并释放旧快照后两组宿主记账均为 1296.19 MiB，两个域仍挂载。CPU 时间 14.14 → 26.28 秒，含 Python、监测和引擎。采样不能证明瞬时上界或长期公平性。
+
 ## 同周期读写对照与写批竞争
 
 2026-12-18，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/stride103control（A，debt100image）补齐 runs/stride102real（B，stride102final）的 60 秒显式双写双读对照。两次 mutation_native_reclaim_continuous rocks_2 均通过冻结和 CSV 校验，各 1 项通过。归档源清单差异为 storage_data.cpp 和 test_delta_transaction.cpp，各自使用相应构建的二进制。evidence/pk_dense_check_20261217a/paired103.py 核对配置除实测时点外一致，按窗内返回统计。写延迟含拒绝，最长间隔含首尾。
