@@ -3223,6 +3223,36 @@ TEST_CASE("CBO CTE storage does not divide full scan string totals by a limited 
 	CHECK(row == rows);
 }
 
+static void CheckCTEFanout(PhysicalCTE &cte, const CTELifecycleSource::Control &control, idx_t run, bool adaptive,
+                           idx_t buffered_rows) {
+	const auto rows = CTELifecycleSource::ROWS;
+	const bool buffered = buffered_rows > 0;
+	CHECK(control.active == 0);
+	CHECK(control.initialized == run + 1);
+	CHECK(control.emitted == rows);
+	REQUIRE(cte.working_table);
+	CHECK(cte.working_table->Count() == (adaptive ? 0 : rows));
+	if (!adaptive) {
+		CHECK(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+		return;
+	}
+	REQUIRE(cte.exchange);
+	CHECK(cte.GetExecutionMode() == CTEExecutionMode::STREAMING_FANOUT);
+	const auto summary = cte.exchange->GetConsumerSummary();
+	CHECK(summary.direct == (buffered ? 1 : 2));
+	CHECK(summary.buffered == (buffered ? 1 : 0));
+	CHECK(summary.materialized == 0);
+	CHECK(summary.unresolved == 0);
+	for (idx_t idx = 0; idx < 2; idx++) {
+		const auto mode = cte.exchange->GetConsumerMode(idx);
+		const auto progress = cte.exchange->ScanProgress(idx, 0);
+		REQUIRE(progress.IsValid());
+		CHECK(progress.total == double(rows));
+		// Direct pushes bypass the exchange scan counter.
+		CHECK(progress.done == (mode == PipelineBroadcastExchangeConsumerMode::BUFFERED ? double(buffered_rows) : 0));
+	}
+}
+
 TEST_CASE("CBO direct CTE consumers share producer chunks with independent filters and buffered prefixes",
           "[cbo][cbo_plan_selection][cbo_cte_direct]") {
 	const bool buffered = GENERATE(false, true);
@@ -3247,30 +3277,64 @@ TEST_CASE("CBO direct CTE consumers share producer chunks with independent filte
 		REQUIRE(result->Collection().Count() == 1);
 		CHECK(result->Collection().GetValue(0, 0) == Value::HUGEINT(half * (half - 1)));
 		CHECK(result->Collection().GetValue(1, 0) == (buffered ? Value::BIGINT(0) : Value::HUGEINT(half * half)));
-		CHECK(control->active == 0);
-		CHECK(control->initialized == run + 1);
-		CHECK(control->emitted == rows);
-		REQUIRE(cte.working_table);
-		CHECK(cte.working_table->Count() == (adaptive ? 0 : rows));
-		if (!adaptive) {
-			CHECK(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
-			continue;
+		CheckCTEFanout(cte, *control, run, adaptive, buffered ? STANDARD_VECTOR_SIZE : 0);
+	}
+}
+
+TEST_CASE("CBO direct and buffered CTE consumers preserve nullable strings across chunk reuse",
+          "[cbo][cbo_plan_selection][cbo_cte_strings_fanout]") {
+	const bool buffered = GENERATE(false, true);
+	const bool adaptive = GENERATE(false, true);
+	CAPTURE(buffered, adaptive);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	const idx_t prefix = STANDARD_VECTOR_SIZE + 1;
+	const string body = "WITH q AS MATERIALIZED (SELECT i,s FROM cbo_cte_lifecycle_source()) ";
+	const string left = "(SELECT sum(length(s)) n FROM q) a";
+	const string right =
+	    buffered ? "(SELECT i,s FROM q LIMIT " + to_string(prefix) + ") b" : "(SELECT count(s) i, max(s) s FROM q) b";
+	const auto sql = body + "SELECT a.n,b.i,b.s FROM " + left + ", " + right;
+	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	const auto rows = CTELifecycleSource::ROWS;
+	const auto valid = rows - (rows + 16) / 17;
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	auto column_memory = [&] {
+		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	};
+	const auto baseline = column_memory();
+	for (idx_t run = 0; run < 2; run++) {
+		{
+			auto result = plan.prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == (buffered ? prefix : 1));
+			auto values = result->Collection().GetRows();
+			for (idx_t row = 0; row < result->Collection().Count(); row++) {
+				CHECK(values.GetValue(0, row) == Value::HUGEINT(64 * valid));
+				CHECK(values.GetValue(1, row) == Value::BIGINT(buffered ? row : valid));
+				auto str = values.GetValue(2, row);
+				if (buffered && row % 17 == 0) {
+					CHECK(str.IsNull());
+				} else {
+					CHECK(str == Value(string(64, buffered ? char('a' + row % 26) : 'z')));
+				}
+			}
 		}
-		REQUIRE(cte.exchange);
-		CHECK(cte.GetExecutionMode() == CTEExecutionMode::STREAMING_FANOUT);
-		const auto summary = cte.exchange->GetConsumerSummary();
-		CHECK(summary.direct == (buffered ? 1 : 2));
-		CHECK(summary.buffered == (buffered ? 1 : 0));
-		CHECK(summary.materialized == 0);
-		CHECK(summary.unresolved == 0);
-		for (idx_t idx = 0; idx < 2; idx++) {
-			const auto mode = cte.exchange->GetConsumerMode(idx);
-			const auto progress = cte.exchange->ScanProgress(idx, 0);
-			REQUIRE(progress.IsValid());
-			CHECK(progress.total == double(rows));
-			// Direct pushes bypass the exchange scan counter.
-			CHECK(progress.done ==
-			      (mode == PipelineBroadcastExchangeConsumerMode::BUFFERED ? double(STANDARD_VECTOR_SIZE) : 0));
+		CheckCTEFanout(cte, *control, run, adaptive, buffered ? 2 * STANDARD_VECTOR_SIZE : 0);
+		// The cross product retains its RHS across executions. Isolate it after the last replay.
+		if (run == 1) {
+			auto &body_root = cte.children[1].get();
+			auto &cross = body_root.type == PhysicalOperatorType::PROJECTION ? body_root.children[0].get() : body_root;
+			REQUIRE(cross.type == PhysicalOperatorType::CROSS_PRODUCT);
+			REQUIRE(cross.sink_state);
+			const auto held = column_memory();
+			cross.sink_state.reset();
+			CHECK(column_memory() < held);
+			const auto blocks = cte.working_table->AllocationSize() / buffers.GetBlockSize();
+			CHECK(column_memory() == baseline + blocks * buffers.GetBlockAllocSize());
 		}
 	}
 }
