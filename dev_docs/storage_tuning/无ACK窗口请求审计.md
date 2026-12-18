@@ -1,5 +1,20 @@
 # 无 ACK 窗口请求审计
 
+## 同周期读写对照与写批竞争
+
+2026-12-18，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/stride103control（A，debt100image）补齐 runs/stride102real（B，stride102final）的 60 秒显式双写双读对照。两次 mutation_native_reclaim_continuous rocks_2 均通过冻结和 CSV 校验，各 1 项通过。归档源清单差异为 storage_data.cpp 和 test_delta_transaction.cpp，各自使用相应构建的二进制。evidence/pk_dense_check_20261217a/paired103.py 核对配置除实测时点外一致，按窗内返回统计。写延迟含拒绝，最长间隔含首尾。
+
+| 端 | 成功 A → B | 中位 ms A → B | p95 ms A → B | 最长无成功秒 A → B |
+| --- | --- | --- | --- | --- |
+| 写 0 | 141 → 131 | 95.04 → 96.16 | 1983.49 → 1600.69 | 5.479 → 5.174 |
+| 写 1 | 76 → 100 | 95.26 → 98.53 | 2013.49 → 1600.68 | 6.003 → 5.916 |
+| 读 0 | 186 → 188 | 238.65 → 237.65 | 547.21 → 477.67 | 1.002 → 1.022 |
+| 读 1 | 305 → 300 | 104.51 → 116.54 | 415.81 → 399.38 | 0.835 → 0.967 |
+
+写成功 217 → 231（+6.45%），退役拒绝 28 → 32，相关请求区间并集 31.321 → 30.131 秒。读完成 491 → 488（−0.61%），此前跨时长参照的降幅没有复现。读 1 中位和两读端最长间隔均升高。仅一组 B 后 A，不能据此判定等效或稳定改善。memory103.py 按整个进程采样，工作集峰值 608.72 → 591.09 MiB，私有峰值 635.24 → 598.84 MiB。采样间隔 0.5 秒，不能覆盖瞬时峰值。
+
+**写批竞争**。新增 rocks_rewrite_batch_pressure。两个 PreparedWriteBatch 共用同一 BufferManager，首批持有 8192 键预留时，另一批申请同等预留失败，宿主占用与该批原额度保持，按需追加仍与原生 WriteBatch 字节一致。释放首批后第二批可再次预留，冻结后拒绝追加预留，析构后回到基线。overlap103a 运行 rocks_prepare、rocks_rewrite_iterator_pressure、rocks_explicit_maintenance_memory 共 7 项通过，零跳过。受控写批生命周期重叠未覆盖多线程同时分配、重写页工作区和快照保留的组合峰值。
+
 ## 等步长 BIGINT 旧位置核验
 
 2026-12-18，Windows Release。双 tablet 种子按 i%2 分配，单 tablet 内步长 2。旧实现对这些批使用 MultiGet。归档 probe95a 的 stride102a 通过，但驱动未转存成功用例的标准错误。另用 driver102b.py 隔离单 tablet 偶数键，四次各约 52 万行的旧位置核验耗时 631–765 ms，MultiGet 各返回约 4 MiB。该测量只定位成本。

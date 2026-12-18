@@ -7084,6 +7084,50 @@ TEST_CASE("Storage target key copies share the read metadata budget while value 
 	REQUIRE(snapshot->Read(table, 1, 1, 0, 3, BOTH, false).data.size() == 3);
 }
 
+TEST_CASE("Overlapping rewrite batches fall back under shared memory pressure and reuse released capacity",
+          "[rocks_transaction][rocks_prepare][rocks_rewrite_batch_pressure]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = manager.GetMaxMemory();
+	constexpr idx_t count = 8192;
+	constexpr idx_t budget = 2 * 1024 * 1024;
+	{
+		Reservation buffer(manager, 0), metadata(manager, 0);
+		PreparedWriteBatch batch(buffer, metadata, 0, budget);
+		const auto initial = buffer.bytes;
+		const auto estimate = count * (STORAGE_NAMESPACE_BYTES + 8 + 16);
+		manager.SetMemoryLimit(baseline + 2 * estimate + 8192);
+		rocksdb::WriteBatch expected;
+		{
+			Reservation other_buffer(manager, 0), other_metadata(manager, 0);
+			PreparedWriteBatch other(other_buffer, other_metadata, 0, budget);
+			other.TryReserveRewriteKeys(count);
+			REQUIRE(other_buffer.bytes >= estimate);
+			const auto occupied = manager.GetUsedMemory();
+			batch.TryReserveRewriteKeys(count);
+			REQUIRE(buffer.bytes == initial);
+			REQUIRE(manager.GetUsedMemory() == occupied);
+			const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, 1, 1}, EncodePrimaryKey(int64_t(7)));
+			const auto value = Number(1);
+			batch.PutRecord(key, value);
+			Check(expected.Put(key, value));
+			REQUIRE(batch.Data() == expected.Data());
+			REQUIRE(buffer.bytes > initial);
+			REQUIRE(other_buffer.bytes == other.Metrics().native_buffer_capacity);
+		}
+		batch.TryReserveRewriteKeys(count);
+		REQUIRE(buffer.bytes >= estimate);
+		batch.Freeze();
+		REQUIRE(batch.Data() == expected.Data());
+		REQUIRE(buffer.bytes == batch.Metrics().native_buffer_capacity);
+		REQUIRE_THROWS(batch.TryReserveRewriteKeys(count));
+	}
+	manager.SetMemoryLimit(limit);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Prepared Delta batches preserve native bytes and enforce exact limits",
           "[rocks_transaction][rocks_prepare]") {
 	using namespace domain_detail;
