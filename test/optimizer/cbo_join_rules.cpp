@@ -9,6 +9,7 @@
 
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/set.hpp"
@@ -63,21 +64,21 @@ string GrowingJoinSQL(idx_t count, bool distinct_sources = false) {
 	return sql;
 }
 
-set<string> MemoJoinShapes(const Memo &memo, GroupId group, const map<TableIndex, string> &names) {
+set<string> MemoJoinShapes(const Memo &memo, GroupId group, const map<TableIndex, idx_t> &positions) {
 	set<string> result;
 	for (auto expression : memo.GetLogicalGroupExpressions(memo.ResolveGroup(group))) {
 		auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto table = op.Cast<LogicalGet>().table_index;
-			REQUIRE(names.count(table) == 1);
-			result.insert(names.at(table));
+			REQUIRE(positions.count(table) == 1);
+			result.insert("t" + to_string(positions.at(table)));
 			continue;
 		}
 		REQUIRE(op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
 		auto children = memo.GetChildGroups(expression);
 		REQUIRE(children.size() == 2);
-		for (auto &l : MemoJoinShapes(memo, children[0], names)) {
-			for (auto &r : MemoJoinShapes(memo, children[1], names)) {
+		for (auto &l : MemoJoinShapes(memo, children[0], positions)) {
+			for (auto &r : MemoJoinShapes(memo, children[1], positions)) {
 				result.insert("(" + l + "," + r + ")");
 			}
 		}
@@ -85,17 +86,18 @@ set<string> MemoJoinShapes(const Memo &memo, GroupId group, const map<TableIndex
 	return result;
 }
 
-void CollectJoinNames(const LogicalOperator &op, map<TableIndex, string> &names) {
+void CollectJoinPositions(const LogicalOperator &op, map<TableIndex, idx_t> &positions) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		names.emplace(op.Cast<LogicalGet>().table_index, "t" + to_string(names.size()));
+		positions.emplace(op.Cast<LogicalGet>().table_index, positions.size());
 		return;
 	}
 	for (auto &child : op.children) {
-		CollectJoinNames(*child, names);
+		CollectJoinPositions(*child, positions);
 	}
 }
 
-set<string> ExhaustiveChainShapes(idx_t mask, idx_t count) {
+set<string> ExhaustiveJoinShapes(idx_t mask, idx_t count, const vector<pair<idx_t, idx_t>> &edges,
+                                 set<pair<idx_t, idx_t>> &splits) {
 	if (!(mask & (mask - 1))) {
 		for (idx_t i = 0; i < count; i++) {
 			if (mask == (idx_t(1) << i)) {
@@ -107,21 +109,36 @@ set<string> ExhaustiveChainShapes(idx_t mask, idx_t count) {
 	for (idx_t left = (mask - 1) & mask; left; left = (left - 1) & mask) {
 		auto right = mask ^ left;
 		bool connected = false;
-		for (idx_t i = 1; i < count; i++) {
-			auto a = idx_t(1) << (i - 1);
-			auto b = idx_t(1) << i;
+		for (auto &edge : edges) {
+			auto a = idx_t(1) << edge.first;
+			auto b = idx_t(1) << edge.second;
 			connected |= ((left & a) && (right & b)) || ((left & b) && (right & a));
 		}
 		if (!connected) {
 			continue;
 		}
-		for (auto &l : ExhaustiveChainShapes(left, count)) {
-			for (auto &r : ExhaustiveChainShapes(right, count)) {
+		auto lhs = ExhaustiveJoinShapes(left, count, edges, splits);
+		auto rhs = ExhaustiveJoinShapes(right, count, edges, splits);
+		if (lhs.empty() || rhs.empty()) {
+			continue;
+		}
+		splits.emplace(left, right);
+		for (auto &l : lhs) {
+			for (auto &r : rhs) {
 				result.insert("(" + l + "," + r + ")");
 			}
 		}
 	}
 	return result;
+}
+
+set<string> ExhaustiveChainShapes(idx_t mask, idx_t count) {
+	vector<pair<idx_t, idx_t>> edges;
+	for (idx_t i = 1; i < count; i++) {
+		edges.emplace_back(i - 1, i);
+	}
+	set<pair<idx_t, idx_t>> splits;
+	return ExhaustiveJoinShapes(mask, count, edges, splits);
 }
 
 void PauseFirstJoinCopy(NativeRuleDefinition &rule) {
@@ -618,9 +635,9 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 	con.BeginTransaction();
 	Planner planner(*con.context);
 	auto input = JoinRuleInput(planner, con, GrowingJoinSQL(count));
-	map<TableIndex, string> names;
-	CollectJoinNames(*input, names);
-	REQUIRE(names.size() == count);
+	map<TableIndex, idx_t> positions;
+	CollectJoinPositions(*input, positions);
+	REQUIRE(positions.size() == count);
 	Optimizer optimizer(*planner.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(input));
@@ -631,7 +648,7 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 	SearchBudget budget(*con.context, 1000000);
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	CHECK(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(0)) == NativeRuleResult::COMPLETED);
-	auto actual = MemoJoinShapes(memo, root, names);
+	auto actual = MemoJoinShapes(memo, root, positions);
 	auto expected = ExhaustiveChainShapes((idx_t(1) << count) - 1, count);
 	CHECK(expected.size() == (count == 2 ? 2 : count == 3 ? 8 : count == 4 ? 40 : 224));
 	CHECK(actual == expected);
@@ -639,6 +656,219 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) < *policy.work_limit);
 	CHECK_FALSE(budget.IsExhausted());
 	con.Rollback();
+}
+
+static void CheckFixedJoinRoot(Connection &con, PreparedStatement &prepared, QueryResult &expected,
+                               PhysicalOperator &physical_root) {
+	auto tuples = [](QueryResult &result) {
+		map<vector<string>, idx_t> values;
+		for (idx_t row = 0; row < result.Collection().Count(); row++) {
+			vector<string> tuple;
+			for (idx_t col = 0; col < result.GetTypes().size(); col++) {
+				auto value = result.Collection().GetValue(col, row);
+				tuple.push_back(value.IsNull() ? "null" : "value:" + value.ToString());
+			}
+			values[std::move(tuple)]++;
+		}
+		return values;
+	};
+	auto expected_tuples = tuples(expected);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == &physical_root);
+		collections++;
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared.Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->GetTypes() == expected.GetTypes());
+		CHECK(tuples(*result) == expected_tuples);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+}
+
+TEST_CASE("CBO exploration prices each connected Join split across stage stops",
+          "[cbo][cbo_join_rules][cbo_exploration_closure][cbo_join_graph_pricing]") {
+	struct Graph {
+		idx_t tables;
+		vector<pair<idx_t, idx_t>> edges;
+		string joins;
+		idx_t trees;
+		idx_t splits;
+		idx_t rows;
+	};
+	const vector<Graph> graphs {
+	    {3, {{0, 1}, {1, 2}}, "JOIN g1 ON g0.k=g1.k JOIN g2 ON g1.k=g2.k", 8, 8, 34},
+	    {4, {{0, 1}, {1, 2}, {2, 3}}, "JOIN g1 ON g0.k=g1.k JOIN g2 ON g1.k=g2.k JOIN g3 ON g2.k=g3.k", 40, 20, 164},
+	    {4, {{0, 1}, {0, 2}, {0, 3}}, "JOIN g1 ON g0.k=g1.k JOIN g2 ON g0.k=g2.k JOIN g3 ON g0.k=g3.k", 48, 24, 164},
+	    {4,
+	     {{0, 1}, {1, 2}, {2, 3}, {0, 3}},
+	     "JOIN g1 ON g0.k=g1.k JOIN g2 ON g1.k=g2.k JOIN g3 ON g2.k=g3.k AND g0.v=g3.v",
+	     80,
+	     36,
+	     34}};
+	const auto &graph = graphs.at(GENERATE(0, 1, 2, 3));
+	const auto count = graph.tables;
+	const auto sql = "SELECT * FROM g0 " + graph.joins;
+	CAPTURE(sql);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (idx_t i = 0; i < count; i++) {
+		const auto name = "g" + to_string(i);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + name + " AS SELECT (i%7)::INTEGER k, i v FROM range(" +
+		                          to_string(5 + i * 9) + ") t(i)"));
+	}
+	const auto all = (idx_t(1) << count) - 1;
+	set<pair<idx_t, idx_t>> splits;
+	const auto expected = ExhaustiveJoinShapes(all, count, graph.edges, splits);
+	REQUIRE(expected.size() == graph.trees);
+	REQUIRE(splits.size() == graph.splits);
+	auto rows = con.Query(sql);
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(rows->Collection().Count() == graph.rows);
+	struct Prices {
+		vector<pair<string, vector<double>>> records;
+		pair<string, vector<double>> best;
+	};
+	const idx_t total = 8000000;
+	auto run = [&](bool prune, idx_t slice, bool warmup = false) {
+		CAPTURE(prune, slice, warmup);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		Planner planner(*con.context);
+		auto input = JoinRuleInput(planner, con, sql);
+		map<TableIndex, idx_t> positions;
+		CollectJoinPositions(*input, positions);
+		REQUIRE(positions.size() == count);
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input));
+		NativeRuleRegistry registry;
+		auto join = CreateNativeJoinRule();
+		if (slice < total) {
+			// Isolate scheduler stops from the production fraction of the remaining stage budget.
+			join.remaining_work_divisor = nullopt;
+		}
+		registry.RegisterRule(std::move(join));
+		SearchBudget budget(*con.context, total);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		NativeStatisticsProvider stats(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, stats);
+		SearchEngine engine(memo, stats, budget, provider, prune, 100000, &rules);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchResult result;
+		if (warmup) {
+			result = engine.OptimizeStages(root, required, {{SearchStageId(6), nullopt, 127}});
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+		}
+		for (idx_t attempt = 0; attempt < 20000; attempt++) {
+			const auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, required, {{SearchStageId(7), nullopt, slice}});
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			REQUIRE(result.best->key.statistics == stats.GetVersion());
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		CAPTURE(budget.GetConsumedWork());
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(engine.GetOptimizationContext(result.best->context).state == OptimizationContextState::OPTIMIZED);
+		if (slice < total) {
+			REQUIRE(budget.GetConsumedWork() > slice);
+		}
+		auto actual = MemoJoinShapes(memo, root, positions);
+		CAPTURE(expected.size(), actual.size());
+		REQUIRE(actual == expected);
+		Prices prices;
+		const auto version = stats.GetVersion();
+		set<pair<idx_t, idx_t>> hash, nested;
+		using Tree = pair<idx_t, string>;
+		std::function<Tree(const CostContext &)> tree = [&](const CostContext &plan) -> Tree {
+			REQUIRE(plan.IsExecutable());
+			REQUIRE(plan.key.stage == SearchStageId(7));
+			REQUIRE(plan.key.statistics == version);
+			auto implementation = provider.GetParameters(plan).implementation;
+			if (implementation == NativePhysicalImplementation::TABLE_SCAN) {
+				const auto &get = memo.GetOperatorSnapshot(plan.expression).GetOperator().Cast<LogicalGet>();
+				const auto position = positions.at(get.table_index);
+				return {idx_t(1) << position, "t" + to_string(position)};
+			}
+			REQUIRE(plan.children.size() == 2);
+			auto left = tree(*plan.children[0]);
+			auto right = tree(*plan.children[1]);
+			REQUIRE((left.first & right.first) == 0);
+			const bool is_hash = implementation == NativePhysicalImplementation::HASH_JOIN;
+			REQUIRE((is_hash || implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN));
+			(is_hash ? hash : nested).emplace(left.first, right.first);
+			return {left.first | right.first, string(is_hash ? "H(" : "N(") + left.second + "," + right.second + ")"};
+		};
+		auto price = [&](const CostContext &plan) {
+			vector<CostEstimate> children;
+			for (auto &child : plan.children) {
+				children.push_back(child->cost);
+			}
+			const auto recalculated = NativeCostModel().Estimate(plan.input, plan.key.environment.resources, children);
+			const auto &cost = plan.cost;
+			REQUIRE(recalculated.feasible);
+			CHECK(recalculated.total == cost.total);
+			CHECK(recalculated.startup == cost.startup);
+			CHECK(recalculated.peak_memory_bytes == cost.peak_memory_bytes);
+			return make_pair(tree(plan).second, vector<double> {cost.total, cost.startup, cost.peak_memory_bytes,
+			                                                    cost.global_rows, cost.cpu_work, cost.child_cost});
+		};
+		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			const auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
+			if (context.key.stage != SearchStageId(7) || !(context.key.statistics == version) ||
+			    context.key.implementations != provider.GetVersion()) {
+				continue;
+			}
+			for (auto &record : context.cost_contexts) {
+				if (record->IsExecutable()) {
+					prices.records.push_back(price(*record));
+				}
+			}
+		}
+		REQUIRE(tree(*result.best).first == all);
+		prices.best = price(*result.best);
+		if (!prune) {
+			CHECK(hash == splits);
+			CHECK(nested == splits);
+		}
+		std::sort(prices.records.begin(), prices.records.end());
+		auto selection =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+		owner.properties.always_require_rebind = false;
+		auto &fixed = owner.physical_plan->Root();
+		con.Commit();
+		CheckFixedJoinRoot(con, *prepared, *rows, fixed);
+		return prices;
+	};
+	const auto serial = run(false, total);
+	const idx_t slice = count == 3 ? 127 : 1021;
+	const auto sliced = run(false, slice);
+	CHECK(sliced.best == serial.best);
+	CHECK(sliced.records == serial.records);
+	const auto pruned = run(true, total);
+	const auto pruned_sliced = run(true, slice);
+	CHECK(pruned.best == serial.best);
+	CHECK(pruned_sliced.best == serial.best);
+	CHECK(pruned_sliced.records == pruned.records);
+	const auto warm = run(false, total, true);
+	CHECK(warm.best == serial.best);
+	CHECK(warm.records == serial.records);
 }
 
 TEST_CASE("CBO Join generation resumes inside a split without refreshing the rule allowance",
@@ -879,31 +1109,7 @@ TEST_CASE("CBO bounded growing Joins execute the fixed priced native root repeat
 		CHECK(hash_joins == count - 1);
 	}
 	con.Commit();
-	auto tuples = [](QueryResult &result) {
-		map<vector<string>, idx_t> values;
-		for (idx_t row = 0; row < result.Collection().Count(); row++) {
-			vector<string> tuple;
-			for (idx_t col = 0; col < result.GetTypes().size(); col++) {
-				auto value = result.Collection().GetValue(col, row);
-				tuple.push_back(value.IsNull() ? "null" : "value:" + value.ToString());
-			}
-			values[std::move(tuple)]++;
-		}
-		return values;
-	};
-	auto expected_tuples = tuples(*expected);
-	auto &config = ClientConfig::GetConfig(*con.context);
-	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
-		REQUIRE(&data.physical_plan->Root() == physical_root.get());
-		return PhysicalResultCollector::GetResultCollector(context, data);
-	};
-	for (idx_t repeat = 0; repeat < 2; repeat++) {
-		auto result = prepared->Execute();
-		REQUIRE_NO_FAIL(*result);
-		CHECK(result->GetTypes() == expected->GetTypes());
-		CHECK(tuples(*result) == expected_tuples);
-	}
-	config.get_result_collector = nullptr;
+	CheckFixedJoinRoot(con, *prepared, *expected, *physical_root);
 }
 
 TEST_CASE("CBO frozen binding policy bounds actual Join alternative products",
@@ -917,8 +1123,8 @@ TEST_CASE("CBO frozen binding policy bounds actual Join alternative products",
 	con.BeginTransaction();
 	Planner planner(*con.context);
 	auto input = JoinRuleInput(planner, con, GrowingJoinSQL(3));
-	map<TableIndex, string> names;
-	CollectJoinNames(*input, names);
+	map<TableIndex, idx_t> positions;
+	CollectJoinPositions(*input, positions);
 	Optimizer optimizer(*planner.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(input));
@@ -957,7 +1163,7 @@ TEST_CASE("CBO frozen binding policy bounds actual Join alternative products",
 	if (!limit) {
 		CHECK(budget.GetConsumedWork() == consumed);
 	} else {
-		CHECK(MemoJoinShapes(memo, root, names) == ExhaustiveChainShapes(7, 3));
+		CHECK(MemoJoinShapes(memo, root, positions) == ExhaustiveChainShapes(7, 3));
 	}
 	CHECK_FALSE(budget.IsExhausted());
 	CHECK(budget.TryConsumeWork(SearchWork::CONTEXT));
