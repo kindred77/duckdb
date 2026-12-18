@@ -3359,8 +3359,7 @@ struct NativePhysicalCandidateProvider::State {
 				auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source,
 				                             const shared_ptr<const NativeStatisticsSnapshot> &output) {
 					work.Step();
-					auto view =
-					    NativeStatisticsView::Remap(source->CopyDerivationInput(budget), mapping, bindings, budget);
+					auto view = source->CopyDerivationInput(mapping, bindings, budget);
 					view.grouping_set_rows.clear();
 					auto relation =
 					    RelationStatisticsHelper::ExtractSampleStats(view.relation, bindings, options, physical_rate);

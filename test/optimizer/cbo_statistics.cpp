@@ -1646,7 +1646,26 @@ TEST_CASE("CBO statistics remapping preserves same-slot storage and permutes key
 		CHECK(slots.IsIdentity() == !swapped);
 		NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, input, source, budget, GroupPropertyVersion {1, 1}, {});
 		auto full = NativeStatisticsView::Remap(std::move(source), slots, aliases, budget);
+		const auto before = budget.GetMandatoryWorkCount();
 		auto relation = frozen.CopyRelationStatistics(slots, aliases, budget);
+		// One snapshot, two columns and three key positions.
+		CHECK(budget.GetMandatoryWorkCount() - before == 6);
+		const auto start = budget.GetMandatoryWorkCount();
+		auto mapped = frozen.CopyDerivationInput(slots, aliases, budget);
+		CHECK(budget.GetMandatoryWorkCount() - start == 6);
+		CHECK(mapped.relation.MatchesBindings(aliases));
+		CHECK(mapped.relation.unique_keys == full.relation.unique_keys);
+		auto explicit_slots = frozen.CopyDerivationInput(mapping, aliases, budget);
+		CHECK(explicit_slots.relation.unique_keys == mapped.relation.unique_keys);
+		CHECK(explicit_slots.columns[mapping[1]].type.EqualsIncludingCollation(nocase));
+		REQUIRE_THROWS_WITH(frozen.CopyDerivationInput(vector<idx_t> {0, 0}, aliases, budget),
+		                    Catch::Contains("invalid output layout"));
+		CHECK(mapped.relation.max_cardinality.GetIndex() == 40);
+		CHECK(mapped.rows.GetIndex() == 12);
+		CHECK(mapped.source == full.source);
+		CHECK(mapped.columns[mapping[1]].type.EqualsIncludingCollation(nocase));
+		REQUIRE(mapped.relation.columns[mapping[0]].base_stats);
+		NumericStats::SetMin(*mapped.relation.columns[mapping[0]].base_stats, Value::INTEGER(9));
 		CHECK(relation.MatchesBindings(aliases));
 		CHECK(relation.cardinality.HasSameRepresentation(full.relation.cardinality));
 		CHECK(relation.unique_keys == full.relation.unique_keys);

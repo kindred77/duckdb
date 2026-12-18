@@ -90,6 +90,10 @@ public:
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
 	//! Keep frozen native column metadata and detach the mutable relational roles.
 	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
+	NativeStatisticsView CopyDerivationInput(const MemoSlotMapping &mapping,
+	                                         const vector<ColumnBinding> &output_bindings, SearchBudget &budget) const;
+	NativeStatisticsView CopyDerivationInput(const vector<idx_t> &mapping, const vector<ColumnBinding> &output_bindings,
+	                                         SearchBudget &budget) const;
 	RelationStats CopyRelationStatistics(const MemoSlotMapping &mapping, const vector<ColumnBinding> &output_bindings,
 	                                     SearchBudget &budget) const;
 	const vector<NativeColumnStatistics> &GetColumns() const {

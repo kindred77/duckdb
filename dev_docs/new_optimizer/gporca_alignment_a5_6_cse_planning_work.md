@@ -974,3 +974,18 @@ A5 Task 8.2。原先每个输出都从头调用 RelationStats::FindColumn，1024
 另验证外层依赖保留、异组输入和过期快照拒绝。92 项专项和 683 项相邻回归通过，零跳过。
 [72 行规划记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/parent_input_remap.tsv)
 逐字节不变，工作量下降仅在上述定向用例中得到验证。
+
+## 选中输入直接按目标列复制
+
+选中子计划、CTE 消费者、SAMPLE 和只读取关系统计的定价路径共用列映射检查。按目标顺序写入
+绑定并隔离列表、基础统计和取值边界，保留只读原生列元数据。换序时使用逆映射转换唯一键坐标。
+已持有可移动视图的路径仍在同序时复用原数组。
+
+`[cbo_statistics_remapping]` 覆盖同序、交换、重复槽拒绝、排序规则及副本修改隔离。
+两列和三个唯一键位置的 Memo 映射消耗 6 个必需工作单位，包含一次快照读取。
+92 项专项和 683 项相邻回归通过，零跳过。
+
+[新记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/selected_input_remap.tsv)
+与[上一版](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/parent_input_remap.tsv)
+相比，72 行中只有单行过滤和宽投影的 8 行完整入口记录变化。两种剪枝设置下，关闭共享时
+必需工作量从 947 降到 945，开启时从 1296 降到 1290。其余字段一致，未测客户端耗时。
