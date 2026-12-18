@@ -1403,7 +1403,7 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT, v BIGINT); CREATE TABLE b(k BIGINT, v BIGINT)"));
 	con.BeginTransaction();
 	idx_t last_work = 0;
-	auto matches = [&](const string &left, const string &right) {
+	auto matches = [&](const string &left, const string &right, optional<bool> duplicate_day = nullopt) {
 		CAPTURE(left);
 		CAPTURE(right);
 		Parser parser(*con.context);
@@ -1413,6 +1413,20 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		auto copy = memo.CopyRepresentativePlan(root);
+		if (duplicate_day) {
+			for (idx_t i = 0; i < 2; i++) {
+				auto &expressions = copy->children[i]->expressions;
+				REQUIRE(expressions.size() == 3);
+				expressions[0] =
+				    make_uniq<BoundConstantExpression>(i ? Value::INTERVAL(0, 1, 0) : Value::INTERVAL(1, 0, 0));
+				expressions[1] = make_uniq<BoundConstantExpression>(i && !*duplicate_day ? Value::INTERVAL(1, 0, 0)
+				                                                                         : Value::INTERVAL(0, 1, 0));
+				REQUIRE(expressions[0]->Hash() == expressions[1]->Hash());
+				if (!i) {
+					REQUIRE_FALSE(expressions[0]->Equals(*expressions[1]));
+				}
+			}
+		}
 		const auto before = copy->ToString();
 		auto result = CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy);
 		CHECK(copy->ToString() == before);
@@ -1422,7 +1436,7 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 			SiblingOutputMatcher matcher(*con.context, copy);
 			idx_t work = 0;
 			optional<vector<idx_t>> resumed;
-			for (idx_t stage = 0; stage < 256 && !resumed; stage++) {
+			for (idx_t stage = 0; stage < 2048 && !resumed; stage++) {
 				idx_t spent = 0;
 				resumed = matcher.Resume([&]() {
 					if (spent == slice) {
@@ -1476,9 +1490,26 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 	}
 	CHECK(matches("SELECT " + keys + ",count(*) FROM a GROUP BY k", "SELECT count(*)," + keys + " FROM a GROUP BY k") ==
 	      permutation);
-	// Types and two slot passes, both projection lists, then the last slot and the remaining keys.
-	CHECK(last_work >= 3 * width + 2 * width + 2 * width - 1);
-	CHECK(last_work <= 10 * width);
+	// Types and two slot passes, both projection lists, then one match per output.
+	CHECK(last_work >= 6 * width);
+	CHECK(last_work <= 7 * width);
+	const idx_t distinct = 32;
+	string ascending = "SELECT ", descending = "SELECT ";
+	vector<idx_t> reversed;
+	for (idx_t i = 0; i < distinct; i++) {
+		ascending += to_string(i) + ",";
+		descending += to_string(distinct - 1 - i) + ",";
+		reversed.push_back(distinct - 1 - i);
+	}
+	reversed.push_back(distinct);
+	CHECK(matches(ascending + "k FROM a GROUP BY k", descending + "k FROM a GROUP BY k") == reversed);
+	CHECK(last_work <= 10 * (distinct + 1));
+	const string conjunction = "SELECT k>0 AND k<10 FROM a GROUP BY k";
+	CHECK(matches(conjunction, conjunction) == vector<idx_t> {0});
+	CHECK(matches(conjunction, "SELECT k<10 AND k>0 FROM a GROUP BY k").empty());
+	const string intervals = "SELECT INTERVAL '1 month',INTERVAL '1 day',k FROM a GROUP BY k";
+	CHECK(matches(intervals, intervals, false) == vector<idx_t> {1, 0, 2});
+	CHECK(matches(intervals, intervals, true).empty());
 	con.Rollback();
 }
 

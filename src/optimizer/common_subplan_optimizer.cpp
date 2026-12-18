@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 
 #include <algorithm>
@@ -1077,7 +1078,8 @@ private:
 		optional<TableIndex> output;
 		idx_t original_count = 0;
 		idx_t position = 0;
-		idx_t first_unused = 0;
+		hash_t hash = 0;
+		unordered_map<hash_t, idx_t> first_unused;
 		idx_t candidate = 0;
 		unordered_set<idx_t> used;
 		unique_ptr<Expression> expression;
@@ -1104,7 +1106,7 @@ private:
 		}
 		if (expandable) {
 			entry.output = GetExpressionOutputTableIndex(*op);
-			entry.original_count = canonical_expressions[to_canonical_table_index.at(*entry.output)].size();
+			entry.original_count = canonical_expressions[to_canonical_table_index.at(*entry.output)].expressions.size();
 		}
 	}
 
@@ -1438,7 +1440,8 @@ private:
 	bool RegisterExpressionBindings(unique_ptr<LogicalOperator> &op, const std::function<bool()> &checkpoint) {
 		auto &entry = *pending;
 		const auto output = *entry.output;
-		auto &expressions = canonical_expressions.at(to_canonical_table_index.at(output));
+		auto &canonical = canonical_expressions.at(to_canonical_table_index.at(output));
+		auto &expressions = canonical.expressions;
 		while (entry.position < op->expressions.size()) {
 			if (!entry.expression) {
 				if (!checkpoint()) {
@@ -1449,31 +1452,33 @@ private:
 				    op->expressions[entry.position]->Copy(), [&](const BoundColumnRefExpression &ref) {
 					    return ref.WithBinding(GetCanonicalBinding(ref.Binding()));
 				    });
-				entry.candidate = entry.first_unused;
+				entry.hash = entry.expression->Hash();
+				entry.candidate = entry.first_unused[entry.hash];
 			}
-			// Slots appended for this operator already belong to earlier output occurrences.
-			while (entry.candidate < entry.original_count) {
+			// Hash only narrows the search. Keep canonical slot order for repeated expressions.
+			auto &slots = canonical.slots[entry.hash];
+			optional_idx matched;
+			while (entry.candidate < slots.size() && slots[entry.candidate] < entry.original_count) {
 				if (!checkpoint()) {
 					return false;
 				}
 				context.FastInterruptCheck();
-				const auto index = entry.candidate;
-				const auto &other = *expressions[index];
-				if (!entry.used.count(index) &&
-				    entry.expression->GetReturnType().EqualsIncludingCollation(other.GetReturnType()) &&
-				    entry.expression->Equals(other)) {
+				const auto index = slots[entry.candidate];
+				if (!entry.used.count(index) && SharedExpressionEquality {}(*entry.expression, *expressions[index])) {
+					matched = index;
 					break;
 				}
 				entry.candidate++;
 			}
-			idx_t index = entry.candidate;
-			if (index == entry.original_count) {
-				index = expressions.size();
+			const auto index = matched.IsValid() ? matched.GetIndex() : expressions.size();
+			if (!matched.IsValid()) {
+				slots.push_back(index);
 				expressions.push_back(std::move(entry.expression));
 			} else {
 				entry.expression.reset();
-				if (index == entry.first_unused) {
-					entry.first_unused++;
+				auto &first = entry.first_unused.at(entry.hash);
+				if (entry.candidate == first) {
+					first++;
 				} else {
 					entry.used.insert(index);
 				}
@@ -1614,7 +1619,7 @@ private:
 			if (expressions == canonical_expressions.end()) {
 				continue;
 			}
-			auto source = make_uniq<SubplanBindings::ExpressionSource>(op, expressions->second,
+			auto source = make_uniq<SubplanBindings::ExpressionSource>(op, expressions->second.expressions,
 			                                                           GetAvailableBindings(*op.get().children[0]));
 			auto entry = result.expression_sources.emplace(table_index->second, std::move(source));
 			if (!entry.second) {
@@ -1777,7 +1782,11 @@ private:
 	//! Mapping from generated CTE bindings to canonical bindings
 	column_binding_map_t<ColumnBinding> generated_binding_map;
 	//! Output expressions in canonical input bindings, indexed by canonical output column.
-	unordered_map<TableIndex, vector<unique_ptr<Expression>>> canonical_expressions;
+	struct CanonicalExpressions {
+		vector<unique_ptr<Expression>> expressions;
+		unordered_map<hash_t, vector<idx_t>> slots;
+	};
+	unordered_map<TableIndex, CanonicalExpressions> canonical_expressions;
 };
 
 //===--------------------------------------------------------------------===//
