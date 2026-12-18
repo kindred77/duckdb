@@ -225,6 +225,9 @@ public:
 	optional<ExpressionOrigin> GetExpressionOrigin(GroupExpressionId expression) const;
 	const PhysicalExpressionDescriptor &GetPhysicalExpression(GroupExpressionId expression) const;
 	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
+	//! The frozen member that declared this group's original bindings, even after a merge.
+	//! Check liveness before using it as a rule input.
+	GroupExpressionId GetOriginalRepresentativeExpressionId(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;

@@ -1008,6 +1008,10 @@ TEST_CASE("CBO Memo equivalent ancestor merges preserve an existing finite repre
 	CHECK(memo.ResolveGroup(target) == target);
 	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
 	CHECK(memo.GetOutputBindings(target) == original_bindings);
+	CHECK(memo.GetRepresentativeExpressionId(wrapper) == finite);
+	CHECK(memo.GetOriginalRepresentativeExpressionId(wrapper) == circular);
+	CHECK_FALSE(memo.IsCurrentLogicalExpression(circular, memo.GetLogicalExpressionIdentity(circular)));
+	CHECK_THROWS(memo.GetOriginalRepresentativeExpressionId(GroupId()));
 	CHECK(memo.ContainsCircularDependencies(circular));
 	auto active = memo.GetLogicalGroupExpressions(target);
 	CHECK(std::find(active.begin(), active.end(), finite) != active.end());
@@ -1030,6 +1034,7 @@ TEST_CASE("CBO native candidate interning retains the earlier group and requeste
 	auto earlier = memo.InsertLogicalPlan(values(1, false));
 	auto finite = memo.GetRepresentativeExpressionId(earlier);
 	auto target = memo.InsertLogicalPlan(values(2, swapped));
+	auto declared = memo.GetRepresentativeExpressionId(target);
 	auto original_bindings = memo.GetOriginalOutputBindings(target);
 	auto candidate = [&]() {
 		auto captured = NativeOperatorSnapshot::CaptureOperator(values(1, false));
@@ -1048,6 +1053,8 @@ TEST_CASE("CBO native candidate interning retains the earlier group and requeste
 	CHECK(inserted->group == earlier);
 	CHECK(memo.ResolveGroup(target) == earlier);
 	CHECK(memo.GetRepresentativeExpressionId(target) == finite);
+	CHECK(memo.GetOriginalRepresentativeExpressionId(target) == declared);
+	CHECK(memo.IsCurrentLogicalExpression(declared, memo.GetLogicalExpressionIdentity(declared)));
 	CHECK(memo.GetOriginalOutputBindings(target) == original_bindings);
 	CHECK(memo.GetOutputSlotMapping(target) == (swapped ? vector<idx_t> {1, 0} : vector<idx_t> {0, 1}));
 	SearchBudget budget(*con.context, 100000);
@@ -1784,7 +1791,16 @@ static void RotateSharedBranch(Memo &memo, GroupId branch, optional_ptr<Binder> 
 	auto copy = snapshot.CopyOperatorWithoutChildren();
 	const auto width = snapshot.GetOutputBindings().size();
 	REQUIRE(width >= 2);
-	if (copy->type == LogicalOperatorType::LOGICAL_FILTER) {
+	vector<idx_t> slots;
+	if (copy->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		auto &aggregate = copy->Cast<LogicalAggregate>();
+		REQUIRE(aggregate.groups.size() == 1);
+		REQUIRE(aggregate.expressions.size() == 2);
+		aggregate.group_index = binder->GenerateTableIndex();
+		aggregate.aggregate_index = binder->GenerateTableIndex();
+		std::swap(aggregate.expressions[0], aggregate.expressions[1]);
+		slots = {0, 2, 1};
+	} else if (copy->type == LogicalOperatorType::LOGICAL_FILTER) {
 		auto &filter = copy->Cast<LogicalFilter>();
 		REQUIRE_FALSE(filter.HasProjectionMap());
 		for (idx_t i = 0; i < width; i++) {
@@ -1802,9 +1818,11 @@ static void RotateSharedBranch(Memo &memo, GroupId branch, optional_ptr<Binder> 
 		}
 		std::rotate(columns.begin(), columns.begin() + 1, columns.end());
 	}
-	vector<idx_t> slots {width - 1};
-	for (idx_t i = 1; i < width; i++) {
-		slots.push_back(i - 1);
+	if (slots.empty()) {
+		slots.push_back(width - 1);
+		for (idx_t i = 1; i < width; i++) {
+			slots.push_back(i - 1);
+		}
 	}
 	copy->children.push_back(
 	    make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[0], snapshot.GetChildOutputBindings()[0]));
@@ -1870,11 +1888,14 @@ TEST_CASE("CBO shared projections validate the original UNION input collation af
 	con.Rollback();
 }
 
-enum class SharedInput { TABLE, PROJECTION, FILTER, FILTER_MAP };
+enum class SharedInput { TABLE, PROJECTION, FILTER, FILTER_MAP, AGGREGATE };
 
 static idx_t SharedInputLevels(SharedInput input) {
 	// The output projection and aggregate precede the input layer.
 	const idx_t first = idx_t(1) << 2;
+	if (input == SharedInput::AGGREGATE) {
+		return (first >> 1) | first;
+	}
 	if (input == SharedInput::FILTER_MAP) {
 		return first | (first << 1);
 	}
@@ -1883,6 +1904,9 @@ static idx_t SharedInputLevels(SharedInput input) {
 
 static string SharedInputBranch(SharedInput input, bool reversed) {
 	string sql = reversed ? "SELECT count(v), k, k" : "SELECT k, count(v), k";
+	if (input == SharedInput::AGGREGATE) {
+		sql += ", count(unused)";
+	}
 	sql += " FROM (SELECT k, 1::BIGINT AS v, NULL::BIGINT AS unused FROM a) t";
 	if (input == SharedInput::FILTER || input == SharedInput::FILTER_MAP) {
 		sql += " WHERE v=1";
@@ -1925,9 +1949,10 @@ TEST_CASE("CBO checks predicates and aggregate arguments through merged filter o
 
 TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
 	const auto width = GENERATE(2, 3);
-	const auto input =
-	    width == 2 ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER, SharedInput::FILTER_MAP)
-	               : SharedInput::TABLE;
+	const auto input = width == 2 ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER,
+	                                         SharedInput::FILTER_MAP, SharedInput::AGGREGATE)
+	                              : SharedInput::TABLE;
+	const idx_t extra = input == SharedInput::AGGREGATE ? 1 : 0;
 	const auto alias = input != SharedInput::TABLE ? (SharedInputLevels(input) | 1)
 	                   : width == 3                ? GENERATE(0, 1, 2, 4, 7)
 	                                               : GENERATE(0, 1);
@@ -2007,9 +2032,9 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 			CHECK(duplicate.GetConsumedWork(SearchWork::GENERATE) == 2 + i);
 			auto plan = memo.CopyRepresentativePlan(search.GetCandidateRecords()[i].insertion.expression);
 			auto &cte = plan->Cast<LogicalMaterializedCTE>();
-			CHECK(cte.column_count == (i ? 2 : width + 1));
+			CHECK(cte.column_count == ((i ? 2 : width + 1) + extra));
 			for (auto &consumer : cte.children[1]->children) {
-				CHECK(consumer->types.size() == width + 1);
+				CHECK(consumer->types.size() == width + 1 + extra);
 			}
 		}
 	}
@@ -2023,9 +2048,10 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	                                       {100, 4, 3}};
 	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
-	const auto input =
-	    reordered ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER, SharedInput::FILTER_MAP)
-	              : SharedInput::TABLE;
+	const auto input = reordered ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER,
+	                                        SharedInput::FILTER_MAP, SharedInput::AGGREGATE)
+	                             : SharedInput::TABLE;
+	const idx_t extra = input == SharedInput::AGGREGATE ? 1 : 0;
 	const auto aliases = (reordered || key_columns == 3) ? GENERATE(0, 1, 2, 3) : 0;
 	const bool keep_table = key_columns == 3 && aliases ? GENERATE(false, true) : false;
 	CAPTURE(aliases, keep_table, input);
@@ -2093,15 +2119,15 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 		auto aggregate = rules.GetCandidateRecords().back().insertion.expression;
 		auto shared_plan = memo.CopyRepresentativePlan(aggregate);
 		auto &cte = shared_plan->Cast<LogicalMaterializedCTE>();
-		REQUIRE(cte.column_count == (compact ? 2 : key_columns + 1));
+		REQUIRE(cte.column_count == ((compact ? 2 : key_columns + 1) + extra));
 		CHECK(cte.children[0]->types.size() == cte.column_count);
 		if (compact) {
 			CHECK(cte.children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 			for (auto &consumer : cte.children[1]->children) {
 				REQUIRE(consumer->type == LogicalOperatorType::LOGICAL_PROJECTION);
-				CHECK(consumer->types.size() == key_columns + 1);
+				CHECK(consumer->types.size() == key_columns + 1 + extra);
 				REQUIRE(consumer->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF);
-				CHECK(consumer->children[0]->types.size() == 2);
+				CHECK(consumer->children[0]->types.size() == 2 + extra);
 			}
 		}
 		apply(source);
@@ -2165,11 +2191,14 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 				REQUIRE(cte.working_table);
 				CHECK(cte.working_table->Count() == groups);
 			}
-			REQUIRE(result->GetTypes().size() == key_columns + 1);
+			REQUIRE(result->GetTypes().size() == key_columns + 1 + extra);
 			auto values = result->Collection().GetRows();
 			vector<idx_t> counts(groups, 0);
 			vector<idx_t> reversed(groups, 0);
 			for (idx_t row = 0; row < groups * 2; row++) {
+				if (extra) {
+					CHECK(values.GetValue(3, row) == Value::BIGINT(0));
+				}
 				const bool swapped = reordered && values.GetValue(0, row) == Value::BIGINT(rows / groups);
 				auto key = values.GetValue(swapped ? 1 : 0, row);
 				(swapped ? reversed : counts).at(key.GetValue<int64_t>())++;

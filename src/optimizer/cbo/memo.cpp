@@ -279,7 +279,13 @@ optional<MemoSlotMapping> Memo::TryGetSlotMapping(GroupId from, GroupId to, Slot
 }
 
 GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {
-	group = ResolveGroup(group);
+	return GetOriginalRepresentativeExpressionId(ResolveGroup(group));
+}
+
+GroupExpressionId Memo::GetOriginalRepresentativeExpressionId(GroupId group) const {
+	if (!group.IsValid() || group.index >= groups.size()) {
+		throw InternalException("Group ID does not belong to this Memo");
+	}
 	auto id = groups[group.index]->representative;
 	if (!id.IsValid() || id.index >= expressions.size() || expressions[id.index]->group != group) {
 		throw InternalException("Memo group has no representative");
