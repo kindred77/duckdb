@@ -916,7 +916,8 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 }
 
 static void CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order,
-                                    idx_t producer_width = 0) {
+                                    idx_t producer_width = 0,
+                                    const std::function<void(const CostInput &)> &check_aggregate = {}) {
 	struct Result {
 		double total;
 		double peak;
@@ -948,6 +949,14 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
 		}
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		if (check_aggregate) {
+			auto selected = result.best;
+			while (!selected->input.aggregate_state_work) {
+				REQUIRE(selected->children.size() == 1);
+				selected = selected->children[0];
+			}
+			check_aggregate(selected->input);
+		}
 		if (!order.keys.empty()) {
 			REQUIRE(result.best->enforcer);
 			REQUIRE(result.best->properties.order == order);
@@ -1026,6 +1035,40 @@ TEST_CASE("CBO hash state costing resumes across distinct replays and grouping s
 	                              "SELECT s,sum(i),max(i) FROM hash_inputs GROUP BY GROUPING SETS ((s),())",
 	                              "SELECT k,s,sum(i) FROM hash_inputs GROUP BY k,s"};
 	CheckSelectedCostResume(con, queries[shape], prune, {});
+	con.Rollback();
+}
+
+TEST_CASE("CBO hash costing resumes nested widths and overlapping source ranges",
+          "[cbo][cbo_native_physical][cbo_nested_hash_resume]") {
+	const auto prune = GENERATE(false, true);
+	const auto parallel = GENERATE(false, true);
+	CAPTURE(prune, parallel);
+	DuckDB db(nullptr);
+	Connection con(db);
+	if (parallel) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=2; SET perfect_ht_threshold=0; CREATE TABLE ranges AS SELECT "
+		                          "(i%101)::INTEGER k,i FROM range(368640) t(i)"));
+	} else {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE nested_keys AS SELECT "
+		                          "{'a':i,'b':[i,i+1]::BIGINT[2],'c':{'v':i::VARCHAR}} k FROM range(128) t(i)"));
+	}
+	con.BeginTransaction();
+	const string sql =
+	    parallel ? "SELECT k,sum(i) FROM ranges GROUP BY k" : "SELECT count(DISTINCT k) FROM nested_keys";
+	CheckSelectedCostResume(con, sql, prune, {}, 0, [&](const CostInput &input) {
+		if (parallel) {
+			REQUIRE(input.operation == CostOperation::HASH_AGGREGATE);
+			const auto groups = input.output.local_rows;
+			REQUIRE(groups > 0);
+			CHECK(input.aggregate_state_work->combine_states == groups);
+			CHECK(input.aggregate_state_work->merge_key_work == 2 * groups);
+		} else {
+			REQUIRE(input.distinct_inputs.size() == 1);
+			const auto &replay = input.distinct_inputs.front();
+			CHECK(replay.width_bytes == 3 * sizeof(int64_t) + sizeof(string_t));
+			CHECK(replay.has_variable_width);
+		}
+	});
 	con.Rollback();
 }
 

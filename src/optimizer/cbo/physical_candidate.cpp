@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cbo/native_type_width.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/function/aggregate/update_cost.hpp"
@@ -1044,8 +1046,27 @@ struct NativePhysicalCandidateProvider::State {
 		return MinValue(native_threads, bind.table.Cast<DuckTableEntry>().GetStorage().MaxThreads(context));
 	}
 
+	struct SinkCopyProgress {
+		Memo::SlotMappingProgress mapping;
+		optional_idx position;
+		optional_idx count;
+		idx_t paid = 0;
+		optional<vector<PartitionColumnStatistics>> ranges;
+		idx_t range = 0;
+		idx_t nonempty = 0;
+		idx_t workers = 0;
+		double rows = 0;
+		map<hugeint_t, int32_t> endpoints;
+		optional<map<hugeint_t, int32_t>::const_iterator> point;
+		hugeint_t previous;
+		int32_t active = 0;
+		double covered = 0;
+		double copies = 0;
+	};
+
 	optional<double> EstimateSinkStateCopies(GroupExpressionId expression, const Expression &key,
-	                                         const CostContext &input, NativeCandidateWork &work) {
+	                                         const CostContext &input, NativeCandidateWork &work,
+	                                         SinkCopyProgress &cursor) {
 		const auto &source = input.properties.partition_source;
 		const auto &type = key.GetReturnType();
 		if (!source.source.IsValid() || key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
@@ -1053,40 +1074,61 @@ struct NativePhysicalCandidateProvider::State {
 		    type.InternalType() == PhysicalType::UINT128 || input.input.output.has_unknown_rows) {
 			return {};
 		}
-		const auto &ref = key.Cast<BoundColumnRefExpression>();
-		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
-		auto binding = std::find(bindings.begin(), bindings.end(), ref.Binding());
-		if (ref.Depth() || binding == bindings.end()) {
-			return {};
+		if (!cursor.position.IsValid()) {
+			const auto &ref = key.Cast<BoundColumnRefExpression>();
+			const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+			auto binding = std::find(bindings.begin(), bindings.end(), ref.Binding());
+			if (ref.Depth() || binding == bindings.end()) {
+				return {};
+			}
+			const auto child = memo.GetChildGroups(expression)[0];
+			const auto slot =
+			    Slots(child, input.key.group, work, cursor.mapping).GetTarget(idx_t(binding - bindings.begin()));
+			cursor.position = source.columns[slot];
+			if (!cursor.position.IsValid()) {
+				return {};
+			}
 		}
-		const auto child = memo.GetChildGroups(expression)[0];
-		const auto slot = Slots(child, input.key.group, work).GetTarget(idx_t(binding - bindings.begin()));
-		const auto position = source.columns[slot];
-		if (!position.IsValid()) {
-			return {};
-		}
+		const auto position = cursor.position;
 		auto &get =
 		    memo.GetOperatorSnapshot(GroupExpressionId(source.source.GetIndex())).GetOperator().Cast<LogicalGet>();
-		const auto workers = NativeRowGroupWorkers(get);
-		if (workers < 2) {
-			return {};
+		if (!cursor.workers) {
+			cursor.workers = NativeRowGroupWorkers(get);
+			if (cursor.workers < 2) {
+				return {};
+			}
 		}
 		const auto column =
 		    get.projection_ids.empty() ? ProjectionIndex(position.GetIndex()) : get.projection_ids[position.GetIndex()];
 		static constexpr idx_t MAX_ROW_GROUPS = 64;
-		auto ranges =
-		    CaptureSourcePartitionColumnStatistics(context, get, column, MAX_ROW_GROUPS, [&]() { work.Step(); });
-		if (!ranges) {
-			return {};
+		if (!cursor.ranges) {
+			if (!cursor.count.IsValid()) {
+				const auto &bind = get.bind_data->Cast<TableScanBindData>();
+				auto &storage = bind.table.Cast<DuckTableEntry>().GetStorage();
+				const auto count = storage.GetRowGroupCountWithoutLoading(context);
+				if (count < 2 || count > MAX_ROW_GROUPS) {
+					return {};
+				}
+				cursor.count = count;
+			}
+			// Prepay enumeration and column capture. No row group lease may cross a stage boundary.
+			const auto count = cursor.count.GetIndex();
+			while (cursor.paid < 2 * count) {
+				work.Step();
+				cursor.paid++;
+			}
+			cursor.ranges = CaptureSourcePartitionColumnStatistics(context, get, column, count,
+			                                                       [&]() { work.budget.CheckInterrupt(); });
+			work.budget.CheckInterrupt();
+			GetVersion();
+			if (!cursor.ranges || cursor.ranges->size() != count) {
+				return {};
+			}
 		}
-		struct Endpoint {
-			hugeint_t key;
-			int32_t delta;
-		};
-		vector<Endpoint> endpoints;
-		double rows = 0;
-		for (auto &range : *ranges) {
+		auto &endpoints = cursor.endpoints;
+		for (; cursor.range < cursor.ranges->size(); cursor.range++) {
 			work.Step();
+			const auto &range = (*cursor.ranges)[cursor.range];
 			if (!range.count) {
 				continue;
 			}
@@ -1097,33 +1139,30 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			const auto lower = NumericStats::Min(*stats).GetValue<hugeint_t>();
 			const auto upper = NumericStats::Max(*stats).GetValue<hugeint_t>();
-			endpoints.push_back({lower, 1});
-			endpoints.push_back({upper + 1, -1});
-			rows += double(range.count);
+			endpoints[lower]++;
+			endpoints[upper + 1]--;
+			cursor.nonempty++;
+			cursor.rows += double(range.count);
 		}
-		if (endpoints.size() <= 2 || rows != input.input.output.local_rows) {
+		if (cursor.nonempty < 2 || cursor.rows != input.input.output.local_rows) {
 			return {};
 		}
-		std::sort(endpoints.begin(), endpoints.end(), [&](const Endpoint &left, const Endpoint &right) {
-			work.Step();
-			return left.key < right.key;
-		});
 		// Weight each key interval by the number of workers that could see it.
-		double covered = 0;
-		double copies = 0;
-		int32_t active = 0;
-		auto previous = endpoints.front().key;
-		for (const auto &point : endpoints) {
-			work.Step();
-			if (active > 0) {
-				const auto width = Hugeint::Cast<double>(point.key - previous);
-				covered += width;
-				copies += width * double(MinValue(idx_t(active), workers));
-			}
-			previous = point.key;
-			active += point.delta;
+		if (!cursor.point) {
+			cursor.point = endpoints.cbegin();
+			cursor.previous = endpoints.begin()->first;
 		}
-		return covered > 0 ? optional<double>(copies / covered) : nullopt;
+		for (auto &it = *cursor.point; it != endpoints.cend(); ++it) {
+			work.Step();
+			if (cursor.active > 0) {
+				const auto width = Hugeint::Cast<double>(it->first - cursor.previous);
+				cursor.covered += width;
+				cursor.copies += width * double(MinValue(idx_t(cursor.active), cursor.workers));
+			}
+			cursor.previous = it->first;
+			cursor.active += it->second;
+		}
+		return cursor.covered > 0 ? optional<double>(cursor.copies / cursor.covered) : nullopt;
 	}
 
 	struct DistinctReplayProgress {
@@ -1132,6 +1171,7 @@ struct NativePhysicalCandidateProvider::State {
 		double qualifying_rows = 0;
 		bool estimated = false;
 		idx_t width = 0;
+		NativeTypeWidthWalk walk;
 	};
 
 	struct HashGroupingProgress {
@@ -1166,6 +1206,8 @@ struct NativePhysicalCandidateProvider::State {
 		bool awaiting_first_output = false;
 		idx_t set_index = 0;
 		optional<HashGroupingProgress> grouping;
+		optional<AggregateStateMemoryInfo> state;
+		unique_ptr<SinkCopyProgress> sink;
 
 		void PrepareBindings(LogicalAggregate &aggregate, NativeCandidateWork &work) {
 			for (; binding < aggregate.expressions.size(); binding++) {
@@ -1248,7 +1290,6 @@ struct NativePhysicalCandidateProvider::State {
 		const auto has_distinct = cursor.has_distinct;
 		auto describe = [&](const TupleDataLayout &layout, double groups, bool distinct, bool emits_on_empty,
 		                    bool first_output) {
-			work.Step();
 			if (first_output) {
 				cost.aggregate_state_work->startup_merge_work = 0;
 			}
@@ -1256,8 +1297,12 @@ struct NativePhysicalCandidateProvider::State {
 			if (width > block_size) {
 				throw InternalException("Native aggregate row exceeds its reservation block");
 			}
-			auto state = AggregateStateSpilling::DescribeStateMemory(layout);
-			work.budget.CheckInterrupt();
+			if (!cursor.state) {
+				work.Step();
+				cursor.state.emplace(AggregateStateSpilling::DescribeStateMemory(layout));
+				work.budget.CheckInterrupt();
+			}
+			const auto &state = *cursor.state;
 			const auto empty_state = emits_on_empty ? double(width) : 0;
 			auto record_layout = [&]() {
 				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(width));
@@ -1301,10 +1346,16 @@ struct NativePhysicalCandidateProvider::State {
 			optional<double> sink_copies;
 			// Export at the end of a worker's sink moves the partial rows it has already formed.
 			// Under pressure the sink can abandon its table repeatedly, adding copies within a worker.
-			if (!ungrouped && !has_distinct && !external_rows && selected_input && aggregate.groups.size() == 1 &&
+			if (!ungrouped && !has_distinct && !external_rows && selected_input &&
+			    selected_input->properties.partition_source.source.IsValid() && aggregate.groups.size() == 1 &&
 			    !emits_on_empty && (aggregate.grouping_sets.empty() || aggregate.grouping_sets.size() == 1) &&
 			    groups + STANDARD_VECTOR_SIZE < double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))) {
-				sink_copies = EstimateSinkStateCopies(expression, *aggregate.groups[0], *selected_input, work);
+				if (!cursor.sink) {
+					cursor.sink = make_uniq<SinkCopyProgress>();
+				}
+				sink_copies =
+				    EstimateSinkStateCopies(expression, *aggregate.groups[0], *selected_input, work, *cursor.sink);
+				cursor.sink.reset();
 			}
 			record_layout();
 			if (!ungrouped && !has_distinct && (force_export || external_rows || sink_copies)) {
@@ -1382,6 +1433,7 @@ struct NativePhysicalCandidateProvider::State {
 					    grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
 					const auto first_output = cursor.awaiting_first_output && (set.empty() || groups > 0);
 					describe(*group.layout, set.empty() ? 1 : groups, false, set.empty(), first_output);
+					cursor.state.reset();
 					cursor.awaiting_first_output = cursor.awaiting_first_output && !first_output;
 					if (!skip_regular_sink) {
 						add_group_key_work(set, cost.inputs[0].local_rows);
@@ -1446,8 +1498,7 @@ struct NativePhysicalCandidateProvider::State {
 					for (; item.width < types.size(); item.width++) {
 						replay.width_bytes = NativeCandidateAdd(
 						    replay.width_bytes,
-						    NativeStatisticsView::EstimateTypeWidth(types[item.width], replay.has_variable_width,
-						                                            [&]() { work.Step(); }));
+						    item.walk.Run(types[item.width], replay.has_variable_width, [&]() { work.Step(); }));
 					}
 					cost.distinct_inputs.push_back(replay);
 					group.replay.reset();
@@ -1488,6 +1539,7 @@ struct NativePhysicalCandidateProvider::State {
 					auto &table = data.radix_tables[group.table];
 					if (table) {
 						describe(table->GetLayout(), cost.inputs[0].local_rows, true, false, false);
+						cursor.state.reset();
 					}
 					group.table_started = false;
 				}

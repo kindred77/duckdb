@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -63,24 +64,50 @@ struct NativeStatisticsProvider::CachedStatistics {
 
 double NativeStatisticsView::EstimateTypeWidth(const LogicalType &type, bool &variable,
                                                const std::function<void()> &checkpoint, idx_t depth) {
-	checkpoint();
-	if (depth >= 1000) {
-		throw InvalidInputException("CBO statistics exceeded type depth limit");
-	}
-	if (type.id() == LogicalTypeId::STRUCT) {
-		double result = 0;
-		for (auto &child : StructType::GetChildTypes(type)) {
-			result = MinValue(std::numeric_limits<double>::max(),
-			                  result + EstimateTypeWidth(child.second, variable, checkpoint, depth + 1));
+	return NativeTypeWidthWalk().Run(type, variable, checkpoint, depth);
+}
+
+double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const std::function<void()> &checkpoint,
+                                idx_t depth) {
+	for (;;) {
+		const auto &type = parents.empty() ? root : parents.back().type.get();
+		const auto index = parents.empty() ? 0 : parents.back().child;
+		const auto &next = parents.empty()                     ? root
+		                   : type.id() == LogicalTypeId::ARRAY ? ArrayType::GetChildType(type)
+		                                                       : StructType::GetChildType(type, index);
+		checkpoint();
+		if (depth >= 1000 || parents.size() >= 1000 - depth) {
+			throw InvalidInputException("CBO statistics exceeded type depth limit");
 		}
-		return MaxValue(1.0, result);
+		const bool object = next.id() == LogicalTypeId::STRUCT;
+		if (next.id() == LogicalTypeId::ARRAY || (object && !StructType::GetChildTypes(next).empty())) {
+			parents.push_back({next, 0, 0});
+			continue;
+		}
+		double width = 1;
+		if (!object) {
+			variable = variable || !TypeIsConstantSize(next.InternalType());
+			width = MaxValue<idx_t>(1, GetTypeIdSize(next.InternalType()));
+		}
+		for (;;) {
+			if (parents.empty()) {
+				return width;
+			}
+			auto &frame = parents.back();
+			const auto &parent = frame.type.get();
+			if (parent.id() == LogicalTypeId::ARRAY) {
+				width = MaxValue(
+				    1.0, MinValue(std::numeric_limits<double>::max(), width * double(ArrayType::GetSize(parent))));
+			} else {
+				frame.width = MinValue(std::numeric_limits<double>::max(), frame.width + width);
+				if (++frame.child < StructType::GetChildTypes(parent).size()) {
+					break;
+				}
+				width = frame.width;
+			}
+			parents.pop_back();
+		}
 	}
-	if (type.id() == LogicalTypeId::ARRAY) {
-		auto child = EstimateTypeWidth(ArrayType::GetChildType(type), variable, checkpoint, depth + 1);
-		return MaxValue(1.0, MinValue(std::numeric_limits<double>::max(), child * double(ArrayType::GetSize(type))));
-	}
-	variable = variable || !TypeIsConstantSize(type.InternalType());
-	return MaxValue<idx_t>(1, GetTypeIdSize(type.InternalType()));
 }
 
 bool StatisticsVersion::operator==(const StatisticsVersion &other) const {
