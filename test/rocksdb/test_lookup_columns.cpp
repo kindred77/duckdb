@@ -3,6 +3,8 @@
 #include "storage_test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/rocksdb/base_file.hpp"
+#include "duckdb/rocksdb/rocks_catalog.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "rocksdb/perf_context.h"
 #include "rocksdb/perf_level.h"
@@ -16,6 +18,73 @@
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Client prepared writes respect queue deadlines and bind after same-name table replacement",
+          "[rocks_write_fifo_client]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection control(db);
+	auto query = [](Connection &connection, const string &sql) {
+		auto response = connection.Query(sql);
+		response->Complete();
+		INFO(sql);
+		REQUIRE_FALSE(response->HasError());
+		return response;
+	};
+	query(control, "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	query(control, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-client")) + " AS rocks (TYPE rocksdb)");
+	query(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	control.BeginTransaction();
+	auto &queue = Catalog::GetCatalog(*control.context, "rocks").Cast<RocksCatalog>().WriteQueue();
+	control.Commit();
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto hold = [&] {
+		return make_uniq<RocksWriteQueue::Ticket>(queue, manager, "main", "t");
+	};
+	auto head = hold();
+	auto writer = make_uniq<Connection>(db);
+	query(*writer, "SET max_execution_time=200");
+	auto prepared = writer->Prepare("INSERT INTO rocks.main.t(id) VALUES (?)");
+	REQUIRE_FALSE(prepared->HasError());
+	auto check_deadline = [&](int64_t key) {
+		auto pending = std::async(std::launch::async, [&] { return prepared->Execute(key); });
+		const auto status = pending.wait_for(std::chrono::seconds(3));
+		if (status != std::future_status::ready) {
+			head.reset();
+		}
+		REQUIRE(status == std::future_status::ready);
+		auto result = pending.get();
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError().find("Query exceeded maximum execution time") != string::npos);
+	};
+	check_deadline(1);
+	head.reset();
+	REQUIRE_FALSE(prepared->Execute(int64_t(2))->HasError());
+	head = hold();
+	check_deadline(3);
+	REQUIRE(query(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+	query(*writer, "SET max_execution_time=5000");
+	auto pending = std::async(std::launch::async, [&] { return prepared->Execute(int64_t(4)); });
+	const auto blocked = pending.wait_for(std::chrono::milliseconds(150));
+	query(control, "DROP TABLE rocks.main.t");
+	query(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT)");
+	head.reset();
+	REQUIRE(blocked == std::future_status::timeout);
+	auto result = pending.get();
+	REQUIRE_FALSE(result->HasError());
+	result.reset();
+	REQUIRE(query(control, "SELECT id FROM rocks.main.t WHERE v IS NULL")
+	            ->Collection()
+	            .GetValue(0, 0)
+	            .GetValue<int64_t>() == 4);
+	writer.reset();
+	auto closed = prepared->Execute(int64_t(5));
+	REQUIRE(closed->HasError());
+	REQUIRE(closed->GetError().find("connection was closed") != string::npos);
+	query(control, "INSERT INTO rocks.main.t(id) VALUES (6)");
+	REQUIRE(query(control, "SELECT sum(id) FROM rocks.main.t")->Collection().GetValue(0, 0).GetValue<int64_t>() == 10);
+}
 
 TEST_CASE("Short write tickets preserve table order across cancellation and release", "[rocks_write_fifo]") {
 	DuckDB db(nullptr);

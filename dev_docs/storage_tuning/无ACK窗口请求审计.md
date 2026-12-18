@@ -1,5 +1,17 @@
 # 无 ACK 窗口请求审计
 
+## 客户端预编译写入与队列超时
+
+2026-12-18，5abebcf492f，Windows Release。ClientContext::PrepareInternal 通过生成的内部名称准备语句。PreparedStatement::CreateStatement 对正常具名句柄逐次产生 ExecuteStatement，pre_bind 在 BindExecute 的重绑判定之前按未绑定语句准入。RocksStatementState 对已准入写入请求重绑。复用客户端句柄并不证明物理计划未重绑。
+
+**定向回归**。F:/db_test_data/storage_tuning_20261213。client119 首次把测试放入 test_catalog_scan.cpp，MSVC C1128 超出对象节数上限。将新增用例移至 test_lookup_columns.cpp 既有队列测试旁，编译选项未变。runs/client120 的 rocks_write_fifo_client、rocks_write_fifo、rocks_write_fifo_sql、rocks_commit_conflict_reason 共 5 项通过，零跳过，冻结检查通过。
+
+- 持有同表队首，Connection::Prepare 成功。首次 Execute(1) 及成功执行一次之后的 Execute(3) 均收到 200 ms 查询期限错误，无外部中断。释放队首后的 Execute(2) 成功，表内主键和为 2。
+- 同一预编译句柄指定目标列 id。在队首未释放且异步 Execute(4) 仍未返回时，控制连接删除原表并在同名位置增加可空列 v 重建。释放队首后执行成功，新表中 id 为 4 且 v 为空。用 150 ms 未完成检查观察阻塞，未插入内部排队探针。
+- 已完成请求和结果释放后关闭客户端连接。旧句柄 Execute(5) 返回连接已关闭，控制连接成功写入 6，最终主键和为 10。
+
+本次未改变产品路径。仍未覆盖等待期间跨 schema 目标改变、正在执行时并发销毁连接及共享事务。已有句柄持有的连接为弱引用，执行时会取得强引用，不能将关闭空闲连接的结果外推为主动取消在途请求。
+
 ## 跨库搜索路径的写入目标
 
 2026-12-18，d0733ad1340，Windows Release。F:/db_test_data/storage_tuning_20261213/runs/path116red 持有 rocks.main.t 队首，搜索路径 other.main,rocks.main，两个 RocksDB 库中只有后者有 t。未限定 INSERT INTO t VALUES (22) 绕过队首。原入口只在默认库内选择 schema。
