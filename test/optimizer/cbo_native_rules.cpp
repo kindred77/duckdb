@@ -2071,7 +2071,8 @@ struct LegacyWindowSharingProbe : WindowFunctionInfo {
 TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots",
           "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
-	CAPTURE(profile);
+	const idx_t layers = GENERATE(1, 2);
+	CAPTURE(profile, layers);
 	const bool streaming = profile == 1;
 	const bool hoisted = profile == 2;
 	const bool range_frame = profile == 3;
@@ -2109,15 +2110,22 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 		CreateWindowFunctionInfo info(std::move(function));
 		con.context->RegisterFunction(info);
 	}
-	const string filter = range_frame || hashed ? "" : " FILTER (WHERE window_cost_lower(s) <> 'never')";
-	const auto frame = string(" OVER (") + (hashed ? "PARTITION BY window_cost_lower(p) " : "") +
+	auto convert_column = [&](string column) {
+		for (idx_t i = 0; i < layers; i++) {
+			column = "window_cost_lower(" + column + ")";
+		}
+		return column;
+	};
+	const auto key = convert_column("s");
+	const string filter = range_frame || hashed ? "" : " FILTER (WHERE " + key + " <> 'never')";
+	const auto frame = string(" OVER (") + (hashed ? "PARTITION BY " + convert_column("p") + " " : "") +
 	                   (streaming                               ? ""
-	                    : range_frame                           ? "ORDER BY right(window_cost_lower(s),4)::BIGINT "
+	                    : range_frame                           ? "ORDER BY right(" + key + ",4)::BIGINT "
 	                    : value_arguments || evaluate_arguments ? "ORDER BY i "
-	                                                            : "ORDER BY window_cost_lower(s) ") +
+	                                                            : "ORDER BY " + key + " ") +
 	                   (range_frame ? "RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"
 	                                : "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
-	const string argument = "length(window_cost_lower(s))";
+	const string argument = "length(" + key + ")";
 	string outputs;
 	if (legacy) {
 		outputs = "window_cost_legacy_first(" + argument + ")" + frame + ",max(i)" + frame;
@@ -2195,7 +2203,7 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 				baseline_work.push_back(stage.extra_cpu_work);
 			}
 		} else {
-			const auto byte_work = double(input_rows * repeats * 4) / sizeof(uint64_t);
+			const auto byte_work = double(layers * input_rows * repeats * 4) / sizeof(uint64_t);
 			REQUIRE(stages.size() == baseline_work.size());
 			for (idx_t i = 0; i < stages.size(); i++) {
 				const auto &stage = stages[i];
@@ -2244,7 +2252,7 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
 		REQUIRE(rows.size() == (top_n ? row_limit : input_rows));
 		const auto scans_per_row = hoisted || value_arguments || top_n ? 1 : range_frame ? 4 : hashed ? 3 : 2;
-		CHECK(*scanned_rows == input_rows * scans_per_row);
+		CHECK(*scanned_rows == layers * input_rows * scans_per_row);
 		for (const auto &row : rows) {
 			const auto key = row[0].GetValue<int64_t>();
 			const auto width = int64_t((repeats + 1) * 4);
@@ -2270,7 +2278,8 @@ TEST_CASE("CBO streaming Window value work reflects native argument batches",
           "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
 	const auto function = GENERATE("first_value", "last_value", "nth_value", "lag", "lead");
 	const string name(function);
-	CAPTURE(name);
+	const idx_t layers = GENERATE(1, 2);
+	CAPTURE(name, layers);
 	const auto input_rows = GENERATE(MinValue<idx_t>(65, STANDARD_VECTOR_SIZE), idx_t(2 * STANDARD_VECTOR_SIZE));
 	CAPTURE(input_rows);
 	const auto first_batch = MinValue<idx_t>(input_rows, STANDARD_VECTOR_SIZE);
@@ -2292,7 +2301,8 @@ TEST_CASE("CBO streaming Window value work reflects native argument batches",
 	});
 	CreateScalarFunctionInfo probe_info(std::move(probe));
 	con.context->RegisterFunction(probe_info);
-	string arguments = "length(streaming_window_lower(s)) + i";
+	string arguments = layers == 1 ? "length(streaming_window_lower(s)) + i"
+	                               : "length(streaming_window_lower(streaming_window_lower(s))) + i";
 	if (name == "nth_value") {
 		arguments += "," + to_string(STANDARD_VECTOR_SIZE + 1);
 	} else if (name == "lead" || name == "lag") {
@@ -2339,7 +2349,7 @@ TEST_CASE("CBO streaming Window value work reflects native argument batches",
 		if (!repeats) {
 			short_work = stage.extra_cpu_work;
 		} else {
-			CHECK(stage.extra_cpu_work - short_work == double(argument_rows * repeats * 4) / sizeof(uint64_t));
+			CHECK(stage.extra_cpu_work - short_work == double(layers * argument_rows * repeats * 4) / sizeof(uint64_t));
 		}
 		auto fixed =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
@@ -2365,7 +2375,7 @@ TEST_CASE("CBO streaming Window value work reflects native argument batches",
 		executor.CancelTasks();
 		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
 		REQUIRE(rows.size() == input_rows);
-		CHECK(scanned == argument_rows);
+		CHECK(scanned == layers * argument_rows);
 		for (idx_t i = 0; i < rows.size(); i++) {
 			REQUIRE(rows[i][0] == Value::BIGINT(int64_t(i)));
 			if (name == "nth_value" && i < STANDARD_VECTOR_SIZE) {
@@ -2388,11 +2398,12 @@ TEST_CASE("CBO streaming Window value work reflects native argument batches",
 TEST_CASE("CBO Window aggregate arguments price native sink and collection slots",
           "[cbo][cbo_native_rules][cbo_a5_window_cost]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3);
-	CAPTURE(profile);
+	const idx_t layers = GENERATE(1, 2);
+	CAPTURE(profile, layers);
 	const bool streaming = profile == 2;
 	const bool same_filter = profile == 3;
 	const idx_t input_rows = 65;
-	const idx_t expected_evaluations = (profile == 0 || same_filter) ? 1 : 2;
+	const idx_t expected_evaluations = layers * ((profile == 0 || same_filter) ? 1 : 2);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
@@ -2410,8 +2421,10 @@ TEST_CASE("CBO Window aggregate arguments price native sink and collection slots
 	const auto running =
 	    string(" OVER (") + (streaming ? "" : "ORDER BY i ") + "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
 	const string full = " OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
-	const string value = "length(window_argument_lower(s))";
-	const string predicate = "window_argument_lower(s) <> 'never'";
+	const string argument =
+	    layers == 1 ? "window_argument_lower(s)" : "window_argument_lower(window_argument_lower(s))";
+	const string value = "length(" + argument + ")";
+	const string predicate = argument + " <> 'never'";
 	const string filter = " FILTER (WHERE " + predicate + ")";
 	const auto query =
 	    same_filter ? "SELECT i,count(" + predicate + ")" + filter + full + ",max(" + predicate + ")" + filter + full

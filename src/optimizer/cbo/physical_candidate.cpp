@@ -2381,7 +2381,12 @@ struct NativePhysicalCandidateProvider::State {
 		vector<Entry> entries;
 		idx_t next = 0;
 		idx_t scalar = 0;
-		vector<pair<reference<const Expression>, idx_t>> pending;
+		struct PendingExpression {
+			reference<const Expression> expression;
+			idx_t depth;
+			idx_t case_conversions;
+		};
+		vector<PendingExpression> pending;
 		idx_t nodes = 0;
 		vector<idx_t> slots;
 		StringScanProgress scans;
@@ -2445,27 +2450,30 @@ struct NativePhysicalCandidateProvider::State {
 				continue;
 			}
 			if (batch.pending.empty()) {
-				batch.pending.emplace_back(*entry.root, 0);
+				batch.pending.push_back({*entry.root, 0, 0});
 			}
 			while (!batch.pending.empty()) {
 				work.Step();
 				auto item = batch.pending.back();
 				batch.pending.pop_back();
-				if (++batch.nodes > 100000 || item.second >= 1000) {
+				if (++batch.nodes > 100000 || item.depth >= 1000) {
 					throw InvalidInputException("Native Window cost expression limit exceeded");
 				}
-				auto &node = item.first.get();
+				const auto &node = item.expression.get();
+				idx_t conversions = 0;
 				if (entry.action != Action::COUNT && entry.action != Action::DEDUCT) {
-					auto input = GetStringScanArgument(node);
-					if (input && input->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-						auto slot = input->Cast<BoundReferenceExpression>().Index();
+					const auto source = GetStringScanSource<BoundReferenceExpression>(node, item.case_conversions);
+					conversions = source.case_conversions;
+					if (source.column) {
+						const auto slot = source.column->Index();
 						if (slot < width) {
-							batch.slots.push_back(slot);
+							batch.slots.insert(batch.slots.end(), source.ScanCount(), slot);
 						}
 					}
 				}
-				ExpressionIterator::EnumerateChildren(
-				    node, [&](const Expression &child) { batch.pending.emplace_back(child, item.second + 1); });
+				ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) {
+					batch.pending.push_back({child, item.depth + 1, conversions});
+				});
 			}
 			switch (entry.action) {
 			case Action::COUNT:

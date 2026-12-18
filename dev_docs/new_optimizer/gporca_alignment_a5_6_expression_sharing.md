@@ -634,7 +634,27 @@ DISTINCT 的独立过滤求值保留。这里调整 CPU 定价，未改变执行
 | 分组聚合共用 FILTER | 130 | 2080 | 4160 |
 
 Linux reldebug 定向 27 项和相邻回归 686 项通过，零跳过。72 行规划记录与
-nested_case_conversion.tsv 一致。窗口执行器使用绑定后的槽号，连续转换仍需单独验证。
+nested_case_conversion.tsv 一致。
+
+## 窗口阶段的连续转换
+
+PriceWindowCharges 接收绑定后的 BoundReferenceExpression。原来只识别直接读槽的内层函数，
+对双层转换只计一次扫描。GetStringScanSource 现在按调用方的引用类型解析输入，
+投影和聚合仍读逻辑列，窗口读取物理槽号。WindowCharges 保存待访问节点的深度和连续
+转换层数，到达有效输入槽时登记各层扫描。COUNT 和 DEDUCT 仍只处理节点数。
+实际行数、共享与执行阶段由现有窗口计划决定。
+
+[cbo_a5_window_cost] 对一层和两层转换分别比较 4 字节和 260 字节输入的阶段工作量，
+并用函数回调统计固定物理计划实际访问的行数，核对结果。65 行的双层窗口聚合参数
+共用一个槽时增量由 2080 修正为 4160，需分别执行两次时由 4160 修正为 8320。
+另覆盖排序、分区、RANGE、FILTER、提升的易变键、Top-N 和函数参数共享。
+流式 first_value、last_value、nth_value、lag、lead 覆盖短批及两个满批，
+按各自实际读取的批次核对扫描量。[cbo_window_resume] 对共享双层参数逐工作单位恢复，
+与连续执行核对总工作量、性质、各阶段 CPU、固定内存和输出行宽及行数。
+
+Linux reldebug 定向 33 项通过，另跑相邻回归 686 项，均零跳过。72 行规划记录与
+nested_case_conversion.tsv 一致。上述证据限于槽内扫描定价，跨投影统计传递和
+整条流水线的临时内存峰值仍需验证。
 
 ## 单行投影的内存选择边界
 

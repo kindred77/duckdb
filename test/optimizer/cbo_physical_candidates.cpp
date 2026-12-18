@@ -3692,20 +3692,26 @@ static FinalizedCandidate ResumeWindowFinalization(SearchCandidate &candidate, c
 
 TEST_CASE("CBO Window finalization resumes scalar frames, volatile keys and shared arguments",
           "[cbo][cbo_window_resume]") {
-	const auto variant = GENERATE(0, 1, 2, 3);
+	const auto variant = GENERATE(0, 1, 2, 3, 4);
 	const string cases[] = {
 	    "sum(z) OVER (ROWS CURRENT ROW)", "sum(z) OVER (ORDER BY random())",
 	    "sum(z+1) FILTER (WHERE x>0) OVER (PARTITION BY x ORDER BY y), avg(z+1) OVER (PARTITION BY x ORDER BY y)",
-	    "lead(z,1,42) OVER ()"};
+	    "lead(z,1,42) OVER ()",
+	    "min(length(upper(lower(s)))) OVER (ORDER BY y), max(length(upper(lower(s)))) OVER (ORDER BY y)"};
 	const auto &functions = cases[variant];
 	CAPTURE(functions);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	WindowPartitionSourceFunction::Register(con, true);
+	if (variant == 4) {
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE resume_strings AS SELECT i x, i y, repeat('AbCd',64) || i::VARCHAR s FROM range(65) t(i)"));
+	}
 	con.BeginTransaction();
 	Memo memo;
-	auto root = BindCandidateQuery(con, memo, "SELECT y,x," + functions + " FROM window_part_pp()");
+	const string source = variant == 4 ? "resume_strings" : "window_part_pp()";
+	auto root = BindCandidateQuery(con, memo, "SELECT y,x," + functions + " FROM " + source);
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);

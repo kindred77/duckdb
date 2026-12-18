@@ -30,8 +30,9 @@ inline optional_ptr<const Expression> GetStringScanArgument(const Expression &ex
 	return *arguments[0];
 }
 
+template <class REF>
 struct StringScanSource {
-	optional_ptr<const BoundColumnRefExpression> column;
+	optional_ptr<const REF> column;
 	idx_t case_conversions;
 
 	idx_t ScanCount() const {
@@ -41,7 +42,8 @@ struct StringScanSource {
 };
 
 //! Only consecutive simple case conversions can share the source column's width bound.
-inline StringScanSource GetStringScanSource(const Expression &expression, idx_t parent_conversions) {
+template <class REF = BoundColumnRefExpression>
+inline StringScanSource<REF> GetStringScanSource(const Expression &expression, idx_t parent_conversions) {
 	const auto input = GetStringScanArgument(expression);
 	if (!input) {
 		return {nullptr, 0};
@@ -49,10 +51,10 @@ inline StringScanSource GetStringScanSource(const Expression &expression, idx_t 
 	const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
 	const auto conversions =
 	    properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY) ? parent_conversions + 1 : 0;
-	if (input->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+	if (input->GetExpressionClass() != REF::TYPE) {
 		return {nullptr, conversions};
 	}
-	return {input->Cast<BoundColumnRefExpression>(), conversions};
+	return {input->Cast<REF>(), conversions};
 }
 
 } // namespace duckdb
