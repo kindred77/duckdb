@@ -15,7 +15,7 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
-	if (region.constant_count || region.column_count != 6) {
+	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
 		return false;
 	}
 	idx_t strict = 0, inclusive = 0, equal = 0;
@@ -23,7 +23,7 @@ bool HasValidationCorpus(const Program &graph) {
 		if (node.kind != SuboperatorType::COMPARE) {
 			continue;
 		}
-		switch (node.comparison) {
+		switch (node.operation) {
 		case ExpressionType::COMPARE_EQUAL:
 			++equal;
 			break;
@@ -51,7 +51,7 @@ unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program
 		}
 		auto left = nodes[node.inputs[0].index].slot;
 		auto right = nodes[node.inputs[1].index].slot;
-		terms.push_back(BoundComparisonExpression::CreateOnColumns(context, node.comparison, LogicalType::INTEGER, left,
+		terms.push_back(BoundComparisonExpression::CreateOnColumns(context, node.operation, LogicalType::INTEGER, left,
 		                                                           LogicalType::INTEGER, right));
 	}
 	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));

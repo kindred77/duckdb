@@ -106,7 +106,7 @@ struct FilterEmitter {
 			const auto &term = nodes[id.index];
 			auto left = read(term.inputs[0]);
 			auto right = read(term.inputs[1]);
-			auto match = LLVMBuildICmp(b, Predicate(term.comparison), left, right, "");
+			auto match = LLVMBuildICmp(b, Predicate(term.operation), left, right, "");
 			if (eager) {
 				keep = LLVMBuildAnd(b, keep, match, "");
 			} else {
@@ -174,6 +174,9 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only)
     : module(make_shared_ptr<Module>()), binding(std::move(binding_p)) {
+	if (!binding.Graph().IsInt32Conjunction()) {
+		throw InvalidInputException("LLVM int32 filter requires an INTEGER conjunction");
+	}
 	static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
 	if (!ready) {
 		throw InternalException("LLVM target unavailable");

@@ -4,7 +4,7 @@
 
 ## 定义放在哪里
 
-首期将 IUId、IU、Suboperator、Region 和 Program 集中定义在 [program.hpp](../../src/include/duckdb/selfevol/program/program.hpp)。单输出节点的序号同时是其 IU 编号，EmitSelection 没有值输出。[program.cpp](../../src/selfevol/program/program.cpp) 负责校验与指纹，[FilterBinding](../../src/include/duckdb/selfevol/program/filter_program.hpp) 保存本次查询的列位置和常量。[Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 负责从绑定树构图，[LLVM 编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 按图生成入口。当前只实现单区域 INTEGER 过滤语法，原语约束集中在校验器中。
+首期将 IUId、IU、Suboperator、Region 和 Program 集中定义在 [program.hpp](../../src/include/duckdb/selfevol/program/program.hpp)。单输出节点的序号同时是其 IU 编号，EmitSelection 没有值输出。[program.cpp](../../src/selfevol/program/program.cpp) 负责校验与指纹，[FilterBinding](../../src/include/duckdb/selfevol/program/filter_program.hpp) 保存本次查询的列位置和常量。[Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 负责从绑定树构图，[LLVM 编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 按图生成入口。[M5.3C](m53c.md) 已扩展单区域图的类型和三值逻辑。当前 SQL 专用入口仍限于 INTEGER 合取，原语约束集中在校验器中。
 
 参考 InkFuse 的 [IU](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/IU.h) 和 [Suboperator](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/suboperators/Suboperator.h)。保留值的类型及生产消费关系。使用程序内 ID 表达引用，节点中不保存虚函数回调、宿主对象地址、线程状态或 LLVM 指针。
 
@@ -15,7 +15,7 @@
 | Region 边界 | 声明输入槽、结果格式与控制条件。Filter 的有序行号通过边界输出，不伪造 SQL 列类型 |
 | 行为定义 | 每个操作种类唯一对应参数、输入输出、类型推导、纯度、异常、NULL、验证和成本所需工作量。LLVM 发射逻辑按同一种类分派 |
 
-## 首期最小集合
+## 已接入 LLVM 的首期最小集合
 
 | 原语 | 输入 | 结果 | 合法条件 |
 |---|---|---|---|
@@ -46,7 +46,9 @@ EmitSelection(u9)
 - 新增策略先证明同一输入域上的语义等价，包括 NULL、异常顺序及外部可见行为。还要提供正例、拒绝例、原生差分和不同分布的性能对照。未来 LLM 只可提议已登记原语及策略，不能注册机器码或自行声明等价。
 - 后续 Projection 需要明确输出 Writer 和异常合同。聚合、Join 还需状态初始化、更新、合并、并行与销毁规则。排序和窗口需要分区、顺序及物化边界。首期不预设这些操作已经能用纯值图表示。
 
-## 按负载扩展的顺序（设计）
+## 按负载扩展的顺序
+
+P0 已在图校验和维护测试参考实现中支持。LoadColumn、LoadConstant 通过 `source_type` 指定类型。Compare 要求同类型，Conjunction 通过 `operation` 选择 AND 或 OR。IsNull、IsNotNull 均读取一个 IU。SetContains 的首个输入为待测值，其余 1 至 32 个输入必须是同类型常量槽。所有谓词产生 BOOLEAN。SQL 接入和机器码实现仍需独立准入。
 
 [机会发现](discovery.md)提供缺失能力及其工作量。分别描述语义原语、IU 类型、输入表示和实现策略。同一个集合判断可以有多种实现，避免按查询、类型与算法的组合增加节点。下表表示优先级，具体交付由热点证据决定。
 

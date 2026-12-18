@@ -1,4 +1,5 @@
 #include "duckdb/selfevol/program/program.hpp"
+#include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -27,24 +28,39 @@ void Mix(uint64_t &hash, uint64_t field) {
 	}
 }
 
-bool Verify(Region &region, vector<IU> &values, idx_t expected_terms, uint64_t &hash) {
+bool FilterType(LogicalTypeId id) {
+	switch (id) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool Verify(Region &region, vector<IU> &values, uint64_t &hash) {
 	auto &nodes = region.nodes;
-	if (expected_terms < 2 || expected_terms > Program::MAX_TERMS || nodes.size() < expected_terms + 3 ||
-	    nodes.size() > expected_terms * 3 + 2) {
+	if (nodes.size() < 2 || nodes.size() > Program::MAX_TERMS * 3 + 2) {
 		return false;
 	}
 	hash = 14695981039346656037ULL;
-	Mix(hash, 1); // INTEGER filter grammar version
+	Mix(hash, 2); // Typed filter grammar
 	vector<bool> used(nodes.size(), false);
-	vector<IUId> comparisons;
 	for (idx_t i = 0; i < nodes.size(); i++) {
 		auto &node = nodes[i];
-		if (node.inputs.size() > Program::MAX_TERMS) {
+		const bool load = node.kind == SuboperatorType::LOAD_COLUMN || node.kind == SuboperatorType::LOAD_CONSTANT;
+		const bool has_operation = node.kind == SuboperatorType::COMPARE || node.kind == SuboperatorType::CONJUNCTION;
+		const idx_t max_inputs = Program::MAX_TERMS + (node.kind == SuboperatorType::SET_CONTAINS ? 1 : 0);
+		if (node.inputs.size() > max_inputs || (!load && (node.slot || node.source_type != LogicalTypeId::INVALID)) ||
+		    (!has_operation && node.operation != ExpressionType::INVALID)) {
 			return false;
 		}
 		Mix(hash, static_cast<uint8_t>(node.kind));
 		Mix(hash, node.slot);
-		Mix(hash, static_cast<uint64_t>(node.comparison));
+		Mix(hash, static_cast<uint64_t>(node.operation));
+		Mix(hash, static_cast<uint64_t>(node.source_type));
 		Mix(hash, node.inputs.size());
 		for (auto id : node.inputs) {
 			if (id.index >= i) {
@@ -53,62 +69,69 @@ bool Verify(Region &region, vector<IU> &values, idx_t expected_terms, uint64_t &
 			used[id.index] = true;
 			Mix(hash, id.index);
 		}
-		if (node.kind != SuboperatorType::COMPARE && node.comparison != ExpressionType::INVALID) {
-			return false;
-		}
-		if (node.kind != SuboperatorType::LOAD_COLUMN && node.kind != SuboperatorType::LOAD_CONSTANT &&
-		    node.slot != 0) {
-			return false;
-		}
+		auto type = [&](idx_t n) {
+			return values[node.inputs[n].index].type.id();
+		};
 		if (i + 1 == nodes.size()) {
 			if (node.kind != SuboperatorType::EMIT_SELECTION || node.inputs.size() != 1 ||
-			    node.inputs[0].index != i - 1) {
+			    node.inputs[0].index != i - 1 || type(0) != LogicalTypeId::BOOLEAN) {
 				return false;
 			}
-			continue;
-		}
-		if (i + 2 == nodes.size()) {
-			if (node.kind != SuboperatorType::CONJUNCTION || comparisons.size() != expected_terms ||
-			    node.inputs.size() != expected_terms) {
-				return false;
-			}
-			for (idx_t j = 0; j < expected_terms; j++) {
-				if (node.inputs[j].index != comparisons[j].index) {
-					return false;
-				}
-			}
-			values.push_back({{i}, LogicalType::BOOLEAN});
 			continue;
 		}
 		switch (node.kind) {
 		case SuboperatorType::LOAD_COLUMN:
 		case SuboperatorType::LOAD_CONSTANT: {
 			auto &count = node.kind == SuboperatorType::LOAD_COLUMN ? region.column_count : region.constant_count;
-			if (!node.inputs.empty() || node.slot != count++) {
+			if (!node.inputs.empty() || node.slot != count++ || !FilterType(node.source_type)) {
 				return false;
 			}
-			values.push_back({{i}, LogicalType::INTEGER});
 			break;
 		}
 		case SuboperatorType::COMPARE:
-			if (!Supported(node.comparison) || node.inputs.size() != 2 ||
-			    values[node.inputs[0].index].type != LogicalType::INTEGER ||
-			    values[node.inputs[1].index].type != LogicalType::INTEGER) {
+			if (!Supported(node.operation) || node.inputs.size() != 2 || type(0) != type(1)) {
 				return false;
 			}
-			comparisons.push_back({i});
-			values.push_back({{i}, LogicalType::BOOLEAN});
+			break;
+		case SuboperatorType::CONJUNCTION:
+			if ((node.operation != ExpressionType::CONJUNCTION_AND &&
+			     node.operation != ExpressionType::CONJUNCTION_OR) ||
+			    node.inputs.size() < 2) {
+				return false;
+			}
+			for (auto id : node.inputs) {
+				if (values[id.index].type != LogicalType::BOOLEAN) {
+					return false;
+				}
+			}
+			break;
+		case SuboperatorType::IS_NULL:
+		case SuboperatorType::IS_NOT_NULL:
+			if (node.inputs.size() != 1) {
+				return false;
+			}
+			break;
+		case SuboperatorType::SET_CONTAINS:
+			if (node.inputs.size() < 2) {
+				return false;
+			}
+			for (idx_t j = 1; j < node.inputs.size(); j++) {
+				if (nodes[node.inputs[j].index].kind != SuboperatorType::LOAD_CONSTANT || type(j) != type(0)) {
+					return false;
+				}
+			}
 			break;
 		default:
 			return false;
 		}
+		values.push_back({{i}, LogicalType(load ? node.source_type : LogicalTypeId::BOOLEAN)});
 	}
 	for (idx_t i = 0; i < values.size(); i++) {
 		if (!used[i]) {
 			return false;
 		}
 	}
-	return region.column_count > 0;
+	return region.column_count > 0 && region.column_count + region.constant_count <= Program::MAX_INPUTS;
 }
 } // namespace
 
@@ -117,13 +140,65 @@ IUId ProgramBuilder::Append(Suboperator node) {
 	return {nodes.size() - 1};
 }
 
-std::optional<Program> ProgramBuilder::Finish(idx_t expected_terms) && {
+std::optional<Program> ProgramBuilder::FinishFilter() && {
 	Program result;
 	result.region.nodes = std::move(nodes);
-	if (!Verify(result.region, result.values, expected_terms, result.fingerprint)) {
+	if (!Verify(result.region, result.values, result.fingerprint)) {
 		return std::nullopt;
 	}
 	return result;
+}
+
+bool Program::IsInt32Conjunction() const {
+	const auto &nodes = region.nodes;
+	if (nodes.size() < 2) {
+		return false;
+	}
+	const auto &root = nodes[nodes.size() - 2];
+	if (root.kind != SuboperatorType::CONJUNCTION || root.operation != ExpressionType::CONJUNCTION_AND) {
+		return false;
+	}
+	idx_t term = 0;
+	for (idx_t i = 0; i + 2 < nodes.size(); i++) {
+		if (nodes[i].kind == SuboperatorType::COMPARE) {
+			if (term >= root.inputs.size() || root.inputs[term].index != i ||
+			    values[nodes[i].inputs[0].index].type != LogicalType::INTEGER) {
+				return false;
+			}
+			term++;
+		} else if (nodes[i].source_type != LogicalTypeId::INTEGER) {
+			return false;
+		}
+	}
+	return term == root.inputs.size();
+}
+
+std::optional<Program> ProgramBuilder::Finish(idx_t expected_terms) && {
+	auto program = std::move(*this).FinishFilter();
+	if (!program || !program->IsInt32Conjunction()) {
+		return std::nullopt;
+	}
+	auto &nodes = program->region.nodes;
+	if (nodes[nodes.size() - 2].inputs.size() != expected_terms) {
+		return std::nullopt;
+	}
+	return program;
+}
+
+bool Program::AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const {
+	if (columns.size() != region.column_count || constants.size() != region.constant_count) {
+		return false;
+	}
+	for (auto &node : region.nodes) {
+		if (node.kind == SuboperatorType::LOAD_COLUMN && columns[node.slot] != LogicalType(node.source_type)) {
+			return false;
+		}
+		if (node.kind == SuboperatorType::LOAD_CONSTANT &&
+		    constants[node.slot].type() != LogicalType(node.source_type)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 bool Program::Matches(const Program &other) const {
@@ -136,7 +211,7 @@ bool Program::Matches(const Program &other) const {
 	for (idx_t i = 0; i < region.nodes.size(); i++) {
 		auto &a = region.nodes[i];
 		auto &b = other.region.nodes[i];
-		if (a.kind != b.kind || a.comparison != b.comparison || a.slot != b.slot ||
+		if (a.kind != b.kind || a.operation != b.operation || a.source_type != b.source_type || a.slot != b.slot ||
 		    a.inputs.size() != b.inputs.size()) {
 			return false;
 		}

@@ -16,7 +16,16 @@ struct IU {
 	LogicalType type;
 };
 
-enum class SuboperatorType : uint8_t { LOAD_COLUMN, LOAD_CONSTANT, COMPARE, CONJUNCTION, EMIT_SELECTION };
+enum class SuboperatorType : uint8_t {
+	LOAD_COLUMN,
+	LOAD_CONSTANT,
+	COMPARE,
+	CONJUNCTION,
+	EMIT_SELECTION,
+	IS_NULL,
+	IS_NOT_NULL,
+	SET_CONTAINS
+};
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
 //! value.
@@ -24,7 +33,10 @@ struct Suboperator {
 	SuboperatorType kind;
 	vector<IUId> inputs;
 	idx_t slot = 0;
-	ExpressionType comparison = ExpressionType::INVALID;
+	//! Comparison predicate or AND/OR for CONJUNCTION.
+	ExpressionType operation = ExpressionType::INVALID;
+	//! Only loads declare a type. All other results are inferred.
+	LogicalTypeId source_type = LogicalTypeId::INVALID;
 };
 
 struct Region {
@@ -50,6 +62,9 @@ public:
 	uint64_t Fingerprint() const {
 		return fingerprint;
 	}
+	//! Shape only. Execution also requires compatible non-null bindings and vectors.
+	DUCKDB_API bool IsInt32Conjunction() const;
+	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
 	DUCKDB_API bool Matches(const Program &other) const;
 
 private:
@@ -63,8 +78,15 @@ private:
 class ProgramBuilder {
 public:
 	DUCKDB_API IUId Append(Suboperator node);
-	//! Freeze only a complete filter. expected_terms comes from the bound
-	//! conjunction.
+	IUId LoadColumn(idx_t slot, LogicalTypeId type) {
+		return Append({SuboperatorType::LOAD_COLUMN, {}, slot, ExpressionType::INVALID, type});
+	}
+	IUId LoadConstant(idx_t slot, LogicalTypeId type) {
+		return Append({SuboperatorType::LOAD_CONSTANT, {}, slot, ExpressionType::INVALID, type});
+	}
+	//! Verify the typed graph without claiming equivalence to a bound SQL expression.
+	DUCKDB_API std::optional<Program> FinishFilter() &&;
+	//! The existing int32 lowering additionally requires every original conjunct in order.
 	DUCKDB_API std::optional<Program> Finish(idx_t expected_terms) &&;
 
 private:

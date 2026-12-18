@@ -39,12 +39,12 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 					return column_ids[slot];
 				}
 			}
-			auto id = builder.Append({SuboperatorType::LOAD_COLUMN, {}, binding.columns.size()});
+			auto id = builder.LoadColumn(binding.columns.size(), LogicalTypeId::INTEGER);
 			binding.columns.push_back(column);
 			column_ids.push_back(id);
 			return id;
 		}
-		auto id = builder.Append({SuboperatorType::LOAD_CONSTANT, {}, binding.constants.size()});
+		auto id = builder.LoadConstant(binding.constants.size(), LogicalTypeId::INTEGER);
 		binding.constants.push_back(value.Cast<BoundConstantExpression>().GetValue().GetValue<int32_t>());
 		return id;
 	};
@@ -81,7 +81,8 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 		auto rhs = load(right);
 		comparisons.push_back(builder.Append({SuboperatorType::COMPARE, {lhs, rhs}, 0, type}));
 	}
-	auto result = builder.Append({SuboperatorType::CONJUNCTION, std::move(comparisons)});
+	auto result =
+	    builder.Append({SuboperatorType::CONJUNCTION, std::move(comparisons), 0, ExpressionType::CONJUNCTION_AND});
 	builder.Append({SuboperatorType::EMIT_SELECTION, {result}});
 	auto program = std::move(builder).Finish(children.size());
 	if (!program) {

@@ -4,7 +4,11 @@
 
 SEIR（SelfEvolution IR）就是 Program 内的声明式 Suboperator 图。它保留 SQL 计算语义、数据依赖和允许的融合范围。可信生成器直接将它转换到 LLVM IR。首版不增加 C 风格过程式 IR、MLIR 或另一套调度机制。
 
-## 已实现的最小闭环
+## 两种校验入口
+
+[M5.3C](m53c.md) 将通用单区域图与旧 LLVM 后端能力分开。`FinishFilter()` 校验类型、依赖与选择出口，`AcceptsBindings` 在绑定时核对槽数和类型。`Finish(expected_terms)` 还检查 INTEGER 合取形状与原始项数，用于现有 SQL Lowering。后端只允许后者的形状，保持语义验证与真实执行分离。
+
+## 首期 INTEGER 合取闭环
 
 - [ProgramBuilder](../../src/include/duckdb/selfevol/program/program.hpp) 顺序登记节点，Finish 接收绑定表达式的原始合取项数。[校验](../../src/selfevol/program/program.cpp)要求引用指向已定义值，输入槽连续，比较两侧均为 INTEGER，合取按原顺序恰好覆盖每个比较，唯一选择出口消费合取，拒绝孤立节点。类型由节点推导。现阶段只接受可信 Lowering 构造的绑定，结构校验本身不能证明任意外部图与 SQL 等价。
 - 当前语法版本和节点字段以固定宽度、小端顺序计算 FNV-1a 结构指纹。比较方向、参数位置及重复引用进入身份。具体列号、地址和常量值只进入本次绑定。指纹相同还需逐节点判等，不能单独作为持久机器码缓存键。
