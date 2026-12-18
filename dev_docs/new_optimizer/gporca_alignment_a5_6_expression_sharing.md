@@ -693,7 +693,27 @@ BLOB 的八个长度函数重载，统一在 length.cpp 注册。数组和列表
 
 Linux reldebug 定向 42 项和相邻回归 687 项通过，零跳过。72 行规划记录与
 nested_case_conversion.tsv 一致。该验证覆盖相邻投影的可见输出与共享引用。
-未将缓冲池读数当作进程峰值，跨阻塞算子、字典缓存和条件分支的驻留仍需验证。
+未将缓冲池读数当作进程峰值，跨阻塞算子和字典缓存的驻留仍需验证。
+
+## 条件投影的结果向量
+
+ExpressionState::Finalize 预分配计算分支的中间向量。CASE 在混合批次用 FillSwitch 合并，
+COALESCE 按非空行写入，两者都需要独立的输出向量。字符串结果引用分支的堆。
+NativeScalarWalk 在投影中沿用 fixed_projection_width，按物理类型增加定长或 VARCHAR
+结果的槽位宽度。扫描字节数、求值次数和分支堆估算沿用原路径，不再为合并结果加堆。
+
+[cbo_cse_candidate] 从选中候选复制表达式，按布尔列和字符串列映射到执行槽。
+同一 ExpressionExecutor 连续执行四行混合、全真、全假批次，核对结果和缓冲区身份。
+CASE 的 BIGINT 分支分别计算 length 和 bit_length，三份向量实测 49152 字节，
+原估 32768 字节。VARCHAR 分支对 16 字节输入分别执行 lower 和 upper，
+混合批次实测 106496 字节，原估 73728 字节。修复后两者的混合批次均逐字节相符。
+全真和全假批次只分配一个字符串堆，实测 102400 字节，估算仍保留两侧可能用到的堆。
+COALESCE 在部分、全部和没有 NULL 时分别核对 BOOLEAN 与 VARCHAR 结果，
+列引用和常量未被重复计入。
+
+Linux reldebug 定向 43 项、相邻回归 688 项通过，零跳过。72 行规划记录与
+nested_case_conversion.tsv 一致。上述数字仅统计数据向量及其拥有的堆，
+不含选择向量和执行器状态。未推导分支选择率，未覆盖嵌套容器和字典缓存。
 
 ## 单行投影的内存选择边界
 

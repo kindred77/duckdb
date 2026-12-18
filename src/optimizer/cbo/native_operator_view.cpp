@@ -593,6 +593,14 @@ struct NativeScalarWalk {
 			if (entry.full_batch && NativeScalarProperties::IsBatchProjection(expression)) {
 				result.batch_projection_nodes++;
 			}
+			// FillSwitch writes a separate result vector and references the branches' string heaps.
+			if (projection && (expression.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
+			                   expression.GetExpressionType() == ExpressionType::OPERATOR_COALESCE)) {
+				const auto type = expression.GetReturnType().InternalType();
+				if (TypeIsConstantSize(type) || type == PhysicalType::VARCHAR) {
+					result.fixed_projection_width += GetTypeIdSize(type);
+				}
+			}
 			idx_t case_conversions = 0;
 			switch (expression.GetExpressionClass()) {
 			case ExpressionClass::BOUND_FUNCTION: {

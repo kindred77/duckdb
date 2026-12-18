@@ -2658,6 +2658,103 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	con.Rollback();
 }
 
+TEST_CASE("CBO conditional projections retain their result alongside computed branches",
+          "[cbo][cbo_native_rules][cbo_cse_candidate]") {
+	const bool strings = GENERATE(false, true);
+	const bool coalesce = GENERATE(false, true);
+	CAPTURE(strings, coalesce);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE branch_input AS SELECT i%2=0 flag, repeat('Ab',8) s FROM range(4) r(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	if (coalesce) {
+		parser.ParseQuery(strings ? "SELECT coalesce(s,'fallback') FROM branch_input"
+		                          : "SELECT coalesce(flag,false) FROM branch_input");
+	} else {
+		parser.ParseQuery(strings ? "SELECT CASE WHEN flag THEN lower(s) ELSE upper(s) END FROM branch_input"
+		                          : "SELECT CASE WHEN flag THEN length(s) ELSE bit_length(s) END FROM branch_input");
+	}
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	const auto &cost = *selected.best;
+	REQUIRE(cost.input.operation == CostOperation::PROJECTION);
+	auto op = memo.CopyRepresentativePlan(cost.expression);
+	auto expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    std::move(op->expressions.at(0)), [](const BoundColumnRefExpression &ref) {
+		    return make_uniq<BoundReferenceExpression>(ref.GetReturnType(),
+		                                               ref.GetReturnType() == LogicalType::BOOLEAN ? 0 : 1);
+	    });
+	ExpressionExecutor evaluator(*con.context, *expr);
+	const auto vector_bytes = GetTypeIdSize(expr->GetReturnType().InternalType()) * STANDARD_VECTOR_SIZE;
+	DataChunk input, output;
+	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BOOLEAN, LogicalType::VARCHAR});
+	output.Initialize(Allocator::DefaultAllocator(), {expr->GetReturnType()});
+	for (const idx_t true_rows : {2, 4, 0}) {
+		CAPTURE(true_rows);
+		input.Reset();
+		output.Reset();
+		for (idx_t i = 0; i < 4; i++) {
+			if (coalesce && i >= true_rows) {
+				input.data[0].Append(Value(LogicalType::BOOLEAN));
+				input.data[1].Append(Value(LogicalType::VARCHAR));
+				continue;
+			}
+			input.data[0].Append(Value::BOOLEAN(i < true_rows));
+			input.data[1].Append(Value("AbAbAbAbAbAbAbAb"));
+		}
+		input.CheckCardinality(4);
+		evaluator.Execute(input, output);
+		const auto &branches = evaluator.GetStates().at(0)->root_state->intermediate_chunk.data;
+		reference_set_t<const VectorBuffer> buffers;
+		idx_t bytes = 0;
+		auto observe = [&](const Vector &v) {
+			REQUIRE(v.GetBufferRef());
+			REQUIRE(buffers.insert(*v.GetBufferRef()).second);
+			bytes += v.GetAllocationSize();
+		};
+		observe(output.data[0]);
+		if (!coalesce) {
+			observe(branches.at(1));
+			observe(branches.at(2));
+		}
+		for (idx_t i = 0; i < 4; i++) {
+			const bool first = i < true_rows;
+			if (coalesce) {
+				CHECK(output.GetValue(0, i) ==
+				      (strings ? Value(first ? "AbAbAbAbAbAbAbAb" : "fallback") : Value::BOOLEAN(first)));
+				continue;
+			}
+			CHECK(output.GetValue(0, i) ==
+			      (strings ? Value(first ? "abababababababab" : "ABABABABABABABAB") : Value::BIGINT(first ? 16 : 128)));
+		}
+		CAPTURE(bytes, vector_bytes);
+		REQUIRE(cost.input.projection_memory_bytes);
+		if (!coalesce && strings && true_rows != 2) {
+			CHECK(double(bytes) < *cost.input.projection_memory_bytes);
+		} else {
+			CHECK(double(bytes) == *cost.input.projection_memory_bytes);
+		}
+		if (coalesce) {
+			CHECK(bytes == vector_bytes);
+		} else if (!strings) {
+			CHECK(bytes == 3 * vector_bytes);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO case conversion widths survive a projection boundary", "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const bool unicode = GENERATE(false, true);
 	const bool lower = GENERATE(false, true);
