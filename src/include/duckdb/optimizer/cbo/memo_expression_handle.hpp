@@ -37,8 +37,12 @@ public:
 		shared_ptr<vector<ColumnBinding>> reordered;
 	};
 
+	//! An optional transformation can decline a merged input with a different collation.
+	enum class CollationMismatch : uint8_t { THROW, REJECT };
+
 	static optional<MemoExpressionHandle> Attach(const Memo &memo, GroupId group, GroupExpressionId expression,
-	                                             SearchBudget &budget, optional_ptr<InputProgress> progress = nullptr);
+	                                             SearchBudget &budget, optional_ptr<InputProgress> progress = nullptr,
+	                                             CollationMismatch mismatch = CollationMismatch::THROW);
 	const LogicalOperator &GetOperator() const;
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildBindings() const;

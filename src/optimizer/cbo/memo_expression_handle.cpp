@@ -12,7 +12,8 @@ MemoExpressionHandle::MemoExpressionHandle(const Memo &memo_p, GroupId group_p, 
 
 optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, GroupId group,
                                                             GroupExpressionId expression, SearchBudget &budget,
-                                                            optional_ptr<InputProgress> progress) {
+                                                            optional_ptr<InputProgress> progress,
+                                                            CollationMismatch mismatch) {
 	if (!memo.IsLogicalExpression(expression) ||
 	    memo.ResolveGroup(group) != memo.ResolveGroup(memo.GetExpressionGroup(expression))) {
 		throw InternalException("Memo property handle requires a logical member of the requested group");
@@ -69,7 +70,12 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 			}
 			for (; column < layout.GetColumnCount(); column++) {
 				work();
-				if (!layout.GetType(slots.GetTarget(column)).EqualsIncludingCollation(expected[child][column])) {
+				const auto &actual = layout.GetType(slots.GetTarget(column));
+				const auto &declared = expected[child][column];
+				if (!actual.EqualsIncludingCollation(declared)) {
+					if (mismatch == CollationMismatch::REJECT && canonical != children[child] && actual == declared) {
+						return nullopt;
+					}
 					throw InternalException("Memo property child output type or position changed");
 				}
 			}
