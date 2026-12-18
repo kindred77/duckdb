@@ -323,7 +323,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		}
 		if (right_slots.empty()) {
 			if (!matcher) {
-				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan);
+				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan,
+				                                          memo.GetOriginalOutputBindings(producer_group));
 			}
 			auto result = matcher->Resume([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
 			if (!result) {
@@ -335,12 +336,15 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			budget.CheckInterrupt();
-			if (body.children[0]->GetColumnBindings() != memo.GetOriginalOutputBindings(producer_group) ||
-			    (!compact && body.children[0]->types.size() != body.column_count)) {
+			if (!compact && body.children[0]->types.size() != body.column_count) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	const vector<idx_t> &ConsumerSlots(idx_t index) const {
+		return !compact && reordered && index == 1 ? right_slots : outputs[index];
 	}
 
 	bool PrepareConsumers(SearchBudget &budget) {
@@ -355,16 +359,13 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			names.emplace_back("col" + to_string(i));
 		}
 		while (consumer < outputs.size()) {
-			auto &slots = outputs[consumer];
-			if (!compact && reordered && consumer == 1 && slots.empty()) {
-				slots = right_slots;
-			}
+			const auto &slots = ConsumerSlots(consumer);
 			while (position < slots.size()) {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
 				if (consumer == 1 && compact && reordered) {
-					slots[position] = right_slots.at(slots[position]);
+					outputs[consumer][position] = right_slots.at(slots[position]);
 				}
 				position++;
 			}
@@ -386,8 +387,9 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		for (idx_t i = 0; i < body.children.size(); i++) {
 			auto &child = body.children[i];
 			child = make_uniq<LogicalCTERef>(binder.GenerateTableIndex(), index, types, names);
-			if (!outputs[i].empty()) {
-				child = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(child), outputs[i]);
+			const auto &slots = ConsumerSlots(i);
+			if (!slots.empty()) {
+				child = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(child), slots);
 			}
 		}
 		auto shared = make_uniq<LogicalMaterializedCTE>("shared", index, names.size(), std::move(producer),

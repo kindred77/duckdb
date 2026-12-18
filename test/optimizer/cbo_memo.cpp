@@ -1337,12 +1337,14 @@ TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 TEST_CASE("CBO sibling matching reads each output layout once and observes cancellation",
           "[cbo][cbo_shared_interrupt]") {
 	const bool timeout = GENERATE(false, true);
+	const bool reordered = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT k, count(*) FROM a GROUP BY k UNION ALL SELECT count(*), k FROM a GROUP BY k");
+	const string branch = "SELECT k, count(*) FROM a GROUP BY k";
+	parser.ParseQuery(branch + " UNION ALL " + (reordered ? "SELECT count(*), k FROM a GROUP BY k" : branch));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -1397,13 +1399,15 @@ TEST_CASE("CBO sibling matching reads each output layout once and observes cance
 	CHECK(right_reads == 0);
 	CHECK(copy->ToString() == before);
 	auto slots = CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy);
-	CHECK(slots == vector<idx_t> {1, 0});
+	CHECK(slots == (reordered ? vector<idx_t> {1, 0} : vector<idx_t> {0, 1}));
+	const auto &expected =
+	    memo.GetOriginalOutputBindings(memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0]);
 	interrupt = false;
 	for (idx_t slice : {1, 3, 10000}) {
 		CAPTURE(slice);
 		left_reads = right_reads = 0;
 		armed = true;
-		SiblingOutputMatcher matcher(*con.context, copy);
+		SiblingOutputMatcher matcher(*con.context, copy, expected);
 		optional<vector<idx_t>> result;
 		idx_t after_read = 0;
 		for (idx_t stage = 0; stage < 256 && !result; stage++) {
@@ -1424,8 +1428,30 @@ TEST_CASE("CBO sibling matching reads each output layout once and observes cance
 		CHECK(*result == slots);
 		CHECK(left_reads == 1);
 		CHECK(right_reads == 1);
-		CHECK(after_read >= 4);
+		CHECK(after_read >= (reordered ? 4U : 2U));
 		CHECK(copy->ToString() == before);
+	}
+	for (idx_t i = 0; i <= expected.size(); i++) {
+		auto wrong = expected;
+		if (i == expected.size()) {
+			wrong.pop_back();
+		} else {
+			wrong[i] = ColumnBinding(TableIndex(999), ProjectionIndex(i));
+		}
+		SiblingOutputMatcher matcher(*con.context, copy, wrong);
+		optional<vector<idx_t>> result;
+		for (idx_t stage = 0; stage < 256 && !result; stage++) {
+			bool spent = false;
+			result = matcher.Resume([&]() {
+				if (spent) {
+					return false;
+				}
+				spent = true;
+				return true;
+			});
+		}
+		REQUIRE(result);
+		CHECK(result->empty());
 	}
 	con.Rollback();
 }

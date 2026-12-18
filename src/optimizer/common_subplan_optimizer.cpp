@@ -970,9 +970,11 @@ private:
 
 public:
 	struct SiblingProgress {
-		explicit SiblingProgress(ArenaAllocator &allocator) : stack(allocator) {
+		SiblingProgress(ArenaAllocator &allocator, optional_ptr<const vector<ColumnBinding>> expected)
+		    : stack(allocator), expected_producer(expected) {
 		}
 		arena_vector<StackNode> stack;
+		optional_ptr<const vector<ColumnBinding>> expected_producer;
 		idx_t checked = 0;
 		idx_t normalized = 0;
 		bool reordered = false;
@@ -994,7 +996,8 @@ public:
 		auto &left = root->children[0];
 		auto &right = root->children[1];
 		const auto count = left->types.size();
-		if (!count || count != right->types.size()) {
+		const auto expected = progress.expected_producer;
+		if (!count || count != right->types.size() || (expected && expected->size() != count)) {
 			return vector<idx_t>();
 		}
 		while (progress.checked < count) {
@@ -1035,6 +1038,9 @@ public:
 			const auto i = progress.normalized++;
 			auto &producer = progress.producer[i];
 			auto &consumer = progress.consumer[i];
+			if (expected && producer != (*expected)[i]) {
+				return vector<idx_t>();
+			}
 			producer = GetCanonicalBinding(producer);
 			consumer = GetCanonicalBinding(consumer);
 			if (producer != consumer) {
@@ -1054,6 +1060,9 @@ public:
 				const auto i = available.size();
 				auto binding = progress.producer[i];
 				if (i >= progress.normalized) {
+					if (expected && binding != (*expected)[i]) {
+						return vector<idx_t>();
+					}
 					binding = GetCanonicalBinding(binding);
 				}
 				if (!available.emplace(binding, i).second) {
@@ -2073,15 +2082,17 @@ unique_ptr<LogicalOperator> CommonSubplanOptimizer::ProjectCTERef(Binder &binder
 }
 
 struct SiblingOutputMatcher::State {
-	State(ClientContext &context, unique_ptr<LogicalOperator> &root_p)
-	    : root(root_p), finder(context), progress(finder.GetAllocator()) {
+	State(ClientContext &context, unique_ptr<LogicalOperator> &root_p,
+	      optional_ptr<const vector<ColumnBinding>> expected)
+	    : root(root_p), finder(context), progress(finder.GetAllocator(), expected) {
 	}
 	unique_ptr<LogicalOperator> &root;
 	CommonSubplanFinder finder;
 	CommonSubplanFinder::SiblingProgress progress;
 };
-SiblingOutputMatcher::SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root)
-    : state(make_uniq<State>(context, root)) {
+SiblingOutputMatcher::SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root,
+                                           optional_ptr<const vector<ColumnBinding>> expected_producer)
+    : state(make_uniq<State>(context, root, expected_producer)) {
 }
 SiblingOutputMatcher::~SiblingOutputMatcher() = default;
 

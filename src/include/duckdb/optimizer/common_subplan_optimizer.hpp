@@ -16,10 +16,11 @@ class Binder;
 class Optimizer;
 class LogicalOperator;
 
-//! The resolved plan and its owning pointer must stay unchanged until matching finishes.
+//! The plan, its owning pointer and any expected producer bindings must stay valid and unchanged until completion.
 class SiblingOutputMatcher {
 public:
-	SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root);
+	SiblingOutputMatcher(ClientContext &context, unique_ptr<LogicalOperator> &root,
+	                     optional_ptr<const vector<ColumnBinding>> expected_producer = nullptr);
 	~SiblingOutputMatcher();
 	//! No result means suspended. An empty mapping means the branches cannot share outputs.
 	optional<vector<idx_t>> Resume(const std::function<bool()> &checkpoint);
