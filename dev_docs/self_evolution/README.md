@@ -9,6 +9,7 @@
 | 复核 Windows 实测、汇编和可复现实验 | [InkFuse 实验证据](experiments.md) |
 | 理解 CBO、LLM、Suboperator、LLVM 和运行时的分工 | [目标架构与接入契约](architecture.md) |
 | 查看首期范围、模块、接口与决策 | [MVP 实施设计](mvp.md) |
+| 核对 YihuDB 804 条计划覆盖率与 14 条实跑 | [专用负载评估](workload_coverage.md) |
 | 查看普通 SQL 专用执行、混合回退与耗时 | [M5.3 实测](m53.md) |
 | 复核 SQL 负载选题与版本发布 | [M5.2 实测](m52.md) |
 | 检查真实批次适配率、查询归并与观察成本 | [M5.1 执行画像](m51.md) |
