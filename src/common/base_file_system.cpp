@@ -293,6 +293,24 @@ string FileSystem::GetWorkingDirectory() {
 static string GetNativeDiskVolume(const string &path) {
 #ifdef _WIN32
 	const auto unicode_path = LocalFileSystem::NormalizeExpandedPathToUnicode(path);
+	wchar_t volume[64];
+	// Resolve the current volume without walking each component of a local directory path.
+	const auto directory = CreateFileW(unicode_path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	                                   nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	if (directory != INVALID_HANDLE_VALUE) {
+		wchar_t resolved[1024];
+		const auto length =
+		    GetFinalPathNameByHandleW(directory, resolved, std::size(resolved), VOLUME_NAME_GUID | FILE_NAME_OPENED);
+		CloseHandle(directory);
+		constexpr auto root_length = std::size(L"\\\\?\\Volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}\\") - 1;
+		if (length >= root_length && length < std::size(resolved) && wcsncmp(resolved, L"\\\\?\\Volume{", 11) == 0 &&
+		    resolved[root_length - 2] == L'}' && resolved[root_length - 1] == L'\\') {
+			resolved[root_length] = L'\0';
+			if (GetVolumeNameForVolumeMountPointW(resolved, volume, 64)) {
+				return StringUtil::Lower(WindowsUtil::UnicodeToUTF8(volume));
+			}
+		}
+	}
 	wchar_t mount[MAX_PATH + 1];
 	const wchar_t *mount_path = mount;
 	unsafe_unique_array<wchar_t> extended;
@@ -303,7 +321,6 @@ static string GetNativeDiskVolume(const string &path) {
 		}
 		mount_path = extended.get();
 	}
-	wchar_t volume[64];
 	if (!GetVolumeNameForVolumeMountPointW(mount_path, volume, 64)) {
 		return {};
 	}

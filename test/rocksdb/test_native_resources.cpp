@@ -3633,6 +3633,15 @@ TEST_CASE("Local disk space reports capacity and caller availability for existin
 	const auto long_missing = fs.JoinPath(long_path, "missing-directory");
 	REQUIRE_FALSE(GetLocalDiskSpace(long_missing));
 	REQUIRE_FALSE(FileSystem::GetAvailableDiskSpace(long_missing).IsValid());
+	// A path beyond the handle buffer must resolve to the same volume through the mount point.
+	while (long_path.size() < 1200) {
+		long_path = fs.JoinPath(long_path, string(128, 'x'));
+		fs.CreateDirectory(long_path);
+	}
+	const auto fallback = GetLocalDiskSpace(long_path);
+	REQUIRE(fallback);
+	REQUIRE(fallback->volume_id == info->volume_id);
+	REQUIRE(fallback->capacity_bytes == info->capacity_bytes);
 #endif
 }
 
