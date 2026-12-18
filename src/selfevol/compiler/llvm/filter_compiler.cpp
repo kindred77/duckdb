@@ -1,6 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"
+#include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
 #include <algorithm>
@@ -202,6 +203,9 @@ struct FilterEmitter {
 } // namespace
 
 struct CompiledFilter::Module {
+	explicit Module(const Program &graph) : contract(graph) {
+	}
+	KernelContract contract;
 	LLVMOrcLLJITRef jit = nullptr;
 	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
@@ -259,7 +263,7 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 }
 
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant)
-    : module(make_shared_ptr<Module>()), binding(std::move(binding_p)) {
+    : module(make_shared_ptr<Module>(binding_p.Graph())), binding(std::move(binding_p)) {
 	if (!(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
 		throw InvalidInputException("Unsupported LLVM filter shape");
 	}
@@ -306,7 +310,7 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 	if (!n) {
 		return 0;
 	}
-	if (n > STANDARD_VECTOR_SIZE || !output.data() || output.Capacity() < n) {
+	if (n > STANDARD_VECTOR_SIZE || !output.data() || !module->contract.AcceptsSelection(n, output.Capacity())) {
 		return std::nullopt;
 	}
 	const void *columns[Program::MAX_INPUTS];

@@ -173,10 +173,10 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE(candidate);
 	REQUIRE(candidate->version == report.version);
 	REQUIRE(candidate->policy == FilterPolicy::FIXED_EAGER);
-	REQUIRE(candidate->layout == FilterLayout::FLAT_INT32_ALL_VALID);
-	REQUIRE(candidate->fallback == FilterFallback::NATIVE_BATCH);
-	REQUIRE(candidate->max_batch_rows == STANDARD_VECTOR_SIZE);
-	REQUIRE(candidate->abi_version == 1);
+	REQUIRE(candidate->abi.layout == KernelLayout::FLAT_ALL_VALID);
+	REQUIRE(candidate->abi.fallback == KernelFallback::NATIVE_BATCH);
+	REQUIRE(candidate->abi.max_batch_rows == STANDARD_VECTOR_SIZE);
+	REQUIRE(candidate->abi.version == 1);
 	REQUIRE(candidate->evidence.native_window.executions == 8);
 	REQUIRE(candidate->evidence.native_window.eligible_blocks == eligible);
 	REQUIRE(candidate->evidence.native_window.eligible_ns == replayed);

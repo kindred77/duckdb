@@ -1,14 +1,12 @@
 #pragma once
 
-#include "duckdb/common/vector_size.hpp"
+#include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "duckdb/selfevol/feedback/workload_profile.hpp"
 
 namespace duckdb {
 namespace selfevol {
 
 enum class FilterPolicy : uint8_t { FIXED_EAGER };
-enum class FilterLayout : uint8_t { FLAT_INT32_ALL_VALID, SMALLINT_FLAT_OR_DICTIONARY };
-enum class FilterFallback : uint8_t { NATIVE_BATCH };
 
 //! Process-local planning evidence. Validation times cover the same number
 //! of synthetic rows per arm. They are not optimizer cost units.
@@ -24,12 +22,15 @@ struct KernelCandidate {
 	Program graph;
 	idx_t version;
 	KernelEvidence evidence;
-	idx_t abi_version = graph.IsSmallIntSet() ? 2U : 1U;
+	KernelABI abi;
+	KernelContract contract {graph};
 	FilterPolicy policy = FilterPolicy::FIXED_EAGER;
-	FilterLayout layout =
-	    graph.IsSmallIntSet() ? FilterLayout::SMALLINT_FLAT_OR_DICTIONARY : FilterLayout::FLAT_INT32_ALL_VALID;
-	FilterFallback fallback = FilterFallback::NATIVE_BATCH;
-	idx_t max_batch_rows = STANDARD_VECTOR_SIZE;
+
+	bool SupportsFilter(const Program &requested) const {
+		auto expected = KernelABI::PublishedFilter(requested);
+		return version != 0 && expected && abi.Matches(*expected) && policy == FilterPolicy::FIXED_EAGER &&
+		       contract.output == KernelOutput::SELECTION && graph.Matches(requested);
+	}
 };
 
 struct KernelVersion;

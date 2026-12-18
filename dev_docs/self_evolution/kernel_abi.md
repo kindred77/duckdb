@@ -1,6 +1,10 @@
-# Filter Kernel ABI 与宿主执行合同
+# Kernel 契约与 Filter 执行 ABI
 
 [专项入口](README.md) · [SEIR](seir.md) · [MVP 实施设计](mvp.md)
+
+## 逻辑输出与可执行实现
+
+[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，尚未定义 LLVM 写入 ABI。下述两个选择 ABI 均不能接收值出口。
 
 ## 调用边界
 

@@ -4,7 +4,7 @@
 
 ## 定义放在哪里
 
-首期将 IUId、IU、Suboperator、Region 和 Program 集中定义在 [program.hpp](../../src/include/duckdb/selfevol/program/program.hpp)。单输出节点的序号同时是其 IU 编号，EmitSelection 没有值输出。[program.cpp](../../src/selfevol/program/program.cpp) 负责校验与指纹，[FilterBinding](../../src/include/duckdb/selfevol/program/filter_program.hpp) 保存本次查询的列位置和常量。[Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 负责从绑定树构图，[LLVM 编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 按图生成入口。[M5.3C](m53c.md) 已扩展单区域图的类型和三值逻辑。[M5.3D](m53d.md) 增加 SMALLINT 同列等值 OR 的专用入口，保留原有 INTEGER 合取。
+首期将 IUId、IU、Suboperator、Region 和 Program 集中定义在 [program.hpp](../../src/include/duckdb/selfevol/program/program.hpp)。单输出节点的序号同时是其 IU 编号，EmitSelection 和 EmitValues 都是终点，不再定义 IU。[program.cpp](../../src/selfevol/program/program.cpp) 负责校验与指纹，[FilterBinding](../../src/include/duckdb/selfevol/program/filter_program.hpp) 保存本次查询的列位置和常量。[Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 负责从绑定树构图，[LLVM 编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 按图生成入口。[M5.3C](m53c.md) 已扩展单区域图的类型和三值逻辑。[M5.3D](m53d.md) 增加 SMALLINT 同列等值 OR 的专用入口，保留原有 INTEGER 合取。
 
 参考 InkFuse 的 [IU](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/IU.h) 和 [Suboperator](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/suboperators/Suboperator.h)。保留值的类型及生产消费关系。使用程序内 ID 表达引用，节点中不保存虚函数回调、宿主对象地址、线程状态或 LLVM 指针。
 
@@ -14,6 +14,18 @@
 | Suboperator | SuboperatorId、操作种类、按语义排序的输入和输出 IUId、类型安全的参数。节点不持有运行时资源 |
 | Region 边界 | 声明输入槽、结果格式与控制条件。Filter 的有序行号通过边界输出，不伪造 SQL 列类型 |
 | 行为定义 | 每个操作种类唯一对应参数、输入输出、类型推导、纯度、异常、NULL、验证和成本所需工作量。LLVM 发射逻辑按同一种类分派 |
+
+## 已验证语义的新原语
+
+[M5.3G](m53g.md) 在图校验和单行参考求值中支持以下原语。SQL 自动识别、向量执行与后端准入逐项另验。
+
+| 节点 | 输入 | 结果与约束 |
+|---|---|---|
+| CHECKED_INT32_CAST | BIGINT | INTEGER，越界报错，NULL 传播 |
+| BIGINT_TO_DOUBLE | BIGINT | DOUBLE，按宿主转换规则求值 |
+| MULTIPLY_DOUBLE | 两个 DOUBLE | DOUBLE，任一输入 NULL 则结果 NULL |
+| DATE_TRUNC_MONTH | DATE | 月首零点的 TIMESTAMP，保留 NULL 和正负无穷 |
+| EMIT_VALUES | 1 到 32 个 IU | 按列序输出值及有效性，每输入行对应一行 |
 
 ## 已接入 LLVM 的首期最小集合
 

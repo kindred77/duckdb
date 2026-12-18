@@ -24,7 +24,12 @@ enum class SuboperatorType : uint8_t {
 	EMIT_SELECTION,
 	IS_NULL,
 	IS_NOT_NULL,
-	SET_CONTAINS
+	SET_CONTAINS,
+	CHECKED_INT32_CAST,
+	BIGINT_TO_DOUBLE,
+	MULTIPLY_DOUBLE,
+	DATE_TRUNC_MONTH,
+	EMIT_VALUES
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -62,6 +67,9 @@ public:
 	uint64_t Fingerprint() const {
 		return fingerprint;
 	}
+	bool EmitsSelection() const {
+		return region.nodes.back().kind == SuboperatorType::EMIT_SELECTION;
+	}
 	//! Shape only. Execution also requires compatible non-null bindings and vectors.
 	DUCKDB_API bool IsInt32Conjunction() const;
 	DUCKDB_API bool IsSmallIntSet() const;
@@ -87,10 +95,13 @@ public:
 	}
 	//! Verify the typed graph without claiming equivalence to a bound SQL expression.
 	DUCKDB_API std::optional<Program> FinishFilter() &&;
+	//! Ordered result IUs, including duplicates. Each retains its SQL validity.
+	DUCKDB_API std::optional<Program> FinishProjection() &&;
 	//! The existing int32 lowering additionally requires every original conjunct in order.
 	DUCKDB_API std::optional<Program> Finish(idx_t expected_terms) &&;
 
 private:
+	std::optional<Program> FinishWithSink(SuboperatorType sink) &&;
 	vector<Suboperator> nodes;
 };
 

@@ -1,0 +1,84 @@
+#pragma once
+
+#include "duckdb/common/vector_size.hpp"
+#include "duckdb/selfevol/program/program.hpp"
+
+namespace duckdb {
+namespace selfevol {
+
+enum class KernelOutput : uint8_t { SELECTION, VALUES };
+enum class KernelLayout : uint8_t { FLAT_ALL_VALID, SMALLINT_FLAT_OR_DICTIONARY };
+enum class KernelFallback : uint8_t { NATIVE_BATCH };
+
+//! Logical boundary of a verified region. Does not imply a compiled implementation.
+struct KernelContract {
+	explicit KernelContract(const Program &graph)
+	    : output(graph.EmitsSelection() ? KernelOutput::SELECTION : KernelOutput::VALUES) {
+		auto &region = graph.GetRegion();
+		for (auto &node : region.nodes) {
+			if (node.kind == SuboperatorType::LOAD_COLUMN) {
+				columns.emplace_back(node.source_type);
+			} else if (node.kind == SuboperatorType::LOAD_CONSTANT) {
+				constants.emplace_back(node.source_type);
+			}
+		}
+		if (output == KernelOutput::VALUES) {
+			for (auto id : region.nodes.back().inputs) {
+				values.push_back(graph.Values()[id.index].type);
+			}
+		}
+	}
+
+	//! Bind logical column slots to a host schema without recording any physical indices in the graph.
+	bool AcceptsInputs(const vector<LogicalType> &host, const vector<idx_t> &slots,
+	                   const vector<LogicalType> &parameters) const {
+		if (slots.size() != columns.size() || constants != parameters) {
+			return false;
+		}
+		for (idx_t i = 0; i < slots.size(); i++) {
+			if (slots[i] >= host.size() || columns[i] != host[slots[i]]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool AcceptsSelection(idx_t rows, idx_t capacity) const {
+		return output == KernelOutput::SELECTION && rows <= capacity;
+	}
+
+	//! Output rows follow input order. The writer must supply validity for every column.
+	bool AcceptsValues(const vector<LogicalType> &types, idx_t rows, idx_t capacity) const {
+		return output == KernelOutput::VALUES && rows <= capacity && types == values;
+	}
+
+	KernelOutput output;
+	vector<LogicalType> columns;
+	vector<LogicalType> constants;
+	vector<LogicalType> values;
+};
+
+//! Only published implementations have an ABI. A valid graph alone cannot authorize dispatch.
+struct KernelABI {
+	static std::optional<KernelABI> PublishedFilter(const Program &graph) {
+		if (graph.IsInt32Conjunction()) {
+			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
+		}
+		if (graph.IsSmallIntSet()) {
+			return KernelABI {2, KernelLayout::SMALLINT_FLAT_OR_DICTIONARY};
+		}
+		return std::nullopt;
+	}
+
+	bool Matches(const KernelABI &other) const {
+		return version == other.version && layout == other.layout && fallback == other.fallback &&
+		       max_batch_rows == other.max_batch_rows;
+	}
+
+	idx_t version;
+	KernelLayout layout;
+	KernelFallback fallback = KernelFallback::NATIVE_BATCH;
+	idx_t max_batch_rows = STANDARD_VECTOR_SIZE;
+};
+} // namespace selfevol
+} // namespace duckdb

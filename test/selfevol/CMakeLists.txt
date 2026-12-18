@@ -4,6 +4,7 @@ duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp mainten
   workload_inventory.cpp
   opportunity.cpp
   typed_filter.cpp
+  kernel_contract.cpp
   ../../src/selfevol/maintenance/filter_reference.cpp
   ../../src/selfevol/runtime/kernel_trial.cpp)
 if(WIN32)

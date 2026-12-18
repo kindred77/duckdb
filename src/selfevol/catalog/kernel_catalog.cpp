@@ -29,7 +29,7 @@ idx_t KernelLease::Id() const {
 }
 
 shared_ptr<const KernelCandidate> KernelSnapshot::Lookup(const Program &graph) const {
-	if (!version || version->unsafe.load() || !version->descriptor->graph.Matches(graph)) {
+	if (!version || version->unsafe.load() || !version->descriptor->SupportsFilter(graph)) {
 		return nullptr;
 	}
 	return version->descriptor;
@@ -51,12 +51,7 @@ void KernelCatalog::EnableExperiment(ClientContext &context) {
 				return nullptr;
 			}
 			auto candidate = snapshot.Lookup(binding->Graph());
-			if (!candidate || candidate->abi_version != (binding->IsSmallIntSet() ? 2 : 1) ||
-			    candidate->policy != FilterPolicy::FIXED_EAGER ||
-			    candidate->layout != (binding->IsSmallIntSet() ? FilterLayout::SMALLINT_FLAT_OR_DICTIONARY
-			                                                   : FilterLayout::FLAT_INT32_ALL_VALID) ||
-			    candidate->fallback != FilterFallback::NATIVE_BATCH ||
-			    candidate->max_batch_rows != STANDARD_VECTOR_SIZE) {
+			if (!candidate) {
 				return nullptr;
 			}
 			auto lease = catalog->Bind(snapshot, *candidate, std::move(*binding));
@@ -81,7 +76,8 @@ KernelSnapshot KernelCatalog::Capture() {
 unique_ptr<KernelLease> KernelCatalog::Bind(const KernelSnapshot &snapshot, const KernelCandidate &candidate,
                                             FilterBinding binding) const {
 	auto &version = snapshot.version;
-	if (!version || version->slot->count != live || version->descriptor.get() != &candidate || version->unsafe.load()) {
+	if (!version || version->slot->count != live || version->descriptor.get() != &candidate || version->unsafe.load() ||
+	    !candidate.SupportsFilter(binding.Graph())) {
 		return nullptr;
 	}
 	// Rebind compares the entire graph after column resolution.
@@ -190,8 +186,14 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	// The task mutex is never acquired by lookup, binding or query execution.
 	candidate->code = EvaluateFilter(context, *hot, report);
 	if (candidate->code) {
+		auto abi = KernelABI::PublishedFilter(candidate->code->Graph());
+		if (!abi || candidate->code->Variant() != SetVariant::LINEAR || !candidate->code->Graph().Matches(hot->graph)) {
+			report.status = MaintenanceStatus::UNSUPPORTED;
+			return report;
+		}
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-		candidate->descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence});
+		candidate->descriptor =
+		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
 	}
 	report.elapsed_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();

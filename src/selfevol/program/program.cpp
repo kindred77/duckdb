@@ -28,25 +28,28 @@ void Mix(uint64_t &hash, uint64_t field) {
 	}
 }
 
-bool FilterType(LogicalTypeId id) {
+bool SourceType(LogicalTypeId id) {
 	switch (id) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
 	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
 		return true;
 	default:
 		return false;
 	}
 }
 
-bool Verify(Region &region, vector<IU> &values, uint64_t &hash) {
+bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType sink) {
 	auto &nodes = region.nodes;
 	if (nodes.size() < 2 || nodes.size() > Program::MAX_TERMS * 3 + 2) {
 		return false;
 	}
 	hash = 14695981039346656037ULL;
-	Mix(hash, 2); // Typed filter grammar
+	Mix(hash, 2); // New operations have distinct tags. Preserve existing filter fingerprints.
 	vector<bool> used(nodes.size(), false);
 	for (idx_t i = 0; i < nodes.size(); i++) {
 		auto &node = nodes[i];
@@ -73,21 +76,46 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash) {
 			return values[node.inputs[n].index].type.id();
 		};
 		if (i + 1 == nodes.size()) {
-			if (node.kind != SuboperatorType::EMIT_SELECTION || node.inputs.size() != 1 ||
-			    node.inputs[0].index != i - 1 || type(0) != LogicalTypeId::BOOLEAN) {
+			if (node.kind != sink || node.inputs.empty()) {
+				return false;
+			}
+			if (sink == SuboperatorType::EMIT_SELECTION &&
+			    (node.inputs.size() != 1 || node.inputs[0].index != i - 1 || type(0) != LogicalTypeId::BOOLEAN)) {
 				return false;
 			}
 			continue;
 		}
+		auto result_type = LogicalTypeId::BOOLEAN;
 		switch (node.kind) {
 		case SuboperatorType::LOAD_COLUMN:
 		case SuboperatorType::LOAD_CONSTANT: {
 			auto &count = node.kind == SuboperatorType::LOAD_COLUMN ? region.column_count : region.constant_count;
-			if (!node.inputs.empty() || node.slot != count++ || !FilterType(node.source_type)) {
+			if (!node.inputs.empty() || node.slot != count++ || !SourceType(node.source_type)) {
 				return false;
 			}
+			result_type = node.source_type;
 			break;
 		}
+		case SuboperatorType::CHECKED_INT32_CAST:
+		case SuboperatorType::BIGINT_TO_DOUBLE:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT) {
+				return false;
+			}
+			result_type =
+			    node.kind == SuboperatorType::CHECKED_INT32_CAST ? LogicalTypeId::INTEGER : LogicalTypeId::DOUBLE;
+			break;
+		case SuboperatorType::MULTIPLY_DOUBLE:
+			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::DOUBLE || type(1) != LogicalTypeId::DOUBLE) {
+				return false;
+			}
+			result_type = LogicalTypeId::DOUBLE;
+			break;
+		case SuboperatorType::DATE_TRUNC_MONTH:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DATE) {
+				return false;
+			}
+			result_type = LogicalTypeId::TIMESTAMP;
+			break;
 		case SuboperatorType::COMPARE:
 			if (!Supported(node.operation) || node.inputs.size() != 2 || type(0) != type(1)) {
 				return false;
@@ -124,7 +152,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash) {
 		default:
 			return false;
 		}
-		values.push_back({{i}, LogicalType(load ? node.source_type : LogicalTypeId::BOOLEAN)});
+		values.push_back({{i}, LogicalType(result_type)});
 	}
 	for (idx_t i = 0; i < values.size(); i++) {
 		if (!used[i]) {
@@ -141,9 +169,17 @@ IUId ProgramBuilder::Append(Suboperator node) {
 }
 
 std::optional<Program> ProgramBuilder::FinishFilter() && {
+	return std::move(*this).FinishWithSink(SuboperatorType::EMIT_SELECTION);
+}
+
+std::optional<Program> ProgramBuilder::FinishProjection() && {
+	return std::move(*this).FinishWithSink(SuboperatorType::EMIT_VALUES);
+}
+
+std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 	Program result;
 	result.region.nodes = std::move(nodes);
-	if (!Verify(result.region, result.values, result.fingerprint)) {
+	if (!Verify(result.region, result.values, result.fingerprint, sink)) {
 		return std::nullopt;
 	}
 	return result;
@@ -151,8 +187,9 @@ std::optional<Program> ProgramBuilder::FinishFilter() && {
 
 bool Program::IsSmallIntSet() const {
 	const auto &nodes = region.nodes;
-	if (region.column_count != 1 || region.constant_count < 2 || nodes.size() != region.constant_count + 3 ||
-	    nodes[0].kind != SuboperatorType::LOAD_COLUMN || nodes[0].source_type != LogicalTypeId::SMALLINT) {
+	if (!EmitsSelection() || region.column_count != 1 || region.constant_count < 2 ||
+	    nodes.size() != region.constant_count + 3 || nodes[0].kind != SuboperatorType::LOAD_COLUMN ||
+	    nodes[0].source_type != LogicalTypeId::SMALLINT) {
 		return false;
 	}
 	const auto &root = nodes[nodes.size() - 2];
@@ -169,7 +206,7 @@ bool Program::IsSmallIntSet() const {
 
 bool Program::IsInt32Conjunction() const {
 	const auto &nodes = region.nodes;
-	if (nodes.size() < 2) {
+	if (nodes.size() < 2 || !EmitsSelection()) {
 		return false;
 	}
 	const auto &root = nodes[nodes.size() - 2];

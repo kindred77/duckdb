@@ -1,5 +1,6 @@
 #include "duckdb/selfevol/maintenance/filter_reference.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/date.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -34,6 +35,27 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		return columns[node.slot];
 	case SuboperatorType::LOAD_CONSTANT:
 		return constants[node.slot];
+	case SuboperatorType::CHECKED_INT32_CAST:
+		return arg(0).DefaultCastAs(LogicalType::INTEGER);
+	case SuboperatorType::BIGINT_TO_DOUBLE:
+		return arg(0).DefaultCastAs(LogicalType::DOUBLE);
+	case SuboperatorType::MULTIPLY_DOUBLE:
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(LogicalType::DOUBLE);
+		}
+		return Value::DOUBLE(arg(0).GetValue<double>() * arg(1).GetValue<double>());
+	case SuboperatorType::DATE_TRUNC_MONTH: {
+		if (arg(0).IsNull()) {
+			return Value(LogicalType::TIMESTAMP);
+		}
+		auto date = arg(0).GetValue<date_t>();
+		if (!date.IsFinite()) {
+			return arg(0).DefaultCastAs(LogicalType::TIMESTAMP);
+		}
+		int32_t year, month, day;
+		Date::Convert(date, year, month, day);
+		return Value::DATE(Date::FromDate(year, month, 1)).DefaultCastAs(LogicalType::TIMESTAMP);
+	}
 	case SuboperatorType::COMPARE:
 		return CompareValues(node.operation, arg(0), arg(1));
 	case SuboperatorType::IS_NULL:
@@ -71,10 +93,9 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		throw InternalException("Invalid verified filter node");
 	}
 }
-} // namespace
 
-std::optional<Value> EvaluateFilterReference(const Program &program, const vector<Value> &columns,
-                                             const vector<Value> &constants) {
+std::optional<vector<Value>> EvaluateRegion(const Program &program, const vector<Value> &columns,
+                                            const vector<Value> &constants) {
 	vector<LogicalType> types;
 	for (auto &column : columns) {
 		types.push_back(column.type());
@@ -88,7 +109,36 @@ std::optional<Value> EvaluateFilterReference(const Program &program, const vecto
 	for (idx_t i = 0; i + 1 < nodes.size(); i++) {
 		values.push_back(EvaluateNode(nodes[i], values, columns, constants));
 	}
-	return values[nodes.back().inputs.front().index];
+	return values;
+}
+} // namespace
+
+std::optional<Value> EvaluateFilterReference(const Program &program, const vector<Value> &columns,
+                                             const vector<Value> &constants) {
+	if (!program.EmitsSelection()) {
+		return std::nullopt;
+	}
+	auto result = EvaluateRegion(program, columns, constants);
+	if (!result) {
+		return std::nullopt;
+	}
+	return result->back();
+}
+
+std::optional<vector<Value>> EvaluateProjectionReference(const Program &program, const vector<Value> &columns,
+                                                         const vector<Value> &constants) {
+	if (program.EmitsSelection()) {
+		return std::nullopt;
+	}
+	auto result = EvaluateRegion(program, columns, constants);
+	if (!result) {
+		return std::nullopt;
+	}
+	vector<Value> output;
+	for (auto id : program.GetRegion().nodes.back().inputs) {
+		output.push_back((*result)[id.index]);
+	}
+	return output;
 }
 } // namespace selfevol
 } // namespace duckdb

@@ -1,10 +1,12 @@
 # SEIR 计算表示与融合边界
 
-[专项入口](README.md) · [MVP 实施设计](mvp.md) · 单 Filter Region 已在测试包实现
+[专项入口](README.md) · [MVP 实施设计](mvp.md) · 单 Region 的选择与值出口已在测试包验证
 
 SEIR（SelfEvolution IR）就是 Program 内的声明式 Suboperator 图。它保留 SQL 计算语义、数据依赖和允许的融合范围。可信生成器直接将它转换到 LLVM IR。首版不增加 C 风格过程式 IR、MLIR 或另一套调度机制。
 
-## 两种校验入口
+## 图校验与后端准入
+
+[M5.3G](m53g.md) 增加 `FinishProjection()`。与 `FinishFilter()` 共用类型、拓扑、槽位和活跃性校验，末节点须匹配调用者指定的出口。值出口的 IU 列表有序，可重复。单个 BOOLEAN 输出也不能与选择图混用。
 
 [M5.3C](m53c.md) 将通用单区域图与旧 LLVM 后端能力分开。`FinishFilter()` 校验类型、依赖与选择出口，`AcceptsBindings` 在绑定时核对槽数和类型。`Finish(expected_terms)` 还检查 INTEGER 合取形状与原始项数，用于现有 SQL Lowering。[M5.3D](m53d.md) 为同列 SMALLINT 等值 OR 增加独立的 `IsSmallIntSet()` 形状检查。后端只接收这两类经过校验的绑定。
 
