@@ -25,6 +25,10 @@ struct NativeCandidatePlan::PartitionGeneration {
 	MemoExpressionHandle::InputProgress input;
 	vector<MemoExpressionHandle> handles;
 	vector<reference<const LogicalOperator>> chain;
+	optional<idx_t> cardinality;
+	shared_ptr<PartitionedExecution::RangeProgress> range_progress;
+	bool mapping_column = false;
+	idx_t column_slot = 0;
 	optional<OrderPartitionInfo> ranges;
 	TableIndex union_index;
 	optional<PartitionCover> cover;
@@ -70,19 +74,27 @@ struct NativeCandidatePlan::PartitionGeneration {
 			if (!candidate) {
 				if (!ranges) {
 					auto map_column = [&](idx_t parent, const ColumnBinding &column) {
-						checkpoint();
-						const auto &bindings = handles[parent].GetChildBindings().at(0);
-						for (idx_t slot = 0; slot < bindings.size(); slot++) {
+						if (!mapping_column) {
 							checkpoint();
-							if (bindings[slot] == column) {
-								return handles[parent + 1].GetOutputBindings().at(slot);
+							mapping_column = true;
+						}
+						const auto &bindings = handles[parent].GetChildBindings().at(0);
+						for (; column_slot < bindings.size(); column_slot++) {
+							checkpoint();
+							if (bindings[column_slot] == column) {
+								const auto result = handles[parent + 1].GetOutputBindings().at(column_slot);
+								column_slot = 0;
+								mapping_column = false;
+								return result;
 							}
 						}
 						throw InternalException("Partition key is outside the selected child layout");
 					};
-					ranges = PartitionedExecution::GetRangePartitions(
-					    context.optimizer, chain, statistics.GetGroupStatistics(binding.group).GetEstimatedRows(),
-					    map_column, checkpoint);
+					if (!cardinality) {
+						cardinality = statistics.GetGroupStatistics(binding.group).GetEstimatedRows();
+					}
+					ranges = PartitionedExecution::GetRangePartitions(context.optimizer, chain, *cardinality,
+					                                                  map_column, checkpoint, range_progress);
 				}
 				const auto source_type = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().type;
 				if (!cover) {

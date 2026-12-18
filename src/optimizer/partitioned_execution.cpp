@@ -125,28 +125,39 @@ bool PartitionedExecution::CanTraceInput(LogicalOperatorType type, idx_t child_c
 	        child_count == 1);
 }
 
+struct PartitionTraceProgress {
+	idx_t input = 1;
+	idx_t column = 0;
+	bool started = false;
+};
+
 static optional_ptr<const LogicalGet>
 PartitionedExecutionTraceColumns(const vector<reference<const LogicalOperator>> &chain,
                                  vector<PartitionedExecutionColumn> &columns,
                                  const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
-                                 const std::function<void()> &checkpoint) {
+                                 const std::function<void()> &checkpoint, PartitionTraceProgress &progress) {
 	if (chain.size() < 2) {
 		return nullptr;
 	}
 	const auto type = chain[0].get().type;
-	for (idx_t input = 1; input < chain.size(); input++) {
-		if (checkpoint) {
+	auto &input = progress.input;
+	for (; input < chain.size(); input++) {
+		if (!progress.started && checkpoint) {
 			checkpoint();
 		}
+		progress.started = true;
 		const auto &op = chain[input].get();
 		if (!PartitionedExecution::CanTraceInput(op.type, input + 1 < chain.size() ? 1 : 0)) {
 			return nullptr;
 		}
 		if (map_child_column) {
-			for (auto &column : columns) {
+			for (; progress.column < columns.size(); progress.column++) {
+				auto &column = columns[progress.column];
 				column.column_binding = map_child_column(input - 1, column.column_binding);
 			}
 		}
+		progress.started = false;
+		progress.column = 0;
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			break;
 		}
@@ -308,72 +319,82 @@ static void PartitionedExecutionAddStatsNodes(const BaseStatistics &stats, const
 	stats_nodes.emplace_back(std::move(max), -NumericCast<int64_t>(count));
 }
 
-static vector<vector<PartitionedExecutionStatsNode>>
-PartitionedExecutionCollectStatsNodes(const LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
-                                      const vector<PartitionStatistics> &partition_stats,
-                                      const std::function<void()> &checkpoint) {
-	// We impose a maximum number of columns otherwise we could be fetching a massive amount of stats from storage
-	vector<vector<PartitionedExecutionStatsNode>> column_stats_nodes;
-	for (auto it = columns.begin();
-	     it != columns.end() && column_stats_nodes.size() < PartitionedExecutionConfig::MAXIMUM_COLUMNS;) {
-		vector<PartitionedExecutionStatsNode> stats_nodes;
-		stats_nodes.reserve(partition_stats.size() * 2);
+struct PartitionStatsProgress {
+	vector<vector<PartitionedExecutionStatsNode>> columns;
+	vector<PartitionedExecutionStatsNode> nodes;
+	idx_t partition = 0;
 
-		bool success = true;
-		for (auto &ps : partition_stats) {
-			if (checkpoint) {
-				checkpoint();
+	void Collect(const LogicalOperator &op, vector<PartitionedExecutionColumn> &keys,
+	             const vector<PartitionStatistics> &stats, const std::function<void()> &checkpoint) {
+		while (columns.size() < keys.size() && columns.size() < PartitionedExecutionConfig::MAXIMUM_COLUMNS) {
+			auto it = keys.begin() + columns.size();
+			nodes.reserve(stats.size() * 2);
+			for (; partition < stats.size(); partition++) {
+				if (checkpoint) {
+					checkpoint();
+				}
+				const auto &ps = stats[partition];
+				if (!ps.partition_row_group) {
+					break;
+				}
+				const auto column_stats = ps.partition_row_group->GetColumnStatistics(it->storage_index);
+				if (!PartitionedExecutionCanUseStats(column_stats)) {
+					break;
+				}
+				PartitionedExecutionAddStatsNodes(*column_stats, ps.count, nodes);
 			}
-			if (!ps.partition_row_group) {
-				success = false; // No row group to get stats from
-				break;
-			}
-			const auto stats = ps.partition_row_group->GetColumnStatistics(it->storage_index);
-			if (PartitionedExecutionCanUseStats(stats)) {
-				PartitionedExecutionAddStatsNodes(*stats, ps.count, stats_nodes);
+			if (partition == stats.size()) {
+				columns.emplace_back(std::move(nodes));
 			} else {
-				success = false; // Unable to use these stats
-				break;
+				PartitionedExecutionHandleColumnRemoval(op.type, keys, it);
 			}
+			nodes.clear();
+			partition = 0;
 		}
-		if (success) {
-			column_stats_nodes.emplace_back(std::move(stats_nodes));
-			it++;
-		} else {
-			it = PartitionedExecutionHandleColumnRemoval(op.type, columns, it);
+		while (keys.size() > columns.size()) {
+			keys.pop_back();
 		}
 	}
-	while (columns.size() > column_stats_nodes.size()) {
-		columns.pop_back();
-	}
-	D_ASSERT(columns.size() == column_stats_nodes.size());
-	return column_stats_nodes;
-}
+};
 
-static void PartitionedExecutionGrowPartition(const vector<PartitionedExecutionStatsNode> &stats_nodes, idx_t &i,
-                                              int64_t &current_overlap, idx_t &partition_count,
-                                              double &partition_overlap_ratio,
-                                              const std::function<bool()> &stopping_criterion,
-                                              const std::function<void()> &update_callback,
-                                              const std::function<void()> &checkpoint) {
-	while (i < stats_nodes.size() && !stopping_criterion()) {
-		if (checkpoint) {
-			checkpoint();
+// A stopped std::sort comparator cannot restore the partially permuted input.
+// Merge one node per checkpoint and keep the two read positions until the run is complete.
+struct PartitionSortProgress {
+	idx_t width = 1;
+	idx_t start = 0;
+	idx_t left = 0;
+	idx_t right = 0;
+	vector<PartitionedExecutionStatsNode> merged;
+
+	void Sort(vector<PartitionedExecutionStatsNode> &nodes, const std::function<void()> &checkpoint) {
+		if (!checkpoint) {
+			std::sort(nodes.begin(), nodes.end());
+			return;
 		}
-		const auto &node = stats_nodes[i++];
-		current_overlap += node.count_delta; // Keep track of overall overlap at "i"
-		D_ASSERT(current_overlap >= 0);
-		if (node.count_delta > 0) {
-			partition_count += NumericCast<idx_t>(node.count_delta); // Only add if it's the start of a row group
+		const auto count = nodes.size();
+		merged.reserve(count);
+		while (width < count) {
+			while (start < count) {
+				auto middle = MinValue(start + width, count);
+				auto end = MinValue(middle + width, count);
+				if (merged.size() == start) {
+					left = start;
+					right = middle;
+				}
+				while (merged.size() < end) {
+					checkpoint();
+					const bool take_left = right == end || (left < middle && nodes[left] < nodes[right]);
+					merged.emplace_back(std::move(nodes[take_left ? left++ : right++]));
+				}
+				start = end;
+			}
+			nodes.swap(merged);
+			merged.clear();
+			start = 0;
+			width *= 2;
 		}
-		if (partition_count == 0) {
-			partition_overlap_ratio = 1;
-		} else {
-			partition_overlap_ratio = static_cast<double>(current_overlap) / static_cast<double>(partition_count);
-		}
-		update_callback();
 	}
-}
+};
 
 struct PartitionedExecutionRange {
 	Value min;
@@ -382,129 +403,135 @@ struct PartitionedExecutionRange {
 	idx_t count;
 };
 
-static pair<idx_t, vector<PartitionedExecutionRange>>
-PartitionedExecutionComputeRanges(const LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
-                                  const vector<PartitionStatistics> &partition_stats, const idx_t num_threads,
-                                  const std::function<void()> &checkpoint) {
-	auto column_stats_nodes = PartitionedExecutionCollectStatsNodes(op, columns, partition_stats, checkpoint);
-	if (columns.empty()) {
-		return {}; // None of the columns ended up being eligible
-	}
+struct PartitionRangeProgress {
+	struct Cursor {
+		idx_t pos = 0;
+		int64_t overlap = 0;
+		idx_t count = 0;
+		double ratio = 1;
 
-	// Tuned constants for finding reasonable partitions
-	const auto min_row_groups_per_partition =
-	    num_threads * PartitionedExecutionConfig::MIN_ROW_GROUPS_PER_THREAD_PER_PARTITION;
-	const auto min_partition_count = min_row_groups_per_partition * DEFAULT_ROW_GROUP_SIZE;
+		void Advance(const vector<PartitionedExecutionStatsNode> &nodes, const std::function<void()> &checkpoint) {
+			if (checkpoint) {
+				checkpoint();
+			}
+			const auto delta = nodes[pos++].count_delta;
+			overlap += delta;
+			D_ASSERT(overlap >= 0);
+			if (delta > 0) {
+				count += NumericCast<idx_t>(delta);
+			}
+			ratio = count ? static_cast<double>(overlap) / static_cast<double>(count) : 1;
+		}
+	};
 
-	// Sort indices based on the values in the stats nodes
-	idx_t max_col_idx = 0;
-	vector<vector<PartitionedExecutionRange>> column_ranges;
-	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-		auto &stats_nodes = column_stats_nodes[col_idx];
-		std::sort(stats_nodes.begin(), stats_nodes.end(),
-		          [&](const PartitionedExecutionStatsNode &left, const PartitionedExecutionStatsNode &right) {
-			          if (checkpoint) {
-				          checkpoint();
-			          }
-			          return left < right;
-		          });
+	enum class Phase { MINIMUM, OVERLAP, LOOK_AHEAD, EXTEND, DRAIN, REMAINDER };
+	Phase phase = Phase::MINIMUM;
+	Cursor current;
+	Cursor probe;
+	idx_t lowest = 0;
+	double lowest_ratio = 1;
+	idx_t start = 0;
+	vector<PartitionedExecutionRange> ranges;
 
-		column_ranges.emplace_back();
-		auto &ranges = column_ranges[col_idx];
-
-		int64_t current_overlap = 0;
-		for (idx_t i = 0; i < stats_nodes.size();) {
-			const auto partition_start_i = i;
-			idx_t partition_count = 0;
-			double partition_overlap_ratio = 1;
-
-			// Grow partition until "partition_count" is at least "min_partition_count"
-			PartitionedExecutionGrowPartition(
-			    stats_nodes, i, current_overlap, partition_count, partition_overlap_ratio,
-			    [&partition_count, &min_partition_count] { return partition_count >= min_partition_count; }, [] {},
-			    checkpoint);
-
-			// Grow partition until "partition_overlap" is less than the allowed maximum
-			PartitionedExecutionGrowPartition(
-			    stats_nodes, i, current_overlap, partition_count, partition_overlap_ratio,
-			    [&partition_overlap_ratio] {
-				    return partition_overlap_ratio <= PartitionedExecutionConfig::MAX_OVERLAP_RATIO;
-			    },
-			    [] {}, checkpoint);
-
-			if (partition_overlap_ratio != 0) {
-				// Temp variables for looking ahead
-				auto temp_current_overlap = current_overlap;
-				auto temp_i = i;
-				auto temp_partition_count = partition_count;
-				auto temp_partition_overlap_ratio = partition_overlap_ratio;
-
-				// To keep track of the lowest overlap
-				auto lowest_overlap_ratio = partition_overlap_ratio;
-				auto lowest_i = i;
-
-				// Look ahead for at most half of "min_partition_count" to see if there's a point with less overlap
-				const auto end = partition_count + min_partition_count / 2;
-				PartitionedExecutionGrowPartition(
-				    stats_nodes, temp_i, temp_current_overlap, temp_partition_count, temp_partition_overlap_ratio,
-				    [&temp_partition_count, &end] { return temp_partition_count >= end; },
-				    [&temp_i, &temp_partition_overlap_ratio, &lowest_overlap_ratio, &lowest_i] {
-					    if (temp_partition_overlap_ratio < lowest_overlap_ratio) {
-						    lowest_overlap_ratio = temp_partition_overlap_ratio;
-						    lowest_i = temp_i;
-					    }
-				    },
-				    checkpoint);
-
-				// Actually grow if it's a success
-				if (lowest_i != i) {
-					PartitionedExecutionGrowPartition(
-					    stats_nodes, i, current_overlap, partition_count, partition_overlap_ratio,
-					    [&i, &lowest_i] { return i == lowest_i; }, [] {}, checkpoint);
+	void Grow(const vector<PartitionedExecutionStatsNode> &nodes, idx_t num_threads,
+	          const std::function<void()> &checkpoint) {
+		const auto min_groups = num_threads * PartitionedExecutionConfig::MIN_ROW_GROUPS_PER_THREAD_PER_PARTITION;
+		const auto minimum = min_groups * DEFAULT_ROW_GROUP_SIZE;
+		while (start < nodes.size()) {
+			if (phase == Phase::MINIMUM) {
+				while (current.pos < nodes.size() && current.count < minimum) {
+					current.Advance(nodes, checkpoint);
 				}
-
-				// Grow until the delta is non-negative
-				if (partition_overlap_ratio != 0) {
-					PartitionedExecutionGrowPartition(
-					    stats_nodes, i, current_overlap, partition_count, partition_overlap_ratio,
-					    [&] { return stats_nodes[i].count_delta > 0; }, [] {}, checkpoint);
+				phase = Phase::OVERLAP;
+			}
+			if (phase == Phase::OVERLAP) {
+				while (current.pos < nodes.size() && current.ratio > PartitionedExecutionConfig::MAX_OVERLAP_RATIO) {
+					current.Advance(nodes, checkpoint);
+				}
+				probe = current;
+				lowest = current.pos;
+				lowest_ratio = current.ratio;
+				phase = current.ratio == 0 ? Phase::REMAINDER : Phase::LOOK_AHEAD;
+			}
+			if (phase == Phase::LOOK_AHEAD) {
+				// Probe at most half a minimum partition beyond the first acceptable overlap.
+				while (probe.pos < nodes.size() && probe.count < current.count + minimum / 2) {
+					probe.Advance(nodes, checkpoint);
+					if (probe.ratio < lowest_ratio) {
+						lowest = probe.pos;
+						lowest_ratio = probe.ratio;
+					}
+				}
+				phase = Phase::EXTEND;
+			}
+			if (phase == Phase::EXTEND) {
+				while (current.pos < lowest) {
+					current.Advance(nodes, checkpoint);
+				}
+				phase = current.ratio == 0 ? Phase::REMAINDER : Phase::DRAIN;
+			}
+			if (phase == Phase::DRAIN) {
+				while (current.pos < nodes.size() && nodes[current.pos].count_delta <= 0) {
+					current.Advance(nodes, checkpoint);
+				}
+				phase = Phase::REMAINDER;
+			}
+			if (nodes.size() - current.pos < min_groups / 2) {
+				while (current.pos < nodes.size()) {
+					current.Advance(nodes, checkpoint);
 				}
 			}
-
-			// Finally, Grow if we would otherwise leave a remainder that is less than half of
-			// min_row_groups_per_partition
-			if (stats_nodes.size() - i < min_row_groups_per_partition / 2) {
-				PartitionedExecutionGrowPartition(
-				    stats_nodes, i, current_overlap, partition_count, partition_overlap_ratio, [] { return false; },
-				    [] {}, checkpoint);
-			}
-
-			// Add the new range to the ranges
-			const auto partition_end_i = i;
 			PartitionedExecutionRange range;
-			if (partition_start_i != 0) {
-				range.min = stats_nodes[partition_start_i].val;
+			if (start) {
+				range.min = nodes[start].val;
 			}
-			if (partition_end_i != stats_nodes.size()) {
-				range.max = stats_nodes[partition_end_i].val;
+			if (current.pos != nodes.size()) {
+				range.max = nodes[current.pos].val;
 			}
-			range.overlap = NumericCast<idx_t>(current_overlap);
-			range.count = partition_count;
+			range.overlap = NumericCast<idx_t>(current.overlap);
+			range.count = current.count;
 			ranges.emplace_back(std::move(range));
-		}
-
-		if (column_ranges[col_idx].size() > column_ranges[max_col_idx].size()) {
-			max_col_idx = col_idx;
+			start = current.pos;
+			current.count = 0;
+			current.ratio = 1;
+			phase = Phase::MINIMUM;
 		}
 	}
+};
 
-	auto &max_ranges = column_ranges[max_col_idx];
-	if (columns[max_col_idx].order_type == OrderType::DESCENDING) {
-		std::reverse(max_ranges.begin(), max_ranges.end()); // Reverse for DESC order
+struct PartitionSelectionProgress {
+	PartitionStatsProgress stats;
+	PartitionSortProgress sort;
+	PartitionRangeProgress grow;
+	idx_t column = 0;
+	idx_t best = 0;
+	vector<PartitionedExecutionRange> ranges;
+	bool sorted = false;
+
+	void Compute(const LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
+	             const vector<PartitionStatistics> &partitions, idx_t threads,
+	             const std::function<void()> &checkpoint) {
+		stats.Collect(op, columns, partitions, checkpoint);
+		for (; column < columns.size(); column++) {
+			auto &nodes = stats.columns[column];
+			if (!sorted) {
+				sort.Sort(nodes, checkpoint);
+				sorted = true;
+			}
+			grow.Grow(nodes, threads, checkpoint);
+			if (grow.ranges.size() > ranges.size()) {
+				best = column;
+				ranges = std::move(grow.ranges);
+			}
+			sort = PartitionSortProgress();
+			grow = PartitionRangeProgress();
+			sorted = false;
+		}
+		if (!columns.empty() && columns[best].order_type == OrderType::DESCENDING) {
+			std::reverse(ranges.begin(), ranges.end());
+		}
 	}
-
-	return make_pair(max_col_idx, std::move(max_ranges));
-}
+};
 
 enum class PartitionedExecutionStatsType : uint8_t { MIN, MAX };
 
@@ -619,58 +646,75 @@ struct PartitionedExecutionInfo {
 	vector<PartitionedExecutionRange> ranges;
 };
 
+struct PartitionedExecution::RangeProgress {
+	vector<PartitionedExecutionColumn> columns;
+	PartitionTraceProgress trace;
+	vector<PartitionStatistics> partitions;
+	idx_t checked = 0;
+	idx_t threads = 0;
+	PartitionSelectionProgress selection;
+	unique_ptr<PartitionedExecutionInfo> info;
+	OrderPartitionInfo result;
+};
+
 static unique_ptr<PartitionedExecutionInfo>
 PartitionedExecutionGetSplitInfo(Optimizer &optimizer, const vector<reference<const LogicalOperator>> &chain,
                                  idx_t cardinality, idx_t num_threads,
                                  const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
-                                 const std::function<void()> &checkpoint) {
-	if (checkpoint) {
-		checkpoint();
-	}
-	if (chain.empty() || cardinality < PartitionedExecutionConfig::MINIMUM_RESULT_CARDINALITY) {
-		return nullptr;
-	}
+                                 const std::function<void()> &checkpoint, PartitionedExecution::RangeProgress &state) {
+	auto &columns = state.columns;
+	if (!state.threads) {
+		if (checkpoint) {
+			checkpoint();
+		}
+		if (chain.empty() || cardinality < PartitionedExecutionConfig::MINIMUM_RESULT_CARDINALITY) {
+			return nullptr;
+		}
 
-	const auto &op = chain[0].get();
-	vector<PartitionedExecutionColumn> columns;
-	if (!PartitionedExecutionGetColumns(op, columns) || columns.empty()) {
-		return nullptr;
-	}
-
-	auto get = PartitionedExecutionTraceColumns(chain, columns, map_child_column, checkpoint);
-	if (!get || columns.empty()) {
-		return nullptr;
-	}
-
-	// Check global stats first before getting partition stats
-	PartitionedExecutionHandleGlobalStats(optimizer, op, *get, columns);
-	if (columns.empty()) {
-		return nullptr;
-	}
-
-	if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY) {
-		// Can't pick any arbitrary column for ORDER BY as we have to respect order, reduce columns down to 1
-		while (columns.size() > 1) {
-			columns.pop_back();
+		const auto &op = chain[0].get();
+		state.threads = num_threads;
+		if (!PartitionedExecutionGetColumns(op, columns) || columns.empty()) {
+			return nullptr;
 		}
 	}
+	const auto &op = chain[0].get();
+	if (state.partitions.empty()) {
+		auto get = PartitionedExecutionTraceColumns(chain, columns, map_child_column, checkpoint, state.trace);
+		if (!get || columns.empty()) {
+			return nullptr;
+		}
 
-	GetPartitionStatsInput input(get->function, get->bind_data.get());
-	const auto partition_stats = get->function.get_partition_stats(optimizer.context, input);
-	if (partition_stats.size() <= 1) {
-		return nullptr;
+		// Check global stats first before getting partition stats
+		PartitionedExecutionHandleGlobalStats(optimizer, op, *get, columns);
+		if (columns.empty()) {
+			return nullptr;
+		}
+
+		if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+			// Can't pick any arbitrary column for ORDER BY as we have to respect order, reduce columns down to 1
+			while (columns.size() > 1) {
+				columns.pop_back();
+			}
+		}
+
+		GetPartitionStatsInput input(get->function, get->bind_data.get());
+		state.partitions = get->function.get_partition_stats(optimizer.context, input);
+		if (state.partitions.size() <= 1) {
+			return nullptr;
+		}
 	}
 	if (checkpoint) {
-		for (idx_t i = 0; i < partition_stats.size(); i++) {
+		for (; state.checked < state.partitions.size(); state.checked++) {
 			checkpoint();
 		}
 	}
-	auto selected = PartitionedExecutionComputeRanges(op, columns, partition_stats, num_threads, checkpoint);
-	if (selected.second.size() < 2) {
+	auto &selection = state.selection;
+	selection.Compute(op, columns, state.partitions, state.threads, checkpoint);
+	if (selection.ranges.size() < 2) {
 		return nullptr;
 	}
 	return make_uniq<PartitionedExecutionInfo>(
-	    PartitionedExecutionInfo {std::move(columns), selected.first, std::move(selected.second)});
+	    PartitionedExecutionInfo {std::move(columns), selection.best, std::move(selection.ranges)});
 }
 
 unique_ptr<PartitionedExecutionInfo> PartitionedExecution::GetSplitInfo(LogicalOperator &op,
@@ -685,8 +729,9 @@ unique_ptr<PartitionedExecutionInfo> PartitionedExecution::GetSplitInfo(LogicalO
 	     op.type != LogicalOperatorType::LOGICAL_WINDOW)) {
 		return nullptr;
 	}
+	RangeProgress state;
 	return PartitionedExecutionGetSplitInfo(optimizer, PartitionedExecutionInputChain(op), cardinality, num_threads, {},
-	                                        checkpoint);
+	                                        checkpoint, state);
 }
 
 OrderPartitionInfo PartitionedExecution::GetOrderPartitions(LogicalOperator &op,
@@ -697,17 +742,16 @@ OrderPartitionInfo PartitionedExecution::GetOrderPartitions(LogicalOperator &op,
 	return GetRangePartitions(op, checkpoint);
 }
 
-static OrderPartitionInfo PartitionedExecutionRangeResult(unique_ptr<PartitionedExecutionInfo> info,
+static OrderPartitionInfo PartitionedExecutionRangeResult(const unique_ptr<PartitionedExecutionInfo> &info,
+                                                          OrderPartitionInfo &result,
                                                           const std::function<void()> &checkpoint) {
 	if (!info) {
 		return {};
 	}
-	if (info->columns[info->range_col_idx].order_type == OrderType::DESCENDING) {
-		std::reverse(info->ranges.begin(), info->ranges.end());
-	}
-	OrderPartitionInfo result;
-	result.key_index = info->columns[info->range_col_idx].original_idx;
-	for (auto &range : info->ranges) {
+	const auto &column = info->columns[info->range_col_idx];
+	result.key_index = column.original_idx;
+	for (idx_t i = result.row_counts.size(); i < info->ranges.size(); i++) {
+		const auto &range = info->ranges[column.order_type == OrderType::DESCENDING ? info->ranges.size() - 1 - i : i];
 		if (checkpoint) {
 			checkpoint();
 		}
@@ -732,7 +776,7 @@ static OrderPartitionInfo PartitionedExecutionRangeResult(unique_ptr<Partitioned
 		result.overlaps.clear();
 	}
 	result.boundaries = std::move(distinct);
-	return result;
+	return std::move(result);
 }
 
 OrderPartitionInfo PartitionedExecution::GetRangePartitions(LogicalOperator &op,
@@ -742,18 +786,25 @@ OrderPartitionInfo PartitionedExecution::GetRangePartitions(LogicalOperator &op,
 	    op.type != LogicalOperatorType::LOGICAL_WINDOW) {
 		return {};
 	}
-	return PartitionedExecutionRangeResult(GetSplitInfo(op, checkpoint), checkpoint);
+	OrderPartitionInfo result;
+	return PartitionedExecutionRangeResult(GetSplitInfo(op, checkpoint), result, checkpoint);
 }
 
 OrderPartitionInfo PartitionedExecution::GetRangePartitions(
     Optimizer &optimizer, const vector<reference<const LogicalOperator>> &chain, idx_t cardinality,
     const std::function<ColumnBinding(idx_t, const ColumnBinding &)> &map_child_column,
-    const std::function<void()> &checkpoint) {
-	return PartitionedExecutionRangeResult(
-	    PartitionedExecutionGetSplitInfo(optimizer, chain, cardinality,
-	                                     TaskScheduler::GetScheduler(optimizer.context).NumberOfThreads(),
-	                                     map_child_column, checkpoint),
-	    checkpoint);
+    const std::function<void()> &checkpoint, shared_ptr<RangeProgress> &progress) {
+	if (!progress) {
+		progress = make_shared_ptr<RangeProgress>();
+	}
+	if (!progress->info) {
+		progress->info = PartitionedExecutionGetSplitInfo(
+		    optimizer, chain, cardinality, TaskScheduler::GetScheduler(optimizer.context).NumberOfThreads(),
+		    map_child_column, checkpoint, *progress);
+	}
+	auto result = PartitionedExecutionRangeResult(progress->info, progress->result, checkpoint);
+	progress.reset();
+	return result;
 }
 
 void PartitionedExecution::Optimize(unique_ptr<LogicalOperator> &op) {

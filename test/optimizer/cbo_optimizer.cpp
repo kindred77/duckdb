@@ -7,6 +7,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
+#include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -1804,15 +1805,84 @@ TEST_CASE("CBO filter regions reject native pruning that loses source boundaries
 	con.Rollback();
 }
 
-TEST_CASE("CBO resumes a large scan split at input validation and cover construction", "[cbo][cbo_partition_resume]") {
+TEST_CASE("CBO range selection resumes at each checkpoint with the native range boundaries",
+          "[cbo][cbo_partition_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_keys AS SELECT i::INTEGER k, (i%10)::INTEGER v,"
+	                          " CASE WHEN i=0 THEN 4900000 ELSE i END AS j, "
+	                          "CASE WHEN i=0 THEN 9000000 ELSE i END AS w FROM range(10000000) t(i)"));
+	con.BeginTransaction();
+	for (const string sql :
+	     {"SELECT w FROM pt_keys ORDER BY w", "SELECT j FROM pt_keys ORDER BY j DESC",
+	      "SELECT k FROM pt_keys ORDER BY k", "SELECT sum(k) OVER (PARTITION BY v,k) FROM pt_keys"}) {
+		CAPTURE(sql);
+		shared_ptr<Binder> binder;
+		auto plan = BindOptimizerQuery(con, sql, binder);
+		plan->ResolveOperatorTypes();
+		Optimizer native(*binder, *con.context);
+		PartitionedExecution partition(native, plan);
+		reference<LogicalOperator> current(*plan);
+		while (current.get().type != LogicalOperatorType::LOGICAL_ORDER_BY &&
+		       current.get().type != LogicalOperatorType::LOGICAL_WINDOW) {
+			current = *current.get().children.at(0);
+		}
+		auto expected = partition.GetRangePartitions(current.get());
+		REQUIRE_FALSE(expected.boundaries.empty());
+		if (sql == "SELECT w FROM pt_keys ORDER BY w") {
+			REQUIRE_FALSE(expected.overlaps.empty());
+			CHECK(expected.overlaps.front() > 0);
+		}
+		if (current.get().type == LogicalOperatorType::LOGICAL_WINDOW) {
+			CHECK(expected.key_index == 1);
+		}
+		vector<reference<const LogicalOperator>> chain;
+		for (;;) {
+			chain.emplace_back(current.get());
+			if (current.get().children.empty()) {
+				break;
+			}
+			current = *current.get().children[0];
+		}
+		struct Stop {};
+		shared_ptr<PartitionedExecution::RangeProgress> progress;
+		optional<OrderPartitionInfo> result;
+		for (idx_t i = 0; i < 10000 && !result; i++) {
+			bool paid = false;
+			try {
+				result = PartitionedExecution::GetRangePartitions(
+				    native, chain, 10000000, {},
+				    [&]() {
+					    if (paid) {
+						    throw Stop();
+					    }
+					    paid = true;
+				    },
+				    progress);
+			} catch (const Stop &) {
+				REQUIRE(progress);
+			}
+		}
+		REQUIRE(result);
+		REQUIRE_FALSE(progress);
+		CHECK(result->key_index == expected.key_index);
+		CHECK(result->boundaries == expected.boundaries);
+		CHECK(result->row_counts == expected.row_counts);
+		CHECK(result->overlaps == expected.overlaps);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO resumes a large scan split through range selection and cover construction",
+          "[cbo][cbo_partition_resume]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_large AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
 	con.BeginTransaction();
 	idx_t generation = 0;
 	vector<idx_t> rows;
-	// Find the first budget that reaches UNION index allocation without depending on scheduler costs.
-	auto allocated = [&](idx_t quota) {
+	for (idx_t slice : {100000, 1, 7}) {
+		CAPTURE(slice);
 		shared_ptr<Binder> binder;
 		auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_large ORDER BY k", binder);
 		Memo memo;
@@ -1823,53 +1893,15 @@ TEST_CASE("CBO resumes a large scan split at input validation and cover construc
 		RegisterNativePartitionedExecutionRules(registry);
 		NativeRuleSearch rules(native, memo, budget, registry);
 		const auto first = binder->GenerateTableIndex();
-		SearchBudget::WorkScope scope(budget, quota, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		rules.Explore(root);
-		return binder->GenerateTableIndex().index > first.index + 1;
-	};
-	idx_t low = 0;
-	idx_t high = 100000;
-	REQUIRE(allocated(high));
-	while (low + 1 < high) {
-		const auto mid = low + (high - low) / 2;
-		if (allocated(mid)) {
-			high = mid;
-		} else {
-			low = mid;
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 8192 && result != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
 		}
-	}
-	enum class Slice { NONE, INPUT, COVER };
-	for (auto sliced : {Slice::NONE, Slice::INPUT, Slice::COVER}) {
-		CAPTURE(sliced);
-		shared_ptr<Binder> binder;
-		auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_large ORDER BY k", binder);
-		Memo memo;
-		auto root = memo.InsertLogicalPlan(std::move(logical));
-		Optimizer native(*binder, *con.context);
-		SearchBudget budget(*con.context, 100000);
-		NativeRuleRegistry registry;
-		RegisterNativePartitionedExecutionRules(registry);
-		NativeRuleSearch rules(native, memo, budget, registry);
-		const auto first = binder->GenerateTableIndex();
-		if (sliced == Slice::COVER) {
-			for (idx_t i = 0; i < 2048 && rules.GetCandidateRecords().empty(); i++) {
-				const auto allowance = i ? 1 : high;
-				const auto before = budget.GetConsumedWork();
-				SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-				rules.Explore(root);
-				REQUIRE(budget.GetConsumedWork() - before <= allowance);
-			}
-			CAPTURE(high, budget.GetConsumedWork(SearchWork::GENERATE));
-			REQUIRE(rules.GetCandidateRecords().size() == 1);
-		} else if (sliced == Slice::INPUT) {
-			for (idx_t i = 0; i < 512 && budget.GetConsumedWork(SearchWork::GENERATE) < 10; i++) {
-				SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-				REQUIRE(rules.Explore(root) == SchedulerResult::BUDGET_EXHAUSTED);
-				REQUIRE(rules.GetCandidateRecords().empty());
-			}
-			REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == 10);
-		}
-		REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
+		CAPTURE(budget.GetConsumedWork(SearchWork::GENERATE));
+		REQUIRE(result == SchedulerResult::COMPLETED);
 		REQUIRE(rules.GetCandidateRecords().size() == 1);
 		const auto split = rules.GetCandidateRecords()[0].insertion.expression;
 		REQUIRE(memo.GetPartitionedOrderSource(split) == rules.GetCandidateRecords()[0].source);
@@ -1883,7 +1915,7 @@ TEST_CASE("CBO resumes a large scan split at input validation and cover construc
 		}
 		REQUIRE(bounds.size() > 1);
 		CHECK(binder->GenerateTableIndex().index == first.index + 2);
-		if (sliced == Slice::NONE) {
+		if (!generation) {
 			rows = bounds;
 			generation = budget.GetConsumedWork(SearchWork::GENERATE);
 		}
