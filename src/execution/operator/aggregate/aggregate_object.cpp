@@ -16,10 +16,13 @@ AggregateObject::AggregateObject(BoundAggregateFunction function, optional_ptr<c
       filter(filter) {
 }
 
+AggregateObject MakeAggregateObject(BoundAggregateExpression &aggr, idx_t state_size) {
+	return AggregateObject(aggr.Function(), aggr.BindInfo().get(), aggr.GetChildren().size(), AlignValue(state_size),
+	                       aggr.GetAggregateType(), aggr.GetReturnType().InternalType(), aggr.GetFilter().get());
+}
+
 AggregateObject::AggregateObject(BoundAggregateExpression &aggr)
-    : AggregateObject(aggr.Function(), aggr.BindInfo().get(), aggr.GetChildren().size(),
-                      AlignValue(aggr.Function().GetStateSize(aggr.BindInfo().get())), aggr.GetAggregateType(),
-                      aggr.GetReturnType().InternalType(), aggr.GetFilter().get()) {
+    : AggregateObject(MakeAggregateObject(aggr, aggr.Function().GetStateSize(aggr.BindInfo().get()))) {
 }
 
 AggregateObject::AggregateObject(BoundAggregateExpression *aggr) : AggregateObject(*aggr) {

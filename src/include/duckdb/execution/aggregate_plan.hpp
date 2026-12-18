@@ -5,6 +5,12 @@
 
 namespace duckdb {
 
+struct AggregateObject;
+class BoundAggregateExpression;
+
+//! Build the native layout descriptor with the unaligned state size from this binding.
+AggregateObject MakeAggregateObject(BoundAggregateExpression &aggregate, idx_t state_size);
+
 //! Assigns stable slots within one aggregate projection or filter set.
 class AggregateExpressionSlots {
 public:

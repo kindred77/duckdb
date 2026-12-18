@@ -1,3 +1,6 @@
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/storage/data_table.hpp"
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
@@ -3751,6 +3754,160 @@ static FinalizedCandidate ResumeSelectedFinalization(SearchCandidate &candidate,
 	CHECK(budget.GetConsumedWork() - start == total);
 	CHECK(resumed->properties == serial.properties);
 	return std::move(*resumed);
+}
+
+struct HashStateCalls : AggregateFunctionInfo {
+	optional_ptr<ClientContext> interrupt;
+	aggregate_size_t original = nullptr;
+	idx_t calls = 0;
+
+	static idx_t Size(AggregateStateInput &input) {
+		auto &self = input.function.GetExtraFunctionInfo().Cast<HashStateCalls>();
+		self.calls++;
+		if (self.interrupt) {
+			self.interrupt->Interrupt();
+		}
+		return self.original(input);
+	}
+};
+
+struct HashPartitionCalls : ClientContextState {
+	table_function_get_partition_stats_bounded_t original = nullptr;
+	idx_t calls = 0;
+	idx_t steps = 0;
+	idx_t interrupt_at = 0;
+
+	static optional<vector<PartitionStatistics>> Capture(ClientContext &context, GetPartitionStatsInput &input,
+	                                                     idx_t limit, const std::function<void()> &checkpoint) {
+		auto self = context.GetContext().GetRegisteredState().Get<HashPartitionCalls>("cbo-hash-partitions");
+		REQUIRE(self);
+		self->calls++;
+		return self->original(context, input, limit, [&]() {
+			if (++self->steps == self->interrupt_at) {
+				context.Interrupt();
+			}
+			checkpoint();
+		});
+	}
+};
+
+TEST_CASE("CBO selected hash layouts release transaction partitions across stops and interrupts",
+          "[cbo][cbo_native_physical][cbo_txn_hash_resume]") {
+	const auto shape = GENERATE(0, 1, 2);
+	CAPTURE(shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET perfect_ht_threshold=0; "
+	                          "CREATE TABLE txn_keys AS SELECT (i%101)::INTEGER k,i FROM range(245760) t(i)"));
+	con.BeginTransaction();
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO txn_keys SELECT i%101,i FROM range(4096) t(i)"));
+	const vector<string> queries {"SELECT k,sum(i) FROM txn_keys GROUP BY k",
+	                              "SELECT k,sum(i) FROM txn_keys GROUP BY GROUPING SETS ((k),())",
+	                              "SELECT sum(DISTINCT i) FROM txn_keys"};
+	Parser parser(*con.context);
+	parser.ParseQuery(queries[shape]);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto root = std::move(planner.plan);
+	while (root->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		REQUIRE(root->children.size() == 1);
+		auto child = std::move(root->children[0]);
+		root = std::move(child);
+	}
+	REQUIRE(root->expressions.size() == 1);
+	auto &function = root->expressions.front()->Cast<BoundAggregateExpression>().FunctionMutable();
+	auto sizes = make_shared_ptr<HashStateCalls>();
+	sizes->original = function.GetStateSizeCallback();
+	REQUIRE(sizes->original);
+	function.SetStatisticsCallback(nullptr);
+	function.SetExtraFunctionInfo(sizes);
+	function.SetStateSizeCallback(HashStateCalls::Size);
+	auto &get = root->children.at(0)->Cast<LogicalGet>();
+	auto &table = get.GetTable()->Cast<DuckTableEntry>().GetStorage();
+	auto storage = LocalStorage::Get(*con.context, table.GetAttached()).GetStorage(table);
+	REQUIRE(storage);
+	auto partitions = make_shared_ptr<HashPartitionCalls>();
+	partitions->original = get.function.get_partition_stats_bounded;
+	REQUIRE(partitions->original);
+	con.context->GetContext().GetRegisteredState().Insert("cbo-hash-partitions", partitions);
+	get.function.get_partition_stats_bounded = HashPartitionCalls::Capture;
+	Memo memo;
+	auto group = memo.InsertLogicalPlan(std::move(root));
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(group, required);
+	REQUIRE(result.best);
+	auto &owner = *result.best;
+	auto candidate = provider.GetSeedCandidate(group, required, owner.key.environment, budget);
+	REQUIRE(candidate);
+	REQUIRE(candidate->finalize);
+	auto reset = [&]() {
+		partitions->calls = partitions->steps = partitions->interrupt_at = 0;
+		sizes->calls = 0;
+	};
+	reset();
+	const auto start = budget.GetConsumedWork();
+	auto serial = candidate->finalize(owner, budget, false);
+	REQUIRE(serial);
+	const auto total = budget.GetConsumedWork() - start;
+	CHECK(sizes->calls == 1);
+	REQUIRE(partitions->calls == (shape == 0 ? 1 : 0));
+	const auto steps = partitions->steps;
+	REQUIRE(storage->flush_lock.TryGetExclusiveLock());
+	auto resume = [&]() -> optional<FinalizedCandidate> {
+		for (idx_t i = 0; i < total; i++) {
+			SearchBudget::WorkScope stage(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto resumed = candidate->finalize(owner, budget, false);
+			REQUIRE(storage->flush_lock.TryGetExclusiveLock());
+			if (resumed) {
+				return resumed;
+			}
+			REQUIRE(stage.IsSearchStopped());
+		}
+		return nullopt;
+	};
+	reset();
+	sizes->interrupt = *con.context;
+	REQUIRE_THROWS_WITH(resume(), Catch::Contains("Interrupted!"));
+	con.context->ClearInterrupt();
+	sizes->interrupt = nullptr;
+	CHECK(sizes->calls == 1);
+	CHECK(partitions->calls == 0);
+	REQUIRE(storage->flush_lock.TryGetExclusiveLock());
+	if (!shape) {
+		REQUIRE(steps == 3);
+		for (idx_t stop : {1, 2, 3}) {
+			reset();
+			partitions->interrupt_at = stop;
+			REQUIRE_THROWS_WITH(resume(), Catch::Contains("Interrupted!"));
+			con.context->ClearInterrupt();
+			REQUIRE(storage->flush_lock.TryGetExclusiveLock());
+			CHECK(partitions->calls == 1);
+			CHECK(partitions->steps == stop);
+		}
+	}
+	reset();
+	const auto retry = budget.GetConsumedWork();
+	auto resumed = resume();
+	REQUIRE(resumed);
+	CHECK(budget.GetConsumedWork() - retry == total);
+	CHECK(sizes->calls == 1);
+	CHECK(partitions->calls == (shape == 0 ? 1 : 0));
+	CHECK(partitions->steps == steps);
+	CHECK(resumed->properties == serial->properties);
+	CHECK(resumed->cost.aggregate_memory_bytes == serial->cost.aggregate_memory_bytes);
+	CHECK(resumed->cost.group_state_bytes == serial->cost.group_state_bytes);
+	const auto cost =
+	    NativeCostModel().Estimate(resumed->cost, owner.key.environment.resources, {owner.children[0]->cost});
+	CHECK(cost.total == owner.cost.total);
+	CHECK(cost.startup == owner.cost.startup);
+	CHECK(cost.peak_memory_bytes == owner.cost.peak_memory_bytes);
+	con.context->GetContext().GetRegisteredState().Remove("cbo-hash-partitions");
+	con.Rollback();
 }
 
 TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters without replaying metadata",

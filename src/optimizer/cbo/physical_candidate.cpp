@@ -1189,7 +1189,8 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	struct AggregateHashProgress {
-		idx_t binding = 0;
+		vector<idx_t> state_sizes;
+		vector<AggregateObject> objects;
 		bool has_filters = false;
 		bool has_non_distinct = false;
 		bool has_distinct = false;
@@ -1210,9 +1211,12 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<SinkCopyProgress> sink;
 
 		void PrepareBindings(LogicalAggregate &aggregate, NativeCandidateWork &work) {
-			for (; binding < aggregate.expressions.size(); binding++) {
+			D_ASSERT(state_sizes.size() == aggregate.expressions.size());
+			while (objects.size() < aggregate.expressions.size()) {
 				work.Step();
-				auto &bound = aggregate.expressions[binding]->Cast<BoundAggregateExpression>();
+				const auto index = objects.size();
+				auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
+				objects.push_back(MakeAggregateObject(bound, state_sizes[index]));
 				has_filters |= bool(bound.GetFilter());
 				has_non_distinct |= !bound.IsDistinct();
 				has_distinct |= bound.IsDistinct();
@@ -1415,10 +1419,8 @@ struct NativePhysicalCandidateProvider::State {
 					group.keys.push_back(*group.key);
 					group.types.push_back(aggregate.groups[*group.key]->GetReturnType());
 				}
-				vector<AggregateObject> objects;
-				for (auto &expr : aggregate.expressions) {
-					objects.emplace_back(expr->Cast<BoundAggregateExpression>());
-				}
+				// All grouping sets use the same bound states, but each layout owns its descriptors.
+				auto objects = set_index + 1 == count ? std::move(cursor.objects) : cursor.objects;
 				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
 				                                                       TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 			}
@@ -2294,6 +2296,7 @@ struct NativePhysicalCandidateProvider::State {
 				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
 				work.budget.CheckInterrupt();
 			}
+			cursor.has_distinct |= bound.IsDistinct();
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
 		cursor.scalar.Run(
@@ -2381,7 +2384,12 @@ struct NativePhysicalCandidateProvider::State {
 			                                             std::ceil(cost.inputs[0].local_rows / STANDARD_VECTOR_SIZE));
 		}
 		cost.variable_state = true;
-		auto &has_distinct = cursor.has_distinct;
+		const auto has_distinct = cursor.has_distinct;
+		const auto hash = implementation == NativePhysicalImplementation::HASH_AGGREGATE || (ungrouped && has_distinct);
+		if (hash && !cursor.hash) {
+			cursor.hash = make_uniq<AggregateHashProgress>();
+			cursor.hash->state_sizes.reserve(state_expressions);
+		}
 		auto &input_statistics = cursor.input_statistics;
 		auto get_input_statistics = [&]() -> const RelationStats & {
 			if (!input_statistics) {
@@ -2409,7 +2417,6 @@ struct NativePhysicalCandidateProvider::State {
 				filtered = RelationStatisticsHelper::TryConditionFilterStats(context, input, *filter, input_bindings);
 			}
 			if (bound.IsDistinct()) {
-				has_distinct = true;
 				if (filtered) {
 					distinct_filters.emplace(index, std::move(*filtered));
 				}
@@ -2425,10 +2432,12 @@ struct NativePhysicalCandidateProvider::State {
 			if (!bound.Function().HasStateSizeCallback()) {
 				return nullptr;
 			}
-			AggregateStateInput input(bound.Function(), bound.BindInfo().get());
 			if (!perfect) {
-				cost.group_state_bytes =
-				    NativeCandidateAdd(cost.group_state_bytes, double(bound.Function().GetStateSizeCallback()(input)));
+				const auto size = bound.Function().GetStateSize(bound.BindInfo().get());
+				if (hash) {
+					cursor.hash->state_sizes.push_back(size);
+				}
+				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(size));
 			}
 			work.budget.CheckInterrupt();
 			if (resume) {
@@ -2442,13 +2451,10 @@ struct NativePhysicalCandidateProvider::State {
 			state_work.initialize_states =
 			    NativeCandidateAdd(state_work.initialize_states, double(drivers) * functions);
 		}
-		if (implementation == NativePhysicalImplementation::HASH_AGGREGATE || (ungrouped && has_distinct)) {
+		if (hash) {
 			optional_ptr<const RelationStats> input;
 			if (has_distinct) {
 				input = get_input_statistics();
-			}
-			if (!cursor.hash) {
-				cursor.hash = make_uniq<AggregateHashProgress>();
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, *cursor.hash, grouping_set_rows, input,
 			                          distinct_filters, ungrouped, expression, selected_input);

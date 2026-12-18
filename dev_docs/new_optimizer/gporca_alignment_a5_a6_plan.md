@@ -267,7 +267,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [无分组聚合候选的阶段恢复](gporca_alignment_a6_cte_admission.md#无分组聚合候选的阶段恢复)在两种剪枝配置下比较 2、17、48 单位和串行的成本、生成工作量及各上下文候选记录数。
 - [x] [DISTINCT 与分组聚合的阶段恢复](gporca_alignment_a6_cte_admission.md#distinct-与分组聚合的阶段恢复)。五种查询覆盖哈希布局、去重回放、分组键请求和紧凑哈希定价。
 - [x] [嵌套键宽度与多线程行组统计](gporca_alignment_a6_cte_admission.md#嵌套键宽度与多线程行组统计)。核对嵌套 DISTINCT 回放宽度、重叠行组的状态副本及阶段用量。
-- [ ] 按选定输入核对分区快照与聚合状态回调次数、资源释放、中断和重试，覆盖事务内的行组。
+- [x] [事务内行组与聚合状态回调](gporca_alignment_a6_cte_admission.md#事务内行组与聚合状态回调)。按选定输入核对状态大小、分区快照枚举次数、锁释放、中断和重试。
 
 - [x] [列生命周期的别名槽位合成](gporca_alignment_a6_late_binding_barrier_resume.md#列生命周期的别名槽位合成)复用 Memo 槽位映射，逐列计入预算。核对 2 列和 65 列反序输入的类型、排序规则及候选发布次数。
 
