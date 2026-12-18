@@ -5925,6 +5925,55 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	}
 }
 
+TEST_CASE("Rewrite preserves exact variable length primary keys across batches",
+          "[rocks_compaction][rocks_rewrite_string_keys]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("rewrite-string-keys"), 1);
+	auto definition = Definition();
+	definition.columns[0].type = LogicalType::VARCHAR;
+	auto create = domain.Begin();
+	create->BeginStatement();
+	const auto table = create->CreateTable(definition);
+	create->FinishStatement();
+	REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	const vector<string> keys {"", "a", string("a\0", 2), string("a\0b", 3), string(1024, 'x')};
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::BIGINT});
+	{
+		auto primary = FlatVector::Writer<string_t>(input.data[0], keys.size());
+		auto value = FlatVector::Writer<int64_t>(input.data[1], keys.size());
+		for (idx_t i = 0; i < keys.size(); ++i) {
+			primary.WriteValue(keys[i]);
+			value.WriteValue(int64_t(i));
+		}
+	}
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	CompactionOptions rewrite {CompactionMode::kRewriteRows};
+	rewrite.rewrite_batch_rows = 2;
+	maintenance->StageCompaction(table, 1, 1, rewrite);
+	maintenance->FinishStatement();
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	auto current = domain.CaptureSnapshot();
+	for (idx_t i = 0; i < keys.size(); ++i) {
+		const auto encoded = EncodePrimaryKey(keys[i]);
+		const auto before = old->Lookup(table, 1, encoded);
+		const auto after = current->Lookup(table, 1, encoded);
+		REQUIRE(before);
+		REQUIRE(after);
+		REQUIRE(before->location.row_group_id != after->location.row_group_id);
+		REQUIRE(before->location.ordinal == i);
+		REQUIRE(after->location.ordinal == i);
+	}
+}
+
 TEST_CASE("Rewrite verifies regular signed keys with missing and interleaved entries and releases its iterator",
           "[rocks_compaction][rocks_rewrite_dense_keys]") {
 	DuckDB db(nullptr);

@@ -1142,11 +1142,11 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		for (auto key_tablet : table.definition.tablets) {
 			if (key_tablet == tablet && !rewrite_slots.empty()) {
 				// Each slot was cleared after verifying the source location against this snapshot.
+				const auto prefix = EncodeNamespace({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet});
 				for (idx_t i = 0; i < count; ++i) {
 					const auto &slot = *rewrite_slots[i];
-					Require(slot.first == EncodePrimaryIndexKey(
-					                          {KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, probes[i]),
-					        "Rewrite key mismatch");
+					const std::string_view key(slot.first);
+					Require(key.starts_with(prefix) && key.substr(prefix.size()) == probes[i], "Rewrite key mismatch");
 					Require(!slot.second, "Duplicate storage primary key");
 				}
 				reused = true;
