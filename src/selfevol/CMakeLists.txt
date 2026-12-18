@@ -3,6 +3,7 @@ add_library_unity(duckdb_selfevol OBJECT
                   lowering/filter_lowering.cpp
                   feedback/workload_profile.cpp
                   feedback/computation_pattern.cpp
+                  feedback/opportunity.cpp
                   feedback/filter_observation.cpp
                   runtime/filter_experiment.cpp)
 set(ALL_OBJECT_FILES

@@ -1,7 +1,11 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "catch.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/selfevol/feedback/opportunity.hpp"
+#ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#endif
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "test_helpers.hpp"
 #include <chrono>
@@ -13,6 +17,18 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+static void SetupYihuDB(Connection &con, const char *root) {
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='4GB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA test"));
+	for (string table : {"city", "cust", "prod", "inv", "orders", "returns", "clicks"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW test." + table + " AS SELECT * FROM read_parquet('" + string(root) +
+		                          "/data/" + table + ".parquet')"));
+	}
+}
+
+#ifdef SELFEVOL_TEST_LLVM
 TEST_CASE("Self evolution workload coverage", "[.][selfevol]") {
 	if (!std::getenv("YIHUDB_TPC_COVERAGE")) {
 		return;
@@ -138,14 +154,7 @@ TEST_CASE("Self evolution YihuDB coverage", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &ctx = *con.context;
-	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
-	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
-	REQUIRE_NO_FAIL(con.Query("SET memory_limit='4GB'"));
-	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA test"));
-	for (string table : {"city", "cust", "prod", "inv", "orders", "returns", "clicks"}) {
-		REQUIRE_NO_FAIL(con.Query("CREATE VIEW test." + table + " AS SELECT * FROM read_parquet('" + string(root) +
-		                          "/data/" + table + ".parquet')"));
-	}
+	SetupYihuDB(con, root);
 	auto ids = std::getenv("YIHUDB_COVERAGE_IDS");
 	auto catalog = KernelCatalog::Get(ctx);
 	string current;
@@ -241,5 +250,81 @@ TEST_CASE("Self evolution YihuDB coverage", "[.][selfevol]") {
 	REQUIRE(total > 0);
 	if (!ids) {
 		FilterExperiment::Disable(ctx);
+	}
+}
+#endif
+
+// Query identifiers are retained only by this test for post-ranking attribution.
+TEST_CASE("Self evolution YihuDB opportunities", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_DISCOVERY_IDS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &context = *con.context;
+	for (idx_t budget : {64, 1000000}) {
+		PatternProfile window;
+		vector<pair<string, ComputationPattern>> sources;
+		std::istringstream cases(ids);
+		string key;
+		idx_t total = 0;
+		FilterObservation::EnableDiscovery(context, budget);
+		while (std::getline(cases, key, ',')) {
+			REQUIRE(key.size() >= 2);
+			REQUIRE(key[0] == 'Q');
+			REQUIRE(key.find_first_not_of("0123456789", 1) == string::npos);
+			std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+			REQUIRE(file.good());
+			std::stringstream buffer;
+			buffer << file.rdbuf();
+			REQUIRE_NO_FAIL(con.Query(buffer.str()));
+			auto query = FilterObservation::Take(context);
+			window.Publish(query.patterns);
+			for (auto &entry : query.patterns.Entries()) {
+				sources.emplace_back(key, entry.pattern);
+			}
+			++total;
+		}
+		FilterObservation::Disable(context);
+		REQUIRE(total > 0);
+		auto report = OpportunityDiscovery::Rank(window);
+		REQUIRE(report.overflow.work.blocks == 0);
+		REQUIRE(report.by_savings.empty());
+		std::printf("DISCOVERY,%llu,%llu,%llu\n", (unsigned long long)budget, (unsigned long long)total,
+		            (unsigned long long)report.hotspots.size());
+		idx_t rank = 0;
+		for (auto &hot : report.hotspots) {
+			auto &entry = window.Entries()[hot.entry];
+			auto &pattern = entry.pattern;
+			auto &s = entry.stats;
+			string names, description;
+			for (auto &item : sources) {
+				if (item.second.Matches(pattern)) {
+					names += (names.empty() ? "" : "|") + item.first;
+				}
+			}
+			for (idx_t i = 0; i < pattern.count; i++) {
+				auto &node = pattern.nodes[i];
+				description += (i ? " " : "") + ExpressionTypeToString(node.op) + "." + EnumUtil::ToString(node.type) +
+				               "." + to_string(node.children) + "." + to_string(node.slot);
+			}
+			REQUIRE_FALSE(names.empty());
+			REQUIRE(entry.version == 0);
+			if (budget > 64) {
+				REQUIRE(hot.evidence == TimingEvidence::COMPLETE);
+				REQUIRE(s.timed_rows == s.work.rows);
+			}
+			std::printf("OPP,%llu,%llu,%s,%llu,%llu,%llu,%llu,%llu,%llu,%.0f,%d,%d,%d,%d,%d,%d,%s\n",
+			            (unsigned long long)budget, (unsigned long long)++rank, names.c_str(),
+			            (unsigned long long)s.work.executions, (unsigned long long)s.work.rows,
+			            (unsigned long long)s.work.hits, (unsigned long long)s.work.blocks,
+			            (unsigned long long)s.timed_rows, (unsigned long long)s.sampled_ns, hot.window_ns.value_or(-1),
+			            int(hot.action), int(pattern.rejection), int(pattern.opaque), int(pattern.truncated),
+			            int(hot.evidence), int(hot.Owner()), description.c_str());
+			std::fflush(stdout);
+		}
 	}
 }

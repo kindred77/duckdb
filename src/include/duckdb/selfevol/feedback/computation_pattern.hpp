@@ -32,7 +32,7 @@ struct ComputationPattern {
 	bool truncated = false;
 	FilterRejection rejection = FilterRejection::NONE;
 	static ComputationPattern Describe(const Expression &expr);
-	bool Matches(const ComputationPattern &other) const;
+	DUCKDB_API bool Matches(const ComputationPattern &other) const;
 };
 
 struct PatternWork {
@@ -52,8 +52,8 @@ struct ObservedPattern {
 class PatternProfile {
 public:
 	static constexpr idx_t CAPACITY = 32;
-	void Merge(const ComputationPattern &pattern, idx_t version, const PatternWork &stats, bool query_end);
-	void Publish(const PatternProfile &query);
+	DUCKDB_API void Merge(const ComputationPattern &pattern, idx_t version, const PatternWork &stats, bool query_end);
+	DUCKDB_API void Publish(const PatternProfile &query);
 	const vector<ObservedPattern> &Entries() const {
 		return entries;
 	}
