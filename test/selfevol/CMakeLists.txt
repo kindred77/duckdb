@@ -22,6 +22,8 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
   target_sources(${filter_target} PRIVATE
     observed_maintenance.cpp
     experimental_filter.cpp
+    experimental_projection.cpp
+    ../../src/selfevol/compiler/llvm/projection_compiler.cpp
     set_competition.cpp
     ../../src/selfevol/maintenance/set_cost.cpp
     ../../src/selfevol/catalog/kernel_catalog.cpp

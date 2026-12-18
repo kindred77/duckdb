@@ -1,0 +1,139 @@
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/context.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+
+namespace duckdb {
+namespace selfevol {
+namespace {
+constexpr const char *PROJECTION_KEY = "selfevol.experimental_projection.v1";
+const char PROJECTION_TAG = 0;
+class ProjectionExperimentState final : public ClientContextState {
+public:
+	explicit ProjectionExperimentState(shared_ptr<const ProjectionKernel> code_p) : code(std::move(code_p)) {
+	}
+	const void *GetStateTag() const override {
+		return &PROJECTION_TAG;
+	}
+	shared_ptr<const ProjectionKernel> code;
+};
+
+//! Check the actual implementation in the host binary, never a SQL spelling or alias.
+bool BindProduct(const Expression &expr, vector<idx_t> &slots) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || expr.GetReturnType() != LogicalType::DOUBLE) {
+		return false;
+	}
+	auto &fn = expr.Cast<BoundFunctionExpression>();
+	auto &args = fn.GetChildren();
+	if (fn.BindInfo() || args.size() != 2 || args[0]->GetReturnType() != LogicalType::DOUBLE ||
+	    args[1]->GetReturnType() != LogicalType::DOUBLE || !BoundCastExpression::IsCast(*args[0]) ||
+	    args[1]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return false;
+	}
+	using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+	auto callback = fn.Function().GetFunctionCallback();
+	auto target = callback.target<Callback>();
+	if (!target || *target != &ScalarFunction::BinaryFunction<double, double, double, MultiplyOperator>) {
+		return false;
+	}
+	auto &cast = args[0]->Cast<BoundFunctionExpression>();
+	if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast)) {
+		return false;
+	}
+	auto &left = BoundCastExpression::Child(cast);
+	if (left.GetExpressionClass() != ExpressionClass::BOUND_REF || left.GetReturnType() != LogicalType::BIGINT) {
+		return false;
+	}
+	CastFunctionSet defaults;
+	auto request = GetCastFunctionInput::Default();
+	auto builtin = defaults.GetCastFunction(LogicalType::BIGINT, LogicalType::DOUBLE, request);
+	auto &actual = BoundCastExpression::GetBoundCast(cast);
+	if (actual.GetCastData() || actual.HasInitLocalState() || !actual.Equals(builtin) ||
+	    !cast.Equals(*BoundCastExpression::Create(left.Copy(), LogicalType::DOUBLE, std::move(builtin)))) {
+		return false;
+	}
+	slots = {left.Cast<BoundReferenceExpression>().Index(), args[1]->Cast<BoundReferenceExpression>().Index()};
+	return true;
+}
+} // namespace
+
+Program ProjectionExperiment::Product() {
+	ProgramBuilder b;
+	auto left = b.LoadColumn(0, LogicalType::BIGINT);
+	auto right = b.LoadColumn(1, LogicalType::DOUBLE);
+	auto converted = b.Append({SuboperatorType::BIGINT_TO_DOUBLE, {left}});
+	auto product = b.Append({SuboperatorType::MULTIPLY_DOUBLE, {converted, right}});
+	b.Append({SuboperatorType::EMIT_VALUES, {product}});
+	return std::move(b).FinishProjection().value();
+}
+
+void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code) {
+	if (!code || !Product().Matches(code->Graph())) {
+		throw InvalidInputException("Unsupported projection program");
+	}
+	auto state = make_shared_ptr<ProjectionExperimentState>(std::move(code));
+	auto registered = context.GetContext().GetRegisteredState().GetOrInsert(PROJECTION_KEY, state);
+	if (registered.get() != state.get()) {
+		throw InvalidInputException("Projection experiment already registered");
+	}
+}
+void ProjectionExperiment::Disable(ClientContext &context) {
+	context.GetContext().GetRegisteredState().RemoveIf(
+	    PROJECTION_KEY, [](ClientContextState &s) { return s.GetStateTag() == &PROJECTION_TAG; });
+}
+
+unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
+                                                         const vector<unique_ptr<Expression>> &expressions) {
+	shared_ptr<const ProjectionKernel> code;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &PROJECTION_TAG) {
+			code = s.Cast<ProjectionExperimentState>().code;
+		}
+	});
+	if (!code) {
+		return nullptr;
+	}
+	auto binding = make_uniq<ProjectionBinding>();
+	for (idx_t i = 0; i < expressions.size(); i++) {
+		auto &expr = *expressions[i];
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			binding->references.emplace_back(i, expr.Cast<BoundReferenceExpression>().Index());
+		} else {
+			if (!binding->slots.empty() || !BindProduct(expr, binding->slots)) {
+				return nullptr;
+			}
+			binding->output = i;
+		}
+	}
+	if (binding->slots.empty()) {
+		return nullptr;
+	}
+	binding->kernel = std::move(code);
+	return binding;
+}
+
+bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) const {
+	if (result.ColumnCount() != references.size() + 1 || input.size() > result.GetCapacity()) {
+		return false;
+	}
+	for (auto &ref : references) {
+		if (ref.second >= input.ColumnCount() || result.data[ref.first].GetType() != input.data[ref.second].GetType()) {
+			return false;
+		}
+	}
+	if (!kernel->TryProject(input, slots, result.data[output])) {
+		return false;
+	}
+	for (auto &ref : references) {
+		result.data[ref.first].Reference(input.data[ref.second]);
+	}
+	result.CheckCardinality(input.size());
+	return true;
+}
+} // namespace selfevol
+} // namespace duckdb

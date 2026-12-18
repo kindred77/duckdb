@@ -4,11 +4,17 @@
 
 ## 逻辑输出与可执行实现
 
-[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，尚未定义 LLVM 写入 ABI。下述四个选择 ABI 均不能接收值出口。
+[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，[M5.3I.1](m53i1.md) 已实现单个 DOUBLE 计算结果的专用写入入口。下述四个选择 ABI 均不能接收值出口。
 
 ## 调用边界
 
 宿主 [PipelineExecutor](../../src/parallel/pipeline_executor.cpp) 管理任务、取块、阻塞、恢复和取消。[PhysicalFilter](../../src/execution/operator/filter/physical_filter.cpp) 继续接收 DataChunk，局部 FilterState 持有 SelectionVector、原生求值状态及可选的 KernelTrial。Runtime 负责本批适配、调用和结果检查。生成入口只读本批数据并给出命中行号，不获取下一块。
+
+### 值出口的首个实验入口
+
+[乘法入口](../../src/selfevol/compiler/llvm/projection_compiler.cpp)的参数依次为只读 int64 列、只读 double 列、合并后的有效位、uint32 行数和独占 double 结果区。两个入口分别处理全有效和含掩码的输入。掩码为每 64 行一个字，低位对应较小行号。宿主复制并合并有效位，只有双方有效时才读取负载。结果按原序写入，行数不变，无效位置的负载未定义。
+
+只接受两列 Flat 输入，最多 STANDARD_VECTOR_SIZE 行。结果由 PhysicalProjection 初始化并独占，适配器核对类型、容量、对齐和缓冲区身份后调用机器码，写完更新向量长度。引用列由宿主原位绑定。未支持的表达式全程走原生路径，布局不兼容则仅本批回退。该入口仅在实验连接显式注册，未分配 Filter 的发布版本。
 
 ### BIGINT 集合入口（ABI 4）
 

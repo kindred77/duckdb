@@ -6,11 +6,7 @@
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
 #include <algorithm>
-#include <llvm-c/Analysis.h>
-#include <llvm-c/Core.h>
-#include <llvm-c/LLJIT.h>
-#include <llvm-c/Target.h>
-#include <llvm-c/Transforms/PassBuilder.h>
+#include "llvm_module.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -18,15 +14,7 @@ namespace {
 constexpr uint32_t CAST_OVERFLOW = UINT32_MAX;
 using Kernel = uint32_t (*)(const void *const *, const void *, uint32_t, uint32_t *);
 
-void CheckLLVM(LLVMErrorRef error) {
-	if (error) {
-		auto message = LLVMGetErrorMessage(error);
-		string reason(message);
-		LLVMDisposeErrorMessage(message);
-		throw InternalException("LLVM filter: %s", reason);
-	}
-}
-
+using namespace llvm_backend;
 LLVMIntPredicate Predicate(ExpressionType type) {
 	switch (type) {
 	case ExpressionType::COMPARE_LESSTHAN:
@@ -44,42 +32,10 @@ LLVMIntPredicate Predicate(ExpressionType type) {
 	}
 }
 
-struct FilterEmitter {
-	explicit FilterEmitter(SetVariant strategy) : variant(strategy) {
+struct FilterEmitter : IRModule {
+	explicit FilterEmitter(SetVariant strategy) : IRModule("filter"), variant(strategy) {
 	}
 	const SetVariant variant;
-	LLVMContextRef context = LLVMContextCreate();
-	LLVMOrcThreadSafeContextRef owner = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
-	LLVMModuleRef ir = LLVMModuleCreateWithNameInContext("filter", context);
-	LLVMBuilderRef b = LLVMCreateBuilderInContext(context);
-	LLVMTypeRef word = LLVMInt32TypeInContext(context);
-	LLVMTypeRef ptr = LLVMPointerTypeInContext(context, 0);
-
-	~FilterEmitter() {
-		LLVMDisposeBuilder(b);
-		if (ir) {
-			LLVMDisposeModule(ir);
-		}
-		LLVMOrcDisposeThreadSafeContext(owner);
-	}
-
-	void Verify() {
-		char *message = nullptr;
-		auto failed = LLVMVerifyModule(ir, LLVMReturnStatusAction, &message);
-		string reason = message ? message : "";
-		LLVMDisposeMessage(message);
-		if (failed) {
-			throw InternalException("Invalid LLVM filter: %s", reason);
-		}
-	}
-
-	LLVMValueRef Index(LLVMTypeRef type, LLVMValueRef base, LLVMValueRef offset) {
-		return LLVMBuildGEP2(b, type, base, &offset, 1, "");
-	}
-	LLVMValueRef Word(idx_t value) {
-		return LLVMConstInt(word, value, false);
-	}
-
 	void Emit(const Program &program, bool eager, bool dictionary = false) {
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr};
 		auto fn = LLVMAddFunction(
@@ -220,8 +176,6 @@ struct FilterEmitter {
 	}
 
 	void Compile(LLVMOrcLLJITRef jit, const Program &program, bool eager_only) {
-		LLVMSetTarget(ir, LLVMOrcLLJITGetTripleString(jit));
-		LLVMSetDataLayout(ir, LLVMOrcLLJITGetDataLayoutStr(jit));
 		if (!eager_only) {
 			Emit(program, false);
 		}
@@ -234,35 +188,20 @@ struct FilterEmitter {
 			}
 			Emit(program, true, true);
 		}
-		Verify();
-		auto options = LLVMCreatePassBuilderOptions();
-		auto error = LLVMRunPasses(ir, "default<O2>", nullptr, options);
-		LLVMDisposePassBuilderOptions(options);
-		CheckLLVM(error);
-		Verify();
-		auto module = LLVMOrcCreateNewThreadSafeModule(ir, owner);
-		ir = nullptr;
-		CheckLLVM(LLVMOrcLLJITAddLLVMIRModule(jit, LLVMOrcLLJITGetMainJITDylib(jit), module));
+		Install(jit);
 	}
 };
 } // namespace
 
-struct CompiledFilter::Module {
+struct CompiledFilter::Module : llvm_backend::JitOwner {
 	explicit Module(const Program &graph) : contract(graph), checked_cast(graph.IsCheckedCastComparison()) {
 	}
 	KernelContract contract;
 	bool checked_cast;
-	LLVMOrcLLJITRef jit = nullptr;
+
 	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
 	Kernel dictionary[2] = {};
-	~Module() {
-		if (jit) {
-			if (auto error = LLVMOrcDisposeLLJIT(jit)) {
-				LLVMConsumeError(error);
-			}
-		}
-	}
 };
 
 CompiledFilter::~CompiledFilter() = default;
@@ -319,11 +258,6 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	}
 	module->variant = variant;
 	BindBitmap();
-	static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
-	if (!ready) {
-		throw InternalException("LLVM target unavailable");
-	}
-	CheckLLVM(LLVMOrcCreateLLJIT(&module->jit, nullptr));
 	FilterEmitter(variant).Compile(module->jit, binding.Graph(), eager_only);
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		LLVMOrcExecutorAddress address = 0;

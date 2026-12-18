@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -10,10 +11,12 @@ namespace duckdb {
 class ProjectionState : public OperatorState {
 public:
 	explicit ProjectionState(ExecutionContext &context, const vector<unique_ptr<Expression>> &expressions)
-	    : executor(context.client, expressions) {
+	    : executor(context.client, expressions),
+	      projection(selfevol::ProjectionExperiment::Bind(context.client, expressions)) {
 	}
 
 	ExpressionExecutor executor;
+	unique_ptr<selfevol::ProjectionBinding> projection;
 
 public:
 	void Finalize(const PhysicalOperator &op, ExecutionContext &context) override {
@@ -44,7 +47,9 @@ void PhysicalProjection::InitializeOutputChunk(Allocator &allocator, DataChunk &
 OperatorResultType PhysicalProjection::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                                GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<ProjectionState>();
-	state.executor.Execute(input, chunk);
+	if (!state.projection || !state.projection->TryExecute(input, chunk)) {
+		state.executor.Execute(input, chunk);
+	}
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 

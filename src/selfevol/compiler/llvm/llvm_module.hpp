@@ -1,0 +1,94 @@
+#pragma once
+#include "duckdb/common/exception.hpp"
+#include <llvm-c/Analysis.h>
+#include <llvm-c/Core.h>
+#include <llvm-c/LLJIT.h>
+#include <llvm-c/Target.h>
+#include <llvm-c/Transforms/PassBuilder.h>
+
+namespace duckdb {
+namespace selfevol {
+namespace llvm_backend {
+inline void CheckLLVM(LLVMErrorRef error) {
+	if (error) {
+		auto message = LLVMGetErrorMessage(error);
+		string reason(message);
+		LLVMDisposeErrorMessage(message);
+		throw InternalException("LLVM kernel: %s", reason);
+	}
+}
+
+struct JitOwner {
+	LLVMOrcLLJITRef jit = nullptr;
+	JitOwner() {
+		static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
+		if (!ready) {
+			throw InternalException("LLVM target unavailable");
+		}
+		CheckLLVM(LLVMOrcCreateLLJIT(&jit, nullptr));
+	}
+	JitOwner(const JitOwner &) = delete;
+	JitOwner &operator=(const JitOwner &) = delete;
+	~JitOwner() {
+		if (jit) {
+			if (auto error = LLVMOrcDisposeLLJIT(jit)) {
+				LLVMConsumeError(error);
+			}
+		}
+	}
+};
+
+struct IRModule {
+	explicit IRModule(const char *name) : ir(LLVMModuleCreateWithNameInContext(name, context)) {
+	}
+	IRModule(const IRModule &) = delete;
+	IRModule &operator=(const IRModule &) = delete;
+	LLVMContextRef context = LLVMContextCreate();
+	LLVMOrcThreadSafeContextRef owner = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
+	LLVMModuleRef ir;
+	LLVMBuilderRef b = LLVMCreateBuilderInContext(context);
+	LLVMTypeRef word = LLVMInt32TypeInContext(context);
+	LLVMTypeRef ptr = LLVMPointerTypeInContext(context, 0);
+
+	~IRModule() {
+		LLVMDisposeBuilder(b);
+		if (ir) {
+			LLVMDisposeModule(ir);
+		}
+		LLVMOrcDisposeThreadSafeContext(owner);
+	}
+
+	void Verify() {
+		char *message = nullptr;
+		auto failed = LLVMVerifyModule(ir, LLVMReturnStatusAction, &message);
+		string reason = message ? message : "";
+		LLVMDisposeMessage(message);
+		if (failed) {
+			throw InternalException("Invalid LLVM kernel: %s", reason);
+		}
+	}
+
+	LLVMValueRef Index(LLVMTypeRef type, LLVMValueRef base, LLVMValueRef offset) {
+		return LLVMBuildGEP2(b, type, base, &offset, 1, "");
+	}
+	LLVMValueRef Word(idx_t value) {
+		return LLVMConstInt(word, value, false);
+	}
+
+	void Install(LLVMOrcLLJITRef jit) {
+		LLVMSetTarget(ir, LLVMOrcLLJITGetTripleString(jit));
+		LLVMSetDataLayout(ir, LLVMOrcLLJITGetDataLayoutStr(jit));
+		Verify();
+		auto options = LLVMCreatePassBuilderOptions();
+		auto error = LLVMRunPasses(ir, "default<O2>", nullptr, options);
+		LLVMDisposePassBuilderOptions(options);
+		CheckLLVM(error);
+		Verify();
+		auto module = LLVMOrcCreateNewThreadSafeModule(ir, owner);
+		ir = nullptr;
+		CheckLLVM(LLVMOrcLLJITAddLLVMIRModule(jit, LLVMOrcLLJITGetMainJITDylib(jit), module));
+	}
+};
+} // namespace llvm_backend
+} // namespace selfevol
+} // namespace duckdb

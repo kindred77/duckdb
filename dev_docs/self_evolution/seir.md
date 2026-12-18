@@ -6,7 +6,7 @@ SEIR（SelfEvolution IR）就是 Program 内的声明式 Suboperator 图。它�
 
 ## 图校验与后端准入
 
-[M5.3G](m53g.md) 增加 `FinishProjection()`。与 `FinishFilter()` 共用类型、拓扑、槽位和活跃性校验，末节点须匹配调用者指定的出口。值出口的 IU 列表有序，可重复。单个 BOOLEAN 输出也不能与选择图混用。
+[M5.3G](m53g.md) 增加 `FinishProjection()`。与 `FinishFilter()` 共用类型、拓扑、槽位和活跃性校验，末节点须匹配调用者指定的出口。值出口的 IU 列表有序，可重复。单个 BOOLEAN 输出也不能与选择图混用。[M5.3I.1](m53i1.md) 的首个可执行值图仅生成一列 DOUBLE。宿主保留其他直接引用列和结果顺序，物理列号不进入机器码。
 
 [M5.3C](m53c.md) 将通用单区域图与旧 LLVM 后端能力分开。`FinishFilter()` 校验类型、依赖与选择出口，`AcceptsBindings` 在绑定时核对槽数和类型。`Finish(expected_terms)` 还检查 INTEGER 合取形状与原始项数，用于现有 SQL Lowering。[M5.3D](m53d.md) 为同列 SMALLINT 等值 OR 增加独立的 `IsSmallIntSet()` 形状检查。[M5.3H.1](m53h.md) 增加 `IsCheckedCastComparison()`，只接受按序的 BIGINT 列、受检转 INTEGER、INTEGER 常量、比较及选择出口。[H.2](m53h2.md) 将集合形状校验合并到 `IsIntegerSet(type)`，按 SMALLINT 与 BIGINT 分配不同的常量和布局契约。
 
