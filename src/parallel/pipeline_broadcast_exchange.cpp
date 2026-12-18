@@ -1831,6 +1831,11 @@ idx_t PipelineBroadcastExchange::MaxThreads() const {
 	return order_mode == PipelineBroadcastExchangeOrderMode::SEQUENTIAL ? 1 : MaxValue<idx_t>(max_threads, 1);
 }
 
+idx_t PipelineBroadcastExchange::AppendedChunkCount() const {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	return buffer->NextPosition();
+}
+
 idx_t PipelineBroadcastExchange::RegisteredConsumerCount() const {
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	return consumers.size();

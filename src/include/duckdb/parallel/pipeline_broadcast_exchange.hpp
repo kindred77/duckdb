@@ -143,6 +143,8 @@ public:
 	ProgressData ScanProgress(idx_t consumer_idx, idx_t estimated_cardinality) const;
 	ProgressData SinkProgress(const ProgressData &source_progress, idx_t estimated_cardinality) const;
 	idx_t MaxThreads() const;
+	//! Chunks committed to the exchange in this execution, including retired positions.
+	idx_t AppendedChunkCount() const;
 	idx_t RegisteredConsumerCount() const;
 	PipelineBroadcastExchangeConsumerMode GetConsumerMode(idx_t consumer_idx) const;
 	PipelineBroadcastExchangeScanMode GetConsumerScanMode(idx_t consumer_idx) const;

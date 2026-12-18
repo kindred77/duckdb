@@ -831,7 +831,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (delivery.buffered) {
 			const auto pool_chunks = MinValue(chunks, double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS));
 			const auto pool_rows = MultiplyCost(pool_chunks, double(STANDARD_VECTOR_SIZE));
-			const auto copied = spool ? rows : MinValue(rows, pool_rows);
+			// A serial consumer drains a full window before the producer runs again.
+			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * STANDARD_VECTOR_SIZE;
+			const auto fills = MaxValue(1.0, std::ceil(input.consumed_rows / window));
+			const auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
 			cpu = AddCost(cpu, copied);
 			read_bytes = write_bytes = MultiplyCost(copied, width);
 			pool_bytes = MultiplyCost(pool_rows, width);

@@ -3365,25 +3365,70 @@ TEST_CASE("CBO direct and buffered CTE consumers preserve nullable strings acros
 	}
 }
 
+TEST_CASE("CBO serial CTE prefixes track exchange appends across refills and offsets",
+          "[cbo][cbo_plan_selection][cbo_cte_prefix]") {
+	const bool hybrid = GENERATE(false, true);
+	const idx_t capacity = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const auto rows = CTELifecycleSource::ROWS;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	for (auto prefix : vector<idx_t> {capacity / 2 + 1, capacity - 1, capacity, capacity + 1, 2 * capacity,
+	                                  2 * capacity + 1, 3 * capacity + 1, rows + 1}) {
+		for (auto offset : vector<idx_t> {0, prefix - 1}) {
+			CAPTURE(hybrid, prefix, offset);
+			string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) (SELECT i FROM q LIMIT " +
+			             to_string(prefix - offset) + " OFFSET " + to_string(offset) + ")";
+			if (hybrid) {
+				sql += " UNION ALL SELECT i FROM q";
+			}
+			auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+			auto &cte = plan.root->Cast<PhysicalCTE>();
+			CHECK(plan.delivery.buffered == 1);
+			CHECK(plan.delivery.materialized == idx_t(hybrid));
+			for (idx_t run = 0; run < 2; run++) {
+				auto result = plan.prepared->Execute();
+				REQUIRE_NO_FAIL(*result);
+				const auto returned = MinValue(prefix, rows) - offset;
+				REQUIRE(result->Collection().Count() == returned + (hybrid ? rows : 0));
+				if (returned) {
+					CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(offset));
+					CHECK(result->Collection().GetValue(0, returned - 1) == Value::BIGINT(offset + returned - 1));
+				}
+				REQUIRE(cte.exchange);
+				auto summary = cte.exchange->GetConsumerSummary();
+				REQUIRE(summary.buffered == 1);
+				REQUIRE(summary.materialized == idx_t(hybrid));
+				const auto chunks = cte.exchange->AppendedChunkCount();
+				const auto copied = MinValue(rows, chunks * STANDARD_VECTOR_SIZE);
+				CAPTURE(run, chunks, copied, control->emitted.load());
+				CHECK(copied == MinValue(rows, ((prefix + capacity - 1) / capacity) * capacity));
+				CHECK(control->emitted == (hybrid ? rows : MinValue<idx_t>(rows, copied + STANDARD_VECTOR_SIZE)));
+				CHECK(cte.working_table->Count() == (hybrid ? rows : 0));
+				CHECK(plan.delivery_writes == double((copied + (hybrid ? rows : 0)) * sizeof(int64_t)));
+			}
+		}
+	}
+}
+
 TEST_CASE("CBO keeps the working table estimate for uncertain buffered CTE prefixes",
           "[cbo][cbo_plan_selection][cbo_cte_buffered_fallback]") {
-	const auto shape = GENERATE(0, 1, 2, 3);
+	const auto shape = GENERATE(0, 1);
 	CAPTURE(shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query(shape == 0 ? "SET threads=2" : "SET threads=1"));
 	auto control = CTELifecycleSource::Register(con);
-	const auto long_prefix = PIPELINE_BROADCAST_LOW_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE + 1;
-	const vector<string> inputs {"LIMIT 1", "LIMIT 1 OFFSET 5", "WHERE i>=5 LIMIT 1",
-	                             "LIMIT " + to_string(long_prefix)};
+	const vector<string> inputs {"LIMIT 1", "WHERE i>=5 LIMIT 1"};
 	const string body = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) SELECT i FROM q ";
 	auto plan = PrepareFixedCTEPlan(con, body + inputs[shape], 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	CHECK(plan.delivery.ExchangeConsumerCount() == 0);
 	CHECK(plan.delivery_writes == double(CTELifecycleSource::ROWS * sizeof(int64_t)));
 	auto result = plan.prepared->Execute();
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().Count() == (shape == 3 ? long_prefix : 1));
-	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(shape == 1 || shape == 2 ? 5 : 0));
+	REQUIRE(result->Collection().Count() == 1);
+	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(shape == 1 ? 5 : 0));
 	CHECK(control->active == 0);
 }
 

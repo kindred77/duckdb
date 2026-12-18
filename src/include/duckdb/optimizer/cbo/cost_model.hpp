@@ -176,7 +176,7 @@ struct CostInput {
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;
-	//! Estimated rows processed before a bounded distinct sink stops its input.
+	//! Input prefix for bounded distinct or the longest buffered CTE consumer, including skipped rows.
 	double consumed_rows = 0;
 };
 

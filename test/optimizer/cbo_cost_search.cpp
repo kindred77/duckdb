@@ -968,6 +968,36 @@ TEST_CASE("CBO buffered CTE delivery shares one pool and creates a spool above t
 	                    Catch::Contains("Consumer delivery requires an adaptive CTE cost"));
 }
 
+TEST_CASE("CBO serial CTE refills increase transfers without growing the pool reservation",
+          "[cbo][cbo_cost_search][cbo_cte_buffered_cost]") {
+	const bool hybrid = GENERATE(false, true);
+	const idx_t window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const idx_t rows = 3 * window + 1;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(rows, 8), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.cte_delivery.buffered = 1;
+	cte.cte_delivery.materialized = idx_t(hybrid);
+	NativeCostModel model;
+	CostResources resources;
+	for (auto prefix : vector<idx_t> {window, window + 1, 2 * window + 1, rows, rows + 1}) {
+		CAPTURE(prefix, hybrid);
+		cte.consumed_rows = double(prefix);
+		auto cost = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+		REQUIRE(cost.feasible);
+		const auto copied = MinValue(rows, ((prefix + window - 1) / window) * window);
+		const auto transfers = copied + (hybrid ? rows : 0);
+		CHECK(cost.cpu_work == double(transfers));
+		CHECK(cost.write_bytes == double(transfers * 8));
+		CHECK(cost.read_bytes == cost.write_bytes);
+		REQUIRE(cost.deferred_memory);
+		CHECK(cost.deferred_memory->conditional_peak_bytes == double((rows + window) * 8));
+		CHECK(cost.GetRequiredPeakMemory() == 0);
+		CHECK(model.GetLowerBound(cte, resources).total == 0);
+	}
+}
+
 TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logical transfers",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	const auto policy = GENERATE(CTEExecutionPolicy::ADAPTIVE, CTEExecutionPolicy::MATERIALIZE);

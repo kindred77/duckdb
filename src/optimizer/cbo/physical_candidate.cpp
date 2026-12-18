@@ -4240,6 +4240,7 @@ struct NativePhysicalCandidateProvider::State {
 		using Mode = PipelineBroadcastExchangeConsumerMode;
 		vector<pair<reference<const CostContext>, Mode>> pending;
 		PipelineBroadcastExchangeConsumerSummary consumers;
+		double prefix_rows = 0;
 		bool started = false;
 	};
 
@@ -4290,15 +4291,18 @@ struct NativePhysicalCandidateProvider::State {
 				break;
 			}
 			case NativePhysicalImplementation::STREAMING_LIMIT: {
-				// A serial limit can stop the exchange before the first low-watermark refill.
 				const auto &limit = memo.GetOperatorSnapshot(node.expression).GetOperator().Cast<LogicalLimit>();
 				if (native_threads != 1 || mode != Mode::UNRESOLVED ||
-				    limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
-				    limit.offset_val.Type() != LimitNodeType::UNSET || !limit.limit_val.GetConstantValue() ||
-				    limit.limit_val.GetConstantValue() >
-				        PIPELINE_BROADCAST_LOW_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE) {
+				    limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE || !limit.limit_val.GetConstantValue() ||
+				    (limit.offset_val.Type() != LimitNodeType::UNSET &&
+				     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
 					return {};
 				}
+				const auto offset = limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE
+				                        ? double(limit.offset_val.GetConstantValue())
+				                        : 0;
+				const auto prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
+				cursor.prefix_rows = MaxValue(cursor.prefix_rows, prefix);
 				mode = Mode::BUFFERED;
 				break;
 			}
@@ -4714,6 +4718,9 @@ struct NativePhysicalCandidateProvider::State {
 						if (result.cost.cte_policy == CTEExecutionPolicy::ADAPTIVE) {
 							result.cost.cte_delivery =
 							    EstimateCTEDelivery(owner, op.table_index, work, cursor.cte->delivery);
+							if (result.cost.cte_delivery.buffered) {
+								result.cost.consumed_rows = cursor.cte->delivery.prefix_rows;
+							}
 						}
 						auto &producer = owner.children[0]->properties;
 						auto batch_index = producer.native_source_batch_index;

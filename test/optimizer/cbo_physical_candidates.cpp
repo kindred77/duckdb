@@ -3975,7 +3975,7 @@ TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters with
 TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
           "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
 	const auto prune = GENERATE(false, true);
-	const auto shape = GENERATE(0, 1, 2, 3);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
 	CAPTURE(prune, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -3983,9 +3983,12 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	con.BeginTransaction();
 	const string prefix = "WITH q AS MATERIALIZED (SELECT i FROM numbers) ";
 	const vector<string> bodies {
-	    "SELECT i FROM q LIMIT 3", "(SELECT i FROM q LIMIT 1) UNION ALL (SELECT i FROM q LIMIT 2049)",
+	    "SELECT i FROM q LIMIT 3",
+	    "(SELECT i FROM q LIMIT 1) UNION ALL (SELECT i FROM q LIMIT 2049)",
 	    "(SELECT i FROM q LIMIT 3) UNION ALL SELECT i FROM q",
-	    "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q WHERE i%2=0) a,(SELECT i FROM q LIMIT 1) b"};
+	    "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q WHERE i%2=0) a,(SELECT i FROM q LIMIT 1) b",
+	    "SELECT i FROM q LIMIT 1 OFFSET 65536",
+	    "(SELECT i FROM q LIMIT 65537) UNION ALL SELECT i FROM q"};
 	CheckSelectedCostResume(con, prefix + bodies[shape], prune, {});
 	con.Rollback();
 }
