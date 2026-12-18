@@ -300,27 +300,30 @@ optional<GroupId> NativeRuleSearch::NormalizeOpaqueInput(GroupId group, const Bi
 	const auto slot = parent.remaining - 1;
 	const auto previous = GroupExpressionId(entry.GetKey()[parent.offset + 2]);
 	const auto current = GroupExpressionId(progress.history->GetKey()[parent.offset + 2]);
-	if (previous == current || memo.GetChildGroups(previous).at(slot) != group) {
+	if (previous == current) {
 		return group;
 	}
 	const auto target = memo.GetChildGroups(current).at(slot);
-	if (target == group || memo.ResolveGroup(group) != memo.ResolveGroup(target)) {
-		return group;
+	if (memo.GetChildGroups(previous).at(slot) != group || memo.ResolveGroup(group) != memo.ResolveGroup(target)) {
+		return GroupId();
 	}
 	const auto &before = memo.GetOriginalOutputBindings(group);
 	const auto &after = memo.GetOriginalOutputBindings(target);
 	const auto &old_types = memo.GetOperatorSnapshot(previous).GetChildOutputTypes().at(slot);
 	const auto &new_types = memo.GetOperatorSnapshot(current).GetChildOutputTypes().at(slot);
 	if (before.size() != after.size() || before.size() != old_types.size() || after.size() != new_types.size()) {
-		return group;
+		return GroupId();
 	}
 	for (auto &i = progress.column; i < before.size(); i++) {
 		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			return nullopt;
 		}
 		if (before[i] != after[i] || !old_types[i].EqualsIncludingCollation(new_types[i])) {
-			return group;
+			return GroupId();
 		}
+	}
+	if (target == group) {
+		return group;
 	}
 	auto &mapping = progress.node.mapping;
 	if (!mapping) {
@@ -333,7 +336,7 @@ optional<GroupId> NativeRuleSearch::NormalizeOpaqueInput(GroupId group, const Bi
 		}
 	};
 	try {
-		return memo.GetSlotMapping(group, target, work, *mapping).IsIdentity() ? target : group;
+		return memo.GetSlotMapping(group, target, work, *mapping).IsIdentity() ? target : GroupId();
 	} catch (const Incomplete &) {
 		return nullopt;
 	}
@@ -368,6 +371,12 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 				auto input = NormalizeOpaqueInput(group, entry, progress);
 				if (!input) {
 					return nullopt;
+				}
+				if (!input->IsValid()) {
+					// Keep the original parent and edge together for comparison after a later retirement.
+					progress.normalized.insert(*progress.next);
+					progress.node = BindingNodeProgress();
+					return false;
 				}
 				progress.opaque_input = *input;
 			}

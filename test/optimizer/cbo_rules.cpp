@@ -3903,8 +3903,9 @@ TEST_CASE("CBO restores transitive parent versions after interrupted congruence 
 
 TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
           "[cbo][cbo_history_normalization][cbo_exploration_closure][cbo_opaque_retirement]") {
-	enum class Path : uint8_t { DIRECT, DOUBLE_SWAP, SWAPPED, RENAMED };
-	const auto path = GENERATE(Path::DIRECT, Path::DOUBLE_SWAP, Path::SWAPPED, Path::RENAMED);
+	enum class Path : uint8_t { DIRECT, DOUBLE_SWAP, SWAPPED, RENAMED, RESTORED, RESTORED_SWAP };
+	const auto path =
+	    GENERATE(Path::DIRECT, Path::DOUBLE_SWAP, Path::SWAPPED, Path::RENAMED, Path::RESTORED, Path::RESTORED_SWAP);
 	const bool nested = GENERATE(false, true);
 	enum class Read : uint8_t { LAYOUT, REGION, CTE_ONLY, STATISTICS, FILTER };
 	const auto read = GENERATE(Read::LAYOUT, Read::REGION, Read::CTE_ONLY, Read::STATISTICS, Read::FILTER);
@@ -3929,9 +3930,9 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 		plan->ResolveOperatorTypes();
 		return plan;
 	};
-	auto parent = [&](bool prior) {
+	auto parent = [&](idx_t table, bool cast, bool swap) {
 		auto plan = RuleConstant(10, 42);
-		plan->children[0] = input(prior && path == Path::RENAMED ? 2 : 1, prior, prior && path == Path::SWAPPED);
+		plan->children[0] = input(table, cast, swap);
 		if (nested) {
 			auto outer = RuleConstant(11, 42);
 			outer->children[0] = std::move(plan);
@@ -3940,8 +3941,14 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 		plan->ResolveOperatorTypes();
 		return memo.InsertLogicalPlan(std::move(plan));
 	};
-	auto current = parent(false);
-	auto old = parent(true);
+	auto current = parent(1, false, false);
+	GroupId intermediate;
+	if (path == Path::RESTORED) {
+		intermediate = parent(2, false, false);
+	} else if (path == Path::RESTORED_SWAP) {
+		intermediate = parent(1, false, true);
+	}
+	auto old = parent(path == Path::RENAMED ? 2 : 1, true, path == Path::SWAPPED);
 	auto leaf = [&](GroupId group) {
 		auto child = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group)).at(0);
 		return nested ? memo.GetChildGroups(memo.GetRepresentativeExpressionId(child)).at(0) : child;
@@ -4000,7 +4007,18 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 	for (idx_t i = 0; i < width; i++) {
 		swap.push_back(width - 1 - i);
 	}
-	if (path == Path::DOUBLE_SWAP) {
+	vector<GroupId> expected {right};
+	if (intermediate.IsValid()) {
+		const auto next = memo.GetRepresentativeExpressionId(intermediate);
+		const auto middle = leaf(intermediate);
+		const auto mapping = path == Path::RESTORED_SWAP ? swap : vector<idx_t>();
+		memo.MergeGroups(middle, right, mapping);
+		REQUIRE(memo.ResolveExpression(retired) == next);
+		REQUIRE(rules.ApplyRule(next, id) == NativeRuleResult::COMPLETED);
+		expected.push_back(middle);
+		REQUIRE(observed == expected);
+		memo.MergeGroups(left, middle, mapping);
+	} else if (path == Path::DOUBLE_SWAP) {
 		auto middle = memo.InsertLogicalPlan(input(3, false, true));
 		memo.MergeGroups(middle, right, swap);
 		memo.MergeGroups(left, middle, swap);
@@ -4016,7 +4034,6 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 	SearchEngine engine(memo, statistics, budget, provider, false, 10000, &rules);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(current, budget);
-	vector<GroupId> expected {right};
 	if (path == Path::SWAPPED || path == Path::RENAMED || read == Read::STATISTICS || read == Read::FILTER) {
 		expected.push_back(left);
 	}
@@ -4067,6 +4084,8 @@ TEST_CASE("CBO opaque history distinguishes retired input collations",
 		parent->ResolveOperatorTypes();
 		return memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(parent)));
 	};
+	const bool restore = GENERATE(false, true);
+	auto final_parent = insert(restore ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION("noaccent"), 19);
 	auto current = insert(LogicalType::VARCHAR_COLLATION("nocase"), 20);
 	auto retired = insert(LogicalType::VARCHAR, 21);
 	auto left = memo.GetChildGroups(current)[0];
@@ -4089,7 +4108,15 @@ TEST_CASE("CBO opaque history distinguishes retired input collations",
 	memo.MergeGroups(left, right);
 	REQUIRE(memo.ResolveExpression(retired) == current);
 	REQUIRE(rules.ApplyRule(current, id) == NativeRuleResult::COMPLETED);
-	CHECK(seen == vector<string> {"", "nocase"});
+	REQUIRE(seen == vector<string> {"", "nocase"});
+	memo.MergeGroups(memo.GetChildGroups(final_parent)[0], left);
+	REQUIRE(memo.ResolveExpression(retired) == final_parent);
+	REQUIRE(rules.ApplyRule(final_parent, id) == NativeRuleResult::COMPLETED);
+	vector<string> expected {"", "nocase"};
+	if (!restore) {
+		expected.push_back("noaccent");
+	}
+	CHECK(seen == expected);
 }
 
 TEST_CASE("CBO opaque history follows both declared edges of a retired binary parent",
