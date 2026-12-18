@@ -68,3 +68,25 @@ LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整�
 23 通过、0 跳过。早期 fanout 和 ungrouped FILTER 两份文件本轮修复前已经通过。
 独立的 `test/optimizer/avg_rewrite_profitability.test:38` 在修复前仍有计划差异，
 不计入这 23 份，见[AVG 成本审计](gporca_alignment_a5_avg_sum_cost_audit.md)。
+
+## 按选中输入批量计算聚合工作
+
+`PhysicalLimitedDistinct::Sink` 处理完当前块后检查分组数。普通聚合和受限 DISTINCT
+现在共用 `SelectedInputRelation`，从选中的孩子取得统计、未知状态及预计交付批量。
+`AggregateProjectionWork` 按该批量计算直接列引用。普通哈希的空分组集按输入批次计价，
+DISTINCT 回放使用去重后的输入，分区聚合按收到的批次计算键工作。
+受限路径按每个驱动的完整输入批次取整后再截到输入总行数。估算批量不能证明最大批量，
+局部表容量和基数上界仍保留一个标准向量以内的超额空间。
+
+`[cbo_limited_key_work]` 同时检查普通哈希和受限候选。512 × 67 交叉连接的直接键
+全读需要 34304 次哈希和 67 次投影，原模型只计 17 次投影。
+LIMIT 1 单、双线程消费估计从 2048、4096 行变为 512、1024 行。
+保留原 100000 行对照，三组输入均覆盖单、双线程及剪枝开关。
+
+单线程启用 debug_enable_cbo，预算 300000。对 range(512) 的列 i 做 SELECT DISTINCT i，
+与 range(67) 交叉连接后交换左右输入，四次均选用 LIMITED_DISTINCT。
+JSON 剖析中交叉连接及两层投影的 intermediate_rows 在 LIMIT 1 时均为 512，
+在 LIMIT 34304 时均为 34304，与消费估计一致。分别返回 1 和 512 个互异且在范围内的值。
+
+Linux reldebug 定向及相邻测试 31 项通过，零跳过。未跑全量回归。
+多线程实际停止点、偏斜分布和实际峰值仍按 Task 10 验收。

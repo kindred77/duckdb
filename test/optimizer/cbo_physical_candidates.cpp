@@ -9715,13 +9715,18 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
           "[cbo][cbo_native_physical][cbo_limited_key_work]") {
 	const auto pruning = GENERATE(false, true);
 	const auto threads = GENERATE(1, 2);
-	CAPTURE(pruning, threads);
+	const auto limit = GENERATE(100000, 34304, 1);
+	const bool cross = limit != 100000;
+	const double batch = cross ? 512 : STANDARD_VECTOR_SIZE;
+	const double consumed = limit == 1 ? batch * threads : limit;
+	CAPTURE(pruning, threads, limit);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT DISTINCT i FROM range(100000) t(i) LIMIT 100000");
+	const string source = cross ? "range(512) t(i), range(67) u(j)" : "range(100000) t(i)";
+	parser.ParseQuery("SELECT DISTINCT i FROM " + source + " LIMIT " + to_string(limit));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -9746,7 +9751,8 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
 		REQUIRE(chosen->children.size() == 1);
 		chosen = chosen->children[0];
 	}
-	REQUIRE(chosen->key.required.distinct_limit == optional_idx(100000));
+	REQUIRE(chosen->key.required.distinct_limit == optional_idx(limit));
+	bool found_hash = false;
 	bool found = false;
 	for (auto &alternative : engine.GetOptimizationContext(chosen->context).cost_contexts) {
 		if (!alternative->IsExecutable()) {
@@ -9754,12 +9760,20 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
 		}
 		auto &cost = alternative->input;
 		CAPTURE(cost.operation, cost.extra_cpu_work, alternative->cost.total, chosen->cost.total);
+		if (cost.operation == CostOperation::HASH_AGGREGATE) {
+			found_hash = true;
+			const auto rows = cost.inputs[0].local_rows;
+			CHECK(cost.inputs[0].batch_rows == batch);
+			CHECK(cost.extra_cpu_work == rows + std::ceil(rows / batch));
+		}
 		if (cost.operation == CostOperation::LIMITED_DISTINCT) {
 			found = true;
-			CHECK(cost.consumed_rows == 100000);
-			CHECK(cost.extra_cpu_work == 100000 + std::ceil(100000.0 / STANDARD_VECTOR_SIZE));
+			CHECK(cost.inputs[0].batch_rows == batch);
+			CHECK(cost.consumed_rows == consumed);
+			CHECK(cost.extra_cpu_work == consumed + std::ceil(consumed / batch));
 		}
 	}
+	REQUIRE(found_hash);
 	REQUIRE(found);
 	con.Rollback();
 }
