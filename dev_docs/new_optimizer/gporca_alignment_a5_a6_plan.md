@@ -257,7 +257,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [已发布统计证明跨预算重验](gporca_alignment_a6_late_binding_barrier_resume.md#已发布统计证明跨预算重验)，存活检查和缓存辅助来源验证各自继续未完成位置，按性质纪元保护发布。
 - [x] [探索完成任务分段汇总统计来源](gporca_alignment_a6_late_binding_barrier_resume.md#探索完成任务分段汇总统计来源)，保留当前规则和辅助来源位置，汇总完毕后登记探索闭包。
 - [x] [单条规则的应用检查点分段重验](gporca_alignment_a6_late_binding_barrier_resume.md#单条规则的应用检查点分段重验)，按组、槽、成员和证明位置恢复，整键验证后更新完成状态。
-- [ ] 对齐 `CJobGroupExploration`、`CJobGroupExpressionExploration`、`CEngine::FinalizeExploration/CompleteExplorationBindings`：区分初始 Job 和晚到绑定收尾，按新增成员、归并和性质依赖补齐探索；使无关 Memo 插入不再重建已完成孩子探索链。
+- [x] [初始 Job 和晚到绑定收尾](gporca_alignment_a6_group_exploration_completion.md#验证结果与生命周期复核)。对照 `CJobGroupExploration`、`CJobGroupExpressionExploration` 和 `CEngine::FinalizeExploration/CompleteExplorationBindings`，按新增成员、归并和性质依赖补齐探索，无关插入保留已完成的局部孩子闭包。
+- [x] [逻辑成员逐个访问和恢复](gporca_alignment_a6_group_exploration_completion.md#逻辑成员逐个访问和恢复)。绑定、探索、实现及应用检查点统一按成员位置继续，跳过物理成员及全组别名计入预算。
 - [x] [退役父节点的未展开输入](gporca_alignment_a6_binding_history.md#退役父节点的未展开输入)。布局与区域规则已覆盖同坐标、双反转、不同绑定和排序规则、阶段隔离与物理定价。
 - [x] [未命中统计边界的绑定历史](gporca_alignment_a6_binding_history.md#未命中统计边界的绑定历史)。未读统计的边沿用布局校验，实际读取统计与过滤性质的别名保留独立检查。
 - [x] [连续退役后恢复原输入](gporca_alignment_a6_binding_history.md#连续退役后恢复原输入)。在两次归并之间实际执行规则，核对恢复原列绑定、列序及排序规则时的历史复用。

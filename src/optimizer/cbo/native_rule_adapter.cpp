@@ -269,7 +269,7 @@ struct NativeBindingCursor::State {
 		GroupExpressionId candidate;
 		idx_t next_read_child = 0;
 		optional_idx resume_child;
-		vector<GroupExpressionId> alternatives;
+		bool enumerate_members = false;
 		GroupExpressionId expression;
 		optional_ptr<const MemoPattern> child_pattern;
 		vector<unique_ptr<Frame>> children;
@@ -432,9 +432,7 @@ struct NativeBindingCursor::State {
 				return false;
 			}
 			frame.initialized = true;
-			if (read_members) {
-				frame.alternatives = memo.GetLogicalGroupExpressions(frame.group);
-			}
+			frame.enumerate_members = read_members;
 		}
 		if (frame.pattern.get().group_leaf) {
 			if (frame.opaque_emitted) {
@@ -457,12 +455,13 @@ struct NativeBindingCursor::State {
 				return false;
 			}
 		}
-		while (frame.candidate.IsValid() || frame.next < frame.alternatives.size()) {
+		while (frame.candidate.IsValid() || frame.enumerate_members) {
 			if (!frame.candidate.IsValid()) {
-				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+				auto member = memo.NextLogicalGroupExpression(frame.group, frame.next, budget, SearchWork::MATCH);
+				if (!member) {
 					return false;
 				}
-				frame.candidate = frame.alternatives[frame.next++];
+				frame.candidate = *member;
 				frame.children.clear();
 				frame.child_pattern = nullptr;
 				frame.next_read_child = 0;

@@ -567,8 +567,7 @@ optional<idx_t> NativeRuleSearch::ReadApplicationGroup(GroupId group, bool membe
 		GroupDependencyProgress current {
 		    {version, owner_identity, 0},
 		    {group.index, version.group_identity, canonical.index, owner_identity, idx_t(members)},
-		    {},
-		    nullopt};
+		    {}};
 		if (group == canonical) {
 			current.signature.push_back(DConstants::INVALID_INDEX);
 		} else {
@@ -585,17 +584,13 @@ optional<idx_t> NativeRuleSearch::ReadApplicationGroup(GroupId group, bool membe
 		current.signature.push_back(current.slots[current.next_slot]);
 	}
 	if (members) {
-		if (!current.members) {
-			current.members = memo.GetLogicalGroupExpressions(group);
-			current.signature.push_back(current.members->size());
+		// The slot count delimits the prefix. The remaining signature consists of member/identity pairs.
+		while (auto member = memo.NextLogicalGroupExpression(group, current.next_member, budget, SearchWork::CONTEXT)) {
+			current.signature.push_back(member->index);
+			current.signature.push_back(memo.GetLogicalExpressionIdentity(*member));
 		}
-		for (; current.next_member < current.members->size(); current.next_member++) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return nullopt;
-			}
-			auto member = (*current.members)[current.next_member];
-			current.signature.push_back(member.index);
-			current.signature.push_back(memo.GetLogicalExpressionIdentity(member));
+		if (budget.IsExhausted()) {
+			return nullopt;
 		}
 	}
 	const auto existing = group_dependency_keys.find(current.signature);

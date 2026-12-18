@@ -14,6 +14,7 @@
 namespace duckdb {
 
 class SearchBudget;
+enum class SearchWork : uint8_t;
 
 struct GroupId : public TypedIndex<GroupId> {
 	using TypedIndex::TypedIndex;
@@ -84,7 +85,6 @@ struct NativePartitionEstimate {
 
 class NativeCandidatePlan;
 class Binder;
-class SearchBudget;
 
 //! A mapping between the original column coordinates of two equivalent groups.
 class MemoSlotMapping {
@@ -205,6 +205,9 @@ public:
 	                                               SearchBudget &budget) const;
 	//! Advance in insertion order. Reset position after a logical revision or merge.
 	optional<GroupExpressionId> NextGroupExpression(GroupId group, idx_t &position) const;
+	//! Advance through logical alternatives, charging skipped templates too. Check the budget on an empty result.
+	optional<GroupExpressionId> NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
+	                                                       SearchWork work) const;
 	//! Current non-enforcer implementations in insertion order for one logical expression.
 	optional<GroupExpressionId> NextImplementation(GroupExpressionId origin,
 	                                               GroupExpressionId previous = GroupExpressionId()) const;

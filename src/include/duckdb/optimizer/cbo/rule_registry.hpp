@@ -179,7 +179,6 @@ private:
 		GroupDependency dependency;
 		vector<idx_t> signature;
 		vector<idx_t> slots;
-		optional<vector<GroupExpressionId>> members;
 		idx_t next_slot = 0;
 		idx_t next_member = 0;
 	};

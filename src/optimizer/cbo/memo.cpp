@@ -3007,6 +3007,23 @@ optional<GroupExpressionId> Memo::NextGroupExpression(GroupId group, idx_t &posi
 	return nullopt;
 }
 
+optional<GroupExpressionId> Memo::NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
+                                                             SearchWork work) const {
+	const auto &members = groups[ResolveGroup(group).index]->expressions;
+	while (position < members.size()) {
+		auto id = members[position];
+		const auto &expression = *expressions[id.index];
+		if (!budget.TryConsumeWork(expression.snapshot ? work : SearchWork::CONTEXT)) {
+			return nullopt;
+		}
+		position++;
+		if (expression.snapshot && !ContainsCircularDependencies(expression)) {
+			return id;
+		}
+	}
+	return nullopt;
+}
+
 vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
 	group = ResolveGroup(group);
 	vector<GroupExpressionId> result;

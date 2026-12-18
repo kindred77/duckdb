@@ -8558,6 +8558,126 @@ TEST_CASE("CBO pending exploration requests share only unchanged group dependenc
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
 }
 
+TEST_CASE("CBO logical cursors resume between members separated by retired implementations",
+          "[cbo][cbo_logical_cursor][cbo_exploration_jobs][cbo_binding_cursor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto first = memo.GetRepresentativeExpressionId(root);
+	constexpr idx_t width = 65;
+	auto implement = [&](GroupExpressionId source) {
+		for (idx_t i = 0; i < width; i++) {
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = source;
+			descriptor.implementation = PhysicalOperatorId(i);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
+		}
+	};
+	implement(first);
+	auto other = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto second = memo.GetRepresentativeExpressionId(other);
+	memo.MergeGroups(root, other);
+	implement(second);
+	const vector<GroupExpressionId> expected {first, second};
+	REQUIRE(memo.GetLogicalGroupExpressions(root) == expected);
+	SearchBudget budget(*con.context, 10000);
+	auto rule = RegistryConstantRule("logical_member_order");
+	SECTION("group binding") {
+		NativeBindingCursor cursor(memo, root, rule.pattern, budget);
+		MemoBinding binding;
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		CHECK(binding.expression == first);
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) == 0);
+		for (auto next : {MemoBindingResult::MATCHED, MemoBindingResult::EXHAUSTED}) {
+			const auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+			auto result = MemoBindingResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < width + 10 && result == MemoBindingResult::BUDGET_EXHAUSTED; i++) {
+				SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				result = cursor.Next(binding);
+			}
+			REQUIRE(result == next);
+			CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before == width);
+			if (result == MemoBindingResult::MATCHED) {
+				CHECK(binding.expression == second);
+			}
+		}
+	}
+	SECTION("initial exploration") {
+		vector<GroupExpressionId> seen;
+		rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+			seen.push_back(binding.expression);
+			return false;
+		};
+		NativeRuleRegistry registry;
+		registry.RegisterRule(std::move(rule));
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		auto &jobs = rules.GetMemoSearch();
+		jobs.Prepare();
+		vector<SearchEvent> events;
+		SearchScheduler scheduler(budget, 10000, &events);
+		jobs.ScheduleExploration(scheduler, root);
+		{
+			SearchBudget::WorkScope scope(budget, 8, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		}
+		auto scheduled = [&](GroupExpressionId id) {
+			return std::count_if(events.begin(), events.end(), [&](const SearchEvent &event) {
+				return event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::EXPLORE_EXPRESSION &&
+				       event.key.object == id.index;
+			});
+		};
+		CHECK(scheduled(first) == 1);
+		CHECK(scheduled(second) == 0);
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 512 && result == SchedulerResult::BUDGET_EXHAUSTED; i++) {
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = scheduler.ExecuteTasks();
+		}
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+		CHECK(scheduled(first) == 1);
+		CHECK(scheduled(second) == 1);
+		CHECK(seen == expected);
+	}
+}
+
+TEST_CASE("CBO all-group exploration charges aliases without rescheduling their owner",
+          "[cbo][cbo_logical_cursor][cbo_all_exploration_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	for (idx_t i = 2; i <= 65; i++) {
+		memo.MergeGroups(root, memo.InsertLogicalPlan(RuleConstant(i, 7)));
+	}
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("alias_frontier");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	const auto before = budget.GetConsumedWork(SearchWork::CONTEXT);
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 10000, &events);
+	search.GetMemoSearch().ScheduleAllExploration(scheduler);
+	auto result = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < memo.GetGroupCount() + 4 && result == SchedulerResult::BUDGET_EXHAUSTED; i++) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		result = scheduler.ExecuteTasks();
+	}
+	REQUIRE(result == SchedulerResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before == memo.GetGroupCount());
+	for (auto &event : events) {
+		CHECK(event.key.type != SearchTaskType::EXPLORE_GROUP);
+	}
+}
+
 TEST_CASE("CBO all-group exploration resumes a partially dispatched frontier",
           "[cbo][cbo_rules][cbo_exploration_jobs][cbo_all_exploration_resume]") {
 	const auto allowance = GENERATE(idx_t(2), idx_t(3));
