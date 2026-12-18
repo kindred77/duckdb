@@ -64,6 +64,7 @@ public:
 	}
 	//! Shape only. Execution also requires compatible non-null bindings and vectors.
 	DUCKDB_API bool IsInt32Conjunction() const;
+	DUCKDB_API bool IsSmallIntSet() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
 	DUCKDB_API bool Matches(const Program &other) const;
 

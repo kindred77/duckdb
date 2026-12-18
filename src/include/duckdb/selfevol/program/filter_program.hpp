@@ -23,6 +23,9 @@ public:
 	const Program &Graph() const {
 		return *graph;
 	}
+	bool IsSmallIntSet() const {
+		return small_int_set;
+	}
 	const vector<idx_t> &Columns() const {
 		return columns;
 	}
@@ -33,6 +36,7 @@ public:
 private:
 	FilterBinding() = default;
 	shared_ptr<const Program> graph;
+	bool small_int_set = false;
 	vector<idx_t> columns;
 	vector<int32_t> constants;
 };

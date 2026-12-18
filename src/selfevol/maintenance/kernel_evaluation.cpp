@@ -3,6 +3,8 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -15,6 +17,9 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
+	if (graph.IsSmallIntSet()) {
+		return true;
+	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
 		return false;
 	}
@@ -45,6 +50,14 @@ bool HasValidationCorpus(const Program &graph) {
 unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
 	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
+	if (graph.IsSmallIntSet()) {
+		for (idx_t j = 0; j < graph.GetRegion().constant_count; j++) {
+			terms.push_back(BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_EQUAL, make_uniq<BoundReferenceExpression>(LogicalType::SMALLINT, 0),
+			    make_uniq<BoundConstantExpression>(Value::SMALLINT(static_cast<int16_t>(int(j) - 1)))));
+		}
+		return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+	}
 	for (auto &node : nodes) {
 		if (node.kind != SuboperatorType::COMPARE) {
 			continue;
@@ -67,7 +80,8 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 			continue;
 		}
 		const auto selectivity = double(work.hits) / work.rows;
-		if (selectivity < 0.08 || selectivity > 0.11 || !HasValidationCorpus(entry.graph)) {
+		if (!HasValidationCorpus(entry.graph) ||
+		    (!entry.graph.IsSmallIntSet() && (selectivity < 0.08 || selectivity > 0.11))) {
 			++report.rejected_graphs;
 			continue;
 		}
@@ -94,10 +108,89 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	SelectionVector reference(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE);
 	report.status = MaintenanceStatus::INVALID;
 	double min_gain = 1;
+	auto validate = [&](DataChunk &input) {
+		auto hits = native.SelectExpression(input, reference);
+		if (code->TrySelect(input, result, true) != hits) {
+			return false;
+		}
+		for (idx_t i = 0; i < hits; i++) {
+			if (reference.get_index(i) != result.get_index(i)) {
+				return false;
+			}
+		}
+		constexpr idx_t repeats = 32;
+		auto time = [&](bool fixed) {
+			auto start = std::chrono::steady_clock::now();
+			for (idx_t i = 0; i < repeats; i++) {
+				auto count =
+				    fixed ? code->TrySelect(input, result, true).value() : native.SelectExpression(input, reference);
+				if (count != hits) {
+					throw InternalException("Inconsistent filter output");
+				}
+			}
+			return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+		};
+		double base = time(false);
+		double compiled = time(true);
+		compiled += time(true);
+		base += time(false);
+		report.validation_rows += 2 * repeats * input.size();
+		report.native_ns += base;
+		report.fixed_ns += compiled;
+		min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
+		return true;
+	};
+	const bool membership = hot.graph.IsSmallIntSet();
 	// Independent seeds, each in random and grouped order. All cases must pass.
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (membership) {
+				// Use synthetic bindings only. Exercise both observed and contrasting hit rates.
+				const auto arity = hot.graph.GetRegion().constant_count;
+				const auto rate = seed == 42 ? double(hot.work.hits) / hot.work.rows : 0.5;
+				vector<int16_t> values(STANDARD_VECTOR_SIZE);
+				for (auto &value : values) {
+					value = std::generate_canonical<double, 32>(rng) < rate
+					            ? static_cast<int16_t>(int(rng() % arity) - 1)
+					            : static_cast<int16_t>(-2 - int(rng() % 1024));
+				}
+				if (grouped) {
+					std::sort(values.begin(), values.end());
+				}
+				DataChunk input;
+				input.Initialize(context, {LogicalType::SMALLINT});
+				{
+					auto writer = FlatVector::Writer<int16_t>(input.data[0], values.size());
+					for (auto value : values) {
+						writer.WriteValue(value);
+					}
+				}
+				input.CheckCardinality(values.size());
+				if (!validate(input) ||
+				    !std::equal(values.begin(), values.end(), FlatVector::GetData<int16_t>(input.data[0]))) {
+					return nullptr;
+				}
+				// Verify nullable dictionary entries and non-monotone row mappings too.
+				Vector child(LogicalType::SMALLINT);
+				{
+					auto writer = FlatVector::Writer<int16_t>(child, arity + 2);
+					for (idx_t j = 0; j < arity + 2; j++) {
+						writer.WriteValue(static_cast<int16_t>(int(j) - 1));
+					}
+				}
+				FlatVector::ValidityMutable(child).SetInvalid(arity + 1);
+				SelectionVector ids(values.size());
+				for (idx_t j = 0; j < values.size(); j++) {
+					auto v = values[j];
+					ids.set_index(j, v >= -1 ? idx_t(v + 1) : arity + (j % 2));
+				}
+				input.data[0].Slice(child, ids, values.size());
+				if (input.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR || !validate(input)) {
+					return nullptr;
+				}
+				continue;
+			}
 			using Row = std::array<int32_t, 6>;
 			vector<Row> rows(STANDARD_VECTOR_SIZE);
 			for (auto &r : rows) {
@@ -117,35 +210,9 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 				}
 			}
 			input.CheckCardinality(rows.size());
-			auto hits = native.SelectExpression(input, reference);
-			if (code->TrySelect(input, result, true) != hits) {
+			if (!validate(input)) {
 				return nullptr;
 			}
-			for (idx_t i = 0; i < hits; i++) {
-				if (reference.get_index(i) != result.get_index(i)) {
-					return nullptr;
-				}
-			}
-			constexpr idx_t repeats = 32;
-			auto time = [&](bool fixed) {
-				auto start = std::chrono::steady_clock::now();
-				for (idx_t i = 0; i < repeats; i++) {
-					auto count = fixed ? code->TrySelect(input, result, true).value()
-					                   : native.SelectExpression(input, reference);
-					if (count != hits) {
-						throw InternalException("Inconsistent filter output");
-					}
-				}
-				return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
-			};
-			double base = time(false);
-			double compiled = time(true);
-			compiled += time(true);
-			base += time(false);
-			report.validation_rows += 2 * repeats * rows.size();
-			report.native_ns += base;
-			report.fixed_ns += compiled;
-			min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
 			for (idx_t col = 0; col < 6; col++) {
 				auto data = FlatVector::GetData<int32_t>(input.data[col]);
 				for (idx_t i = 0; i < rows.size(); i++) {

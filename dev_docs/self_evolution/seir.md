@@ -6,7 +6,7 @@ SEIR（SelfEvolution IR）就是 Program 内的声明式 Suboperator 图。它�
 
 ## 两种校验入口
 
-[M5.3C](m53c.md) 将通用单区域图与旧 LLVM 后端能力分开。`FinishFilter()` 校验类型、依赖与选择出口，`AcceptsBindings` 在绑定时核对槽数和类型。`Finish(expected_terms)` 还检查 INTEGER 合取形状与原始项数，用于现有 SQL Lowering。后端只允许后者的形状，保持语义验证与真实执行分离。
+[M5.3C](m53c.md) 将通用单区域图与旧 LLVM 后端能力分开。`FinishFilter()` 校验类型、依赖与选择出口，`AcceptsBindings` 在绑定时核对槽数和类型。`Finish(expected_terms)` 还检查 INTEGER 合取形状与原始项数，用于现有 SQL Lowering。[M5.3D](m53d.md) 为同列 SMALLINT 等值 OR 增加独立的 `IsSmallIntSet()` 形状检查。后端只接收这两类经过校验的绑定。
 
 ## 首期 INTEGER 合取闭环
 

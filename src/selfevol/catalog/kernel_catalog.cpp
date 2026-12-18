@@ -51,8 +51,10 @@ void KernelCatalog::EnableExperiment(ClientContext &context) {
 				return nullptr;
 			}
 			auto candidate = snapshot.Lookup(binding->Graph());
-			if (!candidate || candidate->abi_version != 1 || candidate->policy != FilterPolicy::FIXED_EAGER ||
-			    candidate->layout != FilterLayout::FLAT_INT32_ALL_VALID ||
+			if (!candidate || candidate->abi_version != (binding->IsSmallIntSet() ? 2 : 1) ||
+			    candidate->policy != FilterPolicy::FIXED_EAGER ||
+			    candidate->layout != (binding->IsSmallIntSet() ? FilterLayout::SMALLINT_FLAT_OR_DICTIONARY
+			                                                   : FilterLayout::FLAT_INT32_ALL_VALID) ||
 			    candidate->fallback != FilterFallback::NATIVE_BATCH ||
 			    candidate->max_batch_rows != STANDARD_VECTOR_SIZE) {
 				return nullptr;

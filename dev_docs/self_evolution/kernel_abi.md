@@ -6,7 +6,14 @@
 
 宿主 [PipelineExecutor](../../src/parallel/pipeline_executor.cpp) 管理任务、取块、阻塞、恢复和取消。[PhysicalFilter](../../src/execution/operator/filter/physical_filter.cpp) 继续接收 DataChunk，局部 FilterState 持有 SelectionVector、原生求值状态及可选的 KernelTrial。Runtime 负责本批适配、调用和结果检查。生成入口只读本批数据并给出命中行号，不获取下一块。
 
-### 首版签名草案
+### SMALLINT 集合入口（ABI 2）
+
+[M5.3D](m53d.md) 的专用入口沿用四个参数，列指针表采用 `const void *const *`，由已验证的图和实际布局选择对应入口。常量为符号扩展至 int32 的非空 SMALLINT。只允许正向 WHERE 成员判断，以下两种输入互斥。
+
+- Flat 入口读取 `columns[0]` 的连续 int16，要求所有有效位为真。
+- 字典入口读取 `columns[0]` 的临时 int32 字典和 `columns[1]` 的只读 uint32 行索引。[输入适配器](../../src/include/duckdb/selfevol/runtime/smallint_set_input.hpp)检查单层 Flat 子向量、索引容量和每个索引的上界。最多 256 个字典项，逐项符号扩展，NULL 映射为键域外的 32768。该映射仅保证选择 TRUE 的行号，禁止用于投影或 NOT IN。索引可重复或乱序，输出仍为逻辑行号。其他布局整批回退。
+
+### 首版 INTEGER 合取签名（ABI 1）
 
 以下为逻辑签名，实施时在 C++ 和 LLVM 两端核实位宽、对齐、调用约定及目标布局。仅支持契约一致的目标。
 
@@ -28,7 +35,7 @@ using FilterKernel = uint32_t (*)(const int32_t *const *columns, const int32_t *
 ## 每次调用的顺序
 
 1. 检查租约、绑定、列槽、输入表示、有效性和容量。空批直接结束。连续读取能力在 [VectorIterator](../../src/include/duckdb/common/vector/vector_iterator.hpp) 边界检查。[暂存对照](m0.md)已测。当前[Int32ColumnView](../../src/include/duckdb/selfevol/runtime/int32_column_view.hpp)在完整检查后通过 FlatVector 的 const 接口借用，不从非连续迭代器推断地址。
-2. 不符合快路径的批，如可能含 NULL、Dictionary、Constant，整批进入计划声明的原生 SelectExpression，不消耗有效样本。适配属于已选策略的一部分。版本或 ABI 错误不能按输入适配处理。
+2. 不符合所选入口合同的批，如含 NULL 的连续列、超限字典、Constant，整批进入计划声明的原生 SelectExpression，不消耗有效样本。适配属于已选策略的一部分。版本或 ABI 错误不能按输入适配处理。
 3. 可用批只调用一个入口一次。入口不得分配、抛错、发起回调、持有跨批引用或越界写入。检查命中数，差分和诊断测试逐项验证行号。出口检查无法防止错误机器码越界，准入前还须验证生成规则、索引上界和独立进程中的边界用例。
 4. 全中由宿主 Reference，部分命中 Slice，无命中保留空结果。中断或错误不提交半批，不通过另一个版本重跑。由宿主维持输出引用的所有权。
 

@@ -4,7 +4,7 @@
 
 ## 定义放在哪里
 
-首期将 IUId、IU、Suboperator、Region 和 Program 集中定义在 [program.hpp](../../src/include/duckdb/selfevol/program/program.hpp)。单输出节点的序号同时是其 IU 编号，EmitSelection 没有值输出。[program.cpp](../../src/selfevol/program/program.cpp) 负责校验与指纹，[FilterBinding](../../src/include/duckdb/selfevol/program/filter_program.hpp) 保存本次查询的列位置和常量。[Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 负责从绑定树构图，[LLVM 编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 按图生成入口。[M5.3C](m53c.md) 已扩展单区域图的类型和三值逻辑。当前 SQL 专用入口仍限于 INTEGER 合取，原语约束集中在校验器中。
+首期将 IUId、IU、Suboperator、Region 和 Program 集中定义在 [program.hpp](../../src/include/duckdb/selfevol/program/program.hpp)。单输出节点的序号同时是其 IU 编号，EmitSelection 没有值输出。[program.cpp](../../src/selfevol/program/program.cpp) 负责校验与指纹，[FilterBinding](../../src/include/duckdb/selfevol/program/filter_program.hpp) 保存本次查询的列位置和常量。[Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 负责从绑定树构图，[LLVM 编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 按图生成入口。[M5.3C](m53c.md) 已扩展单区域图的类型和三值逻辑。[M5.3D](m53d.md) 增加 SMALLINT 同列等值 OR 的专用入口，保留原有 INTEGER 合取。
 
 参考 InkFuse 的 [IU](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/IU.h) 和 [Suboperator](https://github.com/kindred77/inkfuse/blob/b723fd7/src/algebra/suboperators/Suboperator.h)。保留值的类型及生产消费关系。使用程序内 ID 表达引用，节点中不保存虚函数回调、宿主对象地址、线程状态或 LLVM 指针。
 
@@ -48,7 +48,7 @@ EmitSelection(u9)
 
 ## 按负载扩展的顺序
 
-P0 已在图校验和维护测试参考实现中支持。LoadColumn、LoadConstant 通过 `source_type` 指定类型。Compare 要求同类型，Conjunction 通过 `operation` 选择 AND 或 OR。IsNull、IsNotNull 均读取一个 IU。SetContains 的首个输入为待测值，其余 1 至 32 个输入必须是同类型常量槽。所有谓词产生 BOOLEAN。SQL 接入和机器码实现仍需独立准入。
+P0 已在图校验和维护测试参考实现中支持。LoadColumn、LoadConstant 通过 `source_type` 指定类型。Compare 要求同类型，Conjunction 通过 `operation` 选择 AND 或 OR。IsNull、IsNotNull 均读取一个 IU。SetContains 的首个输入为待测值，其余 1 至 32 个输入必须是同类型常量槽。所有谓词产生 BOOLEAN。SQL 入口当前只提取 2 至 32 个非空 SMALLINT 常量的同列等值 OR，其余新形状仍需独立准入。
 
 [机会发现](discovery.md)提供缺失能力及其工作量。分别描述语义原语、IU 类型、输入表示和实现策略。同一个集合判断可以有多种实现，避免按查询、类型与算法的组合增加节点。下表表示优先级，具体交付由热点证据决定。
 

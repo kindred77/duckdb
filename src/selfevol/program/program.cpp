@@ -149,6 +149,24 @@ std::optional<Program> ProgramBuilder::FinishFilter() && {
 	return result;
 }
 
+bool Program::IsSmallIntSet() const {
+	const auto &nodes = region.nodes;
+	if (region.column_count != 1 || region.constant_count < 2 || nodes.size() != region.constant_count + 3 ||
+	    nodes[0].kind != SuboperatorType::LOAD_COLUMN || nodes[0].source_type != LogicalTypeId::SMALLINT) {
+		return false;
+	}
+	const auto &root = nodes[nodes.size() - 2];
+	if (root.kind != SuboperatorType::SET_CONTAINS || root.inputs.size() != region.constant_count + 1) {
+		return false;
+	}
+	for (idx_t j = 0; j < root.inputs.size(); j++) {
+		if (root.inputs[j].index != j) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Program::IsInt32Conjunction() const {
 	const auto &nodes = region.nodes;
 	if (nodes.size() < 2) {

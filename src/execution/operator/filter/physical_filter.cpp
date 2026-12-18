@@ -93,7 +93,7 @@ InsertionOrderPreservingMap<string> PhysicalFilter::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["__expression__"] = expression->GetName().GetIdentifierName();
 	if (kernel) {
-		result["SelfEvol"] = "experimental LLVM v" + to_string(kernel->Id());
+		result["SelfEvol"] = string("experimental ") + kernel->Implementation() + " v" + to_string(kernel->Id());
 		result["Fallback"] = "native batch";
 	}
 	SetEstimatedCardinality(result, estimated_cardinality);

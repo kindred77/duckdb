@@ -47,6 +47,9 @@ class KernelLease final : public FilterKernel {
 
 public:
 	idx_t Id() const override;
+	const char *Implementation() const override {
+		return "LLVM";
+	}
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
 };
 

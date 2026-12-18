@@ -2,7 +2,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
-#include "duckdb/selfevol/runtime/int32_column_view.hpp"
+#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include <atomic>
 
@@ -137,6 +137,11 @@ FilterObservation::FilterObservation(shared_ptr<PendingFilters> pending_p, const
 bool FilterObservation::Eligible(const DataChunk &input) const {
 	if (!binding || !input.size() || input.size() > STANDARD_VECTOR_SIZE) {
 		return false;
+	}
+	if (binding->IsSmallIntSet()) {
+		auto col = binding->Columns().front();
+		SmallIntSetInput view;
+		return col < input.ColumnCount() && view.Bind(input.data[col], input.size());
 	}
 	for (auto col : binding->Columns()) {
 		if (col >= input.ColumnCount() || !Int32ColumnView::TryBorrow(input.data[col], input.size())) {

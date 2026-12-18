@@ -162,7 +162,8 @@ TEST_CASE("Self evolution residual pattern discovery", "[.][selfevol]") {
 	auto &entries = window.patterns.Entries();
 	REQUIRE(entries.size() == 4);
 	auto &first = entries[0];
-	REQUIRE(first.pattern.rejection == FilterRejection::ROOT);
+	REQUIRE(first.pattern.rejection == FilterRejection::NONE);
+	REQUIRE(entries[1].pattern.rejection == FilterRejection::OPERAND);
 	REQUIRE_FALSE(first.pattern.opaque);
 	REQUIRE(first.pattern.nodes[0].op == ExpressionType::CONJUNCTION_OR);
 	REQUIRE(first.pattern.nodes[2].type == LogicalTypeId::SMALLINT);

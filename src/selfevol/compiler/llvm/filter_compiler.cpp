@@ -1,6 +1,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
-#include "duckdb/selfevol/runtime/int32_column_view.hpp"
+#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
 #include <llvm-c/Analysis.h>
@@ -12,7 +12,7 @@
 namespace duckdb {
 namespace selfevol {
 namespace {
-using Kernel = uint32_t (*)(const int32_t *const *, const int32_t *, uint32_t, uint32_t *);
+using Kernel = uint32_t (*)(const void *const *, const int32_t *, uint32_t, uint32_t *);
 
 void CheckLLVM(LLVMErrorRef error) {
 	if (error) {
@@ -73,9 +73,11 @@ struct FilterEmitter {
 		return LLVMConstInt(word, value, false);
 	}
 
-	void Emit(const Program &program, bool eager) {
+	void Emit(const Program &program, bool eager, bool dictionary = false) {
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr};
-		auto fn = LLVMAddFunction(ir, eager ? "filter_eager" : "filter_short", LLVMFunctionType(word, args, 4, false));
+		auto fn = LLVMAddFunction(
+		    ir, dictionary ? (eager ? "dict_eager" : "dict_short") : (eager ? "filter_eager" : "filter_short"),
+		    LLVMFunctionType(word, args, 4, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};
@@ -102,17 +104,40 @@ struct FilterEmitter {
 			return LLVMBuildLoad2(b, word, Index(word, col, row), "");
 		};
 		auto keep = LLVMConstInt(LLVMInt1TypeInContext(context), 1, false);
-		for (auto id : conjunction.inputs) {
-			const auto &term = nodes[id.index];
-			auto left = read(term.inputs[0]);
-			auto right = read(term.inputs[1]);
-			auto match = LLVMBuildICmp(b, Predicate(term.operation), left, right, "");
-			if (eager) {
-				keep = LLVMBuildAnd(b, keep, match, "");
+		if (conjunction.kind == SuboperatorType::SET_CONTAINS) {
+			auto narrow = LLVMInt16TypeInContext(context);
+			auto base = LLVMBuildLoad2(b, ptr, LLVMGetParam(fn, 0), "");
+			LLVMValueRef value;
+			if (dictionary) {
+				auto ids = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 0), Word(1)), "");
+				auto offset = LLVMBuildLoad2(b, word, Index(word, ids, row), "");
+				value = LLVMBuildLoad2(b, word, Index(word, base, offset), "");
 			} else {
-				auto next = block("matched");
-				LLVMBuildCondBr(b, match, next, step);
-				LLVMPositionBuilderAtEnd(b, next);
+				value = LLVMBuildSExt(b, LLVMBuildLoad2(b, narrow, Index(narrow, base, row), ""), word, "");
+			}
+			keep = LLVMConstInt(LLVMInt1TypeInContext(context), 0, false);
+			for (idx_t j = 1; j < conjunction.inputs.size(); j++) {
+				auto match = LLVMBuildICmp(b, LLVMIntEQ, value, read(conjunction.inputs[j]), "");
+				keep = LLVMBuildOr(b, keep, match, "");
+			}
+			if (!eager) {
+				auto matched = block("matched");
+				LLVMBuildCondBr(b, keep, matched, step);
+				LLVMPositionBuilderAtEnd(b, matched);
+			}
+		} else {
+			for (auto id : conjunction.inputs) {
+				const auto &term = nodes[id.index];
+				auto left = read(term.inputs[0]);
+				auto right = read(term.inputs[1]);
+				auto match = LLVMBuildICmp(b, Predicate(term.operation), left, right, "");
+				if (eager) {
+					keep = LLVMBuildAnd(b, keep, match, "");
+				} else {
+					auto next = block("matched");
+					LLVMBuildCondBr(b, match, next, step);
+					LLVMPositionBuilderAtEnd(b, next);
+				}
 			}
 		}
 		// hits <= row < n, including speculative writes for rejected rows in eager
@@ -135,6 +160,12 @@ struct FilterEmitter {
 			Emit(program, false);
 		}
 		Emit(program, true);
+		if (program.IsSmallIntSet()) {
+			if (!eager_only) {
+				Emit(program, false, true);
+			}
+			Emit(program, true, true);
+		}
 		Verify();
 		auto options = LLVMCreatePassBuilderOptions();
 		auto error = LLVMRunPasses(ir, "default<O2>", nullptr, options);
@@ -151,6 +182,7 @@ struct FilterEmitter {
 struct CompiledFilter::Module {
 	LLVMOrcLLJITRef jit = nullptr;
 	Kernel kernels[2] = {};
+	Kernel dictionary[2] = {};
 	~Module() {
 		if (jit) {
 			if (auto error = LLVMOrcDisposeLLJIT(jit)) {
@@ -174,8 +206,8 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only)
     : module(make_shared_ptr<Module>()), binding(std::move(binding_p)) {
-	if (!binding.Graph().IsInt32Conjunction()) {
-		throw InvalidInputException("LLVM int32 filter requires an INTEGER conjunction");
+	if (!(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
+		throw InvalidInputException("Unsupported LLVM filter shape");
 	}
 	static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
 	if (!ready) {
@@ -187,6 +219,10 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only)
 		LLVMOrcExecutorAddress address = 0;
 		CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
 		module->kernels[i] = reinterpret_cast<Kernel>(address);
+		if (binding.IsSmallIntSet()) {
+			CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "dict_eager" : "dict_short"));
+			module->dictionary[i] = reinterpret_cast<Kernel>(address);
+		}
 	}
 }
 
@@ -212,11 +248,26 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 	if (n > STANDARD_VECTOR_SIZE || !output.data() || output.Capacity() < n) {
 		return std::nullopt;
 	}
-	const int32_t *columns[Program::MAX_INPUTS];
+	const void *columns[Program::MAX_INPUTS];
+	SmallIntSetInput small;
+	auto kernels = module->kernels;
 	idx_t slot = 0;
 	for (auto column : binding.Columns()) {
 		if (column >= input.ColumnCount() || slot >= Program::MAX_INPUTS) {
 			return std::nullopt;
+		}
+		if (binding.IsSmallIntSet()) {
+			if (!small.Bind(input.data[column], n)) {
+				return std::nullopt;
+			}
+			if (small.indices) {
+				columns[0] = small.dictionary.data();
+				columns[1] = small.indices;
+				kernels = module->dictionary;
+			} else {
+				columns[0] = small.flat;
+			}
+			continue;
 		}
 		auto view = Int32ColumnView::TryBorrow(input.data[column], n);
 		if (!view) {
@@ -225,10 +276,10 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		columns[slot++] = view->data;
 	}
 	auto run = [&](bool arm) {
-		if (!module->kernels[arm]) {
+		if (!kernels[arm]) {
 			throw InternalException("Unavailable LLVM filter entry");
 		}
-		return module->kernels[arm](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
+		return kernels[arm](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
 	};
 	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);
 	if (hits > n) {
