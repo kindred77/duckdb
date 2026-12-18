@@ -6425,16 +6425,15 @@ TEST_CASE("CBO exploration closure matches serial rule saturation across rule or
 TEST_CASE("CBO closes every late child product across successive group merges",
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_product_closure]") {
 	const auto order = GENERATE("LLRR", "LRLR", "LRRL", "RLLR", "RLRL", "RRLL");
-	const bool reverse = GENERATE(false, true);
 	const bool rooted = GENERATE(false, true);
-	const idx_t slice = GENERATE(0, 16, 24);
-	CAPTURE(order, reverse, rooted, slice);
+	const idx_t slice = GENERATE(0, 1, 16, 24);
+	CAPTURE(order, rooted, slice);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
-	auto close = [&](bool scheduled) {
-		CAPTURE(scheduled);
+	auto close = [&](bool scheduled, idx_t directions) {
+		CAPTURE(scheduled, directions);
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(4, 9)));
 		auto source = memo.GetRepresentativeExpressionId(root);
@@ -6477,19 +6476,25 @@ TEST_CASE("CBO closes every late child product across successive group merges",
 				const bool add_left = order[step - 1] == 'L';
 				auto extra = memo.InsertLogicalPlan(add_left ? RuleConstant(++left, 7) : RuleConstant(++right, 9));
 				auto previous = memo.ResolveGroup(children[add_left ? 0 : 1]);
+				const bool reverse = (directions & (idx_t(1) << (step - 1))) != 0;
 				memo.MergeGroups(reverse ? extra : previous, reverse ? previous : extra);
 			}
 			if (scheduled) {
 				auto status = SchedulerResult::BUDGET_EXHAUSTED;
-				for (idx_t attempt = 0; attempt < 256 && status != SchedulerResult::COMPLETED; attempt++) {
+				for (idx_t attempt = 0; attempt < (slice == 1 ? 4096 : 256) && status != SchedulerResult::COMPLETED;
+				     attempt++) {
 					const auto before = budget.GetConsumedWork();
 					SearchBudget::WorkScope stage(budget, slice ? optional<idx_t>(slice) : nullopt,
 					                              SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 					status = search.Explore(rooted ? optional<GroupId>(root) : nullopt);
 					REQUIRE((!slice || budget.GetConsumedWork() - before <= slice));
+					REQUIRE(stage.IsSearchStopped() == (status == SchedulerResult::BUDGET_EXHAUSTED));
 				}
 				REQUIRE(status == SchedulerResult::COMPLETED);
 				CHECK(search.GetMemoSearch().GetState(root) == MemoState::EXPLORED);
+				for (auto child : children) {
+					CHECK(search.GetMemoSearch().GetState(memo.ResolveGroup(child)) == MemoState::EXPLORED);
+				}
 			} else {
 				REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::COMPLETED);
 			}
@@ -6523,8 +6528,11 @@ TEST_CASE("CBO closes every late child product across successive group merges",
 		}
 		return history;
 	};
-	const auto serial = close(false);
-	CHECK(close(true) == serial);
+	// Each of the four merges may independently replace the representative.
+	for (idx_t directions = 0; directions < 16; directions++) {
+		const auto serial = close(false, directions);
+		CHECK(close(true, directions) == serial);
+	}
 }
 
 TEST_CASE("CBO exploration retries original expressions after a masked merge stage",
