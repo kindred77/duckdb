@@ -338,7 +338,8 @@ TEST_CASE("CBO zero optional quota preserves only a verified framework incumbent
 	con.Rollback();
 }
 
-TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic ties", "[cbo][cbo_search_engine]") {
+TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic ties",
+          "[cbo][cbo_search_engine][cbo_pruning_prices]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -346,6 +347,8 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	auto expression = memo.GetRepresentativeExpressionId(root);
 	idx_t unpruned_comparisons = 0;
+	const vector<double> expected {0, 2, 2, 20, 9};
+	vector<pair<idx_t, double>> unpruned;
 	for (auto pruning : {false, true}) {
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
@@ -358,10 +361,47 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(result.best->cost.total == 2);
 		REQUIRE(result.best->implementation == ImplementationId(1));
+		const auto &context = engine.GetOptimizationContext(result.best->context);
+		vector<pair<idx_t, double>> prices;
+		idx_t skipped = 0;
+		for (const auto &record : context.cost_contexts) {
+			const auto id = record->implementation.index;
+			REQUIRE(record->children.empty());
+			const auto full = NativeCostModel().Estimate(record->input, context.key.environment.resources, {});
+			REQUIRE(full.feasible);
+			REQUIRE(full.total == expected.at(id));
+			prices.emplace_back(id, full.total);
+			if (!record->pruned) {
+				CHECK(record->cost.total == full.total);
+				continue;
+			}
+			skipped++;
+			const auto lower = NativeCostModel().GetLowerBound(record->input, context.key.environment.resources);
+			CHECK(record->cost.total == lower.total);
+			CHECK(lower.total <= full.total);
+			CHECK(lower.peak_memory_bytes <= full.peak_memory_bytes);
+			bool dominated = false;
+			for (const auto &prior : context.cost_contexts) {
+				if (prior == record) {
+					break;
+				}
+				if (prior->IsExecutable() && prior->cost.total < lower.total &&
+				    prior->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
+				    prior->properties == record->properties) {
+					dominated = true;
+					break;
+				}
+			}
+			CHECK(dominated);
+		}
+		CHECK(skipped == engine.GetPrunedCandidateCount());
 		if (pruning) {
-			REQUIRE(engine.GetPrunedCandidateCount() > 0);
+			REQUIRE(skipped > 0);
+			CHECK(prices == unpruned);
 			REQUIRE(engine.GetFrontierComparisonCount() <= unpruned_comparisons);
 		} else {
+			REQUIRE(skipped == 0);
+			unpruned = prices;
 			unpruned_comparisons = engine.GetFrontierComparisonCount();
 		}
 	}

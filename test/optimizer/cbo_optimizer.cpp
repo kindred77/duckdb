@@ -4273,12 +4273,8 @@ TEST_CASE("Complete native product search competes with its costed conditional C
 	}
 }
 
-TEST_CASE("Q16 product search completes within its original work budget and replays its fixed root",
-          "[cbo][cbo_filter_search_progress]") {
-	const auto pruning = GENERATE(false, true);
-	CAPTURE(pruning);
-	DuckDB db(nullptr);
-	Connection con(db);
+namespace {
+string PrepareQ16Input(Connection &con) {
 	REQUIRE_NO_FAIL(con.Query(R"SQL(SET threads=1; SET memory_limit='256MB';
 CREATE TABLE part(p_partkey BIGINT NOT NULL, p_brand VARCHAR NOT NULL, p_type VARCHAR NOT NULL,
                   p_size INTEGER NOT NULL);
@@ -4308,7 +4304,7 @@ INSERT INTO supplier VALUES
 	(60, 'regular supplier'),
 	(70, 'regular supplier'),
 	(80, 'regular supplier');)SQL"));
-	const string sql = R"SQL(SELECT p_brand, p_type, p_size, count(DISTINCT ps_suppkey) AS supplier_cnt
+	return R"SQL(SELECT p_brand, p_type, p_size, count(DISTINCT ps_suppkey) AS supplier_cnt
 FROM partsupp, part
 WHERE p_partkey = ps_partkey
   AND p_brand <> 'Brand#45'
@@ -4318,6 +4314,198 @@ WHERE p_partkey = ps_partkey
       SELECT s_suppkey FROM supplier WHERE s_comment LIKE '%Customer%Complaints%')
 GROUP BY p_brand, p_type, p_size
 ORDER BY supplier_cnt DESC, p_brand, p_type, p_size;)SQL";
+}
+
+struct Q16Graph {
+	vector<vector<idx_t>> members;
+	vector<vector<idx_t>> contexts;
+	vector<RequiredProperties> requests;
+	vector<SearchEnvironment> environments;
+	vector<vector<idx_t>> records;
+	vector<DerivedProperties> outputs;
+	vector<vector<double>> prices;
+	CostContextId winner;
+};
+
+vector<double> Q16Price(const CostEstimate &cost) {
+	vector<double> price {cost.total,
+	                      cost.startup,
+	                      cost.child_cost,
+	                      cost.cpu_work,
+	                      cost.read_bytes,
+	                      cost.write_bytes,
+	                      cost.spill_bytes,
+	                      cost.peak_memory_bytes,
+	                      cost.reclaimable_memory_bytes,
+	                      cost.global_rows,
+	                      cost.local_rows,
+	                      cost.build_rows,
+	                      cost.probe_rows,
+	                      cost.groups,
+	                      cost.group_state_bytes,
+	                      cost.executions};
+	if (cost.deferred_memory) {
+		const auto &memory = *cost.deferred_memory;
+		price.insert(price.end(), {memory.required_peak_bytes, memory.conditional_peak_bytes,
+		                           memory.output_pipeline_bytes, memory.retained_bytes});
+	}
+	return price;
+}
+
+Q16Graph InspectQ16Graph(const Memo &memo, const SearchEngine &engine, const CostContext &winner) {
+	Q16Graph graph;
+	graph.winner = winner.id;
+	REQUIRE(winner.IsExecutable());
+	for (idx_t i = 0; i < memo.GetGroupCount(); i++) {
+		const auto group = GroupId(i);
+		for (auto id : memo.GetGroupExpressions(group)) {
+			vector<idx_t> member {i, memo.ResolveGroup(group).index, id.index, idx_t(memo.IsLogicalExpression(id))};
+			if (memo.IsLogicalExpression(id)) {
+				member.push_back(idx_t(memo.GetOperatorSnapshot(id).GetOperator().type));
+			} else {
+				const auto &physical = memo.GetPhysicalExpression(id);
+				member.insert(member.end(),
+				              {physical.origin.index, physical.implementation.index, idx_t(physical.enforcer)});
+			}
+			for (auto child : memo.GetChildGroups(id)) {
+				member.push_back(child.index);
+			}
+			graph.members.push_back(std::move(member));
+		}
+	}
+	NativeCostModel model;
+	set<idx_t> published, referenced {winner.id.index};
+	for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+		CAPTURE(i);
+		const auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
+		const auto &key = context.key;
+		REQUIRE(key.statistics == winner.key.statistics);
+		REQUIRE(key.implementations == winner.key.implementations);
+		graph.requests.push_back(key.required);
+		graph.environments.push_back(key.environment);
+		vector<idx_t> state {key.group.index, key.stage.index, idx_t(context.state),
+		                     context.best ? context.best->id.index : DConstants::INVALID_INDEX};
+		if (context.best) {
+			REQUIRE(context.best->context == OptimizationContextId(i));
+			REQUIRE(context.best->IsExecutable());
+			referenced.insert(context.best->id.index);
+		}
+		for (const auto &entry : context.frontier) {
+			REQUIRE(entry->IsExecutable());
+			REQUIRE(entry->context == OptimizationContextId(i));
+			state.push_back(entry->id.index);
+			referenced.insert(entry->id.index);
+		}
+		graph.contexts.push_back(std::move(state));
+		for (const auto &entry : context.cost_contexts) {
+			const auto &record = *entry;
+			CAPTURE(record.id.index);
+			REQUIRE(published.insert(record.id.index).second);
+			REQUIRE(record.context == OptimizationContextId(i));
+			REQUIRE(record.key == key);
+			REQUIRE(record.state == CostContextState::COSTED);
+			vector<idx_t> edges {i,
+			                     record.id.index,
+			                     record.expression.index,
+			                     record.physical_expression.index,
+			                     record.implementation.index,
+			                     record.optimization_request,
+			                     idx_t(record.enforcer),
+			                     idx_t(record.input.operation)};
+			vector<CostEstimate> children;
+			for (const auto &child : record.children) {
+				REQUIRE(child->IsExecutable());
+				REQUIRE(child->key.stage == key.stage);
+				referenced.insert(child->id.index);
+				edges.push_back(child->id.index);
+				children.push_back(child->cost);
+			}
+			const auto &resources = key.environment.resources;
+			auto price = model.Estimate(record.input, resources, children);
+			auto stored = record.pruned ? model.GetLowerBound(record.input, resources) : price;
+			REQUIRE(Q16Price(record.cost) == Q16Price(stored));
+			REQUIRE(record.cost.feasible == stored.feasible);
+			REQUIRE(record.cost.rejection == stored.rejection);
+			REQUIRE(record.cost.total <= price.total);
+			REQUIRE(record.properties.Satisfies(key.required, key.environment.topology));
+			edges.insert(edges.end(),
+			             {idx_t(price.feasible), idx_t(price.rejection), price.threads, idx_t(price.statistics_unknown),
+			              idx_t(price.memory_is_estimate), idx_t(price.memory_check_deferred)});
+			graph.records.push_back(std::move(edges));
+			graph.outputs.push_back(record.properties);
+			graph.prices.push_back(Q16Price(price));
+		}
+	}
+	for (auto id : referenced) {
+		REQUIRE(published.count(id) == 1);
+	}
+	return graph;
+}
+} // namespace
+
+TEST_CASE("Q16 compares the product candidate and cost graphs across budgets and pruning",
+          "[cbo][cbo_q16_cost_graph][cbo_exploration_closure]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto sql = PrepareQ16Input(con);
+	auto run = [&](bool pruning, idx_t limit) {
+		CAPTURE(pruning, limit);
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto plan = BindOptimizerQuery(con, sql, binder);
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		options.optional_work_limit = limit;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		Q16Graph graph;
+		auto inspect = [&](const Memo &memo, const SearchEngine &engine, const CostContext &winner) {
+			graph = InspectQ16Graph(memo, engine, winner);
+		};
+		auto selection = optimizer.OptimizePhysicalSelectionForTesting(std::move(plan), inspect);
+		const auto &info = optimizer.GetInfo();
+		REQUIRE(info.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(info.optional_work < limit);
+		REQUIRE(info.contexts == graph.contexts.size());
+		REQUIRE(info.join_candidates > 0);
+		REQUIRE(info.aggregate_candidates > 0);
+		REQUIRE(graph.records.size() > graph.contexts.size());
+		const auto &root = selection.root->layout ? *selection.root->children.at(0) : *selection.root;
+		REQUIRE(root.source_cost_context == graph.winner.index);
+		REQUIRE(selection.root->selected_cost == info.selected_cost);
+		con.Commit();
+		return graph;
+	};
+	const auto original = CostBasedOptimizerOptions().optional_work_limit;
+	REQUIRE(original == 300000);
+	const auto reference = run(false, 2000000);
+	for (auto pruning : {false, true}) {
+		CAPTURE(pruning);
+		const auto actual = run(pruning, original);
+		auto compare = [](const auto &left, const auto &right) {
+			REQUIRE(left.size() == right.size());
+			for (idx_t i = 0; i < left.size(); i++) {
+				CAPTURE(i);
+				REQUIRE(left[i] == right[i]);
+			}
+		};
+		compare(actual.members, reference.members);
+		compare(actual.contexts, reference.contexts);
+		compare(actual.requests, reference.requests);
+		compare(actual.environments, reference.environments);
+		compare(actual.records, reference.records);
+		compare(actual.outputs, reference.outputs);
+		compare(actual.prices, reference.prices);
+		CHECK(actual.winner == reference.winner);
+	}
+}
+
+TEST_CASE("Q16 product search completes within its original work budget and replays its fixed root",
+          "[cbo][cbo_filter_search_progress]") {
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto sql = PrepareQ16Input(con);
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();

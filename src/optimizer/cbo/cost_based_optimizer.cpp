@@ -389,16 +389,17 @@ bool CostBasedOptimizer::ShouldOptimize(ClientContext &context, const LogicalOpe
 	       !Settings::Get<DebugDisableOptimizerSetting>(context) && CanOptimizeStatement(context, plan, 0);
 }
 
-NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth) {
+NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
+                                                            const SearchInspection &inspect) {
 	CheckCurrent();
 	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth)) {
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
 	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE) {
-		return SelectPlan(std::move(plan));
+		return SelectPlan(std::move(plan), inspect);
 	}
-	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1);
+	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect);
 	const auto stage = selected.root->source_stage;
 	const auto cost = selected.root->selected_cost;
 	auto checkpoint = [&]() {
@@ -457,7 +458,8 @@ void CostBasedOptimizer::CheckCurrent() const {
 	}
 }
 
-NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan) {
+NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan,
+                                                       const SearchInspection &inspect) {
 	const auto start = std::chrono::steady_clock::now();
 	auto &logger = Logger::Get(context);
 	const bool profile_enabled = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
@@ -595,6 +597,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		throw InvalidInputException("CBO found no feasible physical plan");
 	}
 	info.selected_cost = result.best->cost.total;
+	if (inspect) {
+		inspect(memo, engine, *result.best);
+	}
 	vector<reference<const CostContext>> selected {*result.best};
 	idx_t nodes = 0;
 	while (!selected.empty()) {
@@ -696,11 +701,12 @@ unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(uni
 	CheckCurrent();
 	return logical;
 }
-NativePhysicalSelection CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan) {
+NativePhysicalSelection CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
+                                                                                const SearchInspection &inspect) {
 	NativeCBORun run(running, failed);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};
-	auto selected = SelectStatement(std::move(plan), 0);
+	auto selected = SelectStatement(std::move(plan), 0, inspect);
 	CheckCurrent();
 	return selected;
 }

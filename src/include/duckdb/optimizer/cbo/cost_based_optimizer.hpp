@@ -59,13 +59,17 @@ public:
 	static bool ShouldOptimize(ClientContext &context, const LogicalOperator &plan);
 	unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan);
 	unique_ptr<LogicalOperator> OptimizeLogicalForInspection(unique_ptr<LogicalOperator> plan);
+	//! Inspect the completed search while its query-local contexts are still alive.
+	using SearchInspection = std::function<void(const Memo &, const SearchEngine &, const CostContext &)>;
 	//! Returns the selected nodes for optimizer tests before constructing executable operators.
-	NativePhysicalSelection OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan);
+	NativePhysicalSelection OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
+	                                                            const SearchInspection &inspect = {});
 	const CostBasedOptimizerInfo &GetInfo() const;
 
 private:
-	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan);
-	NativePhysicalSelection SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth);
+	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect = {});
+	NativePhysicalSelection SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
+	                                        const SearchInspection &inspect = {});
 	void CheckCurrent() const;
 	void EmitSelectedWarnings(idx_t &unordered_offset_warnings);
 
