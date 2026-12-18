@@ -76,9 +76,10 @@ struct NativeCandidatePlan::SharedScanProgress {
 			}
 			const auto owner = memo.ResolveGroup(group);
 			auto id = memo.GetRepresentativeExpressionId(owner);
+			const auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
 			if (memo.ContainsCircularDependencies(id) ||
-			    (owner != group &&
-			     memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION)) {
+			    (owner != group && type != LogicalOperatorType::LOGICAL_PROJECTION &&
+			     type != LogicalOperatorType::LOGICAL_FILTER)) {
 				return false;
 			}
 			auto handle = MemoExpressionHandle::Attach(memo, owner, id, budget, input,
@@ -166,10 +167,6 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 			const auto owner = memo.ResolveGroup(branch);
 			if (owner == branch || mapping) {
 				return true;
-			}
-			const auto &op = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(owner)).GetOperator();
-			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
-				return false;
 			}
 			struct Incomplete {};
 			try {
@@ -313,6 +310,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	GroupId producer_group;
 	vector<vector<idx_t>> outputs = vector<vector<idx_t>>(2);
 	SharedProjectionProgress::BranchLayout layout;
+	vector<ProjectionIndex> filter_map;
 	vector<unique_ptr<Expression>> expressions;
 	vector<unique_ptr<Expression>> groups;
 	unique_ptr<LogicalOperator> subtree;
@@ -405,18 +403,36 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			const auto &bindings = memo.GetOriginalOutputBindings(group);
 			const auto parent = path.size() == 1 ? source : memo.GetRepresentativeExpressionId(path[path.size() - 2]);
 			const auto &types = memo.GetOperatorSnapshot(parent).GetChildOutputTypes()[path.size() == 1 ? index : 0];
-			if (layout.mapping &&
-			    (bindings.empty() || bindings.size() != op.expressions.size() || bindings.size() != types.size())) {
-				return false;
+			const bool filter = op.type == LogicalOperatorType::LOGICAL_FILTER;
+			if (layout.mapping) {
+				if (bindings.size() != types.size() || bindings.size() != layout.mapping->GetColumnCount()) {
+					return false;
+				}
+				if (filter) {
+					// Predicates still read the child directly. Only the pass-through output slots move.
+					const auto &map = op.Cast<LogicalFilter>().projection_map;
+					while (filter_map.size() < bindings.size()) {
+						const auto i = filter_map.size();
+						const auto slot = layout.mapping->GetTarget(i);
+						if (!checkpoint() || snapshot.GetOutputBindings().at(slot) != bindings[i] ||
+						    !op.types.at(slot).EqualsIncludingCollation(types[i])) {
+							return false;
+						}
+						filter_map.push_back(map.empty() ? ProjectionIndex(slot) : map.at(slot));
+					}
+				} else if (bindings.empty() || bindings.size() != op.expressions.size()) {
+					return false;
+				}
 			}
 			while (expressions.size() < op.expressions.size()) {
 				if (!checkpoint()) {
 					return false;
 				}
 				const auto i = expressions.size();
-				const auto slot = layout.mapping ? layout.mapping->GetTarget(i) : i;
-				if (layout.mapping && (bindings[i] != ColumnBinding(bindings[0].table_index, ProjectionIndex(i)) ||
-				                       !op.types.at(slot).EqualsIncludingCollation(types[i]))) {
+				const auto slot = layout.mapping && !filter ? layout.mapping->GetTarget(i) : i;
+				if (layout.mapping && !filter &&
+				    (bindings[i] != ColumnBinding(bindings[0].table_index, ProjectionIndex(i)) ||
+				     !op.types.at(slot).EqualsIncludingCollation(types[i]))) {
 					return false;
 				}
 				expressions.push_back(op.expressions.at(slot)->Copy());
@@ -437,7 +453,12 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			expressions.clear();
 			groups.clear();
 			if (layout.mapping) {
-				node->Cast<LogicalProjection>().table_index = bindings[0].table_index;
+				if (filter) {
+					node->Cast<LogicalFilter>().projection_map = std::move(filter_map);
+					filter_map.clear();
+				} else {
+					node->Cast<LogicalProjection>().table_index = bindings[0].table_index;
+				}
 				node->types = types;
 				layout = SharedProjectionProgress::BranchLayout();
 			}

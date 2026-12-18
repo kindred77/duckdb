@@ -1782,18 +1782,28 @@ static void RotateSharedBranch(Memo &memo, GroupId branch, optional_ptr<Binder> 
 	auto expression = memo.GetRepresentativeExpressionId(branch);
 	const auto &snapshot = memo.GetOperatorSnapshot(expression);
 	auto copy = snapshot.CopyOperatorWithoutChildren();
-	auto &projection = copy->Cast<LogicalProjection>();
-	if (binder) {
-		projection.table_index = binder->GenerateTableIndex();
+	const auto width = snapshot.GetOutputBindings().size();
+	REQUIRE(width >= 2);
+	if (copy->type == LogicalOperatorType::LOGICAL_FILTER) {
+		auto &filter = copy->Cast<LogicalFilter>();
+		REQUIRE_FALSE(filter.HasProjectionMap());
+		for (idx_t i = 0; i < width; i++) {
+			filter.projection_map.emplace_back((i + 1) % width);
+		}
+	} else {
+		auto &projection = copy->Cast<LogicalProjection>();
+		if (binder) {
+			projection.table_index = binder->GenerateTableIndex();
+		}
+		auto &columns = projection.expressions;
+		REQUIRE(columns.size() == width);
+		if (plain_text) {
+			columns[0]->SetReturnType(LogicalType::VARCHAR);
+		}
+		std::rotate(columns.begin(), columns.begin() + 1, columns.end());
 	}
-	auto &columns = projection.expressions;
-	REQUIRE(columns.size() >= 2);
-	if (plain_text) {
-		columns[0]->SetReturnType(LogicalType::VARCHAR);
-	}
-	vector<idx_t> slots {columns.size() - 1};
-	for (idx_t i = 1; i < columns.size(); i++) {
-		std::swap(columns[i - 1], columns[i]);
+	vector<idx_t> slots {width - 1};
+	for (idx_t i = 1; i < width; i++) {
 		slots.push_back(i - 1);
 	}
 	copy->children.push_back(
@@ -1860,22 +1870,65 @@ TEST_CASE("CBO shared projections validate the original UNION input collation af
 	con.Rollback();
 }
 
-enum class SharedInput { TABLE, PROJECTION, FILTER };
+enum class SharedInput { TABLE, PROJECTION, FILTER, FILTER_MAP };
+
+static idx_t SharedInputLevels(SharedInput input) {
+	// The output projection and aggregate precede the input layer.
+	const idx_t first = idx_t(1) << 2;
+	if (input == SharedInput::FILTER_MAP) {
+		return first | (first << 1);
+	}
+	return input == SharedInput::FILTER ? first << 1 : first;
+}
 
 static string SharedInputBranch(SharedInput input, bool reversed) {
 	string sql = reversed ? "SELECT count(v), k, k" : "SELECT k, count(v), k";
 	sql += " FROM (SELECT k, 1::BIGINT AS v, NULL::BIGINT AS unused FROM a) t";
-	if (input == SharedInput::FILTER) {
+	if (input == SharedInput::FILTER || input == SharedInput::FILTER_MAP) {
 		sql += " WHERE v=1";
 	}
 	return sql + " GROUP BY k";
 }
 
+TEST_CASE("CBO checks predicates and aggregate arguments through merged filter outputs",
+          "[cbo][cbo_memo][cbo_shared_filter_merge]") {
+	const auto mismatch = GENERATE(0, 1, 2);
+	const auto side = GENERATE(0, 1);
+	CAPTURE(mismatch, side);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const auto input = SharedInput::FILTER_MAP;
+	auto right = SharedInputBranch(input, true);
+	if (mismatch == 1) {
+		right = StringUtil::Replace(right, "v=1", "v=2");
+	} else if (mismatch == 2) {
+		right = StringUtil::Replace(right, "count(v)", "count(unused)");
+	}
+	parser.ParseQuery(SharedInputBranch(input, false) + " UNION ALL " + right);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	RotateSharedLayers(memo, memo.GetChildGroups(source)[side], *planner.binder, SharedInputLevels(input));
+	SearchBudget budget(*con.context, 100000);
+	for (auto layout : {SharedAggregateLayout::BRANCH_OUTPUT, SharedAggregateLayout::AGGREGATE_OUTPUT}) {
+		auto plan = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder, layout);
+		CHECK(bool(plan) == (mismatch == 0));
+	}
+	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
 	const auto width = GENERATE(2, 3);
 	const auto input =
-	    width == 2 ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER) : SharedInput::TABLE;
-	const auto alias = input != SharedInput::TABLE ? (input == SharedInput::FILTER ? 9 : 5)
+	    width == 2 ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER, SharedInput::FILTER_MAP)
+	               : SharedInput::TABLE;
+	const auto alias = input != SharedInput::TABLE ? (SharedInputLevels(input) | 1)
 	                   : width == 3                ? GENERATE(0, 1, 2, 4, 7)
 	                                               : GENERATE(0, 1);
 	DuckDB db(nullptr);
@@ -1971,7 +2024,8 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
 	const auto input =
-	    reordered ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER) : SharedInput::TABLE;
+	    reordered ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER, SharedInput::FILTER_MAP)
+	              : SharedInput::TABLE;
 	const auto aliases = (reordered || key_columns == 3) ? GENERATE(0, 1, 2, 3) : 0;
 	const bool keep_table = key_columns == 3 && aliases ? GENERATE(false, true) : false;
 	CAPTURE(aliases, keep_table, input);
@@ -2010,10 +2064,9 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 		auto source = memo.GetRepresentativeExpressionId(root);
 		for (idx_t i = 0; i < 2; i++) {
 			if (aliases & (1 << i)) {
-				const auto levels = input == SharedInput::FILTER       ? 8
-				                    : input == SharedInput::PROJECTION ? 4
-				                    : key_columns == 3                 ? (i == 0 ? 7 : 6)
-				                                                       : 1;
+				const auto levels = input != SharedInput::TABLE ? SharedInputLevels(input)
+				                    : key_columns == 3          ? (i == 0 ? 7 : 6)
+				                                                : 1;
 				RotateSharedLayers(memo, memo.GetChildGroups(source)[i], keep_table ? nullptr : planner.binder.get(),
 				                   levels);
 			}
