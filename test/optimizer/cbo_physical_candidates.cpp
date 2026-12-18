@@ -737,6 +737,15 @@ static SearchCandidate PrepareAcrossStops(NativePhysicalCandidateProvider &provi
 	return std::move(batch.candidates.front());
 }
 
+static void AddPhysicalTemplates(Memo &memo, GroupExpressionId origin, idx_t count) {
+	for (idx_t i = 0; i < count; i++) {
+		PhysicalExpressionDescriptor descriptor;
+		descriptor.origin = origin;
+		descriptor.implementation = PhysicalOperatorId(i);
+		REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(origin)));
+	}
+}
+
 TEST_CASE("CBO Window preparation resumes wide input requests and statistics dependencies",
           "[cbo][cbo_native_physical][cbo_window_resume]") {
 	const bool alias = GENERATE(false, true);
@@ -764,6 +773,8 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 			ReverseCandidateProjection(memo, child);
 			REQUIRE(memo.ResolveGroup(child) != child);
 		}
+		constexpr idx_t templates_to_skip = 65;
+		AddPhysicalTemplates(memo, memo.GetRepresentativeExpressionId(child), templates_to_skip);
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
@@ -780,8 +791,11 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 		REQUIRE(key.required.columns.size() == 49);
 		key.inputs.relational.statistics_columns = {key.required.columns[47]};
 		auto start = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto context = budget.GetConsumedWork(SearchWork::CONTEXT);
 		auto candidate = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
 		REQUIRE(candidate.executable);
+		// Window preparation only needs a uniqueness proof for the source request.
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - context == (single_source ? templates_to_skip : 0));
 		REQUIRE(candidate.finalize);
 		CHECK(candidate.derive(key.required, {}).columns == key.required.columns);
 		auto request = candidate.child_request(0, key, {});
@@ -2798,6 +2812,40 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 			                  .required.single_source);
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO mandatory source seeds and unique proofs account for skipped Memo templates",
+          "[cbo][cbo_unique_sets][cbo_member_budget]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE member_keys(k INTEGER PRIMARY KEY)"));
+	con.BeginTransaction();
+	auto measure = [&](idx_t count) {
+		Memo memo;
+		auto root = BindCandidateQuery(con, memo, "SELECT k FROM member_keys");
+		auto origin = memo.GetRepresentativeExpressionId(root);
+		AddPhysicalTemplates(memo, origin, count);
+		SearchBudget budget(*con.context, 0);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		required.native_single_source = true;
+		const auto before = budget.GetMandatoryWorkCount();
+		REQUIRE(provider.GetUniqueSets(root, budget) == vector<vector<idx_t>> {{0}});
+		const auto middle = budget.GetMandatoryWorkCount();
+		auto seeds = provider.GetSeedCandidates(root, required, {}, budget);
+		REQUIRE(seeds.size() == 1);
+		CHECK(seeds.front().expression == origin);
+		CHECK_FALSE(budget.IsExhausted());
+		CHECK(budget.GetConsumedWork() == 0);
+		return make_pair(middle - before, budget.GetMandatoryWorkCount() - middle);
+	};
+	auto baseline = measure(0);
+	auto populated = measure(65);
+	CHECK(populated.first == baseline.first + 65);
+	CHECK(populated.second == baseline.second + 65);
 	con.Rollback();
 }
 

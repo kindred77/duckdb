@@ -3026,12 +3026,14 @@ optional<GroupExpressionId> Memo::NextGroupExpression(GroupId group, idx_t &posi
 }
 
 optional<GroupExpressionId> Memo::NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
-                                                             SearchWork work) const {
+                                                             optional<SearchWork> work) const {
 	const auto &members = groups[ResolveGroup(group).index]->expressions;
 	while (position < members.size()) {
 		auto id = members[position];
 		const auto &expression = *expressions[id.index];
-		if (!budget.TryConsumeWork(expression.snapshot ? work : SearchWork::CONTEXT)) {
+		if (!work) {
+			budget.RecordMandatoryWork();
+		} else if (!budget.TryConsumeWork(expression.snapshot ? *work : SearchWork::CONTEXT)) {
 			return nullopt;
 		}
 		position++;

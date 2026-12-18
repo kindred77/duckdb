@@ -3029,14 +3029,25 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
-	auto check = [&](GroupId target, idx_t members, idx_t count) {
+	auto add_templates = [&](GroupExpressionId origin) {
+		for (idx_t i = 0; i < 65; i++) {
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = origin;
+			descriptor.implementation = PhysicalOperatorId(i);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(origin)));
+		}
+	};
+	add_templates(source);
+	auto check = [&](GroupId target, idx_t members, idx_t count, idx_t skipped) {
 		CAPTURE(members, count);
 		auto filter = memo.GetRepresentativeExpressionId(target);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(target, budget);
 		auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto context = budget.GetConsumedWork(SearchWork::CONTEXT);
 		auto templates = provider.GetImplementationTemplates(filter, budget);
 		REQUIRE(templates.complete);
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - context == skipped);
 		REQUIRE(templates.expressions.size() == count);
 		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - before == members + count);
 		for (auto &entry : templates.expressions) {
@@ -3059,12 +3070,19 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 		REQUIRE_FALSE(partial.complete);
 		REQUIRE(partial.expressions.empty());
 	}
-	check(root, width - 13, 1);
+	{
+		SearchBudget::WorkScope stage(budget, width - 13 + 7, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto partial = provider.GetImplementationTemplates(expression, budget);
+		CHECK_FALSE(partial.complete);
+		CHECK(partial.expressions.empty());
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) == 7);
+	}
+	check(root, 0, 1, 58);
 	auto version = provider.GetVersion();
 	auto extra = NativeOperatorSnapshot::CaptureOperator(FilterInputProjection(width + 1));
 	memo.InsertEquivalentExpression(input, std::move(extra.snapshot), memo.GetChildGroups(source));
 	REQUIRE(provider.GetVersion() != version);
-	check(root, width + 1, 1);
+	check(root, width + 1, 1, 65);
 
 	TableFunction function("staged_input", vector<LogicalType> {}, nullptr);
 	function.get_staged_filter = [](ClientContext &, const LogicalGet &, const vector<unique_ptr<Expression>> &,
@@ -3080,7 +3098,9 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 	staged->children.push_back(std::move(get));
 	staged->ResolveOperatorTypes();
 	auto staged_root = memo.InsertLogicalPlan(std::move(staged));
-	check(staged_root, 1, 2);
+	add_templates(
+	    memo.GetRepresentativeExpressionId(memo.GetChildGroups(memo.GetRepresentativeExpressionId(staged_root))[0]));
+	check(staged_root, 1, 2, 0);
 	con.Rollback();
 }
 

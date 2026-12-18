@@ -207,9 +207,9 @@ public:
 	                                               SearchBudget &budget) const;
 	//! Advance in insertion order. Reset position after a logical revision or merge.
 	optional<GroupExpressionId> NextGroupExpression(GroupId group, idx_t &position) const;
-	//! Advance through logical alternatives, charging skipped templates too. Check the budget on an empty result.
+	//! Charge skipped templates too. Pass nullopt for mandatory work and check optional budgets on an empty result.
 	optional<GroupExpressionId> NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
-	                                                       SearchWork work) const;
+	                                                       optional<SearchWork> work) const;
 	//! Current non-enforcer implementations in insertion order for one logical expression.
 	optional<GroupExpressionId> NextImplementation(GroupExpressionId origin,
 	                                               GroupExpressionId previous = GroupExpressionId()) const;

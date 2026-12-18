@@ -96,6 +96,16 @@ idx_t NextNativeProviderVersion() {
 struct NativeCandidateWork {
 	SearchBudget &budget;
 	bool mandatory;
+
+	optional<GroupExpressionId> NextMember(const Memo &memo, GroupId group, idx_t &position) {
+		auto member = memo.NextLogicalGroupExpression(group, position, budget,
+		                                              mandatory ? nullopt : optional<SearchWork>(SearchWork::GENERATE));
+		if (!member && !mandatory && budget.IsExhausted()) {
+			throw NativeCandidateBudgetExhausted();
+		}
+		return member;
+	}
+
 	void Step() {
 		if (mandatory) {
 			budget.RecordMandatoryWork();
@@ -475,7 +485,6 @@ struct NativePhysicalCandidateProvider::State {
 	mutable idx_t provider_version;
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
 	struct FilterSourceCheck {
-		vector<GroupExpressionId> inputs;
 		idx_t next = 0;
 		optional<bool> supported;
 	};
@@ -600,6 +609,9 @@ struct NativePhysicalCandidateProvider::State {
 
 	struct UniqueGroup;
 	struct UniqueExpression {
+		explicit UniqueExpression(GroupExpressionId expression_p) : expression(expression_p) {
+		}
+		GroupExpressionId expression;
 		bool entered = false;
 		optional<vector<column_binding_set_t>> native;
 		unique_ptr<UniqueGroup> child;
@@ -615,7 +627,6 @@ struct NativePhysicalCandidateProvider::State {
 	};
 	struct UniqueGroup {
 		optional<MemoVersion> version;
-		vector<GroupExpressionId> expressions;
 		idx_t next = 0;
 		unique_ptr<UniqueExpression> current;
 		SlotKeys result;
@@ -626,10 +637,10 @@ struct NativePhysicalCandidateProvider::State {
 		UniqueGroup root;
 	};
 
-	SlotKeys UniqueSetsForExpression(GroupExpressionId expression, NativeCandidateWork &work, idx_t depth,
-	                                 UniqueWalk &walk, UniqueExpression &step, const MemoVersion &version) {
+	SlotKeys UniqueSetsForExpression(NativeCandidateWork &work, idx_t depth, UniqueWalk &walk, UniqueExpression &step,
+	                                 const MemoVersion &version) {
+		const auto expression = step.expression;
 		if (!step.entered) {
-			work.Step();
 			if (depth >= 1000) {
 				throw InvalidInputException("Native unique-set dependency limit exceeded");
 			}
@@ -703,22 +714,24 @@ struct NativePhysicalCandidateProvider::State {
 		if (!frame.version) {
 			work.Step();
 			frame.version = GetMemoVersion();
-			frame.expressions = memo.GetLogicalGroupExpressions(group);
 		}
 		if (*frame.version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native unique-set remapping");
 		}
-		while (frame.next < frame.expressions.size()) {
-			auto expression = frame.expressions[frame.next];
+		while (true) {
 			if (!frame.current) {
-				frame.current = make_uniq<UniqueExpression>();
+				auto member = work.NextMember(memo, group, frame.next);
+				if (!member) {
+					break;
+				}
+				frame.current = make_uniq<UniqueExpression>(*member);
 			}
 			auto &step = *frame.current;
 			if (!step.keys) {
-				step.keys = UniqueSetsForExpression(expression, work, depth, walk, step, *frame.version);
+				step.keys = UniqueSetsForExpression(work, depth, walk, step, *frame.version);
 			}
 			if (!step.mapping) {
-				step.mapping = Slots(memo.GetExpressionGroup(expression), group, work, &step.walk);
+				step.mapping = Slots(memo.GetExpressionGroup(step.expression), group, work, &step.walk);
 			}
 			while (step.key < step.keys->size()) {
 				auto &key = (*step.keys)[step.key];
@@ -736,7 +749,6 @@ struct NativePhysicalCandidateProvider::State {
 				step.key++;
 			}
 			frame.current.reset();
-			frame.next++;
 		}
 		work.Step();
 		if (GetMemoVersion() != *frame.version) {
@@ -829,14 +841,10 @@ struct NativePhysicalCandidateProvider::State {
 		if (check.supported.has_value()) {
 			return *check.supported;
 		}
-		if (check.inputs.empty()) {
-			check.inputs = memo.GetLogicalGroupExpressions(group);
-		}
 		// Publish a negative answer only after every input has been checked.
 		bool supported = false;
-		while (check.next < check.inputs.size()) {
-			work.Step();
-			const auto &source = memo.GetOperatorSnapshot(check.inputs[check.next++]).GetOperator();
+		while (auto member = work.NextMember(memo, group, check.next)) {
+			const auto &source = memo.GetOperatorSnapshot(*member).GetOperator();
 			if (source.type == LogicalOperatorType::LOGICAL_GET &&
 			    source.Cast<LogicalGet>().function.get_staged_filter) {
 				supported = true;
@@ -844,7 +852,6 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		check.supported = supported;
-		vector<GroupExpressionId>().swap(check.inputs);
 		return supported;
 	}
 
@@ -5887,8 +5894,9 @@ struct NativePhysicalCandidateProvider::State {
 			return result;
 		}
 		idx_t descriptors = 0;
-		for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-			work.Step();
+		idx_t position = 0;
+		while (auto member = work.NextMember(memo, group, position)) {
+			const auto expression = *member;
 			for (auto implementation : Implementations(expression, work)) {
 				idx_t optimization_requests[] = {1, 1};
 				auto candidate = Build(expression, implementation, required, environment, work);
