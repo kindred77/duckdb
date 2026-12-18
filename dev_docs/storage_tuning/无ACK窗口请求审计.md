@@ -1,5 +1,21 @@
 # 无 ACK 窗口请求审计
 
+## 大维护写批原生耗时分解
+
+2026-12-18，f0142ef5dc5，Windows Release。沿用双域 32 秒负载，保留旧快照，每轮独立重开两个库，按成功请求双向 EXCEPT ALL 均为零。统计成功返回且记录数超过 10000 的维护写批。该条件只用于诊断。按提交线程对 DomainCore::Write 前后做 RocksDB PerfContext 差分，临时启用 kEnableTime。原生调用外层含申请、版本填充和释放。证据在 F:/db_test_data/storage_tuning_20261213/evidence，镜像在 pk_cost_pass_20261217a，脚本、运行目录和 trace.log 在 pk_dense_check_20261217a。各轮维护次数不同，不作为吞吐对照。
+
+| 脚本 / 镜像 | 大批数 | 外层合计 ms | WAL ms | MemTable ms | 全请求成功 / 额度拒绝 |
+| --- | --- | --- | --- | --- | --- |
+| dual106 / part106probe | 5 | 3211.78 | 2735.85 | 475.84 | 546 / 68 |
+| dual107 / io107probe | 4 | 2525.40 | 2202.95 | 322.40 | 555 / 52 |
+| dual108 / io108probe | 6 | 3849.84 | 3221.24 | 628.50 | 549 / 82 |
+
+三轮的 write_delay_time、write_thread_wait_nanos、DB 互斥及条件等待计数均为零。不能由此推断没有 IO 限流。第二轮 IOStatsContext 记录到 105703997 字节写入和 1653.11 ms 同步，但临时 Statistics 令牌计数连字节也为零，弃用该项。第三轮临时转发给原共享限流器，记录当前线程写 RequestToken 调用耗时。各批申请返回字节逐一等于 IOStats 写入字节，合计 158467661 字节，156 次调用，7 次超过 1 ms。
+
+**第三轮 WAL 内部**。WritableFileWriter 先申请令牌再计文件写入，SyncInternal 单独计同步。6 批同步 2453.69 ms（占外层 63.7%，单批 398.64–433.90 ms），令牌调用 625.09 ms（16.2%，包含调用开销），文件写入 36.52 ms（0.95%），WAL 剩余约 105.94 ms 未细分。MemTable 占外层 16.3%。以上 IO 子项已包含在 WAL 内。当前结果仅对应本机 F 盘和约 26 MB 的大批；优先核查写批中主键位置记录的字节构成及可减量空间，保留同步 ACK、持久格式、原子发布与节点限流。
+
+sum107.py、sum108.py 汇总 domains106_2、domains107_2、domains108_2。check108.py 复核归档源码和模块哈希。临时修改已撤除，io108clean 模块无两类探针标记，资源共享、重写写批和迭代器压力共 5 项通过，零跳过。
+
 ## 跨域写入额度持有者
 
 2026-12-18，021749aaa38。沿用下节双域合同，F:/db_test_data/storage_tuning_20261213/evidence 下 pk_cost_pass_20261217a/gate105probe 临时镜像。pk_dense_check_20261217a/dual105.py 保存 domains105_2/trace.log。DomainCore::Write 在申请前、取得额度后、原生 db->Write 调用前后、租约析构后取单调时钟，最后输出。audit105.py、hold105.py 按域和客户端请求区间匹配。计时用于归因，不能替代无探针性能对照。
