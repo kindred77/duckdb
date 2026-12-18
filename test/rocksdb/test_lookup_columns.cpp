@@ -8,12 +8,90 @@
 #include "rocksdb/perf_level.h"
 #include "../../extension/rocksdb/storage/group_descriptor.hpp"
 #include "../../extension/rocksdb/execution/rocks_lookup_batch.hpp"
+#include "../../extension/rocksdb/transaction/rocks_write_queue.hpp"
 
 #include <chrono>
+#include <future>
 
 using namespace duckdb;
 using namespace duckdb::rocks_storage;
 using namespace duckdb::rocks_storage::test_support;
+
+TEST_CASE("Short write tickets preserve table order across cancellation and release", "[rocks_write_fifo]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	RocksWriteQueue queue;
+	using Ticket = RocksWriteQueue::Ticket;
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto first = make_uniq<Ticket>(queue, manager, "main", "t");
+		first->Wait([] {});
+		auto cancelled = make_uniq<Ticket>(queue, manager, "main", "t");
+		auto next = make_uniq<Ticket>(queue, manager, "main", "t");
+		Ticket last(queue, manager, "main", "t");
+		Ticket other(queue, manager, "main", "u");
+		Ticket schema(queue, manager, "other", "t");
+		auto once = [calls = idx_t(0)]() mutable {
+			if (++calls > 1) {
+				throw InterruptException("queue cancelled");
+			}
+		};
+		other.Wait(once);
+		schema.Wait(once);
+		REQUIRE_THROWS_MATCHES(cancelled->Wait(once), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("queue cancelled")));
+		cancelled.reset();
+		REQUIRE_THROWS_MATCHES(next->Wait(once), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("queue cancelled")));
+		first.reset();
+		next->Wait(once);
+		REQUIRE_THROWS_MATCHES(last.Wait(once), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("queue cancelled")));
+		next.reset();
+		last.Wait(once);
+		REQUIRE(manager.GetUsedMemory() > baseline);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Concurrent write tickets obey enqueue order even when waits start in reverse", "[rocks_write_fifo]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	RocksWriteQueue queue;
+	using Ticket = RocksWriteQueue::Ticket;
+	auto head = make_uniq<Ticket>(queue, manager, "main", "t");
+	auto second = make_uniq<Ticket>(queue, manager, "main", "t");
+	auto third = make_uniq<Ticket>(queue, manager, "main", "t");
+	std::atomic<idx_t> order {0};
+	std::promise<void> waiting;
+	auto started = waiting.get_future();
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	auto check = [&] {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			throw InterruptException("FIFO handoff timeout");
+		}
+	};
+	auto last = std::async(std::launch::async, [&, ticket = std::move(third)]() mutable {
+		bool first = true;
+		ticket->Wait([&] {
+			check();
+			if (first) {
+				waiting.set_value();
+				first = false;
+			}
+		});
+		const auto rank = ++order;
+		ticket.reset();
+		return rank;
+	});
+	REQUIRE(started.wait_until(deadline) == std::future_status::ready);
+	head.reset();
+	second->Wait(check);
+	const auto rank = ++order;
+	second.reset();
+	REQUIRE(last.get() == 2);
+	REQUIRE(rank == 1);
+}
 
 TEST_CASE("Insert retains destination index keys across private deletes and native probes",
           "[rocks_lookup_columns][rocks_insert_keys]") {
