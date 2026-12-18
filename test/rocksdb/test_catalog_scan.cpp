@@ -6324,6 +6324,51 @@ TEST_CASE("Default Base reclamation records bounded progress after releasing an 
 	record("reopened", remaining());
 }
 
+namespace {
+struct MultiwriterProgress {
+	static constexpr int64_t WINDOW_US = 30000000;
+	int64_t last = 0;
+	int64_t longest = 0;
+	int64_t next_window = 0;
+
+	void Record(int64_t end, int64_t duration) {
+		if (end >= duration) {
+			return;
+		}
+		if (end / WINDOW_US == next_window) {
+			++next_window;
+		}
+		longest = MaxValue(longest, end - last);
+		last = end;
+	}
+
+	int64_t LongestGap(int64_t duration) const {
+		return MaxValue(longest, duration - last);
+	}
+};
+} // namespace
+
+TEST_CASE("Multiwriter progress includes gaps across windows and both endpoints", "[rocks_multiwriter_progress]") {
+	constexpr int64_t duration = 60000000;
+	MultiwriterProgress progress;
+	progress.Record(10391582, duration);
+	progress.Record(42373196, duration);
+	REQUIRE(progress.next_window == 2);
+	REQUIRE(progress.LongestGap(duration) == 31981614);
+
+	MultiwriterProgress boundary;
+	boundary.Record(30000000, duration);
+	REQUIRE(boundary.next_window == 0);
+	REQUIRE(boundary.LongestGap(duration) == MultiwriterProgress::WINDOW_US);
+	MultiwriterProgress tail;
+	tail.Record(29999999, duration);
+	tail.Record(duration + 1, duration);
+	REQUIRE(tail.LongestGap(duration) == 30000001);
+	MultiwriterProgress head;
+	head.Record(30000001, duration);
+	REQUIRE(head.LongestGap(duration) == 30000001);
+}
+
 TEST_CASE("Sustained small commits measure independent writers with default maintenance",
           "[.][rocks_multiwriter_cost]") {
 	constexpr idx_t batch_rows = 64, max_requests = 4096;
@@ -7136,6 +7181,13 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				}
 				state("stopped");
 				vector<idx_t> successful(clients, 0);
+				const auto duration_us = int64_t(seconds) * 1000000;
+				auto check_progress = [&](const MultiwriterProgress &progress) {
+					if (observe_debt && !smoke) {
+						CHECK(progress.next_window == duration_us / MultiwriterProgress::WINDOW_US);
+						CHECK(progress.LongestGap(duration_us) <= MultiwriterProgress::WINDOW_US);
+					}
+				};
 				auto save_error = [&](std::exception_ptr error, const string &source) {
 					if (!error) {
 						return;
@@ -7150,6 +7202,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 				};
 				for (idx_t client = 0; client < clients; ++client) {
 					const auto &stream = *writers[client];
+					MultiwriterProgress progress;
 
 					for (idx_t request = 0; request < stream.samples.size(); ++request) {
 						const auto &sample = stream.samples[request];
@@ -7157,6 +7210,7 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						                    std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
 						                    std::to_string(sample.state) + ",64\n");
 						if (sample.state == 1) {
+							progress.Record(sample.end, duration_us);
 							committed.push_back(uint32_t(exchange_range(client) * request_stride + request));
 							++successful[client];
 						}
@@ -7180,20 +7234,26 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 						append(*mutation_profile, captured);
 					}
 					save_error(stream.error, "writer=" + std::to_string(client));
+					INFO("writer=" + std::to_string(client));
+					check_progress(progress);
 				}
 				for (idx_t stream_id = 0; stream_id < readers.size(); ++stream_id) {
 					const auto &stream = *readers[stream_id];
+					MultiwriterProgress progress;
 					save_error(stream.error, "reader=" + std::to_string(stream_id));
 					for (const auto &captured : stream.profiles) {
 						append(*diagnostic, captured);
 					}
 					for (idx_t request = 0; request < stream.samples.size(); ++request) {
 						const auto &sample = stream.samples[request];
+						progress.Record(sample.end, duration_us);
 						append(*reads, label + "," + std::to_string(stream_id) + "," + std::to_string(request) + "," +
 						                   std::to_string(sample.begin) + "," + std::to_string(sample.end) + "," +
 						                   std::to_string(sample.rows) + "," + std::to_string(sample.batches) + "," +
 						                   std::to_string(sample.sum) + "\n");
 					}
+					INFO("reader=" + std::to_string(stream_id));
+					check_progress(progress);
 				}
 				writes->Sync();
 				reads->Sync();
