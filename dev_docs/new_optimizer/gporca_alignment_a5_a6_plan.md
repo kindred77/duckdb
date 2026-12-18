@@ -306,6 +306,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ### 3. 高优先：CTE/共享输入模式贯穿定价、准入与构造
 
+- [x] [直接消费与混合读取](gporca_alignment_a5_6_expression_sharing.md#直接消费与混合读取)在同一输入上对照固定物化与自适应双消费者，验证独立过滤、整批读取及重复执行。
+
 - [x] [物化 CTE 的首块预留](gporca_alignment_a6_cte_admission.md#物化-cte-的首块预留)。固定物化和自适应模式把同一 BufferManager 的块分配分别计入必需和条件内存，空生产者保留零预留。
 - [x] [有序物化的留存块计量](gporca_alignment_a6_cte_admission.md#有序物化的留存块计量)。按唯一分配器计量三个扫描批次，在固定根回放中用缓冲池实际留存校验。
 - [x] [按有效载荷计算物化块数](gporca_alignment_a6_cte_admission.md#按有效载荷计算物化块数)。定价按实际分配块进位，双块回放按 524,288 字节准入，少 1 字节拒绝。71 项定向及相邻测试通过。

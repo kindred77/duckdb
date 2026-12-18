@@ -3223,6 +3223,58 @@ TEST_CASE("CBO CTE storage does not divide full scan string totals by a limited 
 	CHECK(row == rows);
 }
 
+TEST_CASE("CBO direct CTE consumers share producer chunks with independent filters and buffered prefixes",
+          "[cbo][cbo_plan_selection][cbo_cte_direct]") {
+	const bool buffered = GENERATE(false, true);
+	const bool adaptive = GENERATE(false, true);
+	CAPTURE(buffered, adaptive);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	const string body = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) ";
+	const string left = "(SELECT sum(i) n FROM q WHERE i % 2 = 0) a";
+	const string right = buffered ? "(SELECT i AS n FROM q LIMIT 1) b" : "(SELECT sum(i) n FROM q WHERE i % 2 = 1) b";
+	const auto sql = body + "SELECT a.n,b.n FROM " + left + ", " + right;
+	const auto policy = adaptive ? CTEExecutionPolicy::ADAPTIVE : CTEExecutionPolicy::MATERIALIZE;
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, policy);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	const auto rows = CTELifecycleSource::ROWS;
+	const auto half = rows / 2;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::HUGEINT(half * (half - 1)));
+		CHECK(result->Collection().GetValue(1, 0) == (buffered ? Value::BIGINT(0) : Value::HUGEINT(half * half)));
+		CHECK(control->active == 0);
+		CHECK(control->initialized == run + 1);
+		CHECK(control->emitted == rows);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == (adaptive ? 0 : rows));
+		if (!adaptive) {
+			CHECK(cte.GetExecutionMode() == CTEExecutionMode::MATERIALIZED);
+			continue;
+		}
+		REQUIRE(cte.exchange);
+		CHECK(cte.GetExecutionMode() == CTEExecutionMode::STREAMING_FANOUT);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		CHECK(summary.direct == (buffered ? 1 : 2));
+		CHECK(summary.buffered == (buffered ? 1 : 0));
+		CHECK(summary.materialized == 0);
+		CHECK(summary.unresolved == 0);
+		for (idx_t idx = 0; idx < 2; idx++) {
+			const auto mode = cte.exchange->GetConsumerMode(idx);
+			const auto progress = cte.exchange->ScanProgress(idx, 0);
+			REQUIRE(progress.IsValid());
+			CHECK(progress.total == double(rows));
+			// Direct pushes bypass the exchange scan counter.
+			CHECK(progress.done ==
+			      (mode == PipelineBroadcastExchangeConsumerMode::BUFFERED ? double(STANDARD_VECTOR_SIZE) : 0));
+		}
+	}
+}
+
 TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid delivery",
           "[cbo][cbo_plan_selection][cbo_cte_stop]") {
 	const auto shape = GENERATE(0, 1, 2);
