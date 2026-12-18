@@ -721,14 +721,22 @@ optional<bool> NativeRuleSearch::AppendExplorationDependencies(GroupExpressionId
 	return true;
 }
 
+static bool SupportsApplicationCheckpoint(const NativeRuleDefinition &rule) {
+	// A callback can select different groups even when all previously selected inputs are unchanged.
+	if (rule.filter_inputs) {
+		return false;
+	}
+	return rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
+	       rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES ||
+	       rule.dependency == NativeRuleDependency::BINDING_STATISTICS;
+}
+
 optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression, RuleId rule_id,
                                                     optional_ptr<optional<ApplicationCheck>> checked) {
 	auto &rule = registry.rules[rule_id.index];
 	if (budget.HasLocalLimit() || rule.promise || rule.binding_limit || rule.work_limit ||
 	    rule.remaining_work_divisor || (policy && (policy->binding_limit || policy->work_limit)) ||
-	    (rule.dependency != NativeRuleDependency::BINDING_LAYOUTS &&
-	     rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES &&
-	     rule.dependency != NativeRuleDependency::BINDING_STATISTICS)) {
+	    !SupportsApplicationCheckpoint(rule)) {
 		return false;
 	}
 	auto complete = CheckApplicationComplete(expression, rule_id);
@@ -906,10 +914,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	ApplicationProgress scratch;
 	auto &progress = saved ? *saved : scratch;
 	NativeRuleResult stop = NativeRuleResult::COMPLETED;
-	const bool record_application = (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES ||
-	                                 rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
-	                                 rule.dependency == NativeRuleDependency::BINDING_STATISTICS) &&
-	                                !binding_limit && !work_limit && !budget.HasLocalLimit() && !saved;
+	const bool record_application =
+	    SupportsApplicationCheckpoint(rule) && !binding_limit && !work_limit && !budget.HasLocalLimit() && !saved;
 	ApplicationCheckpoint checkpoint;
 	checkpoint.source_identity = memo.GetLogicalExpressionIdentity(expression);
 	bool complete_application = false;
@@ -1082,7 +1088,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				}
 				checkpoint.key = std::move(key_build.key);
 				// Matcher and subtree filter reads follow logical children, whose changes invalidate the owner.
-				if (!rule.filter_inputs && checkpoint.statistics.empty()) {
+				if (checkpoint.statistics.empty()) {
 					checkpoint.checked_properties =
 					    memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression));
 					checkpoint.complete = true;

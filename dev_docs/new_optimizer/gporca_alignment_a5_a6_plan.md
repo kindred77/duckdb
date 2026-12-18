@@ -262,7 +262,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [未命中统计边界的绑定历史](gporca_alignment_a6_binding_history.md#未命中统计边界的绑定历史)。未读统计的边沿用布局校验，实际读取统计与过滤性质的别名保留独立检查。
 - [x] [连续退役后恢复原输入](gporca_alignment_a6_binding_history.md#连续退役后恢复原输入)。在两次归并之间实际执行规则，核对恢复原列绑定、列序及排序规则时的历史复用。
 - [x] [双输入交错归并与统计证明](gporca_alignment_a6_binding_history.md#双输入交错归并与统计证明)。按输入边区分统计读取，核对左右顺序、不同归并顺序、过滤性质和单单位恢复。
-- [ ] 继续核对隐式统计来源、过滤性质辅助输入的变化及完整探索闭包；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
+- [x] [动态过滤输入与隐式统计来源](gporca_alignment_a6_binding_history.md#动态过滤输入与隐式统计来源)。消费端父组版本不变时，生产者归并仍能重选过滤输入并发布新候选。
+- [ ] 继续核对完整探索闭包与候选成本图；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [x] [双输入候选进入物理竞争](gporca_alignment_a6_late_binding_barrier_resume.md#双输入候选进入物理竞争)完成受控双输入的晚到成员、归并、串行闭包和成本对照。
 - [x] [四种连接图的闭包与定价](gporca_alignment_a6_late_binding_barrier_resume.md#四种连接图的闭包与定价)。覆盖三表链、四表链、星形、环形的逻辑树、两种物理实现、阶段恢复和固定根回放。
 - [ ] 保留已有生命周期 RED→GREEN 切片，继续核对完整候选/成本图。[原 Q16 300000 预算两种剪枝模式已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。

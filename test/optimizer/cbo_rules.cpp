@@ -7933,6 +7933,110 @@ TEST_CASE("CBO exploration completion resumes collecting auxiliary statistics fr
 	con.Rollback();
 }
 
+TEST_CASE("CBO revisits selected filter inputs when an implicit CTE producer merges",
+          "[cbo][cbo_application_dependencies][cbo_exploration_closure][cbo_external_selection]") {
+	const bool empty = GENERATE(false, true);
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(empty, sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto peer = memo.InsertLogicalPlan(RuleConstant(66, 7));
+	auto fallback = memo.InsertLogicalPlan(RuleConstant(88, 7));
+	auto query = RuleConstant(3, 42);
+	query->children[0] = make_uniq<LogicalCTERef>(TableIndex(2), TableIndex(77),
+	                                              vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"k"});
+	auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	filter->children.push_back(std::move(query));
+	auto definition = make_uniq<LogicalMaterializedCTE>("external_selection", TableIndex(77), 1, RuleConstant(55, 7),
+	                                                    std::move(filter), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	definition->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(definition));
+	auto children = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto producer = children[0];
+	auto parent = children[1];
+	auto target = memo.GetChildGroups(memo.GetRepresentativeExpressionId(parent))[0];
+	auto head = memo.GetRepresentativeExpressionId(target);
+	auto input = memo.GetChildGroups(head)[0];
+	auto consumer = memo.GetRepresentativeExpressionId(input);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("external_selection");
+	rule.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalProjection>().table_index == TableIndex(3);
+	};
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	rule.filter_inputs = [&](const MemoBinding &, const Memo &current) {
+		if (current.ResolveGroup(producer) == peer) {
+			return vector<GroupId> {peer};
+		}
+		return empty ? vector<GroupId> {} : vector<GroupId> {fallback};
+	};
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return memo.ResolveGroup(producer) == peer;
+	};
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &emit) {
+		auto plan = RuleConstant(99, 42);
+		plan->children[0] = memo.CopyRepresentativePlan(input);
+		plan->ResolveOperatorTypes();
+		emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot, {input});
+	};
+	registry.RegisterRule(std::move(rule));
+	auto statistics = RegistryConstantRule("external_selection_statistics");
+	statistics.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalProjection>().table_index == TableIndex(3);
+	};
+	statistics.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	statistics.statistics_boundary_type = LogicalOperatorType::LOGICAL_CTE_REF;
+	vector<GroupId> sources;
+	statistics.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		sources.push_back(memo.ResolveGroup(context.GetStatistics().GetCTEProducerGroup(consumer)));
+		return false;
+	};
+	registry.RegisterRule(std::move(statistics));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto explore = [&]() {
+		if (!sliced) {
+			REQUIRE(search.Explore(parent) == SchedulerResult::COMPLETED);
+		} else {
+			auto result = SchedulerResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < 4096 && result == SchedulerResult::BUDGET_EXHAUSTED; i++) {
+				SearchBudget::WorkScope scope(budget, 8, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				const auto before = budget.GetConsumedWork();
+				result = search.Explore(parent);
+				REQUIRE(budget.GetConsumedWork() - before <= 8);
+			}
+			REQUIRE(result == SchedulerResult::COMPLETED);
+		}
+		CHECK(search.GetMemoSearch().GetState(parent) == MemoState::EXPLORED);
+	};
+	explore();
+	REQUIRE(calls == 1);
+	REQUIRE(sources == vector<GroupId> {producer});
+	auto version = memo.GetLogicalPropertiesVersion(parent);
+	memo.InsertLogicalPlan(RuleConstant(91, 9));
+	explore();
+	REQUIRE(calls == 1);
+	REQUIRE(sources == vector<GroupId> {producer});
+	REQUIRE(search.GetCandidateRecords().empty());
+	memo.MergeGroups(peer, producer, {0});
+	REQUIRE(version == memo.GetLogicalPropertiesVersion(parent));
+	explore();
+	CHECK(sources == vector<GroupId> {producer, peer});
+	CHECK(calls == 2);
+	CHECK(search.GetCandidateRecords().size() == 1);
+	CHECK(memo.GetLogicalGroupExpressions(target).size() == 2);
+	explore();
+	CHECK(calls == 2);
+	CHECK(search.GetCandidateRecords().size() == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO statistics exploration completion tracks implicit CTE producers through parents",
           "[cbo][cbo_rules][cbo_statistics_exploration_completion]") {
 	DuckDB db(nullptr);
