@@ -2520,10 +2520,11 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
-	const auto change = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
+	const auto change = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+	const bool grow_child = change == 9;
 	const bool short_generation = change == 5;
 	const bool merge = change == 3 || change == 4;
-	const bool retry = change == 1 || change == 3 || change == 8;
+	const bool retry = change == 1 || change == 3 || change == 8 || grow_child;
 	const bool withdraw = change == 2 || change == 4;
 	CAPTURE(late, change);
 	DuckDB db(nullptr);
@@ -2555,6 +2556,8 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 	                                                     {MemoPattern::CreateGroupPattern()});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {projection});
 	bool revised = false;
+	GroupExpressionId added_member;
+	idx_t added_visits = 0;
 	idx_t rechecks = 0;
 	if (withdraw) {
 		rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
@@ -2566,6 +2569,10 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 		};
 	}
 	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		if (grow_child && revised && binding.expression == source && binding.children[0].expression == added_member) {
+			added_visits++;
+			return false;
+		}
 		return binding.expression == source && (!late || binding.children[0].expression != initial_member);
 	};
 	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &emit) {
@@ -2631,6 +2638,10 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 				if (merge) {
 					memo.MergeGroups(target, root);
 					REQUIRE(memo.ResolveGroup(root) == target);
+				} else if (grow_child) {
+					const auto added = memo.InsertLogicalPlan(RuleConstant(501, 7));
+					added_member = memo.GetRepresentativeExpressionId(added);
+					memo.MergeGroups(child, added);
 				} else {
 					REQUIRE(memo.InsertLogicalPlan(RuleConstant(500, 99)) != root);
 				}
@@ -2646,6 +2657,7 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == plan_nodes + 2);
 	}
 	REQUIRE(observed_prefix);
+	CHECK(added_visits == (grow_child ? 1 : 0));
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(generations == (retry ? 2 : 1));
 	const auto &records = search.GetCandidateRecords();
@@ -8596,10 +8608,11 @@ TEST_CASE("CBO late binding work resumes across unrelated insertions around its 
 
 TEST_CASE("CBO late binding rechecks wide groups across successive revisions",
           "[cbo][cbo_exploration_jobs][cbo_exploration_closure][cbo_wide_late]") {
+	const bool change_parent = GENERATE(false, true);
 	const bool change_child = GENERATE(false, true);
 	const bool public_entry = GENERATE(false, true);
-	const idx_t slice = GENERATE(16, 24, 32, 48);
-	CAPTURE(change_child, public_entry, slice);
+	const idx_t slice = GENERATE(1, 16, 24, 32, 48);
+	CAPTURE(change_parent, change_child, public_entry, slice);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -8626,8 +8639,7 @@ TEST_CASE("CBO late binding rechecks wide groups across successive revisions",
 	for (idx_t i = 1; i < width; i++) {
 		add_member(root, 10 + i, i, "42");
 	}
-	const auto parents = memo.GetLogicalGroupExpressions(root);
-	REQUIRE(parents.size() == width);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == width);
 	set<pair<idx_t, idx_t>> seen;
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("observe_wide_late_binding");
@@ -8653,7 +8665,7 @@ TEST_CASE("CBO late binding rechecks wide groups across successive revisions",
 	}
 	idx_t revisions = 0;
 	auto result = SchedulerResult::BUDGET_EXHAUSTED;
-	for (idx_t i = 0; i < 512 && result != SchedulerResult::COMPLETED; i++) {
+	for (idx_t i = 0; i < (8192 + slice - 1) / slice && result != SchedulerResult::COMPLETED; i++) {
 		const auto before = budget.GetConsumedWork();
 		{
 			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
@@ -8665,14 +8677,18 @@ TEST_CASE("CBO late binding rechecks wide groups across successive revisions",
 			REQUIRE(seen.size() < width * 2);
 			const auto revision = memo.GetRevision();
 			const auto properties = memo.GetLogicalPropertiesVersion(root);
-			if (revisions == 1 && change_child) {
+			const bool owner_added = revisions == 0 && change_parent;
+			if (owner_added) {
+				add_member(root, 102, width, "42");
+			} else if (revisions == 1 && change_child) {
 				add_member(child, 101, 2, "7");
 			} else {
 				REQUIRE(memo.InsertLogicalPlan(RuleConstant(200 + revisions, NumericCast<int32_t>(99 + revisions))) !=
 				        root);
 			}
 			REQUIRE(memo.GetRevision() != revision);
-			REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) == !(revisions == 1 && change_child));
+			REQUIRE((memo.GetLogicalPropertiesVersion(root) == properties) ==
+			        !(owner_added || (revisions == 1 && change_child)));
 			revisions++;
 		}
 	}
@@ -8680,9 +8696,11 @@ TEST_CASE("CBO late binding rechecks wide groups across successive revisions",
 	REQUIRE(revisions == 2);
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+	const auto parents = memo.GetLogicalGroupExpressions(root);
+	REQUIRE(parents.size() == width + (change_parent ? 1 : 0));
 	const auto children = memo.GetLogicalGroupExpressions(child);
 	REQUIRE(children.size() == (change_child ? 3 : 2));
-	REQUIRE(seen.size() == width * children.size());
+	REQUIRE(seen.size() == parents.size() * children.size());
 	for (auto parent : parents) {
 		for (auto input : children) {
 			CHECK(seen.count({parent.index, input.index}) == 1);
