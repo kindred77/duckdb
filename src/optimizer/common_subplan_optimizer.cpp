@@ -805,10 +805,9 @@ struct Subplan {
 
 struct SubplanInfo {
 	SubplanInfo(ArenaAllocator &allocator, unique_ptr<LogicalOperator> &op,
-	            arena_vector<idx_t> &&canonical_table_indices_p, arena_vector<ColumnBinding> &&canonical_bindings)
+	            arena_vector<idx_t> &&canonical_table_indices_p)
 	    : canonical_table_indices(std::move(canonical_table_indices_p)), subplans(allocator),
 	      lowest_common_ancestor(op) {
-		subplans.push_back({op, std::move(canonical_bindings)});
 	}
 	arena_vector<idx_t> canonical_table_indices;
 	arena_vector<Subplan> subplans;
@@ -971,14 +970,14 @@ private:
 
 public:
 	struct SiblingProgress {
-		explicit SiblingProgress(ArenaAllocator &allocator)
-		    : stack(allocator), producer(allocator), consumer(allocator) {
+		explicit SiblingProgress(ArenaAllocator &allocator) : stack(allocator) {
 		}
 		arena_vector<StackNode> stack;
 		idx_t checked = 0;
-		bool identity = false;
-		arena_vector<ColumnBinding> producer;
-		arena_vector<ColumnBinding> consumer;
+		idx_t normalized = 0;
+		bool reordered = false;
+		vector<ColumnBinding> producer;
+		vector<ColumnBinding> consumer;
 		column_binding_map_t<idx_t> available;
 		vector<idx_t> slots;
 	};
@@ -1017,24 +1016,47 @@ public:
 			if (!lhs || !rhs || !RefersToSameObject(*lhs, *rhs)) {
 				return vector<idx_t>();
 			}
-			progress.producer = GetCanonicalBindings(*left);
-			progress.consumer = GetCanonicalBindings(*right);
+			progress.producer = left->GetColumnBindings();
+			context.InterruptCheck();
+			progress.consumer = right->GetColumnBindings();
+			context.InterruptCheck();
 			if (progress.producer.size() != count || progress.consumer.size() != count) {
 				return vector<idx_t>();
 			}
 			progress.slots.reserve(count);
-			progress.identity = progress.producer == progress.consumer;
 		}
 		auto &slots = progress.slots;
+		// Same-order outputs need no reverse map, including repeated bindings.
+		while (!progress.reordered && progress.normalized < count) {
+			if (!checkpoint()) {
+				return nullopt;
+			}
+			context.FastInterruptCheck();
+			const auto i = progress.normalized++;
+			auto &producer = progress.producer[i];
+			auto &consumer = progress.consumer[i];
+			producer = GetCanonicalBinding(producer);
+			consumer = GetCanonicalBinding(consumer);
+			if (producer != consumer) {
+				progress.reordered = true;
+				slots.clear();
+				break;
+			}
+			slots.push_back(i);
+		}
 		auto &available = progress.available;
-		if (!progress.identity && slots.empty()) {
+		if (slots.empty()) {
 			while (available.size() < count) {
 				if (!checkpoint()) {
 					return nullopt;
 				}
 				context.FastInterruptCheck();
 				const auto i = available.size();
-				if (!available.emplace(progress.producer[i], i).second) {
+				auto binding = progress.producer[i];
+				if (i >= progress.normalized) {
+					binding = GetCanonicalBinding(binding);
+				}
+				if (!available.emplace(binding, i).second) {
 					return vector<idx_t>();
 				}
 			}
@@ -1045,11 +1067,11 @@ public:
 			}
 			context.FastInterruptCheck();
 			const auto i = slots.size();
-			if (progress.identity) {
-				slots.push_back(i);
-				continue;
+			auto binding = progress.consumer[i];
+			if (i >= progress.normalized) {
+				binding = GetCanonicalBinding(binding);
 			}
-			auto match = available.find(progress.consumer[i]);
+			auto match = available.find(binding);
 			if (match == available.end() || !right->types[i].EqualsIncludingCollation(left->types[match->second])) {
 				return vector<idx_t>();
 			}
@@ -1110,15 +1132,20 @@ private:
 		}
 	}
 
-	void FinishSignature(unique_ptr<LogicalOperator> &op) {
+	void FinishSignature(unique_ptr<LogicalOperator> &op, bool collect_occurrences) {
 		auto &entry = *pending;
-		if (entry.existing) {
-			auto &info = *entry.existing;
-			info.subplans.push_back({op, GetCanonicalBindings(*op)});
-			info.lowest_common_ancestor = LowestCommonAncestor(info.lowest_common_ancestor, op);
-		} else {
-			SubplanInfo info(state.allocator, op, std::move(entry.tables), GetCanonicalBindings(*op));
-			subplans.emplace(entry.signature, std::move(info));
+		auto info = entry.existing;
+		if (!info) {
+			auto inserted =
+			    subplans.emplace(entry.signature, SubplanInfo(state.allocator, op, std::move(entry.tables)));
+			info = &inserted.first->second;
+		}
+		// Sibling matching needs table coordinates only. Materialization also needs each occurrence.
+		if (collect_occurrences) {
+			info->subplans.push_back({op, GetCanonicalBindings(*op)});
+			if (entry.existing) {
+				info->lowest_common_ancestor = LowestCommonAncestor(info->lowest_common_ancestor, op);
+			}
 		}
 		pending.reset();
 	}
@@ -1143,7 +1170,7 @@ private:
 				if (pending->output && !RegisterExpressionBindings(op, checkpoint)) {
 					return false;
 				}
-				FinishSignature(op);
+				FinishSignature(op, subplan_stats != nullptr);
 				stack.pop_back();
 				continue;
 			}

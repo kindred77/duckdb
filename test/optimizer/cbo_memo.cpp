@@ -1334,7 +1334,8 @@ TEST_CASE("CBO Memo does not merge independent source occurrences", "[cbo]") {
 	REQUIRE(memo.ResolveGroup(a) != memo.ResolveGroup(b));
 }
 
-TEST_CASE("CBO sibling matching observes cancellation between branch signatures", "[cbo][cbo_shared_interrupt]") {
+TEST_CASE("CBO sibling matching reads each output layout once and observes cancellation",
+          "[cbo][cbo_shared_interrupt]") {
 	const bool timeout = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1360,6 +1361,7 @@ TEST_CASE("CBO sibling matching observes cancellation between branch signatures"
 		std::function<void()> observe;
 	};
 	bool armed = false;
+	bool interrupt = true;
 	idx_t left_reads = 0;
 	idx_t right_reads = 0;
 	for (idx_t i = 0; i < 2; i++) {
@@ -1374,6 +1376,9 @@ TEST_CASE("CBO sibling matching observes cancellation between branch signatures"
 				return;
 			}
 			left_reads++;
+			if (!interrupt) {
+				return;
+			}
 			if (timeout) {
 				con.context->query_deadline = optional_idx(0);
 			} else {
@@ -1393,6 +1398,35 @@ TEST_CASE("CBO sibling matching observes cancellation between branch signatures"
 	CHECK(copy->ToString() == before);
 	auto slots = CommonSubplanOptimizer::MatchSiblingOutputs(*con.context, copy);
 	CHECK(slots == vector<idx_t> {1, 0});
+	interrupt = false;
+	for (idx_t slice : {1, 3, 10000}) {
+		CAPTURE(slice);
+		left_reads = right_reads = 0;
+		armed = true;
+		SiblingOutputMatcher matcher(*con.context, copy);
+		optional<vector<idx_t>> result;
+		idx_t after_read = 0;
+		for (idx_t stage = 0; stage < 256 && !result; stage++) {
+			idx_t spent = 0;
+			result = matcher.Resume([&]() {
+				if (spent == slice) {
+					return false;
+				}
+				spent++;
+				if (right_reads) {
+					after_read++;
+				}
+				return true;
+			});
+		}
+		armed = false;
+		REQUIRE(result);
+		CHECK(*result == slots);
+		CHECK(left_reads == 1);
+		CHECK(right_reads == 1);
+		CHECK(after_read >= 4);
+		CHECK(copy->ToString() == before);
+	}
 	con.Rollback();
 }
 
@@ -1504,6 +1538,15 @@ TEST_CASE("CBO matches the row domain and output permutations of independent agg
 	reversed.push_back(distinct);
 	CHECK(matches(ascending + "k FROM a GROUP BY k", descending + "k FROM a GROUP BY k") == reversed);
 	CHECK(last_work <= 10 * (distinct + 1));
+	vector<idx_t> suffix_swap;
+	for (idx_t i = 0; i < distinct; i++) {
+		suffix_swap.push_back(i);
+	}
+	suffix_swap.push_back(distinct + 1);
+	suffix_swap.push_back(distinct);
+	CHECK(matches(ascending + "k,count(*) FROM a GROUP BY k", ascending + "count(*),k FROM a GROUP BY k") ==
+	      suffix_swap);
+	CHECK(last_work <= 8 * (distinct + 2));
 	const string conjunction = "SELECT k>0 AND k<10 FROM a GROUP BY k";
 	CHECK(matches(conjunction, conjunction) == vector<idx_t> {0});
 	CHECK(matches(conjunction, "SELECT k<10 AND k>0 FROM a GROUP BY k").empty());
