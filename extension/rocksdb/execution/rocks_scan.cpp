@@ -1806,20 +1806,11 @@ idx_t SelectNativeRows(RocksScanState &state, DataChunk &scanned, SelectionVecto
 		                               remaining);
 	}
 	if (remaining && state.evaluator) {
-		DataChunk filtered;
-		filtered.InitializeEmpty(scanned.GetTypes());
-		filtered.Reference(scanned);
-		if (remaining != scanned.size()) {
-			filtered.Slice(selection, remaining);
-		}
+		// SelectExpression returns positions in the original chunk when given the current selection.
 		SelectionVector refined(remaining);
-		const auto count = state.evaluator->SelectExpression(filtered, refined);
-		SelectionVector combined(count);
-		for (idx_t i = 0; i < count; ++i) {
-			combined.set_index(i, selection.get_index(refined.get_index(i)));
-		}
-		selection = std::move(combined);
-		remaining = count;
+		remaining =
+		    state.evaluator->SelectExpression(scanned, refined, selection.IsSet() ? &selection : nullptr, remaining);
+		selection = std::move(refined);
 	}
 	if (measure) {
 		state.native_filter_ns += timer.ElapsedNanos();
