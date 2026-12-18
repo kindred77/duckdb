@@ -360,8 +360,9 @@ struct PartitionStatsProgress {
 // A stopped std::sort comparator cannot restore the partially permuted input.
 // Merge one node per checkpoint and keep the two read positions until the run is complete.
 struct PartitionSortProgress {
-	idx_t width = 1;
-	idx_t start = 0;
+	idx_t next = 1;
+	vector<idx_t> ends;
+	idx_t run = 0;
 	idx_t left = 0;
 	idx_t right = 0;
 	vector<PartitionedExecutionStatsNode> merged;
@@ -371,14 +372,27 @@ struct PartitionSortProgress {
 			std::sort(nodes.begin(), nodes.end());
 			return;
 		}
+		// Row groups often arrive in key order. Only allocate merge storage after finding a descent.
 		const auto count = nodes.size();
-		merged.reserve(count);
-		while (width < count) {
-			while (start < count) {
-				auto middle = MinValue(start + width, count);
-				auto end = MinValue(middle + width, count);
-				if (merged.size() == start) {
-					left = start;
+		if (next < count) {
+			for (; next < count; next++) {
+				checkpoint();
+				if (nodes[next] < nodes[next - 1]) {
+					ends.push_back(next);
+				}
+			}
+			if (ends.empty()) {
+				return;
+			}
+			ends.push_back(count);
+			merged.reserve(count);
+		}
+		while (ends.size() > 1) {
+			while (run < ends.size()) {
+				const auto middle = ends[run];
+				const auto end = run + 1 < ends.size() ? ends[run + 1] : middle;
+				if (!right) {
+					left = merged.size();
 					right = middle;
 				}
 				while (merged.size() < end) {
@@ -386,12 +400,15 @@ struct PartitionSortProgress {
 					const bool take_left = right == end || (left < middle && nodes[left] < nodes[right]);
 					merged.emplace_back(std::move(nodes[take_left ? left++ : right++]));
 				}
-				start = end;
+				// Reuse the consumed prefix for the next pass, including an unpaired final run.
+				ends[run / 2] = end;
+				right = 0;
+				run += 2;
 			}
+			ends.resize(run / 2);
 			nodes.swap(merged);
 			merged.clear();
-			start = 0;
-			width *= 2;
+			run = 0;
 		}
 	}
 };
