@@ -1,5 +1,22 @@
 # 无 ACK 窗口请求审计
 
+## 同库多 schema 的写入目标
+
+2026-12-18，c1993866405，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/path113red 固定 rocks.main.t 队首，设置 search_path 为 rocks.alt,rocks.main，只有 main 中存在 t。未限定 INSERT 未等待，队列误选了 alt。
+
+**实现与范围**。同一候选 RocksCatalog 内按设置顺序查找 schema 与表的目录名。多候选时只为查名临时取得 StorageSnapshot，函数返回即释放，等待期间不持有该视图，不将它交给写事务。未限定名称按 DuckDB 搜索路径保留隐含的默认库 main，指定 catalog 时只考虑该库的显式路径及其默认规则。显式指定 schema 直接用原名，普通 USE rocks.main 不增加目录快照。最终表绑定仍由 DuckDB 执行。跨库搜索回退及排队期间并发 DDL 令目标变化的竞态未覆盖。
+
+**验证**。path114 首轮通过。path115 加入反向持有 alt.t 队首，覆盖未限定与库限定写入等待、显式 main 独立通过。两个方向均检查被阻塞请求可中断。FIFO、取消、SQL 入口及冲突原因共 4 项通过，零跳过。
+
+**入口成本**。evidence/pk_dense_check_20261217a 下 tail113.py 复算上节单行 INSERT。超过 40 ms 的请求 A 两轮共 10 条、0.964 秒，B 共 18 条、1.457 秒，合计差 0.494 秒。该分桶仅描述长尾分布。no114.py 固定 path114 DLL，A shadow111red、B path113red、C path114，按 ABCCBA 独立进程测未限定 INSERT SELECT WHERE false，各轮先 USE rocks.main 再使用双 schema 搜索路径。每档 360 次，舍弃前 60 次，校验受影响行数和持久表行数均为零。两轮中位耗时如下，单位微秒。
+
+| 入口 | A 原版 | B 临时表修复 | C 多 schema 修复 |
+| --- | --- | --- | --- |
+| 单 schema | 327.75 / 342.15 | 327.40 / 320.35 | 336.00 / 321.25 |
+| 双 schema | 348.50 / 349.50 | 342.20 / 332.30 | 347.55 / 350.35 |
+
+双 schema 下 C 比 B 两轮中位均值增加约 11.7 微秒。全部保留样本中最大值 0.60 ms。零行对照包含解析、绑定与执行，未重现单行写入的长尾，也无法证明其成因，保留同步写入时延复核。
+
 ## 临时表遮蔽与两段名快照顺序
 
 2026-12-18，91ae2fc72f7，Windows Release。F:/db_test_data/storage_tuning_20261213 下 runs/shadow111red 持有 rocks.main.t 队首，USE rocks 后创建同名临时表，INSERT INTO t VALUES (9) 三秒仍未完成。原入口按默认持久库先排队，未考虑 DuckDB 搜索路径首项 temp.main。

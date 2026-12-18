@@ -222,6 +222,31 @@ void RocksStatementState::OnTaskStop(Context &) {
 }
 
 namespace {
+Identifier WriteQueueSchema(ClientContext &context, RocksCatalog &catalog, const Identifier &table, bool qualified) {
+	const auto &path = *ClientData::Get(context).catalog_search_path;
+	const auto &entries = path.GetSetPaths();
+	if (entries.empty() || (entries.size() == 1 && (qualified || entries.front().GetSchema() == DEFAULT_SCHEMA))) {
+		return path.GetDefaultSchema(catalog.GetName());
+	}
+	// Probe only catalog names. Release the view before waiting and let binding resolve the actual transaction target.
+	unique_ptr<StorageSnapshot> view;
+	for (const auto &entry : entries) {
+		if (entry.IsNested() || entry.GetSchema().empty() ||
+		    (entry.GetCatalog() != catalog.GetName() && (qualified || !entry.GetCatalog().empty()))) {
+			continue;
+		}
+		if (!view) {
+			view = catalog.Domain()->CaptureSnapshot();
+		}
+		const auto schema = view->CatalogName(0, entry.GetSchema());
+		if (schema && view->CatalogName(*schema, table)) {
+			return entry.GetSchema();
+		}
+	}
+	// An unqualified search also visits the default database's main schema after the explicit path.
+	return qualified ? path.GetDefaultSchema(catalog.GetName()) : Identifier::DefaultSchema();
+}
+
 void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool queue = false) {
 	if (name.Name().empty()) {
 		return;
@@ -248,12 +273,12 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 					return;
 				}
 			}
-			const auto schema =
-			    (resolve && catalog_qualified) || name.Schema().empty()
-			        ? ClientData::Get(context).catalog_search_path->GetDefaultSchema(candidate->GetName())
-			        : name.Schema();
-			ticket = make_uniq<RocksWriteAdmission>(candidate->Cast<RocksCatalog>(),
-			                                        BufferManager::GetBufferManager(*context.db), schema, name.Name());
+			auto &catalog = candidate->Cast<RocksCatalog>();
+			const auto schema = (resolve && catalog_qualified) || name.Schema().empty()
+			                        ? WriteQueueSchema(context, catalog, name.Name(), catalog_qualified)
+			                        : name.Schema();
+			ticket = make_uniq<RocksWriteAdmission>(catalog, BufferManager::GetBufferManager(*context.db), schema,
+			                                        name.Name());
 			ticket->ticket.Wait([&] { context.InterruptCheck(); });
 		}
 	}
