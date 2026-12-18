@@ -3547,6 +3547,9 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				WorkspaceLease slot_memory(transaction, visible.value().size() * sizeof(RewriteSlot));
 				vector<RewriteSlot> slots;
 				slots.reserve(visible.value().size());
+				auto &primary = transaction.pending.primary;
+				// Only suggest appending for batches starting beyond the current maximum.
+				const bool append_hint = primary.empty() || primary.rbegin()->first < index_keys.front();
 				idx_t next_visible = 0;
 				for (idx_t row = 0; row < index_keys.size(); ++row) {
 					bool points_here = false;
@@ -3560,9 +3563,11 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 					}
 					if (points_here) {
 						auto slot =
-						    transaction.pending.primary.insert_or_assign(std::move(index_keys[row]), std::nullopt);
+						    append_hint
+						        ? primary.insert_or_assign(primary.end(), std::move(index_keys[row]), std::nullopt)
+						        : primary.insert_or_assign(std::move(index_keys[row]), std::nullopt).first;
 						if (alive) {
-							slots.push_back(slot.first);
+							slots.push_back(slot);
 						}
 					}
 				}

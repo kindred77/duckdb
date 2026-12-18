@@ -5853,6 +5853,12 @@ TEST_CASE("Column compaction publishes atomically without overwriting newer writ
 }
 
 TEST_CASE("Original row rewrite removes holes across bounded read batches", "[rocks_compaction]") {
+	bool shuffled = false;
+	SECTION("ascending primary keys") {
+	}
+	SECTION("out of order primary keys across pages") {
+		shuffled = true;
+	}
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -5860,12 +5866,17 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	StorageOptions options;
 	options.base.max_read_rows = 2;
 	options.delta_rows_per_range = 8;
-	StorageDomain domain(fs, manager, TestCreatePath("compaction-batches"), 1, options);
+	StorageDomain domain(fs, manager, TestCreatePath(shuffled ? "compaction-shuffled" : "compaction-batches"), 1,
+	                     options);
 	const auto table = Seed(domain);
 	auto insert = domain.Begin();
 	insert->BeginStatement();
 	DataChunk input;
-	Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+	if (shuffled) {
+		Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {6, 60}, {3, 30}, {5, 50}, {4, 40}});
+	} else {
+		Rows(input, allocator, {{1, 10}, {2, std::nullopt}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+	}
 	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
@@ -5891,7 +5902,10 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	const auto location = current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)))->location;
 	REQUIRE(location.row_group_id != 1);
 	REQUIRE(current->BaseFiles(table, 1, location.row_group_id).size() == 1);
-	const std::array<int64_t, 5> expected {1, 3, 4, 5, 6};
+	std::array<int64_t, 5> expected {1, 3, 4, 5, 6};
+	if (shuffled) {
+		expected = {1, 6, 3, 5, 4};
+	}
 	for (idx_t first = 0; first < expected.size(); first += 2) {
 		const auto count = MinValue<idx_t>(2, expected.size() - first);
 		auto result = current->Read(table, 1, location.row_group_id, first, count, BOTH, true);
