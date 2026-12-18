@@ -1,3 +1,4 @@
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
@@ -2659,30 +2660,76 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 	con.Rollback();
 }
 
-TEST_CASE("CBO projection lifetime ends before ungrouped aggregate output",
+TEST_CASE("CBO projection buffers follow physical sink boundaries",
           "[cbo][cbo_native_rules][cbo_projection_lifetime]") {
-	const bool blocked = GENERATE(false, true);
-	CAPTURE(blocked);
+	const auto operation = GENERATE(CostOperation::PROJECTION, CostOperation::UNGROUPED_AGGREGATE,
+	                                CostOperation::HASH_AGGREGATE, CostOperation::PERFECT_HASH_AGGREGATE,
+	                                CostOperation::PARTITIONED_AGGREGATE, CostOperation::SORT, CostOperation::TOP_N);
+	const bool blocked = operation != CostOperation::PROJECTION;
+	const bool partitioned = operation == CostOperation::PARTITIONED_AGGREGATE;
+#ifndef DUCKDB_NO_THREADS
+	const bool parallel = blocked && GENERATE(false, true);
+#else
+	const bool parallel = false;
+#endif
+	CAPTURE(operation, parallel);
 	DuckDB db(nullptr);
+	if (partitioned && ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE phase_input AS SELECT "
-	                          "repeat('Ab',128)||lpad(i::VARCHAR,4,'0') s FROM range(4097) t(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE phase_input AS SELECT (i%2)::INTEGER g, CASE WHEN i%2=0 THEN 'east' "
+	              "ELSE 'west' END region, repeat('Ab',128)||lpad(i::VARCHAR,4,'0') s FROM range(4097) t(i)"));
+	string source = "phase_input";
+	string directory;
+	if (partitioned) {
+		directory = TestCreatePath("cbo_phase_partitions");
+		TestDeleteDirectory(directory);
+		const auto path = StringUtil::Replace(directory, "'", "''");
+		REQUIRE_NO_FAIL(con.Query("COPY phase_input TO '" + path + "' (FORMAT parquet, PARTITION_BY(region))"));
+		source = "read_parquet('" + path + "/*/*.parquet',hive_partitioning=true)";
+	}
+	if (parallel) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=2; SET preserve_insertion_order=false"));
+		ClientConfig::GetConfig(*con.context).verify_parallelism = true;
+	}
 	struct Observation {
-		buffer_ptr<VectorBuffer> last;
+		mutex lock;
+		std::condition_variable ready;
+		vector<buffer_ptr<VectorBuffer>> buffers;
+		bool interrupt = false;
 		idx_t input_rows = 0;
 		idx_t output_rows = 0;
 		bool overlapped = false;
 	};
 	auto observed = make_shared_ptr<Observation>();
-	auto producer = LowerFun::GetFunction();
+	auto producer = partitioned ? StrlenFun::GetFunction() : LowerFun::GetFunction();
 	producer.SetName("phase_producer");
 	producer.SetStatisticsCallback(nullptr);
 	auto convert = producer.GetFunctionCallback();
-	producer.SetFunctionCallback([observed, convert](DataChunk &args, ExpressionState &state, Vector &result) {
-		convert(args, state, result);
-		observed->last = result.GetBufferRef();
-		observed->input_rows += args.size();
-	});
+	producer.SetFunctionCallback(
+	    [observed, convert, parallel](DataChunk &args, ExpressionState &state, Vector &result) {
+		    convert(args, state, result);
+		    unique_lock<mutex> guard(observed->lock);
+		    auto &buffers = observed->buffers;
+		    if (std::find(buffers.begin(), buffers.end(), result.GetBufferRef()) == buffers.end()) {
+			    buffers.push_back(result.GetBufferRef());
+		    }
+		    observed->input_rows += args.size();
+		    if (parallel && buffers.size() == 1) {
+			    if (!observed->ready.wait_for(guard, std::chrono::seconds(5), [&] { return buffers.size() > 1; })) {
+				    throw InternalException("Expected overlapping projection tasks before aggregate");
+			    }
+		    } else if (parallel) {
+			    observed->ready.notify_all();
+		    }
+		    if (observed->interrupt) {
+			    guard.unlock();
+			    state.GetClientContext().Interrupt();
+			    state.GetClientContext().InterruptCheck();
+		    }
+	    });
 	CreateScalarFunctionInfo producer_info(std::move(producer));
 	con.context->RegisterFunction(producer_info);
 	auto consumer = StrlenFun::GetFunction();
@@ -2690,7 +2737,10 @@ TEST_CASE("CBO projection lifetime ends before ungrouped aggregate output",
 	consumer.SetStatisticsCallback(nullptr);
 	auto measure = consumer.GetFunctionCallback();
 	consumer.SetFunctionCallback([observed, measure](DataChunk &args, ExpressionState &state, Vector &result) {
-		observed->overlapped |= observed->last.use_count() > 1;
+		lock_guard<mutex> guard(observed->lock);
+		for (const auto &buffer : observed->buffers) {
+			observed->overlapped |= buffer.use_count() > 1;
+		}
 		observed->output_rows += args.size();
 		measure(args, state, result);
 	});
@@ -2698,25 +2748,69 @@ TEST_CASE("CBO projection lifetime ends before ungrouped aggregate output",
 	con.context->RegisterFunction(consumer_info);
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(string("SELECT phase_consumer(") + (blocked ? "max(v)" : "v") +
-	                  ") FROM (SELECT phase_producer(s) v FROM phase_input) t");
+	string argument = "v";
+	string suffix;
+	string inner = "SELECT phase_producer(s) v FROM " + source;
+	idx_t expected_rows = 4097;
+	PhysicalOperatorType physical = PhysicalOperatorType::PROJECTION;
+	switch (operation) {
+	case CostOperation::UNGROUPED_AGGREGATE:
+		physical = PhysicalOperatorType::UNGROUPED_AGGREGATE;
+		argument = "max(v)";
+		expected_rows = 1;
+		break;
+	case CostOperation::HASH_AGGREGATE:
+	case CostOperation::PERFECT_HASH_AGGREGATE:
+	case CostOperation::PARTITIONED_AGGREGATE: {
+		const bool dense = operation == CostOperation::PERFECT_HASH_AGGREGATE;
+		physical = dense         ? PhysicalOperatorType::PERFECT_HASH_GROUP_BY
+		           : partitioned ? PhysicalOperatorType::PARTITIONED_AGGREGATE
+		                         : PhysicalOperatorType::HASH_GROUP_BY;
+		inner = string("SELECT ") + (dense ? "g" : "region") + " k, phase_producer(s) v FROM " + source;
+		argument = partitioned ? "sum(v)::VARCHAR" : "max(v)";
+		suffix = " GROUP BY k";
+		expected_rows = 2;
+		break;
+	}
+	case CostOperation::SORT:
+		physical = PhysicalOperatorType::ORDER_BY;
+		inner += " ORDER BY v";
+		break;
+	case CostOperation::TOP_N:
+		physical = PhysicalOperatorType::TOP_N;
+		inner += " ORDER BY v LIMIT 7";
+		expected_rows = 7;
+		break;
+	default:
+		break;
+	}
+	parser.ParseQuery("SELECT phase_consumer(" + argument + ") FROM (" + inner + ") t" + suffix);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
+	if (operation == CostOperation::TOP_N) {
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeTopNRules(registry);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		const auto limit = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+		REQUIRE(rules.ApplyRule(memo.GetRepresentativeExpressionId(limit), RuleId(0)) == NativeRuleResult::COMPLETED);
+		REQUIRE_FALSE(rules.GetCandidateRecords().empty());
+	}
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
-	const auto selected = engine.Optimize(root, required);
+	SearchEnvironment environment;
+	environment.resources.max_threads = environment.topology.workers_per_host = parallel ? 2 : 1;
+	const auto selected = engine.Optimize(root, required, environment);
 	REQUIRE(selected.best);
 	const auto &top = *selected.best;
 	const auto &middle = *top.children.at(0);
-	if (blocked) {
-		REQUIRE(middle.input.operation == CostOperation::UNGROUPED_AGGREGATE);
-	}
+	REQUIRE(middle.input.operation == operation);
 	const auto &bottom = blocked ? *middle.children.at(0) : middle;
 	REQUIRE(bottom.input.projection_memory_bytes);
 	REQUIRE(top.input.projection_memory_bytes);
@@ -2726,35 +2820,68 @@ TEST_CASE("CBO projection lifetime ends before ungrouped aggregate output",
 	PreparedStatementData data(StatementType::SELECT_STATEMENT);
 	data.types = fixed->output_types;
 	data.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
-	AggregateCandidateCollector collector(data);
-	AggregateCandidateExecutor executor(*con.context);
-	executor.Initialize(collector);
-	const auto start = std::chrono::steady_clock::now();
-	for (;;) {
-		const auto state = executor.ExecuteTask();
-		if (IsTerminal(state)) {
-			REQUIRE(state == QueryResultState::FINISHED);
-			break;
+	const auto &physical_root = data.physical_plan->Root();
+	REQUIRE(physical_root.type == PhysicalOperatorType::PROJECTION);
+	REQUIRE(physical_root.GetChildren().at(0).get().type == physical);
+	// Reuse the fixed tree after normal completion and interruption.
+	const idx_t executions = blocked ? 3 : 2;
+	for (idx_t execution = 0; execution < executions; execution++) {
+		CAPTURE(execution);
+		observed->interrupt = blocked && execution == 1;
+		observed->input_rows = observed->output_rows = 0;
+		observed->overlapped = false;
+		AggregateCandidateCollector collector(data);
+		AggregateCandidateExecutor executor(*con.context);
+		executor.Initialize(collector);
+		auto run = [&] {
+			const auto start = std::chrono::steady_clock::now();
+			for (;;) {
+				const auto state = executor.ExecuteTask();
+				if (IsTerminal(state)) {
+					REQUIRE(state == QueryResultState::FINISHED);
+					break;
+				}
+				REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+				if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+					executor.WaitForTask();
+				}
+			}
+		};
+		if (observed->interrupt) {
+			REQUIRE_THROWS_MATCHES(run(), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupt")));
+		} else {
+			run();
 		}
-		REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
-		if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
-			executor.WaitForTask();
+		executor.CancelTasks();
+		REQUIRE_FALSE(observed->buffers.empty());
+		if (parallel) {
+			CHECK(observed->buffers.size() >= 2);
 		}
+		for (const auto &buffer : observed->buffers) {
+			CHECK(buffer.use_count() == 1);
+		}
+		observed->buffers.clear();
+		if (observed->interrupt) {
+			CHECK(observed->output_rows == 0);
+			con.context->ClearInterrupt();
+			continue;
+		}
+		const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
+		REQUIRE(rows.size() == expected_rows);
+		for (const auto &row : rows) {
+			REQUIRE(row.at(0) == Value::BIGINT(partitioned ? 6 : 260));
+		}
+		CHECK(observed->input_rows == 4097);
+		CHECK(observed->output_rows == rows.size());
+		CHECK(observed->overlapped == !blocked);
 	}
-	executor.CancelTasks();
-	const auto &rows = collector.sink_state->Cast<AggregateCandidateRows>().rows;
-	REQUIRE(rows.size() == (blocked ? 1 : 4097));
-	for (const auto &row : rows) {
-		REQUIRE(row.at(0) == Value::BIGINT(260));
-	}
-	CHECK(observed->input_rows == 4097);
-	CHECK(observed->output_rows == rows.size());
-	CHECK(observed->overlapped == !blocked);
-	CHECK(observed->last.use_count() == 1);
-	observed->last.reset();
 	REQUIRE(top.cost.deferred_memory);
 	CHECK(top.cost.deferred_memory->conditional_peak_bytes == (blocked ? MaxValue(before, after) : before + after));
 	con.Rollback();
+	if (partitioned) {
+		TestDeleteDirectory(directory);
+	}
 }
 
 TEST_CASE("CBO conditional projections retain their result alongside computed branches",
