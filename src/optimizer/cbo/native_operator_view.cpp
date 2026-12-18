@@ -550,6 +550,7 @@ struct NativeScalarWalk {
 		reference<const Expression> expression;
 		idx_t depth;
 		bool full_batch;
+		idx_t case_conversions;
 	};
 	vector<PendingExpression> pending;
 
@@ -565,12 +566,12 @@ struct NativeScalarWalk {
 					checkpoint();
 					auto &root = *op.expressions[next_root++];
 					result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
-					pending.push_back({root, 0, projection});
+					pending.push_back({root, 0, projection, 0});
 				}
 			} else {
 				if (pending.empty()) {
 					LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
-						pending.push_back({**root, 0, false});
+						pending.push_back({**root, 0, false, 0});
 					});
 				}
 				while (next_root < pending.size()) {
@@ -592,6 +593,7 @@ struct NativeScalarWalk {
 			if (entry.full_batch && NativeScalarProperties::IsBatchProjection(expression)) {
 				result.batch_projection_nodes++;
 			}
+			idx_t case_conversions = 0;
 			switch (expression.GetExpressionClass()) {
 			case ExpressionClass::BOUND_FUNCTION: {
 				if (projection) {
@@ -605,11 +607,20 @@ struct NativeScalarWalk {
 				}
 				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-					if (auto input = GetStringScanInput(expression)) {
+					if (auto argument = GetStringScanArgument(expression)) {
 						const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
-						result.string_scan_inputs.push_back(
-						    {input->Binding(),
-						     properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY)});
+						const bool converts = properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY);
+						if (projection && converts) {
+							case_conversions = entry.case_conversions + 1;
+						}
+						if (argument->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+							const auto binding = argument->Cast<BoundColumnRefExpression>().Binding();
+							// Each unary conversion has paid its traversal step. Only contiguous chains share the
+							// source bound.
+							result.string_scan_inputs.insert(
+							    result.string_scan_inputs.end(), case_conversions ? case_conversions : 1,
+							    NativeScalarProperties::StringScanInput {binding, converts});
+						}
 					}
 				}
 				break;
@@ -633,7 +644,7 @@ struct NativeScalarWalk {
 			idx_t child_index = 0;
 			ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
 				const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
-				pending.push_back({child, entry.depth + 1, full_batch});
+				pending.push_back({child, entry.depth + 1, full_batch, case_conversions});
 				child_index++;
 			});
 		}
