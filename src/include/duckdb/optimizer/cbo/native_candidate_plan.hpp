@@ -101,7 +101,7 @@ private:
 		GroupExpressionId source;
 		idx_t source_identity;
 		GroupPropertyVersion version;
-		vector<idx_t> right_slots;
+		vector<vector<idx_t>> consumer_slots;
 	};
 	struct RowNumberGeneration;
 	struct TopKeyGeneration;

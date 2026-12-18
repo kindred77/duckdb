@@ -24,6 +24,8 @@ public:
 	~SiblingOutputMatcher();
 	//! No result means suspended. An empty mapping means the branches cannot share outputs.
 	optional<vector<idx_t>> Resume(const std::function<bool()> &checkpoint);
+	//! One mapping per child to the first child's slots. Identity mappings are empty, no match returns an empty list.
+	optional<vector<vector<idx_t>>> ResumeAll(const std::function<bool()> &checkpoint);
 
 private:
 	struct State;

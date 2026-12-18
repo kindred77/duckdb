@@ -120,8 +120,8 @@ bool MemoPattern::IsFullySpecified() const {
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		if (current.group_leaf || current.projection_order || current.projection_aggregate || current.aggregate_input ||
-		    current.column_lifetime || current.filter_local) {
+		if (current.group_leaf || current.set_operation || current.projection_order || current.projection_aggregate ||
+		    current.aggregate_input || current.column_lifetime || current.filter_local) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -138,8 +138,8 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (aggregate_input) {
 		return true;
 	}
-	if (binary_set_operation) {
-		return MatchesBinarySetOperation(operator_type, child_count);
+	if (set_operation) {
+		return MatchesSetOperation(operator_type, child_count);
 	}
 	if (join_region) {
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
@@ -179,17 +179,18 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	return operator_type == type && child_count == children.size();
 }
 
-bool MemoPattern::MatchesBinarySetOperation(LogicalOperatorType type, idx_t child_count) {
+bool MemoPattern::MatchesSetOperation(LogicalOperatorType type, idx_t child_count) {
+	if (type == LogicalOperatorType::LOGICAL_UNION) {
+		return child_count >= 2;
+	}
 	return child_count == 2 &&
-	       (type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	        type == LogicalOperatorType::LOGICAL_INTERSECT);
+	       (type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT);
 }
 
-MemoPattern MemoPattern::CreateBinarySetOperationPattern() {
+MemoPattern MemoPattern::CreateSetOperationPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
-	result.binary_set_operation = true;
-	result.children = {CreateGroupPattern(), CreateGroupPattern()};
+	result.set_operation = true;
 	return result;
 }
 
@@ -378,7 +379,9 @@ struct NativeBindingCursor::State {
 			return true;
 		}
 		// Recursive children share the cursor's pattern. Only the match state belongs to each frame.
-		if (pattern.join_region) {
+		if (pattern.set_operation) {
+			frame.child_pattern = group_leaf;
+		} else if (pattern.join_region) {
 			frame.child_pattern = join_child;
 		} else if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
 		           pattern.partition_input) {

@@ -13,8 +13,8 @@ class MemoPattern {
 public:
 	static MemoPattern CreateGroupPattern();
 	static MemoPattern CreateJoinRegionPattern();
-	static MemoPattern CreateBinarySetOperationPattern();
-	static bool MatchesBinarySetOperation(LogicalOperatorType type, idx_t child_count);
+	static MemoPattern CreateSetOperationPattern();
+	static bool MatchesSetOperation(LogicalOperatorType type, idx_t child_count);
 	static MemoPattern CreateProjectionOrderPattern();
 	static MemoPattern CreateProjectionAggregatePattern();
 	static MemoPattern CreateAggregateOutputPattern();
@@ -31,7 +31,7 @@ private:
 	friend class NativeBindingCursor;
 	bool group_leaf = true;
 	bool join_region = false;
-	bool binary_set_operation = false;
+	bool set_operation = false;
 	bool projection_order = false;
 	bool projection_aggregate = false;
 	bool aggregate_output_filters = false;
