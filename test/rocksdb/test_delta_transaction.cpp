@@ -5924,6 +5924,60 @@ TEST_CASE("Original row rewrite removes holes across bounded read batches", "[ro
 	}
 }
 
+TEST_CASE("Rewrite verifies consecutive signed keys with missing index entries and releases its iterator",
+          "[rocks_compaction][rocks_rewrite_dense_keys]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &allocator = manager.GetBufferAllocator();
+	migration::NativeResourceOptions limits;
+	limits.max_iterators = 1;
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("rewrite-dense-keys"), 1,
+	                     StorageOptions {}, backend);
+	const auto table = Seed(domain);
+	const auto high = NumericLimits<int64_t>::Maximum();
+	const auto low = NumericLimits<int64_t>::Minimum();
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk input;
+	Rows(input, allocator, {{-2, 10}, {-1, 20}, {0, 30}, {1, 40}, {2, 50}, {high - 1, 60}, {high, 70}, {low, 80}});
+	insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	auto deleting = domain.Begin();
+	deleting->BeginStatement();
+	DataChunk empty;
+	vector<RowTarget> targets;
+	for (int64_t key : {-2, 0}) {
+		targets.push_back(*old->Lookup(table, 1, EncodePrimaryKey(key)));
+	}
+	deleting->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
+	deleting->FinishStatement();
+	REQUIRE(Commit(*deleting).state == CommitState::COMMITTED);
+	auto maintenance = domain.Begin();
+	maintenance->BeginStatement();
+	CompactionOptions rewrite {CompactionMode::kRewriteRows};
+	rewrite.rewrite_batch_rows = 5;
+	maintenance->StageCompaction(table, 1, 1, rewrite);
+	maintenance->FinishStatement();
+	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
+	REQUIRE(backend.native_resources->stats().active_iterators == 0);
+	auto current = domain.CaptureSnapshot();
+	for (int64_t key : {-2, 0}) {
+		REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(key)));
+		REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(key)));
+	}
+	const std::array<int64_t, 6> keys {-1, 1, 2, high - 1, high, low};
+	for (idx_t i = 0; i < keys.size(); ++i) {
+		const auto target = current->Lookup(table, 1, EncodePrimaryKey(keys[i]));
+		REQUIRE(target);
+		REQUIRE(target->location.row_group_id != 1);
+		REQUIRE(target->location.ordinal == i);
+	}
+}
+
 TEST_CASE("Streaming rewrite closes only complete new RGs and cleans failed files", "[rocks_rewrite_complete_rg]") {
 	bool rollover = false, hard_limit = false;
 	SECTION("one RG spans several physical batches") {

@@ -3256,6 +3256,70 @@ struct CompactionInput {
 	uint64_t input_bytes = 0;
 };
 
+static bool ConsecutiveRewriteKeys(const Vector &primary) {
+	if (primary.GetType() != LogicalType::BIGINT || primary.size() < 2) {
+		return false;
+	}
+	// Keys have already passed primary-key validation. Reject gaps and signed overflow.
+	auto values = primary.Values<int64_t>();
+	auto previous = values[0].GetValue();
+	for (idx_t i = 1; i < primary.size(); ++i) {
+		const auto current = values[i].GetValue();
+		if (previous == NumericLimits<int64_t>::Maximum() || current != previous + 1) {
+			return false;
+		}
+		previous = current;
+	}
+	return true;
+}
+
+static std::optional<vector<std::optional<PrimaryLocation>>> TrySequentialLocations(const SnapshotCore &snapshot,
+                                                                                    const vector<string> &keys) {
+	// The encoded signed integers share a namespace and sort in numerical order.
+	const auto end = keys.back() + char(0);
+	rocksdb::Slice lower(keys.front()), upper(end);
+	auto reads = snapshot.Reads();
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	auto it = snapshot.domain->NewIterator(reads);
+	if (it->status().IsBusy()) {
+		return std::nullopt;
+	}
+	CheckRead(it->status());
+	vector<std::optional<PrimaryLocation>> locations(keys.size());
+	it->Seek(lower);
+	for (idx_t i = 0; i < keys.size() && it->Valid(); ++i) {
+		const auto cmp = it->key().compare(keys[i]);
+		if (cmp > 0) {
+			continue;
+		}
+		if (cmp < 0) {
+			return std::nullopt;
+		}
+		auto location = migration::codec::DecodeRowLocation(it->value().ToStringView());
+		Require(location.ok(), location.ok() ? "" : location.error().message.c_str());
+		locations[i] = location.value();
+		if (i + 1 < keys.size()) {
+			it->Next();
+		}
+	}
+	CheckRead(it->status());
+	return locations;
+}
+
+static vector<std::optional<PrimaryLocation>>
+LookupRewriteLocations(const SnapshotCore &snapshot, const Vector &primary, const vector<string> &keys) {
+	D_ASSERT(keys.size() == primary.size());
+	if (ConsecutiveRewriteKeys(primary)) {
+		auto locations = TrySequentialLocations(snapshot, keys);
+		if (locations) {
+			return std::move(*locations);
+		}
+	}
+	auto &db = *snapshot.domain->db;
+	return LookupRowLocations(db, *db.DefaultColumnFamily(), snapshot.Reads(), keys);
+}
+
 CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, TabletId tablet,
                               std::span<const RowGroupId> sources, const CompactionOptions &compact) {
 	using namespace migration::codec;
@@ -3540,8 +3604,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				for (auto &key : index_keys) {
 					key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key);
 				}
-				const auto locations =
-				    LookupRowLocations(*domain.db, *domain.db->DefaultColumnFamily(), snapshot.Reads(), index_keys);
+				const auto locations = LookupRewriteLocations(snapshot, physical.data[0], index_keys);
 				auto visible = deleted.SelectVisible(first, count);
 				Require(visible.ok(), "Invalid rewrite bitmap selection");
 				WorkspaceLease slot_memory(transaction, visible.value().size() * sizeof(RewriteSlot));
