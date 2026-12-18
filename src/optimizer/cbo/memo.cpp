@@ -816,7 +816,8 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		const bool compact = cte.column_count < setop.column_count;
 		if (branches.size() != 2 || root.children.size() != 2 ||
 		    root.children[1].expression != CandidateExpressionId(body_index) || body.children.size() != 2 ||
-		    setop.type != LogicalOperatorType::LOGICAL_UNION || !setop.setop_all ||
+		    !setop.setop_all || setop.correlated_column_count ||
+		    !OperatorParametersEqual(setop, GetOperatorSnapshot(shared->source).GetOperator()) ||
 		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || cte.column_count > setop.column_count ||
 		    (!slots.empty() && slots.size() != cte.column_count)) {
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");

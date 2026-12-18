@@ -138,6 +138,9 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (aggregate_input) {
 		return true;
 	}
+	if (binary_set_operation) {
+		return MatchesBinarySetOperation(operator_type, child_count);
+	}
 	if (join_region) {
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
@@ -174,6 +177,20 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		                                               : LogicalOperatorType::LOGICAL_ORDER_BY));
 	}
 	return operator_type == type && child_count == children.size();
+}
+
+bool MemoPattern::MatchesBinarySetOperation(LogicalOperatorType type, idx_t child_count) {
+	return child_count == 2 &&
+	       (type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	        type == LogicalOperatorType::LOGICAL_INTERSECT);
+}
+
+MemoPattern MemoPattern::CreateBinarySetOperationPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.binary_set_operation = true;
+	result.children = {CreateGroupPattern(), CreateGroupPattern()};
+	return result;
 }
 
 MemoPattern MemoPattern::CreateJoinRegionPattern() {

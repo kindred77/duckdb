@@ -312,9 +312,10 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		if (!checked) {
 			auto &op = memo.GetOperatorSnapshot(source).GetOperator();
 			auto target = memo.GetExpressionGroup(source);
-			if (op.type != LogicalOperatorType::LOGICAL_UNION || !op.Cast<LogicalSetOperation>().setop_all ||
-			    branches.size() != 2 || branches[0] == branches[1] || memo.ResolveGroup(target) != target ||
-			    memo.GetRepresentativeExpressionId(target) != source || !binder.context.HasActiveTransaction()) {
+			if (!MemoPattern::MatchesBinarySetOperation(op.type, branches.size()) ||
+			    !op.Cast<LogicalSetOperation>().setop_all || branches[0] == branches[1] ||
+			    memo.ResolveGroup(target) != target || memo.GetRepresentativeExpressionId(target) != source ||
+			    !binder.context.HasActiveTransaction()) {
 				return false;
 			}
 
