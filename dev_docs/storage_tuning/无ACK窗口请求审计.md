@@ -1,5 +1,12 @@
 # 无 ACK 窗口请求审计
 
+## 在途连接关闭与共享事务
+
+2026-12-18，3d7f75da3fa，Windows Release。F:/db_test_data/storage_tuning_20261213/runs/fifo134，rocks_write_fifo_close、rocks_write_fifo_shared 两项通过，零跳过。同目录上级 evidence/pk_cost_pass_20261217a/fifo134 保存构建与源码身份。
+
+- PreparedStatement::Execute 先将弱引用提升为 ClientContext 强引用。持有同表队首时，异步执行 150 ms 未返回且上下文引用数上升。销毁 Connection 后再等 100 ms 仍未返回。释放队首时 id=1 提交，保持队首时 id=2 在 1000 ms 到期退出。释放结果后上下文均已销毁，后续 id=3、4 均写入成功，最终 3 行、和 8。测试只从外部观察等待，未在执行中销毁 PreparedStatement。关闭连接本身不承诺取消已开始执行的语句。
+- 持有同表队首期间，BEGIN 后 share_transaction 和 JOIN TRANSACTION 的两端均可写入，互见未提交结果。参与方先 COMMIT，外部仍见 0 行。发起方最终回滚或提交，外部分别见 0 或 2 行。释放队首后普通写入可继续。覆盖共享事务交替语句，不外推到重入或跨表循环等待。
+
 ## 等待期间搜索路径命中变化
 
 2026-12-18，cbe1e992ed8，Windows Release。F:/db_test_data/storage_tuning_20261213/runs/ddl121red 固定搜索路径 rocks.alt,rocks.main，只创建 main.t 并持有其队首。启动未限定 INSERT 后创建 alt.t 并持有新队首。释放 main.t 时，原请求在 alt.t 仍被占用期间返回，第二次等待断言失败。

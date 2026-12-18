@@ -92,6 +92,97 @@ TEST_CASE("Client prepared writes respect queue deadlines and bind after same-na
 	    10);
 }
 
+TEST_CASE("An in-flight prepared write outlives its connection until admission or deadline",
+          "[rocks_write_fifo_close]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection control(db);
+	RunFifoQuery(control,
+	             "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	RunFifoQuery(control, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-close")) + " AS rocks (TYPE rocksdb)");
+	RunFifoQuery(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	control.BeginTransaction();
+	auto &queue = Catalog::GetCatalog(*control.context, "rocks").Cast<RocksCatalog>().WriteQueue();
+	control.Commit();
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	RunFifoQuery(control, "SET max_execution_time=3000");
+	for (bool expire : {false, true}) {
+		auto writer = make_uniq<Connection>(db);
+		RunFifoQuery(*writer, expire ? "SET max_execution_time=1000" : "SET max_execution_time=5000");
+		auto prepared = writer->Prepare("INSERT INTO rocks.main.t VALUES (?)");
+		REQUIRE_FALSE(prepared->HasError());
+		auto head = make_uniq<RocksWriteQueue::Ticket>(queue, manager, "main", "t");
+		const auto owners = writer->context.use_count();
+		auto pending = std::async(std::launch::async, [&] { return prepared->Execute(int64_t(expire ? 2 : 1)); });
+		const auto blocked = pending.wait_for(std::chrono::milliseconds(150));
+		REQUIRE(blocked == std::future_status::timeout);
+		REQUIRE(writer->context.use_count() > owners);
+		writer.reset();
+		REQUIRE(pending.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+		if (!expire) {
+			head.reset();
+		}
+		auto result = pending.get();
+		REQUIRE(result->HasError() == expire);
+		if (expire) {
+			REQUIRE(result->GetError().find("Query exceeded maximum execution time") != string::npos);
+		}
+		result.reset();
+		head.reset();
+		REQUIRE_FALSE(prepared->TryGetContext());
+		RunFifoQuery(control, expire ? "INSERT INTO rocks.main.t VALUES (4)" : "INSERT INTO rocks.main.t VALUES (3)");
+	}
+	auto rows = RunFifoQuery(control, "SELECT count(*),sum(id) FROM rocks.main.t");
+	REQUIRE(rows->Collection().GetValue(0, 0).GetValue<int64_t>() == 3);
+	REQUIRE(rows->Collection().GetValue(1, 0).GetValue<int64_t>() == 8);
+}
+
+TEST_CASE("Joined Rocks writers retain explicit transaction visibility while a table ticket is held",
+          "[rocks_write_fifo_shared]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection control(db), owner(db), member(db);
+	RunFifoQuery(control,
+	             "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	RunFifoQuery(control, "ATTACH " + SQLString::ToString(TestCreatePath("fifo-shared")) + " AS rocks (TYPE rocksdb)");
+	RunFifoQuery(control, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY)");
+	control.BeginTransaction();
+	auto &queue = Catalog::GetCatalog(*control.context, "rocks").Cast<RocksCatalog>().WriteQueue();
+	control.Commit();
+	auto head = make_uniq<RocksWriteQueue::Ticket>(queue, BufferManager::GetBufferManager(*db.instance), "main", "t");
+	for (auto connection : {std::ref(owner), std::ref(member), std::ref(control)}) {
+		RunFifoQuery(connection.get(), "SET max_execution_time=3000");
+	}
+	auto count = [](Connection &connection) {
+		return RunFifoQuery(connection, "SELECT count(*) FROM rocks.main.t")
+		    ->Collection()
+		    .GetValue(0, 0)
+		    .GetValue<int64_t>();
+	};
+	for (bool commit : {false, true}) {
+		owner.BeginTransaction();
+		const auto id = RunFifoQuery(owner, "SELECT share_transaction()")->Collection().GetValue(0, 0).ToString();
+		RunFifoQuery(member, "JOIN TRANSACTION " + SQLString::ToString(id));
+		RunFifoQuery(member, "INSERT INTO rocks.main.t VALUES (1)");
+		REQUIRE(count(owner) == 1);
+		RunFifoQuery(owner, "INSERT INTO rocks.main.t VALUES (2)");
+		REQUIRE(count(member) == 2);
+		member.Commit();
+		REQUIRE(count(control) == 0);
+		if (commit) {
+			owner.Commit();
+		} else {
+			owner.Rollback();
+		}
+		REQUIRE(count(control) == (commit ? 2 : 0));
+	}
+	head.reset();
+	RunFifoQuery(control, "INSERT INTO rocks.main.t VALUES (3)");
+	REQUIRE(count(control) == 3);
+}
+
 TEST_CASE("Queued writes follow a newly visible earlier schema before binding", "[rocks_write_fifo_ddl]") {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
