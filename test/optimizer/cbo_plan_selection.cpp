@@ -3044,9 +3044,15 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	auto &buffers = BufferManager::GetBufferManager(*con.context);
 	const auto length = size ? size : buffers.GetBlockSize() + 17;
 	const auto rows = size ? 15 * STANDARD_VECTOR_SIZE : 3;
-	CAPTURE(length);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cte_strings AS SELECT lpad(i::VARCHAR, " +
-	                          to_string(length) + ", 'x') k FROM range(" + to_string(rows) + ") t(i)"));
+	const bool nullable = (size == 64 || size == 128 || !size) && GENERATE(false, true);
+	const auto valid = nullable ? (rows + 1) / 2 : rows;
+	CAPTURE(length, nullable);
+	auto value = "lpad(i::VARCHAR, " + to_string(length) + ", 'x')";
+	if (nullable) {
+		value = "IF(i%2=0, " + value + ", NULL)";
+	}
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE cte_strings AS SELECT " + value + " k FROM range(" +
+	                          to_string(rows) + ") t(i)"));
 	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM cte_strings) SELECT k FROM q";
 	auto fixed = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::MATERIALIZE);
 	auto adaptive = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
@@ -3059,9 +3065,9 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	const auto bytes = cte.working_table->AllocationSize();
 	idx_t reserved;
 	if (length > buffers.GetBlockSize()) {
-		REQUIRE(bytes == buffers.GetBlockSize() + rows * AlignValue(length));
+		REQUIRE(bytes == buffers.GetBlockSize() + valid * AlignValue(length));
 		reserved = buffers.GetBlockAllocSize() +
-		           rows * BufferManager::GetAllocSize(AlignValue(length) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+		           valid * BufferManager::GetAllocSize(AlignValue(length) + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 	} else {
 		REQUIRE(bytes % buffers.GetBlockSize() == 0);
 		reserved = bytes / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
@@ -3078,7 +3084,12 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 		idx_t row = 0;
 		while (auto chunk = result.get().Fetch()) {
 			for (idx_t i = 0; i < chunk->size(); i++) {
-				const auto suffix = to_string(row++);
+				const auto index = row++;
+				if (nullable && index % 2) {
+					REQUIRE(chunk->GetValue(0, i).IsNull());
+					continue;
+				}
+				const auto suffix = to_string(index);
 				REQUIRE(chunk->GetValue(0, i) == Value(string(length - suffix.size(), 'x') + suffix));
 			}
 		}

@@ -4108,16 +4108,28 @@ struct NativePhysicalCandidateProvider::State {
 			const auto shortest = minimum.GetIndex();
 			double oversized_fraction = 1;
 			idx_t ordinary_length = 0;
-			if (shortest != maximum) {
+			const auto total = StringStats::TotalStringLength(*stats);
+			const auto rows = columns->rows;
+			if ((shortest != maximum || stats->CanHaveNull()) && total.IsValid() && rows.IsValid() && rows.GetIndex() &&
+			    !use_totals) {
+				use_totals = PreservesScanPopulation(producer, work, cursor.scan);
+			}
+			const bool full_scan = total.IsValid() && rows.IsValid() && rows.GetIndex() && use_totals && *use_totals;
+			if (shortest == maximum) {
+				// Equal non-inline lengths let us recover the non-null count without reducing descriptor storage.
+				if (full_scan && stats->CanHaveNull() && total.GetIndex() % length == 0) {
+					const auto valid = total.GetIndex() / length;
+					if (valid && valid < rows.GetIndex()) {
+						oversized_fraction = double(valid) / double(rows.GetIndex());
+						remaining = NativeCandidateEstimatedRows(oversized_fraction * STANDARD_VECTOR_SIZE);
+					}
+				}
+			} else {
 				const auto range = maximum - shortest;
 				double average = double(shortest) + double(range) / 2;
-				const auto total = StringStats::TotalStringLength(*stats);
-				if (total.IsValid() && columns->rows.IsValid() && columns->rows.GetIndex()) {
-					if (!use_totals) {
-						use_totals = PreservesScanPopulation(producer, work, cursor.scan);
-					}
-					const auto observed = double(total.GetIndex()) / double(columns->rows.GetIndex());
-					if (*use_totals && observed >= double(shortest) && observed <= double(maximum)) {
+				if (full_scan) {
+					const auto observed = double(total.GetIndex()) / double(rows.GetIndex());
+					if (observed >= double(shortest) && observed <= double(maximum)) {
 						average = observed;
 					}
 				}
