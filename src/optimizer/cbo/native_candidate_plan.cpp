@@ -319,6 +319,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	idx_t next_branch = 0;
 	vector<idx_t> eligible;
 	vector<vector<GroupId>> paths;
+	vector<GroupExpressionId> scans;
+	unique_ptr<NativeStatisticsProvider> local_statistics;
 	unique_ptr<LogicalOperator> plan;
 	GroupId producer_group;
 	idx_t nodes = 1;
@@ -337,7 +339,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	idx_t position = 0;
 	optional<NativeCandidatePlan> candidate;
 
-	bool Prepare(const Memo &memo, GroupExpressionId source, SearchBudget &budget, Binder &binder) {
+	bool Prepare(const Memo &memo, GroupExpressionId source, SearchBudget &budget, Binder &binder,
+	             optional_ptr<NativeRuleContext> context = nullptr) {
 		if (revision != memo.GetRevision()) {
 			throw InvalidInputException("Native shared aggregate candidate has a stale Memo");
 		}
@@ -381,6 +384,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			merged |= memo.ResolveGroup(branch) != branch;
 			if (!scan.independent) {
 				auto id = memo.GetOriginalRepresentativeExpressionId(scan.path.back());
+				scans.push_back(id);
 				tables.push_back(memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalGet>().GetTable());
 				eligible.push_back(next_branch);
 				paths.push_back(std::move(scan.path));
@@ -401,7 +405,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			projections.push_back(std::move(*resolved));
 			projection = SharedProjectionProgress();
 		}
-		if (!Match(memo, source, budget, binder) || !PrepareConsumers(budget)) {
+		if (!Match(memo, source, budget, binder, context) || !PrepareConsumers(budget)) {
 			return false;
 		}
 		Capture(memo, source, binder);
@@ -453,7 +457,26 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		return true;
 	}
 
-	bool Match(const Memo &memo, GroupExpressionId source, SearchBudget &budget, Binder &binder) {
+	bool EstimateWork(const Memo &memo, idx_t index, SearchBudget &budget, Binder &binder,
+	                  optional_ptr<NativeRuleContext> context, optional<double> &work) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return false;
+		}
+		if (!context && !local_statistics) {
+			local_statistics = make_uniq<NativeStatisticsProvider>(binder.context, memo, budget);
+		}
+		auto &statistics = context ? context->GetStatistics() : *local_statistics;
+		// Only the frozen, childless table scan is invariant under later group merges.
+		// Reading intermediate group estimates would require tracking their statistics dependencies.
+		const auto estimate = statistics.GetExpressionEstimate(scans[index]);
+		if (!estimate.has_unknown_rows) {
+			work = MaxValue<idx_t>(1, estimate.estimated_rows);
+		}
+		return true;
+	}
+
+	bool Match(const Memo &memo, GroupExpressionId source, SearchBudget &budget, Binder &binder,
+	           optional_ptr<NativeRuleContext> context) {
 		const auto &branches = memo.GetChildGroups(source);
 		if (!plan) {
 			if (merged && !MemoExpressionHandle::Attach(memo, memo.GetExpressionGroup(source), source, budget,
@@ -483,6 +506,9 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				                                   producer_group = compact ? projections[first].producer
 				                                                            : branches[eligible[first]];
 				                                   return memo.GetOriginalOutputBindings(producer_group);
+			                                   },
+			                                   [&](idx_t first, optional<double> &work) {
+				                                   return EstimateWork(memo, first, budget, binder, context, work);
 			                                   });
 			if (!result) {
 				return false;
@@ -596,7 +622,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 
 	void Generate(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		if (Prepare(context.memo, binding.expression, context.budget, context.optimizer.binder)) {
+		if (Prepare(context.memo, binding.expression, context.budget, context.optimizer.binder, context)) {
 			vector<idx_t> mapping;
 			emit.TryEmitPreparedPlan(*candidate, mapping);
 		}

@@ -1000,11 +1000,16 @@ public:
 		idx_t position = 0;
 		idx_t best = 0;
 		idx_t savings = 0;
+		idx_t repeated = 0;
+		idx_t ranking = 0;
+		idx_t ranked_best = 0;
+		double saved_work = 0;
 		OutputKey key;
 	};
 
 	bool SelectSiblings(unique_ptr<LogicalOperator> &root, SiblingProgress &progress, SiblingSelection &selection,
-	                    vector<idx_t> &members, const std::function<bool()> &checkpoint) {
+	                    vector<idx_t> &members, const std::function<bool()> &checkpoint,
+	                    const SiblingOutputMatcher::EstimateWork &estimate) {
 		if (!progress.collected) {
 			if (!CollectCommonSubplans(root, nullptr, progress.stack, checkpoint)) {
 				return false;
@@ -1048,13 +1053,40 @@ public:
 			const auto index = entry.first->second;
 			auto &group = selection.groups[index];
 			group.push_back(selection.position);
-			// Rank by eliminated operator instances. Physical alternatives still compete on cost.
+			selection.repeated += group.size() == 2;
+			// Keep a structural fallback for groups without comparable estimates.
 			const auto savings = (group.size() - 1) * signature->OperatorCount();
 			if (savings > selection.savings || (savings == selection.savings && index < selection.best)) {
 				selection.best = index;
 				selection.savings = savings;
 			}
 			key.clear();
+		}
+		if (estimate && selection.repeated > 1) {
+			for (; selection.ranking < selection.groups.size(); selection.ranking++) {
+				auto &group = selection.groups[selection.ranking];
+				if (group.size() < 2) {
+					if (!checkpoint()) {
+						return false;
+					}
+					continue;
+				}
+				optional<double> work;
+				if (!estimate(group.front(), work)) {
+					return false;
+				}
+				if (!work) {
+					break;
+				}
+				const auto saved = (group.size() - 1) * *work;
+				if (saved > selection.saved_work) {
+					selection.saved_work = saved;
+					selection.ranked_best = selection.ranking;
+				}
+			}
+			if (selection.ranking == selection.groups.size()) {
+				selection.best = selection.ranked_best;
+			}
 		}
 		if (selection.savings) {
 			members = std::move(selection.groups[selection.best]);
@@ -2196,7 +2228,8 @@ optional<vector<idx_t>> SiblingOutputMatcher::Resume(const std::function<bool()>
 
 optional<SiblingOutputMatcher::Group>
 SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
-                                  const std::function<const vector<ColumnBinding> &(idx_t)> &expected) {
+                                  const std::function<const vector<ColumnBinding> &(idx_t)> &expected,
+                                  const EstimateWork &estimate) {
 	if (!state) {
 		throw InternalException("Cannot resume a completed sibling match");
 	}
@@ -2214,7 +2247,8 @@ SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
 			if (!current->selection) {
 				current->selection = make_uniq<CommonSubplanFinder::SiblingSelection>();
 			}
-			if (!current->finder.SelectSiblings(current->root, progress, *current->selection, members, checkpoint)) {
+			if (!current->finder.SelectSiblings(current->root, progress, *current->selection, members, checkpoint,
+			                                    estimate)) {
 				state = std::move(current);
 				return nullopt;
 			}

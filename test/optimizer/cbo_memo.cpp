@@ -1659,6 +1659,23 @@ TEST_CASE("CBO ranks repeated aggregate groups by saved operators and first occu
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	const auto source = memo.GetRepresentativeExpressionId(root);
 	const auto branches = memo.GetChildGroups(source);
+	// A partial estimate must not displace the structural winner.
+	if (more) {
+		auto plan = memo.CopyRepresentativePlan(root);
+		SiblingOutputMatcher matcher(*con.context, plan);
+		idx_t reads = 0;
+		auto result = matcher.ResumeGroup([]() { return true; }, {},
+		                                  [&](idx_t first, optional<double> &work) {
+			                                  reads++;
+			                                  if (!first) {
+				                                  work = 65536;
+			                                  }
+			                                  return true;
+		                                  });
+		REQUIRE(result);
+		CHECK(reads == 2);
+		CHECK(result->members == vector<idx_t> {1, 2, 4});
+	}
 	SearchBudget budget(*con.context, 100000);
 	auto candidate = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,
 	                                                            SharedAggregateLayout::BRANCH_OUTPUT);
@@ -1672,6 +1689,89 @@ TEST_CASE("CBO ranks repeated aggregate groups by saved operators and first occu
 	for (idx_t i = 0; i < branches.size(); i++) {
 		const bool from_a = i == 0 || i == 3;
 		CHECK((body[i] == branches[i]) == (from_a == more));
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO favors repeated aggregate work over the number of UNION branches", "[cbo][cbo_shared_ranking]") {
+	const bool large_first = GENERATE(false, true);
+	CAPTURE(large_first);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE large_input AS SELECT i%4 AS k FROM range(65536) t(i); "
+	                          "CREATE TABLE small_input AS SELECT 0::BIGINT AS k"));
+	con.BeginTransaction();
+	const string large = "SELECT k,count(*),k FROM large_input GROUP BY k";
+	const string small = "SELECT k,count(*),k FROM small_input GROUP BY k";
+	const string sep = " UNION ALL ";
+	const string sql =
+	    (large_first ? large + sep + small : small + sep + large) + sep + small + sep + large + sep + small;
+	auto optimize = [&](bool enabled, bool pruning) {
+		REQUIRE_NO_FAIL(con.Query(enabled ? "RESET disabled_optimizers" : "SET disabled_optimizers='common_subplan'"));
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		options.optional_work_limit = 300000;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		auto &info = optimizer.GetInfo();
+		REQUIRE(info.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(info.physical_built);
+		CHECK(physical->Root().type == (enabled ? PhysicalOperatorType::CTE : PhysicalOperatorType::UNION));
+		return info.selected_cost;
+	};
+	auto independent = optimize(false, false);
+	auto full = optimize(true, false);
+	auto pruned = optimize(true, true);
+	CAPTURE(independent, full, pruned);
+	CHECK(full < independent);
+	CHECK(pruned == Approx(full));
+
+	idx_t work = 0;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(slice);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		const auto branches = memo.GetChildGroups(source);
+		REQUIRE(branches.size() == 5);
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		SearchBudget budget(*con.context, 20000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 20000 && result != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 2);
+		const auto producer = branches[large_first ? 0 : 1];
+		for (auto &record : rules.GetCandidateRecords()) {
+			auto &cte = memo.GetChildGroups(record.insertion.expression);
+			const bool compact = memo.GetOperatorSnapshot(record.insertion.expression)
+			                         .GetOperator()
+			                         .Cast<LogicalMaterializedCTE>()
+			                         .column_count == 2;
+			CHECK(cte[0] ==
+			      (compact ? memo.GetChildGroups(memo.GetRepresentativeExpressionId(producer))[0] : producer));
+		}
+		if (!work) {
+			work = budget.GetConsumedWork(SearchWork::GENERATE);
+		}
+		CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
 	}
 	con.Rollback();
 }
