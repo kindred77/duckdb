@@ -301,13 +301,12 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 		return;
 	}
 	unique_ptr<RocksWriteAdmission> ticket;
-	optional_ptr<Catalog> candidate;
 	const auto resolve = queue && context.transaction.IsAutoCommit() && name.Path().size() == 2;
 	if (queue && context.transaction.IsAutoCommit() && name.Path().size() <= 3) {
 		auto target = FindWriteQueueTarget(context, name);
 		while (target.catalog && target.catalog->GetCatalogType() == "rocksdb" &&
 		       !context.ActiveTransaction().TryGetTransaction(target.catalog->GetAttached())) {
-			candidate = target.catalog;
+			auto candidate = target.catalog;
 			ticket = make_uniq<RocksWriteAdmission>(candidate->Cast<RocksCatalog>(),
 			                                        BufferManager::GetBufferManager(*context.db), target.schema,
 			                                        name.Name());
@@ -335,8 +334,14 @@ void AdmitWriteTarget(ClientContext &context, const QualifiedName &name, bool qu
 	if (!entry || entry->ParentCatalog().GetCatalogType() != "rocksdb") {
 		return;
 	}
-	auto &transaction = entry->ParentCatalog().Cast<RocksCatalog>().TransactionFor(context);
-	if (ticket && candidate.get() == &entry->ParentCatalog()) {
+	auto &catalog = entry->ParentCatalog().Cast<RocksCatalog>();
+	if (ticket) {
+		// Lookup has opened the snapshot. A different target cannot safely rejoin another queue here.
+		ticket->ticket.CheckTarget(catalog.WriteQueue(), entry->ParentSchema().name.GetIdentifierName(),
+		                           entry->name.GetIdentifierName());
+	}
+	auto &transaction = catalog.TransactionFor(context);
+	if (ticket) {
 		transaction.HoldAdmission(std::move(ticket));
 	}
 	transaction.Statement(context)->Admit(transaction, context);

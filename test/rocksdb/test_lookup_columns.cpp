@@ -257,6 +257,79 @@ TEST_CASE("Short write tickets preserve table order across cancellation and rele
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
 
+TEST_CASE("Rocks FIFO rejects changed targets and hands off the original ticket", "[rocks_write_fifo_target]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	RocksWriteQueue queue, other;
+	using Ticket = RocksWriteQueue::Ticket;
+	{
+		auto head = make_uniq<Ticket>(queue, manager, "main", "t");
+		Ticket next(queue, manager, "main", "t");
+		head->CheckTarget(queue, "Main", "T");
+		const auto changed = ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("write target changed"));
+		REQUIRE_THROWS_MATCHES(head->CheckTarget(queue, "alt", "t"), std::exception, changed);
+		REQUIRE_THROWS_MATCHES(head->CheckTarget(queue, "main", "u"), std::exception, changed);
+		REQUIRE_THROWS_MATCHES(head->CheckTarget(other, "main", "t"), std::exception, changed);
+		head.reset();
+		REQUIRE_FALSE(next.Wait([] {}));
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
+TEST_CASE("Rocks FIFO breaks cross-table nested wait cycles without rejecting unblocked owners",
+          "[rocks_write_fifo_cycle]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	RocksWriteQueue queue;
+	using Ticket = RocksWriteQueue::Ticket;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	std::promise<void> ready[3];
+	std::shared_future<void> arrived[3];
+	for (idx_t i = 0; i < 3; ++i) {
+		arrived[i] = ready[i].get_future().share();
+	}
+	auto worker = [&](idx_t i) {
+		auto owner = make_shared_ptr<RocksWriteCoordinator>(manager);
+		owner->executing_threads.emplace(std::this_thread::get_id(), 1);
+		Ticket head(queue, manager, "main", std::to_string(i));
+		head.SetOwner(owner);
+		ready[i].set_value();
+		for (auto &other : arrived) {
+			if (other.wait_until(deadline) != std::future_status::ready) {
+				return string("startup timeout");
+			}
+		}
+		try {
+			Ticket nested(queue, manager, "main", std::to_string((i + 1) % 3));
+			nested.Wait([&] {
+				if (std::chrono::steady_clock::now() >= deadline) {
+					throw InterruptException("nested queue timeout");
+				}
+			});
+			return string();
+		} catch (std::exception &ex) {
+			return string(ex.what());
+		}
+	};
+	std::future<string> workers[3];
+	for (idx_t i = 0; i < 3; ++i) {
+		workers[i] = std::async(std::launch::async, worker, i);
+	}
+	idx_t rejected = 0;
+	for (auto &worker_result : workers) {
+		const auto result = worker_result.get();
+		INFO(result);
+		if (!result.empty()) {
+			REQUIRE(result.find("own active statement") != string::npos);
+			++rejected;
+		}
+	}
+	REQUIRE(rejected == 1);
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Concurrent write tickets obey enqueue order even when waits start in reverse", "[rocks_write_fifo]") {
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
