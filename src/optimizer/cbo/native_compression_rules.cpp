@@ -60,7 +60,8 @@ struct CompressionGeneration {
 			view = nullopt;
 			column = 0;
 		}
-		plan.SetEstimatedCardinality(statistics.GetGroupStatistics(binding.group).GetEstimatedRows());
+		plan.SetEstimatedCardinality(
+		    statistics.GetExpressionEstimate(context.memo.GetRepresentativeExpressionId(binding.group)).estimated_rows);
 		return true;
 	}
 

@@ -91,7 +91,9 @@ struct NativeCandidatePlan::PartitionGeneration {
 						throw InternalException("Partition key is outside the selected child layout");
 					};
 					if (!cardinality) {
-						cardinality = statistics.GetGroupStatistics(binding.group).GetEstimatedRows();
+						cardinality =
+						    statistics.GetExpressionEstimate(context.memo.GetRepresentativeExpressionId(binding.group))
+						        .estimated_rows;
 					}
 					ranges = PartitionedExecution::GetRangePartitions(context.optimizer, chain, *cardinality,
 					                                                  map_column, checkpoint, range_progress);

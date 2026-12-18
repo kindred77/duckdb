@@ -989,3 +989,18 @@ A5 Task 8.2。原先每个输出都从头调用 RelationStats::FindColumn，1024
 与[上一版](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/parent_input_remap.tsv)
 相比，72 行中只有单行过滤和宽投影的 8 行完整入口记录变化。两种剪枝设置下，关闭共享时
 必需工作量从 947 降到 945，开启时从 1296 降到 1290。其余字段一致，未测客户端耗时。
+
+## 分区与压缩规则的统计读取
+
+压缩计划和分区范围计算只取所属组的行数，复用 GetExpressionEstimate 读取组代表表达式。
+列置换不改变行数。压缩输入仍需要逐列填充可变的 statistics_map，保留完整统计读取。
+
+HasConstantOrderPrefix 在查询和版本检查后，用 FindCurrentStatistics 读取代表表达式的列。
+缓存未命中仍经 DeriveExpression 完整推导。通过 GetSlotMapping 将排序输入槽映射到代表布局，
+只在本次检查中借用列元数据，保留类型、排序规则、NULL 和精确边界检查。
+同组映射无需构建置换。别名组仍需解析映射，按绑定定位排序键也仍可能线性查找。
+
+[cbo_order_prefix_read] 以 64 列投影、三个排序键交叉检查前两列中不同的 NULL 位置。
+热读首键修复前两例均为 195 个必需工作单位，修复后均低于 64。交换前两列并归并到新代表组后，
+首键和双键结论保持一致。事务结束后仍拒绝读取。70 项定向、692 项相邻回归通过，零跳过。
+72 条规划记录与 nested_case_conversion.tsv 逐字节一致，本次未测量客户端耗时。

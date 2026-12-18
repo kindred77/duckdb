@@ -1400,7 +1400,19 @@ bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo,
 		return false;
 	}
 	const auto &bindings = snapshot.GetChildOutputBindings()[0];
-	auto input = GetGroupStatistics(memo.GetChildGroups(expression)[0]);
+	const auto child = memo.GetChildGroups(expression)[0];
+	const auto representative = memo.GetRepresentativeExpressionId(child);
+	auto input = FindCurrentStatistics(representative, 0);
+	optional<NativeStatisticsView> derived;
+	if (!input) {
+		derived = DeriveExpression(representative, 0);
+		input = *derived;
+	}
+	auto mapping =
+	    memo.GetSlotMapping(child, memo.GetExpressionGroup(representative), [&]() { budget.RecordMandatoryWork(); });
+	if (mapping.GetColumnCount() != bindings.size() || input->columns.size() != bindings.size()) {
+		throw InvalidInputException("CBO plan statistics have an invalid output layout");
+	}
 	for (idx_t i = 0; i < count; i++) {
 		budget.RecordMandatoryWork();
 		const auto &key = *op.Cast<LogicalOrder>().orders[i].expression;
@@ -1412,7 +1424,7 @@ bool NativeStatisticsProvider::HasConstantOrderPrefix(const Memo &expected_memo,
 		if (found == bindings.end()) {
 			return false;
 		}
-		const auto &column = input.columns[idx_t(found - bindings.begin())];
+		const auto &column = input->columns[mapping.GetTarget(idx_t(found - bindings.begin()))];
 		if (!column.type.EqualsIncludingCollation(key.GetReturnType()) || !column.statistics ||
 		    column.statistics->CanHaveNull()) {
 			return false;

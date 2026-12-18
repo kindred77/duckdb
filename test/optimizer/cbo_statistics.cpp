@@ -324,6 +324,60 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	REQUIRE_THROWS_WITH(provider.GetExpressionEstimate(expression), Catch::Contains("stale CBO statistics"));
 }
 
+TEST_CASE("CBO order prefix reads only the requested cached statistics slots",
+          "[cbo][cbo_statistics][cbo_order_prefix_read]") {
+	const bool nullable = GENERATE(false, true);
+	CAPTURE(nullable);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 64;
+	auto input = [&](idx_t table, bool swapped) {
+		vector<unique_ptr<Expression>> expressions;
+		for (idx_t i = 0; i < width; i++) {
+			const auto slot = swapped && i < 2 ? 1 - i : i;
+			const auto value =
+			    slot == (nullable ? 0 : 1) ? Value(LogicalType::INTEGER) : Value::INTEGER(NumericCast<int32_t>(slot));
+			expressions.push_back(make_uniq<BoundConstantExpression>(value));
+		}
+		auto plan = make_uniq<LogicalProjection>(TableIndex(table), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		plan->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto child = input(1, false);
+	vector<BoundOrderByNode> orders;
+	for (idx_t i = 0; i < 3; i++) {
+		orders.emplace_back(
+		    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, memo.GetOriginalOutputBindings(child)[i]));
+	}
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(memo.CopyRepresentativePlan(child));
+	order->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(order));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	REQUIRE(provider.HasConstantOrderPrefix(memo, expression, 1) == !nullable);
+	const auto before = budget.GetMandatoryWorkCount();
+	CHECK(provider.HasConstantOrderPrefix(memo, expression, 1) == !nullable);
+	CHECK(budget.GetMandatoryWorkCount() - before < width);
+	CHECK_FALSE(provider.HasConstantOrderPrefix(memo, expression, 2));
+	auto alias = input(2, true);
+	vector<idx_t> mapping;
+	for (idx_t i = 0; i < width; i++) {
+		mapping.push_back(i < 2 ? 1 - i : i);
+	}
+	memo.MergeGroups(alias, child, mapping);
+	REQUIRE(memo.ResolveGroup(child) == alias);
+	CHECK(provider.HasConstantOrderPrefix(memo, expression, 1) == !nullable);
+	CHECK_FALSE(provider.HasConstantOrderPrefix(memo, expression, 2));
+	con.Rollback();
+	REQUIRE_THROWS_WITH(provider.HasConstantOrderPrefix(memo, expression, 1), Catch::Contains("stale CBO statistics"));
+}
+
 TEST_CASE("CBO representative child statistics bind directly to the parent input",
           "[cbo][cbo_statistics][cbo_parent_input_remap]") {
 	const bool known = GENERATE(false, true);
