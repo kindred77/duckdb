@@ -659,11 +659,14 @@ TEST_CASE("CBO native Join candidate coverage matches independent small-space en
 }
 
 static void CheckFixedJoinRoot(Connection &con, PreparedStatement &prepared, QueryResult &expected,
-                               PhysicalOperator &physical_root) {
-	auto tuples = [](QueryResult &result) {
+                               PhysicalOperator &physical_root, bool ordered = false) {
+	auto tuples = [ordered](QueryResult &result) {
 		map<vector<string>, idx_t> values;
 		for (idx_t row = 0; row < result.Collection().Count(); row++) {
 			vector<string> tuple;
+			if (ordered) {
+				tuple.push_back(to_string(row));
+			}
 			for (idx_t col = 0; col < result.GetTypes().size(); col++) {
 				auto value = result.Collection().GetValue(col, row);
 				tuple.push_back(value.IsNull() ? "null" : "value:" + value.ToString());
@@ -710,9 +713,13 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	     80,
 	     36,
 	     34}};
-	const auto &graph = graphs.at(GENERATE(0, 1, 2, 3));
+	const auto graph_index = GENERATE(0, 1, 2, 3);
+	const auto &graph = graphs.at(graph_index);
+	const bool grouped = graph_index == 0 && GENERATE(false, true);
 	const auto count = graph.tables;
-	const auto sql = "SELECT * FROM g0 " + graph.joins;
+	const auto sql = grouped ? "SELECT g0.k,count(*) AS n FROM g0 " + graph.joins +
+	                               " GROUP BY g0.k HAVING g0.k <> 1 ORDER BY n DESC,g0.k LIMIT 2 OFFSET 1"
+	                         : "SELECT * FROM g0 " + graph.joins;
 	CAPTURE(sql);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -729,7 +736,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	REQUIRE(splits.size() == graph.splits);
 	auto rows = con.Query(sql);
 	REQUIRE_NO_FAIL(*rows);
-	REQUIRE(rows->Collection().Count() == graph.rows);
+	REQUIRE(rows->Collection().Count() == (grouped ? 2 : graph.rows));
 	struct Prices {
 		vector<pair<string, vector<double>>> records;
 		pair<string, vector<double>> best;
@@ -748,7 +755,20 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		Optimizer optimizer(*planner.binder, *con.context);
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(input));
+		auto join_root = root;
 		NativeRuleRegistry registry;
+		if (grouped) {
+			RegisterNativeTopNRules(registry);
+			while (true) {
+				auto id = memo.GetRepresentativeExpressionId(join_root);
+				if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+					break;
+				}
+				auto &children = memo.GetChildGroups(id);
+				REQUIRE(children.size() == 1);
+				join_root = children[0];
+			}
+		}
 		auto join = CreateNativeJoinRule();
 		if (slice < total) {
 			// Isolate scheduler stops from the production fraction of the remaining stage budget.
@@ -787,12 +807,14 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		if (slice < total) {
 			REQUIRE(budget.GetConsumedWork() > slice);
 		}
-		auto actual = MemoJoinShapes(memo, root, positions);
+		auto actual = MemoJoinShapes(memo, join_root, positions);
 		CAPTURE(expected.size(), actual.size());
 		REQUIRE(actual == expected);
 		Prices prices;
 		const auto version = stats.GetVersion();
 		set<pair<idx_t, idx_t>> hash, nested;
+		using Impl = NativePhysicalImplementation;
+		map<Impl, shared_ptr<const CostContext>> roots;
 		using Tree = pair<idx_t, string>;
 		std::function<Tree(const CostContext &)> tree = [&](const CostContext &plan) -> Tree {
 			REQUIRE(plan.IsExecutable());
@@ -803,6 +825,12 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				const auto &get = memo.GetOperatorSnapshot(plan.expression).GetOperator().Cast<LogicalGet>();
 				const auto position = positions.at(get.table_index);
 				return {idx_t(1) << position, "t" + to_string(position)};
+			}
+			if (plan.children.size() == 1) {
+				REQUIRE(grouped);
+				auto child = tree(*plan.children[0]);
+				REQUIRE(child.first == all);
+				return {all, to_string(static_cast<idx_t>(implementation)) + "(" + child.second + ")"};
 			}
 			REQUIRE(plan.children.size() == 2);
 			auto left = tree(*plan.children[0]);
@@ -835,6 +863,9 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			}
 			for (auto &record : context.cost_contexts) {
 				if (record->IsExecutable()) {
+					if (grouped && memo.GetExpressionGroup(record->expression) == root) {
+						roots.emplace(provider.GetParameters(*record).implementation, record);
+					}
 					prices.records.push_back(price(*record));
 				}
 			}
@@ -844,16 +875,32 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		if (!prune) {
 			CHECK(hash == splits);
 			CHECK(nested == splits);
+			if (grouped) {
+				REQUIRE(roots.size() == 2);
+				REQUIRE(roots.count(Impl::STREAMING_LIMIT));
+				REQUIRE(roots.count(Impl::TOP_N));
+			}
 		}
 		std::sort(prices.records.begin(), prices.records.end());
-		auto selection =
-		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+		auto build = [&](const CostContext &record) {
+			auto selection =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, record, provider, budget, *planner.binder);
+			return NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+		};
+		vector<unique_ptr<PhysicalPlan>> plans;
+		plans.push_back(build(*result.best));
+		for (auto &entry : roots) {
+			if (entry.first != provider.GetParameters(*result.best).implementation) {
+				plans.push_back(build(*entry.second));
+			}
+		}
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
 		owner.properties.always_require_rebind = false;
-		auto &fixed = owner.physical_plan->Root();
 		con.Commit();
-		CheckFixedJoinRoot(con, *prepared, *rows, fixed);
+		for (auto &plan : plans) {
+			owner.physical_plan = std::move(plan);
+			CheckFixedJoinRoot(con, *prepared, *rows, owner.physical_plan->Root(), grouped);
+		}
 		return prices;
 	};
 	const auto serial = run(false, total);

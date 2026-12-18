@@ -278,6 +278,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] 继续核对完整探索闭包与候选成本图；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [x] [双输入候选进入物理竞争](gporca_alignment_a6_late_binding_barrier_resume.md#双输入候选进入物理竞争)完成受控双输入的晚到成员、归并、串行闭包和成本对照。
 - [x] [四种连接图的闭包与定价](gporca_alignment_a6_late_binding_barrier_resume.md#四种连接图的闭包与定价)。覆盖三表链、四表链、星形、环形的逻辑树、两种物理实现、阶段恢复和固定根回放。
+- [x] [连接上方的聚合与排序闭包](gporca_alignment_a6_late_binding_barrier_resume.md#连接上方的聚合与排序闭包)。比较连续、分段及切换阶段的成本图，逐行回放两种排序根。
 - [x] [Q16 产品候选图与成本重算](gporca_alignment_a6_q16_physical_work_attribution.md#q16-产品候选图与成本重算)。原额度两种模式与宽预算关闭剪枝的 1274 条记录逐条对照，另用确有剪枝的四实现用例核对下界。
 - [ ] 保留已有生命周期 RED→GREEN 切片，按源码核对表复查探索闭包和跨算子覆盖，保留 AVG 第 38 行原门。[原 Q16 300000 预算两种剪枝模式已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
 
