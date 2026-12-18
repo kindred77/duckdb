@@ -269,7 +269,9 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 				progress.history = make_shared_ptr<BindingHistory>(entry.stage);
 				progress.history->Append(entry.GetKey().at(0));
 				progress.offset = 1;
-				progress.pending_nodes = 1;
+				progress.parents.clear();
+				progress.column = 0;
+				progress.opaque_input = GroupId();
 				progress.next_statistics = 0;
 			}
 			auto current = NormalizeBindingHistory(entry, progress);
@@ -291,13 +293,62 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 	return true;
 }
 
+optional<GroupId> NativeRuleSearch::NormalizeOpaqueInput(GroupId group, const BindingHistory &entry,
+                                                         BindingNormalization &progress) {
+	// BuildBindingKey visits children right to left. Compare the retired and surviving parent edges.
+	const auto &parent = progress.parents.back();
+	const auto slot = parent.remaining - 1;
+	const auto previous = GroupExpressionId(entry.GetKey()[parent.offset + 2]);
+	const auto current = GroupExpressionId(progress.history->GetKey()[parent.offset + 2]);
+	if (previous == current || memo.GetChildGroups(previous).at(slot) != group) {
+		return group;
+	}
+	const auto target = memo.GetChildGroups(current).at(slot);
+	if (target == group || memo.ResolveGroup(group) != memo.ResolveGroup(target)) {
+		return group;
+	}
+	const auto &before = memo.GetOriginalOutputBindings(group);
+	const auto &after = memo.GetOriginalOutputBindings(target);
+	const auto &old_types = memo.GetOperatorSnapshot(previous).GetChildOutputTypes().at(slot);
+	const auto &new_types = memo.GetOperatorSnapshot(current).GetChildOutputTypes().at(slot);
+	if (before.size() != after.size() || before.size() != old_types.size() || after.size() != new_types.size()) {
+		return group;
+	}
+	for (auto &i = progress.column; i < before.size(); i++) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return nullopt;
+		}
+		if (before[i] != after[i] || !old_types[i].EqualsIncludingCollation(new_types[i])) {
+			return group;
+		}
+	}
+	auto &mapping = progress.node.mapping;
+	if (!mapping) {
+		mapping = make_uniq<Memo::SlotMappingProgress>();
+	}
+	struct Incomplete {};
+	auto work = [&]() {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			throw Incomplete();
+		}
+	};
+	try {
+		return memo.GetSlotMapping(group, target, work, *mapping).IsIdentity() ? target : group;
+	} catch (const Incomplete &) {
+		return nullopt;
+	}
+}
+
 optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress) {
 	auto &history = *progress.history;
 	const auto &values = entry.GetKey();
 	auto &offset = progress.offset;
-	auto &pending = progress.pending_nodes;
-	while (pending) {
-		if (offset + 5 > values.size() || values[offset + 4] > values.size() - pending) {
+	auto &parents = progress.parents;
+	const auto dependency = registry.rules.at(values.front()).dependency;
+	const bool layout =
+	    dependency == NativeRuleDependency::BINDING_LAYOUTS || dependency == NativeRuleDependency::BINDING_REGION;
+	while (offset == 1 || !parents.empty()) {
+		if (offset + 5 > values.size() || values[offset + 4] > (values.size() - offset - 5) / 5) {
 			throw InternalException("Invalid native binding history shape");
 		}
 		GroupId group(values[offset]);
@@ -310,10 +361,27 @@ optional<bool> NativeRuleSearch::NormalizeBindingHistory(const BindingHistory &e
 			return false;
 		}
 		const auto arity = values[offset + 4];
+		if (layout && !expression.IsValid() && !parents.empty()) {
+			if (!progress.opaque_input.IsValid()) {
+				auto input = NormalizeOpaqueInput(group, entry, progress);
+				if (!input) {
+					return nullopt;
+				}
+				progress.opaque_input = *input;
+			}
+			group = progress.opaque_input;
+		}
 		if (!AppendBindingNode(group, expression, arity, history, progress.node)) {
 			return nullopt;
 		}
-		pending = pending - 1 + arity;
+		progress.opaque_input = GroupId();
+		progress.column = 0;
+		if (!parents.empty() && --parents.back().remaining == 0) {
+			parents.pop_back();
+		}
+		if (arity) {
+			parents.push_back({offset, arity});
+		}
 		offset += 5;
 	}
 	for (; offset < values.size(); offset++) {

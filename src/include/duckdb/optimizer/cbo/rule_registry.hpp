@@ -273,7 +273,13 @@ private:
 		BindingNodeProgress node;
 		shared_ptr<BindingHistory> history;
 		idx_t offset = 1;
-		idx_t pending_nodes = 1;
+		struct Parent {
+			idx_t offset;
+			idx_t remaining;
+		};
+		vector<Parent> parents;
+		idx_t column = 0;
+		GroupId opaque_input;
 		idx_t next_statistics = 0;
 	};
 	struct BindingKeyProgress {
@@ -317,6 +323,7 @@ private:
 	                       BindingNodeProgress &node);
 	FrozenBinding FreezeBinding(shared_ptr<const BindingHistory> history) const;
 	bool NormalizeGeneratedBindings();
+	optional<GroupId> NormalizeOpaqueInput(GroupId group, const BindingHistory &entry, BindingNormalization &progress);
 	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
 	bool BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress);
 	bool ReadStatisticsDependencies(BindingKeyProgress &progress,

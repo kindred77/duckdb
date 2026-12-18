@@ -3901,6 +3901,226 @@ TEST_CASE("CBO restores transitive parent versions after interrupted congruence 
 	CHECK_FALSE(memo.GetLogicalPropertiesVersion(top) == updated);
 }
 
+TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
+          "[cbo][cbo_history_normalization][cbo_exploration_closure][cbo_opaque_retirement]") {
+	enum class Path : uint8_t { DIRECT, DOUBLE_SWAP, SWAPPED, RENAMED };
+	const auto path = GENERATE(Path::DIRECT, Path::DOUBLE_SWAP, Path::SWAPPED, Path::RENAMED);
+	const bool nested = GENERATE(false, true);
+	const bool region = GENERATE(false, true);
+	const idx_t slice = GENERATE(1, 100000);
+	CAPTURE(idx_t(path), nested, region, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	constexpr idx_t width = 33;
+	auto input = [&](idx_t table, bool cast, bool swap) {
+		auto plan = RuleConstant(table, 7);
+		plan->expressions.clear();
+		for (idx_t i = 0; i < width; i++) {
+			auto n = NumericCast<int32_t>(swap ? width - 1 - i : i);
+			auto value = cast ? Value::BIGINT(n) : Value::INTEGER(n);
+			plan->expressions.push_back(BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(value), LogicalType::INTEGER));
+		}
+		plan->ResolveOperatorTypes();
+		return plan;
+	};
+	auto parent = [&](bool prior) {
+		auto plan = RuleConstant(10, 42);
+		plan->children[0] = input(prior && path == Path::RENAMED ? 2 : 1, prior, prior && path == Path::SWAPPED);
+		if (nested) {
+			auto outer = RuleConstant(11, 42);
+			outer->children[0] = std::move(plan);
+			plan = std::move(outer);
+		}
+		plan->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(plan));
+	};
+	auto current = parent(false);
+	auto old = parent(true);
+	auto leaf = [&](GroupId group) {
+		auto child = memo.GetChildGroups(memo.GetRepresentativeExpressionId(group)).at(0);
+		return nested ? memo.GetChildGroups(memo.GetRepresentativeExpressionId(child)).at(0) : child;
+	};
+	auto left = leaf(current);
+	auto right = leaf(old);
+	REQUIRE(left != right);
+	const auto retired = memo.GetRepresentativeExpressionId(old);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("retired_opaque_input");
+	rule.dependency = region ? NativeRuleDependency::BINDING_REGION : NativeRuleDependency::BINDING_LAYOUTS;
+	rule.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalProjection>().table_index == TableIndex(10);
+	};
+	if (nested) {
+		rule.root_predicate = [](const LogicalOperator &op) {
+			return op.Cast<LogicalProjection>().table_index == TableIndex(11);
+		};
+		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {rule.pattern});
+	}
+	vector<GroupId> observed;
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &, NativeCandidateEmitter &emit) {
+		const auto &child = binding.children.at(0);
+		const auto &boundary = nested ? child.children.at(0) : child;
+		REQUIRE_FALSE(boundary.expression.IsValid());
+		auto plan = RuleConstant(99, 42);
+		auto inputs = memo.GetChildGroups(binding.expression);
+		plan->children[0] = memo.CopyRepresentativePlan(inputs.at(0));
+		plan->ResolveOperatorTypes();
+		if (emit.EmitCandidate(NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot, inputs)) {
+			observed.push_back(boundary.group);
+		}
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(retired, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(observed == vector<GroupId> {right});
+	vector<idx_t> swap;
+	for (idx_t i = 0; i < width; i++) {
+		swap.push_back(width - 1 - i);
+	}
+	if (path == Path::DOUBLE_SWAP) {
+		auto middle = memo.InsertLogicalPlan(input(3, false, true));
+		memo.MergeGroups(middle, right, swap);
+		memo.MergeGroups(left, middle, swap);
+	} else if (path == Path::SWAPPED) {
+		memo.MergeGroups(left, right, swap);
+	} else {
+		memo.MergeGroups(left, right);
+	}
+	REQUIRE(memo.ResolveExpression(retired) == memo.GetRepresentativeExpressionId(current));
+	REQUIRE(memo.HasSameOutputCoordinates(left, right) == (path != Path::SWAPPED));
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider, false, 10000, &rules);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(current, budget);
+	vector<GroupId> expected {right};
+	if (path == Path::SWAPPED || path == Path::RENAMED) {
+		expected.push_back(left);
+	}
+	for (idx_t stage = 0; stage < 2; stage++) {
+		CAPTURE(stage);
+		SearchResult result;
+		for (idx_t attempt = 0; attempt < 8192; attempt++) {
+			const auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(current, required, {{SearchStageId(stage), vector<RuleId> {id}, slice}});
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			REQUIRE(result.best);
+			REQUIRE(result.best->IsExecutable());
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		CHECK(observed == expected);
+		set<idx_t> priced;
+		for (auto &record : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+			if (record->IsExecutable()) {
+				const auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
+				priced.insert(op.Cast<LogicalProjection>().table_index.index);
+			}
+		}
+		CHECK(priced == set<idx_t> {nested ? 11U : 10U, 99});
+		expected.push_back(left);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO opaque history distinguishes retired input collations",
+          "[cbo][cbo_history_normalization][cbo_opaque_retirement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto insert = [&](const LogicalType &type, int32_t dummy) {
+		auto text = make_uniq<BoundConstantExpression>(Value("x"));
+		text->SetReturnType(type);
+		auto input = RuleConstant(1, 7);
+		input->expressions[0] = std::move(text);
+		input->children[0] = make_uniq<LogicalDummyScan>(TableIndex(dummy));
+		auto parent = RuleConstant(10, 42);
+		parent->children[0] = std::move(input);
+		parent->ResolveOperatorTypes();
+		return memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(parent)));
+	};
+	auto current = insert(LogicalType::VARCHAR_COLLATION("nocase"), 20);
+	auto retired = insert(LogicalType::VARCHAR, 21);
+	auto left = memo.GetChildGroups(current)[0];
+	auto right = memo.GetChildGroups(retired)[0];
+	REQUIRE(left != right);
+	REQUIRE(memo.GetOriginalOutputBindings(left) == memo.GetOriginalOutputBindings(right));
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("opaque_collation_history");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	vector<string> seen;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		const auto &snapshot = memo.GetOperatorSnapshot(binding.expression);
+		seen.push_back(StringType::GetCollation(snapshot.GetChildOutputTypes().at(0).at(0)));
+		return false;
+	};
+	const auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(retired, id) == NativeRuleResult::COMPLETED);
+	memo.MergeGroups(left, right);
+	REQUIRE(memo.ResolveExpression(retired) == current);
+	REQUIRE(rules.ApplyRule(current, id) == NativeRuleResult::COMPLETED);
+	CHECK(seen == vector<string> {"", "nocase"});
+}
+
+TEST_CASE("CBO opaque history follows both declared edges of a retired binary parent",
+          "[cbo][cbo_history_normalization][cbo_opaque_retirement]") {
+	const bool reverse = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto insert = [&](idx_t dummy) {
+		auto child = [&](idx_t table) {
+			auto input = RuleConstant(table, NumericCast<int32_t>(table));
+			input->children[0] = make_uniq<LogicalDummyScan>(TableIndex(dummy));
+			input->ResolveOperatorTypes();
+			return input;
+		};
+		auto plan = make_uniq<LogicalCrossProduct>(child(1), child(2));
+		return memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(plan)));
+	};
+	auto current = insert(20);
+	auto retired = insert(21);
+	auto left = memo.GetChildGroups(current);
+	auto right = memo.GetChildGroups(retired);
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("opaque_binary_history");
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
+	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+	idx_t calls = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		calls++;
+		return false;
+	};
+	const auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(retired, id) == NativeRuleResult::COMPLETED);
+	for (idx_t i = 0; i < 2; i++) {
+		auto slot = reverse ? 1 - i : i;
+		memo.MergeGroups(left[slot], right[slot]);
+	}
+	REQUIRE(memo.ResolveExpression(retired) == current);
+	REQUIRE(rules.ApplyRule(current, id) == NativeRuleResult::COMPLETED);
+	CHECK(calls == 1);
+}
+
 TEST_CASE("CBO generated binding history follows retired roots and retains new child bindings",
           "[cbo][cbo_history_normalization]") {
 	const bool stop = GENERATE(false, true);
