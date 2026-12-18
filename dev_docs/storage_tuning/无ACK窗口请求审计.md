@@ -20,7 +20,7 @@
 
 ### 产品边界
 
-RocksTransactionManager::StartTransaction 构造 RocksTransaction，随即调用 domain.Begin()。TransactionCore 在构造中建立 SnapshotCore，入口没有已解析的写表参数。外部客户端预知目标表，能在 BEGIN 之前排队。把同样的等待加在 Stage 不会更新已建快照；把所有事务在域入口串行化会连带影响读请求和异表写入。产品策略待确认，若研究同表短写，先证明目标表识别早于快照，单列取消、超时、连接终止、UNKNOWN 和显式事务边界。
+RocksTransactionManager::StartTransaction 构造 RocksTransaction，随即调用 domain.Begin()。TransactionCore 在构造中建立 SnapshotCore，入口没有已解析的写表参数。外部客户端预知目标表，能在 BEGIN 之前排队。把同样的等待加在 Stage 不会更新已建快照。用户已选定 B，按[同表短写 FIFO](实施方案.md#同表短写-fifo)推进，保留读请求和异表并发。
 
 ## 同表 INSERT 失效时点与对象 ID
 
