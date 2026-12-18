@@ -1,4 +1,6 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/table/table_scan.hpp"
@@ -2635,11 +2637,12 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 
 TEST_CASE("CBO fixed common expression candidates price and execute the same input",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
-	const idx_t profile = GENERATE(0, 1, 2, 3);
-	const idx_t input_rows = GENERATE(1, 4097);
-	const bool strings = profile != 0;
+	const idx_t profile = GENERATE(0, 1, 2, 3, 4);
+	const idx_t input_rows = profile == 4 ? 4097 : GENERATE(1, 4097);
+	const idx_t depth = profile == 4 ? 3 : 1;
+	const bool strings = profile != 0 && profile != 4;
 	const bool uppercase = profile == 3;
-	const idx_t repeats = profile >= 2 ? 64 : 0;
+	const idx_t repeats = strings && profile >= 2 ? 64 : 0;
 	const auto length = repeats * 4 + 4;
 	CAPTURE(profile, input_rows, length);
 	DuckDB db(nullptr);
@@ -2648,7 +2651,9 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	                          to_string(repeats) + ") || lpad(i::VARCHAR,4,'0') AS s FROM range(" +
 	                          to_string(input_rows) + ") r(i)"));
 	con.BeginTransaction();
-	const string expression = !strings ? "sign(a)" : (uppercase ? "upper(s)" : "lower(s)");
+	const string expression = profile == 4 ? "sign(sign(sign(a)))"
+	                          : !strings   ? "sign(a)"
+	                                       : (uppercase ? "upper(s)" : "lower(s)");
 	Parser parser(*con.context);
 	parser.ParseQuery("SELECT " + expression + " AS x," + expression + " AS y,a FROM cse_cost");
 	Planner planner(*con.context);
@@ -2706,8 +2711,8 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	REQUIRE(rows_costed == double(input_rows));
 	const auto batches = std::ceil(rows_costed / double(STANDARD_VECTOR_SIZE));
 	const auto byte_work = strings ? double(length) / sizeof(uint64_t) : 0;
-	CHECK(independent->input.extra_cpu_work == 2 * (1 + byte_work) * rows_costed + 3 * batches);
-	CHECK(compute.input.extra_cpu_work == (1 + byte_work) * rows_costed + 2 * batches);
+	CHECK(independent->input.extra_cpu_work == 2 * (depth + byte_work) * rows_costed + 3 * batches);
+	CHECK(compute.input.extra_cpu_work == (depth + byte_work) * rows_costed + 2 * batches);
 	CHECK(candidate->input.extra_cpu_work == 3 * batches);
 	CHECK(selection.best->expression == (input_rows == 1 && repeats == 0 ? original : shared));
 	SearchEngine pruned(memo, statistics, budget, provider);
@@ -2755,6 +2760,44 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 		}
 	}
 
+	if (depth > 1) {
+		for (auto cost : {independent.get(), &compute}) {
+			auto op = memo.CopyRepresentativePlan(cost->expression);
+			const idx_t roots = cost == &compute ? 1 : 2;
+			vector<unique_ptr<Expression>> expressions;
+			for (idx_t i = 0; i < roots; i++) {
+				expressions.push_back(ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+				    std::move(op->expressions.at(i)), [](const BoundColumnRefExpression &ref) {
+					    return make_uniq<BoundReferenceExpression>(ref.GetReturnType(), 0);
+				    }));
+			}
+			ExpressionExecutor evaluator(*con.context, expressions);
+			DataChunk input, output;
+			input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
+			input.data[0].Append(Value::BIGINT(-1));
+			input.data[0].Append(Value::BIGINT(1));
+			input.CheckCardinality(2);
+			output.Initialize(Allocator::DefaultAllocator(), vector<LogicalType>(roots, LogicalType::TINYINT));
+			evaluator.Execute(input, output);
+			reference_set_t<const VectorBuffer> buffers;
+			idx_t bytes = 0;
+			for (idx_t i = 0; i < roots; i++) {
+				optional_ptr<const ExpressionState> node = evaluator.GetStates().at(i)->root_state.get();
+				optional_ptr<const Vector> value = output.data[i];
+				for (idx_t j = 0; j < depth; j++) {
+					REQUIRE(value->GetBufferRef());
+					REQUIRE(buffers.insert(*value->GetBufferRef()).second);
+					bytes += value->GetAllocationSize();
+					value = node->intermediate_chunk.data.at(0);
+					node = node->child_states.at(0).get();
+				}
+				CHECK(value->GetBufferRef() == input.data[0].GetBufferRef());
+			}
+			REQUIRE(bytes == roots * depth * STANDARD_VECTOR_SIZE);
+			REQUIRE(cost->input.projection_memory_bytes);
+			CHECK(*cost->input.projection_memory_bytes == double(bytes));
+		}
+	}
 	idx_t independent_bytes = 0;
 	for (const auto cost : {independent, candidate}) {
 		CAPTURE(cost.get() == candidate.get(), cost->cost.total, cost->cost.cpu_work, cost->cost.read_bytes,
@@ -2802,8 +2845,8 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 			if (!strings) {
 				REQUIRE(independent->input.projection_memory_bytes);
 				REQUIRE(compute.input.projection_memory_bytes);
-				CHECK(*independent->input.projection_memory_bytes == double(independent_bytes));
-				CHECK(*compute.input.projection_memory_bytes == double(state.peak_output_buffer_bytes));
+				CHECK(*independent->input.projection_memory_bytes == double(depth * independent_bytes));
+				CHECK(*compute.input.projection_memory_bytes == double(depth * state.peak_output_buffer_bytes));
 				CHECK_FALSE(candidate->input.projection_memory_bytes);
 			}
 		}

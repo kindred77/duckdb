@@ -30,6 +30,8 @@ struct NativeChildStatisticsColumns {
 struct NativeScalarProperties {
 	idx_t node_count = 0;
 	idx_t batch_projection_nodes = 0;
+	//! Bytes per row of owned fixed-width result and intermediate vectors in this projection.
+	idx_t fixed_projection_width = 0;
 	bool supported_bindings = true;
 	bool can_push_order = true;
 	//! Input columns consumed by byte-dependent functions, once per evaluation occurrence.

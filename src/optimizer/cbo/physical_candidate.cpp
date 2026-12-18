@@ -1537,9 +1537,6 @@ struct NativePhysicalCandidateProvider::State {
 				return;
 			}
 			if (properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
-				const auto type = expression.GetReturnType().InternalType();
-				D_ASSERT(TypeIsConstantSize(type));
-				fixed_result_bytes += double(GetTypeIdSize(type)) * STANDARD_VECTOR_SIZE;
 				integer_finalize = integer_finalize || properties.GetBooleanProperty(INTEGER_FINALIZE_PROPERTY);
 			}
 			if (!scans.empty() && properties.GetBooleanProperty(CASE_CONVERSION_MATERIALIZATION_PROPERTY)) {
@@ -5110,6 +5107,7 @@ struct NativePhysicalCandidateProvider::State {
 			break;
 		case NativePhysicalImplementation::PROJECTION: {
 			projection.vector_expressions = scalar.batch_projection_nodes;
+			projection.fixed_result_bytes = double(scalar.fixed_projection_width) * STANDARD_VECTOR_SIZE;
 			result.cost.operation = projection.vector_expressions == scalar.node_count
 			                            ? CostOperation::VECTOR_PROJECTION
 			                            : CostOperation::PROJECTION;

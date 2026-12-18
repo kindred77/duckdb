@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
+#include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -593,6 +594,15 @@ struct NativeScalarWalk {
 			}
 			switch (expression.GetExpressionClass()) {
 			case ExpressionClass::BOUND_FUNCTION: {
+				if (projection) {
+					const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
+					if (!properties.GetGenericProperties().empty() &&
+					    properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
+						const auto type = expression.GetReturnType().InternalType();
+						D_ASSERT(TypeIsConstantSize(type));
+						result.fixed_projection_width += GetTypeIdSize(type);
+					}
+				}
 				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 					if (auto input = GetStringScanInput(expression)) {
