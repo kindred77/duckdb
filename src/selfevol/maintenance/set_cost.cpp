@@ -1,0 +1,74 @@
+#include "duckdb/selfevol/maintenance/set_cost.hpp"
+#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
+#include "duckdb/common/exception.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace duckdb {
+namespace selfevol {
+SetCostModel::SetCostModel(const Program &graph_p) : graph(graph_p) {
+	if (!graph.IsSmallIntSet()) {
+		throw InvalidInputException("Expected a SMALLINT membership program");
+	}
+}
+
+void SetCostModel::Calibrate(std::optional<SetVariant> variant, Samples samples) {
+	if (variant && *variant != SetVariant::LINEAR && *variant != SetVariant::BITMAP &&
+	    *variant != SetVariant::DICTIONARY_LOOKUP) {
+		throw InvalidInputException("Invalid membership strategy");
+	}
+	for (auto &p : profiles) {
+		if (p.variant == variant) {
+			throw InvalidInputException("Duplicate membership cost profile");
+		}
+	}
+	auto valid = [](double ns) {
+		return std::isfinite(ns) && ns > 0;
+	};
+	if (!valid(samples.dict_short) || !valid(samples.dict_full) || !valid(samples.dict_wide) ||
+	    (variant != SetVariant::DICTIONARY_LOOKUP && (!valid(samples.flat_short) || !valid(samples.flat_full)))) {
+		throw InvalidInputException("Expected positive measured membership costs");
+	}
+	profiles.push_back({variant, samples});
+}
+
+vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary) const {
+	auto valid = [](SetWork w) {
+		return (!w.batches && !w.rows && !w.entries) ||
+		       (w.batches && w.rows >= w.batches && double(w.rows) <= double(w.batches) * STANDARD_VECTOR_SIZE);
+	};
+	if (!valid(flat) || !valid(dictionary) || flat.entries || dictionary.entries < dictionary.batches ||
+	    double(dictionary.entries) > double(dictionary.batches) * SmallIntSetInput::MAX_ENTRIES) {
+		throw InvalidInputException("Invalid membership work counts");
+	}
+	vector<SetCost> result;
+	if (!graph.Matches(binding.Graph()) || (!flat.rows && !dictionary.rows)) {
+		return result;
+	}
+	auto predict = [](SetWork w, double small, double full) {
+		if (!w.rows) {
+			return 0.;
+		}
+		// Clamp noise-induced negative slopes and setup costs.
+		double slope = std::max(0., (full - small) / (STANDARD_VECTOR_SIZE - SHORT_ROWS));
+		double setup = std::max(0., full - slope * STANDARD_VECTOR_SIZE);
+		return setup * w.batches + slope * w.rows;
+	};
+	for (auto &p : profiles) {
+		if (p.variant && (!CompiledFilter::Supports(binding, *p.variant) ||
+		                  (*p.variant == SetVariant::DICTIONARY_LOOKUP && flat.rows))) {
+			continue;
+		}
+		auto &s = p.samples;
+		auto extra = std::max(0., double(dictionary.entries) - double(dictionary.batches) * SMALL_DICT);
+		auto ns = predict(flat, s.flat_short, s.flat_full) + predict(dictionary, s.dict_short, s.dict_full) +
+		          extra * std::max(0., s.dict_wide - s.dict_full) / (LARGE_DICT - SMALL_DICT);
+		if (std::isfinite(ns)) {
+			result.push_back({p.variant, ns});
+		}
+	}
+	std::stable_sort(result.begin(), result.end(), [](const SetCost &a, const SetCost &b) { return a.ns < b.ns; });
+	return result;
+}
+} // namespace selfevol
+} // namespace duckdb

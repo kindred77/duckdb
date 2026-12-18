@@ -3,6 +3,7 @@
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
+#include <algorithm>
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/LLJIT.h>
@@ -41,6 +42,9 @@ LLVMIntPredicate Predicate(ExpressionType type) {
 }
 
 struct FilterEmitter {
+	explicit FilterEmitter(SetVariant strategy) : variant(strategy) {
+	}
+	const SetVariant variant;
 	LLVMContextRef context = LLVMContextCreate();
 	LLVMOrcThreadSafeContextRef owner = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
 	LLVMModuleRef ir = LLVMModuleCreateWithNameInContext("filter", context);
@@ -115,10 +119,26 @@ struct FilterEmitter {
 			} else {
 				value = LLVMBuildSExt(b, LLVMBuildLoad2(b, narrow, Index(narrow, base, row), ""), word, "");
 			}
-			keep = LLVMConstInt(LLVMInt1TypeInContext(context), 0, false);
-			for (idx_t j = 1; j < conjunction.inputs.size(); j++) {
-				auto match = LLVMBuildICmp(b, LLVMIntEQ, value, read(conjunction.inputs[j]), "");
-				keep = LLVMBuildOr(b, keep, match, "");
+			if (variant == SetVariant::DICTIONARY_LOOKUP) {
+				keep = LLVMBuildICmp(b, LLVMIntNE, value, Word(0), "");
+			} else if (variant == SetVariant::BITMAP) {
+				auto wide = LLVMInt64TypeInContext(context);
+				auto minptr = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 0), Word(2)), "");
+				auto bitptr = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 0), Word(3)), "");
+				auto delta = LLVMBuildSub(b, value, LLVMBuildLoad2(b, word, minptr, ""), "");
+				auto inside = LLVMBuildICmp(b, LLVMIntULT, delta, Word(64), "");
+				// LLVM shifts must be in range even for lanes subsequently discarded.
+				auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, delta, Word(63), ""), wide, "");
+				auto test = LLVMBuildShl(b, LLVMConstInt(wide, 1, false), shift, "");
+				auto match = LLVMBuildAnd(b, LLVMBuildLoad2(b, wide, bitptr, ""), test, "");
+				keep =
+				    LLVMBuildAnd(b, inside, LLVMBuildICmp(b, LLVMIntNE, match, LLVMConstInt(wide, 0, false), ""), "");
+			} else {
+				keep = LLVMConstInt(LLVMInt1TypeInContext(context), 0, false);
+				for (idx_t j = 1; j < conjunction.inputs.size(); j++) {
+					auto match = LLVMBuildICmp(b, LLVMIntEQ, value, read(conjunction.inputs[j]), "");
+					keep = LLVMBuildOr(b, keep, match, "");
+				}
 			}
 			if (!eager) {
 				auto matched = block("matched");
@@ -159,7 +179,9 @@ struct FilterEmitter {
 		if (!eager_only) {
 			Emit(program, false);
 		}
-		Emit(program, true);
+		if (variant != SetVariant::DICTIONARY_LOOKUP) {
+			Emit(program, true);
+		}
 		if (program.IsSmallIntSet()) {
 			if (!eager_only) {
 				Emit(program, false, true);
@@ -181,6 +203,7 @@ struct FilterEmitter {
 
 struct CompiledFilter::Module {
 	LLVMOrcLLJITRef jit = nullptr;
+	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
 	Kernel dictionary[2] = {};
 	~Module() {
@@ -195,30 +218,68 @@ struct CompiledFilter::Module {
 CompiledFilter::~CompiledFilter() = default;
 CompiledFilter::CompiledFilter(shared_ptr<Module> module_p, FilterBinding binding_p)
     : module(std::move(module_p)), binding(std::move(binding_p)) {
+	BindBitmap();
+}
+
+SetVariant CompiledFilter::Variant() const {
+	return module->variant;
+}
+
+bool CompiledFilter::Supports(const FilterBinding &input, SetVariant variant) {
+	if (variant == SetVariant::LINEAR) {
+		return true;
+	}
+	if (!input.IsSmallIntSet()) {
+		return false;
+	}
+	if (variant == SetVariant::BITMAP) {
+		auto &keys = input.Constants();
+		auto bounds = std::minmax_element(keys.begin(), keys.end());
+		return *bounds.second - *bounds.first < 64;
+	}
+	return variant == SetVariant::DICTIONARY_LOOKUP;
+}
+
+void CompiledFilter::BindBitmap() {
+	if (Variant() != SetVariant::BITMAP) {
+		return;
+	}
+	auto &keys = binding.Constants();
+	minimum = *std::min_element(keys.begin(), keys.end());
+	for (auto key : keys) {
+		bits |= uint64_t(1) << (key - minimum);
+	}
 }
 
 unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
-	if (!binding.Graph().Matches(other.Graph())) {
+	if (!binding.Graph().Matches(other.Graph()) || !Supports(other, Variant())) {
 		return nullptr;
 	}
 	return unique_ptr<CompiledFilter>(new CompiledFilter(module, std::move(other)));
 }
 
-CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only)
+CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant)
     : module(make_shared_ptr<Module>()), binding(std::move(binding_p)) {
 	if (!(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
 		throw InvalidInputException("Unsupported LLVM filter shape");
 	}
+	if (!Supports(binding, variant) || (variant != SetVariant::LINEAR && !eager_only)) {
+		throw InvalidInputException("Unsupported fixed membership variant or key span");
+	}
+	module->variant = variant;
+	BindBitmap();
 	static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
 	if (!ready) {
 		throw InternalException("LLVM target unavailable");
 	}
 	CheckLLVM(LLVMOrcCreateLLJIT(&module->jit, nullptr));
-	FilterEmitter().Compile(module->jit, binding.Graph(), eager_only);
+	FilterEmitter(variant).Compile(module->jit, binding.Graph(), eager_only);
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		LLVMOrcExecutorAddress address = 0;
-		CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
-		module->kernels[i] = reinterpret_cast<Kernel>(address);
+		if (variant != SetVariant::DICTIONARY_LOOKUP) {
+			CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
+			module->kernels[i] = reinterpret_cast<Kernel>(address);
+		}
 		if (binding.IsSmallIntSet()) {
 			CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "dict_eager" : "dict_short"));
 			module->dictionary[i] = reinterpret_cast<Kernel>(address);
@@ -261,10 +322,22 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 				return std::nullopt;
 			}
 			if (small.indices) {
+				if (Variant() == SetVariant::DICTIONARY_LOOKUP) {
+					// The scratch dictionary belongs to this invocation, never the source vector.
+					auto &keys = binding.Constants();
+					auto size = DictionaryVector::Child(input.data[column]).size();
+					for (idx_t j = 0; j < size; j++) {
+						auto value = small.dictionary[j];
+						small.dictionary[j] = std::find(keys.begin(), keys.end(), value) != keys.end();
+					}
+				}
 				columns[0] = small.dictionary.data();
 				columns[1] = small.indices;
 				kernels = module->dictionary;
 			} else {
+				if (Variant() == SetVariant::DICTIONARY_LOOKUP) {
+					return std::nullopt;
+				}
 				columns[0] = small.flat;
 			}
 			continue;
@@ -274,6 +347,10 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			return std::nullopt;
 		}
 		columns[slot++] = view->data;
+	}
+	if (Variant() == SetVariant::BITMAP) {
+		columns[2] = &minimum;
+		columns[3] = &bits;
 	}
 	auto run = [&](bool arm) {
 		if (!kernels[arm]) {

@@ -5,10 +5,14 @@
 namespace duckdb {
 namespace selfevol {
 
+enum class SetVariant : uint8_t { LINEAR, BITMAP, DICTIONARY_LOOKUP };
+
 class KernelTrial;
 class CompiledFilter {
 public:
-	explicit CompiledFilter(FilterBinding binding, bool eager_only = false);
+	explicit CompiledFilter(FilterBinding binding, bool eager_only = false, SetVariant variant = SetVariant::LINEAR);
+	static bool Supports(const FilterBinding &binding, SetVariant variant);
+	SetVariant Variant() const;
 	const Program &Graph() const {
 		return binding.Graph();
 	}
@@ -30,6 +34,9 @@ private:
 	CompiledFilter(shared_ptr<Module> module, FilterBinding binding);
 	shared_ptr<Module> module;
 	FilterBinding binding;
+	void BindBitmap();
+	int32_t minimum = 0;
+	uint64_t bits = 0;
 };
 } // namespace selfevol
 } // namespace duckdb
