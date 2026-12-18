@@ -2187,7 +2187,7 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 			    body.size() != source.children.size()) {
 				throw InvalidInputException("Memo shared aggregate changed evaluation coverage");
 			}
-			// Independent edges retain their original scan. Only CTE consumers share the producer scan.
+			// Independent edges retain all their original occurrences. Only CTE consumers share the producer scan.
 			vector<idx_t> expected = producer;
 			idx_t consumers = 0;
 			vector<idx_t> covered;
@@ -2196,18 +2196,18 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 					merge->Step();
 				}
 				const auto &original = collect(source.children[i], level + 1).occurrences;
-				if (original.size() != 1) {
-					throw InvalidInputException("Memo shared aggregate changed evaluation coverage");
+				if (original.size() > maximum_nodes - covered.size()) {
+					throw InvalidInputException("Memo occurrence limit exceeded");
 				}
 				if (source.children[i] == body[i]) {
-					expected.push_back(original[0]);
+					expected.insert(expected.end(), original.begin(), original.end());
 				} else {
-					if (!consumers && original != producer) {
+					if (original.size() != 1 || (!consumers && original != producer)) {
 						throw InvalidInputException("Memo shared aggregate changed its producer scan");
 					}
 					consumers++;
 				}
-				covered.push_back(original[0]);
+				covered.insert(covered.end(), original.begin(), original.end());
 			}
 			std::sort(expected.begin(), expected.end());
 			if (consumers < 2 || result.occurrences != expected) {

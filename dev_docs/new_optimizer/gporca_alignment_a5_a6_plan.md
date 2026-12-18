@@ -224,6 +224,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [二元集合操作的共享聚合](gporca_alignment_a5_6_expression_sharing.md#二元集合操作的共享聚合)覆盖 EXCEPT ALL 和 INTERSECT ALL，核对重复行、换序、空结果及固定计划重放。
 - [x] [多分支 UNION ALL 的共享聚合](gporca_alignment_a5_6_expression_sharing.md#多分支-union-all-的共享聚合)对照独立、整支与紧凑计划，逐支核对列映射和扫描覆盖。
 - [x] [部分分支共享与组选择](gporca_alignment_a5_6_expression_sharing.md#部分分支共享与组选择)验证三支中保留一支独立执行，四支同分和五支不同收益的候选选择。
+- [x] [共享聚合与非聚合独立分支](gporca_alignment_a5_6_expression_sharing.md#共享聚合与非聚合独立分支)验证零、单、双扫描的独立输入以及五支中非相邻消费者的发布回滚。
 - [ ] E4 依赖第 3 项对应模式的准入与固定构造。先收敛重复聚合子计划，剩余适用域在第 5 项逐项核对。
 - [ ] E5 在 E1–E3 后做受证明的规范化，与第 4 项共用实际工作量，禁止重复扣除聚合、窗口已有复用。
 - [ ] E6–E8 逐项验证算子内临时槽、跨算子计算位置和标量 Memo。按限定验收集决定实现或证据充分的退出，保留不确定项。

@@ -59,21 +59,33 @@ bool CheckSharedOutputs(const vector<ColumnBinding> &actual, const vector<Column
 } // namespace
 
 struct NativeCandidatePlan::SharedScanProgress {
-	GroupId group;
+	struct Edge {
+		GroupExpressionId parent;
+		idx_t child;
+		idx_t depth;
+	};
+	vector<Edge> pending;
 	bool aggregated = false;
+	bool independent = false;
 	vector<GroupId> path;
 	MemoExpressionHandle::InputProgress input;
 	idx_t output = 0;
 
-	bool Advance(const Memo &memo, GroupExpressionId source, idx_t branch, SearchBudget &budget) {
+	bool Advance(const Memo &memo, GroupExpressionId source, idx_t branch, SearchBudget &budget,
+	             unordered_set<TableIndex> &scan_tables, idx_t &nodes) {
 		auto checkpoint = [&]() {
 			return budget.TryConsumeWork(SearchWork::GENERATE);
 		};
-		for (;;) {
+		if (pending.empty()) {
+			pending.push_back({source, branch, 1});
+		}
+		while (!pending.empty()) {
 			budget.CheckInterrupt();
-			if (path.size() + 1 >= memo.GetMaximumDepth()) {
+			const auto edge = pending.back();
+			if (edge.depth >= memo.GetMaximumDepth() || nodes >= memo.GetMaximumNodes()) {
 				return false;
 			}
+			const auto group = memo.GetChildGroups(edge.parent).at(edge.child);
 			auto id = memo.GetOriginalRepresentativeExpressionId(group);
 			if (!memo.IsCurrentLogicalExpression(id, memo.GetLogicalExpressionIdentity(id))) {
 				return false;
@@ -83,8 +95,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 			if (!handle) {
 				return false;
 			}
-			const auto parent = path.empty() ? source : memo.GetOriginalRepresentativeExpressionId(path.back());
-			const auto &types = memo.GetOperatorSnapshot(parent).GetChildOutputTypes()[path.empty() ? branch : 0];
+			const auto &types = memo.GetOperatorSnapshot(edge.parent).GetChildOutputTypes().at(edge.child);
 			const auto &bindings = memo.GetOriginalOutputBindings(group);
 			const auto &actual = handle->GetOutputBindings();
 			const auto &op_types = handle->GetOperator().types;
@@ -128,9 +139,9 @@ struct NativeCandidatePlan::SharedScanProgress {
 			auto &children = memo.GetChildGroups(id);
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
 				auto &get = op.Cast<LogicalGet>();
-				if (!aggregated || !children.empty() || !TableScanFunction::SupportsBindDataCopy(get.function) ||
-				    !get.bind_data || get.bind_info || get.at_clause || get.dynamic_filters ||
-				    get.extra_info.sample_options || get.table_filters.HasFilters() || get.has_pushed_projection ||
+				if (!children.empty() || !TableScanFunction::SupportsBindDataCopy(get.function) || !get.bind_data ||
+				    get.bind_info || get.at_clause || get.dynamic_filters || get.extra_info.sample_options ||
+				    get.table_filters.HasFilters() || get.has_pushed_projection ||
 				    !get.scan_partition_indices.empty() || !get.parameters.empty() || !get.named_parameters.empty() ||
 				    get.source_ordinality != OrdinalityType::WITHOUT_ORDINALITY) {
 					return false;
@@ -140,13 +151,26 @@ struct NativeCandidatePlan::SharedScanProgress {
 				    bind.index_template || !bind.table.IsDuckTable()) {
 					return false;
 				}
-				path.push_back(group);
-				return true;
-			}
-			if (children.size() != 1) {
+				if (!scan_tables.insert(get.table_index).second) {
+					return false;
+				}
+				independent |= !aggregated;
+			} else if (op.type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
+			           op.type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+				if (!children.empty()) {
+					return false;
+				}
+				independent = true;
+			} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			           op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+				if (children.size() != 2) {
+					return false;
+				}
+				// The join stays in its original group. Both inputs must still be safe to reorder.
+				independent = true;
+			} else if (children.size() != 1) {
 				return false;
-			}
-			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !aggregated) {
+			} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !aggregated) {
 				if (op.Cast<LogicalAggregate>().preserve_input_order) {
 					return false;
 				}
@@ -162,10 +186,17 @@ struct NativeCandidatePlan::SharedScanProgress {
 				return false;
 			}
 
-			path.push_back(group);
-			group = handle->GetChildGroup(0);
+			if (!independent) {
+				path.push_back(group);
+			}
+			nodes++;
+			pending.pop_back();
+			for (idx_t i = children.size(); i > 0; i--) {
+				pending.push_back({id, i - 1, edge.depth + 1});
+			}
 			output = 0;
 		}
+		return true;
 	}
 };
 
@@ -285,6 +316,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	SharedProjectionProgress projection;
 	vector<SharedProjection> projections;
 	SharedScanProgress scan;
+	idx_t next_branch = 0;
+	vector<idx_t> eligible;
 	vector<vector<GroupId>> paths;
 	unique_ptr<LogicalOperator> plan;
 	GroupId producer_group;
@@ -339,37 +372,34 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			checked = true;
-			scan.group = branches[0];
 		}
-		while (compact && projections.size() < branches.size()) {
-			const auto &expected = memo.GetOperatorSnapshot(source).GetChildOutputTypes()[projections.size()];
+		for (; next_branch < branches.size(); next_branch++) {
+			if (!scan.Advance(memo, source, next_branch, budget, scan_tables, nodes)) {
+				return false;
+			}
+			const auto branch = branches[next_branch];
+			merged |= memo.ResolveGroup(branch) != branch;
+			if (!scan.independent) {
+				auto id = memo.GetOriginalRepresentativeExpressionId(scan.path.back());
+				tables.push_back(memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalGet>().GetTable());
+				eligible.push_back(next_branch);
+				paths.push_back(std::move(scan.path));
+			}
+			scan = SharedScanProgress();
+			if (eligible.size() + branches.size() - next_branch - 1 < 2) {
+				return false;
+			}
+		}
+		while (compact && projections.size() < eligible.size()) {
+			const auto branch = eligible[projections.size()];
+			const auto &expected = memo.GetOperatorSnapshot(source).GetChildOutputTypes()[branch];
 			auto resolved = projection.Resolve(
-			    memo, branches[projections.size()], [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
-			    expected);
+			    memo, branches[branch], [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }, expected);
 			if (!resolved) {
 				return false;
 			}
 			projections.push_back(std::move(*resolved));
 			projection = SharedProjectionProgress();
-		}
-		while (paths.size() < branches.size()) {
-			if (!scan.Advance(memo, source, paths.size(), budget)) {
-				return false;
-			}
-			const auto id = memo.GetOriginalRepresentativeExpressionId(scan.path.back());
-			const auto &get = memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalGet>();
-			if (scan.path.size() > memo.GetMaximumNodes() - nodes || !scan_tables.insert(get.table_index).second) {
-				return false;
-			}
-			tables.push_back(get.GetTable());
-			nodes += scan.path.size();
-			const auto branch = branches[paths.size()];
-			merged |= memo.ResolveGroup(branch) != branch;
-			paths.push_back(std::move(scan.path));
-			if (paths.size() < branches.size()) {
-				scan = SharedScanProgress();
-				scan.group = branches[paths.size()];
-			}
 		}
 		if (!Match(memo, source, budget, binder) || !PrepareConsumers(budget)) {
 			return false;
@@ -439,7 +469,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 		}
 		auto &body = plan->Cast<LogicalSetOperation>();
-		while (body.children.size() < branches.size()) {
+		while (body.children.size() < eligible.size()) {
 			if (!BuildBranch(memo, body.children.size(), budget)) {
 				return false;
 			}
@@ -450,8 +480,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			auto result = matcher->ResumeGroup([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
 			                                   [&](idx_t first) -> const vector<ColumnBinding> & {
-				                                   producer_group =
-				                                       compact ? projections[first].producer : branches[first];
+				                                   producer_group = compact ? projections[first].producer
+				                                                            : branches[eligible[first]];
 				                                   return memo.GetOriginalOutputBindings(producer_group);
 			                                   });
 			if (!result) {
@@ -511,19 +541,22 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		const auto &branches = memo.GetChildGroups(source);
 		const auto &snapshot = memo.GetOperatorSnapshot(source);
 		auto producer = std::move(body.children[members[0]]);
+		body.children.resize(branches.size());
 		const auto &types = producer->types;
 		auto index = binder.GenerateTableIndex();
 		idx_t next = 0;
 		for (idx_t i = 0; i < body.children.size(); i++) {
 			auto &child = body.children[i];
-			if (next == members.size() || members[next] != i) {
-				// Preserve the declared edge when compact matching has stripped its projections.
+			if (next == members.size() || eligible[members[next]] != i) {
+				// Only the declared edge is needed to capture an independent input.
 				child = make_uniq<LogicalEmptyResult>(snapshot.GetChildOutputTypes()[i],
 				                                      snapshot.GetChildOutputBindings()[i]);
 				continue;
 			}
 			child = make_uniq<LogicalCTERef>(binder.GenerateTableIndex(), index, types, names);
-			const auto &slots = ConsumerSlots(next++);
+			const auto &slots = ConsumerSlots(next);
+			// Convert matcher positions to source positions for publication and validation.
+			members[next++] = i;
 			if (!slots.empty()) {
 				child = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(child), slots);
 			}
