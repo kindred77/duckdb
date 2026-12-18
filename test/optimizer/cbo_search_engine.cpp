@@ -2633,6 +2633,89 @@ GroupId InsertWideFilter(Memo &memo, idx_t width) {
 }
 } // namespace
 
+TEST_CASE("CBO implementation links sibling dependencies in serial order across stage stops",
+          "[cbo][cbo_implementation_jobs][cbo_impl_dependencies]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	vector<SearchEvent> expected;
+	vector<idx_t> work;
+	idx_t quota = 100000;
+	const idx_t width = 5;
+	for (idx_t slice : {100000, 1, 2, 7}) {
+		CAPTURE(slice);
+		Memo memo;
+		vector<unique_ptr<LogicalOperator>> inputs;
+		for (idx_t i = 0; i < width; i++) {
+			inputs.push_back(FilterInputProjection(i + 1));
+		}
+		auto plan = make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs),
+		                                           LogicalOperatorType::LOGICAL_UNION, true);
+		plan->ResolveOperatorTypes();
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		auto children = memo.GetChildGroups(source);
+		REQUIRE(children.size() == width);
+		for (idx_t i = 0; i < width; i++) {
+			const auto child = memo.GetRepresentativeExpressionId(children[i]);
+			for (idx_t j = 1; j < width; j++) {
+				auto extra = NativeOperatorSnapshot::CaptureOperator(FilterInputProjection(j * width + i + 1));
+				memo.InsertEquivalentExpression(children[i], std::move(extra.snapshot), memo.GetChildGroups(child));
+			}
+		}
+		SearchBudget budget(*con.context, quota);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider factory(*con.context, memo, statistics);
+		MemoSearch jobs(memo, budget, nullptr, &factory);
+		jobs.Prepare();
+		SearchScheduler exploration(budget);
+		jobs.ScheduleExploration(exploration, root);
+		REQUIRE(exploration.ExecuteTasks() == SchedulerResult::COMPLETED);
+		vector<SearchEvent> events;
+		SearchScheduler scheduler(budget, 10000, &events);
+		jobs.ScheduleImplementation(scheduler, root);
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 4096 && result != SchedulerResult::COMPLETED; i++) {
+			auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope stage(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = scheduler.ExecuteTasks();
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
+		for (auto group : children) {
+			CHECK(jobs.GetState(group) == MemoState::IMPLEMENTED);
+			REQUIRE(memo.GetGroupExpressions(group).size() == 2 * width);
+		}
+		vector<idx_t> counts;
+		for (auto kind : {SearchWork::SCHEDULE, SearchWork::DEPENDENCY, SearchWork::CONTEXT, SearchWork::GENERATE,
+		                  SearchWork::INSERT}) {
+			counts.push_back(budget.GetConsumedWork(kind));
+		}
+		// Resuming the same dispatch emits another STARTED event.
+		events.erase(std::remove_if(events.begin(), events.end(),
+		                            [](const SearchEvent &event) { return event.type == SearchEventType::STARTED; }),
+		             events.end());
+		if (expected.empty()) {
+			expected = events;
+			work = counts;
+			quota = budget.GetConsumedWork();
+		}
+		CHECK(budget.GetConsumedWork() == quota);
+		CHECK(counts == work);
+		REQUIRE(events.size() == expected.size());
+		for (idx_t i = 0; i < events.size(); i++) {
+			CAPTURE(i);
+			REQUIRE(events[i].type == expected[i].type);
+			REQUIRE(events[i].key == expected[i].key);
+			REQUIRE(events[i].task == expected[i].task);
+			REQUIRE(events[i].dependency == expected[i].dependency);
+			REQUIRE(events[i].state == expected[i].state);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO implementation visits every group member across stage stops",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	const bool native = GENERATE(false, true);

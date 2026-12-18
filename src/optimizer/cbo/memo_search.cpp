@@ -784,6 +784,10 @@ struct MemoSearch::State {
 		    : search(search), scheduler(scheduler), expression(expression),
 		      identity(search.memo.GetLogicalExpressionIdentity(expression)) {
 		}
+		bool CanResumeScheduling() const override {
+			return version == search.CurrentVersion() &&
+			       (!children_scheduled || (transformation_scheduled && !physical_children_scheduled));
+		}
 		SearchJobResult Execute() override {
 			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
 			    search.lifecycle.GetState(expression) == MemoState::IMPLEMENTED) {
@@ -873,6 +877,9 @@ struct MemoSearch::State {
 	public:
 		GroupImplementationJob(State &search, SearchScheduler &scheduler, GroupId group)
 		    : search(search), scheduler(scheduler), target(search.memo, group) {
+		}
+		bool CanResumeScheduling() const override {
+			return version == search.CurrentVersion() && !expressions_scheduled;
 		}
 		SearchJobResult Execute() override {
 			auto resolved = target.Resolve(search.memo);
