@@ -3605,8 +3605,10 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				transaction.Charge(Add(1024, count * 512ULL, transaction.Budget()));
 				PrimaryKeyBytes(physical.data[0], transaction.Budget(), transaction.Budget());
 				auto index_keys = CollectValidatedPrimaryKeys(physical.data[0]);
+				// Each validated primary key belongs to the same source tablet.
+				const auto prefix = EncodeNamespace({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet});
 				for (auto &key : index_keys) {
-					key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet}, key);
+					key = prefix + key;
 				}
 				const auto locations = LookupRewriteLocations(snapshot, physical.data[0], index_keys);
 				auto visible = deleted.SelectVisible(first, count);
