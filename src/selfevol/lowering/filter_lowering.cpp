@@ -1,8 +1,12 @@
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -18,6 +22,67 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 		reason = why;
 		return std::nullopt;
 	};
+	if (BoundComparisonExpression::IsComparison(expr)) {
+		auto &cmp = expr.Cast<BoundFunctionExpression>();
+		if (cmp.GetChildren().size() != 2) {
+			return reject(FilterRejection::ARITY);
+		}
+		auto &left = BoundComparisonExpression::Left(cmp);
+		auto &right = BoundComparisonExpression::Right(cmp);
+		if (!BoundCastExpression::IsCast(left)) {
+			return reject(FilterRejection::ROOT);
+		}
+		auto &cast = left.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast)) {
+			return reject(FilterRejection::IMPLEMENTATION);
+		}
+		auto &source = BoundCastExpression::Child(cast);
+		if (source.GetReturnType() != LogicalType::BIGINT || left.GetReturnType() != LogicalType::INTEGER ||
+		    right.GetReturnType() != LogicalType::INTEGER) {
+			return reject(FilterRejection::TYPE);
+		}
+		if (source.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+		    right.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    right.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			return reject(FilterRejection::OPERAND);
+		}
+		// Match the default cast function itself. Matching statistics callbacks alone is insufficient.
+		CastFunctionSet defaults;
+		auto request = GetCastFunctionInput::Default();
+		auto builtin = defaults.GetCastFunction(LogicalType::BIGINT, LogicalType::INTEGER, request);
+		auto &actual = BoundCastExpression::GetBoundCast(cast);
+		if (!actual.Equals(builtin) && actual.HasSameStatisticsCallback(builtin)) {
+			// Statistics propagation can replace the default checked loop with its range-proven variant.
+			// Reconstruct that function on a private descriptor only. Generated code always checks every value.
+			auto stats = NumericStats::CreateEmpty(LogicalType::BIGINT);
+			NumericStats::SetMin(stats, Value::BIGINT(INT32_MIN));
+			NumericStats::SetMax(stats, Value::BIGINT(INT32_MAX));
+			builtin.PropagateStatistics(LogicalType::BIGINT, LogicalType::INTEGER, stats);
+		}
+		if (actual.GetCastData() || actual.HasInitLocalState() || !actual.Equals(builtin)) {
+			return reject(FilterRejection::IMPLEMENTATION);
+		}
+		auto canonical = BoundCastExpression::Create(source.Copy(), LogicalType::INTEGER, std::move(builtin));
+		auto op = expr.GetExpressionType();
+		if (!cmp.Equals(*BoundComparisonExpression::Create(op, std::move(canonical), right.Copy()))) {
+			return reject(FilterRejection::IMPLEMENTATION);
+		}
+		ProgramBuilder checked;
+		auto col = checked.LoadColumn(0, LogicalType::BIGINT);
+		auto converted = checked.Append({SuboperatorType::CHECKED_INT32_CAST, {col}});
+		auto literal = checked.LoadConstant(0, LogicalType::INTEGER);
+		auto result = checked.Append({SuboperatorType::COMPARE, {converted, literal}, 0, op});
+		checked.Append({SuboperatorType::EMIT_SELECTION, {result}});
+		auto graph = std::move(checked).FinishFilter();
+		if (!graph || !graph->IsCheckedCastComparison()) {
+			return reject(FilterRejection::PROGRAM);
+		}
+		FilterBinding bound;
+		bound.columns.push_back(source.Cast<BoundReferenceExpression>().Index());
+		bound.constants.push_back(right.Cast<BoundConstantExpression>().GetValue().GetValue<int32_t>());
+		bound.graph = make_shared_ptr<Program>(std::move(*graph));
+		return bound;
+	}
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
 	    (expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND &&
 	     expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR)) {

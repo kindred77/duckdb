@@ -1,6 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"
+#include "duckdb/selfevol/runtime/bigint_input.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
@@ -14,6 +15,7 @@
 namespace duckdb {
 namespace selfevol {
 namespace {
+constexpr uint32_t CAST_OVERFLOW = UINT32_MAX;
 using Kernel = uint32_t (*)(const void *const *, const int32_t *, uint32_t, uint32_t *);
 
 void CheckLLVM(LLVMErrorRef error) {
@@ -109,7 +111,35 @@ struct FilterEmitter {
 			return LLVMBuildLoad2(b, word, Index(word, col, row), "");
 		};
 		auto keep = LLVMConstInt(LLVMInt1TypeInContext(context), 1, false);
-		if (conjunction.kind == SuboperatorType::SET_CONTAINS) {
+		if (program.IsCheckedCastComparison()) {
+			auto wide = LLVMInt64TypeInContext(context);
+			auto validity = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 0), Word(1)), "validity");
+			auto check = block("check_validity"), convert = block("convert"), compare = block("compare"),
+			     overflow = block("overflow");
+			LLVMBuildCondBr(b, LLVMBuildIsNull(b, validity, ""), convert, check);
+			LLVMPositionBuilderAtEnd(b, check);
+			auto offset = LLVMBuildLShr(b, row, Word(6), "");
+			auto bits = LLVMBuildLoad2(b, wide, Index(wide, validity, offset), "");
+			auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, row, Word(63), ""), wide, "");
+			auto valid = LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), LLVMInt1TypeInContext(context), "");
+			LLVMBuildCondBr(b, valid, convert, step);
+			LLVMPositionBuilderAtEnd(b, convert);
+			auto base = LLVMBuildLoad2(b, ptr, LLVMGetParam(fn, 0), "");
+			auto original = LLVMBuildLoad2(b, wide, Index(wide, base, row), "");
+			auto narrowed = LLVMBuildTrunc(b, original, word, "");
+			auto fits = LLVMBuildICmp(b, LLVMIntEQ, original, LLVMBuildSExt(b, narrowed, wide, ""), "");
+			LLVMBuildCondBr(b, fits, compare, overflow);
+			LLVMPositionBuilderAtEnd(b, overflow);
+			// Never unwind through JIT frames. The host replays this pure batch for the native cast diagnostic.
+			LLVMBuildRet(b, Word(CAST_OVERFLOW));
+			LLVMPositionBuilderAtEnd(b, compare);
+			keep = LLVMBuildICmp(b, Predicate(conjunction.operation), narrowed, read(conjunction.inputs[1]), "");
+			if (!eager) {
+				auto matched = block("matched");
+				LLVMBuildCondBr(b, keep, matched, step);
+				LLVMPositionBuilderAtEnd(b, matched);
+			}
+		} else if (conjunction.kind == SuboperatorType::SET_CONTAINS) {
 			auto narrow = LLVMInt16TypeInContext(context);
 			auto base = LLVMBuildLoad2(b, ptr, LLVMGetParam(fn, 0), "");
 			LLVMValueRef value;
@@ -203,9 +233,10 @@ struct FilterEmitter {
 } // namespace
 
 struct CompiledFilter::Module {
-	explicit Module(const Program &graph) : contract(graph) {
+	explicit Module(const Program &graph) : contract(graph), checked_cast(graph.IsCheckedCastComparison()) {
 	}
 	KernelContract contract;
+	bool checked_cast;
 	LLVMOrcLLJITRef jit = nullptr;
 	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
@@ -264,7 +295,8 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant)
     : module(make_shared_ptr<Module>(binding_p.Graph())), binding(std::move(binding_p)) {
-	if (!(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
+	if (!module->checked_cast &&
+	    !(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
 		throw InvalidInputException("Unsupported LLVM filter shape");
 	}
 	if (!Supports(binding, variant) || (variant != SetVariant::LINEAR && !eager_only)) {
@@ -310,7 +342,8 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 	if (!n) {
 		return 0;
 	}
-	if (n > STANDARD_VECTOR_SIZE || !output.data() || !module->contract.AcceptsSelection(n, output.Capacity())) {
+	if ((trial && module->checked_cast) || n > STANDARD_VECTOR_SIZE || !output.data() ||
+	    !module->contract.AcceptsSelection(n, output.Capacity())) {
 		return std::nullopt;
 	}
 	const void *columns[Program::MAX_INPUTS];
@@ -320,6 +353,15 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 	for (auto column : binding.Columns()) {
 		if (column >= input.ColumnCount() || slot >= Program::MAX_INPUTS) {
 			return std::nullopt;
+		}
+		if (module->checked_cast) {
+			auto view = BigIntInput::TryBorrow(input.data[column], n);
+			if (!view) {
+				return std::nullopt;
+			}
+			columns[0] = view->data;
+			columns[1] = view->validity;
+			continue;
 		}
 		if (binding.IsSmallIntSet()) {
 			if (!small.Bind(input.data[column], n)) {
@@ -363,6 +405,9 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		return kernels[arm](columns, binding.Constants().data(), static_cast<uint32_t>(n), output.data());
 	};
 	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);
+	if (module->checked_cast && hits == CAST_OVERFLOW) {
+		return std::nullopt;
+	}
 	if (hits > n) {
 		throw InternalException("Invalid selection count from LLVM");
 	}

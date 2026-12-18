@@ -21,7 +21,7 @@
 
 | 节点 | 输入 | 结果与约束 |
 |---|---|---|
-| CHECKED_INT32_CAST | BIGINT | INTEGER，越界报错，NULL 传播 |
+| CHECKED_INT32_CAST | BIGINT | INTEGER，越界报错，NULL 传播。[H.1](m53h.md) 已接入单列比较 Filter |
 | BIGINT_TO_DOUBLE | BIGINT | DOUBLE，按宿主转换规则求值 |
 | MULTIPLY_DOUBLE | 两个 DOUBLE | DOUBLE，任一输入 NULL 则结果 NULL |
 | DATE_TRUNC_MONTH | DATE | 月首零点的 TIMESTAMP，保留 NULL 和正负无穷 |

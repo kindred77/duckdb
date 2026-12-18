@@ -4,11 +4,17 @@
 
 ## 逻辑输出与可执行实现
 
-[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，尚未定义 LLVM 写入 ABI。下述两个选择 ABI 均不能接收值出口。
+[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，尚未定义 LLVM 写入 ABI。下述三个选择 ABI 均不能接收值出口。
 
 ## 调用边界
 
 宿主 [PipelineExecutor](../../src/parallel/pipeline_executor.cpp) 管理任务、取块、阻塞、恢复和取消。[PhysicalFilter](../../src/execution/operator/filter/physical_filter.cpp) 继续接收 DataChunk，局部 FilterState 持有 SelectionVector、原生求值状态及可选的 KernelTrial。Runtime 负责本批适配、调用和结果检查。生成入口只读本批数据并给出命中行号，不获取下一块。
+
+### BIGINT 受检转换与比较（ABI 3）
+
+[M5.3H.1](m53h.md) 仅接受 FLAT_WITH_VALIDITY。[输入适配器](../../src/include/duckdb/selfevol/runtime/bigint_input.hpp)校验类型、容量和对齐。列指针表第 0 项为连续 int64，第 1 项为可空的 64 位有效位图指针，空指针表示全部有效。常量槽为非空 int32。
+
+先查有效位，再读取有效值。缩窄后符号扩展不能还原原值时返回 `UINT32_MAX`，与零命中区分。调用方丢弃整批临时行号，返回空 optional，由宿主按原表达式重跑该批并生成原生错误。此约定仅适用于当前无副作用的选择图。
 
 ### SMALLINT 集合入口（ABI 2）
 

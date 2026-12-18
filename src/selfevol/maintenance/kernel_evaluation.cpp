@@ -1,6 +1,7 @@
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -17,7 +18,7 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
-	if (graph.IsSmallIntSet()) {
+	if (graph.IsSmallIntSet() || graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -50,6 +51,12 @@ bool HasValidationCorpus(const Program &graph) {
 unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
 	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
+	if (graph.IsCheckedCastComparison()) {
+		auto source = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
+		auto cast = BoundCastExpression::AddCastToType(context, std::move(source), LogicalType::INTEGER);
+		return BoundComparisonExpression::Create(nodes[nodes.size() - 2].operation, std::move(cast),
+		                                         make_uniq<BoundConstantExpression>(Value::INTEGER(0)));
+	}
 	if (graph.IsSmallIntSet()) {
 		for (idx_t j = 0; j < graph.GetRegion().constant_count; j++) {
 			terms.push_back(BoundComparisonExpression::Create(
@@ -81,7 +88,7 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 		}
 		const auto selectivity = double(work.hits) / work.rows;
 		if (!HasValidationCorpus(entry.graph) ||
-		    (!entry.graph.IsSmallIntSet() && (selectivity < 0.08 || selectivity > 0.11))) {
+		    (entry.graph.IsInt32Conjunction() && (selectivity < 0.08 || selectivity > 0.11))) {
 			++report.rejected_graphs;
 			continue;
 		}
@@ -145,6 +152,47 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (hot.graph.IsCheckedCastComparison()) {
+				// Choose values on either side of the synthetic threshold, including equality for inclusive predicates.
+				auto &nodes = hot.graph.GetRegion().nodes;
+				auto op = nodes[nodes.size() - 2].operation;
+				auto hit = op == ExpressionType::COMPARE_GREATERTHAN ? INT32_MAX
+				           : op == ExpressionType::COMPARE_LESSTHAN  ? INT32_MIN
+				                                                     : 0;
+				auto miss =
+				    op == ExpressionType::COMPARE_GREATERTHAN || op == ExpressionType::COMPARE_GREATERTHANOREQUALTO
+				        ? INT32_MIN
+				        : INT32_MAX;
+				auto rate = seed == 42 ? double(hot.work.hits) / hot.work.rows : 0.5;
+				vector<int64_t> values(STANDARD_VECTOR_SIZE);
+				for (auto &value : values) {
+					value = std::generate_canonical<double, 32>(rng) < rate ? hit : miss;
+				}
+				if (grouped) {
+					std::sort(values.begin(), values.end());
+				}
+				DataChunk input;
+				input.Initialize(context, {LogicalType::BIGINT});
+				{
+					auto writer = FlatVector::Writer<int64_t>(input.data[0], values.size());
+					for (auto value : values) {
+						writer.WriteValue(value);
+					}
+				}
+				input.CheckCardinality(values.size());
+				if (!validate(input)) {
+					return nullptr;
+				}
+				auto &mask = FlatVector::ValidityMutable(input.data[0]);
+				for (idx_t i = 0; i < values.size(); i += 17) {
+					mask.SetInvalid(i);
+				}
+				if (!validate(input) ||
+				    !std::equal(values.begin(), values.end(), FlatVector::GetData<int64_t>(input.data[0]))) {
+					return nullptr;
+				}
+				continue;
+			}
 			if (membership) {
 				// Use synthetic bindings only. Exercise both observed and contrasting hit rates.
 				const auto arity = hot.graph.GetRegion().constant_count;

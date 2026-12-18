@@ -1,0 +1,273 @@
+#include "catch.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/selfevol/program/filter_program.hpp"
+#include "duckdb/selfevol/runtime/kernel_contract.hpp"
+#include "test_helpers.hpp"
+#ifdef SELFEVOL_TEST_LLVM
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/feedback/filter_observation.hpp"
+#include "yihudb_fixture.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#endif
+
+using namespace duckdb;
+using namespace duckdb::selfevol;
+
+namespace {
+unique_ptr<Expression> CastPredicate(ClientContext &context, ExpressionType op, int32_t threshold,
+                                     bool try_cast = false) {
+	auto source = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
+	auto cast = BoundCastExpression::AddCastToType(context, std::move(source), LogicalType::INTEGER, try_cast);
+	return BoundComparisonExpression::Create(op, std::move(cast),
+	                                         make_uniq<BoundConstantExpression>(Value::INTEGER(threshold)));
+}
+} // namespace
+
+TEST_CASE("Self evolution checked cast", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto &ctx = *con.context;
+	REQUIRE_FALSE(FilterBinding::Lower(*CastPredicate(ctx, ExpressionType::COMPARE_EQUAL, 0, true)).has_value());
+	REQUIRE_FALSE(FilterBinding::Lower(*CastPredicate(ctx, ExpressionType::COMPARE_NOTEQUAL, 0)).has_value());
+	auto custom = CastPredicate(ctx, ExpressionType::COMPARE_EQUAL, 0);
+	auto &cast = custom->Cast<BoundFunctionExpression>().GetChildrenMutable()[0]->Cast<BoundFunctionExpression>();
+	BoundCastExpression::GetBoundCastMutable(cast).SetFunction(
+	    [](Vector &, Vector &, idx_t, CastParameters &) { return false; });
+	REQUIRE_FALSE(FilterBinding::Lower(*custom).has_value());
+	for (auto op :
+	     {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_LESSTHAN,
+	      ExpressionType::COMPARE_GREATERTHANOREQUALTO, ExpressionType::COMPARE_LESSTHANOREQUALTO}) {
+		auto predicate = CastPredicate(ctx, op, 0);
+		auto bound = FilterBinding::Lower(*predicate);
+		REQUIRE(bound.has_value());
+		REQUIRE(bound->Graph().IsCheckedCastComparison());
+		auto abi = KernelABI::PublishedFilter(bound->Graph());
+		REQUIRE(abi.has_value());
+		REQUIRE(abi->version == 3);
+		REQUIRE(abi->layout == KernelLayout::FLAT_WITH_VALIDITY);
+#ifdef SELFEVOL_TEST_LLVM
+		CompiledFilter code(*bound);
+		REQUIRE_FALSE(CompiledFilter::Supports(*bound, SetVariant::BITMAP));
+		ExpressionExecutor native(ctx, *predicate);
+		SelectionVector expected(STANDARD_VECTOR_SIZE), output(STANDARD_VECTOR_SIZE);
+		for (int64_t outside : {int64_t(INT32_MAX) + 1, int64_t(INT32_MIN) - 1, INT64_MIN, INT64_MAX}) {
+			DataChunk input;
+			input.Initialize(ctx, {LogicalType::BIGINT});
+			{
+				auto writer = FlatVector::Writer<int64_t>(input.data[0], 131);
+				for (idx_t i = 0; i < 131; i++) {
+					writer.WriteValue(i == 64    ? outside
+					                  : i == 0   ? INT32_MIN
+					                  : i == 130 ? INT32_MAX
+					                             : int64_t(i % 3) - 1);
+				}
+			}
+			input.CheckCardinality(131);
+			for (bool eager : {true, false}) {
+				REQUIRE_FALSE(code.TrySelect(input, output, eager).has_value());
+			}
+			auto &valid = FlatVector::ValidityMutable(input.data[0]);
+			for (idx_t i : {1, 63, 64, 65, 127, 128}) {
+				valid.SetInvalid(i);
+			}
+			auto count = native.SelectExpression(input, expected);
+			for (bool eager : {true, false}) {
+				REQUIRE(code.TrySelect(input, output, eager) == count);
+				for (idx_t i = 0; i < count; i++) {
+					REQUIRE(output.get_index(i) == expected.get_index(i));
+				}
+			}
+			SelectionVector short_output(130);
+			REQUIRE_FALSE(code.TrySelect(input, short_output, true).has_value());
+		}
+		DataChunk wrong;
+		wrong.Initialize(ctx, {LogicalType::INTEGER});
+		wrong.data[0].Append(Value::INTEGER(1));
+		wrong.CheckCardinality(1);
+		REQUIRE_FALSE(code.TrySelect(wrong, output, true).has_value());
+		DataChunk encoded;
+		encoded.Initialize(ctx, {LogicalType::BIGINT});
+		Vector constant(Value::BIGINT(1), count_t(2));
+		encoded.data[0].Reference(constant);
+		encoded.CheckCardinality(2);
+		REQUIRE_FALSE(code.TrySelect(encoded, output, true).has_value());
+		Vector child(LogicalType::BIGINT);
+		child.Append(Value::BIGINT(1));
+		child.Append(Value::BIGINT(2));
+		SelectionVector ids(2);
+		ids.set_index(0, 1);
+		ids.set_index(1, 0);
+		encoded.data[0].Slice(child, ids, 2);
+		encoded.CheckCardinality(2);
+		REQUIRE_FALSE(code.TrySelect(encoded, output, true).has_value());
+#endif
+	}
+}
+
+#ifdef SELFEVOL_TEST_LLVM
+namespace {
+// Test-only fixed arm for checking native diagnostics even if maintenance declines publication.
+class CastProbe final : public FilterKernel {
+public:
+	explicit CastProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p)
+	    : code(std::move(code_p)), fallbacks(fallbacks_p) {
+	}
+	idx_t Id() const override {
+		return 1;
+	}
+	const char *Implementation() const override {
+		return "cast_probe";
+	}
+	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
+		auto selected = code->TrySelect(input, output, true);
+		if (!selected) {
+			++fallbacks;
+		}
+		return selected;
+	}
+
+private:
+	unique_ptr<CompiledFilter> code;
+	std::atomic<idx_t> &fallbacks;
+};
+
+void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx_t> &fallbacks) {
+	FilterExperiment::Enable(ctx, [&code, &fallbacks]() {
+		return [&code, &fallbacks](const Expression &expr) -> unique_ptr<FilterKernel> {
+			auto binding = FilterBinding::Lower(expr);
+			if (!binding) {
+				return nullptr;
+			}
+			auto rebound = code.Rebind(std::move(*binding));
+			if (!rebound) {
+				return nullptr;
+			}
+			return make_uniq<CastProbe>(std::move(rebound), fallbacks);
+		};
+	});
+}
+} // namespace
+
+TEST_CASE("Self evolution checked cast replay", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto &ctx = *con.context;
+	auto bound = FilterBinding::Lower(*CastPredicate(ctx, ExpressionType::COMPARE_GREATERTHAN, 0));
+	REQUIRE(bound.has_value());
+	CompiledFilter code(*bound, true);
+	std::atomic<idx_t> fallbacks {0};
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(x BIGINT); INSERT INTO t VALUES (5),(NULL),(2147483648),(7)"));
+	// Keep a residual filter above the limit without disabling pushdown.
+	string sql = "SELECT x FROM (SELECT x FROM t LIMIT 4) s WHERE CAST(x AS INTEGER)>3";
+	auto native = con.Query(sql);
+	REQUIRE(native->HasError());
+	EnableProbe(ctx, code, fallbacks);
+	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("cast_probe") != string::npos);
+	auto actual = con.Query(sql);
+	REQUIRE(actual->HasError());
+	REQUIRE(actual->GetError() == native->GetError());
+	REQUIRE(fallbacks.load() == 1);
+	auto result = con.Query("SELECT x FROM t WHERE TRY_CAST(x AS INTEGER)>3 ORDER BY x");
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(result->Fetch()->size() == 2);
+	REQUIRE(fallbacks.load() == 1);
+	FilterExperiment::Disable(ctx);
+}
+
+TEST_CASE("Self evolution YihuDB checked cast", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	for (string key : {"Q222", "Q294", "Q295"}) {
+		INFO(key);
+		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buffer;
+		buffer << file.rdbuf();
+		auto sql = buffer.str();
+		FilterObservation::Enable(ctx);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		REQUIRE_NO_FAIL(con.Query(sql));
+		FilterObservation::Disable(ctx);
+		auto report = catalog->RunMaintenance(ctx);
+		std::printf("CAST_GATE,%s,%d,%llu,%.0f,%.0f,%.0f\n", key.c_str(), int(report.status),
+		            (unsigned long long)report.elapsed_ns, report.native_ns, report.fixed_ns, report.savings_ns);
+		std::fflush(stdout);
+		REQUIRE(report.selected);
+		REQUIRE(report.selected->graph.IsCheckedCastComparison());
+		REQUIRE((report.status == MaintenanceStatus::PUBLISHED || report.status == MaintenanceStatus::UNPROFITABLE));
+		unique_ptr<CompiledFilter> probe;
+		if (report.status == MaintenanceStatus::UNPROFITABLE) {
+			REQUIRE_FALSE(catalog->Capture().Lookup(report.selected->graph));
+			auto &nodes = report.selected->graph.GetRegion().nodes;
+			auto predicate = CastPredicate(ctx, nodes[nodes.size() - 2].operation, 0);
+			probe = make_uniq<CompiledFilter>(FilterBinding::Lower(*predicate).value(), true);
+		}
+		std::atomic<idx_t> fallbacks {0};
+		auto enable = [&]() {
+			if (report.status == MaintenanceStatus::PUBLISHED) {
+				KernelCatalog::EnableExperiment(ctx);
+			} else {
+				EnableProbe(ctx, *probe, fallbacks);
+			}
+		};
+		enable();
+		REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("SelfEvol") != string::npos);
+		FilterObservation::Enable(ctx);
+		auto actual = con.Query(sql);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		FilterObservation::Disable(ctx);
+		FilterExperiment::Disable(ctx);
+		auto window = FilterObservation::Take(ctx);
+		REQUIRE(window.profile.Entries().size() == 1);
+		auto &entry = window.profile.Entries().front();
+		REQUIRE(entry.version == (probe ? 1 : report.version));
+		auto &work = entry.work;
+		std::printf("CAST_TRACE,%s,%llu,%llu,%llu,%llu,%llu\n", key.c_str(), (unsigned long long)entry.version,
+		            (unsigned long long)work.rows, (unsigned long long)work.hits, (unsigned long long)work.blocks,
+		            (unsigned long long)work.eligible_blocks);
+		REQUIRE(work.eligible_rows > 0);
+		for (int round = 0; round < 4; round++) {
+			unique_ptr<QueryResult> results[2];
+			for (int pos = 0; pos < 2; pos++) {
+				auto arm = (round + pos) % 2;
+				if (arm) {
+					enable();
+				}
+				auto start = std::chrono::steady_clock::now();
+				results[arm] = con.Query(sql);
+				auto us =
+				    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+				        .count();
+				REQUIRE_FALSE(results[arm]->HasError());
+				if (arm) {
+					FilterExperiment::Disable(ctx);
+				}
+				std::printf("CAST_TIME,%s,%d,%d,%d,%lld\n", key.c_str(), round, pos, arm, (long long)us);
+				std::fflush(stdout);
+			}
+			REQUIRE(results[0]->Equals(*results[1]));
+		}
+		catalog->Retire(false);
+	}
+}
+#endif

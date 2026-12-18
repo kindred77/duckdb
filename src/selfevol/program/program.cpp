@@ -185,6 +185,14 @@ std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 	return result;
 }
 
+bool Program::IsCheckedCastComparison() const {
+	const auto &nodes = region.nodes;
+	// The verifier guarantees arities, types, dense slots and a final reference to the last IU.
+	return nodes.size() == 5 && EmitsSelection() && nodes[0].kind == SuboperatorType::LOAD_COLUMN &&
+	       nodes[1].kind == SuboperatorType::CHECKED_INT32_CAST && nodes[2].kind == SuboperatorType::LOAD_CONSTANT &&
+	       nodes[3].kind == SuboperatorType::COMPARE && nodes[3].inputs[0].index == 1 && nodes[3].inputs[1].index == 2;
+}
+
 bool Program::IsSmallIntSet() const {
 	const auto &nodes = region.nodes;
 	if (!EmitsSelection() || region.column_count != 1 || region.constant_count < 2 ||

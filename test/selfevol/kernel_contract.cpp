@@ -95,7 +95,7 @@ TEST_CASE("Self evolution typed value boundaries", "[.][selfevol]") {
 	predicate.Append({SuboperatorType::EMIT_SELECTION, {gt}});
 	auto filter = std::move(predicate).FinishFilter();
 	REQUIRE(filter.has_value());
-	REQUIRE_FALSE(KernelABI::PublishedFilter(*filter).has_value());
+	REQUIRE(KernelABI::PublishedFilter(*filter).has_value());
 	KernelContract selection(*filter);
 	REQUIRE(selection.AcceptsInputs({LogicalType::DATE, LogicalType::BIGINT}, {1}, {LogicalType::INTEGER}));
 	REQUIRE_FALSE(selection.AcceptsInputs({LogicalType::BIGINT}, {0}, {LogicalType::BIGINT}));

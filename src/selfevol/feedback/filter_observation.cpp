@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"
+#include "duckdb/selfevol/runtime/bigint_input.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include <atomic>
 
@@ -137,6 +138,10 @@ FilterObservation::FilterObservation(shared_ptr<PendingFilters> pending_p, const
 bool FilterObservation::Eligible(const DataChunk &input) const {
 	if (!binding || !input.size() || input.size() > STANDARD_VECTOR_SIZE) {
 		return false;
+	}
+	if (binding->Graph().IsCheckedCastComparison()) {
+		auto col = binding->Columns().front();
+		return col < input.ColumnCount() && BigIntInput::TryBorrow(input.data[col], input.size()).has_value();
 	}
 	if (binding->IsSmallIntSet()) {
 		auto col = binding->Columns().front();

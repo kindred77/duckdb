@@ -7,7 +7,7 @@ namespace duckdb {
 namespace selfevol {
 
 enum class KernelOutput : uint8_t { SELECTION, VALUES };
-enum class KernelLayout : uint8_t { FLAT_ALL_VALID, SMALLINT_FLAT_OR_DICTIONARY };
+enum class KernelLayout : uint8_t { FLAT_ALL_VALID, SMALLINT_FLAT_OR_DICTIONARY, FLAT_WITH_VALIDITY };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
 //! Logical boundary of a verified region. Does not imply a compiled implementation.
@@ -61,6 +61,9 @@ struct KernelContract {
 //! Only published implementations have an ABI. A valid graph alone cannot authorize dispatch.
 struct KernelABI {
 	static std::optional<KernelABI> PublishedFilter(const Program &graph) {
+		if (graph.IsCheckedCastComparison()) {
+			return KernelABI {3, KernelLayout::FLAT_WITH_VALIDITY};
+		}
 		if (graph.IsInt32Conjunction()) {
 			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
 		}

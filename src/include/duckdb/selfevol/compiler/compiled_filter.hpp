@@ -22,8 +22,7 @@ public:
 	CompiledFilter(const CompiledFilter &) = delete;
 	CompiledFilter &operator=(const CompiledFilter &) = delete;
 
-	//! Empty optional means no kernel was called. The caller may use native
-	//! selection.
+	//! Empty optional discards any scratch selection. Re-evaluate the untouched input natively.
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, bool eager) const;
 
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, KernelTrial &trial) const;
