@@ -1022,3 +1022,23 @@ HasConstantOrderPrefix 在查询和版本检查后，用 FindCurrentStatistics �
 [cbo_compression_resume] 比较分段与直接生成的排序、分组集及双输入连接候选。
 Linux reldebug 串行重建核对 18 个对象对公共头的依赖与时间戳，74 项定向和 692 项相邻回归通过，
 零跳过。72 条规划记录与 nested_case_conversion.tsv 一致，未测峰值内存或客户端耗时。
+
+## 代表输入的关系统计副本
+
+FunctionInputRelation 为相关 MARK 的分组数、聚合 FILTER 和 DISTINCT 提供关系统计。
+已选孩子通过 CopyRelationStatistics 按父输入坐标复制关系域。代表输入此前调用
+GetGroupStatistics 并只保留 relation，命中缓存仍会深拷贝所有原生列，再重排两套列。
+
+CopyGroupRelation 在查询与依赖检查之后复用 CopyMappedRelation，按调用组的原始绑定
+一次完成关系域复制、列坐标和唯一键重映射。list_stats、base_stats 和 value_bounds
+仍与缓存隔离。冷读继续沿用 DeriveGroup 并移出独立的关系域。需要完整视图的测试保留
+GetGroupStatistics，当前生产候选已没有通过该接口丢弃原生列的调用。
+
+[cbo_expression_estimate] 的 64 列输入交叉覆盖已知与未知行数、整数与字符串。
+热读必需工作量由四组各 194 降至各低于 128，核对基数表示、上界、保留率、唯一键和绑定。
+[cbo_scan_stats] 修改冷读及热读返回的数值上界，再次读取仍得到原始值，未重复调用源统计。
+另核对交换列归并、事务结束拒绝及已选快照的唯一键位置。
+
+Linux reldebug 串行重建核对公共头对应的 18 个对象、编译命令和时间戳。
+81 项定向、692 项相邻回归通过，零跳过。72 条规划记录与 nested_case_conversion.tsv
+逐字节一致，未据此推算客户端延迟或内存峰值。

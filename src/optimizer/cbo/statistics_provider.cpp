@@ -1053,6 +1053,20 @@ static RelationStats CopyMappedRelation(const NativeStatisticsView &source, idx_
 	return result;
 }
 
+RelationStats NativeStatisticsProvider::CopyGroupRelation(GroupId group) {
+	CheckCurrent();
+	const auto expression = memo.GetRepresentativeExpressionId(group);
+	auto cached = FindCurrentStatistics(expression, 0);
+	if (!cached) {
+		return DeriveGroup(group, 0).relation;
+	}
+	auto mapping =
+	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
+	return CopyMappedRelation(
+	    *cached, mapping.GetColumnCount(), mapping.IsIdentity(), [&](idx_t i) { return mapping.GetTarget(i); },
+	    memo.GetOriginalOutputBindings(group), nullptr, budget);
+}
+
 RelationStats NativeStatisticsSnapshot::CopyRelationStatistics(const MemoSlotMapping &mapping,
                                                                const vector<ColumnBinding> &output_bindings,
                                                                SearchBudget &budget) const {

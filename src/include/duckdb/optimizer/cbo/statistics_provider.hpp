@@ -183,6 +183,7 @@ public:
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	NativeStatisticsColumns GetGroupColumns(GroupId group);
+	RelationStats CopyGroupRelation(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetGroupStatisticsSnapshot(GroupId group);
 	shared_ptr<const NativeStatisticsSnapshot> GetPlanStatisticsSnapshot(
 	    GroupExpressionId expression, GroupId group, const vector<shared_ptr<const NativeStatisticsSnapshot>> &children,

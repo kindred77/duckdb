@@ -310,6 +310,17 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	CHECK(columns.estimated_rows == full.GetEstimatedRows());
 	CHECK(columns.rows.IsValid() == known);
 	CHECK(columns.GetColumn(63).type == full.columns[63].type);
+	const auto relation_start = budget.GetMandatoryWorkCount();
+	auto relation = provider.CopyGroupRelation(root);
+	const auto relation_work = budget.GetMandatoryWorkCount() - relation_start;
+	CHECK(relation_work < 2 * full.columns.size());
+	CHECK(relation.MatchesBindings(memo.GetOriginalOutputBindings(root)));
+	CHECK(relation.cardinality.HasSameRepresentation(full.relation.cardinality));
+	CHECK(relation.max_cardinality == full.relation.max_cardinality);
+	CHECK(relation.row_retention.HasSameRepresentation(full.relation.row_retention));
+	CHECK(relation.unique_keys == full.relation.unique_keys);
+	CHECK(relation.stats_initialized == full.relation.stats_initialized);
+	CHECK(relation.table_name == full.relation.table_name);
 	const auto snapshot_start = budget.GetMandatoryWorkCount();
 	auto direct = provider.CreateSnapshot(root, full, budget);
 	const auto frozen = budget.GetMandatoryWorkCount();
@@ -328,6 +339,7 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	}
 	CHECK(*calls == (known ? 1 : 0));
 	con.Rollback();
+	REQUIRE_THROWS_WITH(provider.CopyGroupRelation(root), Catch::Contains("stale CBO statistics"));
 	REQUIRE_THROWS_WITH(provider.GetExpressionEstimate(expression), Catch::Contains("stale CBO statistics"));
 }
 
@@ -1246,6 +1258,13 @@ TEST_CASE("CBO scan snapshots reuse the acquired source column statistics", "[cb
 	auto root = memo.InsertLogicalPlan(std::move(scan));
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
+	for (idx_t i = 0; i < 2; i++) {
+		auto relation = provider.CopyGroupRelation(root);
+		REQUIRE(relation.columns.size() == 1);
+		REQUIRE(relation.columns[0].base_stats);
+		CHECK(NumericStats::Max(*relation.columns[0].base_stats) == Value::INTEGER(10));
+		NumericStats::SetMax(*relation.columns[0].base_stats, Value::INTEGER(3));
+	}
 	auto result = provider.GetGroupStatistics(root);
 	REQUIRE(result.columns.size() == 1);
 	REQUIRE(result.relation.columns[0].base_stats);
@@ -1383,6 +1402,8 @@ TEST_CASE("CBO statistics invalidate on Memo changes and respect stable group sl
 	CHECK(NumericStats::Min(*mapped.GetColumn(0).statistics) == Value::INTEGER(9));
 	CHECK(NumericStats::Min(*mapped.GetColumn(1).statistics) == Value::INTEGER(7));
 	CHECK(NumericStats::Min(*initial.GetColumn(0).statistics) == Value::INTEGER(7));
+	auto relation = provider.CopyGroupRelation(other);
+	CHECK(relation.MatchesBindings(memo.GetOriginalOutputBindings(other)));
 	auto aliased = provider.GetGroupStatistics(other);
 	REQUIRE(aliased.relation.columns[0].binding == ColumnBinding(TableIndex(2), ProjectionIndex(0)));
 	REQUIRE(aliased.relation.columns[1].binding == ColumnBinding(TableIndex(2), ProjectionIndex(1)));

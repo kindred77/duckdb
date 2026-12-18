@@ -1454,7 +1454,7 @@ struct NativePhysicalCandidateProvider::State {
 	                                    optional_ptr<const CostContext> selected_input, idx_t child_index) {
 		const auto child = memo.GetChildGroups(expression)[child_index];
 		if (!selected_input) {
-			return statistics.GetGroupStatistics(child).relation;
+			return statistics.CopyGroupRelation(child);
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
 		auto mapping = Slots(child, selected.group, work);
