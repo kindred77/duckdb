@@ -2945,7 +2945,8 @@ TEST_CASE("CBO keeps feasible shared aggregate prefixes at Memo limits", "[cbo][
 TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consumers", "[cbo][cbo_shared_combination]") {
 	const bool prune = GENERATE(false, true);
 	const auto filtered = GENERATE(0, 1, 3);
-	CAPTURE(prune, filtered);
+	const bool nested = !filtered && GENERATE(false, true);
+	CAPTURE(prune, filtered, nested);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(4096) t(i); "
@@ -2955,13 +2956,14 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 	const string b = "SELECT k,count(*) FROM b GROUP BY k";
 	const string c = "SELECT k,count(*) FROM c GROUP BY k";
 	const string sep = " UNION ALL ";
-	const auto sql = b + sep + c + sep + a + sep + "SELECT 8::BIGINT,9::BIGINT" + sep + b +
-	                 (filtered ? " HAVING k<2" : "") + sep + a + (filtered == 3 ? " HAVING k<3" : "") + sep + c +
-	                 (filtered == 3 ? " HAVING k=1" : "");
+	const string middle = nested ? "SELECT * FROM (" + a + " INTERSECT ALL " + a + ") t" : "SELECT 8::BIGINT,9::BIGINT";
+	const auto sql = b + sep + c + sep + a + sep + middle + sep + b + (filtered ? " HAVING k<2" : "") + sep + a +
+	                 (filtered == 3 ? " HAVING k<3" : "") + sep + c + (filtered == 3 ? " HAVING k=1" : "");
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
 	idx_t work = 0;
+	double best_cost = 0;
 	for (idx_t slice : {10000, 1, 7}) {
 		CAPTURE(slice);
 		Parser parser(*con.context);
@@ -2989,9 +2991,17 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		}
 		REQUIRE(outcome == SchedulerResult::COMPLETED);
 		auto &records = rules.GetCandidateRecords();
-		REQUIRE(records.size() == (filtered == 1 ? 4 : 3));
+		REQUIRE(records.size() == (filtered == 1 || nested ? 4 : 3));
 		auto group = root;
 		set<TableIndex> ids;
+		if (nested) {
+			auto inner = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branches[3])).at(0);
+			auto alternatives = memo.GetLogicalGroupExpressions(inner);
+			REQUIRE(alternatives.size() == 2);
+			auto &cte = memo.GetOperatorSnapshot(alternatives[1]).GetOperator().Cast<LogicalMaterializedCTE>();
+			CHECK(ids.insert(cte.table_index).second);
+			CHECK(memo.GetChildGroups(alternatives[1])[0] == memo.GetChildGroups(alternatives[0])[0]);
+		}
 		vector<GroupId> previous = branches;
 		for (idx_t level = 0; level < 3; level++) {
 			auto members = memo.GetLogicalGroupExpressions(group);
@@ -3025,12 +3035,14 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		CHECK(memo.GetLogicalGroupExpressions(group).size() == 1);
 		if (work) {
 			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
-			continue;
+			if (!nested || slice != 1) {
+				continue;
+			}
 		}
 		work = budget.GetConsumedWork(SearchWork::GENERATE);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
-		SearchEngine engine(memo, statistics, budget, provider, prune);
+		SearchEngine engine(memo, statistics, budget, provider, slice == 1 ? !prune : prune);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		auto result = engine.Optimize(root, required);
@@ -3057,6 +3069,20 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		CHECK(independent);
 		REQUIRE(combined);
 		CHECK(result.best->cost.total <= combined->cost.total);
+		if (nested) {
+			if (slice == 1) {
+				CHECK(result.best->cost.total == Approx(best_cost));
+			}
+			best_cost = result.best->cost.total;
+			auto body = result.best;
+			for (idx_t i = 0; i < 3; i++) {
+				REQUIRE(body->input.operation == CostOperation::CTE);
+				body = body->children[1];
+			}
+			REQUIRE(body->children.size() == 7);
+			CHECK(body->children[3]->children.at(0)->input.operation == CostOperation::CTE);
+			combined = result.best;
+		}
 		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *combined, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
@@ -3064,8 +3090,14 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		owner.properties.always_require_rebind = false;
 	}
 	con.Commit();
-	std::multiset<pair<int64_t, int64_t>> expected {{8, 9}};
+	std::multiset<pair<int64_t, int64_t>> expected;
+	if (!nested) {
+		expected.emplace(8, 9);
+	}
 	for (int64_t key = 0; key < 4; key++) {
+		if (nested) {
+			expected.emplace(key, 1024);
+		}
 		for (idx_t copy = 0; copy < 2; copy++) {
 			if (filtered != 3 || !copy || key < 3) {
 				expected.emplace(key, 1024);
