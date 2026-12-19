@@ -744,8 +744,10 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload,
 	}
 	optional_ptr<Vector> hashes;
 	if (reduction && (reduction->star_only || reduction->distinct_keys) && groups.size() && groups.ColumnCount() <= 3) {
-		HashGroups(groups, state, state.hashes);
-		hashes = state.hashes;
+		if (!reduction->CanPackKeys(groups)) {
+			HashGroups(groups, state, state.hashes);
+			hashes = state.hashes;
+		}
 	}
 	if (reduction && reduction->code && !reduction->filtered &&
 	    ((reduction->distinct_keys && filter.empty()) ||
@@ -767,6 +769,9 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload,
 		                 [&](idx_t id) { return reinterpret_cast<data_ptr_t>(addresses[id].GetValue() + offset); });
 		reduction->code->filtered_rows += groups.size();
 		return created;
+	}
+	if (hashes) {
+		return AddChunk(groups, *hashes, payload, filter);
 	}
 	// check if we can use an optimized path that utilizes compressed vectors
 	auto result = TryAddCompressedGroups(groups, payload, filter);
