@@ -8,9 +8,10 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v6";
+	static constexpr const char *FORMAT = "bigint-reduction-v7";
 	static bool ValidRequest(Request op) {
-		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT;
+		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
+		       op == Request::TOP_KEYS;
 	}
 	// High and low word sums fit independently for a standard batch.
 	void PackedSum(LLVMValueRef fn, LLVMBasicBlockRef start, bool indexed, bool summary = false,
@@ -98,7 +99,70 @@ struct AggregateEmitter : IRModule {
 		auto fits = LLVMBuildICmp(b, LLVMIntEQ, total, LLVMBuildSExt(b, narrowed, huge, ""), "");
 		LLVMBuildRet(b, LLVMBuildSelect(b, fits, LLVMGetParam(fn, 2), Word(0), ""));
 	}
+	// Keep a sorted prefix of at most sixteen keys. The caller seeds unused slots with the worst key.
+	void TopKeys() {
+		auto key = LLVMInt64TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, word, ptr, word, word};
+		auto fn = LLVMAddFunction(ir, "top_keys", LLVMFunctionType(word, args, 6, false));
+		auto block = [&](const char *name) {
+			return LLVMAppendBasicBlockInContext(context, fn, name);
+		};
+		auto entry = block("entry"), loop = block("loop"), indexed = block("indexed"), read = block("read");
+		auto insert = block("insert"), shift = block("shift"), write = block("write"), next = block("next"),
+		     done = block("done");
+		auto values = LLVMGetParam(fn, 0), indices = LLVMGetParam(fn, 1), count = LLVMGetParam(fn, 2);
+		auto keys = LLVMGetParam(fn, 3), capacity = LLVMGetParam(fn, 4);
+		LLVMPositionBuilderAtEnd(b, entry);
+		auto zero = Word(0), last = LLVMBuildSub(b, capacity, Word(1), "");
+		auto flat = LLVMBuildIsNull(b, indices, "");
+		auto descending = LLVMBuildICmp(b, LLVMIntNE, LLVMGetParam(fn, 5), zero, "");
+		auto better = [&](LLVMValueRef x, LLVMValueRef y) {
+			auto lt = LLVMBuildICmp(b, LLVMIntSLT, x, y, "");
+			auto gt = LLVMBuildICmp(b, LLVMIntSGT, x, y, "");
+			return LLVMBuildSelect(b, descending, gt, lt, "");
+		};
+		LLVMBuildBr(b, loop);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto row = LLVMBuildPhi(b, word, "row");
+		LLVMAddIncoming(row, &zero, &entry, 1);
+		LLVMBuildCondBr(b, flat, read, indexed);
+		LLVMPositionBuilderAtEnd(b, indexed);
+		auto index = LLVMBuildLoad2(b, word, Index(word, indices, row), "");
+		LLVMBuildBr(b, read);
+		LLVMPositionBuilderAtEnd(b, read);
+		auto source = LLVMBuildPhi(b, word, "source");
+		LLVMAddIncoming(source, &row, &loop, 1);
+		LLVMAddIncoming(source, &index, &indexed, 1);
+		auto x = LLVMBuildLoad2(b, key, Index(key, values, source), "");
+		auto worst = LLVMBuildLoad2(b, key, Index(key, keys, last), "");
+		LLVMBuildCondBr(b, better(x, worst), insert, next);
+		LLVMPositionBuilderAtEnd(b, insert);
+		auto pos = LLVMBuildPhi(b, word, "pos");
+		LLVMAddIncoming(pos, &last, &read, 1);
+		auto prev = LLVMBuildSub(b, pos, Word(1), "");
+		auto first = LLVMBuildICmp(b, LLVMIntEQ, pos, zero, "");
+		auto y = LLVMBuildLoad2(b, key, Index(key, keys, LLVMBuildSelect(b, first, zero, prev, "")), "");
+		LLVMBuildCondBr(b, LLVMBuildOr(b, first, LLVMBuildNot(b, better(x, y), ""), ""), write, shift);
+		LLVMPositionBuilderAtEnd(b, shift);
+		LLVMBuildStore(b, y, Index(key, keys, pos));
+		LLVMAddIncoming(pos, &prev, &shift, 1);
+		LLVMBuildBr(b, insert);
+		LLVMPositionBuilderAtEnd(b, write);
+		LLVMBuildStore(b, x, Index(key, keys, pos));
+		LLVMBuildBr(b, next);
+		LLVMPositionBuilderAtEnd(b, next);
+		auto following = LLVMBuildAdd(b, row, Word(1), "");
+		LLVMAddIncoming(row, &following, &next, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, following, count, ""), loop, done);
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRet(b, count);
+	}
+
 	explicit AggregateEmitter(Request op) : IRModule("aggregate") {
+		if (op == Request::TOP_KEYS) {
+			TopKeys();
+			return;
+		}
 		auto wide = LLVMInt64TypeInContext(context);
 		auto huge = LLVMInt128TypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};

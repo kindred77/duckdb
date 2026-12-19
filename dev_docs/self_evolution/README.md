@@ -24,7 +24,7 @@
 
 ## 当前判断
 
-**新一轮 P0、P1、P2 开放。** [验收清单](implementation_plan.md#扩大业务收益和完整覆盖)从 e4119077f46 出发，目标为 50 条全成本正收益、623 条完整算子或扫描覆盖，已完成[同版盘点](suboperator_coverage.md#同版全量盘点与候选排序)，[新增 3 条扫描正例](suboperator_coverage.md#扫描同版复用和成本汇总)，[浮点分组键增加 2 条](suboperator_coverage.md#独立复用压缩分组键)，[跨查询补验新增 2 条](suboperator_coverage.md#同版扩展和四线程账单)，[整数和日期分组键增加 4 条](suboperator_coverage.md#整数和日期分组键迁移)，当前 38 条。以下为上轮基线。
+**新一轮 P0、P1、P2 开放。** [验收清单](implementation_plan.md#扩大业务收益和完整覆盖)从 e4119077f46 出发，目标为 50 条全成本正收益、623 条完整算子或扫描覆盖，已完成[同版盘点](suboperator_coverage.md#同版全量盘点与候选排序)，[新增 3 条扫描正例](suboperator_coverage.md#扫描同版复用和成本汇总)，[浮点分组键增加 2 条](suboperator_coverage.md#独立复用压缩分组键)，[跨查询补验新增 2 条](suboperator_coverage.md#同版扩展和四线程账单)，[整数和日期分组键增加 4 条](suboperator_coverage.md#整数和日期分组键迁移)，当前 38 条全成本正收益。[完整 Top-N](suboperator_coverage.md#单列排序键的完整-top-n)使完整覆盖增至 630/778（80.98%），含局部 649 条。以下为上轮基线。
 
 **按[原验收条件](implementation_plan.md#未达标事项与验收条件)，P0、P1 的代表查询及复用已通过，P2 按逐计划证据通过。** [宽整数乘积比较](suboperator_coverage.md#有符号宽整数乘积比较)在 Q645 投影与 Q646 连接中复用同一版本，两轮四次执行合计净省 1.163 / 1.207 秒。独立缩窄 Q526 仍亏损，保留原生。
 

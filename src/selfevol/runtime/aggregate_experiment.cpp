@@ -1,5 +1,7 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/execution/operator/order/physical_top_n.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
@@ -76,6 +78,35 @@ void AggregateExperiment::EnableMany(ClientContext &context, vector<shared_ptr<B
 		throw InvalidInputException("Missing or duplicate aggregate experiment");
 	}
 }
+bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
+	constexpr idx_t max_keys = BigIntAggregateKernel::MAX_TOP_KEYS;
+	if (!op.limit || op.limit > max_keys || op.offset > max_keys - op.limit || op.limit + op.offset < 2 ||
+	    op.orders.size() != 1 || op.types.size() != 1 || op.types.front() != LogicalType::BIGINT) {
+		return false;
+	}
+	const auto &order = op.orders.front();
+	const auto &expr = *order.expression;
+	return (order.type == OrderType::ASCENDING || order.type == OrderType::DESCENDING) &&
+	       expr.GetExpressionClass() == ExpressionClass::BOUND_REF &&
+	       expr.Cast<BoundReferenceExpression>().Index() == 0 && expr.GetReturnType() == LogicalType::BIGINT;
+}
+
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &context, const PhysicalTopN &op) {
+	if (!CanRank(op) || Settings::Get<DebugEnableCboSetting>(context)) {
+		return nullptr;
+	}
+	shared_ptr<BigIntAggregateKernel> code;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &AGGREGATE_TAG) {
+			auto &state = s.Cast<AggregateExperimentState>();
+			if (state.codes.size() == 1 && state.codes.front()->operation == BigIntReduction::TOP_KEYS) {
+				code = state.codes.front();
+			}
+		}
+	});
+	return code;
+}
+
 void AggregateExperiment::Disable(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    AGGREGATE_KEY, [](ClientContextState &s) { return s.GetStateTag() == &AGGREGATE_TAG; });

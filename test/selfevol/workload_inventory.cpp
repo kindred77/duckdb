@@ -104,7 +104,9 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		}
 	} else if (op.type == PhysicalOperatorType::TOP_N && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &top = op.Cast<PhysicalTopN>();
-		if (top.limit && (top.limit > 1 || top.offset > 0 || top.orders.size() > 1) && ReadsTable(op)) {
+		if (AggregateExperiment::CanRank(top) && ReadsTable(op)) {
+			reductions.push_back(BigIntReduction::TOP_KEYS);
+		} else if (top.limit && (top.limit > 1 || top.offset > 0 || top.orders.size() > 1) && ReadsTable(op)) {
 			auto expr = FilterExperiment::BoundaryPredicate(top.orders);
 			if (expr) {
 				filter = FilterBinding::LowerRow(*expr);
@@ -187,6 +189,9 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		REQUIRE(code->Graph().Matches(graph));
 	}
 	REQUIRE(pages->reserved.load() == 0);
+	if (reductions.size() == 1 && reductions.front() == BigIntReduction::TOP_KEYS) {
+		std::printf("RANK|%scompiled\n", prefix.c_str());
+	}
 	std::printf("COVER|%scompiled\n", prefix.c_str());
 #else
 	std::printf("COVER|%sbound\n", prefix.c_str());

@@ -10,6 +10,33 @@ using namespace llvm_backend;
 using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *,
                                     uint64_t *);
 
+class RankedKeys final : public BigIntAggregateKernel, private JitOwner {
+public:
+	explicit RankedKeys(shared_ptr<JitPageBudget> budget)
+	    : BigIntAggregateKernel(BigIntReduction::TOP_KEYS), JitOwner(std::move(budget)) {
+		CompileKernel<AggregateEmitter>(*this, operation);
+		entry = reinterpret_cast<RankEntry>(Lookup("top_keys"));
+	}
+	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
+		return std::nullopt;
+	}
+	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
+		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		if (!view || view->validity || keys.empty() || keys.size() > MAX_TOP_KEYS) {
+			return false;
+		}
+		auto n = NumericCast<uint32_t>(input.size());
+		if (entry(view->data, view->indices, n, keys.data(), NumericCast<uint32_t>(keys.size()), descending) != n) {
+			throw InternalException("Invalid ranked key result");
+		}
+		return true;
+	}
+
+private:
+	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t);
+	RankEntry entry;
+};
+
 class HostCountStar final : public BigIntAggregateKernel {
 public:
 	HostCountStar() : BigIntAggregateKernel(BigIntReduction::HOST_COUNT_STAR) {
@@ -171,6 +198,9 @@ shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operati
 		budget = make_shared_ptr<JitPageBudget>(1 << 20);
 	}
 #endif
+	if (operation == BigIntReduction::TOP_KEYS) {
+		return make_shared_ptr<RankedKeys>(std::move(budget));
+	}
 	if (operation == BigIntReduction::HOST_COUNT_STAR) {
 		return make_shared_ptr<HostCountStar>();
 	}

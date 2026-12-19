@@ -208,11 +208,15 @@ def opportunities(plans, directory, output, samples):
             times[q, path].append(float(ms))
     compiled = defaultdict(list)
     peers = defaultdict(set)
-    for line in Path(plans).read_text().splitlines():
+    lines = Path(plans).read_text().splitlines()
+    ranked_nodes = {line[5:] for line in lines if line.startswith("RANK|")}
+    for line in lines:
         if not line.startswith("COVER|") or not line.endswith("|compiled"):
             continue
         _, q, path, op, _ = line.split("|")
         key = q, path
+        if op == "TOP_N" and line[6:] in ranked_nodes:
+            op = "TOP_KEYS"
         # Masked CASE still uses the host for string materialization.
         if op == "PROJECTION" and any(
             shape.startswith("CASE_EXPR(") and re.search(r";ref\d+:VARCHAR;VALUE_CONSTANT:VARCHAR\):VARCHAR$", shape)
@@ -226,7 +230,7 @@ def opportunities(plans, directory, output, samples):
     for q, ops in counts.items():
         candidates = compiled[q]
         kinds = {sig[0] for _, sig in candidates}
-        if kinds & {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE"}:
+        if kinds & {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS"}:
             scope = "node"
         elif "TABLE_SCAN" in kinds:
             scope = "scan"
