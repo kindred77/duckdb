@@ -1,6 +1,8 @@
 #include "duckdb/execution/operator/order/physical_top_n.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include <chrono>
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -94,11 +96,80 @@ private:
 	int64_t last = 0;
 };
 
+double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, selfevol::BigIntAggregateKernel &code,
+                                                    idx_t &rows, double &native_ns, double &fixed_ns) {
+	using Clock = std::chrono::steady_clock;
+	double gain = 1;
+	vector<LogicalType> types {LogicalType::BIGINT};
+	DataChunk chunk;
+	chunk.Initialize(context, types);
+	for (bool descending : {false, true}) {
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(descending ? OrderType::DESCENDING : OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
+		vector<unique_ptr<Expression>> comparisons;
+		comparisons.push_back(BoundComparisonExpression::CreateOnColumns(
+		    context, ExpressionType::COMPARE_NOT_DISTINCT_FROM, LogicalType::BIGINT, 0, LogicalType::BIGINT, 1));
+		for (bool indexed : {false, true}) {
+			chunk.Reset();
+			auto n = STANDARD_VECTOR_SIZE;
+			{
+				auto writer = FlatVector::Writer<int64_t>(chunk.data[0], n);
+				for (idx_t i = 0; i < n; i++) {
+					writer.WriteValue(descending ? int64_t(i) : -int64_t(i));
+				}
+			}
+			if (indexed) {
+				SelectionVector sel(n);
+				for (idx_t j = 0; j < n; j++) {
+					sel.set_index(j, (j * 31) % n);
+				}
+				chunk.data[0].Slice(sel, n);
+			}
+			double times[2] = {};
+			for (bool fixed : {false, true, true, false}) {
+				TopNHeap heap(context, types, orders, comparisons, 5, 0);
+				RankedKeyState rank(heap);
+				auto begin = Clock::now();
+				if (fixed) {
+					if (!rank.Add(code, chunk.data[0])) {
+						throw InternalException("Rank calibration rejected supported input");
+					}
+					rank.Materialize(heap.heap_data);
+				} else {
+					heap.Sink(chunk);
+					heap.Finalize();
+				}
+				times[fixed] += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+				if ((fixed ? heap.heap_data.size() : heap.heap.size()) != 5) {
+					throw InternalException("Rank calibration cardinality mismatch");
+				}
+				auto values = heap.heap_data.data[0].Values<int64_t>();
+				for (idx_t j = 0; j < 5; j++) {
+					auto item = values[fixed ? j : heap.heap[j].index];
+					auto value = int64_t(n - j - 1);
+					if (!item.IsValid() || item.GetValue() != (descending ? value : -value)) {
+						throw InternalException("Rank calibration key mismatch");
+					}
+				}
+				if (fixed) {
+					rows += n;
+				}
+			}
+			native_ns += times[0];
+			fixed_ns += times[1];
+			gain = MinValue<double>(gain, times[0] > 0 ? 1 - times[1] / times[0] : 0);
+		}
+	}
+	return gain;
+}
+
 class TopNGlobalSinkState : public GlobalSinkState {
 public:
 	TopNGlobalSinkState(ClientContext &context, const PhysicalTopN &op)
 	    : heap(context, op.types, op.orders, op.not_distinct_from, op.limit, op.offset),
-	      boundary_value(op.orders[0], op.dynamic_filter), code(selfevol::AggregateExperiment::BindRank(context, op)) {
+	      boundary_value(op.orders[0], op.dynamic_filter),
+	      code(selfevol::AggregateExperiment::BindRank(context, op, observe)) {
 		if (code) {
 			ranked = make_uniq<RankedKeyState>(heap);
 		}
@@ -107,6 +178,7 @@ public:
 	mutex lock;
 	TopNHeap heap;
 	TopNBoundaryValue boundary_value;
+	selfevol::AggregateExperiment::Observer observe;
 	const shared_ptr<selfevol::BigIntAggregateKernel> code;
 	unique_ptr<RankedKeyState> ranked;
 };
@@ -155,8 +227,14 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 		}
 		gstate.code->fallback += chunk.size();
 	}
+	using Clock = std::chrono::steady_clock;
+	auto start = gstate.observe ? Clock::now() : Clock::time_point();
+	auto rows = chunk.size();
 	sink.heap.Sink(chunk, &gstate.boundary_value);
 	sink.heap.Reduce();
+	if (gstate.observe) {
+		gstate.observe(rows, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 

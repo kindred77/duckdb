@@ -64,7 +64,8 @@ enum class SuboperatorType : uint8_t {
 	DATE_DAY,
 	TEXT_BYTES,
 	INTEGER_SIGN,
-	REDUCE_DICTIONARY
+	REDUCE_DICTIONARY,
+	RANK_KEYS
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -110,6 +111,9 @@ public:
 	}
 	uint64_t Fingerprint() const {
 		return fingerprint;
+	}
+	bool IsRankedKeys() const {
+		return region.nodes.back().kind == SuboperatorType::RANK_KEYS;
 	}
 	bool IsDictionarySummary() const {
 		return region.nodes.back().kind == SuboperatorType::REDUCE_DICTIONARY;
@@ -186,6 +190,7 @@ public:
 		return Append({SuboperatorType::LOAD_CONSTANT, {}, slot, ExpressionType::INVALID, type});
 	}
 	//! Verify the typed graph without claiming equivalence to a bound SQL expression.
+	DUCKDB_API static Program RankedKeys();
 	DUCKDB_API static Program DictionarySummary(LogicalTypeId type = LogicalTypeId::BIGINT);
 	DUCKDB_API std::optional<Program> FinishFilter() &&;
 	//! Ordered result IUs, including duplicates. Each retains its SQL validity.

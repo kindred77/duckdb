@@ -59,6 +59,12 @@ public:
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
 	}
+	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->Rank(input, keys, descending);
+	}
 	std::optional<uint64_t> Present(array_ptr<const sel_t> indices) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined dictionary extrema");
@@ -418,7 +424,22 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		pages->last_worker_rss = 0;
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
-	if (hot->graph.IsDictionarySummary()) {
+	if (hot->graph.IsRankedKeys()) {
+		auto started = std::chrono::steady_clock::now();
+		candidate->summary = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
+		auto calibration = std::chrono::steady_clock::now();
+		report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
+		auto gain = AggregateExperiment::CalibrateRank(context, *candidate->summary, report.validation_rows,
+		                                               report.native_ns, report.fixed_ns);
+		report.calibration_ns =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration)
+		        .count();
+		report.savings_ns = report.forecast.Estimate(gain);
+		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+		KernelABI abi {28U, KernelLayout::BIGINT_RANKED_KEYS};
+		candidate->descriptor =
+		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
+	} else if (hot->graph.IsDictionarySummary()) {
 		auto text = hot->graph.Values().front().type == LogicalType::VARCHAR;
 		candidate->summary = EvaluateSummary(text, report, pages);
 		if (candidate->summary) {

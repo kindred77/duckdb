@@ -32,6 +32,7 @@ public:
 	vector<shared_ptr<BigIntAggregateKernel>> codes;
 	bool shared = false, text = false;
 	AggregateExperiment::Observer observe;
+	AggregateExperiment::Observer observe_rank;
 };
 } // namespace
 
@@ -78,6 +79,14 @@ void AggregateExperiment::EnableMany(ClientContext &context, vector<shared_ptr<B
 		throw InvalidInputException("Missing or duplicate aggregate experiment");
 	}
 }
+void AggregateExperiment::ObserveRank(ClientContext &context, Observer observe) {
+	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->observe_rank = std::move(observe);
+	if (!state->observe_rank || context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
+		throw InvalidInputException("Missing or duplicate Top-N observation");
+	}
+}
+
 bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
 	constexpr idx_t max_keys = BigIntAggregateKernel::MAX_TOP_KEYS;
 	if (!op.limit || op.limit > max_keys || op.offset > max_keys - op.limit || op.limit + op.offset < 2 ||
@@ -91,7 +100,8 @@ bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
 	       expr.Cast<BoundReferenceExpression>().Index() == 0 && expr.GetReturnType() == LogicalType::BIGINT;
 }
 
-shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &context, const PhysicalTopN &op) {
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &context, const PhysicalTopN &op,
+                                                                Observer &observe) {
 	if (!CanRank(op) || Settings::Get<DebugEnableCboSetting>(context)) {
 		return nullptr;
 	}
@@ -99,6 +109,7 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &c
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &AGGREGATE_TAG) {
 			auto &state = s.Cast<AggregateExperimentState>();
+			observe = state.observe_rank;
 			if (state.codes.size() == 1 && state.codes.front()->operation == BigIntReduction::TOP_KEYS) {
 				code = state.codes.front();
 			}

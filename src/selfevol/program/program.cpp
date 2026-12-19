@@ -109,6 +109,10 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			if (node.kind != sink || node.inputs.empty()) {
 				return false;
 			}
+			if (sink == SuboperatorType::RANK_KEYS &&
+			    (i != 1 || node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT || region.column_count != 1)) {
+				return false;
+			}
 			if (sink == SuboperatorType::REDUCE_DICTIONARY &&
 			    (i != 1 || node.inputs.size() != 1 ||
 			     (type(0) != LogicalTypeId::BIGINT && type(0) != LogicalTypeId::VARCHAR) || region.column_count != 1)) {
@@ -369,6 +373,13 @@ IUId ProgramBuilder::Append(Suboperator node) {
 	return {nodes.size() - 1};
 }
 
+Program ProgramBuilder::RankedKeys() {
+	ProgramBuilder builder;
+	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
+	builder.Append({SuboperatorType::RANK_KEYS, {column}});
+	return std::move(builder).FinishWithSink(SuboperatorType::RANK_KEYS).value();
+}
+
 Program ProgramBuilder::DictionarySummary(LogicalTypeId type) {
 	if (type != LogicalTypeId::VARCHAR && type != LogicalTypeId::BIGINT) {
 		throw InvalidInputException("Unsupported dictionary summary type");
@@ -397,7 +408,7 @@ std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 }
 
 bool Program::IsScalarRegion() const {
-	if (EmitsSelection() || IsDictionarySummary() || values.size() > MAX_TERMS ||
+	if (EmitsSelection() || IsRankedKeys() || IsDictionarySummary() || values.size() > MAX_TERMS ||
 	    region.nodes.back().inputs.size() > MAX_OUTPUTS) {
 		return false;
 	}

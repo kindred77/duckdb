@@ -448,7 +448,7 @@ TEST_CASE("Self evolution dictionary summary fallback", "[.][selfevol]") {
 	check("avg(a)", true);
 }
 
-static void MeasureSummary(bool text) {
+static void MeasureSummary(bool text, bool rank = false) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -463,12 +463,15 @@ static void MeasureSummary(bool text) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
+	auto graph = rank ? ProgramBuilder::RankedKeys()
+	                  : ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
 	REQUIRE_FALSE(graph.IsScalarRegion());
 	REQUIRE_FALSE(graph.EmitsSelection());
 	REQUIRE_FALSE(KernelABI::PublishedFilter(graph));
 	auto file = TestCreatePath(text ? "selfevol_train_extrema.parquet" : "selfevol_train_summary.parquet");
-	if (text) {
+	if (rank) {
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i+17 k FROM range(2000000) r(i)) TO '" + file + "' (FORMAT PARQUET)"));
+	} else if (text) {
 		REQUIRE_NO_FAIL(
 		    con.Query("COPY (SELECT 'category-'||NULLIF((i*31)%11,0)::VARCHAR AS v FROM range(32000000) r(i)) TO '" +
 		              file + "' (FORMAT PARQUET)"));
@@ -476,15 +479,27 @@ static void MeasureSummary(bool text) {
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT NULLIF((i*4099)%37,0)-18 AS v FROM range(32000000) r(i)) TO '" + file +
 		                          "' (FORMAT PARQUET)"));
 	}
-	auto train =
-	    (text ? "SELECT min(v) FROM read_parquet('" : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
-	    file + "')";
+	if (rank) {
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW rank_train AS SELECT * FROM read_parquet('" + file + "')"));
+	}
+	auto train = rank ? string("SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
+	                  : (text ? "SELECT min(v) FROM read_parquet('"
+	                          : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
+	                        file + "')";
 	if (text) {
 		train += " WHERE v > 'category-1'";
 	}
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	REQUIRE_NO_FAIL(con.Query(train));
 	idx_t version = 0;
+	auto enable = [&](shared_ptr<BigIntAggregateKernel> code) {
+		REQUIRE(code);
+		if (rank) {
+			AggregateExperiment::Enable(ctx, std::move(code));
+		} else {
+			AggregateExperiment::EnableShared(ctx, std::move(code));
+		}
+	};
 	auto pair = [&](const string &key, const string &sql, bool swap) {
 		bool observe = version == 0;
 		unique_ptr<QueryResult> results[2];
@@ -494,11 +509,14 @@ static void MeasureSummary(bool text) {
 			FilterWork work;
 			auto begin = Clock::now();
 			if (arm) {
-				if (observe) {
+				if (observe && rank) {
+					AggregateExperiment::ObserveRank(
+					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
+				} else if (observe) {
 					AggregateExperiment::ObserveShared(
 					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); }, text);
 				} else {
-					AggregateExperiment::EnableShared(ctx, catalog->AcquireSummary(version));
+					enable(catalog->AcquireSummary(version));
 				}
 			}
 			results[arm] = con.Query(sql);
@@ -506,6 +524,10 @@ static void MeasureSummary(bool text) {
 				AggregateExperiment::Disable(ctx);
 				if (observe) {
 					REQUIRE(work.eligible_rows > 0);
+					if (rank) {
+						std::printf("RANK_OBS,%llu,%llu\n", (unsigned long long)work.eligible_rows,
+						            (unsigned long long)work.eligible_ns);
+					}
 					catalog->Commit(graph, 0, work);
 				}
 			}
@@ -518,7 +540,7 @@ static void MeasureSummary(bool text) {
 		return times[0] - times[1];
 	};
 	int64_t delta = 0;
-	for (idx_t i = 0; i < 8; i++) {
+	for (idx_t i = 0; i < (rank ? 10 : 8); i++) {
 		delta += pair("train", train, i % 2);
 	}
 	MaintenanceLimits limits;
@@ -526,7 +548,7 @@ static void MeasureSummary(bool text) {
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, 8, limits);
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, rank ? 10 : 8, limits);
 	auto prep = micros(start);
 	std::printf("REDUCE_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)prep, report.native_ns,
@@ -534,19 +556,22 @@ static void MeasureSummary(bool text) {
 	            (unsigned long long)report.worker_peak_rss);
 	std::fflush(stdout);
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
-	REQUIRE(report.selected->graph.IsDictionarySummary());
+	REQUIRE(report.selected->graph.Matches(graph));
 	REQUIRE(report.validation_rows > 0);
 	version = report.version;
 	REQUIRE_FALSE(catalog->AcquireSummary(version + 1));
 	int64_t savings = 0, control = 0;
-	auto ids =
-	    text ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"} : vector<string> {"Q189", "Q419", "control"};
+	auto ids = rank   ? vector<string> {"Q37", "Q94", "Q182", "Q252", "Q88", "control"}
+	           : text ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"}
+	                  : vector<string> {"Q189", "Q419", "control"};
 	for (auto &id : ids) {
-		auto sql = id == "control" ? string("SELECT min(discount) FROM test.orders") : YihuDBQuery(root, id);
+		auto sql = id == "control" ? (rank ? string("SELECT sum(k) FROM rank_train")
+		                                   : string("SELECT min(discount) FROM test.orders"))
+		                           : YihuDBQuery(root, id);
 		auto expected = con.Query(sql);
 		auto lease = catalog->AcquireSummary(version);
 		REQUIRE(lease);
-		AggregateExperiment::EnableShared(ctx, lease);
+		enable(lease);
 		auto actual = con.Query(sql);
 		AggregateExperiment::Disable(ctx);
 		REQUIRE_FALSE(expected->HasError());
@@ -555,9 +580,14 @@ static void MeasureSummary(bool text) {
 		std::printf("REDUCE_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)lease->accepted.load(),
 		            (unsigned long long)lease->fallback.load());
 		std::fflush(stdout);
-		REQUIRE(lease->accepted.load() == (id == "control" ? 0 : text && id != "Q682" ? 96998792 : 100000000));
+		if (rank) {
+			REQUIRE((lease->accepted.load() > 0) == (id != "control"));
+		} else {
+			REQUIRE(lease->accepted.load() == (id == "control" ? 0 : text && id != "Q682" ? 96998792 : 100000000));
+		}
 		REQUIRE(lease->fallback.load() == 0);
-		for (bool swap : {false, true, true, false}) {
+		for (idx_t rep = 0; rep < (rank ? 2 : 4); rep++) {
+			bool swap = rep == 1 || rep == 2;
 			(id == "control" ? control : savings) += pair(id, sql, swap);
 		}
 	}
@@ -572,6 +602,9 @@ static void MeasureSummary(bool text) {
 	            (long long)control, (long long)retire, report.retention->ByteSeconds().value());
 }
 
+TEST_CASE("Self evolution YihuDB rank admission", "[.][selfevol]") {
+	MeasureSummary(false, true);
+}
 TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
 	MeasureSummary(false);
 }

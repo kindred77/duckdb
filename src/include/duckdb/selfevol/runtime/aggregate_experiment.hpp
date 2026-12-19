@@ -100,8 +100,12 @@ struct AggregateExperiment {
 	bool text_summary = false;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
+	DUCKDB_API static void ObserveRank(ClientContext &context, Observer observe);
+	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
+	                                       double &native_ns, double &fixed_ns);
 	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
-	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op);
+	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op,
+	                                                  Observer &observe);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,
 	                                                     const vector<unique_ptr<Expression>> &aggregates);
 	static bool CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index, DataChunk &payload);
