@@ -29,6 +29,7 @@ public:
 		return std::nullopt;
 	}
 	std::atomic<idx_t> accepted {0};
+	std::atomic<idx_t> filtered_rows {0};
 	std::atomic<idx_t> fallback {0};
 };
 shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operation,

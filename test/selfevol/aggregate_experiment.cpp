@@ -262,6 +262,10 @@ TEST_CASE("Self evolution host count with reductions", "[.][selfevol]") {
 	REQUIRE(sum->fallback > 0);
 	auto seen = sum->accepted + sum->fallback;
 	check("SELECT count(*),sum(a) FILTER(WHERE i>1) FROM amounts");
+	REQUIRE(sum->accepted + sum->fallback == seen + 100003);
+	REQUIRE(sum->filtered_rows == 100001);
+	seen = sum->accepted + sum->fallback;
+	check("SELECT count(*),sum(DISTINCT a) FILTER(WHERE i>1) FROM amounts");
 	REQUIRE(sum->accepted + sum->fallback == seen);
 }
 
@@ -603,6 +607,55 @@ TEST_CASE("Self evolution YihuDB expanded updates", "[.][selfevol]") {
 	}
 }
 
+TEST_CASE("Self evolution YihuDB conditional updates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("Q508");
+	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
+	for (string id : {"Q508", "Q784"}) {
+		auto sql = YihuDBQuery(root, id);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto before = sum->accepted.load();
+		auto selected = sum->filtered_rows.load();
+		auto enable = [&] {
+			vector<shared_ptr<BigIntAggregateKernel>> codes {count, count, sum};
+			if (id == "Q784") {
+				codes = {count, sum, count};
+			}
+			AggregateExperiment::EnableMany(*con.context, std::move(codes));
+		};
+		enable();
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		std::printf("CONDITIONAL,%s,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)(sum->accepted - before),
+		            (unsigned long long)(sum->filtered_rows - selected), (unsigned long long)sum->fallback.load());
+		std::fflush(stdout);
+		REQUIRE(sum->accepted > before);
+		REQUIRE(sum->fallback == 0);
+		REQUIRE((sum->filtered_rows > selected) == (id == "Q508"));
+		if (sum->filtered_rows > selected) {
+			YihuDBFixedWindow(id).Measure(con, sql, enable, [&] { AggregateExperiment::Disable(*con.context); });
+		}
+	}
+}
+
 TEST_CASE("Self evolution typed filtered reductions", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -628,6 +681,7 @@ TEST_CASE("Self evolution typed filtered reductions", "[.][selfevol]") {
 	};
 	check("SELECT sum(x),count(x),min(y),max(x) FROM red");
 	check("SELECT sum(y) FILTER(WHERE keep),count(y) FILTER(WHERE keep),min(x),max(y) FROM red");
+	check("SELECT sum(x) FILTER(WHERE y>2 AND keep),count(x) FILTER(WHERE y>2 AND keep),min(y),max(x) FROM red");
 	REQUIRE_NO_FAIL(con.Query("UPDATE red SET keep=false"));
 	check("SELECT sum(x) FILTER(WHERE keep),count(x) FILTER(WHERE keep),min(y),max(x) FROM red");
 }

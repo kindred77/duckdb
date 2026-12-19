@@ -445,9 +445,10 @@ private:
 	mutable optional_ptr<std::atomic<idx_t>> scanned;
 };
 
-void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx_t> &fallbacks) {
-	FilterExperiment::Enable(ctx, [&code, &fallbacks]() {
-		return [&code, &fallbacks](const Expression &expr) -> unique_ptr<FilterKernel> {
+void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx_t> &fallbacks,
+                 optional_ptr<std::atomic<idx_t>> scanned = nullptr) {
+	FilterExperiment::Enable(ctx, [&code, &fallbacks, scanned]() {
+		return [&code, &fallbacks, scanned](const Expression &expr) -> unique_ptr<FilterKernel> {
 			auto binding = FilterBinding::Lower(expr);
 			if (!binding) {
 				return nullptr;
@@ -456,7 +457,7 @@ void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx
 			if (!rebound) {
 				return nullptr;
 			}
-			return make_uniq<FixedFilterProbe>(std::move(rebound), fallbacks);
+			return make_uniq<FixedFilterProbe>(std::move(rebound), fallbacks, scanned);
 		};
 	});
 }
@@ -1431,6 +1432,52 @@ TEST_CASE("Self evolution scan selection", "[.][selfevol]") {
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(scanned > 0);
+	}
+}
+
+TEST_CASE("Self evolution aggregate selection", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+	                                              make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+	                                              make_uniq<BoundConstantExpression>(Value::BIGINT(-1)));
+	auto shape = FilterBinding::Lower(*expr);
+	REQUIRE(shape);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("Q784");
+	CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
+	auto check = [&](const string &sql, idx_t rows) {
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		std::atomic<idx_t> scanned {0}, fallback {0};
+		EnableProbe(*con.context, code, fallback, &scanned);
+		auto actual = con.Query(sql);
+		FilterExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("AGG_SELECT,%llu,%llu\n", (unsigned long long)scanned.load(), (unsigned long long)fallback.load());
+		REQUIRE(scanned == rows);
+		REQUIRE(fallback == 0);
+	};
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT NULLIF(i%7,0) x FROM range(8195) r(i)"));
+	check("SELECT count(*), count(*) FILTER(x>3), sum(x) FILTER(x>3) FROM t", 8195);
+	if (auto root = std::getenv("YIHUDB_COVERAGE_ROOT")) {
+		SetupYihuDB(con, root);
+		auto sql = YihuDBQuery(root, "Q784");
+		check(sql, 100000000);
+		std::atomic<idx_t> fallback {0};
+		YihuDBFixedWindow("Q784").Measure(
+		    con, sql, [&] { EnableProbe(*con.context, code, fallback); },
+		    [&] { FilterExperiment::Disable(*con.context); });
+		REQUIRE(fallback == 0);
 	}
 }
 

@@ -47,10 +47,17 @@ vector<AggregateObject> AggregateObject::CreateAggregateObjects(const vector<Bou
 AggregateFilterData::AggregateFilterData(ClientContext &context, const Expression &filter_expr,
                                          DataChunk &filtered_payload)
     : filter_executor(context, &filter_expr), filtered_payload(filtered_payload), true_sel(STANDARD_VECTOR_SIZE) {
+	if (filter_expr.IsConsistent() && !filter_expr.IsVolatile() && !filter_expr.CanThrow()) {
+		filter_kernel = selfevol::FilterExperiment::Bind(context, filter_expr);
+	}
 }
 
 idx_t AggregateFilterData::Select(DataChunk &chunk) {
-	selected_count = filter_executor.SelectExpression(chunk, true_sel);
+	auto compiled = filter_kernel ? filter_kernel->TrySelect(chunk, true_sel) : std::nullopt;
+	selected_count = compiled ? *compiled : filter_executor.SelectExpression(chunk, true_sel);
+	if (selected_count > chunk.size()) {
+		throw InternalException("Invalid aggregate filter cardinality");
+	}
 	all_selected = selected_count == chunk.size();
 	return selected_count;
 }

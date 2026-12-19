@@ -407,6 +407,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 		}
 		for (auto &part : sink.experiment->parts) {
 			part->code->accepted += chunk.size();
+			if (part->filtered && part->operation != selfevol::BigIntReduction::HOST_COUNT_STAR) {
+				part->code->filtered_rows += part->selected;
+			}
 			if (sink.experiment->shared_column.IsValid()) {
 				break;
 			}

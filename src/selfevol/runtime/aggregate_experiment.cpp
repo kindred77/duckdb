@@ -248,8 +248,9 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	auto &fn = agg.Function();
 	auto &name = fn.GetName();
 	if (agg.IsDistinct() || agg.GetOrderBys() || agg.BindInfo() ||
-	    (agg.GetFilter() && (agg.GetFilter()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
-	                         agg.GetFilter()->GetReturnType() != LogicalType::BOOLEAN))) {
+	    (agg.GetFilter() &&
+	     (agg.GetFilter()->GetReturnType() != LogicalType::BOOLEAN || agg.GetFilter()->IsVolatile() ||
+	      !agg.GetFilter()->IsConsistent() || agg.GetFilter()->CanThrow()))) {
 		return std::nullopt;
 	}
 	auto matches = [&](const BaseAggregateFunction &expected) {
