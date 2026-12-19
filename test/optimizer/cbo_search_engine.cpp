@@ -6361,6 +6361,70 @@ TEST_CASE("CBO suspended root preparation requires the same request and Memo rev
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes optional child seed pricing without publishing after the deadline",
+          "[cbo][cbo_stage_sequence][cbo_seed_price]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	auto root = memo.InsertLogicalPlan(std::move(projection));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(source)[0];
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto parent = FrameworkLeaf(source, 2, 1);
+	parent.children = {child};
+	parent.cost.operation = CostOperation::PROJECTION;
+	parent.cost.inputs = {CostRelation()};
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 7);
+	const idx_t timeout_ms = 250;
+	idx_t calls = 0;
+	OptimizationContextId owner;
+	CostContextId seed;
+	leaf.finalize = [&](const CostContext &context, SearchBudget &, bool initial) {
+		if (initial) {
+			calls++;
+			owner = context.context;
+			seed = context.id;
+			std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 10));
+		}
+		FinalizedCandidate result;
+		result.implementation = context.implementation;
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.extra_cpu_work = 7;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {parent, leaf};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	const SearchStageId stage(11);
+	auto result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, nullopt, nullopt, timeout_ms}});
+	REQUIRE(result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN);
+	REQUIRE(calls == 1);
+	auto &context = engine.GetOptimizationContext(owner);
+	CHECK(context.cost_contexts.empty());
+	CHECK_FALSE(context.seed_plan);
+	CHECK_FALSE(context.best);
+	CHECK(context.frontier.empty());
+	auto resumed = engine.Optimize(root, FrameworkRequest(), {}, stage);
+	REQUIRE(resumed.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(resumed.best);
+	REQUIRE(resumed.best->children.size() == 1);
+	CHECK(resumed.best->children[0]->cost.total == 7);
+	REQUIRE(context.seed_plan);
+	CHECK(context.seed_plan->id == seed);
+	CHECK(calls == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO stops before publishing a cost when the stage expires after finalization",
           "[cbo][cbo_stage_sequence][cbo_cost_poll]") {
 	class Provider : public FrameworkProvider {

@@ -1044,8 +1044,11 @@ struct SearchEngine::State {
 		return false;
 	}
 
+	enum class PricingMode : uint8_t { CANDIDATE, MANDATORY_SEED, OPTIONAL_SEED };
+
 	void PriceCost(OptimizationContext &context, shared_ptr<CostContext> plan, FrontierCursor &cursor,
-	               bool initial = false) {
+	               PricingMode mode = PricingMode::CANDIDATE) {
+		const bool initial = mode != PricingMode::CANDIDATE;
 		if (plan->state == CostContextState::COSTED) {
 			UpdateFrontier(context, std::move(plan), cursor, initial);
 			return;
@@ -1061,6 +1064,10 @@ struct SearchEngine::State {
 		children.reserve(plan->children.size());
 		while (children.size() < plan->children.size()) {
 			if (initial) {
+				if (mode == PricingMode::OPTIONAL_SEED && budget.DeadlineReached()) {
+					suspend();
+					return;
+				}
 				budget.RecordMandatoryWork();
 			} else if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 				suspend();
@@ -1097,7 +1104,8 @@ struct SearchEngine::State {
 				// A timeout in the full estimate must not replay the completed frontier scan.
 				pricing.can_prune = false;
 			}
-			cost = (initial ? seed_costs : costs).Estimate(input, context.key.environment.resources, children);
+			auto &model = mode == PricingMode::MANDATORY_SEED ? seed_costs : costs;
+			cost = model.Estimate(input, context.key.environment.resources, children);
 		} catch (const CostDeadline &) {
 			suspend();
 			return;
@@ -1182,15 +1190,6 @@ struct SearchEngine::State {
 		context.frontier = std::move(retained);
 	}
 
-	void Submit(OptimizationContext &context, OptimizationContextId id, const SearchCandidate &candidate,
-	            const vector<shared_ptr<const CostContext>> &children, bool initial = false) {
-		auto plan = PrepareCost(context, id, candidate, children, initial);
-		if (plan && plan->properties.Satisfies(context.key.required, context.key.environment.topology)) {
-			FrontierCursor cursor;
-			PriceCost(context, std::move(plan), cursor, initial);
-		}
-	}
-
 	struct SeedFrame {
 		SeedFrame(OptimizationContextId id, vector<SearchCandidate> candidates)
 		    : id(id), candidates(std::move(candidates)) {
@@ -1216,6 +1215,9 @@ struct SearchEngine::State {
 	struct SeedProgress {
 		vector<SeedFrame> frames;
 		unordered_set<idx_t> active;
+		// Only the top frame can be suspended between finalization and publication.
+		shared_ptr<CostContext> pending;
+		FrontierCursor frontier;
 	};
 
 	void StartSeed(OptimizationContextId id, SeedProgress &progress) {
@@ -1283,7 +1285,7 @@ struct SearchEngine::State {
 				continue;
 			}
 			auto &candidate = frame.candidates[frame.next];
-			if (frame.order.empty()) {
+			if (!progress.pending && frame.order.empty()) {
 				budget.RecordMandatoryWork();
 				if (!candidate.executable) {
 					frame.Advance();
@@ -1338,7 +1340,22 @@ struct SearchEngine::State {
 				frame.position++;
 				continue;
 			}
-			Submit(context, frame.id, candidate, frame.children, true);
+			if (!progress.pending) {
+				progress.pending = PrepareCost(context, frame.id, candidate, frame.children, true);
+			}
+			auto &plan = progress.pending;
+			if (plan && plan->properties.Satisfies(context.key.required, context.key.environment.topology)) {
+				if (!mandatory && budget.DeadlineReached()) {
+					return false;
+				}
+				const auto mode = mandatory ? PricingMode::MANDATORY_SEED : PricingMode::OPTIONAL_SEED;
+				PriceCost(context, plan, progress.frontier, mode);
+				if (plan->state != CostContextState::COSTED) {
+					return false;
+				}
+				progress.frontier = {};
+			}
+			plan.reset();
 			if (candidate.complete_for_template && !context.prepared_seed) {
 				context.prepared_seed = make_uniq<SearchCandidate>(std::move(candidate));
 			}
