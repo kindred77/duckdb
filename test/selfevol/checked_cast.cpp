@@ -1198,7 +1198,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE dimension AS SELECT i::INTEGER id, (i%97)::INTEGER v FROM range(3000000) t(i)"));
 		REQUIRE_NO_FAIL(
-		    con.Query("CREATE TABLE fact AS SELECT (hash(i)%3200000)::INTEGER id FROM range(12000000) t(i)"));
+		    con.Query("CREATE TABLE fact AS SELECT (hash(i)%3200000)::INTEGER id FROM range(18000000) t(i)"));
 	}
 	const string train =
 	    direct ? "SELECT sum(v) FROM fact JOIN dimension USING(id)" : "SELECT a,b FROM training ORDER BY a,b LIMIT 256";
@@ -1414,7 +1414,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		REQUIRE((direct ? rows.load() > 0 : rows.load() == 99997952));
 		std::printf("BOUNDARY_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)binds.load(),
 		            (unsigned long long)rows.load());
-		for (bool swap : {false, true}) {
+		const idx_t repeats = direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8 : 2;
+		for (idx_t j = 0; j < repeats; j++) {
+			const bool swap = j % 4 == 1 || j % 4 == 2;
 			auto before = catalog->ExecutedRows(report);
 			savings += pair(id, sql, false, swap);
 			REQUIRE(catalog->ExecutedRows(report) > before);
@@ -1422,8 +1424,10 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	}
 	const string control_sql = "SELECT sum(a) FROM training";
 	REQUIRE_NO_FAIL(con.Query(control_sql));
-	auto control = pair("control", control_sql, false, false);
-	control += pair("control", control_sql, false, true);
+	int64_t control = 0;
+	for (idx_t j = 0; j < (direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8U : 2U); j++) {
+		control += pair("control", control_sql, false, j % 4 == 1 || j % 4 == 2);
+	}
 	REQUIRE(catalog->LiveSlots() == 1);
 	start = Clock::now();
 	catalog->Retire(false);
@@ -1756,7 +1760,7 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 		}
 		for (auto threads : {"1", "4"}) {
 			REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
-			for (auto join : {" JOIN ", " LEFT JOIN "}) {
+			for (auto join : {" JOIN ", " LEFT JOIN ", " RIGHT JOIN ", " FULL OUTER JOIN "}) {
 				auto sql = "SELECT a.id,a.k,b.v FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
 				CheckCompiledPredicate(con, sql, true, "", "", false, true);
 			}

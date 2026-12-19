@@ -192,7 +192,9 @@ void JoinHashTable::FinishInitWithLayout(shared_ptr<TupleDataLayout> published_l
 		                      : PerfectHashJoinTable::Type::ROWS;
 		perfect_hash_candidate = PerfectHashJoinTable::Create(equality_types[0].InternalType(), type,
 		                                                      null_values_are_equal[0], track_matches);
-		if (perfect_hash_candidate && (join_type == JoinType::INNER || join_type == JoinType::LEFT) &&
+		if (perfect_hash_candidate &&
+		    (join_type == JoinType::INNER || join_type == JoinType::LEFT || join_type == JoinType::RIGHT ||
+		     join_type == JoinType::OUTER) &&
 		    equality_types[0] == LogicalType::INTEGER && !null_values_are_equal[0] && !residual_predicate &&
 		    conditions.size() == 1) {
 			auto binder = selfevol::FilterExperiment::BoundaryBinder(context, true);
@@ -2086,8 +2088,10 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
       found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
       is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
       last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
-	bool direct = (ht.join_type == JoinType::INNER || ht.join_type == JoinType::LEFT) && !ht.residual_predicate &&
-	              ht.conditions.size() == 1 && ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	bool direct = (ht.join_type == JoinType::INNER || ht.join_type == JoinType::LEFT ||
+	               ht.join_type == JoinType::RIGHT || ht.join_type == JoinType::OUTER) &&
+	              !ht.residual_predicate && ht.conditions.size() == 1 &&
+	              ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	              ht.condition_types[0] == LogicalType::INTEGER;
 	bool single_key = ht.join_type == JoinType::INNER && !ht.residual_predicate && ht.conditions.size() == 1 &&
 	                  ht.equality_predicate_columns.size() == 1 &&

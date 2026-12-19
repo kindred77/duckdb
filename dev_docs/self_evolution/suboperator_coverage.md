@@ -975,3 +975,13 @@ hifilt0 在 Q781–783 后进入小范围 Q739 未通过测试，未完成整组
 build/hj4pair.log，Q506 原有 DOUBLE 使整批拒绝。现按内置函数定义与回调核验后保持浮点列原生更新，任意相邻 BIGINT SUM 共用相同过滤选区，差分 5000001 行命中、零回退。Q681 自适应配对仅 131072 行，两个状态合计回退 199737856 行。无独立收益结论。hjstar.freeze 的 hjcnt 双轮独担成本后 Q539（1 亿行）净损失 939678 / 905179 微秒，Q672（50 万行）损失 26640 / 39197 微秒，均保留原生。
 
 hjrank.freeze，hjid、hjcol、hjsparse，单列复用双通道打包，按 OFFSET 只排序输出区间。Q39、Q49–53、Q55、Q57、Q351、Q361、Q372 各有 3000 万至 1 亿行命中，独担成本最小净省 127571 微秒，对照最大绝对值 2325 微秒，RSS 峰值 1795292 KiB。累计 166 个正收益编号。hjdates0 中 Q235 已命中 17305498 行但回退 15804 行，验收失败。
+
+## 外连接与共享回本复核
+
+沿用 DirectReplay 与原生匹配标记，扩到 RIGHT、FULL；日期排序以保留值表示 NULL，真实日期冲突回放。分组计数复用原生字典槽。Linux Release，hktest.unit 七项和 hkttest.unit 三项通过。单线程、4 GB，hkmain、hkrmore、hkouter、hkord、hkgrps、hktaxwin 的 freeze 核对源码、输入和二进制。RSS 峰值 4125528 KiB。独立训练 1800 万行事实表，每轮四对。常规连接留出两对，税额过滤组预设 YIHUDB_SELECTIVE_JOIN=1，留出和无关对照各八对，另起进程反序。差分对比完整输出，每对检查目录执行量增长。hjleft0、hkdays0 未通过，不补记收益。Q235 仍回退 15804 行，日期 NULL 支持未消除该回退。
+
+hkfilt、hkright、hkrid、hkrsum、hkrtype、hkrcond、hkrnull、hkemail、hkpayload、hkpred、hkdict、hktax 共 39 条，36 条通过。Q413 独担净额 +588853 / −283828 微秒，Q539、Q672 经字典复用仍亏损。hktax 在 Q86、Q71、Q83 两轮合计各净省 5.199 / 5.053 秒。Q71 仅记录 4074 行编译探测，独担净省 132281 / 251744 微秒，只归因于整条查询的实验路径，不外推为每行收益。
+
+[共享账单](benefit_shared.csv)按进程扣一次观测、维护和退役，保留拒绝样本，86 组中 74 组两轮净额均超过对照绝对值。等比例复用回本次数按费用加噪声除以平均毛收益后向下取整加一，毛收益非正留空。运行 python3 test/selfevol/summarize_inventory.py --benefits dev_docs/self_evolution/{benefit_admission,benefit_totals,opportunities,benefit_shared}.csv 可复算。重复记录、缺反序、错误净额、错账、缺命中等六个篡改样本均拒绝。
+
+[逐条独担账单](benefit_totals.csv)按编号取最后通过版本，224 条双轮命中，198 条通过，原生合计 2337.440 秒，净省 843.053 秒（36.0674%，仅通过样本，不能外推全库）。另计早期 Q324、Q554、Q611、Q639，不混进加权时间。累计由 166 增至 202/778。小写合并空白后 Q204 与 Q393 同文，共 201 条不同文本。

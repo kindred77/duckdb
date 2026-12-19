@@ -361,7 +361,7 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
-def benefits(ledger, output, workloads=None):
+def benefits(ledger, output, workloads=None, shared_output=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -381,6 +381,7 @@ def benefits(ledger, output, workloads=None):
     if not windows:
         raise ValueError("Empty ledger")
     entries = defaultdict(list)
+    cohorts = []
     for (name, label), window in windows.items():
         if window.keys() != windows.get((name, "b" if label == "a" else "a"), {}).keys():
             raise ValueError(("Unpaired queries", name))
@@ -403,6 +404,25 @@ def benefits(ledger, output, workloads=None):
             entries[name, query].append((row, runs))
         if gross - sum(shared[0]) != shared[2]:
             raise ValueError(("Incorrect shared net", name, label))
+        pairs = sum(r["pairs"] for r in window.values())
+        cost = sum(shared[0])
+        noise = abs(shared[1])
+        # Keep rejected workloads in the original mix. One training bill per process.
+        cohorts.append(
+            [
+                name,
+                label,
+                " ".join(window),
+                len(window),
+                pairs,
+                gross,
+                cost,
+                shared[2],
+                noise,
+                int(shared[2] > noise),
+                (cost + noise) * pairs // gross + 1 if gross > 0 else "",
+            ]
+        )
     results = []
     for (name, query), samples in entries.items():
         accepted = all(r["standalone_net_us"] > abs(r["control_delta_us"]) for r, _ in samples)
@@ -429,6 +449,12 @@ def benefits(ledger, output, workloads=None):
             ]
         )
     write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
+    if shared_output:
+        write(
+            shared_output,
+            "family window queries distinct_ids executions gross_us charges_us net_us noise_us positive break_even_runs",
+            cohorts,
+        )
     # Prefer the last recorded passing version per query, not the largest observed speedup.
     unique = {}
     for row in results:
@@ -454,9 +480,14 @@ def benefits(ledger, output, workloads=None):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--benefits"]:
-        if len(sys.argv) not in (4, 5):
-            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV [OPPORTUNITIES]")
-        benefits(sys.argv[2], Path(sys.argv[3]), sys.argv[4] if len(sys.argv) == 5 else None)
+        if len(sys.argv) not in (4, 5, 6):
+            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV [OPPORTUNITIES [SHARED_CSV]]")
+        benefits(
+            sys.argv[2],
+            Path(sys.argv[3]),
+            sys.argv[4] if len(sys.argv) >= 5 else None,
+            Path(sys.argv[5]) if len(sys.argv) == 6 else None,
+        )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:
         if len(sys.argv) < 5:

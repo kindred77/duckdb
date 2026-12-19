@@ -131,11 +131,11 @@ public:
 		auto writer = FlatVector::Writer<int32_t>(*expanded, input.size());
 		if (input.GetType() == LogicalType::DATE) {
 			for (auto v : input.Values<date_t>()) {
-				if (!v.IsValid()) {
+				if (v.IsValid() && v.GetValue().days == null_key[col]) {
 					writer.Truncate();
 					return false;
 				}
-				writer.WriteValue(v.GetValue().days);
+				writer.WriteValue(v.IsValid() ? v.GetValue().days : null_key[col]);
 			}
 		} else {
 			for (auto v : input.Values<int8_t>()) {
@@ -223,7 +223,7 @@ public:
 			auto bits = uint32_t((Keys()[pos + j] ^ mask) >> shift);
 			int32_t value;
 			memcpy(&value, &bits, sizeof(value));
-			if (sizeof(T) == 1 && value == null_key[index]) {
+			if ((sizeof(T) == 1 || std::is_same<T, date_t>::value) && value == null_key[index]) {
 				writer.WriteNull();
 			} else {
 				writer.WriteValue(static_cast<T>(value));

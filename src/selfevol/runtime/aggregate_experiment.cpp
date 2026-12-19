@@ -806,12 +806,26 @@ bool ClusteredReduction::Scatter(RowOperationsState &state, vector<AggregateObje
                                  idx_t capacity, const sel_t *dictionary, const uint64_t *slots,
                                  const std::function<data_ptr_t(idx_t)> &address,
                                  optional_ptr<AggregateFilterData> filter) {
-	if (!capacity || capacity > (1 << 18) || filtered != bool(filter) || payload.ColumnCount() != (filtered ? 2 : 1) ||
+	if (!capacity || capacity > (1 << 18) || filtered != bool(filter) ||
+	    payload.ColumnCount() != (star_only  ? 0
+	                              : filtered ? 2
+	                                         : 1) ||
 	    (!payload.size() || (payload.size() < 64 && !dictionary))) {
 		return false;
 	}
 	if (scratch.slots.size() != capacity) {
 		scratch.slots.resize(capacity);
+	}
+	if (star_only) {
+		if (!dictionary || payload.size() > STANDARD_VECTOR_SIZE) {
+			return false;
+		}
+		Vector rows(LogicalType::BIGINT, 0);
+		rows.Slice(partial.data[0], 0, payload.size());
+		if (!code->Group(rows, dictionary, slots, scratch)) {
+			return false;
+		}
+		return Flush(state, aggregates, payload, address);
 	}
 	auto &input = payload.data[0];
 	if (filter && !filter->all_selected) {

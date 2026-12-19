@@ -72,6 +72,12 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 		REQUIRE((code->accepted.load() > 0) == match);
 	};
 	check("SELECT a,b FROM ord ORDER BY a DESC,b LIMIT 9 OFFSET 210000", true);
+	check("SELECT DATE '1990-01-01'+NULLIF(a,42)::INTEGER d,b FROM ord ORDER BY d DESC NULLS FIRST,b LIMIT 17 OFFSET "
+	      "270000",
+	      true);
+	check("SELECT CASE WHEN a=42 THEN DATE 'infinity' ELSE DATE '1990-01-01'+a::INTEGER END d,b FROM ord ORDER BY d "
+	      "ASC NULLS LAST,b LIMIT 17 OFFSET 270000",
+	      false);
 	check("SELECT b FROM ord ORDER BY b DESC LIMIT 41 OFFSET 220000", true);
 	check("SELECT a FROM ord ORDER BY a LIMIT 20 OFFSET 200000", true);
 	check("SELECT DATE '1990-01-01'+a::INTEGER d,b FROM ord ORDER BY d DESC,b LIMIT 17 OFFSET 270000", true);

@@ -618,8 +618,10 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 		}
 		dict_addresses[dict_idx] = addr;
 	}
-	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
-	    filter[1] == 1 && payload.size() == row_count && offsets.data() && offsets.Capacity() >= row_count &&
+	if (reduction && reduction->code && !reduction->filtered &&
+	    ((reduction->star_only && filter.size() == 1 && filter[0] == 0) ||
+	     (!reduction->star_only && filter.size() == 2 && filter[0] == 0 && filter[1] == 1)) &&
+	    payload.size() == row_count && offsets.data() && offsets.Capacity() >= row_count &&
 	    reduction->Scatter(state.row_state, aggregates, payload, dict_size, offsets.data(), nullptr,
 	                       [&](idx_t id) { return reinterpret_cast<data_ptr_t>(dict_addresses[id]); })) {
 		return new_group_count;
@@ -718,7 +720,13 @@ optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups
 
 idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter) {
 	adaptivity.AddInput(groups.size());
-
+	if (reduction && reduction->star_only && groups.ColumnCount() == 1 &&
+	    groups.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		auto result = TryAddCompressedGroups(groups, payload, filter);
+		if (result.IsValid()) {
+			return result.GetIndex();
+		}
+	}
 	if (reduction && reduction->code && !reduction->filtered &&
 	    ((reduction->star_only && filter.size() == 1 && filter[0] == 0) ||
 	     (!reduction->star_only && filter.size() == 2 && filter[0] == 0 && filter[1] == 1)) &&
