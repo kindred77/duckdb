@@ -842,10 +842,11 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				    !OperatorParametersEqual(op, nested.snapshot->GetOperator())) {
 					throw InvalidInputException("Shared aggregate changed a nested set operation path");
 				}
-				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+				    op.type == LogicalOperatorType::LOGICAL_FILTER) {
 					if (snapshot.GetChildOutputBindings() != nested.snapshot->GetChildOutputBindings() ||
 					    snapshot.GetOutputBindings() != nested.snapshot->GetOutputBindings()) {
-						throw InvalidInputException("Shared aggregate changed a set projection binding");
+						throw InvalidInputException("Shared aggregate changed a set path binding");
 					}
 				} else {
 					const auto &set = op.Cast<LogicalSetOperation>();
@@ -1352,8 +1353,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	const auto type = expression->snapshot->GetOperator().type;
 	group->original_set_operation_path =
 	    MemoPattern::MatchesSetOperation(type, expression->children.size()) ||
-	    (type == LogicalOperatorType::LOGICAL_PROJECTION && expression->children.size() == 1 &&
-	     IsOriginalSetOperationPath(expression->children[0]));
+	    ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+	     expression->children.size() == 1 && IsOriginalSetOperationPath(expression->children[0]));
 	group->expressions.push_back(group->representative);
 	group->original_bindings = expression->snapshot->GetOutputBindings();
 	group->types = expression->snapshot->GetOperator().types;

@@ -231,7 +231,7 @@ public:
 	//! The frozen member that declared this group's original bindings, even after a merge.
 	//! Check liveness before using it as a rule input.
 	GroupExpressionId GetOriginalRepresentativeExpressionId(GroupId group) const;
-	//! True for an original set operation or a chain of projections directly above it.
+	//! True for an original set operation or a chain of projections and filters directly above it.
 	bool IsOriginalSetOperationPath(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
