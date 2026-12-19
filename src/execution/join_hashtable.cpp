@@ -1738,7 +1738,7 @@ void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleD
 		if (!scan_structure.count) {
 			return;
 		}
-		if (scan_structure.count == keys.size() || equality_predicate_columns.size() == 2) {
+		if (scan_structure.count == keys.size() || equality_predicate_columns.size() == keys.ColumnCount()) {
 			auto &hashes = precomputed_hashes ? *precomputed_hashes : probe_state.hashes;
 			if (!precomputed_hashes) {
 				Hash(keys, probe_state.hash_executor, hashes);
@@ -2065,13 +2065,18 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
       found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
       is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
       last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
-	if ((ht.join_type == JoinType::LEFT || ht.join_type == JoinType::ANTI) && !ht.residual_predicate &&
-	    ht.conditions.size() == 2 && ht.equality_predicate_columns.size() == 2 &&
-	    ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
-	    ht.conditions[1].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
-	    ((ht.condition_types[0] == LogicalType::BIGINT && ht.condition_types[1] == LogicalType::VARCHAR) ||
-	     (ht.condition_types[1] == LogicalType::BIGINT && ht.condition_types[0] == LogicalType::VARCHAR))) {
-		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context);
+	bool single_key = ht.join_type == JoinType::INNER && !ht.residual_predicate && ht.conditions.size() == 1 &&
+	                  ht.equality_predicate_columns.size() == 1 &&
+	                  ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	                  (ht.condition_types[0] == LogicalType::BIGINT || ht.condition_types[0] == LogicalType::VARCHAR);
+	bool composite = (ht.join_type == JoinType::LEFT || ht.join_type == JoinType::ANTI) && !ht.residual_predicate &&
+	                 ht.conditions.size() == 2 && ht.equality_predicate_columns.size() == 2 &&
+	                 ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	                 ht.conditions[1].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	                 ((ht.condition_types[0] == LogicalType::BIGINT && ht.condition_types[1] == LogicalType::VARCHAR) ||
+	                  (ht.condition_types[1] == LogicalType::BIGINT && ht.condition_types[0] == LogicalType::VARCHAR));
+	if (single_key || composite) {
+		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, single_key);
 		if (binder) {
 			auto expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
 			                                              make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
@@ -2228,7 +2233,7 @@ void ScanStructure::Next(DataChunk &keys, DataChunk &probe_data, DataChunk &resu
 }
 
 bool ScanStructure::CanProbeHeads() const {
-	if (!chain_filter || !chain_filter->kernel || ht.conditions.size() != 2 || ht.equality_predicate_columns.empty() ||
+	if (!chain_filter || !chain_filter->kernel || ht.conditions.size() > 2 || ht.equality_predicate_columns.empty() ||
 	    ht.equality_predicate_columns.front() != 0 ||
 	    ht.conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 		return false;

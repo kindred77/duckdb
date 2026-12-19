@@ -722,9 +722,9 @@ void AutomaticMaintenance::Install() {
 			ProjectionObservation::Enable(context, 1024);
 		} else {
 			work = {};
-			AggregateExperiment::ObserveRank(context, [this](idx_t rows, uint64_t nanos) {
+			AggregateExperiment::ObserveRank(context, [this](const FilterWork &local) {
 				lock_guard<mutex> guard(work_lock);
-				work.Add(rows, rows, true, nanos);
+				work.Accumulate(local);
 			});
 		}
 	} else if (family == Family::FILTER) {

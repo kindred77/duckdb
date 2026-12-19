@@ -85,6 +85,19 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE scores AS SELECT CASE WHEN i%9121=0 THEN '-9223372036854775808'::BIGINT WHEN i%4211=0 "
 	              "THEN 9223372036854775807 ELSE i*173%97 END k, i id FROM range(500013) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	FilterWork observed;
+	idx_t callbacks = 0;
+	AggregateExperiment::ObserveRank(*con.context, [&](const FilterWork &local) {
+		observed.Accumulate(local);
+		callbacks++;
+	});
+	REQUIRE_NO_FAIL(con.Query("SELECT k FROM range(2000000) t(k) ORDER BY k DESC LIMIT 6"));
+	AggregateExperiment::Disable(*con.context);
+	REQUIRE(callbacks == 1);
+	REQUIRE(observed.rows == 2000000);
+	REQUIRE(observed.blocks == (2000000 + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
+	REQUIRE(observed.eligible_ns > 0);
 	auto code = RankKernel();
 	auto check = [&](const string &sql, bool match) {
 		INFO(sql);
@@ -604,8 +617,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 					AggregateExperiment::ObserveGroups(
 					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
 				} else if (observe && rank) {
-					AggregateExperiment::ObserveRank(
-					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
+					AggregateExperiment::ObserveRank(ctx, [&](const FilterWork &local) { work.Accumulate(local); });
 				} else if (observe) {
 					AggregateExperiment::ObserveShared(
 					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); }, text);

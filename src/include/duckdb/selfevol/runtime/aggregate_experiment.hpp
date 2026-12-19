@@ -14,6 +14,7 @@ struct ClusteredAggr;
 struct RowOperationsState;
 struct AggregateFilterDataSet;
 namespace selfevol {
+struct FilterWork;
 struct JitPageBudget;
 enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR, TOP_KEYS };
 struct DictionarySummary {
@@ -122,6 +123,7 @@ struct AggregatePartial {
 struct AggregateExperiment {
 	DUCKDB_API static vector<BigIntReduction> DescribeMany(ClientContext &context,
 	                                                       const vector<unique_ptr<Expression>> &aggregates);
+	using RankObserver = std::function<void(const FilterWork &)>;
 	using Observer = std::function<void(idx_t, uint64_t)>;
 	DUCKDB_API static void ObserveShared(ClientContext &context, Observer observe, bool text = false);
 	DUCKDB_API static void EnableShared(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
@@ -139,14 +141,14 @@ struct AggregateExperiment {
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe);
-	DUCKDB_API static void ObserveRank(ClientContext &context, Observer observe);
+	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);
-	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, Observer &observe);
+	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, RankObserver &observe);
 	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count);
 	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
 	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op,
-	                                                  Observer &observe);
+	                                                  RankObserver &observe);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,
 	                                                     const vector<unique_ptr<Expression>> &aggregates);
 	static bool CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index, DataChunk &payload);

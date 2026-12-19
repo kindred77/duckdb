@@ -26,8 +26,9 @@ const char EXPERIMENT_TAG = 0;
 
 class FilterExperimentState final : public ClientContextState {
 public:
-	explicit FilterExperimentState(FilterExperiment::Capture capture_p, bool scan, bool boundary_p = false)
-	    : capture(std::move(capture_p)), scan_only(scan), boundary(boundary_p) {
+	explicit FilterExperimentState(FilterExperiment::Capture capture_p, bool scan, bool boundary_p = false,
+	                               bool single_key_p = false)
+	    : capture(std::move(capture_p)), scan_only(scan), boundary(boundary_p), single_key(single_key_p) {
 	}
 	const void *GetStateTag() const override {
 		return &EXPERIMENT_TAG;
@@ -42,6 +43,7 @@ public:
 	FilterExperiment::Binder binder;
 	const bool scan_only;
 	const bool boundary;
+	const bool single_key;
 };
 } // namespace
 
@@ -54,17 +56,19 @@ void FilterExperiment::Enable(ClientContext &context, Capture capture, bool scan
 	}
 }
 
-void FilterExperiment::EnableBoundary(ClientContext &context, Capture capture) {
+void FilterExperiment::EnableBoundary(ClientContext &context, Capture capture, bool single_key) {
 	auto state = context.GetContext().GetRegisteredState().GetOrInsert(
-	    EXPERIMENT_KEY, make_shared_ptr<FilterExperimentState>(std::move(capture), false, true));
-	if (state->GetStateTag() != &EXPERIMENT_TAG || !state->Cast<FilterExperimentState>().boundary) {
+	    EXPERIMENT_KEY, make_shared_ptr<FilterExperimentState>(std::move(capture), false, true, single_key));
+	if (state->GetStateTag() != &EXPERIMENT_TAG || !state->Cast<FilterExperimentState>().boundary ||
+	    state->Cast<FilterExperimentState>().single_key != single_key) {
 		throw InvalidInputException("Filter experiment key already in use");
 	}
 }
-FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context) {
+FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context, bool single_key) {
 	Binder binder;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &EXPERIMENT_TAG && s.Cast<FilterExperimentState>().boundary &&
+		    s.Cast<FilterExperimentState>().single_key == single_key &&
 		    !Settings::Get<DebugEnableCboSetting>(context)) {
 			binder = s.Cast<FilterExperimentState>().binder;
 		}

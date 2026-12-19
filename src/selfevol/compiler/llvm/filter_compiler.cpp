@@ -262,16 +262,16 @@ std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &
 		sel_t source[STANDARD_VECTOR_SIZE];
 		idx_t kept = 0;
 		for (idx_t j = 0; j < n; j++) {
-			if (table.number && (!valid[j] || !data[j].IsValid())) {
+			if ((table.number && !valid[j]) || !data[j].IsValid()) {
 				continue;
 			}
-			if (!data[j].IsValid() || !hash[j].IsValid()) {
+			if (!hash[j].IsValid()) {
 				return std::nullopt;
 			}
 			if (table.number) {
 				numbers[kept] = numbers[j];
-				source[kept] = NumericCast<sel_t>(j);
 			}
+			source[kept] = NumericCast<sel_t>(j);
 			input[kept] = data[j].GetValue();
 			positions[kept++] = hash[j].GetValue();
 		}

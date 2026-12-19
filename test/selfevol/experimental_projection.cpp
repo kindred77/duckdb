@@ -227,6 +227,31 @@ TEST_CASE("Self evolution region fallback", "[.][selfevol]") {
 	ProjectionObservation::Disable(ctx);
 }
 
+TEST_CASE("Self evolution decimal region guards", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE nums AS SELECT i,(i-8)::DOUBLE / 8 d FROM range(17) t(i)"));
+	const string sql = "SELECT i,d::DECIMAL(10,2) FROM nums";
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	auto window = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(window.entries.size() == 1);
+	REQUIRE(window.entries[0].pattern.graph);
+	auto code = CompileProjection(*window.entries[0].pattern.graph);
+	for (string value : {"'NaN'", "'Infinity'", "'-Infinity'", "99999999.999", "-99999999.999", "1e200"}) {
+		REQUIRE_NO_FAIL(con.Query("UPDATE nums SET d=" + value + "::DOUBLE WHERE i=16"));
+		auto native = con.Query(sql);
+		REQUIRE(native->HasError());
+		ProjectionExperiment::Enable(ctx, code);
+		auto result = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError() == native->GetError());
+	}
+}
 TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -533,6 +558,9 @@ TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
 	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
 	for (auto sample : vector<std::pair<string, SuboperatorType>> {{"Q08", SuboperatorType::CHECKED_INT32_CAST},
 	                                                               {"Q734", SuboperatorType::CASE_WHEN},
+	                                                               {"Q753", SuboperatorType::SCALE_DECIMAL},
+	                                                               {"Q754", SuboperatorType::SCALE_DECIMAL},
+	                                                               {"Q763", SuboperatorType::SCALE_DECIMAL},
 	                                                               {"Q554", SuboperatorType::DAY_OF_WEEK},
 	                                                               {"Q611", SuboperatorType::DATE_TRUNC_QUARTER},
 	                                                               {"Q658", SuboperatorType::DIVIDE_DOUBLE}}) {

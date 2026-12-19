@@ -33,7 +33,8 @@ public:
 	vector<shared_ptr<BigIntAggregateKernel>> codes;
 	bool shared = false, text = false;
 	AggregateExperiment::Observer observe;
-	AggregateExperiment::Observer observe_rank, observe_groups;
+	AggregateExperiment::RankObserver observe_rank;
+	AggregateExperiment::Observer observe_groups;
 };
 } // namespace
 
@@ -88,7 +89,7 @@ void AggregateExperiment::ObserveGroups(ClientContext &context, Observer observe
 		throw InvalidInputException("Missing or duplicate grouped observation");
 	}
 }
-void AggregateExperiment::ObserveRank(ClientContext &context, Observer observe) {
+void AggregateExperiment::ObserveRank(ClientContext &context, RankObserver observe) {
 	auto state = make_shared_ptr<AggregateExperimentState>();
 	state->observe_rank = std::move(observe);
 	if (!state->observe_rank || context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
@@ -134,13 +135,13 @@ bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
 }
 
 shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &context, const PhysicalTopN &op,
-                                                                Observer &observe) {
+                                                                RankObserver &observe) {
 	if (!CanRank(op)) {
 		return nullptr;
 	}
 	return ActiveRank(context, observe);
 }
-shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext &context, Observer &observe) {
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext &context, RankObserver &observe) {
 	if (Settings::Get<DebugEnableCboSetting>(context)) {
 		return nullptr;
 	}

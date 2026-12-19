@@ -826,7 +826,11 @@ struct RegionEmitter : IRModule {
 		LLVMPositionBuilderAtEnd(b, retry);
 		auto later = LLVMBuildAdd(b, slot, LLVMConstInt(wide, 1, false), "");
 		LLVMAddIncoming(slot, &later, &retry, 1);
-		LLVMBuildBr(b, probe);
+		auto exhausted = block("exhausted");
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, LLVMBuildSub(b, later, initial, ""), mask, ""), exhausted,
+		                probe);
+		LLVMPositionBuilderAtEnd(b, exhausted);
+		LLVMBuildRet(b, Word(UINT32_MAX));
 		LLVMPositionBuilderAtEnd(b, hit);
 		LLVMBuildStore(b, address, Index(ptr, LLVMGetParam(fn, 8), row));
 		LLVMBuildStore(b, row, Index(word, LLVMGetParam(fn, 9), n));

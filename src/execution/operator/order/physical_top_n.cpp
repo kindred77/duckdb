@@ -3,6 +3,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include <chrono>
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -330,7 +331,7 @@ public:
 	mutex lock;
 	TopNHeap heap;
 	TopNBoundaryValue boundary_value;
-	selfevol::AggregateExperiment::Observer observe;
+	selfevol::AggregateExperiment::RankObserver observe;
 	const shared_ptr<selfevol::BigIntAggregateKernel> code;
 	unique_ptr<RankedKeyState> ranked;
 };
@@ -344,6 +345,7 @@ public:
 	}
 
 	TopNHeap heap;
+	selfevol::FilterWork observed;
 	unique_ptr<RankedKeyState> ranked;
 };
 
@@ -391,7 +393,8 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 	sink.heap.Sink(chunk, &gstate.boundary_value);
 	sink.heap.Reduce();
 	if (gstate.observe) {
-		gstate.observe(rows, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+		sink.observed.Add(rows, rows, true,
+		                  std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
 	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
@@ -443,6 +446,9 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 		lstate.heap.Finalize();
 		gstate.heap.Combine(lstate.heap);
 		return SinkCombineResultType::FINISHED;
+	}
+	if (gstate.observe && lstate.observed.blocks) {
+		gstate.observe(lstate.observed);
 	}
 	// scan the local top N and append it to the global heap
 	lstate.heap.Finalize();

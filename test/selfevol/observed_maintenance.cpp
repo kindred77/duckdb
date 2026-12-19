@@ -38,7 +38,7 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 		limits.max_resident_bytes = 1 << 20;
 		limits.max_wall_ns = 2000000000;
 		string train, hold;
-		idx_t pairs = family == Family::FILTER ? 12 : family == Family::RANK ? 10 : 4;
+		idx_t pairs = family == Family::FILTER ? 48 : family == Family::RANK ? 10 : 6;
 		if (family == Family::FILTER) {
 			REQUIRE_NO_FAIL(
 			    con.Query("CREATE TABLE events AS SELECT i id,(i%17)::SMALLINT k FROM range(6000000) t(i)"));
@@ -70,6 +70,7 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 				            (unsigned long long)r.elapsed_ns, (unsigned long long)r.limits.observation_ns,
 				            (unsigned long long)r.validation_rows, r.savings_ns);
 				std::fflush(stdout);
+				CAPTURE(unsigned(family), r.savings_ns, r.elapsed_ns, r.limits.observation_ns);
 				REQUIRE(r.status == MaintenanceStatus::PUBLISHED);
 				REQUIRE(r.worker_cpu_ns > 0);
 				REQUIRE(cycle.State() == Phase::VERIFY);

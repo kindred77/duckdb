@@ -405,12 +405,13 @@ class FixedFilterProbe final : public FilterKernel {
 public:
 	mutable optional_ptr<std::atomic<idx_t>> direct;
 	mutable optional_ptr<std::atomic<idx_t>> heads;
+	bool single_key = false;
 	std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
 	                              Vector &pointers, SelectionVector &out) const override {
 		auto n = code->TryHeads(keys, hashes, table, pointers, out);
 		if (n && heads) {
 			*heads += keys.size();
-			if (table.number && scanned) {
+			if ((table.number || single_key) && scanned) {
 				*scanned += keys.size();
 			}
 		}
@@ -662,11 +663,11 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 	}
 }
 static void CheckCompiledPredicate(Connection &con, const string &sql, bool boundary, const string &id = "",
-                                   const string &reuse = "", bool scan = false) {
+                                   const string &reuse = "", bool scan = false, bool single_key = false) {
 	auto &ctx = *con.context;
 	auto install = [&](FilterExperiment::Capture capture) {
 		if (boundary) {
-			FilterExperiment::EnableBoundary(ctx, std::move(capture));
+			FilterExperiment::EnableBoundary(ctx, std::move(capture), single_key);
 		} else {
 			FilterExperiment::Enable(ctx, std::move(capture), scan);
 		}
@@ -708,6 +709,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				auto probe = make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
 				probe->direct = &direct;
 				probe->heads = &heads;
+				probe->single_key = single_key;
 				return std::move(probe);
 			};
 		});
@@ -1558,6 +1560,8 @@ TEST_CASE("Self evolution hash probe output", "[.][selfevol]") {
 	                          "repeat('界',8)||i%73 END s,NULLIF(i%39,1) v FROM range(1193) t(i)"));
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		CheckCompiledPredicate(con, "SELECT l.k,r.k,l.s,r.v FROM l JOIN r ON l.s=r.s ORDER BY ALL", true, "", "", false,
+		                       true);
 		CheckCompiledPredicate(con, "SELECT l.k,l.s,r.v FROM l LEFT JOIN r ON l.k=r.k AND l.s=r.s ORDER BY ALL", true);
 		CheckCompiledPredicate(con, "SELECT l.k,l.s FROM l ANTI JOIN r ON l.s=r.s AND l.k=r.k ORDER BY ALL", true);
 		for (string key : {"s", "k"}) {
@@ -1566,6 +1570,17 @@ TEST_CASE("Self evolution hash probe output", "[.][selfevol]") {
 			    true);
 		}
 	}
+}
+TEST_CASE("Self evolution YihuDB single probe", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CheckCompiledPredicate(con, YihuDBQuery(root, "Q627"), true, "Q627", "", false, true);
 }
 TEST_CASE("Self evolution YihuDB outer probe", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");

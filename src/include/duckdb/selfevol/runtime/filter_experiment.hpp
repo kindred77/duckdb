@@ -81,9 +81,9 @@ public:
 	using Binder = std::function<unique_ptr<FilterKernel>(const Expression &)>;
 	using Capture = std::function<Binder()>;
 	DUCKDB_API static void Enable(ClientContext &context, Capture capture, bool scan_only = false);
-	DUCKDB_API static void EnableBoundary(ClientContext &context, Capture capture);
+	DUCKDB_API static void EnableBoundary(ClientContext &context, Capture capture, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> ChainPredicate(const vector<JoinCondition> &conditions);
-	static Binder BoundaryBinder(ClientContext &context);
+	static Binder BoundaryBinder(ClientContext &context, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> BoundaryPredicate(const vector<BoundOrderByNode> &orders,
 	                                                           optional_ptr<const DataChunk> bound = nullptr);
 	static void BindScan(ClientContext &context, const Expression &expression, ExpressionFilterState &state);
