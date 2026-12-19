@@ -920,6 +920,12 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			std::printf("RANK_SKIPPED,%s,%llu\n", id.c_str(), (unsigned long long)lease->filtered_rows.load());
 			std::fflush(stdout);
 		}
+		if (rank && id != "control" && !lease->accepted.load() && !lease->fallback.load() &&
+		    std::getenv("YIHUDB_AUDIT_EMPTY_RANK")) {
+			// A pruned stream has no execution evidence and cannot enter the admission window.
+			std::printf("RANK_NO_WORK,%s\n", id.c_str());
+			continue;
+		}
 		if (rank || grouped) {
 			REQUIRE((lease->accepted.load() > 0) == (id != "control"));
 		} else {

@@ -4283,6 +4283,8 @@ struct NativePhysicalCandidateProvider::State {
 		vector<pair<reference<const CostContext>, Mode>> pending;
 		PipelineBroadcastExchangeConsumerSummary consumers;
 		double prefix_rows = 0;
+		double last_prefix = 0;
+		bool cross_product = false;
 		bool started = false;
 	};
 
@@ -4334,8 +4336,8 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			case NativePhysicalImplementation::STREAMING_LIMIT: {
 				const auto &limit = memo.GetOperatorSnapshot(node.expression).GetOperator().Cast<LogicalLimit>();
-				if (native_threads != 1 || mode != Mode::UNRESOLVED ||
-				    limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE || !limit.limit_val.GetConstantValue() ||
+				if (mode != Mode::UNRESOLVED || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+				    !limit.limit_val.GetConstantValue() ||
 				    (limit.offset_val.Type() != LimitNodeType::UNSET &&
 				     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
 					return {};
@@ -4345,6 +4347,7 @@ struct NativePhysicalCandidateProvider::State {
 				                        : 0;
 				const auto prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
 				cursor.prefix_rows = MaxValue(cursor.prefix_rows, prefix);
+				cursor.last_prefix = prefix;
 				mode = Mode::BUFFERED;
 				break;
 			}
@@ -4353,6 +4356,7 @@ struct NativePhysicalCandidateProvider::State {
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
 				}
+				cursor.cross_product |= parameters.implementation == NativePhysicalImplementation::CROSS_PRODUCT;
 				cursor.pending.emplace_back(*node.children[1], mode);
 				cursor.pending.emplace_back(*node.children[0], mode);
 				continue;
@@ -4373,6 +4377,24 @@ struct NativePhysicalCandidateProvider::State {
 				return {};
 			}
 			cursor.pending.emplace_back(*node.children[0], mode);
+		}
+		if (cursor.cross_product && consumers.buffered && !consumers.direct) {
+			// The probe waits for the build. Without a direct pipeline the scheduler demotes the gated reader.
+			if (consumers.buffered != 2 || consumers.materialized) {
+				return {};
+			}
+			consumers.buffered--;
+			consumers.materialized++;
+			// The traversal visits the build (right) input last.
+			cursor.prefix_rows = cursor.last_prefix;
+		}
+		if (native_threads > 1 && consumers.buffered &&
+		    !BroadcastFanoutNeedsSpool(consumers.direct, consumers.buffered)) {
+			if (!consumers.materialized) {
+				return {};
+			}
+			// The working table requires the full producer. Do not discount copies based on serial reader timing.
+			cursor.prefix_rows = owner.children[0]->input.output.local_rows;
 		}
 		if (consumers.materialized && !consumers.buffered) {
 			return {};

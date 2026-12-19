@@ -21,7 +21,8 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
-TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
+static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
+                               vector<std::pair<string, idx_t>> holdouts) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -34,13 +35,17 @@ TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(origin.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
 	auto &ctx = *origin.context;
-	auto family = Cycle::Family::RANK;
+	auto rank = family == Cycle::Family::RANK;
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	limits.max_worker_cpu_ns = 1000000000;
+	if (family == Cycle::Family::PROJECTION) {
+		// Use the large scan timing budget for the hundred-million row training input.
+		limits.projection_timed_blocks = 16384;
+	}
 	// Include the business replay process RSS inherited at spawn in the wait4 budget.
 	limits.max_worker_rss = 2ULL << 30;
 	limits.max_resident_bytes = 1 << 20;
@@ -48,7 +53,7 @@ TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	const idx_t rounds = 4;
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
-	auto train = YihuDBQuery(root, "Q54");
+	auto train = YihuDBQuery(root, training);
 	auto warm = [&](const string &sql) {
 		REQUIRE_NO_FAIL(origin.Query(sql));
 		REQUIRE_NO_FAIL(peer.Query(sql));
@@ -71,7 +76,11 @@ TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->work.executions == rounds);
-	REQUIRE(report.selected->work.eligible_rows == rounds * 30000000);
+	if (rank) {
+		REQUIRE(report.selected->work.eligible_rows == rounds * 30000000);
+	} else {
+		REQUIRE(report.selected->work.eligible_rows > 0);
+	}
 	REQUIRE(report.validation_rows > 0);
 	REQUIRE(catalog->LiveSlots() == 1);
 	auto version = report.version;
@@ -81,16 +90,31 @@ TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
 		auto expected = origin.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
-		auto lease = catalog->AcquireSummary(version);
-		REQUIRE(lease);
-		AggregateExperiment::Enable(*peer.context, lease);
-		auto actual = peer.Query(sql);
-		AggregateExperiment::Disable(*peer.context);
-		REQUIRE_FALSE(actual->HasError());
-		REQUIRE(expected->Equals(*actual));
-		REQUIRE(lease->accepted.load() == rows);
-		REQUIRE(lease->fallback.load() == 0);
-		lease.reset();
+		if (family == Cycle::Family::PROJECTION) {
+			auto lease = catalog->AcquireProjection(report.selected->graph);
+			REQUIRE(lease);
+			auto before = catalog->ExecutedRows(report);
+			ProjectionExperiment::Enable(*peer.context, lease);
+			auto actual = peer.Query(sql);
+			ProjectionExperiment::Disable(*peer.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			REQUIRE(catalog->ExecutedRows(report) == before + rows);
+		} else {
+			auto lease = catalog->AcquireSummary(version);
+			REQUIRE(lease);
+			if (rank) {
+				AggregateExperiment::Enable(*peer.context, lease);
+			} else {
+				AggregateExperiment::EnableShared(*peer.context, lease);
+			}
+			auto actual = peer.Query(sql);
+			AggregateExperiment::Disable(*peer.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			REQUIRE(lease->accepted.load() == rows);
+			REQUIRE(lease->fallback.load() == 0);
+		}
 		for (idx_t j = 0; j < 2; j++) {
 			auto before = cycle->Hits();
 			submit(sql, j);
@@ -107,8 +131,11 @@ TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 		REQUIRE(cycle->LastReview() == (rows ? ReviewStatus::KEPT : ReviewStatus::WATCH));
 		return delta;
 	};
-	for (auto id : reverse ? vector<string> {"Q318", "Q236"} : vector<string> {"Q236", "Q318"}) {
-		net += window(id, id == "Q236" ? 100000000 : 56004817);
+	if (reverse) {
+		std::reverse(holdouts.begin(), holdouts.end());
+	}
+	for (auto &sample : holdouts) {
+		net += window(sample.first, sample.second);
 	}
 	auto noise = window("control", 0);
 	auto start = Clock::now();
@@ -118,9 +145,26 @@ TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 	REQUIRE(retention->Released());
 	REQUIRE(catalog->LiveSlots() == 0);
 	REQUIRE(catalog->ReservedJitBytes() == 0);
-	REQUIRE_FALSE(catalog->AcquireSummary(version));
+	if (family == Cycle::Family::PROJECTION) {
+		REQUIRE_FALSE(catalog->AcquireProjection(report.selected->graph));
+	} else {
+		REQUIRE_FALSE(catalog->AcquireSummary(version));
+	}
 	std::printf("ORDER_NET,%lld,%lld,%lld\n", (long long)net, (long long)noise, (long long)retire);
 	REQUIRE(net > std::abs(noise));
+}
+
+TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::RANK, "Q54", {{"Q236", 100000000}, {"Q318", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic extrema", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TEXT_EXTREMA, "Q497", {{"Q444", 96998792}, {"Q499", 96998792}});
+}
+TEST_CASE("Self evolution YihuDB automatic summary", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::SUMMARY, "Q188", {{"Q189", 100000000}, {"Q419", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic month", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::PROJECTION, "Q547", {{"Q545", 100000000}, {"Q552", 100000000}});
 }
 TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 	using Family = AutomaticMaintenance::Family;

@@ -2954,6 +2954,7 @@ struct CTELifecycleSource {
 		atomic<idx_t> initialized {0};
 		atomic<idx_t> emitted {0};
 		atomic<idx_t> memory_at_fault {0};
+		atomic<idx_t> swap_at_eof {0};
 		atomic<Fault> fault {Fault::NONE};
 		atomic<bool> wait_for_interrupt {false};
 		atomic<bool> waiting {false};
@@ -3022,6 +3023,9 @@ struct CTELifecycleSource {
 				}
 				throw ConversionException("CTE lifecycle source failure");
 			}
+		}
+		if (state.offset == state.rows) {
+			state.control->swap_at_eof = BufferManager::GetBufferManager(context).GetUsedSwap();
 		}
 		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.rows - state.offset);
 		{
@@ -4050,6 +4054,134 @@ TEST_CASE("CBO serial CTE prefixes track exchange appends across refills and off
 			}
 		}
 	}
+}
+
+TEST_CASE("CBO prices only the available build reader of a serial buffered CTE cross product",
+          "[cbo][cbo_plan_selection][cbo_cte_parallel_delivery]") {
+	const bool late_build = GENERATE(false, true);
+	CAPTURE(late_build);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto control = CTELifecycleSource::Register(con);
+	const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const auto left = late_build ? 0 : window;
+	const auto right = late_build ? window : 0;
+	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) "
+	                   "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1 OFFSET " +
+	                   to_string(left) + ") a, (SELECT i FROM q LIMIT 1 OFFSET " + to_string(right) + ") b";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto result = plan.prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 1);
+	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(left));
+	CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(right));
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(cte.exchange);
+	const auto summary = cte.exchange->GetConsumerSummary();
+	CHECK(summary.buffered == 1);
+	CHECK(summary.materialized == 1);
+	CHECK(summary.buffered == plan.delivery.buffered);
+	CHECK(summary.materialized == plan.delivery.materialized);
+	CHECK(control->emitted == CTELifecycleSource::ROWS);
+	const auto copied = cte.exchange->AppendedChunkCount() * STANDARD_VECTOR_SIZE;
+	CHECK(copied == window + right);
+	CHECK(plan.delivery_writes == double((copied + CTELifecycleSource::ROWS) * sizeof(int64_t)));
+}
+
+TEST_CASE("CBO prices parallel CTE fanout with streaming limits",
+          "[cbo][cbo_plan_selection][cbo_cte_parallel_delivery]") {
+	const auto rows = GENERATE(idx_t(8192), idx_t(368640));
+	const bool direct = GENERATE(false, true);
+	CAPTURE(rows, direct);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET preserve_insertion_order=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src AS SELECT i FROM range(" + to_string(rows) + ") t(i)"));
+	string sql = "WITH q AS MATERIALIZED (SELECT i FROM src) ";
+	sql += direct ? "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q) a, (SELECT i FROM q LIMIT 1) b"
+	              : "(SELECT i FROM q LIMIT 1) UNION ALL (SELECT i FROM q LIMIT 2)";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == (direct ? 1 : 3));
+		if (direct) {
+			CHECK(result->Collection().GetValue(0, 0) == Value::HUGEINT(rows * (rows - 1) / 2));
+		}
+		for (idx_t row = 0; row < result->Collection().Count(); row++) {
+			const auto value = result->Collection().GetValue(direct ? 1 : 0, row).GetValue<int64_t>();
+			CHECK(value >= 0);
+			CHECK(value < int64_t(rows));
+		}
+		REQUIRE(cte.exchange);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == 0);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		CHECK(summary.direct == (direct ? 1 : 0));
+		CHECK(summary.buffered == (direct ? 1 : 2));
+		CHECK(summary.direct == plan.delivery.direct);
+		CHECK(summary.buffered == plan.delivery.buffered);
+	}
+	const bool spool = rows > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	CHECK(plan.delivery_writes == double(rows * sizeof(int64_t) * (spool ? 2 : 1)));
+}
+
+TEST_CASE("CBO parallel buffered CTE replays spilled chunks for a dependent reader",
+          "[cbo][cbo_plan_selection][cbo_cte_parallel_delivery]") {
+	const bool direct = GENERATE(false, true);
+	CAPTURE(direct);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET preserve_insertion_order=false; SET memory_limit='12MB'; "
+	                          "SET max_temp_directory_size='64MB'; SET temp_directory=" +
+	                          Value(TestCreatePath("cbo_parallel_cte_spill")).ToSQLString()));
+	auto control = CTELifecycleSource::Register(con);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	string sql = "WITH q AS MATERIALIZED (SELECT i,s FROM cbo_cte_lifecycle_source()) ";
+	sql += direct ? "SELECT a.i,a.s,b.n FROM (SELECT i,s FROM q LIMIT 1 OFFSET 1) a, (SELECT sum(i) n FROM q) b"
+	              : "SELECT a.i,a.s,b.i,b.s FROM (SELECT i,s FROM q LIMIT 1 OFFSET 1) a, "
+	                "(SELECT i,s FROM q LIMIT 1 OFFSET 199999) b";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	CHECK(plan.delivery.buffered == 1);
+	CHECK(plan.delivery.direct == idx_t(direct));
+	CHECK(plan.delivery.materialized == idx_t(!direct));
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		control->swap_at_eof = 0;
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		for (idx_t col = 0; col < (direct ? 2 : 4); col += 2) {
+			const auto i = result->Collection().GetValue(col, 0).GetValue<int64_t>();
+			REQUIRE(i >= 0);
+			REQUIRE(i < int64_t(CTELifecycleSource::ROWS));
+			const auto value = result->Collection().GetValue(col + 1, 0);
+			if (i % 17 == 0) {
+				CHECK(value.IsNull());
+			} else {
+				CHECK(value == Value(string(64, char('a' + i % 26))));
+			}
+		}
+		REQUIRE(cte.exchange);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		CHECK(summary.buffered == plan.delivery.buffered);
+		CHECK(summary.direct == plan.delivery.direct);
+		CHECK(summary.materialized == plan.delivery.materialized);
+		if (direct) {
+			const auto rows = CTELifecycleSource::ROWS;
+			CHECK(result->Collection().GetValue(2, 0) == Value::HUGEINT(rows * (rows - 1) / 2));
+		}
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == (direct ? 0 : CTELifecycleSource::ROWS));
+		CHECK(control->swap_at_eof > 0);
+		CHECK(control->active == 0);
+	}
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedSwap() == 0);
+	CHECK(buffers.GetUsedMemory() == baseline);
 }
 
 TEST_CASE("CBO keeps the working table estimate for uncertain buffered CTE prefixes",
