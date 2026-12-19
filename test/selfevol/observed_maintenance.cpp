@@ -133,7 +133,7 @@ TEST_CASE("Self evolution observed maintenance", "[.][selfevol]") {
 }
 
 TEST_CASE("Self evolution projection forecast", "[.][selfevol]") {
-	ProjectionForecast forecast;
+	ReuseForecast forecast;
 	forecast.SetWindow(4, 1000, 2);
 	REQUIRE(forecast.reuses == 2);
 	REQUIRE(forecast.MaximumSavings() == 500);
@@ -168,6 +168,124 @@ TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
 	forecast.SetWindow(4, 1200, 0);
 	forecast.layouts[0] = {80, 800};
 	REQUIRE_FALSE(report.LayoutSavings(1, 0));
+}
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution publication review", "[.][selfevol]") {
+	DuckDB db(nullptr), other(nullptr);
+	Connection con(db), peer(other);
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dates AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(4000000) t(i)"));
+	auto graph = ProjectionExperiment::Month();
+	auto publish = [&](MaintenanceLimits limits) {
+		ProjectionObservation::Enable(ctx, 4096);
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE_NO_FAIL(con.Query("SELECT min(date_trunc('month',d)) FROM dates"));
+		}
+		ProjectionObservation::Disable(ctx);
+		return catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, std::nullopt, limits);
+	};
+	MaintenanceLimits limits;
+	limits.max_byte_seconds = 1;
+	REQUIRE(catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, std::nullopt, limits).status ==
+	        MaintenanceStatus::RESOURCE_LIMIT);
+	limits.lifetime_ns = 1000000000;
+	auto denied = publish(limits);
+	REQUIRE(denied.status == MaintenanceStatus::RESOURCE_LIMIT);
+	REQUIRE(denied.projected_byte_seconds.value() == denied.reserved_jit_bytes);
+	REQUIRE_FALSE(denied.retention);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	limits.lifetime_ns = 1;
+	auto short_lived = publish(limits);
+	REQUIRE(short_lived.status == MaintenanceStatus::PUBLISHED);
+	while (short_lived.retention->ElapsedNs() < 1) {
+		std::this_thread::yield();
+	}
+	REQUIRE_FALSE(catalog->AcquireProjection(graph));
+	REQUIRE(short_lived.retention->Released());
+
+	limits.lifetime_ns = 60000000000ULL;
+	limits.max_byte_seconds = 60ULL << 20;
+	auto live = publish(limits);
+	REQUIRE(live.status == MaintenanceStatus::PUBLISHED);
+	auto lease = catalog->AcquireProjection(graph);
+	REQUIRE(lease);
+	KernelReview mismatch {1, 0, 0, 0, 0, false};
+	REQUIRE(KernelCatalog::Get(*peer.context)->Review(live, mismatch) == ReviewStatus::STALE);
+	REQUIRE(catalog->Review(short_lived, mismatch) == ReviewStatus::STALE);
+	auto wrong = live;
+	wrong.version++;
+	REQUIRE(catalog->Review(wrong, mismatch) == ReviewStatus::STALE);
+	REQUIRE(catalog->Review(live, {1, 1, 100, 150, 5}) == ReviewStatus::INVALID);
+	REQUIRE(catalog->Review(live, {1, 2, 100, 150, 5}) == ReviewStatus::WATCH);
+	REQUIRE(catalog->Review(live, {1, 2, 100, 150, 5}) == ReviewStatus::STALE);
+	REQUIRE(catalog->Review(live, {2, 2, 100, 105, 5}) == ReviewStatus::KEPT);
+	REQUIRE(catalog->Review(live, {3, 2, 100, 150, 5}) == ReviewStatus::WATCH);
+	REQUIRE(catalog->Review(live, {4, 2, 100, 120, 5}) == ReviewStatus::RETIRED);
+	REQUIRE_FALSE(catalog->AcquireProjection(graph));
+	REQUIRE(catalog->ReservedJitBytes() == live.reserved_jit_bytes);
+	REQUIRE(catalog->LiveSlots() == 1);
+	DataChunk input;
+	input.Initialize(ctx, {LogicalType::DATE});
+	input.data[0].Append(Value::DATE(date_t(1)));
+	input.CheckCardinality(1);
+	Vector output(LogicalType::TIMESTAMP);
+	REQUIRE(lease->TryProject(input, {0}, output));
+	lease.reset();
+	REQUIRE(live.retention->Released());
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+
+	auto idle = publish(limits);
+	REQUIRE(idle.status == MaintenanceStatus::PUBLISHED);
+	lease = catalog->AcquireProjection(graph);
+	REQUIRE(lease);
+	REQUIRE(catalog->Review(idle, {1, 0, 1, 0, 0}) == ReviewStatus::INVALID);
+	REQUIRE(catalog->Review(idle, {1, 0, 0, 0, 0}) == ReviewStatus::WATCH);
+	REQUIRE(catalog->Review(idle, {2, 0, 0, 0, 0}) == ReviewStatus::RETIRED);
+	REQUIRE(catalog->Review(idle, mismatch) == ReviewStatus::QUARANTINED);
+	REQUIRE_THROWS(lease->TryProject(input, {0}, output));
+	REQUIRE(catalog->RunMaintenance(ctx).status == MaintenanceStatus::INVALID);
+	lease.reset();
+	REQUIRE(idle.retention->Released());
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+}
+#endif
+
+TEST_CASE("Self evolution integer and date maintenance", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE events AS SELECT i::INTEGER x,DATE '1969-01-01'+(i%20000)::INTEGER a,"
+	                          "DATE '1970-01-01'-(i%365)::INTEGER b FROM range(2000000) t(i)"));
+	for (bool dates : {false, true}) {
+		auto graph = dates ? ProjectionExperiment::DateDifference() : ProjectionExperiment::Widen();
+		string sql = dates ? "SELECT min(a-b) FROM events" : "SELECT min(x::BIGINT) FROM events";
+		ProjectionObservation::Enable(ctx, 4096);
+		REQUIRE_NO_FAIL(con.Query(sql));
+		REQUIRE_NO_FAIL(con.Query(sql));
+		ProjectionObservation::Disable(ctx);
+		auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 1);
+		REQUIRE(report.selected);
+		REQUIRE(report.selected->graph.Matches(graph));
+		REQUIRE(report.forecast.reuses == 1);
+		REQUIRE(report.validation_rows == 4 * STANDARD_VECTOR_SIZE);
+		REQUIRE((report.status == MaintenanceStatus::UNPROFITABLE || report.status == MaintenanceStatus::PUBLISHED));
+		if (report.status == MaintenanceStatus::PUBLISHED) {
+			REQUIRE(catalog->AcquireProjection(graph));
+			catalog->Retire(false);
+		}
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+	}
 }
 
 TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {

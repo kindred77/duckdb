@@ -41,6 +41,9 @@ struct KernelVersion {
 	shared_ptr<const ProjectionKernel> projection;
 	shared_ptr<const KernelCandidate> descriptor;
 	std::atomic<bool> unsafe {false};
+	std::optional<uint64_t> lifetime_ns;
+	idx_t last_review = 0;
+	bool watching = false;
 };
 
 class ProjectionLease final : public ProjectionKernel {
@@ -135,7 +138,9 @@ void KernelCatalog::Commit(const Program &graph, idx_t version, const FilterWork
 }
 
 KernelSnapshot KernelCatalog::Capture() {
+	shared_ptr<KernelVersion> expired;
 	lock_guard<mutex> lock(guard);
+	expired = ExpireLocked();
 	return KernelSnapshot(ready, generation);
 }
 
@@ -170,36 +175,91 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 	return bound->TrySelect(input, output, true);
 }
 
-void KernelCatalog::Retire(bool unsafe) {
-	shared_ptr<KernelVersion> old;
-	{
-		lock_guard<mutex> lock(guard);
-		++generation;
-		if (ready) {
-			old = std::move(ready);
-			retired = old;
-		} else {
-			old = retired.lock();
-		}
-		quarantined = quarantined || unsafe;
-		if (old && unsafe) {
+shared_ptr<KernelVersion> KernelCatalog::RetireLocked(bool unsafe) {
+	++generation;
+	auto old = ready ? std::move(ready) : retired.lock();
+	retired = old;
+	if (unsafe) {
+		quarantined = true;
+		if (old) {
 			old->unsafe = true;
 		}
 	}
+	return old;
+}
+
+shared_ptr<KernelVersion> KernelCatalog::ExpireLocked() {
+	if (ready && ready->lifetime_ns && ready->slot->retention->ElapsedNs() >= *ready->lifetime_ns) {
+		return RetireLocked(false);
+	}
+	return nullptr;
+}
+
+void KernelCatalog::Retire(bool unsafe) {
+	shared_ptr<KernelVersion> old;
+	lock_guard<mutex> lock(guard);
+	old = RetireLocked(unsafe);
+}
+
+ReviewStatus KernelCatalog::Review(const MaintenanceReport &publication, const KernelReview &window) {
+	shared_ptr<KernelVersion> old, current;
+	lock_guard<mutex> lock(guard);
+	current = ready ? ready : retired.lock();
+	if (!current || !publication.retention || publication.retention != current->slot->retention ||
+	    publication.version != current->descriptor->version) {
+		return ReviewStatus::STALE;
+	}
+	// A mismatch also invalidates outstanding leases after a normal retirement.
+	if (!window.results_equal) {
+		old = RetireLocked(true);
+		return ReviewStatus::QUARANTINED;
+	}
+	if (!ready || window.sequence <= ready->last_review) {
+		return ReviewStatus::STALE;
+	}
+	old = ExpireLocked();
+	if (old) {
+		return ReviewStatus::RETIRED;
+	}
+	const bool idle = window.pairs == 0;
+	if ((idle && (window.native_ns || window.specialized_ns || window.noise_ns)) ||
+	    (!idle && (window.pairs < 2 || !window.native_ns || !window.specialized_ns))) {
+		return ReviewStatus::INVALID;
+	}
+	ready->last_review = window.sequence;
+	const bool loss =
+	    window.specialized_ns > window.native_ns && window.specialized_ns - window.native_ns > window.noise_ns;
+	if (!idle && !loss) {
+		ready->watching = false;
+		return ReviewStatus::KEPT;
+	}
+	if (!ready->watching) {
+		ready->watching = true;
+		return ReviewStatus::WATCH;
+	}
+	old = RetireLocked(false);
+	return ReviewStatus::RETIRED;
 }
 
 MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source,
-                                                std::optional<idx_t> projection_reuse_limit) {
+                                                std::optional<idx_t> reuse_limit, MaintenanceLimits limits) {
 	if (Get(context).get() != this) {
 		throw InvalidInputException("Foreign maintenance context");
 	}
 	MaintenanceReport report;
+	report.limits = limits;
+	if ((limits.lifetime_ns && !*limits.lifetime_ns) ||
+	    (limits.max_byte_seconds && (!pages || !limits.lifetime_ns || !*limits.max_byte_seconds))) {
+		report.status = MaintenanceStatus::RESOURCE_LIMIT;
+		return report;
+	}
 	unique_lock<mutex> task(maintenance_guard, std::try_to_lock);
 	if (!task.owns_lock()) {
 		report.status = MaintenanceStatus::BUSY;
 		return report;
 	}
 	WorkloadProfile frozen;
+	shared_ptr<KernelVersion> expired;
 	idx_t epoch;
 	{
 		lock_guard<mutex> lock(guard);
@@ -207,12 +267,14 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::INVALID;
 			return report;
 		}
+		expired = ExpireLocked();
 		epoch = generation;
 		if (source == MaintenanceSource::REPLAY) {
 			frozen = std::move(profile);
 			profile = WorkloadProfile();
 		}
 	}
+	expired.reset();
 	auto start = std::chrono::steady_clock::now();
 	if (source == MaintenanceSource::OBSERVED) {
 		// Transfer the entire window. Replaying each entry through Commit would
@@ -229,7 +291,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		report.observed_graphs = window.entries.size();
 		if (auto entry = window.HottestNative()) {
 			projection = HotFilter {*entry->pattern.graph, 0, entry->work};
-			report.forecast.SetWindow(entry->work.executions, entry->work.eligible_ns, projection_reuse_limit);
+			report.forecast.SetWindow(entry->work.executions, entry->work.eligible_ns, reuse_limit);
 			for (idx_t i = 0; i < report.forecast.layouts.size(); i++) {
 				auto &layout = entry->layouts[i];
 				report.forecast.layouts[i] = {layout.eligible_native_rows, layout.eligible_native_ns};
@@ -244,10 +306,18 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		return report;
 	}
 	report.selected = *hot;
+	if (!projection) {
+		report.forecast.SetWindow(hot->work.executions, hot->work.eligible_ns, reuse_limit);
+	}
 	shared_ptr<KernelVersion> candidate;
 	{
 		lock_guard<mutex> lock(guard);
 		if (epoch != generation) {
+			report.status = MaintenanceStatus::CANCELLED;
+			return report;
+		}
+		expired = ExpireLocked();
+		if (expired) {
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
@@ -260,7 +330,12 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::FULL;
 			return report;
 		}
+		if (report.forecast.MaximumSavings() <= limits.observation_ns) {
+			report.status = MaintenanceStatus::UNPROFITABLE;
+			return report;
+		}
 		candidate = make_shared_ptr<KernelVersion>();
+		candidate->lifetime_ns = limits.lifetime_ns;
 		candidate->slot = make_uniq<KernelSlot>(live);
 	}
 	if (pages) {
@@ -296,6 +371,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
 	}
 	report.reserved_jit_bytes = ReservedJitBytes();
+	if (limits.lifetime_ns && report.reserved_jit_bytes) {
+		report.projected_byte_seconds = double(report.reserved_jit_bytes) * double(*limits.lifetime_ns) / 1e9;
+	}
 	if (pages) {
 		report.worker_peak_rss = pages->last_worker_rss.load();
 	}
@@ -306,7 +384,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (epoch != generation) {
 			report.status = MaintenanceStatus::CANCELLED;
 		} else if (candidate->descriptor) {
-			if (report.savings_ns <= report.elapsed_ns) {
+			if (limits.max_byte_seconds &&
+			    (!report.projected_byte_seconds || *report.projected_byte_seconds > *limits.max_byte_seconds)) {
+				report.status = MaintenanceStatus::RESOURCE_LIMIT;
+			} else if (!(report.savings_ns > double(report.elapsed_ns) + double(limits.observation_ns))) {
 				report.status = MaintenanceStatus::UNPROFITABLE;
 			} else {
 				candidate->slot->retention = make_shared_ptr<KernelRetention>(report.reserved_jit_bytes);

@@ -22,9 +22,29 @@ enum class MaintenanceStatus : uint8_t {
 	INVALID,
 	UNPROFITABLE,
 	PUBLISHED,
-	CANCELLED
+	CANCELLED,
+	RESOURCE_LIMIT
 };
-struct ProjectionForecast {
+
+struct MaintenanceLimits {
+	uint64_t observation_ns = 0;
+	std::optional<uint64_t> lifetime_ns;
+	std::optional<uint64_t> max_byte_seconds;
+};
+
+enum class ReviewStatus : uint8_t { STALE, INVALID, KEPT, WATCH, RETIRED, QUARANTINED };
+
+//! Completed paired executions for one publication, or an empty idle window.
+struct KernelReview {
+	idx_t sequence;
+	idx_t pairs;
+	uint64_t native_ns;
+	uint64_t specialized_ns;
+	uint64_t noise_ns;
+	bool results_equal = true;
+};
+
+struct ReuseForecast {
 	void SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit);
 	double MaximumSavings() const;
 	double Estimate(double fraction);
@@ -63,10 +83,12 @@ private:
 };
 
 struct MaintenanceReport {
+	MaintenanceLimits limits;
+	std::optional<double> projected_byte_seconds;
 	//! Diagnostic only. Requested volumes must fit each layout's capped sample.
 	std::optional<double> LayoutSavings(idx_t flat_rows, idx_t dictionary_rows) const;
 
-	ProjectionForecast forecast;
+	ReuseForecast forecast;
 	ProjectionDiagnostic diagnostic;
 	shared_ptr<const KernelRetention> retention;
 	MaintenanceStatus status = MaintenanceStatus::COLD;
@@ -121,7 +143,8 @@ public:
 	unique_ptr<KernelLease> Acquire(FilterBinding binding);
 	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
 	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED,
-	                                 std::optional<idx_t> projection_reuse_limit = std::nullopt);
+	                                 std::optional<idx_t> reuse_limit = std::nullopt, MaintenanceLimits limits = {});
+	ReviewStatus Review(const MaintenanceReport &publication, const KernelReview &window);
 	void Retire(bool unsafe);
 	idx_t ReservedJitBytes() const {
 		return pages ? pages->reserved.load() : 0;
@@ -131,6 +154,8 @@ public:
 	}
 
 private:
+	shared_ptr<KernelVersion> RetireLocked(bool unsafe);
+	shared_ptr<KernelVersion> ExpireLocked();
 	mutex guard;
 	WorkloadProfile profile;
 	shared_ptr<std::atomic<idx_t>> live = make_shared_ptr<std::atomic<idx_t>>(0);

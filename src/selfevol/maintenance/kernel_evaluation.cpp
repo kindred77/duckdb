@@ -380,7 +380,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			}
 		}
 	}
-	report.savings_ns = hot.work.eligible_ns * min_gain;
+	report.savings_ns = report.forecast.Estimate(min_gain);
 	return code;
 }
 } // namespace selfevol

@@ -6,7 +6,7 @@
 
 namespace duckdb {
 namespace selfevol {
-void ProjectionForecast::SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit) {
+void ReuseForecast::SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit) {
 	layouts = {};
 	observed_executions = executions;
 	reuses = MinValue<idx_t>(executions, limit.value_or(executions));
@@ -39,16 +39,16 @@ std::optional<double> MaintenanceReport::LayoutSavings(idx_t flat_rows, idx_t di
 	return savings;
 }
 
-double ProjectionForecast::MaximumSavings() const {
+double ReuseForecast::MaximumSavings() const {
 	return native_per_query_ns * double(reuses);
 }
 
-double ProjectionForecast::Estimate(double fraction) {
+double ReuseForecast::Estimate(double fraction) {
 	saved_per_query_ns = native_per_query_ns * fraction;
 	return saved_per_query_ns * double(reuses);
 }
 
-std::optional<idx_t> ProjectionForecast::RequiredReuses(uint64_t cost_ns) const {
+std::optional<idx_t> ReuseForecast::RequiredReuses(uint64_t cost_ns) const {
 	if (!(saved_per_query_ns > 0)) {
 		return std::nullopt;
 	}

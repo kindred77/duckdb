@@ -545,13 +545,23 @@ TEST_CASE("Self evolution bigint predicate maintenance", "[.][selfevol]") {
 	auto abi = KernelABI::PublishedFilter(binding.Graph());
 	REQUIRE(abi);
 	REQUIRE(abi->version == 8);
-	auto replay = [&](uint64_t ns) {
+	auto replay = [&](uint64_t ns, std::optional<idx_t> limit = std::nullopt, MaintenanceLimits limits = {}) {
 		FilterWork work;
 		work.Add(2048, 1024, true, ns);
 		catalog->Commit(binding.Graph(), 0, work);
 		catalog->Commit(binding.Graph(), 0, work);
-		return catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY);
+		return catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, limit, limits);
 	};
+	auto skipped = replay(1000000000, 0);
+	REQUIRE(skipped.validation_rows == 0);
+	MaintenanceLimits limits;
+	limits.observation_ns = 1000000000;
+	auto capped = replay(1000000000, 1, limits);
+	REQUIRE(capped.status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(capped.forecast.MaximumSavings() == limits.observation_ns);
+	REQUIRE(capped.validation_rows == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(skipped.status == MaintenanceStatus::UNPROFITABLE);
 	auto cold = replay(1);
 	REQUIRE(cold.status == MaintenanceStatus::UNPROFITABLE);
 	REQUIRE(cold.validation_rows > 0);
