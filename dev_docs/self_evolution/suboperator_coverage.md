@@ -1144,3 +1144,9 @@ kiredtest 的 16384 个唯一键复现了无效压缩。kigreen 五项通过，�
 Linux Release，沿用分组入口和固定输入，两轮各两对，4 GB 单线程。kj1test、kj2test、kj3test 各五项通过，含符号、NULL、BIGINT 最小值冲突、组合越界和全空块。kjtriple 的 Q666 转正，Q694、Q695 仍慢。kjsample0 临时采样显示首两列为三、四项字典，第三列为平坦 INTEGER。修复中间 16 位不参与桶定位的问题，kjmix 保留 Q666 正收益，kjone 单遍编码将 Q694、Q695 四对净亏分别降至 1690825、11339 µs。Q695 反序仍亏 26637 µs，拒绝。
 
 kjnull 的 Q717 四对净省 3691450 µs。单列大量全 NULL，kjempty 只对去重保留一个原生代表值，按回退入账。kjvalid 的 Q714 每次累计 3 亿行编译、6 亿行原生，四对亏 1785747 µs。Q696、Q713 仍拒绝。采样代码已移除。build/ 同名前缀 .freeze、0/1.log 与 .rss，正式组进程峰值 406784 KiB。两轮逐对回执、成本、完整差分和释放均验证。累计 237 个编号，236 份文本。下一轮补无扫描证据，M5.4 暂缓。
+
+## 无扫描业务核账
+
+de67b6da50b 后 Release，原生 inventory 的默认画像会省略纯 COLUMN_DATA_SCAN，Q111 首次无根，失败窗口作废。仅在画像测试启用 profiling_coverage=ALL。build/kk20.log 的两个原生轮次共 462 个节点，121 条算子和表达式均与 ka778/merged.log 对齐，扫描行数全零。用 summarize_inventory.py --no-scan PLAN SAMPLE SQL_DIR OUTPUT 生成 no_scan_receipts.csv，作为 --benefits 末尾参数接在 paired_screens.csv 后。重复节点、缺轮、伪空输入与非零扫描四项反例均拒绝。
+
+73 条编译入口收到零行（47 个无分组聚合仍返回一行，26 个 TopN 返回零行），36 条没有完整入口。其余 11 条单行投影和 Q727 两个双行投影分别用 YIHUDB_SMALL_PROJECT_IDS 与 YIHUDB_FIXED_WINDOW=1 核对，kk30/31 单线程、两进程反序各四对，完整结果一致，13 个候选均命中。Q727 的 UNION 转发两行但自身画像为零，按投影实际输出与命中核实。编译 17.989–25.208 ms，各轮固定版节省均小于编译，保留初筛拒绝。若出现同图大批输入或更低成本共享编译再评估。778 条中统一实测 443，历史独有 4，初筛有工作 19、零输入 76、无入口 36、未测 200。完整结构 742，累计准入 237 个编号、236 份文本。
