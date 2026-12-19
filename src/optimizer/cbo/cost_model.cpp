@@ -370,6 +370,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 	}
 	const auto &delivery = input.cte_delivery;
+	if (input.cte_read_ahead_chunks && !delivery.buffered) {
+		throw InvalidInputException("CTE read-ahead requires a buffered consumer");
+	}
 	if (delivery.unresolved) {
 		throw InvalidInputException("Unresolved CTE delivery cost");
 	}
@@ -951,17 +954,28 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		cpu = AddCost(cpu, MultiplyCost(chunks, double(delivery.direct)));
 		double pool_bytes = 0;
 		if (delivery.buffered) {
-			const auto pool_chunks = MinValue(chunks, double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS));
-			// ChunkPool allocates full vectors even when only part of each vector is copied.
-			const auto pool_rows = MultiplyCost(pool_chunks, double(STANDARD_VECTOR_SIZE));
-			// A serial reader drains each producer pipeline independently, including its last partial window.
-			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * batch_rows;
+			const auto ahead = double(input.cte_read_ahead_chunks);
 			const auto prefix = input.consumed_rows;
-			const auto fills = MaxValue(1.0, std::ceil(prefix / window));
-			auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
-			if (pipelines && delivery.buffered == 1 && !delivery.direct && prefix > 0) {
-				copied = pipelines->Prefix(prefix, PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS).rows;
+			auto pool_chunks = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS);
+			auto copied = rows;
+			if (input.cte_read_ahead_chunks) {
+				// Each streaming reader can hold its current chunk while a concurrent producer refills the queue.
+				pool_chunks = AddCost(ahead, double(delivery.buffered));
+				if (!spool && prefix > 0) {
+					const auto needed = std::ceil(prefix / batch_rows);
+					copied = MinValue(rows, MultiplyCost(AddCost(needed, ahead), batch_rows));
+				}
+			} else if (!spool) {
+				// A serial reader drains each producer pipeline independently, including its last partial window.
+				const auto window = pool_chunks * batch_rows;
+				const auto fills = MaxValue(1.0, std::ceil(prefix / window));
+				copied = MinValue(rows, MultiplyCost(fills, window));
+				if (pipelines && delivery.buffered == 1 && !delivery.direct && prefix > 0) {
+					copied = pipelines->Prefix(prefix, PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS).rows;
+				}
 			}
+			// ChunkPool allocates full vectors even when only part of each vector is copied.
+			const auto pool_rows = MultiplyCost(MinValue(chunks, pool_chunks), double(STANDARD_VECTOR_SIZE));
 			cpu = AddCost(cpu, copied);
 			read_bytes = write_bytes = MultiplyCost(copied, width);
 			pool_bytes = MultiplyCost(pool_rows, width);

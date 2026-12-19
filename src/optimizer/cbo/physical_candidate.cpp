@@ -4388,14 +4388,6 @@ struct NativePhysicalCandidateProvider::State {
 			// The traversal visits the build (right) input last.
 			cursor.prefix_rows = cursor.last_prefix;
 		}
-		if (native_threads > 1 && consumers.buffered &&
-		    !BroadcastFanoutNeedsSpool(consumers.direct, consumers.buffered)) {
-			if (!consumers.materialized) {
-				return {};
-			}
-			// The working table requires the full producer. Do not discount copies based on serial reader timing.
-			cursor.prefix_rows = owner.children[0]->input.output.local_rows;
-		}
 		if (consumers.materialized && !consumers.buffered) {
 			return {};
 		}
@@ -4988,6 +4980,15 @@ struct NativePhysicalCandidateProvider::State {
 							    EstimateCTEDelivery(owner, op.table_index, work, cursor.cte->delivery);
 							if (result.cost.cte_delivery.buffered) {
 								result.cost.consumed_rows = cursor.cte->delivery.prefix_rows;
+								if (native_threads > 1) {
+									auto sources = NativeChildSourceCapabilities({owner.children[0]->properties});
+									// Pending batches have their own watermark when the exchange restores order.
+									const bool staged =
+									    !sources || CTESourceCapabilities((*sources)[0], result.cost.cte_policy)
+									                    .supports_batch_index;
+									result.cost.cte_read_ahead_chunks =
+									    PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * (staged ? 2 : 1);
+								}
 							}
 						}
 						auto &producer = owner.children[0]->properties;
