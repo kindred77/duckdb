@@ -25,6 +25,9 @@ struct ProjectionLayoutWork {
 	idx_t blocks = 0;
 	idx_t eligible_rows = 0;
 	idx_t timed_rows = 0;
+	//! Only timed, replaceable batches executed by the native projection.
+	idx_t eligible_native_rows = 0;
+	uint64_t eligible_native_ns = 0;
 	uint64_t native_ns = 0;
 	uint64_t specialized_ns = 0;
 	void Accumulate(const ProjectionLayoutWork &other);

@@ -50,6 +50,9 @@ TEST_CASE("Self evolution projection observation", "[.][selfevol]") {
 	REQUIRE(entry.pattern.computation == 1);
 	REQUIRE(entry.layouts[0].rows == 200000);
 	REQUIRE(entry.layouts[0].native_ns == entry.native_ns);
+	REQUIRE(entry.layouts[0].eligible_native_ns == entry.work.eligible_ns);
+	REQUIRE(entry.layouts[0].eligible_native_rows == entry.timed_rows);
+	REQUIRE(entry.layouts[0].eligible_native_rows < entry.work.eligible_rows);
 	REQUIRE(entry.refusal_rows[static_cast<idx_t>(ProjectionRefusal::NONE)] == 200000);
 	REQUIRE(ProjectionObservation::Take(ctx).entries.empty());
 	auto failed = con.Query("SELECT error(sum(a::DOUBLE*b)::VARCHAR) FROM projection_inputs");
@@ -93,6 +96,8 @@ TEST_CASE("Self evolution projection unsupported and date observation", "[.][sel
 	REQUIRE(unknown.entries[0].pattern.computation == 0);
 	REQUIRE(unknown.entries[0].work.rows == 20000);
 	REQUIRE(unknown.entries[0].work.eligible_rows == 0);
+	REQUIRE(unknown.entries[0].layouts[0].eligible_native_ns == 0);
+	REQUIRE(unknown.entries[0].layouts[0].eligible_native_rows == 0);
 	REQUIRE(unknown.entries[0].refusal_rows[static_cast<idx_t>(ProjectionRefusal::SEMANTICS)] == 20000);
 	REQUIRE_NO_FAIL(con.Query("SELECT min(date_trunc('month',d)) FROM date_observed"));
 	auto dates = ProjectionObservation::Take(*con.context);
@@ -178,6 +183,7 @@ TEST_CASE("Self evolution projection execution accounting", "[.][selfevol]") {
 	REQUIRE(window.entries[0].specialized_ns > 0);
 	REQUIRE(window.entries[0].native_ns == 0);
 	REQUIRE(window.entries[0].work.eligible_ns == 0);
+	REQUIRE(window.entries[0].layouts[0].eligible_native_rows == 0);
 	REQUIRE_FALSE(window.HottestNative());
 	ProjectionExperiment::Disable(ctx);
 	ProjectionObservation::Disable(ctx);

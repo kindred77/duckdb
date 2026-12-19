@@ -31,6 +31,8 @@ void ProjectionLayoutWork::Accumulate(const ProjectionLayoutWork &other) {
 	blocks += other.blocks;
 	eligible_rows += other.eligible_rows;
 	timed_rows += other.timed_rows;
+	eligible_native_rows += other.eligible_native_rows;
+	eligible_native_ns += other.eligible_native_ns;
 	native_ns += other.native_ns;
 	specialized_ns += other.specialized_ns;
 }
@@ -259,6 +261,10 @@ void ProjectionObservation::Record(const DataChunk &input, ProjectionRefusal ref
 	stats.eligible_rows += eligible ? input.size() : 0;
 	if (timed) {
 		stats.timed_rows += input.size();
+		if (eligible && !specialized) {
+			stats.eligible_native_rows += input.size();
+			stats.eligible_native_ns += nanos;
+		}
 		(specialized ? stats.specialized_ns : stats.native_ns) += nanos;
 	}
 }

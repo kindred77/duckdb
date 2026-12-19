@@ -30,6 +30,13 @@ struct ProjectionForecast {
 	double Estimate(double fraction);
 	std::optional<idx_t> RequiredReuses(uint64_t cost_ns) const;
 
+	struct Sample {
+		idx_t rows = 0;
+		uint64_t native_ns = 0;
+	};
+	//! Flat, Dictionary. No estimates for unsupported layouts.
+	std::array<Sample, 2> layouts {};
+	idx_t observed_executions = 0;
 	idx_t reuses = 0;
 	double native_per_query_ns = 0;
 	double saved_per_query_ns = 0;
@@ -56,6 +63,9 @@ private:
 };
 
 struct MaintenanceReport {
+	//! Diagnostic only. Requested volumes must fit each layout's capped sample.
+	std::optional<double> LayoutSavings(idx_t flat_rows, idx_t dictionary_rows) const;
+
 	ProjectionForecast forecast;
 	ProjectionDiagnostic diagnostic;
 	shared_ptr<const KernelRetention> retention;

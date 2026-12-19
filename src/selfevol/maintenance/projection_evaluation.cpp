@@ -7,9 +7,36 @@
 namespace duckdb {
 namespace selfevol {
 void ProjectionForecast::SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit) {
+	layouts = {};
+	observed_executions = executions;
 	reuses = MinValue<idx_t>(executions, limit.value_or(executions));
 	native_per_query_ns = executions ? double(eligible_ns) / double(executions) : 0;
 	saved_per_query_ns = 0;
+}
+
+std::optional<double> MaintenanceReport::LayoutSavings(idx_t flat_rows, idx_t dictionary_rows) const {
+	const idx_t requested[] = {flat_rows, dictionary_rows};
+	double savings = 0;
+	for (idx_t i = 0; i < forecast.layouts.size(); i++) {
+		if (!requested[i]) {
+			continue;
+		}
+		auto &sample = forecast.layouts[i];
+		if (!forecast.observed_executions || !sample.native_ns || requested[i] > sample.rows ||
+		    double(requested[i]) * forecast.observed_executions > double(sample.rows) * forecast.reuses) {
+			return std::nullopt;
+		}
+		double fraction = 1;
+		for (idx_t variant = 2 * i; variant < 2 * i + 2; variant++) {
+			auto &calibration = diagnostic.calibration[variant];
+			if (calibration.native_ns <= 0 || calibration.fixed_ns <= 0) {
+				return std::nullopt;
+			}
+			fraction = MinValue<double>(fraction, 1 - calibration.fixed_ns / calibration.native_ns);
+		}
+		savings += double(sample.native_ns) * (double(requested[i]) / sample.rows) * fraction;
+	}
+	return savings;
 }
 
 double ProjectionForecast::MaximumSavings() const {

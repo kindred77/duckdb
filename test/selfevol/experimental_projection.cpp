@@ -498,7 +498,11 @@ TEST_CASE("Self evolution YihuDB projection holdout", "[.][selfevol]") {
 	std::fflush(stdout);
 }
 
-static void MeasureProductReuse(bool drift, const char *root) {
+enum class ProductWindow : uint8_t { MIXED, DRIFT, SYNTHETIC };
+
+static void MeasureProductReuse(ProductWindow scenario, const char *root) {
+	const bool drift = scenario == ProductWindow::DRIFT;
+	const bool synthetic = scenario == ProductWindow::SYNTHETIC;
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &ctx = *con.context;
@@ -537,14 +541,16 @@ static void MeasureProductReuse(bool drift, const char *root) {
 		REQUIRE(results[0]->Equals(*results[1]));
 		std::printf("PRODUCT_PAIR,%d,%d,%llu,%lld,%lld\n", training, filtered, (unsigned long long)round,
 		            (long long)times[0], (long long)times[1]);
+		return times[0] - times[1];
 	};
+	int64_t observation_us = 0;
 	for (idx_t i = 0; i < 6; i++) {
 		for (bool filtered : {false, true}) {
 			string sql = "SELECT sum(a*b) FROM product_window";
 			if (filtered) {
 				sql += " WHERE a%3=0";
 			}
-			compare(sql, true, nullptr, i, filtered);
+			observation_us -= compare(sql, true, nullptr, i, filtered);
 		}
 	}
 	auto start = Clock::now();
@@ -568,6 +574,8 @@ static void MeasureProductReuse(bool drift, const char *root) {
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE prices AS SELECT id,pay_amount a,tax_amount b FROM test.orders LIMIT "
 		                          "8000000 OFFSET " +
 		                          string(drift ? "32000000" : "16000000")));
+	}
+	if (synthetic || root) {
 		bool forced = !code;
 		if (forced) {
 			start = Clock::now();
@@ -579,12 +587,38 @@ static void MeasureProductReuse(bool drift, const char *root) {
 			std::printf("PRODUCT_FORCED,%lld\n", (long long)Elapsed(start));
 		}
 		for (bool filtered : {false, true}) {
-			if (drift && !filtered) {
+			if ((drift || synthetic) && !filtered) {
 				continue;
 			}
 			string sql = filtered ? "SELECT avg(a*b) FROM prices WHERE id%3=0" : "SELECT sum(a*b) FROM prices";
+			constexpr idx_t filtered_rows = 2666667;
+			if (synthetic) {
+				sql = "SELECT sum(a*b) FROM product_window WHERE a%3=0";
+				auto &layouts = report.forecast.layouts;
+				REQUIRE(layouts[0].rows == 6 * 8000000);
+				REQUIRE(layouts[1].rows == 6 * filtered_rows);
+				REQUIRE(layouts[0].native_ns + layouts[1].native_ns == report.selected->work.eligible_ns);
+				REQUIRE_FALSE(report.LayoutSavings(0, layouts[1].rows + 1));
+				std::printf("PRODUCT_OBSERVATION_US,%lld\n", (long long)observation_us);
+				if (!forced) {
+					for (idx_t i = 0; i < layouts.size(); i++) {
+						auto estimate =
+						    report.LayoutSavings(i == 0 ? layouts[i].rows : 0, i == 1 ? layouts[i].rows : 0);
+						REQUIRE(estimate);
+						std::printf("PRODUCT_LAYOUT,%llu,%llu,%.0f\n", (unsigned long long)i,
+						            (unsigned long long)layouts[i].native_ns, *estimate);
+					}
+				}
+			}
+			int64_t saved_us = 0;
 			for (idx_t i = 0; i < (drift ? 12U : 6U); i++) {
-				compare(sql, false, code, i, filtered);
+				saved_us += compare(sql, false, code, i, filtered);
+				if (synthetic && !forced && (i == 0 || i == 2 || i == 5)) {
+					auto estimate = report.LayoutSavings(0, (i + 1) * filtered_rows);
+					REQUIRE(estimate);
+					std::printf("PRODUCT_PREFIX,%llu,%.0f,%lld\n", (unsigned long long)(i + 1), *estimate,
+					            (long long)saved_us);
+				}
 			}
 			int64_t us;
 			timed(sql, true, code, us);
@@ -600,6 +634,9 @@ static void MeasureProductReuse(bool drift, const char *root) {
 			REQUIRE(product);
 			auto &entry = *product;
 			REQUIRE(entry.specialized_rows > 0);
+			if (synthetic) {
+				REQUIRE(entry.specialized_rows == filtered_rows);
+			}
 			REQUIRE(entry.specialized_rows == entry.work.rows);
 			REQUIRE(entry.layouts[filtered ? 1 : 0].rows == entry.work.rows);
 			std::printf("PRODUCT_ROWS,%d,%llu,%llu,%llu\n", filtered, (unsigned long long)entry.specialized_rows,
@@ -645,12 +682,16 @@ static void MeasureProductReuse(bool drift, const char *root) {
 }
 
 TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
-	MeasureProductReuse(false, std::getenv("YIHUDB_COVERAGE_ROOT"));
+	MeasureProductReuse(ProductWindow::MIXED, std::getenv("YIHUDB_COVERAGE_ROOT"));
 }
 
 TEST_CASE("Self evolution product drift", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (root) {
-		MeasureProductReuse(true, root);
+		MeasureProductReuse(ProductWindow::DRIFT, root);
 	}
+}
+
+TEST_CASE("Self evolution product layout shift", "[.][selfevol]") {
+	MeasureProductReuse(ProductWindow::SYNTHETIC, nullptr);
 }

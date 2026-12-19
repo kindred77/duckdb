@@ -229,6 +229,11 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		report.observed_graphs = window.entries.size();
 		if (auto entry = window.HottestNative()) {
 			projection = HotFilter {*entry->pattern.graph, 0, entry->work};
+			report.forecast.SetWindow(entry->work.executions, entry->work.eligible_ns, projection_reuse_limit);
+			for (idx_t i = 0; i < report.forecast.layouts.size(); i++) {
+				auto &layout = entry->layouts[i];
+				report.forecast.layouts[i] = {layout.eligible_native_rows, layout.eligible_native_ns};
+			}
 		}
 	}
 	auto hot = projection ? &*projection : SelectHotFilter(frozen, report);
@@ -263,7 +268,6 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
 	if (projection) {
-		report.forecast.SetWindow(hot->work.executions, hot->work.eligible_ns, projection_reuse_limit);
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
 			auto month = hot->graph.Matches(ProjectionExperiment::Month());

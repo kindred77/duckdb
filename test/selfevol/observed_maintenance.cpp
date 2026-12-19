@@ -146,6 +146,30 @@ TEST_CASE("Self evolution projection forecast", "[.][selfevol]") {
 	REQUIRE_FALSE(forecast.RequiredReuses(1));
 }
 
+TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
+	MaintenanceReport report;
+	auto &forecast = report.forecast;
+	forecast.SetWindow(4, 1200, 2);
+	forecast.layouts[0] = {80, 800};
+	forecast.layouts[1] = {20, 400};
+	REQUIRE(report.LayoutSavings(0, 0).value() == 0);
+	REQUIRE_FALSE(report.LayoutSavings(1, 0));
+	report.diagnostic.calibration = {{{100, 25}, {100, 50}, {100, 125}, {100, 80}}};
+	REQUIRE(report.LayoutSavings(40, 0).value() == 200);
+	REQUIRE(report.LayoutSavings(0, 10).value() == -50);
+	REQUIRE(report.LayoutSavings(20, 5).value() == 75);
+	REQUIRE_FALSE(report.LayoutSavings(41, 0));
+	REQUIRE_FALSE(report.LayoutSavings(0, 11));
+	forecast.SetWindow(4, 1200, 4);
+	REQUIRE_FALSE(report.LayoutSavings(1, 0));
+	forecast.layouts[0] = {80, 800};
+	REQUIRE(report.LayoutSavings(80, 0).value() == 400);
+	REQUIRE_FALSE(report.LayoutSavings(0, 1));
+	forecast.SetWindow(4, 1200, 0);
+	forecast.layouts[0] = {80, 800};
+	REQUIRE_FALSE(report.LayoutSavings(1, 0));
+}
+
 TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
