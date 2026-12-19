@@ -4207,6 +4207,71 @@ TEST_CASE("CBO cross product build memory follows the retained column collection
 	CHECK(column_memory() == baseline);
 }
 
+TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan_selection][cbo_cte_phases]") {
+	const auto threads = GENERATE(1, 2);
+	const bool reverse = GENERATE(false, true);
+	CAPTURE(threads, reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	auto memory = [&] {
+		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	};
+	const auto baseline = memory();
+	const string sql = "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), "
+	                   "b AS MATERIALIZED (SELECT i FROM a) SELECT l.i,r.i,s.i FROM ";
+	const string left = "(SELECT i FROM a LIMIT 1) l";
+	const string right = "(SELECT i FROM b LIMIT 1 OFFSET 65536) r";
+	const string tail = " CROSS JOIN (SELECT i FROM b LIMIT 1 OFFSET 131072) s";
+	auto plan =
+	    PrepareFixedCTEPlan(con, sql + (reverse ? right : left) + " CROSS JOIN " + (reverse ? left : right) + tail,
+	                        200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &outer = plan.root->Cast<PhysicalCTE>();
+	auto &inner = outer.children[1].get().Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(65536));
+		CHECK(result->Collection().GetValue(2, 0) == Value::BIGINT(131072));
+		result.reset();
+		REQUIRE(outer.exchange);
+		const auto summary = outer.exchange->GetConsumerSummary();
+		CAPTURE(run, summary.direct, summary.buffered, summary.materialized, bool(inner.exchange), memory(), baseline);
+		CHECK(summary.buffered == plan.delivery.buffered);
+		CHECK(summary.materialized == plan.delivery.materialized);
+		CHECK(summary.direct == plan.delivery.direct);
+		REQUIRE(outer.working_table);
+		REQUIRE(inner.working_table);
+		CHECK(outer.working_table->Count() == CTELifecycleSource::ROWS);
+		REQUIRE(inner.exchange);
+		const auto readers = inner.exchange->GetConsumerSummary();
+		CAPTURE(readers.buffered, readers.materialized);
+		CHECK(summary.buffered == idx_t(reverse));
+		// The other exchange's long prefix must not extend the outer reader's first window.
+		const auto copied =
+		    reverse ? (PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + idx_t(threads > 1)) * STANDARD_VECTOR_SIZE : 0;
+		CHECK(plan.delivery_writes == double((CTELifecycleSource::ROWS + copied) * sizeof(int64_t)));
+		CHECK(readers.buffered == 2 - idx_t(reverse));
+		CHECK(inner.working_table->Count() == (reverse ? CTELifecycleSource::ROWS : 0));
+		const auto reserved =
+		    outer.working_table->AllocationSize() / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+		CHECK(memory() == baseline + (1 + idx_t(reverse)) * reserved + 2 * buffers.GetBlockAllocSize());
+		REQUIRE(plan.cost.deferred_memory);
+		CHECK(plan.cost.deferred_memory->retained_bytes == double(2 * reserved));
+		const auto chunks = (1 + idx_t(reverse)) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + (threads == 1 ? 0 : 2);
+		CHECK(plan.cost.deferred_memory->conditional_peak_bytes ==
+		      double(2 * reserved + chunks * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		CHECK(plan.cost.GetRequiredPeakMemory() == double(2 * buffers.GetBlockAllocSize()));
+		CHECK(control->active == 0);
+	}
+	plan.prepared.reset();
+	CHECK(memory() == baseline);
+}
+
 TEST_CASE("CBO tracks independent and gated CTE readers through nested cross products",
           "[cbo][cbo_plan_selection][cbo_cte_gated]") {
 	const bool nested_build = GENERATE(false, true);

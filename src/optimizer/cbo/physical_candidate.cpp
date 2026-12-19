@@ -4285,6 +4285,7 @@ struct NativePhysicalCandidateProvider::State {
 			reference<const CostContext> node;
 			Mode mode;
 			bool waits_for_build;
+			double prefix = 0;
 		};
 
 		vector<Branch> pending;
@@ -4308,6 +4309,7 @@ struct NativePhysicalCandidateProvider::State {
 			const auto &node = cursor.pending.back().node.get();
 			auto mode = cursor.pending.back().mode;
 			const bool waits_for_build = cursor.pending.back().waits_for_build;
+			auto prefix = cursor.pending.back().prefix;
 			cursor.pending.pop_back();
 			if (!node.native_parameters || node.enforcer) {
 				return {};
@@ -4320,7 +4322,11 @@ struct NativePhysicalCandidateProvider::State {
 					return {};
 				}
 				const auto binding = CTEBinding(node);
-				if (!binding || binding->cte != cte || binding->producer != owner.children[0] ||
+				if (binding && binding->cte != cte) {
+					// A sibling exchange owns this reader and its LIMIT prefix.
+					continue;
+				}
+				if (!binding || binding->producer != owner.children[0] ||
 				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
 					return {};
 				}
@@ -4328,6 +4334,8 @@ struct NativePhysicalCandidateProvider::State {
 				if (mode == Mode::DIRECT) {
 					consumers.direct++;
 				} else if (mode == Mode::BUFFERED) {
+					auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
+					longest = MaxValue(longest, prefix);
 					consumers.buffered++;
 					cursor.gated_readers += idx_t(waits_for_build);
 				} else {
@@ -4354,12 +4362,18 @@ struct NativePhysicalCandidateProvider::State {
 				const auto offset = limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE
 				                        ? double(limit.offset_val.GetConstantValue())
 				                        : 0;
-				const auto prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
-				auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
-				longest = MaxValue(longest, prefix);
+				prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
 				mode = Mode::BUFFERED;
 				break;
 			}
+			case NativePhysicalImplementation::MATERIALIZED_CTE:
+				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
+					return {};
+				}
+				// The nested producer starts its own pipeline. Only its body inherits the parent build dependency.
+				cursor.pending.push_back({*node.children[1], mode, waits_for_build});
+				cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
+				continue;
 			case NativePhysicalImplementation::UNION_ALL:
 			case NativePhysicalImplementation::CROSS_PRODUCT: {
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
@@ -4387,7 +4401,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (node.children.size() != 1) {
 				return {};
 			}
-			cursor.pending.push_back({*node.children[0], mode, waits_for_build});
+			cursor.pending.push_back({*node.children[0], mode, waits_for_build, prefix});
 		}
 		auto consumers = cursor.consumers;
 		if (consumers.direct) {
@@ -4397,7 +4411,7 @@ struct NativePhysicalCandidateProvider::State {
 			consumers.buffered -= cursor.gated_readers;
 			consumers.materialized += cursor.gated_readers;
 		}
-		if (consumers.materialized && !consumers.buffered) {
+		if (consumers.materialized && consumers.direct && !consumers.buffered) {
 			return {};
 		}
 		return consumers;
