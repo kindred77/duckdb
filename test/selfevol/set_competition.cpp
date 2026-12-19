@@ -254,6 +254,51 @@ TEST_CASE("Self evolution set cost calibration", "[.][selfevol]") {
 	std::fflush(stdout);
 }
 
+TEST_CASE("Self evolution set capacity", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto target = FilterBinding::Lower(*PredicateFor({0, 2, 4})).value();
+	CompiledFilter compiled(target, true, SetVariant::LINEAR);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::SMALLINT});
+	{
+		auto writer = FlatVector::Writer<int16_t>(input.data[0], 7);
+		writer.WriteNull();
+		for (int16_t v = -1; v <= 4; v++) {
+			writer.WriteValue(v);
+		}
+	}
+	input.CheckCardinality(7);
+	SelectionVector indices(7);
+	for (idx_t j = 0; j < 7; j++) {
+		indices.set_index(j, (j * 3) % 7);
+	}
+	DataChunk dict;
+	dict.InitializeEmpty({LogicalType::SMALLINT});
+	dict.Slice(input, indices, 7);
+	for (auto &keys : vector<vector<int16_t>> {{0, 4}, {1, 3}, {-1, -1}}) {
+		auto expr = PredicateFor(keys);
+		ExpressionExecutor native(*con.context, *expr);
+		auto binding = FilterBinding::Lower(*expr).value();
+		REQUIRE_FALSE(compiled.Rebind(binding));
+		REQUIRE_FALSE(target.PadSmallSet(binding.Graph()));
+		REQUIRE(binding.PadSmallSet(target.Graph()));
+		auto code = compiled.Rebind(std::move(binding));
+		REQUIRE(code);
+		SelectionVector expected(7), result(7);
+		REQUIRE_FALSE(code->TrySelect(input, result, true).has_value());
+		auto n = native.SelectExpression(dict, expected);
+		REQUIRE(code->TrySelect(dict, result, true) == n);
+		for (idx_t j = 0; j < n; j++) {
+			REQUIRE(result.get_index(j) == expected.get_index(j));
+		}
+	}
+	auto text = FilterBinding::LowerScan(*FilterBinding::ContainsPredicate("abc"));
+	REQUIRE(text);
+	REQUIRE_FALSE(text->PadSmallSet(target.Graph()));
+	REQUIRE_FALSE(target.PadSmallSet(text->Graph()));
+}
+
 TEST_CASE("Self evolution set strategy guards", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
