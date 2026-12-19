@@ -1249,6 +1249,8 @@ TEST_CASE("Column lookup distinguishes aggregate capacity from a valid single pr
 		REQUIRE(both.batch.GetValue(1, 0) == Value::BIGINT(10));
 		REQUIRE(both.batch.GetValue(1, 1) == Value::BIGINT(20));
 	}
+	// Start both read counts with an empty snapshot-local Base layout cache.
+	snapshot = domain.CaptureSnapshot();
 	local.ResetReadWork();
 	const vector<Value> captured {Value::BIGINT(1), Value::BIGINT(2)};
 	idx_t checks = 0;
