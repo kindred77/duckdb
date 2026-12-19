@@ -819,11 +819,15 @@ shared_ptr<ClientAdmissionInfo> ObserveClientAdmission(Connection &con, LogicalO
 } // namespace
 
 TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {
-	const auto quota = GENERATE(0, 300000);
-	const bool disabled = quota && GENERATE(false, true);
-	const bool cross = GENERATE(false, true);
+	const string join =
+	    GENERATE("JOIN", "CROSS JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "SEMI JOIN", "ANTI JOIN");
+	const bool cross = join == "CROSS JOIN";
+	const bool left_only = join == "SEMI JOIN" || join == "ANTI JOIN";
 	const bool filtered = GENERATE(false, true);
-	CAPTURE(quota, disabled, cross, filtered);
+	const bool inspect_budget = left_only && filtered;
+	const auto quota = inspect_budget ? GENERATE(0, 300000, 2000000) : GENERATE(0, 300000);
+	const bool disabled = quota == 300000 && GENERATE(false, true);
+	CAPTURE(quota, disabled, join, filtered);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT nullif(i%4,3) k FROM range(10003) t(i)"));
@@ -831,15 +835,72 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 	    filtered ? "SELECT k,count(*) n FROM t GROUP BY k HAVING k<>0" : "SELECT k,count(*) n FROM t GROUP BY k";
 	const string right = filtered ? "SELECT n,k FROM (SELECT k,count(*) n FROM t GROUP BY k) q WHERE k<>2"
 	                              : "SELECT count(*) n,k FROM t GROUP BY k";
-	const string sql = "SELECT l.k AS lk, l.n AS ln, r.n AS rn, r.k AS rk FROM (" + left + ") l " +
-	                   (cross ? "CROSS JOIN " : "JOIN ") + "(" + right + ") r" + (cross ? "" : " ON l.k=r.k") +
-	                   " ORDER BY lk NULLS LAST, rk NULLS LAST";
+	const string sql = "SELECT l.k AS lk, l.n AS ln" + string(left_only ? "" : ", r.n AS rn, r.k AS rk") + " FROM (" +
+	                   left + ") l " + join + " (" + right + ") r" + (cross ? "" : " ON l.k=r.k") +
+	                   " ORDER BY lk NULLS LAST, ln NULLS LAST" + (left_only ? "" : ", rk NULLS LAST, rn NULLS LAST");
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
-	REQUIRE(expected->RowCount() == (filtered ? (cross ? 4 : 1) : (cross ? 16 : 3)));
+	const idx_t side = filtered ? 2 : 4;
+	const idx_t matches = side - 1;
+	const auto count = cross                                   ? side * side
+	                   : join == "FULL JOIN"                   ? side + 1
+	                   : join == "ANTI JOIN"                   ? 1
+	                   : join == "JOIN" || join == "SEMI JOIN" ? matches
+	                                                           : side;
+	REQUIRE(expected->RowCount() == count);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
+	}
+	bool shared = quota && !disabled;
+	if (inspect_budget && shared) {
+		con.BeginTransaction();
+
+		double selected_cost = 0;
+		for (bool prune : {false, true}) {
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			options.enable_pruning = prune;
+			options.optional_work_limit = quota;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			bool executable = false;
+			optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &) {
+				    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+					    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+						    if (record->IsExecutable() && record->input.operation == CostOperation::CTE) {
+							    executable = true;
+							    return;
+						    }
+					    }
+				    }
+			    });
+			auto &info = optimizer.GetInfo();
+			const auto ctes = std::count(info.implementations.begin(), info.implementations.end(),
+			                             NativePhysicalImplementation::MATERIALIZED_CTE);
+			CAPTURE(prune, executable, info.optional_work, info.selected_cost, info.incumbent_cost, ctes,
+			        idx_t(info.outcome));
+			CHECK(executable);
+			if (!prune) {
+				selected_cost = info.selected_cost;
+			} else {
+				CHECK(info.selected_cost == selected_cost);
+			}
+			if (quota == 300000 && info.outcome == SearchOutcome::BUDGET_WITH_PLAN) {
+				CHECK(info.selected_cost <= info.incumbent_cost);
+			} else {
+				CHECK(info.outcome == SearchOutcome::COMPLETED);
+				CHECK(info.selected_cost < info.incumbent_cost);
+				CHECK(ctes == 1);
+			}
+			if (prune) {
+				shared = ctes != 0;
+			}
+		}
+		con.Commit();
 	}
 	auto statement = con.Prepare(sql);
 	REQUIRE_FALSE(statement->HasError());
@@ -850,7 +911,7 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		collections++;
 		auto &root = data.physical_plan->Root();
-		const bool shared = quota && !disabled;
+
 		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == (shared ? 1 : 2));
 		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == (shared ? 2 : 0));
 		return PhysicalResultCollector::GetResultCollector(context, data);

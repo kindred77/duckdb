@@ -1,5 +1,6 @@
 #include "cbo_test_helpers.hpp"
 #include <set>
+#include <optional>
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
@@ -3258,8 +3259,9 @@ TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the grou
 	con.Rollback();
 }
 
+template <class CELL>
 static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
-                                 const std::multiset<vector<int64_t>> &expected, SharedAggregateLayout layout,
+                                 const std::multiset<vector<CELL>> &expected, SharedAggregateLayout layout,
                                  const std::function<void(const Memo &, GroupExpressionId, GroupExpressionId)> &check,
                                  bool join_root = false) {
 	auto independent = con.Prepare(sql);
@@ -3267,6 +3269,7 @@ static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
 	auto materialized = con.Prepare(sql);
 	con.BeginTransaction();
 	idx_t work = 0;
+	vector<idx_t> output_slots;
 	for (idx_t slice : {10000, 1, 7}) {
 		CAPTURE(slice);
 		Parser parser(*con.context);
@@ -3277,6 +3280,17 @@ static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
 		if (join_root) {
 			REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
 			auto join = std::move(planner.plan->children.at(0));
+			// RIGHT joins can be normalized to LEFT. Replay the removed SELECT list's output permutation.
+			if (output_slots.empty()) {
+				const auto bindings = join->GetColumnBindings();
+				for (const auto &expr : planner.plan->expressions) {
+					const auto binding = expr->Cast<BoundColumnRefExpression>().Binding();
+					auto found = std::find(bindings.begin(), bindings.end(), binding);
+					REQUIRE(found != bindings.end());
+					output_slots.push_back(idx_t(found - bindings.begin()));
+				}
+				REQUIRE(output_slots.size() == bindings.size());
+			}
 			planner.plan = std::move(join);
 		}
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
@@ -3353,11 +3367,18 @@ static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
 			auto result = statement.get().Execute();
 			REQUIRE_NO_FAIL(*result);
 			auto rows = result->Collection().GetRows();
-			std::multiset<vector<int64_t>> actual;
+			std::multiset<vector<CELL>> actual;
 			for (idx_t i = 0; i < result->Collection().Count(); i++) {
-				vector<int64_t> tuple;
+				vector<CELL> tuple;
 				for (idx_t col = 0; col < result->GetTypes().size(); col++) {
-					tuple.push_back(rows.GetValue(col, i).GetValue<int64_t>());
+					const auto value = rows.GetValue(join_root ? output_slots.at(col) : col, i);
+					if constexpr (std::is_same<CELL, std::optional<int64_t>>::value) {
+						if (value.IsNull()) {
+							tuple.emplace_back(std::nullopt);
+							continue;
+						}
+					}
+					tuple.emplace_back(value.GetValue<int64_t>());
 				}
 				actual.insert(std::move(tuple));
 			}
@@ -3544,10 +3565,76 @@ TEST_CASE("CBO rejects unsupported join roots before publishing shared aggregate
 	check("(" + branch + " HAVING random() > 0.5) l JOIN (" + branch + ") r ON l.k=r.k", true);
 	check("a l JOIN a r ON l.k=r.k", false);
 	check(left + " JOIN a r ON l.k=r.k", false);
-	check(left + " LEFT JOIN " + right + " ON l.k=r.k", false);
+	check(left + " LEFT JOIN a r ON l.k=r.k", false);
 	check(left + " JOIN " + right + " ON l.k+random()=r.k", true);
 	check(left + " JOIN " + right + " ON CAST(l.k AS TINYINT)=r.k", true);
 	con.Rollback();
+}
+
+TEST_CASE("CBO shared aggregates preserve unmatched and null-safe join rows", "[cbo][cbo_shared_join_root]") {
+	const bool prune = GENERATE(false, true);
+	const bool null_safe = GENERATE(false, true);
+	const auto kind = GENERATE(JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER, JoinType::SEMI, JoinType::ANTI);
+	const string name = kind == JoinType::OUTER ? "FULL" : EnumUtil::ToString(kind);
+	const bool keep_right = kind == JoinType::RIGHT && GENERATE(false, true);
+	CAPTURE(prune, null_safe, name, keep_right);
+	DuckDB db(nullptr);
+	Connection con(db);
+	if (keep_right) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='build_side_probe_side'"));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a(k BIGINT); INSERT INTO a VALUES "
+	                          "(0),(1),(1),(2),(2),(2),(NULL),(NULL),(NULL),(NULL)"));
+	const string sql = "SELECT * FROM (SELECT k,count(*) n FROM a GROUP BY k HAVING k IS NULL OR k<>2) l " + name +
+	                   " JOIN (SELECT count(*) n,k FROM a GROUP BY k HAVING k IS NULL OR k<>0) r ON l.k " +
+	                   (null_safe ? "IS NOT DISTINCT FROM" : "=") + " r.k";
+	using Cell = std::optional<int64_t>;
+	const Cell nil;
+	std::multiset<vector<Cell>> expected;
+	if (kind == JoinType::SEMI) {
+		expected.insert({1, 2});
+		if (null_safe) {
+			expected.insert({nil, 4});
+		}
+	} else if (kind == JoinType::ANTI) {
+		expected.insert({0, 1});
+		if (!null_safe) {
+			expected.insert({nil, 4});
+		}
+	} else {
+		expected.insert({1, 2, 2, 1});
+		if (null_safe) {
+			expected.insert({nil, 4, 4, nil});
+		}
+		if (IsLeftOuterJoin(kind)) {
+			expected.insert({0, 1, nil, nil});
+			if (!null_safe) {
+				expected.insert({nil, 4, nil, nil});
+			}
+		}
+		if (IsRightOuterJoin(kind)) {
+			expected.insert({nil, nil, 3, 2});
+			if (!null_safe) {
+				expected.insert({nil, nil, 4, nil});
+			}
+		}
+	}
+	CheckSharedConsumers(
+	    con, sql, prune, expected, SharedAggregateLayout::AGGREGATE_OUTPUT,
+	    [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    auto &before = memo.GetOperatorSnapshot(source);
+		    auto &after = memo.GetOperatorSnapshot(body);
+		    auto &join = after.GetOperator().Cast<LogicalComparisonJoin>();
+		    CHECK(join.join_type == before.GetOperator().Cast<LogicalComparisonJoin>().join_type);
+		    CHECK(join.join_type == (kind == JoinType::RIGHT && !keep_right ? JoinType::LEFT : kind));
+		    REQUIRE(join.conditions.size() == 1);
+		    CHECK(join.conditions[0].GetComparisonType() ==
+		          (null_safe ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_EQUAL));
+		    CHECK(before.GetChildOutputBindings() == after.GetChildOutputBindings());
+		    CHECK(before.GetOutputBindings() == after.GetOutputBindings());
+	    },
+	    true);
 }
 
 TEST_CASE("CBO preserves separate HAVING and projection chains at shared join inputs", "[cbo][cbo_shared_join_root]") {

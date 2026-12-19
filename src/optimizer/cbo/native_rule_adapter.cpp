@@ -141,9 +141,26 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 		const auto &set = op.Cast<LogicalSetOperation>();
 		return set.setop_all && !set.correlated_column_count;
 	}
-	if (inputs.size() != 2 || (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
-	                           (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-	                            op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER))) {
+	if (inputs.size() != 2) {
+		return false;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		const auto &join = op.Cast<LogicalComparisonJoin>();
+		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty()) {
+			return false;
+		}
+		switch (join.join_type) {
+		case JoinType::INNER:
+		case JoinType::LEFT:
+		case JoinType::RIGHT:
+		case JoinType::OUTER:
+		case JoinType::SEMI:
+		case JoinType::ANTI:
+			break;
+		default:
+			return false;
+		}
+	} else if (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		return false;
 	}
 	for (auto input : inputs) {

@@ -944,3 +944,17 @@ PreparePipelines、CrossProductBatch 和 CostPipelineLayout，单线程下分别
 - 基于 d2c1c65b4db 的 Linux reldebug 单任务构建，memo.hpp 的 22 个依赖对象均重编，
   21 个 C++17、1 个 C++20。115 项通过，零跳过，最高 78°C。未跑全量。
   外连接、嵌套连接直接输入及复杂依赖资源峰值仍开放。
+
+### 外连接及半连接和反连接共享聚合
+
+- 扩展普通比较连接根到 LEFT、RIGHT、FULL、SEMI、ANTI。保留原条件、方向和
+  输出绑定，排除带 delim 去重列或 MARK 元数据的输入。未开放 SINGLE、MARK。
+- [cbo_shared_join_root] 两侧保留不同分组及 NULL，测试等号和 IS NOT DISTINCT FROM。
+  用可空元组区分补空与实际空键，按原 SELECT 绑定恢复输出顺序，验证 RIGHT 归一化
+  开关、剪枝开关、分段搜索和三种固定物理树重放。
+- [cbo_shared_aggregate_client] 默认结果对照直接执行和预编译重放。左右及全外连接
+  在 30 万预算下均选中一次扫描。两侧过滤的 SEMI 和 ANTI 在该预算下已有可执行
+  CTE 候选，但根仍返回两次扫描的初始计划。测试预算 200 万时搜索完成，均选中
+  单扫描共享计划且低于初始成本，剪枝开关胜者成本一致。保留预算归因待办。
+- 基于 58708d990dd 的 Linux reldebug 单任务构建，116 项通过，零跳过，最高 73°C。
+  未跑全量，未修改产品预算。嵌套连接直接输入及复杂依赖峰值仍开放。
