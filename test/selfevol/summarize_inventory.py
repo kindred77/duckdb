@@ -376,6 +376,96 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
+def scan_screens(logs, output):
+    """Reduce two opposite-order processes per batch, including unsuccessful scan binding."""
+    result = []
+    seen = set()
+    if not logs or len(logs) % 2:
+        raise ValueError("Expected pairs of scan logs")
+    for index, log in enumerate(logs):
+        reverse = index % 2
+        work = defaultdict(list)
+        times = defaultdict(list)
+        builds = {}
+        finished = False
+        with Path(log).open(encoding="utf-8") as stream:
+            for row in csv.reader(stream):
+                if row == ["state_database", "test_count"]:
+                    finished = True
+                if not row or row[0] not in ("SCAN_WORK", "FIXED_BUILD", "FIXED_TIME"):
+                    continue
+                tag, q, *values = row
+                values = list(map(int, values))
+                if tag == "SCAN_WORK":
+                    work[q].append(values)
+                elif tag == "FIXED_TIME":
+                    times[q].append(values)
+                else:
+                    if q in builds or len(values) != 3 or min(values) <= 0:
+                        raise ValueError(("Invalid build", q))
+                    builds[q] = values[0]
+        if not finished or not work or (times.keys() | builds.keys()) - work.keys():
+            raise ValueError(("Incomplete scan window", log))
+        if not reverse:
+            if seen.intersection(work):
+                raise ValueError(("Repeated scan batch", log))
+            batch = set(work)
+            seen.update(batch)
+        elif set(work) != batch:
+            raise ValueError(("Mismatched scan batch", log))
+        for q, traces in work.items():
+            graphs, binds, rows, fallback = traces[0]
+            if len(traces) != (5 if rows else 1) or len(times[q]) != 2 * (len(traces) - 1):
+                raise ValueError(("Missing scan execution", q))
+            if bool(graphs) != (q in builds) or any(min(t) < 0 or t[0] != graphs for t in traces):
+                raise ValueError(("Invalid scan counters", q))
+            if any(n and not (g and b) for g, b, n, _ in traces):
+                raise ValueError(("Unbound scan work", q))
+            native = fixed = 0
+            for i, (pair, pos, arm, us) in enumerate(times[q]):
+                if pair != i // 2 or pos != i % 2 or arm != (reverse ^ pos ^ (pair in (1, 2))) or us <= 0:
+                    raise ValueError(("Invalid scan order", q))
+                if arm:
+                    fixed += us
+                else:
+                    native += us
+            result.append([q, "ab"[reverse], graphs, min(t[1] for t in traces), min(t[2] for t in traces),
+                           max(t[2] for t in traces), sum(t[3] for t in traces), len(traces) - 1, native, fixed,
+                           builds.get(q, 0)])
+    write(output, "query window graphs min_binds min_rows max_rows fallback pairs native_us fixed_us build_us", result)
+
+
+def read_scan_screens(path, plans):
+    index = {p["query"]: p for p in plans}
+    windows = defaultdict(dict)
+    with Path(path).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            q, label = row.pop("query"), row.pop("window")
+            if q not in index or not int(index[q]["scan_nodes"]) or label in windows[q]:
+                raise ValueError(("Unexpected scan", q, label))
+            v = {k: int(x) for k, x in row.items()}
+            if min(v.values()) < 0 or v["min_rows"] > v["max_rows"] or bool(v["graphs"]) != bool(v["build_us"]):
+                raise ValueError(("Invalid scan work", q))
+            if v["pairs"] != (4 if v["max_rows"] else 0) or (v["min_rows"] and not v["min_binds"]):
+                raise ValueError(("Invalid scan pairs", q))
+            if any(bool(v[k]) != bool(v["pairs"]) for k in ("native_us", "fixed_us")):
+                raise ValueError(("Invalid scan costs", q))
+            if (v["max_rows"] or v["min_binds"]) and not v["graphs"]:
+                raise ValueError(("Missing scan binding", q))
+            windows[q][label] = v
+    result = {}
+    for q, pair in windows.items():
+        if pair.keys() != {"a", "b"}:
+            raise ValueError(("Missing scan window", q))
+        if not all(v["min_rows"] and not v["fallback"] for v in pair.values()):
+            result[q] = "missing_hit"
+        elif all(v["native_us"] > v["fixed_us"] for v in pair.values()):
+            result[q] = "review_screen"
+        else:
+            result[q] = "cost"
+    return result
+
+
 def no_scan(plans, sample, directory, output):
     nodes, shapes, *_ = coverage(plans, directory)
     compiled = set()
@@ -433,7 +523,7 @@ def read_no_scan(path, plans):
     return result
 
 
-def conversion(plans, tested, active, positive, sql_dir, prior, report=None, screens=None, profiles=None):
+def conversion(plans, tested, active, positive, sql_dir, prior, report=None, screens=None, profiles=None, scans=None):
     """Compare plan eligibility with paired runs. Historical IDs carry no new timing evidence."""
     manifest = {p.stem: p for p in Path(sql_dir).glob("*.sql")}
     scopes = {r["query"]: r["scope"] for r in plans}
@@ -467,6 +557,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
 
     if not report:
         return
+    scan_results = read_scan_screens(scans, plans) if scans else {}
     audited = read_no_scan(profiles, plans) if profiles else {}
     seen = set()
     screened = {}
@@ -499,6 +590,8 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
             status, gap = "historical", ""
         elif q in tested:
             status, gap = "rejected", "cost" if q in active else "missing_hit"
+        elif q in scan_results:
+            status, gap = "screened", scan_results[q]
         elif q in screened:
             status = screened[q]
             gap = "no_input" if status == "zero_work" else "review_screen"
@@ -516,7 +609,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
-def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(), report=None, screens=None, profiles=None):
+def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(), report=None, screens=None, profiles=None, scans=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -624,7 +717,7 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
             f"positive={len(unique)} ({len(unique)/len(tested):.2%})"
         )
         if sql_dir:
-            conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens, profiles)
+            conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens, profiles, scans)
     write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
     if shared_output:
         write(
@@ -636,16 +729,21 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--scan-screens"]:
+        if len(sys.argv) < 5:
+            sys.exit("Usage: summarize_inventory.py --scan-screens OUTPUT_CSV LOG_A LOG_B [LOG_A LOG_B ...]")
+        scan_screens(sys.argv[3:], Path(sys.argv[2]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--no-scan"]:
         if len(sys.argv) != 6:
             sys.exit("Usage: summarize_inventory.py --no-scan PLAN_LOG SAMPLE_LOG SQL_DIR OUTPUT_CSV")
         no_scan(sys.argv[2], sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))
         sys.exit(0)
     if sys.argv[1:2] == ["--benefits"]:
-        if not 4 <= len(sys.argv) <= 11:
+        if not 4 <= len(sys.argv) <= 12:
             sys.exit(
                 "Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV "
-                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES]]]]]]]"
+                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES [SCANS]]]]]]]]"
             )
         benefits(
             sys.argv[2],
@@ -656,7 +754,8 @@ if __name__ == "__main__":
             sys.argv[7].split(",") if len(sys.argv) >= 8 else (),
             Path(sys.argv[8]) if len(sys.argv) >= 9 else None,
             Path(sys.argv[9]) if len(sys.argv) >= 10 else None,
-            Path(sys.argv[10]) if len(sys.argv) == 11 else None,
+            Path(sys.argv[10]) if len(sys.argv) >= 11 else None,
+            Path(sys.argv[11]) if len(sys.argv) == 12 else None,
         )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:

@@ -2391,6 +2391,95 @@ TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {
 #endif
 
 #ifdef SELFEVOL_TEST_LLVM
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_SCAN_IDS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	for (auto &id : StringUtil::Split(ids, ',')) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		vector<FilterBinding> shapes;
+		FilterExperiment::Enable(
+		    ctx,
+		    [&] {
+			    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+				    auto binding = FilterBinding::LowerScan(expr);
+				    if (binding && std::none_of(shapes.begin(), shapes.end(), [&](const FilterBinding &other) {
+					        return other.Graph().Matches(binding->Graph());
+				        })) {
+					    shapes.push_back(std::move(*binding));
+				    }
+				    return nullptr;
+			    };
+		    },
+		    true);
+		auto expected = con.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(expected->HasError());
+		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+		vector<unique_ptr<CompiledFilter>> codes;
+		YihuDBFixedWindow window(id);
+		for (auto &shape : shapes) {
+			codes.push_back(make_uniq<CompiledFilter>(std::move(shape), true, SetVariant::LINEAR, pages));
+		}
+		if (!codes.empty()) {
+			window.Built(*pages);
+		}
+		std::atomic<idx_t> rows {0}, fallback {0}, bound {0};
+		auto enable = [&] {
+			rows = fallback = bound = 0;
+			FilterExperiment::Enable(
+			    ctx,
+			    [&] {
+				    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+					    auto binding = FilterBinding::LowerScan(expr);
+					    if (binding) {
+						    for (auto &code : codes) {
+							    if (!code->Graph().Matches(binding->Graph())) {
+								    continue;
+							    }
+							    auto kernel = code->Rebind(std::move(*binding));
+							    if (kernel) {
+								    ++bound;
+								    return make_uniq<FixedFilterProbe>(std::move(kernel), fallback, &rows);
+							    }
+							    break;
+						    }
+					    }
+					    return nullptr;
+				    };
+			    },
+			    true);
+		};
+		auto disable = [&] {
+			FilterExperiment::Disable(ctx);
+			std::printf("SCAN_WORK,%s,%llu,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)codes.size(),
+			            (unsigned long long)bound.load(), (unsigned long long)rows.load(),
+			            (unsigned long long)fallback.load());
+		};
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		if (rows.load()) {
+			window.Measure(con, sql, enable, disable);
+		}
+		codes.clear();
+		REQUIRE(pages->reserved == 0);
+		std::fflush(stdout);
+	}
+}
+#endif
+
 static void CheckBoundScan(Connection &con, const string &sql, bool expect_key = true, bool refuse = false,
                            const vector<string> &ids = {}) {
 	INFO(sql);
