@@ -6,6 +6,7 @@
 
 namespace duckdb {
 class Expression;
+class PhysicalTopN;
 struct AggregateFilterData;
 struct AggregateObject;
 struct ClusteredAggr;
@@ -13,7 +14,7 @@ struct RowOperationsState;
 struct AggregateFilterDataSet;
 namespace selfevol {
 struct JitPageBudget;
-enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR };
+enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR, TOP_KEYS };
 struct DictionarySummary {
 	idx_t count = 0;
 	int64_t sum = 0;
@@ -36,6 +37,10 @@ public:
 	}
 	virtual std::optional<DictionarySummary> Summarize(const Vector &) const {
 		return std::nullopt;
+	}
+	static constexpr idx_t MAX_TOP_KEYS = 16;
+	virtual bool Rank(const Vector &, array_ptr<int64_t>, bool) const {
+		return false;
 	}
 	std::atomic<idx_t> accepted {0};
 	std::atomic<idx_t> filtered_rows {0};
@@ -95,6 +100,8 @@ struct AggregateExperiment {
 	bool text_summary = false;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
+	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
+	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,
 	                                                     const vector<unique_ptr<Expression>> &aggregates);
 	static bool CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index, DataChunk &payload);

@@ -12,6 +12,94 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+static shared_ptr<BigIntAggregateKernel> RankKernel() {
+#ifdef SELFEVOL_JITLINK_BUDGET
+	return CompileBigIntAggregate(BigIntReduction::TOP_KEYS, make_shared_ptr<JitPageBudget>(1 << 20));
+#else
+	return CompileBigIntAggregate(BigIntReduction::TOP_KEYS);
+#endif
+}
+
+TEST_CASE("Self evolution ranked keys", "[selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE scores AS SELECT CASE WHEN i%9121=0 THEN '-9223372036854775808'::BIGINT WHEN i%4211=0 "
+	              "THEN 9223372036854775807 ELSE i*173%97 END k, i id FROM range(500013) t(i)"));
+	auto code = RankKernel();
+	auto check = [&](const string &sql, bool match) {
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		code->accepted = 0;
+		code->fallback = 0;
+		AggregateExperiment::Enable(*con.context, code);
+		auto result = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(expected->Equals(*result));
+		REQUIRE((code->accepted.load() > 0) == match);
+	};
+	for (string threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		for (string order : {"ASC", "DESC"}) {
+			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 6 OFFSET 10", true);
+			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3", true);
+			check("SELECT k FROM scores WHERE id<3 ORDER BY k " + order + " LIMIT 2 OFFSET 4", true);
+			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 17", false);
+		}
+		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 5", false);
+	}
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO scores VALUES(NULL,500014)"));
+	check("SELECT k FROM scores ORDER BY k NULLS FIRST LIMIT 5", true);
+	REQUIRE(code->fallback > 0);
+	check("SELECT k FROM scores ORDER BY k DESC NULLS LAST LIMIT 5", true);
+	REQUIRE(code->fallback > 0);
+}
+
+TEST_CASE("Self evolution YihuDB ranked keys", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_RANK_IDS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto code = RankKernel();
+	for (auto &key : StringUtil::Split(ids, ',')) {
+		REQUIRE(key.size() > 1);
+		REQUIRE(key.front() == 'Q');
+		REQUIRE(key.find_first_not_of("0123456789", 1) == string::npos);
+		INFO(key);
+		auto sql = YihuDBQuery(root, key);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto enable = [&] {
+			AggregateExperiment::Enable(*con.context, code);
+		};
+		auto disable = [&] {
+			AggregateExperiment::Disable(*con.context);
+		};
+		code->accepted = 0;
+		code->fallback = 0;
+		enable();
+		auto result = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(expected->Equals(*result));
+		std::printf("KEY_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)code->accepted.load(),
+		            (unsigned long long)code->fallback.load());
+		std::fflush(stdout);
+		REQUIRE(code->accepted > 0);
+		REQUIRE(code->fallback == 0);
+		YihuDBFixedWindow(key).Measure(con, sql, enable, disable);
+	}
+}
+
 TEST_CASE("Self evolution ungrouped sum", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

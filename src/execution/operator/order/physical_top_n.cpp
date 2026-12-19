@@ -1,6 +1,8 @@
 #include "duckdb/execution/operator/order/physical_top_n.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
@@ -27,16 +29,86 @@ PhysicalTopN::PhysicalTopN(PhysicalPlan &physical_plan, ClientContext &context, 
 PhysicalTopN::~PhysicalTopN() {
 }
 
+// The only payload is the ordered BIGINT itself. Equal keys are indistinguishable.
+class RankedKeyState {
+public:
+	explicit RankedKeyState(TopNHeap &heap)
+	    : descending(heap.orders[0].type == OrderType::DESCENDING), capacity(heap.heap_size) {
+		D_ASSERT(capacity <= selfevol::BigIntAggregateKernel::MAX_TOP_KEYS);
+		std::fill_n(keys, capacity, descending ? INT64_MIN : INT64_MAX);
+	}
+
+	bool Add(selfevol::BigIntAggregateKernel &code, const Vector &input) {
+		if (!input.size()) {
+			return true;
+		}
+		if (!code.Rank(input, array_ptr<int64_t>(keys, capacity), descending)) {
+			return false;
+		}
+		used = MinValue<idx_t>(capacity, used + input.size());
+		return true;
+	}
+
+	void Boundary(TopNHeap &heap, TopNBoundaryValue &boundary) {
+		if (!boundary.dynamic_filter || used < capacity || (published && last == keys[capacity - 1])) {
+			return;
+		}
+		last = keys[capacity - 1];
+		published = true;
+		heap.sort_chunk.Reset();
+		{
+			auto writer = FlatVector::Writer<int64_t>(heap.sort_chunk.data[0], 1);
+			writer.WriteValue(last);
+		}
+		heap.sort_keys.Reset();
+		auto &encoded = heap.sort_keys.data[0];
+		CreateSortKeyHelpers::CreateSortKey(heap.sort_chunk, heap.modifiers, encoded, heap.sort_key_state);
+		boundary.UpdateValue(encoded.Values<string_t>()[0].GetValue());
+	}
+
+	void Materialize(DataChunk &chunk) const {
+		chunk.Reset();
+		auto writer = FlatVector::Writer<int64_t>(chunk.data[0], used);
+		for (idx_t j = 0; j < used; j++) {
+			writer.WriteValue(keys[j]);
+		}
+	}
+
+	void ResumeNative(TopNHeap &heap) {
+		if (used) {
+			DataChunk partial;
+			partial.Initialize(heap.allocator, heap.payload_types);
+			Materialize(partial);
+			heap.Sink(partial);
+		}
+		native = true;
+	}
+	bool native = false;
+
+private:
+	const bool descending;
+	const idx_t capacity;
+	idx_t used = 0;
+	int64_t keys[selfevol::BigIntAggregateKernel::MAX_TOP_KEYS];
+	bool published = false;
+	int64_t last = 0;
+};
+
 class TopNGlobalSinkState : public GlobalSinkState {
 public:
 	TopNGlobalSinkState(ClientContext &context, const PhysicalTopN &op)
 	    : heap(context, op.types, op.orders, op.not_distinct_from, op.limit, op.offset),
-	      boundary_value(op.orders[0], op.dynamic_filter) {
+	      boundary_value(op.orders[0], op.dynamic_filter), code(selfevol::AggregateExperiment::BindRank(context, op)) {
+		if (code) {
+			ranked = make_uniq<RankedKeyState>(heap);
+		}
 	}
 
 	mutex lock;
 	TopNHeap heap;
 	TopNBoundaryValue boundary_value;
+	const shared_ptr<selfevol::BigIntAggregateKernel> code;
+	unique_ptr<RankedKeyState> ranked;
 };
 
 class TopNLocalSinkState : public LocalSinkState {
@@ -48,6 +120,7 @@ public:
 	}
 
 	TopNHeap heap;
+	unique_ptr<RankedKeyState> ranked;
 };
 
 unique_ptr<LocalSinkState> PhysicalTopN::GetLocalSinkState(ExecutionContext &context) const {
@@ -68,6 +141,20 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 	// append to the local sink state
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	auto &sink = input.local_state.Cast<TopNLocalSinkState>();
+	if (gstate.code) {
+		if (!sink.ranked) {
+			sink.ranked = make_uniq<RankedKeyState>(sink.heap);
+		}
+		if (!sink.ranked->native) {
+			if (sink.ranked->Add(*gstate.code, chunk.data[0])) {
+				sink.ranked->Boundary(sink.heap, gstate.boundary_value);
+				gstate.code->accepted += chunk.size();
+				return SinkResultType::NEED_MORE_INPUT;
+			}
+			sink.ranked->ResumeNative(sink.heap);
+		}
+		gstate.code->fallback += chunk.size();
+	}
 	sink.heap.Sink(chunk, &gstate.boundary_value);
 	sink.heap.Reduce();
 	return SinkResultType::NEED_MORE_INPUT;
@@ -80,6 +167,28 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<TopNLocalSinkState>();
 
+	if (gstate.code) {
+		if (!lstate.ranked) {
+			return SinkCombineResultType::FINISHED;
+		}
+		lock_guard<mutex> guard(gstate.lock);
+		if (!lstate.ranked->native && !gstate.ranked->native) {
+			lstate.ranked->Materialize(lstate.heap.heap_data);
+			if (gstate.ranked->Add(*gstate.code, lstate.heap.heap_data.data[0])) {
+				return SinkCombineResultType::FINISHED;
+			}
+			lstate.heap.heap_data.Reset();
+		}
+		if (!gstate.ranked->native) {
+			gstate.ranked->ResumeNative(gstate.heap);
+		}
+		if (!lstate.ranked->native) {
+			lstate.ranked->ResumeNative(lstate.heap);
+		}
+		lstate.heap.Finalize();
+		gstate.heap.Combine(lstate.heap);
+		return SinkCombineResultType::FINISHED;
+	}
 	// scan the local top N and append it to the global heap
 	lstate.heap.Finalize();
 	lock_guard<mutex> guard(gstate.lock);
@@ -95,7 +204,17 @@ SinkFinalizeType PhysicalTopN::Finalize(Pipeline &pipeline, Event &event, Client
                                         OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	// global finalize: compute the final top N
-	gstate.heap.Finalize();
+	if (gstate.ranked && !gstate.ranked->native) {
+		// The compiled merge already ordered every output. The source only needs payload indices.
+		gstate.ranked->Materialize(gstate.heap.heap_data);
+		for (idx_t j = 0; j < gstate.heap.heap_data.size(); j++) {
+			TopNEntry entry {};
+			entry.index = j;
+			gstate.heap.heap.push_back(entry);
+		}
+	} else {
+		gstate.heap.Finalize();
+	}
 	return SinkFinalizeType::READY;
 }
 

@@ -714,15 +714,19 @@ Program ProjectionExperiment::Quarter() {
 Program ProjectionExperiment::DayOfWeek() {
 	return UnaryDateGraph(SuboperatorType::DAY_OF_WEEK);
 }
-Program ProjectionExperiment::PackedBands(bool floating) {
+Program ProjectionExperiment::PackedBands(LogicalTypeId input_type, idx_t count) {
+	if ((input_type != LogicalTypeId::BIGINT && input_type != LogicalTypeId::DOUBLE &&
+	     input_type != LogicalTypeId::DATE) ||
+	    (count != 3 && !(count == 4 && input_type == LogicalTypeId::BIGINT))) {
+		throw InvalidInputException("Unsupported packed key configuration");
+	}
 	ProgramBuilder b;
-	const auto type = floating ? LogicalType::DOUBLE : LogicalType::BIGINT;
-	const idx_t count = floating ? 3 : 4;
-	const auto comparison = floating ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	auto input = b.LoadColumn(0, type);
+	const auto comparison = input_type != LogicalTypeId::BIGINT ? ExpressionType::COMPARE_LESSTHAN
+	                                                            : ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	auto input = b.LoadColumn(0, input_type);
 	vector<std::pair<IUId, IUId>> checks;
 	for (idx_t j = 0; j < count; j++) {
-		auto threshold = b.LoadConstant(2 * j, type);
+		auto threshold = b.LoadConstant(2 * j, input_type);
 		auto cmp = b.Append({SuboperatorType::COMPARE, {input, threshold}, 0, comparison});
 		checks.emplace_back(cmp, b.LoadConstant(2 * j + 1, LogicalType::UHUGEINT));
 	}
@@ -755,8 +759,16 @@ ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
 	if (graph.GetRegion().column_count == 3 && graph.GetRegion().constant_count == 1 && graph.Matches(WideProduct())) {
 		return ProjectionKind::WIDE_PRODUCT;
 	}
-	if (graph.GetRegion().constant_count == 7 && graph.Matches(PackedBands(true))) {
-		return ProjectionKind::DOUBLE_BANDS;
+	if (graph.GetRegion().constant_count == 7 && graph.GetRegion().column_count == 1) {
+		if (graph.Matches(PackedBands(LogicalTypeId::DOUBLE, 3))) {
+			return ProjectionKind::DOUBLE_BANDS;
+		}
+		if (graph.Matches(PackedBands(LogicalTypeId::DATE, 3))) {
+			return ProjectionKind::DATE_BANDS;
+		}
+		if (graph.Matches(PackedBands(LogicalTypeId::BIGINT, 3))) {
+			return ProjectionKind::PACKED_BANDS;
+		}
 	}
 	if (graph.GetRegion().constant_count == 9 && graph.Matches(PackedBands())) {
 		return ProjectionKind::PACKED_BANDS;
@@ -807,13 +819,18 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 		auto right = BindBuiltinScalarExpression(context, "*", std::move(rhs));
 		expressions.push_back(
 		    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(left), std::move(right)));
-	} else if (kind == ProjectionKind::PACKED_BANDS || kind == ProjectionKind::DOUBLE_BANDS) {
+	} else if (kind == ProjectionKind::PACKED_BANDS || kind == ProjectionKind::DOUBLE_BANDS ||
+	           kind == ProjectionKind::DATE_BANDS) {
 		const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
+		const bool date = kind == ProjectionKind::DATE_BANDS;
+		const auto count = NumericCast<int64_t>(graph.GetRegion().constant_count / 2);
 		auto labels = make_uniq<BoundCaseExpression>(LogicalType::VARCHAR);
-		for (int64_t j = 0; j < (floating ? 3 : 4); j++) {
-			auto threshold = floating ? Value::DOUBLE(double(j) * 400 - 399.5) : Value::BIGINT(j * 400 - 600);
-			auto cmp = BoundComparisonExpression::Create(floating ? ExpressionType::COMPARE_LESSTHAN
-			                                                      : ExpressionType::COMPARE_LESSTHANOREQUALTO,
+		for (int64_t j = 0; j < count; j++) {
+			auto threshold = date       ? Value::DATE(date_t(int32_t(j * 5000 - 5000)))
+			                 : floating ? Value::DOUBLE(double(j) * 400 - 399.5)
+			                            : Value::BIGINT(j * 400 - 600);
+			auto cmp = BoundComparisonExpression::Create((floating || date) ? ExpressionType::COMPARE_LESSTHAN
+			                                                                : ExpressionType::COMPARE_LESSTHANOREQUALTO,
 			                                             make_uniq<BoundReferenceExpression>(threshold.type(), 0),
 			                                             make_uniq<BoundConstantExpression>(threshold));
 			labels->CaseChecksMutable().push_back(
@@ -935,7 +952,8 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
 			return nullptr;
 		}
 		const auto kind = Classify(code->Graph());
-		if (kind != ProjectionKind::DOUBLE_BANDS && kind != ProjectionKind::PACKED_BANDS) {
+		if (kind != ProjectionKind::DOUBLE_BANDS && kind != ProjectionKind::PACKED_BANDS &&
+		    kind != ProjectionKind::DATE_BANDS) {
 			return nullptr;
 		}
 		for (auto pos : binding->outputs) {
