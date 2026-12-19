@@ -2644,6 +2644,92 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	}
 }
 
+TEST_CASE("CBO chooses the shared aggregate chain by saved rows across layouts", "[cbo][cbo_shared_layout_rank]") {
+	const idx_t rows = GENERATE(256, 512, 768);
+	const bool first = GENERATE(false, true);
+	const bool delayed = GENERATE(false, true);
+	CAPTURE(rows, first, delayed);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT i%4 k FROM range(1024) t(i); "
+	                          "CREATE TABLE b AS SELECT i%4 k FROM range(" +
+	                          to_string(rows) + ") t(i)"));
+	con.BeginTransaction();
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string sep = " UNION ALL ";
+	const string sql =
+	    (first ? b + sep + a : a + sep + b) + sep + b + " HAVING k<3" + sep + a + sep + b + " HAVING k>1";
+	const bool aggregate_first = rows * 2 > 1024 || (rows * 2 == 1024 && first);
+	for (bool reverse : {false, true}) {
+		idx_t work = 0;
+		for (idx_t slice : {10000, 1, 7}) {
+			CAPTURE(reverse, slice);
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			auto source = memo.GetRepresentativeExpressionId(root);
+			const auto branches = memo.GetChildGroups(source);
+			REQUIRE(branches.size() == 5);
+			auto aggregate = [&](GroupId group) {
+				return memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(group))[0];
+			};
+			const auto direct = branches[first ? 1 : 0];
+			const auto grouped = aggregate(branches[first ? 0 : 1]);
+			Optimizer optimizer(*planner.binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativeCommonSubExpressionRules(registry);
+			NativeRulePolicy policy;
+			policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+			SearchBudget budget(*con.context, 30000);
+			NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+			const auto whole = RuleId(registry.GetRuleCount() - 2);
+			const auto inputs = RuleId(registry.GetRuleCount() - 1);
+			REQUIRE(rules.ApplyRule(source, reverse ? inputs : whole) == NativeRuleResult::COMPLETED);
+			const bool early_extension = delayed && reverse == aggregate_first;
+			if (delayed) {
+				REQUIRE(rules.GetCandidateRecords().size() == 1);
+				auto outer = rules.GetCandidateRecords().front().insertion.expression;
+				auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(outer)[1]);
+				REQUIRE(rules.ApplyRule(body, inputs) == NativeRuleResult::COMPLETED);
+				CHECK(rules.GetCandidateRecords().size() == (early_extension ? 2 : 1));
+			}
+			REQUIRE(rules.ApplyRule(source, reverse ? whole : inputs) == NativeRuleResult::COMPLETED);
+			REQUIRE(rules.GetCandidateRecords().size() == (early_extension ? 3 : 2));
+			auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < 30000 && outcome != SchedulerResult::COMPLETED; i++) {
+				auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				outcome = rules.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+			}
+			REQUIRE(outcome == SchedulerResult::COMPLETED);
+			REQUIRE(rules.GetCandidateRecords().size() == 3);
+			for (auto id : memo.GetLogicalGroupExpressions(root)) {
+				if (id == source) {
+					continue;
+				}
+				auto &cte = memo.GetChildGroups(id);
+				REQUIRE((cte[0] == direct || cte[0] == grouped));
+				const auto extend = cte[0] == (aggregate_first ? grouped : direct);
+				auto members = memo.GetLogicalGroupExpressions(cte[1]);
+				REQUIRE(members.size() == (extend ? 2 : 1));
+				if (extend) {
+					CHECK(memo.GetChildGroups(members[1])[0] == (aggregate_first ? aggregate(direct) : grouped));
+				}
+			}
+			if (!work) {
+				work = budget.GetConsumedWork(SearchWork::GENERATE);
+			}
+			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consumers", "[cbo][cbo_shared_combination]") {
 	const bool prune = GENERATE(false, true);
 	const auto filtered = GENERATE(0, 1, 3);

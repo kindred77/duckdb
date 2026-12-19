@@ -381,7 +381,23 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	idx_t revision;
 	bool aggregate_output;
 	GroupExpressionId original;
-	idx_t parent_position = 0;
+	struct LayoutRank {
+		GroupId input;
+		idx_t first = DConstants::INVALID_INDEX;
+		idx_t consumers = 0;
+		idx_t operators = 0;
+		optional<double> rows;
+		bool complete = false;
+	};
+	struct LayoutChoice {
+		idx_t parent_position = 0;
+		idx_t branch = 0;
+		bool direct = false;
+		LayoutRank current;
+		LayoutRank other;
+		unique_ptr<SharedAggregateGeneration> probe;
+	};
+	unique_ptr<LayoutChoice> choice;
 	bool anchored = false;
 	idx_t member_position = 0;
 	bool checked = false;
@@ -413,7 +429,102 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	idx_t position = 0;
 	optional<NativeCandidatePlan> candidate;
 
-	bool ResolveSource(const Memo &memo, GroupExpressionId source, SearchBudget &budget) {
+	bool RankLayout(LayoutRank &rank, const Memo &memo, SearchBudget &budget, Binder &binder,
+	                optional_ptr<NativeRuleContext> context) {
+		if (rank.complete) {
+			return true;
+		}
+		auto id = memo.GetOriginalRepresentativeExpressionId(rank.input);
+		while (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
+			auto &children = memo.GetChildGroups(id);
+			if (children.size() != 1 || rank.operators >= memo.GetMaximumDepth() ||
+			    !budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			rank.operators++;
+			rank.input = children[0];
+			id = memo.GetOriginalRepresentativeExpressionId(rank.input);
+		}
+		rank.complete = EstimateWork(memo, id, budget, binder, context, rank.rows);
+		return rank.complete;
+	}
+
+	bool SelectLayout(const Memo &memo, GroupExpressionId parent, GroupExpressionId source, SearchBudget &budget,
+	                  Binder &binder, optional_ptr<NativeRuleContext> context) {
+		if (!choice) {
+			choice = make_uniq<LayoutChoice>();
+		}
+		auto &progress = *choice;
+		auto &current = progress.current;
+		while (!current.input.IsValid()) {
+			auto id = memo.NextLogicalGroupExpression(memo.GetExpressionGroup(parent), progress.parent_position, budget,
+			                                          SearchWork::GENERATE);
+			if (!id) {
+				return false;
+			}
+			auto prior = memo.GetExpressionOrigin(*id);
+			if (prior && prior->source == parent &&
+			    memo.GetOperatorSnapshot(*id).GetOperator().type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+			    memo.GetChildGroups(*id)[1] == memo.GetExpressionGroup(source)) {
+				current.input = memo.GetChildGroups(*id)[0];
+			}
+		}
+		// Only the original set operation can publish two layouts.
+		if (memo.GetExpressionOrigin(parent)) {
+			return true;
+		}
+		auto &branches = memo.GetChildGroups(parent);
+		auto &inputs = memo.GetChildGroups(source);
+		if (inputs.size() != branches.size()) {
+			return false;
+		}
+		for (; progress.branch < branches.size(); progress.branch++) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			if (branches[progress.branch] != inputs[progress.branch]) {
+				if (!current.consumers) {
+					current.first = progress.branch;
+					progress.direct = branches[progress.branch] == current.input;
+				}
+				current.consumers++;
+			}
+		}
+		if (current.consumers < 2 || current.consumers + 2 > branches.size()) {
+			return false;
+		}
+		// The other rule may not have run yet. Match the original inputs without allocating binder indexes.
+		auto &other = progress.other;
+		if (!other.input.IsValid()) {
+			auto &probe = progress.probe;
+			if (!probe) {
+				auto layout =
+				    progress.direct ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
+				probe = make_uniq<SharedAggregateGeneration>(memo, layout);
+				probe->original = parent;
+			}
+			if (!probe->FindGroup(memo, parent, budget, binder, context)) {
+				return !budget.IsExhausted();
+			}
+			other.input = probe->producer_group;
+			other.first = probe->eligible[probe->members.front()];
+			other.consumers = probe->members.size();
+			probe.reset();
+		}
+		if (!RankLayout(current, memo, budget, binder, context) || !RankLayout(other, memo, budget, binder, context)) {
+			return false;
+		}
+		auto saved = [&](const LayoutRank &rank) {
+			return (rank.consumers - 1) * (current.rows && other.rows ? *rank.rows : double(rank.operators + 1));
+		};
+		if (saved(current) != saved(other)) {
+			return saved(current) > saved(other);
+		}
+		return current.first != other.first ? current.first < other.first : progress.direct;
+	}
+
+	bool ResolveSource(const Memo &memo, GroupExpressionId source, SearchBudget &budget, Binder &binder,
+	                   optional_ptr<NativeRuleContext> context) {
 		auto origin = memo.GetExpressionOrigin(source);
 		if (!origin) {
 			original = source;
@@ -422,25 +533,13 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		if (!aggregate_output || !origin->intermediate) {
 			return false;
 		}
-		// Extend only the first published alternative, so a set operation has one chain of disjoint groups.
 		if (!anchored) {
-			auto parent = memo.GetExpressionGroup(origin->source);
-			while (auto id = memo.NextLogicalGroupExpression(parent, parent_position, budget, SearchWork::GENERATE)) {
-				auto prior = memo.GetExpressionOrigin(*id);
-				if (!prior || prior->source != origin->source ||
-				    memo.GetOperatorSnapshot(*id).GetOperator().type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-					continue;
-				}
-				if (memo.GetChildGroups(*id)[1] != memo.GetExpressionGroup(source)) {
-					return false;
-				}
-				anchored = true;
-				original = origin->source;
-				break;
-			}
-			if (!anchored) {
+			if (!SelectLayout(memo, origin->source, source, budget, binder, context)) {
 				return false;
 			}
+			choice.reset();
+			anchored = true;
+			original = origin->source;
 		}
 		while (auto prior = memo.GetExpressionOrigin(original)) {
 			if (!prior->intermediate || !budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -470,7 +569,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 
-			if (!ResolveSource(memo, source, budget)) {
+			if (!ResolveSource(memo, source, budget, binder, context)) {
 				return false;
 			}
 			version = memo.GetLogicalPropertiesVersion(target);
@@ -494,6 +593,16 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			checked = true;
 		}
+		if (!FindGroup(memo, source, budget, binder, context) || !PrepareConsumers(budget)) {
+			return false;
+		}
+		Capture(memo, source, binder, budget);
+		return true;
+	}
+
+	bool FindGroup(const Memo &memo, GroupExpressionId source, SearchBudget &budget, Binder &binder,
+	               optional_ptr<NativeRuleContext> context) {
+		const auto &branches = memo.GetChildGroups(source);
 		for (; next_branch < branches.size(); next_branch++) {
 			if (original != source && branches[next_branch] != memo.GetChildGroups(original)[next_branch]) {
 				// Prior consumers are opaque. Their original Memo edges are retained at publication.
@@ -537,11 +646,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 		}
-		if (!Match(memo, source, budget, binder, context) || !PrepareConsumers(budget)) {
-			return false;
-		}
-		Capture(memo, source, binder, budget);
-		return true;
+		return Match(memo, source, budget, binder, context);
 	}
 
 	// Match the frozen members in the parent's declared coordinates. Extraction still uses the
@@ -589,7 +694,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		return true;
 	}
 
-	bool EstimateWork(const Memo &memo, idx_t index, SearchBudget &budget, Binder &binder,
+	bool EstimateWork(const Memo &memo, GroupExpressionId scan_id, SearchBudget &budget, Binder &binder,
 	                  optional_ptr<NativeRuleContext> context, optional<double> &work) {
 		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 			return false;
@@ -600,7 +705,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		auto &statistics = context ? context->GetStatistics() : *local_statistics;
 		// Only the frozen, childless table scan is invariant under later group merges.
 		// Reading intermediate group estimates would require tracking their statistics dependencies.
-		const auto estimate = statistics.GetExpressionEstimate(scans[index]);
+		const auto estimate = statistics.GetExpressionEstimate(scan_id);
 		if (!estimate.has_unknown_rows) {
 			work = MaxValue<idx_t>(1, estimate.estimated_rows);
 		}
@@ -633,22 +738,21 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			if (!matcher) {
 				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan);
 			}
-			auto result = matcher->ResumeGroup([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
-			                                   [&](idx_t first) -> const vector<ColumnBinding> & {
-				                                   producer_group = aggregate_output ? projections[first].producer
-				                                                                     : branches[eligible[first]];
-				                                   return memo.GetOriginalOutputBindings(producer_group);
-			                                   },
-			                                   [&](idx_t first, optional<double> &work) {
-				                                   return EstimateWork(memo, first, budget, binder, context, work);
-			                                   },
-			                                   [&](idx_t index) {
-				                                   // A continuation also admits plain projections of the remaining
-				                                   // groups.
-				                                   return original != source || !aggregate_output ||
-				                                          !projections[index].filters.empty() ||
-				                                          body.children[index]->types.size() < body.column_count;
-			                                   });
+			auto result = matcher->ResumeGroup(
+			    [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
+			    [&](idx_t first) -> const vector<ColumnBinding> & {
+				    producer_group = aggregate_output ? projections[first].producer : branches[eligible[first]];
+				    return memo.GetOriginalOutputBindings(producer_group);
+			    },
+			    [&](idx_t first, optional<double> &work) {
+				    return EstimateWork(memo, scans[first], budget, binder, context, work);
+			    },
+			    [&](idx_t index) {
+				    // A continuation also admits plain projections of the remaining
+				    // groups.
+				    return original != source || !aggregate_output || !projections[index].filters.empty() ||
+				           body.children[index]->types.size() < body.column_count;
+			    });
 			if (!result) {
 				return false;
 			}
