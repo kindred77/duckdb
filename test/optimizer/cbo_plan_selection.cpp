@@ -3661,6 +3661,38 @@ TEST_CASE("CBO prices nested cross products using streamed and materialized batc
 	check(reversed, fill * STANDARD_VECTOR_SIZE, 0, 2 * ((repeats + 3) / 4), 2 * repeats * batch);
 }
 
+TEST_CASE("CBO fills buffered CTE windows across unequal batches in one cross product pipeline",
+          "[cbo][cbo_plan_selection][cbo_cte_uneven_batches]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto check = [&](const string &body, idx_t offset, idx_t value, idx_t chunks, idx_t rows) {
+		CAPTURE(body, offset, value, chunks, rows);
+		const auto sql = "WITH q AS MATERIALIZED (" + body + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(offset);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(value));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	};
+	// Two 384-row chunks, 62 full 512-row chunks, then two 384-row chunks.
+	const string body = "SELECT i FROM (SELECT i FROM range(512) t(i), range(67) u(j) "
+	                    "LIMIT 16640 OFFSET 128) l, range(2) r(k)";
+	check(body, 0, 128, 32, 16128);
+	check(body, 16127, 511, 32, 16128);
+	check(body, 16128, 0, 64, 32512);
+	check(body, 32511, 511, 64, 32512);
+	check(body, 32512, 0, 66, 33280);
+	check(body, 33279, 383, 66, 33280);
+	check(body + " LIMIT 30000 OFFSET 1", 0, 129, 32, 16127);
+	check(body + " LIMIT 30000 OFFSET 768", 0, 0, 32, 16384);
+	check("SELECT i FROM range(2304) t(i), range(37) r(k)", 65536, 0, 64, 37 * 2048 + 27 * 256);
+}
+
 TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform union inputs",
           "[cbo][cbo_plan_selection][cbo_cte_batch_sources]") {
 	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);

@@ -1384,10 +1384,16 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 	full.cost.output.batch_rows = 512;
 	auto split = FrameworkLeaf(producer, 2, 1);
 	split.cost.output = full.cost.output;
-	const auto shape = GENERATE(0, 1, 2);
+	const auto shape = GENERATE(0, 1, 2, 3);
 	const auto later = shape == 1;
 	const auto sliced = shape == 2;
 	auto layout = make_shared_ptr<CostPipelineLayout>();
+	if (shape == 3) {
+		auto alternative = make_shared_ptr<CostPipelineLayout>();
+		alternative->Append(512, 512);
+		alternative->Append(512, 512, 0, true);
+		full.cost.output.pipelines = std::move(alternative);
+	}
 	if (later) {
 		auto alternative = make_shared_ptr<CostPipelineLayout>();
 		alternative->Append(256, 512);

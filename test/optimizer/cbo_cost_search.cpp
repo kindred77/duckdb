@@ -1105,6 +1105,31 @@ TEST_CASE("CBO sliced pipeline prefixes count partial chunks at each boundary",
 	REQUIRE_THROWS_WITH(layout.Append(5, batch, -1), Catch::Contains("non-negative finite"));
 }
 
+TEST_CASE("CBO counts fills across unequal batch widths until the next pipeline", "[cbo][cbo_cte_uneven_batches]") {
+	CostPipelineLayout layout;
+	layout.Append(9, 5, 1);
+	layout.Append(14, 4, 0, true);
+	layout.Append(6, 3, 0, true);
+	layout.Append(8, 5);
+	layout.Append(12, 6, 0, true);
+	const vector<idx_t> ends {4, 9, 13, 17, 21, 23, 26, 29, 34, 37, 43, 49};
+	REQUIRE(layout.Chunks() == ends.size());
+	for (idx_t fill : {1, 2, 3, 5, 8, 32}) {
+		for (idx_t prefix = 1; prefix <= ends.back(); prefix++) {
+			CAPTURE(fill, prefix);
+			const idx_t first = prefix <= 29 ? 0 : 8;
+			const idx_t last = prefix <= 29 ? 8 : ends.size();
+			idx_t count = first;
+			do {
+				count = MinValue(count + fill, last);
+			} while (ends[count - 1] < prefix);
+			auto result = layout.Prefix(prefix, fill);
+			CHECK(result.rows == ends[count - 1]);
+			CHECK(result.chunks == count);
+		}
+	}
+}
+
 static void SetCostPipelines(CostRelation &relation, double first) {
 	auto layout = make_shared_ptr<CostPipelineLayout>();
 	layout->Append(first, relation.batch_rows);

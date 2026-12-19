@@ -4060,8 +4060,8 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	con.Rollback();
 }
 
-TEST_CASE("CBO resumes cross product delivery across streamed UNION ALL inputs",
-          "[cbo][cbo_native_physical][cbo_cte_nested_cross]") {
+TEST_CASE("CBO resumes cross product delivery across unequal batches and UNION ALL inputs",
+          "[cbo][cbo_native_physical][cbo_cte_nested_cross][cbo_cte_uneven_batches]") {
 	const auto prune = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4072,6 +4072,11 @@ TEST_CASE("CBO resumes cross product delivery across streamed UNION ALL inputs",
 	                   "SELECT i FROM range(512) t(i), range(67) u(j)) l, range(2) r(k)) "
 	                   "SELECT i FROM q LIMIT 1 OFFSET 17920";
 	CheckSelectedCostResume(con, sql, prune, {});
+	CheckSelectedCostResume(con,
+	                        "WITH q AS MATERIALIZED (SELECT i FROM (SELECT i FROM range(512) t(i), "
+	                        "range(67) u(j) LIMIT 16640 OFFSET 128) l, range(2) r(k) LIMIT 30000 OFFSET 1) "
+	                        "SELECT i FROM q LIMIT 1 OFFSET 16127",
+	                        prune, {});
 	con.Rollback();
 }
 

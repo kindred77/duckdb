@@ -4608,10 +4608,36 @@ struct NativePhysicalCandidateProvider::State {
 		return idx_t(std::ceil(width));
 	}
 
+	static void AppendCrossProductBatches(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
+	                                      double right, double limit, bool continuation) {
+		const auto first = offset ? MinValue(rows, double(batch) - offset) : 0;
+		const auto tail = std::fmod(rows - first, double(batch));
+		const auto complete = rows - first - tail;
+		auto cached = [&](double width) {
+			return width > 0 && MaxValue(width, right) <= CachingPhysicalOperator::CACHE_THRESHOLD;
+		};
+		if (right >= double(batch) || cached(first) || cached(tail) || cached(double(batch)) ||
+		    std::floor(rows) != rows || std::floor(right) != right) {
+			layout.Append(MinValue(rows * right, limit - layout.Rows()), CrossProductBatch(rows, batch, offset, right),
+			              0, continuation);
+			return;
+		}
+		auto append = [&](double count, double width) {
+			if (count > 0 && layout.Rows() < limit) {
+				layout.Append(MinValue(count * right, limit - layout.Rows()), idx_t(MaxValue(width, right)), 0,
+				              continuation);
+				continuation = true;
+			}
+		};
+		append(first, first);
+		append(complete, double(batch));
+		append(tail, tail);
+	}
+
 	struct PipelineProgress {
 		CostPipelineLayout layout;
 		idx_t child = 0;
-		idx_t pipeline = 0;
+		idx_t run = 0;
 		double skip = 0;
 	};
 
@@ -4630,31 +4656,34 @@ struct NativePhysicalCandidateProvider::State {
 		const auto inputs = cross_rows ? idx_t(1) : cost.inputs.size();
 		for (auto &i = cursor.child; i < inputs && layout.Rows() < cost.output.local_rows; i++) {
 			const auto &input = cost.inputs[i];
-			const auto count = input.pipelines ? input.pipelines->Pipelines().size() : 1;
-			for (auto &j = cursor.pipeline; j < count && layout.Rows() < cost.output.local_rows; j++) {
+			const auto count = input.pipelines ? input.pipelines->Runs().size() : 1;
+			for (auto &j = cursor.run; j < count && layout.Rows() < cost.output.local_rows; j++) {
 				work.Step();
 				auto rows = input.local_rows;
 				auto batch = input.batch_rows;
 				double first_offset = 0;
+				bool continuation = false;
 				if (input.pipelines) {
-					const auto &entries = input.pipelines->Pipelines();
+					const auto &entries = input.pipelines->Runs();
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
 					first_offset = entries[j].first_offset;
+					continuation = entries[j].first_run != j;
 				}
 				if (cross_rows) {
-					batch = CrossProductBatch(rows, batch, first_offset, *cross_rows);
-					rows *= *cross_rows;
-					first_offset = 0;
+					AppendCrossProductBatches(layout, rows, batch, first_offset, *cross_rows, cost.output.local_rows,
+					                          continuation);
+					continue;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
 				cursor.skip -= skipped;
 				if (skipped > 0) {
 					first_offset = std::fmod(first_offset + skipped, double(batch));
 				}
-				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset);
+				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset,
+				              continuation);
 			}
-			cursor.pipeline = 0;
+			cursor.run = 0;
 		}
 		if (layout.Rows() == cost.output.local_rows) {
 			cost.output.pipelines = make_shared_ptr<CostPipelineLayout>(std::move(layout));
@@ -4790,7 +4819,9 @@ struct NativePhysicalCandidateProvider::State {
 					const auto &right = result.cost.inputs[1];
 					if (!left.has_unknown_rows && !right.has_unknown_rows && left.local_rows > 0 &&
 					    right.local_rows > 0 && right.local_rows <= STANDARD_VECTOR_SIZE) {
-						if (left.pipelines && native_threads == 1) {
+						const bool uneven = left.local_rows > double(left.batch_rows) &&
+						                    std::fmod(left.local_rows, double(left.batch_rows)) != 0;
+						if ((left.pipelines || uneven) && native_threads == 1) {
 							PreparePipelines(result.cost, 0, work, cursor.pipelines, right.local_rows);
 						} else if (native_threads == 1 || (left.local_rows <= double(left.batch_rows) &&
 						                                   right.local_rows <= double(right.batch_rows))) {
