@@ -800,6 +800,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	bool split = fusion && std::getenv("YIHUDB_SPLIT");
 	auto mode = split ? FusionMode::SPLIT : FusionMode::FUSED;
 	bool date_order = family == ScanFamily::CONTAINS_BY_DATE;
+	bool equality = family == ScanFamily::CONTAINS && std::getenv("YIHUDB_SCAN_EQUALITY");
 	bool text = date_order || family == ScanFamily::CONTAINS;
 	bool threshold = family == ScanFamily::DOUBLE;
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
@@ -831,7 +832,11 @@ static void CheckScanAdmission(ScanFamily family) {
 		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
 		                                         make_uniq<BoundConstantExpression>(Value::DOUBLE(17)));
 	} else if (text) {
-		expr = FilterBinding::ContainsPredicate("match");
+		expr = equality
+		           ? BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                               make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0),
+		                                               make_uniq<BoundConstantExpression>(Value("match")))
+		           : FilterBinding::ContainsPredicate("match");
 	} else {
 		vector<unique_ptr<Expression>> terms;
 		for (bool upper : {false, true}) {
@@ -1012,9 +1017,10 @@ static void CheckScanAdmission(ScanFamily family) {
 	                                          : vector<string> {"Q31", "Q121", "control"};
 	if (auto holdout = std::getenv("YIHUDB_SCAN_HOLDOUT")) {
 		ids_to_test = StringUtil::Split(holdout, ',');
-		REQUIRE(ids_to_test.size() == 2);
-		REQUIRE(ids_to_test[0] != ids_to_test[1]);
+		REQUIRE(ids_to_test.size() >= 2);
+		unordered_set<string> seen;
 		for (auto &key : ids_to_test) {
+			REQUIRE(seen.insert(key).second);
 			REQUIRE(key.size() > 1);
 			REQUIRE(key.front() == 'Q');
 			REQUIRE(key.find_first_not_of("0123456789", 1) == string::npos);

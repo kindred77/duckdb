@@ -584,6 +584,22 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	                          : vector<string> {"Q37", "Q94", "Q182", "Q252", "Q88", "control"})
 	           : text  ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"}
 	                   : vector<string> {"Q189", "Q419", "control"};
+	idx_t repeat = rank ? 2 : 4;
+	if (auto keys = std::getenv("YIHUDB_REDUCTION_HOLDOUT")) {
+		ids = StringUtil::Split(keys, ',');
+		REQUIRE(ids.size() >= 2);
+		unordered_set<string> seen;
+		for (auto &id : ids) {
+			REQUIRE(id.size() > 1);
+			REQUIRE(id.front() == 'Q');
+			REQUIRE(id.find_first_not_of("0123456789", 1) == string::npos);
+			REQUIRE(seen.insert(id).second);
+		}
+		ids.push_back("control");
+		if (std::getenv("YIHUDB_REPEAT_EIGHT")) {
+			repeat = 8;
+		}
+	}
 	for (auto &id : ids) {
 		auto sql = id == "control" ? (rank ? string("SELECT sum(k) FROM rank_train")
 		                                   : string("SELECT min(discount) FROM test.orders"))
@@ -606,8 +622,8 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			REQUIRE(lease->accepted.load() == (id == "control" ? 0 : text && id != "Q682" ? 96998792 : 100000000));
 		}
 		REQUIRE(lease->fallback.load() == 0);
-		for (idx_t rep = 0; rep < (rank ? 2 : 4); rep++) {
-			bool swap = rep == 1 || rep == 2;
+		for (idx_t rep = 0; rep < repeat; rep++) {
+			bool swap = rep % 4 == 1 || rep % 4 == 2;
 			(id == "control" ? control : savings) += pair(id, sql, swap);
 		}
 	}

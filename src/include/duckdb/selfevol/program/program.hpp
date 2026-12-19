@@ -138,6 +138,13 @@ public:
 	DUCKDB_API bool IsMultiBigIntPredicate() const;
 	DUCKDB_API bool IsOrderedPair() const;
 	DUCKDB_API bool IsDateRange() const;
+	bool IsVarcharEquality() const {
+		auto &n = region.nodes;
+		return EmitsSelection() && n.size() == 4 && n[0].kind == SuboperatorType::LOAD_COLUMN &&
+		       n[0].source_type == LogicalTypeId::VARCHAR && n[1].kind == SuboperatorType::LOAD_CONSTANT &&
+		       n[2].kind == SuboperatorType::COMPARE && n[2].operation == ExpressionType::COMPARE_EQUAL &&
+		       n[2].inputs[0].index == 0 && n[2].inputs[1].index == 1 && n[3].inputs[0].index == 2;
+	}
 	bool IsDoubleThreshold() const {
 		auto &n = region.nodes;
 		return EmitsSelection() && n.size() == 4 && n[0].kind == SuboperatorType::LOAD_COLUMN &&
@@ -152,7 +159,7 @@ public:
 		       nodes[2].inputs[0].index == 0 && nodes[2].inputs[1].index == 1 && nodes[3].inputs[0].index == 2;
 	}
 	bool IsDictionaryPredicate() const {
-		return IsDateRange() || IsContains();
+		return IsDateRange() || IsContains() || IsVarcharEquality();
 	}
 	DUCKDB_API bool IsCheckedCastComparison() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;

@@ -91,6 +91,9 @@ struct KernelABI {
 		if (graph.IsInt32Conjunction()) {
 			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
 		}
+		if (graph.IsVarcharEquality()) {
+			return KernelABI {31, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};
+		}
 		if (graph.IsContains()) {
 			return KernelABI {20, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};
 		}

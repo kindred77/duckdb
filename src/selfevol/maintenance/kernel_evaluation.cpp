@@ -113,6 +113,11 @@ unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program
 		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
 		                                         make_uniq<BoundConstantExpression>(Value::DOUBLE(0)));
 	}
+	if (graph.IsVarcharEquality()) {
+		return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                         make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0),
+		                                         make_uniq<BoundConstantExpression>(Value("a needle in hay")));
+	}
 	if (graph.IsContains()) {
 		return FilterBinding::ContainsPredicate("needle");
 	}
@@ -382,7 +387,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		for (auto seed : {42, 907}) {
 			std::mt19937 rng(seed);
 			DataChunk input;
-			if (hot.graph.IsContains()) {
+			if ((hot.graph.IsContains() || hot.graph.IsVarcharEquality())) {
 				input.Initialize(context, {LogicalType::VARCHAR});
 				auto writer = FlatVector::Writer<string_t>(input.data[0], n);
 				for (idx_t j = 0; j < n; j++) {
@@ -405,7 +410,8 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			}
 			input.CheckCardinality(n);
 			auto hits = native.SelectExpression(input, reference);
-			if (hits != (hot.graph.IsContains() ? 1 : 3) || code->TrySelect(input, result, true) != hits) {
+			if (hits != ((hot.graph.IsContains() || hot.graph.IsVarcharEquality()) ? 1 : 3) ||
+			    code->TrySelect(input, result, true) != hits) {
 				return nullptr;
 			}
 			SparseSelection sparse;
@@ -422,7 +428,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			}
 			SelectionVector ids(n);
 			for (idx_t j = 0; j < n; j++) {
-				ids.set_index(j, rng() % (hot.graph.IsContains() ? 23 : n));
+				ids.set_index(j, rng() % ((hot.graph.IsContains() || hot.graph.IsVarcharEquality()) ? 23 : n));
 			}
 			for (bool grouped : {false, true}) {
 				if (grouped) {
