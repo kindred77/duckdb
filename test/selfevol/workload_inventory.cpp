@@ -419,6 +419,9 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 			std::printf("AUDIT|TABLE_SCAN\n");
 		}
 	}
+	if (ids) {
+		REQUIRE_NO_FAIL(con.Query("SET profiling_coverage='ALL'"));
+	}
 	idx_t total = 0;
 	vector<string> keys;
 	if (ids || plan_ids) {

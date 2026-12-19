@@ -2950,7 +2950,8 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 	const auto filtered = GENERATE(0, 1, 3);
 	const bool nested = !filtered && GENERATE(false, true);
 	const bool across = !nested && GENERATE(false, true);
-	CAPTURE(prune, filtered, nested, across);
+	const auto overlap = !filtered && !nested && !across ? GENERATE(0, 2, 3) : 0;
+	CAPTURE(prune, filtered, nested, across, overlap);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(4096) t(i); "
@@ -2962,8 +2963,14 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 	const string sep = " UNION ALL ";
 	const string middle = nested ? "SELECT * FROM (" + a + " INTERSECT ALL " + a + ") t" : "SELECT 8::BIGINT,9::BIGINT";
 	const string first_a = across ? "(" + a + " EXCEPT ALL SELECT 10::BIGINT,11::BIGINT)" : a;
-	const auto sql = b + sep + c + sep + first_a + sep + middle + sep + b + (filtered ? " HAVING k<2" : "") + sep + a +
-	                 (filtered == 3 ? " HAVING k<3" : "") + sep + c + (filtered == 3 ? " HAVING k=1" : "");
+	auto sql = b + sep + c + sep + first_a + sep + middle + sep + b + (filtered ? " HAVING k<2" : "") + sep + a +
+	           (filtered == 3 ? " HAVING k<3" : "") + sep + c + (filtered == 3 ? " HAVING k=1" : "");
+	if (overlap == 2) {
+		sql = "(" + a + sep + b + sep + c + ") EXCEPT ALL (" + a + " INTERSECT ALL " + b + " INTERSECT ALL " + c + ")";
+	} else if (overlap == 3) {
+		sql = "(" + a + " EXCEPT ALL " + b + ")" + sep + "(" + b + " EXCEPT ALL " + c + ")" + sep + "(" + c +
+		      " EXCEPT ALL " + a + ")";
+	}
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
 	con.BeginTransaction();
@@ -2979,7 +2986,29 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		auto source = memo.GetRepresentativeExpressionId(root);
 		const auto branches = memo.GetChildGroups(source);
-		REQUIRE(branches.size() == 7);
+		REQUIRE(branches.size() == (overlap ? idx_t(overlap) : 7));
+		auto inputs_in_order = [&](const vector<GroupId> &inputs) {
+			if (!overlap) {
+				return inputs;
+			}
+			vector<GroupId> leaves;
+			auto children = [&](GroupId group) -> const vector<GroupId> & {
+				return memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(group));
+			};
+			for (auto branch : inputs) {
+				for (auto child : children(branch)) {
+					auto id = memo.GetOriginalRepresentativeExpressionId(child);
+					if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_INTERSECT) {
+						leaves.insert(leaves.end(), children(child).begin(), children(child).end());
+					} else {
+						leaves.push_back(child);
+					}
+				}
+			}
+			REQUIRE(leaves.size() == 6);
+			return leaves;
+		};
+		const auto original = inputs_in_order(branches);
 		Optimizer optimizer(*planner.binder, *con.context);
 		NativeRuleRegistry registry;
 		RegisterNativeCommonSubExpressionRules(registry);
@@ -3007,7 +3036,7 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 			CHECK(ids.insert(cte.table_index).second);
 			CHECK(memo.GetChildGroups(alternatives[1])[0] == memo.GetChildGroups(alternatives[0])[0]);
 		}
-		vector<GroupId> previous = branches;
+		vector<GroupId> previous = original;
 		for (idx_t level = 0; level < 3; level++) {
 			auto members = memo.GetLogicalGroupExpressions(group);
 			REQUIRE(members.size() == (filtered == 1 && !level ? 3 : 2));
@@ -3015,9 +3044,13 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 			auto &cte = memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalMaterializedCTE>();
 			CHECK(ids.insert(cte.table_index).second);
 			auto &inputs = memo.GetChildGroups(id);
-			const idx_t first[] = {2, 0, 1};
-			const idx_t second[] = {5, 4, 6};
-			auto branch = branches[first[level]];
+			const idx_t flat[][2] = {{2, 5}, {0, 4}, {1, 6}};
+			const idx_t binary[][2] = {{0, 3}, {1, 4}, {2, 5}};
+			const idx_t ternary[][2] = {{0, 5}, {1, 2}, {3, 4}};
+			const auto &positions = overlap == 2 ? binary[level] : overlap == 3 ? ternary[level] : flat[level];
+			const auto first = positions[0];
+			const auto second = positions[1];
+			auto branch = original[first];
 			if (across && !level) {
 				branch = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branch))[0];
 			}
@@ -3025,18 +3058,20 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 			                          ? memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branch))[0]
 			                          : branch;
 			CHECK(inputs[0] == producer);
-			auto &body = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(inputs[1]));
-			REQUIRE(body.size() == branches.size());
+			auto body = inputs_in_order(memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(inputs[1])));
+			REQUIRE(body.size() == original.size());
 			idx_t replaced = 0;
 			for (idx_t i = 0; i < body.size(); i++) {
 				if (body[i] != previous[i]) {
-					CHECK(previous[i] == branches[i]);
-					CHECK((i == first[level] || i == second[level]));
+					CHECK(previous[i] == original[i]);
+					CHECK((i == first || i == second));
 					replaced++;
 				}
 			}
 			CHECK(replaced == 2);
-			CHECK(body[3] == branches[3]);
+			if (!overlap) {
+				CHECK(body[3] == branches[3]);
+			}
 			previous = body;
 			group = inputs[1];
 		}
@@ -3099,14 +3134,14 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 	}
 	con.Commit();
 	std::multiset<pair<int64_t, int64_t>> expected;
-	if (!nested) {
+	if (!nested && !overlap) {
 		expected.emplace(8, 9);
 	}
 	for (int64_t key = 0; key < 4; key++) {
 		if (nested) {
 			expected.emplace(key, 1024);
 		}
-		for (idx_t copy = 0; copy < 2; copy++) {
+		for (idx_t copy = 0; copy < (overlap ? 1 : 2); copy++) {
 			if (filtered != 3 || !copy || key < 3) {
 				expected.emplace(key, 1024);
 			}

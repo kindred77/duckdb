@@ -376,7 +376,64 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
-def conversion(plans, tested, active, positive, sql_dir, prior, report=None, screens=None):
+def no_scan(plans, sample, directory, output):
+    nodes, shapes, *_ = coverage(plans, directory)
+    compiled = set()
+    with Path(plans).open(encoding="utf-8") as stream:
+        for line in stream:
+            if line.startswith("COVER|") and line.rstrip().endswith("|compiled"):
+                compiled.add(tuple(line.split("|")[1:3]))
+    rows = []
+    for q, run, wall, path, op, left, right, returned, scanned, ms in measure(sample, nodes, shapes):
+        if op == "TABLE_SCAN" or int(scanned):
+            raise ValueError(("Unexpected scan", q))
+        rows.append([q, run, path, op, int((q, path) in compiled), returned, scanned, ms, wall])
+    write(output, "query run path operator compiled returned scanned worker_ms wall_ms", rows)
+
+
+def read_no_scan(path, plans):
+    sources = {"DUMMY_SCAN": "dummy", "COLUMN_DATA_SCAN": "column_data", "EMPTY_RESULT": "empty"}
+    trees = defaultdict(dict)
+    with Path(path).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            q, run, node = row["query"], row["run"], row["path"]
+            tree = trees[q, run]
+            if run not in ("1", "2") or node in tree or row["compiled"] not in ("0", "1"):
+                raise ValueError(("Invalid profile", q, run, node))
+            if int(row["scanned"]) or int(row["returned"]) < 0 or row["operator"] == "TABLE_SCAN":
+                raise ValueError(("Invalid cardinality", q))
+            if node == "0" and not float(row["wall_ms"]) > 0:
+                raise ValueError(("Missing wall time", q))
+            tree[node] = row["operator"], int(row["compiled"]), int(row["returned"])
+    index = {p["query"]: p for p in plans}
+    result = {}
+    for q in {q for q, _ in trees}:
+        tree = trees[q, "1"]
+        if q not in index or tree != trees[q, "2"] or "0" not in tree:
+            raise ValueError(("Missing or inconsistent profile", q))
+        plan = index[q]
+        if len(tree) != int(plan["plan_nodes"]) or sum(v[1] for v in tree.values()) != int(plan["full_nodes"]):
+            raise ValueError(("Plan mismatch", q))
+        work = 0
+        for node, (op, compiled, returned) in tree.items():
+            if node != "0" and node.rpartition(".")[0] not in tree:
+                raise ValueError(("Disconnected profile", q))
+            child = node + ".0"
+            if op in sources:
+                if child in tree or sources[op] != plan["source"] or compiled or returned != int(op != "EMPTY_RESULT"):
+                    raise ValueError(("Unexpected source", q))
+            elif child not in tree:
+                raise ValueError(("Missing input", q))
+            elif compiled:
+                if op not in ("PROJECTION", "UNGROUPED_AGGREGATE", "TOP_N"):
+                    raise ValueError(("Unexpected candidate", q))
+                # UNION can report zero operator rows while forwarding both branches.
+                work += returned if op == "PROJECTION" else tree[child][2]
+        result[q] = "no_entry" if not int(plan["full_nodes"]) else "tiny_input" if work else "zero_work"
+    return result
+
+
+def conversion(plans, tested, active, positive, sql_dir, prior, report=None, screens=None, profiles=None):
     """Compare plan eligibility with paired runs. Historical IDs carry no new timing evidence."""
     manifest = {p.stem: p for p in Path(sql_dir).glob("*.sql")}
     scopes = {r["query"]: r["scope"] for r in plans}
@@ -410,13 +467,17 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
 
     if not report:
         return
+    audited = read_no_scan(profiles, plans) if profiles else {}
+    seen = set()
     screened = {}
     if screens:
         with Path(screens).open(encoding="utf-8") as stream:
             for row in csv.DictReader(stream):
                 q = row["query"]
-                if q not in scopes or q in screened:
+                key = (q, row["family"])
+                if q not in scopes or key in seen:
                     raise ValueError(("Unknown or repeated screen", q))
+                seen.add(key)
                 rows = int(row["rows"])
                 if rows < 0:
                     raise ValueError(("Invalid work", q))
@@ -424,7 +485,10 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
                     native, fixed, build = (int(row[f"{key}_{label}_us"]) for key in ("native", "fixed", "build"))
                     if build <= 0 or min(native, fixed) < 0 or bool(native) != bool(rows) or bool(fixed) != bool(rows):
                         raise ValueError(("Invalid screening costs", q))
-                screened[q] = "screened" if rows else "zero_work"
+                if q in audited and (audited[q] != "tiny_input" or not rows):
+                    raise ValueError(("Contradictory screen", q))
+                if rows or q not in screened:
+                    screened[q] = "screened" if rows else "zero_work"
     result = []
     for plan in sorted(plans, key=lambda r: int(r["query"][1:])):
         q = plan["query"]
@@ -438,6 +502,9 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
         elif q in screened:
             status = screened[q]
             gap = "no_input" if status == "zero_work" else "review_screen"
+        elif q in audited:
+            status = audited[q]
+            gap = "no_input" if status == "zero_work" else status
         elif q not in complete:
             status, gap = "unmeasured", "no_entry"
         elif source in ("empty", "column_data", "dummy"):
@@ -449,7 +516,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
-def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(), report=None, screens=None):
+def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(), report=None, screens=None, profiles=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -557,7 +624,7 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
             f"positive={len(unique)} ({len(unique)/len(tested):.2%})"
         )
         if sql_dir:
-            conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens)
+            conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens, profiles)
     write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
     if shared_output:
         write(
@@ -569,11 +636,16 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--no-scan"]:
+        if len(sys.argv) != 6:
+            sys.exit("Usage: summarize_inventory.py --no-scan PLAN_LOG SAMPLE_LOG SQL_DIR OUTPUT_CSV")
+        no_scan(sys.argv[2], sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--benefits"]:
-        if not 4 <= len(sys.argv) <= 10:
+        if not 4 <= len(sys.argv) <= 11:
             sys.exit(
                 "Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV "
-                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS]]]]]]"
+                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES]]]]]]]"
             )
         benefits(
             sys.argv[2],
@@ -583,7 +655,8 @@ if __name__ == "__main__":
             Path(sys.argv[6]) if len(sys.argv) >= 7 else None,
             sys.argv[7].split(",") if len(sys.argv) >= 8 else (),
             Path(sys.argv[8]) if len(sys.argv) >= 9 else None,
-            Path(sys.argv[9]) if len(sys.argv) == 10 else None,
+            Path(sys.argv[9]) if len(sys.argv) >= 10 else None,
+            Path(sys.argv[10]) if len(sys.argv) == 11 else None,
         )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:

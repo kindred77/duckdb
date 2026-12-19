@@ -1776,7 +1776,7 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 			auto &graph = *e.pattern.graph;
 			auto &outputs = graph.GetRegion().nodes.back().inputs;
 			if (std::none_of(outputs.begin(), outputs.end(), [&](IUId id) {
-				    return graph.Values()[id.index].type == type &&
+				    return (type == LogicalType::ANY || graph.Values()[id.index].type == type) &&
 				           (!kind || graph.GetRegion().nodes[id.index].kind == *kind);
 			    })) {
 				continue;
@@ -1818,6 +1818,28 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 		}
 	}
 }
+TEST_CASE("Self evolution YihuDB small projections", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_SMALL_PROJECT_IDS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (auto &id : StringUtil::Split(ids, ',')) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		if (id == "Q727") {
+			CheckPackedGroups(con, {{id + "_pack", sql}}, LogicalType::UINTEGER, SuboperatorType::COMPRESS_TEXT);
+			CheckPackedGroups(con, {{id + "_unpack", sql}}, LogicalType::VARCHAR, SuboperatorType::DECOMPRESS_TEXT);
+		} else {
+			CheckPackedGroups(con, {{id, sql}}, LogicalType::ANY);
+		}
+	}
+}
+
 TEST_CASE("Self evolution masked strings", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

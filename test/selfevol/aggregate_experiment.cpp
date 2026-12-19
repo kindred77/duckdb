@@ -888,7 +888,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	REQUIRE(report.validation_rows > 0);
 	version = report.version;
 	REQUIRE_FALSE(catalog->AcquireSummary(version + 1));
-	if (counting && std::getenv("YIHUDB_PARALLEL_GROUPS")) {
+	if ((counting && std::getenv("YIHUDB_PARALLEL_GROUPS")) || (rank && std::getenv("YIHUDB_PARALLEL_RANK"))) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	}
 	int64_t savings = 0, control = 0;
@@ -901,7 +901,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	idx_t repeat = rank || audit_groups ? 2 : 4;
 	if (auto keys = std::getenv("YIHUDB_REDUCTION_HOLDOUT")) {
 		ids = StringUtil::Split(keys, ',');
-		REQUIRE(ids.size() >= (counting ? 1 : 2));
+		REQUIRE(ids.size() >= (counting || rank ? 1 : 2));
 		unordered_set<string> seen;
 		for (auto &id : ids) {
 			REQUIRE(id.size() > 1);
