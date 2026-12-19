@@ -100,7 +100,7 @@ static optional_ptr<const vector<unique_ptr<Expression>>> IndexedCSEChildren(con
 struct CSEOperatorCounts {
 	unordered_map<hash_t, vector<idx_t>> buckets;
 	unordered_map<hash_t, vector<idx_t>> filter_buckets;
-	map<vector<idx_t>, vector<idx_t>> filter_sources;
+	map<vector<idx_t>, vector<idx_t>> slot_sources;
 	CSEPathIndex index;
 	vector<idx_t> lookup_path;
 	vector<CSEOccurrencePaths> paths;
@@ -162,7 +162,20 @@ struct CSEAnalysisState {
 	    : checkpoint(checkpoint), op(op), counts(counts) {
 	}
 
-	//! Repeated aggregate filters share one slot. Only the first copy contributes scalar descendants.
+	bool IsSharedArgument(uint32_t node) const {
+		if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			return false;
+		}
+		const auto &child = counts.index.entries.at(node);
+		const auto &root = counts.index.entries.at(child.parent);
+		if (child.parent == node || root.parent != child.parent || root.slot < CSEGroupCount(op)) {
+			return false;
+		}
+		const auto &aggregate = CSERoot(op, root.slot).Cast<BoundAggregateExpression>();
+		return !aggregate.IsDistinct() && !aggregate.GetOrderBys() && child.slot < aggregate.GetChildren().size();
+	}
+
+	//! Return false when the physical aggregate already evaluates this entire subtree once.
 	bool Record(uint32_t node, const Expression &expr, bool conditional, bool kept_filter, const CSETreeWork &work) {
 		if (!counts.pending_hash) {
 			// Repeated unary functions can cancel in the native XOR hash. Equal trees have equal node counts.
@@ -171,6 +184,7 @@ struct CSEAnalysisState {
 		}
 		auto &bucket = (kept_filter ? counts.filter_buckets : counts.buckets)[*counts.pending_hash];
 		// Only advance past a representative after the complete comparison rejects it.
+		bool reuse_slot = false;
 		auto &collision = counts.collision;
 		for (; collision < bucket.size(); collision++) {
 			const auto entry = bucket[collision];
@@ -180,10 +194,11 @@ struct CSEAnalysisState {
 			counts.Charge(required, checkpoint);
 			const auto &representative = counts.Resolve(op, entry);
 			if (SharedExpressionEquality {nullptr}(expr, representative)) {
-				if (kept_filter) {
+				reuse_slot = kept_filter || (IsSharedArgument(node) && IsSharedArgument(origin.first));
+				if (reuse_slot) {
 					const auto path = counts.index.GetPath(node);
-					counts.filter_sources.emplace(path, counts.index.GetPath(origin.first));
-					// Replacing a repeated filter visits its root and copies the first rewritten filter.
+					counts.slot_sources.emplace(path, counts.index.GetPath(origin.first));
+					// Copy the rewritten slot source after visiting the duplicate root.
 					counts.root_work.at(path.front())++;
 				} else {
 					counts.paths[entry].Append(node, conditional);
@@ -198,7 +213,7 @@ struct CSEAnalysisState {
 		}
 		counts.pending_hash = nullopt;
 		collision = 0;
-		return first;
+		return !reuse_slot;
 	}
 
 	const std::function<void()> &checkpoint;
@@ -307,7 +322,11 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		} else if (expression_class != ExpressionClass::BOUND_AGGREGATE && nonvolatile && !state.protected_input &&
 		           (work || expression_class != ExpressionClass::BOUND_CONJUNCTION || !expr.CanThrow())) {
 			if (work) {
-				state.analysis->Record(NumericCast<uint32_t>(index), expr, state.short_circuited, false, *work);
+				if (!state.analysis->Record(NumericCast<uint32_t>(index), expr, state.short_circuited, false, *work)) {
+					state.analysis->next = index + work->nodes;
+					state.analysis->counts.counted_until = state.analysis->next;
+					return;
+				}
 			} else {
 				auto node = state.short_circuited ? state.expression_count.find(expr)
 				                                  : state.expression_count.try_emplace(expr).first;
@@ -683,7 +702,7 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	}
 	result.expressions = std::move(counts.expressions);
 	result.root_work = std::move(counts.root_work);
-	result.aggregate_filter_sources = std::move(counts.filter_sources);
+	result.aggregate_slot_sources = std::move(counts.slot_sources);
 	result.input_slots = std::move(prefix.slots);
 	prefix = InputProgress();
 	return result;

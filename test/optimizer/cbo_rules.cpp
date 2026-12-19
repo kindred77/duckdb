@@ -329,7 +329,7 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
 		CHECK(result->Collection().GetValue(1, 0).IsNull());
 		REQUIRE(analysis);
-		CHECK(analysis->aggregate_filter_sources.empty());
+		CHECK(analysis->aggregate_slot_sources.empty());
 		con.Rollback();
 		return;
 	}
@@ -826,7 +826,7 @@ TEST_CASE("Memo common expression analysis owns positions and respects search st
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cse_inputs(s VARCHAR, t VARCHAR)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(aggregate ? "SELECT count(lower(s)), max(lower(s)), count(lower(t)) FROM cse_inputs"
+	parser.ParseQuery(aggregate ? "SELECT count(DISTINCT lower(s)), max(lower(s)), count(lower(t)) FROM cse_inputs"
 	                            : "SELECT length(lower(s)), lower(s), lower(t), upper(t) COLLATE NOCASE, "
 	                              "upper(t) COLLATE NFC, random(), random(), coalesce(s, t::INTEGER::VARCHAR), "
 	                              "coalesce(s, t::INTEGER::VARCHAR || 'x'), t::INTEGER, t::INTEGER FROM cse_inputs");

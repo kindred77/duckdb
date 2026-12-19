@@ -565,7 +565,7 @@ public:
 	                           const vector<LogicalType> &types, map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
 	    : index(state.index), input_types(types), occurrences(occurrences), class_slots(state.class_slots),
-	      filter_sources(analysis.aggregate_filter_sources), groups(state.groups), rewritten(state.rewritten),
+	      slot_sources(analysis.aggregate_slot_sources), groups(state.groups), rewritten(state.rewritten),
 	      input_slots(analysis.input_slots), passthrough(state.passthrough), expressions(state.expressions) {
 		if (input_slots.size() == bindings.size()) {
 			return;
@@ -595,16 +595,22 @@ public:
 	}
 
 private:
-	void RewriteExpression(unique_ptr<Expression> &expression) {
-		auto source = filter_sources.find(path);
-		if (source != filter_sources.end()) {
+	void RewriteExpression(unique_ptr<Expression> &expression, optional_ptr<const Expression> parent = nullptr) {
+		auto source = slot_sources.find(path);
+		if (source != slot_sources.end()) {
 			// Analysis numbers grouping keys before aggregate expressions.
-			const auto &filter =
-			    rewritten.at(source->second.front() - groups.size())->Cast<BoundAggregateExpression>().GetFilter();
-			if (!filter) {
-				throw InternalException("Missing rewritten source for a shared aggregate filter");
+			const auto &origin = source->second;
+			const auto &aggregate =
+			    (origin.front() == path.front() ? *parent : *rewritten.at(origin.front() - groups.size()))
+			        .Cast<BoundAggregateExpression>();
+			if (origin.back() < aggregate.GetChildren().size()) {
+				expression = aggregate.GetChildren()[origin.back()]->Copy();
+			} else {
+				if (origin.back() != aggregate.GetChildren().size() || !aggregate.GetFilter()) {
+					throw InternalException("Missing rewritten source for a shared aggregate slot");
+				}
+				expression = aggregate.GetFilter()->Copy();
 			}
-			expression = filter->Copy();
 			return;
 		}
 		RewriteValue(expression);
@@ -641,7 +647,7 @@ private:
 		idx_t child_index = 0;
 		ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
 			path.push_back(child_index++);
-			RewriteExpression(child);
+			RewriteExpression(child, *expression);
 			path.pop_back();
 		});
 	}
@@ -650,7 +656,7 @@ private:
 	const vector<LogicalType> &input_types;
 	map<vector<idx_t>, idx_t> &occurrences;
 	vector<ProjectionIndex> &class_slots;
-	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
+	const map<vector<idx_t>, vector<idx_t>> &slot_sources;
 	const vector<unique_ptr<Expression>> &groups;
 	const vector<unique_ptr<Expression>> &rewritten;
 	const column_binding_map_t<idx_t> &input_slots;

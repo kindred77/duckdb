@@ -45,8 +45,8 @@ struct CommonSubExpressionAnalysis {
 	vector<idx_t> root_work;
 	//! First input slot for each binding, populated only when checking repeated expressions.
 	column_binding_map_t<idx_t> input_slots;
-	//! Repeated aggregate FILTER path -> first filter path.
-	map<vector<idx_t>, vector<idx_t>> aggregate_filter_sources;
+	//! Repeated aggregate argument or FILTER path -> first physical slot source.
+	map<vector<idx_t>, vector<idx_t>> aggregate_slot_sources;
 };
 
 //! The CommonSubExpression optimizer traverses the expressions of a LogicalOperator to look for duplicate expressions

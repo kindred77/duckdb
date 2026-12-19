@@ -215,6 +215,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 按[实施方案与停止条件](gporca_alignment_a5_6_expression_sharing.md)执行。使用现有规则开关、Memo 身份、预算、选中参数和原生构造。原生库存 38、41 的局部实现、定价、校准与清理均在 A5 完成。
 
 - [x] E2 [分组聚合复用过滤槽](gporca_alignment_a5_6_expression_sharing.md#分组聚合复用过滤槽)，核对分组键、参数与重复过滤的实际调用及二次应用。
+- [x] E2 [聚合参数按物理槽识别重复计算](gporca_alignment_a5_6_expression_sharing.md#聚合参数按物理槽识别重复计算)，区分普通参数、DISTINCT 与独立的嵌套计算。
 - [ ] E1–E3 先复用第 2 项的稳定绑定和第 4 项的标量计价。验证同域安全、投影与聚合嵌套 CSE 的调用次数、临时列、原始和共享双候选的实际执行。
 - [x] [共享聚合按成员恢复查重](gporca_alignment_a5_6_expression_sharing.md#共享聚合按成员恢复查重)，预算中断后从当前成员继续，查到相同来源和布局即停止。
 - [x] [共享聚合恢复归并前的分支列序](gporca_alignment_a5_6_expression_sharing.md#共享聚合恢复归并前的分支列序)。二元 UNION ALL 的分支顶层投影经归并后，整支和紧凑布局均按原始列序构造。

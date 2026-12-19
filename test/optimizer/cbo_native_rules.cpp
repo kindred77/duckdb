@@ -827,6 +827,93 @@ TEST_CASE("CSE distinguishes selected conjunctions from projected values",
 	con.Rollback();
 }
 
+TEST_CASE("CBO preserves physical aggregate argument slots during scalar sharing", "[cbo][cbo_cse_candidate]") {
+	const bool grouped = GENERATE(false, true);
+	const bool distinct = GENERATE(false, true);
+	const bool nested = GENERATE(false, true);
+	CAPTURE(grouped, distinct, nested);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i AS v FROM range(4097) r(i)"));
+	auto calls = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("arg_probe", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                     [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *calls += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const string arg = "abs(arg_probe(v))";
+	parser.ParseQuery("SELECT sum(" + arg + "),count(" + (distinct ? "DISTINCT " : "") + arg + ")" +
+	                  (nested ? ",min(arg_probe(v))" : "") + " FROM t" + (grouped ? " GROUP BY v%2" : ""));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(source, RuleId(1)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == idx_t(distinct || nested));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto execute = [&](GroupExpressionId id, idx_t evaluations) {
+		auto plan = memo.ExtractLogicalPlan(id, *planner.binder, budget);
+		*calls = 0;
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(*calls == 4097 * evaluations);
+		REQUIRE(result->RowCount() == (grouped ? 2 : 1));
+		for (idx_t row = 0; row < result->RowCount(); row++) {
+			auto &rows = result->Collection();
+			const auto key = grouped ? rows.GetValue(0, row).GetValue<int64_t>() : 0;
+			const auto count = grouped ? (key ? 2048 : 2049) : 4097;
+			CHECK(rows.GetValue(idx_t(grouped), row) == Value::HUGEINT(count * 2048));
+			CHECK(rows.GetValue(idx_t(grouped) + 1, row) == Value::BIGINT(count));
+			if (nested) {
+				CHECK(rows.GetValue(idx_t(grouped) + 2, row) == Value::BIGINT(key));
+			}
+		}
+	};
+	execute(source, 1 + idx_t(distinct) + idx_t(nested));
+	if (distinct || nested) {
+		execute(search.GetCandidateRecords().front().insertion.expression, 1);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO reuses an earlier argument of the current aggregate after scalar extraction",
+          "[cbo][cbo_cse_candidate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT corr(abs(sign(v)::DOUBLE), abs(sign(v)::DOUBLE)), min(sign(v)) FROM range(8) t(v)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto aggregate = std::move(planner.plan->children.at(0));
+	planner.plan = std::move(aggregate);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	auto shared = GenerateDenseCSE(planner, *con.context, optimizer, registry, true, 7, 512, 50000);
+	auto &args = shared->expressions.front()->Cast<BoundAggregateExpression>().GetChildren();
+	REQUIRE(args.size() == 2);
+	CHECK(args[0]->Equals(*args[1]));
+	REQUIRE(shared->children[0]->expressions.size() == 1);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+	CHECK(result->Collection().GetValue(0, 0).GetValue<double>() == Approx(1.0));
+	CHECK(result->Collection().GetValue(1, 0) == Value::TINYINT(0));
+	con.Rollback();
+}
+
 TEST_CASE("CBO skips grouped filters already shared by the aggregate projection", "[cbo][cbo_cse_candidate]") {
 	const bool distinct = GENERATE(false, true);
 	DuckDB db(nullptr);
