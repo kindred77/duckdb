@@ -180,7 +180,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 				independent = true;
 			} else if (children.size() != 1) {
 				return false;
-			} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !aggregated) {
+			} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				if (op.Cast<LogicalAggregate>().preserve_input_order) {
 					return false;
 				}

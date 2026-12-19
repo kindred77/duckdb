@@ -2205,11 +2205,14 @@ TEST_CASE("CBO shared projections validate the original UNION input collation af
 	con.Rollback();
 }
 
-enum class SharedInput { TABLE, PROJECTION, FILTER, FILTER_MAP, AGGREGATE };
+enum class SharedInput { TABLE, PROJECTION, FILTER, FILTER_MAP, AGGREGATE, NESTED };
 
 static idx_t SharedInputLevels(SharedInput input) {
 	// The output projection and aggregate precede the input layer.
 	const idx_t first = idx_t(1) << 2;
+	if (input == SharedInput::NESTED) {
+		return first | (first << 1);
+	}
 	if (input == SharedInput::AGGREGATE) {
 		return (first >> 1) | first;
 	}
@@ -2220,6 +2223,10 @@ static idx_t SharedInputLevels(SharedInput input) {
 }
 
 static string SharedInputBranch(SharedInput input, bool reversed, bool duplicates = false) {
+	if (input == SharedInput::NESTED) {
+		string columns = reversed ? "max(v), k, k" : "k, max(v), k";
+		return "SELECT " + columns + " FROM (SELECT k, count(*) AS v, min(k) AS unused FROM a GROUP BY k) t GROUP BY k";
+	}
 	string sql = reversed ? "SELECT count(v), k, k" : "SELECT k, count(v), k";
 	if (duplicates) {
 		sql = reversed ? "SELECT count(v), count(unused), count(v), count(unused)"
@@ -2244,14 +2251,20 @@ TEST_CASE("CBO checks predicates and aggregate arguments through merged filter o
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	const auto input = SharedInput::FILTER_MAP;
+	const auto input = GENERATE(SharedInput::FILTER_MAP, SharedInput::NESTED);
+	auto left = SharedInputBranch(input, false);
 	auto right = SharedInputBranch(input, true);
-	if (mismatch == 1) {
+	if (input == SharedInput::NESTED && mismatch) {
+		if (mismatch == 2) {
+			left = StringUtil::Replace(left, "count(*)", "first(k)");
+		}
+		right = StringUtil::Replace(right, "count(*)", mismatch == 1 ? "count(k)" : "first(k)");
+	} else if (mismatch == 1) {
 		right = StringUtil::Replace(right, "v=1", "v=2");
 	} else if (mismatch == 2) {
 		right = StringUtil::Replace(right, "count(v)", "count(unused)");
 	}
-	parser.ParseQuery(SharedInputBranch(input, false) + " UNION ALL " + right);
+	parser.ParseQuery(left + " UNION ALL " + right);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -2317,7 +2330,7 @@ static string SharedSetQuery(const string &left, const string &operation, const 
 TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[cbo][cbo_memo][cbo_shared_resume]") {
 	const auto width = GENERATE(2, 3);
 	const auto input = width == 2 ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER,
-	                                         SharedInput::FILTER_MAP, SharedInput::AGGREGATE)
+	                                         SharedInput::FILTER_MAP, SharedInput::AGGREGATE, SharedInput::NESTED)
 	                              : SharedInput::TABLE;
 	const idx_t extra = input == SharedInput::AGGREGATE ? 1 : 0;
 	const string operation = extra ? GENERATE(" UNION ALL ", " EXCEPT ALL ", " INTERSECT ALL ") : " UNION ALL ";
@@ -2429,7 +2442,7 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	const auto [rows, groups, key_columns, constant] = inputs[GENERATE(0, 1, 2, 3, 4, 5, 6)];
 	const bool reordered = key_columns == 2;
 	const auto input = reordered ? GENERATE(SharedInput::TABLE, SharedInput::PROJECTION, SharedInput::FILTER,
-	                                        SharedInput::FILTER_MAP, SharedInput::AGGREGATE)
+	                                        SharedInput::FILTER_MAP, SharedInput::AGGREGATE, SharedInput::NESTED)
 	                             : SharedInput::TABLE;
 	const idx_t extra = input == SharedInput::AGGREGATE ? 1 : 0;
 	const auto aliases = (reordered || key_columns == 3) ? GENERATE(0, 1, 2, 3) : 0;
