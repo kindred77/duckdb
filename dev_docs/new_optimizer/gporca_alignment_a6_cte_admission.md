@@ -871,3 +871,14 @@ PreparePipelines、CrossProductBatch 和 CostPipelineLayout，单线程下分别
   强制物化三种计划各执行两次。非 ALL 差集和交集绑定为连接，仍不在此路径。
 - 基于 ad440ce326a 的 Linux reldebug 单任务构建，memo.hpp 的 22 个依赖对象均已
   重编（21 个 C++17、1 个 C++20），101 项通过，零跳过，CPU 最高 79°C。未跑全量。
+
+### 保留集合上方的分组聚合
+
+- Memo 仅标记通往集合运算的结构路径。共享规则在下探前统一检查聚合是否要求
+  保留输入顺序、函数是否依赖顺序，沿用易变性及异常屏障。聚合仍在原层计算。
+- [cbo_shared_union_distinct] 在内层 UNION ALL 上按键计算 COUNT(DISTINCT n)
+  和 COUNT(n) FILTER (WHERE n=25)，四组分别返回 (2,1,1,1) 与 (1,2,2,1)。
+  交换分支、开关剪枝并分段恢复，独立、自适应共享与强制物化均重放两次。
+  [cbo_shared_paths] 验证 FIRST 和带 random() 的过滤拒绝共享。
+- 基于 179c242881b 的 Linux reldebug 单任务构建，101 项通过，零跳过，最高
+  73°C。未跑全量，连接作为公共祖先和任意依赖峰值仍开放。

@@ -140,6 +140,18 @@ struct NativeCandidatePlan::SharedScanProgress {
 			if (barrier) {
 				return false;
 			}
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				if (op.Cast<LogicalAggregate>().preserve_input_order) {
+					return false;
+				}
+
+				for (auto &expr : op.expressions) {
+					auto &agg = expr->Cast<BoundAggregateExpression>();
+					if (agg.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+						return false;
+					}
+				}
+			}
 			auto &children = memo.GetChildGroups(id);
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
 				auto &get = op.Cast<LogicalGet>();
@@ -189,16 +201,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 			} else if (children.size() != 1) {
 				return false;
 			} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				if (op.Cast<LogicalAggregate>().preserve_input_order) {
-					return false;
-				}
 				aggregated = true;
-				for (auto &expr : op.expressions) {
-					auto &agg = expr->Cast<BoundAggregateExpression>();
-					if (agg.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
-						return false;
-					}
-				}
 			} else if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
 			           op.type != LogicalOperatorType::LOGICAL_FILTER) {
 				return false;

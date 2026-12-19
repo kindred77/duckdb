@@ -3481,6 +3481,10 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 	check(inner + " EXCEPT ALL " + a, true, {0, 3});
 	check("SELECT 1::BIGINT,2::BIGINT UNION ALL " + inner + " UNION ALL " + a, true, {1, 3});
 	check(b + " UNION ALL (" + a + " EXCEPT ALL " + a + ")", false);
+	check(a + " UNION ALL SELECT k,first(n) FROM (" + b + " UNION ALL " + a + ") t(k,n) GROUP BY k", false);
+	check(a + " UNION ALL SELECT k,count(n) FILTER (WHERE random()>0.5) FROM (" + b + " UNION ALL " + a +
+	          ") t(k,n) GROUP BY k",
+	      false);
 	check(a + " UNION ALL (" + b + " EXCEPT " + a + ")", false);
 	check(a + " UNION ALL (" + b + " HAVING random()>0.5 EXCEPT ALL " + a + ")", false);
 	check(a + " UNION ALL SELECT k,n FROM (" + b + " EXCEPT ALL " + a + ") t(k,n) WHERE random()>0.5", false);
@@ -3493,16 +3497,29 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 TEST_CASE("CBO preserves grouping above nested UNION during aggregate sharing", "[cbo][cbo_shared_union_distinct]") {
 	const bool prune = GENERATE(false, true);
 	const bool first = GENERATE(false, true);
-	CAPTURE(prune, first);
+	const auto shape = GENERATE(0, 1, 2);
+	CAPTURE(prune, first, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(100) t(i); "
 	                          "CREATE TABLE b AS SELECT i%3 k FROM range(76) t(i)"));
 	const string a = "SELECT k,count(*) FROM a GROUP BY k";
-	const string nested = "(SELECT k,count(*) FROM b GROUP BY k UNION " + a + ")";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	std::multiset<vector<int64_t>> expected {{0, 25}, {1, 25}, {2, 25}, {3, 25}};
+	string nested;
+	if (shape == 0) {
+		nested = "(" + b + " UNION " + a + ")";
+		expected.insert({{0, 26}, {0, 25}, {1, 25}, {2, 25}, {3, 25}});
+	} else {
+		const string count = shape == 1 ? "count(DISTINCT n)" : "count(n) FILTER (WHERE n=25)";
+		nested = "SELECT k," + count + " FROM (" + b + " UNION ALL " + a + ") t(k,n) GROUP BY k";
+		if (shape == 1) {
+			expected.insert({{0, 2}, {1, 1}, {2, 1}, {3, 1}});
+		} else {
+			expected.insert({{0, 1}, {1, 2}, {2, 2}, {3, 1}});
+		}
+	}
 	const auto sql = first ? nested + " UNION ALL " + a : a + " UNION ALL " + nested;
-	const std::multiset<vector<int64_t>> expected {{0, 25}, {1, 25}, {2, 25}, {3, 25}, {0, 26},
-	                                               {0, 25}, {1, 25}, {2, 25}, {3, 25}};
 	CheckSharedConsumers(con, sql, prune, expected, SharedAggregateLayout::BRANCH_OUTPUT,
 	                     [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
 		                     auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
