@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
 namespace duckdb {
 
@@ -75,6 +76,9 @@ public:
 	PerfectHashAggregateLocalState(const PhysicalPerfectHashAggregate &op, ExecutionContext &context)
 	    : ht(op.CreateHT(BufferAllocator::Get(context.client), context.client)) {
 		group_chunk.InitializeEmpty(op.group_types);
+		if (op.groups.size() == 1) {
+			reduction = selfevol::AggregateExperiment::BindGrouped(context.client, op.aggregates);
+		}
 		if (!op.payload_types.empty()) {
 			aggregate_input_chunk.InitializeEmpty(op.payload_types);
 		}
@@ -82,6 +86,7 @@ public:
 
 	//! The local aggregate hash table
 	unique_ptr<PerfectAggregateHashTable> ht;
+	shared_ptr<selfevol::BigIntAggregateKernel> reduction;
 	DataChunk group_chunk;
 	DataChunk aggregate_input_chunk;
 };
@@ -124,7 +129,12 @@ SinkResultType PhysicalPerfectHashAggregate::Sink(ExecutionContext &context, Dat
 	aggregate_input_chunk.Verify(context.client.db);
 	D_ASSERT(aggregate_input_chunk.ColumnCount() == 0 || group_chunk.size() == aggregate_input_chunk.size());
 
+	auto &code = lstate.reduction;
+	bool reduced = code && selfevol::AggregateExperiment::CollapseGroups(*code, group_chunk, 0, aggregate_input_chunk);
 	lstate.ht->AddChunk(group_chunk, aggregate_input_chunk);
+	if (code) {
+		(reduced ? code->accepted : code->fallback) += chunk.size();
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 

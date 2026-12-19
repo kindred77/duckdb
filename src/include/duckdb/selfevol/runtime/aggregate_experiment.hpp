@@ -5,6 +5,8 @@
 
 namespace duckdb {
 class Expression;
+struct AggregateFilterData;
+struct AggregateFilterDataSet;
 namespace selfevol {
 struct JitPageBudget;
 enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR };
@@ -36,7 +38,10 @@ struct AggregatePartial {
 	DataChunk partial;
 	idx_t count = 0;
 	idx_t valid = 0;
-	std::optional<idx_t> PreparePartial(const DataChunk &chunk, std::optional<idx_t> shared_count = {});
+	bool filtered = false;
+	optional_ptr<AggregateFilterData> filter;
+	idx_t selected = 0;
+	std::optional<idx_t> PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count = {});
 };
 
 struct AggregateExperiment {
@@ -51,7 +56,10 @@ struct AggregateExperiment {
 	                                            const vector<unique_ptr<Expression>> &aggregates);
 
 	vector<unique_ptr<AggregatePartial>> parts;
-	bool Prepare(const DataChunk &chunk);
+	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
+	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,
+	                                                     const vector<unique_ptr<Expression>> &aggregates);
+	static bool CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index, DataChunk &payload);
 };
 } // namespace selfevol
 } // namespace duckdb

@@ -304,3 +304,95 @@ TEST_CASE("Self evolution YihuDB expanded updates", "[.][selfevol]") {
 		std::printf("UPDATE,%s,%llu\n", id, (unsigned long long)(sum->accepted - before));
 	}
 }
+
+TEST_CASE("Self evolution typed filtered reductions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE red AS SELECT NULLIF(i%10,0)::INTEGER x,NULLIF(i%8,0)::SMALLINT y, "
+	                          "NULLIF(i%3,0)=1 keep FROM range(8195) t(i)"));
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto count = CompileBigIntAggregate(BigIntReduction::COUNT);
+	auto low = CompileBigIntAggregate(BigIntReduction::MIN);
+	auto high = CompileBigIntAggregate(BigIntReduction::MAX);
+	auto check = [&](const string &sql) {
+		INFO(sql);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto before = sum->accepted.load();
+		AggregateExperiment::EnableMany(*con.context, {sum, count, low, high});
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		REQUIRE(sum->accepted > before);
+	};
+	check("SELECT sum(x),count(x),min(y),max(x) FROM red");
+	check("SELECT sum(y) FILTER(WHERE keep),count(y) FILTER(WHERE keep),min(x),max(y) FROM red");
+	REQUIRE_NO_FAIL(con.Query("UPDATE red SET keep=false"));
+	check("SELECT sum(x) FILTER(WHERE keep),count(x) FILTER(WHERE keep),min(y),max(x) FROM red");
+}
+
+TEST_CASE("Self evolution grouped partial updates", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE g AS SELECT i, NULLIF(i%7,0) k, NULLIF(i%113,0) v FROM range(10003) t(i)"));
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto check = [&](const string &sql, const string &plan) {
+		INFO(sql);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto explain = con.Query("EXPLAIN " + sql)->ToString();
+		INFO(explain);
+		REQUIRE(explain.find(plan) != string::npos);
+		auto before = sum->accepted.load();
+		KeyExperiment::Enable(*con.context);
+		AggregateExperiment::Enable(*con.context, sum);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		KeyExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		REQUIRE(sum->accepted > before);
+	};
+	check("SELECT k,sum(v) FROM g GROUP BY k ORDER BY k", "Perfect Hash Group By");
+	check("SELECT k*1000000000000,sum(v) FROM g GROUP BY 1 ORDER BY 1", "Hash Group By");
+	auto before = sum->fallback.load();
+	REQUIRE_NO_FAIL(con.Query("UPDATE g SET v=NULL WHERE i<2048"));
+	check("SELECT k,sum(v) FROM g GROUP BY k ORDER BY k", "Perfect Hash Group By");
+	REQUIRE(sum->fallback > before);
+}
+
+TEST_CASE("Self evolution YihuDB typed updates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	for (string id : {"Q683", "Q509"}) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto before = sum->accepted.load();
+		vector<shared_ptr<BigIntAggregateKernel>> codes {count, sum};
+		if (id == "Q509") {
+			codes.push_back(count);
+		}
+		AggregateExperiment::EnableMany(*con.context, std::move(codes));
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		REQUIRE(sum->accepted > before);
+		std::printf("TYPED_UPDATE,%s,%llu\n", id.c_str(), (unsigned long long)(sum->accepted - before));
+	}
+}

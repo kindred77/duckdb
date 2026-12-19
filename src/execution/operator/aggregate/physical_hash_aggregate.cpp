@@ -245,6 +245,8 @@ public:
 			keys = selfevol::KeyExperiment::Capture(context.client);
 			if (keys) {
 				key_index = groups[0]->Cast<BoundReferenceExpression>().Index();
+				reduction =
+				    selfevol::AggregateExperiment::BindGrouped(context.client, op.grouped_aggregate_data.aggregates);
 				encoded = make_uniq<DataChunk>();
 				encoded->InitializeEmpty(op.children[0].get().GetTypes());
 			}
@@ -270,6 +272,7 @@ public:
 	const PhysicalHashAggregate &op;
 	DataChunk aggregate_input_chunk;
 	shared_ptr<selfevol::KeyExperiment> keys;
+	shared_ptr<selfevol::BigIntAggregateKernel> reduction;
 	unique_ptr<DataChunk> encoded;
 	idx_t key_index = 0;
 	vector<HashAggregateGroupingLocalState> grouping_states;
@@ -436,9 +439,13 @@ SinkResultType PhysicalHashAggregate::Sink(ExecutionContext &context, DataChunk 
 
 	auto &keys = local_state.keys;
 	idx_t count = 0;
+	auto &code = local_state.reduction;
+	bool reduced = false;
 	if (keys) {
 		local_state.encoded->Reference(chunk);
-		count = keys->Encode(local_state.encoded->data[local_state.key_index]);
+		reduced = code && selfevol::AggregateExperiment::CollapseGroups(*code, *local_state.encoded,
+		                                                                local_state.key_index, aggregate_input_chunk);
+		count = reduced ? local_state.encoded->size() : keys->Encode(local_state.encoded->data[local_state.key_index]);
 	}
 	auto &source = keys ? *local_state.encoded : chunk;
 
@@ -455,6 +462,9 @@ SinkResultType PhysicalHashAggregate::Sink(ExecutionContext &context, DataChunk 
 		table.Sink(context, source, sink_input, aggregate_input_chunk, non_distinct_filter);
 	}
 
+	if (code) {
+		(reduced ? code->accepted : code->fallback) += chunk.size();
+	}
 	if (keys) {
 		if (count) {
 			keys->grouped_rows += chunk.size();

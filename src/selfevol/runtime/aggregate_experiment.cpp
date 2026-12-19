@@ -1,6 +1,9 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -77,15 +80,28 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		auto part = make_uniq<AggregatePartial>();
 		part->code = std::move(codes[j]);
 		part->column = args.empty() ? 0 : args.front()->Cast<BoundReferenceExpression>().Index();
-		part->partial.Initialize(context, {LogicalType::BIGINT});
+		part->filtered = bool(aggregates[j]->Cast<BoundAggregateExpression>().GetFilter());
+		auto type = args.empty() ? LogicalType::BIGINT : args.front()->GetReturnType();
+		part->partial.Initialize(context, {type});
 		if (op == BigIntReduction::COUNT || op == BigIntReduction::HOST_COUNT_STAR) {
-			ConstantVector::Reference(part->partial.data[0], Value::BIGINT(1), count_t(1));
+			ConstantVector::Reference(part->partial.data[0], Value::Numeric(type, int64_t(1)), count_t(1));
 		}
 		result->parts.push_back(std::move(part));
 	}
 	return result;
 }
-bool AggregateExperiment::Prepare(const DataChunk &chunk) {
+bool AggregateExperiment::Prepare(DataChunk &chunk, AggregateFilterDataSet &filters) {
+	for (auto &filter : filters.filter_data) {
+		filter->Select(chunk);
+	}
+	for (idx_t i = 0; i < parts.size(); i++) {
+		auto &part = *parts[i];
+		if (part.filtered) {
+			part.filter = filters.GetFilterData(i);
+		}
+		part.selected = part.filter ? part.filter->selected_count : chunk.size();
+		part.valid = 0;
+	}
 	for (bool counting : {false, true}) {
 		for (auto &part : parts) {
 			if ((part->code->operation == BigIntReduction::COUNT) != counting) {
@@ -94,7 +110,7 @@ bool AggregateExperiment::Prepare(const DataChunk &chunk) {
 			std::optional<idx_t> shared_count;
 			if (counting) {
 				for (auto &other : parts) {
-					if (other->code->operation == BigIntReduction::COUNT ||
+					if (other->filter != part->filter || other->code->operation == BigIntReduction::COUNT ||
 					    other->code->operation == BigIntReduction::HOST_COUNT_STAR) {
 						continue;
 					}
@@ -147,7 +163,9 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	auto &args = agg.GetChildren();
 	auto &fn = agg.Function();
 	auto &name = fn.GetName();
-	if (agg.IsDistinct() || agg.GetFilter() || agg.GetOrderBys() || agg.BindInfo()) {
+	if (agg.IsDistinct() || agg.GetOrderBys() || agg.BindInfo() ||
+	    (agg.GetFilter() && (agg.GetFilter()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	                         agg.GetFilter()->GetReturnType() != LogicalType::BOOLEAN))) {
 		return std::nullopt;
 	}
 	auto matches = [&](const BaseAggregateFunction &expected) {
@@ -158,7 +176,7 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 		       fn.GetStateInitCallback() == expected.GetStateInitCallback() &&
 		       fn.GetStateSizeCallback() == expected.GetStateSizeCallback();
 	};
-	if (args.empty() && name == "count_star" && agg.GetReturnType() == LogicalType::BIGINT) {
+	if (args.empty() && (name == "count_star" || name == "count") && agg.GetReturnType() == LogicalType::BIGINT) {
 		auto builtin = GetBuiltinAggregateFunction(context, "count_star", {});
 		if (matches(*builtin)) {
 			return BigIntReduction::HOST_COUNT_STAR;
@@ -177,16 +195,27 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	} else {
 		return std::nullopt;
 	}
-	auto result_type = op == BigIntReduction::SUM ? LogicalType::HUGEINT : LogicalType::BIGINT;
-	if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
-	    args.front()->GetReturnType() != LogicalType::BIGINT || agg.GetReturnType() != result_type) {
+	if (args.size() != 1) {
 		return std::nullopt;
 	}
-	auto builtin = GetBuiltinAggregateFunction(context, name, {LogicalType::BIGINT});
+	auto &type = args.front()->GetReturnType();
+	if (type != LogicalType::BIGINT && type != LogicalType::INTEGER && type != LogicalType::SMALLINT &&
+	    type != LogicalType::TINYINT) {
+		return std::nullopt;
+	}
+	auto result_type = op == BigIntReduction::SUM     ? LogicalType::HUGEINT
+	                   : op == BigIntReduction::COUNT ? LogicalType::BIGINT
+	                                                  : type;
+	if (args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF || agg.GetReturnType() != result_type) {
+		return std::nullopt;
+	}
+	auto builtin = TryGetBuiltinAggregateFunction(context, name, {type});
+	if (!builtin) {
+		return std::nullopt;
+	}
 	if (name == "sum_no_overflow") {
 		// Statistics replace the callbacks while retaining the original SUM definition.
-		if (fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {LogicalType::BIGINT}) ||
-		    !matches(*builtin)) {
+		if (fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {type}) || !matches(*builtin)) {
 			return std::nullopt;
 		}
 		return op;
@@ -204,23 +233,45 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	}
 	return op;
 }
-std::optional<idx_t> AggregatePartial::PreparePartial(const DataChunk &chunk, std::optional<idx_t> shared_count) {
-	if (code->operation == BigIntReduction::HOST_COUNT_STAR) {
-		return chunk.size();
+std::optional<idx_t> AggregatePartial::PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count) {
+	if (!selected || code->operation == BigIntReduction::HOST_COUNT_STAR) {
+		return selected;
 	}
-	auto value = shared_count ? std::optional<int64_t>(NumericCast<int64_t>(*shared_count))
-	                          : code->Partial(chunk.data[column], valid);
+	auto compute = [&](Vector &source) {
+		if (source.GetType() == LogicalType::BIGINT) {
+			return code->Partial(source, valid);
+		}
+		Vector widened(LogicalType::BIGINT, selected);
+		VectorOperations::DefaultCast(source, widened, selected);
+		return code->Partial(widened, valid);
+	};
+	std::optional<int64_t> value;
+	if (shared_count) {
+		value = NumericCast<int64_t>(*shared_count);
+	} else if (filter && !filter->all_selected) {
+		Vector slice(chunk.data[column], filter->true_sel, selected);
+		value = compute(slice);
+	} else {
+		auto &source = chunk.data[column];
+		value = compute(source);
+	}
 	if (!value) {
 		return std::nullopt;
 	}
 	// COUNT consumes one non-null constant run of exactly the valid input cardinality.
 	auto count = code->operation == BigIntReduction::COUNT ? NumericCast<idx_t>(*value) : 1;
-	if (count > chunk.size()) {
+	if (count > selected) {
 		throw InternalException("Invalid aggregate partial count");
 	}
 	if (count) {
 		if (code->operation == BigIntReduction::COUNT) {
 			partial.data[0].BufferMutable().SetVectorSize(count);
+		} else if (partial.data[0].GetType() != LogicalType::BIGINT) {
+			auto typed = Value::BIGINT(*value).DefaultTryCastAs(partial.data[0].GetType());
+			if (!typed) {
+				return std::nullopt;
+			}
+			partial.data[0].Reference(*typed, count_t(1));
 		} else {
 			auto writer = FlatVector::Writer<int64_t>(partial.data[0], 1);
 			writer.WriteValue(*value);
@@ -228,6 +279,93 @@ std::optional<idx_t> AggregatePartial::PreparePartial(const DataChunk &chunk, st
 		partial.CheckCardinality(count);
 	}
 	return count;
+}
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindGrouped(ClientContext &context,
+                                                                   const vector<unique_ptr<Expression>> &aggregates) {
+	if (aggregates.size() != 1 || !KeyExperiment::Capture(context)) {
+		return nullptr;
+	}
+	auto &agg = aggregates[0]->Cast<BoundAggregateExpression>();
+	if (agg.GetFilter() || agg.GetChildren().size() != 1 ||
+	    agg.GetChildren()[0]->GetReturnType() != LogicalType::BIGINT) {
+		return nullptr;
+	}
+	auto bound = Bind(context, aggregates);
+	if (!bound || bound->parts.front()->code->operation == BigIntReduction::COUNT) {
+		return nullptr;
+	}
+	return bound->parts.front()->code;
+}
+
+// Only associative integer reductions. The host table still owns combine, finalize and NULL groups.
+bool AggregateExperiment::CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index,
+                                         DataChunk &payload) {
+	auto n = keys.size();
+	if (n < 3 || n > STANDARD_VECTOR_SIZE || payload.ColumnCount() != 1 || payload.size() != n ||
+	    payload.data[0].GetType() != LogicalType::BIGINT) {
+		return false;
+	}
+	auto &key = keys.data[key_index];
+	switch (key.GetType().id()) {
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+		break;
+	default:
+		return false;
+	}
+	Vector encoded(LogicalType::BIGINT, n);
+	if (key.GetType() == LogicalType::BIGINT) {
+		encoded.Reference(key);
+	} else {
+		VectorOperations::DefaultCast(key, encoded, n);
+	}
+	auto distinct = KeyExperiment::Encode(encoded);
+	if (!distinct || distinct > 64) {
+		return false;
+	}
+	auto &ids = DictionaryVector::SelVector(encoded);
+	idx_t ends[64] = {};
+	for (idx_t i = 0; i < n; i++) {
+		ends[ids.get_index(i)]++;
+	}
+	for (idx_t i = 1; i < distinct; i++) {
+		ends[i] += ends[i - 1];
+	}
+	SelectionVector permutation(n), first(distinct);
+	for (idx_t i = n; i > 0; i--) {
+		auto id = ids.get_index(i - 1);
+		permutation.set_index(--ends[id], NumericCast<sel_t>(i - 1));
+	}
+	int64_t results[64];
+	for (idx_t i = 0; i < distinct; i++) {
+		auto start = ends[i];
+		auto size = (i + 1 == distinct ? n : ends[i + 1]) - start;
+		first.set_index(i, permutation.get_index(start));
+		SelectionVector run(permutation.data() + start, size);
+		Vector input(payload.data[0], run, size);
+		auto result = code.Partial(input);
+		if (!result) {
+			return false;
+		}
+		results[i] = *result;
+	}
+	Vector reduced(LogicalType::BIGINT, distinct);
+	{
+		auto writer = FlatVector::Writer<int64_t>(reduced, distinct);
+		for (idx_t i = 0; i < distinct; i++) {
+			writer.WriteValue(results[i]);
+		}
+	}
+	keys.Slice(first, distinct);
+	keys.CheckCardinality(distinct);
+	payload.data[0].Reference(reduced);
+	payload.CheckCardinality(distinct);
+	return true;
 }
 namespace {
 constexpr const char *KEY_NAME = "selfevol.experimental_keys.v1";
