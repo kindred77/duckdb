@@ -822,9 +822,23 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 				return true;
 			}
 			// Only the aggregate output rule extends a previously shared set operation.
-			return layout == SharedAggregateLayout::AGGREGATE_OUTPUT && origin->intermediate &&
-			       (origin->rule == branch_rule || origin->rule == rule) &&
-			       context.memo.GetChildGroups(binding.expression).size() >= 4;
+			if (layout != SharedAggregateLayout::AGGREGATE_OUTPUT || !origin->intermediate ||
+			    (origin->rule != branch_rule && origin->rule != rule)) {
+				return false;
+			}
+			const auto &inputs = context.memo.GetChildGroups(binding.expression);
+			if (inputs.size() >= 4) {
+				return true;
+			}
+			// A nested input can contain both an earlier consumer and an unmatched aggregate.
+			for (auto input : inputs) {
+				auto id = context.memo.GetOriginalRepresentativeExpressionId(input);
+				if (MemoPattern::MatchesSetOperation(context.memo.GetOperatorSnapshot(id).GetOperator().type,
+				                                     context.memo.GetChildGroups(id).size())) {
+					return true;
+				}
+			}
+			return false;
 		};
 		shared.generate = [layout](const MemoBinding &binding, NativeRuleContext &context,
 		                           NativeCandidateEmitter &emit) {
