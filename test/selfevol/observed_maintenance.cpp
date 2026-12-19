@@ -126,6 +126,20 @@ TEST_CASE("Self evolution observed maintenance", "[.][selfevol]") {
 	REQUIRE(after.Lookup(hot.graph) == candidate);
 }
 
+TEST_CASE("Self evolution projection forecast", "[.][selfevol]") {
+	ProjectionForecast forecast;
+	forecast.SetWindow(4, 1000, 2);
+	REQUIRE(forecast.reuses == 2);
+	REQUIRE(forecast.MaximumSavings() == 500);
+	REQUIRE(forecast.Estimate(0.5) == 250);
+	REQUIRE(forecast.RequiredReuses(250).value() == 3);
+	REQUIRE(forecast.RequiredReuses(249).value() == 2);
+	forecast.SetWindow(4, 1000, 100);
+	REQUIRE(forecast.reuses == 4);
+	REQUIRE(forecast.Estimate(-0.25) == -250);
+	REQUIRE_FALSE(forecast.RequiredReuses(1));
+}
+
 TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -146,9 +160,27 @@ TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
 	REQUIRE(small.status == MaintenanceStatus::UNPROFITABLE);
 	REQUIRE(catalog->LiveSlots() == 0);
 	const string sql = "SELECT min(date_trunc('month',d)) FROM monthly";
+	ProjectionObservation::Enable(ctx, 4096);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	REQUIRE_NO_FAIL(con.Query(sql));
+	ProjectionObservation::Disable(ctx);
+	auto skipped = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 0);
+	REQUIRE(skipped.status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(skipped.compilation_ns == 0);
+	REQUIRE_FALSE(skipped.retention);
 	auto report = observe(sql);
-	REQUIRE(report.validation_rows > 0);
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	REQUIRE(report.validation_ns > 0);
+	REQUIRE(report.calibration_ns > 0);
+	REQUIRE(report.validation_ns + report.calibration_ns <= report.evaluation_ns);
+	REQUIRE(report.forecast.reuses == 2);
+	REQUIRE(report.forecast.RequiredReuses(report.elapsed_ns).value() <= 2);
+	REQUIRE(report.diagnostic.adapt_ns > 0);
+	REQUIRE(report.diagnostic.validity_ns > 0);
+	REQUIRE(report.diagnostic.compute_store_ns > 0);
+	REQUIRE(report.retention);
+	REQUIRE_FALSE(report.retention->Released());
+	REQUIRE(report.validation_rows > 0);
 	REQUIRE(report.compilation_ns > 0);
 	REQUIRE(report.evaluation_ns > 0);
 	REQUIRE(report.elapsed_ns >= report.compilation_ns + report.evaluation_ns);
@@ -182,7 +214,25 @@ TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
 	catalog->Retire(true);
 	REQUIRE(con.Query(sql)->HasError());
 	ProjectionExperiment::Disable(ctx);
+	REQUIRE_FALSE(report.retention->Released());
 	lease.reset();
+	REQUIRE(report.retention->Released());
+	REQUIRE(report.retention->ElapsedNs() > 0);
+	auto held = report.retention->ElapsedNs();
+	REQUIRE(report.retention->ElapsedNs() == held);
+	std::printf("I4_COST,%llu,%llu,%llu,%llu,%llu,%.0f,%llu,%llu,%.3f\n", (unsigned long long)report.validation_ns,
+	            (unsigned long long)report.calibration_ns, (unsigned long long)report.diagnostic.adapt_ns,
+	            (unsigned long long)report.diagnostic.validity_ns,
+	            (unsigned long long)report.diagnostic.compute_store_ns, report.forecast.saved_per_query_ns,
+	            (unsigned long long)report.forecast.RequiredReuses(report.elapsed_ns).value(), (unsigned long long)held,
+	            report.retention->ByteSeconds().value_or(-1));
+	std::fflush(stdout);
+#ifdef SELFEVOL_JITLINK_BUDGET
+	REQUIRE(report.retention->ByteSeconds().value() == double(report.reserved_jit_bytes) * double(held) / 1e9);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+#else
+	REQUIRE_FALSE(report.retention->ByteSeconds());
+#endif
 	REQUIRE(catalog->LiveSlots() == 0);
 }
 

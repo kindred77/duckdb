@@ -8,6 +8,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "llvm_module.hpp"
 #include <array>
+#include <chrono>
 
 namespace duckdb {
 namespace selfevol {
@@ -107,7 +108,7 @@ struct ProjectionEmitter : IRModule {
 };
 
 template <class ENTRY, unsigned COUNT = 2>
-class ValueKernel : public ProjectionKernel, private JitOwner {
+class ValueKernel : public CompiledProjection, private JitOwner {
 public:
 	explicit ValueKernel(Program program, shared_ptr<JitPageBudget> pages)
 	    : JitOwner(std::move(pages)), graph(std::move(program)) {
@@ -140,10 +141,35 @@ private:
 	Program graph;
 };
 
+struct ProjectionTimer {
+	using Clock = std::chrono::steady_clock;
+	Clock::time_point previous = Clock::now();
+	void Mark(uint64_t &total) {
+		auto now = Clock::now();
+		total += std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous).count();
+		previous = now;
+	}
+};
+
 class ProductKernel final : public ValueKernel<ProductEntry> {
 public:
 	using ValueKernel<ProductEntry>::ValueKernel;
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
+		return Project<false>(input, slots, result, nullptr);
+	}
+	bool Measure(const DataChunk &input, const vector<idx_t> &slots, Vector &result,
+	             ProjectionDiagnostic &diagnostic) const override {
+		return Project<true>(input, slots, result, &diagnostic);
+	}
+
+private:
+	template <bool MEASURE>
+	bool Project(const DataChunk &input, const vector<idx_t> &slots, Vector &result,
+	             optional_ptr<ProjectionDiagnostic> diagnostic) const {
+		std::optional<ProjectionTimer> timer;
+		if (MEASURE) {
+			timer.emplace();
+		}
 		auto n = input.size();
 		if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != 2 || slots[0] >= input.ColumnCount() ||
 		    slots[1] >= input.ColumnCount()) {
@@ -171,13 +197,22 @@ public:
 		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(double) || data == right) {
 			return false;
 		}
+		if (MEASURE) {
+			timer->Mark(diagnostic->adapt_ns);
+		}
 		auto &mask = FlatVector::ValidityMutable(result);
 		mask.Copy(left->validity ? lm : rm, n);
 		if (left->validity && rm.GetData()) {
 			mask.Combine(rm, n);
 		}
+		if (MEASURE) {
+			timer->Mark(diagnostic->validity_ns);
+		}
 		entries[mask.GetData() != nullptr](left->data, right, mask.GetData(), static_cast<uint32_t>(n), data);
 		FlatVector::SetSize(result, n);
+		if (MEASURE) {
+			timer->Mark(diagnostic->compute_store_ns);
+		}
 		return true;
 	}
 };
@@ -190,6 +225,21 @@ public:
 		calendar = make_uniq<MonthOffsets>();
 	}
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
+		return Project<false>(input, slots, result, nullptr);
+	}
+	bool Measure(const DataChunk &input, const vector<idx_t> &slots, Vector &result,
+	             ProjectionDiagnostic &diagnostic) const override {
+		return Project<true>(input, slots, result, &diagnostic);
+	}
+
+private:
+	template <bool MEASURE>
+	bool Project(const DataChunk &input, const vector<idx_t> &slots, Vector &result,
+	             optional_ptr<ProjectionDiagnostic> diagnostic) const {
+		std::optional<ProjectionTimer> timer;
+		if (MEASURE) {
+			timer.emplace();
+		}
 		static_assert(sizeof(date_t) == 4 && sizeof(timestamp_t) == 8 && ValidityMask::BITS_PER_VALUE == 64,
 		              "Invalid month ABI");
 		auto n = input.size();
@@ -214,6 +264,9 @@ public:
 		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(timestamp_t)) {
 			return false;
 		}
+		if (MEASURE) {
+			timer->Mark(diagnostic->adapt_ns);
+		}
 		auto &validity = FlatVector::ValidityMutable(result);
 		if (view->indices) {
 			validity.Reset(n);
@@ -222,9 +275,15 @@ public:
 			validity.Copy(mask, n);
 		}
 		unsigned variant = (view->indices ? 2 : 0) + (validity.GetData() ? 1 : 0);
+		if (MEASURE) {
+			timer->Mark(diagnostic->validity_ns);
+		}
 		entries[variant](view->data, calendar->days.data(), validity.GetData(), static_cast<uint32_t>(n), data,
 		                 view->indices);
 		FlatVector::SetSize(result, n);
+		if (MEASURE) {
+			timer->Mark(diagnostic->compute_store_ns);
+		}
 		return true;
 	}
 
@@ -233,7 +292,7 @@ private:
 };
 } // namespace
 
-shared_ptr<const ProjectionKernel> CompileProjection(Program program, shared_ptr<JitPageBudget> pages) {
+shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_ptr<JitPageBudget> pages) {
 	if (program.Matches(ProjectionExperiment::Month())) {
 		return make_shared_ptr<MonthKernel>(std::move(program), std::move(pages));
 	}

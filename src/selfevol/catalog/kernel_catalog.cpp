@@ -6,15 +6,32 @@
 
 namespace duckdb {
 namespace selfevol {
+uint64_t KernelRetention::ElapsedNs() const {
+	auto now = Clock::now();
+	auto elapsed = final_ns.load();
+	return elapsed >= 0 ? elapsed : std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
+}
+
+std::optional<double> KernelRetention::ByteSeconds() const {
+	if (!bytes) {
+		return std::nullopt;
+	}
+	return double(bytes) * double(ElapsedNs()) / 1e9;
+}
+
 struct KernelSlot {
 	explicit KernelSlot(shared_ptr<std::atomic<idx_t>> count_p) : count(std::move(count_p)) {
 		++*count;
 	}
 	~KernelSlot() {
+		if (retention) {
+			retention->final_ns = retention->ElapsedNs();
+		}
 		--*count;
 	}
 	KernelSlot(const KernelSlot &) = delete;
 	shared_ptr<std::atomic<idx_t>> count;
+	shared_ptr<KernelRetention> retention;
 };
 
 struct KernelVersion {
@@ -171,7 +188,8 @@ void KernelCatalog::Retire(bool unsafe) {
 	}
 }
 
-MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source) {
+MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source,
+                                                std::optional<idx_t> projection_reuse_limit) {
 	if (Get(context).get() != this) {
 		throw InvalidInputException("Foreign maintenance context");
 	}
@@ -245,6 +263,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
 	if (projection) {
+		report.forecast.SetWindow(hot->work.executions, hot->work.eligible_ns, projection_reuse_limit);
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
 			auto month = hot->graph.Matches(ProjectionExperiment::Month());
@@ -281,6 +300,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			if (report.savings_ns <= report.elapsed_ns) {
 				report.status = MaintenanceStatus::UNPROFITABLE;
 			} else {
+				candidate->slot->retention = make_shared_ptr<KernelRetention>(report.reserved_jit_bytes);
+				report.retention = candidate->slot->retention;
 				report.version = ++generation;
 				ready = candidate;
 				report.status = MaintenanceStatus::PUBLISHED;

@@ -6,6 +6,33 @@
 
 namespace duckdb {
 namespace selfevol {
+void ProjectionForecast::SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit) {
+	reuses = MinValue<idx_t>(executions, limit.value_or(executions));
+	native_per_query_ns = executions ? double(eligible_ns) / double(executions) : 0;
+	saved_per_query_ns = 0;
+}
+
+double ProjectionForecast::MaximumSavings() const {
+	return native_per_query_ns * double(reuses);
+}
+
+double ProjectionForecast::Estimate(double fraction) {
+	saved_per_query_ns = native_per_query_ns * fraction;
+	return saved_per_query_ns * double(reuses);
+}
+
+std::optional<idx_t> ProjectionForecast::RequiredReuses(uint64_t cost_ns) const {
+	if (!(saved_per_query_ns > 0)) {
+		return std::nullopt;
+	}
+	auto threshold = double(cost_ns) / saved_per_query_ns;
+	if (threshold >= double(NumericLimits<idx_t>::Maximum())) {
+		return std::nullopt;
+	}
+	// Exactly matching the cost does not pass admission.
+	return static_cast<idx_t>(threshold) + 1;
+}
+
 namespace {
 void MakeProjectionBatch(DataChunk &input, bool month, bool nullable, bool indexed) {
 	const auto count = STANDARD_VECTOR_SIZE;
@@ -59,7 +86,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	}
 	// Even eliminating all measured work cannot repay preparation already spent.
 	if (uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()) >=
-	    hot.work.eligible_ns) {
+	    report.forecast.MaximumSavings()) {
 		report.status = MaintenanceStatus::UNPROFITABLE;
 		return nullptr;
 	}
@@ -76,10 +103,11 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	input.Initialize(context, contract.columns);
 	double fraction = 1;
 	for (idx_t variant = 0; variant < (month ? 4U : 2U); variant++) {
+		auto validation_start = Clock::now();
 		MakeProjectionBatch(input, month, variant & 1, variant & 2);
 		Vector expected(contract.values.front()), actual(contract.values.front());
 		native.ExecuteExpression(input, expected);
-		if (!code->TryProject(input, slots, actual) || actual.size() != expected.size()) {
+		if (!code->Measure(input, slots, actual, report.diagnostic) || actual.size() != expected.size()) {
 			report.status = MaintenanceStatus::INVALID;
 			return nullptr;
 		}
@@ -92,6 +120,9 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 			}
 		}
 		report.validation_rows += input.size();
+		auto calibration_start = Clock::now();
+		report.validation_ns +=
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(calibration_start - validation_start).count();
 		double times[2] = {};
 		for (idx_t arm : {0, 1, 1, 0}) {
 			auto before = Clock::now();
@@ -105,13 +136,15 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 			}
 			times[arm] += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
 		}
+		report.calibration_ns +=
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - calibration_start).count();
 		report.native_ns += times[0];
 		report.fixed_ns += times[1];
 		fraction = MinValue<double>(fraction, times[0] > 0 ? 1 - times[1] / times[0] : 0);
 	}
 	report.evaluation_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - evaluation_start).count();
-	report.savings_ns = hot.work.eligible_ns * fraction;
+	report.savings_ns = report.forecast.Estimate(fraction);
 	return code;
 }
 } // namespace selfevol

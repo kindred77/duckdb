@@ -5,6 +5,7 @@
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include <atomic>
+#include <chrono>
 
 namespace duckdb {
 namespace selfevol {
@@ -23,7 +24,41 @@ enum class MaintenanceStatus : uint8_t {
 	PUBLISHED,
 	CANCELLED
 };
+struct ProjectionForecast {
+	void SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit);
+	double MaximumSavings() const;
+	double Estimate(double fraction);
+	std::optional<idx_t> RequiredReuses(uint64_t cost_ns) const;
+
+	idx_t reuses = 0;
+	double native_per_query_ns = 0;
+	double saved_per_query_ns = 0;
+};
+
+//! Shared receipt only. Keeping a report must never keep code or a slot alive.
+class KernelRetention {
+	friend struct KernelSlot;
+	using Clock = std::chrono::steady_clock;
+
+public:
+	explicit KernelRetention(idx_t bytes) : bytes(bytes), start(Clock::now()) {
+	}
+	bool Released() const {
+		return final_ns.load() >= 0;
+	}
+	uint64_t ElapsedNs() const;
+	std::optional<double> ByteSeconds() const;
+
+private:
+	const idx_t bytes;
+	const Clock::time_point start;
+	std::atomic<int64_t> final_ns {-1};
+};
+
 struct MaintenanceReport {
+	ProjectionForecast forecast;
+	ProjectionDiagnostic diagnostic;
+	shared_ptr<const KernelRetention> retention;
 	MaintenanceStatus status = MaintenanceStatus::COLD;
 	idx_t dropped = 0;
 	idx_t unsupported_blocks = 0;
@@ -36,6 +71,9 @@ struct MaintenanceReport {
 	idx_t reserved_jit_bytes = 0;
 	uint64_t compilation_ns = 0;
 	uint64_t evaluation_ns = 0;
+	//! Projection breakdown within evaluation_ns. Diagnostic timings are part of validation.
+	uint64_t validation_ns = 0;
+	uint64_t calibration_ns = 0;
 	idx_t validation_rows = 0;
 	double native_ns = 0;
 	double fixed_ns = 0;
@@ -72,7 +110,8 @@ public:
 	//! Convenience for isolated calls outside optimizer search.
 	unique_ptr<KernelLease> Acquire(FilterBinding binding);
 	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
-	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED);
+	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED,
+	                                 std::optional<idx_t> projection_reuse_limit = std::nullopt);
 	void Retire(bool unsafe);
 	idx_t ReservedJitBytes() const {
 		return pages ? pages->reserved.load() : 0;
