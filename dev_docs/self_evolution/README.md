@@ -24,6 +24,8 @@
 
 ## 当前判断
 
+[新一轮 29 项](implementation_plan.md#业务收益转化与自动维护)从 58f02046301 开始，按业务收益、自动维护、完整算子依次推进。以下为上一轮验收基线。
+
 **本轮 P0、P1、P2 共 22 项已验收。** [最终核验](suboperator_coverage.md#最终覆盖和业务工作量)累计 51/778 条全成本正收益，634/778 条完整算子或扫描覆盖（81.49%），含局部 649 条。117 项具名回归通过。各实验默认关闭。
 
  [验收清单](implementation_plan.md#扩大业务收益和完整覆盖)从 e4119077f46 出发，目标为 50 条全成本正收益、623 条完整算子或扫描覆盖，已完成[同版盘点](suboperator_coverage.md#同版全量盘点与候选排序)，[新增 3 条扫描正例](suboperator_coverage.md#扫描同版复用和成本汇总)，[浮点分组键增加 2 条](suboperator_coverage.md#独立复用压缩分组键)，[跨查询补验新增 2 条](suboperator_coverage.md#同版扩展和四线程账单)，[整数和日期分组键增加 4 条](suboperator_coverage.md#整数和日期分组键迁移)，[有序键新增 5 条](suboperator_coverage.md#有序键目录准入)，[分组更新新增 2 条](suboperator_coverage.md#分组双状态归约)，[大 LIMIT 新增 4 条](suboperator_coverage.md#大-limit-同版验收)，[复用八次新增 Q671](suboperator_coverage.md#条件键的编译与预测)，[字典掩码新增 Q716](suboperator_coverage.md#字符串比较跨查询复用)，共新增 24 条。[完整 Top-N](suboperator_coverage.md#单列排序键的完整-top-n)将 22 条局部回执升级为完整覆盖。以下为上轮基线。
