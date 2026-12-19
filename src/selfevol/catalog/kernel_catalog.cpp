@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
@@ -145,12 +146,13 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 		auto snapshot = catalog->Capture();
 		return [catalog, snapshot, boundary, scan](const Expression &expr) -> unique_ptr<FilterKernel> {
 			if (scan && expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND &&
-			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION) {
+			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHAN) {
 				return nullptr;
 			}
 			auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::Lower(expr);
 			if (!binding || (boundary && !binding->Graph().IsOrderedPair()) ||
-			    (scan && !binding->Graph().IsDictionaryPredicate())) {
+			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold())) {
 				return nullptr;
 			}
 			auto candidate = snapshot.Lookup(binding->Graph());
@@ -217,6 +219,12 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
+	}
+	if (bound->Graph().IsDoubleThreshold() &&
+	    (input.ColumnCount() != 1 || !input.data[0].GetBufferRef() || input.size() < 256 || input.size() % 16 ||
+	     input.data[0].GetVectorType() != VectorType::FLAT_VECTOR ||
+	     !FlatVector::Validity(input.data[0]).CannotHaveNull())) {
+		return std::nullopt;
 	}
 	return bound->TrySelect(input, output, true);
 }

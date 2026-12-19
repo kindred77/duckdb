@@ -22,7 +22,7 @@ namespace {
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
 	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() || graph.IsOrderedPair() ||
-	    graph.IsDictionaryPredicate() || graph.IsCheckedCastComparison()) {
+	    graph.IsDictionaryPredicate() || graph.IsDoubleThreshold() || graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -107,6 +107,11 @@ unique_ptr<Expression> ComparisonTree(const Program &graph) {
 unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
 	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
+	if (graph.IsDoubleThreshold()) {
+		return BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
+		                                         make_uniq<BoundConstantExpression>(Value::DOUBLE(0)));
+	}
 	if (graph.IsContains()) {
 		return FilterBinding::ContainsPredicate("needle");
 	}
@@ -237,8 +242,9 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
-	auto binding =
-	    hot.graph.IsDictionaryPredicate() ? FilterBinding::LowerScan(*predicate) : FilterBinding::Lower(*predicate);
+	auto binding = (hot.graph.IsDictionaryPredicate() || hot.graph.IsDoubleThreshold())
+	                   ? FilterBinding::LowerScan(*predicate)
+	                   : FilterBinding::Lower(*predicate);
 	if (!binding || !binding->Graph().Matches(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
@@ -378,6 +384,32 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (hot.graph.IsDoubleThreshold()) {
+				for (idx_t n : {idx_t(256), idx_t(STANDARD_VECTOR_SIZE)}) {
+					DataChunk input;
+					input.Initialize(context, {LogicalType::DOUBLE});
+					vector<double> values(n);
+					for (auto &v : values) {
+						v = static_cast<double>(rng() % 100) - (grouped ? 20 : 40);
+					}
+					if (grouped) {
+						std::sort(values.begin(), values.end());
+					}
+					values.front() = -0.0;
+					values.back() = std::numeric_limits<double>::quiet_NaN();
+					{
+						auto writer = FlatVector::Writer<double>(input.data[0], n);
+						for (auto v : values) {
+							writer.WriteValue(v);
+						}
+					}
+					input.CheckCardinality(n);
+					if (!validate(input)) {
+						return nullptr;
+					}
+				}
+				continue;
+			}
 			if (hot.graph.IsOrderedPair()) {
 				DataChunk input;
 				input.Initialize(context, {LogicalType::BIGINT, LogicalType::BIGINT});

@@ -837,7 +837,18 @@ struct RegionEmitter : IRModule {
 			return LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, argc, "");
 		};
 		LLVMValueRef args[] = {seq, Index(word, LLVMGetParam(fn, 1), count), mask};
-		intrinsic("llvm.masked.compressstore", ids, args, 3);
+		// A complete block always fits because count <= base and base + lanes <= n.
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+		constexpr char compress[] = "llvm.x86.avx512.mask.compress";
+		if (__builtin_cpu_supports("avx512f") && LLVMLookupIntrinsicID(compress, sizeof(compress) - 1)) {
+			LLVMValueRef packed[] = {seq, zeros, mask};
+			auto indices = intrinsic(compress, ids, packed, 3);
+			LLVMSetAlignment(LLVMBuildStore(b, indices, args[1]), sizeof(uint32_t));
+		} else
+#endif
+		{
+			intrinsic("llvm.masked.compressstore", ids, args, 3);
+		}
 		auto bits = LLVMIntTypeInContext(context, lanes);
 		auto flags = LLVMBuildBitCast(b, mask, bits, "");
 		auto hits = intrinsic("llvm.ctpop", bits, &flags, 1);

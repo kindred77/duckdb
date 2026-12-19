@@ -702,7 +702,11 @@ TEST_CASE("Self evolution sparse dictionary positions", "[.][selfevol]") {
 	REQUIRE_THROWS(sparse.Select(ids, hits, STANDARD_VECTOR_SIZE + 1));
 }
 
-static void CheckDictionaryAdmission(bool text, bool date_order = false) {
+enum class ScanFamily { DATE, CONTAINS, CONTAINS_BY_DATE, DOUBLE };
+static void CheckScanAdmission(ScanFamily family) {
+	bool date_order = family == ScanFamily::CONTAINS_BY_DATE;
+	bool text = date_order || family == ScanFamily::CONTAINS;
+	bool threshold = family == ScanFamily::DOUBLE;
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root || !SparseSelection::Available()) {
 		return;
@@ -719,7 +723,11 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 	auto catalog = KernelCatalog::Get(ctx);
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	unique_ptr<Expression> expr;
-	if (text) {
+	if (threshold) {
+		expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
+		                                         make_uniq<BoundConstantExpression>(Value::DOUBLE(17)));
+	} else if (text) {
 		expr = FilterBinding::ContainsPredicate("match");
 	} else {
 		vector<unique_ptr<Expression>> terms;
@@ -733,11 +741,23 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 	}
 	auto binding = FilterBinding::LowerScan(*expr);
 	REQUIRE(binding);
-	REQUIRE(binding->Graph().IsDictionaryPredicate());
+	REQUIRE((threshold ? binding->Graph().IsDoubleThreshold() : binding->Graph().IsDictionaryPredicate()));
 	// Replay the native cache selector on independent dictionaries. Charge only the indexed portion.
 	constexpr idx_t n = STANDARD_VECTOR_SIZE;
-	const idx_t pairs = text ? 8 : 24;
-	const idx_t blocks = (text ? 100000000 : 30000000) / n;
+	const idx_t pairs = threshold ? 12 : text ? 8 : 24;
+	const idx_t blocks = (threshold ? 16000000 : text ? 100000000 : 30000000) / n;
+	DataChunk training;
+	ExpressionExecutor executor(ctx, *expr);
+	if (threshold) {
+		training.Initialize(ctx, {LogicalType::DOUBLE});
+		{
+			auto writer = FlatVector::Writer<double>(training.data[0], n);
+			for (idx_t j = 0; j < n; j++) {
+				writer.WriteValue(double((j * 173) % 61));
+			}
+		}
+		training.CheckCardinality(n);
+	}
 	std::array<bool, 4096> mask {};
 	for (idx_t j = 0; j < mask.size(); j++) {
 		mask[j] = text ? j == 4 : j >= 100 && j <= 102;
@@ -754,8 +774,9 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 			FilterWork work;
 			auto start = Clock::now();
 			for (idx_t j = 0; j < blocks; j++) {
-				auto hits =
-				    SelectionVector::SelectFromBoolean(mask.data(), &ids, n, array_ptr<sel_t>(output.data(), n));
+				auto hits = threshold ? executor.SelectExpression(training, output)
+				                      : SelectionVector::SelectFromBoolean(mask.data(), &ids, n,
+				                                                           array_ptr<sel_t>(output.data(), n));
 				totals[observe] += hits;
 			}
 			if (observe) {
@@ -782,6 +803,16 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.validation_rows > 0);
 	std::atomic<idx_t> rows {0}, failures {0};
+	if (threshold) {
+		auto lease = catalog->Acquire(*binding);
+		REQUIRE(lease);
+		REQUIRE(lease->TrySelect(training, output) == executor.SelectExpression(training, ids));
+		FlatVector::ValidityMutable(training.data[0]).SetInvalid(2);
+		REQUIRE_FALSE(lease->TrySelect(training, output));
+		training.data[0].Slice(ids, 16);
+		training.CheckCardinality(16);
+		REQUIRE_FALSE(lease->TrySelect(training, output));
+	}
 	class ScanProbe final : public FilterKernel {
 	public:
 		ScanProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &failures_p)
@@ -823,7 +854,7 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 				    }
 				    auto lease = catalog->Bind(snapshot, *candidate, std::move(*next));
 				    if (!lease || lease->Id() != report.version) {
-					    throw InternalException("Unexpected dictionary lease");
+					    throw InternalException("Unexpected scan lease");
 				    }
 				    return make_uniq<ScanProbe>(std::move(lease), rows, failures);
 			    };
@@ -831,9 +862,10 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 		    true);
 	};
 	int64_t savings = 0, control = 0;
-	vector<string> ids_to_test = date_order ? vector<string> {"Q220", "Q251", "control"}
-	                             : text     ? vector<string> {"Q217", "Q247", "control"}
-	                                        : vector<string> {"Q31", "Q121", "control"};
+	vector<string> ids_to_test = threshold    ? vector<string> {"Q281", "Q73", "control"}
+	                             : date_order ? vector<string> {"Q220", "Q251", "control"}
+	                             : text       ? vector<string> {"Q217", "Q247", "control"}
+	                                          : vector<string> {"Q31", "Q121", "control"};
 	for (auto &id : ids_to_test) {
 		auto sql = id == "control" ? string("SELECT count(*) FROM test.cust WHERE created_at=DATE '2018-02-01'")
 		                           : YihuDBQuery(root, id);
@@ -884,13 +916,16 @@ static void CheckDictionaryAdmission(bool text, bool date_order = false) {
 }
 
 TEST_CASE("Self evolution YihuDB date admission", "[.][selfevol]") {
-	CheckDictionaryAdmission(false);
+	CheckScanAdmission(ScanFamily::DATE);
 }
 TEST_CASE("Self evolution YihuDB contains admission", "[.][selfevol]") {
-	CheckDictionaryAdmission(true);
+	CheckScanAdmission(ScanFamily::CONTAINS);
 }
 TEST_CASE("Self evolution YihuDB contains by date", "[.][selfevol]") {
-	CheckDictionaryAdmission(true, true);
+	CheckScanAdmission(ScanFamily::CONTAINS_BY_DATE);
+}
+TEST_CASE("Self evolution YihuDB double admission", "[.][selfevol]") {
+	CheckScanAdmission(ScanFamily::DOUBLE);
 }
 TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");

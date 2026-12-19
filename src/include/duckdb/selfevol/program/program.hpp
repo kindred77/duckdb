@@ -130,6 +130,13 @@ public:
 	DUCKDB_API bool IsMultiBigIntPredicate() const;
 	DUCKDB_API bool IsOrderedPair() const;
 	DUCKDB_API bool IsDateRange() const;
+	bool IsDoubleThreshold() const {
+		auto &n = region.nodes;
+		return EmitsSelection() && n.size() == 4 && n[0].kind == SuboperatorType::LOAD_COLUMN &&
+		       n[0].source_type == LogicalTypeId::DOUBLE && n[1].kind == SuboperatorType::LOAD_CONSTANT &&
+		       n[2].kind == SuboperatorType::COMPARE && n[2].operation == ExpressionType::COMPARE_GREATERTHAN &&
+		       n[2].inputs[0].index == 0 && n[2].inputs[1].index == 1 && n[3].inputs[0].index == 2;
+	}
 	bool IsContains() const {
 		auto &nodes = region.nodes;
 		return EmitsSelection() && nodes.size() == 4 && nodes[0].kind == SuboperatorType::LOAD_COLUMN &&

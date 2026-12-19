@@ -86,6 +86,9 @@ struct KernelABI {
 		if (graph.IsContains()) {
 			return KernelABI {20, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};
 		}
+		if (graph.IsDoubleThreshold()) {
+			return KernelABI {22, KernelLayout::FLAT_ALL_VALID};
+		}
 		if (graph.IsDateRange()) {
 			return KernelABI {19, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
 		}
