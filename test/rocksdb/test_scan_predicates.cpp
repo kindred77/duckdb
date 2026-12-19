@@ -878,6 +878,60 @@ TEST_CASE("Original synopsis rebuild is atomic across fold rewrite rollback and 
 	REQUIRE(row->data.GetValue(0, 0).GetValue<int64_t>() == 2);
 	REQUIRE_FALSE(visible->Next());
 }
+TEST_CASE("Statistics preserve page endpoints under iterator pressure", "[rocks_stats_page_stream]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	for (idx_t slots : {1, 2, 3}) {
+		CAPTURE(slots);
+		migration::NativeResourceOptions limits;
+		limits.max_iterators = slots;
+		NativeDeltaOptions backend;
+		backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+		StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+		                     TestCreatePath("stats-pages-" + std::to_string(slots)), 1, StorageOptions {}, backend);
+		const auto table = SynopsisFixture(domain, manager);
+		StatsOptions options;
+		options.collect_synopsis = true;
+		const auto stats = domain.CaptureSnapshot()->GetStats(table, 1, options);
+		REQUIRE(stats.synopsis_layout->ranges.size() == 6);
+		for (const auto &range : stats.synopsis_layout->ranges) {
+			CAPTURE(range.column_ordinal, range.page_ordinal);
+			const bool second = range.page_ordinal == 1;
+			const bool first = range.page_ordinal == 0;
+			const int64_t low = range.column_ordinal ? (second ? 100 : 10) : (second ? 4 : 1);
+			const int64_t high = range.column_ordinal ? (first ? 30 : 110) : (first ? 3 : 6);
+			REQUIRE(range.values->minimum->GetValue<int64_t>() == low);
+			REQUIRE(range.values->maximum->GetValue<int64_t>() == high);
+		}
+	}
+}
+
+TEST_CASE("Statistics reject a missing subsequent page instead of consuming the next synopsis",
+          "[rocks_stats_page_stream]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath("stats-missing-subsequent-page");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = SynopsisFixture(domain, manager);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto key = SynopsisKey(1, table, 1, 1, 0, 1);
+		REQUIRE(core->Get(migration::ForegroundReadOptions(), key));
+		Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	StatsOptions options;
+	options.collect_synopsis = true;
+	REQUIRE_THROWS_MATCHES(
+	    domain.CaptureSnapshot()->GetStats(table, 1, options), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Required column synopsis is missing")));
+}
+
 TEST_CASE("Original synopsis required metadata fails closed while disabled pruning reads data",
           "[rocks_synopsis_corruption]") {
 	using namespace domain_detail;
@@ -918,6 +972,9 @@ TEST_CASE("Original synopsis required metadata fails closed while disabled pruni
 	StorageDomain domain(fs, manager, root, 1);
 	auto view = domain.CaptureSnapshot();
 	auto plan = SynopsisPlan(90);
+	StatsOptions stats;
+	stats.collect_synopsis = true;
+	REQUIRE_THROWS(view->GetStats(table, 1, stats));
 	auto cursor = view->OpenColumnScan(table, 1, plan);
 	REQUIRE_THROWS(cursor->Next());
 	REQUIRE(cursor->metrics()->synopsis_gets == (page ? 2 : 1));

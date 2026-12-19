@@ -1745,6 +1745,13 @@ TabletStats StorageSnapshot::GetStats(
 			// At most four endpoints share one validity byte. Published ranges own their Values.
 			std::array<uint8_t, 1> validity {};
 			const auto reuse = synopsis::DecodeScratchEnabled();
+			// Page keys are consecutive within a column. Bound extra leases independently of schema width.
+			const auto range_keys = SynopsisGroupRange(domain.catalog, table_id, tablet, id);
+			rocksdb::Slice range_lower(range_keys.lower), range_upper(range_keys.upper);
+			auto page_reads = core.Reads();
+			page_reads.iterate_lower_bound = &range_lower;
+			page_reads.iterate_upper_bound = &range_upper;
+			std::array<std::unique_ptr<rocksdb::Iterator>, 2> streams;
 			auto append = [&](uint32_t ordinal, uint32_t page, uint32_t rows) {
 				if (incomplete) {
 					return;
@@ -1752,9 +1759,22 @@ TabletStats StorageSnapshot::GetStats(
 				check();
 				const auto &column = table.definition.columns[ordinal];
 				auto &endpoints = column.type.id() == LogicalTypeId::VARCHAR ? string_endpoints : fixed_endpoints;
+				optional_ptr<rocksdb::Iterator> pages;
+				if (ordinal < streams.size() && page != synopsis::GROUP_PAGE && group.page_set_count > 1 &&
+				    overlay.synopses.empty()) {
+					auto &stream = streams[ordinal];
+					if (page == 0) {
+						stream = domain.NewIterator(page_reads);
+						if (stream->status().IsBusy()) {
+							stream.reset();
+						}
+					}
+					pages = stream.get();
+				}
 				uint64_t bytes = 0;
-				auto summary = ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal,
-				                            page, rows, nullptr, &bytes, true, reuse ? &endpoints : nullptr, validity);
+				auto summary =
+				    ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal, page, rows,
+				                 nullptr, &bytes, true, reuse ? &endpoints : nullptr, validity, pages);
 				if (!input(bytes)) {
 					return;
 				}

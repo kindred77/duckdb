@@ -866,7 +866,7 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
                                       optional_ptr<ScanReadMetrics> metrics, optional_ptr<uint64_t> input_bytes,
                                       bool fill_cache, optional_ptr<DataChunk> scratch,
-                                      std::span<uint8_t> scratch_bytes) {
+                                      std::span<uint8_t> scratch_bytes, optional_ptr<rocksdb::Iterator> pages) {
 	const auto key = SynopsisKey(snapshot.domain->catalog, table, tablet, group, ordinal, page);
 	if (metrics) {
 		++metrics->synopsis_gets;
@@ -883,13 +883,32 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 			break;
 		}
 	}
-	if (!owned) {
+	std::string_view bytes;
+	if (owned) {
+		bytes = *owned;
+	} else if (pages) {
+		if (pages->Valid()) {
+			pages->Next();
+		} else if (pages->status().ok()) {
+			pages->Seek(key);
+		}
+		if (!pages->status().IsMemoryLimit()) {
+			CheckRead(pages->status());
+			Require(pages->Valid() && pages->key() == key, "Required column synopsis is missing");
+			bytes = pages->value().ToStringView();
+			Require(bytes.size() <= snapshot.domain->options.max_metadata_bytes,
+			        "Storage metadata record exceeds budget");
+		} else {
+			pages = nullptr;
+		}
+	}
+	if (!owned && !pages) {
 		auto reads = snapshot.Reads();
 		reads.fill_cache = fill_cache;
 		Require(snapshot.domain->GetPinned(reads, key, native, fill_cache), "Required column synopsis is missing");
+		bytes = native.ToStringView();
 	}
-	// Decoded endpoints own their values before the local pin is released.
-	const auto bytes = owned ? std::string_view(*owned) : native.ToStringView();
+	// Decoded endpoints own their values before releasing the pin or advancing the iterator.
 	if (input_bytes) {
 		*input_bytes = key.size() + bytes.size();
 	}

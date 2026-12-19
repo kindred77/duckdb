@@ -1913,7 +1913,8 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
                                       optional_ptr<ScanReadMetrics> metrics = nullptr,
                                       optional_ptr<uint64_t> input_bytes = nullptr, bool fill_cache = true,
-                                      optional_ptr<DataChunk> scratch = nullptr, std::span<uint8_t> scratch_bytes = {});
+                                      optional_ptr<DataChunk> scratch = nullptr, std::span<uint8_t> scratch_bytes = {},
+                                      optional_ptr<rocksdb::Iterator> pages = nullptr);
 void PrepareReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                      TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
                      std::span<const uint32_t> columns, bool include_targets, ReadDataCache &cache,
