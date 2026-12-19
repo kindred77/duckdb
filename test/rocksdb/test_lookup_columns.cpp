@@ -558,6 +558,50 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 	duplicate->Rollback();
 }
 
+TEST_CASE("Ordered mutation targets handle intervening keys and iterator pressure", "[rocks_mutation_targets]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	migration::NativeResourceOptions limits;
+	limits.max_iterators = 1;
+	NativeDeltaOptions backend;
+	auto native = domain_detail::CreateHostNativeResources(manager, limits);
+	backend.native_resources = native;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("ordered-targets"), 1,
+	                     StorageOptions {}, backend);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	DataChunk rows;
+	Rows(rows, manager.GetBufferAllocator(), {{-2, 1}, {-1, 2}, {0, 3}, {1, 4}});
+	insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	for (bool pressure : {false, true}) {
+		auto change = domain.Begin();
+		vector<RowTarget> targets;
+		for (int64_t id : {-2, 0, 1}) {
+			auto row = old->Lookup(table, 1, EncodePrimaryKey(id));
+			REQUIRE(row);
+			targets.push_back(*row);
+		}
+		change->BeginStatement();
+		if (pressure) {
+			REQUIRE(native->TryAcquireIterator());
+		}
+		DataChunk empty;
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, targets);
+		if (pressure) {
+			native->ReleaseIterator();
+		}
+		change->FinishStatement();
+		REQUIRE_FALSE(change->Lookup(table, 1, EncodePrimaryKey(int64_t(0))));
+		REQUIRE(change->Lookup(table, 1, EncodePrimaryKey(int64_t(-1))));
+		change->Rollback();
+		REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(0))));
+	}
+}
+
 TEST_CASE("Mutation target encodings follow interleaved row groups and survive caller release",
           "[rocks_mutation_targets][rocks_lookup_columns]") {
 	DuckDB db(nullptr);
