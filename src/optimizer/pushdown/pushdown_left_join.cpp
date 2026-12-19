@@ -9,6 +9,9 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -73,6 +76,46 @@ static bool FilterRemovesNull(ClientContext &context, ExpressionRewriter &rewrit
 	return false;
 }
 
+static void AddProjectedKeyBounds(ClientContext &context, LogicalComparisonJoin &join, const JoinCondition &condition,
+                                  FilterCombiner &combiner) {
+	if (join.join_type != JoinType::LEFT || join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	    join.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	    join.children[1]->type != LogicalOperatorType::LOGICAL_GET ||
+	    condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return;
+	}
+	const auto &key = condition.GetLHS().Cast<BoundColumnRefExpression>();
+	const auto &type = key.GetReturnType();
+	auto &projection = join.children[0]->Cast<LogicalProjection>();
+	if (key.Depth() || key.Binding().table_index != projection.table_index || !type.IsIntegral() ||
+	    type != condition.GetRHS().GetReturnType() || condition.GetRHS().Cast<BoundColumnRefExpression>().Depth()) {
+		return;
+	}
+	const auto &source = projection.GetExpression(key.Binding());
+	if (source.GetReturnType() != type || source.IsVolatile() || source.HasParameter()) {
+		return;
+	}
+	// Derive a bound valid for every input, including NULLs, without consulting estimated table statistics.
+	auto copy = source.Copy();
+	StatisticsPropagator propagator(context);
+	auto stats = propagator.PropagateExpressionStatistics(copy, {});
+	if (!stats || stats->GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(*stats)) {
+		return;
+	}
+	auto add = [&](ExpressionType comparison, Value value) {
+		combiner.AddFilter(BoundComparisonExpression::Create(comparison, key.Copy(),
+		                                                     make_uniq<BoundConstantExpression>(std::move(value))));
+	};
+	if (NumericStats::Min(*stats) > Value::MinimumValue(type)) {
+		add(ExpressionType::COMPARE_GREATERTHANOREQUALTO, NumericStats::Min(*stats));
+	}
+	if (NumericStats::Max(*stats) < Value::MaximumValue(type)) {
+		add(ExpressionType::COMPARE_LESSTHANOREQUALTO, NumericStats::Max(*stats));
+	}
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalOperator> op,
                                                              unordered_set<TableIndex> &left_bindings,
                                                              unordered_set<TableIndex> &right_bindings) {
@@ -89,6 +132,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownLeftJoin(unique_ptr<LogicalO
 		auto &comparison_join = op->Cast<LogicalComparisonJoin>();
 		for (auto &cond : comparison_join.conditions) {
 			if (cond.IsComparison()) {
+				AddProjectedKeyBounds(optimizer.context, comparison_join, cond, filter_combiner);
 				filter_combiner.AddFilter(BoundComparisonExpression::Create(
 				    cond.GetComparisonType(), cond.GetLHS().Copy(), cond.GetRHS().Copy()));
 			} else {

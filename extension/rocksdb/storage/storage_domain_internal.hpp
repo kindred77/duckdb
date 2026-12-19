@@ -1214,11 +1214,20 @@ struct SnapshotCore {
 		std::optional<std::tuple<CommitVersion, uint32_t, uint32_t>> original_directory_order;
 	};
 	static_assert(sizeof(CachedBaseLayout) <= 512, "Base layout slot exceeds its fixed metadata charge");
+	optional_ptr<CachedBaseLayout> FindLayout(const RowGroupCoordinate &key) const {
+		auto it = base_layouts.find(key);
+		return it == base_layouts.end() ? nullptr : &it->second;
+	}
+	void ReleaseBaseLayout(const RowGroupCoordinate &key) const {
+		if (auto cached = FindLayout(key)) {
+			D_ASSERT(cached->charge <= metadata.used);
+			metadata.used -= cached->charge;
+			base_layouts.erase(key);
+		}
+	}
 	void ReleaseBaseLayout() const {
-		if (base_layout) {
-			D_ASSERT(base_layout->charge <= metadata.used);
-			metadata.used -= base_layout->charge;
-			base_layout.reset();
+		while (!base_layouts.empty()) {
+			ReleaseBaseLayout(base_layouts.begin()->first);
 		}
 	}
 	std::shared_ptr<const BaseSegmentLayout> BaseLayout(TabletId tablet, const BaseFileRef &reference,
@@ -1226,6 +1235,8 @@ struct SnapshotCore {
 	                                                    const vector<BaseColumnSpec> &projection,
 	                                                    const BaseFileOptions &options) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		const RowGroupCoordinate key {reference.table_id, tablet, scope.row_group_id};
+		auto base_layout = FindLayout(key);
 		bool same_projection = base_layout && projection.size() == base_layout->projection.size();
 		for (idx_t column = 0; same_projection && column < projection.size(); ++column) {
 			same_projection = projection[column].column_id == base_layout->projection[column].column_id &&
@@ -1238,14 +1249,15 @@ struct SnapshotCore {
 		    base_layout->limiter == options.rate_limiter) {
 			return base_layout->layout;
 		}
-		ReleaseBaseLayout();
+		ReleaseBaseLayout(key);
 		return {};
 	}
 	void RememberBaseLayout(TabletId tablet, const BaseFileRef &reference, const BaseReadScope &scope,
 	                        const vector<BaseColumnSpec> &projection, const BaseFileOptions &options,
 	                        std::shared_ptr<const BaseSegmentLayout> source, idx_t bytes) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
-		ReleaseBaseLayout();
+		const RowGroupCoordinate key {reference.table_id, tablet, scope.row_group_id};
+		ReleaseBaseLayout(key);
 		// Reuse snapshot metadata capacity; cache admission must not reject a legal read.
 		if (bytes > metadata.bytes || metadata.bytes - bytes < 512 ||
 		    projection.size() > (metadata.bytes - bytes - 512) / 256) {
@@ -1261,15 +1273,16 @@ struct SnapshotCore {
 		}
 		metadata.Take(charge);
 		try {
-			base_layout.emplace(CachedBaseLayout {reference, tablet, scope, projection, options.max_page_bytes,
-			                                      options.max_metadata_bytes, charge, options.rate_limiter,
-			                                      std::move(source), std::nullopt});
+			base_layouts.emplace(key, CachedBaseLayout {reference, tablet, scope, projection, options.max_page_bytes,
+			                                            options.max_metadata_bytes, charge, options.rate_limiter,
+			                                            std::move(source), std::nullopt});
 		} catch (...) {
 			metadata.used -= charge;
 			throw;
 		}
 	}
-	bool MatchesBaseLayout(TabletId tablet, const BaseEntry &entry, const BaseSegmentLayout &layout) const {
+	bool MatchesBaseLayout(optional_ptr<CachedBaseLayout> base_layout, TabletId tablet, const BaseEntry &entry,
+	                       const BaseSegmentLayout &layout) const {
 		return base_layout && base_layout->layout.get() == &layout && base_layout->tablet == tablet &&
 		       base_layout->reference == entry.reference &&
 		       base_layout->scope.row_group_id == entry.scope.row_group_id &&
@@ -1326,8 +1339,9 @@ struct SnapshotCore {
 	                               const StorageTableInfo &table, const StorageRowGroupInfo &group,
 	                               optional_ptr<ScanReadMetrics> metrics) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		auto base_layout = FindLayout({entry.Table(), tablet, entry.scope.row_group_id});
 		return table.table_id == entry.Table() && group.row_group_id == entry.scope.row_group_id &&
-		       MatchesBaseLayout(tablet, entry, layout) && base_layout->original_directory_order &&
+		       MatchesBaseLayout(base_layout, tablet, entry, layout) && base_layout->original_directory_order &&
 		       *base_layout->original_directory_order ==
 		           std::make_tuple(entry.commit_version, entry.statement_ordinal, entry.piece_ordinal) &&
 		       MatchesOriginalDirectoryInput(table, tablet, group, metrics);
@@ -1336,8 +1350,10 @@ struct SnapshotCore {
 	                                    const StorageTableInfo &table, const StorageRowGroupInfo &group,
 	                                    optional_ptr<ScanReadMetrics> metrics) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		auto base_layout = FindLayout({entry.Table(), tablet, entry.scope.row_group_id});
 		if (table.table_id == entry.Table() && group.row_group_id == entry.scope.row_group_id &&
-		    MatchesBaseLayout(tablet, entry, layout) && MatchesOriginalDirectoryInput(table, tablet, group, metrics)) {
+		    MatchesBaseLayout(base_layout, tablet, entry, layout) &&
+		    MatchesOriginalDirectoryInput(table, tablet, group, metrics)) {
 			base_layout->original_directory_order =
 			    std::make_tuple(entry.commit_version, entry.statement_ordinal, entry.piece_ordinal);
 		}
@@ -1477,11 +1493,7 @@ struct SnapshotCore {
 	}
 	void ReleaseRowGroupCache(const RowGroupCoordinate &coordinate) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
-		if (base_layout && base_layout->reference.table_id == std::get<0>(coordinate) &&
-		    base_layout->tablet == std::get<1>(coordinate) &&
-		    base_layout->scope.row_group_id == std::get<2>(coordinate)) {
-			ReleaseBaseLayout();
-		}
+		ReleaseBaseLayout(coordinate);
 		const auto found = row_group_charges.find(coordinate);
 		if (found == row_group_charges.end()) {
 			return;
@@ -1560,7 +1572,7 @@ struct SnapshotCore {
 	mutable std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
 	mutable std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
 	mutable std::map<RowGroupCoordinate, idx_t> row_group_charges;
-	mutable std::optional<CachedBaseLayout> base_layout;
+	mutable std::map<RowGroupCoordinate, CachedBaseLayout> base_layouts;
 };
 
 struct MetadataChanges {

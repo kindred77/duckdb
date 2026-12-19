@@ -18,6 +18,7 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "../storage/storage_reservation.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/windows.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/profiler.hpp"
@@ -1283,6 +1284,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	idx_t tablet = 0, lookup_key = 0;
 	idx_t batch_rows = 0;
 	bool profiled = false, failed = false;
+	bool parallel = false;
 	std::optional<ScanReadMetrics> completed_metrics;
 	idx_t metrics_source = 0;
 	uint64_t native_filter_input_rows = 0, native_selected_rows = 0, native_output_rows = 0;
@@ -1311,6 +1313,22 @@ struct RocksScanGlobalState final : public GlobalTableFunctionState {
 	std::mutex gate;
 	optional_ptr<const FunctionData> binding_identity;
 	unique_ptr<RocksScanState> pending;
+	struct Task {
+		TabletId tablet;
+		uint32_t group;
+	};
+	unique_ptr<StorageReservation> task_memory;
+	vector<Task> tasks;
+	std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> workspace;
+	std::atomic<idx_t> next {0};
+	std::atomic<bool> cancelled {false};
+	std::exception_ptr failure;
+	idx_t workers = 1;
+	idx_t claimed = 0;
+	bool parallel = false;
+	idx_t MaxThreads() const override {
+		return workers;
+	}
 };
 
 RocksScanState &ScanLocal(optional_ptr<LocalTableFunctionState> local, optional_ptr<GlobalTableFunctionState> global) {
@@ -1555,7 +1573,7 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 	get.bind_data = cow_ptr<FunctionData>::from_shared(std::move(result));
 }
 
-unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
+unique_ptr<RocksScanState> PrepareScan(ClientContext &context, TableFunctionInitInput &input) {
 	const auto &bind = input.bind_data->Cast<RocksScanBind>();
 	auto &catalog = bind.entry->Owner();
 	auto storage = bind.view;
@@ -1784,7 +1802,55 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	if (!state->batch_rows) {
 		throw OutOfMemoryException("Rocks scan has no row capacity");
 	}
-	return make_uniq<RocksScanGlobalState>(std::move(state));
+	return state;
+}
+
+unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
+	auto global = make_uniq<RocksScanGlobalState>(PrepareScan(context, input));
+	auto &state = *global->pending;
+	auto &bind = input.bind_data->Cast<RocksScanBind>();
+	auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	if (threads < 2 || bind.lookup || state.include_targets || !state.storage->GetSourceIdentity()) {
+		return std::move(global);
+	}
+	const auto &options = bind.entry->Owner().Domain()->Options();
+	const auto table = bind.entry->oid;
+	idx_t upper = 0;
+	idx_t page_bytes = 0;
+	idx_t group_rows = 0;
+	for (auto tablet : state.tablets) {
+		auto head = state.storage->TabletHead(table, tablet);
+		upper += head.next_group_id - 1;
+		page_bytes = MaxValue<idx_t>(page_bytes, head.page_max_bytes);
+		group_rows = MaxValue<idx_t>(group_rows, head.group_max_rows);
+		if (upper > options.max_metadata_bytes / 128) {
+			return std::move(global);
+		}
+	}
+	// Limit concurrent decode buffers and metadata. All cursors charge the same request workspace.
+	const auto budget = ReadRequestOptions().max_workspace_bytes;
+	const auto per_worker = group_rows * 64 + options.max_metadata_bytes + page_bytes * (state.columns.size() + 2);
+	threads = MinValue<idx_t>(threads, budget / MaxValue<idx_t>(per_worker, 1));
+	if (upper < 2 || threads < 2) {
+		return std::move(global);
+	}
+	global->task_memory = make_uniq<StorageReservation>(BufferManager::GetBufferManager(*context.db),
+	                                                    upper * sizeof(RocksScanGlobalState::Task));
+	global->tasks.reserve(upper);
+	for (auto tablet : state.tablets) {
+		context.InterruptCheck();
+		for (auto group : state.storage->RowGroups(table, tablet)) {
+			if (!group || group >= UINT32_MAX || global->tasks.size() >= upper) {
+				throw InvalidInputException("Invalid Rocks scan rowgroup directory");
+			}
+			global->tasks.push_back({tablet, uint32_t(group)});
+		}
+	}
+	if (global->tasks.size() > 1) {
+		global->workspace = state.storage->CreateReadWorkspace();
+		global->workers = MinValue<idx_t>(threads, global->tasks.size());
+	}
+	return std::move(global);
 }
 
 unique_ptr<LocalTableFunctionState> InitializeScanLocal(ExecutionContext &context, TableFunctionInitInput &input,
@@ -1797,10 +1863,20 @@ unique_ptr<LocalTableFunctionState> InitializeScanLocal(ExecutionContext &contex
 	if (input.bind_data.get() != global.binding_identity.get()) {
 		throw InvalidInputException("Rocks scan binding differs from its initialization lease");
 	}
-	if (!global.pending) {
+	if (global.claimed >= global.workers) {
 		throw InvalidInputException("Rocks scan execution has already been claimed by a local");
 	}
-	auto state = std::move(global.pending);
+	auto state = global.pending ? std::move(global.pending) : PrepareScan(context.client, input);
+	state->parallel =
+	    global.workers > 1 && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1;
+	if (global.claimed && global.parallel != state->parallel) {
+		throw InvalidInputException("Rocks scan execution order changed between workers");
+	}
+	global.parallel = state->parallel;
+	if (!state->parallel && global.claimed) {
+		state->tablets.clear();
+	}
+	global.claimed++;
 	state->owner = global_state;
 	idx_t index = 0;
 	if (state->pending_filters) {
@@ -2005,10 +2081,27 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 		ScanLookup(context, bind, state, output);
 		return;
 	}
-	while (state.tablet < state.tablets.size()) {
+	auto &global = input.global_state->Cast<RocksScanGlobalState>();
+	while (state.parallel || state.tablet < state.tablets.size()) {
 		context.InterruptCheck();
-		const auto tablet = state.tablets[state.tablet];
+		if (global.cancelled) {
+			std::rethrow_exception(global.failure);
+		}
 		if (!state.cursor) {
+			ColumnScanRange range;
+			TabletId tablet;
+			if (state.parallel) {
+				const auto index = global.next.fetch_add(1);
+				if (index >= global.tasks.size()) {
+					break;
+				}
+				const auto &task = global.tasks[index];
+				tablet = task.tablet;
+				range.after_group_id = task.group - 1;
+				range.through_group_id = task.group;
+			} else {
+				tablet = state.tablets[state.tablet];
+			}
 			ScanReadPlan plan;
 			plan.collect_metrics = state.profiled;
 			// Ordinary SQL scans can encode rowids directly from validated keys even when filters need them eagerly.
@@ -2020,7 +2113,8 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			plan.allow_pruning = !plan.predicates.empty();
 			plan.pruning_only = bind.storage_predicates && bind.storage_predicates->pruning_only;
 			plan.batch_rows = uint32_t(MinValue(state.batch_rows, output.GetCapacity()));
-			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, state.include_targets);
+			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, range,
+			                                             state.include_targets, global.workspace);
 		}
 		std::optional<StorageReadBatch> next;
 		if (state.read_mode == ScanReadMode::EarlySelectionLate) {
@@ -2148,6 +2242,14 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 		ScanInternal(context, input, output);
 	} catch (...) {
 		state.failed = true;
+		auto &global = input.global_state->Cast<RocksScanGlobalState>();
+		{
+			std::lock_guard<std::mutex> guard(global.gate);
+			if (!global.cancelled) {
+				global.failure = std::current_exception();
+				global.cancelled = true;
+			}
+		}
 		state.CloseCursor();
 		throw;
 	}

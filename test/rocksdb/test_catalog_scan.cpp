@@ -5671,6 +5671,81 @@ TEST_CASE("Same-table first writes wait before binding and can be interrupted", 
 	Execute(writer, "INSERT INTO rocks.main.t VALUES (13)");
 }
 
+static void AttachWithTwoRowsPerGroup(DuckDB &db, Connection &writer, const string &path) {
+	auto extension = CreateRocksStorageExtension();
+	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &attached,
+	                       const string &, AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
+		rocks_storage::StorageOptions options;
+		options.rowgroup_max_rows = 2;
+		auto domain =
+		    make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
+		                                   BufferManager::GetBufferManager(*context.db), info.path, 1, options);
+		return make_uniq<RocksCatalog>(attached, std::move(domain), info.path);
+	};
+	StorageExtension::Register(DBConfig::GetConfig(*db.instance), "rocks_conflict_test", extension);
+	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath(path)) + " AS rocks (TYPE rocks_conflict_test)");
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+}
+
+TEST_CASE("Rocks unordered source workers share one snapshot and claim complete groups", "[rocks_scan_rg_workers]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db), reader(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(reader, "SET threads=4");
+	AttachWithTwoRowsPerGroup(db, writer, "rocks_workers");
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (3,30),(4,40)");
+	Execute(writer, "INSERT INTO rocks.main.t VALUES (5,50),(6,60)");
+	Execute(writer, "UPDATE rocks.main.t SET value=33 WHERE id=3");
+	Execute(writer, "DELETE FROM rocks.main.t WHERE id=4");
+	reader.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*reader.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*reader.context);
+	auto &storage = transaction.Storage();
+	const auto schema = *storage.CatalogName(0, "main");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), *storage.CatalogName(schema, "t"));
+	unique_ptr<FunctionData> bind;
+	auto function = entry->GetScanFunction(*reader.context, bind, ScanReadMode::Full);
+	REQUIRE(catalog.Domain()->CaptureSnapshot()->RowGroups(entry->oid, 1).size() == 3);
+	TableFunctionInitInput init(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
+	auto global = function.init_global(*reader.context, init);
+	REQUIRE(global->MaxThreads() >= 2);
+	Execute(writer, "UPDATE rocks.main.t SET value=66 WHERE id=6");
+	ThreadContext thread(*reader.context);
+	ExecutionContext context(*reader.context, thread, nullptr);
+	init.max_threads = 2;
+	init.execution_order = PipelineExecutionOrder::UNORDERED;
+	auto first = function.init_local(context, init, global.get());
+	auto second = function.init_local(context, init, global.get());
+	DataChunk output;
+	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
+	                  {LogicalType::BIGINT, LogicalType::BIGINT});
+	std::map<int64_t, int64_t> rows;
+	for (;;) {
+		bool progress = false;
+		for (auto local : {first.get(), second.get()}) {
+			TableFunctionInput input(bind.get(), local, global.get());
+			function.function(*reader.context, input, output);
+			for (idx_t row = 0; row < output.size(); ++row) {
+				progress = true;
+				REQUIRE(rows.emplace(output.GetValue(0, row).GetValue<int64_t>(),
+				                     output.GetValue(1, row).GetValue<int64_t>())
+				            .second);
+			}
+		}
+		if (!progress) {
+			break;
+		}
+	}
+	const std::map<int64_t, int64_t> expected {{1, 10}, {2, 20}, {3, 33}, {5, 50}, {6, 60}};
+	REQUIRE(rows == expected);
+	transaction.Statement(*reader.context)->StatementEnd(*reader.context, nullptr);
+	reader.Rollback();
+}
+
 TEST_CASE("SQL reports the original maintenance fence and rejected appends remain unpublished",
           "[rocks_commit_conflict_reason]") {
 	struct CommitObserver final : ClientContextState {
@@ -5687,20 +5762,7 @@ TEST_CASE("SQL reports the original maintenance fence and rejected appends remai
 	Connection writer(db), reader(db);
 	Execute(writer,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
-	auto extension = CreateRocksStorageExtension();
-	extension->attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &attached,
-	                       const string &, AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
-		rocks_storage::StorageOptions options;
-		options.rowgroup_max_rows = 2;
-		auto domain =
-		    make_shared_ptr<StorageDomain>(FileSystem::GetFileSystem(*context.db),
-		                                   BufferManager::GetBufferManager(*context.db), info.path, 1, options);
-		return make_uniq<RocksCatalog>(attached, std::move(domain), info.path);
-	};
-	StorageExtension::Register(DBConfig::GetConfig(*db.instance), "rocks_conflict_test", extension);
-	Execute(writer, "ATTACH " + SQLString::ToString(TestCreatePath("sql-maintenance-conflict-reason")) +
-	                    " AS rocks (TYPE rocks_conflict_test)");
-	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+	AttachWithTwoRowsPerGroup(db, writer, "sql-maintenance-conflict-reason");
 	Execute(writer, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
 	writer.BeginTransaction();
 	auto domain = Catalog::GetCatalog(*writer.context, "rocks").Cast<RocksCatalog>().Domain();

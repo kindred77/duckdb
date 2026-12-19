@@ -1,0 +1,38 @@
+# name: test/sql/optimizer/left_join_projected_bounds.test
+# description: Projected left join key bounds preserve unmatched rows and parameter changes
+# group: [optimizer]
+
+statement ok
+CREATE TABLE rhs AS SELECT i AS id FROM range(-30, 10000) t(i)
+
+query III
+SELECT count(*), count(r.id), sum(r.id)
+FROM (SELECT CASE WHEN i%4=0 THEN NULL ELSE i%3 END AS k FROM range(-4,5) p(i)) l
+LEFT JOIN rhs r ON l.k=r.id
+----
+9	6	0
+
+query II
+SELECT count(*), count(r.id)
+FROM (SELECT CASE WHEN i%2=0 THEN 20000 ELSE i%3 END AS k FROM range(10) p(i)) l
+LEFT JOIN rhs r ON l.k=r.id
+----
+10	5
+
+statement ok
+PREPARE probe AS SELECT count(*), sum(r.id) FROM (SELECT i % $1::BIGINT AS k FROM range(8) p(i)) l LEFT JOIN rhs r ON l.k=r.id
+
+query II
+EXECUTE probe(2)
+----
+8	4
+
+query II
+EXECUTE probe(10)
+----
+8	28
+
+query II
+EXECUTE probe(NULL)
+----
+8	NULL

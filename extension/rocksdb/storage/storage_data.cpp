@@ -1154,13 +1154,20 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		std::unordered_set<string> unique;
 		vector<std::string_view> probes;
 		probes.reserve(count);
-		// Set elements stay stable across rehash while the vector takes ownership of destination index keys.
-		for (auto &key : keys) {
-			auto entry = unique.insert(std::move(key));
-			Require(entry.second, "Duplicate storage primary key in batch");
-			probes.push_back(*entry.first);
+		// A strictly increasing rewrite batch is already unique and its slots own the destination keys.
+		if (!rewrite_slots.empty() &&
+		    std::adjacent_find(keys.begin(), keys.end(), std::greater_equal<string>()) == keys.end()) {
+			for (const auto &key : keys) {
+				probes.emplace_back(key);
+			}
+		} else {
+			for (auto &key : keys) {
+				auto entry = unique.insert(std::move(key));
+				Require(entry.second, "Duplicate storage primary key in batch");
+				probes.push_back(*entry.first);
+			}
+			keys.clear();
 		}
-		keys.clear();
 		Require(rewrite_slots.empty() || (rewrite_output && rewrite_slots.size() == count),
 		        "Invalid rewrite key count");
 		bool reused = false;
@@ -1184,7 +1191,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				Require(!location, "Duplicate storage primary key");
 			}
 		}
-		Require(reused || keys.size() == count, "Missing destination tablet for primary keys");
+		Require(rewrite_slots.empty() ? keys.size() == count : reused, "Missing destination tablet for primary keys");
 	} else {
 		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
 		Require(kind != MutationKind::DELETE || delete_keys.size() == count, "Missing resolved delete keys");
