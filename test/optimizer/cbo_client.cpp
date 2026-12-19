@@ -852,7 +852,7 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
 	}
-	bool shared = quota && !disabled;
+	const bool shared = quota && !disabled;
 	if (inspect_budget && shared) {
 		con.BeginTransaction();
 
@@ -889,16 +889,10 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 			} else {
 				CHECK(info.selected_cost == selected_cost);
 			}
-			if (quota == 300000 && info.outcome == SearchOutcome::BUDGET_WITH_PLAN) {
-				CHECK(info.selected_cost <= info.incumbent_cost);
-			} else {
-				CHECK(info.outcome == SearchOutcome::COMPLETED);
-				CHECK(info.selected_cost < info.incumbent_cost);
-				CHECK(ctes == 1);
-			}
-			if (prune) {
-				shared = ctes != 0;
-			}
+			CHECK(info.outcome == SearchOutcome::COMPLETED);
+			CHECK(info.optional_work <= 300000);
+			CHECK(info.selected_cost < info.incumbent_cost);
+			CHECK(ctes == 1);
 		}
 		con.Commit();
 	}

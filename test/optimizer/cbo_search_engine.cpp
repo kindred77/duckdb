@@ -6082,12 +6082,75 @@ TEST_CASE("CBO pricing resumes across selected child costs and the pruning front
 	};
 	const auto full = run(100000, false);
 	const auto pruned = run(100000, true);
+	CHECK(full.second == 1);
 	CHECK(pruned.second == full.second);
 	CHECK(pruned.first == full.first + alternatives - 1);
 	for (idx_t slice : {1, 7}) {
 		CHECK(run(slice, false) == full);
 		CHECK(run(slice, true) == pruned);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO frontier resumes across interleaved property groups and representative replacement",
+          "[cbo][cbo_stage_sequence][cbo_price_resume]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto run = [&](idx_t slice) {
+		CAPTURE(prune, slice);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		auto add = [&](idx_t id, double work, double memory) {
+			auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), id, work);
+			candidate.cost.fixed_memory_bytes = memory;
+			candidate.derive = [id](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+				DerivedProperties result;
+				static_cast<PlanProperties &>(result) = FrameworkRequest();
+				result.rewindability.rescan = id % 2 == 0;
+				return result;
+			};
+			provider.candidates.push_back(std::move(candidate));
+		};
+		add(1, 6, 1);
+		add(2, 2, 4);
+		add(3, 4, 5);
+		add(4, 1, 6);
+		add(5, 3, 1); // Replaces 1 and 3 while both rescan plans survive.
+		add(6, 4, 7);
+		add(7, 5, 2);
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		SearchResult result;
+		for (idx_t step = 0; step < 10000; step++) {
+			auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(1), nullopt, slice}});
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome ==
+			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		CHECK(result.best->implementation == ImplementationId(4));
+		const auto &owner = engine.GetOptimizationContext(result.best->context);
+		CHECK(owner.cost_contexts.size() == 7);
+		vector<idx_t> ids;
+		for (auto &entry : owner.frontier) {
+			ids.push_back(entry->implementation.index);
+		}
+		const vector<idx_t> expected {2, 4, 5};
+		CHECK(ids == expected);
+		return make_pair(budget.GetConsumedWork(), engine.GetFrontierComparisonCount());
+	};
+	const auto full = run(100000);
+	CHECK(run(1) == full);
+	CHECK(run(7) == full);
 	con.Rollback();
 }
 

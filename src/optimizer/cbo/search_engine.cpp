@@ -810,10 +810,13 @@ struct SearchEngine::State {
 		unique_ptr<PricingProgress> pricing;
 		unique_ptr<PlanComparison> comparison;
 		bool best_checked = false;
-		bool comparable = false;
+		optional<hash_t> hash;
+		idx_t group = 0;
+		bool matched = false;
 		idx_t compare = 0;
 		idx_t retain = 0;
-		vector<shared_ptr<const CostContext>> retained;
+		OptimizationContext::PeerGroup retained;
+		OptimizationContext::PeerGroup removed;
 	};
 
 	bool PreferPlan(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
@@ -1019,29 +1022,52 @@ struct SearchEngine::State {
 		return plan;
 	}
 
-	bool CanPrune(const OptimizationContext &context, const CostContext &plan, const CostEstimate &lower,
+	// A hash only narrows the lookup. Exact equality with a representative establishes comparability.
+	optional_ptr<OptimizationContext::PeerGroup> FindPeers(OptimizationContext &context, const CostContext &plan,
+	                                                       FrontierCursor &cursor, bool initial) {
+		if (!cursor.hash) {
+			auto hash = MixContextHash(Hash(plan.input.output.batch_rows),
+			                           Hash(idx_t(GetFinalizeSource(plan.input.operation))));
+			hash = MixContextHash(hash, Hash(plan.properties.order.keys.size()));
+			hash = MixContextHash(hash, plan.statistics ? plan.statistics->HashValue() : 0);
+			cursor.hash = MixContextHash(hash, plan.baseline_statistics ? plan.baseline_statistics->HashValue() : 0);
+		}
+		auto entry = context.frontier_index.find(*cursor.hash);
+		if (entry == context.frontier_index.end()) {
+			return nullptr;
+		}
+		auto &groups = entry->second;
+		for (; cursor.group < groups.size(); cursor.group++) {
+			auto &peers = groups[cursor.group];
+			if (cursor.matched) {
+				return peers;
+			}
+			if (!VisitFrontier(initial)) {
+				return nullptr;
+			}
+			if (Comparable(**peers.front(), plan)) {
+				cursor.matched = true;
+				return peers;
+			}
+		}
+		return nullptr;
+	}
+
+	bool CanPrune(OptimizationContext &context, const CostContext &plan, const CostEstimate &lower,
 	              FrontierCursor &cursor) {
 		// PreferPlan ranks admitted plans first. Only a strictly cheaper, non-deferred plan can prune.
 		if (!context.best || context.best->cost.total >= lower.total || lower.memory_check_deferred ||
 		    lower.reclaimable_memory_bytes) {
 			return false;
 		}
-		// Incompatible entries cannot dominate after pricing either. Resume at the first comparable plan.
-		for (; cursor.compare < context.frontier.size(); cursor.compare++) {
-			auto &incumbent = context.frontier[cursor.compare];
-			if (!VisitFrontier(false)) {
-				return false;
-			}
-			if (!Comparable(*incumbent, plan)) {
-				continue;
-			}
-			cursor.comparable = true;
-			auto &cost = incumbent->cost;
-			return cost.total < lower.total && !cost.reclaimable_memory_bytes && !cost.memory_check_deferred &&
-			       cost.peak_memory_bytes <= lower.peak_memory_bytes &&
-			       (!cost.memory_is_estimate || lower.memory_is_estimate);
+		auto peers = FindPeers(context, plan, cursor, false);
+		if (!peers) {
+			return false;
 		}
-		return false;
+		auto &cost = (*peers->front())->cost;
+		return cost.total < lower.total && !cost.reclaimable_memory_bytes && !cost.memory_check_deferred &&
+		       cost.peak_memory_bytes <= lower.peak_memory_bytes &&
+		       (!cost.memory_is_estimate || lower.memory_is_estimate);
 	}
 
 	enum class PricingMode : uint8_t { CANDIDATE, MANDATORY_SEED, OPTIONAL_SEED };
@@ -1156,38 +1182,43 @@ struct SearchEngine::State {
 			}
 			cursor.best_checked = true;
 		}
-		for (; cursor.compare < context.frontier.size(); cursor.compare++) {
-			auto &incumbent = context.frontier[cursor.compare];
-			if (!cursor.comparable) {
-				if (!VisitFrontier(initial)) {
-					return;
-				}
-				if (!Comparable(*incumbent, *plan)) {
-					continue;
-				}
-				cursor.comparable = true;
-			}
-			if (DominatesCost(incumbent, plan, progress) || (!initial && budget.IsExhausted())) {
-				return;
-			}
-			cursor.comparable = false;
-		}
-		auto &retained = cursor.retained;
-		for (; cursor.retain < context.frontier.size(); cursor.retain++) {
-			auto &other = context.frontier[cursor.retain];
-			if (!cursor.comparison && !VisitFrontier(initial)) {
-				return;
-			}
-			auto dominated = Comparable(*plan, *other) && DominatesCost(plan, other, progress);
+		auto peers = FindPeers(context, *plan, cursor, initial);
+		if (!peers) {
 			if (!initial && budget.IsExhausted()) {
 				return;
 			}
-			if (!dominated) {
-				retained.push_back(other);
+			context.frontier.push_back(std::move(plan));
+			context.frontier_index[*cursor.hash].push_back({std::prev(context.frontier.end())});
+			return;
+		}
+		for (; cursor.compare < peers->size(); cursor.compare++) {
+			// The representative was already charged during lookup, possibly before full pricing.
+			if (cursor.compare && !cursor.comparison && !VisitFrontier(initial)) {
+				return;
+			}
+			auto &incumbent = *(*peers)[cursor.compare];
+			if (DominatesCost(incumbent, plan, progress) || (!initial && budget.IsExhausted())) {
+				return;
 			}
 		}
-		retained.push_back(std::move(plan));
-		context.frontier = std::move(retained);
+		for (; cursor.retain < peers->size(); cursor.retain++) {
+			if (!cursor.comparison && !VisitFrontier(initial)) {
+				return;
+			}
+			auto position = (*peers)[cursor.retain];
+			auto dominated = DominatesCost(plan, *position, progress);
+			if (!initial && budget.IsExhausted()) {
+				return;
+			}
+			(dominated ? cursor.removed : cursor.retained).push_back(position);
+		}
+		// Publish only after all resumable comparisons have finished.
+		for (auto position : cursor.removed) {
+			context.frontier.erase(position);
+		}
+		context.frontier.push_back(std::move(plan));
+		cursor.retained.push_back(std::prev(context.frontier.end()));
+		*peers = std::move(cursor.retained);
 	}
 
 	struct SeedFrame {
@@ -1432,7 +1463,7 @@ struct SearchEngine::State {
 							return SearchJobResult::YIELD;
 						}
 						pending_key.reset();
-						choices.push_back({*child, 0, true});
+						choices.push_back({*child, nullopt, true});
 					}
 					auto &choice = choices[depth];
 					auto &child = *search.contexts[choice.context.index];
@@ -1451,17 +1482,20 @@ struct SearchEngine::State {
 						return SearchJobResult::YIELD;
 					}
 					child_visit = false;
-					if (choice.position >= child.frontier.size()) {
+					if (!choice.position) {
+						choice.position = child.frontier.cbegin();
+					}
+					if (*choice.position == child.frontier.cend()) {
 						choices.pop_back();
 						if (!depth) {
 							return Complete();
 						}
 						depth--;
 						children[order[depth]].reset();
-						choices.back().position++;
+						++*choices.back().position;
 						continue;
 					}
-					const auto &child_plan = child.frontier[choice.position];
+					const auto &child_plan = **choice.position;
 					if (!child_plan || child_plan->context != choice.context) {
 						throw InternalException("CBO frontier child belongs to a different optimization context");
 					}
@@ -1600,7 +1634,7 @@ struct SearchEngine::State {
 
 		struct Choice {
 			OptimizationContextId context;
-			idx_t position;
+			optional<OptimizationContext::Frontier::const_iterator> position;
 			bool seed_pending;
 		};
 		void Trace() {
@@ -1616,7 +1650,7 @@ struct SearchEngine::State {
 			}
 			depth--;
 			children[order[depth]].reset();
-			choices.back().position++;
+			++*choices.back().position;
 			SetPhase(ExpressionOptimizationState::OPTIMIZING_CHILDREN);
 			return SearchJobResult::YIELD;
 		}
