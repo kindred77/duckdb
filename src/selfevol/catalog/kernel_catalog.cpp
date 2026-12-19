@@ -1,6 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
+#include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
 
 namespace duckdb {
@@ -20,9 +21,37 @@ struct KernelVersion {
 	// Destroy executable code before returning the reservation.
 	unique_ptr<KernelSlot> slot;
 	unique_ptr<CompiledFilter> code;
+	shared_ptr<const ProjectionKernel> projection;
 	shared_ptr<const KernelCandidate> descriptor;
 	std::atomic<bool> unsafe {false};
 };
+
+class ProjectionLease final : public ProjectionKernel {
+public:
+	explicit ProjectionLease(shared_ptr<KernelVersion> owner_p) : owner(std::move(owner_p)) {
+	}
+	const Program &Graph() const override {
+		return owner->projection->Graph();
+	}
+	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined projection version");
+		}
+		return owner->projection->TryProject(input, slots, result);
+	}
+
+private:
+	shared_ptr<KernelVersion> owner;
+};
+
+shared_ptr<const ProjectionKernel> KernelCatalog::AcquireProjection(const Program &graph) {
+	auto snapshot = Capture();
+	auto &version = snapshot.version;
+	if (!version || !version->projection || version->unsafe.load() || !version->projection->Graph().Matches(graph)) {
+		return nullptr;
+	}
+	return make_shared_ptr<ProjectionLease>(version);
+}
 
 idx_t KernelLease::Id() const {
 	return owner->descriptor->version;
@@ -156,7 +185,15 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		frozen = std::move(window.profile);
 	}
 	report.dropped += frozen.Dropped();
-	auto hot = SelectHotFilter(frozen, report);
+	std::optional<HotFilter> projection;
+	if (source == MaintenanceSource::PROJECTION) {
+		auto window = ProjectionObservation::Take(context);
+		report.observed_graphs = window.entries.size();
+		if (auto entry = window.HottestNative()) {
+			projection = HotFilter {*entry->pattern.graph, 0, entry->work};
+		}
+	}
+	auto hot = projection ? &*projection : SelectHotFilter(frozen, report);
 	if (!hot) {
 		if (report.rejected_graphs) {
 			report.status = MaintenanceStatus::UNSUPPORTED;
@@ -171,7 +208,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
-		if (ready && ready->code->Graph().Matches(hot->graph)) {
+		if (ready && ready->descriptor->graph.Matches(hot->graph)) {
 			report.status = MaintenanceStatus::REUSED;
 			report.version = ready->descriptor->version;
 			return report;
@@ -184,7 +221,19 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		candidate->slot = make_uniq<KernelSlot>(live);
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
-	candidate->code = EvaluateFilter(context, *hot, report);
+	if (projection) {
+		candidate->projection = EvaluateProjection(context, *hot, report);
+		if (candidate->projection) {
+			auto month = hot->graph.Matches(ProjectionExperiment::Month());
+			KernelABI abi {month ? 6U : 5U,
+			               month ? KernelLayout::DATE_FLAT_OR_DICTIONARY : KernelLayout::FLAT_WITH_VALIDITY};
+			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+			candidate->descriptor =
+			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
+		}
+	} else {
+		candidate->code = EvaluateFilter(context, *hot, report);
+	}
 	if (candidate->code) {
 		auto abi = KernelABI::PublishedFilter(candidate->code->Graph());
 		if (!abi || candidate->code->Variant() != SetVariant::LINEAR || !candidate->code->Graph().Matches(hot->graph)) {
@@ -201,7 +250,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		lock_guard<mutex> lock(guard);
 		if (epoch != generation) {
 			report.status = MaintenanceStatus::CANCELLED;
-		} else if (candidate->code) {
+		} else if (candidate->descriptor) {
 			if (report.savings_ns <= report.elapsed_ns) {
 				report.status = MaintenanceStatus::UNPROFITABLE;
 			} else {

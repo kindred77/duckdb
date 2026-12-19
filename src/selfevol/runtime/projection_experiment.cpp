@@ -115,6 +115,29 @@ Program ProjectionExperiment::Product() {
 	return std::move(b).FinishProjection().value();
 }
 
+unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &context, const Program &graph) {
+	vector<unique_ptr<Expression>> args;
+	vector<unique_ptr<Expression>> expressions;
+	const bool month = graph.Matches(Month());
+	if (month) {
+		args.push_back(make_uniq<BoundConstantExpression>(Value("month")));
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
+		expressions.push_back(BindBuiltinScalarExpression(context, "date_trunc", std::move(args)));
+	} else if (graph.Matches(Product())) {
+		auto left = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
+		args.push_back(BoundCastExpression::AddCastToType(context, std::move(left), LogicalType::DOUBLE));
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 1));
+		expressions.push_back(BindBuiltinScalarExpression(context, "*", std::move(args)));
+	} else {
+		return nullptr;
+	}
+	auto binding = Describe(context, expressions);
+	if (!binding || binding->month != month) {
+		return nullptr;
+	}
+	return std::move(expressions.front());
+}
+
 void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code) {
 	if (!code || (!Product().Matches(code->Graph()) && !Month().Matches(code->Graph()))) {
 		throw InvalidInputException("Unsupported projection program");

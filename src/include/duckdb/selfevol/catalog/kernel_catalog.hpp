@@ -3,13 +3,14 @@
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include <atomic>
 
 namespace duckdb {
 namespace selfevol {
 
 //! Native queries and explicit replay fixtures own separate windows.
-enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY };
+enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION };
 
 enum class MaintenanceStatus : uint8_t {
 	BUSY,
@@ -31,6 +32,8 @@ struct MaintenanceReport {
 	std::optional<HotFilter> selected;
 	idx_t version = 0;
 	uint64_t elapsed_ns = 0;
+	uint64_t compilation_ns = 0;
+	uint64_t evaluation_ns = 0;
 	idx_t validation_rows = 0;
 	double native_ns = 0;
 	double fixed_ns = 0;
@@ -72,6 +75,7 @@ public:
 	                             FilterBinding binding) const;
 	//! Convenience for isolated calls outside optimizer search.
 	unique_ptr<KernelLease> Acquire(FilterBinding binding);
+	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
 	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED);
 	void Retire(bool unsafe);
 	idx_t LiveSlots() const {

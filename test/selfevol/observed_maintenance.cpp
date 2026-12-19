@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "catch.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
@@ -120,4 +121,87 @@ TEST_CASE("Self evolution observed maintenance", "[.][selfevol]") {
 	catalog->Retire(false);
 	REQUIRE_FALSE(catalog->Capture().Lookup(hot.graph));
 	REQUIRE(after.Lookup(hot.graph) == candidate);
+}
+
+TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE monthly AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d "
+	                          "FROM range(4000000) t(i)"));
+	auto catalog = KernelCatalog::Get(ctx);
+	auto observe = [&](const string &sql) {
+		ProjectionObservation::Enable(ctx, 4096);
+		REQUIRE_NO_FAIL(con.Query(sql));
+		REQUIRE_NO_FAIL(con.Query(sql));
+		ProjectionObservation::Disable(ctx);
+		return catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION);
+	};
+	auto small = observe("SELECT date_trunc('month',d) FROM (SELECT d FROM monthly LIMIT 5)");
+	REQUIRE(small.status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(catalog->LiveSlots() == 0);
+	const string sql = "SELECT min(date_trunc('month',d)) FROM monthly";
+	auto report = observe(sql);
+	REQUIRE(report.validation_rows > 0);
+	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	REQUIRE(report.compilation_ns > 0);
+	REQUIRE(report.evaluation_ns > 0);
+	REQUIRE(report.elapsed_ns >= report.compilation_ns + report.evaluation_ns);
+	REQUIRE(report.savings_ns > report.elapsed_ns);
+	auto graph = ProjectionExperiment::Month();
+	auto lease = catalog->AcquireProjection(graph);
+	REQUIRE(lease);
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Product()));
+	REQUIRE_FALSE(catalog->Capture().Lookup(graph));
+	REQUIRE(observe(sql).status == MaintenanceStatus::REUSED);
+	auto expected = con.Query(sql);
+	ProjectionExperiment::Enable(ctx, lease);
+	ProjectionObservation::Enable(ctx, 16);
+	auto result = con.Query(sql);
+	REQUIRE(expected->Equals(*result));
+	auto window = ProjectionObservation::Take(ctx);
+	REQUIRE(window.entries.size() == 1);
+	REQUIRE(window.entries[0].specialized_rows == 4000000);
+	ProjectionObservation::Disable(ctx);
+	catalog->Retire(false);
+	REQUIRE_FALSE(catalog->AcquireProjection(graph));
+	REQUIRE(catalog->LiveSlots() == 1);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	catalog->Retire(true);
+	REQUIRE(con.Query(sql)->HasError());
+	ProjectionExperiment::Disable(ctx);
+	lease.reset();
+	REQUIRE(catalog->LiveSlots() == 0);
+}
+
+TEST_CASE("Self evolution product maintenance", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE products AS SELECT i a,(i%101)::DOUBLE b FROM range(1000000) t(i)"));
+	auto catalog = KernelCatalog::Get(ctx);
+	ProjectionObservation::Enable(ctx, 1024);
+	const string sql = "SELECT sum(a*b) FROM products";
+	for (idx_t i = 0; i < 2; i++) {
+		REQUIRE_NO_FAIL(con.Query(sql));
+	}
+	ProjectionObservation::Disable(ctx);
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION);
+	REQUIRE(report.validation_rows == STANDARD_VECTOR_SIZE * 2);
+	REQUIRE(report.compilation_ns > 0);
+	REQUIRE(report.evaluation_ns > 0);
+	REQUIRE(catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION).status == MaintenanceStatus::COLD);
+	if (report.savings_ns <= report.elapsed_ns) {
+		REQUIRE(report.status == MaintenanceStatus::UNPROFITABLE);
+		REQUIRE(catalog->LiveSlots() == 0);
+	} else {
+		REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+		REQUIRE(catalog->AcquireProjection(ProjectionExperiment::Product()));
+		catalog->Retire(false);
+		REQUIRE(catalog->LiveSlots() == 0);
+	}
 }

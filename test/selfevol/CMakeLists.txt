@@ -29,6 +29,7 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
     ../../src/selfevol/maintenance/set_cost.cpp
     ../../src/selfevol/catalog/kernel_catalog.cpp
     ../../src/selfevol/maintenance/kernel_evaluation.cpp
+    ../../src/selfevol/maintenance/projection_evaluation.cpp
     ../../src/selfevol/compiler/llvm/filter_compiler.cpp)
   target_include_directories(${filter_target} SYSTEM PRIVATE "${SELFEVOL_LLVM_INCLUDE_DIR}")
   target_link_libraries(${filter_target} "${SELFEVOL_LLVM_LIBRARY}")

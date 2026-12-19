@@ -1,0 +1,117 @@
+#include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/main/client_context.hpp"
+#include <chrono>
+
+namespace duckdb {
+namespace selfevol {
+namespace {
+void MakeProjectionBatch(DataChunk &input, bool month, bool nullable, bool indexed) {
+	const auto count = STANDARD_VECTOR_SIZE;
+	input.Reset();
+	if (month) {
+		auto writer = FlatVector::Writer<date_t>(input.data[0], count);
+		for (idx_t i = 0; i < count; i++) {
+			if (nullable && i % 17 == 0) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(date_t(static_cast<int32_t>(i * 97 % 40000) - 20000));
+			}
+		}
+	} else {
+		auto left = FlatVector::Writer<int64_t>(input.data[0], count);
+		auto right = FlatVector::Writer<double>(input.data[1], count);
+		for (idx_t i = 0; i < count; i++) {
+			if (nullable && i % 13 == 0) {
+				left.WriteNull();
+			} else {
+				left.WriteValue(static_cast<int64_t>(i) - 1024);
+			}
+			if (nullable && i % 17 == 0) {
+				right.WriteNull();
+			} else {
+				right.WriteValue(static_cast<double>(i) / 7);
+			}
+		}
+	}
+	input.CheckCardinality(count);
+	if (indexed) {
+		SelectionVector sel(count);
+		for (idx_t i = 0; i < count; i++) {
+			sel.set_index(i, (i * 31) % (count / 2));
+		}
+		input.data[0].Slice(sel, count);
+	}
+}
+} // namespace
+
+shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, const HotFilter &hot,
+                                                      MaintenanceReport &report) {
+	using Clock = std::chrono::steady_clock;
+	auto start = Clock::now();
+	unique_ptr<Expression> expr;
+	context.RunFunctionInTransaction([&] { expr = ProjectionExperiment::ReferenceExpression(context, hot.graph); });
+	if (!expr) {
+		report.status = MaintenanceStatus::UNSUPPORTED;
+		return nullptr;
+	}
+	// Even eliminating all measured work cannot repay preparation already spent.
+	if (uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()) >=
+	    hot.work.eligible_ns) {
+		report.status = MaintenanceStatus::UNPROFITABLE;
+		return nullptr;
+	}
+	auto compile_start = Clock::now();
+	auto code = CompileProjection(hot.graph);
+	auto evaluation_start = Clock::now();
+	report.compilation_ns =
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(evaluation_start - compile_start).count();
+	ExpressionExecutor native(context, *expr);
+	KernelContract contract(hot.graph);
+	const bool month = hot.graph.Matches(ProjectionExperiment::Month());
+	vector<idx_t> slots = month ? vector<idx_t> {0} : vector<idx_t> {0, 1};
+	DataChunk input;
+	input.Initialize(context, contract.columns);
+	double fraction = 1;
+	for (idx_t variant = 0; variant < (month ? 4U : 2U); variant++) {
+		MakeProjectionBatch(input, month, variant & 1, variant & 2);
+		Vector expected(contract.values.front()), actual(contract.values.front());
+		native.ExecuteExpression(input, expected);
+		if (!code->TryProject(input, slots, actual) || actual.size() != expected.size()) {
+			report.status = MaintenanceStatus::INVALID;
+			return nullptr;
+		}
+		for (idx_t i = 0; i < expected.size(); i++) {
+			auto lhs = expected.GetValue(i);
+			auto rhs = actual.GetValue(i);
+			if (lhs.IsNull() != rhs.IsNull() || (!lhs.IsNull() && lhs != rhs)) {
+				report.status = MaintenanceStatus::INVALID;
+				return nullptr;
+			}
+		}
+		report.validation_rows += input.size();
+		double times[2] = {};
+		for (idx_t arm : {0, 1, 1, 0}) {
+			auto before = Clock::now();
+			for (idx_t repeat = 0; repeat < 16; repeat++) {
+				if (!arm) {
+					native.ExecuteExpression(input, expected);
+				} else if (!code->TryProject(input, slots, actual)) {
+					report.status = MaintenanceStatus::INVALID;
+					return nullptr;
+				}
+			}
+			times[arm] += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
+		}
+		report.native_ns += times[0];
+		report.fixed_ns += times[1];
+		fraction = MinValue<double>(fraction, times[0] > 0 ? 1 - times[1] / times[0] : 0);
+	}
+	report.evaluation_ns =
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - evaluation_start).count();
+	report.savings_ns = hot.work.eligible_ns * fraction;
+	return code;
+}
+} // namespace selfevol
+} // namespace duckdb

@@ -12,6 +12,9 @@ namespace duckdb {
 namespace selfevol {
 
 bool ProjectionPattern::Matches(const ProjectionPattern &other) const {
+	if (graph.has_value() != other.graph.has_value() || (graph && !graph->Matches(*other.graph))) {
+		return false;
+	}
 	if (count != other.count || truncated != other.truncated || computation != other.computation) {
 		return false;
 	}
@@ -73,7 +76,7 @@ void ProjectionWindow::Merge(const ProjectionPattern &pattern, const ProjectionW
 const ObservedProjection *ProjectionWindow::HottestNative() const {
 	const ObservedProjection *best = nullptr;
 	for (auto &entry : entries) {
-		if (!entry.pattern.computation || entry.pattern.truncated || entry.specialized_rows ||
+		if (!entry.pattern.graph || entry.pattern.truncated || entry.specialized_rows ||
 		    entry.work.executions < 2 || !entry.work.eligible_ns) {
 			continue;
 		}
@@ -179,7 +182,10 @@ ProjectionObservation::ProjectionObservation(shared_ptr<PendingProjections> pend
 	if (expressions.size() <= ProjectionPattern::MAX_OUTPUTS) {
 		binding = ProjectionExperiment::Describe(context, expressions);
 	}
-	pattern.computation = binding ? (binding->month ? 2 : 1) : 0;
+	if (binding) {
+		pattern.computation = binding->month ? 2 : 1;
+		pattern.graph = binding->month ? ProjectionExperiment::Month() : ProjectionExperiment::Product();
+	}
 	pattern.count = MinValue<idx_t>(expressions.size(), ProjectionPattern::MAX_OUTPUTS);
 	pattern.truncated = expressions.size() > pattern.count;
 	for (idx_t i = 0; i < pattern.count; i++) {
