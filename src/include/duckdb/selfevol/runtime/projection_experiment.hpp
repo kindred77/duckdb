@@ -6,6 +6,9 @@ namespace duckdb {
 class ClientContext;
 class DataChunk;
 class Expression;
+class PhysicalOperator;
+class PhysicalPlanGenerator;
+class LogicalProjection;
 namespace selfevol {
 
 //! Only computed values cross this boundary. Reference columns remain owned by the host.
@@ -26,8 +29,14 @@ struct ProjectionBinding {
 	bool TryExecute(const DataChunk &input, DataChunk &result) const;
 };
 
+enum class FusionMode : uint8_t { OFF, SPLIT, FUSED };
+
 class ProjectionExperiment {
 public:
+	DUCKDB_API static void EnableFusion(ClientContext &context, FusionMode mode);
+	static optional_ptr<PhysicalOperator> TryFuse(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                              LogicalProjection &op, PhysicalOperator &child);
+	static FusionMode Fusion(ClientContext &context);
 	DUCKDB_API static Program Product();
 	DUCKDB_API static Program Month();
 	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code);

@@ -24,6 +24,7 @@ public:
 		return &PROJECTION_TAG;
 	}
 	shared_ptr<const ProjectionKernel> code;
+	FusionMode mode = FusionMode::OFF;
 };
 
 //! Check the actual implementation in the host binary, never a SQL spelling or alias.
@@ -148,6 +149,24 @@ void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const Proje
 		throw InvalidInputException("Projection experiment already registered");
 	}
 }
+void ProjectionExperiment::EnableFusion(ClientContext &context, FusionMode mode) {
+	auto state = make_shared_ptr<ProjectionExperimentState>(nullptr);
+	state->mode = mode;
+	if (context.GetContext().GetRegisteredState().GetOrInsert(PROJECTION_KEY, state) != state) {
+		throw InvalidInputException("Projection experiment already registered");
+	}
+}
+
+FusionMode ProjectionExperiment::Fusion(ClientContext &context) {
+	auto mode = FusionMode::OFF;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &PROJECTION_TAG) {
+			mode = s.Cast<ProjectionExperimentState>().mode;
+		}
+	});
+	return mode;
+}
+
 void ProjectionExperiment::Disable(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    PROJECTION_KEY, [](ClientContextState &s) { return s.GetStateTag() == &PROJECTION_TAG; });

@@ -1,4 +1,5 @@
 #include "duckdb/execution/projection_plan.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
@@ -24,7 +25,14 @@ bool CanOmitNativeProjection(const LogicalProjection &projection, const vector<L
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalProjection &op) {
 	D_ASSERT(op.children.size() == 1);
-	return BuildNativeProjection(*this, op, CreatePlanRecursive(*op.children[0]));
+	auto &child = CreatePlanRecursive(*op.children[0]);
+	if (child.type == PhysicalOperatorType::FILTER) {
+		auto fused = selfevol::ProjectionExperiment::TryFuse(context, *this, op, child);
+		if (fused) {
+			return *fused;
+		}
+	}
+	return BuildNativeProjection(*this, op, child);
 }
 
 PhysicalOperator &BuildNativeProjection(PhysicalPlanGenerator &generator, LogicalProjection &op,

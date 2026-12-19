@@ -1,0 +1,53 @@
+#include "catch.hpp"
+#include "test_helpers.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include <chrono>
+#include <cstdio>
+
+using namespace duckdb;
+using namespace duckdb::selfevol;
+
+TEST_CASE("Self evolution fixed fusion", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src AS SELECT i id,NULLIF(i%17,0) a, NULLIF(i%101,0)::DOUBLE b "
+	                          "FROM range(1000003) t(i)"));
+	const string sql = "SELECT id,a,a*b p,b,id FROM src WHERE a=1 OR a=4 OR a=9";
+	const string guarded = "SELECT id,CAST(CASE WHEN a=2 THEN 'bad' ELSE '1' END AS INT) FROM src WHERE a=1 OR a=4";
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	for (auto mode : {FusionMode::SPLIT, FusionMode::FUSED}) {
+		ProjectionExperiment::EnableFusion(*con.context, mode);
+		auto explain = con.Query("EXPLAIN " + sql)->ToString();
+		INFO(explain);
+		REQUIRE(explain.find(mode == FusionMode::FUSED ? "Fused Product" : "Split Product") != string::npos);
+		auto actual = con.Query(sql);
+		REQUIRE_FALSE(actual->HasError());
+		auto reference = con.Query(guarded);
+		REQUIRE_FALSE(reference->HasError());
+		REQUIRE(con.Query("EXPLAIN " + guarded)->ToString().find(" Product") == string::npos);
+		REQUIRE(con.Query("SELECT CAST(CASE WHEN a=2 THEN 'bad' ELSE '1' END AS INT) FROM src WHERE a=1 OR a=2")
+		            ->HasError());
+		ProjectionExperiment::Disable(*con.context);
+		auto truth = con.Query(sql);
+		REQUIRE(truth->Equals(*actual));
+	}
+	for (idx_t repeat = 0; repeat < 3; repeat++) {
+		for (auto mode : {FusionMode::OFF, FusionMode::SPLIT, FusionMode::FUSED, FusionMode::FUSED, FusionMode::SPLIT,
+		                  FusionMode::OFF}) {
+			if (mode != FusionMode::OFF) {
+				ProjectionExperiment::EnableFusion(*con.context, mode);
+			}
+			auto start = std::chrono::steady_clock::now();
+			auto result = con.Query(sql);
+			auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			REQUIRE_FALSE(result->HasError());
+			REQUIRE(result->RowCount() == expected->RowCount());
+			std::printf("FUSION,%u,%.3f\n", static_cast<uint32_t>(mode), elapsed);
+			ProjectionExperiment::Disable(*con.context);
+		}
+	}
+	std::fflush(stdout);
+}
