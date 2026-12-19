@@ -35,6 +35,53 @@ void SetCostModel::Calibrate(std::optional<SetVariant> variant, Samples samples,
 	profiles.push_back({variant, samples, dense});
 }
 
+double SetCostModel::Estimate(const Profile &p, SetWork flat, SetWork dictionary, std::optional<idx_t> selected) {
+	auto predict = [](SetWork w, double small, double full) {
+		if (!w.rows) {
+			return 0.;
+		}
+		// Clamp noise-induced negative slopes and setup costs.
+		double slope = std::max(0., (full - small) / (STANDARD_VECTOR_SIZE - SHORT_ROWS));
+		double setup = std::max(0., full - slope * STANDARD_VECTOR_SIZE);
+		return setup * w.batches + slope * w.rows;
+	};
+	auto cost = [&](const Samples &s) {
+		auto extra = std::max(0., double(dictionary.entries) - double(dictionary.batches) * SMALL_DICT);
+		return predict(flat, s.flat_short, s.flat_full) + predict(dictionary, s.dict_short, s.dict_full) +
+		       extra * std::max(0., s.dict_wide - s.dict_full) / (LARGE_DICT - SMALL_DICT);
+	};
+	auto ns = cost(p.samples);
+	if (p.dense) {
+		auto weight = selected ? double(*selected) / (double(flat.rows) + double(dictionary.rows)) : 0.5;
+		ns = (1 - weight) * ns + weight * cost(*p.dense);
+	}
+	return ns;
+}
+
+// Only the two calibrated cardinality paths participate. No sorting or allocation per batch.
+bool SetCostModel::PreferLinearCount(const FilterBinding &binding, idx_t rows, idx_t entries,
+                                     std::optional<idx_t> selected) const {
+	if (!rows || rows > STANDARD_VECTOR_SIZE || entries > SmallIntSetInput::MAX_ENTRIES ||
+	    (selected && *selected > rows) || !graph.Matches(binding.Graph())) {
+		return false;
+	}
+	SetWork flat, dict;
+	if (entries) {
+		dict = {rows, 1, entries};
+	} else {
+		flat = {rows, 1, 0};
+	}
+	double native = 0, linear = 0;
+	for (auto &p : profiles) {
+		if (!p.variant) {
+			native = Estimate(p, flat, dict, selected);
+		} else if (p.variant == SetVariant::LINEAR) {
+			linear = Estimate(p, flat, dict, selected);
+		}
+	}
+	return linear > 0 && std::isfinite(native) && linear < native;
+}
+
 vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary,
                                    std::optional<idx_t> selected) const {
 	auto valid = [](SetWork w) {
@@ -50,30 +97,12 @@ vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, S
 	if (!graph.Matches(binding.Graph()) || (!flat.rows && !dictionary.rows)) {
 		return result;
 	}
-	auto predict = [](SetWork w, double small, double full) {
-		if (!w.rows) {
-			return 0.;
-		}
-		// Clamp noise-induced negative slopes and setup costs.
-		double slope = std::max(0., (full - small) / (STANDARD_VECTOR_SIZE - SHORT_ROWS));
-		double setup = std::max(0., full - slope * STANDARD_VECTOR_SIZE);
-		return setup * w.batches + slope * w.rows;
-	};
 	for (auto &p : profiles) {
 		if (p.variant && (!CompiledFilter::Supports(binding, *p.variant) ||
 		                  (*p.variant == SetVariant::DICTIONARY_LOOKUP && flat.rows))) {
 			continue;
 		}
-		auto cost = [&](const Samples &s) {
-			auto extra = std::max(0., double(dictionary.entries) - double(dictionary.batches) * SMALL_DICT);
-			return predict(flat, s.flat_short, s.flat_full) + predict(dictionary, s.dict_short, s.dict_full) +
-			       extra * std::max(0., s.dict_wide - s.dict_full) / (LARGE_DICT - SMALL_DICT);
-		};
-		auto ns = cost(p.samples);
-		if (p.dense) {
-			auto weight = selected ? double(*selected) / (double(flat.rows) + double(dictionary.rows)) : 0.5;
-			ns = (1 - weight) * ns + weight * cost(*p.dense);
-		}
+		auto ns = Estimate(p, flat, dictionary, selected);
 		if (std::isfinite(ns)) {
 			result.push_back({p.variant, ns});
 		}

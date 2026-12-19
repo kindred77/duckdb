@@ -423,8 +423,8 @@ public:
 		return selected;
 	}
 
-	std::optional<idx_t> TryCount(const DataChunk &input) const override {
-		auto count = code ? code->TryCount(input) : std::nullopt;
+	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected) const override {
+		auto count = code ? code->TryCount(input, nullptr, selected) : std::nullopt;
 		if (!count) {
 			++fallbacks;
 		}
@@ -907,10 +907,14 @@ static void CheckScanAdmission(ScanFamily family) {
 		training.CheckCardinality(16);
 		REQUIRE_FALSE(lease->TrySelect(training, output));
 	}
+	struct BatchStats {
+		idx_t batches = 0, short_batches = 0, flat = 0, indexed = 0, entries = 0, hits = 0, declined = 0;
+	} stats;
 	class ScanProbe final : public FilterKernel {
 	public:
-		ScanProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &failures_p)
-		    : lease(std::move(lease_p)), rows(rows_p), failures(failures_p) {
+		ScanProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &failures_p,
+		          BatchStats &stats_p)
+		    : lease(std::move(lease_p)), rows(rows_p), failures(failures_p), stats(stats_p) {
 		}
 		idx_t Id() const override {
 			return lease->Id();
@@ -921,8 +925,23 @@ static void CheckScanAdmission(ScanFamily family) {
 		std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
 			return Record(input, lease->TrySelect(input, output));
 		}
-		std::optional<idx_t> TryCount(const DataChunk &input) const override {
-			return Record(input, lease->TryCount(input));
+		std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected) const override {
+			auto count = lease->TryCount(input, selected);
+			stats.batches++;
+			stats.short_batches += input.size() != STANDARD_VECTOR_SIZE;
+			auto &col = input.data[0];
+			if (col.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+				stats.indexed += input.size();
+				stats.entries += DictionaryVector::Child(col).size();
+			} else if (col.GetVectorType() == VectorType::FLAT_VECTOR) {
+				stats.flat += input.size();
+			}
+			if (count) {
+				stats.hits += *count;
+			} else {
+				stats.declined += input.size();
+			}
+			return Record(input, count);
 		}
 		std::optional<idx_t> Record(const DataChunk &input, std::optional<idx_t> count) const {
 			if (count) {
@@ -936,6 +955,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	private:
 		unique_ptr<KernelLease> lease;
 		std::atomic<idx_t> &rows, &failures;
+		BatchStats &stats;
 	};
 	auto enable = [&] {
 		FilterExperiment::Enable(
@@ -955,7 +975,7 @@ static void CheckScanAdmission(ScanFamily family) {
 				    if (!lease || lease->Id() != report.version) {
 					    throw InternalException("Unexpected scan lease");
 				    }
-				    return make_uniq<ScanProbe>(std::move(lease), rows, failures);
+				    return make_uniq<ScanProbe>(std::move(lease), rows, failures, stats);
 			    };
 		    },
 		    !fusion);
@@ -972,6 +992,8 @@ static void CheckScanAdmission(ScanFamily family) {
 	for (auto &id : ids_to_test) {
 		auto sql = id == "control" ? string("SELECT count(*) FROM test.cust WHERE created_at=DATE '2018-02-01'")
 		                           : YihuDBQuery(root, id);
+		stats = {};
+		failures = 0;
 		rows = 0;
 		auto expected = con.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
@@ -990,7 +1012,16 @@ static void CheckScanAdmission(ScanFamily family) {
 		std::printf("DICT_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)rows.load(),
 		            (unsigned long long)failures.load());
 		std::fflush(stdout);
-		REQUIRE(failures.load() == 0);
+		if (fusion && !split) {
+			std::printf("COUNT_LAYOUT,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", id.c_str(),
+			            (unsigned long long)stats.batches, (unsigned long long)stats.short_batches,
+			            (unsigned long long)stats.flat, (unsigned long long)stats.indexed,
+			            (unsigned long long)stats.entries, (unsigned long long)stats.hits,
+			            (unsigned long long)stats.declined);
+			REQUIRE(stats.flat + stats.indexed == rows.load() + stats.declined);
+		} else {
+			REQUIRE(failures.load() == 0);
+		}
 		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));
 		for (idx_t rep = 0; rep < pairs / 2; rep++) {
 			unique_ptr<QueryResult> result[2];

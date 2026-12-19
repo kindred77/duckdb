@@ -234,6 +234,45 @@ TEST_CASE("Self evolution set strategy guards", "[.][selfevol]") {
 	REQUIRE(selectivity.Rank(cal.binding, {2048, 1, 0}, {}, 10).front().variant == SetVariant::LINEAR);
 	REQUIRE_FALSE(selectivity.Rank(cal.binding, {2048, 1, 0}, {}, 2000).front().variant);
 	REQUIRE_THROWS(selectivity.Rank(cal.binding, {2048, 1, 0}, {}, 2049));
+	REQUIRE(cal.code[0]->TryCount(input, &selectivity, 0) == 2);
+	REQUIRE_FALSE(cal.code[0]->TryCount(input, &selectivity, 6));
+	REQUIRE_FALSE(cal.code[0]->TryCount(input, &selectivity, 7));
+	for (idx_t size : {32, 33}) {
+		DataChunk probes;
+		probes.Initialize(*con.context, {LogicalType::SMALLINT});
+		auto &col = probes.data[0];
+		{
+			auto writer = FlatVector::Writer<int16_t>(col, size);
+			writer.WriteNull();
+			for (idx_t j = 1; j < size; j++) {
+				writer.WriteValue(j == 31 ? -1 : 123);
+			}
+		}
+		SelectionVector ids(2048), hits(2048);
+		for (idx_t j = 0; j < 2048; j++) {
+			ids.set_index(j, j % size);
+		}
+		Vector dict(col, ids, 2048);
+		col.Reference(dict);
+		probes.CheckCardinality(2048);
+		auto expected = cal.code[0]->TrySelect(probes, hits, true);
+		REQUIRE(expected == 2048 / size);
+		REQUIRE(cal.code[0]->TryCount(probes) == expected);
+	}
+	for (idx_t n : {1, 64, 747, 2048}) {
+		for (idx_t size : {0, 5, 32, 33, 128, 256}) {
+			SetWork flat, dict;
+			if (size) {
+				dict = {n, 1, size};
+			} else {
+				flat = {n, 1, 0};
+			}
+			for (auto hits : {idx_t(0), n / 3, n}) {
+				REQUIRE(selectivity.PreferLinearCount(cal.binding, n, size, hits) ==
+				        (selectivity.Rank(cal.binding, flat, dict, hits).front().variant == SetVariant::LINEAR));
+			}
+		}
+	}
 	std::fflush(stdout);
 }
 

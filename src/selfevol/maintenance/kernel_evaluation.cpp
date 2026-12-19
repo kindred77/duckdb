@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -232,7 +233,7 @@ shared_ptr<BigIntAggregateKernel> EvaluateSummary(MaintenanceReport &report, con
 }
 
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,
-                                          const shared_ptr<JitPageBudget> &pages) {
+                                          const shared_ptr<JitPageBudget> &pages, unique_ptr<SetCostModel> &model) {
 	if (!HasValidationCorpus(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
@@ -639,6 +640,65 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 				}
 			}
 		}
+	}
+	if (small_set) {
+		model = make_uniq<SetCostModel>(hot.graph);
+		using Samples = SetCostModel::Samples;
+		Samples samples[2][2] {};
+		for (bool dense : {false, true}) {
+			auto measure = [&](idx_t n, idx_t entries, double Samples::*field) {
+				DataChunk input;
+				input.Initialize(context, {LogicalType::SMALLINT});
+				auto &column = input.data[0];
+				auto count = entries ? entries : n;
+				{
+					auto writer = FlatVector::Writer<int16_t>(column, count);
+					for (idx_t j = 0; j < count; j++) {
+						writer.WriteValue(dense ? -1 : -10);
+					}
+				}
+				if (entries) {
+					SelectionVector ids(n);
+					for (idx_t j = 0; j < n; j++) {
+						ids.set_index(j, (j * 37 + 3) % entries);
+					}
+					Vector dictionary(column, ids, n);
+					column.Reference(dictionary);
+				}
+				input.CheckCardinality(n);
+				auto hits = native.SelectExpression(input, reference);
+				if (hits != (dense ? n : 0) || code->TryCount(input) != hits) {
+					return false;
+				}
+				constexpr idx_t repeats = 32;
+				double elapsed[2] {};
+				for (bool fixed : {false, true, true, false}) {
+					auto start = std::chrono::steady_clock::now();
+					for (idx_t j = 0; j < repeats; j++) {
+						auto actual = fixed ? code->TryCount(input).value() : native.SelectExpression(input, reference);
+						if (actual != hits) {
+							return false;
+						}
+					}
+					elapsed[fixed] +=
+					    std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+				}
+				for (idx_t arm = 0; arm < 2; arm++) {
+					samples[arm][dense].*field = elapsed[arm] / (2 * repeats);
+				}
+				report.validation_rows += 2 * repeats * n;
+				return true;
+			};
+			if (!measure(SetCostModel::SHORT_ROWS, 0, &Samples::flat_short) ||
+			    !measure(STANDARD_VECTOR_SIZE, 0, &Samples::flat_full) ||
+			    !measure(SetCostModel::SHORT_ROWS, SetCostModel::SMALL_DICT, &Samples::dict_short) ||
+			    !measure(STANDARD_VECTOR_SIZE, SetCostModel::SMALL_DICT, &Samples::dict_full) ||
+			    !measure(STANDARD_VECTOR_SIZE, SetCostModel::LARGE_DICT, &Samples::dict_wide)) {
+				return nullptr;
+			}
+		}
+		model->Calibrate({}, samples[0][0], samples[0][1]);
+		model->Calibrate(SetVariant::LINEAR, samples[1][0], samples[1][1]);
 	}
 	report.savings_ns = report.forecast.Estimate(min_gain);
 	return code;

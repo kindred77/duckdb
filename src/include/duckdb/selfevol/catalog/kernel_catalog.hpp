@@ -127,7 +127,7 @@ public:
 		return "LLVM";
 	}
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
-	std::optional<idx_t> TryCount(const DataChunk &input) const override;
+	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
 };
 
 //! Experimental single-ready-version catalog, one per database instance.

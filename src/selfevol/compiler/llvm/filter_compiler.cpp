@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
@@ -82,6 +83,7 @@ struct CompiledFilter::Module : llvm_backend::JitOwner {
 	Kernel kernels[2] = {};
 	Kernel dictionary[2] = {};
 	Kernel cardinality[2] = {};
+	Kernel mask_count = nullptr;
 };
 
 CompiledFilter::~CompiledFilter() = default;
@@ -153,6 +155,7 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	if (binding.IsSmallIntSet() && variant == SetVariant::LINEAR) {
 		module->cardinality[0] = reinterpret_cast<Kernel>(module->Lookup("flat_count"));
 		module->cardinality[1] = reinterpret_cast<Kernel>(module->Lookup("dict_count"));
+		module->mask_count = reinterpret_cast<Kernel>(module->Lookup("mask_count"));
 	}
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
@@ -177,7 +180,8 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 	return result;
 }
 
-std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input) const {
+std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_ptr<const SetCostModel> model,
+                                              std::optional<idx_t> selected) const {
 	const auto n = input.size();
 	if (!module->cardinality[0] || !n || n > STANDARD_VECTOR_SIZE || binding.Columns().size() != 1 ||
 	    binding.Columns()[0] >= input.ColumnCount()) {
@@ -187,10 +191,26 @@ std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input) const {
 	if (!small.Bind(input.data[binding.Columns()[0]], n)) {
 		return std::nullopt;
 	}
+	auto size = small.indices ? DictionaryVector::Child(input.data[binding.Columns()[0]]).size() : 0;
+	if (model && !model->PreferLinearCount(binding, n, size, selected)) {
+		return std::nullopt;
+	}
 	const void *columns[] = {small.indices ? static_cast<const void *>(small.dictionary.data()) : small.flat,
 	                         small.indices};
-	auto count = module->cardinality[small.indices != nullptr](columns, binding.Constants().data(),
-	                                                           NumericCast<uint32_t>(n), nullptr);
+	auto &keys = binding.Constants();
+	auto run = module->cardinality[small.indices != nullptr];
+	const void *arguments = keys.data();
+	uint32_t mask = 0;
+	if (size && size <= 32) {
+		for (idx_t j = 0; j < size; j++) {
+			if (std::find(keys.begin(), keys.end(), small.dictionary[j]) != keys.end()) {
+				mask |= uint32_t(1) << j;
+			}
+		}
+		arguments = &mask;
+		run = module->mask_count;
+	}
+	auto count = run(columns, arguments, NumericCast<uint32_t>(n), nullptr);
 	if (count > n) {
 		throw InternalException("Invalid membership cardinality");
 	}

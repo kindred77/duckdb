@@ -21,7 +21,7 @@ public:
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
 	//! When only cardinality survives a constant projection, skip the selection vector.
-	virtual std::optional<idx_t> TryCount(const DataChunk &) const {
+	virtual std::optional<idx_t> TryCount(const DataChunk &, std::optional<idx_t> = {}) const {
 		return std::nullopt;
 	}
 	//! Optional observation of the native boundary comparison after a declined batch.

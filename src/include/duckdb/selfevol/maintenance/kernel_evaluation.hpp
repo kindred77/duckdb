@@ -9,6 +9,6 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
                                                       MaintenanceReport &report,
                                                       const shared_ptr<JitPageBudget> &pages);
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,
-                                          const shared_ptr<JitPageBudget> &pages);
+                                          const shared_ptr<JitPageBudget> &pages, unique_ptr<SetCostModel> &model);
 } // namespace selfevol
 } // namespace duckdb

@@ -127,12 +127,14 @@ struct FilterEmitter : IRModule {
 		return results[program.count - 1];
 	}
 
-	void Emit(const Request &program, bool eager, bool dictionary = false, bool cardinality = false) {
+	void Emit(const Request &program, bool eager, bool dictionary = false, bool cardinality = false,
+	          bool mask_count = false) {
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr};
 		auto fn = LLVMAddFunction(ir,
-		                          cardinality  ? (dictionary ? "dict_count" : "flat_count")
-		                          : dictionary ? (eager ? "dict_eager" : "dict_short")
-		                                       : (eager ? "filter_eager" : "filter_short"),
+		                          mask_count    ? "mask_count"
+		                          : cardinality ? (dictionary ? "dict_count" : "flat_count")
+		                          : dictionary  ? (eager ? "dict_eager" : "dict_short")
+		                                        : (eager ? "filter_eager" : "filter_short"),
 		                          LLVMFunctionType(word, args, 4, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
@@ -215,6 +217,12 @@ struct FilterEmitter : IRModule {
 				LLVMBuildCondBr(b, keep, matched, step);
 				LLVMPositionBuilderAtEnd(b, matched);
 			}
+		} else if (mask_count) {
+			auto ids = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 0), Word(1)), "");
+			auto offset = LLVMBuildLoad2(b, word, Index(word, ids, row), "");
+			auto mask = LLVMBuildLoad2(b, word, LLVMGetParam(fn, 1), "");
+			auto shifted = LLVMBuildLShr(b, mask, LLVMBuildAnd(b, offset, Word(31), ""), "");
+			keep = LLVMBuildTrunc(b, shifted, LLVMInt1TypeInContext(context), "");
 		} else if (program.shape == Shape::SMALL_SET) {
 			auto narrow = LLVMInt16TypeInContext(context);
 			auto base = LLVMBuildLoad2(b, ptr, LLVMGetParam(fn, 0), "");
@@ -282,6 +290,7 @@ struct FilterEmitter : IRModule {
 		if (program.shape == Shape::SMALL_SET && variant == SetVariant::LINEAR) {
 			Emit(program, true, false, true);
 			Emit(program, true, true, true);
+			Emit(program, true, true, true, true);
 		}
 		if (!eager_only) {
 			Emit(program, false);

@@ -23,6 +23,7 @@ public:
 	}
 	ExpressionExecutor native;
 	SelectionVector scratch {STANDARD_VECTOR_SIZE};
+	idx_t last_rows = 0, last_hits = 0;
 };
 
 class ConstantFilter final : public PhysicalOperator {
@@ -41,11 +42,17 @@ public:
 	OperatorResultType Execute(ExecutionContext &, DataChunk &input, DataChunk &chunk, GlobalOperatorState &,
 	                           OperatorState &state) const override {
 		auto &local = state.Cast<ConstantFilterState>();
-		auto result = kernel->TryCount(input);
+		std::optional<idx_t> selected;
+		if (local.last_rows && input.size() <= STANDARD_VECTOR_SIZE) {
+			selected = local.last_hits * input.size() / local.last_rows;
+		}
+		auto result = kernel->TryCount(input, selected);
 		auto count = result ? *result : local.native.SelectExpression(input, local.scratch);
 		if (count > input.size() || count > chunk.GetCapacity()) {
 			throw InternalException("Invalid constant projection cardinality");
 		}
+		local.last_rows = input.size();
+		local.last_hits = count;
 		chunk.data[0].Reference(value, count_t(count));
 		chunk.CheckCardinality(count);
 		return OperatorResultType::NEED_MORE_INPUT;

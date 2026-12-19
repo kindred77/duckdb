@@ -2,6 +2,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
+#include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
@@ -40,6 +41,7 @@ struct KernelVersion {
 	// Destroy executable code before returning the reservation.
 	unique_ptr<KernelSlot> slot;
 	unique_ptr<CompiledFilter> code;
+	unique_ptr<SetCostModel> cardinality_cost;
 	shared_ptr<const ProjectionKernel> projection;
 	shared_ptr<BigIntAggregateKernel> summary;
 	shared_ptr<const KernelCandidate> descriptor;
@@ -236,11 +238,11 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 	return bound->TrySelect(input, output, true);
 }
 
-std::optional<idx_t> KernelLease::TryCount(const DataChunk &input) const {
+std::optional<idx_t> KernelLease::TryCount(const DataChunk &input, std::optional<idx_t> selected) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
-	return bound->TryCount(input);
+	return bound->TryCount(input, owner->cardinality_cost.get(), selected);
 }
 
 shared_ptr<KernelVersion> KernelCatalog::RetireLocked(bool unsafe) {
@@ -452,7 +454,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
 		}
 	} else {
-		candidate->code = EvaluateFilter(context, *hot, report, pages);
+		candidate->code = EvaluateFilter(context, *hot, report, pages, candidate->cardinality_cost);
 	}
 	if (candidate->code) {
 		auto abi = KernelABI::PublishedFilter(candidate->code->Graph());

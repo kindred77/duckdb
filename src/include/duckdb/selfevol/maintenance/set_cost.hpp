@@ -29,6 +29,8 @@ public:
 		double flat_short, flat_full, dict_short, dict_full, dict_wide;
 	};
 	void Calibrate(std::optional<SetVariant> variant, Samples samples, std::optional<Samples> dense = {});
+	bool PreferLinearCount(const FilterBinding &binding, idx_t rows, idx_t entries,
+	                       std::optional<idx_t> selected) const;
 	vector<SetCost> Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary,
 	                     std::optional<idx_t> selected = {}) const;
 
@@ -38,6 +40,7 @@ private:
 		Samples samples;
 		std::optional<Samples> dense;
 	};
+	static double Estimate(const Profile &p, SetWork flat, SetWork dictionary, std::optional<idx_t> selected);
 	Program graph;
 	vector<Profile> profiles;
 };
