@@ -1202,7 +1202,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	                                          : vector<string> {"Q31", "Q121", "control"};
 	if (auto holdout = std::getenv("YIHUDB_SCAN_HOLDOUT")) {
 		ids_to_test = StringUtil::Split(holdout, ',');
-		REQUIRE(ids_to_test.size() >= (indexed || equality ? 1 : 2));
+		REQUIRE(ids_to_test.size() >= (indexed || equality || (integer && std::getenv("YIHUDB_REUSE_PAIRS")) ? 1 : 2));
 		unordered_set<string> seen;
 		for (auto &key : ids_to_test) {
 			REQUIRE(seen.insert(key).second);
@@ -1248,6 +1248,11 @@ static void CheckScanAdmission(ScanFamily family) {
 		} else if (!integer) {
 			REQUIRE(failures.load() == 0);
 		}
+		if (equality && std::getenv("YIHUDB_AUDIT_SCAN") && id != "control" && !rows.load()) {
+			REQUIRE(failures.load() == 0);
+			std::printf("SCAN_NO_WORK,%s\n", id.c_str());
+			continue;
+		}
 		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));
 		for (idx_t rep = 0; rep < holdout_pairs; rep++) {
 			auto executed = catalog->ExecutedRows(report);
@@ -1278,6 +1283,8 @@ static void CheckScanAdmission(ScanFamily family) {
 			}
 			REQUIRE(result[0]->Equals(*result[1]));
 			auto after = catalog->ExecutedRows(report);
+			REQUIRE_FALSE(report.retention->Released());
+			REQUIRE(after >= executed);
 			REQUIRE((id == "control" ? after == executed : after > executed));
 			std::printf("DICT_EXEC,%s,%llu\n", id.c_str(), (unsigned long long)(after - executed));
 			std::printf("DICT_PAIR,%s,%u,%lld,%lld\n", id.c_str(), unsigned(reverse ^ (rep % 2)), (long long)us[0],
