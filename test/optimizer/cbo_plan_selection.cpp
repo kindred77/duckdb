@@ -3761,6 +3761,64 @@ TEST_CASE("CBO checks all cross product columns before caching projected CTE bat
 	}
 }
 
+TEST_CASE("CBO prices cached tails only on cross product pipelines that drain their source",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
+	const string limit = GENERATE("none", "left", "right");
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	const string left = limit == "left" ? "(SELECT i FROM range(4096) t(i) LIMIT 2108) l" : "range(2108) l(i)";
+	const string right = limit == "right" ? "(SELECT j FROM range(100) t(j) LIMIT 63) r" : "range(63) r(j)";
+	const auto sql =
+	    "WITH q AS MATERIALIZED (SELECT i FROM " + left + ", " + right + ") SELECT i FROM q LIMIT 1 OFFSET ";
+	const idx_t full = 63 * 2048;
+	const idx_t boundary = full + (limit == "left" ? 63 : 2016);
+	for (auto offset : {boundary - 1, boundary}) {
+		CAPTURE(limit, offset);
+		auto plan =
+		    PrepareFixedCTEPlan(con, sql + to_string(offset), 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(2048 + (offset - full) / 63));
+		REQUIRE(cte.exchange);
+		const idx_t chunks = offset < boundary ? 64 : limit == "left" ? 96 : 65;
+		const idx_t rows = offset < boundary ? boundary : full + (limit == "left" ? 33 : 60) * 63;
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	}
+}
+
+TEST_CASE("CBO keeps the early stop policy local to each streamed UNION ALL branch",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
+	const bool first = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	const string limited = "(SELECT i FROM range(100) t(i) LIMIT 63)";
+	const string plain = "SELECT i FROM range(63) t(i)";
+	const auto branches = first ? limited + " UNION ALL " + plain : plain + " UNION ALL " + limited;
+	for (idx_t branch : {0, 1}) {
+		const auto offset = branch * 63 * 61;
+		CAPTURE(first, branch);
+		const auto sql = "WITH q AS MATERIALIZED (SELECT i FROM (" + branches +
+		                 ") l, range(61) r(j)) SELECT i FROM q LIMIT 1 OFFSET " + to_string(offset);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE(cte.exchange);
+		const bool early = first == (branch == 0);
+		const idx_t chunks = branch * (first ? 61 : 2) + (early ? 32 : 2);
+		const auto rows = offset + 63 * (early ? 32 : 61);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform union inputs",
           "[cbo][cbo_plan_selection][cbo_cte_batch_sources]") {
 	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);

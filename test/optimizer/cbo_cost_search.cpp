@@ -1130,6 +1130,23 @@ TEST_CASE("CBO counts fills across unequal batch widths until the next pipeline"
 	}
 }
 
+TEST_CASE("CBO distinguishes early stopping batches even when their widths match", "[cbo][cbo_cte_mixed_cache]") {
+	auto make_input = [](bool limited) {
+		auto layout = make_shared_ptr<CostPipelineLayout>();
+		layout->Append(63, 63, 0, false, limited);
+		layout->Append(7, 7, 0, true);
+		layout->Append(8, 8);
+		auto relation = CostRows(78, 8);
+		relation.pipelines = std::move(layout);
+		return relation;
+	};
+	const auto input = make_input(true);
+	CHECK(input.SameBatching(make_input(true)));
+	CHECK_FALSE(input.SameBatching(make_input(false)));
+	CHECK(input.pipelines->Runs()[1].may_stop_early);
+	CHECK_FALSE(input.pipelines->Runs()[2].may_stop_early);
+}
+
 static void SetCostPipelines(CostRelation &relation, double first) {
 	auto layout = make_shared_ptr<CostPipelineLayout>();
 	layout->Append(first, relation.batch_rows);

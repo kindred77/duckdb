@@ -4101,6 +4101,21 @@ TEST_CASE("CBO resumes uncached CTE producer layouts and guards the operator cac
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes mixed cached and early stopping cross product pipelines",
+          "[cbo][cbo_native_physical][cbo_cte_mixed_cache]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	con.BeginTransaction();
+	CheckSelectedCostResume(con,
+	                        "WITH q AS MATERIALIZED (SELECT i FROM ((SELECT i FROM range(100) t(i) LIMIT 63) "
+	                        "UNION ALL SELECT i FROM range(2108) t(i)) l, range(63) r(j)) "
+	                        "SELECT i FROM q LIMIT 1 OFFSET 3969",
+	                        prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes the cross product cache check through a late nested column",
           "[cbo][cbo_native_physical][cbo_cte_cache_types]") {
 	const bool prune = GENERATE(false, true);

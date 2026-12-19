@@ -4618,23 +4618,21 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	static void AppendCrossProductBatches(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
-	                                      double right, double limit, bool continuation, bool cache) {
+	                                      double right, double limit, bool continuation, bool cache,
+	                                      bool may_stop_early) {
+		cache = cache && !may_stop_early;
 		const auto first = offset ? MinValue(rows, double(batch) - offset) : 0;
 		const auto tail = std::fmod(rows - first, double(batch));
 		const auto complete = rows - first - tail;
-		auto cached = [&](double width) {
-			return cache && width > 0 && MaxValue(width, right) <= CachingPhysicalOperator::CACHE_THRESHOLD;
-		};
-		if (right >= double(batch) || cached(first) || cached(tail) || cached(double(batch)) ||
-		    std::floor(rows) != rows || std::floor(right) != right) {
+		if (right >= double(batch) || std::floor(rows) != rows || std::floor(right) != right) {
 			layout.Append(MinValue(rows * right, limit - layout.Rows()),
-			              CrossProductBatch(rows, batch, offset, right, cache), 0, continuation);
+			              CrossProductBatch(rows, batch, offset, right, cache), 0, continuation, may_stop_early);
 			return;
 		}
 		auto append = [&](double count, double width) {
 			if (count > 0 && layout.Rows() < limit) {
-				layout.Append(MinValue(count * right, limit - layout.Rows()), idx_t(MaxValue(width, right)), 0,
-				              continuation);
+				layout.Append(MinValue(count * right, limit - layout.Rows()),
+				              CrossProductBatch(width, batch, 0, right, cache), 0, continuation, may_stop_early);
 				continuation = true;
 			}
 		};
@@ -4680,16 +4678,18 @@ struct NativePhysicalCandidateProvider::State {
 				auto batch = input.batch_rows;
 				double first_offset = 0;
 				bool continuation = false;
+				bool may_stop_early = cost.operation == CostOperation::LIMIT;
 				if (pipelines) {
 					const auto &entries = pipelines->Runs();
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
 					first_offset = entries[j].first_offset;
 					continuation = entries[j].first_run != j;
+					may_stop_early |= entries[j].may_stop_early;
 				}
 				if (cross) {
 					AppendCrossProductBatches(layout, rows, batch, first_offset, cross->rows, cost.output.local_rows,
-					                          continuation, cross->cache);
+					                          continuation, cross->cache, may_stop_early);
 					continue;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
@@ -4698,7 +4698,7 @@ struct NativePhysicalCandidateProvider::State {
 					first_offset = std::fmod(first_offset + skipped, double(batch));
 				}
 				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset,
-				              continuation);
+				              continuation, may_stop_early);
 			}
 			cursor.run = 0;
 		}
@@ -4900,21 +4900,18 @@ struct NativePhysicalCandidateProvider::State {
 						}
 					}
 					result.cost.output.batch_rows = input.batch_rows;
-					if (rows == input.local_rows) {
-						result.cost.output.uncached_pipelines = input.uncached_pipelines;
-					}
-					if (input.pipelines && rows == input.local_rows) {
-						result.cost.output.pipelines = input.pipelines;
-					} else if (native_threads == 1 && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+					if (native_threads == 1 && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
 						const auto &offset =
 						    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalLimit>().offset_val;
 						if (offset.Type() == LimitNodeType::CONSTANT_VALUE || offset.Type() == LimitNodeType::UNSET) {
 							const auto skip =
 							    offset.Type() == LimitNodeType::UNSET ? 0 : double(offset.GetConstantValue());
-							if (input.pipelines || std::fmod(skip, double(input.batch_rows)) != 0) {
-								PreparePipelines(result.cost, skip, work, cursor.pipelines);
-							}
+							// Even an aligned limit changes caching for later operators in this pipeline.
+							PreparePipelines(result.cost, skip, work, cursor.pipelines);
 						}
+					} else if (rows == input.local_rows) {
+						result.cost.output.uncached_pipelines = input.uncached_pipelines;
+						result.cost.output.pipelines = input.pipelines;
 					}
 				}
 				if (implementation == NativePhysicalImplementation::PROJECTION) {

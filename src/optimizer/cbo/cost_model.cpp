@@ -219,7 +219,8 @@ void RejectCost(CostEstimate &result, CostRejection reason) {
 }
 } // namespace
 
-void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offset, bool continues_pipeline) {
+void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offset, bool continues_pipeline,
+                                bool may_stop_early) {
 	ValidateCostNumber(rows);
 	ValidateCostNumber(first_offset);
 	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE || first_offset >= double(batch_rows)) {
@@ -228,7 +229,8 @@ void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offs
 	if (rows > 0) {
 		const auto chunks = std::ceil(AddCost(rows, first_offset) / double(batch_rows));
 		const auto first_run = continues_pipeline && !runs.empty() ? runs.back().first_run : runs.size();
-		runs.push_back({first_run, AddCost(Rows(), rows), batch_rows, first_offset, AddCost(Chunks(), chunks)});
+		runs.push_back({first_run, AddCost(Rows(), rows), batch_rows, first_offset, AddCost(Chunks(), chunks),
+		                first_run == runs.size() ? may_stop_early : runs[first_run].may_stop_early});
 	}
 }
 
