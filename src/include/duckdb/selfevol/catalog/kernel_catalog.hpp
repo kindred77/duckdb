@@ -8,6 +8,7 @@
 #include <chrono>
 
 namespace duckdb {
+class QueryResult;
 namespace selfevol {
 
 class BigIntAggregateKernel;
@@ -31,6 +32,10 @@ struct MaintenanceLimits {
 	uint64_t observation_ns = 0;
 	std::optional<uint64_t> lifetime_ns;
 	std::optional<uint64_t> max_byte_seconds;
+	std::optional<uint64_t> max_worker_cpu_ns;
+	std::optional<uint64_t> max_wall_ns;
+	std::optional<idx_t> max_worker_rss;
+	std::optional<idx_t> max_resident_bytes;
 };
 
 enum class ReviewStatus : uint8_t { STALE, INVALID, KEPT, WATCH, RETIRED, QUARANTINED };
@@ -104,6 +109,7 @@ struct MaintenanceReport {
 	idx_t version = 0;
 	uint64_t elapsed_ns = 0;
 	idx_t worker_peak_rss = 0;
+	uint64_t worker_cpu_ns = 0;
 	idx_t reserved_jit_bytes = 0;
 	uint64_t compilation_ns = 0;
 	uint64_t evaluation_ns = 0;
@@ -153,6 +159,8 @@ public:
 	                                 std::optional<idx_t> reuse_limit = std::nullopt, MaintenanceLimits limits = {});
 	ReviewStatus Review(const MaintenanceReport &publication, const KernelReview &window);
 	void Retire(bool unsafe);
+	void RetireIfCurrent(const MaintenanceReport &publication);
+	idx_t ExecutedRows(const MaintenanceReport &publication);
 	idx_t ReservedJitBytes() const {
 		return pages ? pages->reserved.load() : 0;
 	}
@@ -176,6 +184,52 @@ private:
 #endif
 	weak_ptr<KernelVersion> retired;
 	bool quarantined = false;
+};
+//! Query-boundary controller for dedicated, deterministic read-only replays.
+//! A caller supplies a fresh materialized result per arm, never a live production statement.
+class AutomaticMaintenance {
+public:
+	enum class Family : uint8_t { FILTER, PROJECTION, RANK };
+	enum class Phase : uint8_t { TRAIN, VERIFY, COOLDOWN, STOPPED };
+	using Replay = std::function<unique_ptr<QueryResult>()>;
+	AutomaticMaintenance(ClientContext &context, Family family, idx_t train_pairs, MaintenanceLimits limits);
+	~AutomaticMaintenance();
+	AutomaticMaintenance(const AutomaticMaintenance &) = delete;
+	AutomaticMaintenance &operator=(const AutomaticMaintenance &) = delete;
+	void Submit(const Replay &execute, uint64_t noise_ns = 0);
+	Phase State() const {
+		return phase;
+	}
+	const MaintenanceReport &Publication() const {
+		return report;
+	}
+	ReviewStatus LastReview() const {
+		return review;
+	}
+	idx_t Hits() const {
+		return hits;
+	}
+	const KernelReview &LastWindow() const {
+		return last;
+	}
+
+private:
+	void Install();
+	void Uninstall();
+	void Cool();
+	ClientContext &context;
+	shared_ptr<KernelCatalog> catalog;
+	Family family;
+	idx_t train_pairs;
+	MaintenanceLimits limits;
+	Phase phase = Phase::TRAIN;
+	MaintenanceReport report;
+	ReviewStatus review = ReviewStatus::STALE;
+	KernelReview window {}, last {};
+	shared_ptr<BigIntAggregateKernel> rank;
+	FilterWork work;
+	mutex work_lock;
+	idx_t hits = 0, window_hits = 0, cooldown = 0;
 };
 } // namespace selfevol
 } // namespace duckdb

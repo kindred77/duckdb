@@ -9,6 +9,7 @@ class DataChunk;
 struct SelectionVector;
 class Expression;
 class PhysicalOperator;
+class PhysicalFilter;
 class PhysicalPlanGenerator;
 class LogicalProjection;
 namespace selfevol {
@@ -23,6 +24,9 @@ public:
 		return std::nullopt;
 	}
 	//! A refusal must leave the output untouched.
+	virtual bool MapStrings(const Vector &, const Vector &, Vector &) const {
+		return false;
+	}
 	virtual bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                             const vector<reference<Vector>> &outputs) const {
 		return constants.empty() && outputs.size() == 1 && TryProject(input, slots, outputs[0].get());
@@ -42,7 +46,8 @@ enum class ProjectionKind : uint8_t {
 	WIDE_PRODUCT,
 	DOUBLE_BANDS,
 	DATE_BANDS,
-	TEXT_EQUAL
+	TEXT_EQUAL,
+	PAIRED_BANDS
 };
 
 struct ProjectionBinding {
@@ -61,7 +66,7 @@ struct ProjectionBinding {
 	bool TryExecute(const DataChunk &input, DataChunk &result) const;
 };
 
-enum class FusionMode : uint8_t { OFF, SPLIT, FUSED };
+enum class FusionMode : uint8_t { OFF, SPLIT, FUSED, SCAN_COUNT };
 
 class ProjectionExperiment {
 public:
@@ -69,6 +74,8 @@ public:
 	static optional_ptr<PhysicalOperator> TryFuse(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                              LogicalProjection &op, PhysicalOperator &child);
 	static FusionMode Fusion(ClientContext &context);
+	static optional_ptr<PhysicalFilter> ScanCount(ClientContext &context, PhysicalOperator &plan,
+	                                              const vector<unique_ptr<Expression>> &aggregates);
 	static optional_ptr<PhysicalOperator> TryFuseReduction(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                                       PhysicalOperator &plan,
 	                                                       const vector<unique_ptr<Expression>> &aggregates);
@@ -79,6 +86,8 @@ public:
 	DUCKDB_API static Program PackedBands(LogicalTypeId input_type = LogicalTypeId::BIGINT, idx_t count = 4);
 	DUCKDB_API static Program WideProduct();
 	DUCKDB_API static Program TextEqual();
+	DUCKDB_API static Program PairedBands();
+	DUCKDB_API static vector<unique_ptr<Expression>> ReferenceBands();
 	DUCKDB_API static ProjectionKind Classify(const Program &graph);
 	DUCKDB_API static Program Widen();
 	DUCKDB_API static Program DateDifference();

@@ -266,6 +266,8 @@ public:
 		shared_ptr<ChainFilter> chain_filter;
 
 	public:
+		bool CanProbeHeads() const;
+		bool ProbeHeads(DataChunk &keys, const Vector &hashes);
 		void AdvancePointers();
 		void AdvancePointers(const SelectionVector &sel, idx_t sel_count);
 		void GatherResult(Vector &result, const SelectionVector &sel_vector, const idx_t count, const idx_t col_idx);

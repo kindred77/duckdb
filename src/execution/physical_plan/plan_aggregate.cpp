@@ -1,4 +1,5 @@
 #include "duckdb/main/settings.hpp"
+#include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/function/partition_stats.hpp"
 
@@ -297,10 +298,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 		// no groups: use the dedicated ungrouped aggregate path
 		auto &group_by = Make<PhysicalUngroupedAggregate>(op.types, std::move(op.expressions), op.estimated_cardinality,
 		                                                  op.distinct_validity);
-		group_by.children.push_back(plan);
+		auto &ungrouped = group_by.Cast<PhysicalUngroupedAggregate>();
+		ungrouped.scan_count = selfevol::ProjectionExperiment::ScanCount(context, plan, ungrouped.aggregates);
+		if (ungrouped.scan_count) {
+			group_by.children.push_back(ungrouped.scan_count->children[0]);
+		} else {
+			group_by.children.push_back(plan);
+		}
 		return group_by;
 	}
-
 	// groups! create a GROUP BY aggregator
 	// use a partitioned or perfect hash aggregate if possible
 	vector<column_t> partition_columns;

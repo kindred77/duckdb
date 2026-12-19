@@ -719,6 +719,18 @@ optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups
 idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter) {
 	adaptivity.AddInput(groups.size());
 
+	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
+	    filter[1] == 1 && reduction->PrepareKeys(allocator, groups, payload)) {
+		auto &keys = reduction->compact;
+		HashGroups(keys, state, state.hashes);
+		auto created = FindOrCreateGroups(keys, state.hashes, state.addresses, state.new_groups);
+		auto addresses = state.addresses.Values<uintptr_t>();
+		auto offset = layout_ptr->GetAggrOffset();
+		reduction->Flush(state.row_state, layout_ptr->GetAggregates(), payload,
+		                 [&](idx_t id) { return reinterpret_cast<data_ptr_t>(addresses[id].GetValue() + offset); });
+		reduction->code->filtered_rows += groups.size();
+		return created;
+	}
 	// check if we can use an optimized path that utilizes compressed vectors
 	auto result = TryAddCompressedGroups(groups, payload, filter);
 	if (result.IsValid()) {

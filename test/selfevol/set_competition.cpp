@@ -163,6 +163,80 @@ struct Calibration {
 };
 } // namespace
 
+TEST_CASE("Self evolution local count competition", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto expr = PredicateFor({-1, 0});
+	ExpressionExecutor native(ctx, *expr);
+	auto binding = FilterBinding::Lower(*expr);
+	REQUIRE(binding);
+	struct CountKernel final : FilterKernel {
+		explicit CountKernel(FilterBinding binding) : code(std::move(binding), true) {
+		}
+		CompiledFilter code;
+		idx_t Id() const override {
+			return 1;
+		}
+		const char *Implementation() const override {
+			return "count";
+		}
+		std::optional<idx_t> TrySelect(const DataChunk &in, SelectionVector &out) const override {
+			return code.TrySelect(in, out, true);
+		}
+		std::optional<idx_t> TryCount(const DataChunk &in, std::optional<idx_t> hint) const override {
+			return code.TryCount(in, nullptr, hint);
+		}
+	};
+	CountKernel kernel(*binding);
+	CountDispatch dispatch(*expr);
+	SelectionVector scratch(STANDARD_VECTOR_SIZE);
+	for (idx_t n : {63, 2048}) {
+		for (idx_t entries : {0, 1, 9, 72}) {
+			for (bool nullable : {false, true}) {
+				for (bool dense : {false, true}) {
+					DataChunk input;
+					input.Initialize(ctx, {LogicalType::SMALLINT});
+					auto &v = input.data[0];
+					if (entries == 1) {
+						v.Reference(nullable ? Value(LogicalType::SMALLINT) : Value::SMALLINT(dense ? 0 : 9),
+						            count_t(n));
+					} else {
+						auto size = entries ? entries : n;
+						{
+							auto writer = FlatVector::Writer<int16_t>(v, size);
+							for (idx_t j = 0; j < size; j++) {
+								if (nullable && j % 7 == 0) {
+									writer.WriteNull();
+								} else {
+									writer.WriteValue((j % 8 == 0) == dense ? 4 : -1);
+								}
+							}
+						}
+						if (entries) {
+							SelectionVector ids(n);
+							for (idx_t j = 0; j < n; j++) {
+								ids.set_index(j, j % entries);
+							}
+							v.Slice(ids, n);
+						}
+					}
+					input.CheckCardinality(n);
+					auto expected = native.SelectExpression(input, scratch);
+					for (idx_t j = 0; j < 12; j++) {
+						REQUIRE(dispatch.Execute(input, native, scratch, kernel) == expected);
+					}
+				}
+			}
+		}
+	}
+	REQUIRE(dispatch.samples <= 64);
+	REQUIRE(dispatch.calls[0] + dispatch.calls[1] + dispatch.calls[2] + dispatch.samples == 384);
+	std::printf("COUNT_COMPETITION,%llu,%llu,%llu,%llu\n", (unsigned long long)dispatch.samples,
+	            (unsigned long long)dispatch.calls[0], (unsigned long long)dispatch.calls[1],
+	            (unsigned long long)dispatch.calls[2]);
+}
 TEST_CASE("Self evolution set cost calibration", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

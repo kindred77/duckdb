@@ -5,6 +5,7 @@
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
+#include "duckdb/main/query_result.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -19,13 +20,26 @@ static double CalibrateGroups(BigIntAggregateKernel &code, MaintenanceReport &re
 		auto writer = FlatVector::Writer<int64_t>(payload, STANDARD_VECTOR_SIZE);
 		for (idx_t j = 0; j < gids.size(); j++) {
 			gids[j] = (j * 17) % groups;
-			writer.WriteValue(int64_t(j % 103) - 51);
+			if (code.operation == BigIntReduction::COUNT && j % 5 == 1) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(int64_t(j % 103) - 51);
+			}
 		}
 	}
 	ClusteredAggrState state;
 	state.Initialize();
 	GroupScratch scratch;
 	scratch.slots.resize(groups);
+	sel_t reps[STANDARD_VECTOR_SIZE], ids[STANDARD_VECTOR_SIZE];
+	if (code.ProbeGroups({gids.data(), gids.size()}, {reps, gids.size()}, {ids, gids.size()}) != groups) {
+		throw InternalException("Invalid group probe cardinality");
+	}
+	for (idx_t j = 0; j < gids.size(); j++) {
+		if (ids[j] >= groups || reps[ids[j]] > j || gids[j] != gids[reps[ids[j]]]) {
+			throw InternalException("Invalid group probe");
+		}
+	}
 	for (idx_t rep = 0; rep < 16; rep++) {
 		std::array<uint64_t, groups> expected {};
 		auto begin = Clock::now();
@@ -36,10 +50,17 @@ static double CalibrateGroups(BigIntAggregateKernel &code, MaintenanceReport &re
 		auto values = payload.Values<int64_t>();
 		for (auto &run : clustered.runs()) {
 			int64_t sum = 0;
+			idx_t present = 0;
 			for (idx_t j = 0; j < run.count; j++) {
-				sum += values[run.sel ? run.sel[j] : j].GetValue();
+				auto entry = values[run.sel ? run.sel[j] : j];
+				if (entry.IsValid()) {
+					present++;
+					if (code.operation == BigIntReduction::SUM) {
+						sum += entry.GetValue();
+					}
+				}
 			}
-			expected[run.gid] += (uint64_t(sum) << 24) + (run.count << 12) + run.count;
+			expected[run.gid] += (uint64_t(sum) << 24) + (present << 12) + run.count;
 		}
 		auto middle = Clock::now();
 		if (!code.Group(payload, nullptr, gids.data(), scratch)) {
@@ -96,6 +117,14 @@ struct KernelVersion {
 	shared_ptr<const KernelCandidate> descriptor;
 	std::atomic<bool> unsafe {false};
 	std::optional<uint64_t> lifetime_ns;
+	std::atomic<idx_t> executed_rows {0};
+	template <class T>
+	T Record(T result, idx_t rows) {
+		if (result) {
+			executed_rows.fetch_add(rows, std::memory_order_relaxed);
+		}
+		return result;
+	}
 	idx_t last_review = 0;
 	bool watching = false;
 };
@@ -107,6 +136,12 @@ public:
 	}
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
+	}
+	idx_t ProbeGroups(array_ptr<const uint64_t> keys, array_ptr<sel_t> reps, array_ptr<sel_t> ids) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined group probe");
+		}
+		return owner->summary->ProbeGroups(keys, reps, ids);
 	}
 	bool Group(const Vector &input, const sel_t *dict, const uint64_t *ht, GroupScratch &scratch) const override {
 		if (owner->unsafe.load()) {
@@ -126,6 +161,13 @@ public:
 			throw InvalidInputException("Quarantined ranked keys");
 		}
 		return owner->summary->Pack(left, right, mask, out);
+	}
+	idx_t RankEncoded(array_ptr<const string_t> input, array_ptr<const string_t> prior,
+	                  array_ptr<sel_t> order) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->RankEncoded(input, prior, order);
 	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
 		if (owner->unsafe.load()) {
@@ -169,21 +211,27 @@ public:
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined projection version");
 		}
-		return owner->projection->TryProject(input, slots, result);
+		return owner->Record(owner->projection->TryProject(input, slots, result), input.size());
 	}
 	std::optional<idx_t> TryResidual(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                                 SelectionVector &out) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined projection version");
 		}
-		return owner->projection->TryResidual(input, slots, constants, out);
+		return owner->Record(owner->projection->TryResidual(input, slots, constants, out), input.size());
+	}
+	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined projection version");
+		}
+		return owner->projection->MapStrings(mask, values, out);
 	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined projection version");
 		}
-		return owner->projection->TryProjectBatch(input, slots, constants, outputs);
+		return owner->Record(owner->projection->TryProjectBatch(input, slots, constants, outputs), input.size());
 	}
 
 private:
@@ -322,14 +370,14 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 	     !FlatVector::Validity(input.data[0]).CannotHaveNull())) {
 		return std::nullopt;
 	}
-	return bound->TrySelect(input, output, true);
+	return owner->Record(bound->TrySelect(input, output, true), input.size());
 }
 
 std::optional<idx_t> KernelLease::TryCount(const DataChunk &input, std::optional<idx_t> selected) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
-	return bound->TryCount(input, owner->cardinality_cost.get(), selected);
+	return owner->Record(bound->TryCount(input, owner->cardinality_cost.get(), selected), input.size());
 }
 
 shared_ptr<KernelVersion> KernelCatalog::RetireLocked(bool unsafe) {
@@ -358,6 +406,13 @@ void KernelCatalog::Retire(bool unsafe) {
 	old = RetireLocked(unsafe);
 }
 
+idx_t KernelCatalog::ExecutedRows(const MaintenanceReport &publication) {
+	lock_guard<mutex> lock(guard);
+	if (!ready || !publication.retention || ready->slot->retention != publication.retention) {
+		return 0;
+	}
+	return ready->executed_rows.load(std::memory_order_relaxed);
+}
 ReviewStatus KernelCatalog::Review(const MaintenanceReport &publication, const KernelReview &window) {
 	shared_ptr<KernelVersion> old, current;
 	lock_guard<mutex> lock(guard);
@@ -405,7 +460,11 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	MaintenanceReport report;
 	report.limits = limits;
-	if ((limits.lifetime_ns && !*limits.lifetime_ns) ||
+	if ((limits.max_wall_ns && !*limits.max_wall_ns) ||
+	    (limits.max_worker_cpu_ns && (!pages || !*limits.max_worker_cpu_ns)) ||
+	    (limits.max_worker_rss && (!pages || !*limits.max_worker_rss)) ||
+	    (limits.max_resident_bytes && (!pages || !*limits.max_resident_bytes)) ||
+	    (limits.lifetime_ns && !*limits.lifetime_ns) ||
 	    (limits.max_byte_seconds && (!pages || !limits.lifetime_ns || !*limits.max_byte_seconds))) {
 		report.status = MaintenanceStatus::RESOURCE_LIMIT;
 		return report;
@@ -497,11 +556,13 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	if (pages) {
 		pages->last_worker_rss = 0;
+		pages->worker_cpu_ns = 0;
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
-	if (hot->graph.IsGroupedSum()) {
+	if (hot->graph.IsGroupedReduction()) {
 		auto started = std::chrono::steady_clock::now();
-		candidate->summary = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+		bool counting = hot->graph.IsGroupedCount();
+		candidate->summary = CompileBigIntAggregate(counting ? BigIntReduction::COUNT : BigIntReduction::SUM, pages);
 		auto calibration = std::chrono::steady_clock::now();
 		report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
 		auto gain = CalibrateGroups(*candidate->summary, report);
@@ -510,7 +571,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		        .count();
 		report.savings_ns = report.forecast.Estimate(gain);
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-		KernelABI abi {29U, KernelLayout::BIGINT_GROUPED_SUM};
+		KernelABI abi {counting ? 33U : 29U,
+		               counting ? KernelLayout::BIGINT_GROUPED_COUNT : KernelLayout::BIGINT_GROUPED_SUM};
 		candidate->descriptor =
 		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
 	} else if (hot->graph.IsRankedKeys()) {
@@ -543,6 +605,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (candidate->projection) {
 			KernelABI abi;
 			switch (ProjectionExperiment::Classify(hot->graph)) {
+			case ProjectionKind::PAIRED_BANDS:
+				abi = {32U, KernelLayout::MIXED_PACKED_LABELS};
+				break;
 			case ProjectionKind::TEXT_EQUAL:
 				abi = {30U, KernelLayout::VARCHAR_EQUAL};
 				break;
@@ -602,6 +667,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	if (pages) {
 		report.worker_peak_rss = pages->last_worker_rss.load();
+		report.worker_cpu_ns = pages->worker_cpu_ns.load();
 	}
 	report.elapsed_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
@@ -610,8 +676,12 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (epoch != generation) {
 			report.status = MaintenanceStatus::CANCELLED;
 		} else if (candidate->descriptor) {
-			if (limits.max_byte_seconds &&
-			    (!report.projected_byte_seconds || *report.projected_byte_seconds > *limits.max_byte_seconds)) {
+			if ((limits.max_worker_cpu_ns && report.worker_cpu_ns > *limits.max_worker_cpu_ns) ||
+			    (limits.max_wall_ns && report.elapsed_ns > *limits.max_wall_ns) ||
+			    (limits.max_worker_rss && report.worker_peak_rss > *limits.max_worker_rss) ||
+			    (limits.max_resident_bytes && report.reserved_jit_bytes > *limits.max_resident_bytes) ||
+			    (limits.max_byte_seconds &&
+			     (!report.projected_byte_seconds || *report.projected_byte_seconds > *limits.max_byte_seconds))) {
 				report.status = MaintenanceStatus::RESOURCE_LIMIT;
 			} else if (!(report.savings_ns > double(report.elapsed_ns) + double(limits.observation_ns))) {
 				report.status = MaintenanceStatus::UNPROFITABLE;
@@ -625,6 +695,174 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 	}
 	return report;
+}
+AutomaticMaintenance::AutomaticMaintenance(ClientContext &ctx, Family kind, idx_t count, MaintenanceLimits budget)
+    : context(ctx), catalog(KernelCatalog::Get(ctx)), family(kind), train_pairs(count), limits(budget) {
+	if (count < 2 || count > 64 || catalog->LiveSlots()) {
+		throw InvalidInputException("Automatic maintenance needs a fresh catalog and 2 to 64 training pairs");
+	}
+}
+void KernelCatalog::RetireIfCurrent(const MaintenanceReport &publication) {
+	shared_ptr<KernelVersion> old;
+	lock_guard<mutex> lock(guard);
+	if (ready && publication.retention && publication.retention == ready->slot->retention) {
+		old = RetireLocked(false);
+	}
+}
+AutomaticMaintenance::~AutomaticMaintenance() {
+	if (phase == Phase::VERIFY) {
+		catalog->RetireIfCurrent(report);
+	}
+}
+void AutomaticMaintenance::Install() {
+	if (phase == Phase::TRAIN) {
+		if (family == Family::FILTER) {
+			FilterObservation::Enable(context);
+		} else if (family == Family::PROJECTION) {
+			ProjectionObservation::Enable(context, 1024);
+		} else {
+			work = {};
+			AggregateExperiment::ObserveRank(context, [this](idx_t rows, uint64_t nanos) {
+				lock_guard<mutex> guard(work_lock);
+				work.Add(rows, rows, true, nanos);
+			});
+		}
+	} else if (family == Family::FILTER) {
+		KernelCatalog::EnableExperiment(context);
+	} else if (family == Family::PROJECTION) {
+		auto code = catalog->AcquireProjection(report.selected->graph);
+		if (!code) {
+			throw InvalidInputException("Projection version expired");
+		}
+		ProjectionExperiment::Enable(context, std::move(code));
+	} else {
+		rank = catalog->AcquireSummary(report.version);
+		if (!rank) {
+			throw InvalidInputException("Rank version expired");
+		}
+		AggregateExperiment::Enable(context, rank);
+	}
+}
+void AutomaticMaintenance::Uninstall() {
+	if (family == Family::RANK) {
+		AggregateExperiment::Disable(context);
+	} else if (phase == Phase::TRAIN) {
+		if (family == Family::FILTER) {
+			FilterObservation::Disable(context);
+		} else {
+			ProjectionObservation::Disable(context);
+		}
+	} else if (family == Family::FILTER) {
+		FilterExperiment::Disable(context);
+	} else {
+		ProjectionExperiment::Disable(context);
+	}
+}
+void AutomaticMaintenance::Cool() {
+	phase = Phase::COOLDOWN;
+	cooldown = train_pairs;
+	window = {};
+	window_hits = 0;
+	rank.reset();
+}
+void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
+	using Clock = std::chrono::steady_clock;
+	if (phase == Phase::STOPPED) {
+		throw InvalidInputException("Stopped maintenance cycle");
+	}
+	if (phase == Phase::COOLDOWN) {
+		auto native = execute();
+		if (!native || native->HasError()) {
+			throw InvalidInputException("Failed native cooldown query");
+		}
+		if (!--cooldown) {
+			phase = Phase::TRAIN;
+		}
+		return;
+	}
+	if (phase == Phase::VERIFY && (!report.retention || report.retention->Released())) {
+		Cool();
+		Submit(execute);
+		return;
+	}
+	unique_ptr<QueryResult> results[2];
+	uint64_t elapsed[2];
+	auto before = catalog->ExecutedRows(report);
+	for (idx_t j = 0; j < 2; j++) {
+		auto arm = j ^ (window.pairs % 2);
+		auto begin = Clock::now();
+		if (arm) {
+			Install();
+		}
+		try {
+			results[arm] = execute();
+		} catch (...) {
+			if (arm) {
+				Uninstall();
+			}
+			throw;
+		}
+		if (arm) {
+			Uninstall();
+		}
+		elapsed[arm] = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+	}
+	if (!results[0] || !results[1] || results[0]->HasError() || results[1]->HasError() ||
+	    !results[0]->Equals(*results[1])) {
+		if (phase == Phase::VERIFY) {
+			review = catalog->Review(report, {window.sequence + 1, 0, 0, 0, 0, false});
+		}
+		rank.reset();
+		phase = Phase::STOPPED;
+		throw InvalidInputException("Maintenance differential failed");
+	}
+	window.pairs++;
+	window.native_ns += elapsed[0];
+	window.specialized_ns += elapsed[1];
+	window.noise_ns = MaxValue<uint64_t>(window.noise_ns, noise_ns);
+	if (phase == Phase::TRAIN) {
+		if (family == Family::RANK && work.rows) {
+			catalog->Commit(ProgramBuilder::RankedKeys(), 0, work);
+		}
+		if (window.pairs < train_pairs) {
+			return;
+		}
+		auto source = family == Family::FILTER       ? MaintenanceSource::OBSERVED
+		              : family == Family::PROJECTION ? MaintenanceSource::PROJECTION
+		                                             : MaintenanceSource::REPLAY;
+		auto budget = limits;
+		if (window.specialized_ns > window.native_ns) {
+			auto cost = window.specialized_ns - window.native_ns;
+			budget.observation_ns += MinValue<uint64_t>(cost, UINT64_MAX - budget.observation_ns);
+		}
+		report = catalog->RunMaintenance(context, source, train_pairs, budget);
+		window = {};
+		if (report.status == MaintenanceStatus::PUBLISHED) {
+			phase = Phase::VERIFY;
+		} else {
+			Cool();
+		}
+		return;
+	}
+	auto after = catalog->ExecutedRows(report);
+	auto rows = rank ? rank->accepted.load() : after >= before ? after - before : 0;
+	rank.reset();
+	hits += rows;
+	window_hits += rows;
+	if (window.pairs < 2) {
+		return;
+	}
+	window.sequence++;
+	last = window;
+	if (!window_hits) {
+		window = {window.sequence, 0, 0, 0, 0};
+	}
+	review = catalog->Review(report, window);
+	window = {window.sequence, 0, 0, 0, 0};
+	window_hits = 0;
+	if (review != ReviewStatus::KEPT && review != ReviewStatus::WATCH) {
+		Cool();
+	}
 }
 } // namespace selfevol
 } // namespace duckdb

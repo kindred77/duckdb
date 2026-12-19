@@ -66,7 +66,8 @@ enum class SuboperatorType : uint8_t {
 	INTEGER_SIGN,
 	REDUCE_DICTIONARY,
 	RANK_KEYS,
-	GROUP_SUM
+	GROUP_SUM,
+	GROUP_COUNT
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -113,8 +114,11 @@ public:
 	uint64_t Fingerprint() const {
 		return fingerprint;
 	}
-	bool IsGroupedSum() const {
-		return region.nodes.back().kind == SuboperatorType::GROUP_SUM;
+	bool IsGroupedCount() const {
+		return region.nodes.back().kind == SuboperatorType::GROUP_COUNT;
+	}
+	bool IsGroupedReduction() const {
+		return IsGroupedCount() || region.nodes.back().kind == SuboperatorType::GROUP_SUM;
 	}
 	bool IsRankedKeys() const {
 		return region.nodes.back().kind == SuboperatorType::RANK_KEYS;
@@ -202,6 +206,7 @@ public:
 	}
 	//! Verify the typed graph without claiming equivalence to a bound SQL expression.
 	DUCKDB_API static Program GroupedSum();
+	DUCKDB_API static Program GroupedCount();
 	DUCKDB_API static Program RankedKeys();
 	DUCKDB_API static Program DictionarySummary(LogicalTypeId type = LogicalTypeId::BIGINT);
 	DUCKDB_API std::optional<Program> FinishFilter() &&;

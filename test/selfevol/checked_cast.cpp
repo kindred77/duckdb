@@ -404,6 +404,18 @@ namespace {
 class FixedFilterProbe final : public FilterKernel {
 public:
 	mutable optional_ptr<std::atomic<idx_t>> direct;
+	mutable optional_ptr<std::atomic<idx_t>> heads;
+	std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
+	                              Vector &pointers, SelectionVector &out) const override {
+		auto n = code->TryHeads(keys, hashes, table, pointers, out);
+		if (n && heads) {
+			*heads += keys.size();
+			if (table.number && scanned) {
+				*scanned += keys.size();
+			}
+		}
+		return n;
+	}
 	explicit FixedFilterProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
 	                          optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
 	    : code(std::move(code_p)), fallbacks(fallbacks_p), scanned(scanned_p) {
@@ -681,7 +693,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 	if (pages && !id.empty()) {
 		build.Built(*pages);
 	}
-	std::atomic<idx_t> rows {0}, refused {0}, direct {0};
+	std::atomic<idx_t> rows {0}, refused {0}, direct {0}, heads {0};
 	auto enable = [&] {
 		install([&] {
 			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
@@ -695,6 +707,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				}
 				auto probe = make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
 				probe->direct = &direct;
+				probe->heads = &heads;
 				return std::move(probe);
 			};
 		});
@@ -705,9 +718,13 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		enable();
 		auto actual = con.Query(query);
 		FilterExperiment::Disable(ctx);
-		REQUIRE_FALSE(actual->HasError());
+		if (actual->HasError()) {
+			FAIL(actual->GetError());
+		}
 		REQUIRE(expected->Equals(*actual));
+		INFO(query);
 		REQUIRE(rows > 0);
+		std::printf("HASH_PROBED,%s,%llu\n", key.c_str(), (unsigned long long)heads.exchange(0));
 		std::printf("DIRECT_PAIRS,%s,%llu\n", key.c_str(), (unsigned long long)direct.exchange(0));
 		std::printf("PREDICATE_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)rows.load(),
 		            (unsigned long long)refused.load());
@@ -798,7 +815,8 @@ enum class ScanFamily { DATE, CONTAINS, CONTAINS_BY_DATE, DOUBLE, CONSTANT_FILTE
 static void CheckScanAdmission(ScanFamily family) {
 	bool fusion = family == ScanFamily::CONSTANT_FILTER;
 	bool split = fusion && std::getenv("YIHUDB_SPLIT");
-	auto mode = split ? FusionMode::SPLIT : FusionMode::FUSED;
+	bool count_sink = fusion && !split && std::getenv("YIHUDB_COUNT_SINK");
+	auto mode = count_sink ? FusionMode::SCAN_COUNT : split ? FusionMode::SPLIT : FusionMode::FUSED;
 	bool date_order = family == ScanFamily::CONTAINS_BY_DATE;
 	bool equality = family == ScanFamily::CONTAINS && std::getenv("YIHUDB_SCAN_EQUALITY");
 	bool text = date_order || family == ScanFamily::CONTAINS;
@@ -854,7 +872,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	                     : binding->Graph().IsDictionaryPredicate()));
 	// Replay the native cache selector on independent dictionaries. Charge only the indexed portion.
 	constexpr idx_t n = STANDARD_VECTOR_SIZE;
-	const idx_t pairs = threshold ? 12 : (fusion || text) ? 8 : 24;
+	const idx_t pairs = text && std::getenv("YIHUDB_LONG_SCAN") ? 16 : threshold ? 12 : (fusion || text) ? 8 : 24;
 	const idx_t blocks = (fusion ? 32000000 : threshold ? 16000000 : text ? 100000000 : 30000000) / n;
 	DataChunk training;
 	ExpressionExecutor executor(ctx, *expr);
@@ -1038,7 +1056,7 @@ static void CheckScanAdmission(ScanFamily family) {
 		enable();
 		if (fusion && id != "control") {
 			auto plan = con.Query("EXPLAIN " + sql)->ToString();
-			REQUIRE((plan.find("Fused Constant Filter") != string::npos) == !split);
+			REQUIRE((plan.find(count_sink ? "Fused Scan Count" : "Fused Constant Filter") != string::npos) == !split);
 		}
 		auto actual = con.Query(sql);
 		FilterExperiment::Disable(ctx);
@@ -1529,6 +1547,44 @@ TEST_CASE("Self evolution chain predicates", "[.][selfevol]") {
 	REQUIRE(expected->Equals(*actual));
 }
 
+TEST_CASE("Self evolution hash probe output", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE l AS SELECT i k,CASE WHEN i>=2048 AND i%17=0 THEN NULL WHEN i%5=0 THEN '' ELSE "
+	              "repeat('界',8)||i%73 END s,i%53 v FROM range(4099) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE r AS SELECT i%521 k,CASE WHEN i%5=0 THEN '' ELSE "
+	                          "repeat('界',8)||i%73 END s,NULLIF(i%39,1) v FROM range(1193) t(i)"));
+	for (string threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		CheckCompiledPredicate(con, "SELECT l.k,l.s,r.v FROM l LEFT JOIN r ON l.k=r.k AND l.s=r.s ORDER BY ALL", true);
+		CheckCompiledPredicate(con, "SELECT l.k,l.s FROM l ANTI JOIN r ON l.s=r.s AND l.k=r.k ORDER BY ALL", true);
+		for (string key : {"s", "k"}) {
+			CheckCompiledPredicate(
+			    con, "SELECT l.k,r.k,l.v,r.v FROM l JOIN r ON l." + key + "=r." + key + " AND l.v>r.v ORDER BY ALL",
+			    true);
+		}
+	}
+}
+TEST_CASE("Self evolution YihuDB outer probe", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto sql = YihuDBQuery(root, "Q307");
+	auto native = con.Query(sql);
+	REQUIRE_FALSE(native->HasError());
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	auto preserved = con.Query(sql);
+	REQUIRE_FALSE(preserved->HasError());
+	REQUIRE(native->Equals(*preserved));
+	CheckCompiledPredicate(con, sql, true, "Q307");
+}
 TEST_CASE("Self evolution YihuDB chain predicates", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

@@ -29,7 +29,7 @@ struct PrivateFile {
 void RunCompiler(const PrivateFile &input, const PrivateFile &output, JitPageBudget &budget, string format) {
 	string executable = SELFEVOL_COMPILER_PATH;
 	auto limit = std::to_string(budget.compiler_bytes);
-	string protocol = "linked-v8";
+	string protocol = "linked-v13";
 	char *args[] = {executable.data(), limit.data(), format.data(), protocol.data(), nullptr};
 	char *environment[] = {nullptr};
 	posix_spawn_file_actions_t actions;
@@ -54,7 +54,12 @@ void RunCompiler(const PrivateFile &input, const PrivateFile &output, JitPageBud
 	if (result != pid) {
 		throw IOException("Cannot collect isolated LLVM compiler");
 	}
-	budget.last_worker_rss = idx_t(usage.ru_maxrss) * 1024;
+	auto nanos = [](const timeval &value) {
+		return uint64_t(value.tv_sec) * 1000000000ULL + uint64_t(value.tv_usec) * 1000ULL;
+	};
+	budget.worker_cpu_ns += nanos(usage.ru_utime) + nanos(usage.ru_stime);
+	auto rss = idx_t(usage.ru_maxrss) * 1024;
+	budget.last_worker_rss = MaxValue<idx_t>(rss, budget.last_worker_rss.load());
 	if (!WIFEXITED(status) || WEXITSTATUS(status) == 2) {
 		throw OutOfMemoryException("LLVM compiler budget or worker failure (status %d)", status);
 	}

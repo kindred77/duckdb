@@ -19,6 +19,12 @@ struct RegionKernel {
 	                           const validity_t *);
 	using ChainEntry = uint32_t (*)(const void *, const data_ptr_t *, const sel_t *, uint32_t, uint32_t, uint32_t,
 	                                sel_t *, const void *, const void *);
+	using HeadsEntry = uint32_t (*)(const void *, const hash_t *, const void *, uint64_t, uint64_t, uint64_t, uint64_t,
+	                                uint32_t, data_ptr_t *, sel_t *, const int64_t *, uint64_t);
+	HeadsEntry number = nullptr, text_heads = nullptr;
+	using StringEntry = void (*)(const bool *, const sel_t *, const validity_t *, const sel_t *, uint32_t, uint32_t,
+	                             void *);
+	StringEntry strings = nullptr;
 	ChainEntry chain = nullptr;
 	Entry entry;
 	Entry direct = nullptr;
@@ -43,7 +49,9 @@ struct RegionKernel {
 			    src.kind == SuboperatorType::COMPARE && graph.Values()[src.inputs[0].index].type == LogicalType::DOUBLE;
 			dest.width = src.width;
 			if (src.kind == SuboperatorType::SCALE_DECIMAL) {
-				dest.args[1] = src.scale - DecimalType::GetScale(graph.Values()[src.inputs[0].index].type);
+				auto &source = graph.Values()[src.inputs[0].index].type;
+				dest.args[2] = source == LogicalType::DOUBLE;
+				dest.args[1] = dest.args[2] ? src.scale : src.scale - DecimalType::GetScale(source);
 			}
 			dest.bytes = graph.Values()[i].type == LogicalType::VARCHAR
 			                 ? 0
@@ -79,7 +87,12 @@ struct RegionKernel {
 			request.roots[request.outputs++] = NumericCast<uint8_t>(root.index);
 		}
 		CompileKernel<RegionEmitter>(owner, request);
+		if (RegionEmitter::StringCase(request)) {
+			strings = reinterpret_cast<StringEntry>(owner.Lookup("case_string"));
+		}
 		if (RegionEmitter::CanChain(request)) {
+			number = reinterpret_cast<HeadsEntry>(owner.Lookup("join_number"));
+			text_heads = reinterpret_cast<HeadsEntry>(owner.Lookup("join_text"));
 			chain = reinterpret_cast<ChainEntry>(owner.Lookup("chain_select"));
 		}
 		entry = reinterpret_cast<Entry>(owner.Lookup("project"));

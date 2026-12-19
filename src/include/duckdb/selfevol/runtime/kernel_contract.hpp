@@ -6,7 +6,7 @@
 namespace duckdb {
 namespace selfevol {
 
-enum class KernelOutput : uint8_t { SELECTION, VALUES, DICTIONARY_SUMMARY, RANKED_KEYS, GROUPED_SUM };
+enum class KernelOutput : uint8_t { SELECTION, VALUES, DICTIONARY_SUMMARY, RANKED_KEYS, GROUPED_SUM, GROUPED_COUNT };
 enum class KernelLayout : uint8_t {
 	FLAT_ALL_VALID,
 	SMALLINT_FLAT_OR_DICTIONARY,
@@ -25,14 +25,17 @@ enum class KernelLayout : uint8_t {
 	DOUBLE_FLAT_DICTIONARY_OR_CONSTANT,
 	BIGINT_RANKED_KEYS,
 	BIGINT_GROUPED_SUM,
-	VARCHAR_EQUAL
+	VARCHAR_EQUAL,
+	MIXED_PACKED_LABELS,
+	BIGINT_GROUPED_COUNT
 };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
 //! Logical boundary of a verified region. Does not imply a compiled implementation.
 struct KernelContract {
 	explicit KernelContract(const Program &graph)
-	    : output(graph.IsGroupedSum()          ? KernelOutput::GROUPED_SUM
+	    : output(graph.IsGroupedCount()        ? KernelOutput::GROUPED_COUNT
+	             : graph.IsGroupedReduction()  ? KernelOutput::GROUPED_SUM
 	             : graph.IsRankedKeys()        ? KernelOutput::RANKED_KEYS
 	             : graph.IsDictionarySummary() ? KernelOutput::DICTIONARY_SUMMARY
 	             : graph.EmitsSelection()      ? KernelOutput::SELECTION

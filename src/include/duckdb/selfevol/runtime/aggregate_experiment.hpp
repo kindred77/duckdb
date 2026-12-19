@@ -38,6 +38,9 @@ public:
 	virtual std::optional<uint64_t> Present(array_ptr<const sel_t>) const {
 		return std::nullopt;
 	}
+	virtual idx_t ProbeGroups(array_ptr<const uint64_t>, array_ptr<sel_t>, array_ptr<sel_t>) const {
+		return 0;
+	}
 	virtual bool Group(const Vector &, const sel_t *, const uint64_t *, GroupScratch &) const {
 		return false;
 	}
@@ -51,6 +54,10 @@ public:
 	}
 	virtual std::optional<DictionarySummary> Summarize(const Vector &) const {
 		return std::nullopt;
+	}
+	static constexpr idx_t MAX_ENCODED_KEYS = STANDARD_VECTOR_SIZE < 1024 ? STANDARD_VECTOR_SIZE : 1024;
+	virtual idx_t RankEncoded(array_ptr<const string_t>, array_ptr<const string_t>, array_ptr<sel_t>) const {
+		throw InternalException("Missing encoded rank kernel");
 	}
 	static constexpr idx_t MAX_TOP_KEYS = 16;
 	static constexpr idx_t MAX_BUFFERED_KEYS = 100 * STANDARD_VECTOR_SIZE;
@@ -82,6 +89,10 @@ struct ClusteredReduction {
 	std::function<void(idx_t, uint64_t)> observe;
 	bool filtered = false;
 	GroupScratch scratch;
+	DataChunk compact;
+	bool PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload);
+	bool Flush(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload,
+	           const std::function<data_ptr_t(idx_t)> &address);
 	bool Scatter(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload, idx_t capacity,
 	             const sel_t *dictionary, const uint64_t *slots, const std::function<data_ptr_t(idx_t)> &address,
 	             optional_ptr<AggregateFilterData> filter = nullptr);

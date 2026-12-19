@@ -8,6 +8,8 @@
 #include "duckdb/selfevol/runtime/kernel_trial.hpp"
 
 #include <algorithm>
+#include "duckdb/execution/ht_entry.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "filter_emitter.hpp"
 #include "region_kernel.hpp"
 
@@ -219,6 +221,82 @@ std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_p
 	return count;
 }
 
+std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
+                                              Vector &pointers, SelectionVector &out) const {
+	auto n = keys.size();
+	auto size = table.entries.size();
+	bool text = keys.GetType() == LogicalType::VARCHAR;
+	if (!module->region || !n || n > STANDARD_VECTOR_SIZE || hashes.size() != n ||
+	    hashes.GetType() != LogicalType::HASH || pointers.GetType() != LogicalType::POINTER ||
+	    pointers.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(pointers) < n || !out.data() ||
+	    out.Capacity() < n || size < 2 || (size & (size - 1)) || table.shift >= 64 || table.key_offset > INT32_MAX ||
+	    sizeof(ht_entry_t) != 8 || sizeof(data_ptr_t) != 8 ||
+	    (text ? (sizeof(string_t) != 16 || string_t::INLINE_LENGTH != 12) : keys.GetType() != LogicalType::BIGINT)) {
+		return std::nullopt;
+	}
+	int64_t numbers[STANDARD_VECTOR_SIZE];
+	bool valid[STANDARD_VECTOR_SIZE];
+	if (table.number) {
+		if (!text || table.number->GetType() != LogicalType::BIGINT || table.number->size() != n ||
+		    table.number_offset > INT32_MAX) {
+			return std::nullopt;
+		}
+		auto values = table.number->Values<int64_t>();
+		for (auto item : values) {
+			valid[item.GetIndex()] = item.IsValid();
+			if (item.IsValid()) {
+				numbers[item.GetIndex()] = item.GetValue();
+			}
+		}
+	}
+	auto entry = text ? module->region->text_heads : module->region->number;
+	if (!entry) {
+		return std::nullopt;
+	}
+	auto run = [&](auto type) -> std::optional<idx_t> {
+		using T = decltype(type);
+		auto data = keys.Values<T>();
+		auto hash = hashes.Values<hash_t>();
+		T input[STANDARD_VECTOR_SIZE];
+		hash_t positions[STANDARD_VECTOR_SIZE];
+		sel_t source[STANDARD_VECTOR_SIZE];
+		idx_t kept = 0;
+		for (idx_t j = 0; j < n; j++) {
+			if (table.number && (!valid[j] || !data[j].IsValid())) {
+				continue;
+			}
+			if (!data[j].IsValid() || !hash[j].IsValid()) {
+				return std::nullopt;
+			}
+			if (table.number) {
+				numbers[kept] = numbers[j];
+				source[kept] = NumericCast<sel_t>(j);
+			}
+			input[kept] = data[j].GetValue();
+			positions[kept++] = hash[j].GetValue();
+		}
+		if (!kept) {
+			return 0;
+		}
+		auto addresses = FlatVector::GetDataMutable<data_ptr_t>(pointers);
+		auto count = entry(input, positions, table.entries.data(), size - 1, table.shift, ht_entry_t::POINTER_MASK,
+		                   table.key_offset, NumericCast<uint32_t>(kept), addresses, out.data(),
+		                   table.number ? numbers : nullptr, table.number_offset);
+		if (count > kept) {
+			throw InternalException("Invalid join head count");
+		}
+		// Reverse order preserves unread compacted pointer slots.
+		if (kept != n) {
+			for (idx_t j = count; j > 0; j--) {
+				auto row = out.get_index(j - 1);
+				addresses[source[row]] = addresses[row];
+				out.set_index(j - 1, source[row]);
+			}
+		}
+		return count;
+	};
+	return text ? run(string_t()) : run(int64_t(0));
+}
 std::optional<idx_t> CompiledFilter::TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel,
                                               idx_t n, idx_t offset, idx_t column, SelectionVector &out) const {
 	if (!module->region || !module->region->chain || !n || n > STANDARD_VECTOR_SIZE || probe.size() == 0 ||

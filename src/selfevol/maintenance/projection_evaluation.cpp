@@ -148,6 +148,16 @@ void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 			}
 		}
 	} else if (input.data[0].GetType() == LogicalType::INTEGER) {
+		if (input.ColumnCount() == 2) {
+			auto right = FlatVector::Writer<double>(input.data[1], count);
+			for (idx_t j = 0; j < count; j++) {
+				if (nullable && j % 19 == 0) {
+					right.WriteNull();
+				} else {
+					right.WriteValue(j == 3 ? std::numeric_limits<double>::quiet_NaN() : double(j) / 11);
+				}
+			}
+		}
 		auto writer = FlatVector::Writer<int32_t>(input.data[0], count);
 		for (idx_t i = 0; i < count; i++) {
 			if (nullable && i % 13 == 0) {
@@ -229,13 +239,22 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
                                                       const shared_ptr<JitPageBudget> &pages) {
 	using Clock = std::chrono::steady_clock;
 	auto start = Clock::now();
-	unique_ptr<Expression> expr;
+	unique_ptr<Expression> expr, second;
 	vector<Value> constants;
 	context.RunFunctionInTransaction([&] {
-		expr = ProjectionExperiment::ReferenceExpression(context, hot.graph);
+		if (ProjectionExperiment::Classify(hot.graph) == ProjectionKind::PAIRED_BANDS) {
+			auto refs = ProjectionExperiment::ReferenceBands();
+			expr = std::move(refs[0]);
+			second = std::move(refs[1]);
+		} else {
+			expr = ProjectionExperiment::ReferenceExpression(context, hot.graph);
+		}
 		if (expr && hot.graph.GetRegion().constant_count) {
 			vector<unique_ptr<Expression>> expressions;
 			expressions.push_back(expr->Copy());
+			if (second) {
+				expressions.push_back(second->Copy());
+			}
 			auto binding = ProjectionExperiment::Describe(context, expressions);
 			if (!binding || !binding->Graph().Matches(hot.graph)) {
 				expr.reset();
@@ -260,6 +279,10 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	report.compilation_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(evaluation_start - compile_start).count();
 	ExpressionExecutor native(context, *expr);
+	unique_ptr<ExpressionExecutor> other;
+	if (second) {
+		other = make_uniq<ExpressionExecutor>(context, *second);
+	}
 	KernelContract contract(hot.graph);
 
 	vector<idx_t> slots;
@@ -273,6 +296,12 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 		auto validation_start = Clock::now();
 		MakeProjectionBatch(input, variant & 1, variant & 2);
 		Vector expected(contract.values.front()), actual(contract.values.front());
+		unique_ptr<Vector> expected2, actual2;
+		if (second) {
+			expected2 = make_uniq<Vector>(contract.values.at(1));
+			actual2 = make_uniq<Vector>(contract.values.at(1));
+			other->ExecuteExpression(input, *expected2);
+		}
 		Vector flat(contract.values.front(), 0);
 		flat.Reference(actual);
 		native.ExecuteExpression(input, expected);
@@ -280,14 +309,21 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 			if (actual.GetVectorType() != VectorType::FLAT_VECTOR) {
 				actual.Reference(flat);
 			}
+			if (second) {
+				return code->TryProjectBatch(input, slots, constants, {actual, *actual2});
+			}
 			return code->TryProjectBatch(input, slots, constants, {actual});
 		};
 		bool valid = constants.empty() ? code->Measure(input, slots, actual, report.diagnostic) : project();
-		if (!valid || actual.size() != expected.size()) {
+		if (!valid || actual.size() != expected.size() || (second && actual2->size() != expected2->size())) {
 			report.status = MaintenanceStatus::INVALID;
 			return nullptr;
 		}
 		for (idx_t i = 0; i < expected.size(); i++) {
+			if (second && !Value::NotDistinctFrom(expected2->GetValue(i), actual2->GetValue(i))) {
+				report.status = MaintenanceStatus::INVALID;
+				return nullptr;
+			}
 			auto lhs = expected.GetValue(i);
 			auto rhs = actual.GetValue(i);
 			if (lhs.IsNull() != rhs.IsNull() || (!lhs.IsNull() && lhs != rhs)) {
@@ -305,6 +341,9 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 			for (idx_t repeat = 0; repeat < 16; repeat++) {
 				if (!arm) {
 					native.ExecuteExpression(input, expected);
+					if (second) {
+						other->ExecuteExpression(input, *expected2);
+					}
 				} else if (!(constants.empty() ? code->TryProject(input, slots, actual) : project())) {
 					report.status = MaintenanceStatus::INVALID;
 					return nullptr;

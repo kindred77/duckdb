@@ -15,6 +15,7 @@ public:
 	explicit RankedKeys(shared_ptr<JitPageBudget> budget)
 	    : BigIntAggregateKernel(BigIntReduction::TOP_KEYS), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, operation);
+		encoded = reinterpret_cast<EncodedEntry>(Lookup("rank_encoded"));
 		entry = reinterpret_cast<RankEntry>(Lookup("top_keys"));
 		ii = reinterpret_cast<PackEntry>(Lookup("rank_ii"));
 		it = reinterpret_cast<PackEntry>(Lookup("rank_it"));
@@ -36,6 +37,40 @@ public:
 			throw InternalException("Invalid compacted key count");
 		}
 		return kept;
+	}
+	idx_t RankEncoded(array_ptr<const string_t> input, array_ptr<const string_t> prior,
+	                  array_ptr<sel_t> order) const override {
+		if (input.empty() || input.size() > STANDARD_VECTOR_SIZE || order.empty() || order.size() > MAX_ENCODED_KEYS ||
+		    prior.size() > order.size()) {
+			throw InternalException("Invalid encoded rank batch");
+		}
+		const_data_ptr_t bases[STANDARD_VECTOR_SIZE + MAX_ENCODED_KEYS];
+		uint32_t lengths[STANDARD_VECTOR_SIZE + MAX_ENCODED_KEYS];
+		sel_t ids[MAX_ENCODED_KEYS + 1];
+		auto total = prior.size() + input.size();
+		auto key = [&](idx_t j) -> const string_t & {
+			return j < prior.size() ? prior[j] : input[j - prior.size()];
+		};
+		for (idx_t j = 0; j < total; j++) {
+			bases[j] = const_data_ptr_cast(key(j).GetData());
+			lengths[j] = key(j).GetSize();
+			if (j < prior.size()) {
+				ids[j] = NumericCast<sel_t>(j);
+			}
+		}
+		auto n = encoded(bases, lengths, NumericCast<uint32_t>(prior.size()), NumericCast<uint32_t>(total),
+		                 NumericCast<uint32_t>(order.size()), ids);
+		if (n != MinValue<idx_t>(total, order.size())) {
+			throw InternalException("Incorrect encoded rank count");
+		}
+		for (idx_t j = 0; j < n; j++) {
+			if (ids[j] >= total ||
+			    (j && (key(ids[j]) < key(ids[j - 1]) || (key(ids[j]) == key(ids[j - 1]) && ids[j] <= ids[j - 1])))) {
+				throw InternalException("Invalid encoded rank order");
+			}
+			order[j] = ids[j];
+		}
+		return n;
 	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
@@ -96,6 +131,8 @@ private:
 		return true;
 	}
 	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t, int64_t);
+	using EncodedEntry = uint32_t (*)(const_data_ptr_t *, uint32_t *, uint32_t, uint32_t, uint32_t, sel_t *);
+	EncodedEntry encoded;
 	RankEntry entry;
 };
 
@@ -117,6 +154,7 @@ public:
 			pair = reinterpret_cast<PairEntry>(Lookup("pair_sums"));
 		}
 		if (op == BigIntReduction::SUM || op == BigIntReduction::COUNT) {
+			probe = reinterpret_cast<ProbeEntry>(Lookup("group_probe"));
 			group = reinterpret_cast<GroupEntry>(Lookup("group_batch"));
 		}
 	}
@@ -178,6 +216,14 @@ public:
 		return mask;
 	}
 
+	idx_t ProbeGroups(array_ptr<const uint64_t> keys, array_ptr<sel_t> reps, array_ptr<sel_t> ids) const override {
+		if (!probe || keys.empty() || keys.size() > STANDARD_VECTOR_SIZE || reps.size() < keys.size() ||
+		    ids.size() < keys.size()) {
+			return 0;
+		}
+		uint32_t table[512] = {};
+		return probe(keys.data(), table, reps.data(), ids.data(), NumericCast<uint32_t>(keys.size()));
+	}
 	bool Group(const Vector &input, const sel_t *dict, const uint64_t *ht, GroupScratch &scratch) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
 		if (!group || !view || !input.size() || input.size() > STANDARD_VECTOR_SIZE || (!dict == !ht) ||
@@ -319,6 +365,8 @@ private:
 	}
 	using PairEntry = uint32_t (*)(const int64_t *, const int64_t *, const sel_t *, const sel_t *, uint32_t, int64_t *);
 	PairEntry pair = nullptr;
+	using ProbeEntry = uint32_t (*)(const uint64_t *, uint32_t *, sel_t *, sel_t *, uint32_t);
+	ProbeEntry probe = nullptr;
 	GroupEntry group = nullptr;
 	AggregateEntry entry;
 };
