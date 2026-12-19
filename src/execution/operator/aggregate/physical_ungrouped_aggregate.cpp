@@ -472,7 +472,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 			sink.state.state.counts[i] += part.selected - part.count;
 		}
 		for (auto &part : sink.experiment->parts) {
-			part->code->accepted += chunk.size();
+			if (part->partial.data[0].GetType() != LogicalType::DOUBLE) {
+				part->code->accepted += chunk.size();
+			}
 			if (part->filtered && part->operation != selfevol::BigIntReduction::HOST_COUNT_STAR) {
 				part->code->filtered_rows += part->selected;
 			}
@@ -495,7 +497,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 	}
 	if (sink.experiment) {
 		for (auto &part : sink.experiment->parts) {
-			part->code->fallback += chunk.size();
+			if (part->partial.data[0].GetType() != LogicalType::DOUBLE) {
+				part->code->fallback += chunk.size();
+			}
 			if (sink.experiment->shared_column.IsValid()) {
 				break;
 			}

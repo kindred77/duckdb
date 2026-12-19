@@ -201,6 +201,31 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		return nullptr;
 	}
 	auto operations = DescribeMany(context, aggregates);
+	// Preserve the exact native update order of floating-point siblings of integer sums.
+	if (!shared && operations.empty() && aggregates.size() >= 3) {
+		idx_t integers = 0;
+		for (auto &expr : aggregates) {
+			auto op = DescribeOne(context, *expr);
+			if (op) {
+				integers += *op == BigIntReduction::SUM;
+				operations.push_back(*op);
+				continue;
+			}
+			auto &agg = expr->Cast<BoundAggregateExpression>();
+			auto &args = agg.GetChildren();
+			if (agg.IsDistinct() || agg.GetOrderBys() || agg.GetFilter() || agg.BindInfo() || args.size() != 1 ||
+			    args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    args.front()->GetReturnType() != LogicalType::DOUBLE || agg.GetReturnType() != LogicalType::DOUBLE ||
+			    agg.Function().GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {LogicalType::DOUBLE}) ||
+			    !SameCallbacks(agg.Function(), *GetBuiltinAggregateFunction(context, "sum", {LogicalType::DOUBLE}))) {
+				return nullptr;
+			}
+			operations.push_back(BigIntReduction::SUM);
+		}
+		if (integers < 2) {
+			return nullptr;
+		}
+	}
 	if (operations.size() != codes.size()) {
 		return nullptr;
 	}
@@ -316,27 +341,52 @@ bool AggregateExperiment::Prepare(DataChunk &chunk, AggregateFilterDataSet &filt
 		part.selected = part.filter ? part.filter->selected_count : chunk.size();
 		part.valid = 0;
 	}
-	if (parts.size() == 3 && parts[0]->operation == BigIntReduction::HOST_COUNT_STAR && !parts[0]->filtered &&
-	    parts[1]->operation == BigIntReduction::SUM && parts[2]->operation == BigIntReduction::SUM &&
-	    !parts[1]->filtered && !parts[2]->filtered && parts[1]->code == parts[2]->code) {
-		auto &a = *parts[1], &b = *parts[2];
-		int64_t x, y;
-		if (a.code->Pair(chunk.data[a.column], chunk.data[b.column], x, y)) {
-			auto nx = a.Store(x), ny = b.Store(y);
-			if (!nx || !ny) {
-				return false;
-			}
-			parts[0]->count = chunk.size();
-			a.count = *nx;
-			b.count = *ny;
-			a.code->paired += chunk.size();
-			return true;
-		}
-	}
+	// Pair adjacent sums only when both consume the same selected rows.
 	for (bool counting : {false, true}) {
-		for (auto &part : parts) {
+		for (idx_t i = 0; i < parts.size(); i++) {
+			auto &part = parts[i];
 			if ((part->code->operation == BigIntReduction::COUNT) != counting) {
 				continue;
+			}
+			if (part->partial.data[0].GetType() == LogicalType::DOUBLE) {
+				part->partial.data[0].Reference(chunk.data[part->column]);
+				part->count = chunk.size();
+				part->partial.CheckCardinality(part->count);
+				continue;
+			}
+			if (part->operation == BigIntReduction::SUM && part->selected && i + 1 < parts.size()) {
+				auto &a = *part, &b = *parts[i + 1];
+				if (b.operation == BigIntReduction::SUM && a.code == b.code && a.filter == b.filter &&
+				    chunk.data[a.column].GetType() == LogicalType::BIGINT &&
+				    chunk.data[b.column].GetType() == LogicalType::BIGINT) {
+					auto pair = [&](Vector &left, Vector &right) {
+						int64_t x, y;
+						if (!a.code->Pair(left, right, x, y)) {
+							return false;
+						}
+						auto nx = a.Store(x), ny = b.Store(y);
+						if (!nx || !ny) {
+							return false;
+						}
+						a.count = *nx;
+						b.count = *ny;
+						a.valid = b.valid = a.selected;
+						a.code->paired += a.selected;
+						return true;
+					};
+					auto &left = chunk.data[a.column], &right = chunk.data[b.column];
+					bool paired;
+					if (a.filter && !a.filter->all_selected) {
+						Vector l(left, a.filter->true_sel, a.selected), r(right, a.filter->true_sel, a.selected);
+						paired = pair(l, r);
+					} else {
+						paired = pair(left, right);
+					}
+					if (paired) {
+						++i;
+						continue;
+					}
+				}
 			}
 			std::optional<idx_t> shared_count;
 			if (counting) {
@@ -566,6 +616,37 @@ std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
                                                         const vector<AggregateObject> &aggregates,
                                                         const vector<LogicalType> &payload_types) {
+	if (aggregates.size() == 1 && payload_types.empty()) {
+		const auto &agg = aggregates[0];
+		if (agg.filter || agg.child_count || agg.IsDistinct() || agg.GetFunctionData() ||
+		    !agg.function.GetStateClusterUpdateCallback()) {
+			return nullptr;
+		}
+		shared_ptr<BigIntAggregateKernel> kernel;
+		context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+			if (s.GetStateTag() == &AGGREGATE_TAG) {
+				auto &state = s.Cast<AggregateExperimentState>();
+				if (!state.shared && state.codes.size() == 2 &&
+				    state.codes[0]->operation == BigIntReduction::HOST_COUNT_STAR &&
+				    state.codes[1]->operation == BigIntReduction::COUNT) {
+					kernel = state.codes[1];
+				}
+			}
+		});
+		if (!kernel || !SameCallbacks(agg.function, *GetBuiltinAggregateFunction(context, "count_star", {}))) {
+			return nullptr;
+		}
+		auto result = make_shared_ptr<ClusteredReduction>();
+		result->star_only = true;
+		result->code = std::move(kernel);
+		result->partial.Initialize(context, {LogicalType::BIGINT});
+		// COUNT(*) uses the total lane of the compiled count kernel. Every row participates.
+		auto writer = FlatVector::Writer<int64_t>(result->partial.data[0], STANDARD_VECTOR_SIZE);
+		for (idx_t j = 0; j < STANDARD_VECTOR_SIZE; j++) {
+			writer.WriteValue(1);
+		}
+		return result;
+	}
 	if (aggregates.size() != 2 || aggregates[0].filter) {
 		return nullptr;
 	}
@@ -628,8 +709,8 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 // A dictionary index identifies one value within a batch. Flat keys require a collision check.
 bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload) {
 	auto n = keys.size();
-	if (!n || n > STANDARD_VECTOR_SIZE || payload.size() != n || payload.ColumnCount() != 1 || !keys.ColumnCount() ||
-	    keys.ColumnCount() > 2) {
+	if (!n || n > STANDARD_VECTOR_SIZE || payload.size() != n || payload.ColumnCount() != (star_only ? 0 : 1) ||
+	    !keys.ColumnCount() || keys.ColumnCount() > 2) {
 		return false;
 	}
 	// A single dense dictionary already has stable slots in the native table.
@@ -662,7 +743,7 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 			for (auto item : values) {
 				auto j = item.GetIndex();
 				auto hash = item.IsValid() ? Hash(item.GetValue()) : 0;
-				tokens[j] = col ? CombineHash(tokens[j], hash) : hash;
+				tokens[j] = col ? CombineHash(Hash(tokens[j]), hash) : hash;
 			}
 		}
 	}
@@ -696,6 +777,11 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	// Copy the selected values so the chunk cannot retain a stack-backed selection.
 	keys.Copy(compact, selection, count);
 	scratch.slots.resize(count);
+	if (star_only) {
+		Vector rows(LogicalType::BIGINT, 0);
+		rows.Slice(partial.data[0], 0, n);
+		return code->Group(rows, ids, nullptr, scratch);
+	}
 	if (code->Group(payload.data[0], ids, nullptr, scratch)) {
 		return true;
 	}
@@ -771,7 +857,7 @@ bool ClusteredReduction::Flush(RowOperationsState &state, vector<AggregateObject
 		run.SetSingleRun(target, packed & 4095);
 		RowOperations::UpdateStates(state, aggregates[0], targets, payload, 0, run);
 		if (counting) {
-			auto valid = (packed >> 12) & 4095;
+			auto valid = star_only ? 0 : (packed >> 12) & 4095;
 			if (valid) {
 				ClusteredAggr present;
 				present.SetSingleRun(target + aggregates[0].payload_size, valid);

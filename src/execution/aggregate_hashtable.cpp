@@ -64,7 +64,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 	state.owner = this;
 	state.initialized = true;
 	clustered_state.all_clustered = AllAggregatesClustered(aggregate_objects_p);
-	if (aggregate_objects_p.size() == 2) {
+	if (aggregate_objects_p.size() == 2 || (aggregate_objects_p.size() == 1 && payload_types.empty())) {
 		reduction = selfevol::ClusteredReduction::Bind(context, aggregate_objects_p, payload_types);
 	}
 	clustered_state.n_clustered = CountAggregatesClustered(aggregate_objects_p);
@@ -719,8 +719,10 @@ optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups
 idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter) {
 	adaptivity.AddInput(groups.size());
 
-	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
-	    filter[1] == 1 && reduction->PrepareKeys(allocator, groups, payload)) {
+	if (reduction && reduction->code && !reduction->filtered &&
+	    ((reduction->star_only && filter.size() == 1 && filter[0] == 0) ||
+	     (!reduction->star_only && filter.size() == 2 && filter[0] == 0 && filter[1] == 1)) &&
+	    reduction->PrepareKeys(allocator, groups, payload)) {
 		auto &keys = reduction->compact;
 		HashGroups(keys, state, state.hashes);
 		auto created = FindOrCreateGroups(keys, state.hashes, state.addresses, state.new_groups);

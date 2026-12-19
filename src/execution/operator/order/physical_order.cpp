@@ -28,38 +28,40 @@ PhysicalOrder::PhysicalOrder(PhysicalPlan &physical_plan, vector<LogicalType> ty
 class PackedOrder {
 public:
 	static unique_ptr<PackedOrder> Bind(const PhysicalOrder &op, ClientContext &context) {
-		if (op.is_index_sort || op.orders.size() != 2 || op.types.size() != 2 || op.children.size() != 1 ||
-		    op.children[0].get().types != op.types || TaskScheduler::GetScheduler(context).NumberOfThreads() != 1) {
+		if (op.is_index_sort || op.orders.empty() || op.orders.size() > 2 || op.types.size() != op.orders.size() ||
+		    op.children.size() != 1 || op.children[0].get().types != op.types ||
+		    TaskScheduler::GetScheduler(context).NumberOfThreads() != 1) {
 			return nullptr;
 		}
-		if (!op.projections.empty() &&
-		    (op.projections.size() != 2 || op.projections[0] != 0 || op.projections[1] != 1)) {
+		if (!op.projections.empty() && (op.projections.size() != op.types.size() || op.projections[0] != 0 ||
+		                                (op.types.size() == 2 && op.projections[1] != 1))) {
 			return nullptr;
 		}
 		for (auto &type : op.types) {
-			if (type != LogicalType::INTEGER && type != LogicalType::TINYINT && type != LogicalType::VARCHAR) {
+			if (type != LogicalType::INTEGER && type != LogicalType::TINYINT && type != LogicalType::DATE &&
+			    type != LogicalType::VARCHAR) {
 				return nullptr;
 			}
 		}
-		if (op.types[0] != LogicalType::INTEGER && op.types[1] != LogicalType::INTEGER) {
+		if (op.types.size() == 2 && op.types[0] != LogicalType::INTEGER && op.types[1] != LogicalType::INTEGER) {
 			return nullptr;
 		}
 		idx_t columns[2];
 		uint64_t mask = 0;
 		for (idx_t i = 0; i < 2; i++) {
-			auto &order = op.orders[i];
+			auto &order = op.orders[i % op.orders.size()];
 			auto &expr = *order.expression;
 			if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF ||
 			    (order.type != OrderType::ASCENDING && order.type != OrderType::DESCENDING)) {
 				return nullptr;
 			}
 			columns[i] = expr.Cast<BoundReferenceExpression>().Index();
-			if (columns[i] >= 2 || expr.GetReturnType() != op.types[columns[i]]) {
+			if (columns[i] >= op.types.size() || expr.GetReturnType() != op.types[columns[i]]) {
 				return nullptr;
 			}
 			mask = (mask << 32) | (order.type == OrderType::ASCENDING ? 0x80000000ULL : 0x7fffffffULL);
 		}
-		if (columns[0] == columns[1]) {
+		if (op.orders.size() == 2 && columns[0] == columns[1]) {
 			return nullptr;
 		}
 		selfevol::AggregateExperiment::RankObserver observer;
@@ -74,7 +76,7 @@ public:
 		}
 		auto result = make_uniq<PackedOrder>();
 		for (idx_t j = 0; j < 2; j++) {
-			auto &order = op.orders[j];
+			auto &order = op.orders[j % op.orders.size()];
 			if (order.null_order != OrderByNullType::NULLS_FIRST && order.null_order != OrderByNullType::NULLS_LAST) {
 				return nullptr;
 			}
@@ -122,6 +124,26 @@ public:
 		}
 		return true;
 	}
+	bool Expand(const Vector &input, idx_t col) {
+		if (!expanded) {
+			expanded = make_uniq<Vector>(LogicalType::INTEGER);
+		}
+		auto writer = FlatVector::Writer<int32_t>(*expanded, input.size());
+		if (input.GetType() == LogicalType::DATE) {
+			for (auto v : input.Values<date_t>()) {
+				if (!v.IsValid()) {
+					writer.Truncate();
+					return false;
+				}
+				writer.WriteValue(v.GetValue().days);
+			}
+		} else {
+			for (auto v : input.Values<int8_t>()) {
+				writer.WriteValue(v.IsValid() ? int32_t(v.GetValue()) : null_key[col]);
+			}
+		}
+		return true;
+	}
 	bool Add(ClientContext &ctx, DataChunk &input) {
 		if (!input.size()) {
 			return true;
@@ -137,7 +159,34 @@ public:
 			}
 		}
 		array_ptr<uint64_t> output(Keys() + size, input.size());
-		if (input.data[0].GetType() == LogicalType::VARCHAR || input.data[1].GetType() == LogicalType::VARCHAR) {
+		if (input.ColumnCount() == 1) {
+			auto &value = input.data[0];
+			if (value.GetType() == LogicalType::INTEGER) {
+				if (!code->Pack(value, value, mask, output)) {
+					return false;
+				}
+			} else {
+				if (value.GetType() == LogicalType::VARCHAR) {
+					if (!EncodeText(value, 0)) {
+						return false;
+					}
+				} else if (!Expand(value, 0)) {
+					return false;
+				}
+				if (!code->Pack(*expanded, *expanded, mask, output)) {
+					return false;
+				}
+			}
+		} else if (input.data[0].GetType() == LogicalType::DATE || input.data[1].GetType() == LogicalType::DATE) {
+			idx_t col = input.data[0].GetType() == LogicalType::DATE ? 0 : 1;
+			if (!Expand(input.data[col], col)) {
+				return false;
+			}
+			auto &other = input.data[1 - col];
+			if (!code->Pack(first == col ? *expanded : other, first == col ? other : *expanded, mask, output)) {
+				return false;
+			}
+		} else if (input.data[0].GetType() == LogicalType::VARCHAR || input.data[1].GetType() == LogicalType::VARCHAR) {
 			idx_t col = input.data[0].GetType() == LogicalType::VARCHAR ? 0 : 1;
 			if (!EncodeText(input.data[col], col)) {
 				return false;
@@ -152,14 +201,8 @@ public:
 			if (input.data[small].GetType() != LogicalType::TINYINT) {
 				return false;
 			}
-			if (!expanded) {
-				expanded = make_uniq<Vector>(LogicalType::INTEGER);
-			}
-			{
-				auto writer = FlatVector::Writer<int32_t>(*expanded, input.size());
-				for (auto v : input.data[small].Values<int8_t>()) {
-					writer.WriteValue(v.IsValid() ? int32_t(v.GetValue()) : null_key[small]);
-				}
+			if (!Expand(input.data[small], small)) {
+				return false;
 			}
 			auto &other = input.data[1 - small];
 			if (!code->Pack(first == small ? *expanded : other, first == small ? other : *expanded, mask, output)) {
@@ -188,10 +231,12 @@ public:
 		}
 	}
 	void Unpack(DataChunk &output, idx_t pos, idx_t n) {
-		for (idx_t j = 0; j < 2; j++) {
+		for (idx_t j = 0; j < output.ColumnCount(); j++) {
 			auto &v = output.data[j];
 			if (v.GetType() == LogicalType::INTEGER) {
 				Write<int32_t>(v, j, pos, n);
+			} else if (v.GetType() == LogicalType::DATE) {
+				Write<date_t>(v, j, pos, n);
 			} else if (v.GetType() == LogicalType::VARCHAR) {
 				auto writer = FlatVector::Writer<string_t>(v, n);
 				auto shift = j == first ? 32 : 0;

@@ -94,6 +94,7 @@ struct KeyExperiment {
 struct ClusteredReduction {
 	std::function<void(idx_t, uint64_t)> observe;
 	bool filtered = false;
+	bool star_only = false;
 	GroupScratch scratch;
 	DataChunk compact;
 	bool PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload);
