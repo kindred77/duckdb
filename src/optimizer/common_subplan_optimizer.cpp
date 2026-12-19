@@ -997,7 +997,16 @@ public:
 		using OutputKey = vector<pair<idx_t, idx_t>>;
 		reference_map_t<const PlanSignature, map<OutputKey, idx_t>> classes;
 		vector<vector<idx_t>> groups;
-		vector<bool> qualified;
+		struct Eligibility {
+			idx_t first_input;
+			bool spans_inputs;
+			bool qualified;
+
+			bool Eligible() const {
+				return spans_inputs && qualified;
+			}
+		};
+		vector<Eligibility> eligibility;
 		idx_t position = 0;
 		idx_t best = 0;
 		idx_t savings = 0;
@@ -1011,7 +1020,7 @@ public:
 	bool SelectSiblings(unique_ptr<LogicalOperator> &root, SiblingProgress &progress, SiblingSelection &selection,
 	                    vector<idx_t> &members, const std::function<bool()> &checkpoint,
 	                    const SiblingOutputMatcher::EstimateWork &estimate,
-	                    const SiblingOutputMatcher::Qualifies &qualifies) {
+	                    const SiblingOutputMatcher::DescribeMember &describe) {
 		if (!progress.collected) {
 			if (!CollectCommonSubplans(root, nullptr, progress.stack, checkpoint)) {
 				return false;
@@ -1049,22 +1058,24 @@ public:
 			std::sort(key.begin(), key.end());
 			auto &classes = selection.classes[*signature];
 			const auto entry = classes.emplace(std::move(key), selection.groups.size());
+			const auto member =
+			    describe ? describe(selection.position) : SiblingOutputMatcher::Member {selection.position, true};
 			if (entry.second) {
 				selection.groups.emplace_back();
-				selection.qualified.push_back(!qualifies);
+				selection.eligibility.push_back({member.input, false, false});
 			}
 			const auto index = entry.first->second;
 			auto &group = selection.groups[index];
-			const bool was_repeated = selection.qualified[index] && group.size() >= 2;
+			auto &eligibility = selection.eligibility[index];
+			const bool was_eligible = eligibility.Eligible();
 			group.push_back(selection.position);
 			key.clear();
-			if (!selection.qualified[index]) {
-				if (!qualifies(selection.position)) {
-					continue;
-				}
-				selection.qualified[index] = true;
+			eligibility.spans_inputs |= member.input != eligibility.first_input;
+			eligibility.qualified |= member.qualifies;
+			if (!eligibility.Eligible()) {
+				continue;
 			}
-			selection.repeated += !was_repeated && group.size() >= 2;
+			selection.repeated += !was_eligible;
 			// Keep a structural fallback for groups without comparable estimates.
 			const auto savings = (group.size() - 1) * signature->OperatorCount();
 			if (savings > selection.savings || (savings == selection.savings && index < selection.best)) {
@@ -1075,7 +1086,7 @@ public:
 		if (estimate && selection.repeated > 1) {
 			for (; selection.ranking < selection.groups.size(); selection.ranking++) {
 				auto &group = selection.groups[selection.ranking];
-				if (group.size() < 2 || !selection.qualified[selection.ranking]) {
+				if (!selection.eligibility[selection.ranking].Eligible()) {
 					if (!checkpoint()) {
 						return false;
 					}
@@ -2239,7 +2250,7 @@ optional<vector<idx_t>> SiblingOutputMatcher::Resume(const std::function<bool()>
 optional<SiblingOutputMatcher::Group>
 SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
                                   const std::function<const vector<ColumnBinding> &(idx_t)> &expected,
-                                  const EstimateWork &estimate, const Qualifies &qualifies) {
+                                  const EstimateWork &estimate, const DescribeMember &describe) {
 	if (!state) {
 		throw InternalException("Cannot resume a completed sibling match");
 	}
@@ -2252,8 +2263,12 @@ SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
 			return Group();
 		}
 		if (current->root->children.size() == 2) {
-			if (qualifies && !qualifies(0) && !qualifies(1)) {
-				return Group();
+			if (describe) {
+				const auto first = describe(0);
+				const auto second = describe(1);
+				if (first.input == second.input || (!first.qualifies && !second.qualifies)) {
+					return Group();
+				}
 			}
 			members = {0, 1};
 		} else {
@@ -2261,7 +2276,7 @@ SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
 				current->selection = make_uniq<CommonSubplanFinder::SiblingSelection>();
 			}
 			if (!current->finder.SelectSiblings(current->root, progress, *current->selection, members, checkpoint,
-			                                    estimate, qualifies)) {
+			                                    estimate, describe)) {
 				state = std::move(current);
 				return nullopt;
 			}

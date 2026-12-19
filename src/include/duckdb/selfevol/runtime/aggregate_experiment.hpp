@@ -104,8 +104,10 @@ struct ClusteredReduction {
 	bool filtered = false;
 	bool star_only = false;
 	bool distinct_keys = false;
+	idx_t skip_compaction = 0;
 	GroupScratch scratch;
 	DataChunk compact;
+	static bool CanPackKeys(const DataChunk &keys);
 	bool PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload, optional_ptr<Vector> hashes);
 	bool Flush(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload,
 	           const std::function<data_ptr_t(idx_t)> &address);

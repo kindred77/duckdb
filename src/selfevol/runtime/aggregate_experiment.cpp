@@ -739,6 +739,41 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 	return result;
 }
 
+bool ClusteredReduction::CanPackKeys(const DataChunk &keys) {
+	if (keys.ColumnCount() > 2) {
+		return false;
+	}
+	for (auto &key : keys.data) {
+		if (key.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			continue;
+		}
+		switch (key.GetType().id()) {
+		case LogicalTypeId::DATE:
+		case LogicalTypeId::INTEGER:
+		case LogicalTypeId::TINYINT:
+		case LogicalTypeId::SMALLINT:
+		case LogicalTypeId::UTINYINT:
+		case LogicalTypeId::UINTEGER:
+			if (key.Validity().CanHaveNull()) {
+				return false;
+			}
+			break;
+		default:
+			return false;
+		}
+	}
+	return true;
+}
+
+template <class T>
+static void PackLane(const Vector &key, array_ptr<uint64_t> tokens, idx_t col) {
+	for (auto entry : key.Values<T>()) {
+		auto j = entry.GetIndex();
+		auto lane = static_cast<uint32_t>(entry.GetValue());
+		tokens[j] = col ? tokens[j] | (uint64_t(lane) << 32) : lane;
+	}
+}
+
 // A dictionary index identifies one value within a batch. Flat keys require a collision check.
 bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload,
                                      optional_ptr<Vector> hashes) {
@@ -746,6 +781,10 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	if (!n || n > STANDARD_VECTOR_SIZE || (!distinct_keys && payload.size() != n) ||
 	    payload.ColumnCount() != (star_only || distinct_keys ? 0 : 1) || !keys.ColumnCount() ||
 	    keys.ColumnCount() > (hashes ? 3 : 2)) {
+		return false;
+	}
+	if (skip_compaction) {
+		skip_compaction--;
 		return false;
 	}
 	// For paired SUM keys, reuse resolved native slots instead of building a second batch-local hash table.
@@ -759,7 +798,46 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	}
 	uint64_t tokens[STANDARD_VECTOR_SIZE];
 	bool encoded = !hashes;
-	if (hashes) {
+	if (!hashes && (star_only || distinct_keys)) {
+		// The caller checked the two 32-bit lanes. Keep both values so no collision check is needed.
+		for (idx_t col = 0; col < keys.ColumnCount(); col++) {
+			auto &key = keys.data[col];
+			if (key.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+				auto &sel = DictionaryVector::SelVector(key);
+				for (idx_t j = 0; j < n; j++) {
+					auto lane = sel.get_index(j);
+					tokens[j] = col ? tokens[j] | (uint64_t(lane) << 32) : lane;
+				}
+				continue;
+			}
+			switch (key.GetType().id()) {
+			case LogicalTypeId::INTEGER:
+				PackLane<int32_t>(key, {tokens, n}, col);
+				break;
+			case LogicalTypeId::TINYINT:
+				PackLane<int8_t>(key, {tokens, n}, col);
+				break;
+			case LogicalTypeId::SMALLINT:
+				PackLane<int16_t>(key, {tokens, n}, col);
+				break;
+			case LogicalTypeId::UTINYINT:
+				PackLane<uint8_t>(key, {tokens, n}, col);
+				break;
+			case LogicalTypeId::UINTEGER:
+				PackLane<uint32_t>(key, {tokens, n}, col);
+				break;
+			case LogicalTypeId::DATE:
+				for (auto entry : key.Values<date_t>()) {
+					auto j = entry.GetIndex();
+					auto lane = static_cast<uint32_t>(entry.GetValue().days);
+					tokens[j] = col ? tokens[j] | (uint64_t(lane) << 32) : lane;
+				}
+				break;
+			default:
+				return false;
+			}
+		}
+	} else if (hashes) {
 		auto values = hashes->Values<hash_t>();
 		for (auto value : values) {
 			if (!value.IsValid()) {
@@ -805,6 +883,11 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 		if (ids[j] >= count || reps[ids[j]] > j || tokens[j] != tokens[reps[ids[j]]]) {
 			throw InternalException("Invalid group representative");
 		}
+	}
+	// Nearly unique batches cannot repay key validation, copying and a second hash lookup.
+	if ((star_only || distinct_keys) && n >= 128 && count * 8 > n * 7) {
+		skip_compaction = 31;
+		return false;
 	}
 	if (hashes && count < n) {
 		SelectionVector same(STANDARD_VECTOR_SIZE), equal(STANDARD_VECTOR_SIZE);
