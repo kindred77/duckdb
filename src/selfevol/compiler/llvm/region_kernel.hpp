@@ -31,6 +31,8 @@ struct RegionKernel {
 			auto &dest = request.nodes[i];
 			dest.kind = src.kind;
 			dest.op = src.operation;
+			dest.double_compare =
+			    src.kind == SuboperatorType::COMPARE && graph.Values()[src.inputs[0].index].type == LogicalType::DOUBLE;
 			dest.width = src.width;
 			if (src.kind == SuboperatorType::SCALE_DECIMAL) {
 				dest.args[1] = src.scale - DecimalType::GetScale(graph.Values()[src.inputs[0].index].type);

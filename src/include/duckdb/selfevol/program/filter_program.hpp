@@ -19,6 +19,10 @@ enum class FilterRejection : uint8_t {
 class FilterBinding {
 public:
 	DUCKDB_API static std::optional<FilterBinding> Lower(const Expression &expr);
+	DUCKDB_API static std::optional<FilterBinding> LowerScan(const Expression &expr);
+	optional_ptr<const Value> ScanKey() const {
+		return scan_key.get();
+	}
 	static std::optional<FilterBinding> Lower(const Expression &expr, FilterRejection &reason);
 	const Program &Graph() const {
 		return *graph;
@@ -45,6 +49,7 @@ private:
 	shared_ptr<const Program> graph;
 	LogicalTypeId set_type = LogicalTypeId::INVALID;
 	vector<int64_t> bigint_keys;
+	shared_ptr<const Value> scan_key;
 	vector<idx_t> columns;
 	vector<int32_t> constants;
 };

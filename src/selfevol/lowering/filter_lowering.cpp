@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
+#include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -13,6 +14,61 @@ namespace selfevol {
 std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 	FilterRejection reason;
 	return Lower(expr, reason);
+}
+
+std::optional<FilterBinding> FilterBinding::LowerScan(const Expression &expr) {
+	if (!ExpressionFilterExecutor::TryCreate(expr)) {
+		return std::nullopt;
+	}
+	auto regular = Lower(expr);
+	if (regular) {
+		for (auto col : regular->Columns()) {
+			if (col != 0) {
+				return std::nullopt;
+			}
+		}
+		return regular;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return std::nullopt;
+	}
+	auto &cmp = expr.Cast<BoundFunctionExpression>();
+	auto &args = cmp.GetChildren();
+	auto op = expr.GetExpressionType();
+	if (args.size() != 2) {
+		return std::nullopt;
+	}
+	auto &type = args[0]->GetReturnType();
+	if ((type != LogicalType::DOUBLE && type != LogicalType::SMALLINT && type != LogicalType::INTEGER &&
+	     type != LogicalType::DATE) ||
+	    args[1]->GetReturnType() != type || args[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	    args[0]->Cast<BoundReferenceExpression>().Index() != 0 ||
+	    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+	    !cmp.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
+		return std::nullopt;
+	}
+	auto &value = args[1]->Cast<BoundConstantExpression>().GetValue();
+	if (value.IsNull()) {
+		return std::nullopt;
+	}
+	ProgramBuilder builder;
+	auto col = builder.LoadColumn(0, type.id());
+	auto key = builder.LoadConstant(0, type.id());
+	bool negate = op == ExpressionType::COMPARE_NOTEQUAL;
+	auto root = builder.Append({SuboperatorType::COMPARE, {col, key}, 0, negate ? ExpressionType::COMPARE_EQUAL : op});
+	if (negate) {
+		root = builder.Append({SuboperatorType::BOOLEAN_NOT, {root}});
+	}
+	builder.Append({SuboperatorType::EMIT_SELECTION, {root}});
+	auto program = std::move(builder).FinishFilter();
+	if (!program) {
+		return std::nullopt;
+	}
+	FilterBinding result;
+	result.graph = make_shared_ptr<Program>(std::move(*program));
+	result.columns.push_back(0);
+	result.scan_key = make_shared_ptr<Value>(value);
+	return result;
 }
 
 namespace {

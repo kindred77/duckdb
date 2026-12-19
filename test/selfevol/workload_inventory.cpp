@@ -80,7 +80,28 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	std::optional<BigIntReduction> reduction;
 	std::optional<FilterBinding> filter;
 	unique_ptr<ProjectionBinding> projection;
-	if (op.type == PhysicalOperatorType::FILTER) {
+	vector<FilterBinding> scan;
+	if (op.type == PhysicalOperatorType::TABLE_SCAN && std::getenv("YIHUDB_AUDIT_SCAN")) {
+		auto &filters = op.Cast<PhysicalTableScan>().table_filters;
+		bool complete = true;
+		if (filters) {
+			filters->VisitFilters([&](const TableFilter &f, array_ptr<const ProjectionIndex>) {
+				if (!complete || f.filter_type != ExpressionFilter::TYPE) {
+					complete = false;
+					return;
+				}
+				auto binding = FilterBinding::LowerScan(*f.Cast<ExpressionFilter>().expr);
+				if (!binding) {
+					complete = false;
+					return;
+				}
+				scan.push_back(std::move(*binding));
+			});
+		}
+		if (!complete) {
+			scan.clear();
+		}
+	} else if (op.type == PhysicalOperatorType::FILTER) {
 		filter = FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
@@ -89,13 +110,20 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	} else {
 		return;
 	}
-	if (!filter && !projection && !reduction) {
+	if (!filter && !projection && !reduction && scan.empty()) {
 		std::printf("COVER|%srejected\n", prefix.c_str());
 		return;
 	}
 #ifdef SELFEVOL_JITLINK_BUDGET
 	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
-	if (filter) {
+	if (!scan.empty()) {
+		vector<unique_ptr<CompiledFilter>> kernels;
+		for (auto &binding : scan) {
+			auto kernel = make_uniq<CompiledFilter>(binding, true, SetVariant::LINEAR, pages);
+			REQUIRE(kernel->Graph().Matches(binding.Graph()));
+			kernels.push_back(std::move(kernel));
+		}
+	} else if (filter) {
 		CompiledFilter code(*filter, false, SetVariant::LINEAR, pages);
 		REQUIRE(code.Graph().Matches(filter->Graph()));
 	} else if (reduction) {
@@ -226,6 +254,9 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	REQUIRE_FALSE((ids && plan_ids));
 	if (plan_ids) {
 		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
+		if (std::getenv("YIHUDB_AUDIT_SCAN")) {
+			std::printf("AUDIT|TABLE_SCAN\n");
+		}
 	}
 	idx_t total = 0;
 	vector<string> keys;

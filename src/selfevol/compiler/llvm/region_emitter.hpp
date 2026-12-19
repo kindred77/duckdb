@@ -18,6 +18,7 @@ struct RegionRequest {
 		uint8_t args[3];
 		uint8_t width;
 		uint8_t bytes = 8;
+		uint8_t double_compare = 0;
 	};
 	uint8_t count;
 	uint8_t inputs;
@@ -29,7 +30,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v3";
+	static constexpr const char *FORMAT = "scalar-region-v4";
 	static bool ValidRequest(const Request &r) {
 		if (!r.count || r.count > sizeof(r.nodes) / sizeof(r.nodes[0]) || !r.inputs || r.inputs > Program::MAX_INPUTS ||
 		    !r.outputs || r.outputs > Program::MAX_OUTPUTS) {
@@ -39,6 +40,9 @@ struct RegionEmitter : IRModule {
 		idx_t cost[Program::MAX_TERMS * 3 + 1] = {};
 		for (idx_t i = 0; i < r.count; i++) {
 			auto &node = r.nodes[i];
+			if (node.double_compare && (node.double_compare != 1 || node.kind != Kind::COMPARE)) {
+				return false;
+			}
 			if (!node.bytes && node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
 				return false;
 			}
@@ -340,7 +344,20 @@ struct RegionEmitter : IRModule {
 			return {LLVMBuildSub(b, a.value, c.value, ""), valid};
 		}
 		if (kind == Kind::COMPARE) {
-			return {LLVMBuildZExt(b, LLVMBuildICmp(b, Predicate(node.op), a.value, c.value, ""), wide, ""), valid};
+			// Signed keys put both zeros together and all NaNs above positive infinity.
+			auto key = [&](LLVMValueRef bits) {
+				if (!node.double_compare) {
+					return bits;
+				}
+				auto magnitude = LLVMBuildAnd(b, bits, Number(INT64_MAX), "");
+				auto nan = LLVMBuildICmp(b, LLVMIntUGT, magnitude, Number(0x7ff0000000000000LL), "");
+				auto zero = LLVMBuildICmp(b, LLVMIntEQ, magnitude, Number(0), "");
+				auto flip = LLVMBuildLShr(b, LLVMBuildAShr(b, bits, Number(63), ""), Number(1), "");
+				auto ordered = LLVMBuildXor(b, bits, flip, "");
+				return LLVMBuildSelect(b, nan, Number(INT64_MAX), LLVMBuildSelect(b, zero, Number(0), ordered, ""), "");
+			};
+			return {LLVMBuildZExt(b, LLVMBuildICmp(b, Predicate(node.op), key(a.value), key(c.value), ""), wide, ""),
+			        valid};
 		}
 		if (kind == Kind::CONJUNCTION) {
 			auto disjunction = node.op == ExpressionType::CONJUNCTION_OR;

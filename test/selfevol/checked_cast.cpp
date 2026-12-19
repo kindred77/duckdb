@@ -398,17 +398,17 @@ TEST_CASE("Self evolution checked cast", "[.][selfevol]") {
 #ifdef SELFEVOL_TEST_LLVM
 namespace {
 // Test-only fixed arm for checking native diagnostics even if maintenance declines publication.
-class BigIntProbe final : public FilterKernel {
+class FixedFilterProbe final : public FilterKernel {
 public:
-	explicit BigIntProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
-	                     optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
+	explicit FixedFilterProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
+	                          optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
 	    : code(std::move(code_p)), fallbacks(fallbacks_p), scanned(scanned_p) {
 	}
 	idx_t Id() const override {
 		return 1;
 	}
 	const char *Implementation() const override {
-		return "bigint_probe";
+		return "fixed_filter_probe";
 	}
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
 		auto selected = code->TrySelect(input, output, true);
@@ -437,11 +437,115 @@ void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx
 			if (!rebound) {
 				return nullptr;
 			}
-			return make_uniq<BigIntProbe>(std::move(rebound), fallbacks);
+			return make_uniq<FixedFilterProbe>(std::move(rebound), fallbacks);
 		};
 	});
 }
 } // namespace
+
+static void CheckScanQueries(Connection &con, const vector<string> &queries, Value key = Value::DOUBLE(1),
+                             ExpressionType op = ExpressionType::COMPARE_GREATERTHAN, const vector<string> &ids = {}) {
+	auto &ctx = *con.context;
+	auto expr = BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(key.type(), 0),
+	                                              make_uniq<BoundConstantExpression>(key));
+	auto binding = FilterBinding::LowerScan(*expr);
+	REQUIRE(binding);
+	REQUIRE_FALSE(FilterBinding::Lower(*expr));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	REQUIRE((ids.empty() || ids.size() == queries.size()));
+	YihuDBFixedWindow build("scan");
+	CompiledFilter code(*binding, true, SetVariant::LINEAR, pages);
+	if (pages && !ids.empty()) {
+		build.Built(*pages);
+	}
+	for (idx_t i = 0; i < queries.size(); i++) {
+		auto &sql = queries[i];
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		std::atomic<idx_t> scanned {0}, fallbacks {0};
+		auto enable = [&] {
+			FilterExperiment::Enable(
+			    ctx,
+			    [&] {
+				    return [&](const Expression &expression) -> unique_ptr<FilterKernel> {
+					    auto next = FilterBinding::LowerScan(expression);
+					    if (!next) {
+						    return nullptr;
+					    }
+					    auto bound = code.Rebind(std::move(*next));
+					    if (!bound) {
+						    return nullptr;
+					    }
+					    return make_uniq<FixedFilterProbe>(std::move(bound), fallbacks, &scanned);
+				    };
+			    },
+			    true);
+		};
+		enable();
+		auto actual = con.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("SCAN_TRACE,%llu,%llu\n", (unsigned long long)scanned.load(), (unsigned long long)fallbacks.load());
+		REQUIRE(scanned > 0);
+		REQUIRE(fallbacks == 0);
+		if (!ids.empty()) {
+			YihuDBFixedWindow(ids[i]).Measure(con, sql, enable, [&] { FilterExperiment::Disable(ctx); });
+		}
+	}
+}
+
+TEST_CASE("Self evolution double scan", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE samples AS SELECT i,CASE i%9 WHEN 0 THEN NULL WHEN 1 THEN 'NaN'::DOUBLE "
+	                          "WHEN 2 THEN 'Infinity'::DOUBLE WHEN 3 THEN '-Infinity'::DOUBLE WHEN 4 THEN "
+	                          "'-0.0'::DOUBLE WHEN 5 THEN 0 ELSE i%19-8 END d FROM range(8195) t(i)"));
+	CheckScanQueries(
+	    con, {"SELECT i FROM samples WHERE d>0 ORDER BY i", "SELECT i FROM samples WHERE d>4 AND i>10 ORDER BY i"});
+}
+
+TEST_CASE("Self evolution typed scan constants", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE samples AS SELECT i, NULLIF(i%71,0)::SMALLINT s,NULLIF(i%13,0)::INTEGER "
+	                          "j,DATE '1969-12-31'+NULLIF(i%17,0)::INTEGER d FROM range(8195) t(i)"));
+	CheckScanQueries(con, {"SELECT i FROM samples WHERE s<>4 ORDER BY i"}, Value::SMALLINT(1),
+	                 ExpressionType::COMPARE_NOTEQUAL);
+	CheckScanQueries(con, {"SELECT i FROM samples WHERE s>=31 ORDER BY i"}, Value::SMALLINT(1),
+	                 ExpressionType::COMPARE_GREATERTHANOREQUALTO);
+	CheckScanQueries(con, {"SELECT i FROM samples WHERE j<=6 ORDER BY i"}, Value::INTEGER(1),
+	                 ExpressionType::COMPARE_LESSTHANOREQUALTO);
+	CheckScanQueries(con, {"SELECT i FROM samples WHERE d<DATE '1970-01-07' ORDER BY i"}, Value::DATE(date_t(0)),
+	                 ExpressionType::COMPARE_LESSTHAN);
+}
+TEST_CASE("Self evolution YihuDB double scan", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	vector<string> queries;
+	for (auto key : {"Q281", "Q73"}) {
+		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buf;
+		buf << file.rdbuf();
+		queries.push_back(buf.str());
+	}
+	CheckScanQueries(con, queries, Value::DOUBLE(1), ExpressionType::COMPARE_GREATERTHAN, {"Q281", "Q73"});
+}
 
 TEST_CASE("Self evolution scan selection", "[.][selfevol]") {
 	DuckDB db(nullptr);
@@ -477,7 +581,7 @@ TEST_CASE("Self evolution scan selection", "[.][selfevol]") {
 				    if (!bound) {
 					    return nullptr;
 				    }
-				    return make_uniq<BigIntProbe>(std::move(bound), fallbacks, &scanned);
+				    return make_uniq<FixedFilterProbe>(std::move(bound), fallbacks, &scanned);
 			    };
 		    },
 		    true);
@@ -505,7 +609,7 @@ TEST_CASE("Self evolution checked cast replay", "[.][selfevol]") {
 	auto native = con.Query(sql);
 	REQUIRE(native->HasError());
 	EnableProbe(ctx, code, fallbacks);
-	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("bigint_probe") != string::npos);
+	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("fixed_filter_probe") != string::npos);
 	auto actual = con.Query(sql);
 	REQUIRE(actual->HasError());
 	REQUIRE(actual->GetError() == native->GetError());

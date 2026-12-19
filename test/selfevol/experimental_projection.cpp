@@ -83,8 +83,12 @@ TEST_CASE("Self evolution scalar regions", "[.][selfevol]") {
 	                          "TIMESTAMP '1969-12-31 23:59:59.999999'+i*INTERVAL '1 second' END ts,"
 	                          "NULLIF(i%3,0)=1 flag,CASE WHEN i%5=0 THEN NULL WHEN i%3=0 THEN '中国abc' WHEN i%2=0 "
 	                          "THEN 'abc' ELSE 'abcdefghi' END txt FROM range(4099) t(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE fp AS SELECT i, CASE i%7 WHEN 0 THEN 'NaN'::DOUBLE WHEN 1 THEN '-Infinity'::DOUBLE "
+	              "WHEN 2 THEN 'Infinity'::DOUBLE WHEN 3 THEN NULL WHEN 4 THEN '-0'::DOUBLE ELSE i%11-5 END a, CASE "
+	              "i%5 WHEN 0 THEN 'NaN'::DOUBLE ELSE 0::DOUBLE END b FROM range(4099) t(i)"));
 	for (string sql :
-	     {"SELECT k,txt='abc',prefix(txt,'中国'),txt LIKE 'abc%' FROM narrow",
+	     {"SELECT i,a=b,a<b,a>b,a<=b,a>=b FROM fp", "SELECT k,txt='abc',prefix(txt,'中国'),txt LIKE 'abc%' FROM narrow",
 	      "SELECT k,t::BIGINT,t::SMALLINT,s::TINYINT,f::DOUBLE FROM narrow",
 	      "SELECT k,NOT flag,flag AND t>5,flag OR s<6 FROM narrow",
 	      "SELECT k,t IN (1,3,NULL),s BETWEEN 2 AND 7,t NOT IN (2,4,NULL) FROM narrow", "SELECT k,ts::DATE FROM narrow",
@@ -1457,8 +1461,11 @@ TEST_CASE("Self evolution dictionary text regions", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tokens AS SELECT * FROM (VALUES ('cat'),('z'),('a')) t(s)"));
 	ProjectionObservation::Enable(ctx, 8);
-	REQUIRE_NO_FAIL(con.Query("SELECT s='cat',prefix(s,'ca') FROM tokens"));
+	for (idx_t j = 0; j < 2; j++) {
+		REQUIRE_NO_FAIL(con.Query("SELECT s='cat',prefix(s,'ca') FROM tokens"));
+	}
 	auto base = ProjectionObservation::Take(ctx);
+	REQUIRE_FALSE(base.HottestNative());
 	ProjectionObservation::Disable(ctx);
 	REQUIRE(base.entries.size() == 1);
 	REQUIRE(base.entries[0].pattern.graph);

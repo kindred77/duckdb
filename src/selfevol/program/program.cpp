@@ -327,7 +327,8 @@ bool Program::IsScalarRegion() const {
 		}
 		if (node.kind == SuboperatorType::COMPARE) {
 			auto type = values[node.inputs.front().index].type.id();
-			if (!IsRegionInteger(type) && type != LogicalTypeId::TIMESTAMP && type != LogicalTypeId::DATE) {
+			if (!IsRegionInteger(type) && type != LogicalTypeId::DOUBLE && type != LogicalTypeId::TIMESTAMP &&
+			    type != LogicalTypeId::DATE) {
 				return false;
 			}
 		}

@@ -127,7 +127,7 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
-	if (binding.Graph().IsMultiBigIntPredicate()) {
+	if (binding.ScanKey() || binding.Graph().IsMultiBigIntPredicate()) {
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}
@@ -182,6 +182,9 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			return std::nullopt;
 		}
 		vector<Value> constants;
+		if (binding.ScanKey()) {
+			constants.push_back(*binding.ScanKey());
+		}
 		for (auto key : binding.BigIntKeys()) {
 			constants.push_back(Value::BIGINT(key));
 		}
