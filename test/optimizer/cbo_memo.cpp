@@ -3540,12 +3540,51 @@ TEST_CASE("CBO rejects unsupported join roots before publishing shared aggregate
 		CHECK(memo.GetVersion() == version);
 		CHECK_FALSE(budget.IsExhausted());
 	};
+	check("(SELECT k FROM (SELECT k FROM a) q) l JOIN (SELECT k FROM a) r ON l.k=r.k", false);
+	check("(" + branch + " HAVING random() > 0.5) l JOIN (" + branch + ") r ON l.k=r.k", true);
 	check("a l JOIN a r ON l.k=r.k", false);
 	check(left + " JOIN a r ON l.k=r.k", false);
 	check(left + " LEFT JOIN " + right + " ON l.k=r.k", false);
 	check(left + " JOIN " + right + " ON l.k+random()=r.k", true);
 	check(left + " JOIN " + right + " ON CAST(l.k AS TINYINT)=r.k", true);
 	con.Rollback();
+}
+
+TEST_CASE("CBO preserves separate HAVING and projection chains at shared join inputs", "[cbo][cbo_shared_join_root]") {
+	const bool prune = GENERATE(false, true);
+	const bool cross = GENERATE(false, true);
+	CAPTURE(prune, cross);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(10) t(i)"));
+	const string sql =
+	    "SELECT * FROM (SELECT k,count(*) n FROM a GROUP BY k HAVING count(*)>2) l " +
+	    string(cross ? "CROSS JOIN " : "JOIN ") +
+	    "(SELECT n,k,k AS copy FROM (SELECT k,count(*) n FROM a GROUP BY k HAVING k<>0) q WHERE n>=2) r" +
+	    (cross ? "" : " ON l.k=r.copy");
+	std::multiset<vector<int64_t>> expected;
+	for (int64_t l = 0; l < 2; l++) {
+		for (int64_t r = 1; r < 4; r++) {
+			if (cross || l == r) {
+				expected.insert({l, 3, r == 1 ? 3 : 2, r, r});
+			}
+		}
+	}
+	CheckSharedConsumers(
+	    con, sql, prune, expected, SharedAggregateLayout::AGGREGATE_OUTPUT,
+	    [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    CHECK(memo.GetOperatorSnapshot(source).GetChildOutputBindings() ==
+		          memo.GetOperatorSnapshot(body).GetChildOutputBindings());
+		    for (idx_t side = 0; side < 2; side++) {
+			    auto before = memo.GetChildGroups(source)[side];
+			    REQUIRE(memo.IsOriginalProjectedAggregate(before));
+			    auto after = memo.GetChildGroups(body)[side];
+			    CHECK_FALSE(memo.IsOriginalProjectedAggregate(after));
+			    CHECK(memo.GetOriginalOutputBindings(before) == memo.GetOriginalOutputBindings(after));
+		    }
+	    },
+	    true);
 }
 
 TEST_CASE("CBO matches aggregate sharing at a join of projected and set inputs", "[cbo][cbo_shared_join_root]") {

@@ -279,6 +279,12 @@ bool Memo::IsOriginalSetOperationPath(GroupId group) const {
 	return groups[group.index]->original_set_operation_path;
 }
 
+bool Memo::IsOriginalProjectedAggregate(GroupId group) const {
+	auto id = GetOriginalRepresentativeExpressionId(group);
+	return groups[group.index]->original_aggregate_path &&
+	       GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION;
+}
+
 const vector<ColumnBinding> &Memo::GetOriginalOutputBindings(GroupId group) const {
 	ResolveGroup(group);
 	return groups[group.index]->original_bindings;
@@ -1359,6 +1365,11 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	group->parent = GroupId(groups.size());
 	group->representative = GroupExpressionId(expressions.size());
 	const auto type = expression->snapshot->GetOperator().type;
+	// Classify the original input once so join dispatch need not walk either projection chain.
+	const bool layer = type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER;
+	group->original_aggregate_path = type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	                                 (layer && expression->children.size() == 1 &&
+	                                  groups.at(expression->children[0].index)->original_aggregate_path);
 	// This is a structural path. The sharing rule checks each aggregate before descending.
 	group->original_set_operation_path =
 	    MemoPattern::MatchesSetOperation(type, expression->children.size()) ||
@@ -1366,9 +1377,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	     expression->children.size() == 2 &&
 	     (IsOriginalSetOperationPath(expression->children[0]) ||
 	      IsOriginalSetOperationPath(expression->children[1]))) ||
-	    ((type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-	      type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
-	     expression->children.size() == 1 && IsOriginalSetOperationPath(expression->children[0]));
+	    ((type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || layer) && expression->children.size() == 1 &&
+	     IsOriginalSetOperationPath(expression->children[0]));
 	group->expressions.push_back(group->representative);
 	group->original_bindings = expression->snapshot->GetOutputBindings();
 	group->types = expression->snapshot->GetOperator().types;

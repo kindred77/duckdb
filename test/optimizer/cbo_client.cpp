@@ -822,17 +822,21 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 	const auto quota = GENERATE(0, 300000);
 	const bool disabled = quota && GENERATE(false, true);
 	const bool cross = GENERATE(false, true);
-	CAPTURE(quota, disabled, cross);
+	const bool filtered = GENERATE(false, true);
+	CAPTURE(quota, disabled, cross, filtered);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT nullif(i%4,3) k FROM range(10003) t(i)"));
-	const string sql = "SELECT l.k AS lk, l.n AS ln, r.n AS rn, r.k AS rk FROM "
-	                   "(SELECT k,count(*) n FROM t GROUP BY k) l " +
-	                   string(cross ? "CROSS JOIN " : "JOIN ") + "(SELECT count(*) n,k FROM t GROUP BY k) r" +
-	                   (cross ? "" : " ON l.k=r.k") + " ORDER BY lk NULLS LAST, rk NULLS LAST";
+	const string left =
+	    filtered ? "SELECT k,count(*) n FROM t GROUP BY k HAVING k<>0" : "SELECT k,count(*) n FROM t GROUP BY k";
+	const string right = filtered ? "SELECT n,k FROM (SELECT k,count(*) n FROM t GROUP BY k) q WHERE k<>2"
+	                              : "SELECT count(*) n,k FROM t GROUP BY k";
+	const string sql = "SELECT l.k AS lk, l.n AS ln, r.n AS rn, r.k AS rk FROM (" + left + ") l " +
+	                   (cross ? "CROSS JOIN " : "JOIN ") + "(" + right + ") r" + (cross ? "" : " ON l.k=r.k") +
+	                   " ORDER BY lk NULLS LAST, rk NULLS LAST";
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
-	REQUIRE(expected->RowCount() == (cross ? 16 : 3));
+	REQUIRE(expected->RowCount() == (filtered ? (cross ? 4 : 1) : (cross ? 16 : 3)));
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
