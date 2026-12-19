@@ -827,11 +827,9 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			const auto ref_index = next++;
 			auto &ref = candidate.expressions.at(ref_index).snapshot->GetOperator().Cast<LogicalCTERef>();
 			const bool projected = compact || !slots.empty();
-			const auto consumer = projected ? next++ : ref_index;
-			if (body.children[i].expression != CandidateExpressionId(consumer) || ref.cte_index != cte.table_index ||
-			    ref.is_recurring || ref.correlated_columns || ref.types != root.snapshot->GetChildOutputTypes()[0] ||
-			    ref.types.size() != cte.column_count || branch_types[i].size() != setop.column_count ||
-			    !references.insert(ref.table_index).second) {
+			if (ref.cte_index != cte.table_index || ref.is_recurring || ref.correlated_columns ||
+			    ref.types != root.snapshot->GetChildOutputTypes()[0] || ref.types.size() != cte.column_count ||
+			    branch_types[i].size() != setop.column_count || !references.insert(ref.table_index).second) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
 			}
 			optional<NativeCandidatePlan::SharedProjection> original;
@@ -847,6 +845,27 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 					throw InvalidInputException("Shared aggregate lost its source projection");
 				}
 			}
+			auto input_index = ref_index;
+			if (original) {
+				for (auto &filter : original->filters) {
+					auto expected = filter.Rebind(*this, ref.table_index, ref.types, slots, [&]() {
+						if (check_interrupt) {
+							check_interrupt();
+						}
+					});
+					auto &node = candidate.expressions.at(next);
+					if (node.children.size() != 1 ||
+					    node.children[0].expression != CandidateExpressionId(input_index) ||
+					    !OperatorParametersEqual(*expected, node.snapshot->GetOperator())) {
+						throw InvalidInputException("Shared aggregate changed a consumer filter");
+					}
+					input_index = next++;
+				}
+			}
+			const auto consumer = projected ? next++ : ref_index;
+			if (body.children[i].expression != CandidateExpressionId(consumer)) {
+				throw InvalidInputException("Shared aggregate changed a consumer edge");
+			}
 			if (i == members[0] && root.children[0].group != (compact ? original->producer : branches[i])) {
 				throw InvalidInputException("Shared aggregate changed its producer");
 			}
@@ -859,7 +878,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			auto &projection = candidate.expressions.at(consumer);
 			auto &op = projection.snapshot->GetOperator().Cast<LogicalProjection>();
 			if (projection.children.size() != 1 ||
-			    projection.children[0].expression != CandidateExpressionId(ref_index) ||
+			    projection.children[0].expression != CandidateExpressionId(input_index) ||
 			    op.expressions.size() != setop.column_count) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer projection");
 			}

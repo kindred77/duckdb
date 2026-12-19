@@ -1,4 +1,5 @@
 #include "cbo_test_helpers.hpp"
+#include <set>
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
@@ -2011,7 +2012,7 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	    external + " UNION ALL " + external,
 	    "SELECT k,n,k FROM (SELECT k,count(*) AS n,42 AS unused FROM a GROUP BY k) t UNION ALL "
 	    "SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u",
-	    "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>1 UNION ALL "
+	    "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>1 AND random()>0 UNION ALL "
 	    "SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u",
 	};
 	for (auto &sql : queries) {
@@ -2635,6 +2636,136 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			CHECK(counts == expected);
 			CHECK(reversed == expected_reversed);
 		}
+	}
+}
+
+TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cbo_shared_consumer_filter]") {
+	const bool prune = GENERATE(false, true);
+	const auto variant = GENERATE(0, 1, 2);
+	const bool one_sided = variant == 2;
+	CAPTURE(prune, variant);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 AS k FROM range(101) t(i)"));
+	const string left = variant == 1
+	                        ? "SELECT k,n,k FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t WHERE n=25"
+	                        : "SELECT k,count(*),k FROM a GROUP BY k HAVING k<>2 AND count(*)=25";
+	const string sql = one_sided ? "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>25 "
+	                               "UNION ALL SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u"
+	                             : left + " UNION ALL SELECT count(*),k,k FROM a GROUP BY k HAVING k<2";
+	auto independent = con.Prepare(sql);
+	auto adaptive = con.Prepare(sql);
+	auto materialized = con.Prepare(sql);
+	con.BeginTransaction();
+	idx_t work = 0;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(slice);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		SearchBudget budget(*con.context, 300000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 4096 && outcome != SchedulerResult::COMPLETED; i++) {
+			auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			outcome = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		REQUIRE(outcome == SchedulerResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 1);
+		auto shared = rules.GetCandidateRecords().front().insertion.expression;
+		auto plan = memo.CopyRepresentativePlan(shared);
+		auto &cte = plan->Cast<LogicalMaterializedCTE>();
+		CHECK(cte.column_count == 2);
+		CHECK(cte.children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		REQUIRE(cte.children[1]->children.size() == 2);
+		for (idx_t i = 0; i < 2; i++) {
+			auto &branch = cte.children[1]->children[i];
+			REQUIRE(branch->type == LogicalOperatorType::LOGICAL_PROJECTION);
+			auto &input = branch->children[0];
+			if (one_sided && i == 1) {
+				CHECK(input->type == LogicalOperatorType::LOGICAL_CTE_REF);
+			} else {
+				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
+				if (variant == 1 && i == 0) {
+					CHECK(input->children[0]->type == LogicalOperatorType::LOGICAL_FILTER);
+				}
+			}
+		}
+		if (work) {
+			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
+			continue;
+		}
+		work = budget.GetConsumedWork(SearchWork::GENERATE);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		auto &records = engine.GetOptimizationContext(result.best->context).cost_contexts;
+		auto install = [&](PreparedStatement &statement, GroupExpressionId expression, CTEExecutionPolicy mode) {
+			REQUIRE_FALSE(statement.HasError());
+			for (auto &record : records) {
+				if (record->expression != expression || !record->IsExecutable() ||
+				    (expression == shared && record->input.cte_policy != mode)) {
+					continue;
+				}
+				CHECK(result.best->cost.total <= record->cost.total);
+				auto tree =
+				    NativePlanSelection::ExtractPhysicalTree(memo, root, *record, provider, budget, *planner.binder);
+				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.GetName()));
+				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+				owner.properties = planner.properties;
+				owner.properties.always_require_rebind = false;
+				return;
+			}
+			FAIL("Missing aggregate plan");
+		};
+		install(*independent, source, CTEExecutionPolicy::ADAPTIVE);
+		install(*adaptive, shared, CTEExecutionPolicy::ADAPTIVE);
+		install(*materialized, shared, CTEExecutionPolicy::MATERIALIZE);
+	}
+	con.Commit();
+	std::multiset<vector<int64_t>> expected {{1, 25, 1}, {3, 25, 3}, {26, 0, 0}, {25, 1, 1}};
+	if (one_sided) {
+		expected = {{0, 26, 0}, {26, 0, 26}, {25, 1, 25}, {25, 2, 25}, {25, 3, 25}};
+	}
+	auto &config = ClientConfig::GetConfig(*con.context);
+	for (auto &statement : vector<reference<PreparedStatement>> {*independent, *adaptive, *materialized}) {
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.get().GetName()));
+		auto &fixed = owner.physical_plan->Root();
+		idx_t collections = 0;
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == &fixed);
+			collections++;
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t run = 0; run < 2; run++) {
+			auto result = statement.get().Execute();
+			REQUIRE_NO_FAIL(*result);
+			auto rows = result->Collection().GetRows();
+			std::multiset<vector<int64_t>> actual;
+			for (idx_t i = 0; i < result->Collection().Count(); i++) {
+				actual.insert({rows.GetValue(0, i).GetValue<int64_t>(), rows.GetValue(1, i).GetValue<int64_t>(),
+				               rows.GetValue(2, i).GetValue<int64_t>()});
+			}
+			CHECK(actual == expected);
+		}
+		config.get_result_collector = nullptr;
+		CHECK(collections == 2);
 	}
 }
 
