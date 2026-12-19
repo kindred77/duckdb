@@ -573,6 +573,40 @@ TEST_CASE("Sparse updates dirty only touched synopsis pages in either target ord
 	}
 }
 
+TEST_CASE("Synopsis endpoints own selected strings and respect dictionary validity", "[rocks_synopsis_endpoints]") {
+	StorageColumn column {2, LogicalType::VARCHAR, true};
+	const auto prefix = string(30, 'p') + string(1, '\0');
+	const auto low = prefix + "a";
+	const auto high = prefix + "z";
+	auto summary = [&] {
+		Vector source(LogicalType::VARCHAR);
+		{
+			auto writer = FlatVector::Writer<string_t>(source, 5);
+			writer.WriteValue(string(synopsis::STRING_BYTES + 1, 'x'));
+			writer.WriteValue(low);
+			writer.WriteNull();
+			writer.WriteValue(high);
+			writer.WriteValue(prefix + "k");
+		}
+		SelectionVector selection(5);
+		selection.set_index(0, 4);
+		selection.set_index(1, 3);
+		selection.set_index(2, 2);
+		selection.set_index(3, 1);
+		selection.set_index(4, 3);
+		Vector selected(source, selection, 5);
+		auto required = column;
+		required.nullable = false;
+		REQUIRE_THROWS(synopsis::Build(required, 1, 0, 0, selected));
+		return synopsis::Build(column, 1, 0, 0, selected);
+	}();
+	REQUIRE(summary.coverage == synopsis::Coverage::SUPPORTED);
+	REQUIRE(summary.has_null);
+	REQUIRE(summary.has_non_null);
+	REQUIRE(StringValue::Get(*summary.minimum) == low);
+	REQUIRE(StringValue::Get(*summary.maximum) == high);
+}
+
 TEST_CASE("Original synopsis scratch reuses native allocations after bounded warmup", "[rocks_synopsis_scratch]") {
 	SynopsisAllocationCounts counts;
 	{
