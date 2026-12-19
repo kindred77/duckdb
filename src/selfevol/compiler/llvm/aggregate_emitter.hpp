@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v8";
+	static constexpr const char *FORMAT = "bigint-reduction-v9";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
 		       op == Request::TOP_KEYS;
@@ -102,8 +102,8 @@ struct AggregateEmitter : IRModule {
 	// Keep a sorted prefix of at most sixteen keys. The caller seeds unused slots with the worst key.
 	void TopKeys() {
 		auto key = LLVMInt64TypeInContext(context);
-		LLVMTypeRef args[] = {ptr, ptr, word, ptr, word, word};
-		auto fn = LLVMAddFunction(ir, "top_keys", LLVMFunctionType(word, args, 6, false));
+		LLVMTypeRef args[] = {ptr, ptr, word, ptr, word, word, key};
+		auto fn = LLVMAddFunction(ir, "top_keys", LLVMFunctionType(word, args, 7, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};
@@ -121,7 +121,30 @@ struct AggregateEmitter : IRModule {
 			auto gt = LLVMBuildICmp(b, LLVMIntSGT, x, y, "");
 			return LLVMBuildSelect(b, descending, gt, lt, "");
 		};
-		LLVMBuildBr(b, loop);
+		// Buffered rank keeps candidates at least as good as the last certified cutoff.
+		auto compact = block("compact");
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, capacity, zero, ""), compact, loop);
+		LLVMPositionBuilderAtEnd(b, compact);
+		auto linear = block("linear"), indirect = block("indirect");
+		LLVMBuildCondBr(b, flat, linear, indirect);
+		for (auto scan : {linear, indirect}) {
+			LLVMPositionBuilderAtEnd(b, scan);
+			auto pos = LLVMBuildPhi(b, word, "pos"), kept = LLVMBuildPhi(b, word, "kept");
+			LLVMAddIncoming(pos, &zero, &compact, 1);
+			LLVMAddIncoming(kept, &zero, &compact, 1);
+			auto id = scan == linear ? pos : LLVMBuildLoad2(b, word, Index(word, indices, pos), "");
+			auto value = LLVMBuildLoad2(b, key, Index(key, values, id), "");
+			LLVMBuildStore(b, value, Index(key, keys, kept));
+			auto choose = LLVMBuildNot(b, better(LLVMGetParam(fn, 6), value), "");
+			auto size = LLVMBuildAdd(b, kept, LLVMBuildZExt(b, choose, word, ""), "");
+			auto step = LLVMBuildAdd(b, pos, Word(1), "");
+			LLVMAddIncoming(pos, &step, &scan, 1);
+			LLVMAddIncoming(kept, &size, &scan, 1);
+			auto finish = block("finish");
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, step, count, ""), finish, scan);
+			LLVMPositionBuilderAtEnd(b, finish);
+			LLVMBuildRet(b, size);
+		}
 		LLVMPositionBuilderAtEnd(b, loop);
 		auto row = LLVMBuildPhi(b, word, "row");
 		LLVMAddIncoming(row, &zero, &entry, 1);

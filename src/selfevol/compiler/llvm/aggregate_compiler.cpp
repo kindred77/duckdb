@@ -20,20 +20,34 @@ public:
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
 	}
+	std::optional<idx_t> Compact(const Vector &input, array_ptr<int64_t> out, bool descending,
+	                             int64_t cutoff) const override {
+		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		if (!view || view->validity || !input.size() || input.size() > STANDARD_VECTOR_SIZE ||
+		    out.size() < input.size()) {
+			return std::nullopt;
+		}
+		auto kept =
+		    entry(view->data, view->indices, NumericCast<uint32_t>(input.size()), out.data(), 0, descending, cutoff);
+		if (kept > input.size()) {
+			throw InternalException("Invalid compacted key count");
+		}
+		return kept;
+	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
 		if (!view || view->validity || keys.empty() || keys.size() > MAX_TOP_KEYS) {
 			return false;
 		}
 		auto n = NumericCast<uint32_t>(input.size());
-		if (entry(view->data, view->indices, n, keys.data(), NumericCast<uint32_t>(keys.size()), descending) != n) {
+		if (entry(view->data, view->indices, n, keys.data(), NumericCast<uint32_t>(keys.size()), descending, 0) != n) {
 			throw InternalException("Invalid ranked key result");
 		}
 		return true;
 	}
 
 private:
-	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t);
+	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t, int64_t);
 	RankEntry entry;
 };
 

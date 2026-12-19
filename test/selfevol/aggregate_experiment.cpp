@@ -47,13 +47,17 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 6 OFFSET 10", true);
 			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3", true);
 			check("SELECT k FROM scores WHERE id<3 ORDER BY k " + order + " LIMIT 2 OFFSET 4", true);
-			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 17", false);
+			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 17", true);
+			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3000 OFFSET 100", true);
+			check("SELECT id FROM scores ORDER BY id " + order + " LIMIT 5000", true);
 		}
 		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 5", false);
 	}
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO scores VALUES(NULL,500014)"));
 	check("SELECT k FROM scores ORDER BY k NULLS FIRST LIMIT 5", true);
+	REQUIRE(code->fallback > 0);
+	check("SELECT k FROM scores ORDER BY k NULLS FIRST LIMIT 5000", true);
 	REQUIRE(code->fallback > 0);
 	check("SELECT k FROM scores ORDER BY k DESC NULLS LAST LIMIT 5", true);
 	REQUIRE(code->fallback > 0);
@@ -489,7 +493,8 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	auto host = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
 	auto train =
 	    grouped ? "SELECT a*10000000000,b,count(*),sum(v) FROM read_parquet('" + file + "') GROUP BY 1,2 ORDER BY 1,2"
-	    : rank  ? string("SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
+	    : rank  ? string(std::getenv("YIHUDB_BUFFERED_RANK") ? "SELECT k FROM rank_train ORDER BY k DESC LIMIT 1000"
+	                                                         : "SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
 	            : (text ? "SELECT min(v) FROM read_parquet('"
 	                    : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
 	                 file + "')";
@@ -574,7 +579,9 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	REQUIRE_FALSE(catalog->AcquireSummary(version + 1));
 	int64_t savings = 0, control = 0;
 	auto ids = grouped ? vector<string> {"Q573", "Q669", "control"}
-	           : rank  ? vector<string> {"Q37", "Q94", "Q182", "Q252", "Q88", "control"}
+	           : rank  ? (std::getenv("YIHUDB_BUFFERED_RANK")
+	                          ? vector<string> {"Q446", "Q448", "Q450", "Q452", "Q260", "control"}
+	                          : vector<string> {"Q37", "Q94", "Q182", "Q252", "Q88", "control"})
 	           : text  ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"}
 	                   : vector<string> {"Q189", "Q419", "control"};
 	for (auto &id : ids) {

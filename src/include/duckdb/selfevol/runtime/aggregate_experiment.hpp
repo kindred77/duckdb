@@ -48,6 +48,10 @@ public:
 		return std::nullopt;
 	}
 	static constexpr idx_t MAX_TOP_KEYS = 16;
+	static constexpr idx_t MAX_BUFFERED_KEYS = 100 * STANDARD_VECTOR_SIZE;
+	virtual std::optional<idx_t> Compact(const Vector &, array_ptr<int64_t>, bool, int64_t) const {
+		return std::nullopt;
+	}
 	virtual bool Rank(const Vector &, array_ptr<int64_t>, bool) const {
 		return false;
 	}

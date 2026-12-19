@@ -96,7 +96,7 @@ void AggregateExperiment::ObserveRank(ClientContext &context, Observer observe) 
 }
 
 bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
-	constexpr idx_t max_keys = BigIntAggregateKernel::MAX_TOP_KEYS;
+	constexpr idx_t max_keys = BigIntAggregateKernel::MAX_BUFFERED_KEYS;
 	if (!op.limit || op.limit > max_keys || op.offset > max_keys - op.limit || op.limit + op.offset < 2 ||
 	    op.orders.size() != 1 || op.types.size() != 1 || op.types.front() != LogicalType::BIGINT) {
 		return false;

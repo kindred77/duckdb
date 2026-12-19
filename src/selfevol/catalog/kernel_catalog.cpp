@@ -114,6 +114,13 @@ public:
 		}
 		return owner->summary->Group(input, dict, ht, scratch);
 	}
+	std::optional<idx_t> Compact(const Vector &input, array_ptr<int64_t> out, bool descending,
+	                             int64_t cutoff) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->Compact(input, out, descending, cutoff);
+	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined ranked keys");
