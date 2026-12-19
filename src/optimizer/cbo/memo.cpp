@@ -842,9 +842,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				    !OperatorParametersEqual(op, nested.snapshot->GetOperator())) {
 					throw InvalidInputException("Shared aggregate changed a nested set operation path");
 				}
-				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
-				    op.type == LogicalOperatorType::LOGICAL_FILTER ||
-				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				if (!MemoPattern::MatchesSetOperation(op.type, nested.children.size())) {
 					if (snapshot.GetChildOutputBindings() != nested.snapshot->GetChildOutputBindings() ||
 					    snapshot.GetOutputBindings() != nested.snapshot->GetOutputBindings()) {
 						throw InvalidInputException("Shared aggregate changed a set path binding");
@@ -870,6 +868,9 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 			const auto &parent = GetOperatorSnapshot(frame.original);
 			const auto &branch_types = parent.GetChildOutputTypes()[slot_index];
+			if (!MemoPattern::MatchesSetOperation(parent.GetOperator().type, inputs.size())) {
+				throw InvalidInputException("Shared aggregate consumer must replace a set operation input");
+			}
 			const auto width = parent.GetOperator().Cast<LogicalSetOperation>().column_count;
 			const auto &slots = mappings[member++];
 			if (!slots.empty() && slots.size() != cte.column_count) {
@@ -1355,6 +1356,10 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	// This is a structural path. The sharing rule checks each aggregate before descending.
 	group->original_set_operation_path =
 	    MemoPattern::MatchesSetOperation(type, expression->children.size()) ||
+	    ((type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN || type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) &&
+	     expression->children.size() == 2 &&
+	     (IsOriginalSetOperationPath(expression->children[0]) ||
+	      IsOriginalSetOperationPath(expression->children[1]))) ||
 	    ((type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 	      type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
 	     expression->children.size() == 1 && IsOriginalSetOperationPath(expression->children[0]));

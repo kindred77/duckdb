@@ -177,13 +177,6 @@ struct NativeCandidatePlan::SharedScanProgress {
 					return false;
 				}
 				independent = true;
-			} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-			           op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-				if (children.size() != 2) {
-					return false;
-				}
-				// The join stays in its original group. Both inputs must still be safe to reorder.
-				independent = true;
 			} else if (memo.IsOriginalSetOperationPath(group)) {
 				if (MemoPattern::MatchesSetOperation(op.type, children.size())) {
 					const auto &setop = op.Cast<LogicalSetOperation>();
@@ -197,6 +190,13 @@ struct NativeCandidatePlan::SharedScanProgress {
 					pending.pop_back();
 					return true;
 				}
+				independent = true;
+			} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			           op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+				if (children.size() != 2) {
+					return false;
+				}
+				// The join stays in its original group. Both inputs must still be safe to reorder.
 				independent = true;
 			} else if (children.size() != 1) {
 				return false;
@@ -791,6 +791,11 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				scan = SharedScanProgress();
 				scanned = false;
 				continue;
+			}
+			// Only a set operation gives a replacement reader fresh output bindings. Keep other join inputs intact.
+			if (!MemoPattern::MatchesSetOperation(memo.GetOperatorSnapshot(parent).GetOperator().type,
+			                                      branches.size())) {
+				scan.independent = true;
 			}
 			if (aggregate_output && !scan.independent) {
 				const auto &expected = memo.GetOperatorSnapshot(parent).GetChildOutputTypes()[slot];

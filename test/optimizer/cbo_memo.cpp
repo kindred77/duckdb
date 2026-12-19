@@ -3481,6 +3481,9 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 	check(inner + " EXCEPT ALL " + a, true, {0, 3});
 	check("SELECT 1::BIGINT,2::BIGINT UNION ALL " + inner + " UNION ALL " + a, true, {1, 3});
 	check(b + " UNION ALL (" + a + " EXCEPT ALL " + a + ")", false);
+	check(a + " UNION ALL SELECT t.k,t.n FROM (" + b + " UNION ALL " + a +
+	          ") t(k,n) JOIN b ON t.k=b.k AND random()>0.5",
+	      false);
 	check(a + " UNION ALL SELECT k,first(n) FROM (" + b + " UNION ALL " + a + ") t(k,n) GROUP BY k", false);
 	check(a + " UNION ALL SELECT k,count(n) FILTER (WHERE random()>0.5) FROM (" + b + " UNION ALL " + a +
 	          ") t(k,n) GROUP BY k",
@@ -3492,6 +3495,45 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 	check(a + " UNION ALL SELECT k+1,n FROM (" + b + " EXCEPT ALL " + a + ") t(k,n)", false);
 	check(a + " UNION ALL (" + b + " EXCEPT ALL SELECT k,count(k) FROM a GROUP BY k)", false);
 	con.Rollback();
+}
+
+TEST_CASE("CBO preserves join bindings while sharing below nested set operations", "[cbo][cbo_shared_join_path]") {
+	const bool prune = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	const bool cross = GENERATE(false, true);
+	CAPTURE(prune, reverse, cross);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(100) t(i); "
+	              "CREATE TABLE b AS SELECT i%3 k FROM range(76) t(i); CREATE TABLE c AS SELECT 0::BIGINT k"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string nested = "(SELECT k,count(*) FROM b GROUP BY k UNION ALL " + a + ") t(k,n)";
+	const string other = "c";
+	const auto sql = a + " UNION ALL SELECT t.k,t.n FROM " + (reverse ? other : nested) +
+	                 (cross ? " CROSS JOIN " : " JOIN ") + (reverse ? nested : other) + (cross ? "" : " ON t.k=c.k");
+	std::multiset<vector<int64_t>> expected {{0, 25}, {1, 25}, {2, 25}, {3, 25}, {0, 26}, {0, 25}};
+	if (cross) {
+		expected.insert({{1, 25}, {2, 25}, {1, 25}, {2, 25}, {3, 25}});
+	}
+	CheckSharedConsumers(
+	    con, sql, prune, expected, SharedAggregateLayout::BRANCH_OUTPUT,
+	    [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    auto join = [&](GroupExpressionId root) {
+			    auto projection = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(root).at(1));
+			    return memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(projection).at(0));
+		    };
+		    auto before = join(source);
+		    auto after = join(body);
+		    auto &snapshot = memo.GetOperatorSnapshot(after);
+		    CHECK(snapshot.GetOperator().type ==
+		          (cross ? LogicalOperatorType::LOGICAL_CROSS_PRODUCT : LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
+		    CHECK(snapshot.GetChildOutputBindings() == memo.GetOperatorSnapshot(before).GetChildOutputBindings());
+		    CHECK(snapshot.GetOutputBindings() == memo.GetOperatorSnapshot(before).GetOutputBindings());
+		    CHECK(memo.GetChildGroups(before).at(!reverse) == memo.GetChildGroups(after).at(!reverse));
+		    CHECK(memo.GetChildGroups(before).at(reverse) != memo.GetChildGroups(after).at(reverse));
+	    });
 }
 
 TEST_CASE("CBO preserves grouping above nested UNION during aggregate sharing", "[cbo][cbo_shared_union_distinct]") {
