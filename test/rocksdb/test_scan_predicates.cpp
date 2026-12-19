@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/column_page_synopsis.hpp"
+#include "mbedtls_wrapper.hpp"
 #include "storage_test_helpers.hpp"
 #include "../../extension/rocksdb/storage/column_statistics.hpp"
 #include "test_exception_matcher.hpp"
@@ -605,6 +606,45 @@ TEST_CASE("Synopsis endpoints own selected strings and respect dictionary validi
 	REQUIRE(summary.has_non_null);
 	REQUIRE(StringValue::Get(*summary.minimum) == low);
 	REQUIRE(StringValue::Get(*summary.maximum) == high);
+	auto &allocator = Allocator::DefaultAllocator();
+	DataChunk scratch;
+	auto encoded = synopsis::Encode(column, summary, allocator);
+	auto decoded = synopsis::Decode(column, encoded, 1, 0, 0, 5, allocator, &scratch);
+	encoded.clear();
+	REQUIRE(StringValue::Get(*decoded.minimum) == low);
+	REQUIRE(StringValue::Get(*decoded.maximum) == high);
+}
+
+TEST_CASE("Direct synopsis reads reject invalid endpoint bitmaps and missing extrema", "[rocks_synopsis_direct]") {
+	StorageColumn column {1, LogicalType::BIGINT, true};
+	Vector input(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(input, 2);
+		writer.WriteValue(-42);
+		writer.WriteValue(123);
+	}
+	auto &allocator = Allocator::DefaultAllocator();
+	auto summary = synopsis::Build(column, 1, 0, synopsis::GROUP_PAGE, input);
+	auto encoded = synopsis::Encode(column, summary, allocator);
+	DataChunk scratch;
+	auto read = [&] {
+		return synopsis::Decode(column, encoded, 1, 0, synopsis::GROUP_PAGE, 2, allocator, &scratch);
+	};
+	auto valid = read();
+	REQUIRE(valid.max_page_minimum->GetValue<int64_t>() == -42);
+	REQUIRE(valid.min_page_maximum->GetValue<int64_t>() == 123);
+	SECTION("missing extrema") {
+		encoded[28] = 1;
+	}
+	SECTION("NULL endpoint") {
+		encoded[32 + 64] = 1;
+	}
+	SECTION("nonzero unused bits") {
+		encoded[32 + 64] = char(0x80);
+	}
+	const auto length = encoded.size() - 32;
+	duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(encoded.data(), length, encoded.data() + length);
+	REQUIRE_THROWS(read());
 }
 
 TEST_CASE("Original synopsis scratch reuses native allocations after bounded warmup", "[rocks_synopsis_scratch]") {

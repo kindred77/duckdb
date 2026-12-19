@@ -8,6 +8,7 @@
 #include "bitmap_codec.h"
 #include "mbedtls_wrapper.hpp"
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 
@@ -366,12 +367,43 @@ ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint3
 	s.every_page_has_non_null = bool(in[29] & 2);
 	Require(page == GROUP_PAGE || s.coverage != Coverage::SUPPORTED || in[29] == in[28],
 	        "Invalid synopsis Page presence");
+	Require(!in[30] || s.has_non_null, "Page bounds require synopsis extrema");
 	const auto count = (s.has_non_null ? 2u : 0u) + (in[30] ? 2u : 0u);
 	auto encoded =
 	    ReadOriginalColumnPage(bytes.substr(32, bytes.size() - 64), group, ordinal, page, count, MAX_ENCODED_BYTES);
 	Require(encoded.physical_type == StoragePhysicalType(column.type), "Invalid synopsis endpoint physical type");
 	if (!count) {
 		// ReadOriginalColumnPage already checked the empty payload and any string offset.
+		Validate(column, s);
+		return s;
+	}
+	if (scratch && !column.type.HasAlias()) {
+		// Original pages have checked lengths, offsets and booleans. All two or four endpoints must be present.
+		Require(encoded.bytes[0] == 0, "Invalid synopsis endpoint NULL bitmap");
+		const auto data = encoded.bytes.data() + 1;
+		auto read = [&](idx_t index) {
+			switch (column.type.id()) {
+			case LogicalTypeId::BIGINT:
+				return Value::BIGINT(std::bit_cast<int64_t>(GetLE64(data + index * 8)));
+			case LogicalTypeId::DOUBLE:
+				return Value::DOUBLE(std::bit_cast<double>(GetLE64(data + index * 8)));
+			case LogicalTypeId::BOOLEAN:
+				return Value::BOOLEAN(data[index] != 0);
+			case LogicalTypeId::VARCHAR: {
+				const auto start = GetLE32(data + index * 4);
+				const auto end = GetLE32(data + (index + 1) * 4);
+				return Value(string(data + (count + 1) * 4 + start, end - start));
+			}
+			default:
+				throw InvalidInputException("Unknown synopsis endpoint type");
+			}
+		};
+		s.minimum = read(0);
+		s.maximum = read(1);
+		if (in[30]) {
+			s.max_page_minimum = read(2);
+			s.min_page_maximum = read(3);
+		}
 		Validate(column, s);
 		return s;
 	}
