@@ -32,7 +32,7 @@ struct CostPoll {
 	}
 };
 
-double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block, CostPoll &poll) {
+double ColumnDataFlatBlocks(double rows, const CostColumnDataBlock &block, CostPoll &poll) {
 	const auto &sizes = block.vector_bytes;
 	const auto chunks = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
 	if (std::all_of(sizes.begin(), sizes.end(), [&](idx_t size) {
@@ -89,7 +89,7 @@ double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block, CostPoll &po
 	return double(completed.size() - 1);
 }
 
-double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block, CostPoll &poll) {
+double ColumnDataDedicatedHeapBytes(double rows, const CostColumnDataBlock &block, CostPoll &poll) {
 	// Each dedicated heap closes the current block. Only the suffix and next prefix can share space.
 	idx_t available = 0;
 	auto append = [&](idx_t begin, idx_t end) {
@@ -133,16 +133,16 @@ double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block, Cost
 	return AddCost(MultiplyCost(total_blocks, double(block.allocation_bytes)), heap_bytes);
 }
 
-double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block, CostPoll &poll) {
+double ColumnDataBytes(double rows, double width, const optional<CostColumnDataBlock> &block, CostPoll &poll) {
 	const auto bytes = MultiplyCost(rows, width);
 	if (!block || !rows) {
 		return bytes;
 	}
 	if (!block->dedicated_heaps.empty()) {
-		return CTEDedicatedHeapBytes(rows, *block, poll);
+		return ColumnDataDedicatedHeapBytes(rows, *block, poll);
 	}
 	if (!block->vector_bytes.empty()) {
-		return MultiplyCost(CTEFlatBlocks(rows, *block, poll), double(block->allocation_bytes));
+		return MultiplyCost(ColumnDataFlatBlocks(rows, *block, poll), double(block->allocation_bytes));
 	}
 	const auto blocks = MaxValue(1.0, std::ceil(bytes / double(block->payload_bytes)));
 	return MultiplyCost(blocks, double(block->allocation_bytes));
@@ -380,11 +380,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    (input.operation != CostOperation::CTE || input.cte_policy != CTEExecutionPolicy::ADAPTIVE)) {
 		throw InvalidInputException("Consumer delivery requires an adaptive CTE cost");
 	}
-	if (input.cte_materialization_block) {
-		const auto &block = *input.cte_materialization_block;
-		if (input.operation != CostOperation::CTE || !block.payload_bytes ||
-		    block.payload_bytes > block.allocation_bytes) {
-			throw InvalidInputException("Invalid CBO CTE materialization block layout");
+	if (input.column_data_block) {
+		const auto &block = *input.column_data_block;
+		if ((input.operation != CostOperation::CTE && input.operation != CostOperation::NESTED_LOOP_JOIN) ||
+		    !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
+			throw InvalidInputException("Invalid CBO column data block layout");
 		}
 		idx_t next = 0;
 		for (auto &heap : block.dedicated_heaps) {
@@ -392,14 +392,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			if (heap.descriptor_index < next || heap.descriptor_index >= block.vector_bytes.size() ||
 			    heap.allocation_bytes <= block.payload_bytes || heap.ordinary_length > block.payload_bytes ||
 			    !(heap.oversized_fraction > 0 && heap.oversized_fraction <= 1)) {
-				throw InvalidInputException("Invalid CBO CTE dedicated heap");
+				throw InvalidInputException("Invalid CBO column data dedicated heap");
 			}
 			next = heap.descriptor_index + 1;
 		}
 		for (auto bytes : block.vector_bytes) {
 			poll.Step();
 			if (!bytes || bytes > block.payload_bytes) {
-				throw InvalidInputException("Invalid CBO CTE vector allocation");
+				throw InvalidInputException("Invalid CBO column data vector allocation");
 			}
 		}
 	}
@@ -823,7 +823,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		startup_cpu = build.local_rows;
 		startup_bytes = MultiplyCost(build.local_rows, build.width_bytes);
-		memory = AddCost(memory, MultiplyCost(build.local_rows, build.width_bytes));
+		memory = AddCost(memory, ColumnDataBytes(build.local_rows, build.width_bytes, input.column_data_block, poll));
 		if (input.operation == CostOperation::HASH_JOIN && input.aggregate_memory_bytes) {
 			memory = AddCost(memory, *input.aggregate_memory_bytes);
 			result.groups = input.groups;
@@ -940,7 +940,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			// Adaptive fanout can avoid materialization and stop an unconsumed producer early.
 			break;
 		}
-		const auto &block = input.cte_materialization_block;
+		const auto &block = input.column_data_block;
 		const auto rows = input.inputs[0].local_rows;
 		const auto batch_rows = double(input.inputs[0].batch_rows);
 		// UNION ALL forwards a partial final chunk before starting the next pipeline.
@@ -997,7 +997,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
 		if (adaptive_cte) {
-			const auto estimated_bytes = CTEMaterializationBytes(rows, width, block, poll);
+			const auto estimated_bytes = ColumnDataBytes(rows, width, block, poll);
 			// Keep the alternative working table reservation even when streaming is expected.
 			auto retained = table && spool ? AddCost(estimated_bytes, estimated_bytes) : estimated_bytes;
 			auto peak = AddCost(retained, pool_bytes);
@@ -1007,11 +1007,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
 			const auto rows = input.cte_materialization_rows.GetIndex();
-			memory = AddCost(memory, CTEMaterializationBytes(double(rows), input.inputs[0].width_bytes, block, poll));
+			memory = AddCost(memory, ColumnDataBytes(double(rows), input.inputs[0].width_bytes, block, poll));
 		} else {
 			memory_rows_unknown = true;
 			if (!lower_bound) {
-				memory = AddCost(memory, CTEMaterializationBytes(rows, width, block, poll));
+				memory = AddCost(memory, ColumnDataBytes(rows, width, block, poll));
 			}
 		}
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;

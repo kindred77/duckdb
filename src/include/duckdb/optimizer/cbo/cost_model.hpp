@@ -164,7 +164,7 @@ struct CostAggregateStateWork {
 	optional<double> startup_finalize_states;
 };
 
-struct CostCTEStorageBlock {
+struct CostColumnDataBlock {
 	struct DedicatedHeap {
 		idx_t descriptor_index;
 		idx_t allocation_bytes;
@@ -227,8 +227,8 @@ struct CostInput {
 	idx_t cte_read_ahead_chunks = 0;
 	//! Selected producer's semantic row bound for required materialization.
 	optional_idx cte_materialization_rows;
-	//! Block capacity and reservation of the selected native materialization allocator.
-	optional<CostCTEStorageBlock> cte_materialization_block;
+	//! Allocator layout for a CTE producer or the build side of a cross product.
+	optional<CostColumnDataBlock> column_data_block;
 	double fixed_memory_bytes = 0;
 	double extra_cpu_work = 0;
 	double executions = 1;

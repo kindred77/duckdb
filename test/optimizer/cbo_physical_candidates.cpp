@@ -998,7 +998,7 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 			auto cte = provider.GetParameters(*result.best).GetProgram<NativeCTEParameters>();
 			REQUIRE(cte);
 			REQUIRE(cte->producer_types.size() == producer_width);
-			auto &block = result.best->input.cte_materialization_block;
+			auto &block = result.best->input.column_data_block;
 			REQUIRE(block);
 			REQUIRE(block->vector_bytes.size() > producer_width);
 			REQUIRE(block->dedicated_heaps.size() == 1);
@@ -1115,11 +1115,13 @@ TEST_CASE("CBO selected CTE costs resume wide producer storage layouts",
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); INSERT INTO strings VALUES "
 	                          "(repeat('x',1024),repeat('y',300000)), ('a','b')"));
 	con.BeginTransaction();
-	string sql = "WITH q AS MATERIALIZED (SELECT a,b";
+	string sql = "SELECT a,b";
 	for (idx_t i = 2; i < 24; i++) {
 		sql += ", " + to_string(i);
 	}
-	CheckSelectedCostResume(con, sql + " FROM strings) SELECT 42 FROM q", prune, {}, 24);
+	sql += " FROM strings";
+	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + sql + ") SELECT 42 FROM q", prune, {}, 24);
+	CheckSelectedCostResume(con, "SELECT * FROM range(1) l(i) CROSS JOIN (" + sql + ") r", prune, {});
 	con.Rollback();
 }
 
@@ -4042,7 +4044,7 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
           "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
 	const auto prune = GENERATE(false, true);
-	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
 	const auto threads = GENERATE(1, 2);
 	CAPTURE(prune, shape, threads);
 	DuckDB db(nullptr);
@@ -4058,7 +4060,11 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	    "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q WHERE i%2=0) a,(SELECT i FROM q LIMIT 1) b",
 	    "SELECT i FROM q LIMIT 1 OFFSET 65536",
 	    "(SELECT i FROM q LIMIT 65537) UNION ALL SELECT i FROM q",
-	    "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a,(SELECT i FROM q LIMIT 1) b"};
+	    "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a,(SELECT i FROM q LIMIT 1) b",
+	    "SELECT a.i,b.i,c.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a CROSS JOIN "
+	    "(SELECT i FROM q LIMIT 2) b CROSS JOIN (SELECT i FROM q LIMIT 1) c",
+	    "SELECT a.i,b.i,c.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a CROSS JOIN "
+	    "((SELECT i FROM q LIMIT 2) b CROSS JOIN (SELECT i FROM q LIMIT 1) c)"};
 	CheckSelectedCostResume(con, prefix + bodies[shape], prune, {});
 	con.Rollback();
 }
