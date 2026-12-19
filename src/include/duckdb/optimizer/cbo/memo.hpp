@@ -255,6 +255,16 @@ public:
 	GroupPropertyVersion GetLogicalMembersVersion(GroupId group) const;
 	idx_t GetMaximumDepth() const;
 	idx_t GetMaximumNodes() const;
+	//! A fresh alternative reuses its target group and creates one group per descendant.
+	bool HasLogicalAlternativeCapacity(idx_t count) const;
+	class AlternativeDepthProgress {
+		friend class Memo;
+		vector<idx_t> pending;
+		unordered_map<idx_t, idx_t> heights;
+	};
+	//! Resume with the same target, subtree height and logical revision.
+	bool FitsAlternativeDepth(GroupId target, idx_t height, AlternativeDepthProgress &progress,
+	                          SearchBudget &budget) const;
 
 private:
 	friend class MemoRequestRegistry;

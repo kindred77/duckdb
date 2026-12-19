@@ -2120,6 +2120,44 @@ idx_t Memo::GetMaximumNodes() const {
 	return maximum_nodes;
 }
 
+bool Memo::HasLogicalAlternativeCapacity(idx_t count) const {
+	return count && count - 1 <= maximum_nodes - groups.size() &&
+	       count <= maximum_nodes - (expressions.size() - physical_expression_count);
+}
+
+bool Memo::FitsAlternativeDepth(GroupId target, idx_t height, AlternativeDepthProgress &progress,
+                                SearchBudget &budget) const {
+	if (height > maximum_depth) {
+		return false;
+	}
+	if (progress.heights.empty()) {
+		auto root = ResolveGroup(target).index;
+		progress.heights.emplace(root, height);
+		progress.pending.push_back(root);
+	}
+	while (!progress.pending.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return false;
+		}
+		const auto group = progress.pending.back();
+		progress.pending.pop_back();
+		const auto current = progress.heights.at(group);
+		for (auto parent : groups[group]->logical_parents) {
+			budget.CheckInterrupt();
+			if (current >= maximum_depth) {
+				return false;
+			}
+			const auto owner = ResolveGroup(GroupId(parent)).index;
+			auto &known = progress.heights[owner];
+			if (known < current + 1) {
+				known = current + 1;
+				progress.pending.push_back(owner);
+			}
+		}
+	}
+	return true;
+}
+
 bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,
                          optional_ptr<MergeState> merge) const {
 	CheckDepthLimit(depth);

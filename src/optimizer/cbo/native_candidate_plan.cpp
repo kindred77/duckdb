@@ -66,6 +66,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 		idx_t depth;
 	};
 	vector<Edge> pending;
+	idx_t height = 0;
 	bool aggregated = false;
 	bool independent = false;
 	vector<GroupId> path;
@@ -190,6 +191,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 			if (!independent) {
 				path.push_back(group);
 			}
+			height = MaxValue(height, edge.depth);
 			nodes++;
 			pending.pop_back();
 			for (idx_t i = children.size(); i > 0; i--) {
@@ -427,6 +429,12 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	vector<Identifier> names;
 	idx_t consumer = 0;
 	idx_t position = 0;
+	idx_t added = 2; // CTE and set operation
+	vector<idx_t> heights;
+	idx_t height = 0;
+	idx_t depth_branch = 0;
+	GroupId prior_consumer;
+	Memo::AlternativeDepthProgress depth_progress;
 	optional<NativeCandidatePlan> candidate;
 
 	bool RankLayout(LayoutRank &rank, const Memo &memo, SearchBudget &budget, Binder &binder,
@@ -593,7 +601,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			checked = true;
 		}
-		if (!FindGroup(memo, source, budget, binder, context) || !PrepareConsumers(budget)) {
+		if (!FindGroup(memo, source, budget, binder, context) || !PrepareConsumers(budget) ||
+		    !FitsLimits(memo, source, budget)) {
 			return false;
 		}
 		Capture(memo, source, binder, budget);
@@ -605,10 +614,11 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		const auto &branches = memo.GetChildGroups(source);
 		for (; next_branch < branches.size(); next_branch++) {
 			if (original != source && branches[next_branch] != memo.GetChildGroups(original)[next_branch]) {
-				// Prior consumers are opaque. Their original Memo edges are retained at publication.
+				// Prior consumers stay opaque. Only their height matters to the new body.
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
+				heights.push_back(0);
 				continue;
 			}
 			if (!scanned) {
@@ -640,6 +650,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				eligible.push_back(next_branch);
 				paths.push_back(std::move(scan.path));
 			}
+			heights.push_back(scan.height);
 			scan = SharedScanProgress();
 			scanned = false;
 			if (eligible.size() + branches.size() - next_branch - 1 < 2) {
@@ -798,10 +809,50 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				}
 				position++;
 			}
+			const auto index = members[consumer];
+			auto &branch = heights[eligible[index]];
+			if (!consumer) {
+				height = 1 + branch - (aggregate_output ? projections[index].depth : 0);
+			}
+			branch = 1 + idx_t(!slots.empty()) + (aggregate_output ? projections[index].filters.size() : 0);
+			added += branch;
 			position = 0;
 			consumer++;
 		}
 		return true;
+	}
+
+	bool FitsLimits(const Memo &memo, GroupExpressionId source, SearchBudget &budget) {
+		if (!memo.HasLogicalAlternativeCapacity(added)) {
+			return false;
+		}
+		// An acyclic path cannot be longer than the number of groups.
+		if (memo.GetGroupCount() + added - 1 <= memo.GetMaximumDepth()) {
+			return true;
+		}
+		while (depth_branch < heights.size()) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			auto &branch = heights[depth_branch];
+			if (!branch && !prior_consumer.IsValid()) {
+				prior_consumer = memo.GetChildGroups(source)[depth_branch];
+			}
+			if (prior_consumer.IsValid()) {
+				auto id = memo.GetOriginalRepresentativeExpressionId(prior_consumer);
+				const auto &children = memo.GetChildGroups(id);
+				if (++branch > memo.GetMaximumDepth() || children.size() > 1) {
+					return false;
+				}
+				prior_consumer = children.empty() ? GroupId() : children[0];
+				if (prior_consumer.IsValid()) {
+					continue;
+				}
+			}
+			depth_branch++;
+			height = MaxValue(height, 2 + branch);
+		}
+		return memo.FitsAlternativeDepth(memo.GetExpressionGroup(source), height, depth_progress, budget);
 	}
 
 	void Capture(const Memo &memo, GroupExpressionId source, Binder &binder, SearchBudget &budget) {

@@ -2730,6 +2730,91 @@ TEST_CASE("CBO chooses the shared aggregate chain by saved rows across layouts",
 	con.Rollback();
 }
 
+TEST_CASE("CBO keeps feasible shared aggregate prefixes at Memo limits", "[cbo][cbo_shared_limits]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(4096) t(i); "
+	                          "CREATE TABLE b AS SELECT i%4 k FROM range(1024) t(i); "
+	                          "CREATE TABLE c AS SELECT i%4 k FROM range(256) t(i)"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string c = "SELECT k,count(*) FROM c GROUP BY k";
+	const string sep = " UNION ALL ";
+	const auto sql = a + sep + b + sep + c + sep + a + sep + b + sep + c;
+	con.BeginTransaction();
+	auto check = [&](idx_t depth, idx_t nodes, idx_t levels, bool wrapped = false, bool filtered = false) {
+		CAPTURE(depth, nodes, levels, wrapped, filtered);
+		const idx_t initial = filtered ? 8 : 19 + idx_t(wrapped);
+		const auto query = filtered ? a + sep + a + " HAVING k<2" : sql;
+		idx_t work = 0;
+		for (idx_t slice : {10000, 1}) {
+			CAPTURE(slice);
+			Parser parser(*con.context);
+			parser.ParseQuery(wrapped ? "SELECT * FROM (" + query + ") t" : query);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo(depth, nodes);
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			auto target = wrapped ? memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0) : root;
+			auto source = memo.GetRepresentativeExpressionId(target);
+			const auto branches = memo.GetChildGroups(source);
+			REQUIRE(branches.size() == (filtered ? 2 : 6));
+			REQUIRE(memo.GetExpressionCount() == initial);
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = source;
+			descriptor.implementation = PhysicalOperatorId(1);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, branches));
+			Optimizer optimizer(*planner.binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativeCommonSubExpressionRules(registry);
+			NativeRulePolicy policy;
+			policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+			SearchBudget budget(*con.context, 500000);
+			NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+			auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < 50000 && outcome != SchedulerResult::COMPLETED; i++) {
+				auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				outcome = rules.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+			}
+			REQUIRE(outcome == SchedulerResult::COMPLETED);
+			auto &records = rules.GetCandidateRecords();
+			REQUIRE(records.size() == levels);
+			const idx_t added = levels ? (filtered ? 7 : 4) + (levels - 1) * 6 : 0;
+			CHECK(memo.GetExpressionCount() == initial + 1 + added);
+			REQUIRE(memo.CopyRepresentativePlan(root) != nullptr);
+			CHECK(memo.GetChildGroups(source) == branches);
+			auto group = target;
+			for (idx_t i = 0; i < levels; i++) {
+				auto alternatives = memo.GetLogicalGroupExpressions(group);
+				REQUIRE(alternatives.size() == 2);
+				group = memo.GetChildGroups(alternatives[1])[1];
+			}
+			CHECK(memo.GetLogicalGroupExpressions(group).size() == 1);
+			if (work) {
+				CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
+			}
+			work = budget.GetConsumedWork(SearchWork::GENERATE);
+		}
+	};
+	check(100, 22, 0);
+	check(100, 23, 1);
+	check(100, 28, 1);
+	check(100, 29, 2);
+	check(100, 34, 2);
+	check(100, 35, 3);
+	check(4, 100, 0);
+	check(5, 100, 1);
+	check(6, 100, 3);
+	check(5, 100, 0, true);
+	check(6, 100, 1, true);
+	check(7, 100, 3, true);
+	check(5, 14, 0, false, true);
+	check(5, 15, 1, false, true);
+	con.Rollback();
+}
+
 TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consumers", "[cbo][cbo_shared_combination]") {
 	const bool prune = GENERATE(false, true);
 	const auto filtered = GENERATE(0, 1, 3);
