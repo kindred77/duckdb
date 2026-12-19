@@ -21,10 +21,24 @@ double MultiplyCost(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left * right);
 }
 
-double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
+struct CostPoll {
+	const std::function<void()> &check;
+	idx_t visits = 0;
+
+	void Step() {
+		if (++visits % 64 == 0 && check) {
+			check();
+		}
+	}
+};
+
+double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block, CostPoll &poll) {
 	const auto &sizes = block.vector_bytes;
 	const auto chunks = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
-	if (std::all_of(sizes.begin(), sizes.end(), [&](idx_t size) { return size == sizes.front(); })) {
+	if (std::all_of(sizes.begin(), sizes.end(), [&](idx_t size) {
+		    poll.Step();
+		    return size == sizes.front();
+	    })) {
 		return std::ceil(MultiplyCost(chunks, double(sizes.size())) / double(block.payload_bytes / sizes.front()));
 	}
 
@@ -33,6 +47,7 @@ double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
 	idx_t chunks_per_block = 0;
 	idx_t chunk_bytes = 0;
 	for (auto bytes : sizes) {
+		poll.Step();
 		if (bytes > block.payload_bytes - chunk_bytes) {
 			chunk_bytes = 0;
 			break;
@@ -46,6 +61,7 @@ double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
 	vector<idx_t> completed {0};
 	idx_t column = 0;
 	while (double(completed.back()) < chunks) {
+		poll.Step();
 		auto &start = first_block[column];
 		if (start != DConstants::INVALID_INDEX) {
 			const auto period = completed.back() - completed[start];
@@ -61,6 +77,7 @@ double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
 		auto available = block.payload_bytes - chunks_per_block * chunk_bytes;
 		auto count = completed.back() + chunks_per_block;
 		while (available >= sizes[column]) {
+			poll.Step();
 			available -= sizes[column];
 			if (++column == sizes.size()) {
 				column = 0;
@@ -72,12 +89,13 @@ double CTEFlatBlocks(double rows, const CostCTEStorageBlock &block) {
 	return double(completed.size() - 1);
 }
 
-double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block) {
+double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block, CostPoll &poll) {
 	// Each dedicated heap closes the current block. Only the suffix and next prefix can share space.
 	idx_t available = 0;
 	auto append = [&](idx_t begin, idx_t end) {
 		idx_t blocks = 0;
 		for (idx_t i = begin; i < end; i++) {
+			poll.Step();
 			const auto bytes = block.vector_bytes[i];
 			if (available < bytes) {
 				blocks++;
@@ -92,6 +110,7 @@ double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block) {
 	idx_t blocks = 0;
 	double heap_bytes = 0;
 	for (auto &heap : block.dedicated_heaps) {
+		poll.Step();
 		blocks += append(begin, heap.descriptor_index + 1);
 		available = 0;
 		begin = heap.descriptor_index + 1;
@@ -114,16 +133,16 @@ double CTEDedicatedHeapBytes(double rows, const CostCTEStorageBlock &block) {
 	return AddCost(MultiplyCost(total_blocks, double(block.allocation_bytes)), heap_bytes);
 }
 
-double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block) {
+double CTEMaterializationBytes(double rows, double width, const optional<CostCTEStorageBlock> &block, CostPoll &poll) {
 	const auto bytes = MultiplyCost(rows, width);
 	if (!block || !rows) {
 		return bytes;
 	}
 	if (!block->dedicated_heaps.empty()) {
-		return CTEDedicatedHeapBytes(rows, *block);
+		return CTEDedicatedHeapBytes(rows, *block, poll);
 	}
 	if (!block->vector_bytes.empty()) {
-		return MultiplyCost(CTEFlatBlocks(rows, *block), double(block->allocation_bytes));
+		return MultiplyCost(CTEFlatBlocks(rows, *block, poll), double(block->allocation_bytes));
 	}
 	const auto blocks = MaxValue(1.0, std::ceil(bytes / double(block->payload_bytes)));
 	return MultiplyCost(blocks, double(block->allocation_bytes));
@@ -274,7 +293,11 @@ bool CostResources::operator==(const CostResources &other) const {
 
 CostEstimate NativeCostModel::Estimate(const CostInput &input, const CostResources &resources,
                                        const vector<CostEstimate> &children) const {
-	return EstimateInternal(input, resources, children, false);
+	auto cost = EstimateInternal(input, resources, children, false);
+	if (check_interrupt) {
+		check_interrupt();
+	}
+	return cost;
 }
 
 CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostResources &resources,
@@ -284,21 +307,26 @@ CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostRe
 	}
 	auto lower = EstimateInternal(input, resources, {}, true);
 	// Fused scans replace child work. Window stages add work in pipeline order, so regrouping can round up.
-	if (!lower.feasible || children.empty() || input.operation == CostOperation::FILTER_SCAN ||
-	    input.operation == CostOperation::WINDOW) {
-		return lower;
+	if (lower.feasible && !children.empty() && input.operation != CostOperation::FILTER_SCAN &&
+	    input.operation != CostOperation::WINDOW) {
+		// Match the summation order in EstimateInternal. Keep the memory bound local to this operator.
+		CostPoll poll {check_interrupt};
+		for (auto &child : children) {
+			poll.Step();
+			ValidateCostNumber(child.total);
+			lower.child_cost = AddCost(lower.child_cost, child.total);
+		}
+		lower.total = AddCost(lower.child_cost, lower.total);
 	}
-	// Match the summation order in EstimateInternal. Keep the memory bound local to this operator.
-	for (auto &child : children) {
-		ValidateCostNumber(child.total);
-		lower.child_cost = AddCost(lower.child_cost, child.total);
+	if (check_interrupt) {
+		check_interrupt();
 	}
-	lower.total = AddCost(lower.child_cost, lower.total);
 	return lower;
 }
 
 CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const CostResources &resources,
                                                const vector<CostEstimate> &children, bool lower_bound) const {
+	CostPoll poll {check_interrupt};
 	input.topology.Validate();
 	ValidateRelation(input.output, input.topology);
 	ValidateCostNumber(resources.memory_limit_bytes);
@@ -342,6 +370,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		idx_t next = 0;
 		for (auto &heap : block.dedicated_heaps) {
+			poll.Step();
 			if (heap.descriptor_index < next || heap.descriptor_index >= block.vector_bytes.size() ||
 			    heap.allocation_bytes <= block.payload_bytes || heap.ordinary_length > block.payload_bytes ||
 			    !(heap.oversized_fraction > 0 && heap.oversized_fraction <= 1)) {
@@ -350,6 +379,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			next = heap.descriptor_index + 1;
 		}
 		for (auto bytes : block.vector_bytes) {
+			poll.Step();
 			if (!bytes || bytes > block.payload_bytes) {
 				throw InvalidInputException("Invalid CBO CTE vector allocation");
 			}
@@ -438,6 +468,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("CBO cost implementation arity mismatch");
 	}
 	for (auto &relation : input.inputs) {
+		poll.Step();
 		ValidateRelation(relation, input.topology);
 	}
 	if (!input.distinct_inputs.empty() && input.operation != CostOperation::HASH_AGGREGATE &&
@@ -445,6 +476,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("Native DISTINCT reads require hash aggregate inputs");
 	}
 	for (auto &source : input.distinct_inputs) {
+		poll.Step();
 		ValidateRelation(source, input.topology);
 		if (source.global_rows > input.inputs[0].global_rows || source.local_rows > input.inputs[0].local_rows) {
 			throw InvalidInputException("Native DISTINCT source exceeds its input");
@@ -456,6 +488,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InvalidInputException("CBO bag cost needs one Window description per input");
 	}
 	for (idx_t index = 0; index < input.window_inputs.size(); index++) {
+		poll.Step();
 		auto &window = input.window_inputs[index];
 		ValidateRelation(window.grouping, input.topology);
 		ValidateCostNumber(window.sort_key_bytes);
@@ -520,7 +553,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			running = children[0];
 		}
 		auto previous = input.inputs[0];
-		for (auto stage : input.window_stages) {
+		for (const auto &description : input.window_stages) {
+			poll.Step();
+			auto stage = description;
 			if (!stage.window_stages.empty() || !stage.window_inputs.empty() || stage.executions != 1 ||
 			    stage.inputs.size() != 1 || !same_relation(stage.inputs[0], previous) ||
 			    (stage.operation != CostOperation::MATERIALIZE && stage.operation != CostOperation::SORT &&
@@ -551,6 +586,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	CostDeferredMemory conditional;
 	bool has_conditional_memory = adaptive_cte || input.projection_memory_bytes;
 	for (auto &child : children) {
+		poll.Step();
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);
 		ValidateCostNumber(child.cpu_work);
@@ -619,10 +655,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	bool variable_memory = input.variable_state;
 	bool memory_rows_unknown = false;
 	for (auto &relation : input.inputs) {
+		poll.Step();
 		result.statistics_unknown = result.statistics_unknown || relation.has_unknown_rows;
 		read_bytes = AddCost(read_bytes, MultiplyCost(relation.local_rows, relation.width_bytes));
 	}
 	for (auto &source : input.distinct_inputs) {
+		poll.Step();
 		result.statistics_unknown = result.statistics_unknown || source.has_unknown_rows;
 		read_bytes = AddCost(read_bytes, MultiplyCost(source.local_rows, source.width_bytes));
 	}
@@ -645,6 +683,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		    input.operation == CostOperation::EXCEPT_ALL || input.operation == CostOperation::INTERSECT_ALL;
 		double rows = 0;
 		for (idx_t index = 0; index < input.inputs.size(); index++) {
+			poll.Step();
 			auto &relation = input.inputs[index];
 			rows = AddCost(rows, relation.local_rows);
 			if (bag_join) {
@@ -928,9 +967,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
-		const auto estimated_bytes =
-		    CTEMaterializationBytes(input.inputs[0].local_rows, input.inputs[0].width_bytes, block);
 		if (adaptive_cte) {
+			const auto estimated_bytes = CTEMaterializationBytes(rows, width, block, poll);
 			// Keep the alternative working table reservation even when streaming is expected.
 			auto retained = table && spool ? AddCost(estimated_bytes, estimated_bytes) : estimated_bytes;
 			auto peak = AddCost(retained, pool_bytes);
@@ -940,11 +978,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		} else if (input.cte_materialization_rows.IsValid()) {
 			const auto rows = input.cte_materialization_rows.GetIndex();
-			memory = AddCost(memory, CTEMaterializationBytes(double(rows), input.inputs[0].width_bytes, block));
+			memory = AddCost(memory, CTEMaterializationBytes(double(rows), input.inputs[0].width_bytes, block, poll));
 		} else {
 			memory_rows_unknown = true;
 			if (!lower_bound) {
-				memory = AddCost(memory, estimated_bytes);
+				memory = AddCost(memory, CTEMaterializationBytes(rows, width, block, poll));
 			}
 		}
 		variable_memory = variable_memory || input.inputs[0].has_variable_width;
@@ -962,6 +1000,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		throw InternalException("Unknown CBO cost operation");
 	}
 	for (auto &window : input.window_inputs) {
+		poll.Step();
 		if (!window.partitioned) {
 			continue;
 		}

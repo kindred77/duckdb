@@ -421,7 +421,15 @@ struct SearchEngine::State {
 	NativeStatisticsProvider &statistics;
 	SearchBudget &budget;
 	PhysicalCandidateProvider &implementations;
-	NativeCostModel costs;
+	struct CostDeadline {};
+	NativeCostModel costs {[this]() {
+		if (budget.DeadlineReached()) {
+			throw CostDeadline {};
+		}
+	}};
+	NativeCostModel seed_costs {[this]() {
+		budget.CheckInterrupt();
+	}};
 	bool pruning;
 	idx_t maximum;
 	bool running = false;
@@ -794,6 +802,7 @@ struct SearchEngine::State {
 		optional<CostEstimate> lower;
 		bool deferred_admission = false;
 		bool can_prune = true;
+		bool lower_started = false;
 	};
 
 	// A budget stop keeps the interrupted job at the head of the queue, so the frontier stays stable.
@@ -1063,27 +1072,36 @@ struct SearchEngine::State {
 			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.memory_check_deferred;
 		}
 		auto &input = plan->input;
-		// Even a dominated CTE can request a different producer order after costing.
-		if (pruning && !initial && pricing.can_prune && !context.frontier.empty() &&
-		    input.operation != CostOperation::CTE) {
-			if (!pricing.lower) {
-				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+		CostEstimate cost;
+		try {
+			// Even a dominated CTE can request a different producer order after costing.
+			if (pruning && !initial && pricing.can_prune && !context.frontier.empty() &&
+			    input.operation != CostOperation::CTE) {
+				if (!pricing.lower) {
+					if (!pricing.lower_started && !budget.TryConsumeWork(SearchWork::GENERATE)) {
+						suspend();
+						return;
+					}
+					pricing.lower_started = true;
+					pricing.lower = costs.GetLowerBound(input, context.key.environment.resources, children);
+				}
+				if (CanPrune(context, *plan, *pricing.lower, cursor)) {
+					PublishCost(context, plan, *pricing.lower, true);
+					pruned++;
+					return;
+				}
+				if (budget.IsExhausted()) {
 					suspend();
 					return;
 				}
-				pricing.lower = costs.GetLowerBound(input, context.key.environment.resources, children);
+				// A timeout in the full estimate must not replay the completed frontier scan.
+				pricing.can_prune = false;
 			}
-			if (CanPrune(context, *plan, *pricing.lower, cursor)) {
-				PublishCost(context, plan, *pricing.lower, true);
-				pruned++;
-				return;
-			}
-			if (budget.IsExhausted()) {
-				suspend();
-				return;
-			}
+			cost = (initial ? seed_costs : costs).Estimate(input, context.key.environment.resources, children);
+		} catch (const CostDeadline &) {
+			suspend();
+			return;
 		}
-		auto cost = costs.Estimate(input, context.key.environment.resources, children);
 		auto deferred_admission = pricing.deferred_admission;
 		cursor.pricing.reset();
 		PublishCost(context, plan, cost);
@@ -1339,22 +1357,30 @@ struct SearchEngine::State {
 			search.CheckStable();
 			auto &owner = *search.contexts[context.index];
 			if (phase == ExpressionOptimizationState::INITIALIZED) {
-				Trace();
-				if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
-					return SearchJobResult::YIELD;
+				if (!initialized) {
+					Trace();
+					if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
+						return SearchJobResult::YIELD;
+					}
+					if (!candidate.executable) {
+						return Complete();
+					}
+					search.ValidateCandidate(owner, candidate);
+					order = candidate.GetChildOptimizationOrder();
+					if (order.size() != search.memo.GetChildGroups(candidate.physical_expression).size()) {
+						throw InternalException("CBO implementation child arity mismatch");
+					}
+					children.resize(order.size());
+					initialized = true;
 				}
-				if (!candidate.executable) {
-					return Complete();
-				}
-				search.ValidateCandidate(owner, candidate);
-				order = candidate.GetChildOptimizationOrder();
-				if (order.size() != search.memo.GetChildGroups(candidate.physical_expression).size()) {
-					throw InternalException("CBO implementation child arity mismatch");
-				}
-				children.resize(order.size());
 				if (!candidate.finalize) {
 					auto input = search.CostForContext(candidate.cost, owner.key);
-					auto lower = search.costs.GetLowerBound(input, owner.key.environment.resources);
+					CostEstimate lower;
+					try {
+						lower = search.costs.GetLowerBound(input, owner.key.environment.resources);
+					} catch (const CostDeadline &) {
+						return SearchJobResult::YIELD;
+					}
 					if (!lower.feasible) {
 						auto record = search.BeginCosting(owner, context, candidate, {});
 						record->input = std::move(input);
@@ -1590,6 +1616,7 @@ struct SearchEngine::State {
 		optional<SearchTaskId> producer_task;
 		idx_t next_request = 0;
 		bool already_scheduled = false;
+		bool initialized = false;
 		bool priced = false;
 		FrontierCursor frontier;
 		vector<SearchCandidate> enforcers;

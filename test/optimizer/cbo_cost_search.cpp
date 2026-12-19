@@ -746,6 +746,76 @@ TEST_CASE("CBO UNION ALL routing does not reread or process child rows", "[cbo][
 	REQUIRE(nary.read_bytes == routing.read_bytes);
 }
 
+TEST_CASE("CBO cost walks poll for interruption inside large operator inputs",
+          "[cbo][cbo_cost_search][cbo_cost_poll]") {
+	constexpr idx_t width = 257;
+	const bool bound = GENERATE(false, true);
+	CostInput input;
+	input.inputs = {CostRows(100)};
+	input.output = input.inputs[0];
+	SECTION("window stages") {
+		input.operation = CostOperation::WINDOW;
+		CostInput stage;
+		stage.operation = CostOperation::PROJECTION;
+		stage.inputs = input.inputs;
+		stage.output = input.output;
+		input.window_stages.resize(width, stage);
+	}
+	SECTION("wide union") {
+		input.operation = CostOperation::UNION_ALL;
+		input.inputs.resize(width, input.output);
+	}
+	SECTION("distinct replays") {
+		input.operation = CostOperation::UNGROUPED_AGGREGATE;
+		input.distinct_inputs.resize(width, input.output);
+		input.output = CostRows(1);
+		input.groups = 1;
+		input.group_state_bytes = 8;
+	}
+	SECTION("mixed CTE storage vectors") {
+		input.operation = CostOperation::CTE;
+		input.inputs.push_back(input.output);
+		input.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+		input.cte_materialization_rows = 128 * STANDARD_VECTOR_SIZE;
+		input.cte_materialization_block = CostCTEStorageBlock {1024, 4096, vector<idx_t>(width, 3)};
+		input.cte_materialization_block->vector_bytes.back() = 5;
+	}
+	SECTION("dedicated CTE heaps") {
+		input.operation = CostOperation::CTE;
+		input.inputs.push_back(input.output);
+		input.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+		input.cte_materialization_rows = 100;
+		input.cte_materialization_block = CostCTEStorageBlock {1024, 4096, vector<idx_t>(width, 8)};
+		for (idx_t i = 0; i < width; i++) {
+			input.cte_materialization_block->dedicated_heaps.push_back({i, 8192});
+		}
+	}
+	vector<CostEstimate> children(input.inputs.size());
+	auto price = [&](const NativeCostModel &model) {
+		return bound ? model.GetLowerBound(input, {}, children) : model.Estimate(input, {}, children);
+	};
+	const auto expected = price(NativeCostModel());
+	idx_t checks = 0;
+	idx_t stop = 0;
+	NativeCostModel model([&]() {
+		if (++checks == stop) {
+			throw InterruptException();
+		}
+	});
+	CHECK(price(model).total == expected.total);
+	REQUIRE(checks > 4);
+	// Stop in the last loop before the final publication check.
+	stop = checks - 1;
+	checks = 0;
+	REQUIRE_THROWS_MATCHES(price(model), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	CHECK(checks == stop);
+	auto retried = price(model);
+	CHECK(retried.total == expected.total);
+	CHECK(retried.peak_memory_bytes == expected.peak_memory_bytes);
+	CHECK(retried.child_cost == expected.child_cost);
+}
+
 TEST_CASE("CBO Window pipelines compose fixed native stages and retain resource bounds",
           "[cbo][cbo_window_pipeline_cost]") {
 	NativeCostModel model;

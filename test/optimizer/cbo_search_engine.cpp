@@ -6361,6 +6361,78 @@ TEST_CASE("CBO suspended root preparation requires the same request and Memo rev
 	con.Rollback();
 }
 
+TEST_CASE("CBO stops before publishing a cost when the stage expires after finalization",
+          "[cbo][cbo_stage_sequence][cbo_cost_poll]") {
+	class Provider : public FrameworkProvider {
+	public:
+		using FrameworkProvider::FrameworkProvider;
+		idx_t GetVersion() const override {
+			// The first check validates finalize, the next one starts pricing the selected plan.
+			if (after_finalize && ++checks == 2) {
+				after_finalize();
+			}
+			return FrameworkProvider::GetVersion();
+		}
+		mutable idx_t checks = 0;
+		std::function<void()> after_finalize;
+	};
+	const auto cancel = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	Provider provider(memo);
+	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 7);
+	const idx_t timeout_ms = 250;
+	idx_t calls = 0;
+	OptimizationContextId owner;
+	leaf.finalize = [&](const CostContext &context, SearchBudget &, bool) {
+		calls++;
+		owner = context.context;
+		provider.after_finalize = [&]() {
+			if (cancel) {
+				con.Interrupt();
+			} else {
+				std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 10));
+			}
+		};
+		FinalizedCandidate result;
+		result.implementation = context.implementation;
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost.extra_cpu_work = 7;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates.push_back(std::move(leaf));
+	SearchEngine engine(memo, statistics, budget, provider);
+	const SearchStageId stage(10);
+	auto run = [&]() {
+		return engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, nullopt, nullopt, timeout_ms}});
+	};
+	if (cancel) {
+		REQUIRE_THROWS_MATCHES(run(), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	} else {
+		const auto result = run();
+		CHECK(result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN);
+		CHECK_FALSE(result.best);
+	}
+	REQUIRE(provider.checks >= 2);
+	CHECK(engine.GetOptimizationContext(owner).cost_contexts.empty());
+	CHECK_FALSE(budget.IsExhausted());
+	if (!cancel) {
+		auto resumed = engine.Optimize(root, FrameworkRequest(), {}, stage);
+		REQUIRE(resumed.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(resumed.best);
+		CHECK(resumed.best->cost.total == 7);
+		CHECK(engine.GetOptimizationContext(owner).cost_contexts.size() == 1);
+	}
+	CHECK(calls == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO timed stages stop without exhausting the query and can resume the same identity",
           "[cbo][cbo_stage_sequence][cbo_a55_stage_time]") {
 	const auto seed = GENERATE(false, true);

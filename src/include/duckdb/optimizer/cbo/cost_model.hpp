@@ -7,6 +7,7 @@
 #include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange_policy.hpp"
 
+#include <functional>
 #include <limits>
 
 namespace duckdb {
@@ -270,6 +271,10 @@ struct CostEstimate {
 //! Non-negative additive work. Changing overlap semantics requires a new pruning proof.
 class NativeCostModel {
 public:
+	NativeCostModel() = default;
+	explicit NativeCostModel(std::function<void()> check_interrupt_p) : check_interrupt(std::move(check_interrupt_p)) {
+	}
+
 	CostEstimate Estimate(const CostInput &input, const CostResources &resources,
 	                      const vector<CostEstimate> &children) const;
 	//! Supply all selected child costs once the inputs are fixed, or none before child optimization.
@@ -279,6 +284,9 @@ public:
 private:
 	CostEstimate EstimateInternal(const CostInput &input, const CostResources &resources,
 	                              const vector<CostEstimate> &children, bool lower_bound) const;
+
+private:
+	std::function<void()> check_interrupt;
 };
 
 } // namespace duckdb
