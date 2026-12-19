@@ -203,13 +203,24 @@ def opportunities(plans, directory, output, samples):
     """Rank measured nodes by worker time and unmeasured nodes by structural reuse."""
     nodes, shapes, counts, _, keys = coverage(plans, directory)
     times = defaultdict(list)
+    scanned = defaultdict(Counter)
+    scan_ms = defaultdict(Counter)
+    outputs = defaultdict(Counter)
     for sample in samples:
-        for q, _, _, path, _, _, _, _, _, ms in measure(sample, nodes, shapes):
+        for q, run, _, path, op, _, _, returned, rows, ms in measure(sample, nodes, shapes):
             times[q, path].append(float(ms))
+            if op == "TABLE_SCAN":
+                scanned[q][sample, run] += int(rows)
+                scan_ms[q][sample, run] += float(ms)
+                outputs[q][sample, run] += int(returned)
     compiled = defaultdict(list)
     peers = defaultdict(set)
     lines = Path(plans).read_text().splitlines()
-    ranked_nodes = {line[5:] for line in lines if line.startswith("RANK|")}
+    ranked_receipts = [line[5:] for line in lines if line.startswith("RANK|")]
+    ranked_nodes = set(ranked_receipts)
+    covered = {line[6:] for line in lines if line.startswith("COVER|") and line.endswith("|TOP_N|compiled")}
+    if len(ranked_nodes) != len(ranked_receipts) or not ranked_nodes <= covered:
+        raise ValueError("Missing or duplicate Top-N receipt")
     for line in lines:
         if not line.startswith("COVER|") or not line.endswith("|compiled"):
             continue
@@ -267,7 +278,39 @@ def opportunities(plans, directory, output, samples):
             ]
         )
     ranked.sort(key=lambda r: (-(r[5] or 0), -(r[4] or 0), int(r[0][1:])))
-    write(output, "query scope operator path peers worker_ms compiled_nodes", ranked)
+    # Keep static plan eligibility separate from the physical rows reported by the profiler.
+    for item in ranked:
+        q = item[0]
+        ops = counts[q]
+        if ops["TABLE_SCAN"]:
+            source = "empty_side" if ops["EMPTY_RESULT"] else "table"
+        elif ops["EMPTY_RESULT"]:
+            source = "empty"
+        elif ops["COLUMN_DATA_SCAN"]:
+            source = "column_data"
+        elif ops["DUMMY_SCAN"]:
+            source = "dummy"
+        else:
+            raise ValueError((q, ops))
+        runs = scanned[q]
+        item.extend(
+            [
+                source,
+                len(runs),
+                min(runs.values(), default=""),
+                max(runs.values(), default=""),
+                round(median(scan_ms[q].values()), 3) if runs else "",
+                min(outputs[q].values(), default=""),
+                max(outputs[q].values(), default=""),
+            ]
+        )
+    print(Counter(r[7] for r in ranked))
+    print(Counter((r[7], r[1]) for r in ranked))
+    write(
+        output,
+        "query scope operator path peers worker_ms compiled_nodes source scan_runs min_scanned max_scanned scan_worker_ms min_scan_output max_scan_output",
+        ranked,
+    )
     print(Counter(r[1] for r in ranked))
 
 

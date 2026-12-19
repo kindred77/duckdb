@@ -10,7 +10,7 @@
 
 ## 扩大业务收益和完整覆盖
 
-2026-12-19，基线 e4119077f46。三个优先级均开放。按下列 22 项逐项验收，本轮至少 50 条原 SQL 独担成本两轮净收益超过对照，至少 623/778 有完整算子或扫描回执。沿用下文推进与关闭规则，局部回执、拒绝和限制说明均不抵目标。默认关闭，不推进 P3 或 M5.4。
+2026-12-19，基线 e4119077f46。**P0 七项、P1 八项、P2 七项均按下表验收完成。** [最终核验](suboperator_coverage.md#最终覆盖和业务工作量)累计 51 条原 SQL 独担成本后两轮净收益超过对照，634/778 有完整算子或扫描回执，达到 50 和 623 的门槛。沿用下文推进与关闭规则，局部回执不计完整覆盖，未通过成本门槛的候选不计正收益。默认关闭，不推进 P3 或 M5.4。
 
 | 编号 | 工作和验收依据 |
 |---|---|
@@ -25,17 +25,17 @@
 | P1.2 | [同构键复用通过](suboperator_coverage.md#独立复用压缩分组键)，两种不同输出组合只需一次编译 |
 | P1.3 | [字典直读和空值计数通过](suboperator_coverage.md#分组双状态归约) |
 | P1.4 | [Q681 双列共享通过](suboperator_coverage.md#双列与条件更新)，成本未通过 |
-| P1.5 | [连接直接生成选择向量通过](suboperator_coverage.md#连接选择与字典掩码) |
+| P1.5 | [连接直接生成选择向量通过](suboperator_coverage.md#连接选择与字典掩码)，[平铺宽乘保留批投影](suboperator_coverage.md#平铺宽乘回归处理) |
 | P1.6 | [分组直读](suboperator_coverage.md#分组双状态归约)和[连接直读通过](suboperator_coverage.md#连接选择与字典掩码) |
 | P1.7 | [布局校正与实际账单对比通过](suboperator_coverage.md#条件键的编译与预测) |
 | P1.8 | [四线程 Q597、Q668 通过](suboperator_coverage.md#同版扩展和四线程账单)。Q601 不扩大到并行准入 |
-| P2.1 | [18 条局部升级为完整 Top-N](suboperator_coverage.md#单列排序键的完整-top-n)，630 条通过 |
+| P2.1 | [18 条小 LIMIT](suboperator_coverage.md#单列排序键的完整-top-n)加[4 条大 LIMIT](suboperator_coverage.md#最终覆盖和业务工作量)，634 条通过 |
 | P2.2 | [条件和嵌套表达式差分通过](suboperator_coverage.md#双列与条件更新) |
 | P2.3 | [双键和 FILTER 差分通过](suboperator_coverage.md#双列与条件更新) |
 | P2.4 | [多等值键、双范围与匹配后投影通过](suboperator_coverage.md#连接选择与字典掩码) |
 | P2.5 | [单列有序插入与合并通过](suboperator_coverage.md#单列排序键的完整-top-n)，[五条留出准入](suboperator_coverage.md#有序键目录准入)，[大 LIMIT 四条通过](suboperator_coverage.md#大-limit-同版验收)，多载荷保留原生 |
 | P2.6 | [Q549 分区接口评估通过](suboperator_coverage.md#ntile-分区接口评估)，仅一条，计算占窗口约 1.1% |
-| P2.7 | 分开统计有效业务工作量、元数据及空计划 |
+| P2.7 | [按数据源和扫描实测分列通过](suboperator_coverage.md#最终覆盖和业务工作量) |
 
 P1 改动均回到原 SQL 对比。P2 分开记录可编译、实际命中、差分和净收益。P0.1 需要核对不同历史批次遗漏的交集，原始片段分属多个 ABI，不能直接给出当前同版结构和分母。复用 YihuDB inventory 和 summarize_inventory.py，在同一 Linux Release 构建下逐份只规划并受限编译 778 条，按查询与节点路径去重，保留 SHA256。此阶段不执行全库业务 SQL。
 
