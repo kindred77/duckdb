@@ -919,3 +919,13 @@ PreparePipelines、CrossProductBatch 和 CostPipelineLayout，单线程下分别
 - 基于 a0772b0a95f 的 Linux reldebug 单任务构建，native_candidate_plan.hpp 的 17 个依赖
   对象均重编，16 个 C++17、1 个 C++20。113 项通过，零跳过，最高 77°C。未跑全量。
   尚未证明正常客户端选中、任意投影链和复杂依赖峰值。
+
+### 客户端选中连接共享聚合
+
+- [cbo_shared_aggregate_client] 用含 NULL 键的 10003 行输入和反向列序，先取得默认路径结果。
+  开启开发 CBO，直接执行一次、预编译后执行两次，逐列核对名字、类型、值和 NULL。
+  内连接返回 3 行，交叉连接返回 16 行。观测执行计划时排除 PREPARE 命令自身。
+- 预算 300000 且启用 common_subplan 时，两种连接的三次执行均为一个表扫描、
+  两个 CTE 读者。零预算或禁用该优化时均为两个表扫描、零读者。
+- 基于 f83af9e037c 的 Linux reldebug 单任务构建，114 项通过，零跳过，最高 70°C。
+  单线程对照不证明所有规模的性能收益，未跑全量或切换默认路径。
