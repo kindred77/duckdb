@@ -142,6 +142,7 @@ public:
 	DUCKDB_API bool IsMultiBigIntPredicate() const;
 	DUCKDB_API bool IsOrderedPair() const;
 	DUCKDB_API bool IsDateRange() const;
+	DUCKDB_API bool IsIndexedComparison() const;
 	bool IsVarcharEquality() const {
 		auto &n = region.nodes;
 		return EmitsSelection() && n.size() == 4 && n[0].kind == SuboperatorType::LOAD_COLUMN &&

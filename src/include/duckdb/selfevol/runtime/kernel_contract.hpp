@@ -27,7 +27,8 @@ enum class KernelLayout : uint8_t {
 	BIGINT_GROUPED_SUM,
 	VARCHAR_EQUAL,
 	MIXED_PACKED_LABELS,
-	BIGINT_GROUPED_COUNT
+	BIGINT_GROUPED_COUNT,
+	SMALLINT_FLAT_DICTIONARY_OR_CONSTANT
 };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
@@ -102,6 +103,18 @@ struct KernelABI {
 		}
 		if (graph.IsInt32Conjunction()) {
 			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
+		}
+		if (graph.IsIndexedComparison()) {
+			switch (graph.GetRegion().nodes[0].source_type) {
+			case LogicalTypeId::DATE:
+				return KernelABI {38, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
+			case LogicalTypeId::VARCHAR:
+				return KernelABI {39, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};
+			case LogicalTypeId::SMALLINT:
+				return KernelABI {40, KernelLayout::SMALLINT_FLAT_DICTIONARY_OR_CONSTANT};
+			default:
+				break;
+			}
 		}
 		if (graph.IsVarcharEquality()) {
 			return KernelABI {31, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};

@@ -553,6 +553,44 @@ bool Program::IsDateRange() const {
 	return true;
 }
 
+bool Program::IsIndexedComparison() const {
+	auto &n = region.nodes;
+	using K = SuboperatorType;
+	if (!EmitsSelection() || region.column_count != 1 || n[0].kind != K::LOAD_COLUMN ||
+	    n.back().inputs[0].index != n.size() - 2) {
+		return false;
+	}
+	auto type = n[0].source_type;
+	auto compare = [&](idx_t pos, ExpressionType op) {
+		return n[pos - 1].kind == K::LOAD_CONSTANT && n[pos - 1].source_type == type && n[pos].kind == K::COMPARE &&
+		       n[pos].operation == op && n[pos].inputs[0].index == 0 && n[pos].inputs[1].index == pos - 1;
+	};
+	if (n.size() == 3) {
+		return type == LogicalTypeId::VARCHAR && n[1].kind == K::IS_NOT_NULL && n[1].inputs[0].index == 0;
+	}
+	if (n.size() == 4) {
+		return (type == LogicalTypeId::DATE && compare(2, ExpressionType::COMPARE_EQUAL)) ||
+		       (type == LogicalTypeId::VARCHAR && compare(2, ExpressionType::COMPARE_LESSTHAN)) ||
+		       (type == LogicalTypeId::SMALLINT && compare(2, ExpressionType::COMPARE_GREATERTHANOREQUALTO));
+	}
+	if (n.size() == 5) {
+		return type == LogicalTypeId::SMALLINT && compare(2, ExpressionType::COMPARE_EQUAL) &&
+		       n[3].kind == K::BOOLEAN_NOT && n[3].inputs[0].index == 2;
+	}
+	if ((n.size() != 7 && n.size() != 8) || n[5].kind != K::CONJUNCTION || n[5].inputs.size() != 2 ||
+	    n[5].inputs[0].index != 2 || n[5].inputs[1].index != 4) {
+		return false;
+	}
+	if (n.size() == 7) {
+		return type == LogicalTypeId::BIGINT && n[5].operation == ExpressionType::CONJUNCTION_AND &&
+		       compare(2, ExpressionType::COMPARE_GREATERTHANOREQUALTO) &&
+		       compare(4, ExpressionType::COMPARE_LESSTHANOREQUALTO);
+	}
+	return type == LogicalTypeId::SMALLINT && n[6].kind == K::BOOLEAN_NOT && n[6].inputs[0].index == 5 &&
+	       n[5].operation == ExpressionType::CONJUNCTION_OR && compare(2, ExpressionType::COMPARE_EQUAL) &&
+	       compare(4, ExpressionType::COMPARE_EQUAL);
+}
+
 bool Program::IsOrderedPair() const {
 	if (!IsMultiBigIntPredicate() || region.column_count != 2 || region.constant_count != 3 || values.size() != 10) {
 		return false;

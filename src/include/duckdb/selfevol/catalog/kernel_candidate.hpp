@@ -25,6 +25,7 @@ struct KernelCandidate {
 	KernelABI abi;
 	KernelContract contract {graph};
 	FilterPolicy policy = FilterPolicy::FIXED_EAGER;
+	bool dictionary_scan = false;
 
 	bool SupportsFilter(const Program &requested) const {
 		auto expected = KernelABI::PublishedFilter(requested, requested.IsBigIntThreshold() &&

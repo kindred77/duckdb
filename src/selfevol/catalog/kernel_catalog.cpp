@@ -331,17 +331,22 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_LESSTHANOREQUALTO &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_LESSTHAN &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_NOTEQUAL &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHANOREQUALTO &&
+			    expr.GetExpressionType() != ExpressionType::OPERATOR_NOT &&
+			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHAN) {
 				return nullptr;
 			}
 			auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::Lower(expr);
 			if (!binding || (boundary && !binding->Graph().IsOrderedPair()) ||
 			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold() &&
-			     !binding->Graph().IsBigIntThreshold())) {
+			     !binding->Graph().IsBigIntThreshold() && !binding->Graph().IsIndexedComparison())) {
 				return nullptr;
 			}
 			auto candidate = snapshot.LookupBinding(*binding);
-			if (!candidate) {
+			if (!candidate || (binding->Graph().IsIndexedComparison() && candidate->dictionary_scan != scan)) {
 				return nullptr;
 			}
 			auto lease = catalog->Bind(snapshot, *candidate, std::move(*binding));
@@ -546,7 +551,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		expired = ExpireLocked();
 		epoch = generation;
 		report.flat_scan = source == MaintenanceSource::FLAT_SCAN;
-		if (source == MaintenanceSource::REPLAY || report.flat_scan) {
+		report.dictionary_scan = source == MaintenanceSource::DICTIONARY_SCAN;
+		if (source == MaintenanceSource::REPLAY || report.flat_scan || report.dictionary_scan) {
 			frozen = std::move(profile);
 			profile = WorkloadProfile();
 		}
@@ -582,7 +588,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		return report;
 	}
-	if (report.flat_scan && !hot->graph.IsBigIntThreshold()) {
+	if ((report.flat_scan && !hot->graph.IsBigIntThreshold()) ||
+	    (report.dictionary_scan && !hot->graph.IsIndexedComparison())) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return report;
 	}
@@ -602,7 +609,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
-		if (ready && ready->descriptor->graph.Matches(hot->graph) &&
+		if (ready && ready->descriptor->dictionary_scan == report.dictionary_scan &&
+		    ready->descriptor->graph.Matches(hot->graph) &&
 		    (!hot->graph.IsBigIntThreshold() ||
 		     report.flat_scan == (ready->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID))) {
 			report.status = MaintenanceStatus::REUSED;
@@ -752,8 +760,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			return report;
 		}
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-		candidate->descriptor =
-		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
+		auto descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
+		descriptor->dictionary_scan = report.dictionary_scan;
+		candidate->descriptor = std::move(descriptor);
 	}
 	report.reserved_jit_bytes = ReservedJitBytes();
 	if (limits.lifetime_ns && report.reserved_jit_bytes) {

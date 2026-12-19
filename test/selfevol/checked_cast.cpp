@@ -825,6 +825,58 @@ TEST_CASE("Self evolution sparse dictionary positions", "[.][selfevol]") {
 	REQUIRE_THROWS(sparse.Select(ids, hits, STANDARD_VECTOR_SIZE + 1));
 }
 
+static unique_ptr<Expression> IndexedPredicate(const string &kind) {
+	auto cmp = [](ExpressionType op, Value value) {
+		return BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(value.type(), 0),
+		                                         make_uniq<BoundConstantExpression>(value));
+	};
+	using E = ExpressionType;
+	if (kind == "date") {
+		return cmp(E::COMPARE_EQUAL, Value::DATE(date_t(111)));
+	}
+	if (kind == "threshold") {
+		return cmp(E::COMPARE_GREATERTHANOREQUALTO, Value::SMALLINT(5));
+	}
+	if (kind == "exclude") {
+		return cmp(E::COMPARE_NOTEQUAL, Value::SMALLINT(10));
+	}
+	if (kind == "before") {
+		return cmp(E::COMPARE_LESSTHAN, Value("sample"));
+	}
+	if (kind == "valid") {
+		return make_uniq<BoundOperatorExpression>(E::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+		                                          make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0));
+	}
+	vector<unique_ptr<Expression>> terms;
+	if (kind == "range") {
+		terms.push_back(cmp(E::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(100)));
+		terms.push_back(cmp(E::COMPARE_LESSTHANOREQUALTO, Value::BIGINT(102)));
+		return BoundConjunctionExpression::Create(E::CONJUNCTION_AND, std::move(terms));
+	}
+	REQUIRE(kind == "outside");
+	terms.push_back(cmp(E::COMPARE_EQUAL, Value::SMALLINT(10)));
+	terms.push_back(cmp(E::COMPARE_EQUAL, Value::SMALLINT(11)));
+	return make_uniq<BoundOperatorExpression>(E::OPERATOR_NOT, LogicalType::BOOLEAN,
+	                                          BoundConjunctionExpression::Create(E::CONJUNCTION_OR, std::move(terms)));
+}
+
+TEST_CASE("Self evolution indexed comparison shapes", "[.][selfevol]") {
+	for (auto kind : {"date", "threshold", "exclude", "outside", "before", "valid", "range"}) {
+		INFO(kind);
+		auto binding = FilterBinding::LowerScan(*IndexedPredicate(kind));
+		REQUIRE(binding);
+		REQUIRE(binding->Graph().IsIndexedComparison());
+		REQUIRE(KernelABI::PublishedFilter(binding->Graph()));
+		REQUIRE_FALSE(KernelABI::PublishedFilter(binding->Graph(), true));
+	}
+	auto unsupported = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                                     make_uniq<BoundReferenceExpression>(LogicalType::SMALLINT, 0),
+	                                                     make_uniq<BoundConstantExpression>(Value::SMALLINT(1)));
+	auto binding = FilterBinding::LowerScan(*unsupported);
+	REQUIRE(binding);
+	REQUIRE_FALSE(binding->Graph().IsIndexedComparison());
+}
+
 enum class ScanFamily { DATE, CONTAINS, CONTAINS_BY_DATE, DOUBLE, CONSTANT_FILTER };
 static void CheckScanAdmission(ScanFamily family) {
 	bool fusion = family == ScanFamily::CONSTANT_FILTER;
@@ -832,6 +884,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	bool count_sink = fusion && !split && std::getenv("YIHUDB_COUNT_SINK");
 	auto mode = count_sink ? FusionMode::SCAN_COUNT : split ? FusionMode::SPLIT : FusionMode::FUSED;
 	bool date_order = family == ScanFamily::CONTAINS_BY_DATE;
+	auto indexed = family == ScanFamily::DATE ? std::getenv("YIHUDB_INDEXED_SCAN") : nullptr;
 	bool equality = family == ScanFamily::CONTAINS && std::getenv("YIHUDB_SCAN_EQUALITY");
 	bool text = date_order || family == ScanFamily::CONTAINS;
 	bool threshold = family == ScanFamily::DOUBLE;
@@ -852,7 +905,9 @@ static void CheckScanAdmission(ScanFamily family) {
 	auto catalog = KernelCatalog::Get(ctx);
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	unique_ptr<Expression> expr;
-	if (fusion) {
+	if (indexed) {
+		expr = IndexedPredicate(indexed);
+	} else if (fusion) {
 		vector<unique_ptr<Expression>> terms;
 		auto keys = std::getenv("YIHUDB_SET_CAPACITY_THREE") ? vector<int16_t> {7, 9, 11} : vector<int16_t> {7, 11};
 		for (auto key : keys) {
@@ -889,7 +944,8 @@ static void CheckScanAdmission(ScanFamily family) {
 	}
 	auto binding = fusion ? FilterBinding::Lower(*expr) : FilterBinding::LowerScan(*expr);
 	REQUIRE(binding);
-	REQUIRE((fusion      ? binding->IsSmallIntSet()
+	REQUIRE((indexed     ? binding->Graph().IsIndexedComparison()
+	         : fusion    ? binding->IsSmallIntSet()
 	         : integer   ? binding->Graph().IsBigIntThreshold()
 	         : threshold ? binding->Graph().IsDoubleThreshold()
 	                     : binding->Graph().IsDictionaryPredicate()));
@@ -963,8 +1019,11 @@ static void CheckScanAdmission(ScanFamily family) {
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
-	auto report =
-	    catalog->RunMaintenance(ctx, integer ? MaintenanceSource::FLAT_SCAN : MaintenanceSource::REPLAY, pairs, limits);
+	auto report = catalog->RunMaintenance(ctx,
+	                                      indexed   ? MaintenanceSource::DICTIONARY_SCAN
+	                                      : integer ? MaintenanceSource::FLAT_SCAN
+	                                                : MaintenanceSource::REPLAY,
+	                                      pairs, limits);
 	auto prep = micros(start);
 	std::printf("DICT_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)prep, report.native_ns,
@@ -973,6 +1032,13 @@ static void CheckScanAdmission(ScanFamily family) {
 	std::fflush(stdout);
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.validation_rows > 0);
+	if (indexed) {
+		REQUIRE(report.dictionary_scan);
+		auto snapshot = catalog->Capture();
+		auto candidate = snapshot.Lookup(binding->Graph());
+		REQUIRE(candidate);
+		REQUIRE(candidate->dictionary_scan);
+	}
 	std::atomic<idx_t> rows {0}, failures {0};
 	if (threshold) {
 		auto lease = catalog->Acquire(*binding);
@@ -1068,7 +1134,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	                                          : vector<string> {"Q31", "Q121", "control"};
 	if (auto holdout = std::getenv("YIHUDB_SCAN_HOLDOUT")) {
 		ids_to_test = StringUtil::Split(holdout, ',');
-		REQUIRE(ids_to_test.size() >= 2);
+		REQUIRE(ids_to_test.size() >= (indexed || equality ? 1 : 2));
 		unordered_set<string> seen;
 		for (auto &key : ids_to_test) {
 			REQUIRE(seen.insert(key).second);
@@ -1079,8 +1145,10 @@ static void CheckScanAdmission(ScanFamily family) {
 		ids_to_test.push_back("control");
 	}
 	for (auto &id : ids_to_test) {
-		auto sql = id == "control" ? string("SELECT count(*) FROM test.cust WHERE created_at=DATE '2018-02-01'")
-		                           : YihuDBQuery(root, id);
+		auto sql = id == "control"
+		               ? string(indexed ? "SELECT count(*) FROM test.cust WHERE id=7"
+		                                : "SELECT count(*) FROM test.cust WHERE created_at=DATE '2018-02-01'")
+		               : YihuDBQuery(root, id);
 		stats = {};
 		failures = 0;
 		rows = 0;
