@@ -270,14 +270,14 @@ public:
 	    : state(gstate_p.state), execute_state(context.client, op.aggregates, child_types) {
 		auto &gstate = gstate_p.Cast<UngroupedAggregateGlobalSinkState>();
 		InitializeDistinctAggregates(op, gstate, context);
-		sum = selfevol::SumExperiment::Bind(context.client, op.aggregates);
+		experiment = selfevol::AggregateExperiment::Bind(context.client, op.aggregates);
 	}
 
 	//! The local aggregate state
 	LocalUngroupedAggregateState state;
 	//! The ungrouped aggregate execute state
 	UngroupedAggregateExecuteState execute_state;
-	unique_ptr<selfevol::SumExperiment> sum;
+	unique_ptr<selfevol::AggregateExperiment> experiment;
 	//! The local sink states of the distinct aggregates hash tables
 	vector<unique_ptr<LocalSinkState>> radix_states;
 
@@ -382,19 +382,14 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	// perform the aggregation inside the local state
 	sink.execute_state.Reset();
-	if (sink.sum) {
-		auto &sum = *sink.sum;
-		auto value = sum.code->Partial(chunk.data[sum.column]);
-		if (value) {
-			sum.partial.Reset();
-			{
-				auto writer = FlatVector::Writer<int64_t>(sum.partial.data[0], 1);
-				writer.WriteValue(*value);
+	if (sink.experiment) {
+		auto count = sink.experiment->PreparePartial(chunk);
+		if (count) {
+			if (*count) {
+				sink.state.Sink(sink.experiment->partial, 0, 0, *count);
 			}
-			sum.partial.CheckCardinality(1);
-			sink.state.Sink(sum.partial, 0, 0, 1);
-			sink.state.state.counts[0] += chunk.size() - 1;
-			sum.code->accepted += chunk.size();
+			sink.state.state.counts[0] += chunk.size() - *count;
+			sink.experiment->code->accepted += chunk.size();
 			return SinkResultType::NEED_MORE_INPUT;
 		}
 	}
@@ -404,8 +399,8 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 	}
 
 	sink.execute_state.Sink(sink.state, chunk);
-	if (sink.sum) {
-		sink.sum->code->fallback += chunk.size();
+	if (sink.experiment) {
+		sink.experiment->code->fallback += chunk.size();
 	}
 	return SinkResultType::NEED_MORE_INPUT;
 }

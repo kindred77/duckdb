@@ -22,6 +22,7 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #ifdef SELFEVOL_JITLINK_BUDGET
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
@@ -76,16 +77,19 @@ string Shape(const Expression &expr) {
 // Plan-only audit. Never install a version or execute the business query.
 void Coverage(ClientContext &context, const PhysicalOperator &op, const string &prefix) {
 	using namespace selfevol;
+	std::optional<BigIntReduction> reduction;
 	std::optional<FilterBinding> filter;
 	unique_ptr<ProjectionBinding> projection;
 	if (op.type == PhysicalOperatorType::FILTER) {
 		filter = FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
+	} else if (op.type == PhysicalOperatorType::UNGROUPED_AGGREGATE) {
+		reduction = AggregateExperiment::Describe(context, op.Cast<PhysicalUngroupedAggregate>().aggregates);
 	} else {
 		return;
 	}
-	if (!filter && !projection) {
+	if (!filter && !projection && !reduction) {
 		std::printf("COVER|%srejected\n", prefix.c_str());
 		return;
 	}
@@ -94,6 +98,9 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	if (filter) {
 		CompiledFilter code(*filter, false, SetVariant::LINEAR, pages);
 		REQUIRE(code.Graph().Matches(filter->Graph()));
+	} else if (reduction) {
+		auto code = CompileBigIntAggregate(*reduction, pages);
+		REQUIRE(code->operation == *reduction);
 	} else {
 		auto graph = projection->Graph();
 		auto code = CompileProjection(graph, pages);
@@ -217,6 +224,9 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	auto ids = std::getenv("YIHUDB_INVENTORY_IDS");
 	auto plan_ids = std::getenv("YIHUDB_INVENTORY_PLAN_IDS");
 	REQUIRE_FALSE((ids && plan_ids));
+	if (plan_ids) {
+		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
+	}
 	idx_t total = 0;
 	vector<string> keys;
 	if (ids || plan_ids) {

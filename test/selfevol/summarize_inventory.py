@@ -140,19 +140,23 @@ def coverage(plans, directory, output):
     if not ids or any(not re.fullmatch(r"Q[0-9]+", q) for q in ids):
         raise ValueError("Invalid SQL manifest")
     nodes, shapes, counts, signatures, _ = inventory(plans, ids)
-    expected = {key for key, op in nodes.items() if op in ("FILTER", "PROJECTION")}
+    operators = ["FILTER", "PROJECTION"]
     statuses = {}
     with Path(plans).open(encoding="utf-8") as stream:
         for line in stream:
+            if line.rstrip() == "AUDIT|UNGROUPED_AGGREGATE":
+                operators.append("UNGROUPED_AGGREGATE")
+                continue
             if not line.startswith("COVER|"):
                 continue
             _, query, path, op, status = line.rstrip().split("|")
             key = query, path
-            if key not in expected or key in statuses or nodes[key] != op:
+            if op not in operators or key in statuses or nodes.get(key) != op:
                 raise ValueError(("Unexpected operator", key))
             if status not in ("bound", "compiled", "rejected"):
                 raise ValueError(("Unknown status", status))
             statuses[key] = status
+    expected = {key for key, op in nodes.items() if op in operators}
     if statuses.keys() != expected:
         raise ValueError("Incomplete coverage receipts")
     bound = {q for (q, _), status in statuses.items() if status != "rejected"}
@@ -171,7 +175,7 @@ def coverage(plans, directory, output):
     print(
         f"plans={len(counts)} nodes={len(nodes)} signatures={len(signatures)} bound={len(bound)} compiled={len(compiled)}"
     )
-    for op in ("FILTER", "PROJECTION"):
+    for op in operators:
         for stage in ("rejected", "bound", "compiled"):
             keys = [key for key, status in statuses.items() if nodes[key] == op and status == stage]
             print(op, stage, len(keys), len({q for q, _ in keys}))

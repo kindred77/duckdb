@@ -1,4 +1,9 @@
 #include "catch.hpp"
+#include "yihudb_fixture.hpp"
+#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include "test_helpers.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -14,14 +19,14 @@ TEST_CASE("Self evolution ungrouped sum", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE amounts AS SELECT CASE WHEN i=0 THEN 9223372036854775807::BIGINT "
 	                          "WHEN i%19=0 THEN NULL ELSE i END a FROM range(1000003) t(i)"));
-	auto code = CompileBigIntSum();
+	auto code = CompileBigIntAggregate(BigIntReduction::SUM);
 	auto check = [&](const string &sql) {
 		INFO(sql);
 		auto expected = con.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
-		SumExperiment::Enable(ctx, code);
+		AggregateExperiment::Enable(ctx, code);
 		auto actual = con.Query(sql);
-		SumExperiment::Disable(ctx);
+		AggregateExperiment::Disable(ctx);
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 	};
@@ -62,3 +67,99 @@ TEST_CASE("Self evolution ungrouped sum", "[.][selfevol]") {
 	}
 	REQUIRE(code->Partial(cancel).value() == 0);
 }
+
+TEST_CASE("Self evolution ungrouped reductions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE amounts AS SELECT i, CASE WHEN i=1 THEN '-9223372036854775808'::BIGINT "
+	    "WHEN i=2 THEN 9223372036854775807::BIGINT WHEN i%19=0 THEN NULL ELSE i END a FROM range(1000003) t(i)"));
+	Vector values(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(values, 66);
+		writer.WriteValue(INT64_MAX);
+		for (idx_t i = 1; i < 65; i++) {
+			writer.WriteNull();
+		}
+		writer.WriteValue(INT64_MIN);
+	}
+	SelectionVector sel(4);
+	sel.set_index(0, 65);
+	sel.set_index(1, 64);
+	sel.set_index(2, 0);
+	sel.set_index(3, 65);
+	Vector dict(values, sel, 4);
+	Vector constant(Value::BIGINT(-7), count_t(65));
+	Vector nulls(Value(LogicalType::BIGINT), count_t(65));
+	for (auto op : {BigIntReduction::COUNT, BigIntReduction::MIN, BigIntReduction::MAX}) {
+		bool count = op == BigIntReduction::COUNT;
+		string name = count ? "count" : op == BigIntReduction::MIN ? "min" : "max";
+		INFO(name);
+		auto code = CompileBigIntAggregate(op);
+		REQUIRE(code->Partial(dict).value() == (count ? 3 : op == BigIntReduction::MIN ? INT64_MIN : INT64_MAX));
+		REQUIRE(code->Partial(constant).value() == (count ? 65 : -7));
+		REQUIRE(code->Partial(nulls) == (count ? std::optional<int64_t>(0) : std::nullopt));
+		REQUIRE_FALSE(code->Partial(Vector(Value::INTEGER(5), count_t(3))));
+		auto check = [&](const string &sql) {
+			INFO(sql);
+			auto expected = con.Query(sql);
+			REQUIRE_FALSE(expected->HasError());
+			AggregateExperiment::Enable(*con.context, code);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+		};
+		check("SELECT " + name + "(a) FROM amounts WHERE i%3<>0");
+		REQUIRE(code->accepted == 666668);
+		REQUIRE(code->fallback == 0);
+		check("SELECT " + name + "(a) FROM amounts WHERE i%19=0");
+		check("SELECT " + name + "(a) FROM amounts WHERE false");
+		check("SELECT " + name + "(a) FILTER (WHERE i%7=0) FROM amounts");
+		auto before = code->accepted.load() + code->fallback.load();
+		check("SELECT " + name + "(a), sum(i) FROM amounts");
+		check("SELECT " + name + "(a::DOUBLE) FROM amounts");
+		check("SELECT i%4," + name + "(a) FROM amounts GROUP BY 1 ORDER BY 1");
+		check("SELECT count(*) FROM amounts");
+		check("SELECT sum(a) FROM amounts");
+		REQUIRE(code->accepted + code->fallback == before);
+	}
+}
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB reductions", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto check = [&](const string &key, BigIntReduction op) {
+		INFO(key);
+		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+		REQUIRE(file.good());
+		std::stringstream sql;
+		sql << file.rdbuf();
+		auto expected = con.Query(sql.str());
+		REQUIRE_FALSE(expected->HasError());
+		auto code = CompileBigIntAggregate(op, pages);
+		REQUIRE(pages->reserved.load() > 0);
+		AggregateExperiment::Enable(*con.context, code);
+		auto actual = con.Query(sql.str());
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("REDUCTION|%s|%llu|%llu\n", key.c_str(), (unsigned long long)code->accepted.load(),
+		            (unsigned long long)code->fallback.load());
+		REQUIRE(code->accepted > 0);
+	};
+	check("Q320", BigIntReduction::COUNT);
+	REQUIRE(pages->reserved.load() == 0);
+	check("Q420", BigIntReduction::MIN);
+	REQUIRE(pages->reserved.load() == 0);
+}
+#endif

@@ -96,8 +96,8 @@ int main(int argc, char **argv) {
 	if (std::strcmp(argv[2], FilterEmitter::FORMAT) == 0) {
 		return CompileRequest<FilterEmitter>(info, destination);
 	}
-	if (std::strcmp(argv[2], SumEmitter::FORMAT) == 0) {
-		return CompileRequest<SumEmitter>(info, destination);
+	if (std::strcmp(argv[2], AggregateEmitter::FORMAT) == 0) {
+		return CompileRequest<AggregateEmitter>(info, destination);
 	}
 	return 3;
 }

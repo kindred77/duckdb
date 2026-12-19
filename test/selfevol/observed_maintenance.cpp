@@ -7,6 +7,8 @@
 #include <cstdio>
 #ifdef SELFEVOL_JITLINK_BUDGET
 #include "../../src/selfevol/compiler/llvm/projection_emitter.hpp"
+#include "../../src/selfevol/compiler/llvm/region_emitter.hpp"
+#include "../../src/selfevol/compiler/llvm/aggregate_emitter.hpp"
 #include <fstream>
 #include <cinttypes>
 #include <unistd.h>
@@ -509,7 +511,7 @@ TEST_CASE("Self evolution isolated link", "[.][selfevol]") {
 		auto address = owner.Lookup("project");
 		REQUIRE(address >= owner.mapping.address);
 		REQUIRE(address < owner.mapping.address + owner.image.executable);
-		REQUIRE_THROWS(owner.Lookup("sum_batch"));
+		REQUIRE_THROWS(owner.Lookup("aggregate_batch"));
 		REQUIRE_THROWS(CompileKernel<ProjectionEmitter>(owner, SuboperatorType::MULTIPLY_DOUBLE));
 
 		std::ifstream maps("/proc/self/maps");
@@ -587,5 +589,30 @@ TEST_CASE("Self evolution JIT page admission", "[.][selfevol]") {
 	REQUIRE(exact->reserved == held);
 	first.reset();
 	REQUIRE(exact->reserved == 0);
+}
+#endif
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution reduction and region requests", "[.][selfevol]") {
+	using namespace llvm_backend;
+	REQUIRE_FALSE(AggregateEmitter::ValidRequest(static_cast<BigIntReduction>(255)));
+	RegionRequest request {};
+	request.count = 2;
+	request.inputs = request.outputs = 1;
+	request.nodes[0].kind = SuboperatorType::LOAD_COLUMN;
+	request.nodes[1].kind = SuboperatorType::CHECKED_INT32_CAST;
+	request.roots[0] = 1;
+	REQUIRE(RegionEmitter::ValidRequest(request));
+	request.nodes[1].args[0] = 1;
+	REQUIRE_FALSE(RegionEmitter::ValidRequest(request));
+	request.nodes[1].args[0] = 0;
+	request.roots[0] = 2;
+	REQUIRE_FALSE(RegionEmitter::ValidRequest(request));
+	request.roots[0] = 1;
+	request.outputs = Program::MAX_OUTPUTS + 1;
+	REQUIRE_FALSE(RegionEmitter::ValidRequest(request));
+	request.outputs = 1;
+	request.nodes[0].args[0] = 1;
+	REQUIRE_FALSE(RegionEmitter::ValidRequest(request));
 }
 #endif

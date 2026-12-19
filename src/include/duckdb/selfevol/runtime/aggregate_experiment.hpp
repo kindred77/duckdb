@@ -6,24 +6,34 @@
 namespace duckdb {
 class Expression;
 namespace selfevol {
-class BigIntSumKernel {
+struct JitPageBudget;
+enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX };
+class BigIntAggregateKernel {
 public:
-	virtual ~BigIntSumKernel() = default;
+	explicit BigIntAggregateKernel(BigIntReduction operation_p) : operation(operation_p) {
+	}
+	const BigIntReduction operation;
+	virtual ~BigIntAggregateKernel() = default;
 	//! No value means the host must process the original batch.
 	virtual std::optional<int64_t> Partial(const Vector &input) const = 0;
 	std::atomic<idx_t> accepted {0};
 	std::atomic<idx_t> fallback {0};
 };
-shared_ptr<BigIntSumKernel> CompileBigIntSum();
+shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operation,
+                                                         shared_ptr<JitPageBudget> budget = nullptr);
 
-struct SumExperiment {
-	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<BigIntSumKernel> code);
+struct AggregateExperiment {
+	DUCKDB_API static std::optional<BigIntReduction> Describe(ClientContext &context,
+	                                                          const vector<unique_ptr<Expression>> &aggregates);
+	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
 	DUCKDB_API static void Disable(ClientContext &context);
-	static unique_ptr<SumExperiment> Bind(ClientContext &context, const vector<unique_ptr<Expression>> &aggregates);
+	static unique_ptr<AggregateExperiment> Bind(ClientContext &context,
+	                                            const vector<unique_ptr<Expression>> &aggregates);
 
-	shared_ptr<BigIntSumKernel> code;
+	shared_ptr<BigIntAggregateKernel> code;
 	idx_t column;
 	DataChunk partial;
+	std::optional<idx_t> PreparePartial(const DataChunk &chunk);
 };
 } // namespace selfevol
 } // namespace duckdb

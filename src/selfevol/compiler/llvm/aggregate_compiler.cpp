@@ -6,38 +6,40 @@ namespace duckdb {
 namespace selfevol {
 namespace {
 using namespace llvm_backend;
-using SumEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *);
+using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *);
 
-class SumKernel final : public BigIntSumKernel, private JitOwner {
+class AggregateKernel final : public BigIntAggregateKernel, private JitOwner {
 public:
-	explicit SumKernel(shared_ptr<JitPageBudget> budget) : JitOwner(std::move(budget)) {
-		CompileKernel<SumEmitter>(*this, 0);
-		entry = reinterpret_cast<SumEntry>(Lookup("sum_batch"));
+	explicit AggregateKernel(BigIntReduction op, shared_ptr<JitPageBudget> budget)
+	    : BigIntAggregateKernel(op), JitOwner(std::move(budget)) {
+		CompileKernel<AggregateEmitter>(*this, op);
+		entry = reinterpret_cast<AggregateEntry>(Lookup("aggregate_batch"));
 	}
 	std::optional<int64_t> Partial(const Vector &input) const override {
 		auto n = input.size();
-		auto view = BigIntInput::TryBorrow(input, n);
-		if (!view || n > STANDARD_VECTOR_SIZE || (view->validity && !FlatVector::Validity(input).CountValid(n))) {
+		auto view = BigIntInput::TryBorrowProjection(input, n);
+		if (!view || n > STANDARD_VECTOR_SIZE) {
 			return std::nullopt;
 		}
 		int64_t result;
-		if (!entry(view->data, view->validity, NumericCast<uint32_t>(n), &result)) {
+		if (!entry(view->data, view->validity, NumericCast<uint32_t>(n), &result, view->indices)) {
 			return std::nullopt;
 		}
 		return result;
 	}
 
 private:
-	SumEntry entry;
+	AggregateEntry entry;
 };
 } // namespace
 
-shared_ptr<BigIntSumKernel> CompileBigIntSum() {
+shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operation, shared_ptr<JitPageBudget> budget) {
 #ifdef SELFEVOL_JITLINK_BUDGET
-	return make_shared_ptr<SumKernel>(make_shared_ptr<JitPageBudget>(1 << 20));
-#else
-	return make_shared_ptr<SumKernel>(nullptr);
+	if (!budget) {
+		budget = make_shared_ptr<JitPageBudget>(1 << 20);
+	}
 #endif
+	return make_shared_ptr<AggregateKernel>(operation, std::move(budget));
 }
 } // namespace selfevol
 } // namespace duckdb

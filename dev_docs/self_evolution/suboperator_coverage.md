@@ -156,3 +156,11 @@ Self evolution YihuDB scalar regions 与 multi column predicate 在 4GB 内存�
 | Q398 | 判空或另一列比较 | 128490936 / 128490936，选中 69816463 |
 
 真实固定版验证不计为发布后净收益。新增区域与多列过滤尚无维护校准语料，不争抢现有发布槽。预算、旧版、回退和类型边界定向复核通过。
+
+### P0.8 无分组 BIGINT 聚合
+
+a5c4042feff 加本片。沿用 SUM 的显式实验入口和原生状态。按内置定义、类型和重新绑定后的更新、合并、终结回调核对，单参数、单聚合、无分组。worker 使用 bigint-reduction-v2，保留 SUM 的 128 位累加与局部结果越界回退。COUNT 只计算有效行，交给宿主一个等长非空常量批次，零行跳过更新。MIN/MAX 按有符号值比较，和 SUM 一样在全空批次交回原生。宿主按原始行数记账，负责并行合并与终结。支持 Flat、Constant 和以 Flat 为子列的 Dictionary。物理层仍带 DISTINCT、FILTER、排序、多个聚合以及 count_star 时不接管。
+
+按冻结清单从单项更新筛出 Q302、Q320、Q324、Q325、Q327、Q328、Q329、Q368、Q420、Q463、Q480、Q501、Q696、Q713、Q714、Q715。Self evolution YihuDB inventory 按 YIHUDB_INVENTORY_PLAN_IDS 复核 16 条计划，summarize_inventory.py --coverage 核对每一节点的回执。COUNT 16 节点分布在 11 条，MIN 3 节点和 SUM 2 节点各对应不同查询。Q715 另一个 count_star 被拒绝。与前述 285 条并集新增 Q420、Q480、Q501，累计至少 **288/778（37.02%）**，较本轮前增加 122 条。每条只要求一个完整算子通过绑定与受限编译。其余 490 条尚无此证据。旧日志仍按原两类算子校验，复核原清单为 16/778。
+
+Self evolution YihuDB reductions 在 4 线程、4 GB 下对原始 SQL 各执行一对原生与固定版。Q320 COUNT 专用 29989605 行，Q420 MIN 专用 56004817 行，均零回退、完整结果一致，释放后预留页字节为零。未找到单项 BIGINT MAX 的业务计划。Self evolution ungrouped reductions 在四线程配置下为 COUNT、MIN、MAX 各验证 666668 行全部命中并与原生一致，另测重复索引、跨有效位字、常量、空输入、全空、正负极值、错类型和不匹配聚合。含 SUM 越界、畸形请求与相邻回归共 46 项通过，冻结源码、二进制、16 份 SQL 的 SHA256 复核一致。未作性能或自动发布验收。
