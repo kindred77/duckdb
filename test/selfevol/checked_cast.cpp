@@ -2463,6 +2463,7 @@ TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	auto ids = std::getenv("YIHUDB_SCAN_IDS");
+	const bool scan = !std::getenv("YIHUDB_ROW_FILTER");
 	if (!root || !ids) {
 		return;
 	}
@@ -2479,7 +2480,7 @@ TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
 		    ctx,
 		    [&] {
 			    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
-				    auto binding = FilterBinding::LowerScan(expr);
+				    auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::LowerRow(expr);
 				    if (binding && std::none_of(shapes.begin(), shapes.end(), [&](const FilterBinding &other) {
 					        return other.Graph().Matches(binding->Graph());
 				        })) {
@@ -2488,7 +2489,7 @@ TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
 				    return nullptr;
 			    };
 		    },
-		    true);
+		    scan);
 		auto expected = con.Query(sql);
 		FilterExperiment::Disable(ctx);
 		REQUIRE_FALSE(expected->HasError());
@@ -2496,7 +2497,7 @@ TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
 		vector<unique_ptr<CompiledFilter>> codes;
 		YihuDBFixedWindow window(id);
 		for (auto &shape : shapes) {
-			codes.push_back(make_uniq<CompiledFilter>(std::move(shape), true, SetVariant::LINEAR, pages));
+			codes.push_back(make_uniq<CompiledFilter>(std::move(shape), scan, SetVariant::LINEAR, pages));
 		}
 		if (!codes.empty()) {
 			window.Built(*pages);
@@ -2508,7 +2509,7 @@ TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
 			    ctx,
 			    [&] {
 				    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
-					    auto binding = FilterBinding::LowerScan(expr);
+					    auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::LowerRow(expr);
 					    if (binding) {
 						    for (auto &code : codes) {
 							    if (!code->Graph().Matches(binding->Graph())) {
@@ -2525,13 +2526,13 @@ TEST_CASE("Self evolution YihuDB scan candidates", "[.][selfevol]") {
 					    return nullptr;
 				    };
 			    },
-			    true);
+			    scan);
 		};
 		auto disable = [&] {
 			FilterExperiment::Disable(ctx);
-			std::printf("SCAN_WORK,%s,%llu,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)codes.size(),
-			            (unsigned long long)bound.load(), (unsigned long long)rows.load(),
-			            (unsigned long long)fallback.load());
+			std::printf("%s,%s,%llu,%llu,%llu,%llu\n", scan ? "SCAN_WORK" : "FILTER_WORK", id.c_str(),
+			            (unsigned long long)codes.size(), (unsigned long long)bound.load(),
+			            (unsigned long long)rows.load(), (unsigned long long)fallback.load());
 		};
 		enable();
 		auto actual = con.Query(sql);

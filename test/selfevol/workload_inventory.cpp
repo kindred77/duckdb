@@ -397,6 +397,59 @@ void Measure(ProfilingNode &node, const string &key, const string &path) {
 		Measure(*node.GetChild(i), key, path + "." + to_string(i));
 	}
 }
+#ifdef SELFEVOL_JITLINK_BUDGET
+void ScreenReductions(Connection &con, const string &key, const string &sql,
+                      const vector<selfevol::BigIntReduction> &ops) {
+	using namespace selfevol;
+	REQUIRE_FALSE(ops.empty());
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	YihuDBFixedWindow window(key);
+	vector<shared_ptr<BigIntAggregateKernel>> codes;
+	vector<shared_ptr<BigIntAggregateKernel>> unique;
+	for (auto op : ops) {
+		auto found = std::find_if(unique.begin(), unique.end(),
+		                          [&](const shared_ptr<BigIntAggregateKernel> &code) { return code->operation == op; });
+		if (found == unique.end()) {
+			unique.push_back(CompileBigIntAggregate(op, pages));
+			codes.push_back(unique.back());
+		} else {
+			codes.push_back(*found);
+		}
+	}
+	window.Built(*pages);
+	idx_t accepted = 0;
+	auto enable = [&] {
+		AggregateExperiment::EnableMany(*con.context, codes);
+	};
+	auto disable = [&] {
+		AggregateExperiment::Disable(*con.context);
+		accepted = 0;
+		idx_t refused = 0;
+		for (auto &kernel : unique) {
+			if (kernel->operation != BigIntReduction::HOST_COUNT_STAR) {
+				accepted += kernel->accepted.exchange(0);
+				refused += kernel->fallback.exchange(0);
+			}
+		}
+		std::printf("REDUCTION_WORK,%s,%llu,%llu,%llu,%llu\n", key.c_str(), (unsigned long long)unique.size(),
+		            (unsigned long long)codes.size(), (unsigned long long)accepted, (unsigned long long)refused);
+	};
+	enable();
+	auto actual = con.Query(sql);
+	disable();
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(expected->Equals(*actual));
+	if (accepted) {
+		window.Measure(con, sql, enable, disable);
+	}
+	codes.clear();
+	unique.clear();
+	REQUIRE(pages->reserved == 0);
+	std::fflush(stdout);
+}
+#endif
 } // namespace
 
 TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
@@ -448,6 +501,7 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 		auto statements = con.ExtractStatements(sql);
 		REQUIRE(statements.size() == 1);
 		REQUIRE(statements.front()->type == StatementType::SELECT_STATEMENT);
+		vector<selfevol::BigIntReduction> ops;
 		con.context->RunFunctionInTransaction([&] {
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(statements.front()));
@@ -455,12 +509,28 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 			PhysicalPlanGenerator generator(*con.context);
 			auto plan = generator.Plan(std::move(planner.plan));
 			Inventory(plan->Root(), key, "0", plan_ids ? con.context.get() : nullptr);
+#ifdef SELFEVOL_JITLINK_BUDGET
+			if (ids && std::getenv("YIHUDB_REDUCTION_SCREEN")) {
+				auto &root_op = plan->Root();
+				auto &op = root_op.type == PhysicalOperatorType::PROJECTION ? root_op.children[0].get() : root_op;
+				REQUIRE(op.type == PhysicalOperatorType::UNGROUPED_AGGREGATE);
+				ops = selfevol::AggregateExperiment::DescribeMany(*con.context,
+				                                                  op.Cast<PhysicalUngroupedAggregate>().aggregates);
+				REQUIRE_FALSE(ops.empty());
+			}
+#endif
 		});
 		total++;
 		std::fflush(stdout);
 		if (!ids) {
 			continue;
 		}
+#ifdef SELFEVOL_JITLINK_BUDGET
+		if (!ops.empty()) {
+			ScreenReductions(con, key, sql, ops);
+			continue;
+		}
+#endif
 		REQUIRE_NO_FAIL(con.Query("SET enable_profiling='no_output'"));
 		for (int round = 1; round <= 2; round++) {
 			auto start = std::chrono::steady_clock::now();

@@ -1818,6 +1818,63 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 		}
 	}
 }
+TEST_CASE("Self evolution YihuDB projection candidates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_PROJECT_IDS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	for (auto &id : StringUtil::Split(ids, ',')) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		ProjectionObservation::Enable(ctx, 4096);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto observed = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		optional_ptr<ObservedProjection> best;
+		for (auto &entry : observed.entries) {
+			if (entry.pattern.graph && (!best || entry.work.rows > best->work.rows ||
+			                            (entry.work.rows == best->work.rows &&
+			                             entry.pattern.graph->Fingerprint() < best->pattern.graph->Fingerprint()))) {
+				best = entry;
+			}
+		}
+		REQUIRE(best);
+		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+		YihuDBFixedWindow window(id);
+		auto probe = make_shared_ptr<ProjectionProbe>(CompileProjection(*best->pattern.graph, pages));
+		window.Built(*pages);
+		std::printf("PROJECT_GRAPH,%s,%llu\n", id.c_str(), (unsigned long long)probe->Graph().Fingerprint());
+		auto enable = [&] {
+			probe->compiled_rows = probe->rows = probe->blocks = 0;
+			ProjectionExperiment::Enable(ctx, probe);
+		};
+		auto disable = [&] {
+			ProjectionExperiment::Disable(ctx);
+			std::printf("PROJECTION_WORK,%s,1,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)probe->blocks.load(),
+			            (unsigned long long)probe->compiled_rows.load(),
+			            (unsigned long long)(probe->rows.load() - probe->compiled_rows.load()));
+		};
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		if (probe->compiled_rows.load()) {
+			window.Measure(con, sql, enable, disable);
+		}
+		probe.reset();
+		REQUIRE(pages->reserved == 0);
+		std::fflush(stdout);
+	}
+}
+
 TEST_CASE("Self evolution YihuDB small projections", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	auto ids = std::getenv("YIHUDB_SMALL_PROJECT_IDS");

@@ -376,12 +376,16 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
-def scan_screens(logs, output):
-    """Reduce two opposite-order processes per batch, including unsuccessful scan binding."""
+def fixed_screens(logs, output):
+    """Reduce two opposite-order processes per batch, including unsuccessful operator binding."""
     result = []
     seen = set()
+    kinds = {}
+    graphs_seen = {}
+    markers = {"SCAN_WORK": "TABLE_SCAN", "FILTER_WORK": "FILTER", "REDUCTION_WORK": "UNGROUPED_AGGREGATE",
+               "PROJECTION_WORK": "PROJECTION"}
     if not logs or len(logs) % 2:
-        raise ValueError("Expected pairs of scan logs")
+        raise ValueError("Expected pairs of fixed logs")
     for index, log in enumerate(logs):
         reverse = index % 2
         work = defaultdict(list)
@@ -392,11 +396,17 @@ def scan_screens(logs, output):
             for row in csv.reader(stream):
                 if row == ["state_database", "test_count"]:
                     finished = True
-                if not row or row[0] not in ("SCAN_WORK", "FIXED_BUILD", "FIXED_TIME"):
+                if not row or (row[0] not in markers and row[0] not in ("PROJECT_GRAPH", "FIXED_BUILD", "FIXED_TIME")):
                     continue
                 tag, q, *values = row
                 values = list(map(int, values))
-                if tag == "SCAN_WORK":
+                if tag == "PROJECT_GRAPH":
+                    if (q, reverse) in graphs_seen:
+                        raise ValueError(("Duplicate projection graph", q))
+                    graphs_seen[q, reverse], = values
+                elif tag in markers:
+                    if kinds.setdefault(q, markers[tag]) != markers[tag]:
+                        raise ValueError(("Mixed operators", q))
                     work[q].append(values)
                 elif tag == "FIXED_TIME":
                     times[q].append(values)
@@ -405,60 +415,76 @@ def scan_screens(logs, output):
                         raise ValueError(("Invalid build", q))
                     builds[q] = values[0]
         if not finished or not work or (times.keys() | builds.keys()) - work.keys():
-            raise ValueError(("Incomplete scan window", log))
+            raise ValueError(("Incomplete fixed window", log))
         if not reverse:
             if seen.intersection(work):
-                raise ValueError(("Repeated scan batch", log))
+                raise ValueError(("Repeated fixed batch", log))
             batch = set(work)
             seen.update(batch)
         elif set(work) != batch:
-            raise ValueError(("Mismatched scan batch", log))
+            raise ValueError(("Mismatched fixed batch", log))
         for q, traces in work.items():
             graphs, binds, rows, fallback = traces[0]
+            if kinds[q] == "PROJECTION" and ((q, reverse) not in graphs_seen or
+                    graphs_seen[q, reverse] != graphs_seen.get((q, 0))):
+                raise ValueError(("Different projection graphs", q))
             if len(traces) != (5 if rows else 1) or len(times[q]) != 2 * (len(traces) - 1):
-                raise ValueError(("Missing scan execution", q))
+                raise ValueError(("Missing fixed execution", q))
             if bool(graphs) != (q in builds) or any(min(t) < 0 or t[0] != graphs for t in traces):
-                raise ValueError(("Invalid scan counters", q))
+                raise ValueError(("Invalid fixed counters", q))
             if any(n and not (g and b) for g, b, n, _ in traces):
-                raise ValueError(("Unbound scan work", q))
+                raise ValueError(("Unbound fixed work", q))
             native = fixed = 0
             for i, (pair, pos, arm, us) in enumerate(times[q]):
                 if pair != i // 2 or pos != i % 2 or arm != (reverse ^ pos ^ (pair in (1, 2))) or us <= 0:
-                    raise ValueError(("Invalid scan order", q))
+                    raise ValueError(("Invalid fixed order", q))
                 if arm:
                     fixed += us
                 else:
                     native += us
-            result.append([q, "ab"[reverse], graphs, min(t[1] for t in traces), min(t[2] for t in traces),
+            result.append([q, "ab"[reverse], kinds[q], graphs_seen.get((q, reverse), 0), graphs, min(t[1] for t in traces), min(t[2] for t in traces),
                            max(t[2] for t in traces), sum(t[3] for t in traces), len(traces) - 1, native, fixed,
                            builds.get(q, 0)])
-    write(output, "query window graphs min_binds min_rows max_rows fallback pairs native_us fixed_us build_us", result)
+    write(output, "query window operator fingerprint graphs min_binds min_rows max_rows fallback pairs native_us fixed_us build_us", result)
 
 
-def read_scan_screens(path, plans):
+def read_fixed_screens(path, plans):
     index = {p["query"]: p for p in plans}
     windows = defaultdict(dict)
     with Path(path).open(encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             q, label = row.pop("query"), row.pop("window")
-            if q not in index or not int(index[q]["scan_nodes"]) or label in windows[q]:
-                raise ValueError(("Unexpected scan", q, label))
+            op = row.pop("operator", "TABLE_SCAN")
+            if q not in index or label in windows[q]:
+                raise ValueError(("Unexpected screen", q, label))
+            if op == "TABLE_SCAN":
+                if not int(index[q]["scan_nodes"]):
+                    raise ValueError(("Missing scan", q))
+            elif op not in ("FILTER", "PROJECTION", "UNGROUPED_AGGREGATE") or op != index[q]["operator"].replace("LITERAL_PROJECT", "PROJECTION"):
+                raise ValueError(("Unexpected operator", q, op))
             v = {k: int(x) for k, x in row.items()}
             if min(v.values()) < 0 or v["min_rows"] > v["max_rows"] or bool(v["graphs"]) != bool(v["build_us"]):
-                raise ValueError(("Invalid scan work", q))
+                raise ValueError(("Invalid fixed work", q))
             if v["pairs"] != (4 if v["max_rows"] else 0) or (v["min_rows"] and not v["min_binds"]):
-                raise ValueError(("Invalid scan pairs", q))
+                raise ValueError(("Invalid fixed pairs", q))
             if any(bool(v[k]) != bool(v["pairs"]) for k in ("native_us", "fixed_us")):
-                raise ValueError(("Invalid scan costs", q))
+                raise ValueError(("Invalid fixed costs", q))
             if (v["max_rows"] or v["min_binds"]) and not v["graphs"]:
-                raise ValueError(("Missing scan binding", q))
+                raise ValueError(("Missing fixed binding", q))
+            if (op == "PROJECTION") != bool(v.get("fingerprint", 0)):
+                raise ValueError(("Invalid projection fingerprint", q))
+            v["operator"] = op
             windows[q][label] = v
     result = {}
     for q, pair in windows.items():
         if pair.keys() != {"a", "b"}:
-            raise ValueError(("Missing scan window", q))
-        if not all(v["min_rows"] and not v["fallback"] for v in pair.values()):
+            raise ValueError(("Missing fixed window", q))
+        if len({(v["operator"], v.get("fingerprint")) for v in pair.values()}) != 1:
+            raise ValueError(("Unpaired operator", q))
+        if not all(v["min_rows"] for v in pair.values()):
             result[q] = "missing_hit"
+        elif any(v["fallback"] for v in pair.values()):
+            result[q] = "fallback"
         elif all(v["native_us"] > v["fixed_us"] for v in pair.values()):
             result[q] = "review_screen"
         else:
@@ -557,7 +583,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
 
     if not report:
         return
-    scan_results = read_scan_screens(scans, plans) if scans else {}
+    fixed_results = read_fixed_screens(scans, plans) if scans else {}
     audited = read_no_scan(profiles, plans) if profiles else {}
     seen = set()
     screened = {}
@@ -590,8 +616,8 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
             status, gap = "historical", ""
         elif q in tested:
             status, gap = "rejected", "cost" if q in active else "missing_hit"
-        elif q in scan_results:
-            status, gap = "screened", scan_results[q]
+        elif q in fixed_results:
+            status, gap = "screened", fixed_results[q]
         elif q in screened:
             status = screened[q]
             gap = "no_input" if status == "zero_work" else "review_screen"
@@ -729,10 +755,10 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--scan-screens"]:
+    if sys.argv[1:2] in (["--scan-screens"], ["--fixed-screens"]):
         if len(sys.argv) < 5:
             sys.exit("Usage: summarize_inventory.py --scan-screens OUTPUT_CSV LOG_A LOG_B [LOG_A LOG_B ...]")
-        scan_screens(sys.argv[3:], Path(sys.argv[2]))
+        fixed_screens(sys.argv[3:], Path(sys.argv[2]))
         sys.exit(0)
     if sys.argv[1:2] == ["--no-scan"]:
         if len(sys.argv) != 6:
