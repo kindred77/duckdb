@@ -80,15 +80,19 @@ public:
 		//! Rows skipped within the first input chunk by streaming limits.
 		double first_offset;
 		double end_chunks;
+		//! Streaming operators in the same pipeline can disable downstream caching.
+		bool may_stop_early;
 
 		bool operator==(const BatchRun &other) const {
 			return first_run == other.first_run && end_rows == other.end_rows && batch_rows == other.batch_rows &&
-			       first_offset == other.first_offset && end_chunks == other.end_chunks;
+			       first_offset == other.first_offset && end_chunks == other.end_chunks &&
+			       may_stop_early == other.may_stop_early;
 		}
 	};
 
 public:
-	void Append(double rows, idx_t batch_rows, double first_offset = 0, bool continues_pipeline = false);
+	void Append(double rows, idx_t batch_rows, double first_offset = 0, bool continues_pipeline = false,
+	            bool may_stop_early = false);
 	CostBatchWork Prefix(double prefix, idx_t chunks_per_fill) const;
 	double Rows() const {
 		return runs.empty() ? 0 : runs.back().end_rows;

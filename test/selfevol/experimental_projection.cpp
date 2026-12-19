@@ -2582,6 +2582,31 @@ TEST_CASE("Self evolution compressed values", "[.][selfevol]") {
 	}
 }
 
+TEST_CASE("Self evolution short literal projection", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	for (string sql : {"SELECT 'abcdefg', NULL::VARCHAR, '', '中文', 42::BIGINT", "SELECT 'a', 'z', 'a'"}) {
+		ProjectionObservation::Enable(ctx, 32);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto observed = ProjectionObservation::Take(ctx);
+		REQUIRE(observed.entries.size() == 1);
+		REQUIRE(observed.entries[0].pattern.graph);
+		auto code = CompileProjection(*observed.entries[0].pattern.graph);
+		ProjectionExperiment::Enable(ctx, code);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		auto trace = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		REQUIRE(trace.entries.at(0).specialized_rows == 1);
+	}
+}
+
 TEST_CASE("Self evolution date parts and constants", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

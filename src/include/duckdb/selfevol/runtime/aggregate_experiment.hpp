@@ -17,7 +17,7 @@ struct AggregateFilterDataSet;
 namespace selfevol {
 struct FilterWork;
 struct JitPageBudget;
-enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR, TOP_KEYS };
+enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR, TOP_KEYS, COUNT_STAR };
 struct DictionarySummary {
 	idx_t count = 0;
 	int64_t sum = 0;
@@ -37,6 +37,9 @@ public:
 	virtual ~BigIntAggregateKernel() = default;
 	//! No value means the host must process the original batch.
 	virtual std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid = nullptr) const = 0;
+	virtual void AddRows(data_ptr_t, idx_t) const {
+		throw InternalException("Missing compiled count update");
+	}
 	virtual std::optional<uint64_t> Present(array_ptr<const sel_t>) const {
 		return std::nullopt;
 	}

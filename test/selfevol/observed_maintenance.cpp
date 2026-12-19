@@ -1,6 +1,7 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "catch.hpp"
+#include "yihudb_fixture.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
@@ -20,6 +21,107 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	using Cycle = AutomaticMaintenance;
+	using Clock = std::chrono::steady_clock;
+	DuckDB db(nullptr);
+	Connection origin(db), peer(db);
+	SetupYihuDB(origin, root);
+	REQUIRE_NO_FAIL(origin.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
+	auto &ctx = *origin.context;
+	auto family = Cycle::Family::RANK;
+	auto catalog = KernelCatalog::Get(ctx, family);
+	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
+	MaintenanceLimits limits;
+	limits.lifetime_ns = 120000000000ULL;
+	limits.max_byte_seconds = 120ULL << 20;
+	limits.max_worker_cpu_ns = 1000000000;
+	// Include the business replay process RSS inherited at spawn in the wait4 budget.
+	limits.max_worker_rss = 2ULL << 30;
+	limits.max_resident_bytes = 1 << 20;
+	limits.max_wall_ns = 2000000000;
+	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	const idx_t rounds = 4;
+	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
+	auto train = YihuDBQuery(root, "Q54");
+	auto warm = [&](const string &sql) {
+		REQUIRE_NO_FAIL(origin.Query(sql));
+		REQUIRE_NO_FAIL(peer.Query(sql));
+	};
+	warm(train);
+	auto submit = [&](const string &sql, idx_t rep) {
+		auto &client = rep % 2 ? peer : origin;
+		cycle->SubmitOn(*client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(sql); });
+	};
+	for (idx_t k = 0; k < rounds; k++) {
+		submit(train, k);
+	}
+	auto &report = cycle->Publication();
+	std::printf("ORDER_AUTO,%u,%llu,%llu,%llu,%.0f,%llu,%llu,%llu\n", unsigned(report.status),
+	            (unsigned long long)report.version, (unsigned long long)report.limits.observation_ns,
+	            (unsigned long long)cycle->PreparationNs(), report.savings_ns,
+	            (unsigned long long)report.validation_rows, (unsigned long long)report.reserved_jit_bytes,
+	            (unsigned long long)report.worker_peak_rss);
+	std::fflush(stdout);
+	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	REQUIRE(report.selected);
+	REQUIRE(report.selected->work.executions == rounds);
+	REQUIRE(report.selected->work.eligible_rows == rounds * 30000000);
+	REQUIRE(report.validation_rows > 0);
+	REQUIRE(catalog->LiveSlots() == 1);
+	auto version = report.version;
+	auto retention = report.retention;
+	int64_t net = -int64_t(report.limits.observation_ns + cycle->PreparationNs());
+	auto window = [&](const string &id, idx_t rows) {
+		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
+		auto expected = origin.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto lease = catalog->AcquireSummary(version);
+		REQUIRE(lease);
+		AggregateExperiment::Enable(*peer.context, lease);
+		auto actual = peer.Query(sql);
+		AggregateExperiment::Disable(*peer.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(lease->accepted.load() == rows);
+		REQUIRE(lease->fallback.load() == 0);
+		lease.reset();
+		for (idx_t j = 0; j < 2; j++) {
+			auto before = cycle->Hits();
+			submit(sql, j);
+			REQUIRE(cycle->Hits() == before + rows);
+			REQUIRE(cycle->Publication().version == version);
+		}
+		auto &win = cycle->LastWindow();
+		REQUIRE(win.pairs == 2);
+		auto delta = int64_t(win.native_ns) - int64_t(win.specialized_ns);
+		std::printf("ORDER_WINDOW,%s,%llu,%llu,%llu,%u\n", id.c_str(), (unsigned long long)rows,
+		            (unsigned long long)win.native_ns, (unsigned long long)win.specialized_ns,
+		            unsigned(cycle->LastReview()));
+		std::fflush(stdout);
+		REQUIRE(cycle->LastReview() == (rows ? ReviewStatus::KEPT : ReviewStatus::WATCH));
+		return delta;
+	};
+	for (auto id : reverse ? vector<string> {"Q318", "Q236"} : vector<string> {"Q236", "Q318"}) {
+		net += window(id, id == "Q236" ? 100000000 : 56004817);
+	}
+	auto noise = window("control", 0);
+	auto start = Clock::now();
+	cycle.reset();
+	auto retire = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	net -= retire;
+	REQUIRE(retention->Released());
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE_FALSE(catalog->AcquireSummary(version));
+	std::printf("ORDER_NET,%lld,%lld,%lld\n", (long long)net, (long long)noise, (long long)retire);
+	REQUIRE(net > std::abs(noise));
+}
 TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 	using Family = AutomaticMaintenance::Family;
 	using Phase = AutomaticMaintenance::Phase;
@@ -38,7 +140,8 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 		limits.max_resident_bytes = 1 << 20;
 		limits.max_wall_ns = 2000000000;
 		string train, hold;
-		idx_t pairs = family == Family::FILTER ? 48 : family == Family::RANK ? 10 : 6;
+		// Collect enough work to amortize compilation on both initial publication and retraining.
+		idx_t pairs = family == Family::PROJECTION ? 6 : 48;
 		if (family == Family::FILTER) {
 			REQUIRE_NO_FAIL(
 			    con.Query("CREATE TABLE events AS SELECT i id,(i%17)::SMALLINT k FROM range(6000000) t(i)"));
