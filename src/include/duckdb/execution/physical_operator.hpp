@@ -339,6 +339,8 @@ public:
 class CachingPhysicalOperator : public PhysicalOperator {
 public:
 	static constexpr const idx_t CACHE_THRESHOLD = 64;
+	static bool CanCacheType(const LogicalType &type);
+
 	CachingPhysicalOperator(PhysicalPlan &physical_plan, PhysicalOperatorType type, vector<LogicalType> types,
 	                        idx_t estimated_cardinality);
 
@@ -362,9 +364,6 @@ protected:
 	//! Child classes need to implement the ExecuteInternal method instead of the Execute
 	virtual OperatorResultType ExecuteInternal(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
 	                                           GlobalOperatorState &gstate, OperatorState &state) const = 0;
-
-private:
-	bool CanCacheType(const LogicalType &type);
 };
 
 } // namespace duckdb

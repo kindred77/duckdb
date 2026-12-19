@@ -3731,6 +3731,36 @@ TEST_CASE("CBO distinguishes cached small cross product batches from early stopp
 	check(nested + " LIMIT 70000", 0, 0, 32, 32 * 63);
 }
 
+TEST_CASE("CBO checks all cross product columns before caching projected CTE batches",
+          "[cbo][cbo_plan_selection][cbo_cte_cache_types]") {
+	const bool left = GENERATE(false, true);
+	const string payload =
+	    GENERATE("struct_pack(v := i)", "[i]", "[i]::BIGINT[1]", "struct_pack(v := [i])", "map([i],[i])");
+	const bool cached = payload == "struct_pack(v := i)";
+	CAPTURE(left, payload);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	const string typed = "(SELECT i," + payload + " AS payload FROM range(" + (left ? "63" : "61") + ") t(i))";
+	const auto product = left ? typed + " a, range(61) b(j)" : "range(63) a(i), " + typed + " b";
+	for (idx_t offset : {0, 2016}) {
+		CAPTURE(offset);
+		const string sql = "WITH q AS MATERIALIZED (SELECT a.i FROM " + product + ") SELECT i FROM q LIMIT 1 OFFSET " +
+		                   to_string(offset);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE(cte.exchange);
+		const auto chunks = cached ? 2 : offset ? 61 : 32;
+		const auto rows = cached || offset ? 63 * 61 : 32 * 63;
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform union inputs",
           "[cbo][cbo_plan_selection][cbo_cte_batch_sources]") {
 	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);

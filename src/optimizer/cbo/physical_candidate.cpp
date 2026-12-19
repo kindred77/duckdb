@@ -4650,9 +4650,14 @@ struct NativePhysicalCandidateProvider::State {
 		double skip = 0;
 	};
 
-	void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
-	                      unique_ptr<PipelineProgress> &progress, optional<double> cross_rows = nullopt,
-	                      bool uncached = false) {
+	struct CrossProductInput {
+		double rows;
+		bool cache;
+	};
+
+	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
+	                             unique_ptr<PipelineProgress> &progress, optional<CrossProductInput> cross = nullopt,
+	                             bool uncached = false) {
 		auto &output = uncached ? cost.output.uncached_pipelines : cost.output.pipelines;
 		if (output || !cost.output.local_rows || cost.output.has_unknown_rows) {
 			return;
@@ -4664,7 +4669,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto &cursor = *progress;
 		auto &layout = cursor.layout;
 		// A cross product streams the left pipelines and scans its packed right input for each left chunk.
-		const auto inputs = cross_rows ? idx_t(1) : cost.inputs.size();
+		const auto inputs = cross ? idx_t(1) : cost.inputs.size();
 		for (auto &i = cursor.child; i < inputs && layout.Rows() < cost.output.local_rows; i++) {
 			const auto &input = cost.inputs[i];
 			const auto &pipelines = uncached && input.uncached_pipelines ? input.uncached_pipelines : input.pipelines;
@@ -4682,9 +4687,9 @@ struct NativePhysicalCandidateProvider::State {
 					first_offset = entries[j].first_offset;
 					continuation = entries[j].first_run != j;
 				}
-				if (cross_rows) {
-					AppendCrossProductBatches(layout, rows, batch, first_offset, *cross_rows, cost.output.local_rows,
-					                          continuation, cache_operators && !uncached);
+				if (cross) {
+					AppendCrossProductBatches(layout, rows, batch, first_offset, cross->rows, cost.output.local_rows,
+					                          continuation, cross->cache);
 					continue;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
@@ -4718,6 +4723,8 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
 		bool has_uncached = false;
+		idx_t cache_column = 0;
+		bool cache_supported = true;
 		unique_ptr<TopKeySourceProgress> top_key;
 		NativeCandidateProgram program;
 		RegistrationProgress registration;
@@ -4725,6 +4732,50 @@ struct NativePhysicalCandidateProvider::State {
 		bool started = false;
 		bool ready = false;
 	};
+
+	void PrepareCrossProduct(CostInput &cost, GroupExpressionId expression, NativeCandidateWork &work,
+	                         FinalizationProgress &cursor) {
+		const auto &left = cost.inputs[0];
+		const auto &right = cost.inputs[1];
+		if (left.has_unknown_rows || right.has_unknown_rows || left.local_rows <= 0 || right.local_rows <= 0 ||
+		    right.local_rows > STANDARD_VECTOR_SIZE) {
+			return;
+		}
+		if (native_threads != 1) {
+			const auto width = MaxValue(left.local_rows, right.local_rows);
+			if (left.local_rows <= double(left.batch_rows) && right.local_rows <= double(right.batch_rows) &&
+			    width > CachingPhysicalOperator::CACHE_THRESHOLD) {
+				cost.output.batch_rows = idx_t(std::ceil(width));
+			}
+			return;
+		}
+		const bool uneven =
+		    left.local_rows > double(left.batch_rows) && std::fmod(left.local_rows, double(left.batch_rows)) != 0;
+		const bool small =
+		    right.local_rows <= CachingPhysicalOperator::CACHE_THRESHOLD &&
+		    (left.pipelines || uneven ||
+		     MinValue(left.local_rows, double(left.batch_rows)) <= CachingPhysicalOperator::CACHE_THRESHOLD);
+		if (small && cache_operators && cursor.cache_supported) {
+			// PhysicalCrossProduct checks its complete output before a parent projection can drop columns.
+			const auto &types = memo.GetOperatorSnapshot(expression).GetOperator().types;
+			for (auto &i = cursor.cache_column; i < types.size(); i++) {
+				work.Step();
+				if (!CachingPhysicalOperator::CanCacheType(types[i])) {
+					cursor.cache_supported = false;
+					break;
+				}
+			}
+		}
+		const bool cache = cache_operators && cursor.cache_supported;
+		if (left.pipelines || uneven) {
+			PreparePipelines(cost, 0, work, cursor.pipelines, CrossProductInput {right.local_rows, cache});
+		} else {
+			cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows, cache);
+		}
+		if ((small && cache) || left.uncached_pipelines) {
+			PreparePipelines(cost, 0, work, cursor.uncached, CrossProductInput {right.local_rows, false}, true);
+		}
+	}
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
@@ -4830,32 +4881,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
-					const auto &left = result.cost.inputs[0];
-					const auto &right = result.cost.inputs[1];
-					if (!left.has_unknown_rows && !right.has_unknown_rows && left.local_rows > 0 &&
-					    right.local_rows > 0 && right.local_rows <= STANDARD_VECTOR_SIZE) {
-						const bool uneven = left.local_rows > double(left.batch_rows) &&
-						                    std::fmod(left.local_rows, double(left.batch_rows)) != 0;
-						if ((left.pipelines || uneven) && native_threads == 1) {
-							PreparePipelines(result.cost, 0, work, cursor.pipelines, right.local_rows);
-						} else if (native_threads == 1) {
-							result.cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0,
-							                                                  right.local_rows, cache_operators);
-						} else if (left.local_rows <= double(left.batch_rows) &&
-						           right.local_rows <= double(right.batch_rows)) {
-							const auto width = MaxValue(left.local_rows, right.local_rows);
-							if (width > CachingPhysicalOperator::CACHE_THRESHOLD) {
-								result.cost.output.batch_rows = idx_t(std::ceil(width));
-							}
-						}
-						const bool small = right.local_rows <= CachingPhysicalOperator::CACHE_THRESHOLD &&
-						                   (left.pipelines || uneven ||
-						                    MinValue(left.local_rows, double(left.batch_rows)) <=
-						                        CachingPhysicalOperator::CACHE_THRESHOLD);
-						if (native_threads == 1 && cache_operators && (small || left.uncached_pipelines)) {
-							PreparePipelines(result.cost, 0, work, cursor.uncached, right.local_rows, true);
-						}
-					}
+					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
 				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
 					PreparePipelines(result.cost, 0, work, cursor.pipelines);
