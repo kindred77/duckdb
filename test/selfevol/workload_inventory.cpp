@@ -131,6 +131,19 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		                                              : FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
+	} else if (op.type == PhysicalOperatorType::HASH_GROUP_BY && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+		auto &aggs = op.Cast<PhysicalHashAggregate>().grouped_aggregate_data.aggregates;
+		if (aggs.size() == 2) {
+			auto &count = aggs[0]->Cast<BoundAggregateExpression>();
+			auto &sum = aggs[1]->Cast<BoundAggregateExpression>();
+			auto ops = AggregateExperiment::DescribeMany(context, aggs);
+			if (ops.size() == 2 && ops[0] == BigIntReduction::HOST_COUNT_STAR && ops[1] == BigIntReduction::SUM &&
+			    !count.GetFilter() && !sum.GetFilter() &&
+			    sum.GetChildren()[0]->GetReturnType() == LogicalType::BIGINT &&
+			    count.Function().GetStateClusterUpdateCallback() && sum.Function().GetStateClusterUpdateCallback()) {
+				reductions = std::move(ops);
+			}
+		}
 	} else if (op.type == PhysicalOperatorType::UNGROUPED_AGGREGATE) {
 		reductions = AggregateExperiment::DescribeMany(context, op.Cast<PhysicalUngroupedAggregate>().aggregates);
 	} else {
@@ -286,7 +299,7 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	if (plan_ids) {
 		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
 		if (std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
-			std::printf("AUDIT|TOP_N\n");
+			std::printf("AUDIT|TOP_N\nAUDIT|HASH_GROUP_BY\n");
 		}
 		if (std::getenv("YIHUDB_AUDIT_SCAN")) {
 			std::printf("AUDIT|TABLE_SCAN\n");

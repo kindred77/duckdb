@@ -686,6 +686,84 @@ TEST_CASE("Self evolution typed filtered reductions", "[.][selfevol]") {
 	check("SELECT sum(x) FILTER(WHERE keep),count(x) FILTER(WHERE keep),min(y),max(x) FROM red");
 }
 
+TEST_CASE("Self evolution clustered sum runs", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE runs AS SELECT CASE WHEN i%5=0 THEN NULL ELSE 'long group name '||CAST(i%5 "
+	                          "AS VARCHAR) END k,NULLIF(i%17,0) v FROM range(20003) t(i)"));
+	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto check = [&](const string &sql) {
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto before = sum->accepted.load();
+		AggregateExperiment::EnableMany(*con.context, {count, sum});
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		return sum->accepted - before;
+	};
+	auto sql = "SELECT k,count(*),sum(v) FROM runs GROUP BY k ORDER BY k";
+	REQUIRE(check(sql) > 0);
+	auto pairs =
+	    "SELECT coalesce(k,'missing') a,coalesce(k,'na')||'X' b,count(*),sum(v) FROM runs GROUP BY a,b ORDER BY a,b";
+	REQUIRE(check(pairs) > 0);
+	REQUIRE(check("SELECT k,count(*),sum(v) FILTER(WHERE v>3) FROM runs GROUP BY k ORDER BY k") == 0);
+	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=NULL WHERE k IS NULL"));
+	auto before = sum->fallback.load();
+	check(sql);
+	REQUIRE(sum->fallback > before);
+	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=9223372036854775807"));
+	REQUIRE(check(sql) == 0);
+	REQUIRE(check(pairs) == 0);
+}
+
+TEST_CASE("Self evolution YihuDB clustered updates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("Q510");
+	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
+	auto enable = [&] {
+		AggregateExperiment::EnableMany(*con.context, {count, sum});
+	};
+	auto disable = [&] {
+		AggregateExperiment::Disable(*con.context);
+	};
+	for (string id : {"Q510", "Q669", "Q573"}) {
+		auto sql = YihuDBQuery(root, id);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto before = sum->accepted.load(), rejected = sum->fallback.load();
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("CLUSTERED,%s,%llu,%llu\n", id.c_str(), (unsigned long long)(sum->accepted - before),
+		            (unsigned long long)(sum->fallback - rejected));
+		std::fflush(stdout);
+		REQUIRE(sum->accepted > before);
+		YihuDBFixedWindow(id).Measure(con, sql, enable, disable);
+	}
+}
+
 TEST_CASE("Self evolution grouped partial updates", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -1,5 +1,7 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/common/row_operations/row_operations.hpp"
+#include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
@@ -74,6 +76,14 @@ void AggregateExperiment::EnableMany(ClientContext &context, vector<shared_ptr<B
 void AggregateExperiment::Disable(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    AGGREGATE_KEY, [](ClientContextState &s) { return s.GetStateTag() == &AGGREGATE_TAG; });
+}
+static bool SameCallbacks(const BoundAggregateFunction &fn, const BaseAggregateFunction &expected) {
+	return fn.GetStateUpdateCallback() == expected.GetStateUpdateCallback() &&
+	       fn.GetStateClusterUpdateCallback() == expected.GetStateClusterUpdateCallback() &&
+	       fn.GetStateCombineCallback() == expected.GetStateCombineCallback() &&
+	       fn.GetStateFinalizeCallback() == expected.GetStateFinalizeCallback() &&
+	       fn.GetStateInitCallback() == expected.GetStateInitCallback() &&
+	       fn.GetStateSizeCallback() == expected.GetStateSizeCallback();
 }
 static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const Expression &expr);
 
@@ -253,17 +263,9 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	      !agg.GetFilter()->IsConsistent() || agg.GetFilter()->CanThrow()))) {
 		return std::nullopt;
 	}
-	auto matches = [&](const BaseAggregateFunction &expected) {
-		return fn.GetStateUpdateCallback() == expected.GetStateUpdateCallback() &&
-		       fn.GetStateClusterUpdateCallback() == expected.GetStateClusterUpdateCallback() &&
-		       fn.GetStateCombineCallback() == expected.GetStateCombineCallback() &&
-		       fn.GetStateFinalizeCallback() == expected.GetStateFinalizeCallback() &&
-		       fn.GetStateInitCallback() == expected.GetStateInitCallback() &&
-		       fn.GetStateSizeCallback() == expected.GetStateSizeCallback();
-	};
 	if (args.empty() && (name == "count_star" || name == "count") && agg.GetReturnType() == LogicalType::BIGINT) {
 		auto builtin = GetBuiltinAggregateFunction(context, "count_star", {});
-		if (matches(*builtin)) {
+		if (SameCallbacks(fn, *builtin)) {
 			return BigIntReduction::HOST_COUNT_STAR;
 		}
 		return std::nullopt;
@@ -300,7 +302,7 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	}
 	if (name == "sum_no_overflow") {
 		// Statistics replace the callbacks while retaining the original SUM definition.
-		if (fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {type}) || !matches(*builtin)) {
+		if (fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {type}) || !SameCallbacks(fn, *builtin)) {
 			return std::nullopt;
 		}
 		return op;
@@ -313,7 +315,7 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	children.push_back(args.front()->Copy());
 	auto bound = FunctionBinder(context).BindAggregateFunction(builtin, std::move(children));
 	auto &expected = bound->Function();
-	if (!matches(expected)) {
+	if (!SameCallbacks(fn, expected)) {
 		return std::nullopt;
 	}
 	return op;
@@ -368,6 +370,71 @@ std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 	}
 	return count;
 }
+shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
+                                                        const vector<AggregateObject> &aggregates,
+                                                        const vector<LogicalType> &payload_types) {
+	if (aggregates.size() != 2 || payload_types.size() != 1 || payload_types[0] != LogicalType::BIGINT ||
+	    aggregates[0].child_count != 0 || aggregates[1].child_count != 1) {
+		return nullptr;
+	}
+	shared_ptr<BigIntAggregateKernel> kernel;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &AGGREGATE_TAG) {
+			auto &state = s.Cast<AggregateExperimentState>();
+			if (!state.shared && state.codes.size() == 2 &&
+			    state.codes[0]->operation == BigIntReduction::HOST_COUNT_STAR &&
+			    state.codes[1]->operation == BigIntReduction::SUM) {
+				kernel = state.codes[1];
+			}
+		}
+	});
+	if (!kernel) {
+		return nullptr;
+	}
+	for (auto &agg : aggregates) {
+		if (agg.filter || agg.GetFunctionData() || agg.IsDistinct() || !agg.function.GetStateClusterUpdateCallback()) {
+			return nullptr;
+		}
+	}
+	auto &fn = aggregates[1].function;
+	auto &name = fn.GetName();
+	if ((name != "sum" && name != "sum_no_overflow") ||
+	    !SameCallbacks(aggregates[0].function, *GetBuiltinAggregateFunction(context, "count_star", {})) ||
+	    fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {LogicalType::BIGINT}) ||
+	    !SameCallbacks(fn, *GetBuiltinAggregateFunction(context, name, {LogicalType::BIGINT}))) {
+		return nullptr;
+	}
+	auto result = make_shared_ptr<ClusteredReduction>();
+	result->code = std::move(kernel);
+	result->partial.Initialize(context, {LogicalType::BIGINT});
+	return result;
+}
+
+bool ClusteredReduction::Update(RowOperationsState &state, vector<AggregateObject> &aggregates, Vector &addresses,
+                                DataChunk &payload, const ClusteredAggr &clustered) {
+	auto n = clustered.runs().size();
+	int64_t sums[ClusteredAggr::MAX_RUNS];
+	if (!n || n > ClusteredAggr::MAX_RUNS || payload.ColumnCount() != 1 ||
+	    !code->PartialRuns(payload.data[0], clustered, array_ptr<int64_t>(sums, n))) {
+		return false;
+	}
+	// All groups must succeed before modifying any host state.
+	{
+		auto values = FlatVector::Writer<int64_t>(partial.data[0], n);
+		auto groups = FlatVector::Writer<data_ptr_t>(targets, n);
+		idx_t pos = 0;
+		for (auto &run : clustered.runs()) {
+			values.WriteValue(sums[pos++]);
+			groups.WriteValue(run.state + aggregates[0].payload_size);
+		}
+	}
+	partial.CheckCardinality(n);
+	RowOperations::UpdateStates(state, aggregates[0], addresses, payload, 0, clustered);
+	RowOperations::UpdateStates(state, aggregates[1], targets, partial, 0);
+	code->accepted += payload.size();
+	return true;
+}
+
 shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindGrouped(ClientContext &context,
                                                                    const vector<unique_ptr<Expression>> &aggregates) {
 	if (aggregates.size() != 1 || !KeyExperiment::Capture(context)) {

@@ -21,6 +21,9 @@
 
 namespace duckdb {
 
+namespace selfevol {
+struct ClusteredReduction;
+}
 class BlockHandle;
 class GroupedAggregateHashTable;
 
@@ -272,6 +275,7 @@ private:
 	} state;
 
 	ClusteredAggrState clustered_state;
+	shared_ptr<selfevol::ClusteredReduction> reduction;
 
 private:
 	//! Disabled the copy constructor

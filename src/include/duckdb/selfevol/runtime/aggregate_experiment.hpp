@@ -7,6 +7,9 @@
 namespace duckdb {
 class Expression;
 struct AggregateFilterData;
+struct AggregateObject;
+struct ClusteredAggr;
+struct RowOperationsState;
 struct AggregateFilterDataSet;
 namespace selfevol {
 struct JitPageBudget;
@@ -25,6 +28,9 @@ public:
 	virtual ~BigIntAggregateKernel() = default;
 	//! No value means the host must process the original batch.
 	virtual std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid = nullptr) const = 0;
+	virtual bool PartialRuns(const Vector &, const ClusteredAggr &, array_ptr<int64_t>) const {
+		return false;
+	}
 	virtual std::optional<DictionarySummary> Summarize(const Vector &) const {
 		return std::nullopt;
 	}
@@ -41,6 +47,16 @@ struct KeyExperiment {
 	static shared_ptr<KeyExperiment> Capture(ClientContext &context);
 	static idx_t Encode(Vector &column);
 	std::atomic<idx_t> grouped_rows {0}, probe_rows {0}, group_keys {0}, probe_keys {0}, refused_rows {0};
+};
+
+struct ClusteredReduction {
+	static shared_ptr<ClusteredReduction> Bind(ClientContext &context, const vector<AggregateObject> &aggregates,
+	                                           const vector<LogicalType> &payload_types);
+	bool Update(RowOperationsState &state, vector<AggregateObject> &aggregates, Vector &addresses, DataChunk &payload,
+	            const ClusteredAggr &clustered);
+	shared_ptr<BigIntAggregateKernel> code;
+	DataChunk partial;
+	Vector targets {LogicalType::POINTER};
 };
 
 struct AggregatePartial {

@@ -1,4 +1,5 @@
 #include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
 
 #include "duckdb/common/error_data.hpp"
@@ -63,6 +64,9 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 	state.owner = this;
 	state.initialized = true;
 	clustered_state.all_clustered = AllAggregatesClustered(aggregate_objects_p);
+	if (clustered_state.all_clustered && aggregate_objects_p.size() == 2) {
+		reduction = selfevol::ClusteredReduction::Bind(context, aggregate_objects_p, payload_types);
+	}
 	clustered_state.n_clustered = CountAggregatesClustered(aggregate_objects_p);
 	if (clustered_state.n_clustered > 1) {
 		clustered_state.Initialize();
@@ -759,6 +763,13 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 
 	const bool skip_addresses = clustered_state.all_clustered;
 	auto &aggregates = layout_ptr->GetAggregates();
+	if (reduction && filter.size() == 2 && filter[0] == 0 && filter[1] == 1 && payload.size() == count &&
+	    reduction->Update(state.row_state, aggregates, state.addresses, payload, clustered)) {
+		return true;
+	}
+	if (reduction) {
+		reduction->code->fallback += count;
+	}
 	RowOperations::UpdateStatesClustered(state.row_state, aggregates, &filter_set, &filter, state.addresses, payload,
 	                                     clustered, skip_addresses);
 	return true;
@@ -770,6 +781,9 @@ void GroupedAggregateHashTable::UpdateAggregates(DataChunk &payload, const unsaf
 	filter_set.ApplyFilters(payload, filter);
 	if (UpdateAggregatesClustered(payload, filter, count, ht_offsets_valid)) {
 		return;
+	}
+	if (reduction) {
+		reduction->code->fallback += count;
 	}
 
 	auto &aggregates = layout_ptr->GetAggregates();

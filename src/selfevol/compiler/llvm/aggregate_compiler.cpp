@@ -1,6 +1,7 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
 #include "aggregate_emitter.hpp"
+#include "duckdb/common/clustered_aggregate.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -57,6 +58,35 @@ public:
 			*valid = rows;
 		}
 		return result;
+	}
+
+	bool PartialRuns(const Vector &input, const ClusteredAggr &clustered, array_ptr<int64_t> sums) const override {
+		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		if (operation != BigIntReduction::SUM || !view || input.size() > STANDARD_VECTOR_SIZE ||
+		    clustered.runs().size() != sums.size()) {
+			return false;
+		}
+		sel_t ids[STANDARD_VECTOR_SIZE];
+		idx_t group = 0, total = 0;
+		for (auto &run : clustered.runs()) {
+			if (!run.count || run.count > input.size() - total) {
+				return false;
+			}
+			total += run.count;
+			auto positions = run.sel;
+			if (view->indices) {
+				for (idx_t j = 0; j < run.count; j++) {
+					ids[j] = view->indices[run.sel ? run.sel[j] : j];
+				}
+				positions = ids;
+			}
+			auto valid =
+			    entry(view->data, view->validity, NumericCast<uint32_t>(run.count), &sums[group++], positions, nullptr);
+			if (!valid || valid > run.count) {
+				return false;
+			}
+		}
+		return total == input.size();
 	}
 
 	std::optional<DictionarySummary> Summarize(const Vector &input) const override {
