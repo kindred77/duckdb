@@ -4080,6 +4080,27 @@ TEST_CASE("CBO resumes cross product delivery across unequal batches and UNION A
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes uncached CTE producer layouts and guards the operator cache setting",
+          "[cbo][cbo_native_physical][cbo_cte_cache_batches]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	con.BeginTransaction();
+	CheckSelectedCostResume(con,
+	                        "WITH q AS MATERIALIZED (SELECT i FROM range(7) t(i) UNION ALL "
+	                        "SELECT i FROM range(63) t(i), range(61) u(j) LIMIT 3500 OFFSET 12) "
+	                        "SELECT i FROM q LIMIT 1",
+	                        prune, {});
+	Memo memo;
+	SearchBudget budget(*con.context, 20000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	Settings::Set<EnableCachingOperatorsSetting>(*con.context, SetScope::LOCAL, Value::BOOLEAN(false));
+	REQUIRE_THROWS_WITH(provider.GetVersion(), Catch::Contains("operator caching policy changed"));
+	con.Rollback();
+}
+
 TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branches",
           "[cbo][cbo_native_physical][cbo_cte_delivery_resume]") {
 	const auto prune = GENERATE(false, true);

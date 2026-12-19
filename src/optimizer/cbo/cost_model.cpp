@@ -156,7 +156,8 @@ void ValidateRelation(const CostRelation &relation, const LocalTopology &topolog
 	ValidateCostNumber(relation.global_rows);
 	ValidateCostNumber(relation.local_rows);
 	ValidateCostNumber(relation.width_bytes);
-	if (relation.pipelines && relation.pipelines->Rows() != relation.local_rows) {
+	if ((relation.pipelines && relation.pipelines->Rows() != relation.local_rows) ||
+	    (relation.uncached_pipelines && relation.uncached_pipelines->Rows() != relation.local_rows)) {
 		throw InvalidInputException("Invalid CBO pipeline row count");
 	}
 	if (!relation.batch_rows || relation.batch_rows > STANDARD_VECTOR_SIZE) {
@@ -265,9 +266,11 @@ CostBatchWork CostRelation::Batches() const {
 }
 
 bool CostRelation::SameBatching(const CostRelation &other) const {
-	return batch_rows == other.batch_rows &&
-	       (pipelines == other.pipelines ||
-	        (pipelines && other.pipelines && pipelines->Runs() == other.pipelines->Runs()));
+	auto same = [](const shared_ptr<const CostPipelineLayout> &a, const shared_ptr<const CostPipelineLayout> &b) {
+		return a == b || (a && b && a->Runs() == b->Runs());
+	};
+	return batch_rows == other.batch_rows && same(pipelines, other.pipelines) &&
+	       same(uncached_pipelines, other.uncached_pipelines);
 }
 
 CostRelation CostRelation::FromStatistics(const NativeStatisticsView &statistics, double local_rows_p) {

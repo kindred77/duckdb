@@ -115,6 +115,8 @@ struct CostRelation {
 	idx_t batch_rows = STANDARD_VECTOR_SIZE;
 	//! Selected serial pipelines in delivery order, when known.
 	shared_ptr<const CostPipelineLayout> pipelines = nullptr;
+	//! Alternative delivery when a downstream operator can stop this pipeline early.
+	shared_ptr<const CostPipelineLayout> uncached_pipelines = nullptr;
 
 	CostBatchWork Batches() const;
 	bool SameBatching(const CostRelation &other) const;

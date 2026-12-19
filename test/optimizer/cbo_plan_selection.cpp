@@ -3693,6 +3693,44 @@ TEST_CASE("CBO fills buffered CTE windows across unequal batches in one cross pr
 	check("SELECT i FROM range(2304) t(i), range(37) r(k)", 65536, 0, 64, 37 * 2048 + 27 * 256);
 }
 
+TEST_CASE("CBO distinguishes cached small cross product batches from early stopping pipelines",
+          "[cbo][cbo_plan_selection][cbo_cte_cache_batches]") {
+	const bool cache = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=" + string(cache ? "true" : "false")));
+	auto check = [&](const string &body, idx_t offset, idx_t value, idx_t chunks, idx_t rows) {
+		CAPTURE(cache, body, offset);
+		const auto sql = "WITH q AS MATERIALIZED (" + body + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(offset);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(value));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	};
+	for (idx_t width : {63, 64, 65}) {
+		const string product = "SELECT i FROM range(" + to_string(width) + ") t(i), range(61) r(k)";
+		const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * width;
+		const bool merged = cache && width <= CachingPhysicalOperator::CACHE_THRESHOLD;
+		check(product, 0, 0, merged ? 2 : 32, merged ? width * 61 : window);
+		check(product, window, 0, merged ? 2 : 61, width * 61);
+		const auto limited = product + " LIMIT 3500 OFFSET 5";
+		check(limited, 0, 5, 32, window - 5);
+		check(limited, window - 5, 0, (3505 + width - 1) / width, 3500);
+		check("SELECT i FROM range(7) t(i) UNION ALL " + product + " LIMIT 3500 OFFSET 12", 0, 5, 32, window - 5);
+	}
+	// 63-row chunks fill 2016 rows before the cache flushes. The outer product repeats each chunk 20 times.
+	const string nested = "SELECT i FROM (SELECT i FROM range(63) t(i), range(61) r(k)) l, range(20) z(w)";
+	const idx_t boundary = cache ? 20 * 2016 + 12 * 1827 : 32 * 63;
+	check(nested, boundary - 1, 62, 32, boundary);
+	check(nested, boundary, 0, cache ? 40 : 64, cache ? 20 * 63 * 61 : 64 * 63);
+	check(nested + " LIMIT 70000", 0, 0, 32, 32 * 63);
+}
+
 TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform union inputs",
           "[cbo][cbo_plan_selection][cbo_cte_batch_sources]") {
 	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
