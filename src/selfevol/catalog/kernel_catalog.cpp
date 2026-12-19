@@ -273,6 +273,18 @@ shared_ptr<const KernelCandidate> KernelSnapshot::Lookup(const Program &graph) c
 	return version->descriptor;
 }
 
+shared_ptr<const KernelCandidate> KernelSnapshot::LookupBinding(FilterBinding &binding) const {
+	auto exact = Lookup(binding.Graph());
+	if (exact || !version || !binding.IsSmallIntSet()) {
+		return exact;
+	}
+	auto candidate = Lookup(version->descriptor->graph);
+	if (!candidate || !binding.PadSmallSet(candidate->graph)) {
+		return nullptr;
+	}
+	return candidate;
+}
+
 namespace {
 // The cache owns the instance lifetime even when callers retain the catalog.
 class CatalogOwner final : public ObjectCacheEntry {
@@ -328,7 +340,7 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 			     !binding->Graph().IsBigIntThreshold())) {
 				return nullptr;
 			}
-			auto candidate = snapshot.Lookup(binding->Graph());
+			auto candidate = snapshot.LookupBinding(*binding);
 			if (!candidate) {
 				return nullptr;
 			}

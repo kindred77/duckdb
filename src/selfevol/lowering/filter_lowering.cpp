@@ -388,6 +388,19 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 	return binding;
 }
 
+bool FilterBinding::PadSmallSet(const Program &target) {
+	auto count = target.GetRegion().constant_count;
+	if (!IsSmallIntSet() || !Graph().IsIntegerSet(LogicalTypeId::SMALLINT) ||
+	    !target.IsIntegerSet(LogicalTypeId::SMALLINT) || count <= constants.size() || constants.empty()) {
+		return false;
+	}
+	// Repeating a non-null member preserves membership even for null inputs.
+	auto last = constants.back();
+	constants.resize(count, last);
+	graph = make_shared_ptr<Program>(target);
+	return true;
+}
+
 std::optional<FilterBinding> FilterBinding::LowerFixed(const Expression &expr, FilterRejection &reason) {
 	reason = FilterRejection::NONE;
 	auto reject = [&](FilterRejection why) {

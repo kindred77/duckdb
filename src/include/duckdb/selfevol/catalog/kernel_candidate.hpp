@@ -34,6 +34,7 @@ struct KernelCandidate {
 	}
 };
 
+class FilterBinding;
 struct KernelVersion;
 class KernelCatalog;
 
@@ -52,6 +53,7 @@ public:
 		return generation;
 	}
 	shared_ptr<const KernelCandidate> Lookup(const Program &graph) const;
+	shared_ptr<const KernelCandidate> LookupBinding(FilterBinding &binding) const;
 };
 
 } // namespace selfevol

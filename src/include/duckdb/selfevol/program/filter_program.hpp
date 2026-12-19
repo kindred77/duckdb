@@ -32,6 +32,7 @@ public:
 	const Program &Graph() const {
 		return *graph;
 	}
+	DUCKDB_API bool PadSmallSet(const Program &target);
 	bool IsSmallIntSet() const {
 		return set_type == LogicalTypeId::SMALLINT;
 	}
