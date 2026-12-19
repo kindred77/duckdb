@@ -1042,6 +1042,41 @@ TEST_CASE("CBO serial CTE prefixes can end in the first producer pipeline",
 	REQUIRE_THROWS_WITH(price(), Catch::Contains("first pipeline row count"));
 }
 
+TEST_CASE("CBO CTEs keep partial chunks on both sides of a pipeline boundary",
+          "[cbo][cbo_cost_search][cbo_cte_union_refill]") {
+	const idx_t batch = STANDARD_VECTOR_SIZE / 4;
+	const idx_t window = batch * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(window, 8), CostRows(1, 8)};
+	cte.inputs[0].batch_rows = batch;
+	cte.inputs[0].first_pipeline_rows = batch + 1;
+	cte.output = CostRows(1, 8);
+	NativeCostModel model;
+	auto price = [&]() {
+		return model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
+	};
+	cte.cte_delivery.direct = 1;
+	CHECK(price().cpu_work == double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 1));
+	cte.cte_delivery.buffered = 1;
+	cte.consumed_rows = 1;
+	CHECK(price().write_bytes == double(2 * window * 8));
+	cte.inputs[0].first_pipeline_rows = batch;
+	CHECK(price().write_bytes == double(window * 8));
+	cte.cte_delivery.direct = 0;
+	cte.inputs[0] = CostRows(3 * window, 8);
+	cte.inputs[0].batch_rows = batch;
+	cte.inputs[0].first_pipeline_rows = batch;
+	cte.consumed_rows = batch + window;
+	auto first_fill = price();
+	CHECK(first_fill.write_bytes == double((batch + window) * 8));
+	cte.consumed_rows++;
+	auto second_fill = price();
+	CHECK(second_fill.write_bytes == double((batch + 2 * window) * 8));
+	CHECK(first_fill.peak_memory_bytes == second_fill.peak_memory_bytes);
+	CHECK(model.GetLowerBound(cte, {}).total == 0);
+}
+
 TEST_CASE("CBO prices producer batches separately from exchange capacity and storage vectors",
           "[cbo][cbo_cost_search][cbo_cte_small_batches]") {
 	const idx_t batch = STANDARD_VECTOR_SIZE / 4;

@@ -845,7 +845,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto &block = input.cte_materialization_block;
 		const auto rows = input.inputs[0].local_rows;
 		const auto batch_rows = double(input.inputs[0].batch_rows);
-		const auto chunks = std::ceil(rows / batch_rows);
+		// UNION ALL forwards a partial final chunk before starting the next pipeline.
+		const auto first = input.inputs[0].first_pipeline_rows;
+		const auto chunks = AddCost(std::ceil(first / batch_rows), std::ceil((rows - first) / batch_rows));
 		const auto width = input.inputs[0].width_bytes;
 		const bool table = delivery.materialized || (!delivery.direct && !delivery.buffered);
 		const bool spool = delivery.buffered && chunks > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS &&
@@ -857,16 +859,14 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			const auto pool_chunks = MinValue(chunks, double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS));
 			// ChunkPool allocates full vectors even when only part of each vector is copied.
 			const auto pool_rows = MultiplyCost(pool_chunks, double(STANDARD_VECTOR_SIZE));
-			// A serial consumer drains a full window before the producer runs again.
+			// A serial reader drains each producer pipeline independently, including its last partial window.
 			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * batch_rows;
-			const auto fills = MaxValue(1.0, std::ceil(input.consumed_rows / window));
-			auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
-			// A lone serial reader can finish at a UNION ALL pipeline boundary before the pool fills.
-			const auto first = input.inputs[0].first_pipeline_rows;
-			if (delivery.buffered == 1 && !delivery.direct && !delivery.materialized && input.consumed_rows > 0 &&
-			    input.consumed_rows <= first) {
-				copied = MinValue(copied, first);
-			}
+			const auto prefix = input.consumed_rows;
+			const auto split = delivery.buffered == 1 && !delivery.direct && prefix > 0 ? first : 0;
+			const auto start = prefix > split ? split : 0;
+			const auto end = split > 0 && prefix <= split ? split : rows;
+			const auto fills = MaxValue(1.0, std::ceil((prefix - start) / window));
+			const auto copied = spool ? rows : MinValue(end, AddCost(start, MultiplyCost(fills, window)));
 			cpu = AddCost(cpu, copied);
 			read_bytes = write_bytes = MultiplyCost(copied, width);
 			pool_bytes = MultiplyCost(pool_rows, width);

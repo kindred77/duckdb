@@ -3659,6 +3659,41 @@ TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform uni
 	}
 }
 
+TEST_CASE("CBO serial CTE prefixes cross UNION ALL producer pipelines",
+          "[cbo][cbo_plan_selection][cbo_cte_union_refill]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const bool hybrid = GENERATE(false, true);
+	const idx_t capacity = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const idx_t first = GENERATE(5, 33) * STANDARD_VECTOR_SIZE + 17;
+	const idx_t second = 2 * capacity + STANDARD_VECTOR_SIZE + 3;
+	const string producer = "WITH q AS MATERIALIZED (SELECT i FROM range(" + to_string(first) +
+	                        ") t(i) UNION ALL SELECT i FROM range(" + to_string(first) + "," +
+	                        to_string(first + second) + ") u(i)) (SELECT i FROM q LIMIT 1 OFFSET ";
+	for (auto prefix : vector<idx_t> {first, first + 1, first + capacity, first + capacity + 1, first + second}) {
+		const auto sql = producer + to_string(prefix - 1) + ")" + (hybrid ? " UNION ALL SELECT i FROM q" : "");
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		const auto materialized = hybrid ? first + second : 0;
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		const auto copied = MinValue(second, ((prefix - first + capacity - 1) / capacity) * capacity);
+		const auto chunks = (first + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE +
+		                    (copied + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+		for (idx_t run = 0; run < 2; run++) {
+			CAPTURE(first, prefix, copied, hybrid, run);
+			auto result = plan.prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == 1 + materialized);
+			CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(prefix - 1));
+			REQUIRE(cte.exchange);
+			REQUIRE(cte.exchange->GetConsumerSummary().buffered == 1);
+			CHECK(cte.exchange->AppendedChunkCount() == chunks);
+			CHECK(cte.working_table->Count() == materialized);
+			CHECK(plan.delivery_writes == double((first + copied + materialized) * sizeof(int64_t)));
+		}
+	}
+}
+
 TEST_CASE("CBO serial CTE prefixes track exchange appends across refills and offsets",
           "[cbo][cbo_plan_selection][cbo_cte_prefix]") {
 	const bool hybrid = GENERATE(false, true);
