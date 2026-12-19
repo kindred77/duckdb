@@ -264,7 +264,7 @@ public:
 	};
 	//! Resume with the same target, subtree height and logical revision.
 	bool FitsAlternativeDepth(GroupId target, idx_t height, AlternativeDepthProgress &progress,
-	                          SearchBudget &budget) const;
+	                          const std::function<bool()> &step, const std::function<void()> &check_interrupt) const;
 
 private:
 	friend class MemoRequestRegistry;

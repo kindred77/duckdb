@@ -2730,31 +2730,43 @@ TEST_CASE("CBO chooses the shared aggregate chain by saved rows across layouts",
 	con.Rollback();
 }
 
-TEST_CASE("CBO rechecks shared aggregate capacity at publication", "[cbo][cbo_shared_publication]") {
+TEST_CASE("CBO rechecks shared aggregate limits at publication", "[cbo][cbo_shared_publication]") {
+	const bool parent = GENERATE(false, true);
 	const bool fits = GENERATE(false, true);
 	const bool compact = GENERATE(false, true);
 	const string path = GENERATE("Memo", "Sink", "Search");
-	CAPTURE(fits, compact, path);
+	CAPTURE(parent, fits, compact, path);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT); CREATE TABLE b(k BIGINT)"));
 	con.BeginTransaction();
 	const string branch = compact ? "SELECT k,count(*),k FROM a GROUP BY k" : "SELECT k,count(*) FROM a GROUP BY k";
 	Parser parser(*con.context);
 	const string other = compact ? "SELECT count(*),count(*),count(*) FROM a GROUP BY k" : branch;
-	parser.ParseQuery(branch + " UNION ALL " + other);
+	const string separate = compact ? "SELECT k,count(*),k FROM b GROUP BY k" : "SELECT k,count(*) FROM b GROUP BY k";
+	parser.ParseQuery(branch + " UNION ALL " + other + " UNION ALL " + separate);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	const idx_t nodes = compact ? 6 : 4;
-	Memo memo(100, 7 + nodes + idx_t(fits));
+	// The untouched third branch gains a level when shared consumers move under the CTE.
+	Memo memo(parent ? 5 + idx_t(fits) : 100, parent ? 100 : 10 + nodes + idx_t(fits));
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	auto source = memo.GetRepresentativeExpressionId(root);
-	REQUIRE(memo.GetExpressionCount() == 7);
+	REQUIRE(memo.GetExpressionCount() == 10);
 	SearchBudget budget(*con.context, 50000);
+	GroupId outer;
 	auto occupy = [&]() {
-		memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1000)));
-		REQUIRE(memo.GetExpressionCount() == 8);
-		REQUIRE(memo.GetGroupCount() == 8);
+		if (parent) {
+			auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+			filter->children.push_back(memo.CopyRepresentativePlan(root));
+			filter->ResolveOperatorTypes();
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(filter));
+			outer = memo.InsertGroupExpression(std::move(captured.snapshot), {root}).group;
+		} else {
+			memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1000)));
+		}
+		REQUIRE(memo.GetExpressionCount() == 11);
+		REQUIRE(memo.GetGroupCount() == 11);
 	};
 	if (path == "Search") {
 		Optimizer optimizer(*planner.binder, *con.context);
@@ -2805,11 +2817,11 @@ TEST_CASE("CBO rechecks shared aggregate capacity at publication", "[cbo][cbo_sh
 			CHECK(memo.GetLogicalPropertiesEpoch() == epoch);
 		}
 	}
-	CHECK(memo.GetGroupCount() == 8 + (fits ? nodes - 1 : 0));
-	CHECK(memo.GetExpressionCount() == 8 + (fits ? nodes : 0));
+	CHECK(memo.GetGroupCount() == 11 + (fits ? nodes - 1 : 0));
+	CHECK(memo.GetExpressionCount() == 11 + (fits ? nodes : 0));
 	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1 + idx_t(fits));
 	CHECK(memo.GetRepresentativeExpressionId(root) == source);
-	REQUIRE(memo.CopyRepresentativePlan(root) != nullptr);
+	REQUIRE(memo.CopyRepresentativePlan(parent ? outer : root) != nullptr);
 	con.Rollback();
 }
 

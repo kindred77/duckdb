@@ -826,10 +826,6 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		if (!memo.HasLogicalAlternativeCapacity(added)) {
 			return false;
 		}
-		// An acyclic path cannot be longer than the number of groups.
-		if (memo.GetGroupCount() + added - 1 <= memo.GetMaximumDepth()) {
-			return true;
-		}
 		while (depth_branch < heights.size()) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 				return false;
@@ -852,7 +848,13 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			depth_branch++;
 			height = MaxValue(height, 2 + branch);
 		}
-		return memo.FitsAlternativeDepth(memo.GetExpressionGroup(source), height, depth_progress, budget);
+		// An acyclic path cannot be longer than the number of groups.
+		if (memo.GetGroupCount() + added - 1 <= memo.GetMaximumDepth()) {
+			return true;
+		}
+		return memo.FitsAlternativeDepth(
+		    memo.GetExpressionGroup(source), height, depth_progress,
+		    [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }, [&]() { budget.CheckInterrupt(); });
 	}
 
 	void Capture(const Memo &memo, GroupExpressionId source, Binder &binder, SearchBudget &budget) {
@@ -925,8 +927,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		result.AddExpression(std::move(root.snapshot), {NativeCandidateInput::ExistingGroup(producer_group),
 		                                                NativeCandidateInput::NewExpression(consumers)});
 		result.shared_aggregate = make_uniq<SharedAggregateCertificate>(
-		    SharedAggregateCertificate {memo, source, memo.GetLogicalExpressionIdentity(source), version,
-		                                std::move(members), std::move(consumer_slots)});
+		    SharedAggregateCertificate {memo, source, memo.GetLogicalExpressionIdentity(source), version, revision,
+		                                height, std::move(members), std::move(consumer_slots)});
 
 		candidate = std::move(result);
 	}

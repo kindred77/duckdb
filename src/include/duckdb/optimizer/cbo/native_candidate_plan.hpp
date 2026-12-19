@@ -110,6 +110,8 @@ private:
 		GroupExpressionId source;
 		idx_t source_identity;
 		GroupPropertyVersion version;
+		idx_t revision;
+		idx_t height;
 		vector<idx_t> consumers;
 		vector<vector<idx_t>> consumer_slots;
 	};
