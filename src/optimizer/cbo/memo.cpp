@@ -908,6 +908,10 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		if (member != members.size() || next != body_index) {
 			throw InvalidInputException("Shared aggregate has unexpected consumer expressions");
 		}
+		// Another group can consume space without invalidating this sharing certificate.
+		if (!HasLogicalAlternativeCapacity(candidate.expressions.size())) {
+			return nullopt;
+		}
 	}
 
 	const auto &row_number = candidate.row_number;

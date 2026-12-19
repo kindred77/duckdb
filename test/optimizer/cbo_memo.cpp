@@ -2730,6 +2730,89 @@ TEST_CASE("CBO chooses the shared aggregate chain by saved rows across layouts",
 	con.Rollback();
 }
 
+TEST_CASE("CBO rechecks shared aggregate capacity at publication", "[cbo][cbo_shared_publication]") {
+	const bool fits = GENERATE(false, true);
+	const bool compact = GENERATE(false, true);
+	const string path = GENERATE("Memo", "Sink", "Search");
+	CAPTURE(fits, compact, path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	const string branch = compact ? "SELECT k,count(*),k FROM a GROUP BY k" : "SELECT k,count(*) FROM a GROUP BY k";
+	Parser parser(*con.context);
+	const string other = compact ? "SELECT count(*),count(*),count(*) FROM a GROUP BY k" : branch;
+	parser.ParseQuery(branch + " UNION ALL " + other);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	const idx_t nodes = compact ? 6 : 4;
+	Memo memo(100, 7 + nodes + idx_t(fits));
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	REQUIRE(memo.GetExpressionCount() == 7);
+	SearchBudget budget(*con.context, 50000);
+	auto occupy = [&]() {
+		memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1000)));
+		REQUIRE(memo.GetExpressionCount() == 8);
+		REQUIRE(memo.GetGroupCount() == 8);
+	};
+	if (path == "Search") {
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+		bool suspended = false;
+		for (idx_t i = 0; i < 50000 && outcome != SchedulerResult::COMPLETED; i++) {
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			outcome = rules.Explore(root);
+			if (!suspended && budget.GetConsumedWork(SearchWork::INSERT) == nodes - 1) {
+				REQUIRE(rules.GetCandidateRecords().empty());
+				occupy();
+				suspended = true;
+			}
+		}
+		REQUIRE(suspended);
+		REQUIRE(outcome == SchedulerResult::COMPLETED);
+		CHECK(rules.GetCandidateRecords().size() == idx_t(fits));
+	} else {
+		auto layout = compact ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
+		auto candidate = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder, layout);
+		REQUIRE(candidate);
+		REQUIRE(candidate->GetExpressionCount() == nodes);
+		occupy();
+		const auto revision = memo.GetRevision();
+		const auto epoch = memo.GetLogicalPropertiesEpoch();
+		if (path == "Memo") {
+			idx_t calls = 0;
+			auto result = memo.InsertEquivalentPlan(root, std::move(*candidate), {}, [&]() {
+				calls++;
+				return true;
+			});
+			CHECK(bool(result) == fits);
+			CHECK(calls == (fits ? nodes : 0));
+		} else {
+			NativeCandidateSink sink(memo, budget);
+			auto result = sink.InsertPlanCandidate(RuleId(0), source, root, std::move(*candidate));
+			CHECK(bool(result) == fits);
+			CHECK(sink.GetCandidateRecords().size() == idx_t(fits));
+			CHECK_FALSE(budget.IsExhausted());
+		}
+		if (!fits) {
+			CHECK(memo.GetRevision() == revision);
+			CHECK(memo.GetLogicalPropertiesEpoch() == epoch);
+		}
+	}
+	CHECK(memo.GetGroupCount() == 8 + (fits ? nodes - 1 : 0));
+	CHECK(memo.GetExpressionCount() == 8 + (fits ? nodes : 0));
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1 + idx_t(fits));
+	CHECK(memo.GetRepresentativeExpressionId(root) == source);
+	REQUIRE(memo.CopyRepresentativePlan(root) != nullptr);
+	con.Rollback();
+}
+
 TEST_CASE("CBO keeps feasible shared aggregate prefixes at Memo limits", "[cbo][cbo_shared_limits]") {
 	DuckDB db(nullptr);
 	Connection con(db);
