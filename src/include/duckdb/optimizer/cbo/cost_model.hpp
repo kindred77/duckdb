@@ -64,25 +64,34 @@ inline CostFinalizeSource GetFinalizeSource(CostOperation operation) {
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };
 
+struct CostBatchWork {
+	double rows;
+	double chunks;
+};
+
 class CostPipelineLayout {
 public:
 	struct Pipeline {
 		double end_rows;
 		idx_t batch_rows;
+		//! Rows skipped within the first input chunk by streaming limits.
+		double first_offset;
+		double end_chunks;
 
 		bool operator==(const Pipeline &other) const {
-			return end_rows == other.end_rows && batch_rows == other.batch_rows;
+			return end_rows == other.end_rows && batch_rows == other.batch_rows && first_offset == other.first_offset &&
+			       end_chunks == other.end_chunks;
 		}
 	};
 
 public:
-	void Append(double rows, idx_t batch_rows);
-	double BufferedRows(double prefix) const;
+	void Append(double rows, idx_t batch_rows, double first_offset = 0);
+	CostBatchWork Prefix(double prefix, idx_t chunks_per_fill) const;
 	double Rows() const {
 		return pipelines.empty() ? 0 : pipelines.back().end_rows;
 	}
 	double Chunks() const {
-		return chunks;
+		return pipelines.empty() ? 0 : pipelines.back().end_chunks;
 	}
 	const vector<Pipeline> &Pipelines() const {
 		return pipelines;
@@ -90,7 +99,6 @@ public:
 
 private:
 	vector<Pipeline> pipelines;
-	double chunks = 0;
 };
 
 struct CostRelation {
@@ -102,9 +110,10 @@ struct CostRelation {
 	bool has_variable_width = false;
 	//! Expected rows per full output batch of the selected plan, independent of vector allocation capacity.
 	idx_t batch_rows = STANDARD_VECTOR_SIZE;
-	//! Selected serial UNION ALL pipelines in delivery order, when known.
+	//! Selected serial pipelines in delivery order, when known.
 	shared_ptr<const CostPipelineLayout> pipelines = nullptr;
 
+	CostBatchWork Batches() const;
 	bool SameBatching(const CostRelation &other) const;
 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
 	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);

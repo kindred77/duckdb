@@ -1384,7 +1384,9 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 	full.cost.output.batch_rows = 512;
 	auto split = FrameworkLeaf(producer, 2, 1);
 	split.cost.output = full.cost.output;
-	const auto later = GENERATE(false, true);
+	const auto shape = GENERATE(0, 1, 2);
+	const auto later = shape == 1;
+	const auto sliced = shape == 2;
 	auto layout = make_shared_ptr<CostPipelineLayout>();
 	if (later) {
 		auto alternative = make_shared_ptr<CostPipelineLayout>();
@@ -1393,8 +1395,18 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 		full.cost.output.pipelines = std::move(alternative);
 		layout->Append(256, 512);
 	}
-	layout->Append(later ? 256 : 512, 512);
-	layout->Append(512, 512);
+	if (sliced) {
+		const auto window = 512 * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+		full.cost.output.local_rows = full.cost.output.global_rows = window;
+		split.cost.output = full.cost.output;
+		auto alternative = make_shared_ptr<CostPipelineLayout>();
+		alternative->Append(window, 512);
+		full.cost.output.pipelines = std::move(alternative);
+		layout->Append(window, 512, 256);
+	} else {
+		layout->Append(later ? 256 : 512, 512);
+		layout->Append(512, 512);
+	}
 	split.cost.output.pipelines = std::move(layout);
 	auto parent = FrameworkLeaf(expression, 4, 0);
 	parent.children = groups;
@@ -1436,7 +1448,7 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 	CHECK(context.frontier.size() == 2);
 	CHECK(context.best->implementation == ImplementationId(1));
 	CHECK(winner.implementation == ImplementationId(2));
-	CHECK(result.best->cost.write_bytes == 4096);
+	CHECK(result.best->cost.write_bytes == (sliced ? (full.cost.output.local_rows - 256) * 8 : 4096));
 	con.Rollback();
 }
 

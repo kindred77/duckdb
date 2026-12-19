@@ -1012,6 +1012,29 @@ TEST_CASE("CBO serial CTE refills increase transfers without growing the pool re
 	}
 }
 
+TEST_CASE("CBO sliced pipeline prefixes count partial chunks at each boundary",
+          "[cbo][cbo_cost_search][cbo_cte_sliced_batch]") {
+	CostPipelineLayout layout;
+	const idx_t batch = STANDARD_VECTOR_SIZE / 4;
+	const idx_t window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * batch;
+	layout.Append(7, batch);
+	layout.Append(window, batch, 1);
+	layout.Append(5, batch, batch - 1);
+	CHECK(layout.Chunks() == PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 4);
+	CHECK(layout.Prefix(0, 1).chunks == 0);
+	CHECK(layout.Prefix(7, 1).chunks == 1);
+	CHECK(layout.Prefix(8, 1).rows == 7 + batch - 1);
+	CHECK(layout.Prefix(7 + window - 1, PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS).rows == 7 + window - 1);
+	auto end = layout.Prefix(7 + window, PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS);
+	CHECK(end.rows == 7 + window);
+	CHECK(end.chunks == PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 2);
+	CHECK(layout.Prefix(8 + window, 1).rows == 8 + window);
+	CHECK(layout.Prefix(12 + window, 1).chunks == layout.Chunks());
+	CHECK(layout.Prefix(13 + window, 1).rows == layout.Rows());
+	REQUIRE_THROWS_WITH(layout.Append(5, batch, batch), Catch::Contains("batch size or offset"));
+	REQUIRE_THROWS_WITH(layout.Append(5, batch, -1), Catch::Contains("non-negative finite"));
+}
+
 static void SetCostPipelines(CostRelation &relation, double first) {
 	auto layout = make_shared_ptr<CostPipelineLayout>();
 	layout->Append(first, relation.batch_rows);

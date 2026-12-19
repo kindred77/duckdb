@@ -9770,16 +9770,20 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
 	const auto pruning = GENERATE(false, true);
 	const auto threads = GENERATE(1, 2);
 	const auto limit = GENERATE(100000, 34304, 1);
-	const bool cross = limit != 100000;
+	const bool sliced = threads == 1 && limit != 34304 && GENERATE(false, true);
+	const bool cross = !sliced && limit != 100000;
 	const double batch = cross ? 512 : STANDARD_VECTOR_SIZE;
-	const double consumed = limit == 1 ? batch * threads : limit;
-	CAPTURE(pruning, threads, limit);
+	const double offset = sliced ? 17 : 0;
+	const double consumed = limit == 1 ? batch * threads - offset : sliced ? 98304 : limit;
+	CAPTURE(pruning, threads, limit, sliced);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	const string source = cross ? "range(512) t(i), range(67) u(j)" : "range(100000) t(i)";
+	const string source = sliced  ? "(SELECT i FROM range(110000) t(i) LIMIT 98304 OFFSET 17) s"
+	                      : cross ? "range(512) t(i), range(67) u(j)"
+	                              : "range(100000) t(i)";
 	parser.ParseQuery("SELECT DISTINCT i FROM " + source + " LIMIT " + to_string(limit));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
@@ -9818,13 +9822,13 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
 			found_hash = true;
 			const auto rows = cost.inputs[0].local_rows;
 			CHECK(cost.inputs[0].batch_rows == batch);
-			CHECK(cost.extra_cpu_work == rows + std::ceil(rows / batch));
+			CHECK(cost.extra_cpu_work == rows + std::ceil((rows + offset) / batch));
 		}
 		if (cost.operation == CostOperation::LIMITED_DISTINCT) {
 			found = true;
 			CHECK(cost.inputs[0].batch_rows == batch);
 			CHECK(cost.consumed_rows == consumed);
-			CHECK(cost.extra_cpu_work == consumed + std::ceil(consumed / batch));
+			CHECK(cost.extra_cpu_work == consumed + std::ceil((consumed + offset) / batch));
 		}
 	}
 	REQUIRE(found_hash);

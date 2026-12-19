@@ -366,6 +366,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [流式 LIMIT 与 UNION ALL 的交付批量](gporca_alignment_a6_cte_admission.md#流式-limit-与-union-all-的交付批量)核对六种固定计划、分段恢复及相同批量的首分支长度反转父级排名。
 - [x] [跨越首条生产流水线的长前缀](gporca_alignment_a6_cte_admission.md#跨越首条生产流水线的长前缀)已核对两种首分支长度、五个消费位置、单缓冲和混合读取。
 - [x] [多分支流水线的交付成本](gporca_alignment_a6_cte_admission.md#多分支流水线的交付成本)已核对后续分支的换批、分段恢复及首分支相同但父级排名反转的剪枝对照。
+- [x] [首批偏移与缓冲前缀](gporca_alignment_a6_cte_admission.md#首批偏移与缓冲前缀)已核对直接、跨分支、分支内及嵌套 OFFSET 的交付量和候选保留。
 
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
@@ -384,6 +385,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [显式状态导出复用所选扫描的分区范围](gporca_alignment_a6_hash_aggregate_runtime_work.md#显式状态导出的局部状态行数)，用同一局部状态行数估计导入、键查找和重复状态合并。
 
 - [x] [按选中输入批量计算聚合工作](gporca_alignment_a5_limited_distinct.md#按选中输入批量计算聚合工作)。普通聚合和受限 DISTINCT 共用选中输入的批量，分开计算每批投影和逐行哈希，保留容量上界。
+- [x] [切片输入的聚合批数](gporca_alignment_a5_limited_distinct.md#切片输入的聚合批数)已核对分组键投影工作、受限停止估算及两种 SQL 输入的执行剖析。
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从选中物理参数分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。
 - [ ] 联动 Task 10 的平衡重放、留出、偏斜及资源测量，验证完整产品选择；原 DISTINCT 文件已通过，AVG 的 [12 处计划选择](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)及整份文件继续待验。已有 AVG 证据只证明候选已定价/执行正确，不证明共享必然更快。

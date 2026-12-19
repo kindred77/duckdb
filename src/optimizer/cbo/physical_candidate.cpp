@@ -119,9 +119,8 @@ double NativeCandidateAdd(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left + right);
 }
 
-double EstimateProjectionExpressionWork(double rows, double expressions, double vector_expressions, idx_t batch_rows) {
-	const auto batches = std::ceil(rows / double(batch_rows));
-	return NativeCandidateAdd((expressions - vector_expressions) * rows, vector_expressions * batches);
+double EstimateProjectionExpressionWork(const CostBatchWork &input, double expressions, double vector_expressions) {
+	return NativeCandidateAdd((expressions - vector_expressions) * input.rows, vector_expressions * input.chunks);
 }
 
 double EstimateStringArenaBytes(idx_t rows, idx_t width) {
@@ -1409,8 +1408,7 @@ struct NativePhysicalCandidateProvider::State {
 		                                                               cursor.has_non_distinct, cursor.has_filters);
 		auto add_group_key_work = [&](const GroupingSet &set, const CostRelation &input) {
 			// The synthetic key for the empty grouping set is constant within each chunk.
-			const auto key_work = set.empty() ? std::ceil(input.local_rows / double(input.batch_rows))
-			                                  : double(set.size()) * input.local_rows;
+			const auto key_work = set.empty() ? input.Batches().chunks : double(set.size()) * input.local_rows;
 			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, key_work);
 		};
 		for (auto &set_index = cursor.set_index; set_index < count; set_index++) {
@@ -1693,8 +1691,8 @@ struct NativePhysicalCandidateProvider::State {
 	                           shared_ptr<const NativeStatisticsSnapshot> representative = nullptr,
 	                           optional_ptr<ProjectionCostProgress> progress = nullptr) {
 		const auto rows = cost.inputs[0].local_rows;
-		cost.extra_cpu_work = EstimateProjectionExpressionWork(
-		    rows, expression_work, double(projection.vector_expressions), cost.inputs[0].batch_rows);
+		cost.extra_cpu_work = EstimateProjectionExpressionWork(cost.inputs[0].Batches(), expression_work,
+		                                                       double(projection.vector_expressions));
 		cost.projection_memory_bytes.reset();
 		cost.finalize_source = projection.integer_finalize && rows > 0 && selected_input
 		                           ? GetFinalizeSource(selected_input->input.operation)
@@ -2210,8 +2208,8 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	double AggregateProjectionWork(GroupExpressionId expression, const LogicalAggregate &aggregate,
-	                               const NativeScalarProperties &scalar, bool extract_filters, double input_rows,
-	                               idx_t batch_rows, optional_ptr<const CostContext> selected_input,
+	                               const NativeScalarProperties &scalar, bool extract_filters,
+	                               const CostBatchWork &input, optional_ptr<const CostContext> selected_input,
 	                               optional<NativeStatisticsColumns> &child_columns, NativeCandidateWork &work,
 	                               AggregateProjectionProgress &cursor) {
 		cursor.Run(aggregate, extract_filters, work);
@@ -2220,8 +2218,8 @@ struct NativePhysicalCandidateProvider::State {
 		const auto scalar_expressions = scalar.node_count - cursor.nodes - state_expressions;
 		D_ASSERT(cursor.vector_expressions <= scalar_expressions);
 		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
-		const auto result = EstimateProjectionExpressionWork(input_rows, double(scalar_expressions),
-		                                                     double(cursor.vector_expressions), batch_rows);
+		const auto result =
+		    EstimateProjectionExpressionWork(input, double(scalar_expressions), double(cursor.vector_expressions));
 		if (scalar.string_scan_inputs.empty()) {
 			return result;
 		}
@@ -2246,7 +2244,7 @@ struct NativePhysicalCandidateProvider::State {
 			child_columns.emplace(GetFunctionInputColumns(expression, work, selected_input, cursor.mapping));
 		}
 		return NativeCandidateAdd(result,
-		                          StringScanWork(*child_columns, input_rows, cursor.scan_slots, work, cursor.scans));
+		                          StringScanWork(*child_columns, input.rows, cursor.scan_slots, work, cursor.scans));
 	}
 
 	struct AggregateCostProgress {
@@ -2331,8 +2329,8 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		const double input_rows = cost.inputs[0].local_rows;
 		cost.extra_cpu_work =
-		    AggregateProjectionWork(expression, aggregate, scalar, !ungrouped, input_rows, cost.inputs[0].batch_rows,
-		                            selected_input, child_columns, work, cursor.projection);
+		    AggregateProjectionWork(expression, aggregate, scalar, !ungrouped, cost.inputs[0].Batches(), selected_input,
+		                            child_columns, work, cursor.projection);
 		const bool perfect = implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		if (perfect) {
 			if (!cursor.perfect) {
@@ -2399,9 +2397,8 @@ struct NativePhysicalCandidateProvider::State {
 			cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
 		}
 		if (partitioned) {
-			cost.extra_cpu_work = NativeCandidateAdd(
-			    cost.extra_cpu_work, double(aggregate.groups.size()) *
-			                             std::ceil(cost.inputs[0].local_rows / double(cost.inputs[0].batch_rows)));
+			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work,
+			                                         double(aggregate.groups.size()) * cost.inputs[0].Batches().chunks);
 		}
 		cost.variable_state = true;
 		const auto has_distinct = cursor.has_distinct;
@@ -3115,19 +3112,25 @@ struct NativePhysicalCandidateProvider::State {
 				// Invert the uniform occupancy estimate, then account for whole input batches per driver.
 				rows_to_limit = -groups * std::log1p(-double(program->limit) / groups);
 			}
-			const auto batch_rows = double(cost.inputs[0].batch_rows);
-			cost.consumed_rows =
-			    program->limit
-			        ? MinValue(rows, std::ceil(rows_to_limit / batch_rows) * batch_rows * double(native_threads))
-			        : 0;
+			const auto &input = cost.inputs[0];
+			CostBatchWork consumed {0, 0};
+			if (program->limit && input.pipelines) {
+				consumed = input.pipelines->Prefix(rows_to_limit, 1);
+			} else if (program->limit) {
+				const auto batch_rows = double(input.batch_rows);
+				consumed.rows =
+				    MinValue(rows, std::ceil(rows_to_limit / batch_rows) * batch_rows * double(native_threads));
+				consumed.chunks = std::ceil(consumed.rows / batch_rows);
+			}
+			cost.consumed_rows = consumed.rows;
 			const auto scalar = NativeScalarProperties::Derive(aggregate, [&]() { work.Step(); });
 			if (!scalar.supported_bindings) {
 				return nullopt;
 			}
 			AggregateProjectionProgress projection;
-			const auto projection_work = AggregateProjectionWork(
-			    expression, aggregate, scalar, true, cost.consumed_rows, cost.inputs[0].batch_rows,
-			    owner.children[0].get(), input_columns, work, projection);
+			const auto projection_work =
+			    AggregateProjectionWork(expression, aggregate, scalar, true, consumed, owner.children[0].get(),
+			                            input_columns, work, projection);
 			cost.extra_cpu_work =
 			    NativeCandidateAdd(projection_work, double(aggregate.groups.size()) * cost.consumed_rows);
 			cost.groups = cost.output.local_rows;
@@ -4616,14 +4619,19 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto rows = input.local_rows;
 				auto batch = input.batch_rows;
+				double first_offset = 0;
 				if (input.pipelines) {
 					const auto &entries = input.pipelines->Pipelines();
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
+					first_offset = entries[j].first_offset;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
 				cursor.skip -= skipped;
-				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch);
+				if (skipped > 0) {
+					first_offset = std::fmod(first_offset + skipped, double(batch));
+				}
+				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset);
 			}
 			cursor.pipeline = 0;
 		}
@@ -4777,13 +4785,15 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.output.batch_rows = input.batch_rows;
 					if (input.pipelines && rows == input.local_rows) {
 						result.cost.output.pipelines = input.pipelines;
-					} else if (input.pipelines && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+					} else if (native_threads == 1 && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
 						const auto &offset =
 						    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalLimit>().offset_val;
 						if (offset.Type() == LimitNodeType::CONSTANT_VALUE || offset.Type() == LimitNodeType::UNSET) {
 							const auto skip =
 							    offset.Type() == LimitNodeType::UNSET ? 0 : double(offset.GetConstantValue());
-							PreparePipelines(result.cost, skip, work, cursor.pipelines);
+							if (input.pipelines || std::fmod(skip, double(input.batch_rows)) != 0) {
+								PreparePipelines(result.cost, skip, work, cursor.pipelines);
+							}
 						}
 					}
 				}

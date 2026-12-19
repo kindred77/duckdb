@@ -3659,6 +3659,44 @@ TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform uni
 	}
 }
 
+TEST_CASE("CBO buffered CTEs account for the first chunk sliced by OFFSET",
+          "[cbo][cbo_plan_selection][cbo_cte_sliced_batch]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const idx_t batch = STANDARD_VECTOR_SIZE;
+	const idx_t window = batch * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	const idx_t skip = batch + 17;
+	const auto limit = to_string(2 * window + batch);
+	const auto source = "SELECT i FROM range(" + to_string(3 * window) + ") t(i)";
+	const string head = "SELECT i FROM range(19) t(i)";
+	const auto sliced = source + " LIMIT " + limit + " OFFSET " + to_string(skip);
+	const vector<string> producers {
+	    sliced, head + " UNION ALL " + source + " LIMIT " + limit + " OFFSET " + to_string(skip + 19),
+	    head + " UNION ALL (" + sliced + ")",
+	    "SELECT i FROM (" + source + " LIMIT " + to_string(3 * window - 9) + " OFFSET 9) t LIMIT " + limit +
+	        " OFFSET " + to_string(skip - 9)};
+	const auto shape = GENERATE(0, 1, 2, 3);
+	const idx_t prior = shape == 2 ? 19 : 0;
+	for (auto prefix : {window - 17, window - 16, 2 * window - 17, 2 * window - 16}) {
+		CAPTURE(shape, prefix);
+		const auto sql = "WITH q AS MATERIALIZED (" + producers[shape] + ") SELECT i FROM q LIMIT 1 OFFSET " +
+		                 to_string(prior + prefix - 1);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(skip + prefix - 1));
+		REQUIRE(cte.exchange);
+		const auto copied = prefix <= window - 17       ? window - 17
+		                    : prefix <= 2 * window - 17 ? 2 * window - 17
+		                                                : 2 * window + batch;
+		CHECK(cte.exchange->AppendedChunkCount() == (prior ? 1 : 0) + (copied + 17 + batch - 1) / batch);
+		CHECK(plan.delivery_writes == double((prior + copied) * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO serial CTE prefixes use the batch size of the selected UNION ALL branch",
           "[cbo][cbo_plan_selection][cbo_cte_union_chain]") {
 	DuckDB db(nullptr);

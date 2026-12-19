@@ -199,26 +199,40 @@ void RejectCost(CostEstimate &result, CostRejection reason) {
 }
 } // namespace
 
-void CostPipelineLayout::Append(double rows, idx_t batch_rows) {
+void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offset) {
 	ValidateCostNumber(rows);
-	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE) {
-		throw InvalidInputException("Invalid CBO pipeline batch size");
+	ValidateCostNumber(first_offset);
+	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE || first_offset >= double(batch_rows)) {
+		throw InvalidInputException("Invalid CBO pipeline batch size or offset");
 	}
 	if (rows > 0) {
-		pipelines.push_back({AddCost(Rows(), rows), batch_rows});
-		chunks = AddCost(chunks, std::ceil(rows / double(batch_rows)));
+		const auto chunks = std::ceil(AddCost(rows, first_offset) / double(batch_rows));
+		pipelines.push_back({AddCost(Rows(), rows), batch_rows, first_offset, AddCost(Chunks(), chunks)});
 	}
 }
 
-double CostPipelineLayout::BufferedRows(double prefix) const {
+CostBatchWork CostPipelineLayout::Prefix(double prefix, idx_t chunks_per_fill) const {
+	D_ASSERT(chunks_per_fill);
+	if (prefix <= 0) {
+		return {0, 0};
+	}
 	const auto entry = std::lower_bound(pipelines.begin(), pipelines.end(), prefix,
 	                                    [](const Pipeline &pipeline, double rows) { return pipeline.end_rows < rows; });
 	if (entry == pipelines.end()) {
-		return Rows();
+		return {Rows(), Chunks()};
 	}
 	const auto start = entry == pipelines.begin() ? 0 : (entry - 1)->end_rows;
-	const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * double(entry->batch_rows);
-	return MinValue(entry->end_rows, AddCost(start, MultiplyCost(std::ceil((prefix - start) / window), window)));
+	const auto previous = entry == pipelines.begin() ? 0 : (entry - 1)->end_chunks;
+	// A sliced first chunk still takes one slot in the fill.
+	const auto window = double(chunks_per_fill) * double(entry->batch_rows);
+	const auto fills = std::ceil(AddCost(prefix - start, entry->first_offset) / window);
+	const auto rows = AddCost(start, MultiplyCost(fills, window) - entry->first_offset);
+	const auto chunks = AddCost(previous, MultiplyCost(fills, double(chunks_per_fill)));
+	return {MinValue(entry->end_rows, rows), MinValue(entry->end_chunks, chunks)};
+}
+
+CostBatchWork CostRelation::Batches() const {
+	return {local_rows, pipelines ? pipelines->Chunks() : std::ceil(local_rows / double(batch_rows))};
 }
 
 bool CostRelation::SameBatching(const CostRelation &other) const {
@@ -711,7 +725,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		break;
 	case CostOperation::VECTOR_PROJECTION:
 		read_bytes = 0;
-		cpu = AddCost(cpu, std::ceil(input.inputs[0].local_rows / double(input.inputs[0].batch_rows)));
+		cpu = AddCost(cpu, input.inputs[0].Batches().chunks);
 		break;
 	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::UNNEST:
@@ -874,7 +888,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto batch_rows = double(input.inputs[0].batch_rows);
 		// UNION ALL forwards a partial final chunk before starting the next pipeline.
 		const auto &pipelines = input.inputs[0].pipelines;
-		const auto chunks = pipelines ? pipelines->Chunks() : std::ceil(rows / batch_rows);
+		const auto chunks = input.inputs[0].Batches().chunks;
 		const auto width = input.inputs[0].width_bytes;
 		const bool table = delivery.materialized || (!delivery.direct && !delivery.buffered);
 		const bool spool = delivery.buffered && chunks > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS &&
@@ -892,7 +906,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			const auto fills = MaxValue(1.0, std::ceil(prefix / window));
 			auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
 			if (pipelines && delivery.buffered == 1 && !delivery.direct && prefix > 0) {
-				copied = pipelines->BufferedRows(prefix);
+				copied = pipelines->Prefix(prefix, PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS).rows;
 			}
 			cpu = AddCost(cpu, copied);
 			read_bytes = write_bytes = MultiplyCost(copied, width);
