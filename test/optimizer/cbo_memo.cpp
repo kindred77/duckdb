@@ -2949,7 +2949,8 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 	const bool prune = GENERATE(false, true);
 	const auto filtered = GENERATE(0, 1, 3);
 	const bool nested = !filtered && GENERATE(false, true);
-	CAPTURE(prune, filtered, nested);
+	const bool across = !nested && GENERATE(false, true);
+	CAPTURE(prune, filtered, nested, across);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(4096) t(i); "
@@ -2960,7 +2961,8 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 	const string c = "SELECT k,count(*) FROM c GROUP BY k";
 	const string sep = " UNION ALL ";
 	const string middle = nested ? "SELECT * FROM (" + a + " INTERSECT ALL " + a + ") t" : "SELECT 8::BIGINT,9::BIGINT";
-	const auto sql = b + sep + c + sep + a + sep + middle + sep + b + (filtered ? " HAVING k<2" : "") + sep + a +
+	const string first_a = across ? "(" + a + " EXCEPT ALL SELECT 10::BIGINT,11::BIGINT)" : a;
+	const auto sql = b + sep + c + sep + first_a + sep + middle + sep + b + (filtered ? " HAVING k<2" : "") + sep + a +
 	                 (filtered == 3 ? " HAVING k<3" : "") + sep + c + (filtered == 3 ? " HAVING k=1" : "");
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
@@ -3015,7 +3017,10 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 			auto &inputs = memo.GetChildGroups(id);
 			const idx_t first[] = {2, 0, 1};
 			const idx_t second[] = {5, 4, 6};
-			const auto branch = branches[first[level]];
+			auto branch = branches[first[level]];
+			if (across && !level) {
+				branch = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branch))[0];
+			}
 			const auto producer = (level || filtered == 3)
 			                          ? memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branch))[0]
 			                          : branch;
@@ -3389,7 +3394,7 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 	con.BeginTransaction();
 	const string a = "SELECT k,count(*) FROM a GROUP BY k";
 	const string b = "SELECT k,count(*) FROM b GROUP BY k";
-	auto check = [&](const string &sql, bool expected) {
+	auto check = [&](const string &sql, bool expected, vector<idx_t> producer_path = {}) {
 		CAPTURE(sql);
 		Parser parser(*con.context);
 		parser.ParseQuery(sql);
@@ -3401,10 +3406,24 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 		SearchBudget budget(*con.context, 100000);
 		auto plan = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,
 		                                                       SharedAggregateLayout::BRANCH_OUTPUT);
-		CHECK(bool(plan) == expected);
+		REQUIRE(bool(plan) == expected);
+		if (plan) {
+			auto producer = root;
+			for (auto slot : producer_path) {
+				producer = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(producer)).at(slot);
+			}
+			auto inserted = memo.InsertEquivalentPlan(root, std::move(*plan));
+			REQUIRE(inserted);
+			CHECK(memo.GetChildGroups(inserted->expression)[0] == producer);
+		}
 		CHECK_FALSE(budget.IsExhausted());
 	};
-	check(a + " UNION ALL (" + b + " EXCEPT ALL " + a + ")", true);
+	check(a + " UNION ALL (" + b + " EXCEPT ALL " + a + ")", true, {0});
+	// The larger repeated group belongs to the inner UNION, even when it has a higher estimated saving.
+	const auto inner = "(" + b + " UNION ALL " + b + " UNION ALL " + b + " UNION ALL " + a + ")";
+	check(a + " UNION ALL " + inner, true, {0});
+	check(inner + " EXCEPT ALL " + a, true, {0, 3});
+	check("SELECT 1::BIGINT,2::BIGINT UNION ALL " + inner + " UNION ALL " + a, true, {1, 3});
 	check(b + " UNION ALL (" + a + " EXCEPT ALL " + a + ")", false);
 	check(a + " UNION ALL (" + b + " EXCEPT " + a + ")", false);
 	check(a + " UNION ALL (" + b + " HAVING random()>0.5 EXCEPT ALL " + a + ")", false);
@@ -3417,7 +3436,8 @@ TEST_CASE("CBO preserves nested ALL edges when sharing across branches", "[cbo][
 	const bool nested_first = GENERATE(false, true);
 	const bool filtered = GENERATE(false, true);
 	const bool deeper = GENERATE(false, true);
-	CAPTURE(prune, nested_first, filtered, deeper);
+	const bool extra = GENERATE(false, true);
+	CAPTURE(prune, nested_first, filtered, deeper, extra);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(100) t(i); "
@@ -3427,17 +3447,25 @@ TEST_CASE("CBO preserves nested ALL edges when sharing across branches", "[cbo][
 	const string rhs = deeper ? "(" + a + " INTERSECT ALL SELECT k,count(*) FROM b WHERE k<>0 GROUP BY k)" : a;
 	const string nested = "(" + b + " EXCEPT ALL " + rhs + ")";
 	const string outer = a + (filtered ? " HAVING k<>3" : "");
-	const string sql = nested_first ? nested + " UNION ALL " + outer : outer + " UNION ALL " + nested;
+	const string prefix = extra ? "SELECT 8::BIGINT,9::BIGINT UNION ALL " : "";
+	const string sql = prefix + (nested_first ? nested + " UNION ALL " + outer : outer + " UNION ALL " + nested);
 	std::multiset<vector<int64_t>> expected {{0, 25}, {1, 25}, {2, 25}, {0, 26}};
+	if (extra) {
+		expected.insert({8, 9});
+	}
 	if (!filtered) {
 		expected.insert({3, 25});
 	}
 	const auto layout = filtered ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
 	CheckSharedConsumers(
 	    con, sql, prune, expected, layout, [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
-		    auto original = memo.GetChildGroups(source)[nested_first ? 0 : 1];
+		    const idx_t position = idx_t(extra) + idx_t(!nested_first);
+		    auto original = memo.GetChildGroups(source)[position];
 		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
-		    auto replacement = memo.GetChildGroups(body)[nested_first ? 0 : 1];
+		    if (extra) {
+			    CHECK(memo.GetChildGroups(body)[0] == memo.GetChildGroups(source)[0]);
+		    }
+		    auto replacement = memo.GetChildGroups(body)[position];
 		    for (idx_t depth = 0; depth <= idx_t(deeper); depth++) {
 			    auto before = memo.GetOriginalRepresentativeExpressionId(original);
 			    auto after = memo.GetOriginalRepresentativeExpressionId(replacement);
