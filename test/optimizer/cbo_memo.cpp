@@ -2004,6 +2004,8 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	        " UNION ALL SELECT l.k, r.k FROM a l CROSS JOIN (SELECT random()::BIGINT k FROM b) r",
 	    branch + " UNION ALL SELECT k, count(*) FROM b GROUP BY k UNION ALL SELECT k, count(*) FROM a WHERE v > 0 "
 	             "GROUP BY k",
+	    branch + " UNION ALL " + branch +
+	        " UNION ALL SELECT k,v FROM (SELECT k,v FROM a EXCEPT ALL SELECT k,random()::BIGINT FROM b) t",
 	    branch + " INTERSECT ALL SELECT k, count(*) FROM b GROUP BY k",
 	    branch + " EXCEPT ALL SELECT k, count(*) FROM a WHERE v > 0 GROUP BY k",
 	    ordered + " INTERSECT ALL " + ordered,
@@ -2265,7 +2267,17 @@ TEST_CASE("CBO checks predicates and aggregate arguments through merged filter o
 	con.Rollback();
 }
 
-enum class IndependentInput { FILTERED_AGGREGATE, CONSTANT, SCAN, JOIN, GROUPED_CONSTANT, HAVING, FULL_WIDTH };
+enum class IndependentInput {
+	FILTERED_AGGREGATE,
+	CONSTANT,
+	SCAN,
+	JOIN,
+	GROUPED_CONSTANT,
+	HAVING,
+	FULL_WIDTH,
+	SET_SCAN,
+	SET_OPERATION
+};
 
 static string SharedSetQuery(const string &left, const string &operation, const string &right, idx_t branches,
                              idx_t separate, IndependentInput independent) {
@@ -2285,6 +2297,11 @@ static string SharedSetQuery(const string &left, const string &operation, const 
 				sql += " FROM a WHERE k=1";
 			} else if (independent == IndependentInput::JOIN) {
 				sql += " FROM a l JOIN a r ON l.k=r.k WHERE l.k=1";
+			} else if (independent == IndependentInput::SET_SCAN) {
+				sql += " FROM (SELECT k FROM a WHERE k=1 EXCEPT ALL SELECT k FROM a WHERE k=2) t";
+			} else if (independent == IndependentInput::SET_OPERATION) {
+				sql += " FROM (SELECT k,count(*) FROM a WHERE k=1 GROUP BY k EXCEPT ALL SELECT k,count(*) FROM a WHERE "
+				       "k=2 GROUP BY k) t";
 			} else if (independent == IndependentInput::GROUPED_CONSTANT) {
 				sql += " FROM a GROUP BY k";
 			} else if (independent == IndependentInput::HAVING) {
@@ -2306,11 +2323,12 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 	const string operation = extra ? GENERATE(" UNION ALL ", " EXCEPT ALL ", " INTERSECT ALL ") : " UNION ALL ";
 	const idx_t branches = extra && operation == " UNION ALL " ? GENERATE(2, 3, 5) : 2;
 	const idx_t separate = branches == 3 ? GENERATE(0, 1, 2, 3) : branches;
-	const auto residual = separate < branches ? GENERATE(IndependentInput::FILTERED_AGGREGATE,
-	                                                     IndependentInput::CONSTANT, IndependentInput::SCAN,
-	                                                     IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT,
-	                                                     IndependentInput::HAVING, IndependentInput::FULL_WIDTH)
-	                                          : IndependentInput::FILTERED_AGGREGATE;
+	const auto residual =
+	    separate < branches
+	        ? GENERATE(IndependentInput::FILTERED_AGGREGATE, IndependentInput::CONSTANT, IndependentInput::SCAN,
+	                   IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT, IndependentInput::HAVING,
+	                   IndependentInput::FULL_WIDTH, IndependentInput::SET_SCAN, IndependentInput::SET_OPERATION)
+	        : IndependentInput::FILTERED_AGGREGATE;
 	const bool mixed = residual != IndependentInput::FILTERED_AGGREGATE;
 	const auto alias = input != SharedInput::TABLE ? (SharedInputLevels(input) | 1)
 	                   : width == 3                ? GENERATE(0, 1, 2, 4, 7)
@@ -2421,11 +2439,12 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	const bool is_union = operation == " UNION ALL ";
 	const idx_t branches = extra && is_union && !aliases ? GENERATE(2, 3, 5) : 2;
 	const idx_t separate = branches == 3 ? GENERATE(0, 1, 2, 3) : branches;
-	const auto residual = separate < branches ? GENERATE(IndependentInput::FILTERED_AGGREGATE,
-	                                                     IndependentInput::CONSTANT, IndependentInput::SCAN,
-	                                                     IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT,
-	                                                     IndependentInput::HAVING, IndependentInput::FULL_WIDTH)
-	                                          : IndependentInput::FILTERED_AGGREGATE;
+	const auto residual =
+	    separate < branches
+	        ? GENERATE(IndependentInput::FILTERED_AGGREGATE, IndependentInput::CONSTANT, IndependentInput::SCAN,
+	                   IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT, IndependentInput::HAVING,
+	                   IndependentInput::FULL_WIDTH, IndependentInput::SET_SCAN, IndependentInput::SET_OPERATION)
+	        : IndependentInput::FILTERED_AGGREGATE;
 	const bool mixed = residual != IndependentInput::FILTERED_AGGREGATE;
 	const bool swap_right = is_union ? reordered : GENERATE(false, true);
 	const bool duplicates = !is_union && GENERATE(false, true);
@@ -2575,9 +2594,9 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			const auto per_key = rows / groups;
 			const idx_t extra_rows =
 			    (residual == IndependentInput::GROUPED_CONSTANT || residual == IndependentInput::FULL_WIDTH) ? groups
-			    : residual == IndependentInput::JOIN ? per_key * per_key
-			    : residual == IndependentInput::SCAN ? per_key
-			                                         : idx_t(mixed);
+			    : residual == IndependentInput::JOIN                                           ? per_key * per_key
+			    : residual == IndependentInput::SCAN || residual == IndependentInput::SET_SCAN ? per_key
+			                                                                                   : idx_t(mixed);
 			const auto expected_rows =
 			    mixed ? groups * (copies - 1) + extra_rows : groups * copies - idx_t(separate < branches);
 			REQUIRE(result->Collection().Count() == expected_rows);
@@ -3139,9 +3158,10 @@ TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the grou
 	con.Rollback();
 }
 
-TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cbo_shared_consumer_filter]") {
+TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate",
+          "[cbo][cbo_shared_consumer_filter]") {
 	const bool prune = GENERATE(false, true);
-	const auto variant = GENERATE(0, 1, 2, 3, 4, 5);
+	const auto variant = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
 	const bool one_sided = variant == 2 || variant == 4;
 	CAPTURE(prune, variant);
 	DuckDB db(nullptr);
@@ -3160,6 +3180,13 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING k=0 UNION ALL SELECT count(*),k FROM a GROUP BY k";
 	} else if (variant == 5) {
 		sql = "SELECT k FROM a GROUP BY k HAVING count(*)=25 UNION ALL SELECT k FROM a GROUP BY k HAVING count(*)>25";
+	} else if (variant == 6) {
+		sql = "SELECT CASE WHEN k=1 THEN count(*) ELSE k END, k FROM a GROUP BY k HAVING k<>2 "
+		      "UNION ALL SELECT count(*), CASE WHEN k=0 THEN count(*) ELSE k END FROM a GROUP BY k HAVING k<2";
+	} else if (variant == 7) {
+		sql = "SELECT x,n,x FROM (SELECT CASE WHEN a=1 THEN n ELSE a END x,n "
+		      "FROM (SELECT count(*) n,k AS a FROM a GROUP BY k) t) s WHERE x>1 "
+		      "UNION ALL SELECT k,n,n FROM (SELECT k,count(*) n FROM a GROUP BY k) u";
 	}
 	auto independent = con.Prepare(sql);
 	auto adaptive = con.Prepare(sql);
@@ -3201,7 +3228,11 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 			auto &branch = cte.children[1]->children[i];
 			REQUIRE(branch->type == LogicalOperatorType::LOGICAL_PROJECTION);
 			auto &input = branch->children[0];
-			if (one_sided && i == 1) {
+			if (variant == 7 && !i) {
+				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
+				REQUIRE(input->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+				CHECK(input->children[0]->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF);
+			} else if ((one_sided || variant == 7) && i == 1) {
 				CHECK(input->type == LogicalOperatorType::LOGICAL_CTE_REF);
 			} else {
 				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
@@ -3258,6 +3289,10 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 		expected = {{0, 26}, {26, 0}, {25, 1}, {25, 2}, {25, 3}};
 	} else if (variant == 5) {
 		expected = {{0}, {1}, {2}, {3}};
+	} else if (variant == 6) {
+		expected = {{0, 0}, {25, 1}, {3, 3}, {26, 26}, {25, 1}};
+	} else if (variant == 7) {
+		expected = {{25, 25, 25}, {2, 25, 2}, {3, 25, 3}, {0, 26, 26}, {1, 25, 25}, {2, 25, 25}, {3, 25, 25}};
 	} else if (one_sided) {
 		expected = {{0, 26, 0}, {26, 0, 26}, {25, 1, 25}, {25, 2, 25}, {25, 3, 25}};
 	}

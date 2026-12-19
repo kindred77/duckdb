@@ -840,15 +840,15 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 					}
 					return true;
 				});
-				if (!original || original->slots.size() != setop.column_count ||
+				if (!original || (!original->retained_projection && original->slots.size() != setop.column_count) ||
 				    GetOriginalOutputBindings(original->producer).size() != cte.column_count) {
 					throw InvalidInputException("Shared aggregate lost its source projection");
 				}
 			}
 			auto input_index = ref_index;
 			if (original) {
-				for (auto &filter : original->filters) {
-					auto expected = filter.Rebind(*this, ref.table_index, ref.types, slots, [&]() {
+				for (auto &layer : original->layers) {
+					auto expected = layer.Rebind(*this, ref.table_index, ref.types, slots, [&]() {
 						if (check_interrupt) {
 							check_interrupt();
 						}
@@ -857,17 +857,25 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 					if (node.children.size() != 1 ||
 					    node.children[0].expression != CandidateExpressionId(input_index) ||
 					    !OperatorParametersEqual(*expected, node.snapshot->GetOperator())) {
-						throw InvalidInputException("Shared aggregate changed a consumer filter");
+						throw InvalidInputException("Shared aggregate changed a consumer layer");
 					}
 					input_index = next++;
 				}
 			}
-			const auto consumer = projected ? next++ : ref_index;
+			const bool retained = original && original->retained_projection;
+			const auto consumer = retained ? input_index : projected ? next++ : ref_index;
 			if (body.children[i].expression != CandidateExpressionId(consumer)) {
 				throw InvalidInputException("Shared aggregate changed a consumer edge");
 			}
 			if (i == members[0] && root.children[0].group != (aggregate_output ? original->producer : branches[i])) {
 				throw InvalidInputException("Shared aggregate changed its producer");
+			}
+			if (retained) {
+				if (candidate.expressions.at(consumer).snapshot->GetOutputBindings() !=
+				    GetOriginalOutputBindings(branches[i])) {
+					throw InvalidInputException("Shared aggregate changed computed output bindings");
+				}
+				continue;
 			}
 			if (!projected) {
 				if (ref.types != branch_types[i]) {
