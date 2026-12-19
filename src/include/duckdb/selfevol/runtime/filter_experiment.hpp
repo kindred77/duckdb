@@ -34,7 +34,9 @@ public:
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
 	virtual std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &,
-	                                       SelectionVector &, optional_ptr<SelectionVector>) const {
+	                                       SelectionVector &, optional_ptr<SelectionVector>,
+	                                       std::optional<array_ptr<bool>> flags = std::nullopt,
+	                                       idx_t domain = 0) const {
 		return std::nullopt;
 	}
 	virtual std::optional<idx_t> TryHeads(const Vector &, const Vector &, const JoinDirectory &, Vector &,

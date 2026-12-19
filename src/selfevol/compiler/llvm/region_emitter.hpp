@@ -32,7 +32,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v25";
+	static constexpr const char *FORMAT = "scalar-region-v26";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -88,15 +88,17 @@ struct RegionEmitter : IRModule {
 			case Kind::COMPRESS_INTEGER:
 			case Kind::DECOMPRESS_INTEGER:
 				if (r.selection || node.args[0] >= i || node.args[1] >= i || r.nodes[node.args[1]].bytes != 8 ||
-				    node.bytes != (node.kind == Kind::COMPRESS_INTEGER ? 1 : 8) ||
-				    r.nodes[node.args[0]].bytes != (node.kind == Kind::COMPRESS_INTEGER ? 8 : 1)) {
+				    (node.kind == Kind::COMPRESS_INTEGER
+				         ? (r.nodes[node.args[0]].bytes != 8 || (node.bytes != 1 && node.bytes != 2))
+				         : (node.bytes != 8 ||
+				            (r.nodes[node.args[0]].bytes != 1 && r.nodes[node.args[0]].bytes != 2)))) {
 					return false;
 				}
 				arity = 2;
 				break;
 			case Kind::SCALE_DECIMAL:
-				if (!node.width || node.width > 18 || node.args[2] > 1 || (!node.args[2] && !node.args[1]) ||
-				    node.args[1] > node.width) {
+				if (!node.width || node.width > 18 || node.args[2] > 2 || (node.args[2] != 1 && !node.args[1]) ||
+				    node.args[1] > (node.args[2] == 2 ? 18 : node.width)) {
 					return false;
 				}
 				arity = 1;
@@ -173,7 +175,8 @@ struct RegionEmitter : IRModule {
 				cost[i] += cost[node.args[j]];
 			}
 			if ((node.kind == Kind::TEXT_CONTAINS || (node.kind == Kind::COMPARE && !r.nodes[node.args[0]].bytes)) &&
-			    (!r.selection || r.nodes[node.args[0]].kind != Kind::LOAD_COLUMN ||
+			    ((!r.selection && node.kind != Kind::TEXT_CONTAINS) ||
+			     r.nodes[node.args[0]].kind != Kind::LOAD_COLUMN ||
 			     r.nodes[node.args[1]].kind != Kind::LOAD_CONSTANT)) {
 				return false;
 			}
@@ -438,6 +441,21 @@ struct RegionEmitter : IRModule {
 		}
 		if (kind == Kind::SCALE_DECIMAL) {
 			int64_t factor = 1, limit = 1;
+			if (node.args[2] == 2) {
+				// Preserve ties away from zero using the unscaled integer, including negative halves.
+				for (idx_t i = 0; i < node.width; i++) {
+					limit *= 10;
+				}
+				for (idx_t i = 0; i < node.args[1]; i++) {
+					factor *= 10;
+				}
+				auto bias = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntSLT, a.value, Number(0), ""),
+				                            Number(-factor / 2), Number(factor / 2), "");
+				auto rounded = LLVMBuildSDiv(b, LLVMBuildAdd(b, a.value, bias, ""), Number(factor), "");
+				Guard(a.valid, LLVMBuildICmp(b, LLVMIntUGT, LLVMBuildAdd(b, rounded, Number(limit - 1), ""),
+				                             Number(2 * (limit - 1)), ""));
+				return {rounded, a.valid};
+			}
 			for (idx_t i = 0; i < node.width; i++) {
 				if (i < node.args[1]) {
 					factor *= 10;
@@ -540,11 +558,14 @@ struct RegionEmitter : IRModule {
 		if (kind == Kind::COMPRESS_INTEGER) {
 			auto delta = LLVMBuildSub(b, a.value, c.value, "");
 			auto under = LLVMBuildICmp(b, LLVMIntSLT, a.value, c.value, "");
-			Guard(valid, LLVMBuildOr(b, under, LLVMBuildICmp(b, LLVMIntUGT, delta, Number(255), ""), ""));
+			Guard(valid,
+			      LLVMBuildOr(b, under, LLVMBuildICmp(b, LLVMIntUGT, delta, Number(node.bytes == 2 ? 65535 : 255), ""),
+			                  ""));
 			return {delta, valid};
 		}
 		if (kind == Kind::DECOMPRESS_INTEGER) {
-			auto value = LLVMBuildAdd(b, LLVMBuildAnd(b, a.value, Number(255), ""), c.value, "");
+			auto value = LLVMBuildAdd(
+			    b, LLVMBuildAnd(b, a.value, Number(r.nodes[node.args[0]].bytes == 2 ? 65535 : 255), ""), c.value, "");
 			Guard(valid, LLVMBuildICmp(b, LLVMIntSLT, value, c.value, ""));
 			return {value, valid};
 		}
@@ -755,9 +776,13 @@ struct RegionEmitter : IRModule {
 		       r.nodes[1].bytes == r.nodes[0].bytes;
 	}
 	// Probe the native open-addressed directory. Each hit owns the full chain for one equality key.
-	void DirectProbe(bool dict) {
+	void DirectProbe(bool dict, bool bitmap = false) {
 		LLVMTypeRef args[] = {ptr, ptr, wide, wide, word, ptr, ptr};
-		auto f = LLVMAddFunction(ir, dict ? "join_direct_dict" : "join_direct", LLVMFunctionType(word, args, 7, false));
+		auto f = LLVMAddFunction(ir,
+		                         bitmap ? "join_bitmap"
+		                         : dict ? "join_direct_dict"
+		                                : "join_direct",
+		                         LLVMFunctionType(word, args, 7, false));
 		auto start = LLVMAppendBasicBlockInContext(context, f, "start");
 		auto rows = LLVMAppendBasicBlockInContext(context, f, "rows");
 		auto done = LLVMAppendBasicBlockInContext(context, f, "done");
@@ -791,12 +816,20 @@ struct RegionEmitter : IRModule {
 			auto limit = splat(LLVMGetParam(f, 3), values);
 			auto valid = LLVMBuildICmp(b, LLVMIntULT, delta, limit, "");
 			auto offsets = LLVMBuildSelect(b, valid, delta, limit, "");
+			if (bitmap) {
+				offsets = LLVMBuildLShr(b, offsets, splat(Number(6), values), "");
+			}
 			auto addresses = LLVMBuildGEP2(b, wide, LLVMGetParam(f, 1), &offsets, 1, "");
 			LLVMTypeRef types[] = {values, LLVMTypeOf(addresses)};
 			constexpr char gather[] = "llvm.masked.gather";
 			auto fn = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(gather, sizeof(gather) - 1), types, 2);
 			LLVMValueRef args[] = {addresses, Word(8), LLVMConstAllOnes(LLVMTypeOf(valid)), LLVMConstNull(values)};
 			auto pointers = LLVMBuildCall2(b, LLVMGlobalGetValueType(fn), fn, args, 4, "");
+			if (bitmap) {
+				auto bits = LLVMBuildAnd(b, delta, splat(Number(63), values), "");
+				pointers = LLVMBuildAnd(b, LLVMBuildLShr(b, pointers, bits, ""), splat(Number(1), values), "");
+				pointers = LLVMBuildSelect(b, valid, pointers, LLVMConstNull(values), "");
+			}
 			auto present = LLVMBuildICmp(b, LLVMIntNE, pointers, LLVMConstNull(values), "");
 			auto compress = [&](LLVMValueRef seq, LLVMValueRef output) {
 				constexpr char name[] = "llvm.x86.avx512.mask.compress";
@@ -806,7 +839,11 @@ struct RegionEmitter : IRModule {
 				auto result = LLVMBuildCall2(b, LLVMGlobalGetValueType(intrinsic), intrinsic, args, 3, "");
 				LLVMSetAlignment(LLVMBuildStore(b, result, Index(word, output, used)), sizeof(uint32_t));
 			};
-			if (dict) {
+			if (bitmap) {
+				auto byte = LLVMInt8TypeInContext(context);
+				auto flags = LLVMBuildZExt(b, present, LLVMVectorType(byte, lanes), "");
+				LLVMSetAlignment(LLVMBuildStore(b, flags, Index(byte, LLVMGetParam(f, 5), base)), 1);
+			} else if (dict) {
 				auto positions = LLVMBuildTrunc(b, LLVMBuildSub(b, pointers, splat(Number(1), values), ""), ids, "");
 				compress(positions, LLVMGetParam(f, 5));
 			} else {
@@ -842,8 +879,17 @@ struct RegionEmitter : IRModule {
 		auto size = LLVMGetParam(f, 3);
 		auto in_range = LLVMBuildICmp(b, LLVMIntULT, index, size, "");
 		auto slot = LLVMBuildSelect(b, in_range, index, size, "");
+		if (bitmap) {
+			slot = LLVMBuildLShr(b, slot, Number(6), "");
+		}
 		auto pointer = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(f, 1), slot), "");
-		if (dict) {
+		if (bitmap) {
+			pointer =
+			    LLVMBuildAnd(b, LLVMBuildLShr(b, pointer, LLVMBuildAnd(b, index, Number(63), ""), ""), Number(1), "");
+			pointer = LLVMBuildSelect(b, in_range, pointer, Number(0), "");
+			auto byte = LLVMInt8TypeInContext(context);
+			LLVMBuildStore(b, LLVMBuildTrunc(b, pointer, byte, ""), Index(byte, LLVMGetParam(f, 5), row));
+		} else if (dict) {
 			LLVMBuildStore(b, LLVMBuildTrunc(b, LLVMBuildSub(b, pointer, Number(1), ""), word, ""),
 			               Index(word, LLVMGetParam(f, 5), count));
 		} else {
@@ -954,6 +1000,7 @@ struct RegionEmitter : IRModule {
 	void Chain(const Request &r) {
 		DirectProbe(false);
 		DirectProbe(true);
+		DirectProbe(false, true);
 		JoinHeads(false);
 		JoinHeads(true);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, word, word, ptr, ptr, ptr};

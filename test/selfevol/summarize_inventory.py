@@ -147,6 +147,8 @@ def coverage(plans, directory, output=None):
             if line.rstrip() in (
                 "AUDIT|UNGROUPED_AGGREGATE",
                 "AUDIT|TABLE_SCAN",
+                "AUDIT|ORDER_BY",
+                "AUDIT|WINDOW",
                 "AUDIT|TOP_N",
                 "AUDIT|HASH_GROUP_BY",
                 "AUDIT|HASH_JOIN",
@@ -203,12 +205,14 @@ def opportunities(plans, directory, output, samples):
     """Rank measured nodes by worker time and unmeasured nodes by structural reuse."""
     nodes, shapes, counts, _, keys = coverage(plans, directory)
     times = defaultdict(list)
+    cardinalities = defaultdict(list)
     scanned = defaultdict(Counter)
     scan_ms = defaultdict(Counter)
     outputs = defaultdict(Counter)
     for sample in samples:
         for q, run, _, path, op, _, _, returned, rows, ms in measure(sample, nodes, shapes):
             times[q, path].append(float(ms))
+            cardinalities[q, path].append(int(returned))
             if op == "TABLE_SCAN":
                 scanned[q][sample, run] += int(rows)
                 scan_ms[q][sample, run] += float(ms)
@@ -227,6 +231,7 @@ def opportunities(plans, directory, output, samples):
             raise ValueError("Missing or duplicate " + operator + " receipt")
         return nodes
 
+    literals = receipts("LITERALS|", "PROJECTION")
     heads = receipts("HEADS|", "HASH_JOIN")
     string_ids = receipts("STRING|", "PROJECTION")
     keyed = receipts("KEYED|", "HASH_GROUP_BY")
@@ -236,6 +241,8 @@ def opportunities(plans, directory, output, samples):
             continue
         _, q, path, op, _ = line.split("|")
         key = q, path
+        if op == "PROJECTION" and line[6:] in literals:
+            op = "LITERAL_PROJECT"
         if op == "TOP_N" and line[6:] in ranked_nodes:
             op = "TOP_KEYS"
         if op == "HASH_GROUP_BY" and line[6:] in keyed:
@@ -256,7 +263,7 @@ def opportunities(plans, directory, output, samples):
         peers[signature].add(q)
         compiled[q].append((path, signature))
     ranked = []
-    complete = {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
+    complete = {"LITERAL_PROJECT", "ORDER_BY", "WINDOW", "FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
     plan_paths = defaultdict(list)
     for query, path in nodes:
         plan_paths[query].append(path)
@@ -331,12 +338,14 @@ def opportunities(plans, directory, output, samples):
         paths = {path: op for path, (op, _) in compiled[query]}
         stages = Counter()
         costs = Counter()
+        emitted = Counter()
         for path in plan_paths[query]:
             op = paths.get(path)
             stage = "host" if op is None else "scan" if op == "TABLE_SCAN" else "node" if op in complete else "partial"
             stages[stage] += 1
             if times[query, path]:
                 costs[stage] += median(times[query, path])
+                emitted[stage] += median(cardinalities[query, path])
         total = sum(costs.values())
         item.extend([sum(stages.values()), stages["node"], stages["scan"], stages["partial"]])
         item.extend(
@@ -350,12 +359,18 @@ def opportunities(plans, directory, output, samples):
             if costs
             else [""] * 5
         )
+        item.extend(
+            [sum(emitted.values()), emitted["node"], emitted["scan"], emitted["partial"]]
+            if emitted
+            else [""] * 4
+        )
     print(Counter(r[7] for r in ranked))
     print(Counter((r[7], r[1]) for r in ranked))
     write(
         output,
         "query scope operator path peers worker_ms compiled_nodes source scan_runs min_scanned max_scanned scan_worker_ms min_scan_output max_scan_output "
-        "plan_nodes full_nodes scan_nodes partial_nodes total_worker_ms full_worker_ms scan_predicate_node_ms partial_worker_ms covered_time_fraction",
+        "plan_nodes full_nodes scan_nodes partial_nodes total_worker_ms full_worker_ms scan_predicate_node_ms partial_worker_ms covered_time_fraction "
+        "total_output_rows full_output_rows scan_output_rows partial_output_rows",
         ranked,
     )
     print(Counter(r[1] for r in ranked))

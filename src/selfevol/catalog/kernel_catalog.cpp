@@ -157,6 +157,13 @@ public:
 		}
 		return owner->summary->Compact(input, out, descending, cutoff);
 	}
+	bool Window(ExpressionType type, idx_t first, array_ptr<const idx_t> starts, array_ptr<const idx_t> ends,
+	            idx_t argument, array_ptr<int64_t> out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined window kernel");
+		}
+		return owner->summary->Window(type, first, starts, ends, argument, out);
+	}
 	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> out) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined ranked keys");
@@ -384,14 +391,15 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 
 std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
                                             Vector &pointers, SelectionVector &out,
-                                            optional_ptr<SelectionVector> mapping) const {
+                                            optional_ptr<SelectionVector> mapping, std::optional<array_ptr<bool>> flags,
+                                            idx_t domain) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined direct probe");
 	}
-	if (directory.size() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+	if ((!flags ? directory.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity()) {
 		return std::nullopt;
 	}
-	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping), keys.size());
+	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping, flags, domain), keys.size());
 }
 std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
 	if (owner->unsafe.load()) {
@@ -634,7 +642,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		        .count();
 		report.savings_ns = report.forecast.Estimate(gain);
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-		KernelABI abi {28U, KernelLayout::BIGINT_RANKED_KEYS};
+		KernelABI abi {36U, KernelLayout::BIGINT_RANKED_KEYS};
 		candidate->descriptor =
 		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
 	} else if (hot->graph.IsDictionarySummary()) {

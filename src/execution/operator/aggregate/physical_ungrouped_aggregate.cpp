@@ -1,4 +1,6 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include <chrono>
 #include "duckdb/common/vector/dictionary_vector.hpp"
@@ -312,6 +314,11 @@ public:
 		if (op.scan_count) {
 			filtered_count = make_uniq<FilteredCountState>(context.client, *op.scan_count->expression);
 		} else {
+			joint = selfevol::ProjectionExperiment::BindCounts(context.client, op.aggregates);
+			if (joint) {
+				masks.Initialize(context.client, vector<LogicalType>(op.aggregates.size(), LogicalType::BOOLEAN));
+				return;
+			}
 			experiment = selfevol::AggregateExperiment::Bind(context.client, op.aggregates);
 			if (experiment && experiment->parts.size() == 3) {
 				auto &parts = experiment->parts;
@@ -331,6 +338,8 @@ public:
 	UngroupedAggregateExecuteState execute_state;
 	unique_ptr<selfevol::AggregateExperiment> experiment;
 	unique_ptr<FilteredCountState> filtered_count;
+	unique_ptr<selfevol::ProjectionBinding> joint;
+	DataChunk masks;
 	unique_ptr<PairTiming> timing;
 	//! The local sink states of the distinct aggregates hash tables
 	vector<unique_ptr<LocalSinkState>> radix_states;
@@ -445,6 +454,22 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 			sink.state.Sink(chunk, 0, 0, hits);
 		}
 		return SinkResultType::NEED_MORE_INPUT;
+	}
+	// All predicate outputs must succeed before the first aggregate state changes.
+	if (sink.joint) {
+		sink.masks.Reset();
+		if (sink.joint->TryExecute(chunk, sink.masks)) {
+			for (idx_t j = 0; j < sink.masks.ColumnCount(); j++) {
+				idx_t count = 0;
+				for (auto entry : sink.masks.data[j].Values<bool>()) {
+					count += entry.IsValid() && entry.GetValue();
+				}
+				if (count) {
+					sink.state.Sink(chunk, 0, j, count);
+				}
+			}
+			return SinkResultType::NEED_MORE_INPUT;
+		}
 	}
 	// perform the aggregation inside the local state
 	sink.execute_state.Reset();

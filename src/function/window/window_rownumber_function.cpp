@@ -1,4 +1,5 @@
 #include "duckdb/function/window/window_executor.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/function/window/window_token_tree.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
@@ -17,6 +18,8 @@ public:
 	WindowRowNumberGlobalState(ClientContext &client, const WindowExecutor &executor, const idx_t payload_count,
 	                           const ValidityMask &partition_mask, const ValidityMask &order_mask)
 	    : WindowExecutorGlobalState(client, executor, payload_count, partition_mask, order_mask) {
+		selfevol::AggregateExperiment::RankObserver ignored;
+		rank = selfevol::AggregateExperiment::ActiveRank(client, ignored);
 		if (!executor.arg_order_idx.empty()) {
 			use_framing = true;
 
@@ -36,6 +39,7 @@ public:
 
 	//! Use framing instead of partitions (ORDER BY arguments)
 	bool use_framing = false;
+	shared_ptr<selfevol::BigIntAggregateKernel> rank;
 
 	//! The token tree for ORDER BY arguments
 	unique_ptr<WindowTokenTree> token_tree;
@@ -204,6 +208,17 @@ void WindowRowNumberExecutor::GetData(ExecutionContext &context, DataChunk &eval
 	}
 
 	auto partition_begin = FlatVector::GetData<const idx_t>(bounds.data[PARTITION_BEGIN]);
+	if (grstate.rank && count && count <= STANDARD_VECTOR_SIZE) {
+		int64_t values[STANDARD_VECTOR_SIZE];
+		if (grstate.rank->Window(ExpressionType::WINDOW_ROW_NUMBER, row_idx, {partition_begin, count},
+		                         {partition_begin, 0}, 0, {values, count})) {
+			for (idx_t j = 0; j < count; j++) {
+				rdata.WriteValue(values[j]);
+			}
+			grstate.rank->accepted += count;
+			return;
+		}
+	}
 	for (idx_t i = 0; i < count; ++i, ++row_idx) {
 		rdata.WriteValue(UnsafeNumericCast<int64_t>(row_idx - partition_begin[i] + 1));
 	}
@@ -271,6 +286,19 @@ void WindowNtileExecutor::GetData(ExecutionContext &context, DataChunk &eval_chu
 	auto rdata = FlatVector::Writer<int64_t>(result, count);
 	const auto ntile_idx = grstate.executor.child_idx[0];
 	WindowInputExpression ntile_col(eval_chunk, ntile_idx);
+	if (grstate.rank && !grstate.use_framing && count && count <= STANDARD_VECTOR_SIZE &&
+	    eval_chunk.data[ntile_idx].GetVectorType() == VectorType::CONSTANT_VECTOR && !ntile_col.CellIsNull(0)) {
+		auto buckets = ntile_col.GetCell<int64_t>(0);
+		int64_t values[STANDARD_VECTOR_SIZE];
+		if (buckets > 0 && grstate.rank->Window(ExpressionType::WINDOW_NTILE, row_idx, {partition_begin, count},
+		                                        {partition_end, count}, NumericCast<idx_t>(buckets), {values, count})) {
+			for (idx_t j = 0; j < count; j++) {
+				rdata.WriteValue(values[j]);
+			}
+			grstate.rank->accepted += count;
+			return;
+		}
+	}
 	for (idx_t i = 0; i < count; ++i, ++row_idx) {
 		if (ntile_col.CellIsNull(i)) {
 			rdata.WriteNull();

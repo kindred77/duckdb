@@ -116,6 +116,36 @@ public:
 };
 } // namespace
 
+TEST_CASE("Self evolution joint predicate counts", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE joined AS SELECT NULLIF(i%17,1) a, i%31 b FROM range(150003) t(i)"));
+	ProjectionObservation::Enable(ctx, 64);
+	REQUIRE_NO_FAIL(con.Query("SELECT a>b,a<b,a=b FROM joined"));
+	auto base = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries[0].pattern.graph);
+	auto code = make_shared_ptr<ProjectionProbe>(CompileProjection(*base.entries[0].pattern.graph));
+	for (auto threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
+		for (string sql :
+		     {"SELECT count(*) FILTER(WHERE a>b),count(*) FILTER(WHERE a<b),count(*) FILTER(WHERE a=b) FROM joined",
+		      "SELECT count(*) FILTER(WHERE b>a),count(*) FILTER(WHERE b<a),count(*) FILTER(WHERE b=a) FROM joined"}) {
+			auto native = con.Query(sql);
+			REQUIRE_FALSE(native->HasError());
+			code->compiled_rows = 0;
+			ProjectionExperiment::Enable(ctx, code);
+			auto actual = con.Query(sql);
+			ProjectionExperiment::Disable(ctx);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(native->Equals(*actual));
+			REQUIRE(code->compiled_rows == 150003);
+		}
+	}
+}
 TEST_CASE("Self evolution scalar regions", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -141,17 +171,32 @@ TEST_CASE("Self evolution scalar regions", "[.][selfevol]") {
 	              "WHEN 2 THEN 'Infinity'::DOUBLE WHEN 3 THEN NULL WHEN 4 THEN '-0'::DOUBLE ELSE i%11-5 END a, CASE "
 	              "i%5 WHEN 0 THEN 'NaN'::DOUBLE ELSE 0::DOUBLE END b FROM range(4099) t(i)"));
 	for (string sql :
-	     {"SELECT i,a=b,a<b,a>b,a<=b,a>=b FROM fp", "SELECT k,txt='abc',prefix(txt,'中国'),txt LIKE 'abc%' FROM narrow",
+	     {"SELECT 42 FROM fp",
+	      "SELECT 10.2::DECIMAL(8,2),1::INTEGER,NULL::DOUBLE,1::INTEGER,false FROM fp",
+	      "SELECT TRUE,FALSE,NULL::BOOLEAN,1",
+	      "SELECT k,contains(txt,'bc'),txt IS NULL FROM narrow",
+	      "SELECT txt IS NULL,contains(txt,'中国abc') FROM narrow",
+	      "SELECT k,t::DOUBLE+s::DOUBLE FROM narrow",
+	      "SELECT k,year(ts),month(ts),day(ts),dayofweek(ts) FROM narrow",
+	      "SELECT k,CASE WHEN flag THEN CASE WHEN t IN (1,2,NULL) THEN s ELSE t::SMALLINT END WHEN flag IS NULL THEN "
+	      "NULL ELSE s END FROM narrow",
+	      "SELECT k,(p*q)::DECIMAL(10,2),(p-q)::DECIMAL(9,0) FROM scalar_data",
+	      "SELECT k,((a-2048.5::DOUBLE)::DECIMAL(10,2))::DECIMAL(7,0) FROM scalar_data",
+	      "SELECT i,a=b,a<b,a>b,a<=b,a>=b FROM fp",
+	      "SELECT k,txt='abc',prefix(txt,'中国'),txt LIKE 'abc%' FROM narrow",
 	      "SELECT k,t::BIGINT,t::SMALLINT,s::TINYINT,f::DOUBLE FROM narrow",
 	      "SELECT k,NOT flag,flag AND t>5,flag OR s<6 FROM narrow",
-	      "SELECT k,t IN (1,3,NULL),s BETWEEN 2 AND 7,t NOT IN (2,4,NULL) FROM narrow", "SELECT k,ts::DATE FROM narrow",
-	      "SELECT k,dayofweek(ts::DATE) FROM narrow", "SELECT k,p::DECIMAL(11,4) FROM scalar_data",
+	      "SELECT k,t IN (1,3,NULL),s BETWEEN 2 AND 7,t NOT IN (2,4,NULL) FROM narrow",
+	      "SELECT k,ts::DATE FROM narrow",
+	      "SELECT k,dayofweek(ts::DATE) FROM narrow",
+	      "SELECT k,p::DECIMAL(11,4) FROM scalar_data",
 	      "SELECT k,((a-2048.5::DOUBLE)/4::DOUBLE)::DECIMAL(10,2) FROM scalar_data",
 	      "SELECT k,(x::DOUBLE/2::DOUBLE)::DECIMAL(18,0) FROM scalar_data",
 	      "SELECT k,x+k::BIGINT,x-k::BIGINT,x*k::BIGINT FROM scalar_data",
 	      "SELECT k,x::INTEGER,k::BIGINT FROM scalar_data WHERE k<>2",
 	      "SELECT k,CASE WHEN x IS NULL THEN 42 WHEN x>2147483647 THEN -1 ELSE x::INTEGER END FROM scalar_data",
-	      "SELECT k,(x::DOUBLE*(a-b)+b)/b FROM scalar_data", "SELECT k,p+q,p-q,p*q FROM scalar_data",
+	      "SELECT k,(x::DOUBLE*(a-b)+b)/b FROM scalar_data",
+	      "SELECT k,p+q,p-q,p*q FROM scalar_data",
 	      "SELECT k,dayofweek(d),date_trunc('quarter',d),date_trunc('month',d) FROM scalar_data",
 	      "SELECT k,CASE WHEN k>100 THEN a ELSE b END,a+b FROM scalar_data"}) {
 		INFO(sql);
@@ -254,6 +299,42 @@ TEST_CASE("Self evolution decimal region guards", "[.][selfevol]") {
 		ProjectionExperiment::Disable(ctx);
 		REQUIRE(result->HasError());
 		REQUIRE(result->GetError() == native->GetError());
+	}
+}
+TEST_CASE("Self evolution decimal rescaling", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE scaled(v DECIMAL(18,16))"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "INSERT INTO scaled VALUES "
+	    "(NULL),(0.4999999999999999),(-0.4999999999999999),(0.5),(-0.5),(9.4999999999999999),(-9.4999999999999999)"));
+	string sql = "SELECT v::DECIMAL(1,0) FROM scaled";
+	ProjectionObservation::Enable(ctx, 0);
+	auto baseline = con.Query(sql);
+	REQUIRE_FALSE(baseline->HasError());
+	auto window = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(window.entries.size() == 1);
+	REQUIRE(window.entries.front().pattern.graph);
+	auto probe = make_shared_ptr<ProjectionProbe>(CompileProjection(*window.entries.front().pattern.graph));
+	ProjectionExperiment::Enable(ctx, probe);
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(baseline->Equals(*actual));
+	REQUIRE(probe->compiled_rows == 7);
+	for (string v : {"9.5", "-9.5"}) {
+		REQUIRE_NO_FAIL(con.Query("UPDATE scaled SET v=" + v));
+		auto native = con.Query(sql);
+		REQUIRE(native->HasError());
+		ProjectionExperiment::Enable(ctx, probe);
+		auto result = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError() == native->GetError());
+		REQUIRE(probe->compiled_rows == 7);
 	}
 }
 TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
@@ -549,6 +630,54 @@ static void MeasureProjection(Connection &con, const shared_ptr<const Projection
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB projection outputs", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	for (string id : {"Q65", "Q66", "Q67", "Q707", "Q561", "Q562"}) {
+		INFO(id);
+		std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buffer;
+		buffer << file.rdbuf();
+		auto sql = buffer.str();
+		ProjectionObservation::Enable(ctx, 0);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto observed = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		shared_ptr<ProjectionProbe> probe;
+		for (auto &entry : observed.entries) {
+			if (!entry.pattern.graph) {
+				continue;
+			}
+			auto &graph = *entry.pattern.graph;
+			bool contains = false;
+			for (auto &node : graph.GetRegion().nodes) {
+				contains |= node.kind == SuboperatorType::TEXT_CONTAINS;
+			}
+			if ((id == "Q561" || id == "Q562") ? contains : graph.GetRegion().column_count == 0) {
+				probe = make_shared_ptr<ProjectionProbe>(CompileProjection(graph));
+				break;
+			}
+		}
+		REQUIRE(probe);
+		ProjectionExperiment::Enable(ctx, probe);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(probe->compiled_rows > 0);
+		REQUIRE(probe->compiled_rows == probe->rows.load());
+		std::printf("PROJECT_ROWS,%s,%llu\n", id.c_str(), (unsigned long long)probe->compiled_rows.load());
+	}
+}
 TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -2424,25 +2553,32 @@ TEST_CASE("Self evolution compressed values", "[.][selfevol]") {
 		REQUIRE_FALSE(code->TryProjectBatch(data, {0}, {}, {keys, text}));
 		REQUIRE(keys.size() == 5);
 	}
-	ProgramBuilder b;
-	auto source = b.LoadColumn(0, LogicalType::BIGINT);
-	auto base = b.LoadConstant(0, LogicalType::BIGINT);
-	auto small = b.Append({K::COMPRESS_INTEGER, {source, base}});
-	auto large = b.Append({K::DECOMPRESS_INTEGER, {small, base}});
-	b.Append({K::EMIT_VALUES, {small, large}});
-	auto code = CompileProjection(std::move(b).FinishProjection().value());
-	DataChunk data;
-	data.Initialize(ctx, {LogicalType::BIGINT});
-	data.data[0].Append(Value::BIGINT(-100));
-	data.data[0].Append(Value::BIGINT(155));
-	data.CheckCardinality(2);
-	Vector packed(LogicalType::UTINYINT), restored(LogicalType::BIGINT);
-	REQUIRE(code->TryProjectBatch(data, {0}, {Value::BIGINT(-100)}, {packed, restored}));
-	REQUIRE(restored.GetValue(1) == Value::BIGINT(155));
-	REQUIRE(packed.GetValue(1) == Value::UTINYINT(255));
-	for (int64_t offset : {-101, -99}) {
-		REQUIRE_FALSE(code->TryProjectBatch(data, {0}, {Value::BIGINT(offset)}, {packed, restored}));
-		REQUIRE(restored.GetValue(1) == Value::BIGINT(155));
+	for (bool wide : {true, false}) {
+		ProgramBuilder b;
+		auto source = b.LoadColumn(0, LogicalType::BIGINT);
+		auto base = b.LoadConstant(0, LogicalType::BIGINT);
+		auto small = b.Append({K::COMPRESS_INTEGER,
+		                       {source, base},
+		                       0,
+		                       ExpressionType::INVALID,
+		                       wide ? LogicalTypeId::USMALLINT : LogicalTypeId::INVALID});
+		auto large = b.Append({K::DECOMPRESS_INTEGER, {small, base}});
+		b.Append({K::EMIT_VALUES, {small, large}});
+		auto code = CompileProjection(std::move(b).FinishProjection().value());
+		DataChunk data;
+		data.Initialize(ctx, {LogicalType::BIGINT});
+		data.data[0].Append(Value::BIGINT(-100));
+		auto last = Value::BIGINT(wide ? 65435 : 155);
+		data.data[0].Append(last);
+		data.CheckCardinality(2);
+		Vector packed(wide ? LogicalType::USMALLINT : LogicalType::UTINYINT), restored(LogicalType::BIGINT);
+		REQUIRE(code->TryProjectBatch(data, {0}, {Value::BIGINT(-100)}, {packed, restored}));
+		REQUIRE(restored.GetValue(1) == last);
+		REQUIRE(packed.GetValue(1) == (wide ? Value::USMALLINT(65535) : Value::UTINYINT(255)));
+		for (int64_t offset : {-101, -99}) {
+			REQUIRE_FALSE(code->TryProjectBatch(data, {0}, {Value::BIGINT(offset)}, {packed, restored}));
+			REQUIRE(restored.GetValue(1) == last);
+		}
 	}
 }
 

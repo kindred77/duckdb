@@ -407,9 +407,9 @@ public:
 	mutable optional_ptr<std::atomic<idx_t>> heads;
 	bool single_key = false;
 	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t minimum,
-	                               Vector &pointers, SelectionVector &out,
-	                               optional_ptr<SelectionVector> mapping) const override {
-		auto count = code->TryDirect(keys, directory, minimum, pointers, out, mapping);
+	                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> mapping,
+	                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
+		auto count = code->TryDirect(keys, directory, minimum, pointers, out, mapping, flags, domain);
 		if (count && scanned) {
 			*scanned += keys.size();
 		} else if (!count) {
@@ -1353,9 +1353,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			return lease->Id();
 		}
 		std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> entries, int32_t low,
-		                               Vector &pointers, SelectionVector &out,
-		                               optional_ptr<SelectionVector> dict) const override {
-			auto result = lease->TryDirect(keys, entries, low, pointers, out, dict);
+		                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> dict,
+		                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
+			auto result = lease->TryDirect(keys, entries, low, pointers, out, dict, flags, domain);
 			if (result) {
 				rows += keys.size();
 			}
@@ -1746,6 +1746,13 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 	REQUIRE(out.get_index(1) == 3);
 	REQUIRE(dict.get_index(0) == 1);
 	REQUIRE(dict.get_index(1) == 0);
+	bool flags[6] = {};
+	uint64_t bits[] = {5};
+	REQUIRE(filter.TryDirect(keys, {bits, 1}, -2, pointers, out, nullptr, array_ptr<bool>(flags, 6), 3) == 2);
+	for (idx_t j = 0; j < 6; j++) {
+		REQUIRE(flags[j] == (j == 1 || j == 3));
+	}
+	REQUIRE_FALSE(filter.TryDirect(keys, {bits, 1}, -2, pointers, out, nullptr, array_ptr<bool>(flags, 6), 64));
 	directory[3] = 1;
 	REQUIRE_FALSE(probe());
 	directory[3] = 0;
@@ -1760,6 +1767,10 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 		}
 		for (auto threads : {"1", "4"}) {
 			REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
+			for (auto join : {" SEMI JOIN ", " ANTI JOIN "}) {
+				auto sql = "SELECT a.id,a.k FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
+				CheckCompiledPredicate(con, sql, true, "", "", false, true);
+			}
 			for (auto join : {" JOIN ", " LEFT JOIN ", " RIGHT JOIN ", " FULL OUTER JOIN "}) {
 				auto sql = "SELECT a.id,a.k,b.v FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
 				CheckCompiledPredicate(con, sql, true, "", "", false, true);

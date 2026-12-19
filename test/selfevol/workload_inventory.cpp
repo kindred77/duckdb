@@ -16,6 +16,8 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -88,6 +90,29 @@ static bool ReadsTable(const PhysicalOperator &op) {
 }
 
 // Plan-only audit. Never install a version or execute the business query.
+static bool CanIndex(const BoundWindowExpression &expr) {
+	if (!expr.ArgOrders().empty() || expr.OrderBy().empty()) {
+		return false;
+	}
+	auto &args = expr.GetChildren();
+	auto positive = [&](idx_t pos) {
+		if (pos >= args.size() || args[pos]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return false;
+		}
+		auto &value = args[pos]->Cast<BoundConstantExpression>().GetValue();
+		return !value.IsNull() && value.type() == LogicalType::BIGINT && value.GetValue<int64_t>() > 0;
+	};
+	switch (expr.GetExpressionType()) {
+	case ExpressionType::WINDOW_ROW_NUMBER:
+		return true;
+	case ExpressionType::WINDOW_NTILE:
+		return positive(0);
+	case ExpressionType::WINDOW_LAG:
+		return !expr.IgnoreNulls() && (args.size() == 1 || positive(1)) && (args.size() < 3 || args[2]->IsFoldable());
+	default:
+		return false;
+	}
+}
 void Coverage(ClientContext &context, const PhysicalOperator &op, const string &prefix) {
 	using namespace selfevol;
 	vector<BigIntReduction> reductions;
@@ -96,11 +121,31 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	vector<FilterBinding> scan;
 	if (op.type == PhysicalOperatorType::HASH_JOIN && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &join = op.Cast<PhysicalHashJoin>();
-		if (join.join_type == JoinType::INNER && !join.residual_info) {
+		if (!join.residual_info && !join.predicate && join.conditions.size() == 1 &&
+		    (join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT ||
+		     join.join_type == JoinType::RIGHT || join.join_type == JoinType::OUTER ||
+		     join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI) &&
+		    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+		    join.conditions[0].GetLHS().GetReturnType() == LogicalType::INTEGER &&
+		    join.conditions[0].GetRHS().GetReturnType() == LogicalType::INTEGER) {
+			filter = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+		} else if (join.join_type == JoinType::INNER && !join.residual_info) {
 			auto expr = FilterExperiment::ChainPredicate(join.conditions);
 			if (expr) {
 				filter = FilterBinding::LowerRow(*expr);
 			}
+		}
+	} else if (op.type == PhysicalOperatorType::ORDER_BY && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+		auto &order = op.Cast<PhysicalOrder>();
+		if (!order.is_index_sort && !order.orders.empty() && ReadsTable(op)) {
+			reductions.push_back(BigIntReduction::TOP_KEYS);
+		}
+	} else if (op.type == PhysicalOperatorType::WINDOW && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+		auto &windows = op.Cast<PhysicalWindow>().select_list;
+		if (!windows.empty() && std::all_of(windows.begin(), windows.end(), [](const unique_ptr<Expression> &expr) {
+			    return CanIndex(expr->Cast<BoundWindowExpression>());
+		    })) {
+			reductions.push_back(BigIntReduction::TOP_KEYS);
 		}
 	} else if (op.type == PhysicalOperatorType::TOP_N && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &top = op.Cast<PhysicalTopN>();
@@ -143,6 +188,25 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
 	} else if (op.type == PhysicalOperatorType::HASH_GROUP_BY && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &aggs = op.Cast<PhysicalHashAggregate>().grouped_aggregate_data.aggregates;
+		auto &agg = op.Cast<PhysicalHashAggregate>();
+		auto &groups = agg.grouped_aggregate_data.groups;
+		if (!groups.empty() && groups.size() <= 3 && agg.grouping_sets.size() == 1 &&
+		    agg.grouping_sets.front().size() == groups.size() && aggs.size() <= 1) {
+			bool supported = true;
+			if (!aggs.empty()) {
+				auto &count = aggs.front()->Cast<BoundAggregateExpression>();
+				supported = !count.GetFilter() && !count.IsDistinct() && !count.GetOrderBys() && !count.BindInfo() &&
+				            count.GetChildren().empty() && count.Function().GetName() == "count_star" &&
+				            count.Function().GetStateClusterUpdateCallback();
+			}
+			for (auto &key : groups) {
+				supported &=
+				    key->GetExpressionClass() == ExpressionClass::BOUND_REF && !key->GetReturnType().IsNested();
+			}
+			if (supported) {
+				reductions.push_back(BigIntReduction::COUNT);
+			}
+		}
 		if (aggs.size() == 2) {
 			auto &count = aggs[0]->Cast<BoundAggregateExpression>();
 			auto &sum = aggs[1]->Cast<BoundAggregateExpression>();
@@ -189,8 +253,18 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		REQUIRE(code->Graph().Matches(graph));
 	}
 	REQUIRE(pages->reserved.load() == 0);
-	if (reductions.size() == 1 && reductions.front() == BigIntReduction::TOP_KEYS) {
+	if (op.type == PhysicalOperatorType::TOP_N && reductions.size() == 1 &&
+	    reductions.front() == BigIntReduction::TOP_KEYS) {
 		std::printf("RANK|%scompiled\n", prefix.c_str());
+	}
+	if (op.type == PhysicalOperatorType::HASH_GROUP_BY && reductions.size() == 1) {
+		std::printf("KEYED|%scompiled\n", prefix.c_str());
+	}
+	if (filter && filter->Graph().IsDirectProbe() && op.type == PhysicalOperatorType::HASH_JOIN) {
+		std::printf("HEADS|%scompiled\n", prefix.c_str());
+	}
+	if (projection && projection->slots.empty()) {
+		std::printf("LITERALS|%scompiled\n", prefix.c_str());
 	}
 	if (op.type == PhysicalOperatorType::HASH_GROUP_BY && reductions.size() == 2) {
 		auto &agg = op.Cast<PhysicalHashAggregate>();
@@ -338,7 +412,7 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	if (plan_ids) {
 		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
 		if (std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
-			std::printf("AUDIT|HASH_JOIN\nAUDIT|TOP_N\nAUDIT|HASH_GROUP_BY\n");
+			std::printf("AUDIT|HASH_JOIN\nAUDIT|TOP_N\nAUDIT|HASH_GROUP_BY\nAUDIT|ORDER_BY\nAUDIT|WINDOW\n");
 		}
 		if (std::getenv("YIHUDB_AUDIT_SCAN")) {
 			std::printf("AUDIT|TABLE_SCAN\n");

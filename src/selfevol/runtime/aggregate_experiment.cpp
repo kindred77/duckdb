@@ -34,6 +34,7 @@ public:
 	bool shared = false, text = false;
 	AggregateExperiment::Observer observe;
 	AggregateExperiment::RankObserver observe_rank;
+	shared_ptr<BigIntAggregateKernel> runs;
 	AggregateExperiment::Observer observe_groups;
 	std::optional<BigIntReduction> group_operation;
 };
@@ -91,6 +92,27 @@ void AggregateExperiment::ObserveGroups(ClientContext &context, Observer observe
 	    context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
 		throw InvalidInputException("Missing or duplicate grouped observation");
 	}
+}
+void AggregateExperiment::EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
+	if (!code || code->operation != BigIntReduction::TOP_KEYS) {
+		throw InvalidInputException("Expected encoded rank kernel");
+	}
+	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->runs = std::move(code);
+	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
+		throw InvalidInputException("Duplicate aggregate experiment");
+	}
+}
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRuns(ClientContext &context) {
+	shared_ptr<BigIntAggregateKernel> code;
+	if (!Settings::Get<DebugEnableCboSetting>(context)) {
+		context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+			if (s.GetStateTag() == &AGGREGATE_TAG) {
+				code = s.Cast<AggregateExperimentState>().runs;
+			}
+		});
+	}
+	return code;
 }
 void AggregateExperiment::ObserveRank(ClientContext &context, RankObserver observe) {
 	auto state = make_shared_ptr<AggregateExperimentState>();
@@ -616,12 +638,7 @@ std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
                                                         const vector<AggregateObject> &aggregates,
                                                         const vector<LogicalType> &payload_types) {
-	if (aggregates.size() == 1 && payload_types.empty()) {
-		const auto &agg = aggregates[0];
-		if (agg.filter || agg.child_count || agg.IsDistinct() || agg.GetFunctionData() ||
-		    !agg.function.GetStateClusterUpdateCallback()) {
-			return nullptr;
-		}
+	if (aggregates.size() <= 1 && payload_types.empty()) {
 		shared_ptr<BigIntAggregateKernel> kernel;
 		context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 			if (s.GetStateTag() == &AGGREGATE_TAG) {
@@ -633,10 +650,21 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 				}
 			}
 		});
-		if (!kernel || !SameCallbacks(agg.function, *GetBuiltinAggregateFunction(context, "count_star", {}))) {
+		if (!kernel) {
 			return nullptr;
 		}
 		auto result = make_shared_ptr<ClusteredReduction>();
+		if (aggregates.empty()) {
+			result->distinct_keys = true;
+			result->code = std::move(kernel);
+			return result;
+		}
+		const auto &agg = aggregates[0];
+		if (agg.filter || agg.child_count || agg.IsDistinct() || agg.GetFunctionData() ||
+		    !agg.function.GetStateClusterUpdateCallback() ||
+		    !SameCallbacks(agg.function, *GetBuiltinAggregateFunction(context, "count_star", {}))) {
+			return nullptr;
+		}
 		result->star_only = true;
 		result->code = std::move(kernel);
 		result->partial.Initialize(context, {LogicalType::BIGINT});
@@ -707,10 +735,12 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 }
 
 // A dictionary index identifies one value within a batch. Flat keys require a collision check.
-bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload) {
+bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload,
+                                     optional_ptr<Vector> hashes) {
 	auto n = keys.size();
-	if (!n || n > STANDARD_VECTOR_SIZE || payload.size() != n || payload.ColumnCount() != (star_only ? 0 : 1) ||
-	    !keys.ColumnCount() || keys.ColumnCount() > 2) {
+	if (!n || n > STANDARD_VECTOR_SIZE || (!distinct_keys && payload.size() != n) ||
+	    payload.ColumnCount() != (star_only || distinct_keys ? 0 : 1) || !keys.ColumnCount() ||
+	    keys.ColumnCount() > (hashes ? 3 : 2)) {
 		return false;
 	}
 	// A single dense dictionary already has stable slots in the native table.
@@ -719,31 +749,41 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 		return false;
 	}
 	uint64_t tokens[STANDARD_VECTOR_SIZE];
-	bool encoded = true;
-	for (auto &column : keys.data) {
-		if (column.GetType() != LogicalType::VARCHAR) {
-			return false;
-		}
-		encoded &= column.GetVectorType() == VectorType::DICTIONARY_VECTOR;
-	}
-	if (encoded) {
-		auto &first = DictionaryVector::SelVector(keys.data[0]);
-		for (idx_t j = 0; j < n; j++) {
-			tokens[j] = first.get_index(j);
-		}
-		if (keys.ColumnCount() == 2) {
-			auto &second = DictionaryVector::SelVector(keys.data[1]);
-			for (idx_t j = 0; j < n; j++) {
-				tokens[j] |= uint64_t(second.get_index(j)) << 32;
+	bool encoded = !hashes;
+	if (hashes) {
+		auto values = hashes->Values<hash_t>();
+		for (auto value : values) {
+			if (!value.IsValid()) {
+				return false;
 			}
+			tokens[value.GetIndex()] = value.GetValue();
 		}
 	} else {
-		for (idx_t col = 0; col < keys.ColumnCount(); col++) {
-			auto values = keys.data[col].Values<string_t>();
-			for (auto item : values) {
-				auto j = item.GetIndex();
-				auto hash = item.IsValid() ? Hash(item.GetValue()) : 0;
-				tokens[j] = col ? CombineHash(Hash(tokens[j]), hash) : hash;
+		for (auto &column : keys.data) {
+			if (column.GetType() != LogicalType::VARCHAR) {
+				return false;
+			}
+			encoded &= column.GetVectorType() == VectorType::DICTIONARY_VECTOR;
+		}
+		if (encoded) {
+			auto &first = DictionaryVector::SelVector(keys.data[0]);
+			for (idx_t j = 0; j < n; j++) {
+				tokens[j] = first.get_index(j);
+			}
+			if (keys.ColumnCount() == 2) {
+				auto &second = DictionaryVector::SelVector(keys.data[1]);
+				for (idx_t j = 0; j < n; j++) {
+					tokens[j] |= uint64_t(second.get_index(j)) << 32;
+				}
+			}
+		} else {
+			for (idx_t col = 0; col < keys.ColumnCount(); col++) {
+				auto values = keys.data[col].Values<string_t>();
+				for (auto item : values) {
+					auto j = item.GetIndex();
+					auto hash = item.IsValid() ? Hash(item.GetValue()) : 0;
+					tokens[j] = col ? CombineHash(Hash(tokens[j]), hash) : hash;
+				}
 			}
 		}
 	}
@@ -757,7 +797,18 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 			throw InternalException("Invalid group representative");
 		}
 	}
-	if (!encoded) {
+	if (hashes && count < n) {
+		SelectionVector same(STANDARD_VECTOR_SIZE), equal(STANDARD_VECTOR_SIZE);
+		for (idx_t j = 0; j < n; j++) {
+			same.set_index(j, reps[ids[j]]);
+		}
+		for (auto &column : keys.data) {
+			Vector peers(column, same, n);
+			if (VectorOperations::NotDistinctFrom(column, peers, nullptr, n, &equal, nullptr) != n) {
+				return false;
+			}
+		}
+	} else if (!hashes && !encoded) {
 		for (auto &column : keys.data) {
 			auto values = column.Values<string_t>();
 			for (auto item : values) {
@@ -776,6 +827,9 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	SelectionVector selection(reps, n);
 	// Copy the selected values so the chunk cannot retain a stack-backed selection.
 	keys.Copy(compact, selection, count);
+	if (distinct_keys) {
+		return true;
+	}
 	scratch.slots.resize(count);
 	if (star_only) {
 		Vector rows(LogicalType::BIGINT, 0);

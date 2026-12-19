@@ -28,8 +28,7 @@ bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int8_t> &m
 		return false;
 	}
 	auto &str = StringValue::Get(scan_keys[key]);
-	string_t needle(str);
-	matches.resize(input.size());
+
 	bool contains = false;
 	auto &nodes = Graph().GetRegion().nodes;
 	for (auto &node : nodes) {
@@ -38,6 +37,14 @@ bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int8_t> &m
 			break;
 		}
 	}
+	return MatchText(input, str, contains, matches);
+}
+bool FilterBinding::MatchText(const Vector &input, const string &str, bool contains, vector<int8_t> &matches) {
+	if (input.GetType() != LogicalType::VARCHAR || !input.GetBufferRef() || input.size() > STANDARD_VECTOR_SIZE) {
+		return false;
+	}
+	string_t needle(str);
+	matches.resize(input.size());
 	auto search = [&](const Vector &source, vector<int8_t> &out) {
 		for (auto entry : source.Values<string_t>()) {
 			auto &result = out[entry.GetIndex()];

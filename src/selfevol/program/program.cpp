@@ -32,6 +32,7 @@ bool SourceType(LogicalTypeId id, SuboperatorType sink) {
 	switch (id) {
 	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::USMALLINT:
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::UINTEGER:
 	case LogicalTypeId::UBIGINT:
@@ -66,9 +67,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		const bool has_operation = node.kind == SuboperatorType::COMPARE || node.kind == SuboperatorType::CONJUNCTION;
 		const idx_t max_inputs = Program::MAX_TERMS + (node.kind == SuboperatorType::SET_CONTAINS ? 1 : 0);
 		if (node.inputs.size() > max_inputs ||
-		    (!load &&
-		     (node.slot || (node.kind != SuboperatorType::SIGNED_CAST && node.kind != SuboperatorType::COMPRESS_TEXT &&
-		                    node.source_type != LogicalTypeId::INVALID))) ||
+		    (!load && (node.slot ||
+		               (node.kind != SuboperatorType::SIGNED_CAST && node.kind != SuboperatorType::COMPRESS_INTEGER &&
+		                node.kind != SuboperatorType::COMPRESS_TEXT && node.source_type != LogicalTypeId::INVALID))) ||
 		    (!has_operation && node.operation != ExpressionType::INVALID)) {
 			return false;
 		}
@@ -161,13 +162,19 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		case SuboperatorType::COMPRESS_INTEGER:
 		case SuboperatorType::DECOMPRESS_INTEGER: {
 			bool compress = node.kind == SuboperatorType::COMPRESS_INTEGER;
-			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 2 ||
-			    type(0) != (compress ? LogicalTypeId::BIGINT : LogicalTypeId::UTINYINT) ||
-			    type(1) != LogicalTypeId::BIGINT ||
+			if (node.inputs.size() != 2) {
+				return false;
+			}
+			auto packed =
+			    compress ? (node.source_type == LogicalTypeId::INVALID ? LogicalTypeId::UTINYINT : node.source_type)
+			             : type(0);
+			if (sink != SuboperatorType::EMIT_VALUES ||
+			    (packed != LogicalTypeId::USMALLINT && packed != LogicalTypeId::UTINYINT) ||
+			    (compress && type(0) != LogicalTypeId::BIGINT) || type(1) != LogicalTypeId::BIGINT ||
 			    nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
 				return false;
 			}
-			result_type = compress ? LogicalTypeId::UTINYINT : LogicalTypeId::BIGINT;
+			result_type = compress ? packed : LogicalTypeId::BIGINT;
 			break;
 		}
 		case SuboperatorType::COMPRESS_TEXT:
@@ -205,10 +212,6 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			decimal = values[node.inputs[1].index].type;
 			break;
 		case SuboperatorType::TEXT_CONTAINS:
-			if (sink != SuboperatorType::EMIT_SELECTION) {
-				return false;
-			}
-			[[fallthrough]];
 		case SuboperatorType::TEXT_EQUAL:
 		case SuboperatorType::TEXT_PREFIX:
 			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::VARCHAR || type(1) != LogicalTypeId::VARCHAR ||
@@ -251,7 +254,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		case SuboperatorType::SCALE_DECIMAL:
 			if (node.inputs.size() != 1 || (type(0) != LogicalTypeId::DOUBLE &&
 			                                (type(0) != LogicalTypeId::DECIMAL ||
-			                                 DecimalType::GetScale(values[node.inputs[0].index].type) >= node.scale))) {
+			                                 DecimalType::GetScale(values[node.inputs[0].index].type) == node.scale))) {
 				return false;
 			}
 			result_type = LogicalTypeId::DECIMAL;
@@ -366,7 +369,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			return false;
 		}
 	}
-	return region.column_count > 0 && region.column_count + region.constant_count <= Program::MAX_INPUTS;
+	const bool literals =
+	    sink == SuboperatorType::EMIT_VALUES && region.constant_count && region.constant_count + 1 == nodes.size();
+	return (region.column_count > 0 || literals) && region.column_count + region.constant_count <= Program::MAX_INPUTS;
 }
 } // namespace
 
@@ -441,7 +446,32 @@ bool Program::IsScalarRegion() const {
 				return false;
 			}
 		}
-		if (node.kind != SuboperatorType::TEXT_EQUAL && node.kind != SuboperatorType::TEXT_PREFIX) {
+		if (node.kind == SuboperatorType::TEXT_CONTAINS) {
+			// A single search mask occupies the literal slot, shared only with NULL checks on its source.
+			if (region.column_count != 1 || region.constant_count != 1) {
+				return false;
+			}
+			for (auto &op : region.nodes) {
+				switch (op.kind) {
+				case SuboperatorType::LOAD_COLUMN:
+				case SuboperatorType::LOAD_CONSTANT:
+				case SuboperatorType::TEXT_CONTAINS:
+				case SuboperatorType::IS_NULL:
+				case SuboperatorType::IS_NOT_NULL:
+				case SuboperatorType::BOOLEAN_NOT:
+				case SuboperatorType::EMIT_VALUES:
+					break;
+				default:
+					return false;
+				}
+				if ((op.kind == SuboperatorType::IS_NULL || op.kind == SuboperatorType::IS_NOT_NULL) &&
+				    region.nodes[op.inputs.front().index].kind == SuboperatorType::LOAD_CONSTANT) {
+					return false;
+				}
+			}
+		}
+		if (node.kind != SuboperatorType::TEXT_CONTAINS && node.kind != SuboperatorType::TEXT_EQUAL &&
+		    node.kind != SuboperatorType::TEXT_PREFIX) {
 			for (auto arg : node.inputs) {
 				if (values[arg.index].type.id() == LogicalTypeId::VARCHAR &&
 				    node.kind != SuboperatorType::COMPRESS_TEXT && node.kind != SuboperatorType::TEXT_BYTES &&

@@ -23,7 +23,7 @@ struct RegionKernel {
 	                                uint32_t, data_ptr_t *, sel_t *, const int64_t *, uint64_t);
 	HeadsEntry number = nullptr, text_heads = nullptr;
 	using DirectEntry = uint32_t (*)(const int32_t *, const uint64_t *, int64_t, uint64_t, uint32_t, void *, sel_t *);
-	DirectEntry direct_probe = nullptr, direct_dict = nullptr;
+	DirectEntry direct_probe = nullptr, direct_dict = nullptr, bitmap_probe = nullptr;
 	using StringEntry = void (*)(const bool *, const sel_t *, const validity_t *, const sel_t *, uint32_t, uint32_t,
 	                             void *);
 	StringEntry strings = nullptr;
@@ -52,8 +52,14 @@ struct RegionKernel {
 			dest.width = src.width;
 			if (src.kind == SuboperatorType::SCALE_DECIMAL) {
 				auto &source = graph.Values()[src.inputs[0].index].type;
-				dest.args[2] = source == LogicalType::DOUBLE;
-				dest.args[1] = dest.args[2] ? src.scale : src.scale - DecimalType::GetScale(source);
+				if (source == LogicalType::DOUBLE) {
+					dest.args[2] = 1;
+					dest.args[1] = src.scale;
+				} else {
+					auto scale = DecimalType::GetScale(source);
+					dest.args[2] = scale > src.scale ? 2 : 0;
+					dest.args[1] = scale > src.scale ? scale - src.scale : src.scale - scale;
+				}
 			}
 			dest.bytes = graph.Values()[i].type == LogicalType::VARCHAR
 			                 ? 0
@@ -93,6 +99,7 @@ struct RegionKernel {
 			strings = reinterpret_cast<StringEntry>(owner.Lookup("case_string"));
 		}
 		if (RegionEmitter::CanChain(request)) {
+			bitmap_probe = reinterpret_cast<DirectEntry>(owner.Lookup("join_bitmap"));
 			direct_dict = reinterpret_cast<DirectEntry>(owner.Lookup("join_direct_dict"));
 			direct_probe = reinterpret_cast<DirectEntry>(owner.Lookup("join_direct"));
 			number = reinterpret_cast<HeadsEntry>(owner.Lookup("join_number"));
@@ -169,6 +176,9 @@ struct RegionKernel {
 		switch (type.InternalType()) {
 		case PhysicalType::VARCHAR:
 			function(string_t());
+			break;
+		case PhysicalType::UINT16:
+			function(uint16_t(0));
 			break;
 		case PhysicalType::UINT8:
 			function(uint8_t(0));

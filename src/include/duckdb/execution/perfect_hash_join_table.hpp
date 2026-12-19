@@ -67,7 +67,10 @@ public:
 		direct_probe = true;
 	}
 	bool HasDirectProbe() const {
-		return direct_probe && !IsBitmap();
+		return direct_probe && !track_matches;
+	}
+	idx_t DirectDomain() const {
+		return direct_domain;
 	}
 	int32_t DirectMinimum() const {
 		return direct_minimum;
@@ -99,6 +102,7 @@ protected:
 
 	bool direct_probe = false;
 	int32_t direct_minimum = 0;
+	idx_t direct_domain = 0;
 	static constexpr idx_t MAX_BYTES = 8ULL * 1024 * 1024;
 	HugeAllocation entries;
 	mutable HugeAllocation match_entries;

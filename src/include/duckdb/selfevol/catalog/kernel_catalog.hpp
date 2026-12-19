@@ -137,7 +137,8 @@ public:
 		return "LLVM";
 	}
 	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
-	                               optional_ptr<SelectionVector>) const override;
+	                               optional_ptr<SelectionVector>, std::optional<array_ptr<bool>> flags = std::nullopt,
+	                               idx_t domain = 0) const override;
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
 };

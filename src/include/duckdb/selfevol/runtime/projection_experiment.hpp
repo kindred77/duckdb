@@ -96,6 +96,8 @@ public:
 	DUCKDB_API static unique_ptr<Expression> ReferenceExpression(ClientContext &context, const Program &graph);
 	DUCKDB_API static unique_ptr<ProjectionBinding> Describe(ClientContext &context,
 	                                                         const vector<unique_ptr<Expression>> &expressions);
+	static unique_ptr<ProjectionBinding> BindCounts(ClientContext &context,
+	                                                const vector<unique_ptr<Expression>> &aggregates);
 	static unique_ptr<ProjectionBinding> BindResidual(ClientContext &context, const Expression &predicate,
 	                                                  vector<idx_t> &widen);
 	static unique_ptr<ProjectionBinding> Bind(ClientContext &context,
