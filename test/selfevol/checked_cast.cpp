@@ -1248,9 +1248,9 @@ static void CheckScanAdmission(ScanFamily family) {
 		} else if (!integer) {
 			REQUIRE(failures.load() == 0);
 		}
-		if (equality && std::getenv("YIHUDB_AUDIT_SCAN") && id != "control" && !rows.load()) {
-			REQUIRE(failures.load() == 0);
-			std::printf("SCAN_NO_WORK,%s\n", id.c_str());
+		if ((text || integer) && std::getenv("YIHUDB_AUDIT_SCAN") && id != "control" &&
+		    (!rows.load() || failures.load())) {
+			std::printf("%s,%s\n", failures.load() ? "SCAN_DECLINED" : "SCAN_NO_WORK", id.c_str());
 			continue;
 		}
 		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));

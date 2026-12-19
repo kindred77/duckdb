@@ -213,7 +213,7 @@ Q217,table,node,TABLE_SCAN,1,1,admitted,
 Q218,table,node,PROJECTION,1,1,rejected,cost
 Q219,table,node,TABLE_SCAN,1,1,rejected,cost
 Q220,table,node,TABLE_SCAN,1,1,rejected,cost
-Q221,table,node,TABLE_SCAN,1,1,rejected,cost
+Q221,table,node,TABLE_SCAN,1,1,admitted,
 Q222,table,node,FILTER,1,1,rejected,cost
 Q223,table,node,TABLE_SCAN,1,1,rejected,cost
 Q224,column_data,metadata,,0,0,no_entry,no_entry
@@ -247,7 +247,7 @@ Q251,table,node,TOP_KEYS,1,1,admitted,
 Q252,table,node,TABLE_SCAN,1,1,admitted,
 Q253,table,node,TABLE_SCAN,1,1,admitted,
 Q254,empty,empty,,0,0,no_entry,no_entry
-Q255,table,node,TABLE_SCAN,1,1,rejected,cost
+Q255,table,node,TABLE_SCAN,1,1,admitted,
 Q256,table,node,TABLE_SCAN,1,1,rejected,cost
 Q257,column_data,metadata,,0,0,no_entry,no_entry
 Q258,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input

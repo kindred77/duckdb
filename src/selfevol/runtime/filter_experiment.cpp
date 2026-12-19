@@ -190,18 +190,19 @@ void FilterExperiment::Disable(ClientContext &context) {
 namespace {
 class ObservedScan final : public ExpressionFilterExecutor {
 public:
-	ObservedScan(unique_ptr<ExpressionFilterExecutor> native_p, shared_ptr<FilterWork> work_p, bool dictionary_p)
-	    : native(std::move(native_p)), work(std::move(work_p)), dictionary(dictionary_p) {
+	ObservedScan(ExpressionFilterState &state_p, shared_ptr<FilterWork> work_p, bool dictionary_p)
+	    : state(state_p), native(std::move(state_p.fast_executor)), work(std::move(work_p)), dictionary(dictionary_p) {
 	}
 	bool CanCache() const override {
-		return native->CanCache();
+		return dictionary || native->CanCache();
 	}
 	unique_ptr<TableFilterCache> CreateCache(Vector &values, idx_t n) override {
-		return dictionary ? ObserveScanCache(*native, values, n, work) : native->CreateCache(values, n);
+		return dictionary ? ObserveScanCache(*this, values, n, work) : native->CreateCache(values, n);
 	}
 	idx_t FilterSelection(SelectionVector &sel, Vector &input, idx_t n, idx_t &approved) override {
 		if (dictionary) {
-			return native->FilterSelection(sel, input, n, approved);
+			return native ? native->FilterSelection(sel, input, n, approved)
+			              : state.ExecuteGeneric(sel, input, n, approved);
 		}
 		auto rows = approved;
 		bool eligible = rows == n && n == input.size() && n >= 256 && n <= STANDARD_VECTOR_SIZE && n % 16 == 0 &&
@@ -217,6 +218,7 @@ public:
 	}
 
 private:
+	ExpressionFilterState &state;
 	unique_ptr<ExpressionFilterExecutor> native;
 	shared_ptr<FilterWork> work;
 	const bool dictionary;
@@ -229,12 +231,11 @@ static unique_ptr<FilterKernel> BindKernel(ClientContext &context, const Express
 		if (s.GetStateTag() == &EXPERIMENT_TAG) {
 			auto &binder = s.Cast<FilterExperimentState>().binder;
 			auto &sample = s.Cast<FilterExperimentState>().sample;
-			if (state && sample && state->fast_executor) {
-				auto dictionary = s.Cast<FilterExperimentState>().dictionary;
+			auto dictionary = s.Cast<FilterExperimentState>().dictionary;
+			if (state && sample && (dictionary ? state->can_cache_result : bool(state->fast_executor))) {
 				auto work = sample(expression);
-				if (work && (!dictionary || state->can_cache_result)) {
-					state->fast_executor =
-					    make_uniq<ObservedScan>(std::move(state->fast_executor), std::move(work), dictionary);
+				if (work) {
+					state->fast_executor = make_uniq<ObservedScan>(*state, std::move(work), dictionary);
 					if (dictionary) {
 						state->can_cache_result = false;
 					}

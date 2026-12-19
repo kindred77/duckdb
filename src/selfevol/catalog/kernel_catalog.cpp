@@ -845,7 +845,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				    }
 				    auto &graph = binding->Graph();
 				    if (family == Family::TEXT_SCAN) {
-					    if (!graph.IsVarcharEquality()) {
+					    if (!graph.IsVarcharEquality() && !graph.IsContains()) {
 						    return nullptr;
 					    }
 				    } else if (!graph.IsBigIntThreshold() ||

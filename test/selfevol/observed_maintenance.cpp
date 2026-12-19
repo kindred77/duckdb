@@ -5,6 +5,7 @@
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
+#include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "test_helpers.hpp"
 #include <cstdio>
 #ifdef SELFEVOL_JITLINK_BUDGET
@@ -36,6 +37,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
 	auto &ctx = *origin.context;
 	auto rank = family == Cycle::Family::RANK;
+	const bool contains = family == Cycle::Family::TEXT_SCAN && training == "Q217";
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
@@ -87,7 +89,11 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->work.executions == rounds);
-	if (family == Cycle::Family::TEXT_SCAN) {
+	if (contains) {
+		REQUIRE(report.selected->graph.IsContains());
+		REQUIRE(report.selected->work.eligible_rows > 0);
+		REQUIRE(report.selected->work.eligible_rows <= rounds * 100000000);
+	} else if (family == Cycle::Family::TEXT_SCAN) {
 		REQUIRE(report.selected->graph.IsVarcharEquality());
 		// Q493 prunes 325 row groups whose minimum status is PENDING.
 		REQUIRE(report.selected->work.eligible_rows == rounds * 60088320);
@@ -150,7 +156,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 			auto hits = cycle->Hits() - before;
 			std::printf("BUSINESS_HITS,%s,%llu\n", id.c_str(), (unsigned long long)hits);
 			std::fflush(stdout);
-			if (family == Cycle::Family::FILTER && id == "Q269") {
+			if ((family == Cycle::Family::FILTER && id == "Q269") || (contains && rows)) {
 				REQUIRE(hits > 0);
 				REQUIRE(hits <= rows);
 			} else {
@@ -211,6 +217,31 @@ TEST_CASE("Self evolution YihuDB automatic month", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB automatic scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::SCAN, "Q451", {{"Q227", 100000000}, {"Q260", 100000000}});
 }
+TEST_CASE("Self evolution observed generic dictionary", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto path = TestCreatePath("observed_strings.parquet");
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT concat('color-',i%7) k FROM range(200000) r(i)) TO '" + path + "' (FORMAT PARQUET)"));
+	auto sql = "SELECT count(*) FROM read_parquet('" + path + "') WHERE contains(k, 'or-4')";
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto work = make_shared_ptr<FilterWork>();
+	FilterExperiment::ObserveScans(
+	    *con.context, [work](const Expression &) { return work; }, true);
+	auto result = con.Query(sql);
+	FilterExperiment::Disable(*con.context);
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(expected->Equals(*result));
+	if (SparseSelection::Available()) {
+		REQUIRE(work->eligible_rows == 200000);
+		REQUIRE(work->hits == 28571);
+		REQUIRE(work->eligible_ns > 0);
+	}
+}
+
 TEST_CASE("Self evolution text scan observation isolation", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -235,6 +266,9 @@ TEST_CASE("Self evolution text scan observation isolation", "[.][selfevol]") {
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 }
 
+TEST_CASE("Self evolution YihuDB automatic contains", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q217", {{"Q247", 100000000}, {"Q251", 100000000}});
+}
 TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
 }
