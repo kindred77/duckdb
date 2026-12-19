@@ -169,6 +169,40 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 	return result;
 }
 
+std::optional<idx_t> CompiledFilter::TryScan(const Vector &column, const SelectionVector &sel, idx_t count,
+                                             SelectionVector &output) const {
+	auto &contract = module->contract;
+	if (!module->region || !module->region->mapped || contract.columns.size() != 1 || binding.Columns().size() != 1 ||
+	    binding.Columns().front() != 0 || !column.GetBufferRef() || column.GetVectorType() != VectorType::FLAT_VECTOR ||
+	    column.size() > STANDARD_VECTOR_SIZE || !count || count > column.size() || !sel.data() ||
+	    sel.Capacity() < count || !output.data() || !contract.AcceptsSelection(count, output.Capacity()) ||
+	    reinterpret_cast<uintptr_t>(sel.data()) % alignof(sel_t) ||
+	    reinterpret_cast<uintptr_t>(output.data()) % alignof(sel_t)) {
+		return std::nullopt;
+	}
+	auto src = reinterpret_cast<uintptr_t>(sel.data());
+	auto dst = reinterpret_cast<uintptr_t>(output.data());
+	if ((src < dst ? dst - src : src - dst) < count * sizeof(sel_t)) {
+		return std::nullopt;
+	}
+	sel_t last = 0;
+	for (idx_t i = 0; i < count; i++) {
+		last = MaxValue(last, sel.data()[i]);
+	}
+	if (last >= column.size()) {
+		return std::nullopt;
+	}
+	llvm_backend::RegionKernel::Batch batch;
+	if (!batch.Borrow(column, contract.columns.front(), column.size(), 0, false)) {
+		return std::nullopt;
+	}
+	batch.inputs[1] = sel.data();
+	if (!batch.PrepareConstants(contract, binding.ScanKeys(), count)) {
+		return std::nullopt;
+	}
+	return module->region->Select(batch, count, output, true);
+}
+
 std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVector &output, bool eager,
                                             KernelTrial *trial) const {
 	auto n = input.size();

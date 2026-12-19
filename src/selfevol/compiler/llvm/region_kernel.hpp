@@ -20,6 +20,7 @@ struct RegionKernel {
 	Entry entry;
 	Entry direct = nullptr;
 	Entry scalar = nullptr;
+	Entry mapped = nullptr;
 	vector<uint8_t> months, quarters;
 	explicit RegionKernel(JitOwner &owner, const Program &graph) {
 		RegionRequest request {};
@@ -78,6 +79,9 @@ struct RegionKernel {
 		}
 		if (scalar || RegionEmitter::Direct(request)) {
 			direct = reinterpret_cast<Entry>(owner.Lookup("project_masked"));
+			if (request.selection) {
+				mapped = reinterpret_cast<Entry>(owner.Lookup("project_indexed"));
+			}
 		}
 	}
 
@@ -300,20 +304,30 @@ struct RegionKernel {
 					return false;
 				}
 			}
+			return PrepareConstants(contract, constants, n);
+		}
+		bool PrepareConstants(const KernelContract &contract, const vector<Value> &constants, idx_t n) {
+			if (constants.size() != contract.constants.size()) {
+				return false;
+			}
 			literals.reserve(constants.size());
 			for (idx_t i = 0; i < constants.size(); i++) {
 				literals.emplace_back(constants[i], count_t(n));
-				if (!Borrow(literals.back(), contract.constants[i], n, slots.size() + i, true)) {
+				if (!Borrow(literals.back(), contract.constants[i], n, contract.columns.size() + i, true)) {
 					return false;
 				}
 			}
 			return true;
 		}
 	};
-	std::optional<idx_t> Select(const Batch &batch, idx_t n, SelectionVector &hits) const {
+	std::optional<idx_t> Select(const Batch &batch, idx_t n, SelectionVector &hits,
+	                            bool original_indices = false) const {
 		static_assert(sizeof(sel_t) == sizeof(uint32_t), "Selection width");
 		constexpr validity_t valid = ~validity_t(0);
-		auto kernel = batch.flat && direct ? direct : entry;
+		auto kernel = original_indices ? mapped : batch.flat && direct ? direct : entry;
+		if (!kernel) {
+			return std::nullopt;
+		}
 		auto result = kernel(batch.inputs, hits.data(), NumericCast<uint32_t>(n), nullptr, nullptr, &valid);
 		if (!result || result - 1 > n) {
 			return std::nullopt;

@@ -420,6 +420,15 @@ public:
 		return selected;
 	}
 
+	std::optional<idx_t> TryScan(const Vector &column, const SelectionVector &sel, idx_t n,
+	                             SelectionVector &output) const override {
+		auto result = code ? code->TryScan(column, sel, n, output) : std::nullopt;
+		if (result && scanned) {
+			*scanned += n;
+		}
+		return result;
+	}
+
 private:
 	unique_ptr<CompiledFilter> code;
 	std::atomic<idx_t> &fallbacks;
@@ -537,7 +546,8 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 	ExpressionExecutor consumer(ctx, flag);
 	using Timer = std::chrono::steady_clock;
 	for (bool flatten : {false, true}) {
-		int64_t ns[6] = {};
+		int64_t ns[7] = {};
+		SelectionVector mapped(n);
 		for (idx_t rep = 0; rep <= 2048; rep++) {
 			auto start = Timer::now();
 			auto mark = [&](idx_t i) {
@@ -568,6 +578,11 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 			mark(4);
 			auto selected = consumer.SelectExpression(output, hits);
 			mark(5);
+			auto indexed = filter.TryScan(numbers, sel, n, mapped);
+			mark(6);
+			REQUIRE(indexed == count);
+			REQUIRE(mapped.get_index(0) == n - 1);
+			REQUIRE(mapped.get_index(*count - 1) == 1024);
 			REQUIRE(success);
 			REQUIRE(count.value() == n - 1024);
 			REQUIRE(selected == n / 2);
@@ -1295,6 +1310,18 @@ TEST_CASE("Self evolution compound scans", "[.][selfevol]") {
 	REQUIRE(filter.TrySelect(input, hits, true).value() == 2);
 	REQUIRE(hits.get_index(0) == 0);
 	REQUIRE(hits.get_index(1) == 3);
+	SelectionVector selected(4);
+	selected.set_index(0, 3);
+	selected.set_index(1, 4);
+	selected.set_index(2, 0);
+	selected.set_index(3, 3);
+	REQUIRE(filter.TryScan(input.data[0], selected, 4, hits) == 3);
+	REQUIRE(hits.get_index(0) == 3);
+	REQUIRE(hits.get_index(1) == 0);
+	REQUIRE(hits.get_index(2) == 3);
+	REQUIRE_FALSE(filter.TryScan(input.data[0], selected, 4, selected));
+	selected.set_index(3, 5);
+	REQUIRE_FALSE(filter.TryScan(input.data[0], selected, 4, hits));
 	CheckBoundScan(con, "SELECT i FROM search WHERE i IS NOT NULL AND a IS NULL ORDER BY i", false);
 }
 TEST_CASE("Self evolution YihuDB contains scan", "[.][selfevol]") {

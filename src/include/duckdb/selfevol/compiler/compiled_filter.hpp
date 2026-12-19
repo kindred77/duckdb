@@ -26,6 +26,8 @@ public:
 
 	//! Empty optional discards any scratch selection. Re-evaluate the untouched input natively.
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, bool eager) const;
+	std::optional<idx_t> TryScan(const Vector &column, const SelectionVector &sel, idx_t count,
+	                             SelectionVector &output) const;
 
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, KernelTrial &trial) const;
 

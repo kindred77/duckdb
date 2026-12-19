@@ -6,6 +6,7 @@
 namespace duckdb {
 class ClientContext;
 class DataChunk;
+class Vector;
 class Expression;
 struct ExpressionFilterState;
 struct SelectionVector;
@@ -18,6 +19,10 @@ public:
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+	//! On success output contains original column indices, in selection order.
+	virtual std::optional<idx_t> TryScan(const Vector &, const SelectionVector &, idx_t, SelectionVector &) const {
+		return std::nullopt;
+	}
 };
 
 //! Temporary opt-in bridge for the ordinary planner. No LLVM dependency.

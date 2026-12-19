@@ -94,18 +94,26 @@ public:
 				return fallback();
 			}
 		}
-		DataChunk input;
-		input.InitializeEmpty({column.GetType()});
-		if (identity) {
-			input.data[0].Reference(column);
-		} else if (sel.IsSet()) {
-			input.data[0].Slice(column, sel, approved);
-		} else {
-			return fallback();
-		}
-		input.CheckCardinality(approved);
 		SelectionVector hits(STANDARD_VECTOR_SIZE);
-		auto count = kernel->TrySelect(input, hits);
+		std::optional<idx_t> count;
+		if (!identity && sel.IsSet()) {
+			count = kernel->TryScan(column, sel, approved, hits);
+		}
+		const bool mapped = count.has_value();
+		if (!mapped) {
+			DataChunk input;
+			input.InitializeEmpty({column.GetType()});
+			if (identity) {
+				input.data[0].Reference(column);
+			} else if (sel.IsSet()) {
+				input.data[0].Slice(column, sel, approved);
+			} else {
+				return fallback();
+			}
+			input.CheckCardinality(approved);
+
+			count = kernel->TrySelect(input, hits);
+		}
 		if (!count) {
 			return fallback();
 		}
@@ -116,10 +124,10 @@ public:
 		for (idx_t i = 0; i < *count; i++) {
 			last = MaxValue(last, hits.data()[i]);
 		}
-		if (last >= approved) {
+		if (last >= (mapped ? scanned : approved)) {
 			throw InternalException("Invalid scan selection index");
 		}
-		if (!identity && *count != approved) {
+		if (!identity && !mapped && *count != approved) {
 			for (idx_t i = 0; i < *count; i++) {
 				hits.set_index(i, sel.get_index(hits.get_index(i)));
 			}

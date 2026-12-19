@@ -31,7 +31,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v11";
+	static constexpr const char *FORMAT = "scalar-region-v12";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -650,6 +650,7 @@ struct RegionEmitter : IRModule {
 		Build(r, false);
 		if (r.selection) {
 			if (Direct(r)) {
+				Build(r, false, true);
 				Build(r, true);
 			}
 			return;
@@ -662,11 +663,15 @@ struct RegionEmitter : IRModule {
 			Build(r, true);
 		}
 	}
-	void Build(const Request &r, bool fast) {
+	void Build(const Request &r, bool fast, bool mapped = false) {
 		cache = {};
 		direct = fast;
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};
-		fn = LLVMAddFunction(ir, direct ? "project_masked" : "project", LLVMFunctionType(word, args, 6, false));
+		fn = LLVMAddFunction(ir,
+		                     mapped   ? "project_indexed"
+		                     : direct ? "project_masked"
+		                              : "project",
+		                     LLVMFunctionType(word, args, 6, false));
 		auto entry = Block("entry"), loop = Block("loop"), done = Block("done");
 		fail = Block("refuse");
 		n = LLVMGetParam(fn, 2);
@@ -685,7 +690,9 @@ struct RegionEmitter : IRModule {
 		for (idx_t i = 0; i < r.outputs; i++) {
 			auto value = Emit(r, r.roots[i]);
 			if (r.selection) {
-				LLVMBuildStore(b, row, Index(word, out, count));
+				auto index =
+				    mapped ? LLVMBuildLoad2(b, word, Index(word, Pointer(LLVMGetParam(fn, 0), 1), row), "") : row;
+				LLVMBuildStore(b, index, Index(word, out, count));
 				updated = LLVMBuildAdd(b, count, LLVMBuildZExt(b, Truth(value), word, ""), "");
 				continue;
 			}
