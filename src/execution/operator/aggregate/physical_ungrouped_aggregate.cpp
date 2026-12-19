@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -269,12 +270,14 @@ public:
 	    : state(gstate_p.state), execute_state(context.client, op.aggregates, child_types) {
 		auto &gstate = gstate_p.Cast<UngroupedAggregateGlobalSinkState>();
 		InitializeDistinctAggregates(op, gstate, context);
+		sum = selfevol::SumExperiment::Bind(context.client, op.aggregates);
 	}
 
 	//! The local aggregate state
 	LocalUngroupedAggregateState state;
 	//! The ungrouped aggregate execute state
 	UngroupedAggregateExecuteState execute_state;
+	unique_ptr<selfevol::SumExperiment> sum;
 	//! The local sink states of the distinct aggregates hash tables
 	vector<unique_ptr<LocalSinkState>> radix_states;
 
@@ -379,12 +382,31 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	// perform the aggregation inside the local state
 	sink.execute_state.Reset();
+	if (sink.sum) {
+		auto &sum = *sink.sum;
+		auto value = sum.code->Partial(chunk.data[sum.column]);
+		if (value) {
+			sum.partial.Reset();
+			{
+				auto writer = FlatVector::Writer<int64_t>(sum.partial.data[0], 1);
+				writer.WriteValue(*value);
+			}
+			sum.partial.CheckCardinality(1);
+			sink.state.Sink(sum.partial, 0, 0, 1);
+			sink.state.state.counts[0] += chunk.size() - 1;
+			sum.code->accepted += chunk.size();
+			return SinkResultType::NEED_MORE_INPUT;
+		}
+	}
 
 	if (distinct_data) {
 		SinkDistinct(context, chunk, input);
 	}
 
 	sink.execute_state.Sink(sink.state, chunk);
+	if (sink.sum) {
+		sink.sum->code->fallback += chunk.size();
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 

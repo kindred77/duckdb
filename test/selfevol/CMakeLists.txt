@@ -22,6 +22,8 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
   set(filter_target yihudb_selfevol_tests_loadable_extension)
   target_sources(${filter_target} PRIVATE
     observed_maintenance.cpp
+    aggregate_experiment.cpp
+    ../../src/selfevol/compiler/llvm/aggregate_compiler.cpp
     experimental_filter.cpp
     experimental_projection.cpp
     ../../src/selfevol/compiler/llvm/projection_compiler.cpp

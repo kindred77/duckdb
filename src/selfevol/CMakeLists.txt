@@ -6,6 +6,7 @@ add_library_unity(duckdb_selfevol OBJECT
                   feedback/opportunity.cpp
                   feedback/filter_observation.cpp
                   feedback/projection_observation.cpp
+                  runtime/aggregate_experiment.cpp
                   runtime/filter_experiment.cpp
                   runtime/projection_experiment.cpp)
 set(ALL_OBJECT_FILES
