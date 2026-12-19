@@ -28,13 +28,15 @@ public:
 	struct Samples {
 		double flat_short, flat_full, dict_short, dict_full, dict_wide;
 	};
-	void Calibrate(std::optional<SetVariant> variant, Samples samples);
-	vector<SetCost> Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary) const;
+	void Calibrate(std::optional<SetVariant> variant, Samples samples, std::optional<Samples> dense = {});
+	vector<SetCost> Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary,
+	                     std::optional<idx_t> selected = {}) const;
 
 private:
 	struct Profile {
 		std::optional<SetVariant> variant;
 		Samples samples;
+		std::optional<Samples> dense;
 	};
 	Program graph;
 	vector<Profile> profiles;

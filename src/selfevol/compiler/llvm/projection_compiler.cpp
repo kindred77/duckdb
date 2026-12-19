@@ -350,7 +350,9 @@ public:
 				auto &target = outputs[i].get();
 				targets[i] = FlatVector::GetDataMutable(target);
 				if (!targets[i] ||
-				    reinterpret_cast<uintptr_t>(targets[i]) % GetTypeIdSize(target.GetType().InternalType())) {
+				    reinterpret_cast<uintptr_t>(targets[i]) % (target.GetType() == LogicalType::HUGEINT
+				                                                   ? alignof(hugeint_t)
+				                                                   : GetTypeIdSize(target.GetType().InternalType()))) {
 					return false;
 				}
 			}
@@ -363,16 +365,22 @@ public:
 			}
 			return true;
 		}
-		vector<int64_t> scratch(2 * n * outputs.size());
-		if (!code.Execute(batch, n, scratch.data())) {
+		// Grouped results often contain just a handful of keys.
+		int64_t local[64];
+		vector<int64_t> storage;
+		auto words = 2 * n * outputs.size();
+		if (words > 64) {
+			storage.resize(words);
+		}
+		auto scratch = words <= 64 ? local : storage.data();
+		if (!code.Execute(batch, n, scratch)) {
 			return false;
 		}
 		for (idx_t i = 0; i < outputs.size(); i++) {
 			auto &target = outputs[i].get();
 			FlatVector::ValidityMutable(target).Reset(n);
-			RegionKernel::Visit(target.GetType(), [&](auto tag) {
-				RegionKernel::Write<decltype(tag)>(target, scratch.data() + 2 * i * n, n);
-			});
+			RegionKernel::Visit(target.GetType(),
+			                    [&](auto tag) { RegionKernel::Write<decltype(tag)>(target, scratch + 2 * i * n, n); });
 		}
 		return true;
 	}

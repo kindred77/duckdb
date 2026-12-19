@@ -15,7 +15,7 @@ public:
 	const BigIntReduction operation;
 	virtual ~BigIntAggregateKernel() = default;
 	//! No value means the host must process the original batch.
-	virtual std::optional<int64_t> Partial(const Vector &input) const = 0;
+	virtual std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid = nullptr) const = 0;
 	std::atomic<idx_t> accepted {0};
 	std::atomic<idx_t> fallback {0};
 };
@@ -35,7 +35,8 @@ struct AggregatePartial {
 	idx_t column;
 	DataChunk partial;
 	idx_t count = 0;
-	std::optional<idx_t> PreparePartial(const DataChunk &chunk);
+	idx_t valid = 0;
+	std::optional<idx_t> PreparePartial(const DataChunk &chunk, std::optional<idx_t> shared_count = {});
 };
 
 struct AggregateExperiment {

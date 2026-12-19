@@ -3,6 +3,8 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
+#include <array>
+#include <cstring>
 
 namespace duckdb {
 namespace selfevol {
@@ -74,17 +76,26 @@ public:
 		    (sel.IsSet() && sel.Capacity() < approved)) {
 			return fallback();
 		}
-		DataChunk input;
-		input.InitializeEmpty({column.GetType()});
-		bool identity = approved == column.size();
-		if (sel.IsSet()) {
+		static constexpr auto consecutive = [] {
+			std::array<sel_t, STANDARD_VECTOR_SIZE> ids {};
+			for (sel_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				ids[i] = i;
+			}
+			return ids;
+		}();
+		bool identity = approved == column.size() &&
+		                (!sel.IsSet() || std::memcmp(sel.data(), consecutive.data(), approved * sizeof(sel_t)) == 0);
+		if (!identity && sel.IsSet()) {
+			sel_t last = 0;
 			for (idx_t i = 0; i < approved; i++) {
-				identity = identity && sel.get_index(i) == i;
-				if (sel.get_index(i) >= scanned) {
-					return fallback();
-				}
+				last = MaxValue(last, sel.data()[i]);
+			}
+			if (last >= scanned) {
+				return fallback();
 			}
 		}
+		DataChunk input;
+		input.InitializeEmpty({column.GetType()});
 		if (identity) {
 			input.data[0].Reference(column);
 		} else if (sel.IsSet()) {
@@ -101,13 +112,16 @@ public:
 		if (*count > approved) {
 			throw InternalException("Invalid scan selection size");
 		}
+		sel_t last = 0;
 		for (idx_t i = 0; i < *count; i++) {
-			auto row = hits.get_index(i);
-			if (row >= approved) {
-				throw InternalException("Invalid scan selection index");
-			}
-			if (!identity) {
-				hits.set_index(i, sel.get_index(row));
+			last = MaxValue(last, hits.data()[i]);
+		}
+		if (last >= approved) {
+			throw InternalException("Invalid scan selection index");
+		}
+		if (!identity && *count != approved) {
+			for (idx_t i = 0; i < *count; i++) {
+				hits.set_index(i, sel.get_index(hits.get_index(i)));
 			}
 		}
 		if (*count != approved) {

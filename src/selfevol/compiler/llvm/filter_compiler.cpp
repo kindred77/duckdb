@@ -193,13 +193,14 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			    !batch.Borrow(input.data[0], LogicalType::VARCHAR, n, 0, false, true)) {
 				return std::nullopt;
 			}
+			vector<vector<int8_t>> masks(keys.size());
 			for (idx_t i = 0; i < keys.size(); i++) {
-				batch.scratch.emplace_back();
-				if (!binding.SearchText(input.data[0], i, batch.scratch.back())) {
+				if (!binding.SearchText(input.data[0], i, masks[i])) {
 					return std::nullopt;
 				}
-				batch.inputs[3 * (1 + i)] = batch.scratch.back().data();
+				batch.inputs[3 * (1 + i)] = masks[i].data();
 			}
+			return module->region->Select(batch, n, output);
 		} else if (!batch.Prepare(module->contract, input, binding.Columns(), keys.empty() ? constants : keys)) {
 			return std::nullopt;
 		}

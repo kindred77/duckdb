@@ -98,7 +98,11 @@ TEST_CASE("Self evolution ungrouped reductions", "[.][selfevol]") {
 		string name = count ? "count" : op == BigIntReduction::MIN ? "min" : "max";
 		INFO(name);
 		auto code = CompileBigIntAggregate(op);
-		REQUIRE(code->Partial(dict).value() == (count ? 3 : op == BigIntReduction::MIN ? INT64_MIN : INT64_MAX));
+		idx_t valid = 0;
+		REQUIRE(code->Partial(dict, valid).value() == (count ? 3 : op == BigIntReduction::MIN ? INT64_MIN : INT64_MAX));
+		if (!count) {
+			REQUIRE(valid == 3);
+		}
 		REQUIRE(code->Partial(constant).value() == (count ? 65 : -7));
 		REQUIRE(code->Partial(nulls) == (count ? std::optional<int64_t>(0) : std::nullopt));
 		REQUIRE_FALSE(code->Partial(Vector(Value::INTEGER(5), count_t(3))));

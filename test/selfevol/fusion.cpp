@@ -67,6 +67,7 @@ TEST_CASE("Self evolution fused minimum", "[.][selfevol]") {
 		auto explain = con.Query("EXPLAIN " + sql)->ToString();
 		INFO(explain);
 		REQUIRE((explain.find("Fused Product Min") != string::npos) == (sql.find("min(") != string::npos));
+		REQUIRE((explain.find("Fused Product Max") != string::npos) == (sql.find("max(") != string::npos));
 		auto actual = con.Query(sql);
 		ProjectionExperiment::Disable(*con.context);
 		REQUIRE(native->Equals(*actual));

@@ -31,7 +31,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v6";
+	static constexpr const char *FORMAT = "scalar-region-v7";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -161,7 +161,7 @@ struct RegionEmitter : IRModule {
 	LLVMValueRef fn, row, n;
 	static bool Direct(const Request &r) {
 		for (idx_t i = 0; i < r.count; i++) {
-			if (r.nodes[i].bytes == 16) {
+			if (r.nodes[i].bytes == 16 && r.nodes[i].kind != Kind::BIGINT_TO_HUGEINT) {
 				return false;
 			}
 			switch (r.nodes[i].kind) {
@@ -172,7 +172,6 @@ struct RegionEmitter : IRModule {
 			case Kind::SUBTRACT_SIGNED:
 			case Kind::MULTIPLY_SIGNED:
 			case Kind::SCALE_DECIMAL:
-			case Kind::BIGINT_TO_HUGEINT:
 			case Kind::HUGEINT_TO_BIGINT:
 			case Kind::SIGNED_CAST:
 			case Kind::CHECKED_INT32_CAST:
@@ -259,10 +258,11 @@ struct RegionEmitter : IRModule {
 		}
 		if (kind == Kind::TEXT_CONTAINS) {
 			auto slot = r.nodes[node.args[1]].args[0];
-			auto positions = Pointer(LLVMGetParam(fn, 0), 3 * slot);
-			auto position = LLVMBuildLoad2(b, wide, Index(wide, positions, row), "");
-			auto match = LLVMBuildICmp(b, LLVMIntSGE, position, Number(0), "");
-			return {LLVMBuildZExt(b, match, wide, ""), LLVMBuildICmp(b, LLVMIntNE, position, Number(-2), "")};
+			auto mask = Pointer(LLVMGetParam(fn, 0), 3 * slot);
+			auto byte = LLVMInt8TypeInContext(context);
+			auto value = LLVMBuildLoad2(b, byte, Index(byte, mask, row), "");
+			auto match = LLVMBuildICmp(b, LLVMIntSGT, value, LLVMConstNull(byte), "");
+			return {LLVMBuildZExt(b, match, wide, ""), LLVMBuildICmp(b, LLVMIntSGE, value, LLVMConstNull(byte), "")};
 		}
 		auto a = Emit(r, node.args[0]);
 		if (kind == Kind::CASE_WHEN) {
@@ -579,6 +579,14 @@ struct RegionEmitter : IRModule {
 			}
 			if (direct) {
 				auto bytes = r.nodes[r.roots[i]].bytes;
+				if (bytes == 16) {
+					auto base = Pointer(out, i);
+					auto low = LLVMBuildShl(b, row, Word(1), "");
+					LLVMBuildStore(b, value.value, Index(wide, base, low));
+					LLVMBuildStore(b, LLVMBuildAShr(b, value.value, Number(63), ""),
+					               Index(wide, base, LLVMBuildAdd(b, low, Word(1), "")));
+					continue;
+				}
 				auto type = LLVMIntTypeInContext(context, 8 * bytes);
 				auto payload = bytes == 8 ? value.value : LLVMBuildTrunc(b, value.value, type, "");
 				LLVMBuildStore(b, payload, Index(type, Pointer(out, i), row));

@@ -24,7 +24,7 @@ public:
 		return scan_keys;
 	}
 	DUCKDB_API static bool PruningOnly(const Expression &expr);
-	DUCKDB_API bool SearchText(const Vector &input, idx_t key, vector<int64_t> &positions) const;
+	DUCKDB_API bool SearchText(const Vector &input, idx_t key, vector<int8_t> &matches) const;
 	static std::optional<FilterBinding> Lower(const Expression &expr, FilterRejection &reason);
 	const Program &Graph() const {
 		return *graph;

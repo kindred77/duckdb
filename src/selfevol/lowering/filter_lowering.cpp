@@ -21,23 +21,41 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 bool FilterBinding::PruningOnly(const Expression &expr) {
 	return ExpressionFilter::IsPruningOnlyExpression(expr);
 }
-bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int64_t> &positions) const {
+bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int8_t> &matches) const {
 	if (input.GetType() != LogicalType::VARCHAR || input.size() > STANDARD_VECTOR_SIZE || key >= scan_keys.size() ||
 	    scan_keys[key].type() != LogicalType::VARCHAR || scan_keys[key].IsNull()) {
 		return false;
 	}
 	auto &str = StringValue::Get(scan_keys[key]);
 	string_t needle(str);
-	positions.resize(input.size());
-	for (auto entry : input.Values<string_t>()) {
-		auto &dest = positions[entry.GetIndex()];
-		if (!entry.IsValid()) {
-			dest = -2;
-			continue;
+	matches.resize(input.size());
+	auto search = [&](const Vector &source, vector<int8_t> &out) {
+		for (auto entry : source.Values<string_t>()) {
+			out[entry.GetIndex()] =
+			    !entry.IsValid() ? -1 : FindStrInStr(entry.GetValue(), needle) != DConstants::INVALID_INDEX;
 		}
-		auto pos = FindStrInStr(entry.GetValue(), needle);
-		dest = pos == DConstants::INVALID_INDEX ? -1 : NumericCast<int64_t>(pos);
+	};
+	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		auto &dict = DictionaryVector::Child(input);
+		if (dict.size() && dict.size() <= 256 && dict.size() * 2 < input.size() &&
+		    dict.GetVectorType() == VectorType::FLAT_VECTOR) {
+			auto &sel = DictionaryVector::SelVector(input);
+			if (!sel.data() || sel.Capacity() < input.size()) {
+				return false;
+			}
+			vector<int8_t> unique(dict.size());
+			search(dict, unique);
+			for (idx_t i = 0; i < input.size(); i++) {
+				auto id = sel.get_index(i);
+				if (id >= dict.size()) {
+					return false;
+				}
+				matches[i] = unique[id];
+			}
+			return true;
+		}
 	}
+	search(input, matches);
 	return true;
 }
 namespace {

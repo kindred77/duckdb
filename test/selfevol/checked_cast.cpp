@@ -1182,6 +1182,25 @@ static void CheckBoundScan(Connection &con, const string &sql, bool expect_key =
 #endif
 	YihuDBFixedWindow build(ids.empty() ? "scan" : ids.front());
 	CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+	if (ids.empty() && shape->ScanKeys().size() == 1 && shape->ScanKeys().front().type() == LogicalType::VARCHAR &&
+	    shape->ScanKeys().front() == Value("urgent")) {
+		Vector dict(LogicalType::VARCHAR);
+		dict.Append(Value("urgent delivery"));
+		dict.Append(Value(LogicalType::VARCHAR));
+		dict.Append(Value("other"));
+		SelectionVector map(99), hits(99);
+		for (idx_t i = 0; i < 99; i++) {
+			map.set_index(i, i % 3);
+		}
+		DataChunk input;
+		input.Initialize(ctx, {LogicalType::VARCHAR});
+		input.data[0].Dictionary(dict, 3, map, 99);
+		input.CheckCardinality(99);
+		REQUIRE(code.TrySelect(input, hits, true) == 33);
+		for (idx_t i = 0; i < 33; i++) {
+			REQUIRE(hits.get_index(i) == 3 * i);
+		}
+	}
 	if (pages && !ids.empty()) {
 		build.Built(*pages);
 	}

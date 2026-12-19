@@ -223,3 +223,5 @@ d24bacd4257。P0 先分解扫描准备/选择/还原与字典输出/消费，再
 57298bbb902。按 P0.1–7、P1.1–7、P2.1–4 顺序。P0 复用 YihuDBFixedWindow、Probe、ProjectionObservation、AggregateExperiment、受限编译和目录，新增日期区间、contains、宽整数、聚合与融合的原 SQL 正反配对和查询级收益表。先用两轮各四对与编译成本筛选，扣除全成本前已不稳定或亏损、工作量不足则拒绝，入围再训练留出。P1 针对选择映射、字典、文字搜索、宽整数、聚合共享遍历、跨算子融合、布局批长选择率做有界优化和差分。P2 先复核遗漏，再按扫描和投影、聚合和分组、压缩、复杂表达式和复用扩展，目标 584 条，逐批与 535 去重。Linux Release 关 CBO，定向 Catch 和 SQL，冻结独占窗口。不改默认、不启动 M5.4，不将宿主直通或纯计数算编译收益。
 
 [P0 初筛](benefit_screen.csv)无新增准入，派生 MIN 融合两轮正向。P1 复用 RegionEmitter、FilterExperiment、AggregateEmitter、FilterProduct 和 SetCostModel，重点验证选择索引、字典与搜索内存、宽整数直接写回、同输入有效计数共享、MAX 融合和选择率校准。保留原生回退和旧窗口，复测受影响的业务臂。
+
+[P1 结果](suboperator_coverage.md)已复核，固定扫描仍拒绝。P2 从 243 条中筛出实际下推、非纯 COUNT(*) 更新、非常量计算或独立谓词共 84 条，按相同清单比较本轮前后，旧版漏计单列加可选提示单独列出。复用谓词与区域图、聚合更新接口、内建压缩函数、分组宿主状态及已验证 CASE 和 Intern，新增图节点限可校验语义。实际业务样例与边界测试均走原生差分。

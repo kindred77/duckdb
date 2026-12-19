@@ -12,7 +12,7 @@ SetCostModel::SetCostModel(const Program &graph_p) : graph(graph_p) {
 	}
 }
 
-void SetCostModel::Calibrate(std::optional<SetVariant> variant, Samples samples) {
+void SetCostModel::Calibrate(std::optional<SetVariant> variant, Samples samples, std::optional<Samples> dense) {
 	if (variant && *variant != SetVariant::LINEAR && *variant != SetVariant::BITMAP &&
 	    *variant != SetVariant::DICTIONARY_LOOKUP) {
 		throw InvalidInputException("Invalid membership strategy");
@@ -25,19 +25,24 @@ void SetCostModel::Calibrate(std::optional<SetVariant> variant, Samples samples)
 	auto valid = [](double ns) {
 		return std::isfinite(ns) && ns > 0;
 	};
-	if (!valid(samples.dict_short) || !valid(samples.dict_full) || !valid(samples.dict_wide) ||
-	    (variant != SetVariant::DICTIONARY_LOOKUP && (!valid(samples.flat_short) || !valid(samples.flat_full)))) {
+	auto supported = [&](const Samples &s) {
+		return valid(s.dict_short) && valid(s.dict_full) && valid(s.dict_wide) &&
+		       (variant == SetVariant::DICTIONARY_LOOKUP || (valid(s.flat_short) && valid(s.flat_full)));
+	};
+	if (!supported(samples) || (dense && !supported(*dense))) {
 		throw InvalidInputException("Expected positive measured membership costs");
 	}
-	profiles.push_back({variant, samples});
+	profiles.push_back({variant, samples, dense});
 }
 
-vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary) const {
+vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary,
+                                   std::optional<idx_t> selected) const {
 	auto valid = [](SetWork w) {
 		return (!w.batches && !w.rows && !w.entries) ||
 		       (w.batches && w.rows >= w.batches && double(w.rows) <= double(w.batches) * STANDARD_VECTOR_SIZE);
 	};
-	if (!valid(flat) || !valid(dictionary) || flat.entries || dictionary.entries < dictionary.batches ||
+	if ((selected && *selected > flat.rows && *selected - flat.rows > dictionary.rows) || !valid(flat) ||
+	    !valid(dictionary) || flat.entries || dictionary.entries < dictionary.batches ||
 	    double(dictionary.entries) > double(dictionary.batches) * SmallIntSetInput::MAX_ENTRIES) {
 		throw InvalidInputException("Invalid membership work counts");
 	}
@@ -59,10 +64,16 @@ vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, S
 		                  (*p.variant == SetVariant::DICTIONARY_LOOKUP && flat.rows))) {
 			continue;
 		}
-		auto &s = p.samples;
-		auto extra = std::max(0., double(dictionary.entries) - double(dictionary.batches) * SMALL_DICT);
-		auto ns = predict(flat, s.flat_short, s.flat_full) + predict(dictionary, s.dict_short, s.dict_full) +
-		          extra * std::max(0., s.dict_wide - s.dict_full) / (LARGE_DICT - SMALL_DICT);
+		auto cost = [&](const Samples &s) {
+			auto extra = std::max(0., double(dictionary.entries) - double(dictionary.batches) * SMALL_DICT);
+			return predict(flat, s.flat_short, s.flat_full) + predict(dictionary, s.dict_short, s.dict_full) +
+			       extra * std::max(0., s.dict_wide - s.dict_full) / (LARGE_DICT - SMALL_DICT);
+		};
+		auto ns = cost(p.samples);
+		if (p.dense) {
+			auto weight = selected ? double(*selected) / (double(flat.rows) + double(dictionary.rows)) : 0.5;
+			ns = (1 - weight) * ns + weight * cost(*p.dense);
+		}
 		if (std::isfinite(ns)) {
 			result.push_back({p.variant, ns});
 		}

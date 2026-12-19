@@ -63,7 +63,7 @@ struct Calibration {
 		}
 	}
 
-	std::array<double, 4> Measure(idx_t rows, idx_t entries, idx_t shift) {
+	std::array<double, 4> Measure(idx_t rows, idx_t entries, idx_t shift, std::optional<bool> dense = {}) {
 		DataChunk input;
 		input.Initialize(context, {LogicalType::SMALLINT});
 		auto &col = input.data[0];
@@ -71,12 +71,14 @@ struct Calibration {
 		{
 			auto writer = FlatVector::Writer<int16_t>(col, size);
 			for (idx_t j = 0; j < size; j++) {
-				int value = j % 2 ? int(j % binding.Constants().size()) - 1 : -int(j) - 10;
+				int32_t value = dense.value_or(j % 2 != 0) ? int(j % binding.Constants().size()) - 1 : -int(j) - 10;
 				writer.WriteValue(static_cast<int16_t>(value));
 			}
 		}
 		if (entries) {
-			FlatVector::ValidityMutable(col).SetInvalid(entries - 1);
+			if (!dense) {
+				FlatVector::ValidityMutable(col).SetInvalid(entries - 1);
+			}
 			SelectionVector ids(rows);
 			for (idx_t j = 0; j < rows; j++) {
 				ids.set_index(j, (j * 37 + shift) % entries);
@@ -125,17 +127,23 @@ struct Calibration {
 	}
 
 	void Train() {
-		auto a = Measure(SetCostModel::SHORT_ROWS, 0, 0);
-		auto b = Measure(STANDARD_VECTOR_SIZE, 0, 0);
-		auto c = Measure(SetCostModel::SHORT_ROWS, SetCostModel::SMALL_DICT, 0);
-		auto d = Measure(STANDARD_VECTOR_SIZE, SetCostModel::SMALL_DICT, 0);
-		auto e = Measure(STANDARD_VECTOR_SIZE, SetCostModel::LARGE_DICT, 0);
+		auto a = Measure(SetCostModel::SHORT_ROWS, 0, 0, false);
+		auto b = Measure(STANDARD_VECTOR_SIZE, 0, 0, false);
+		auto c = Measure(SetCostModel::SHORT_ROWS, SetCostModel::SMALL_DICT, 0, false);
+		auto d = Measure(STANDARD_VECTOR_SIZE, SetCostModel::SMALL_DICT, 0, false);
+		auto e = Measure(STANDARD_VECTOR_SIZE, SetCostModel::LARGE_DICT, 0, false);
+		auto high_a = Measure(SetCostModel::SHORT_ROWS, 0, 0, true);
+		auto high_b = Measure(STANDARD_VECTOR_SIZE, 0, 0, true);
+		auto high_c = Measure(SetCostModel::SHORT_ROWS, SetCostModel::SMALL_DICT, 0, true);
+		auto high_d = Measure(STANDARD_VECTOR_SIZE, SetCostModel::SMALL_DICT, 0, true);
+		auto high_e = Measure(STANDARD_VECTOR_SIZE, SetCostModel::LARGE_DICT, 0, true);
 		for (idx_t arm = 0; arm <= code.size(); arm++) {
 			std::optional<SetVariant> strategy;
 			if (arm) {
 				strategy = code[arm - 1]->Variant();
 			}
-			model.Calibrate(strategy, {a[arm], b[arm], c[arm], d[arm], e[arm]});
+			model.Calibrate(strategy, {a[arm], b[arm], c[arm], d[arm], e[arm]},
+			                SetCostModel::Samples {high_a[arm], high_b[arm], high_c[arm], high_d[arm], high_e[arm]});
 			std::printf("VAR_TRAIN,%llu,%llu,%.2f,%.2f,%.2f,%.2f,%.2f\n",
 			            (unsigned long long)binding.Constants().size(), (unsigned long long)arm, a[arm], b[arm], c[arm],
 			            d[arm], e[arm]);
@@ -220,6 +228,12 @@ TEST_CASE("Self evolution set strategy guards", "[.][selfevol]") {
 	REQUIRE(model.Rank(cal.binding, {64, 1, 0}, {2048, 1, 6}).size() == 3);
 	REQUIRE(model.Rank(bind({1, 2, 3}), {64, 1, 0}, {}).empty());
 	REQUIRE_THROWS(model.Rank(cal.binding, {}, {2048, 1, 257}));
+	SetCostModel selectivity(cal.binding.Graph());
+	selectivity.Calibrate(std::nullopt, {20, 100, 30, 110, 200});
+	selectivity.Calibrate(SetVariant::LINEAR, {10, 50, 20, 60, 100}, SetCostModel::Samples {30, 150, 40, 160, 300});
+	REQUIRE(selectivity.Rank(cal.binding, {2048, 1, 0}, {}, 10).front().variant == SetVariant::LINEAR);
+	REQUIRE_FALSE(selectivity.Rank(cal.binding, {2048, 1, 0}, {}, 2000).front().variant);
+	REQUIRE_THROWS(selectivity.Rank(cal.binding, {2048, 1, 0}, {}, 2049));
 	std::fflush(stdout);
 }
 
@@ -340,14 +354,14 @@ TEST_CASE("Self evolution YihuDB set competition", "[.][selfevol]") {
 		vector<SetCost> ranked;
 		auto start = Timer::now();
 		if (shape.binding && !shape.rejected) {
-			ranked = cal.model.Rank(*shape.binding, shape.flat, shape.dict);
+			ranked = cal.model.Rank(*shape.binding, shape.flat, shape.dict, NumericCast<idx_t>(expected));
 		}
 		auto choice_ns = Elapsed(start);
 		if (shape.binding && !shape.rejected) {
 			REQUIRE_FALSE(ranked.empty());
 			auto begin = Timer::now();
 			for (idx_t rep = 0; rep < 1000; rep++) {
-				auto plan = cal.model.Rank(*shape.binding, shape.flat, shape.dict);
+				auto plan = cal.model.Rank(*shape.binding, shape.flat, shape.dict, NumericCast<idx_t>(expected));
 				if (plan.front().variant != ranked.front().variant) {
 					throw InternalException("Unstable membership ranking");
 				}

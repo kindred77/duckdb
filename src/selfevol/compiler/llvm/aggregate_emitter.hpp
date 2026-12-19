@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v2";
+	static constexpr const char *FORMAT = "bigint-reduction-v3";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT;
 	}
@@ -25,15 +25,15 @@ struct AggregateEmitter : IRModule {
 		LLVMPositionBuilderAtEnd(b, entry);
 		auto indices = LLVMGetParam(fn, 4);
 		auto indexed = block("indexed"), read = block("read");
-		auto flag = LLVMInt1TypeInContext(context);
+
 		auto bits = LLVMGetParam(fn, 1);
 		auto valid = LLVMBuildIsNull(b, bits, "");
 		LLVMBuildBr(b, loop);
 		LLVMPositionBuilderAtEnd(b, loop);
 		auto row = LLVMBuildPhi(b, word, "row");
 		auto acc = LLVMBuildPhi(b, huge, "acc");
-		auto seen = LLVMBuildPhi(b, flag, "seen");
-		auto no = LLVMConstNull(flag), yes = LLVMConstInt(flag, 1, false);
+		auto seen = LLVMBuildPhi(b, word, "seen");
+		auto no = Word(0);
 		LLVMAddIncoming(seen, &no, &entry, 1);
 		auto zero = Word(0), init = LLVMConstNull(huge);
 		LLVMAddIncoming(row, &zero, &entry, 1);
@@ -64,15 +64,17 @@ struct AggregateEmitter : IRModule {
 				updated = LLVMBuildAdd(b, acc, value, "");
 			} else {
 				auto better = LLVMBuildICmp(b, op == Request::MIN ? LLVMIntSLT : LLVMIntSGT, value, acc, "");
-				updated = LLVMBuildSelect(b, LLVMBuildOr(b, LLVMBuildNot(b, seen, ""), better, ""), value, acc, "");
+				updated = LLVMBuildSelect(b, LLVMBuildOr(b, LLVMBuildICmp(b, LLVMIntEQ, seen, no, ""), better, ""),
+				                          value, acc, "");
 			}
 		}
+		auto incremented = LLVMBuildAdd(b, seen, Word(1), "");
 		LLVMBuildBr(b, step);
 		LLVMPositionBuilderAtEnd(b, step);
 		auto total = LLVMBuildPhi(b, huge, "total");
-		auto any = LLVMBuildPhi(b, flag, "any");
+		auto any = LLVMBuildPhi(b, word, "any");
 		LLVMAddIncoming(any, &seen, &mask, 1);
-		LLVMAddIncoming(any, &yes, &add, 1);
+		LLVMAddIncoming(any, &incremented, &add, 1);
 		LLVMAddIncoming(seen, &any, &step, 1);
 		LLVMAddIncoming(total, &acc, &mask, 1);
 		LLVMAddIncoming(total, &updated, &add, 1);
@@ -84,8 +86,8 @@ struct AggregateEmitter : IRModule {
 		auto partial = LLVMBuildTrunc(b, total, wide, "");
 		LLVMBuildStore(b, partial, LLVMGetParam(fn, 3));
 		auto fits = LLVMBuildICmp(b, LLVMIntEQ, total, LLVMBuildSExt(b, partial, huge, ""), "");
-		auto accepted = op == Request::COUNT ? fits : LLVMBuildAnd(b, fits, any, "");
-		LLVMBuildRet(b, LLVMBuildZExt(b, accepted, word, ""));
+		// Non-count reductions return the valid cardinality. Zero refuses an all-NULL partial.
+		LLVMBuildRet(b, LLVMBuildSelect(b, fits, op == Request::COUNT ? Word(1) : any, zero, ""));
 	}
 };
 

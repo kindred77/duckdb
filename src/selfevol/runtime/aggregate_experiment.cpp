@@ -86,12 +86,34 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 	return result;
 }
 bool AggregateExperiment::Prepare(const DataChunk &chunk) {
-	for (auto &part : parts) {
-		auto n = part->PreparePartial(chunk);
-		if (!n) {
-			return false;
+	for (bool counting : {false, true}) {
+		for (auto &part : parts) {
+			if ((part->code->operation == BigIntReduction::COUNT) != counting) {
+				continue;
+			}
+			std::optional<idx_t> shared_count;
+			if (counting) {
+				for (auto &other : parts) {
+					if (other->code->operation == BigIntReduction::COUNT ||
+					    other->code->operation == BigIntReduction::HOST_COUNT_STAR) {
+						continue;
+					}
+					auto &src = chunk.data[other->column];
+					auto &dst = chunk.data[part->column];
+					if (other->column == part->column ||
+					    (src.GetVectorType() == VectorType::FLAT_VECTOR &&
+					     dst.GetVectorType() == VectorType::FLAT_VECTOR && src.GetBufferRef() == dst.GetBufferRef())) {
+						shared_count = other->valid;
+						break;
+					}
+				}
+			}
+			auto n = part->PreparePartial(chunk, shared_count);
+			if (!n) {
+				return false;
+			}
+			part->count = *n;
 		}
-		part->count = *n;
 	}
 	return true;
 }
@@ -182,11 +204,12 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	}
 	return op;
 }
-std::optional<idx_t> AggregatePartial::PreparePartial(const DataChunk &chunk) {
+std::optional<idx_t> AggregatePartial::PreparePartial(const DataChunk &chunk, std::optional<idx_t> shared_count) {
 	if (code->operation == BigIntReduction::HOST_COUNT_STAR) {
 		return chunk.size();
 	}
-	auto value = code->Partial(chunk.data[column]);
+	auto value = shared_count ? std::optional<int64_t>(NumericCast<int64_t>(*shared_count))
+	                          : code->Partial(chunk.data[column], valid);
 	if (!value) {
 		return std::nullopt;
 	}

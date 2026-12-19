@@ -23,14 +23,15 @@ public:
 class FilterProduct final : public PhysicalOperator {
 public:
 	FilterProduct(PhysicalPlan &plan, const vector<LogicalType> &types_p, idx_t estimate,
-	              unique_ptr<ProjectionBinding> binding, vector<int64_t> keys, FusionMode mode, bool reduce_p = false)
+	              unique_ptr<ProjectionBinding> binding, vector<int64_t> keys, FusionMode mode, bool reduce_p = false,
+	              bool maximum_p = false)
 	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, types_p, estimate), binding(std::move(binding)),
-	      keys(std::move(keys)), fused(mode == FusionMode::FUSED), reduce(reduce_p) {
+	      keys(std::move(keys)), fused(mode == FusionMode::FUSED), reduce(reduce_p), maximum(maximum_p) {
 	}
 
 	string GetName() const override {
 		if (reduce) {
-			return "FUSED_PRODUCT_MIN";
+			return maximum ? "FUSED_PRODUCT_MAX" : "FUSED_PRODUCT_MIN";
 		}
 		return fused ? "FUSED_PRODUCT" : "SPLIT_PRODUCT";
 	}
@@ -56,7 +57,7 @@ public:
 		auto &out = chunk.data[binding->output];
 		idx_t count = 0;
 		if (reduce) {
-			std::optional<double> minimum;
+			std::optional<double> extreme;
 			for (auto item : left) {
 				if (!item.IsValid() || std::find(keys.begin(), keys.end(), item.GetValue()) == keys.end()) {
 					continue;
@@ -66,14 +67,15 @@ public:
 					continue;
 				}
 				auto product = static_cast<double>(item.GetValue()) * factor.GetValue();
-				if (!minimum || LessThan::Operation<double>(product, *minimum)) {
-					minimum = product;
+				if (!extreme || (maximum ? GreaterThan::Operation<double>(product, *extreme)
+				                         : LessThan::Operation<double>(product, *extreme))) {
+					extreme = product;
 				}
 			}
 			{
 				auto writer = FlatVector::Writer<double>(out, 1);
-				if (minimum) {
-					writer.WriteValue(*minimum);
+				if (extreme) {
+					writer.WriteValue(*extreme);
 				} else {
 					writer.WriteNull();
 				}
@@ -120,6 +122,7 @@ private:
 	vector<int64_t> keys;
 	bool fused;
 	bool reduce;
+	bool maximum;
 };
 } // namespace
 
@@ -152,14 +155,14 @@ ProjectionExperiment::TryFuseReduction(ClientContext &context, PhysicalPlanGener
 	auto &agg = aggregates[0]->Cast<BoundAggregateExpression>();
 	auto &args = agg.GetChildren();
 	auto &fn = agg.Function();
-	if (agg.IsDistinct() || agg.GetFilter() || agg.BindInfo() || agg.GetOrderBys() || fn.GetName() != "min" ||
-	    agg.GetReturnType() != LogicalType::DOUBLE || args.size() != 1 ||
-	    args[0]->GetReturnType() != LogicalType::DOUBLE ||
+	if (agg.IsDistinct() || agg.GetFilter() || agg.BindInfo() || agg.GetOrderBys() ||
+	    (fn.GetName() != "min" && fn.GetName() != "max") || agg.GetReturnType() != LogicalType::DOUBLE ||
+	    args.size() != 1 || args[0]->GetReturnType() != LogicalType::DOUBLE ||
 	    args[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
 	    args[0]->Cast<BoundReferenceExpression>().Index() != 0) {
 		return nullptr;
 	}
-	auto builtin = GetBuiltinAggregateFunction(context, "min", {LogicalType::DOUBLE});
+	auto builtin = GetBuiltinAggregateFunction(context, fn.GetName(), {LogicalType::DOUBLE});
 	if (fn.GetDefinition() != builtin) {
 		return nullptr;
 	}
@@ -184,8 +187,9 @@ ProjectionExperiment::TryFuseReduction(ClientContext &context, PhysicalPlanGener
 	    predicate->Columns().front() != product->slots.front()) {
 		return nullptr;
 	}
-	auto &result = generator.Make<FilterProduct>(plan.types, plan.estimated_cardinality, std::move(product),
-	                                             predicate->BigIntKeys(), FusionMode::FUSED, true);
+	auto &result =
+	    generator.Make<FilterProduct>(plan.types, plan.estimated_cardinality, std::move(product),
+	                                  predicate->BigIntKeys(), FusionMode::FUSED, true, fn.GetName() == "max");
 	result.children.push_back(filter.children[0]);
 	return result;
 }

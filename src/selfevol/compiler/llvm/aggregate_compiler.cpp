@@ -12,7 +12,7 @@ class HostCountStar final : public BigIntAggregateKernel {
 public:
 	HostCountStar() : BigIntAggregateKernel(BigIntReduction::HOST_COUNT_STAR) {
 	}
-	std::optional<int64_t> Partial(const Vector &) const override {
+	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
 	}
 };
@@ -23,7 +23,7 @@ public:
 		CompileKernel<AggregateEmitter>(*this, op);
 		entry = reinterpret_cast<AggregateEntry>(Lookup("aggregate_batch"));
 	}
-	std::optional<int64_t> Partial(const Vector &input) const override {
+	std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid) const override {
 		auto n = input.size();
 		auto view = BigIntInput::TryBorrowProjection(input, n);
 		if (!view || n > STANDARD_VECTOR_SIZE) {
@@ -36,8 +36,12 @@ public:
 			return NumericCast<int64_t>(FlatVector::Validity(input).CountValid(n));
 		}
 		int64_t result;
-		if (!entry(view->data, view->validity, NumericCast<uint32_t>(n), &result, view->indices)) {
+		auto rows = entry(view->data, view->validity, NumericCast<uint32_t>(n), &result, view->indices);
+		if (!rows || rows > n) {
 			return std::nullopt;
+		}
+		if (valid && operation != BigIntReduction::COUNT) {
+			*valid = rows;
 		}
 		return result;
 	}

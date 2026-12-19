@@ -1597,6 +1597,18 @@ TEST_CASE("Self evolution hugeint boundaries", "[.][selfevol]") {
 	ProjectionObservation::Disable(ctx);
 	REQUIRE(trace.entries.size() == 1);
 	REQUIRE(trace.entries[0].specialized_rows == 4099);
+	ProjectionObservation::Enable(ctx, 8);
+	auto flat = con.Query("SELECT (i::HUGEINT) FROM amounts");
+	auto widen = ProjectionObservation::Take(ctx);
+	REQUIRE(widen.entries.size() == 1);
+	REQUIRE(widen.entries.front().pattern.graph);
+	ProjectionExperiment::Enable(ctx, CompileProjection(*widen.entries.front().pattern.graph));
+	auto values = con.Query("SELECT (i::HUGEINT) FROM amounts");
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE_FALSE(values->HasError());
+	REQUIRE(flat->Equals(*values));
+	REQUIRE(ProjectionObservation::Take(ctx).entries.at(0).specialized_rows == 4099);
+	ProjectionObservation::Disable(ctx);
 	REQUIRE_NO_FAIL(con.Query("UPDATE amounts SET x=9223372036854775808::HUGEINT WHERE i=8"));
 	auto bad = con.Query(sql);
 	REQUIRE(bad->HasError());
