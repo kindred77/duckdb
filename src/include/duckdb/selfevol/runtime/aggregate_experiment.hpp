@@ -57,6 +57,11 @@ public:
 		return std::nullopt;
 	}
 	static constexpr idx_t MAX_ENCODED_KEYS = STANDARD_VECTOR_SIZE < 1024 ? STANDARD_VECTOR_SIZE : 1024;
+	std::atomic<idx_t> boundary_rows {0};
+	virtual std::optional<idx_t> BeforePair(const Vector &, const Vector &, int64_t, int64_t, bool, bool, bool, bool,
+	                                        SelectionVector &) const {
+		return std::nullopt;
+	}
 	virtual idx_t RankEncoded(array_ptr<const string_t>, array_ptr<const string_t>, array_ptr<sel_t>) const {
 		throw InternalException("Missing encoded rank kernel");
 	}

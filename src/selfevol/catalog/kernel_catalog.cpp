@@ -162,6 +162,13 @@ public:
 		}
 		return owner->summary->Pack(left, right, mask, out);
 	}
+	std::optional<idx_t> BeforePair(const Vector &a, const Vector &b, int64_t x, int64_t y, bool desc_x, bool desc_y,
+	                                bool null_first, bool cutoff_null, SelectionVector &out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->BeforePair(a, b, x, y, desc_x, desc_y, null_first, cutoff_null, out);
+	}
 	idx_t RankEncoded(array_ptr<const string_t> input, array_ptr<const string_t> prior,
 	                  array_ptr<sel_t> order) const override {
 		if (owner->unsafe.load()) {

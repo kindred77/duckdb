@@ -270,9 +270,35 @@ double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, self
 // Reuse native boundary pruning and sort encoding. Only surviving rows own payloads.
 static void AddEncoded(TopNHeap &heap, selfevol::BigIntAggregateKernel &code, DataChunk &input,
                        optional_ptr<TopNBoundaryValue> boundary) {
+	std::optional<idx_t> selected;
+	if (boundary && heap.heap.size() == heap.heap_size &&
+	    heap.orders[0].expression->GetReturnType() == LogicalType::BIGINT &&
+	    heap.orders[1].expression->GetReturnType() == LogicalType::BIGINT) {
+		auto col_x = heap.orders[0].expression->Cast<BoundReferenceExpression>().Index();
+		auto col_y = heap.orders[1].expression->Cast<BoundReferenceExpression>().Index();
+		auto row = heap.heap.back().index;
+		auto first = heap.heap_data.data[col_x].Values<int64_t>();
+		auto second = heap.heap_data.data[col_y].Values<int64_t>();
+		if (second[row].IsValid()) {
+			selected = code.BeforePair(
+			    input.data[col_x], input.data[col_y], first[row].IsValid() ? first[row].GetValue() : 0,
+			    second[row].GetValue(), heap.orders[0].type == OrderType::DESCENDING,
+			    heap.orders[1].type == OrderType::DESCENDING, heap.orders[0].null_order == OrderByNullType::NULLS_FIRST,
+			    !first[row].IsValid(), heap.final_sel);
+			if (selected) {
+				code.boundary_rows += input.size();
+				if (!*selected) {
+					return;
+				}
+				if (*selected < input.size()) {
+					input.Slice(heap.final_sel, *selected);
+				}
+			}
+		}
+	}
 	heap.sort_chunk.Reset();
 	heap.executor.Execute(input, heap.sort_chunk);
-	if (boundary && !heap.CheckBoundaryValues(heap.sort_chunk, input, *boundary)) {
+	if (!selected && boundary && !heap.CheckBoundaryValues(heap.sort_chunk, input, *boundary)) {
 		return;
 	}
 	heap.sort_keys.Reset();
