@@ -1192,6 +1192,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	if (primary_index < columns.size()) {
 		keys = CollectValidatedPrimaryKeys(input.data[primary_index], transaction.write_metrics);
 	}
+	auto &primary = transaction.pending.primary;
+	bool append_hint = false;
 	if (kind == MutationKind::INSERT) {
 		Require(primary_index < columns.size(), "INSERT omitted its primary key");
 		Reservation planning(domain.manager, PrimaryLookupBytes(count, primary_bytes, limit));
@@ -1242,6 +1244,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			}
 		}
 		Require(rewrite_slots.empty() ? keys.size() == count : reused, "Missing destination tablet for primary keys");
+		append_hint = ordered && !keys.empty() && (primary.empty() || primary.rbegin()->first < keys.front());
 	} else {
 		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
 		Require(kind != MutationKind::DELETE || delete_keys.size() == count, "Missing resolved delete keys");
@@ -1275,13 +1278,16 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			using Location = migration::codec::RowLocation;
 			if (!rewrite_slots.empty()) {
 				rewrite_slots[index]->second = Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)};
+			} else if (append_hint) {
+				primary.insert_or_assign(primary.end(), std::move(keys[index]),
+				                         Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)});
 			} else {
 				auto &key = kind == MutationKind::INSERT ? keys[index] : delete_keys[index];
-				transaction.pending.primary.insert_or_assign(
-				    std::move(key), kind == MutationKind::DELETE
-				                        ? std::nullopt
-				                        : std::optional<Location>(
-				                              Location {uint32_t(location.row_group_id), uint32_t(location.ordinal)}));
+				primary.insert_or_assign(std::move(key),
+				                         kind == MutationKind::DELETE
+				                             ? std::nullopt
+				                             : std::optional<Location>(Location {uint32_t(location.row_group_id),
+				                                                                 uint32_t(location.ordinal)}));
 			}
 		}
 		if (kind == MutationKind::DELETE) {
