@@ -1084,6 +1084,50 @@ void DirtySynopsis(TransactionCore &transaction, const StorageTableInfo &table, 
 } // namespace
 using RewriteSlot = decltype(MetadataChanges::primary)::iterator;
 
+// Prove absence only. Any intersection still needs the normal location and delete visibility checks.
+static bool DisjointRewriteKeys(const TransactionCore &transaction, TableId table, TabletId tablet,
+                                std::span<const std::string_view> keys) {
+	const auto &snapshot = *transaction.snapshot;
+	if (snapshot.domain->db->DefaultColumnFamily()->GetComparator() != rocksdb::BytewiseComparator()) {
+		return false;
+	}
+	const KeyNamespace space {KeyDomain::PRIMARY_KEY, snapshot.domain->catalog, table, tablet};
+	const auto first = EncodePrimaryIndexKey(space, keys.front());
+	const auto end = EncodePrimaryIndexKey(space, keys.back()) + char(0);
+	for (const auto changes : {&transaction.pending, &transaction.finished}) {
+		auto entry = changes->primary.lower_bound(first);
+		if (entry != changes->primary.end() && entry->first < end) {
+			return false;
+		}
+	}
+	rocksdb::Slice lower(first), upper(end);
+	auto reads = snapshot.Reads();
+	reads.iterate_lower_bound = &lower;
+	reads.iterate_upper_bound = &upper;
+	auto it = snapshot.domain->NewIterator(reads);
+	if (it->status().IsBusy()) {
+		return false;
+	}
+	CheckRead(it->status());
+	const auto prefix_size = first.size() - keys.front().size();
+	idx_t probe = 0;
+	it->Seek(lower);
+	for (idx_t visited = 0; it->Valid(); it->Next(), ++visited) {
+		if (visited >= keys.size()) {
+			return false;
+		}
+		const auto candidate = it->key().ToStringView().substr(prefix_size);
+		while (probe < keys.size() && keys[probe] < candidate) {
+			++probe;
+		}
+		if (probe == keys.size() || keys[probe] == candidate) {
+			return false;
+		}
+	}
+	CheckRead(it->status());
+	return true;
+}
+
 static void StageGroupData(TransactionCore &transaction, TableId table_id, TabletId tablet, RowGroupId group_id,
                            MutationKind kind, const DataChunk &input, std::span<const uint32_t> columns,
                            std::span<const RowTarget> targets, const TabletMetadata &policy,
@@ -1155,8 +1199,10 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		vector<std::string_view> probes;
 		probes.reserve(count);
 		// A strictly increasing rewrite batch is already unique and its slots own the destination keys.
-		if (!rewrite_slots.empty() &&
-		    std::adjacent_find(keys.begin(), keys.end(), std::greater_equal<string>()) == keys.end()) {
+		const bool ordered_rewrite =
+		    !rewrite_slots.empty() &&
+		    std::adjacent_find(keys.begin(), keys.end(), std::greater_equal<string>()) == keys.end();
+		if (ordered_rewrite) {
 			for (const auto &key : keys) {
 				probes.emplace_back(key);
 			}
@@ -1182,6 +1228,9 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 					Require(!slot.second, "Duplicate storage primary key");
 				}
 				reused = true;
+				continue;
+			}
+			if (ordered_rewrite && count > 1 && DisjointRewriteKeys(transaction, table_id, key_tablet, probes)) {
 				continue;
 			}
 			const auto existing =

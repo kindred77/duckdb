@@ -6141,6 +6141,73 @@ TEST_CASE("Dense rewrite falls back to the same snapshot when a competing iterat
 	}
 }
 
+TEST_CASE("Ordered rewrite checks interleaved foreign keys and their delete bitmap", "[rocks_rewrite_foreign]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("rewrite-foreign");
+	TableId table;
+	bool deleted = false, crowded = false, duplicate = true;
+	SECTION("disjoint") {
+		duplicate = false;
+	}
+	SECTION("equal last key") {
+	}
+	SECTION("deleted foreign position") {
+		deleted = true;
+	}
+	SECTION("equal last key after exhausting the visit budget") {
+		crowded = true;
+	}
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain, true);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk left, right;
+		Rows(left, manager.GetBufferAllocator(), {{-10, 1}, {0, 2}, {10, 3}});
+		Rows(right, manager.GetBufferAllocator(), {{-9, 4}, {9, 5}});
+		insert->Stage(table, 1, MutationKind::INSERT, left, BOTH);
+		insert->Stage(table, 2, MutationKind::INSERT, right, BOTH);
+		if (crowded) {
+			DataChunk other;
+			Rows(other, manager.GetBufferAllocator(), {{1, 6}, {2, 7}, {3, 8}});
+			insert->Stage(table, 2, MutationKind::INSERT, other, BOTH);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		if (deleted) {
+			auto remove = domain.Begin();
+			const auto target = *remove->Lookup(table, 2, EncodePrimaryKey(int64_t(9)));
+			remove->BeginStatement();
+			DataChunk empty;
+			remove->Stage(table, 2, MutationKind::DELETE, empty, {}, {&target, 1});
+			remove->FinishStatement();
+			REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		}
+	}
+	if (duplicate) {
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		rocksdb::WriteBatch batch;
+		Check(batch.Put(EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, table, 2}, EncodePrimaryKey(int64_t(10))),
+		                migration::codec::EncodeRowLocation({1, 1})));
+		Check(core->Write(batch));
+	}
+	StorageDomain domain(fs, manager, root, 1);
+	auto rewrite = domain.Begin();
+	rewrite->BeginStatement();
+	const CompactionOptions options {CompactionMode::kRewriteRows};
+	if (duplicate && !deleted) {
+		REQUIRE_THROWS(rewrite->StageCompaction(table, 1, 1, options));
+		REQUIRE_THROWS(rewrite->PrepareCommit());
+	} else {
+		REQUIRE(rewrite->StageCompaction(table, 1, 1, options).output_rows == 3);
+		rewrite->FinishStatement();
+		REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+	}
+}
+
 TEST_CASE("Streaming rewrite closes only complete new RGs and cleans failed files", "[rocks_rewrite_complete_rg]") {
 	bool rollover = false, hard_limit = false;
 	SECTION("one RG spans several physical batches") {

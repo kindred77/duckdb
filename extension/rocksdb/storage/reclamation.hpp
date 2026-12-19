@@ -96,8 +96,8 @@ inline idx_t ReclaimRetiredFiles(SnapshotCore &snapshot, idx_t &remaining) {
 		{
 			std::lock_guard<std::mutex> guard(domain.gate);
 			Require(!domain.recovery, "Storage domain requires recovery");
-			eligible = domain.snapshot_horizons.empty() || *domain.snapshot_horizons.begin() >= retired.version;
 			std::lock_guard<std::mutex> pin_guard(domain.pins_gate);
+			eligible = domain.snapshot_horizons.empty() || *domain.snapshot_horizons.begin() >= retired.version;
 			const auto pin = domain.pins.find(object);
 			eligible = eligible && (pin == domain.pins.end() || pin->second.expired());
 		}

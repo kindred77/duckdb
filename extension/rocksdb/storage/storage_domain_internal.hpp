@@ -1183,6 +1183,7 @@ struct SnapshotCore {
 			descriptor =
 			    DecodeSnapshot(this->domain->GetRequired(Reads(), Key(KeyDomain::CATALOG, this->domain->catalog)));
 			// A lazy snapshot protects even Base objects it has not opened yet.
+			std::lock_guard<std::mutex> pins_guard(this->domain->pins_gate);
 			this->domain->snapshot_horizons.insert(descriptor.commit_version);
 		} catch (...) {
 			this->domain->db->ReleaseSnapshot(snapshot);
@@ -1193,8 +1194,9 @@ struct SnapshotCore {
 	~SnapshotCore() {
 		ReleaseBaseLayout();
 		if (snapshot) {
-			std::lock_guard<std::mutex> guard(domain->gate);
+			// Retain the horizon until RocksDB has released the snapshot, even during a concurrent publication.
 			domain->db->ReleaseSnapshot(snapshot);
+			std::lock_guard<std::mutex> guard(domain->pins_gate);
 			domain->snapshot_horizons.erase(domain->snapshot_horizons.find(descriptor.commit_version));
 		}
 	}
