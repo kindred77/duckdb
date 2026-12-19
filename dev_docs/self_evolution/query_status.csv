@@ -716,7 +716,7 @@ Q720,table,node,TABLE_SCAN,1,0,unmeasured,measure
 Q721,table,node,WINDOW,1,1,rejected,cost
 Q722,table,node,WINDOW,1,1,rejected,cost
 Q723,table,node,ORDER_BY,1,1,rejected,cost
-Q724,table,node,WINDOW,1,1,rejected,cost
+Q724,table,node,WINDOW,1,1,admitted,
 Q725,table,node,TABLE_SCAN,1,1,rejected,cost
 Q726,table,node,UNGROUPED_AGGREGATE,1,0,unmeasured,measure
 Q727,column_data,node,PROJECTION,1,0,screened,review_screen

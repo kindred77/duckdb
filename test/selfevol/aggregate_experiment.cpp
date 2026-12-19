@@ -53,12 +53,14 @@ TEST_CASE("Self evolution partition indexes", "[.][selfevol]") {
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE win AS SELECT i,CASE WHEN i<8200 THEN 0 ELSE i%211 END p,DATE "
-	                          "'2005-01-01'+NULLIF(i%73,11)::INT d FROM range(9011) t(i)"));
+	                          "'2005-01-01'+NULLIF(i%73,11)::INT d, CASE WHEN i%17<>0 THEN repeat('a',21)||i::VARCHAR "
+	                          "END s FROM range(9011) t(i)"));
 	auto code = RankKernel();
 	for (auto threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
-		for (string fn : {"row_number()", "ntile(10)", "ntile(10000)", "lag(d)", "lag(d,2049,DATE '2020-01-01')",
-		                  "lag(i,0)", "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
+		for (string fn :
+		     {"row_number()", "ntile(10)", "ntile(10000)", "lag(d)", "lag(d,2049,DATE '2020-01-01')", "lag(i,0)",
+		      "lag(s,9,'missing')", "lag(s,2560)", "lag(d,3)", "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
 			auto sql = "SELECT i," + fn + " OVER(PARTITION BY p ORDER BY i) FROM win ORDER BY i";
 			INFO(sql);
 			auto expected = con.Query(sql);

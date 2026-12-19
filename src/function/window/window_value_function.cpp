@@ -841,14 +841,23 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 		if (argument >= 0 &&
 		    glstate.rank->Window(ExpressionType::WINDOW_LAG, row_idx, {partition_begin, count}, {partition_begin, 0},
 		                         NumericCast<idx_t>(argument), {positions, count})) {
-			for (idx_t j = 0; j < count; j++) {
-				if (positions[j] >= 0) {
-					cursor.CopyCell(0, NumericCast<idx_t>(positions[j]), result, j);
-				} else if (has_default) {
-					leadlag_default.CopyCell(result, j);
-				} else {
-					FlatVector::SetNull(result, j, true);
+			for (idx_t j = 0; j < count;) {
+				if (positions[j] < 0) {
+					if (has_default) {
+						leadlag_default.CopyCell(result, j);
+					} else {
+						FlatVector::SetNull(result, j, true);
+					}
+					j++;
+					continue;
 				}
+				// A fixed lag advances one cell per row until the partition or source chunk ends.
+				const auto offset = cursor.Seek(NumericCast<idx_t>(positions[j]));
+				const auto remaining = MinValue(count - j, partition_end[j] - (row_idx + j));
+				const auto width = MinValue(remaining, cursor.chunk.size() - offset);
+				D_ASSERT(width && positions[j + width - 1] == positions[j] + NumericCast<int64_t>(width - 1));
+				VectorOperations::Copy(cursor.chunk.data[0], result, offset + width, offset, j);
+				j += width;
 			}
 			glstate.rank->accepted += count;
 			return;
