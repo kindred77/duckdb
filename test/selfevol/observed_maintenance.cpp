@@ -339,6 +339,22 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution isolated projection request", "[.][selfevol]") {
+	for (auto graph : {ProjectionExperiment::Product(), ProjectionExperiment::Month()}) {
+		auto denied = make_shared_ptr<JitPageBudget>(1 << 20, 512ULL << 20, 0);
+		REQUIRE_THROWS_WITH(CompileProjection(graph, denied), Catch::Contains("transfer"));
+		REQUIRE(denied->reserved == 0);
+		REQUIRE(denied->last_worker_rss == 0);
+		auto bounded = make_shared_ptr<JitPageBudget>(1 << 20, 512ULL << 20, 1);
+		auto code = CompileProjection(graph, bounded);
+		REQUIRE(code->Graph().Matches(graph));
+		REQUIRE(bounded->last_worker_rss > 0);
+		REQUIRE(bounded->reserved > 0);
+		code.reset();
+		REQUIRE(bounded->reserved == 0);
+	}
+}
+
 TEST_CASE("Self evolution JIT page admission", "[.][selfevol]") {
 	auto tiny = make_shared_ptr<JitPageBudget>(1024 * 1024, 1);
 	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Product(), tiny), Catch::Contains("compiler budget"));

@@ -1,4 +1,7 @@
 // Linux test-bundle helper. Input and output are private anonymous files.
+#include "projection_emitter.hpp"
+#include <cstring>
+#include <optional>
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
 #include <llvm-c/BitReader.h>
@@ -23,7 +26,7 @@ bool Valid(LLVMModuleRef module) {
 int main(int argc, char **argv) {
 	alarm(15);
 	constexpr size_t max_bytes = 1024 * 1024;
-	if (argc != 2 || !Limit(RLIMIT_CORE, 0) || !Limit(RLIMIT_FSIZE, max_bytes)) {
+	if (argc != 5 || !Limit(RLIMIT_CORE, 0) || !Limit(RLIMIT_FSIZE, max_bytes)) {
 		return 1;
 	}
 	auto bytes = std::strtoull(argv[1], nullptr, 10);
@@ -38,10 +41,30 @@ int main(int argc, char **argv) {
 	if (pread(STDIN_FILENO, data.data(), data.size(), 0) != info.st_size) {
 		return 4;
 	}
-	auto buffer = LLVMCreateMemoryBufferWithMemoryRange(data.data(), data.size(), "kernel", false);
+	using namespace duckdb::selfevol;
 	LLVMModuleRef module = nullptr;
-	if (LLVMParseBitcode2(buffer, &module) || !Valid(module) || LLVMInitializeNativeTarget() ||
-	    LLVMInitializeNativeAsmPrinter()) {
+	std::optional<llvm_backend::ProjectionEmitter> projection;
+	if (std::strcmp(argv[2], "projection-v1") == 0) {
+		if (data.size() != 1) {
+			return 3;
+		}
+		auto operation = static_cast<SuboperatorType>(static_cast<uint8_t>(data.front()));
+		if (operation != SuboperatorType::DATE_TRUNC_MONTH && operation != SuboperatorType::MULTIPLY_DOUBLE) {
+			return 3;
+		}
+		projection.emplace(operation);
+		module = projection->ir;
+		LLVMSetTarget(module, argv[3]);
+		LLVMSetDataLayout(module, argv[4]);
+	} else if (std::strcmp(argv[2], "bitcode-v1") == 0) {
+		auto buffer = LLVMCreateMemoryBufferWithMemoryRange(data.data(), data.size(), "kernel", false);
+		if (LLVMParseBitcode2(buffer, &module)) {
+			return 5;
+		}
+	} else {
+		return 3;
+	}
+	if (!Valid(module) || LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
 		return 5;
 	}
 	LLVMTargetRef target = nullptr;
