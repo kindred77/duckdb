@@ -1006,6 +1006,59 @@ TEST_CASE("Statistics reject a missing subsequent page instead of consuming the 
 	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Required column synopsis is missing")));
 }
 
+TEST_CASE("Mutation scans stop consecutive synopsis reads at group boundaries", "[rocks_target_page_stream]") {
+	using namespace domain_detail;
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto root = TestCreatePath("target-page-stream");
+	StorageOptions options;
+	options.rowgroup_max_rows = 4;
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1, options);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		for (int64_t id = 1; id <= 8; ++id) {
+			DataChunk rows;
+			Rows(rows, manager.GetBufferAllocator(), {{id, (id - 1) % 4}});
+			insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	for (idx_t slots : {1, 3}) {
+		migration::NativeResourceOptions limits;
+		limits.max_iterators = slots;
+		NativeDeltaOptions backend;
+		backend.native_resources = CreateHostNativeResources(manager, limits);
+		StorageDomain domain(fs, manager, root, 1, options, backend);
+		auto view = domain.CaptureSnapshot();
+		auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(2), {}, true);
+		for (int64_t id : {4, 8}) {
+			auto batch = cursor->Next();
+			REQUIRE(batch);
+			REQUIRE(batch->targets.size() == 1);
+			REQUIRE(batch->data.GetValue(0, 0) == Value::BIGINT(id));
+		}
+		REQUIRE_FALSE(cursor->Next());
+		REQUIRE(cursor->metrics()->pages_skipped == 6);
+	}
+	{
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
+		const auto key = SynopsisKey(1, table, 1, 1, 1, 2);
+		REQUIRE(core->Get(migration::ForegroundReadOptions(), key));
+		Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
+	}
+	StorageDomain domain(fs, manager, root, 1, options);
+	auto view = domain.CaptureSnapshot();
+	auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(2), {}, true);
+	REQUIRE_THROWS_MATCHES(
+	    cursor->Next(), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Required column synopsis is missing")));
+}
+
 TEST_CASE("Original synopsis required metadata fails closed while disabled pruning reads data",
           "[rocks_synopsis_corruption]") {
 	using namespace domain_detail;

@@ -2016,7 +2016,22 @@ struct ColumnScanCursor::State {
 		}
 		return found;
 	}
-	bool MayRead(optional_ptr<const StoragePageEntry> page_entry) {
+	struct PageSynopses {
+		PageSynopses(const SnapshotCore &core, TableId table, TabletId tablet, RowGroupId id)
+		    : keys(SynopsisGroupRange(core.domain->catalog, table, tablet, id)), lower(keys.lower), upper(keys.upper) {
+			auto reads = core.Reads();
+			reads.iterate_lower_bound = &lower;
+			reads.iterate_upper_bound = &upper;
+			stream = core.domain->NewIterator(reads);
+			if (stream->status().IsBusy()) {
+				stream.reset();
+			}
+		}
+		KeyRange keys;
+		rocksdb::Slice lower, upper;
+		std::unique_ptr<rocksdb::Iterator> stream;
+	};
+	bool MayRead(optional_ptr<const StoragePageEntry> page_entry, optional_ptr<rocksdb::Iterator> pages = nullptr) {
 		if (!allow_pruning || predicates.empty()) {
 			return true;
 		}
@@ -2051,7 +2066,7 @@ struct ColumnScanCursor::State {
 			    ReadSynopsis(*snapshot.state->core, snapshot.state->overlay.get(), nullptr, column, table, tablet,
 			                 group->row_group_id, physical, ordinal,
 			                 whole_group ? uint32_t(group->row_count) : page_entry->row_count, Metrics(), nullptr, true,
-			                 synopsis::DecodeScratchEnabled() ? &synopsis_values : nullptr, synopsis_bytes);
+			                 synopsis::DecodeScratchEnabled() ? &synopsis_values : nullptr, synopsis_bytes, pages);
 			bool all_pages_candidates = whole_group && synopsis::GroupPageProofEnabled();
 			for (auto &binding : predicates) {
 				if (binding.column.column_id != column.column_id) {
@@ -2451,6 +2466,7 @@ struct ColumnScanCursor::State {
 	}
 	std::optional<StorageReadBatch> Step(const vector<uint32_t> &columns, bool targets,
 	                                     optional_ptr<vector<uint32_t>> ordinals, bool prepare_only = false) {
+		std::optional<PageSynopses> skipped;
 		for (;;) {
 			Check();
 			if (page && page->offset == page->batch.data.size()) {
@@ -2461,6 +2477,9 @@ struct ColumnScanCursor::State {
 				page_ordinals_charge.reset();
 			}
 			if (!page) {
+				if (group && first == group->row_count) {
+					skipped.reset();
+				}
 				if (!Advance()) {
 					return std::nullopt;
 				}
@@ -2475,15 +2494,22 @@ struct ColumnScanCursor::State {
 						++m->pages_considered;
 						m->candidate_rows += entry->row_count;
 					}
-					if (!MayRead(entry)) {
+					if (!MayRead(entry, skipped ? skipped->stream.get() : nullptr)) {
 						if (auto *m = Metrics()) {
 							++m->pages_skipped;
 							m->rows_pruned += entry->row_count;
 						}
 						first += entry->row_count;
 						++next_page;
+						// A single predicate column visits consecutive keys until the first candidate page.
+						if (targets && !skipped && predicate_ordinals.size() == 1 &&
+						    next_page + 1 < MinValue<idx_t>(group->page_set_count, range.past_last_page_ordinal) &&
+						    (!snapshot.state->overlay || snapshot.state->overlay->synopses.empty())) {
+							skipped.emplace(*snapshot.state->core, table, tablet, group->row_group_id);
+						}
 						continue;
 					}
+					skipped.reset();
 					if (auto *m = Metrics()) {
 						m->candidate_rows_after_pruning += entry->row_count;
 					}
