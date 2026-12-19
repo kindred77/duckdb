@@ -219,18 +219,62 @@ void RejectCost(CostEstimate &result, CostRejection reason) {
 }
 } // namespace
 
+namespace {
+double SkippedChunks(const CostPipelineLayout::BatchRun &run) {
+	const auto full = MinValue(run.first_offset, run.cycle.full_rows);
+	return std::floor(full / STANDARD_VECTOR_SIZE) + std::floor((run.first_offset - full) / run.batch_rows);
+}
+} // namespace
+
+double CostPipelineLayout::BatchRun::ChunksThrough(double rows) const {
+	const auto end = AddCost(first_offset, rows);
+	if (!cycle.full_rows) {
+		return std::ceil(end / batch_rows);
+	}
+	const auto per_cycle = cycle.full_rows / STANDARD_VECTOR_SIZE + std::ceil(cycle.tail_rows / batch_rows);
+	const auto complete = std::floor(end / cycle.Rows());
+	const auto remaining = std::fmod(end, cycle.Rows());
+	const auto full = MinValue(remaining, cycle.full_rows);
+	const auto partial = std::ceil(full / STANDARD_VECTOR_SIZE) + std::ceil((remaining - full) / batch_rows);
+	return AddCost(MultiplyCost(complete, per_cycle), partial) - SkippedChunks(*this);
+}
+
+double CostPipelineLayout::BatchRun::RowsThrough(double chunks) const {
+	if (!cycle.full_rows) {
+		return MultiplyCost(chunks, double(batch_rows)) - first_offset;
+	}
+	const auto full_chunks = cycle.full_rows / STANDARD_VECTOR_SIZE;
+	const auto per_cycle = full_chunks + std::ceil(cycle.tail_rows / batch_rows);
+	const auto end = AddCost(SkippedChunks(*this), chunks);
+	const auto complete = std::floor(end / per_cycle);
+	const auto remaining = std::fmod(end, per_cycle);
+	const auto full = MinValue(remaining, full_chunks);
+	const auto partial = full * STANDARD_VECTOR_SIZE + (remaining - full) * batch_rows;
+	return AddCost(MultiplyCost(complete, cycle.Rows()), partial) - first_offset;
+}
+
 void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offset, bool continues_pipeline,
-                                bool may_stop_early) {
+                                bool may_stop_early, Cycle cycle) {
 	ValidateCostNumber(rows);
 	ValidateCostNumber(first_offset);
-	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE || first_offset >= double(batch_rows)) {
+	ValidateCostNumber(cycle.full_rows);
+	ValidateCostNumber(cycle.tail_rows);
+	ValidateCostNumber(cycle.Rows());
+	if ((cycle.full_rows == 0) != (cycle.tail_rows == 0) || std::fmod(cycle.full_rows, STANDARD_VECTOR_SIZE) != 0) {
+		throw InvalidInputException("Invalid CBO pipeline batch cycle");
+	}
+	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE ||
+	    first_offset >= (cycle.full_rows ? cycle.Rows() : double(batch_rows))) {
 		throw InvalidInputException("Invalid CBO pipeline batch size or offset");
 	}
 	if (rows > 0) {
-		const auto chunks = std::ceil(AddCost(rows, first_offset) / double(batch_rows));
 		const auto first_run = continues_pipeline && !runs.empty() ? runs.back().first_run : runs.size();
-		runs.push_back({first_run, AddCost(Rows(), rows), batch_rows, first_offset, AddCost(Chunks(), chunks),
-		                first_run == runs.size() ? may_stop_early : runs[first_run].may_stop_early});
+		BatchRun run {first_run,  AddCost(Rows(), rows),
+		              batch_rows, first_offset,
+		              0,          first_run == runs.size() ? may_stop_early : runs[first_run].may_stop_early,
+		              cycle};
+		run.end_chunks = AddCost(Chunks(), run.ChunksThrough(rows));
+		runs.push_back(run);
 	}
 }
 
@@ -248,7 +292,7 @@ CostBatchWork CostPipelineLayout::Prefix(double prefix, idx_t chunks_per_fill) c
 	const auto previous = entry == runs.begin() ? 0 : (entry - 1)->end_chunks;
 	const auto base = entry->first_run ? runs[entry->first_run - 1].end_chunks : 0;
 	// Round to a full window relative to this pipeline, even if it crosses a change in chunk width.
-	const auto needed = std::ceil(AddCost(prefix - start, entry->first_offset) / double(entry->batch_rows));
+	const auto needed = entry->ChunksThrough(prefix - start);
 	const auto fills = std::ceil(AddCost(previous - base, needed) / double(chunks_per_fill));
 	const auto chunks = AddCost(base, MultiplyCost(fills, double(chunks_per_fill)));
 	const auto last = std::lower_bound(entry, runs.end(), chunks, [&](const BatchRun &run, double end) {
@@ -259,7 +303,7 @@ CostBatchWork CostPipelineLayout::Prefix(double prefix, idx_t chunks_per_fill) c
 	}
 	const auto prior_rows = last == runs.begin() ? 0 : (last - 1)->end_rows;
 	const auto prior_chunks = last == runs.begin() ? 0 : (last - 1)->end_chunks;
-	const auto rows = MultiplyCost(chunks - prior_chunks, double(last->batch_rows)) - last->first_offset;
+	const auto rows = last->RowsThrough(chunks - prior_chunks);
 	return {MinValue(last->end_rows, AddCost(prior_rows, rows)), chunks};
 }
 

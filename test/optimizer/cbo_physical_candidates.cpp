@@ -4031,15 +4031,16 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	con.BeginTransaction();
-	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6);
 	const string cross = "SELECT a.i+b.j AS k FROM range(67) a(i),range(512) b(j)";
-	const vector<string> sources {cross,
-	                              cross + " LIMIT 32769 OFFSET 512",
-	                              cross + " UNION ALL " + cross,
-	                              "SELECT i AS k FROM range(19) t(i) UNION ALL " + cross + " UNION ALL " + cross +
-	                                  " LIMIT 60000 OFFSET 19",
-	                              "SELECT i AS k FROM range(63) l(i),range(2108) r(j)",
-	                              "SELECT i AS k FROM (SELECT i FROM range(100) t(i) LIMIT 31) l,range(4608) r(j)"};
+	const vector<string> sources {
+	    cross,
+	    cross + " LIMIT 32769 OFFSET 512",
+	    cross + " UNION ALL " + cross,
+	    "SELECT i AS k FROM range(19) t(i) UNION ALL " + cross + " UNION ALL " + cross + " LIMIT 60000 OFFSET 19",
+	    "SELECT i AS k FROM range(63) l(i),range(2108) r(j)",
+	    "SELECT i AS k FROM (SELECT i FROM range(100) t(i) LIMIT 31) l,range(4608) r(j)",
+	    "SELECT i AS k FROM (SELECT i FROM range(19) l(i),range(4) r(j) LIMIT 76) p,range(2560) b(k)"};
 	CheckSelectedCostResume(con,
 	                        "WITH q AS MATERIALIZED (" + sources[shape] + ") SELECT k FROM q LIMIT 1 OFFSET " +
 	                            to_string(shape < 4 ? 16384 : 129024),

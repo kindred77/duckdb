@@ -72,27 +72,41 @@ struct CostBatchWork {
 
 class CostPipelineLayout {
 public:
-	//! Consecutive chunks of the same width within a serial pipeline.
+	//! Optional repeating sequence of full vectors followed by a run of narrower chunks.
+	struct Cycle {
+		double full_rows;
+		double tail_rows;
+
+		double Rows() const {
+			return full_rows + tail_rows;
+		}
+	};
+	//! Consecutive chunks of the same width or repetitions of one cycle within a serial pipeline.
 	struct BatchRun {
 		idx_t first_run;
 		double end_rows;
 		idx_t batch_rows;
-		//! Rows skipped within the first input chunk by streaming limits.
+		//! Rows skipped within the first chunk or cycle by streaming limits.
 		double first_offset;
 		double end_chunks;
 		//! Streaming operators in the same pipeline can disable downstream caching.
 		bool may_stop_early;
+		Cycle cycle;
+
+		double ChunksThrough(double rows) const;
+		double RowsThrough(double chunks) const;
 
 		bool operator==(const BatchRun &other) const {
 			return first_run == other.first_run && end_rows == other.end_rows && batch_rows == other.batch_rows &&
 			       first_offset == other.first_offset && end_chunks == other.end_chunks &&
-			       may_stop_early == other.may_stop_early;
+			       may_stop_early == other.may_stop_early && cycle.full_rows == other.cycle.full_rows &&
+			       cycle.tail_rows == other.cycle.tail_rows;
 		}
 	};
 
 public:
 	void Append(double rows, idx_t batch_rows, double first_offset = 0, bool continues_pipeline = false,
-	            bool may_stop_early = false);
+	            bool may_stop_early = false, Cycle cycle = {0, 0});
 	CostBatchWork Prefix(double prefix, idx_t chunks_per_fill) const;
 	double Rows() const {
 		return runs.empty() ? 0 : runs.back().end_rows;

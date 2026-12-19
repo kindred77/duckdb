@@ -4660,9 +4660,16 @@ struct NativePhysicalCandidateProvider::State {
 				return;
 			}
 			if (packed) {
-				// Repeated short probe chunks alternate full and partial build batches. Keep the layout bounded.
-				if (width == STANDARD_VECTOR_SIZE || count > width || !remainder) {
+				if (width == STANDARD_VECTOR_SIZE || !remainder) {
 					emit(count * right, STANDARD_VECTOR_SIZE);
+					return;
+				}
+				if (count > width) {
+					// Each short probe chunk starts a fresh scan of the same packed build input.
+					const auto size = CrossProductBatch(width, batch, 0, remainder, cache);
+					layout.Append(MinValue(count * right, limit - layout.Rows()), size, 0, continuation, may_stop_early,
+					              {width * (right - remainder), width * remainder});
+					continuation = true;
 					return;
 				}
 				emit(count * (right - remainder), STANDARD_VECTOR_SIZE);
@@ -4709,6 +4716,7 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto rows = input.local_rows;
 				auto batch = input.batch_rows;
+				CostPipelineLayout::Cycle cycle {};
 				double first_offset = 0;
 				bool continuation = false;
 				bool may_stop_early = cost.operation == CostOperation::LIMIT;
@@ -4716,11 +4724,17 @@ struct NativePhysicalCandidateProvider::State {
 					const auto &entries = pipelines->Runs();
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
+					cycle = entries[j].cycle;
 					first_offset = entries[j].first_offset;
 					continuation = entries[j].first_run != j;
 					may_stop_early |= entries[j].may_stop_early;
 				}
 				if (cross) {
+					// A second cross product needs a new layout, not the previous cycle's tail width.
+					if (cycle.full_rows) {
+						batch = STANDARD_VECTOR_SIZE;
+						first_offset = 0;
+					}
 					AppendCrossProductBatches(layout, rows, batch, first_offset, cross->rows, cost.output.local_rows,
 					                          continuation, cross->cache, may_stop_early);
 					continue;
@@ -4728,10 +4742,10 @@ struct NativePhysicalCandidateProvider::State {
 				const auto skipped = MinValue(cursor.skip, rows);
 				cursor.skip -= skipped;
 				if (skipped > 0) {
-					first_offset = std::fmod(first_offset + skipped, double(batch));
+					first_offset = std::fmod(first_offset + skipped, cycle.full_rows ? cycle.Rows() : double(batch));
 				}
 				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset,
-				              continuation, may_stop_early);
+				              continuation, may_stop_early, cycle);
 			}
 			cursor.run = 0;
 		}
@@ -4934,7 +4948,7 @@ struct NativePhysicalCandidateProvider::State {
 					// Pipeline::CanStopSourceEarly disables caching along the streaming path.
 					if (implementation == NativePhysicalImplementation::STREAMING_LIMIT && input.uncached_pipelines) {
 						input.pipelines = std::move(input.uncached_pipelines);
-						if (input.pipelines->Runs().size() == 1) {
+						if (input.pipelines->Runs().size() == 1 && !input.pipelines->Runs().front().cycle.full_rows) {
 							input.batch_rows = input.pipelines->Runs().front().batch_rows;
 						}
 					}
