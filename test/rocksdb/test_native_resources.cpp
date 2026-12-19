@@ -205,7 +205,7 @@ TEST_CASE("Mixed prepared batches retain native write admission publication and 
 	}
 }
 
-TEST_CASE("Rewrite key reservations are optional and preserve native framing", "[rocks_pending_batch_budget]") {
+TEST_CASE("Primary key reservations are optional and preserve native framing", "[rocks_pending_batch_budget]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -214,12 +214,18 @@ TEST_CASE("Rewrite key reservations are optional and preserve native framing", "
 		Reservation buffer(manager, 0), metadata(manager, 0);
 		PreparedWriteBatch batch(buffer, metadata, 0, 65536, 1ULL << 20);
 		const auto initial = batch.Metrics().native_buffer_capacity;
-		batch.TryReserveRewriteKeys(0);
-		batch.TryReserveRewriteKeys(UINT64_MAX);
-		batch.TryReserveRewriteKeys(2048);
+		batch.TryReservePrimaryKeys(0);
+		batch.TryReservePrimaryKeys(UINT64_MAX);
+		batch.TryReservePrimaryKeys(2048);
+		batch.TryReservePrimaryKeys(1, UINT64_MAX);
+		batch.TryReservePrimaryKeys(1, (1ULL << 20) + 1);
 		REQUIRE(batch.Metrics().native_buffer_capacity == initial);
+		SECTION("reserve pending pages together with index entries") {
+			batch.TryReservePrimaryKeys(1024, 65536);
+			REQUIRE(batch.Metrics().native_buffer_capacity >= 65536 + 1024 * (STORAGE_NAMESPACE_BYTES + 24));
+		}
 		SECTION("preallocate before appending") {
-			batch.TryReserveRewriteKeys(1024);
+			batch.TryReservePrimaryKeys(1024);
 			REQUIRE(batch.Metrics().native_buffer_capacity > initial);
 		}
 		SECTION("declined host reservation leaves incremental growth available") {
@@ -231,7 +237,8 @@ TEST_CASE("Rewrite key reservations are optional and preserve native framing", "
 				}
 			} restore {manager, manager.GetMaxMemory()};
 			manager.SetMemoryLimit(manager.GetUsedMemory() + 128);
-			batch.TryReserveRewriteKeys(1024);
+			batch.TryReservePrimaryKeys(1024);
+			batch.TryReservePrimaryKeys(1024, 65536);
 			REQUIRE(batch.Metrics().native_buffer_capacity == initial);
 		}
 		rocksdb::WriteBatch expected;
@@ -247,8 +254,11 @@ TEST_CASE("Rewrite key reservations are optional and preserve native framing", "
 			}
 		}
 		REQUIRE_THROWS(batch.PutRecord("overflow", string(65536, 'x')));
+		const string payload(65536, 'v');
+		batch.PutPayloadRecord("pending", payload);
+		REQUIRE(expected.Put("pending", payload).ok());
 		batch.Freeze();
-		REQUIRE_THROWS(batch.TryReserveRewriteKeys(1));
+		REQUIRE_THROWS(batch.TryReservePrimaryKeys(1));
 		REQUIRE(batch.Data() == expected.Data());
 		REQUIRE(batch.Count() == expected.Count());
 		REQUIRE(batch.Metrics().reserved_bytes >= batch.Metrics().native_buffer_capacity);

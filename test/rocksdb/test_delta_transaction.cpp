@@ -7219,10 +7219,10 @@ TEST_CASE("Overlapping rewrite batches fall back under shared memory pressure an
 		{
 			Reservation other_buffer(manager, 0), other_metadata(manager, 0);
 			PreparedWriteBatch other(other_buffer, other_metadata, 0, budget);
-			other.TryReserveRewriteKeys(count);
+			other.TryReservePrimaryKeys(count);
 			REQUIRE(other_buffer.bytes >= estimate);
 			const auto occupied = manager.GetUsedMemory();
-			batch.TryReserveRewriteKeys(count);
+			batch.TryReservePrimaryKeys(count);
 			REQUIRE(buffer.bytes == initial);
 			REQUIRE(manager.GetUsedMemory() == occupied);
 			const auto key = EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, 1, 1, 1}, EncodePrimaryKey(int64_t(7)));
@@ -7233,12 +7233,12 @@ TEST_CASE("Overlapping rewrite batches fall back under shared memory pressure an
 			REQUIRE(buffer.bytes > initial);
 			REQUIRE(other_buffer.bytes == other.Metrics().native_buffer_capacity);
 		}
-		batch.TryReserveRewriteKeys(count);
+		batch.TryReservePrimaryKeys(count);
 		REQUIRE(buffer.bytes >= estimate);
 		batch.Freeze();
 		REQUIRE(batch.Data() == expected.Data());
 		REQUIRE(buffer.bytes == batch.Metrics().native_buffer_capacity);
-		REQUIRE_THROWS(batch.TryReserveRewriteKeys(count));
+		REQUIRE_THROWS(batch.TryReservePrimaryKeys(count));
 	}
 	manager.SetMemoryLimit(limit);
 	REQUIRE(manager.GetUsedMemory() == baseline);

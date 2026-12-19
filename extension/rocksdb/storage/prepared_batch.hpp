@@ -38,13 +38,16 @@ public:
 		ReserveRecord(key.size(), value.size());
 		Check(Put(key, rocksdb::Slice(value.data(), value.size())));
 	}
-	void TryReserveRewriteKeys(idx_t count) {
+	void TryReservePrimaryKeys(idx_t count, idx_t pending = 0) {
 		Require(!frozen, "Cannot append to a prepared batch");
 		// Estimate only the namespace, encoded location and framing. Key suffixes vary.
 		constexpr idx_t per_key = STORAGE_NAMESPACE_BYTES + 8 + 16;
 		const auto limit = Add(metadata_limit, payload_bytes, UINT64_MAX);
 		if (count && count <= (limit - GetDataSize()) / per_key) {
-			TryReserveRecords(GetDataSize() + count * per_key);
+			const auto keys = GetDataSize() + count * per_key;
+			if (pending <= payload_limit - payload_bytes && pending <= UINT64_MAX - keys) {
+				TryReserveRecords(keys + pending);
+			}
 		}
 	}
 	void PutDeltas(const MetadataChanges &changes) {
@@ -515,7 +518,9 @@ inline void BuildPreparedBatch(TransactionCore &core, PreparedWriteBatch &batch)
 		                codec::EncodeMergeDebt(group_id, debt));
 	}
 	if (!core.finished.compactions.empty()) {
-		batch.TryReserveRewriteKeys(core.finished.primary.size());
+		batch.TryReservePrimaryKeys(core.finished.primary.size());
+	} else if (!core.finished.primary.empty() && !core.finished.bases.empty()) {
+		batch.TryReservePrimaryKeys(core.finished.primary.size(), core.PrivateBaseBytes() - core.private_base_bytes);
 	}
 	for (const auto &entry : core.finished.primary) {
 		if (entry.second) {
