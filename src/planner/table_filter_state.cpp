@@ -1,6 +1,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/runtime/dictionary_selection.hpp"
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
+#include <chrono>
 #include "duckdb/main/context.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -101,6 +103,45 @@ static unique_ptr<TableFilterCache> CreateBooleanCache(ExpressionFilterExecutor 
 }
 
 namespace selfevol {
+static bool CanFilterPositions(const SelectionVector &values, const SelectionVector &sel, idx_t count) {
+	return count && count <= STANDARD_VECTOR_SIZE && !sel.IsSet() && values.IsSet() && values.Capacity() >= count;
+}
+
+class ObservedFilterCache final : public BooleanFilterCache {
+public:
+	ObservedFilterCache(const SelectionVector &selected, idx_t hits, idx_t count, shared_ptr<FilterWork> work_p)
+	    : BooleanFilterCache(selected, hits, count), work(std::move(work_p)) {
+	}
+	void FilterInternal(const SelectionVector &values, SelectionVector &sel, idx_t &count) override {
+		using Clock = std::chrono::steady_clock;
+		auto rows = count;
+		auto eligible = CanFilterPositions(values, sel, count);
+		auto start = eligible ? Clock::now() : Clock::time_point();
+		BooleanFilterCache::FilterInternal(values, sel, count);
+		auto elapsed =
+		    eligible ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+		work->Add(rows, count, eligible, elapsed);
+	}
+
+private:
+	shared_ptr<FilterWork> work;
+};
+
+unique_ptr<TableFilterCache> ObserveScanCache(ExpressionFilterExecutor &executor, Vector &values, idx_t count,
+                                              shared_ptr<FilterWork> work) {
+	if (!count || count > 20000 || values.GetVectorType() != VectorType::FLAT_VECTOR || values.size() != count ||
+	    !SparseSelection::Available()) {
+		return CreateBooleanCache(executor, values, count);
+	}
+	SelectionVector selected;
+	auto hits = count;
+	executor.FilterSelection(selected, values, count, hits);
+	if (!hits || hits == count || hits > SparseSelection::CAPACITY) {
+		return make_uniq<BooleanFilterCache>(selected, hits, count);
+	}
+	return make_uniq<ObservedFilterCache>(selected, hits, count, std::move(work));
+}
+
 class SparseFilterCache final : public BooleanFilterCache {
 public:
 	SparseFilterCache(const SelectionVector &selected, idx_t hits, idx_t count)
@@ -110,7 +151,7 @@ public:
 		}
 	}
 	void FilterInternal(const SelectionVector &values, SelectionVector &sel, idx_t &count) override {
-		if (!count || count > STANDARD_VECTOR_SIZE || sel.IsSet() || !values.IsSet() || values.Capacity() < count) {
+		if (!CanFilterPositions(values, sel, count)) {
 			BooleanFilterCache::FilterInternal(values, sel, count);
 			return;
 		}

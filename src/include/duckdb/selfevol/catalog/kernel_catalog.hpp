@@ -145,7 +145,17 @@ public:
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
 };
 
-enum class MaintenanceFamily : uint8_t { FILTER, PROJECTION, RANK, GROUP_SUM, SUMMARY, TEXT_EXTREMA, SCAN, COUNT };
+enum class MaintenanceFamily : uint8_t {
+	FILTER,
+	PROJECTION,
+	RANK,
+	GROUP_SUM,
+	SUMMARY,
+	TEXT_EXTREMA,
+	SCAN,
+	TEXT_SCAN,
+	COUNT
+};
 //! A database owns one independently budgeted resident version per family.
 class KernelCatalog final {
 public:
@@ -234,6 +244,9 @@ public:
 	}
 
 private:
+	bool IsScan() const {
+		return family == Family::SCAN || family == Family::TEXT_SCAN;
+	}
 	void Install(ClientContext &context);
 	void Uninstall(ClientContext &context);
 	void Cool();

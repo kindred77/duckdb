@@ -51,7 +51,8 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	limits.max_resident_bytes = 1 << 20;
 	limits.max_wall_ns = 2000000000;
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
-	const bool predicate = family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
+	const bool predicate =
+	    family == Cycle::Family::TEXT_SCAN || family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
 	const idx_t rounds = family == Cycle::Family::GROUP_SUM ? 12 : 4;
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
 	auto train = YihuDBQuery(root, training);
@@ -86,7 +87,11 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->work.executions == rounds);
-	if (family == Cycle::Family::SCAN) {
+	if (family == Cycle::Family::TEXT_SCAN) {
+		REQUIRE(report.selected->graph.IsVarcharEquality());
+		// Q493 prunes 325 row groups whose minimum status is PENDING.
+		REQUIRE(report.selected->work.eligible_rows == rounds * 60088320);
+	} else if (family == Cycle::Family::SCAN) {
 		REQUIRE(report.selected->work.eligible_rows == rounds * 100000000);
 	} else if (rank) {
 		REQUIRE(report.selected->work.eligible_rows == rounds * 30000000);
@@ -205,6 +210,33 @@ TEST_CASE("Self evolution YihuDB automatic month", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::SCAN, "Q451", {{"Q227", 100000000}, {"Q260", 100000000}});
+}
+TEST_CASE("Self evolution text scan observation isolation", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto file = TestCreatePath("isolated_scan.parquet");
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT (i%7)::VARCHAR k,i v FROM range(200000) r(i)) TO '" + file + "' (FORMAT PARQUET)"));
+	auto &ctx = *con.context;
+	auto family = MaintenanceFamily::TEXT_SCAN;
+	auto catalog = KernelCatalog::Get(ctx, family);
+	AutomaticMaintenance cycle(ctx, family, 2, MaintenanceLimits {});
+	for (string condition : {"k<'2'", "v>9"}) {
+		cycle.Submit([&]() -> unique_ptr<QueryResult> {
+			return con.Query("SELECT count(*) FROM read_parquet('" + file + "') WHERE " + condition);
+		});
+	}
+	REQUIRE(cycle.Publication().status == MaintenanceStatus::COLD);
+	REQUIRE_FALSE(cycle.Publication().selected);
+	REQUIRE(cycle.Hits() == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+}
+
+TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
 }
 TEST_CASE("Self evolution YihuDB automatic membership", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {{"Q268", 100000000}, {"Q269", 100000000}});

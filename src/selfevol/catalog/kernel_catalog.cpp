@@ -823,7 +823,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 	if (phase == Phase::TRAIN) {
 		if (family == Family::FILTER) {
 			FilterObservation::Enable(context);
-		} else if (family == Family::SCAN) {
+		} else if (IsScan()) {
 			scans.clear();
 			// Keep one accumulator per graph. Merge each executor once, including late Parquet row groups.
 			struct ScanSample {
@@ -836,29 +836,39 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				}
 			};
 			auto guard = make_shared_ptr<mutex>();
-			FilterExperiment::ObserveScans(context, [this, guard](const Expression &expr) -> shared_ptr<FilterWork> {
-				auto binding = FilterBinding::LowerScan(expr);
-				// Strict upper bounds have only been evaluated under explicit replay.
-				if (!binding || !binding->Graph().IsBigIntThreshold() ||
-				    binding->Graph().GetRegion().nodes[2].operation == ExpressionType::COMPARE_LESSTHAN) {
-					return nullptr;
-				}
-				lock_guard<mutex> lock(*guard);
-				auto found = std::find_if(scans.begin(), scans.end(), [&](const shared_ptr<HotFilter> &entry) {
-					return entry->graph.Matches(binding->Graph());
-				});
-				if (found == scans.end()) {
-					if (scans.size() >= 64) {
-						return nullptr;
-					}
-					scans.push_back(make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}}));
-					found = scans.end() - 1;
-				}
-				auto sample = make_shared_ptr<ScanSample>();
-				sample->guard = guard;
-				sample->target = *found;
-				return shared_ptr<FilterWork>(sample, &sample->work);
-			});
+			FilterExperiment::ObserveScans(
+			    context,
+			    [this, guard](const Expression &expr) -> shared_ptr<FilterWork> {
+				    auto binding = FilterBinding::LowerScan(expr);
+				    if (!binding) {
+					    return nullptr;
+				    }
+				    auto &graph = binding->Graph();
+				    if (family == Family::TEXT_SCAN) {
+					    if (!graph.IsVarcharEquality()) {
+						    return nullptr;
+					    }
+				    } else if (!graph.IsBigIntThreshold() ||
+				               graph.GetRegion().nodes[2].operation == ExpressionType::COMPARE_LESSTHAN) {
+					    return nullptr;
+				    }
+				    lock_guard<mutex> lock(*guard);
+				    auto found = std::find_if(scans.begin(), scans.end(), [&](const shared_ptr<HotFilter> &entry) {
+					    return entry->graph.Matches(binding->Graph());
+				    });
+				    if (found == scans.end()) {
+					    if (scans.size() >= 64) {
+						    return nullptr;
+					    }
+					    scans.push_back(make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}}));
+					    found = scans.end() - 1;
+				    }
+				    auto sample = make_shared_ptr<ScanSample>();
+				    sample->guard = guard;
+				    sample->target = *found;
+				    return shared_ptr<FilterWork>(sample, &sample->work);
+			    },
+			    family == Family::TEXT_SCAN);
 		} else if (family == Family::PROJECTION) {
 			ProjectionObservation::Enable(context, limits.projection_timed_blocks);
 		} else {
@@ -882,7 +892,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 		}
 	} else if (family == Family::FILTER) {
 		KernelCatalog::EnableExperiment(context);
-	} else if (family == Family::SCAN) {
+	} else if (IsScan()) {
 		EnableFilterExperiment(context, false, true, family);
 	} else if (family == Family::PROJECTION) {
 		auto code = catalog->AcquireProjection(report.selected->graph);
@@ -906,7 +916,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 	}
 }
 void AutomaticMaintenance::Uninstall(ClientContext &context) {
-	if (family == Family::SCAN) {
+	if (IsScan()) {
 		FilterExperiment::Disable(context);
 	} else if (family != Family::FILTER && family != Family::PROJECTION) {
 		AggregateExperiment::Disable(context);
@@ -992,7 +1002,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 	window.noise_ns = MaxValue<uint64_t>(window.noise_ns, noise_ns);
 	if (phase == Phase::TRAIN) {
 		auto merge_start = Clock::now();
-		if (family == Family::SCAN) {
+		if (IsScan()) {
 			WorkloadProfile local;
 			for (auto &entry : scans) {
 				local.Merge(entry->graph, 0, entry->work);

@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
@@ -804,6 +805,47 @@ TEST_CASE("Self evolution YihuDB boundary reuse", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution observed sparse positions", "[.][selfevol]") {
+	auto expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                              make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0),
+	                                              make_uniq<BoundConstantExpression>(Value("hit")));
+	auto native = ExpressionFilterExecutor::TryCreate(*expr);
+	REQUIRE(native);
+	SelectionVector ids(32);
+	for (idx_t j = 0; j < 32; j++) {
+		ids.set_index(j, j % 8);
+	}
+	for (idx_t hits : {0U, 1U, 4U, 5U, 8U}) {
+		Vector values(LogicalType::VARCHAR);
+		{
+			auto writer = FlatVector::Writer<string_t>(values, 8);
+			for (idx_t j = 0; j < 8; j++) {
+				writer.WriteValue(string_t(j < hits ? "hit" : "miss"));
+			}
+		}
+		auto work = make_shared_ptr<FilterWork>();
+		auto cache = ObserveScanCache(*native, values, 8, work);
+		REQUIRE(cache->CanSkipAll() == (hits == 0));
+		REQUIRE(cache->CanAcceptAll() == (hits == 8));
+		SelectionVector sel;
+		idx_t count = 32;
+		cache->Filter(ids, sel, count);
+		REQUIRE(count == 4 * hits);
+		for (idx_t j = 0; j < count; j++) {
+			REQUIRE(sel.get_index(j) == (j / hits) * 8 + j % hits);
+		}
+		auto sparse = hits && hits <= SparseSelection::CAPACITY && SparseSelection::Available();
+		REQUIRE(work->eligible_rows == (sparse ? 32 : 0));
+		SelectionVector subset(2);
+		subset.set_index(0, 0);
+		subset.set_index(1, 7);
+		count = 2;
+		cache->Filter(ids, subset, count);
+		REQUIRE(count == (hits == 8 ? 2 : hits ? 1 : 0));
+		REQUIRE(work->eligible_rows == (sparse ? 32 : 0));
+	}
+}
+
 TEST_CASE("Self evolution sparse dictionary positions", "[.][selfevol]") {
 	SparseSelection sparse;
 	sparse.keys = {0, 37, 29, 37};
