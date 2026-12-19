@@ -1641,6 +1641,42 @@ TEST_CASE("Self evolution hugeint boundaries", "[.][selfevol]") {
 	REQUIRE(bad->GetError() == retry->GetError());
 }
 
+TEST_CASE("Self evolution mixed narrow lanes", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE mixed AS SELECT i, CASE WHEN i%2=0 THEN '-9223372036854775808'::HUGEINT "
+	                          "ELSE 9223372036854775807::HUGEINT END x FROM range(4101) t(i)"));
+	string sql = "SELECT i::INTEGER,x::BIGINT FROM mixed";
+	ProjectionObservation::Enable(ctx, 16);
+	auto original = con.Query(sql);
+	auto base = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE_FALSE(original->HasError());
+	REQUIRE(base.entries.size() == 1);
+	auto code = CompileProjection(*base.entries.at(0).pattern.graph);
+	for (auto change : {"", "UPDATE mixed SET x=9223372036854775808::HUGEINT WHERE i=4100",
+	                    "UPDATE mixed SET x='-9223372036854775809'::HUGEINT WHERE i=4100",
+	                    "UPDATE mixed SET x=NULL WHERE i=4100", "UPDATE mixed SET i=2147483648 WHERE i=5"}) {
+		if (*change) {
+			REQUIRE_NO_FAIL(con.Query(change));
+		}
+		auto expected = con.Query(sql);
+		ProjectionExperiment::Enable(ctx, code);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		if (expected->HasError()) {
+			REQUIRE(actual->HasError());
+			REQUIRE(expected->GetError() == actual->GetError());
+		} else {
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+		}
+	}
+}
+
 TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -1651,7 +1687,10 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
-	for (string id : {"Q674", "Q645", "Q526"}) {
+	for (string id : {"Q526", "Q674", "Q645", "Q522", "Q629", "Q642"}) {
+		if (std::getenv("YIHUDB_FIXED_WINDOW") && id != "Q526") {
+			continue;
+		}
 		auto sql = YihuDBQuery(root, id);
 		auto start = std::chrono::steady_clock::now();
 		ProjectionObservation::Enable(ctx, 500000);
@@ -1674,6 +1713,38 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 				if (node.kind != SuboperatorType::BIGINT_TO_HUGEINT &&
 				    node.kind != SuboperatorType::HUGEINT_TO_BIGINT) {
 					continue;
+				}
+				if (node.kind == SuboperatorType::HUGEINT_TO_BIGINT && entry.work.rows > 100000) {
+					shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+					pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+					YihuDBFixedWindow build(id);
+					auto code = CompileProjection(graph, pages);
+					if (pages) {
+						build.Built(*pages);
+					}
+					ProjectionObservation::Enable(ctx, 500000);
+					ProjectionExperiment::Enable(ctx, code);
+					auto trial = con.Query(sql);
+					ProjectionExperiment::Disable(ctx);
+					auto trace = ProjectionObservation::Take(ctx);
+					ProjectionObservation::Disable(ctx);
+					REQUIRE_FALSE(trial->HasError());
+					REQUIRE(actual->Equals(*trial));
+					YihuDBFixedWindow(id).Measure(
+					    con, sql, [&] { ProjectionExperiment::Enable(ctx, code); },
+					    [&] { ProjectionExperiment::Disable(ctx); });
+					idx_t specialized = 0;
+					for (auto &item : trace.entries) {
+						if (item.specialized_rows) {
+							specialized += item.specialized_rows;
+							std::printf("MIXED_TRACE,%s,%llu,%llu,%llu\n", id.c_str(),
+							            (unsigned long long)item.specialized_rows,
+							            (unsigned long long)item.specialized_ns, (unsigned long long)item.native_ns);
+						}
+					}
+					REQUIRE(specialized == entry.work.rows);
 				}
 				std::printf("GROUP_CAST,%s,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", id.c_str(),
 				            node.kind == SuboperatorType::BIGINT_TO_HUGEINT ? "wide" : "narrow",

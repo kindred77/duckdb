@@ -288,6 +288,10 @@ struct RegionKernel {
 				inputs[3 * slot + 2] = nullptr;
 				return true;
 			}
+			if (bits && type == LogicalType::HUGEINT && column.GetVectorType() == VectorType::FLAT_VECTOR &&
+			    mask.CheckAllValid(n)) {
+				bits = nullptr;
+			}
 			flat = flat && !bits && (literal || column.GetVectorType() == VectorType::FLAT_VECTOR);
 			inputs[slot * 3] = data;
 			inputs[slot * 3 + 1] = ids;

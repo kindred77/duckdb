@@ -568,7 +568,9 @@ struct RegionEmitter : IRModule {
 	static bool Narrow(const Request &r) {
 		for (idx_t i = 0; i < r.outputs; i++) {
 			auto &root = r.nodes[r.roots[i]];
-			if (root.kind != Kind::CHECKED_INT32_CAST || r.nodes[root.args[0]].kind != Kind::LOAD_COLUMN) {
+			if ((root.kind != Kind::CHECKED_INT32_CAST && root.kind != Kind::HUGEINT_TO_BIGINT) ||
+			    r.nodes[root.args[0]].kind != Kind::LOAD_COLUMN ||
+			    r.nodes[root.args[0]].bytes != (root.kind == Kind::HUGEINT_TO_BIGINT ? 16 : 8)) {
 				return false;
 			}
 		}
@@ -611,6 +613,29 @@ struct RegionEmitter : IRModule {
 			for (idx_t i = 0; i < r.outputs; i++) {
 				auto &load = r.nodes[r.nodes[r.roots[i]].args[0]];
 				auto column = Pointer(LLVMGetParam(fn, 0), 3 * load.args[0]);
+				if (load.bytes == 16) {
+					// Verify sign extension of every upper word before either output is published.
+					auto base = Index(wide, column, LLVMBuildShl(b, offset, Word(1), ""));
+					auto pair = LLVMBuildLoad2(b, LLVMVectorType(wide, simd ? 8 : 2), base, "");
+					LLVMSetAlignment(pair, 8);
+					auto half = [&](uint32_t start) {
+						if (!simd) {
+							return LLVMBuildExtractElement(b, pair, Word(start), "");
+						}
+						LLVMValueRef indices[] = {Word(start), Word(start + 2), Word(start + 4), Word(start + 6)};
+						return LLVMBuildShuffleVector(b, pair, pair, LLVMConstVector(indices, 4), "");
+					};
+					auto low = half(0);
+					if (commit) {
+						auto dest = Pointer(LLVMGetParam(fn, 1), i);
+						LLVMSetAlignment(LLVMBuildStore(b, low, Index(wide, dest, offset)), 8);
+					} else {
+						auto sign =
+						    LLVMBuildSExt(b, LLVMBuildICmp(b, LLVMIntSLT, low, LLVMConstNull(source), ""), source, "");
+						bad = LLVMBuildOr(b, bad, LLVMBuildICmp(b, LLVMIntNE, half(1), sign, ""), "");
+					}
+					continue;
+				}
 				auto x = LLVMBuildLoad2(b, source, Index(wide, column, offset), "");
 				LLVMSetAlignment(x, 8);
 				auto y = LLVMBuildTrunc(b, x, target, "");
