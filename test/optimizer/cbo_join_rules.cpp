@@ -715,11 +715,18 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	     34}};
 	const auto graph_index = GENERATE(0, 1, 2, 3);
 	const auto &graph = graphs.at(graph_index);
-	const bool grouped = graph_index == 0 && GENERATE(false, true);
+	const auto variant = graph_index == 0 ? GENERATE(0, 1, 2) : 0;
+	const bool grouped = variant != 0;
+	const bool windowed = variant == 2;
 	const auto count = graph.tables;
-	const auto sql = grouped ? "SELECT g0.k,count(*) AS n FROM g0 " + graph.joins +
-	                               " GROUP BY g0.k HAVING g0.k <> 1 ORDER BY n DESC,g0.k LIMIT 2 OFFSET 1"
-	                         : "SELECT * FROM g0 " + graph.joins;
+	string sql = "SELECT * FROM g0 " + graph.joins;
+	if (grouped) {
+		sql = "SELECT g0.k,count(*) AS n";
+		if (windowed) {
+			sql += ",sum(count(*)) OVER (ORDER BY g0.k),row_number() OVER (ORDER BY g0.k DESC)";
+		}
+		sql += " FROM g0 " + graph.joins + " GROUP BY g0.k HAVING g0.k <> 1 ORDER BY n DESC,g0.k LIMIT 2 OFFSET 1";
+	}
 	CAPTURE(sql);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -843,6 +850,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			(is_hash ? hash : nested).emplace(left.first, right.first);
 			return {left.first | right.first, string(is_hash ? "H(" : "N(") + left.second + "," + right.second + ")"};
 		};
+		idx_t windows = 0;
 		auto price = [&](const CostContext &plan) {
 			vector<CostEstimate> children;
 			for (auto &child : plan.children) {
@@ -851,6 +859,26 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			const auto recalculated = NativeCostModel().Estimate(plan.input, plan.key.environment.resources, children);
 			const auto &cost = plan.cost;
 			REQUIRE(recalculated.feasible);
+			if (plan.input.operation == CostOperation::WINDOW) {
+				windows++;
+				REQUIRE(children.size() == 1);
+				REQUIRE(plan.input.window_stages.size() >= 2);
+				auto running = children.front();
+				for (auto stage : plan.input.window_stages) {
+					stage.executions = plan.input.executions;
+					stage.topology = plan.input.topology;
+					stage.threads = plan.input.threads;
+					stage.parallel = plan.input.parallel;
+					running = NativeCostModel().Estimate(stage, plan.key.environment.resources, {running});
+					REQUIRE(running.feasible);
+				}
+				CHECK(running.total == cost.total);
+				CHECK(running.peak_memory_bytes == cost.peak_memory_bytes);
+				CHECK(cost.child_cost == children.front().total);
+				auto lower = NativeCostModel().GetLowerBound(plan.input, plan.key.environment.resources, children);
+				CHECK(lower.total <= cost.total);
+				CHECK(lower.peak_memory_bytes <= cost.peak_memory_bytes);
+			}
 			CHECK(recalculated.total == cost.total);
 			CHECK(recalculated.startup == cost.startup);
 			CHECK(recalculated.peak_memory_bytes == cost.peak_memory_bytes);
@@ -885,8 +913,13 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					auto &bound = record->cost;
 					CHECK(bound.total <= full.total);
 					CHECK(bound.peak_memory_bytes <= full.peak_memory_bytes);
-					CHECK(bound.child_cost == full.child_cost);
-					CHECK(bound.total == local.total + full.child_cost);
+					if (record->input.operation == CostOperation::WINDOW) {
+						CHECK(bound.child_cost == 0);
+						CHECK(bound.total == local.total);
+					} else {
+						CHECK(bound.child_cost == full.child_cost);
+						CHECK(bound.total == local.total + full.child_cost);
+					}
 					bool dominated = false;
 					for (auto &other : context.cost_contexts) {
 						if (other == record) {
@@ -924,6 +957,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		CHECK(skipped == engine.GetPrunedCandidateCount());
 		REQUIRE(tree(*result.best).first == all);
 		prices.best = price(*result.best);
+		CHECK((windows > 0) == windowed);
 		if (!prune) {
 			CHECK(hash == splits);
 			CHECK(nested == splits);
