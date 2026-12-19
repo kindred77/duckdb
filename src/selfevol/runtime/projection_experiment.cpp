@@ -1004,7 +1004,7 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::BindResidual(ClientContext &
 	    }));
 	auto binding = Describe(context, expressions);
 	if (!binding || !binding->region || !code->Graph().Matches(*binding->region) || binding->outputs.size() != 1 ||
-	    binding->masked_string.IsValid()) {
+	    binding->masked_payload.IsValid()) {
 		return nullptr;
 	}
 	binding->kernel = std::move(code);
@@ -1098,14 +1098,22 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 	for (auto pos : binding->outputs) {
 		auto source = expressions[pos].get();
 		if (binding->outputs.size() == 1 && source->GetExpressionClass() == ExpressionClass::BOUND_CASE &&
-		    source->GetReturnType() == LogicalType::VARCHAR) {
+		    (source->GetReturnType() == LogicalType::VARCHAR || source->GetReturnType() == LogicalType::BIGINT)) {
 			auto &c = source->Cast<BoundCaseExpression>();
 			if (!c.Operand() && c.CaseChecks().size() == 1 &&
 			    c.Else().GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
 			    c.Else().Cast<BoundConstantExpression>().GetValue().IsNull() &&
 			    c.CaseChecks()[0].then_expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-				binding->masked_string = c.CaseChecks()[0].then_expr->Cast<BoundReferenceExpression>().Index();
-				source = c.CaseChecks()[0].when_expr.get();
+				auto &test = *c.CaseChecks()[0].when_expr;
+				if (source->GetReturnType() == LogicalType::VARCHAR ||
+				    (BoundComparisonExpression::IsComparison(test) &&
+				     test.GetExpressionType() == ExpressionType::COMPARE_EQUAL &&
+				     test.Cast<BoundFunctionExpression>().GetChildren().size() == 2 &&
+				     BoundComparisonExpression::Left(test.Cast<BoundFunctionExpression>()).GetReturnType() ==
+				         LogicalType::VARCHAR)) {
+					binding->masked_payload = c.CaseChecks()[0].then_expr->Cast<BoundReferenceExpression>().Index();
+					source = &test;
+				}
 			}
 		}
 		auto value = lowering.Lower(*source);
@@ -1133,18 +1141,23 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 			return false;
 		}
 	}
-	if (masked_string.IsValid()) {
-		auto col = masked_string.GetIndex();
+	if (masked_payload.IsValid()) {
+		auto col = masked_payload.GetIndex();
 		using Strings = NullableInput<string_t, LogicalTypeId::VARCHAR>;
-		if (col >= input.ColumnCount() || result.data[output].GetType() != LogicalType::VARCHAR ||
-		    input.size() > STANDARD_VECTOR_SIZE || !Strings::TryBorrowProjection(input.data[col], input.size())) {
+		if (col >= input.ColumnCount() || result.data[output].GetType() != input.data[col].GetType() ||
+		    input.size() > STANDARD_VECTOR_SIZE) {
+			return false;
+		}
+		auto &values = input.data[col];
+		if (values.GetType() == LogicalType::VARCHAR ? !Strings::TryBorrowProjection(values, input.size())
+		                                             : !BigIntInput::TryBorrowProjection(values, input.size())) {
 			return false;
 		}
 		Vector mask(LogicalType::BOOLEAN, input.size());
 		if (!kernel->TryProjectBatch(input, slots, constants, {mask})) {
 			return false;
 		}
-		if (!kernel->MapStrings(mask, input.data[col], result.data[output])) {
+		if (!kernel->MapPayload(mask, input.data[col], result.data[output])) {
 			return false;
 		}
 	} else if (region) {

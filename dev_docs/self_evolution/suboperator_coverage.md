@@ -933,3 +933,9 @@ build/gz_reg.freeze 与 gz_reg_suite.log，128 项具名回归，单 worker、�
 hbtest、hb1test、hb2test 依次暴露链接协议、隐式选择向量空指针及既有测试数据被提前改写，修正后 hb3test.unit 五项通过，包括 NULL、多线程、极值、字符串退回和隔离链接。Linux Release，hbprobe.freeze、hbbig.freeze 校验输入、代码、二进制。每组独立训练和校准后按两进程反序、每条每轮两对实测与完整结果差分，单线程 4 GB，逐条见 [明细](benefit_admission.csv) 与 [汇总](benefit_totals.csv)。
 
 hbsmall、hbnull、hbdesc、hbasc、hbtype 的 21 条两轮都通过。最小净省为 Q364 的 89.392 / 61.714 ms，对照 −2.492 / −0.289 ms。hbstatus0 三条运行 130 秒，超过 120 秒版本寿命，未完成对照，整组无效。hbtextpair.freeze 复核一致，按是否过滤分组重新训练，hbfulltext 的 Q203、316 双轮独担净省 18.416 至 19.105 秒，hbparttext 的 Q287、289 为 9.160 至 9.739 秒。峰值进程 RSS 4198552 KiB，含 DuckDB 内存限额外的进程开销。累计 127 条账内正收益，加独立四条共 131，距 200 还差 69。下一组复用投影的等值掩码和字典映射，扩展至可空 BIGINT 载荷，分别跟踪掩码和实际输出。
+
+## 等值掩码跨载荷复用
+
+937e94f6fb8 后。检索 ProjectionLowering、ProjectionBinding、LLVM 的 case_string 及字典路径。保留短字面量与内建比较语义校验，复用同一布尔图生成 NULL 掩码，扩展单分支 CASE 载荷到 BIGINT。平坦输入借用数据并合并有效性，字典与常量按索引映射到含额外 NULL 的子向量。大小、类型或布局不匹配整批回退。
+
+hc.build，hctest.unit 三项定向通过，hcwork.freeze 校验前后一致。单线程 4 GB，hcids0、1 用独立的 2400 万行文本训练，版本 1 驻留 4096 字节，进程 RSS 最高 321252 KiB。留出 Q715 两个 BIGINT 输出合计六亿行、Q716 两个 VARCHAR 输出合计两亿行，逐一核实掩码和映射行数及整条结果。两进程反序各两对，Q715 独担净省 5356828 / 5182978 微秒，Q716 为 2163365 / 2148831 微秒，对照 812 / 523 微秒。Q716 去重，累计 132，差 68。下一组复核扫描等值的跟踪和计时入口。

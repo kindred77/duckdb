@@ -24,7 +24,7 @@ public:
 		return std::nullopt;
 	}
 	//! A refusal must leave the output untouched.
-	virtual bool MapStrings(const Vector &, const Vector &, Vector &) const {
+	virtual bool MapPayload(const Vector &, const Vector &, Vector &) const {
 		return false;
 	}
 	virtual bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
@@ -54,7 +54,7 @@ struct ProjectionBinding {
 	shared_ptr<const ProjectionKernel> kernel;
 	vector<idx_t> slots;
 	idx_t output = 0;
-	optional_idx masked_string;
+	optional_idx masked_payload;
 	vector<idx_t> native_outputs;
 	vector<idx_t> outputs;
 	vector<Value> constants;

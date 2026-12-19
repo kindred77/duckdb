@@ -227,11 +227,11 @@ public:
 		}
 		return owner->Record(owner->projection->TryResidual(input, slots, constants, out), input.size());
 	}
-	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
+	bool MapPayload(const Vector &mask, const Vector &values, Vector &out) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined projection version");
 		}
-		return owner->projection->MapStrings(mask, values, out);
+		return owner->projection->MapPayload(mask, values, out);
 	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {

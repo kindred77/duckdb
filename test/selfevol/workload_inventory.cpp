@@ -214,7 +214,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 			}
 		}
 	}
-	if (projection && projection->masked_string.IsValid() &&
+	if (projection && projection->masked_payload.IsValid() &&
 	    ProjectionExperiment::Classify(projection->Graph()) == ProjectionKind::TEXT_EQUAL) {
 		std::printf("STRING|%scompiled\n", prefix.c_str());
 	}
