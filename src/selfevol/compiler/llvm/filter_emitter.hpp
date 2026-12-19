@@ -24,7 +24,7 @@ inline LLVMIntPredicate Predicate(ExpressionType type) {
 }
 
 struct FilterRequest {
-	enum class Shape : uint8_t { CONJUNCTION, CHECKED_CAST, SMALL_SET, BIG_SET };
+	enum class Shape : uint8_t { CONJUNCTION, CHECKED_CAST, SMALL_SET, BIG_SET, BIG_PREDICATE };
 	struct Term {
 		ExpressionType comparison;
 		uint8_t left;
@@ -43,7 +43,7 @@ static_assert(2 * Program::MAX_INPUTS <= 256, "Filter slot must fit a byte");
 struct FilterEmitter : IRModule {
 	using Request = FilterRequest;
 	using Shape = Request::Shape;
-	static constexpr const char *FORMAT = "filter-v1";
+	static constexpr const char *FORMAT = "filter-v2";
 	static bool ValidRequest(const Request &request) {
 		if (!request.count || request.count > Program::MAX_TERMS || request.eager_only > 1) {
 			return false;
@@ -58,6 +58,26 @@ struct FilterEmitter : IRModule {
 		}
 		if (request.shape == Shape::CHECKED_CAST) {
 			return request.count == 1 && Predicate(request.terms[0].comparison) != 0;
+		}
+		if (request.shape == Shape::BIG_PREDICATE) {
+			idx_t constants = 0;
+			for (idx_t i = 0; i < request.count; i++) {
+				auto &term = request.terms[i];
+				auto op = term.comparison;
+				if (op == ExpressionType::CONJUNCTION_AND || op == ExpressionType::CONJUNCTION_OR) {
+					if (term.left >= i || term.right >= i) {
+						return false;
+					}
+				} else if (Predicate(op)) {
+					if (term.left || term.right != constants++) {
+						return false;
+					}
+				} else if ((op != ExpressionType::OPERATOR_IS_NULL && op != ExpressionType::OPERATOR_IS_NOT_NULL) ||
+				           term.left || term.right) {
+					return false;
+				}
+			}
+			return true;
 		}
 		if (request.shape != Shape::CONJUNCTION) {
 			return false;
@@ -75,6 +95,38 @@ struct FilterEmitter : IRModule {
 		Generate(request, request.eager_only);
 	}
 	const SetVariant variant;
+	// Only the TRUE set is observable at a selection sink. AND/OR preserve this projection of three-valued logic.
+	LLVMValueRef EmitPredicate(const Request &program, LLVMValueRef fn, LLVMValueRef value) {
+		LLVMValueRef results[Program::MAX_TERMS];
+		auto wide = LLVMInt64TypeInContext(context);
+		auto bit = LLVMInt1TypeInContext(context);
+		for (idx_t i = 0; i < program.count; i++) {
+			auto &term = program.terms[i];
+			switch (term.comparison) {
+			case ExpressionType::CONJUNCTION_AND:
+				results[i] = LLVMBuildAnd(b, results[term.left], results[term.right], "");
+				break;
+			case ExpressionType::CONJUNCTION_OR:
+				results[i] = LLVMBuildOr(b, results[term.left], results[term.right], "");
+				break;
+			case ExpressionType::OPERATOR_IS_NULL:
+				results[i] = LLVMConstInt(bit, !value, false);
+				break;
+			case ExpressionType::OPERATOR_IS_NOT_NULL:
+				results[i] = LLVMConstInt(bit, value != nullptr, false);
+				break;
+			default:
+				if (value) {
+					auto key = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 1), Word(term.right)), "");
+					results[i] = LLVMBuildICmp(b, Predicate(term.comparison), value, key, "");
+				} else {
+					results[i] = LLVMConstInt(bit, 0, false);
+				}
+			}
+		}
+		return results[program.count - 1];
+	}
+
 	void Emit(const Request &program, bool eager, bool dictionary = false) {
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr};
 		auto fn = LLVMAddFunction(
@@ -110,7 +162,8 @@ struct FilterEmitter : IRModule {
 			return found;
 		};
 		auto keep = LLVMConstInt(LLVMInt1TypeInContext(context), 1, false);
-		if (program.shape == Shape::CHECKED_CAST || program.shape == Shape::BIG_SET) {
+		if (program.shape == Shape::CHECKED_CAST || program.shape == Shape::BIG_SET ||
+		    program.shape == Shape::BIG_PREDICATE) {
 			// Look up validity and data in physical order. The output still uses logical row numbers.
 			auto index = row;
 			if (dictionary) {
@@ -126,11 +179,23 @@ struct FilterEmitter : IRModule {
 			auto bits = LLVMBuildLoad2(b, wide, Index(wide, validity, offset), "");
 			auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, index, Word(63), ""), wide, "");
 			auto valid = LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), LLVMInt1TypeInContext(context), "");
-			LLVMBuildCondBr(b, valid, convert, step);
+			if (program.shape == Shape::BIG_PREDICATE) {
+				auto invalid = block("null_value");
+				LLVMBuildCondBr(b, valid, convert, invalid);
+				LLVMPositionBuilderAtEnd(b, invalid);
+				auto accepted = EmitPredicate(program, fn, nullptr);
+				LLVMBuildStore(b, row, Index(word, LLVMGetParam(fn, 3), hits));
+				LLVMBuildStore(b, LLVMBuildAdd(b, hits, LLVMBuildZExt(b, accepted, word, ""), ""), count);
+				LLVMBuildBr(b, step);
+			} else {
+				LLVMBuildCondBr(b, valid, convert, step);
+			}
 			LLVMPositionBuilderAtEnd(b, convert);
 			auto base = LLVMBuildLoad2(b, ptr, LLVMGetParam(fn, 0), "");
 			auto original = LLVMBuildLoad2(b, wide, Index(wide, base, index), "");
-			if (program.shape == Shape::BIG_SET) {
+			if (program.shape == Shape::BIG_PREDICATE) {
+				keep = EmitPredicate(program, fn, original);
+			} else if (program.shape == Shape::BIG_SET) {
 				keep = linear_match(original, wide);
 			} else {
 				auto compare = block("compare"), overflow = block("overflow");
@@ -216,7 +281,8 @@ struct FilterEmitter : IRModule {
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
 			Emit(program, true);
 		}
-		if (program.shape == Shape::SMALL_SET || program.shape == Shape::BIG_SET) {
+		if (program.shape == Shape::SMALL_SET || program.shape == Shape::BIG_SET ||
+		    program.shape == Shape::BIG_PREDICATE) {
 			if (!eager_only) {
 				Emit(program, false, true);
 			}

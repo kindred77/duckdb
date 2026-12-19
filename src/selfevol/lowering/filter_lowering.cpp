@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -16,7 +17,102 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 	return Lower(expr, reason);
 }
 
+namespace {
+struct BigIntPredicateBuilder {
+	ProgramBuilder builder;
+	vector<idx_t> columns;
+	vector<int64_t> constants;
+	idx_t terms = 0;
+
+	bool Column(const Expression &expr) {
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF || expr.GetReturnType() != LogicalType::BIGINT) {
+			return false;
+		}
+		auto index = expr.Cast<BoundReferenceExpression>().Index();
+		if (columns.empty()) {
+			columns.push_back(index);
+			builder.LoadColumn(0, LogicalType::BIGINT);
+		}
+		return columns[0] == index;
+	}
+
+	std::optional<IUId> Lower(const Expression &expr) {
+		if (expr.GetReturnType() != LogicalType::BOOLEAN || ++terms > Program::MAX_TERMS) {
+			return std::nullopt;
+		}
+		auto op = expr.GetExpressionType();
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+			auto &args = expr.Cast<BoundConjunctionExpression>().GetChildren();
+			if (args.size() < 2 || args.size() > Program::MAX_TERMS ||
+			    (op != ExpressionType::CONJUNCTION_AND && op != ExpressionType::CONJUNCTION_OR)) {
+				return std::nullopt;
+			}
+			// Binary nodes keep the worker request bounded even for n-ary SQL terms.
+			terms += args.size() - 2;
+			auto result = Lower(*args[0]);
+			for (idx_t i = 1; result && i < args.size(); i++) {
+				auto next = Lower(*args[i]);
+				if (!next) {
+					return std::nullopt;
+				}
+				result = builder.Append({SuboperatorType::CONJUNCTION, {*result, *next}, 0, op});
+			}
+			return result;
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+		    (op == ExpressionType::OPERATOR_IS_NULL || op == ExpressionType::OPERATOR_IS_NOT_NULL)) {
+			auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
+			if (args.size() != 1 || !Column(*args[0])) {
+				return std::nullopt;
+			}
+			auto kind =
+			    op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL : SuboperatorType::IS_NOT_NULL;
+			return builder.Append({kind, {{0}}});
+		}
+		if (!BoundComparisonExpression::IsComparison(expr)) {
+			return std::nullopt;
+		}
+		auto &cmp = expr.Cast<BoundFunctionExpression>();
+		auto &args = cmp.GetChildren();
+		if (args.size() != 2 || !Column(*args[0]) || args[1]->GetReturnType() != LogicalType::BIGINT ||
+		    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return std::nullopt;
+		}
+		auto &value = args[1]->Cast<BoundConstantExpression>().GetValue();
+		if (value.IsNull() || !cmp.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
+			return std::nullopt;
+		}
+		auto id = builder.LoadConstant(constants.size(), LogicalType::BIGINT);
+		constants.push_back(value.GetValue<int64_t>());
+		return builder.Append({SuboperatorType::COMPARE, {{0}, id}, 0, op});
+	}
+};
+} // namespace
+
 std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, FilterRejection &reason) {
+	auto fixed = LowerFixed(expr, reason);
+	if (fixed) {
+		return fixed;
+	}
+	BigIntPredicateBuilder predicate;
+	auto result = predicate.Lower(expr);
+	if (!result) {
+		return std::nullopt;
+	}
+	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});
+	auto program = std::move(predicate.builder).FinishFilter();
+	if (!program || !program->IsBigIntPredicate()) {
+		return std::nullopt;
+	}
+	FilterBinding binding;
+	binding.graph = make_shared_ptr<Program>(std::move(*program));
+	binding.columns = std::move(predicate.columns);
+	binding.bigint_keys = std::move(predicate.constants);
+	reason = FilterRejection::NONE;
+	return binding;
+}
+
+std::optional<FilterBinding> FilterBinding::LowerFixed(const Expression &expr, FilterRejection &reason) {
 	reason = FilterRejection::NONE;
 	auto reject = [&](FilterRejection why) {
 		reason = why;

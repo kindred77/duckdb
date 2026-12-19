@@ -26,6 +26,25 @@ FilterRequest DescribeFilter(const Program &program, bool eager_only, SetVariant
 		// Verified membership loads every constant exactly once in dense slot order.
 		request.shape = program.IsSmallIntSet() ? Shape::SMALL_SET : Shape::BIG_SET;
 		request.count = NumericCast<uint8_t>(region.constant_count);
+	} else if (program.IsBigIntPredicate()) {
+		request.shape = Shape::BIG_PREDICATE;
+		vector<uint8_t> ids(nodes.size());
+		for (idx_t i = 1; i + 1 < nodes.size(); i++) {
+			auto &node = nodes[i];
+			if (node.kind == SuboperatorType::LOAD_CONSTANT) {
+				continue;
+			}
+			ids[i] = request.count;
+			auto &term = request.terms[request.count++];
+			if (node.kind == SuboperatorType::CONJUNCTION) {
+				term = {node.operation, ids[node.inputs[0].index], ids[node.inputs[1].index]};
+			} else if (node.kind == SuboperatorType::COMPARE) {
+				term = {node.operation, 0, NumericCast<uint8_t>(nodes[node.inputs[1].index].slot)};
+			} else {
+				term.comparison = node.kind == SuboperatorType::IS_NULL ? ExpressionType::OPERATOR_IS_NULL
+				                                                        : ExpressionType::OPERATOR_IS_NOT_NULL;
+			}
+		}
 	} else if (program.IsCheckedCastComparison()) {
 		request.shape = Shape::CHECKED_CAST;
 		request.count = 1;
@@ -48,10 +67,12 @@ FilterRequest DescribeFilter(const Program &program, bool eager_only, SetVariant
 
 struct CompiledFilter::Module : llvm_backend::JitOwner {
 	explicit Module(const Program &graph, shared_ptr<JitPageBudget> pages)
-	    : JitOwner(std::move(pages)), contract(graph), checked_cast(graph.IsCheckedCastComparison()) {
+	    : JitOwner(std::move(pages)), contract(graph), checked_cast(graph.IsCheckedCastComparison()),
+	      indexed_bigint(graph.IsBigIntSet() || graph.IsBigIntPredicate()) {
 	}
 	KernelContract contract;
 	bool checked_cast;
+	bool indexed_bigint;
 
 	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
@@ -104,7 +125,7 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
-	if (!module->checked_cast && !binding.Graph().IsBigIntSet() &&
+	if (!module->checked_cast && !module->indexed_bigint &&
 	    !(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
 		throw InvalidInputException("Unsupported LLVM filter shape");
 	}
@@ -118,7 +139,7 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
 			module->kernels[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "filter_eager" : "filter_short"));
 		}
-		if (binding.IsSmallIntSet() || binding.IsBigIntSet()) {
+		if (binding.IsSmallIntSet() || module->indexed_bigint) {
 			module->dictionary[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "dict_eager" : "dict_short"));
 		}
 	}
@@ -155,9 +176,9 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		if (column >= input.ColumnCount() || slot >= Program::MAX_INPUTS) {
 			return std::nullopt;
 		}
-		if (module->checked_cast || binding.IsBigIntSet()) {
-			auto view = binding.IsBigIntSet() ? BigIntInput::TryBorrowIndexed(input.data[column], n)
-			                                  : BigIntInput::TryBorrow(input.data[column], n);
+		if (module->checked_cast || module->indexed_bigint) {
+			auto view = module->indexed_bigint ? BigIntInput::TryBorrowIndexed(input.data[column], n)
+			                                   : BigIntInput::TryBorrow(input.data[column], n);
 			if (!view) {
 				return std::nullopt;
 			}
@@ -208,8 +229,8 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		if (!kernels[arm]) {
 			throw InternalException("Unavailable LLVM filter entry");
 		}
-		const void *keys =
-		    binding.IsBigIntSet() ? static_cast<const void *>(binding.BigIntKeys().data()) : binding.Constants().data();
+		const void *keys = module->indexed_bigint ? static_cast<const void *>(binding.BigIntKeys().data())
+		                                          : binding.Constants().data();
 		return kernels[arm](columns, keys, static_cast<uint32_t>(n), output.data());
 	};
 	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);

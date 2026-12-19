@@ -40,6 +40,7 @@ public:
 	}
 
 private:
+	static std::optional<FilterBinding> LowerFixed(const Expression &expr, FilterRejection &reason);
 	FilterBinding() = default;
 	shared_ptr<const Program> graph;
 	LogicalTypeId set_type = LogicalTypeId::INVALID;

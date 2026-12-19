@@ -5,6 +5,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "test_helpers.hpp"
@@ -41,6 +42,87 @@ unique_ptr<Expression> BigIntSetPredicate(const vector<int64_t> &keys) {
 	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
 }
 } // namespace
+
+namespace {
+unique_ptr<Expression> BigIntCondition(int64_t lo, int64_t hi, idx_t slot = 0) {
+	auto ref = [](idx_t column) {
+		return make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, column);
+	};
+	vector<unique_ptr<Expression>> bounds;
+	bounds.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, ref(0),
+	                                                   make_uniq<BoundConstantExpression>(Value::BIGINT(lo))));
+	bounds.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, ref(slot),
+	                                                   make_uniq<BoundConstantExpression>(Value::BIGINT(hi))));
+	vector<unique_ptr<Expression>> terms;
+	terms.push_back(make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN, ref(0)));
+	terms.push_back(BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(bounds)));
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+}
+} // namespace
+
+TEST_CASE("Self evolution bigint predicate", "[.][selfevol]") {
+	auto expr = BigIntCondition(-3, 5);
+	auto binding = FilterBinding::Lower(*expr);
+	REQUIRE(binding.has_value());
+	REQUIRE_FALSE(binding->IsBigIntSet());
+	REQUIRE(binding->Columns().size() == 1);
+	REQUIRE(binding->BigIntKeys().size() == 2);
+	REQUIRE_FALSE(FilterBinding::Lower(*BigIntCondition(-3, 5, 1)));
+	auto other = BigIntCondition(INT64_MIN, -6);
+	auto second = FilterBinding::Lower(*other);
+	REQUIRE(second);
+	REQUIRE(binding->Graph().Matches(second->Graph()));
+#ifdef SELFEVOL_TEST_LLVM
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	{
+		CompiledFilter code(*binding, false, SetVariant::LINEAR, pages);
+		auto rebound = code.Rebind(*second);
+		REQUIRE(rebound);
+		DataChunk input;
+		input.Initialize(ctx, {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(input.data[0], 131);
+			for (idx_t i = 0; i < 131; i++) {
+				if (i % 9 == 0) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(i == 1 ? INT64_MIN : i == 2 ? INT64_MAX : int64_t(i % 23) - 11);
+				}
+			}
+		}
+		input.CheckCardinality(131);
+		auto check = [&](DataChunk &chunk, Expression &predicate, const CompiledFilter &kernel) {
+			ExpressionExecutor native(ctx, predicate);
+			SelectionVector expected(131), actual(131);
+			auto count = native.SelectExpression(chunk, expected);
+			for (bool eager : {false, true}) {
+				REQUIRE(kernel.TrySelect(chunk, actual, eager) == count);
+				for (idx_t i = 0; i < count; i++) {
+					REQUIRE(actual.get_index(i) == expected.get_index(i));
+				}
+			}
+		};
+		check(input, *expr, code);
+		check(input, *other, *rebound);
+		SelectionVector sel(131);
+		for (idx_t i = 0; i < 131; i++) {
+			sel.set_index(i, (i * 17) % 67);
+		}
+		input.Slice(sel, 131);
+		check(input, *expr, code);
+		check(input, *other, *rebound);
+	}
+	if (pages) {
+		REQUIRE(pages->reserved.load() == 0);
+	}
+#endif
+}
 
 TEST_CASE("Self evolution bigint membership", "[.][selfevol]") {
 	auto predicate = BigIntSetPredicate({INT64_MIN, INT64_MAX, INT64_MIN});

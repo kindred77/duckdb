@@ -185,6 +185,43 @@ std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 	return result;
 }
 
+bool Program::IsBigIntPredicate() const {
+	auto &nodes = region.nodes;
+	if (!EmitsSelection() || region.column_count != 1 || nodes[0].kind != SuboperatorType::LOAD_COLUMN ||
+	    nodes[0].source_type != LogicalTypeId::BIGINT || nodes.size() - 2 - region.constant_count > MAX_TERMS) {
+		return false;
+	}
+	for (idx_t i = 1; i + 1 < nodes.size(); i++) {
+		auto &node = nodes[i];
+		switch (node.kind) {
+		case SuboperatorType::LOAD_CONSTANT:
+			if (node.source_type != LogicalTypeId::BIGINT) {
+				return false;
+			}
+			break;
+		case SuboperatorType::COMPARE:
+			if (node.inputs[0].index != 0 || nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
+				return false;
+			}
+			break;
+		case SuboperatorType::IS_NULL:
+		case SuboperatorType::IS_NOT_NULL:
+			if (node.inputs[0].index != 0) {
+				return false;
+			}
+			break;
+		case SuboperatorType::CONJUNCTION:
+			if (node.inputs.size() != 2) {
+				return false;
+			}
+			break;
+		default:
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Program::IsCheckedCastComparison() const {
 	const auto &nodes = region.nodes;
 	// The verifier guarantees arities, types, dense slots and a final reference to the last IU.
