@@ -1740,7 +1740,8 @@ TabletStats StorageSnapshot::GetStats(
 			CheckRead(deltas->status());
 		}
 		if (!incomplete && limits.collect_synopsis) {
-			DataChunk endpoints;
+			// Adjacent pages can alternate fixed-width values and strings. Keep one bounded buffer for each.
+			DataChunk fixed_endpoints, string_endpoints;
 			// At most four endpoints share one validity byte. Published ranges own their Values.
 			std::array<uint8_t, 1> validity {};
 			const auto reuse = synopsis::DecodeScratchEnabled();
@@ -1750,6 +1751,7 @@ TabletStats StorageSnapshot::GetStats(
 				}
 				check();
 				const auto &column = table.definition.columns[ordinal];
+				auto &endpoints = column.type.id() == LogicalTypeId::VARCHAR ? string_endpoints : fixed_endpoints;
 				uint64_t bytes = 0;
 				auto summary = ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal,
 				                            page, rows, nullptr, &bytes, true, reuse ? &endpoints : nullptr, validity);
