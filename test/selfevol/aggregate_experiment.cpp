@@ -98,6 +98,42 @@ TEST_CASE("Self evolution binary sort payloads", "[.][selfevol]") {
 		}
 	}
 }
+TEST_CASE("Self evolution ordered payload windows", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// Keep the leading row groups so late violations exercise full replay.
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='row_group_pruner'"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ord AS SELECT i::INTEGER k, NULLIF((i%101)::TINYINT,2) a, DATE "
+	                          "'1990-01-01'+NULLIF(i%41,1)::INTEGER d, CASE WHEN i%7=0 THEN NULL ELSE "
+	                          "repeat('长',(i%11)::INT)||i::VARCHAR END s FROM range(300005) r(i)"));
+	auto code = RankKernel();
+	auto check = [&](const string &sql, bool match, bool replay) {
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		code->accepted = 0;
+		code->fallback = 0;
+		AggregateExperiment::Enable(*con.context, code);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(code->accepted.load() == (match ? 300005 : 0));
+		REQUIRE((code->fallback.load() > 0) == replay);
+	};
+	check("SELECT a,k FROM ord ORDER BY k LIMIT 20 OFFSET 299990", true, false);
+	check("SELECT k,s,a FROM ord ORDER BY k,a,s LIMIT 5004 OFFSET 230117", true, false);
+	check("SELECT k,d,a FROM ord ORDER BY k,a LIMIT 6789 OFFSET 250000", true, false);
+	check("SELECT k,d,a FROM ord ORDER BY k,a LIMIT 6 OFFSET 320000", true, false);
+	check("SELECT k,d,a FROM ord ORDER BY k DESC,a LIMIT 6 OFFSET 220000", false, true);
+	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET k=282709 WHERE k=282710"));
+	check("SELECT k,s,a FROM ord ORDER BY k,a,s LIMIT 100 OFFSET 282660", false, true);
+	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET k=NULL WHERE k=228555"));
+	check("SELECT k,d,a FROM ord ORDER BY k NULLS FIRST,a LIMIT 20 OFFSET 228550", false, true);
+}
 TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
