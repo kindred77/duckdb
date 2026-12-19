@@ -38,15 +38,7 @@ public:
 	    : JitOwner(std::move(pages)), graph(std::move(program)) {
 		auto &nodes = graph.GetRegion().nodes;
 		auto operation = nodes[nodes.back().inputs.front().index].kind;
-#ifdef SELFEVOL_JITLINK_BUDGET
-		if (this->pages.budget) {
-			InstallProjection(jit, operation, *this->pages.budget);
-		} else
-#endif
-		{
-			ProjectionEmitter emitter(operation);
-			emitter.Install(*this);
-		}
+		CompileKernel<ProjectionEmitter>(*this, operation);
 		for (unsigned i = 0; i < COUNT; i++) {
 			LLVMOrcExecutorAddress address = 0;
 			CheckLookup(LLVMOrcLLJITLookup(jit, &address, ProjectionEmitter::Name(i)));

@@ -1,5 +1,4 @@
-#include "projection_emitter.hpp"
-#include <llvm-c/BitWriter.h>
+#include "llvm_module.hpp"
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -75,27 +74,12 @@ void RunCompiler(LLVMOrcLLJITRef jit, const PrivateFile &input, JitPageBudget &b
 }
 } // namespace
 
-void InstallIsolated(LLVMOrcLLJITRef jit, LLVMModuleRef ir, JitPageBudget &budget) {
-	constexpr idx_t max_bytes = 1024 * 1024;
+void InstallIsolated(LLVMOrcLLJITRef jit, const void *request, idx_t size, const char *format, JitPageBudget &budget) {
 	PrivateFile input;
-	auto bitcode = LLVMWriteBitcodeToMemoryBuffer(ir);
-	auto size = LLVMGetBufferSize(bitcode);
-	bool written = size && size <= max_bytes && size <= budget.request_bytes &&
-	               write(input.fd, LLVMGetBufferStart(bitcode), size) == ssize_t(size);
-	LLVMDisposeMemoryBuffer(bitcode);
-	if (!written) {
-		throw IOException("Cannot transfer bounded LLVM bitcode");
+	if (!size || size > budget.request_bytes || size > (1 << 20) || write(input.fd, request, size) != ssize_t(size)) {
+		throw IOException("Cannot transfer bounded compiler request");
 	}
-	RunCompiler(jit, input, budget, "bitcode-v1");
-}
-
-void InstallProjection(LLVMOrcLLJITRef jit, SuboperatorType operation, JitPageBudget &budget) {
-	static_assert(sizeof(operation) == 1, "Unexpected projection opcode size");
-	PrivateFile input;
-	if (!budget.request_bytes || write(input.fd, &operation, sizeof(operation)) != sizeof(operation)) {
-		throw IOException("Cannot transfer projection request");
-	}
-	RunCompiler(jit, input, budget, "projection-v1");
+	RunCompiler(jit, input, budget, format);
 }
 } // namespace llvm_backend
 } // namespace selfevol

@@ -20,7 +20,7 @@ inline void CheckLLVM(LLVMErrorRef error) {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
-void InstallIsolated(LLVMOrcLLJITRef jit, LLVMModuleRef ir, JitPageBudget &budget);
+void InstallIsolated(LLVMOrcLLJITRef jit, const void *request, idx_t size, const char *format, JitPageBudget &budget);
 LLVMOrcLLJITBuilderRef BudgetedBuilder(JitPageReservation &reservation);
 #endif
 struct JitOwner {
@@ -105,12 +105,9 @@ struct IRModule {
 		LLVMSetTarget(ir, LLVMOrcLLJITGetTripleString(jit));
 		LLVMSetDataLayout(ir, LLVMOrcLLJITGetDataLayoutStr(jit));
 		Verify();
-#ifdef SELFEVOL_JITLINK_BUDGET
 		if (target.pages.budget) {
-			InstallIsolated(jit, ir, *target.pages.budget);
-			return;
+			throw InternalException("Budgeted compilation requires an isolated worker");
 		}
-#endif
 		auto options = LLVMCreatePassBuilderOptions();
 		auto error = LLVMRunPasses(ir, "default<O2>", nullptr, options);
 		LLVMDisposePassBuilderOptions(options);
@@ -121,6 +118,22 @@ struct IRModule {
 		CheckLLVM(LLVMOrcLLJITAddLLVMIRModule(jit, LLVMOrcLLJITGetMainJITDylib(jit), module));
 	}
 };
+
+template <class EMITTER>
+void CompileKernel(JitOwner &target, const typename EMITTER::Request &request) {
+	if (!EMITTER::ValidRequest(request)) {
+		throw InternalException("Invalid compiler request");
+	}
+#ifdef SELFEVOL_JITLINK_BUDGET
+	static_assert(std::is_trivially_copyable<typename EMITTER::Request>::value, "Invalid compiler request");
+	if (target.pages.budget) {
+		InstallIsolated(target.jit, &request, sizeof(request), EMITTER::FORMAT, *target.pages.budget);
+		return;
+	}
+#endif
+	EMITTER emitter(request);
+	emitter.Install(target);
+}
 } // namespace llvm_backend
 } // namespace selfevol
 } // namespace duckdb

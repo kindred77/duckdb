@@ -9,11 +9,12 @@
 namespace duckdb {
 namespace selfevol {
 namespace llvm_backend {
-#ifdef SELFEVOL_JITLINK_BUDGET
-void InstallProjection(LLVMOrcLLJITRef jit, SuboperatorType operation, JitPageBudget &budget);
-#endif
-
 struct ProjectionEmitter : IRModule {
+	using Request = SuboperatorType;
+	static constexpr const char *FORMAT = "projection-v1";
+	static bool ValidRequest(Request operation) {
+		return operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::MULTIPLY_DOUBLE;
+	}
 	explicit ProjectionEmitter(SuboperatorType operation) : IRModule("projection") {
 		auto variants = operation == SuboperatorType::DATE_TRUNC_MONTH ? 4U : 2U;
 		for (uint32_t i = 0; i < variants; i++) {

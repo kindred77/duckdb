@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/catalog/kernel_candidate.hpp"
 #include "duckdb/selfevol/feedback/workload_profile.hpp"
@@ -29,6 +31,52 @@ static unique_ptr<Expression> EvaluationPredicate(ClientContext &context) {
 	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
 }
 
+#endif
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution isolated filter request", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	vector<unique_ptr<Expression>> terms;
+	for (idx_t i = 0; i < Program::MAX_TERMS; i++) {
+		unique_ptr<Expression> column = make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0);
+		unique_ptr<Expression> literal = make_uniq<BoundConstantExpression>(
+		    Value::INTEGER(i % 2 ? -NumericCast<int32_t>(i) : NumericCast<int32_t>(i) + 8));
+		if (i % 2) {
+			std::swap(column, literal);
+		}
+		terms.push_back(
+		    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN, std::move(column), std::move(literal)));
+	}
+	auto predicate = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+	auto binding = FilterBinding::Lower(*predicate).value();
+	REQUIRE(binding.Columns().size() == 1);
+	REQUIRE(binding.Constants().size() == Program::MAX_TERMS);
+	auto bounded = make_shared_ptr<JitPageBudget>(1 << 20, 512ULL << 20, 4 + 3 * Program::MAX_TERMS);
+	{
+		CompiledFilter filter(binding, false, SetVariant::LINEAR, bounded);
+		REQUIRE(bounded->last_worker_rss > 0);
+		REQUIRE(bounded->reserved > 0);
+		auto data = con.Query("SELECT i::INTEGER FROM range(-10, 11) t(i)");
+		REQUIRE_FALSE(data->HasError());
+		auto input = data->Fetch();
+		ExpressionExecutor native(*con.context, *predicate);
+		SelectionVector expected(STANDARD_VECTOR_SIZE), actual(STANDARD_VECTOR_SIZE);
+		auto hits = native.SelectExpression(*input, expected);
+		REQUIRE(hits == 8);
+		for (bool eager : {false, true}) {
+			REQUIRE(filter.TrySelect(*input, actual, eager).value() == hits);
+			for (idx_t i = 0; i < hits; i++) {
+				REQUIRE(actual.get_index(i) == expected.get_index(i));
+			}
+		}
+	}
+	REQUIRE(bounded->reserved == 0);
+	auto denied = make_shared_ptr<JitPageBudget>(1 << 20, 512ULL << 20, 0);
+	REQUIRE_THROWS_WITH(CompiledFilter(binding, true, SetVariant::LINEAR, denied), Catch::Contains("transfer"));
+	REQUIRE(denied->reserved == 0);
+	REQUIRE(denied->last_worker_rss == 0);
+}
 #endif
 
 TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
