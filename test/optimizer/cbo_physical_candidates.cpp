@@ -4042,11 +4042,13 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
           "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
 	const auto prune = GENERATE(false, true);
-	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
-	CAPTURE(prune, shape);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(prune, shape, threads);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE numbers AS SELECT i FROM range(131072) t(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=" + to_string(threads) + "; CREATE TABLE numbers AS SELECT i FROM range(131072) t(i)"));
 	con.BeginTransaction();
 	const string prefix = "WITH q AS MATERIALIZED (SELECT i FROM numbers) ";
 	const vector<string> bodies {
@@ -4055,7 +4057,8 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	    "(SELECT i FROM q LIMIT 3) UNION ALL SELECT i FROM q",
 	    "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q WHERE i%2=0) a,(SELECT i FROM q LIMIT 1) b",
 	    "SELECT i FROM q LIMIT 1 OFFSET 65536",
-	    "(SELECT i FROM q LIMIT 65537) UNION ALL SELECT i FROM q"};
+	    "(SELECT i FROM q LIMIT 65537) UNION ALL SELECT i FROM q",
+	    "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a,(SELECT i FROM q LIMIT 1) b"};
 	CheckSelectedCostResume(con, prefix + bodies[shape], prune, {});
 	con.Rollback();
 }
