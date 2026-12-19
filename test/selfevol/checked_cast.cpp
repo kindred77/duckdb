@@ -407,6 +407,7 @@ public:
 	mutable optional_ptr<std::atomic<idx_t>> direct;
 	mutable optional_ptr<std::atomic<idx_t>> heads;
 	bool single_key = false;
+	bool chain_only = false;
 	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t minimum,
 	                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> mapping,
 	                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
@@ -420,6 +421,9 @@ public:
 	}
 	std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
 	                              Vector &pointers, SelectionVector &out) const override {
+		if (chain_only) {
+			return std::nullopt;
+		}
 		auto n = code->TryHeads(keys, hashes, table, pointers, out);
 		if (n && heads) {
 			*heads += keys.size();
@@ -675,7 +679,8 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 	}
 }
 static void CheckCompiledPredicate(Connection &con, const string &sql, bool boundary, const string &id = "",
-                                   const string &reuse = "", bool scan = false, bool single_key = false) {
+                                   const string &reuse = "", bool scan = false, bool single_key = false,
+                                   bool chain_only = false) {
 	auto &ctx = *con.context;
 	auto install = [&](FilterExperiment::Capture capture) {
 		if (boundary) {
@@ -722,6 +727,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				probe->direct = &direct;
 				probe->heads = &heads;
 				probe->single_key = single_key;
+				probe->chain_only = chain_only;
 				return std::move(probe);
 			};
 		});
@@ -739,12 +745,28 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		INFO(query);
 		CAPTURE(refused.load());
 		REQUIRE(rows > 0);
+		const auto chain_rows = direct.load();
 		std::printf("HASH_PROBED,%s,%llu\n", key.c_str(), (unsigned long long)heads.exchange(0));
 		std::printf("DIRECT_PAIRS,%s,%llu\n", key.c_str(), (unsigned long long)direct.exchange(0));
 		std::printf("PREDICATE_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)rows.load(),
 		            (unsigned long long)refused.load());
 		if (!key.empty()) {
-			YihuDBFixedWindow(key).Measure(con, query, enable, [&] { FilterExperiment::Disable(ctx); });
+			if (chain_only) {
+				REQUIRE(chain_rows > 0);
+				REQUIRE(chain_rows == rows.load());
+				REQUIRE(refused.load() == 0);
+			}
+			YihuDBFixedWindow(key).Measure(
+			    con, query, enable,
+			    [&] {
+				    FilterExperiment::Disable(ctx);
+				    if (chain_only) {
+					    REQUIRE(direct.exchange(0) == chain_rows);
+					    REQUIRE(heads.load() == 0);
+					    REQUIRE(refused.load() == 0);
+				    }
+			    },
+			    chain_only ? YihuDBReusePairs(4) : 4);
 		}
 	};
 	run(id, sql);
@@ -2005,6 +2027,10 @@ TEST_CASE("Self evolution YihuDB chain predicates", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (std::getenv("YIHUDB_CHAIN_ONLY")) {
+		CheckCompiledPredicate(con, YihuDBQuery(root, "Q538"), true, "Q538", "", false, false, true);
+		return;
+	}
 	if (std::getenv("YIHUDB_DATE_CHAIN")) {
 		CheckCompiledPredicate(con, YihuDBQuery(root, "Q556"), true, "Q556");
 		return;
