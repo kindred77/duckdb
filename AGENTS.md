@@ -7,6 +7,10 @@ resource accounting, documentation and Git collaboration for this DuckDB-based p
 repository-specific guidance below still applies. Full-suite and sanitizer commands below are reference capabilities,
 not automatic authorization to run them; follow the product policies and the user's current instructions.
 
+For self-evolution work, read the [current scope](dev_docs/self_evolution/README.md) and
+[continuous execution rules](dev_docs/self_evolution/implementation_plan.md#持续执行规则).
+When asked to finish P0 through P2, keep working across checkpoints until the whole agreed scope is verified.
+
 ## Overview
 
 DuckDB is a high-performance analytical database system designed to be fast, reliable, portable, and easy to use. It is an analytical database management system with a rich SQL dialect, vectorized execution engine, and columnar storage format.
