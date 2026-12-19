@@ -12,9 +12,7 @@ class SumKernel final : public BigIntSumKernel, private JitOwner {
 public:
 	explicit SumKernel(shared_ptr<JitPageBudget> budget) : JitOwner(std::move(budget)) {
 		CompileKernel<SumEmitter>(*this, 0);
-		LLVMOrcExecutorAddress address = 0;
-		CheckLookup(LLVMOrcLLJITLookup(jit, &address, "sum_batch"));
-		entry = reinterpret_cast<SumEntry>(address);
+		entry = reinterpret_cast<SumEntry>(Lookup("sum_batch"));
 	}
 	std::optional<int64_t> Partial(const Vector &input) const override {
 		auto n = input.size();

@@ -5,6 +5,12 @@
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "test_helpers.hpp"
 #include <cstdio>
+#ifdef SELFEVOL_JITLINK_BUDGET
+#include "../../src/selfevol/compiler/llvm/projection_emitter.hpp"
+#include <fstream>
+#include <cinttypes>
+#include <unistd.h>
+#endif
 #include <future>
 #include <thread>
 
@@ -339,6 +345,54 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution isolated link", "[.][selfevol]") {
+	using namespace duckdb::selfevol::llvm_backend;
+	const uint32_t page = getpagesize();
+	auto budget = make_shared_ptr<JitPageBudget>(1 << 20);
+	{
+		JitOwner owner(budget);
+		REQUIRE(owner.jit == nullptr);
+		CompileKernel<ProjectionEmitter>(owner, SuboperatorType::MULTIPLY_DOUBLE);
+		REQUIRE(owner.jit == nullptr);
+		REQUIRE(budget->reserved == owner.image.size);
+		REQUIRE(owner.mapping.capacity == owner.image.size);
+		auto address = owner.Lookup("project");
+		REQUIRE(address >= owner.mapping.address);
+		REQUIRE(address < owner.mapping.address + owner.image.executable);
+		REQUIRE_THROWS(owner.Lookup("sum_batch"));
+		REQUIRE_THROWS(CompileKernel<ProjectionEmitter>(owner, SuboperatorType::MULTIPLY_DOUBLE));
+
+		std::ifstream maps("/proc/self/maps");
+		string line;
+		bool found = false;
+		while (std::getline(maps, line)) {
+			uint64_t begin, end;
+			char permissions[5] {};
+			if (std::sscanf(line.c_str(), "%" SCNx64 "-%" SCNx64 " %4s", &begin, &end, permissions) == 3 &&
+			    address >= begin && address < end) {
+				REQUIRE(string(permissions) == "r-xp");
+				found = true;
+				break;
+			}
+		}
+		REQUIRE(found);
+	}
+	REQUIRE(budget->reserved == 0);
+
+	LinkedImage image;
+	image.size = page * 2;
+	image.executable = page;
+	REQUIRE_FALSE(image.Valid(image.size, page));
+	image.entries[0] = 1;
+	REQUIRE(image.Valid(image.size, page));
+	REQUIRE_FALSE(image.Valid(page, page));
+	image.entries[0] = page + 1;
+	REQUIRE_FALSE(image.Valid(image.size, page));
+	image.entries[0] = 1;
+	image.executable--;
+	REQUIRE_FALSE(image.Valid(image.size, page));
+}
+
 TEST_CASE("Self evolution isolated projection request", "[.][selfevol]") {
 	for (auto graph : {ProjectionExperiment::Product(), ProjectionExperiment::Month()}) {
 		auto denied = make_shared_ptr<JitPageBudget>(1 << 20, 512ULL << 20, 0);

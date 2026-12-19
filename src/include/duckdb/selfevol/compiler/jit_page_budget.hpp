@@ -5,7 +5,7 @@
 namespace duckdb {
 namespace selfevol {
 
-//! Page-rounded JITLink segment reservations. Finalization scratch stays charged until module disposal.
+//! Host mappings and constant data share a per-instance byte limit.
 struct JitPageBudget {
 	explicit JitPageBudget(idx_t limit_p, idx_t compiler_limit = 512ULL << 20, idx_t request_limit = 1 << 20)
 	    : limit(limit_p), compiler_bytes(compiler_limit), request_bytes(request_limit) {
@@ -20,20 +20,22 @@ struct JitPageBudget {
 struct JitPageReservation {
 	explicit JitPageReservation(shared_ptr<JitPageBudget> budget_p) : budget(std::move(budget_p)) {
 	}
-	bool Reserve(idx_t permanent, idx_t temporary) {
+	void Release(idx_t bytes) {
+		held -= bytes;
+		budget->reserved -= bytes;
+	}
+	bool Reserve(idx_t bytes) {
 		auto current = budget->reserved.load();
 		do {
-			if (permanent > budget->limit - current || temporary > budget->limit - current - permanent) {
-				denied = true;
+			if (bytes > budget->limit - current) {
 				return false;
 			}
-		} while (!budget->reserved.compare_exchange_weak(current, current + permanent + temporary));
-		held += permanent + temporary;
+		} while (!budget->reserved.compare_exchange_weak(current, current + bytes));
+		held += bytes;
 		return true;
 	}
 	shared_ptr<JitPageBudget> budget;
 	std::atomic<idx_t> held {0};
-	std::atomic<bool> denied {false};
 };
 } // namespace selfevol
 } // namespace duckdb

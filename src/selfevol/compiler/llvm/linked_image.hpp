@@ -1,0 +1,43 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+
+namespace duckdb {
+namespace selfevol {
+namespace llvm_backend {
+//! Same-build protocol for the private compiler process.
+struct LinkTarget {
+	static constexpr uint64_t LIMIT = 1 << 20;
+	uint64_t address;
+	uint64_t capacity;
+};
+
+struct LinkedImage {
+	static constexpr const char *NAMES[] = {
+	    "project",    "project_masked", "project_indexed", "project_indexed_masked", "filter_short", "filter_eager",
+	    "dict_short", "dict_eager",     "sum_batch"};
+	static constexpr uint32_t COUNT = sizeof(NAMES) / sizeof(NAMES[0]);
+	uint32_t size = 0;
+	uint32_t executable = 0;
+	//! Zero means absent. Add one so a function may start at offset zero.
+	uint32_t entries[COUNT] = {};
+
+	bool Valid(uint64_t capacity, uint64_t page) const {
+		if (!executable || executable > size || size > capacity || size > LinkTarget::LIMIT || !page || size % page ||
+		    executable % page) {
+			return false;
+		}
+		bool found = false;
+		for (auto entry : entries) {
+			if (entry > executable) {
+				return false;
+			}
+			found |= entry != 0;
+		}
+		return found;
+	}
+};
+int32_t LinkKernel(const LinkTarget &target, const char *bytes, uint64_t size);
+} // namespace llvm_backend
+} // namespace selfevol
+} // namespace duckdb

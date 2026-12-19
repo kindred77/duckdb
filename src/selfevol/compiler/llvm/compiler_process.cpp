@@ -26,14 +26,11 @@ struct PrivateFile {
 	PrivateFile(const PrivateFile &) = delete;
 	const int32_t fd;
 };
-void RunCompiler(LLVMOrcLLJITRef jit, const PrivateFile &input, JitPageBudget &budget, string format) {
-	constexpr idx_t max_bytes = 1024 * 1024;
-	PrivateFile output;
+void RunCompiler(const PrivateFile &input, const PrivateFile &output, JitPageBudget &budget, string format) {
 	string executable = SELFEVOL_COMPILER_PATH;
 	auto limit = std::to_string(budget.compiler_bytes);
-	string triple = LLVMOrcLLJITGetTripleString(jit);
-	string layout = LLVMOrcLLJITGetDataLayoutStr(jit);
-	char *args[] = {executable.data(), limit.data(), format.data(), triple.data(), layout.data(), nullptr};
+	string protocol = "linked-v1";
+	char *args[] = {executable.data(), limit.data(), format.data(), protocol.data(), nullptr};
 	char *environment[] = {nullptr};
 	posix_spawn_file_actions_t actions;
 	if (posix_spawn_file_actions_init(&actions)) {
@@ -61,25 +58,74 @@ void RunCompiler(LLVMOrcLLJITRef jit, const PrivateFile &input, JitPageBudget &b
 	if (!WIFEXITED(status) || WEXITSTATUS(status) == 2) {
 		throw OutOfMemoryException("LLVM compiler budget or worker failure (status %d)", status);
 	}
-	struct stat info {};
-	if (WEXITSTATUS(status) || fstat(output.fd, &info) || info.st_size <= 0 || idx_t(info.st_size) > max_bytes) {
-		throw IOException("Invalid isolated LLVM output (status %d)", status);
+	if (WEXITSTATUS(status) == 11) {
+		throw OutOfMemoryException("JIT page budget exhausted");
 	}
-	string object(info.st_size, '\0');
-	if (pread(output.fd, object.data(), object.size(), 0) != info.st_size) {
-		throw IOException("Incomplete LLVM object");
+	if (WEXITSTATUS(status)) {
+		throw IOException("Isolated kernel link failed (status %d)", status);
 	}
-	auto buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(object.data(), object.size(), "kernel");
-	CheckLLVM(LLVMOrcLLJITAddObjectFile(jit, LLVMOrcLLJITGetMainJITDylib(jit), buffer));
 }
 } // namespace
 
-void InstallIsolated(LLVMOrcLLJITRef jit, const void *request, idx_t size, const char *format, JitPageBudget &budget) {
-	PrivateFile input;
-	if (!size || size > budget.request_bytes || size > (1 << 20) || write(input.fd, request, size) != ssize_t(size)) {
+void JitOwner::ReleaseImage() noexcept {
+	if (mapping.capacity && munmap(reinterpret_cast<void *>(mapping.address), mapping.capacity)) {
+		// Keep the charge if the OS could not release this mapping.
+		return;
+	}
+	pages.Release(pages.held.load());
+}
+
+void JitOwner::InstallIsolated(const void *request, idx_t size, const char *format) {
+	auto &budget = *pages.budget;
+	if (!size || size > budget.request_bytes || size > LinkTarget::LIMIT - sizeof(mapping)) {
 		throw IOException("Cannot transfer bounded compiler request");
 	}
-	RunCompiler(jit, input, budget, format);
+	if (mapping.capacity) {
+		throw InternalException("Kernel image already installed");
+	}
+	// Reserve before spawning. JITLink fixes up for this address, never for a worker pointer.
+	const idx_t page = getpagesize();
+	auto available = MinValue<idx_t>(budget.limit - budget.reserved.load(), LinkTarget::LIMIT);
+	auto capacity = available - available % page;
+	if (!capacity || !pages.Reserve(capacity)) {
+		throw OutOfMemoryException("JIT page budget exhausted");
+	}
+	auto base = mmap(nullptr, capacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (base == MAP_FAILED) {
+		throw OutOfMemoryException("Cannot reserve JIT address range");
+	}
+	mapping = {reinterpret_cast<uintptr_t>(base), capacity};
+	PrivateFile input, output;
+	if (write(input.fd, &mapping, sizeof(mapping)) != sizeof(mapping) ||
+	    write(input.fd, request, size) != ssize_t(size)) {
+		throw IOException("Cannot transfer bounded compiler request");
+	}
+	RunCompiler(input, output, budget, format);
+	struct stat info {};
+	LinkedImage header;
+	if (fstat(output.fd, &info) || pread(output.fd, &header, sizeof(header), 0) != sizeof(header) ||
+	    !header.Valid(capacity, page) || info.st_size != ssize_t(sizeof(header) + header.size)) {
+		throw IOException("Invalid isolated kernel image");
+	}
+	auto data = static_cast<char *>(base);
+	if (capacity > header.size) {
+		if (munmap(data + header.size, capacity - header.size)) {
+			throw IOException("Cannot trim JIT address range");
+		}
+		mapping.capacity = header.size;
+		pages.Release(capacity - header.size);
+	}
+	if (mprotect(base, header.size, PROT_READ | PROT_WRITE) ||
+	    pread(output.fd, base, header.size, sizeof(header)) != header.size) {
+		throw IOException("Cannot load isolated kernel image");
+	}
+	__builtin___clear_cache(data, data + header.executable);
+	if ((header.size > header.executable &&
+	     mprotect(data + header.executable, header.size - header.executable, PROT_READ)) ||
+	    mprotect(base, header.executable, PROT_READ | PROT_EXEC)) {
+		throw IOException("Cannot finalize isolated kernel image");
+	}
+	image = header;
 }
 } // namespace llvm_backend
 } // namespace selfevol

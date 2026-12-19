@@ -40,9 +40,7 @@ public:
 		auto operation = nodes[nodes.back().inputs.front().index].kind;
 		CompileKernel<ProjectionEmitter>(*this, operation);
 		for (unsigned i = 0; i < COUNT; i++) {
-			LLVMOrcExecutorAddress address = 0;
-			CheckLookup(LLVMOrcLLJITLookup(jit, &address, ProjectionEmitter::Name(i)));
-			entries[i] = reinterpret_cast<ENTRY>(address);
+			entries[i] = reinterpret_cast<ENTRY>(Lookup(ProjectionEmitter::Name(i)));
 		}
 	}
 	const Program &Graph() const override {
@@ -51,7 +49,7 @@ public:
 
 protected:
 	void ReserveData(idx_t bytes) {
-		if (pages.budget && !pages.Reserve(bytes, 0)) {
+		if (pages.budget && !pages.Reserve(bytes)) {
 			throw OutOfMemoryException("JIT page budget exhausted by constant data");
 		}
 	}

@@ -1,5 +1,6 @@
 // Linux test-bundle helper. Input and output are private anonymous files.
 #include "aggregate_emitter.hpp"
+#include "linked_image.hpp"
 #include "filter_emitter.hpp"
 #include "projection_emitter.hpp"
 #include <cstring>
@@ -13,7 +14,8 @@
 #include <cstdlib>
 
 namespace {
-constexpr size_t max_bytes = 1024 * 1024;
+using namespace duckdb::selfevol::llvm_backend;
+constexpr size_t max_bytes = LinkTarget::LIMIT;
 bool Limit(int resource, rlim_t bytes) {
 	rlimit limit {bytes, bytes};
 	return setrlimit(resource, &limit) == 0;
@@ -22,28 +24,33 @@ bool Valid(LLVMModuleRef module) {
 	return !LLVMVerifyModule(module, LLVMReturnStatusAction, nullptr);
 }
 template <class EMITTER>
-int CompileRequest(const struct stat &info, char **argv) {
+int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 	typename EMITTER::Request request {};
-	if (size_t(info.st_size) != sizeof(request) || pread(STDIN_FILENO, &request, sizeof(request), 0) != info.st_size ||
+	if (size_t(info.st_size) != sizeof(destination) + sizeof(request) ||
+	    pread(STDIN_FILENO, &request, sizeof(request), sizeof(destination)) != sizeof(request) ||
 	    !EMITTER::ValidRequest(request)) {
 		return 3;
 	}
 	EMITTER emitter(request);
 	auto module = emitter.ir;
-	LLVMSetTarget(module, argv[3]);
-	LLVMSetDataLayout(module, argv[4]);
+	auto triple = LLVMGetDefaultTargetTriple();
+	LLVMSetTarget(module, triple);
 	if (!Valid(module) || LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
 		return 5;
 	}
 	LLVMTargetRef target = nullptr;
-	auto triple = LLVMGetTarget(module);
+
 	char *message = nullptr;
 	if (LLVMGetTargetFromTriple(triple, &target, &message)) {
 		return 6;
 	}
 	auto machine = LLVMCreateTargetMachine(target, triple, LLVMGetHostCPUName(), LLVMGetHostCPUFeatures(),
 	                                       LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelJITDefault);
-	if (!machine || LLVMRunPasses(module, "default<O2>", nullptr, LLVMCreatePassBuilderOptions()) || !Valid(module)) {
+	if (!machine) {
+		return 6;
+	}
+	LLVMSetModuleDataLayout(module, LLVMCreateTargetDataLayout(machine));
+	if (LLVMRunPasses(module, "default<O2>", nullptr, LLVMCreatePassBuilderOptions()) || !Valid(module)) {
 		return 7;
 	}
 	LLVMMemoryBufferRef object = nullptr;
@@ -51,17 +58,18 @@ int CompileRequest(const struct stat &info, char **argv) {
 		return 8;
 	}
 	auto size = LLVMGetBufferSize(object);
-	if (!size || size > max_bytes || write(STDOUT_FILENO, LLVMGetBufferStart(object), size) != ssize_t(size)) {
+	if (!size || size > max_bytes) {
 		return 9;
 	}
 	// The one-shot process owns the entire LLVM arena.
-	return 0;
+	return LinkKernel(destination, LLVMGetBufferStart(object), size);
 }
 } // namespace
 
 int main(int argc, char **argv) {
 	alarm(15);
-	if (argc != 5 || !Limit(RLIMIT_CORE, 0) || !Limit(RLIMIT_FSIZE, max_bytes)) {
+	if (argc != 4 || std::strcmp(argv[3], "linked-v1") != 0 || !Limit(RLIMIT_CORE, 0) ||
+	    !Limit(RLIMIT_FSIZE, max_bytes + sizeof(LinkedImage))) {
 		return 1;
 	}
 	auto bytes = std::strtoull(argv[1], nullptr, 10);
@@ -72,15 +80,20 @@ int main(int argc, char **argv) {
 	if (fstat(STDIN_FILENO, &info) || info.st_size <= 0 || size_t(info.st_size) > max_bytes) {
 		return 3;
 	}
-	using namespace duckdb::selfevol::llvm_backend;
+	LinkTarget destination {};
+	if (pread(STDIN_FILENO, &destination, sizeof(destination), 0) != sizeof(destination) || !destination.address ||
+	    destination.address % getpagesize() || !destination.capacity || destination.capacity > max_bytes ||
+	    destination.capacity % getpagesize() || destination.address > UINT64_MAX - destination.capacity) {
+		return 3;
+	}
 	if (std::strcmp(argv[2], ProjectionEmitter::FORMAT) == 0) {
-		return CompileRequest<ProjectionEmitter>(info, argv);
+		return CompileRequest<ProjectionEmitter>(info, destination);
 	}
 	if (std::strcmp(argv[2], FilterEmitter::FORMAT) == 0) {
-		return CompileRequest<FilterEmitter>(info, argv);
+		return CompileRequest<FilterEmitter>(info, destination);
 	}
 	if (std::strcmp(argv[2], SumEmitter::FORMAT) == 0) {
-		return CompileRequest<SumEmitter>(info, argv);
+		return CompileRequest<SumEmitter>(info, destination);
 	}
 	return 3;
 }

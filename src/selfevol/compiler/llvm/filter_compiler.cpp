@@ -115,14 +115,11 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	BindBitmap();
 	CompileKernel<FilterEmitter>(*module, DescribeFilter(binding.Graph(), eager_only, variant));
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
-		LLVMOrcExecutorAddress address = 0;
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
-			module->CheckLookup(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
-			module->kernels[i] = reinterpret_cast<Kernel>(address);
+			module->kernels[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "filter_eager" : "filter_short"));
 		}
 		if (binding.IsSmallIntSet() || binding.IsBigIntSet()) {
-			module->CheckLookup(LLVMOrcLLJITLookup(module->jit, &address, i ? "dict_eager" : "dict_short"));
-			module->dictionary[i] = reinterpret_cast<Kernel>(address);
+			module->dictionary[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "dict_eager" : "dict_short"));
 		}
 	}
 }
