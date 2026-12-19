@@ -990,6 +990,17 @@ static void CheckScanAdmission(ScanFamily family) {
 	                             : date_order ? vector<string> {"Q220", "Q251", "control"}
 	                             : text       ? vector<string> {"Q217", "Q247", "control"}
 	                                          : vector<string> {"Q31", "Q121", "control"};
+	if (auto holdout = std::getenv("YIHUDB_SCAN_HOLDOUT")) {
+		ids_to_test = StringUtil::Split(holdout, ',');
+		REQUIRE(ids_to_test.size() == 2);
+		REQUIRE(ids_to_test[0] != ids_to_test[1]);
+		for (auto &key : ids_to_test) {
+			REQUIRE(key.size() > 1);
+			REQUIRE(key.front() == 'Q');
+			REQUIRE(key.find_first_not_of("0123456789", 1) == string::npos);
+		}
+		ids_to_test.push_back("control");
+	}
 	for (auto &id : ids_to_test) {
 		auto sql = id == "control" ? string("SELECT count(*) FROM test.cust WHERE created_at=DATE '2018-02-01'")
 		                           : YihuDBQuery(root, id);

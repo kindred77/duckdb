@@ -267,7 +267,75 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
+def benefits(ledger, output):
+    """Verify shared costs before computing conservative per-query break-even estimates."""
+    windows = defaultdict(dict)
+    with Path(ledger).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            name, label, query = (row.pop(key) for key in ("family", "window", "query"))
+            window = windows[name, label]
+            if query in window or label not in ("a", "b"):
+                raise ValueError((name, label, query))
+            window[query] = {k: int(v) for k, v in row.items()}
+    if not windows:
+        raise ValueError("Empty ledger")
+    entries = defaultdict(list)
+    for (name, label), window in windows.items():
+        if window.keys() != windows.get((name, "b" if label == "a" else "a"), {}).keys():
+            raise ValueError(("Unpaired queries", name))
+        shared = None
+        gross = 0
+        for query, row in window.items():
+            costs = [row[key] for key in ("observation_us", "maintenance_us", "retirement_us")]
+            pairs = row["pairs"]
+            delta = row["native_us"] - row["candidate_us"]
+            gross += delta
+            net = delta - sum(costs)
+            current = (costs, row["control_delta_us"], row["shared_window_net_us"])
+            if shared is not None and shared != current:
+                raise ValueError(("Inconsistent shared charges", name, label))
+            shared = current
+            if min(costs) < 0 or pairs <= 0 or pairs % 2 or net != row["standalone_net_us"]:
+                raise ValueError(("Invalid cost or pair count", name, label, query))
+            # Estimate runs to strictly exceed the cost assuming constant mean savings per execution.
+            runs = sum(costs) * pairs // delta + 1 if delta > 0 else None
+            entries[name, query].append((row, runs))
+        if gross - sum(shared[0]) != shared[2]:
+            raise ValueError(("Incorrect shared net", name, label))
+    results = []
+    for (name, query), samples in entries.items():
+        accepted = all(r["standalone_net_us"] > abs(r["control_delta_us"]) for r, _ in samples)
+        native = sum(r["native_us"] for r, _ in samples)
+        net = sum(r["standalone_net_us"] for r, _ in samples)
+        runs = [n for _, n in samples]
+        results.append(
+            [
+                name,
+                query,
+                int(accepted),
+                sum(r["pairs"] for r, _ in samples),
+                native,
+                net,
+                max(runs) if all(runs) else "",
+            ]
+        )
+    write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
+    # Prefer the last recorded passing version per query, not the largest observed speedup.
+    unique = {}
+    for row in results:
+        if row[2]:
+            unique[row[1]] = row
+    native = sum(r[4] for r in unique.values())
+    net = sum(r[5] for r in unique.values())
+    print(f"queries={len(unique)} native_us={native} net_us={net} weighted={net/native if native else 0:.4%}")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--benefits"]:
+        if len(sys.argv) != 4:
+            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV")
+        benefits(sys.argv[2], Path(sys.argv[3]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:
         if len(sys.argv) < 5:
             sys.exit("Usage: summarize_inventory.py --opportunities PLAN_LOG SQL_DIR OUTPUT_CSV [SAMPLE_LOG ...]")
