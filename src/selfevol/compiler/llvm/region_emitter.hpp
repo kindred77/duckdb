@@ -32,7 +32,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v18";
+	static constexpr const char *FORMAT = "scalar-region-v21";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -545,17 +545,8 @@ struct RegionEmitter : IRModule {
 			return {LLVMBuildSub(b, a.value, c.value, ""), valid};
 		}
 		if (kind == Kind::COMPARE) {
-			// Signed keys put both zeros together and all NaNs above positive infinity.
 			auto key = [&](LLVMValueRef bits) {
-				if (!node.double_compare) {
-					return bits;
-				}
-				auto magnitude = LLVMBuildAnd(b, bits, Number(INT64_MAX), "");
-				auto nan = LLVMBuildICmp(b, LLVMIntUGT, magnitude, Number(0x7ff0000000000000LL), "");
-				auto zero = LLVMBuildICmp(b, LLVMIntEQ, magnitude, Number(0), "");
-				auto flip = LLVMBuildLShr(b, LLVMBuildAShr(b, bits, Number(63), ""), Number(1), "");
-				auto ordered = LLVMBuildXor(b, bits, flip, "");
-				return LLVMBuildSelect(b, nan, Number(INT64_MAX), LLVMBuildSelect(b, zero, Number(0), ordered, ""), "");
+				return OrderedKey(node, bits);
 			};
 			return {LLVMBuildZExt(b, LLVMBuildICmp(b, Predicate(node.op), key(a.value), key(c.value), ""), wide, ""),
 			        valid};
@@ -721,7 +712,91 @@ struct RegionEmitter : IRModule {
 		}
 		LLVMBuildRet(b, Word(1));
 	}
+	LLVMValueRef OrderedKey(const RegionRequest::Node &node, LLVMValueRef bits) {
+		// Signed keys put both zeros together and all NaNs above positive infinity.
+		auto key = [&](LLVMValueRef bits) {
+			if (!node.double_compare) {
+				return bits;
+			}
+			auto magnitude = LLVMBuildAnd(b, bits, Number(INT64_MAX), "");
+			auto nan = LLVMBuildICmp(b, LLVMIntUGT, magnitude, Number(0x7ff0000000000000LL), "");
+			auto zero = LLVMBuildICmp(b, LLVMIntEQ, magnitude, Number(0), "");
+			auto flip = LLVMBuildLShr(b, LLVMBuildAShr(b, bits, Number(63), ""), Number(1), "");
+			auto ordered = LLVMBuildXor(b, bits, flip, "");
+			return LLVMBuildSelect(b, nan, Number(INT64_MAX), LLVMBuildSelect(b, zero, Number(0), ordered, ""), "");
+		};
+		return key(bits);
+	}
+	static bool CanChain(const Request &r) {
+		return r.selection && r.count == 3 && r.inputs == 2 && r.roots[0] == 2 &&
+		       r.nodes[0].kind == Kind::LOAD_COLUMN && r.nodes[1].kind == Kind::LOAD_COLUMN &&
+		       r.nodes[0].args[0] == 0 && r.nodes[1].args[0] == 1 && r.nodes[2].kind == Kind::COMPARE &&
+		       r.nodes[2].args[0] == 0 && r.nodes[2].args[1] == 1 && (r.nodes[0].bytes == 4 || r.nodes[0].bytes == 8) &&
+		       r.nodes[1].bytes == r.nodes[0].bytes;
+	}
+	void Chain(const Request &r) {
+		LLVMTypeRef args[] = {ptr, ptr, ptr, word, word, word, ptr, ptr, ptr};
+		auto fn = LLVMAddFunction(ir, "chain_select", LLVMFunctionType(word, args, 9, false));
+		auto start = LLVMAppendBasicBlockInContext(context, fn, "start"),
+		     loop = LLVMAppendBasicBlockInContext(context, fn, "loop"),
+		     end = LLVMAppendBasicBlockInContext(context, fn, "end");
+		LLVMPositionBuilderAtEnd(b, start);
+		auto zero = Word(0);
+		auto byte = LLVMInt8TypeInContext(context);
+		auto column = LLVMGetParam(fn, 5);
+		auto byte_id = LLVMBuildLShr(b, column, Word(3), "");
+		auto bit = LLVMBuildTrunc(b, LLVMBuildShl(b, Word(1), LLVMBuildAnd(b, column, Word(7), ""), ""), byte, "");
+		LLVMBuildBr(b, loop);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto pos = LLVMBuildPhi(b, word, "pos"), n = LLVMBuildPhi(b, word, "selected");
+		LLVMAddIncoming(pos, &zero, &start, 1);
+		LLVMAddIncoming(n, &zero, &start, 1);
+		auto row = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 2), pos), "");
+		auto tuple = LLVMBuildLoad2(b, ptr, Index(ptr, LLVMGetParam(fn, 1), row), "");
+		auto bits = LLVMBuildLoad2(b, byte, Index(byte, tuple, byte_id), "");
+		auto valid = LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, bits, bit, ""), LLVMConstNull(byte), "");
+		auto type = r.nodes[0].bytes == 4 ? word : wide;
+		auto id = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 7), row), "");
+		auto present = LLVMGetParam(fn, 8);
+		auto safe = LLVMBuildSelect(b, LLVMBuildIsNull(b, present, ""), LLVMGetParam(fn, 1), present, "");
+		auto index = LLVMBuildSelect(b, LLVMBuildIsNull(b, present, ""), zero, LLVMBuildLShr(b, id, Word(6), ""), "");
+		auto mask = LLVMBuildLoad2(b, wide, Index(wide, safe, index), "");
+		LLVMSetAlignment(mask, 1);
+		auto flag = LLVMBuildLShr(b, mask, LLVMBuildZExt(b, LLVMBuildAnd(b, id, Word(63), ""), wide, ""), "");
+		valid = LLVMBuildAnd(b, valid,
+		                     LLVMBuildOr(b, LLVMBuildIsNull(b, present, ""),
+		                                 LLVMBuildTrunc(b, flag, LLVMInt1TypeInContext(context), ""), ""),
+		                     "");
+		auto lhs = LLVMBuildLoad2(b, type, Index(type, LLVMGetParam(fn, 0), id), "");
+		auto rhs = LLVMBuildLoad2(b, type, Index(byte, tuple, LLVMGetParam(fn, 4)), "");
+		LLVMSetAlignment(rhs, 1);
+		auto &cmp = r.nodes[2];
+		auto compare = LLVMBuildICmp(b, Predicate(cmp.op), OrderedKey(cmp, LLVMBuildSExtOrBitCast(b, lhs, wide, "")),
+		                             OrderedKey(cmp, LLVMBuildSExtOrBitCast(b, rhs, wide, "")), "");
+		auto take = LLVMBuildSelect(b, valid, compare, LLVMConstNull(LLVMInt1TypeInContext(context)), "");
+		LLVMBuildStore(b, pos, Index(word, LLVMGetParam(fn, 6), n));
+		auto hits = LLVMBuildAdd(b, n, LLVMBuildZExt(b, take, word, ""), "");
+		auto next = LLVMBuildAdd(b, pos, Word(1), "");
+		LLVMAddIncoming(pos, &next, &loop, 1);
+		LLVMAddIncoming(n, &hits, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 3), ""), end, loop);
+		LLVMPositionBuilderAtEnd(b, end);
+		LLVMBuildRet(b, hits);
+	}
+	static bool Residual(const Request &r) {
+		if (r.selection || r.outputs != 1) {
+			return false;
+		}
+		auto kind = r.nodes[r.roots[0]].kind;
+		return kind == Kind::COMPARE || kind == Kind::CONJUNCTION;
+	}
 	explicit RegionEmitter(const Request &r) : IRModule("region") {
+		if (Residual(r)) {
+			Build(r, false, false, true);
+		}
+		if (CanChain(r)) {
+			Chain(r);
+		}
 		Build(r, false);
 		if (CheckedComparison(r)) {
 			all_valid = true;
@@ -943,12 +1018,13 @@ struct RegionEmitter : IRModule {
 		LLVMPositionBuilderAtEnd(b, scalar);
 	}
 
-	void Build(const Request &r, bool fast, bool mapped = false) {
+	void Build(const Request &r, bool fast, bool mapped = false, bool residual = false) {
 		cache = {};
 		direct = fast;
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};
 		fn = LLVMAddFunction(ir,
-		                     mapped   ? "project_indexed"
+		                     residual ? "project_indexed_masked"
+		                     : mapped ? "project_indexed"
 		                     : direct ? "project_masked"
 		                              : "project",
 		                     LLVMFunctionType(word, args, 6, false));
@@ -967,13 +1043,13 @@ struct RegionEmitter : IRModule {
 		LLVMAddIncoming(row, &zero, &entry, 1);
 		auto out = LLVMGetParam(fn, 1);
 		LLVMValueRef count = nullptr, updated = nullptr;
-		if (r.selection) {
+		if (r.selection || residual) {
 			count = LLVMBuildPhi(b, word, "selected");
 			LLVMAddIncoming(count, &zero, &entry, 1);
 		}
 		for (idx_t i = 0; i < r.outputs; i++) {
 			auto value = Emit(r, r.roots[i]);
-			if (r.selection) {
+			if (r.selection || residual) {
 				auto index =
 				    mapped ? LLVMBuildLoad2(b, word, Index(word, Pointer(LLVMGetParam(fn, 0), 1), row), "") : row;
 				LLVMBuildStore(b, index, Index(word, out, count));
@@ -1015,12 +1091,12 @@ struct RegionEmitter : IRModule {
 		auto next = LLVMBuildAdd(b, row, Word(1), "");
 		auto end = LLVMGetInsertBlock(b);
 		LLVMAddIncoming(row, &next, &end, 1);
-		if (r.selection) {
+		if (r.selection || residual) {
 			LLVMAddIncoming(count, &updated, &end, 1);
 		}
 		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, n, ""), loop, done);
 		LLVMPositionBuilderAtEnd(b, done);
-		if (r.selection) {
+		if (r.selection || residual) {
 			auto hits = LLVMBuildPhi(b, word, "hits");
 			LLVMAddIncoming(hits, &zero, &entry, 1);
 			LLVMAddIncoming(hits, &updated, &end, 1);

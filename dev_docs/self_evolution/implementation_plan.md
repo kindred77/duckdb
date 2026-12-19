@@ -19,20 +19,20 @@
 | P0.3 | [Q601、Q684 同版通过](suboperator_coverage.md#独立复用压缩分组键) |
 | P0.4 | [五条原 SQL 完成端到端初筛](suboperator_coverage.md#同版扩展和四线程账单)，[Q686 独立键及日期键通过](suboperator_coverage.md#整数和日期分组键迁移) |
 | P0.5 | [Q573、Q669 分组准入通过](suboperator_coverage.md#分组双状态归约)，Q510、Q533 仅初筛 |
-| P0.6 | 复杂表达式、连接比较在 Q538、Q648、Q716 等原 SQL 上验证收益 |
+| P0.6 | [三条原 SQL 初筛](suboperator_coverage.md#连接选择与字典掩码)，Q716 待独立准入 |
 | P0.7 | [账单统计通过](benefit_totals.csv)，逐窗核算、累计与加权收益、回本次数随新验收更新 |
 | P1.1 | 降低编译与维护耗时 |
 | P1.2 | [同构键复用通过](suboperator_coverage.md#独立复用压缩分组键)，两种不同输出组合只需一次编译 |
 | P1.3 | [字典直读和空值计数通过](suboperator_coverage.md#分组双状态归约) |
 | P1.4 | 多列多状态共享归约 |
-| P1.5 | 跨算子融合并减少中间写回 |
-| P1.6 | 降低分组更新和连接适配成本 |
+| P1.5 | [连接直接生成选择向量通过](suboperator_coverage.md#连接选择与字典掩码) |
+| P1.6 | [分组直读](suboperator_coverage.md#分组双状态归约)和[连接直读通过](suboperator_coverage.md#连接选择与字典掩码) |
 | P1.7 | 校正预测偏差，对照实际准入结果 |
 | P1.8 | [四线程 Q597、Q668 通过](suboperator_coverage.md#同版扩展和四线程账单)。Q601 不扩大到并行准入 |
 | P2.1 | [18 条局部升级为完整 Top-N](suboperator_coverage.md#单列排序键的完整-top-n)，630 条通过 |
 | P2.2 | 扩展 CASE、条件聚合、嵌套转换及复合谓词 |
 | P2.3 | 扩展多键多状态及条件分组 |
-| P2.4 | 扩展连接键、复合剩余谓词及匹配后投影 |
+| P2.4 | [多等值键、双范围与匹配后投影通过](suboperator_coverage.md#连接选择与字典掩码) |
 | P2.5 | [单列有序插入与合并通过](suboperator_coverage.md#单列排序键的完整-top-n)，[五条留出准入](suboperator_coverage.md#有序键目录准入)，[大 LIMIT 四条通过](suboperator_coverage.md#大-limit-同版验收)，多载荷保留原生 |
 | P2.6 | [Q549 分区接口评估通过](suboperator_coverage.md#ntile-分区接口评估)，仅一条，计算占窗口约 1.1% |
 | P2.7 | 分开统计有效业务工作量、元数据及空计划 |

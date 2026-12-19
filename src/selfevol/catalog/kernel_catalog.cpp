@@ -165,6 +165,13 @@ public:
 		}
 		return owner->projection->TryProject(input, slots, result);
 	}
+	std::optional<idx_t> TryResidual(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                                 SelectionVector &out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined projection version");
+		}
+		return owner->projection->TryResidual(input, slots, constants, out);
+	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
 		if (owner->unsafe.load()) {

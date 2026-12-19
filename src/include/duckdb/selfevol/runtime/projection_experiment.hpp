@@ -6,6 +6,7 @@
 namespace duckdb {
 class ClientContext;
 class DataChunk;
+struct SelectionVector;
 class Expression;
 class PhysicalOperator;
 class PhysicalPlanGenerator;
@@ -17,6 +18,10 @@ class ProjectionKernel {
 public:
 	virtual ~ProjectionKernel() = default;
 	virtual const Program &Graph() const = 0;
+	virtual std::optional<idx_t> TryResidual(const DataChunk &, const vector<idx_t> &, const vector<Value> &,
+	                                         SelectionVector &) const {
+		return std::nullopt;
+	}
 	//! A refusal must leave the output untouched.
 	virtual bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                             const vector<reference<Vector>> &outputs) const {

@@ -916,15 +916,15 @@ static shared_ptr<const ProjectionKernel> ActiveProjection(ClientContext &contex
 unique_ptr<ProjectionBinding> ProjectionExperiment::BindResidual(ClientContext &context, const Expression &predicate,
                                                                  vector<idx_t> &widen) {
 	auto code = ActiveProjection(context);
-	if (!code || predicate.GetReturnType() != LogicalType::BOOLEAN ||
-	    Classify(code->Graph()) != ProjectionKind::WIDE_PRODUCT) {
+	if (!code || predicate.GetReturnType() != LogicalType::BOOLEAN || !code->Graph().IsScalarRegion()) {
 		return nullptr;
 	}
 	vector<unique_ptr<Expression>> expressions;
+	bool wide = Classify(code->Graph()) == ProjectionKind::WIDE_PRODUCT;
 	expressions.push_back(
 	    ExpressionIterator::PreorderReplace(predicate.Copy(), [&](const Expression &expr) -> unique_ptr<Expression> {
 		    vector<idx_t> refs;
-		    if (!BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, refs)) {
+		    if (!wide || !BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, refs)) {
 			    return nullptr;
 		    }
 		    widen.push_back(refs.front());
@@ -1074,15 +1074,52 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 		}
 		auto &values = input.data[col];
 		auto &out = result.data[output];
-		StringVector::AddHeapReference(out, values);
-		auto strings = values.Values<string_t>();
-		auto writer = FlatVector::Writer<string_t>(out, input.size());
-		for (auto bit : mask.Values<bool>()) {
-			auto item = strings[bit.GetIndex()];
-			if (!bit.IsValid() || !bit.GetValue() || !item.IsValid()) {
+		if (values.GetVectorType() == VectorType::DICTIONARY_VECTOR && DictionaryVector::Child(values).size() <= 256) {
+			auto &child = DictionaryVector::Child(values);
+			auto size = child.size();
+			Vector extended(LogicalType::VARCHAR, size + 1);
+			StringVector::AddHeapReference(extended, child);
+			{
+				auto writer = FlatVector::Writer<string_t>(extended, size + 1);
+				for (auto value : child.Values<string_t>()) {
+					if (value.IsValid()) {
+						writer.WriteStringRef(value.GetValue());
+					} else {
+						writer.WriteNull();
+					}
+				}
 				writer.WriteNull();
-			} else {
-				writer.WriteStringRef(item.GetValue());
+			}
+			SelectionVector mapping(input.size());
+			auto &source = DictionaryVector::SelVector(values);
+			for (auto bit : mask.Values<bool>()) {
+				auto j = bit.GetIndex();
+				mapping.set_index(j, bit.IsValid() && bit.GetValue() ? source.get_index(j) : size);
+			}
+			out.Dictionary(extended, size + 1, mapping, input.size());
+		} else if (values.GetVectorType() == VectorType::FLAT_VECTOR) {
+			// Share the strings and their owner, but never mutate a borrowed validity mask.
+			ValidityMask valid;
+			valid.Initialize(input.size());
+			for (auto bit : mask.Values<bool>()) {
+				if (!bit.IsValid() || !bit.GetValue()) {
+					valid.SetInvalidUnsafe(bit.GetIndex());
+				}
+			}
+			valid.Combine(FlatVector::Validity(values), input.size());
+			out.Slice(values, 0, input.size());
+			FlatVector::SetValidity(out, valid);
+		} else {
+			StringVector::AddHeapReference(out, values);
+			auto strings = values.Values<string_t>();
+			auto writer = FlatVector::Writer<string_t>(out, input.size());
+			for (auto bit : mask.Values<bool>()) {
+				auto item = strings[bit.GetIndex()];
+				if (!bit.IsValid() || !bit.GetValue() || !item.IsValid()) {
+					writer.WriteNull();
+				} else {
+					writer.WriteStringRef(item.GetValue());
+				}
 			}
 		}
 	} else if (region) {

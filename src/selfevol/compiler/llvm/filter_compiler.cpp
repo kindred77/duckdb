@@ -135,8 +135,9 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate() ||
 	    (module->contract.constants.empty() && !module->indexed_bigint &&
 	     (module->contract.columns.size() == 1 ||
-	      (module->contract.columns.size() == 2 && (module->contract.columns[0] == LogicalType::DATE ||
-	                                                module->contract.columns[0] == LogicalType::DOUBLE))))) {
+	      (module->contract.columns.size() == 4 ||
+	       (module->contract.columns.size() == 2 && (module->contract.columns[0] == LogicalType::DATE ||
+	                                                 module->contract.columns[0] == LogicalType::DOUBLE)))))) {
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}
@@ -218,6 +219,31 @@ std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_p
 	return count;
 }
 
+std::optional<idx_t> CompiledFilter::TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel,
+                                              idx_t n, idx_t offset, idx_t column, SelectionVector &out) const {
+	if (!module->region || !module->region->chain || !n || n > STANDARD_VECTOR_SIZE || probe.size() == 0 ||
+	    probe.size() > STANDARD_VECTOR_SIZE || probe.GetType() != module->contract.columns[0] ||
+	    pointers.GetType() != LogicalType::POINTER || pointers.GetVectorType() != VectorType::FLAT_VECTOR ||
+	    !sel.data() || sel.Capacity() < n || !out.data() || out.Capacity() < n || offset > INT32_MAX ||
+	    column > INT32_MAX) {
+		return std::nullopt;
+	}
+	auto bound = MinValue<idx_t>(FlatVector::GetCapacity(pointers), probe.size());
+	idx_t high = 0;
+	for (idx_t j = 0; j < n; j++) {
+		high = MaxValue(high, sel.get_index(j));
+	}
+	if (high >= bound) {
+		return std::nullopt;
+	}
+	RegionKernel::Batch batch;
+	if (!batch.Borrow(probe, probe.GetType(), probe.size(), 0, false)) {
+		return std::nullopt;
+	}
+	return module->region->chain(batch.inputs[0], FlatVector::GetData<data_ptr_t>(pointers), sel.data(),
+	                             NumericCast<uint32_t>(n), NumericCast<uint32_t>(offset), NumericCast<uint32_t>(column),
+	                             out.data(), batch.inputs[1], batch.inputs[2]);
+}
 std::optional<idx_t> CompiledFilter::TryScan(const Vector &column, const SelectionVector &sel, idx_t count,
                                              SelectionVector &output) const {
 	auto &contract = module->contract;

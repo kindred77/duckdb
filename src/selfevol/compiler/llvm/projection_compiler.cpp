@@ -324,6 +324,24 @@ private:
 	}
 
 public:
+	std::optional<idx_t> TryResidual(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                                 SelectionVector &out) const override {
+		auto n = input.size();
+		if (!code.residual || !out.data() || out.Capacity() < n) {
+			return std::nullopt;
+		}
+		RegionKernel::Batch batch;
+		if (!batch.Prepare(contract, input, slots, constants)) {
+			return std::nullopt;
+		}
+		constexpr validity_t valid = ~validity_t(0);
+		auto hits = code.residual(batch.inputs, out.data(), NumericCast<uint32_t>(n), code.months.data(),
+		                          code.quarters.data(), &valid);
+		if (!hits || hits - 1 > n) {
+			return std::nullopt;
+		}
+		return hits - 1;
+	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
 		auto n = input.size();

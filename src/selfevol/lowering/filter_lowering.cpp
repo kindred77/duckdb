@@ -250,7 +250,8 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		if (args[1]->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-			if (scan && (!row || (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE))) {
+			if (scan && (!row || (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE &&
+			                      type != LogicalTypeId::BIGINT))) {
 				return std::nullopt;
 			}
 			auto right = Column(*args[1]);
@@ -320,13 +321,23 @@ std::optional<FilterBinding> FilterBinding::LowerRow(const Expression &expr) {
 std::optional<FilterBinding> FilterBinding::LowerTyped(const Expression &expr, bool row) {
 	PredicateBuilder predicate(true, row);
 	auto result = predicate.Lower(expr);
-	if (!result || predicate.columns.empty() || predicate.columns.size() > (row ? 2U : 1U)) {
+	if (!result || predicate.columns.empty() || predicate.columns.size() > (row ? 4U : 1U)) {
 		return std::nullopt;
 	}
-	if (predicate.columns.size() > 1 && predicate.keys.empty() &&
-	    (predicate.types[0] != predicate.types[1] ||
-	     (predicate.types[0] != LogicalTypeId::DATE && predicate.types[0] != LogicalTypeId::DOUBLE))) {
+	if (predicate.columns.size() > 2 && !predicate.keys.empty()) {
 		return std::nullopt;
+	}
+	if (predicate.columns.size() > 1 && predicate.keys.empty()) {
+		if (predicate.columns.size() % 2) {
+			return std::nullopt;
+		}
+		for (idx_t j = 0; j < predicate.types.size(); j += 2) {
+			auto type = predicate.types[j];
+			if (type != predicate.types[j + 1] ||
+			    (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE && type != LogicalTypeId::BIGINT)) {
+				return std::nullopt;
+			}
+		}
 	}
 	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});
 	auto program = std::move(predicate.builder).FinishFilter();

@@ -1990,7 +1990,6 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 struct ScanStructure::ChainFilter {
 	unique_ptr<selfevol::ProjectionBinding> residual;
 	vector<idx_t> sources;
-	DataChunk output;
 	std::optional<idx_t> SelectResidual(DataChunk &chunk, idx_t n, SelectionVector &sel) {
 		input.Reset();
 		for (idx_t i = 0; i < sources.size(); i++) {
@@ -2005,14 +2004,13 @@ struct ScanStructure::ChainFilter {
 			}
 		}
 		input.CheckCardinality(n);
-		output.Reset();
-		if (!residual->TryExecute(input, output)) {
+		auto hits = residual->kernel->TryResidual(input, residual->slots, residual->constants, sel);
+		if (!hits || *hits > n) {
 			return std::nullopt;
 		}
-		idx_t hits = 0;
-		for (auto item : output.data[0].Values<bool>()) {
-			if (item.IsValid() && item.GetValue()) {
-				sel.set_index(hits++, item.GetIndex());
+		for (idx_t j = 0; j < *hits; j++) {
+			if (sel.get_index(j) >= n || (j && sel.get_index(j) <= sel.get_index(j - 1))) {
+				return std::nullopt;
 			}
 		}
 		return hits;
@@ -2029,7 +2027,8 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
       found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
       is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
       last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
-	if (ht.join_type == JoinType::INNER && !ht.residual_predicate && ht.non_equality_predicates.size() == 1) {
+	if (ht.join_type == JoinType::INNER && !ht.residual_predicate && !ht.non_equality_predicates.empty() &&
+	    ht.non_equality_predicates.size() <= 2) {
 		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context);
 		if (binder) {
 			auto expr = selfevol::FilterExperiment::ChainPredicate(ht.conditions);
@@ -2037,8 +2036,12 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 			if (kernel) {
 				chain_filter = make_shared_ptr<ChainFilter>();
 				chain_filter->kernel = std::move(kernel);
-				auto &type = ht.condition_types.back();
-				chain_filter->input.Initialize(ht.context, {type, type});
+				vector<LogicalType> types;
+				for (auto col : ht.non_equality_predicate_columns) {
+					types.push_back(ht.condition_types[col]);
+					types.push_back(ht.condition_types[col]);
+				}
+				chain_filter->input.Initialize(ht.context, types);
 			}
 		}
 	}
@@ -2096,7 +2099,7 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 				}
 				state->residual = std::move(binding);
 				state->input.Initialize(ht.context, types);
-				state->output.Initialize(ht.context, {LogicalType::BOOLEAN});
+
 				chain_filter = std::move(state);
 			}
 		}
@@ -2181,13 +2184,24 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 	if (chain_filter && chain_filter->kernel && !no_match_sel && count && count <= STANDARD_VECTOR_SIZE) {
 		auto &input = chain_filter->input;
 		auto &selected = chain_filter->selected;
-		auto col = ht.non_equality_predicate_columns.front();
-		input.Reset();
-		input.data[0].Slice(keys.data[col], sel_vector, count);
-		GatherResult(input.data[1], sel_vector, count, col);
-		FlatVector::SetSize(input.data[1], count_t(count));
-		input.CheckCardinality(count);
-		auto n = chain_filter->kernel->TrySelect(input, selected);
+		std::optional<idx_t> n;
+		if (ht.non_equality_predicate_columns.size() == 1 && ht.layout_ptr->CanHaveNull()) {
+			auto col = ht.non_equality_predicate_columns.front();
+			n = chain_filter->kernel->TryChain(keys.data[col], pointers, sel_vector, count,
+			                                   ht.layout_ptr->GetOffsets()[col], col, selected);
+		}
+		if (!n) {
+			input.Reset();
+			idx_t slot = 0;
+			for (auto col : ht.non_equality_predicate_columns) {
+				input.data[slot++].Slice(keys.data[col], sel_vector, count);
+				auto &build = input.data[slot++];
+				GatherResult(build, sel_vector, count, col);
+				FlatVector::SetSize(build, count_t(count));
+			}
+			input.CheckCardinality(count);
+			n = chain_filter->kernel->TrySelect(input, selected);
+		}
 		if (n && *n <= count) {
 			idx_t j = 0;
 			for (; j < *n; j++) {

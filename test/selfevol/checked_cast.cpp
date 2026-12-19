@@ -403,6 +403,7 @@ namespace {
 // Test-only fixed arm for checking native diagnostics even if maintenance declines publication.
 class FixedFilterProbe final : public FilterKernel {
 public:
+	mutable optional_ptr<std::atomic<idx_t>> direct;
 	explicit FixedFilterProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
 	                          optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
 	    : code(std::move(code_p)), fallbacks(fallbacks_p), scanned(scanned_p) {
@@ -423,6 +424,17 @@ public:
 		return selected;
 	}
 
+	std::optional<idx_t> TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel, idx_t n,
+	                              idx_t offset, idx_t column, SelectionVector &out) const override {
+		auto hits = code->TryChain(probe, pointers, sel, n, offset, column, out);
+		if (hits && scanned) {
+			*scanned += n;
+			if (direct) {
+				*direct += n;
+			}
+		}
+		return hits;
+	}
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected) const override {
 		auto count = code ? code->TryCount(input, nullptr, selected) : std::nullopt;
 		if (!count) {
@@ -669,7 +681,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 	if (pages && !id.empty()) {
 		build.Built(*pages);
 	}
-	std::atomic<idx_t> rows {0}, refused {0};
+	std::atomic<idx_t> rows {0}, refused {0}, direct {0};
 	auto enable = [&] {
 		install([&] {
 			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
@@ -681,7 +693,9 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				if (!bound) {
 					return nullptr;
 				}
-				return make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
+				auto probe = make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
+				probe->direct = &direct;
+				return std::move(probe);
 			};
 		});
 	};
@@ -694,6 +708,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(rows > 0);
+		std::printf("DIRECT_PAIRS,%s,%llu\n", key.c_str(), (unsigned long long)direct.exchange(0));
 		std::printf("PREDICATE_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)rows.load(),
 		            (unsigned long long)refused.load());
 		if (!key.empty()) {
@@ -1464,6 +1479,9 @@ TEST_CASE("Self evolution chain predicates", "[.][selfevol]") {
 		CheckCompiledPredicate(
 		    con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a." + col + ">b." + col + " ORDER BY 1,2", true);
 	}
+	CheckCompiledPredicate(
+	    con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a.dt>b.dt AND a.d<=b.d ORDER BY 1,2", true);
+	CheckCompiledPredicate(con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a.i>=b.i ORDER BY 1,2", true);
 	// Malformed selections must leave the native matcher with the original row ids.
 	class BadSelection final : public FilterKernel {
 	public:

@@ -54,6 +54,25 @@ public:
 		}
 		return success;
 	}
+	std::optional<idx_t> TryResidual(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                                 SelectionVector &out) const override {
+		++blocks;
+		rows += input.size();
+		auto hits = code->TryResidual(input, slots, constants, out);
+		if (hits) {
+			++compiled;
+			compiled_rows += input.size();
+			matches += *hits;
+			full_blocks += input.size() == STANDARD_VECTOR_SIZE;
+			for (auto slot : slots) {
+				if (input.data[slot].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+					indexed_rows += input.size();
+					break;
+				}
+			}
+		}
+		return hits;
+	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
 		if (constants.empty() && outputs.size() == 1) {
@@ -1580,7 +1599,7 @@ TEST_CASE("Self evolution masked strings", "[.][selfevol]") {
 	    "ELSE 'b' END k,CASE WHEN i%5=0 THEN NULL ELSE repeat('abc',8)||i END v FROM range(8195) r(i)"));
 	CheckPackedGroups(con,
 	                  {{"", "SELECT CASE WHEN k='a' THEN v END FROM strings"},
-	                   {"", "SELECT CASE WHEN k='b' THEN v END FROM strings"}},
+	                   {"", "SELECT CASE WHEN k='b' THEN v END,v FROM strings"}},
 	                  LogicalType::BOOLEAN);
 }
 TEST_CASE("Self evolution YihuDB masked strings", "[.][selfevol]") {
@@ -2068,6 +2087,7 @@ TEST_CASE("Self evolution wide product comparison", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rhs AS SELECT i%701 k,n,h FROM metrics WHERE i<2400"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lhs AS SELECT i%701 k,x::INTEGER v FROM metrics"));
 	check("join", "SELECT count(*) FROM lhs a JOIN rhs b ON a.k=b.k AND a.v*b.n>3*b.h");
+	check("post_match", "SELECT a.i,a.x*b.n>b.h*3 FROM metrics a JOIN rhs b ON a.i%701=b.k ORDER BY 1,2");
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO rhs VALUES (2,3,9223372036854775808::HUGEINT)"));
 	check("join_fallback", "SELECT count(*) FROM lhs a JOIN rhs b ON a.k=b.k AND a.v*b.n>3*b.h", true);
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO metrics VALUES "

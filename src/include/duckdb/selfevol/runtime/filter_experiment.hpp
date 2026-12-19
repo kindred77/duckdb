@@ -21,6 +21,10 @@ public:
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+	virtual std::optional<idx_t> TryChain(const Vector &, const Vector &, const SelectionVector &, idx_t, idx_t, idx_t,
+	                                      SelectionVector &) const {
+		return std::nullopt;
+	}
 	//! When only cardinality survives a constant projection, skip the selection vector.
 	virtual std::optional<idx_t> TryCount(const DataChunk &, std::optional<idx_t> = {}) const {
 		return std::nullopt;
