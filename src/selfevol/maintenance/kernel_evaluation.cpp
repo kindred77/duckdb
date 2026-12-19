@@ -476,6 +476,32 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (report.flat_scan) {
+				for (idx_t n : {idx_t(256), idx_t(STANDARD_VECTOR_SIZE)}) {
+					DataChunk input;
+					input.Initialize(context, {LogicalType::BIGINT});
+					vector<int64_t> values(n);
+					for (auto &v : values) {
+						v = int64_t(rng() % 100) - (grouped ? 20 : 40);
+					}
+					values[0] = INT64_MIN;
+					values[1] = INT64_MAX;
+					if (grouped) {
+						std::sort(values.begin(), values.end());
+					}
+					{
+						auto writer = FlatVector::Writer<int64_t>(input.data[0], n);
+						for (auto v : values) {
+							writer.WriteValue(v);
+						}
+					}
+					input.CheckCardinality(n);
+					if (!validate(input)) {
+						return nullptr;
+					}
+				}
+				continue;
+			}
 			if (hot.graph.IsDoubleThreshold()) {
 				for (idx_t n : {idx_t(256), idx_t(STANDARD_VECTOR_SIZE)}) {
 					DataChunk input;

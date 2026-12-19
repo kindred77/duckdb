@@ -13,7 +13,7 @@ namespace selfevol {
 
 class BigIntAggregateKernel;
 //! Native queries and explicit replay fixtures own separate windows.
-enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION };
+enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION, FLAT_SCAN };
 
 enum class MaintenanceStatus : uint8_t {
 	BUSY,
@@ -89,6 +89,7 @@ private:
 };
 
 struct MaintenanceReport {
+	bool flat_scan = false;
 	MaintenanceLimits limits;
 	std::optional<double> projected_byte_seconds;
 	//! Requested volumes must fit each layout's capped sample.

@@ -298,12 +298,15 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 		return [catalog, snapshot, boundary, scan](const Expression &expr) -> unique_ptr<FilterKernel> {
 			if (scan && expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND &&
 			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_LESSTHANOREQUALTO &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHAN) {
 				return nullptr;
 			}
 			auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::Lower(expr);
 			if (!binding || (boundary && !binding->Graph().IsOrderedPair()) ||
-			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold())) {
+			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold() &&
+			     !binding->Graph().IsBigIntThreshold())) {
 				return nullptr;
 			}
 			auto candidate = snapshot.Lookup(binding->Graph());
@@ -371,7 +374,8 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
-	if (bound->Graph().IsDoubleThreshold() &&
+	if ((bound->Graph().IsDoubleThreshold() ||
+	     (bound->Graph().IsBigIntThreshold() && owner->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID)) &&
 	    (input.ColumnCount() != 1 || !input.data[0].GetBufferRef() || input.size() < 256 || input.size() % 16 ||
 	     input.data[0].GetVectorType() != VectorType::FLAT_VECTOR ||
 	     !FlatVector::Validity(input.data[0]).CannotHaveNull())) {
@@ -492,7 +496,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		expired = ExpireLocked();
 		epoch = generation;
-		if (source == MaintenanceSource::REPLAY) {
+		report.flat_scan = source == MaintenanceSource::FLAT_SCAN;
+		if (source == MaintenanceSource::REPLAY || report.flat_scan) {
 			frozen = std::move(profile);
 			profile = WorkloadProfile();
 		}
@@ -528,6 +533,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		return report;
 	}
+	if (report.flat_scan && !hot->graph.IsBigIntThreshold()) {
+		report.status = MaintenanceStatus::UNSUPPORTED;
+		return report;
+	}
 	report.selected = *hot;
 	if (!projection) {
 		report.forecast.SetWindow(hot->work.executions, hot->work.eligible_ns, reuse_limit);
@@ -544,7 +553,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
-		if (ready && ready->descriptor->graph.Matches(hot->graph)) {
+		if (ready && ready->descriptor->graph.Matches(hot->graph) &&
+		    (!hot->graph.IsBigIntThreshold() ||
+		     report.flat_scan == (ready->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID))) {
 			report.status = MaintenanceStatus::REUSED;
 			report.version = ready->descriptor->version;
 			return report;
@@ -659,7 +670,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		candidate->code = EvaluateFilter(context, *hot, report, pages, candidate->cardinality_cost);
 	}
 	if (candidate->code) {
-		auto abi = KernelABI::PublishedFilter(candidate->code->Graph());
+		auto abi = KernelABI::PublishedFilter(candidate->code->Graph(), report.flat_scan);
 		if (!abi || candidate->code->Variant() != SetVariant::LINEAR || !candidate->code->Graph().Matches(hot->graph)) {
 			report.status = MaintenanceStatus::UNSUPPORTED;
 			return report;

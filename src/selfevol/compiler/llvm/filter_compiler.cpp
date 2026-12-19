@@ -134,7 +134,8 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
-	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate() ||
+	if ((eager_only && binding.Graph().IsBigIntThreshold()) || !binding.ScanKeys().empty() ||
+	    binding.Graph().IsMultiBigIntPredicate() ||
 	    (module->contract.constants.empty() && !module->indexed_bigint &&
 	     (module->contract.columns.size() == 1 ||
 	      (module->contract.columns.size() == 4 ||

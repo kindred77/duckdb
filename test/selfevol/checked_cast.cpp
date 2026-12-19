@@ -823,6 +823,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	bool equality = family == ScanFamily::CONTAINS && std::getenv("YIHUDB_SCAN_EQUALITY");
 	bool text = date_order || family == ScanFamily::CONTAINS;
 	bool threshold = family == ScanFamily::DOUBLE;
+	bool integer = threshold && std::getenv("YIHUDB_INTEGER_SCAN");
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root || (!fusion && !SparseSelection::Available())) {
 		return;
@@ -847,6 +848,12 @@ static void CheckScanAdmission(ScanFamily family) {
 			    make_uniq<BoundConstantExpression>(Value::SMALLINT(key))));
 		}
 		expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+	} else if (integer) {
+		expr = BoundComparisonExpression::Create(std::getenv("YIHUDB_UPPER_SCAN")
+		                                             ? ExpressionType::COMPARE_LESSTHANOREQUALTO
+		                                             : ExpressionType::COMPARE_GREATERTHAN,
+		                                         make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		                                         make_uniq<BoundConstantExpression>(Value::BIGINT(17)));
 	} else if (threshold) {
 		expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
 		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
@@ -870,6 +877,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	auto binding = fusion ? FilterBinding::Lower(*expr) : FilterBinding::LowerScan(*expr);
 	REQUIRE(binding);
 	REQUIRE((fusion      ? binding->IsSmallIntSet()
+	         : integer   ? binding->Graph().IsBigIntThreshold()
 	         : threshold ? binding->Graph().IsDoubleThreshold()
 	                     : binding->Graph().IsDictionaryPredicate()));
 	// Replay the native cache selector on independent dictionaries. Charge only the indexed portion.
@@ -884,6 +892,15 @@ static void CheckScanAdmission(ScanFamily family) {
 			auto writer = FlatVector::Writer<int16_t>(training.data[0], n);
 			for (idx_t j = 0; j < n; j++) {
 				writer.WriteValue(static_cast<int16_t>(7 + (j * 113) % 5));
+			}
+		}
+		training.CheckCardinality(n);
+	} else if (integer) {
+		training.Initialize(ctx, {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(training.data[0], n);
+			for (idx_t j = 0; j < n; j++) {
+				writer.WriteValue((j * 173) % 61);
 			}
 		}
 		training.CheckCardinality(n);
@@ -933,7 +950,8 @@ static void CheckScanAdmission(ScanFamily family) {
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, pairs, limits);
+	auto report =
+	    catalog->RunMaintenance(ctx, integer ? MaintenanceSource::FLAT_SCAN : MaintenanceSource::REPLAY, pairs, limits);
 	auto prep = micros(start);
 	std::printf("DICT_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)prep, report.native_ns,
@@ -1077,11 +1095,12 @@ static void CheckScanAdmission(ScanFamily family) {
 			            (unsigned long long)stats.entries, (unsigned long long)stats.hits,
 			            (unsigned long long)stats.declined);
 			REQUIRE(stats.flat + stats.indexed == rows.load() + stats.declined);
-		} else {
+		} else if (!integer) {
 			REQUIRE(failures.load() == 0);
 		}
 		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));
 		for (idx_t rep = 0; rep < pairs / 2; rep++) {
+			auto executed = catalog->ExecutedRows(report);
 			unique_ptr<QueryResult> result[2];
 			int64_t us[2];
 			for (idx_t pos = 0; pos < 2; pos++) {
@@ -1106,6 +1125,9 @@ static void CheckScanAdmission(ScanFamily family) {
 				REQUIRE_FALSE(result[arm]->HasError());
 			}
 			REQUIRE(result[0]->Equals(*result[1]));
+			auto after = catalog->ExecutedRows(report);
+			REQUIRE((id == "control" ? after == executed : after > executed));
+			std::printf("DICT_EXEC,%s,%llu\n", id.c_str(), (unsigned long long)(after - executed));
 			std::printf("DICT_PAIR,%s,%u,%lld,%lld\n", id.c_str(), unsigned(reverse ^ (rep % 2)), (long long)us[0],
 			            (long long)us[1]);
 			(id == "control" ? control : savings) += us[0] - us[1];
@@ -1348,6 +1370,56 @@ TEST_CASE("Self evolution YihuDB ranked predicates", "[.][selfevol]") {
 	}
 }
 
+TEST_CASE("Self evolution packed integer thresholds", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	for (auto op : {ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO}) {
+		auto make = [&](int64_t key) {
+			return BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+			                                         make_uniq<BoundConstantExpression>(Value::BIGINT(key)));
+		};
+		auto graph = FilterBinding::LowerScan(*make(17));
+		REQUIRE(graph);
+		REQUIRE(graph->Graph().IsBigIntThreshold());
+		CompiledFilter module(*graph, true);
+		auto flat = KernelABI::PublishedFilter(graph->Graph(), true);
+		REQUIRE(flat);
+		REQUIRE_FALSE(flat->Matches(*KernelABI::PublishedFilter(graph->Graph())));
+		for (auto key : {int64_t(-1), int64_t(0), int64_t(INT64_MIN), int64_t(INT64_MAX)}) {
+			auto expr = make(key);
+			auto bound = module.Rebind(*FilterBinding::LowerScan(*expr));
+			REQUIRE(bound);
+			ExpressionExecutor native(ctx, *expr);
+			DataChunk input;
+			input.Initialize(ctx, {LogicalType::BIGINT});
+			SelectionVector expected(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE), ids(STANDARD_VECTOR_SIZE);
+			for (idx_t n : {idx_t(1), idx_t(15), idx_t(16), idx_t(255), idx_t(256), idx_t(2047), idx_t(2048)}) {
+				input.Reset();
+				{
+					auto writer = FlatVector::Writer<int64_t>(input.data[0], n);
+					for (idx_t j = 0; j < n; j++) {
+						writer.WriteValue(j == 0 ? INT64_MIN : j == 1 ? INT64_MAX : int64_t(j % 11) - 5);
+						ids.set_index(j, (j * 23) % n);
+					}
+				}
+				input.CheckCardinality(n);
+				auto check = [&] {
+					auto count = native.SelectExpression(input, expected);
+					REQUIRE(bound->TrySelect(input, result, true) == count);
+					for (idx_t j = 0; j < count; j++) {
+						REQUIRE(expected.get_index(j) == result.get_index(j));
+					}
+				};
+				check();
+				FlatVector::ValidityMutable(input.data[0]).SetInvalid(n / 2);
+				check();
+				input.Slice(ids, n);
+				check();
+			}
+		}
+	}
+}
 TEST_CASE("Self evolution packed scan lanes", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
