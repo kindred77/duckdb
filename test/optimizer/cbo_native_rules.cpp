@@ -480,7 +480,7 @@ TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings acr
 	parser.ParseQuery("SELECT first(i ORDER BY sign(k) ASC NULLS FIRST, i ASC) FILTER (WHERE keep_row), "
 	                  "first(i ORDER BY sign(k) ASC NULLS LAST, i ASC) FILTER (WHERE keep_row), "
 	                  "first(i ORDER BY sign(k) DESC NULLS LAST, i ASC) FILTER (WHERE keep_row), "
-	                  "first(i ORDER BY sign(k) DESC NULLS LAST, i DESC) FILTER (WHERE keep_row) "
+	                  "first(i ORDER BY sign(k) DESC NULLS LAST, i DESC) FILTER (WHERE keep_row), min(abs(sign(k))) "
 	                  "FROM (SELECT " +
 	                  inputs + " FROM ordered_input) w GROUP BY GROUPING SETS ((" + keys + "), ())");
 	Planner planner(*con.context);
@@ -489,7 +489,7 @@ TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings acr
 	planner.plan = std::move(aggregate);
 	auto &original = planner.plan->Cast<LogicalAggregate>();
 	REQUIRE(original.groups.size() == width);
-	REQUIRE(original.expressions.size() == 4);
+	REQUIRE(original.expressions.size() == 5);
 	REQUIRE(original.grouping_sets.size() == 2);
 	Optimizer optimizer(*planner.binder, *con.context);
 	NativeRuleRegistry registry;
@@ -500,7 +500,7 @@ TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings acr
 		auto &rewritten = shared->Cast<LogicalAggregate>();
 		REQUIRE(rewritten.groups.size() == width);
 		REQUIRE(rewritten.grouping_sets == original.grouping_sets);
-		REQUIRE(rewritten.expressions.size() == 4);
+		REQUIRE(rewritten.expressions.size() == 5);
 		ColumnBinding key;
 		for (idx_t i = 0; i < 4; i++) {
 			auto &agg = rewritten.expressions[i]->Cast<BoundAggregateExpression>();
@@ -522,9 +522,10 @@ TEST_CASE("CSE preserves wide grouping sets and opposite aggregate orderings acr
 		REQUIRE_NO_FAIL(*result);
 		auto &rows = result->Collection();
 		REQUIRE(rows.Count() == 5);
-		REQUIRE(rows.ColumnCount() == width + 4);
+		REQUIRE(rows.ColumnCount() == width + 5);
 		set<idx_t> seen;
 		for (idx_t row = 0; row < rows.Count(); row++) {
+			CHECK(rows.GetValue(width + 4, row) == Value::TINYINT(1));
 			const auto total = rows.GetValue(0, row).IsNull();
 			const auto group = total ? 4
 			                         : (rows.GetValue(0, row) == Value::TINYINT(1) ? 2 : 0) +
@@ -824,6 +825,63 @@ TEST_CASE("CSE distinguishes selected conjunctions from projected values",
 	check_trace(true);
 	REQUIRE(actual->RowCount() == (filtered ? 1 : count));
 	CheckGuardedCSEResult(*actual, *independent);
+	con.Rollback();
+}
+
+TEST_CASE("CBO counts identical order keys once across sorted aggregate projections", "[cbo][cbo_cse_candidate]") {
+	const bool same_argument = GENERATE(false, true);
+	const bool filtered = GENERATE(false, true);
+	const bool nested = GENERATE(false, true);
+	CAPTURE(same_argument, filtered, nested);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i AS v FROM range(4097) r(i)"));
+	auto calls = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("order_probe", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                     [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *calls += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const string arg = same_argument ? "order_probe(v)" : "v";
+	const string filter = filtered ? " FILTER (WHERE v>0)" : "";
+	parser.ParseQuery("SELECT first(" + arg + " ORDER BY order_probe(v) ASC)" + filter + ",first(" + arg +
+	                  " ORDER BY order_probe(v) DESC)" + filter + (nested ? ",max(abs(order_probe(v)))" : "") +
+	                  " FROM t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(source, RuleId(1)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == idx_t(nested));
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto execute = [&](GroupExpressionId id, idx_t evaluations) {
+		auto plan = memo.ExtractLogicalPlan(id, *planner.binder, budget);
+		*calls = 0;
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(*calls == 4097 * evaluations);
+		REQUIRE(result->RowCount() == 1);
+		auto &rows = result->Collection();
+		CHECK(rows.GetValue(0, 0) == Value::BIGINT(filtered ? 1 : 0));
+		CHECK(rows.GetValue(1, 0) == Value::BIGINT(4096));
+		if (nested) {
+			CHECK(rows.GetValue(2, 0) == Value::BIGINT(4096));
+		}
+	};
+	execute(source, 1 + idx_t(nested));
+	if (nested) {
+		execute(search.GetCandidateRecords().front().insertion.expression, 1);
+	}
 	con.Rollback();
 }
 

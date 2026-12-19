@@ -162,7 +162,7 @@ struct CSEAnalysisState {
 	    : checkpoint(checkpoint), op(op), counts(counts) {
 	}
 
-	bool IsSharedArgument(uint32_t node) const {
+	bool IsProjectedAggregateInput(uint32_t node) const {
 		if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			return false;
 		}
@@ -172,7 +172,13 @@ struct CSEAnalysisState {
 			return false;
 		}
 		const auto &aggregate = CSERoot(op, root.slot).Cast<BoundAggregateExpression>();
-		return !aggregate.IsDistinct() && !aggregate.GetOrderBys() && child.slot < aggregate.GetChildren().size();
+		if (aggregate.IsDistinct() || aggregate.StateExportMode() == AggregateStateExportMode::STATE_EXPORT) {
+			return false;
+		}
+		// Sorted aggregate binding reuses argument slots or appends the order keys to the projection.
+		const auto arguments = aggregate.GetChildren().size();
+		return child.slot < arguments ||
+		       (arguments && aggregate.GetOrderBys() && child.slot >= arguments + idx_t(bool(aggregate.GetFilter())));
 	}
 
 	//! Return false when the physical aggregate already evaluates this entire subtree once.
@@ -194,7 +200,8 @@ struct CSEAnalysisState {
 			counts.Charge(required, checkpoint);
 			const auto &representative = counts.Resolve(op, entry);
 			if (SharedExpressionEquality {nullptr}(expr, representative)) {
-				reuse_slot = kept_filter || (IsSharedArgument(node) && IsSharedArgument(origin.first));
+				reuse_slot =
+				    kept_filter || (IsProjectedAggregateInput(node) && IsProjectedAggregateInput(origin.first));
 				if (reuse_slot) {
 					const auto path = counts.index.GetPath(node);
 					counts.slot_sources.emplace(path, counts.index.GetPath(origin.first));

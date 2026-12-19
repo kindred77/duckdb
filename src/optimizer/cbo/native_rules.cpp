@@ -603,13 +603,18 @@ private:
 			const auto &aggregate =
 			    (origin.front() == path.front() ? *parent : *rewritten.at(origin.front() - groups.size()))
 			        .Cast<BoundAggregateExpression>();
-			if (origin.back() < aggregate.GetChildren().size()) {
+			// ExpressionIterator visits arguments, the optional filter, then order keys.
+			const auto arguments = aggregate.GetChildren().size();
+			if (origin.back() < arguments) {
 				expression = aggregate.GetChildren()[origin.back()]->Copy();
+			} else if (origin.back() == arguments && aggregate.GetFilter()) {
+				expression = aggregate.GetFilter()->Copy();
 			} else {
-				if (origin.back() != aggregate.GetChildren().size() || !aggregate.GetFilter()) {
+				const auto order = origin.back() - arguments - idx_t(bool(aggregate.GetFilter()));
+				if (!aggregate.GetOrderBys() || order >= aggregate.GetOrderBys()->orders.size()) {
 					throw InternalException("Missing rewritten source for a shared aggregate slot");
 				}
-				expression = aggregate.GetFilter()->Copy();
+				expression = aggregate.GetOrderBys()->orders[order].expression->Copy();
 			}
 			return;
 		}
