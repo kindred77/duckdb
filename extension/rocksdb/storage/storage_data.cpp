@@ -744,11 +744,14 @@ StorageRowGroupInfo PrimaryGroup(const SnapshotCore &snapshot, const MetadataCha
 	return snapshot.RowGroup(table, tablet, group);
 }
 
+static vector<std::optional<PrimaryLocation>> LookupBatchLocations(const SnapshotCore &snapshot, const Vector &primary,
+                                                                   const vector<string> &keys);
+
 vector<std::optional<PrimaryLocation>>
 ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const MetadataChanges *pending,
             TableId table, TabletId tablet, std::span<const std::string_view> keys,
             const std::function<void(const StorageRowGroupInfo &)> &on_group = {},
-            optional_ptr<vector<string>> index_keys = nullptr) {
+            optional_ptr<vector<string>> index_keys = nullptr, optional_ptr<const Vector> insert_keys = nullptr) {
 	vector<std::optional<PrimaryLocation>> locations;
 	if (index_keys) {
 		index_keys->resize(keys.size());
@@ -788,8 +791,11 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 		}
 	}
 	if (locations.empty() && !keys.empty()) {
-		locations = LookupRowLocations(*snapshot.domain->db, *snapshot.domain->db->DefaultColumnFamily(),
-		                               snapshot.Reads(), index_keys ? *index_keys : native_keys);
+		// Only a complete native batch retains the input vector's key ordering.
+		const auto &batch = index_keys ? *index_keys : native_keys;
+		locations = insert_keys ? LookupBatchLocations(snapshot, *insert_keys, batch)
+		                        : LookupRowLocations(*snapshot.domain->db, *snapshot.domain->db->DefaultColumnFamily(),
+		                                             snapshot.Reads(), batch);
 	} else if (!native_probes.empty()) {
 		// Destination keys include private probes. Only submit unresolved positions to RocksDB.
 		std::span<const idx_t> subset;
@@ -1152,8 +1158,9 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				reused = true;
 				continue;
 			}
-			const auto existing = ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending,
-			                                  table_id, key_tablet, probes, {}, key_tablet == tablet ? &keys : nullptr);
+			const auto existing =
+			    ResolveRows(*transaction.snapshot, &transaction.finished, &transaction.pending, table_id, key_tablet,
+			                probes, {}, key_tablet == tablet ? &keys : nullptr, &input.data[primary_index]);
 			for (const auto &location : existing) {
 				Require(!location, "Duplicate storage primary key");
 			}
@@ -3267,7 +3274,7 @@ struct CompactionInput {
 	uint64_t input_bytes = 0;
 };
 
-static bool RegularRewriteKeys(const Vector &primary) {
+static bool RegularPrimaryKeys(const Vector &primary) {
 	if (primary.GetType() != LogicalType::BIGINT || primary.size() < 2) {
 		return false;
 	}
@@ -3322,10 +3329,10 @@ static std::optional<vector<std::optional<PrimaryLocation>>> TrySequentialLocati
 	return locations;
 }
 
-static vector<std::optional<PrimaryLocation>>
-LookupRewriteLocations(const SnapshotCore &snapshot, const Vector &primary, const vector<string> &keys) {
+static vector<std::optional<PrimaryLocation>> LookupBatchLocations(const SnapshotCore &snapshot, const Vector &primary,
+                                                                   const vector<string> &keys) {
 	D_ASSERT(keys.size() == primary.size());
-	if (RegularRewriteKeys(primary)) {
+	if (RegularPrimaryKeys(primary)) {
 		auto locations = TrySequentialLocations(snapshot, keys);
 		if (locations) {
 			return std::move(*locations);
@@ -3621,7 +3628,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				for (auto &key : index_keys) {
 					key = prefix + key;
 				}
-				const auto locations = LookupRewriteLocations(snapshot, physical.data[0], index_keys);
+				const auto locations = LookupBatchLocations(snapshot, physical.data[0], index_keys);
 				auto visible = deleted.SelectVisible(first, count);
 				Require(visible.ok(), "Invalid rewrite bitmap selection");
 				WorkspaceLease slot_memory(transaction, visible.value().size() * sizeof(RewriteSlot));

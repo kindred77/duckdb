@@ -433,6 +433,26 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 	insert->Stage(table, 2, MutationKind::INSERT, second, BOTH);
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	// Probe a committed key at either bound or in the middle, including the other tablet.
+	for (int64_t start : {0, 1, 2, 3, 4}) {
+		CAPTURE(start);
+		auto conflict = domain.Begin();
+		conflict->BeginStatement();
+		DataChunk batch;
+		Rows(batch, allocator, {{start, 10}, {start + 1, 20}, {start + 2, 30}});
+		REQUIRE_THROWS_MATCHES(
+		    conflict->Stage(table, 1, MutationKind::INSERT, batch, BOTH), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Duplicate storage primary key")));
+		conflict->Rollback();
+	}
+	// Keys between successive probes must not be mistaken for matches.
+	auto sparse = domain.Begin();
+	sparse->BeginStatement();
+	DataChunk gaps;
+	Rows(gaps, allocator, {{1, 10}, {3, 30}, {5, 50}});
+	sparse->Stage(table, 1, MutationKind::INSERT, gaps, BOTH);
+	sparse->FinishStatement();
+	sparse->Rollback();
 	auto old = domain.CaptureSnapshot();
 	const auto key = EncodePrimaryKey(int64_t(2));
 	const auto original = old->Lookup(table, 1, key);
