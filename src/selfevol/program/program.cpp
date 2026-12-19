@@ -28,12 +28,13 @@ void Mix(uint64_t &hash, uint64_t field) {
 	}
 }
 
-bool SourceType(LogicalTypeId id) {
+bool SourceType(LogicalTypeId id, SuboperatorType sink) {
 	switch (id) {
-	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::FLOAT:
 	case LogicalTypeId::VARCHAR:
+		return sink == SuboperatorType::EMIT_VALUES;
+	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
 	case LogicalTypeId::BIGINT:
@@ -110,7 +111,8 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		case SuboperatorType::LOAD_COLUMN:
 		case SuboperatorType::LOAD_CONSTANT: {
 			auto &count = node.kind == SuboperatorType::LOAD_COLUMN ? region.column_count : region.constant_count;
-			if (!node.inputs.empty() || node.slot != count++ || (!decimal_node && !SourceType(node.source_type))) {
+			if (!node.inputs.empty() || node.slot != count++ ||
+			    (!decimal_node && !SourceType(node.source_type, sink))) {
 				return false;
 			}
 			result_type = node.source_type;

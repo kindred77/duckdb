@@ -22,7 +22,24 @@ public:
 shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operation,
                                                          shared_ptr<JitPageBudget> budget = nullptr);
 
+struct KeyExperiment {
+	DUCKDB_API static shared_ptr<KeyExperiment> Enable(ClientContext &context);
+	DUCKDB_API static void Disable(ClientContext &context);
+	static shared_ptr<KeyExperiment> Capture(ClientContext &context);
+	static idx_t Encode(Vector &column);
+	std::atomic<idx_t> grouped_rows {0}, probe_rows {0}, group_keys {0}, probe_keys {0}, refused_rows {0};
+};
+
+struct AggregatePartial {
+	shared_ptr<BigIntAggregateKernel> code;
+	idx_t column;
+	DataChunk partial;
+	idx_t count = 0;
+	std::optional<idx_t> PreparePartial(const DataChunk &chunk);
+};
+
 struct AggregateExperiment {
+	DUCKDB_API static void EnableMany(ClientContext &context, vector<shared_ptr<BigIntAggregateKernel>> codes);
 	DUCKDB_API static std::optional<BigIntReduction> Describe(ClientContext &context,
 	                                                          const vector<unique_ptr<Expression>> &aggregates);
 	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
@@ -30,10 +47,8 @@ struct AggregateExperiment {
 	static unique_ptr<AggregateExperiment> Bind(ClientContext &context,
 	                                            const vector<unique_ptr<Expression>> &aggregates);
 
-	shared_ptr<BigIntAggregateKernel> code;
-	idx_t column;
-	DataChunk partial;
-	std::optional<idx_t> PreparePartial(const DataChunk &chunk);
+	vector<unique_ptr<AggregatePartial>> parts;
+	bool Prepare(const DataChunk &chunk);
 };
 } // namespace selfevol
 } // namespace duckdb

@@ -213,7 +213,9 @@ ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 			auto layout = col.GetVectorType();
 			if (col.size() != input.size() ||
 			    (layout != VectorType::CONSTANT_VECTOR && layout != VectorType::FLAT_VECTOR &&
-			     layout != VectorType::DICTIONARY_VECTOR)) {
+			     layout != VectorType::DICTIONARY_VECTOR &&
+			     !(layout == VectorType::SEQUENCE_VECTOR && col.GetType() == LogicalType::BIGINT) &&
+			     !(layout == VectorType::FSST_VECTOR && col.GetType() == LogicalType::VARCHAR))) {
 				return ProjectionRefusal::LAYOUT;
 			}
 		}

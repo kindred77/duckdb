@@ -169,3 +169,67 @@ TEST_CASE("Self evolution YihuDB reductions", "[.][selfevol]") {
 	REQUIRE(pages->reserved.load() == 0);
 }
 #endif
+
+TEST_CASE("Self evolution multiple reductions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE multi AS SELECT i, CASE WHEN i=1 THEN 9223372036854775807::BIGINT WHEN "
+	                          "i%13=0 THEN NULL ELSE i END a FROM range(100003) t(i)"));
+	auto minimum = CompileBigIntAggregate(BigIntReduction::MIN);
+	auto count = CompileBigIntAggregate(BigIntReduction::COUNT);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto check = [&](const string &sql) {
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		AggregateExperiment::EnableMany(*con.context, {minimum, count, sum});
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+	};
+	check("SELECT min(i),count(a),sum(a) FROM multi");
+	REQUIRE(sum->accepted > 0);
+	REQUIRE(sum->fallback > 0);
+	REQUIRE(sum->accepted + sum->fallback == 100003);
+	REQUIRE(minimum->accepted.load() == sum->accepted.load());
+	REQUIRE(count->fallback.load() == sum->fallback.load());
+	check("SELECT min(i),count(a),sum(a) FROM multi WHERE i%13=0");
+	auto seen = sum->accepted + sum->fallback;
+	check("SELECT min(i),count(a),max(a) FROM multi");
+	REQUIRE(sum->accepted + sum->fallback == seen);
+}
+
+TEST_CASE("Self evolution compressed keys", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE facts AS SELECT i,CASE WHEN i%21=0 THEN NULL ELSE i%17*1000000007 END k "
+	                          "FROM range(100003) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE dim AS SELECT i,CASE WHEN i=25 THEN NULL ELSE i%13*1000000007 END k FROM range(26) t(i)"));
+	auto check = [&](const string &sql) {
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto keys = KeyExperiment::Enable(*con.context);
+		auto actual = con.Query(sql);
+		KeyExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		return keys;
+	};
+	auto group = check("SELECT k,min(i),max(i),count(*),sum(i) FROM facts GROUP BY k ORDER BY k");
+	REQUIRE(group->grouped_rows > 0);
+	REQUIRE(group->group_keys * 2 < group->grouped_rows);
+	for (auto cmp : {"=", " IS NOT DISTINCT FROM "}) {
+		auto join = check(string("SELECT f.i,d.i FROM facts f LEFT JOIN dim d ON f.k") + cmp + "d.k ORDER BY f.i,d.i");
+		REQUIRE(join->probe_rows > 0);
+		REQUIRE(join->probe_keys * 2 < join->probe_rows);
+	}
+	auto rejected = check("SELECT i*1000000007 AS k2,count(*) FROM facts GROUP BY k2 ORDER BY k2");
+	REQUIRE(rejected->grouped_rows == 0);
+	REQUIRE(rejected->refused_rows > 0);
+}

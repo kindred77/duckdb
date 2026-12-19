@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/mark_join_metadata.hpp"
 #include "duckdb/parallel/parallel_destroy_task.hpp"
@@ -1532,6 +1533,7 @@ public:
 
 	const PhysicalHashJoin &op;
 	DataChunk lhs_join_keys;
+	shared_ptr<selfevol::KeyExperiment> keys;
 	TupleDataChunkState join_key_state;
 	DataChunk lhs_probe_data;
 	DataChunk lhs_output_data;
@@ -1599,6 +1601,9 @@ unique_ptr<OperatorState> PhysicalHashJoin::GetOperatorState(ExecutionContext &c
 	if (CanUseCompressedProbe(sink, conditions)) {
 		// non-null dict_state is the enabling signal for the compressed-vector probe paths in Probe()
 		state->probe_state.dict_state = make_uniq<JoinHashTable::ProbeDictionaryState>();
+		if (condition_types[0] == LogicalType::BIGINT) {
+			state->keys = selfevol::KeyExperiment::Capture(context.client);
+		}
 	}
 
 	return std::move(state);
@@ -1661,7 +1666,16 @@ OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, 
 			                               state.probe_state, input, *sink.probe_spill, state.spill_state,
 			                               state.spill_chunk);
 		} else {
+			auto count = state.keys ? state.keys->Encode(state.lhs_join_keys.data[0]) : 0;
 			sink.hash_table->Probe(state.scan_structure, state.lhs_join_keys, state.join_key_state, state.probe_state);
+			if (state.keys) {
+				if (count) {
+					state.keys->probe_rows += input.size();
+					state.keys->probe_keys += count;
+				} else {
+					state.keys->refused_rows += input.size();
+				}
+			}
 		}
 	}
 

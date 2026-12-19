@@ -1,6 +1,8 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -19,14 +21,25 @@ public:
 	const void *GetStateTag() const override {
 		return &AGGREGATE_TAG;
 	}
-	shared_ptr<BigIntAggregateKernel> code;
+	vector<shared_ptr<BigIntAggregateKernel>> codes;
 };
 } // namespace
 
 void AggregateExperiment::Enable(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
+	EnableMany(context, {std::move(code)});
+}
+void AggregateExperiment::EnableMany(ClientContext &context, vector<shared_ptr<BigIntAggregateKernel>> codes) {
+	if (codes.empty() || codes.size() > 8) {
+		throw InvalidInputException("Expected one to eight reductions");
+	}
+	for (auto &kernel : codes) {
+		if (!kernel) {
+			throw InvalidInputException("Missing reduction");
+		}
+	}
 	auto state = make_shared_ptr<AggregateExperimentState>();
-	state->code = std::move(code);
-	if (!state->code || context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
+	state->codes = std::move(codes);
+	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
 		throw InvalidInputException("Missing or duplicate aggregate experiment");
 	}
 }
@@ -34,41 +47,59 @@ void AggregateExperiment::Disable(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    AGGREGATE_KEY, [](ClientContextState &s) { return s.GetStateTag() == &AGGREGATE_TAG; });
 }
+static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const Expression &expr);
+
 unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context,
                                                           const vector<unique_ptr<Expression>> &aggregates) {
-	if (aggregates.size() != 1) {
+	if (aggregates.empty() || aggregates.size() > 8) {
 		return nullptr;
 	}
-	shared_ptr<BigIntAggregateKernel> code;
+	vector<shared_ptr<BigIntAggregateKernel>> codes;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &AGGREGATE_TAG) {
-			code = s.Cast<AggregateExperimentState>().code;
+			codes = s.Cast<AggregateExperimentState>().codes;
 		}
 	});
-	if (!code) {
+	if (codes.size() != aggregates.size()) {
 		return nullptr;
 	}
-	auto op = Describe(context, aggregates);
-	if (!op || *op != code->operation) {
-		return nullptr;
-	}
-	auto &args = aggregates.front()->Cast<BoundAggregateExpression>().GetChildren();
 	auto result = make_uniq<AggregateExperiment>();
-	result->code = std::move(code);
-	result->column = args.front()->Cast<BoundReferenceExpression>().Index();
-	result->partial.Initialize(context, {LogicalType::BIGINT});
-	if (*op == BigIntReduction::COUNT) {
-		ConstantVector::Reference(result->partial.data[0], Value::BIGINT(1), count_t(1));
+	for (idx_t j = 0; j < codes.size(); j++) {
+		auto op = DescribeOne(context, *aggregates[j]);
+		if (!op || *op != codes[j]->operation) {
+			return nullptr;
+		}
+		auto &args = aggregates[j]->Cast<BoundAggregateExpression>().GetChildren();
+		auto part = make_uniq<AggregatePartial>();
+		part->code = std::move(codes[j]);
+		part->column = args.front()->Cast<BoundReferenceExpression>().Index();
+		part->partial.Initialize(context, {LogicalType::BIGINT});
+		if (*op == BigIntReduction::COUNT) {
+			ConstantVector::Reference(part->partial.data[0], Value::BIGINT(1), count_t(1));
+		}
+		result->parts.push_back(std::move(part));
 	}
 	return result;
 }
-
+bool AggregateExperiment::Prepare(const DataChunk &chunk) {
+	for (auto &part : parts) {
+		auto n = part->PreparePartial(chunk);
+		if (!n) {
+			return false;
+		}
+		part->count = *n;
+	}
+	return true;
+}
 std::optional<BigIntReduction> AggregateExperiment::Describe(ClientContext &context,
                                                              const vector<unique_ptr<Expression>> &aggregates) {
 	if (aggregates.size() != 1) {
 		return std::nullopt;
 	}
-	auto &agg = aggregates.front()->Cast<BoundAggregateExpression>();
+	return DescribeOne(context, *aggregates.front());
+}
+static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const Expression &expr) {
+	auto &agg = expr.Cast<BoundAggregateExpression>();
 	auto &args = agg.GetChildren();
 	auto &fn = agg.Function();
 	auto &name = fn.GetName();
@@ -107,7 +138,7 @@ std::optional<BigIntReduction> AggregateExperiment::Describe(ClientContext &cont
 	}
 	return op;
 }
-std::optional<idx_t> AggregateExperiment::PreparePartial(const DataChunk &chunk) {
+std::optional<idx_t> AggregatePartial::PreparePartial(const DataChunk &chunk) {
 	auto value = code->Partial(chunk.data[column]);
 	if (!value) {
 		return std::nullopt;
@@ -126,6 +157,88 @@ std::optional<idx_t> AggregateExperiment::PreparePartial(const DataChunk &chunk)
 		}
 		partial.CheckCardinality(count);
 	}
+	return count;
+}
+namespace {
+constexpr const char *KEY_NAME = "selfevol.experimental_keys.v1";
+const char KEY_TAG = 0;
+class KeyState final : public ClientContextState {
+public:
+	const void *GetStateTag() const override {
+		return &KEY_TAG;
+	}
+	shared_ptr<KeyExperiment> metrics = make_shared_ptr<KeyExperiment>();
+};
+} // namespace
+shared_ptr<KeyExperiment> KeyExperiment::Enable(ClientContext &context) {
+	auto state = make_shared_ptr<KeyState>();
+	if (context.GetContext().GetRegisteredState().GetOrInsert(KEY_NAME, state) != state) {
+		throw InvalidInputException("Duplicate key experiment");
+	}
+	return state->metrics;
+}
+void KeyExperiment::Disable(ClientContext &context) {
+	context.GetContext().GetRegisteredState().RemoveIf(
+	    KEY_NAME, [](ClientContextState &s) { return s.GetStateTag() == &KEY_TAG; });
+}
+shared_ptr<KeyExperiment> KeyExperiment::Capture(ClientContext &context) {
+	shared_ptr<KeyExperiment> metrics;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &KEY_TAG) {
+			metrics = s.Cast<KeyState>().metrics;
+		}
+	});
+	return metrics;
+}
+idx_t KeyExperiment::Encode(Vector &column) {
+	auto n = column.size();
+	if (column.GetType() != LogicalType::BIGINT || column.GetVectorType() != VectorType::FLAT_VECTOR || n < 3 ||
+	    n > STANDARD_VECTOR_SIZE) {
+		return 0;
+	}
+	constexpr idx_t LIMIT = 256;
+	unordered_map<int64_t, idx_t> index;
+	int64_t keys[LIMIT];
+	optional_idx null_id;
+	idx_t count = 0;
+	SelectionVector ids(n);
+	auto values = column.Values<int64_t>();
+	for (idx_t row = 0; row < n; row++) {
+		auto entry = values[row];
+		idx_t id;
+		if (!entry.IsValid()) {
+			if (!null_id.IsValid()) {
+				null_id = count++;
+			}
+			id = null_id.GetIndex();
+		} else {
+			auto inserted = index.emplace(entry.GetValue(), count);
+			if (inserted.second) {
+				count++;
+			}
+			id = inserted.first->second;
+		}
+		if (count > LIMIT || count * 2 >= n) {
+			return 0;
+		}
+		if (entry.IsValid()) {
+			keys[id] = entry.GetValue();
+		}
+		ids.set_index(row, NumericCast<sel_t>(id));
+	}
+	Vector child(LogicalType::BIGINT, count);
+	{
+		auto writer = FlatVector::Writer<int64_t>(child, count);
+		for (idx_t j = 0; j < count; j++) {
+			if (null_id.IsValid() && j == null_id.GetIndex()) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(keys[j]);
+			}
+		}
+	}
+	// A fresh, anonymous dictionary prevents address reuse across batches.
+	column.Dictionary(child, count, ids, n);
 	return count;
 }
 } // namespace selfevol

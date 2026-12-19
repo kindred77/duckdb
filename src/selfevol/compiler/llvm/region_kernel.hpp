@@ -5,6 +5,8 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/vector/sequence_vector.hpp"
 #include <cstring>
 
 namespace duckdb {
@@ -144,7 +146,7 @@ struct RegionKernel {
 	struct Batch {
 		const void *inputs[3 * Program::MAX_INPUTS];
 		vector<Vector> literals;
-		vector<vector<int64_t>> strings;
+		vector<vector<int64_t>> scratch;
 		bool flat = true;
 		bool Borrow(const Vector &column, const LogicalType &type, idx_t n, idx_t slot, bool literal) {
 			if (!column.GetBufferRef() || column.GetType() != type || column.size() != n) {
@@ -157,6 +159,29 @@ struct RegionKernel {
 				}
 				return result;
 			}();
+			if (column.GetVectorType() == VectorType::SEQUENCE_VECTOR && type == LogicalType::BIGINT) {
+				auto &sequence = column.Buffer().Cast<SequenceBuffer>();
+				scratch.emplace_back(n);
+				auto &values = scratch.back();
+				values[0] = sequence.start;
+				for (idx_t row = 1; row < n; row++) {
+					if (!TryAddOperator::Operation(values[row - 1], sequence.increment, values[row])) {
+						return false;
+					}
+				}
+				flat = false;
+				inputs[3 * slot] = values.data();
+				inputs[3 * slot + 1] = identity.data();
+				inputs[3 * slot + 2] = nullptr;
+				return true;
+			}
+			if (column.GetVectorType() == VectorType::FSST_VECTOR && type == LogicalType::VARCHAR) {
+				// Packing copies every byte needed by the region before this reference expires.
+				Vector decoded(type, 0);
+				decoded.Reference(column);
+				decoded.Flatten();
+				return decoded.GetVectorType() == VectorType::FLAT_VECTOR && Borrow(decoded, type, n, slot, literal);
+			}
 			auto &source =
 			    column.GetVectorType() == VectorType::DICTIONARY_VECTOR ? DictionaryVector::Child(column) : column;
 			if (!source.GetBufferRef() || source.GetType() != type) {
@@ -197,8 +222,8 @@ struct RegionKernel {
 			if (type == LogicalType::VARCHAR) {
 				flat = false;
 				auto count = literal ? 1 : n;
-				strings.emplace_back(count);
-				auto &encoded = strings.back();
+				scratch.emplace_back(count);
+				auto &encoded = scratch.back();
 				auto values = column.Values<string_t>();
 				for (idx_t i = 0; i < count; i++) {
 					auto value = values[i];

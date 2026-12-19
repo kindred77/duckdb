@@ -382,16 +382,18 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	// perform the aggregation inside the local state
 	sink.execute_state.Reset();
-	if (sink.experiment) {
-		auto count = sink.experiment->PreparePartial(chunk);
-		if (count) {
-			if (*count) {
-				sink.state.Sink(sink.experiment->partial, 0, 0, *count);
+	if (sink.experiment && sink.experiment->Prepare(chunk)) {
+		for (idx_t i = 0; i < sink.experiment->parts.size(); i++) {
+			auto &part = *sink.experiment->parts[i];
+			if (part.count) {
+				sink.state.Sink(part.partial, 0, i, part.count);
 			}
-			sink.state.state.counts[0] += chunk.size() - *count;
-			sink.experiment->code->accepted += chunk.size();
-			return SinkResultType::NEED_MORE_INPUT;
+			sink.state.state.counts[i] += chunk.size() - part.count;
 		}
+		for (auto &part : sink.experiment->parts) {
+			part->code->accepted += chunk.size();
+		}
+		return SinkResultType::NEED_MORE_INPUT;
 	}
 
 	if (distinct_data) {
@@ -400,7 +402,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	sink.execute_state.Sink(sink.state, chunk);
 	if (sink.experiment) {
-		sink.experiment->code->fallback += chunk.size();
+		for (auto &part : sink.experiment->parts) {
+			part->code->fallback += chunk.size();
+		}
 	}
 	return SinkResultType::NEED_MORE_INPUT;
 }

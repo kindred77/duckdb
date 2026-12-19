@@ -1258,3 +1258,84 @@ TEST_CASE("Self evolution product batch calibration", "[.][selfevol]") {
 	}
 	std::fflush(stdout);
 }
+
+TEST_CASE("Self evolution mixed region layouts", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE mix AS SELECT i a,i+2 b,i+3 c FROM range(65) t(i)"));
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(con.Query("SELECT a+b,b-c FROM mix"));
+	auto base = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries[0].pattern.graph);
+	auto code = CompileProjection(*base.entries[0].pattern.graph);
+	DataChunk input;
+	input.Initialize(ctx, {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT});
+	input.data[0].Sequence(120, -3, 65);
+	Vector child(LogicalType::BIGINT);
+	child.Append(Value::BIGINT(2));
+	child.Append(Value(LogicalType::BIGINT));
+	child.Append(Value::BIGINT(-4));
+	SelectionVector ids(65);
+	for (idx_t j = 0; j < 65; j++) {
+		ids.set_index(j, j % 3);
+	}
+	input.data[1].Dictionary(child, 3, ids, 65);
+	input.data[2].Reference(Value::BIGINT(7), count_t(65));
+	input.CheckCardinality(65);
+	Vector left(LogicalType::BIGINT), right(LogicalType::BIGINT);
+	REQUIRE(code->TryProjectBatch(input, {0, 1, 2}, {}, {left, right}));
+	for (int64_t j = 0; j < 65; j++) {
+		if (j % 3 == 1) {
+			REQUIRE(left.GetValue(j).IsNull());
+			REQUIRE(right.GetValue(j).IsNull());
+			continue;
+		}
+		auto b = j % 3 == 0 ? 2 : -4;
+		REQUIRE(left.GetValue(j) == Value::BIGINT(120 - 3 * j + b));
+		REQUIRE(right.GetValue(j) == Value::BIGINT(b - 7));
+	}
+	REQUIRE(input.data[0].GetVectorType() == VectorType::SEQUENCE_VECTOR);
+	input.data[0].Sequence(INT64_MAX, 1, 65);
+	REQUIRE_FALSE(code->TryProjectBatch(input, {0, 1, 2}, {}, {left, right}));
+	REQUIRE(left.GetValue(0) == Value::BIGINT(122));
+}
+
+TEST_CASE("Self evolution FSST regions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto path = TestCreatePath("selfevol_compressed_region.db");
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS compressed (STORAGE_VERSION 'v1.1.0')"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='fsst'"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE compressed.strs AS SELECT (i%3)::VARCHAR||repeat('x',100)||i::VARCHAR s FROM range(4096) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT compressed"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_fsst_vectors=true"));
+	auto layout = con.Query("SELECT bool_or(vector_type(s)='FSST_VECTOR') FROM compressed.strs");
+	REQUIRE_FALSE(layout->HasError());
+	REQUIRE(layout->Fetch()->GetValue(0, 0) == Value::BOOLEAN(true));
+	string sql = "SELECT prefix(s,'1x'),s='2' FROM compressed.strs";
+	ProjectionObservation::Enable(ctx, 8);
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto base = ProjectionObservation::Take(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries[0].pattern.graph);
+	ProjectionExperiment::Enable(ctx, CompileProjection(*base.entries[0].pattern.graph));
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	auto after = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(after.entries.size() == 1);
+	REQUIRE(after.entries[0].specialized_rows == 4096);
+	REQUIRE(expected->Equals(*actual));
+	REQUIRE_NO_FAIL(con.Query("DETACH compressed"));
+	DeleteDatabase(path);
+}

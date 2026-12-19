@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 
@@ -238,6 +239,16 @@ public:
 		}
 
 		grouping_states.reserve(op.groupings.size());
+		auto &groups = op.grouped_aggregate_data.groups;
+		if (groups.size() == 1 && op.grouping_sets.size() == 1 && op.grouping_sets[0].size() == 1 &&
+		    !op.distinct_collection_info && groups[0]->GetReturnType() == LogicalType::BIGINT) {
+			keys = selfevol::KeyExperiment::Capture(context.client);
+			if (keys) {
+				key_index = groups[0]->Cast<BoundReferenceExpression>().Index();
+				encoded = make_uniq<DataChunk>();
+				encoded->InitializeEmpty(op.children[0].get().GetTypes());
+			}
+		}
 		for (auto &grouping : op.groupings) {
 			grouping_states.emplace_back(op, grouping, context);
 		}
@@ -258,6 +269,9 @@ public:
 
 	const PhysicalHashAggregate &op;
 	DataChunk aggregate_input_chunk;
+	shared_ptr<selfevol::KeyExperiment> keys;
+	unique_ptr<DataChunk> encoded;
+	idx_t key_index = 0;
 	vector<HashAggregateGroupingLocalState> grouping_states;
 	AggregateFilterDataSet filter_set;
 	//! Holds the FILTER column of a DISTINCT aggregate at its payload index
@@ -420,6 +434,14 @@ SinkResultType PhysicalHashAggregate::Sink(ExecutionContext &context, DataChunk 
 	aggregate_input_chunk.SetChildCardinality(chunk.size());
 	aggregate_input_chunk.Verify(context.client.db);
 
+	auto &keys = local_state.keys;
+	idx_t count = 0;
+	if (keys) {
+		local_state.encoded->Reference(chunk);
+		count = keys->Encode(local_state.encoded->data[local_state.key_index]);
+	}
+	auto &source = keys ? *local_state.encoded : chunk;
+
 	// For every grouping set there is one radix_table
 	for (idx_t i = 0; i < groupings.size(); i++) {
 		auto &grouping_global_state = global_state.grouping_states[i];
@@ -430,9 +452,17 @@ SinkResultType PhysicalHashAggregate::Sink(ExecutionContext &context, DataChunk 
 
 		auto &grouping = groupings[i];
 		auto &table = grouping.table_data;
-		table.Sink(context, chunk, sink_input, aggregate_input_chunk, non_distinct_filter);
+		table.Sink(context, source, sink_input, aggregate_input_chunk, non_distinct_filter);
 	}
 
+	if (keys) {
+		if (count) {
+			keys->grouped_rows += chunk.size();
+			keys->group_keys += count;
+		} else {
+			keys->refused_rows += chunk.size();
+		}
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
