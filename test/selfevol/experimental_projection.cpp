@@ -1798,7 +1798,10 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
-	for (string id : {"Q526", "Q674", "Q645", "Q522", "Q629", "Q642"}) {
+	for (string id : {"Q558", "Q654", "Q526", "Q674", "Q645", "Q522", "Q629", "Q642"}) {
+		if (std::getenv("YIHUDB_WIDE_FILTER") && id != "Q558" && id != "Q654") {
+			continue;
+		}
 		if (std::getenv("YIHUDB_FIXED_WINDOW") && id != "Q526") {
 			continue;
 		}
