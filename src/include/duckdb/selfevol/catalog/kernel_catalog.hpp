@@ -36,6 +36,7 @@ struct MaintenanceLimits {
 	std::optional<uint64_t> max_wall_ns;
 	std::optional<idx_t> max_worker_rss;
 	std::optional<idx_t> max_resident_bytes;
+	idx_t projection_timed_blocks = 1024;
 };
 
 enum class ReviewStatus : uint8_t { STALE, INVALID, KEPT, WATCH, RETIRED, QUARANTINED };

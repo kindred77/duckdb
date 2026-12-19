@@ -818,7 +818,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				return shared_ptr<FilterWork>(local, &local->work);
 			});
 		} else if (family == Family::PROJECTION) {
-			ProjectionObservation::Enable(context, 1024);
+			ProjectionObservation::Enable(context, limits.projection_timed_blocks);
 		} else {
 			work = {};
 			if (family == Family::RANK) {
