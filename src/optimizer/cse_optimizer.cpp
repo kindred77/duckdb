@@ -162,14 +162,14 @@ struct CSEAnalysisState {
 	    : checkpoint(checkpoint), op(op), counts(counts) {
 	}
 
-	//! Inline filters occupy their own slots. Only the first copy contributes scalar descendants.
-	bool Record(uint32_t node, const Expression &expr, bool conditional, bool inline_filter, const CSETreeWork &work) {
+	//! Repeated aggregate filters share one slot. Only the first copy contributes scalar descendants.
+	bool Record(uint32_t node, const Expression &expr, bool conditional, bool kept_filter, const CSETreeWork &work) {
 		if (!counts.pending_hash) {
 			// Repeated unary functions can cancel in the native XOR hash. Equal trees have equal node counts.
 			counts.Charge(work.nodes, checkpoint);
 			counts.pending_hash = CombineHash(expr.Hash(), Hash<idx_t>(work.nodes));
 		}
-		auto &bucket = (inline_filter ? counts.filter_buckets : counts.buckets)[*counts.pending_hash];
+		auto &bucket = (kept_filter ? counts.filter_buckets : counts.buckets)[*counts.pending_hash];
 		// Only advance past a representative after the complete comparison rejects it.
 		auto &collision = counts.collision;
 		for (; collision < bucket.size(); collision++) {
@@ -180,7 +180,7 @@ struct CSEAnalysisState {
 			counts.Charge(required, checkpoint);
 			const auto &representative = counts.Resolve(op, entry);
 			if (SharedExpressionEquality {nullptr}(expr, representative)) {
-				if (inline_filter) {
+				if (kept_filter) {
 					const auto path = counts.index.GetPath(node);
 					counts.filter_sources.emplace(path, counts.index.GetPath(origin.first));
 					// Replacing a repeated filter visits its root and copies the first rewritten filter.
@@ -192,7 +192,7 @@ struct CSEAnalysisState {
 			}
 		}
 		const bool first = collision == bucket.size();
-		if (first && (inline_filter || !conditional)) {
+		if (first && (kept_filter || !conditional)) {
 			bucket.push_back(counts.paths.size());
 			counts.paths.push_back({node, {}, {}, lookup_work, work.nodes + work.comparison, work.nodes});
 		}
@@ -209,6 +209,8 @@ struct CSEAnalysisState {
 };
 
 //! The CSEReplacementState
+static bool KeepAggregateFilters(const LogicalOperator &op);
+
 struct CSEReplacementState {
 	explicit CSEReplacementState(optional_ptr<CSEAnalysisState> analysis_p = nullptr) : analysis(analysis_p) {
 	}
@@ -238,8 +240,7 @@ struct CSEReplacementState {
 	    counted_filters;
 };
 
-static bool IsInlineAggregateFilter(const CSEReplacementState &state, const Expression &parent,
-                                    const Expression &child) {
+static bool IsKeptAggregateFilter(const CSEReplacementState &state, const Expression &parent, const Expression &child) {
 	return state.keep_aggregate_filters && parent.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE &&
 	       parent.Cast<BoundAggregateExpression>().GetFilter().get() == &child;
 }
@@ -259,7 +260,7 @@ bool SkipCSESubtree(ExpressionClass expression_class) {
 }
 
 void CountExpressions(const Expression &expr, CSEReplacementState &state, bool nonvolatile_ancestor = false,
-                      bool inline_filter = false, bool full_batch = false) {
+                      bool kept_filter = false, bool full_batch = false) {
 	const auto expression_class = expr.GetExpressionClass();
 	const auto index = state.analysis ? state.analysis->next++ : 0;
 	optional_ptr<CSETreeWork> work;
@@ -292,8 +293,8 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		nonvolatile = !expr.IsVolatile();
 	}
 	if (!work || !work->counted) {
-		// Ungrouped aggregates evaluate nonvolatile filters in their own slots.
-		if (inline_filter && nonvolatile) {
+		// Count a nonvolatile aggregate filter once per physical slot.
+		if (kept_filter && nonvolatile) {
 			const bool first = work ? state.analysis->Record(NumericCast<uint32_t>(index), expr, false, true, *work)
 			                        : state.counted_filters.insert(expr).second;
 			if (!first) {
@@ -328,7 +329,7 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 		}
 		const bool child_batch = full_batch && PassesProjectionBatch(expr, child_index);
 		child_index++;
-		CountExpressions(child, state, nonvolatile, IsInlineAggregateFilter(state, expr, child), child_batch);
+		CountExpressions(child, state, nonvolatile, IsKeptAggregateFilter(state, expr, child), child_batch);
 		if (state.analysis) {
 			state.analysis->lookup_work -= work->child_lookup_work;
 		}
@@ -360,7 +361,8 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	    expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
 		const auto save_short_circuit = state.short_circuited;
 		// Inline filters use Select, which can evaluate any conjunction child first.
-		if (inline_filter && nonvolatile && expression_class == ExpressionClass::BOUND_CONJUNCTION) {
+		if (kept_filter && nonvolatile && expression_class == ExpressionClass::BOUND_CONJUNCTION &&
+		    (!state.analysis || KeepAggregateFilters(state.analysis->op))) {
 			state.short_circuited = true;
 		}
 		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
@@ -446,13 +448,13 @@ void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState
 		state.protected_input = true;
 	}
 	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-		state.at_kept_filter_root = IsInlineAggregateFilter(state, expr, *child) && !child->IsVolatile();
+		state.at_kept_filter_root = IsKeptAggregateFilter(state, expr, *child) && !child->IsVolatile();
 		PerformCSEReplacement(child, state);
 	});
 	state.protected_input = save_protected_input;
 }
 
-bool KeepAggregateFilters(const LogicalOperator &op) {
+static bool KeepAggregateFilters(const LogicalOperator &op) {
 	if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		return false;
 	}
@@ -641,7 +643,8 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	}
 	CSEAnalysisState analysis(checkpoint, op, counts);
 	CSEReplacementState state(analysis);
-	state.keep_aggregate_filters = KeepAggregateFilters(op);
+	// Grouped aggregates also share identical nonvolatile filters in their input projection.
+	state.keep_aggregate_filters = op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	for (; counts.root < prefix.scalar_roots.size(); counts.root++) {
 		auto root = prefix.scalar_roots[counts.root];
 		analysis.next = counts.offsets[counts.root];
@@ -680,7 +683,7 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	}
 	result.expressions = std::move(counts.expressions);
 	result.root_work = std::move(counts.root_work);
-	result.inline_filter_sources = std::move(counts.filter_sources);
+	result.aggregate_filter_sources = std::move(counts.filter_sources);
 	result.input_slots = std::move(prefix.slots);
 	prefix = InputProgress();
 	return result;

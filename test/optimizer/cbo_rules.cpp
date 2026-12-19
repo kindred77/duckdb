@@ -329,7 +329,7 @@ TEST_CASE("Common expression extraction matches typed conjunction children in or
 		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
 		CHECK(result->Collection().GetValue(1, 0).IsNull());
 		REQUIRE(analysis);
-		CHECK(analysis->inline_filter_sources.empty());
+		CHECK(analysis->aggregate_filter_sources.empty());
 		con.Rollback();
 		return;
 	}

@@ -827,11 +827,37 @@ TEST_CASE("CSE distinguishes selected conjunctions from projected values",
 	con.Rollback();
 }
 
+TEST_CASE("CBO skips grouped filters already shared by the aggregate projection", "[cbo][cbo_cse_candidate]") {
+	const bool distinct = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(k BIGINT, v BIGINT)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const string filter = " FILTER (WHERE abs(v)>2)";
+	parser.ParseQuery("SELECT sum(v)" + filter + "," + (distinct ? "count(DISTINCT v)" : "max(v)") + filter +
+	                  " FROM t GROUP BY k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(1)) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetCandidateRecords().empty());
+	CHECK_FALSE(budget.IsExhausted());
+	con.Rollback();
+}
+
 TEST_CASE("CBO common expression candidates share evaluation and keep the original plan",
           "[cbo][cbo_native_rules][cbo_cse_candidate]") {
 	const idx_t profile = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
 	                               24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41);
-	CAPTURE(profile);
+	const bool grouped = (profile == 3 || profile == 6) ? GENERATE(false, true) : false;
+	CAPTURE(profile, grouped);
 	enum class BooleanShape {
 		PLAIN,
 		WHEN_LAST,
@@ -894,7 +920,7 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	    "SELECT sum(cse_probe(v)), max(abs(cse_probe(v))) FROM cse_candidates"};
 	const string filter = " FILTER (WHERE cse_filter_probe(cse_probe(v) >= 2048))";
 	const auto filtered_sql = "SELECT sum(cse_probe(v))" + filter + "," + (distinct ? "count(DISTINCT v)" : "max(v)") +
-	                          filter + " FROM cse_candidates";
+	                          filter + " FROM cse_candidates" + (grouped ? " GROUP BY cse_probe(v)%4" : "");
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	if (inline_selection) {
@@ -1052,7 +1078,10 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	auto baseline = con.Query(make_uniq<LogicalPlanStatement>(std::move(independent_plan)));
 	REQUIRE_NO_FAIL(*baseline);
 	const idx_t per_value = profile == 1 ? 2 : depth;
-	if (profile < 4 || conjunction) {
+	if (grouped) {
+		CHECK(*calls == 3 * 4097);
+		CHECK(*filter_calls == 4097);
+	} else if (profile < 4 || conjunction) {
 		CHECK(*calls == 4097 * per_value * 2);
 		CHECK(*filter_calls == (filtered ? 4097 : 0));
 	}
@@ -1065,6 +1094,31 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 	*filter_calls = 0;
 	auto candidate = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared_plan)));
 	REQUIRE_NO_FAIL(*candidate);
+	if (grouped) {
+		CHECK(*filter_calls == 4097);
+		CHECK(*calls == 4097);
+		auto verify_groups = [&](QueryResult &result) {
+			REQUIRE(result.RowCount() == 4);
+			REQUIRE(result.ColumnCount() == 3);
+			unordered_set<int64_t> keys;
+			for (idx_t row = 0; row < result.RowCount(); row++) {
+				const auto key = result.Collection().GetValue(0, row).GetValue<int64_t>();
+				REQUIRE(key >= 0);
+				REQUIRE(key < 4);
+				CHECK(keys.insert(key).second);
+				const int64_t count = key == 0 ? 513 : 512;
+				const int64_t last = 2048 + key + 4 * (count - 1);
+				CHECK(result.Collection().GetValue(1, row) == Value::HUGEINT((2048 + key + last) * count / 2));
+				CHECK(result.Collection().GetValue(2, row) == Value::BIGINT(distinct ? count : last));
+			}
+		};
+		CHECK(candidate->GetTypes() == baseline->GetTypes());
+		CHECK(candidate->GetNames() == baseline->GetNames());
+		verify_groups(*baseline);
+		verify_groups(*candidate);
+		con.Rollback();
+		return;
+	}
 	CHECK(*filter_calls == baseline_filter_calls);
 	if (distinct) {
 		CHECK(*calls < baseline_calls);
