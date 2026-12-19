@@ -1052,6 +1052,43 @@ TEST_CASE("CBO buffered CTE delivery shares one pool and creates a spool above t
 	                    Catch::Contains("Consumer delivery requires an adaptive CTE cost"));
 }
 
+TEST_CASE("CBO concurrent CTE delivery separates pinned chunks from read-ahead and retained tables",
+          "[cbo][cbo_cost_search][cbo_a54_cte_admission][cbo_cte_buffered_cost]") {
+	const auto windows = GENERATE(1, 2);
+	const bool hybrid = GENERATE(false, true);
+	const auto batch = STANDARD_VECTOR_SIZE / 2;
+	const auto ahead = windows * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	const auto rows = (ahead + 3) * batch + 1;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(rows, 8), CostRows(1, 8)};
+	cte.inputs[0].batch_rows = batch;
+	cte.output = CostRows(1, 8);
+	cte.cte_read_ahead_chunks = ahead;
+	NativeCostModel model;
+	CostResources resources;
+	REQUIRE_THROWS_WITH(model.Estimate(cte, resources, {CostEstimate(), CostEstimate()}),
+	                    Catch::Contains("CTE read-ahead requires a buffered consumer"));
+	cte.cte_delivery.buffered = 1;
+	cte.cte_delivery.materialized = idx_t(hybrid);
+	for (auto prefix : vector<idx_t> {1, batch, batch + 1, rows, rows + 1}) {
+		CAPTURE(windows, hybrid, prefix);
+		cte.consumed_rows = double(prefix);
+		const auto cost = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
+		REQUIRE(cost.feasible);
+		const auto copies = MinValue(rows, (ahead + (prefix + batch - 1) / batch) * batch);
+		const auto transfers = copies + (hybrid ? rows : 0);
+		CHECK(cost.write_bytes == double(transfers * 8));
+		CHECK(cost.read_bytes == cost.write_bytes);
+		CHECK(cost.cpu_work == double(transfers));
+		REQUIRE(cost.deferred_memory);
+		CHECK(cost.deferred_memory->conditional_peak_bytes == double((rows + (ahead + 1) * STANDARD_VECTOR_SIZE) * 8));
+		CHECK(cost.deferred_memory->retained_bytes == double(rows * 8));
+		CHECK(cost.GetRequiredPeakMemory() == 0);
+		CHECK(model.GetLowerBound(cte, resources).total == 0);
+	}
+}
+
 TEST_CASE("CBO serial CTE refills increase transfers without growing the pool reservation",
           "[cbo][cbo_cost_search][cbo_cte_buffered_cost]") {
 	const bool hybrid = GENERATE(false, true);

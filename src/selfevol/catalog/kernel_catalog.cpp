@@ -804,18 +804,37 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 			FilterObservation::Enable(context);
 		} else if (family == Family::SCAN) {
 			scans.clear();
-			FilterExperiment::ObserveScans(context, [this](const Expression &expr) -> shared_ptr<FilterWork> {
+			// Keep one accumulator per graph. Merge each executor once, including late Parquet row groups.
+			struct ScanSample {
+				shared_ptr<HotFilter> target;
+				shared_ptr<mutex> guard;
+				FilterWork work;
+				~ScanSample() {
+					lock_guard<mutex> lock(*guard);
+					target->work.Accumulate(work);
+				}
+			};
+			auto guard = make_shared_ptr<mutex>();
+			FilterExperiment::ObserveScans(context, [this, guard](const Expression &expr) -> shared_ptr<FilterWork> {
 				auto binding = FilterBinding::LowerScan(expr);
 				if (!binding || !binding->Graph().IsBigIntThreshold()) {
 					return nullptr;
 				}
-				lock_guard<mutex> guard(work_lock);
-				if (scans.size() >= 64) {
-					return nullptr;
+				lock_guard<mutex> lock(*guard);
+				auto found = std::find_if(scans.begin(), scans.end(), [&](const shared_ptr<HotFilter> &entry) {
+					return entry->graph.Matches(binding->Graph());
+				});
+				if (found == scans.end()) {
+					if (scans.size() >= 64) {
+						return nullptr;
+					}
+					scans.push_back(make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}}));
+					found = scans.end() - 1;
 				}
-				auto local = make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}});
-				scans.push_back(local);
-				return shared_ptr<FilterWork>(local, &local->work);
+				auto sample = make_shared_ptr<ScanSample>();
+				sample->guard = guard;
+				sample->target = *found;
+				return shared_ptr<FilterWork>(sample, &sample->work);
 			});
 		} else if (family == Family::PROJECTION) {
 			ProjectionObservation::Enable(context, limits.projection_timed_blocks);

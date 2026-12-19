@@ -223,6 +223,8 @@ struct CostInput {
 	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
 	//! Expected delivery of the selected CTE branches. Empty means use the working table estimate.
 	PipelineBroadcastExchangeConsumerSummary cte_delivery;
+	//! Concurrent producer windows, including pending ordered batches. Zero means serial refills.
+	idx_t cte_read_ahead_chunks = 0;
 	//! Selected producer's semantic row bound for required materialization.
 	optional_idx cte_materialization_rows;
 	//! Block capacity and reservation of the selected native materialization allocator.

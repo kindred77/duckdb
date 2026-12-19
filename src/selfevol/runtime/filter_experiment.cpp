@@ -284,11 +284,10 @@ public:
 		const bool mapped = count.has_value();
 		if (!mapped) {
 			DataChunk input;
-			input.InitializeEmpty({column.GetType()});
 			if (identity) {
-				input.data[0].Reference(column);
+				input.data.emplace_back(Vector::Ref(column));
 			} else if (sel.IsSet()) {
-				input.data[0].Slice(column, sel, approved);
+				input.data.emplace_back(column, sel, approved);
 			} else {
 				return fallback();
 			}

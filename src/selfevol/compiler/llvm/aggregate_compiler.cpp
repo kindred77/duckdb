@@ -328,18 +328,18 @@ public:
 		    scratch.slots.empty()) {
 			return false;
 		}
-		std::array<validity_t, (STANDARD_VECTOR_SIZE + 63) / 64> bits;
-		if (!view->validity) {
-			if (view->indices && input.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
-			    DictionaryVector::Child(input).size() > STANDARD_VECTOR_SIZE) {
-				return false;
+		const bool dense = dict && !view->validity && scratch.slots.size() <= 64;
+		scratch.used = group(view->data, view->validity, view->indices ? view->indices : Identity(), dict, ht,
+		                     scratch.slots.data(), dense ? nullptr : scratch.active.data(),
+		                     NumericCast<uint32_t>(input.size()), NumericCast<uint32_t>(scratch.slots.size()));
+		if (dense && scratch.used) {
+			scratch.used = 0;
+			for (idx_t i = 0; i < scratch.slots.size(); i++) {
+				if (scratch.slots[i]) {
+					scratch.active[scratch.used++] = NumericCast<uint32_t>(i);
+				}
 			}
-			bits.fill(UINT64_MAX);
 		}
-		scratch.used =
-		    group(view->data, view->validity ? view->validity : bits.data(), view->indices ? view->indices : Identity(),
-		          dict, ht, scratch.slots.data(), scratch.active.data(), NumericCast<uint32_t>(input.size()),
-		          NumericCast<uint32_t>(scratch.slots.size()));
 		if (!scratch.used || scratch.used > input.size()) {
 			std::fill(scratch.slots.begin(), scratch.slots.end(), 0);
 			return false;

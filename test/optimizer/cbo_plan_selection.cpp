@@ -4184,23 +4184,76 @@ TEST_CASE("CBO parallel buffered CTE replays spilled chunks for a dependent read
 	CHECK(buffers.GetUsedMemory() == baseline);
 }
 
-TEST_CASE("CBO keeps the working table estimate for uncertain buffered CTE prefixes",
-          "[cbo][cbo_plan_selection][cbo_cte_buffered_fallback]") {
-	const auto shape = GENERATE(0, 1);
-	CAPTURE(shape);
+TEST_CASE("CBO prices a concurrent CTE producer ahead of a single streaming reader",
+          "[cbo][cbo_plan_selection][cbo_cte_parallel_delivery]") {
+	const auto shape = GENERATE(0, 1, 2);
+	const bool table = shape != 0;
+	const bool ordered = shape != 2;
+	const idx_t rows = table ? 368640 : CTELifecycleSource::ROWS;
+	const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query(shape == 0 ? "SET threads=2" : "SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
 	auto control = CTELifecycleSource::Register(con);
-	const vector<string> inputs {"LIMIT 1", "WHERE i>=5 LIMIT 1"};
-	const string body = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) SELECT i FROM q ";
-	auto plan = PrepareFixedCTEPlan(con, body + inputs[shape], 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	if (table) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE src AS SELECT i FROM range(" + to_string(rows) + ") t(i)"));
+	}
+	if (!ordered) {
+		REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order=false"));
+	}
+	const string source = table ? "src" : "cbo_cte_lifecycle_source()";
+	const string body = "WITH q AS MATERIALIZED (SELECT i FROM " + source + ") SELECT i FROM q LIMIT 1 OFFSET ";
+	for (auto offset : vector<idx_t> {0, window * STANDARD_VECTOR_SIZE, rows - 1, rows}) {
+		CAPTURE(shape, offset);
+		auto plan =
+		    PrepareFixedCTEPlan(con, body + to_string(offset), 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		const auto needed = offset / STANDARD_VECTOR_SIZE + 1;
+		const auto ahead = window * (shape == 1 ? 2 : 1);
+		CHECK(plan.delivery.buffered == 1);
+		CHECK(plan.delivery_writes ==
+		      double(MinValue(rows, (needed + ahead) * STANDARD_VECTOR_SIZE) * sizeof(int64_t)));
+		for (idx_t run = 0; run < 2; run++) {
+			auto result = plan.prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == idx_t(offset < rows));
+			if (offset < rows) {
+				const auto value = result->Collection().GetValue(0, 0).GetValue<int64_t>();
+				CHECK(value >= 0);
+				CHECK(value < int64_t(rows));
+				if (ordered) {
+					CHECK(value == int64_t(offset));
+				}
+			}
+			REQUIRE(cte.exchange);
+			CHECK(cte.exchange->SupportsBatchIndex() == (shape == 1));
+			CHECK(cte.exchange->GetConsumerSummary().buffered == 1);
+			CHECK(cte.working_table->Count() == 0);
+			const auto chunks = cte.exchange->AppendedChunkCount();
+			CHECK(chunks >= MinValue(needed, (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE));
+			CHECK(chunks <= needed + window);
+			CHECK(control->active == 0);
+		}
+	}
+}
+
+TEST_CASE("CBO keeps the working table estimate for uncertain buffered CTE prefixes",
+          "[cbo][cbo_plan_selection][cbo_cte_buffered_fallback]") {
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) "
+	                   "SELECT i FROM q WHERE i>=5 LIMIT 1";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	CHECK(plan.delivery.ExchangeConsumerCount() == 0);
 	CHECK(plan.delivery_writes == double(CTELifecycleSource::ROWS * sizeof(int64_t)));
 	auto result = plan.prepared->Execute();
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().Count() == 1);
-	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(shape == 1 ? 5 : 0));
+	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(5));
 	CHECK(control->active == 0);
 }
 
