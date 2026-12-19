@@ -1529,6 +1529,7 @@ struct NativePhysicalCandidateProvider::State {
 					auto dedup_input = cost.inputs[0];
 					dedup_input.global_rows = MinValue(dedup_input.global_rows, qualifying_rows);
 					dedup_input.local_rows = qualifying_rows;
+					dedup_input.pipelines.reset();
 					grouping_cost.inputs = {dedup_input};
 					grouping_cost.output = {rows, rows, double(layout.GetRowWidth()), cost.inputs[0].has_unknown_rows,
 					                        !layout.AllConstant()};
@@ -1575,7 +1576,9 @@ struct NativePhysicalCandidateProvider::State {
 	static CostRelation SelectedInputRelation(const CostContext &child) {
 		auto relation = CostRelation::FromSingleHostStatistics(*child.statistics);
 		relation.batch_rows = child.input.output.batch_rows;
-		relation.first_pipeline_rows = MinValue(relation.local_rows, child.input.output.first_pipeline_rows);
+		if (relation.local_rows == child.input.output.local_rows) {
+			relation.pipelines = child.input.output.pipelines;
+		}
 		relation.has_unknown_rows = relation.has_unknown_rows || child.cost.statistics_unknown;
 		return relation;
 	}
@@ -4588,6 +4591,47 @@ struct NativePhysicalCandidateProvider::State {
 		output.batch_rows = !index || output.batch_rows == batch ? batch : STANDARD_VECTOR_SIZE;
 	}
 
+	struct PipelineProgress {
+		CostPipelineLayout layout;
+		idx_t child = 0;
+		idx_t pipeline = 0;
+		double skip = 0;
+	};
+
+	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
+	                             unique_ptr<PipelineProgress> &progress) {
+		if (cost.output.pipelines || !cost.output.local_rows || cost.output.has_unknown_rows) {
+			return;
+		}
+		if (!progress) {
+			progress = make_uniq<PipelineProgress>();
+			progress->skip = offset;
+		}
+		auto &cursor = *progress;
+		auto &layout = cursor.layout;
+		for (auto &i = cursor.child; i < cost.inputs.size() && layout.Rows() < cost.output.local_rows; i++) {
+			const auto &input = cost.inputs[i];
+			const auto count = input.pipelines ? input.pipelines->Pipelines().size() : 1;
+			for (auto &j = cursor.pipeline; j < count && layout.Rows() < cost.output.local_rows; j++) {
+				work.Step();
+				auto rows = input.local_rows;
+				auto batch = input.batch_rows;
+				if (input.pipelines) {
+					const auto &entries = input.pipelines->Pipelines();
+					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
+					batch = entries[j].batch_rows;
+				}
+				const auto skipped = MinValue(cursor.skip, rows);
+				cursor.skip -= skipped;
+				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch);
+			}
+			cursor.pipeline = 0;
+		}
+		if (layout.Rows() == cost.output.local_rows) {
+			cost.output.pipelines = make_shared_ptr<CostPipelineLayout>(std::move(layout));
+		}
+	}
+
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -4601,6 +4645,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<CTEStorageProgress> cte;
 		unique_ptr<AggregateCostProgress> aggregate;
 		unique_ptr<CTEOrderProgress> consumer;
+		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<TopKeySourceProgress> top_key;
 		NativeCandidateProgram program;
 		RegistrationProgress registration;
@@ -4723,28 +4768,24 @@ struct NativePhysicalCandidateProvider::State {
 						result.cost.output.batch_rows = idx_t(std::ceil(batch));
 					}
 				}
-				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1 &&
-				    !result.cost.output.has_unknown_rows) {
-					const auto &first = result.cost.inputs[0];
-					result.cost.output.first_pipeline_rows =
-					    MinValue(rows, first.first_pipeline_rows > 0 ? first.first_pipeline_rows : first.local_rows);
+				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
+					PreparePipelines(result.cost, 0, work, cursor.pipelines);
 				}
 				if (implementation == NativePhysicalImplementation::STREAMING_LIMIT ||
 				    implementation == NativePhysicalImplementation::PROJECTION) {
-					// Both operators forward the input chunks. OFFSET can slice the first chunk.
 					const auto &input = result.cost.inputs[0];
 					result.cost.output.batch_rows = input.batch_rows;
-					auto first = input.first_pipeline_rows;
-					if (first > 0 && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+					if (input.pipelines && rows == input.local_rows) {
+						result.cost.output.pipelines = input.pipelines;
+					} else if (input.pipelines && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
 						const auto &offset =
 						    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalLimit>().offset_val;
-						if (offset.Type() == LimitNodeType::CONSTANT_VALUE) {
-							first = MaxValue(0.0, first - double(offset.GetConstantValue()));
-						} else if (offset.Type() != LimitNodeType::UNSET) {
-							first = 0;
+						if (offset.Type() == LimitNodeType::CONSTANT_VALUE || offset.Type() == LimitNodeType::UNSET) {
+							const auto skip =
+							    offset.Type() == LimitNodeType::UNSET ? 0 : double(offset.GetConstantValue());
+							PreparePipelines(result.cost, skip, work, cursor.pipelines);
 						}
 					}
-					result.cost.output.first_pipeline_rows = MinValue(rows, first);
 				}
 				if (implementation == NativePhysicalImplementation::PROJECTION) {
 					if (projection.column_references_only && !cursor.layout) {

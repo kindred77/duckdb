@@ -929,8 +929,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 						    other->cost.peak_memory_bytes <= bound.peak_memory_bytes &&
 						    !other->cost.memory_check_deferred && !other->cost.reclaimable_memory_bytes &&
 						    (!other->cost.memory_is_estimate || bound.memory_is_estimate) &&
-						    other->input.output.batch_rows == record->input.output.batch_rows &&
-						    other->input.output.first_pipeline_rows == record->input.output.first_pipeline_rows &&
+						    other->input.output.SameBatching(record->input.output) &&
 						    GetFinalizeSource(other->input.operation) == GetFinalizeSource(record->input.operation) &&
 						    other->properties == record->properties && *other->statistics == *record->statistics &&
 						    *other->baseline_statistics == *record->baseline_statistics) {

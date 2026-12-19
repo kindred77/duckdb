@@ -1012,6 +1012,13 @@ TEST_CASE("CBO serial CTE refills increase transfers without growing the pool re
 	}
 }
 
+static void SetCostPipelines(CostRelation &relation, double first) {
+	auto layout = make_shared_ptr<CostPipelineLayout>();
+	layout->Append(first, relation.batch_rows);
+	layout->Append(MaxValue(0.0, relation.local_rows - first), relation.batch_rows);
+	relation.pipelines = std::move(layout);
+}
+
 TEST_CASE("CBO serial CTE prefixes can end in the first producer pipeline",
           "[cbo][cbo_cost_search][cbo_cte_batch_sources]") {
 	CostInput cte;
@@ -1028,7 +1035,7 @@ TEST_CASE("CBO serial CTE prefixes can end in the first producer pipeline",
 	auto full = price();
 	REQUIRE(full.feasible);
 	CHECK(full.write_bytes == 8192);
-	cte.inputs[0].first_pipeline_rows = 512;
+	SetCostPipelines(cte.inputs[0], 512);
 	auto prefix = price();
 	REQUIRE(prefix.feasible);
 	CHECK(prefix.write_bytes == 4096);
@@ -1038,8 +1045,8 @@ TEST_CASE("CBO serial CTE prefixes can end in the first producer pipeline",
 	cte.consumed_rows = 1;
 	cte.cte_delivery.buffered = 2;
 	CHECK(price().write_bytes == full.write_bytes);
-	cte.inputs[0].first_pipeline_rows = 1025;
-	REQUIRE_THROWS_WITH(price(), Catch::Contains("first pipeline row count"));
+	SetCostPipelines(cte.inputs[0], 1025);
+	REQUIRE_THROWS_WITH(price(), Catch::Contains("pipeline row count"));
 }
 
 TEST_CASE("CBO CTEs keep partial chunks on both sides of a pipeline boundary",
@@ -1050,7 +1057,7 @@ TEST_CASE("CBO CTEs keep partial chunks on both sides of a pipeline boundary",
 	cte.operation = CostOperation::CTE;
 	cte.inputs = {CostRows(window, 8), CostRows(1, 8)};
 	cte.inputs[0].batch_rows = batch;
-	cte.inputs[0].first_pipeline_rows = batch + 1;
+	SetCostPipelines(cte.inputs[0], batch + 1);
 	cte.output = CostRows(1, 8);
 	NativeCostModel model;
 	auto price = [&]() {
@@ -1061,12 +1068,12 @@ TEST_CASE("CBO CTEs keep partial chunks on both sides of a pipeline boundary",
 	cte.cte_delivery.buffered = 1;
 	cte.consumed_rows = 1;
 	CHECK(price().write_bytes == double(2 * window * 8));
-	cte.inputs[0].first_pipeline_rows = batch;
+	SetCostPipelines(cte.inputs[0], batch);
 	CHECK(price().write_bytes == double(window * 8));
 	cte.cte_delivery.direct = 0;
 	cte.inputs[0] = CostRows(3 * window, 8);
 	cte.inputs[0].batch_rows = batch;
-	cte.inputs[0].first_pipeline_rows = batch;
+	SetCostPipelines(cte.inputs[0], batch);
 	cte.consumed_rows = batch + window;
 	auto first_fill = price();
 	CHECK(first_fill.write_bytes == double((batch + window) * 8));

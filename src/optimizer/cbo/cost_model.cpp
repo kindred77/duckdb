@@ -137,9 +137,8 @@ void ValidateRelation(const CostRelation &relation, const LocalTopology &topolog
 	ValidateCostNumber(relation.global_rows);
 	ValidateCostNumber(relation.local_rows);
 	ValidateCostNumber(relation.width_bytes);
-	ValidateCostNumber(relation.first_pipeline_rows);
-	if (relation.first_pipeline_rows > relation.local_rows) {
-		throw InvalidInputException("Invalid CBO first pipeline row count");
+	if (relation.pipelines && relation.pipelines->Rows() != relation.local_rows) {
+		throw InvalidInputException("Invalid CBO pipeline row count");
 	}
 	if (!relation.batch_rows || relation.batch_rows > STANDARD_VECTOR_SIZE) {
 		throw InvalidInputException("Invalid CBO relation batch size");
@@ -199,6 +198,34 @@ void RejectCost(CostEstimate &result, CostRejection reason) {
 	result.rejection = reason;
 }
 } // namespace
+
+void CostPipelineLayout::Append(double rows, idx_t batch_rows) {
+	ValidateCostNumber(rows);
+	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE) {
+		throw InvalidInputException("Invalid CBO pipeline batch size");
+	}
+	if (rows > 0) {
+		pipelines.push_back({AddCost(Rows(), rows), batch_rows});
+		chunks = AddCost(chunks, std::ceil(rows / double(batch_rows)));
+	}
+}
+
+double CostPipelineLayout::BufferedRows(double prefix) const {
+	const auto entry = std::lower_bound(pipelines.begin(), pipelines.end(), prefix,
+	                                    [](const Pipeline &pipeline, double rows) { return pipeline.end_rows < rows; });
+	if (entry == pipelines.end()) {
+		return Rows();
+	}
+	const auto start = entry == pipelines.begin() ? 0 : (entry - 1)->end_rows;
+	const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * double(entry->batch_rows);
+	return MinValue(entry->end_rows, AddCost(start, MultiplyCost(std::ceil((prefix - start) / window), window)));
+}
+
+bool CostRelation::SameBatching(const CostRelation &other) const {
+	return batch_rows == other.batch_rows &&
+	       (pipelines == other.pipelines ||
+	        (pipelines && other.pipelines && pipelines->Pipelines() == other.pipelines->Pipelines()));
+}
 
 CostRelation CostRelation::FromStatistics(const NativeStatisticsView &statistics, double local_rows_p) {
 	CostRelation result;
@@ -472,7 +499,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		auto same_relation = [](const CostRelation &a, const CostRelation &b) {
 			return a.global_rows == b.global_rows && a.local_rows == b.local_rows && a.width_bytes == b.width_bytes &&
 			       a.has_unknown_rows == b.has_unknown_rows && a.has_variable_width == b.has_variable_width &&
-			       a.batch_rows == b.batch_rows && a.first_pipeline_rows == b.first_pipeline_rows;
+			       a.SameBatching(b);
 		};
 		CostEstimate running;
 		if (!children.empty()) {
@@ -846,8 +873,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto rows = input.inputs[0].local_rows;
 		const auto batch_rows = double(input.inputs[0].batch_rows);
 		// UNION ALL forwards a partial final chunk before starting the next pipeline.
-		const auto first = input.inputs[0].first_pipeline_rows;
-		const auto chunks = AddCost(std::ceil(first / batch_rows), std::ceil((rows - first) / batch_rows));
+		const auto &pipelines = input.inputs[0].pipelines;
+		const auto chunks = pipelines ? pipelines->Chunks() : std::ceil(rows / batch_rows);
 		const auto width = input.inputs[0].width_bytes;
 		const bool table = delivery.materialized || (!delivery.direct && !delivery.buffered);
 		const bool spool = delivery.buffered && chunks > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS &&
@@ -862,11 +889,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			// A serial reader drains each producer pipeline independently, including its last partial window.
 			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * batch_rows;
 			const auto prefix = input.consumed_rows;
-			const auto split = delivery.buffered == 1 && !delivery.direct && prefix > 0 ? first : 0;
-			const auto start = prefix > split ? split : 0;
-			const auto end = split > 0 && prefix <= split ? split : rows;
-			const auto fills = MaxValue(1.0, std::ceil((prefix - start) / window));
-			const auto copied = spool ? rows : MinValue(end, AddCost(start, MultiplyCost(fills, window)));
+			const auto fills = MaxValue(1.0, std::ceil(prefix / window));
+			auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
+			if (pipelines && delivery.buffered == 1 && !delivery.direct && prefix > 0) {
+				copied = pipelines->BufferedRows(prefix);
+			}
 			cpu = AddCost(cpu, copied);
 			read_bytes = write_bytes = MultiplyCost(copied, width);
 			pool_bytes = MultiplyCost(pool_rows, width);

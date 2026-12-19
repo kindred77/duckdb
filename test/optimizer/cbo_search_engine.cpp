@@ -1360,7 +1360,7 @@ TEST_CASE("CBO retains different child batch sizes when a vector projection reve
 	con.Rollback();
 }
 
-TEST_CASE("CBO preserves equal batch producers with different first pipeline sizes", "[cbo][cbo_batch_frontier]") {
+TEST_CASE("CBO preserves equal batch producers with different pipeline boundaries", "[cbo][cbo_batch_frontier]") {
 	const bool prune = GENERATE(false, true);
 	const bool reverse = GENERATE(false, true);
 	DuckDB db(nullptr);
@@ -1384,13 +1384,24 @@ TEST_CASE("CBO preserves equal batch producers with different first pipeline siz
 	full.cost.output.batch_rows = 512;
 	auto split = FrameworkLeaf(producer, 2, 1);
 	split.cost.output = full.cost.output;
-	split.cost.output.first_pipeline_rows = 512;
+	const auto later = GENERATE(false, true);
+	auto layout = make_shared_ptr<CostPipelineLayout>();
+	if (later) {
+		auto alternative = make_shared_ptr<CostPipelineLayout>();
+		alternative->Append(256, 512);
+		alternative->Append(768, 512);
+		full.cost.output.pipelines = std::move(alternative);
+		layout->Append(256, 512);
+	}
+	layout->Append(later ? 256 : 512, 512);
+	layout->Append(512, 512);
+	split.cost.output.pipelines = std::move(layout);
 	auto parent = FrameworkLeaf(expression, 4, 0);
 	parent.children = groups;
 	parent.cost.operation = CostOperation::CTE;
 	parent.cost.inputs.resize(2);
 	parent.cost.cte_delivery.buffered = 1;
-	parent.cost.consumed_rows = 1;
+	parent.cost.consumed_rows = later ? 257 : 1;
 	parent.child_request = [](idx_t index, const OptimizationContextKey &key,
 	                          const vector<shared_ptr<const CostContext>> &previous) {
 		ChildOptimizationRequest request(FrameworkRequest());

@@ -255,8 +255,7 @@ bool OptimizationContextKey::operator==(const OptimizationContextKey &other) con
 namespace {
 // Parent costs can depend on both batch size and source finalization.
 bool SameParentCostInputs(const CostContext &left, const CostContext &right) {
-	return left.input.output.batch_rows == right.input.output.batch_rows &&
-	       left.input.output.first_pipeline_rows == right.input.output.first_pipeline_rows &&
+	return left.input.output.SameBatching(right.input.output) &&
 	       GetFinalizeSource(left.input.operation) == GetFinalizeSource(right.input.operation);
 }
 

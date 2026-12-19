@@ -64,6 +64,35 @@ inline CostFinalizeSource GetFinalizeSource(CostOperation operation) {
 
 enum class CostRejection : uint8_t { NONE, CHILD, THREADS, MEMORY, UNKNOWN_MEMORY };
 
+class CostPipelineLayout {
+public:
+	struct Pipeline {
+		double end_rows;
+		idx_t batch_rows;
+
+		bool operator==(const Pipeline &other) const {
+			return end_rows == other.end_rows && batch_rows == other.batch_rows;
+		}
+	};
+
+public:
+	void Append(double rows, idx_t batch_rows);
+	double BufferedRows(double prefix) const;
+	double Rows() const {
+		return pipelines.empty() ? 0 : pipelines.back().end_rows;
+	}
+	double Chunks() const {
+		return chunks;
+	}
+	const vector<Pipeline> &Pipelines() const {
+		return pipelines;
+	}
+
+private:
+	vector<Pipeline> pipelines;
+	double chunks = 0;
+};
+
 struct CostRelation {
 	double global_rows = 0;
 	//! Rows processed on this host, supplied explicitly by the physical candidate.
@@ -73,8 +102,10 @@ struct CostRelation {
 	bool has_variable_width = false;
 	//! Expected rows per full output batch of the selected plan, independent of vector allocation capacity.
 	idx_t batch_rows = STANDARD_VECTOR_SIZE;
-	//! Estimated rows before the first serial UNION ALL pipeline ends, or zero if unknown.
-	double first_pipeline_rows = 0;
+	//! Selected serial UNION ALL pipelines in delivery order, when known.
+	shared_ptr<const CostPipelineLayout> pipelines = nullptr;
+
+	bool SameBatching(const CostRelation &other) const;
 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
 	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);
 	static CostRelation FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics);

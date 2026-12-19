@@ -1037,7 +1037,7 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 TEST_CASE("CBO hash state costing resumes across distinct replays and grouping sets",
           "[cbo][cbo_native_physical][cbo_hash_state_resume]") {
 	const auto prune = GENERATE(false, true);
-	const auto shape = GENERATE(0, 1, 2, 3, 4);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
 	CAPTURE(prune, shape);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1050,7 +1050,9 @@ TEST_CASE("CBO hash state costing resumes across distinct replays and grouping s
 	                              "SELECT s," + distinct + " FROM hash_inputs GROUP BY GROUPING SETS ((s),())",
 	                              "SELECT k,sum(i),max(i) FROM hash_inputs GROUP BY k",
 	                              "SELECT s,sum(i),max(i) FROM hash_inputs GROUP BY GROUPING SETS ((s),())",
-	                              "SELECT k,s,sum(i) FROM hash_inputs GROUP BY k,s"};
+	                              "SELECT k,s,sum(i) FROM hash_inputs GROUP BY k,s",
+	                              "SELECT count(DISTINCT i) FILTER (WHERE false) FROM "
+	                              "(SELECT i FROM hash_inputs UNION ALL SELECT i FROM hash_inputs) t"};
 	CheckSelectedCostResume(con, queries[shape], prune, {});
 	con.Rollback();
 }
@@ -4027,9 +4029,11 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	con.BeginTransaction();
-	const auto shape = GENERATE(0, 1, 2);
+	const auto shape = GENERATE(0, 1, 2, 3);
 	const string cross = "SELECT a.i+b.j AS k FROM range(67) a(i),range(512) b(j)";
-	const vector<string> sources {cross, cross + " LIMIT 32769 OFFSET 512", cross + " UNION ALL " + cross};
+	const vector<string> sources {cross, cross + " LIMIT 32769 OFFSET 512", cross + " UNION ALL " + cross,
+	                              "SELECT i AS k FROM range(19) t(i) UNION ALL " + cross + " UNION ALL " + cross +
+	                                  " LIMIT 60000 OFFSET 19"};
 	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + sources[shape] + ") SELECT k FROM q LIMIT 1 OFFSET 16384",
 	                        prune, {});
 	con.Rollback();

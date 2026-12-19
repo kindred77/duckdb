@@ -3659,6 +3659,77 @@ TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform uni
 	}
 }
 
+TEST_CASE("CBO serial CTE prefixes use the batch size of the selected UNION ALL branch",
+          "[cbo][cbo_plan_selection][cbo_cte_union_chain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const idx_t batch = STANDARD_VECTOR_SIZE / 4;
+	const idx_t window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * batch;
+	const idx_t first = STANDARD_VECTOR_SIZE + 7;
+	const string producer = "WITH q AS MATERIALIZED (SELECT i FROM range(" + to_string(first) +
+	                        ") t(i) UNION ALL SELECT i FROM range(" + to_string(batch) +
+	                        ") t(i), range(67) u(j) UNION ALL SELECT i FROM range(19) t(i)) "
+	                        "SELECT i FROM q LIMIT 1 OFFSET ";
+	for (auto offset : {first, first + window}) {
+		auto plan =
+		    PrepareFixedCTEPlan(con, producer + to_string(offset), 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->AppendedChunkCount() == 2 + (offset - first + window) / batch);
+		CHECK(plan.delivery_writes == double((offset + window) * sizeof(int64_t)));
+	}
+}
+
+TEST_CASE("CBO serial CTE prefixes restart at each UNION ALL branch",
+          "[cbo][cbo_plan_selection][cbo_cte_union_chain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const idx_t capacity = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const idx_t first = 5 * STANDARD_VECTOR_SIZE + 17;
+	const idx_t second = 3 * STANDARD_VECTOR_SIZE + 7;
+	const idx_t third = 2 * capacity + 37;
+	const idx_t last = 2 * STANDARD_VECTOR_SIZE + 9;
+	string producer = "WITH q AS MATERIALIZED (";
+	idx_t total = 0;
+	for (auto length : {first, second, third, last}) {
+		if (total) {
+			producer += " UNION ALL ";
+		}
+		producer += "SELECT i FROM range(" + to_string(total) + "," + to_string(total + length) + ") t(i)";
+		total += length;
+	}
+	const auto start = first + second;
+	for (auto prefix : {start, start + 1, start + capacity, start + capacity + 1, start + third, total}) {
+		const auto sql = producer + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(prefix - 1);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		const auto copied_third = MinValue(third, ((prefix - start + capacity - 1) / capacity) * capacity);
+		const auto copied_last = prefix == total ? last : 0;
+		const auto copied = start + copied_third + copied_last;
+		auto batches = [](idx_t rows) {
+			return (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+		};
+		const auto chunks = batches(first) + batches(second) + batches(copied_third) + batches(copied_last);
+		for (idx_t run = 0; run < 2; run++) {
+			CAPTURE(prefix, copied, run);
+			auto result = plan.prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().Count() == 1);
+			CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(prefix - 1));
+			REQUIRE(cte.exchange);
+			CHECK(cte.exchange->AppendedChunkCount() == chunks);
+			CHECK(cte.working_table->Count() == 0);
+			CHECK(plan.delivery_writes == double(copied * sizeof(int64_t)));
+		}
+	}
+}
+
 TEST_CASE("CBO serial CTE prefixes cross UNION ALL producer pipelines",
           "[cbo][cbo_plan_selection][cbo_cte_union_refill]") {
 	DuckDB db(nullptr);
