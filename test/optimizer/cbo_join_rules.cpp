@@ -715,9 +715,10 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	     34}};
 	const auto graph_index = GENERATE(0, 1, 2, 3);
 	const auto &graph = graphs.at(graph_index);
-	const auto variant = graph_index == 0 ? GENERATE(0, 1, 2) : 0;
+	const auto variant = graph_index == 0 ? GENERATE(0, 1, 2, 3) : 0;
 	const bool grouped = variant != 0;
 	const bool windowed = variant == 2;
+	const bool shared = variant == 3;
 	const auto count = graph.tables;
 	string sql = "SELECT * FROM g0 " + graph.joins;
 	if (grouped) {
@@ -726,6 +727,11 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			sql += ",sum(count(*)) OVER (ORDER BY g0.k),row_number() OVER (ORDER BY g0.k DESC)";
 		}
 		sql += " FROM g0 " + graph.joins + " GROUP BY g0.k HAVING g0.k <> 1 ORDER BY n DESC,g0.k LIMIT 2 OFFSET 1";
+	}
+	if (shared) {
+		sql = "WITH q AS MATERIALIZED (" + sql +
+		      ") SELECT k,n,0 AS src FROM q UNION ALL "
+		      "SELECT k,n,1 AS src FROM q ORDER BY src,k";
 	}
 	CAPTURE(sql);
 	DuckDB db(nullptr);
@@ -743,7 +749,17 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	REQUIRE(splits.size() == graph.splits);
 	auto rows = con.Query(sql);
 	REQUIRE_NO_FAIL(*rows);
-	REQUIRE(rows->Collection().Count() == (grouped ? 2 : graph.rows));
+	if (shared) {
+		// Offset skips key 0 (eight matches). Keys 2 and 3 each have two times three matches.
+		REQUIRE(rows->Collection().Count() == 4);
+		for (idx_t i = 0; i < 4; i++) {
+			CHECK(rows->Collection().GetValue(0, i) == Value::INTEGER(2 + i % 2));
+			CHECK(rows->Collection().GetValue(1, i) == Value::BIGINT(6));
+			CHECK(rows->Collection().GetValue(2, i) == Value::INTEGER(i / 2));
+		}
+	} else {
+		REQUIRE(rows->Collection().Count() == (grouped ? 2 : graph.rows));
+	}
 	struct Prices {
 		idx_t comparisons = 0;
 		vector<pair<vector<idx_t>, double>> complete;
@@ -765,6 +781,11 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(input));
 		auto join_root = root;
+		if (shared) {
+			auto id = memo.GetRepresentativeExpressionId(root);
+			REQUIRE(memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+			join_root = memo.GetChildGroups(id)[0];
+		}
 		NativeRuleRegistry registry;
 		if (grouped) {
 			RegisterNativeTopNRules(registry);
@@ -824,6 +845,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		set<pair<idx_t, idx_t>> hash, nested;
 		using Impl = NativePhysicalImplementation;
 		map<Impl, shared_ptr<const CostContext>> roots;
+		map<CTEExecutionPolicy, shared_ptr<const CostContext>> shared_roots;
 		using Tree = pair<idx_t, string>;
 		std::function<Tree(const CostContext &)> tree = [&](const CostContext &plan) -> Tree {
 			REQUIRE(plan.IsExecutable());
@@ -835,16 +857,54 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				const auto position = positions.at(get.table_index);
 				return {idx_t(1) << position, "t" + to_string(position)};
 			}
+			const auto &inputs = plan.key.inputs;
+			if (!inputs.cte_plans.empty()) {
+				REQUIRE(shared);
+				REQUIRE(inputs.cte_plans.size() == 1);
+				REQUIRE(inputs.cte_statistics.size() == 1);
+				const auto &binding = inputs.cte_plans.front();
+				const auto &stats_input = inputs.cte_statistics.front();
+				REQUIRE(binding.producer);
+				CHECK(stats_input.cte == binding.cte);
+				CHECK(stats_input.selected == binding.producer->statistics);
+				CHECK(stats_input.baseline == binding.producer->baseline_statistics);
+				for (auto &child : plan.children) {
+					CHECK(child->key.inputs.cte_plans == inputs.cte_plans);
+					CHECK(child->key.inputs.cte_statistics == inputs.cte_statistics);
+				}
+			}
+			if (implementation == Impl::COLUMN_DATA_SCAN) {
+				REQUIRE(shared);
+				REQUIRE(inputs.cte_plans.size() == 1);
+				return {0, "ref"};
+			}
 			if (plan.children.size() == 1) {
 				REQUIRE(grouped);
 				auto child = tree(*plan.children[0]);
-				REQUIRE(child.first == all);
-				return {all, to_string(static_cast<idx_t>(implementation)) + "(" + child.second + ")"};
+				REQUIRE(child.first == (plan.key.inputs.cte_plans.empty() ? all : 0));
+				return {child.first, to_string(static_cast<idx_t>(implementation)) + "(" + child.second + ")"};
 			}
 			REQUIRE(plan.children.size() == 2);
 			auto left = tree(*plan.children[0]);
 			auto right = tree(*plan.children[1]);
 			REQUIRE((left.first & right.first) == 0);
+			if (implementation == Impl::MATERIALIZED_CTE) {
+				REQUIRE(shared);
+				REQUIRE(left.first == all);
+				REQUIRE(right.first == 0);
+				const auto &bindings = plan.children[1]->key.inputs.cte_plans;
+				REQUIRE(bindings.size() == 1);
+				CHECK(bindings[0].producer == plan.children[0]);
+				CHECK(bindings[0].execution_policy == plan.input.cte_policy);
+				return {all, "cte" + to_string(static_cast<idx_t>(plan.input.cte_policy)) + "(" + left.second + "," +
+				                 right.second + ")"};
+			}
+			if (implementation == Impl::UNION_ALL) {
+				REQUIRE(shared);
+				REQUIRE(left.first == 0);
+				REQUIRE(right.first == 0);
+				return {0, "union(" + left.second + "," + right.second + ")"};
+			}
 			const bool is_hash = implementation == NativePhysicalImplementation::HASH_JOIN;
 			REQUIRE((is_hash || implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN));
 			(is_hash ? hash : nested).emplace(left.first, right.first);
@@ -941,7 +1001,9 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					REQUIRE(dominated);
 				} else {
 					REQUIRE(record->IsExecutable());
-					if (grouped && memo.GetExpressionGroup(record->expression) == root) {
+					if (shared && record->input.operation == CostOperation::CTE) {
+						shared_roots.emplace(record->input.cte_policy, record);
+					} else if (grouped && memo.GetExpressionGroup(record->expression) == root) {
 						roots.emplace(provider.GetParameters(*record).implementation, record);
 					}
 					prices.records.push_back(price(*record));
@@ -958,10 +1020,14 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		REQUIRE(tree(*result.best).first == all);
 		prices.best = price(*result.best);
 		CHECK((windows > 0) == windowed);
+		if (shared) {
+			REQUIRE(shared_roots.count(CTEExecutionPolicy::ADAPTIVE));
+			REQUIRE(shared_roots.count(CTEExecutionPolicy::MATERIALIZE));
+		}
 		if (!prune) {
 			CHECK(hash == splits);
 			CHECK(nested == splits);
-			if (grouped) {
+			if (grouped && !shared) {
 				REQUIRE(roots.size() == 2);
 				REQUIRE(roots.count(Impl::STREAMING_LIMIT));
 				REQUIRE(roots.count(Impl::TOP_N));
@@ -975,6 +1041,11 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		};
 		vector<unique_ptr<PhysicalPlan>> plans;
 		plans.push_back(build(*result.best));
+		for (auto &entry : shared_roots) {
+			if (entry.first != result.best->input.cte_policy) {
+				plans.push_back(build(*entry.second));
+			}
+		}
 		for (auto &entry : roots) {
 			if (entry.first != provider.GetParameters(*result.best).implementation) {
 				plans.push_back(build(*entry.second));
