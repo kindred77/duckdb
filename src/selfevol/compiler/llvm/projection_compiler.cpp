@@ -21,6 +21,7 @@ using WidenEntry = void (*)(const int32_t *, const uint8_t *, const validity_t *
 using ProductEntry = void (*)(const int64_t *, const double *, validity_t *, uint32_t, double *, const sel_t *,
                               const sel_t *, const validity_t *, const validity_t *);
 
+using WeekdayEntry = void (*)(const date_t *, const uint8_t *, validity_t *, uint32_t, int64_t *, const sel_t *);
 using CalendarEntry = void (*)(const date_t *, const uint8_t *, const validity_t *, uint32_t, timestamp_t *,
                                const sel_t *);
 
@@ -215,6 +216,9 @@ private:
 		if (MEASURE) {
 			timer->Mark(diagnostic->validity_ns);
 		}
+		if constexpr (std::is_same<ENTRY, WeekdayEntry>::value) {
+			validity.EnsureWritable();
+		}
 		this->entries[variant](view->data, calendar ? calendar->days.data() : nullptr, validity.GetData(),
 		                       static_cast<uint32_t>(n), data, view->indices);
 		FlatVector::SetSize(result, n);
@@ -381,6 +385,10 @@ shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_p
 	using ProductKernel = BinaryKernel<ProductEntry, ProductInput, double, LogicalTypeId::DOUBLE>;
 	using DifferenceKernel = BinaryKernel<DifferenceEntry, DatePairInput, int64_t, LogicalTypeId::BIGINT>;
 	auto kind = ProjectionExperiment::Classify(program);
+	if (kind == ProjectionKind::DAY_OF_WEEK) {
+		using WeekdayKernel = UnaryKernel<WeekdayEntry, DateInput, int64_t, LogicalTypeId::BIGINT>;
+		return make_shared_ptr<WeekdayKernel>(std::move(program), std::move(pages));
+	}
 	if (kind == ProjectionKind::WIDEN) {
 		return make_shared_ptr<WidenKernel>(std::move(program), std::move(pages));
 	}

@@ -359,6 +359,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			case ProjectionKind::DATE_DIFFERENCE:
 				abi = {14U, KernelLayout::DATE_PAIR_FLAT_DICTIONARY_OR_CONSTANT};
 				break;
+			case ProjectionKind::DAY_OF_WEEK:
+				abi = {16U, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
 			case ProjectionKind::QUARTER:
 				abi = {15U, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
 				break;

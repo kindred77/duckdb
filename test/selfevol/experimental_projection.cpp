@@ -857,7 +857,7 @@ static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph,
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
-TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
+static void MeasureCalendarReuse(bool weekday) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -868,16 +868,23 @@ TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = ProjectionExperiment::Quarter();
-	std::ifstream file(string(root) + "/test/queries_full/Q611.sql");
+	auto graph = weekday ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Quarter();
+	const string id = weekday ? "Q554" : "Q611";
+	std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 	REQUIRE(file.good());
 	std::stringstream sql;
 	sql << file.rdbuf();
-	REQUIRE_NO_FAIL(
-	    con.Query("CREATE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(4000000) t(i)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
-	                          "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
-	const string train = "SELECT min(date_trunc('quarter',d)) FROM training";
+	const bool large = weekday && std::getenv("YIHUDB_LARGE_TRAINING");
+	const string rows = large ? "32000000" : "4000000";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" +
+	                          rows + ") t(i)"));
+	if (!weekday) {
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
+		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
+	}
+	const string train =
+	    weekday ? "SELECT min(dayofweek(d)) FROM training" : "SELECT min(date_trunc('quarter',d)) FROM training";
 	const string filtered = "SELECT max(date_trunc('quarter',d)) FROM sample_dates WHERE i%3=0";
 	const string control = "SELECT min(date_trunc('month',d)) FROM training";
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
@@ -889,7 +896,7 @@ TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 			auto begin = Clock::now();
 			if (arm) {
 				if (observe) {
-					ProjectionObservation::Enable(ctx, 4096);
+					ProjectionObservation::Enable(ctx, large ? 16384 : 4096);
 				} else {
 					ProjectionExperiment::Enable(ctx, catalog->AcquireProjection(graph));
 				}
@@ -906,7 +913,8 @@ TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 			REQUIRE_FALSE(results[arm]->HasError());
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
-		std::printf("QUARTER_PAIR,%s,%d,%lld,%lld\n", key.c_str(), swap != reverse, (long long)us[0], (long long)us[1]);
+		std::printf("%s_PAIR,%s,%d,%lld,%lld\n", weekday ? "WEEKDAY" : "QUARTER", key.c_str(), swap != reverse,
+		            (long long)us[0], (long long)us[1]);
 		std::fflush(stdout);
 		return us[0] - us[1];
 	};
@@ -924,9 +932,10 @@ TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 	auto maintenance = Elapsed(start);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->graph.Matches(graph));
-	std::printf("QUARTER_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n", static_cast<uint32_t>(report.status),
-	            (long long)delta, (long long)maintenance, (unsigned long long)report.compilation_ns,
-	            (unsigned long long)report.validation_ns, (unsigned long long)report.calibration_ns, report.savings_ns,
+	std::printf("%s_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n", weekday ? "WEEKDAY" : "QUARTER",
+	            static_cast<uint32_t>(report.status), (long long)delta, (long long)maintenance,
+	            (unsigned long long)report.compilation_ns, (unsigned long long)report.validation_ns,
+	            (unsigned long long)report.calibration_ns, report.savings_ns,
 	            (unsigned long long)report.reserved_jit_bytes);
 	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Month()));
 	if (report.status == MaintenanceStatus::UNPROFITABLE) {
@@ -948,12 +957,21 @@ TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(probe->compiled_rows == rows);
 		REQUIRE(probe->rows == rows);
-		std::printf("QUARTER_TRACE,%s,%llu\n", key.c_str(), (unsigned long long)rows);
+		std::printf("%s_TRACE,%s,%llu\n", weekday ? "WEEKDAY" : "QUARTER", key.c_str(), (unsigned long long)rows);
 		auto saved = pair(key, query, false, false);
 		return saved + pair(key, query, false, true);
 	};
-	auto main = run("Q611", sql.str(), 100000000);
-	auto drift = run("clicks", filtered, 1333333);
+	auto main = run(id, sql.str(), 100000000);
+	int64_t drift;
+	if (weekday) {
+		std::ifstream holdout(string(root) + "/test/queries_full/Q639.sql");
+		REQUIRE(holdout.good());
+		std::stringstream query;
+		query << holdout.rdbuf();
+		drift = run("Q639", query.str(), 300000000);
+	} else {
+		drift = run("clicks", filtered, 1333333);
+	}
 	auto baseline = run("month", control, 0);
 	start = Clock::now();
 	catalog->Retire(false);
@@ -962,8 +980,15 @@ TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 	REQUIRE(report.retention->Released());
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
-	std::printf("QUARTER_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", (long long)main, (long long)drift, (long long)baseline,
-	            (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", weekday ? "WEEKDAY" : "QUARTER", (long long)main,
+	            (long long)drift, (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(),
+	            (long long)net);
+}
+TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
+	MeasureCalendarReuse(false);
+}
+TEST_CASE("Self evolution YihuDB weekday reuse", "[.][selfevol]") {
+	MeasureCalendarReuse(true);
 }
 #endif
 
@@ -1496,5 +1521,53 @@ TEST_CASE("Self evolution dictionary text regions", "[.][selfevol]") {
 			REQUIRE(eq.GetValue(j) == Value::BOOLEAN(j % 4 == 0));
 			REQUIRE(starts.GetValue(j) == Value::BOOLEAN(j % 2 == 0));
 		}
+	}
+}
+
+TEST_CASE("Self evolution weekday fusion", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE days AS SELECT i, CASE WHEN i%31=0 THEN NULL WHEN i%29=0 THEN DATE 'infinity' WHEN "
+	              "i%27=0 THEN DATE '-infinity' ELSE DATE '1550-01-01'+i::INTEGER END d FROM range(292199) t(i)"));
+	auto day = ProjectionExperiment::DayOfWeek();
+	auto kernel = CompileProjection(day);
+	for (string where : {"", " WHERE i%3=0"}) {
+		auto sql = "SELECT i,dayofweek(d) FROM days" + where;
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto probe = make_shared_ptr<ProjectionProbe>(kernel);
+		ProjectionExperiment::Enable(ctx, probe);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(probe->compiled_rows == (where.empty() ? 292199 : 97400));
+	}
+	shared_ptr<const CompiledProjection> fused;
+	for (string key : {"1", "4"}) {
+		auto sql = "SELECT i,dayofweek(d)>" + key + " FROM days WHERE i%3=0";
+		ProjectionObservation::Enable(ctx, 8);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto window = ProjectionObservation::Take(ctx);
+		REQUIRE(window.entries.size() == 1);
+		auto &graph = window.entries[0].pattern.graph;
+		REQUIRE(graph);
+		REQUIRE_FALSE(graph->Matches(day));
+		if (!fused) {
+			fused = CompileProjection(*graph);
+		}
+		REQUIRE(fused->Graph().Matches(*graph));
+		ProjectionExperiment::Enable(ctx, fused);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE(expected->Equals(*actual));
+		auto trace = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		REQUIRE(trace.entries.size() == 1);
+		REQUIRE(trace.entries.front().specialized_rows == 97400);
 	}
 }

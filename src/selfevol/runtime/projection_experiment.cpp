@@ -513,7 +513,7 @@ Program ProjectionExperiment::DateDifference() {
 	return std::move(b).FinishProjection().value();
 }
 
-static Program TruncationGraph(SuboperatorType kind) {
+static Program UnaryDateGraph(SuboperatorType kind) {
 	ProgramBuilder b;
 	auto input = b.LoadColumn(0, LogicalType::DATE);
 	auto value = b.Append({kind, {input}});
@@ -522,13 +522,19 @@ static Program TruncationGraph(SuboperatorType kind) {
 }
 
 Program ProjectionExperiment::Month() {
-	return TruncationGraph(SuboperatorType::DATE_TRUNC_MONTH);
+	return UnaryDateGraph(SuboperatorType::DATE_TRUNC_MONTH);
 }
 Program ProjectionExperiment::Quarter() {
-	return TruncationGraph(SuboperatorType::DATE_TRUNC_QUARTER);
+	return UnaryDateGraph(SuboperatorType::DATE_TRUNC_QUARTER);
 }
 
+Program ProjectionExperiment::DayOfWeek() {
+	return UnaryDateGraph(SuboperatorType::DAY_OF_WEEK);
+}
 ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
+	if (graph.Matches(DayOfWeek())) {
+		return ProjectionKind::DAY_OF_WEEK;
+	}
 	if (graph.Matches(Month())) {
 		return ProjectionKind::MONTH;
 	}
@@ -565,6 +571,9 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 		args.push_back(make_uniq<BoundConstantExpression>(Value(kind == ProjectionKind::MONTH ? "month" : "quarter")));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
 		expressions.push_back(BindBuiltinScalarExpression(context, "date_trunc", std::move(args)));
+	} else if (kind == ProjectionKind::DAY_OF_WEEK) {
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
+		expressions.push_back(BindBuiltinScalarExpression(context, "dayofweek", std::move(args)));
 	} else if (kind == ProjectionKind::WIDEN) {
 		expressions.push_back(BoundCastExpression::AddCastToType(
 		    context, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0), LogicalType::BIGINT));

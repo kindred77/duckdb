@@ -11,11 +11,11 @@ namespace selfevol {
 namespace llvm_backend {
 struct ProjectionEmitter : IRModule {
 	using Request = SuboperatorType;
-	static constexpr const char *FORMAT = "projection-v4";
+	static constexpr const char *FORMAT = "projection-v5";
 	static bool ValidRequest(Request operation) {
-		return operation == SuboperatorType::INTEGER_TO_BIGINT || operation == SuboperatorType::DATE_DIFFERENCE ||
-		       operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::DATE_TRUNC_QUARTER ||
-		       operation == SuboperatorType::MULTIPLY_DOUBLE;
+		return operation == SuboperatorType::DAY_OF_WEEK || operation == SuboperatorType::INTEGER_TO_BIGINT ||
+		       operation == SuboperatorType::DATE_DIFFERENCE || operation == SuboperatorType::DATE_TRUNC_MONTH ||
+		       operation == SuboperatorType::DATE_TRUNC_QUARTER || operation == SuboperatorType::MULTIPLY_DOUBLE;
 	}
 	static constexpr uint32_t VARIANTS = 4;
 	explicit ProjectionEmitter(SuboperatorType operation) : IRModule("projection") {
@@ -65,7 +65,8 @@ struct ProjectionEmitter : IRModule {
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, ptr, ptr, ptr, ptr, ptr};
 		const bool calendar =
 		    operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::DATE_TRUNC_QUARTER;
-		const bool unary = calendar || operation == SuboperatorType::INTEGER_TO_BIGINT;
+		const bool unary =
+		    calendar || operation == SuboperatorType::DAY_OF_WEEK || operation == SuboperatorType::INTEGER_TO_BIGINT;
 		auto fn = LLVMAddFunction(ir, Name(variant),
 		                          LLVMFunctionType(LLVMVoidTypeInContext(context), args, unary ? 6 : 9, false));
 		auto block = [&](const char *name) {
@@ -89,7 +90,26 @@ struct ProjectionEmitter : IRModule {
 		} else if (unary) {
 			auto physical = indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 5), row), "") : row;
 			auto value = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 0), physical), "");
-			LLVMBuildStore(b, LLVMBuildSExt(b, value, wide, ""), Index(wide, LLVMGetParam(fn, 4), row));
+			auto result = LLVMBuildSExt(b, value, wide, "");
+			if (operation == SuboperatorType::DAY_OF_WEEK) {
+				auto invalid = block("infinite");
+				auto finite = block("finite");
+				auto pos = LLVMBuildICmp(b, LLVMIntEQ, value, Word(date_t::infinity().days), "");
+				auto neg =
+				    LLVMBuildICmp(b, LLVMIntEQ, value, Word(static_cast<uint32_t>(date_t::ninfinity().days)), "");
+				LLVMBuildCondBr(b, LLVMBuildOr(b, pos, neg, ""), invalid, finite);
+				LLVMPositionBuilderAtEnd(b, invalid);
+				auto dest = Index(wide, LLVMGetParam(fn, 2), LLVMBuildLShr(b, row, Word(6), ""));
+				auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, row, Word(63), ""), wide, "");
+				auto bit = LLVMBuildShl(b, LLVMConstInt(wide, 1, false), shift, "");
+				auto bits = LLVMBuildLoad2(b, wide, dest, "");
+				LLVMBuildStore(b, LLVMBuildAnd(b, bits, LLVMBuildNot(b, bit, ""), ""), dest);
+				LLVMBuildBr(b, step);
+				LLVMPositionBuilderAtEnd(b, finite);
+				auto shifted = LLVMBuildAdd(b, result, LLVMConstInt(wide, 4 + 7ULL * 400000000, false), "");
+				result = LLVMBuildURem(b, shifted, LLVMConstInt(wide, 7, false), "");
+			}
+			LLVMBuildStore(b, result, Index(wide, LLVMGetParam(fn, 4), row));
 		} else {
 			auto physical = [&](uint32_t slot) {
 				return indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, slot), row), "") : row;
