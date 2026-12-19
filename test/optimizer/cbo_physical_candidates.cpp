@@ -4042,7 +4042,7 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
           "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
 	const auto prune = GENERATE(false, true);
-	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
 	const auto threads = GENERATE(1, 2);
 	CAPTURE(prune, shape, threads);
 	DuckDB db(nullptr);
@@ -4058,7 +4058,11 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	    "SELECT a.n,b.i FROM (SELECT sum(i) n FROM q WHERE i%2=0) a,(SELECT i FROM q LIMIT 1) b",
 	    "SELECT i FROM q LIMIT 1 OFFSET 65536",
 	    "(SELECT i FROM q LIMIT 65537) UNION ALL SELECT i FROM q",
-	    "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a,(SELECT i FROM q LIMIT 1) b"};
+	    "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a,(SELECT i FROM q LIMIT 1) b",
+	    "SELECT a.i,b.i,c.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a CROSS JOIN "
+	    "(SELECT i FROM q LIMIT 2) b CROSS JOIN (SELECT i FROM q LIMIT 1) c",
+	    "SELECT a.i,b.i,c.i FROM (SELECT i FROM q LIMIT 1 OFFSET 65536) a CROSS JOIN "
+	    "((SELECT i FROM q LIMIT 2) b CROSS JOIN (SELECT i FROM q LIMIT 1) c)"};
 	CheckSelectedCostResume(con, prefix + bodies[shape], prune, {});
 	con.Rollback();
 }

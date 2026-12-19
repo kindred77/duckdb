@@ -4280,11 +4280,17 @@ struct NativePhysicalCandidateProvider::State {
 
 	struct CTEDeliveryProgress {
 		using Mode = PipelineBroadcastExchangeConsumerMode;
-		vector<pair<reference<const CostContext>, Mode>> pending;
+		struct Branch {
+			reference<const CostContext> node;
+			Mode mode;
+			bool waits_for_build;
+		};
+
+		vector<Branch> pending;
 		PipelineBroadcastExchangeConsumerSummary consumers;
 		double prefix_rows = 0;
-		double last_prefix = 0;
-		bool cross_product = false;
+		double gated_prefix_rows = 0;
+		idx_t gated_readers = 0;
 		bool started = false;
 	};
 
@@ -4293,14 +4299,14 @@ struct NativePhysicalCandidateProvider::State {
 	                                                             CTEDeliveryProgress &cursor) {
 		using Mode = CTEDeliveryProgress::Mode;
 		if (!cursor.started) {
-			cursor.pending.emplace_back(*owner.children[1], Mode::UNRESOLVED);
+			cursor.pending.push_back({*owner.children[1], Mode::UNRESOLVED, false});
 			cursor.started = true;
 		}
-		auto &consumers = cursor.consumers;
 		while (!cursor.pending.empty()) {
 			work.Step();
-			const auto &node = cursor.pending.back().first.get();
-			auto mode = cursor.pending.back().second;
+			const auto &node = cursor.pending.back().node.get();
+			auto mode = cursor.pending.back().mode;
+			const bool waits_for_build = cursor.pending.back().waits_for_build;
 			cursor.pending.pop_back();
 			if (!node.native_parameters || node.enforcer) {
 				return {};
@@ -4317,10 +4323,12 @@ struct NativePhysicalCandidateProvider::State {
 				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
 					return {};
 				}
+				auto &consumers = cursor.consumers;
 				if (mode == Mode::DIRECT) {
 					consumers.direct++;
 				} else if (mode == Mode::BUFFERED) {
 					consumers.buffered++;
+					cursor.gated_readers += idx_t(waits_for_build);
 				} else {
 					consumers.materialized++;
 				}
@@ -4346,20 +4354,22 @@ struct NativePhysicalCandidateProvider::State {
 				                        ? double(limit.offset_val.GetConstantValue())
 				                        : 0;
 				const auto prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
-				cursor.prefix_rows = MaxValue(cursor.prefix_rows, prefix);
-				cursor.last_prefix = prefix;
+				auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
+				longest = MaxValue(longest, prefix);
 				mode = Mode::BUFFERED;
 				break;
 			}
 			case NativePhysicalImplementation::UNION_ALL:
-			case NativePhysicalImplementation::CROSS_PRODUCT:
+			case NativePhysicalImplementation::CROSS_PRODUCT: {
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
 				}
-				cursor.cross_product |= parameters.implementation == NativePhysicalImplementation::CROSS_PRODUCT;
-				cursor.pending.emplace_back(*node.children[1], mode);
-				cursor.pending.emplace_back(*node.children[0], mode);
+				// A join build starts a new pipeline. The probe waits for it; union siblings inherit the pipeline.
+				const bool cross = parameters.implementation == NativePhysicalImplementation::CROSS_PRODUCT;
+				cursor.pending.push_back({*node.children[1], mode, !cross && waits_for_build});
+				cursor.pending.push_back({*node.children[0], mode, cross || waits_for_build});
 				continue;
+			}
 			case NativePhysicalImplementation::PROJECTION:
 				if (mode == Mode::DIRECT && node.input.operation != CostOperation::PASS_THROUGH) {
 					return {};
@@ -4376,17 +4386,15 @@ struct NativePhysicalCandidateProvider::State {
 			if (node.children.size() != 1) {
 				return {};
 			}
-			cursor.pending.emplace_back(*node.children[0], mode);
+			cursor.pending.push_back({*node.children[0], mode, waits_for_build});
 		}
-		if (cursor.cross_product && consumers.buffered && !consumers.direct) {
-			// The probe waits for the build. Without a direct pipeline the scheduler demotes the gated reader.
-			if (consumers.buffered != 2 || consumers.materialized) {
-				return {};
-			}
-			consumers.buffered--;
-			consumers.materialized++;
-			// The traversal visits the build (right) input last.
-			cursor.prefix_rows = cursor.last_prefix;
+		auto consumers = cursor.consumers;
+		if (consumers.direct) {
+			// Direct pushes keep the producer live even when buffered readers cannot start yet.
+			cursor.prefix_rows = MaxValue(cursor.prefix_rows, cursor.gated_prefix_rows);
+		} else {
+			consumers.buffered -= cursor.gated_readers;
+			consumers.materialized += cursor.gated_readers;
 		}
 		if (consumers.materialized && !consumers.buffered) {
 			return {};

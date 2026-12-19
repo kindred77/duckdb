@@ -2955,6 +2955,7 @@ struct CTELifecycleSource {
 		atomic<idx_t> emitted {0};
 		atomic<idx_t> memory_at_fault {0};
 		atomic<idx_t> swap_at_eof {0};
+		atomic<idx_t> columns_at_eof {0};
 		atomic<Fault> fault {Fault::NONE};
 		atomic<bool> wait_for_interrupt {false};
 		atomic<bool> waiting {false};
@@ -3025,7 +3026,9 @@ struct CTELifecycleSource {
 			}
 		}
 		if (state.offset == state.rows) {
-			state.control->swap_at_eof = BufferManager::GetBufferManager(context).GetUsedSwap();
+			auto &buffers = BufferManager::GetBufferManager(context);
+			state.control->swap_at_eof = buffers.GetUsedSwap();
+			state.control->columns_at_eof = buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
 		}
 		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.rows - state.offset);
 		{
@@ -4054,6 +4057,79 @@ TEST_CASE("CBO serial CTE prefixes track exchange appends across refills and off
 			}
 		}
 	}
+}
+
+TEST_CASE("CBO tracks independent and gated CTE readers through nested cross products",
+          "[cbo][cbo_plan_selection][cbo_cte_gated]") {
+	const bool nested_build = GENERATE(false, true);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(nested_build, threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) "
+	                   "SELECT a.i,b.i,c.i FROM (SELECT i FROM q LIMIT 1 OFFSET 131072) a CROSS JOIN ";
+	const string siblings = "(SELECT i FROM q LIMIT 1 OFFSET 65536) b CROSS JOIN (SELECT i FROM q LIMIT 1) c";
+	auto plan = PrepareFixedCTEPlan(con, sql + (nested_build ? "(" + siblings + ")" : siblings), 200000, false, false,
+	                                CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	const auto rows = CTELifecycleSource::ROWS;
+	const idx_t buffered = nested_build ? 1 : 2;
+	const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(131072));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(65536));
+		CHECK(result->Collection().GetValue(2, 0) == Value::BIGINT(0));
+		REQUIRE(cte.exchange);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		CHECK(summary.buffered == buffered);
+		CHECK(summary.materialized == 3 - buffered);
+		CHECK(summary.buffered == plan.delivery.buffered);
+		CHECK(summary.materialized == plan.delivery.materialized);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == rows);
+		const auto blocks = cte.working_table->AllocationSize() / buffers.GetBlockSize();
+		const auto reserved = blocks * buffers.GetBlockAllocSize();
+		const auto retained = reserved * (nested_build ? 1 : 2);
+		CAPTURE(run, reserved, baseline, control->columns_at_eof.load());
+		if (threads == 1 && !run) {
+			// The innermost build can finish before EOF when it is the only exchange reader.
+			const auto build = nested_build ? buffers.GetBlockAllocSize() : 0;
+			CHECK(control->columns_at_eof == baseline + retained + build);
+		}
+		REQUIRE(plan.cost.deferred_memory);
+		CHECK(plan.cost.deferred_memory->retained_bytes == double(retained));
+		const auto capacity = window + (threads == 1 ? 0 : buffered);
+		CHECK(plan.cost.deferred_memory->conditional_peak_bytes ==
+		      double(retained + capacity * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		const auto copied = nested_build ? (window + (threads == 1 ? 0 : 1)) * STANDARD_VECTOR_SIZE : 2 * rows;
+		CHECK(plan.delivery_writes == double((rows + copied) * sizeof(int64_t)));
+		CHECK(control->active == 0);
+		if (run == 1) {
+			result.reset();
+			auto column_memory = [&] {
+				return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+			};
+			auto &body = cte.children[1].get();
+			auto &outer = body.type == PhysicalOperatorType::PROJECTION ? body.children[0].get() : body;
+			REQUIRE(outer.type == PhysicalOperatorType::CROSS_PRODUCT);
+			auto &inner = outer.children[nested_build ? 1 : 0].get();
+			REQUIRE(inner.type == PhysicalOperatorType::CROSS_PRODUCT);
+			const auto held = column_memory();
+			inner.sink_state.reset();
+			CHECK(column_memory() + buffers.GetBlockAllocSize() == held);
+			outer.sink_state.reset();
+			CHECK(column_memory() == baseline + reserved);
+		}
+	}
+	plan.prepared.reset();
+	CHECK(buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size == baseline);
 }
 
 TEST_CASE("CBO prices only the available build reader of a serial buffered CTE cross product",
