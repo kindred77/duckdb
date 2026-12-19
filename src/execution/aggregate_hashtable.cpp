@@ -1,4 +1,5 @@
 #include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
 
@@ -740,6 +741,27 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload,
 		auto result = TryAddCompressedGroups(groups, payload, filter);
 		if (result.IsValid()) {
 			return result.GetIndex();
+		}
+	}
+	// DISTINCT needs only one representative for a batch of null keys.
+	if (reduction && reduction->distinct_keys && groups.ColumnCount() == 1 && groups.size() && filter.empty() &&
+	    groups.data[0].GetType() == LogicalType::BIGINT) {
+		auto &key = groups.data[0];
+		if ((key.GetVectorType() == VectorType::FLAT_VECTOR &&
+		     FlatVector::Validity(key).CheckAllInvalid(groups.size())) ||
+		    (key.GetVectorType() == VectorType::CONSTANT_VECTOR && ConstantVector::IsNull(key))) {
+			auto &compact = reduction->compact;
+			if (!compact.ColumnCount()) {
+				compact.Initialize(allocator, groups.GetTypes());
+			} else {
+				compact.Reset();
+			}
+			sel_t first = 0;
+			SelectionVector selection(&first, 1);
+			groups.Copy(compact, selection, 1);
+			HashGroups(compact, state, state.hashes);
+			reduction->code->fallback += groups.size();
+			return FindOrCreateGroups(compact, state.hashes, state.addresses, state.new_groups);
 		}
 	}
 	optional_ptr<Vector> hashes;
