@@ -85,6 +85,17 @@ void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 				total.WriteValue(hugeint_t(static_cast<int64_t>(i * 7 % 4093) - 2000));
 			}
 		}
+	} else if (input.ColumnCount() == 1 && input.data[0].GetType() == LogicalType::DOUBLE) {
+		auto writer = FlatVector::Writer<double>(input.data[0], count);
+		for (idx_t i = 0; i < count; i++) {
+			if (nullable && i % 13 == 0) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(i == 1   ? std::numeric_limits<double>::quiet_NaN()
+				                  : i == 2 ? std::numeric_limits<double>::infinity()
+				                           : double(i * 257 % count) - 1023.5);
+			}
+		}
 	} else if (input.data[0].GetType() == LogicalType::INTEGER) {
 		auto writer = FlatVector::Writer<int32_t>(input.data[0], count);
 		for (idx_t i = 0; i < count; i++) {

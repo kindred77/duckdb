@@ -714,17 +714,19 @@ Program ProjectionExperiment::Quarter() {
 Program ProjectionExperiment::DayOfWeek() {
 	return UnaryDateGraph(SuboperatorType::DAY_OF_WEEK);
 }
-Program ProjectionExperiment::PackedBands() {
+Program ProjectionExperiment::PackedBands(bool floating) {
 	ProgramBuilder b;
-	auto input = b.LoadColumn(0, LogicalType::BIGINT);
+	const auto type = floating ? LogicalType::DOUBLE : LogicalType::BIGINT;
+	const idx_t count = floating ? 3 : 4;
+	const auto comparison = floating ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	auto input = b.LoadColumn(0, type);
 	vector<std::pair<IUId, IUId>> checks;
-	for (idx_t j = 0; j < 4; j++) {
-		auto threshold = b.LoadConstant(2 * j, LogicalType::BIGINT);
-		auto cmp =
-		    b.Append({SuboperatorType::COMPARE, {input, threshold}, 0, ExpressionType::COMPARE_LESSTHANOREQUALTO});
+	for (idx_t j = 0; j < count; j++) {
+		auto threshold = b.LoadConstant(2 * j, type);
+		auto cmp = b.Append({SuboperatorType::COMPARE, {input, threshold}, 0, comparison});
 		checks.emplace_back(cmp, b.LoadConstant(2 * j + 1, LogicalType::UHUGEINT));
 	}
-	auto result = b.LoadConstant(8, LogicalType::UHUGEINT);
+	auto result = b.LoadConstant(2 * count, LogicalType::UHUGEINT);
 	for (auto it = checks.rbegin(); it != checks.rend(); ++it) {
 		result = b.Append({SuboperatorType::CASE_WHEN, {it->first, it->second, result}});
 	}
@@ -752,6 +754,9 @@ Program ProjectionExperiment::WideProduct() {
 ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
 	if (graph.GetRegion().column_count == 3 && graph.GetRegion().constant_count == 1 && graph.Matches(WideProduct())) {
 		return ProjectionKind::WIDE_PRODUCT;
+	}
+	if (graph.GetRegion().constant_count == 7 && graph.Matches(PackedBands(true))) {
+		return ProjectionKind::DOUBLE_BANDS;
 	}
 	if (graph.GetRegion().constant_count == 9 && graph.Matches(PackedBands())) {
 		return ProjectionKind::PACKED_BANDS;
@@ -802,12 +807,15 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 		auto right = BindBuiltinScalarExpression(context, "*", std::move(rhs));
 		expressions.push_back(
 		    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(left), std::move(right)));
-	} else if (kind == ProjectionKind::PACKED_BANDS) {
+	} else if (kind == ProjectionKind::PACKED_BANDS || kind == ProjectionKind::DOUBLE_BANDS) {
+		const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
 		auto labels = make_uniq<BoundCaseExpression>(LogicalType::VARCHAR);
-		for (int64_t j = 0; j < 4; j++) {
-			auto cmp = BoundComparisonExpression::Create(
-			    ExpressionType::COMPARE_LESSTHANOREQUALTO, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
-			    make_uniq<BoundConstantExpression>(Value::BIGINT(j * 400 - 600)));
+		for (int64_t j = 0; j < (floating ? 3 : 4); j++) {
+			auto threshold = floating ? Value::DOUBLE(double(j) * 400 - 399.5) : Value::BIGINT(j * 400 - 600);
+			auto cmp = BoundComparisonExpression::Create(floating ? ExpressionType::COMPARE_LESSTHAN
+			                                                      : ExpressionType::COMPARE_LESSTHANOREQUALTO,
+			                                             make_uniq<BoundReferenceExpression>(threshold.type(), 0),
+			                                             make_uniq<BoundConstantExpression>(threshold));
 			labels->CaseChecksMutable().push_back(
 			    {std::move(cmp), make_uniq<BoundConstantExpression>(Value("bucket_set_" + to_string(j)))});
 		}
@@ -922,6 +930,33 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
 	}
 	auto binding = Describe(context, expressions);
 	if (!binding || !code->Graph().Matches(binding->Graph())) {
+		// A packed key can be reused independently of other pure outputs.
+		if (!binding || binding->outputs.size() < 2) {
+			return nullptr;
+		}
+		const auto kind = Classify(code->Graph());
+		if (kind != ProjectionKind::DOUBLE_BANDS && kind != ProjectionKind::PACKED_BANDS) {
+			return nullptr;
+		}
+		for (auto pos : binding->outputs) {
+			if (expressions[pos]->GetReturnType() != LogicalType::UHUGEINT) {
+				continue;
+			}
+			vector<unique_ptr<Expression>> single;
+			single.push_back(expressions[pos]->Copy());
+			auto part = Describe(context, single);
+			if (!part || !code->Graph().Matches(part->Graph())) {
+				continue;
+			}
+			part->output = part->outputs.front() = pos;
+			for (idx_t j = 0; j < expressions.size(); j++) {
+				if (j != pos) {
+					part->native_outputs.push_back(j);
+				}
+			}
+			part->kernel = std::move(code);
+			return part;
+		}
 		return nullptr;
 	}
 	binding->kernel = std::move(code);
@@ -999,7 +1034,7 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 }
 
 bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) const {
-	if (result.ColumnCount() != references.size() + outputs.size() + literal_outputs.size() ||
+	if (result.ColumnCount() != references.size() + outputs.size() + literal_outputs.size() + native_outputs.size() ||
 	    input.size() > result.GetCapacity()) {
 		return false;
 	}
@@ -1049,7 +1084,9 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 	for (auto &literal : literal_outputs) {
 		result.data[literal.first].Reference(literal.second, count_t(input.size()));
 	}
-	result.CheckCardinality(input.size());
+	if (native_outputs.empty()) {
+		result.CheckCardinality(input.size());
+	}
 	return true;
 }
 } // namespace selfevol

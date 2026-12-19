@@ -67,6 +67,12 @@ OperatorResultType PhysicalProjection::Execute(ExecutionContext &context, DataCh
 	const bool specialized = state.projection && state.projection->TryExecute(input, chunk);
 	if (!specialized) {
 		state.executor.Execute(input, chunk);
+	} else if (!state.projection->native_outputs.empty()) {
+		state.executor.SetChunk(input);
+		for (auto pos : state.projection->native_outputs) {
+			state.executor.ExecuteExpression(pos, chunk.data[pos]);
+		}
+		chunk.CheckCardinality(input.size());
 	}
 	if (state.observation) {
 		auto ns = timed ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;

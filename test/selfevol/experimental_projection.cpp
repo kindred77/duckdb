@@ -888,8 +888,14 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
 	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
-	const bool bands = kind == ProjectionKind::PACKED_BANDS;
-	const auto family = wide ? "WIDE" : bands ? "BANDS" : month ? "TRUNC_MONTH" : weekday ? "WEEKDAY" : "QUARTER";
+	const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
+	const bool bands = floating || kind == ProjectionKind::PACKED_BANDS;
+	const auto family = floating  ? "FLOAT_BANDS"
+	                    : wide    ? "WIDE"
+	                    : bands   ? "BANDS"
+	                    : month   ? "TRUNC_MONTH"
+	                    : weekday ? "WEEKDAY"
+	                              : "QUARTER";
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -901,20 +907,19 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
 	auto graph = wide      ? ProjectionExperiment::WideProduct()
-	             : bands   ? ProjectionExperiment::PackedBands()
+	             : bands   ? ProjectionExperiment::PackedBands(floating)
 	             : month   ? ProjectionExperiment::Month()
 	             : weekday ? ProjectionExperiment::DayOfWeek()
 	                       : ProjectionExperiment::Quarter();
-	const string id = wide ? "Q645" : bands ? "Q597" : month ? "Q545" : weekday ? "Q554" : "Q611";
+	const string id = floating ? "Q601" : wide ? "Q645" : bands ? "Q597" : month ? "Q545" : weekday ? "Q554" : "Q611";
 	std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 	REQUIRE(file.good());
 	std::stringstream sql;
 	sql << file.rdbuf();
 	const bool large = weekday && std::getenv("YIHUDB_LARGE_TRAINING");
 	const string rows = wide ? "12000000" : large ? "32000000" : "4000000";
-	REQUIRE_NO_FAIL(
-	    con.Query("CREATE TABLE training AS SELECT i%4093 k, DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" +
-	              rows + ") t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE training AS SELECT " + string(floating ? "(i%4093)::DOUBLE" : "i%4093") +
+	                          " k, DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" + rows + ") t(i)"));
 	if (wide) {
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ratios AS SELECT i%5231 x, i%317 n, (i%140009)::HUGEINT h FROM range(" +
 		                          rows + ") t(i)"));
@@ -925,7 +930,9 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
 	const string train =
-	    wide    ? "SELECT count(*) FILTER(WHERE ok) FROM (SELECT x*n>h*7 ok FROM ratios) q"
+	    floating ? "SELECT CASE WHEN k::DOUBLE<517.25 THEN 'first_range' WHEN k::DOUBLE<1101.75 THEN 'second_range' "
+	               "WHEN k::DOUBLE<3050.5 THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
+	    : wide  ? "SELECT count(*) FILTER(WHERE ok) FROM (SELECT x*n>h*7 ok FROM ratios) q"
 	    : bands ? "SELECT CASE WHEN k<517 THEN 'first_range' WHEN k<1101 THEN 'second_range' WHEN k<3050 THEN 'third' "
 	              "WHEN k<3421 THEN 'fourth' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : month   ? "SELECT min(date_trunc('month',d)) FROM training"
@@ -1030,10 +1037,10 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 		auto saved = pair(key, query, false, false);
 		return saved + pair(key, query, false, true);
 	};
-	auto main = run(id, sql.str(), 100000000);
+	auto main = run(id, sql.str(), floating ? 10000000 : 100000000);
 	int64_t drift;
 	if (weekday || month || bands || wide) {
-		const string second = wide ? "Q646" : bands ? "Q668" : month ? "Q552" : "Q639";
+		const string second = floating ? "Q684" : wide ? "Q646" : bands ? "Q668" : month ? "Q552" : "Q639";
 		std::ifstream holdout(string(root) + "/test/queries_full/" + second + ".sql");
 		REQUIRE(holdout.good());
 		std::stringstream query;
@@ -1054,6 +1061,10 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
 }
+TEST_CASE("Self evolution YihuDB floating bands admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::DOUBLE_BANDS);
+}
+
 TEST_CASE("Self evolution YihuDB wide product admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::WIDE_PRODUCT);
 }
@@ -1620,6 +1631,35 @@ TEST_CASE("Self evolution packed group labels", "[.][selfevol]") {
 	                        {"", "SELECT CASE WHEN k<=0 THEN 'abcdefghijklmn1' WHEN k<=300 THEN 'y' ELSE '' END "
 	                             "g,count(*) FROM points GROUP BY g ORDER BY g"}});
 }
+TEST_CASE("Self evolution independent packed output", "[selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE bands AS SELECT i%8 n, CASE WHEN i%13=0 THEN NULL WHEN i%17=0 THEN "
+	                          "'NaN'::DOUBLE ELSE i%64 END x FROM range(8195) t(i)"));
+	const string key =
+	    "CASE WHEN x<1.5 THEN 'short' WHEN x<25.0 THEN 'medium_length' WHEN x<40.25 THEN 'long' ELSE 'other' END";
+	const string peer = "CASE WHEN n<2 THEN 'first_label' WHEN n<5 THEN 'second_label' ELSE 'last' END";
+	auto graph = ProjectionExperiment::PackedBands(true);
+	REQUIRE(ProjectionExperiment::Classify(graph) == ProjectionKind::DOUBLE_BANDS);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	auto code = CompileProjection(graph, pages);
+	for (auto group : {key, key + "," + peer, peer + "," + key, peer}) {
+		auto sql = "SELECT " + group + ",count(*) FROM bands GROUP BY ALL ORDER BY ALL";
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto probe = make_shared_ptr<ProjectionProbe>(code);
+		ProjectionExperiment::Enable(*con.context, probe);
+		auto result = con.Query(sql);
+		ProjectionExperiment::Disable(*con.context);
+		REQUIRE_FALSE(result->HasError());
+		REQUIRE(expected->Equals(*result));
+		REQUIRE(probe->compiled_rows == (group == peer ? 0 : 8195));
+	}
+}
+
 TEST_CASE("Self evolution YihuDB packed groups", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
