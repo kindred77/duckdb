@@ -20,6 +20,10 @@ public:
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+	//! When only cardinality survives a constant projection, skip the selection vector.
+	virtual std::optional<idx_t> TryCount(const DataChunk &) const {
+		return std::nullopt;
+	}
 	//! Optional observation of the native boundary comparison after a declined batch.
 	virtual void RecordBoundary(idx_t, idx_t, uint64_t) const {
 	}

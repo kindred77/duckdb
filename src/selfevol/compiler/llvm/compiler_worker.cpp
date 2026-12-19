@@ -69,7 +69,7 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 
 int main(int argc, char **argv) {
 	alarm(15);
-	if (argc != 4 || std::strcmp(argv[3], "linked-v1") != 0 || !Limit(RLIMIT_CORE, 0) ||
+	if (argc != 4 || std::strcmp(argv[3], "linked-v2") != 0 || !Limit(RLIMIT_CORE, 0) ||
 	    !Limit(RLIMIT_FSIZE, max_bytes + sizeof(LinkedImage))) {
 		return 1;
 	}

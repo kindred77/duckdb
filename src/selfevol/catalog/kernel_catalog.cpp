@@ -229,6 +229,13 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 	return bound->TrySelect(input, output, true);
 }
 
+std::optional<idx_t> KernelLease::TryCount(const DataChunk &input) const {
+	if (owner->unsafe.load()) {
+		throw InvalidInputException("Quarantined filter version");
+	}
+	return bound->TryCount(input);
+}
+
 shared_ptr<KernelVersion> KernelCatalog::RetireLocked(bool unsafe) {
 	++generation;
 	auto old = ready ? std::move(ready) : retired.lock();

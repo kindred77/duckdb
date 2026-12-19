@@ -42,10 +42,12 @@ struct SmallIntSetInput {
 			// A NULL probe cannot emit a row. This sentinel is outside the entire key domain.
 			dictionary[j] = valid.RowIsValid(j) ? int32_t(data[j]) : 32768;
 		}
+		sel_t maximum = 0;
 		for (idx_t j = 0; j < count; j++) {
-			if (sel.data()[j] >= child.size()) {
-				return false;
-			}
+			maximum = MaxValue(maximum, sel.data()[j]);
+		}
+		if (maximum >= child.size()) {
+			return false;
 		}
 		indices = sel.data();
 		return true;

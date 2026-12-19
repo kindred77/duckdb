@@ -10,11 +10,53 @@
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 namespace selfevol {
 namespace {
+class ConstantFilterState final : public OperatorState {
+public:
+	ConstantFilterState(ClientContext &context, Expression &predicate) : native(context, predicate) {
+	}
+	ExpressionExecutor native;
+	SelectionVector scratch {STANDARD_VECTOR_SIZE};
+};
+
+class ConstantFilter final : public PhysicalOperator {
+public:
+	ConstantFilter(PhysicalPlan &plan, LogicalProjection &op, PhysicalFilter &filter)
+	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, op.types, op.estimated_cardinality),
+	      value(op.expressions[0]->Cast<BoundConstantExpression>().GetValue()), predicate(filter.expression->Copy()),
+	      kernel(std::move(filter.kernel)) {
+	}
+	string GetName() const override {
+		return "FUSED_CONSTANT_FILTER";
+	}
+	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override {
+		return make_uniq<ConstantFilterState>(context.client, *predicate);
+	}
+	OperatorResultType Execute(ExecutionContext &, DataChunk &input, DataChunk &chunk, GlobalOperatorState &,
+	                           OperatorState &state) const override {
+		auto &local = state.Cast<ConstantFilterState>();
+		auto result = kernel->TryCount(input);
+		auto count = result ? *result : local.native.SelectExpression(input, local.scratch);
+		if (count > input.size() || count > chunk.GetCapacity()) {
+			throw InternalException("Invalid constant projection cardinality");
+		}
+		chunk.data[0].Reference(value, count_t(count));
+		chunk.CheckCardinality(count);
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+
+private:
+	Value value;
+	unique_ptr<Expression> predicate;
+	unique_ptr<FilterKernel> kernel;
+};
+
 class ProductSelectionState final : public OperatorState {
 public:
 	SelectionVector selected {STANDARD_VECTOR_SIZE};
@@ -131,6 +173,15 @@ optional_ptr<PhysicalOperator> ProjectionExperiment::TryFuse(ClientContext &cont
 	if (child.type == PhysicalOperatorType::FILTER) {
 		auto mode = ProjectionExperiment::Fusion(context);
 		auto &filter = child.Cast<PhysicalFilter>();
+		if (mode == FusionMode::FUSED && filter.kernel && op.expressions.size() == 1 &&
+		    op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			auto predicate = FilterBinding::Lower(*filter.expression);
+			if (predicate && predicate->IsSmallIntSet()) {
+				auto &result = generator.Make<ConstantFilter>(op, filter);
+				result.children.push_back(filter.children[0]);
+				return result;
+			}
+		}
 		if (mode != FusionMode::OFF && !filter.kernel) {
 			auto predicate = FilterBinding::Lower(*filter.expression);
 			auto product = ProjectionExperiment::Describe(context, op.expressions);

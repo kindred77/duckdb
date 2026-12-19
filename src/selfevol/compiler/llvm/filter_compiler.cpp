@@ -81,6 +81,7 @@ struct CompiledFilter::Module : llvm_backend::JitOwner {
 	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
 	Kernel dictionary[2] = {};
+	Kernel cardinality[2] = {};
 };
 
 CompiledFilter::~CompiledFilter() = default;
@@ -147,6 +148,10 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	module->variant = variant;
 	BindBitmap();
 	CompileKernel<FilterEmitter>(*module, DescribeFilter(binding.Graph(), eager_only, variant));
+	if (binding.IsSmallIntSet() && variant == SetVariant::LINEAR) {
+		module->cardinality[0] = reinterpret_cast<Kernel>(module->Lookup("flat_count"));
+		module->cardinality[1] = reinterpret_cast<Kernel>(module->Lookup("dict_count"));
+	}
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
 			module->kernels[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "filter_eager" : "filter_short"));
@@ -168,6 +173,26 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 		trial.Skip();
 	}
 	return result;
+}
+
+std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input) const {
+	const auto n = input.size();
+	if (!module->cardinality[0] || !n || n > STANDARD_VECTOR_SIZE || binding.Columns().size() != 1 ||
+	    binding.Columns()[0] >= input.ColumnCount()) {
+		return std::nullopt;
+	}
+	SmallIntSetInput small;
+	if (!small.Bind(input.data[binding.Columns()[0]], n)) {
+		return std::nullopt;
+	}
+	const void *columns[] = {small.indices ? static_cast<const void *>(small.dictionary.data()) : small.flat,
+	                         small.indices};
+	auto count = module->cardinality[small.indices != nullptr](columns, binding.Constants().data(),
+	                                                           NumericCast<uint32_t>(n), nullptr);
+	if (count > n) {
+		throw InternalException("Invalid membership cardinality");
+	}
+	return count;
 }
 
 std::optional<idx_t> CompiledFilter::TryScan(const Vector &column, const SelectionVector &sel, idx_t count,

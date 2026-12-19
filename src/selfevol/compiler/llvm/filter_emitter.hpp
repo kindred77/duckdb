@@ -127,11 +127,13 @@ struct FilterEmitter : IRModule {
 		return results[program.count - 1];
 	}
 
-	void Emit(const Request &program, bool eager, bool dictionary = false) {
+	void Emit(const Request &program, bool eager, bool dictionary = false, bool cardinality = false) {
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr};
-		auto fn = LLVMAddFunction(
-		    ir, dictionary ? (eager ? "dict_eager" : "dict_short") : (eager ? "filter_eager" : "filter_short"),
-		    LLVMFunctionType(word, args, 4, false));
+		auto fn = LLVMAddFunction(ir,
+		                          cardinality  ? (dictionary ? "dict_count" : "flat_count")
+		                          : dictionary ? (eager ? "dict_eager" : "dict_short")
+		                                       : (eager ? "filter_eager" : "filter_short"),
+		                          LLVMFunctionType(word, args, 4, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};
@@ -263,7 +265,9 @@ struct FilterEmitter : IRModule {
 		}
 		// hits <= row < n, including speculative writes for rejected rows in eager
 		// mode.
-		LLVMBuildStore(b, row, Index(word, LLVMGetParam(fn, 3), hits));
+		if (!cardinality) {
+			LLVMBuildStore(b, row, Index(word, LLVMGetParam(fn, 3), hits));
+		}
 		LLVMBuildStore(b, LLVMBuildAdd(b, hits, LLVMBuildZExt(b, keep, word, ""), ""), count);
 		LLVMBuildBr(b, step);
 		LLVMPositionBuilderAtEnd(b, step);
@@ -275,6 +279,10 @@ struct FilterEmitter : IRModule {
 	}
 
 	void Generate(const Request &program, bool eager_only) {
+		if (program.shape == Shape::SMALL_SET && variant == SetVariant::LINEAR) {
+			Emit(program, true, false, true);
+			Emit(program, true, true, true);
+		}
 		if (!eager_only) {
 			Emit(program, false);
 		}

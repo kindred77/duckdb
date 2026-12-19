@@ -29,7 +29,7 @@ struct PrivateFile {
 void RunCompiler(const PrivateFile &input, const PrivateFile &output, JitPageBudget &budget, string format) {
 	string executable = SELFEVOL_COMPILER_PATH;
 	auto limit = std::to_string(budget.compiler_bytes);
-	string protocol = "linked-v1";
+	string protocol = "linked-v2";
 	char *args[] = {executable.data(), limit.data(), format.data(), protocol.data(), nullptr};
 	char *environment[] = {nullptr};
 	posix_spawn_file_actions_t actions;

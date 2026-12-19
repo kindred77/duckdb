@@ -256,7 +256,8 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	double min_gain = 1;
 	auto validate = [&](DataChunk &input) {
 		auto hits = native.SelectExpression(input, reference);
-		if (code->TrySelect(input, result, true) != hits) {
+		if (code->TrySelect(input, result, true) != hits ||
+		    (hot.graph.IsSmallIntSet() && code->TryCount(input) != hits)) {
 			return false;
 		}
 		for (idx_t i = 0; i < hits; i++) {
@@ -265,25 +266,42 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			}
 		}
 		constexpr idx_t repeats = 32;
-		auto time = [&](bool fixed) {
+		auto time = [&](bool fixed, bool cardinality = false) {
 			auto start = std::chrono::steady_clock::now();
 			for (idx_t i = 0; i < repeats; i++) {
-				auto count =
-				    fixed ? code->TrySelect(input, result, true).value() : native.SelectExpression(input, reference);
+				auto count = cardinality ? code->TryCount(input).value()
+				             : fixed     ? code->TrySelect(input, result, true).value()
+				                         : native.SelectExpression(input, reference);
 				if (count != hits) {
 					throw InternalException("Inconsistent filter output");
 				}
 			}
 			return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
 		};
-		double base = time(false);
-		double compiled = time(true);
-		compiled += time(true);
-		base += time(false);
-		report.validation_rows += 2 * repeats * input.size();
-		report.native_ns += base;
-		report.fixed_ns += compiled;
-		min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
+		const bool both = hot.graph.IsSmallIntSet();
+		// Pair both entry points with the same baseline. Use the slower entry and the median per layout.
+		std::array<double, 3> gains {};
+		const idx_t rounds = both ? gains.size() : 1;
+		for (idx_t round = 0; round < rounds; round++) {
+			auto base = time(false);
+			auto compiled = time(true);
+			if (both) {
+				auto count_cost = time(true, true);
+				count_cost += time(true, true);
+				compiled = std::max(compiled + time(true), count_cost);
+			} else {
+				compiled += time(true);
+			}
+			base += time(false);
+			report.validation_rows += (both ? 4 : 2) * repeats * input.size();
+			report.native_ns += base;
+			report.fixed_ns += compiled;
+			gains[round] = base > 0 ? 1 - compiled / base : 0.;
+		}
+		if (both) {
+			std::sort(gains.begin(), gains.end());
+		}
+		min_gain = std::min(min_gain, gains[rounds / 2]);
 		return true;
 	};
 	if (hot.graph.IsDictionaryPredicate()) {
