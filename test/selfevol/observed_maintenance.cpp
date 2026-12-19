@@ -140,7 +140,8 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 		limits.max_resident_bytes = 1 << 20;
 		limits.max_wall_ns = 2000000000;
 		string train, hold;
-		idx_t pairs = family == Family::FILTER ? 48 : family == Family::RANK ? 10 : 6;
+		// Collect enough work to amortize compilation on both initial publication and retraining.
+		idx_t pairs = family == Family::PROJECTION ? 6 : 48;
 		if (family == Family::FILTER) {
 			REQUIRE_NO_FAIL(
 			    con.Query("CREATE TABLE events AS SELECT i id,(i%17)::SMALLINT k FROM range(6000000) t(i)"));

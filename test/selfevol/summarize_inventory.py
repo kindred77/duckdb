@@ -376,7 +376,39 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
-def benefits(ledger, output, workloads=None, shared_output=None):
+def conversion(plans, tested, active, positive, sql_dir, prior):
+    """Compare plan eligibility with paired runs. Historical IDs carry no new timing evidence."""
+    manifest = {p.stem: p for p in Path(sql_dir).glob("*.sql")}
+    scopes = {r["query"]: r["scope"] for r in plans}
+    if scopes.keys() != manifest.keys() or any(not re.fullmatch(r"Q[0-9]+", q) for q in manifest):
+        raise ValueError("Plan inventory and SQL manifest differ")
+    valid = {"node", "scan", "partial", "remaining", "metadata", "empty", "no_scan"}
+    if set(scopes.values()) - valid or not positive <= active <= tested <= scopes.keys():
+        raise ValueError("Inconsistent execution evidence or scope")
+    previous = set(prior)
+    if len(previous) != len(prior) or not previous <= scopes.keys():
+        raise ValueError("Duplicate or unknown historical query")
+    accepted = positive | previous
+    complete = {q for q, scope in scopes.items() if scope in {"node", "scan"}}
+    texts = set()
+    for q in accepted:
+        # Keep literal case and whitespace intact. Only trim outside the SQL statement.
+        sql = manifest[q].read_text(encoding="utf-8").strip()
+        if not sql:
+            raise ValueError(("Empty admitted SQL", q))
+        texts.add(sql)
+    print(
+        f"complete={len(complete)}/{len(manifest)} tested_complete={len(complete & tested)} hit_twice_complete={len(complete & active)} "
+        f"admitted={len(complete & accepted)} untested={len(complete - tested - previous)} "
+        f"tested_without_pass={len((complete & tested) - accepted)}"
+    )
+    print(
+        f"historical_only={len(previous - positive)} cumulative={len(accepted)} "
+        f"distinct_sql={len(texts)} outside_complete={len(accepted - complete)}"
+    )
+
+
+def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=()):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -463,13 +495,6 @@ def benefits(ledger, output, workloads=None, shared_output=None):
                 max(runs) if all(runs) else "",
             ]
         )
-    write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
-    if shared_output:
-        write(
-            shared_output,
-            "family window queries distinct_ids executions gross_us charges_us net_us noise_us positive break_even_runs",
-            cohorts,
-        )
     # Prefer the last recorded passing version per query, not the largest observed speedup.
     unique = {}
     for row in results:
@@ -490,18 +515,32 @@ def benefits(ledger, output, workloads=None, shared_output=None):
             f"tested={len(tested)} hit_twice={len(active)} ({len(active)/len(tested):.2%}) "
             f"positive={len(unique)} ({len(unique)/len(tested):.2%})"
         )
+        if sql_dir:
+            conversion(plans, tested, active, set(unique), sql_dir, prior)
+    write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
+    if shared_output:
+        write(
+            shared_output,
+            "family window queries distinct_ids executions gross_us charges_us net_us noise_us positive break_even_runs",
+            cohorts,
+        )
     print(f"queries={len(unique)} native_us={native} net_us={net} weighted={net/native if native else 0:.4%}")
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--benefits"]:
-        if len(sys.argv) not in (4, 5, 6):
-            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV [OPPORTUNITIES [SHARED_CSV]]")
+        if len(sys.argv) not in (4, 5, 6, 7, 8):
+            sys.exit(
+                "Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV "
+                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS]]]]"
+            )
         benefits(
             sys.argv[2],
             Path(sys.argv[3]),
             sys.argv[4] if len(sys.argv) >= 5 else None,
-            Path(sys.argv[5]) if len(sys.argv) == 6 else None,
+            Path(sys.argv[5]) if len(sys.argv) >= 6 else None,
+            Path(sys.argv[6]) if len(sys.argv) >= 7 else None,
+            sys.argv[7].split(",") if len(sys.argv) == 8 else (),
         )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:

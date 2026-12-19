@@ -1041,3 +1041,22 @@ Linux Release，单线程 4 GB。沿用 RankObserver 和 AutomaticMaintenance。
 jbauto2_.freeze 前后校验，jbauto2_0/1.log 两次独立反序执行。Q54 两连接共四对，观测 1.2 亿行，每次进程只发布版本 1，校验 9715 行，JIT 预留 8192 B，worker 峰值 1315512320 / 1199230976 B。Q236、Q318 各两对留出，每对同版分别命中 100000000、56004817 行，另在第二连接核对完整结果和零回退。两窗口均保留，city 对照零命中，退出后槽位和预留字节归零，旧版本不可获取。
 
 两轮从四对留出差额扣除观测 301783147 / 221986510 ns、准备 27532150 / 28625715 ns 和退役 21559 / 22090 ns，净省 10942554332 / 11167135091 ns，对照差 −6150 / 28240 ns。整进程峰值 4186440 / 4186296 KiB，用户加系统 CPU 44.28 / 44.22 s。该验证不追加收益账单。
+
+## 排序载荷最终核验
+
+用以下命令从统一账单、结构清单和原 SQL 复算。最后四个编号来自历史验收，只做并集，不填充本账单时间。文本只去首尾空白，保留大小写和内部空白。
+
+```bash
+python3 test/selfevol/summarize_inventory.py --benefits \
+  dev_docs/self_evolution/benefit_admission.csv build/jc_totals.csv \
+  dev_docs/self_evolution/opportunities.csv build/jc_shared.csv \
+  ../yihudb/test/queries_full Q324,Q554,Q611,Q639
+cmp build/jc_totals.csv dev_docs/self_evolution/benefit_totals.csv
+cmp build/jc_shared.csv dev_docs/self_evolution/benefit_shared.csv
+```
+
+沿用同批 778 条计划，完整节点或扫描覆盖 665（85.48%），其余 113。覆盖内统一账单实测 230 个编号，全部双轮命中，202 通过，28 未通过。另有历史 Q324、Q554、Q611、Q639，覆盖内仍有 431 条缺少实测或历史验收。累计 206 个编号，Q204 和 Q393 文本相同，故为 205 份。自动留出不重复计数。202 条按每编号最后通过版本合计原生 2388313846 微秒、独担净省 875409415 微秒（36.6539%，仅对该通过子集，不能外推到 778 条）。共享窗口 75/88 族双轮通过。
+
+两份输出逐字节一致。分别注入重复行、缺轮、独担净额错误、共享净额错误、维护费置零、命中置零、计划缺行、未知范围、未知历史编号、重复历史编号，十项均拒绝。Q54 同时作历史和当期样本仍只计一条。
+
+jcreg.unit 初跑 16 过 1 失败。合成排序退役后再训练十对预计省 13.86 ms，低于准备和观察合计 45.09 ms，按规则拒绝发布。只将该合成用例排序训练窗口扩大至 48 对，保留两次发布、亏损退役和冷却断言，不改实际发布策略、业务样本或成本门槛。jc1test.unit 单项通过。jcreg1.freeze 前后校验通过，Linux Release 串行零重试，jcreg1.unit 23 秒 17 过 0 失败 0 跳过。专项覆盖 ordered payload windows、packed rank windows、ranked keys、binary sort payloads、ranked predicates、mixed order predicates、reduction and region requests、automatic maintenance、maintenance contention、observed maintenance、partition indexes，另跑 test/sql/order 下 test_limit、test_order_by、limit_union、top_n_nulls、test_limit_parameter、top_n_limit_zero。未跑全库。
