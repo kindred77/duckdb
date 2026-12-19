@@ -593,7 +593,9 @@ TEST_CASE("Self evolution bigint predicate maintenance", "[.][selfevol]") {
 	REQUIRE(catalog->LiveSlots() == 0);
 }
 
-TEST_CASE("Self evolution YihuDB predicate maintenance", "[.][selfevol]") {
+enum class PredicateWindow : uint8_t { SAME_JOIN, RANGE, GREATER, CHANNEL };
+
+static void MeasurePredicateWindow(PredicateWindow mode) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -638,10 +640,22 @@ TEST_CASE("Self evolution YihuDB predicate maintenance", "[.][selfevol]") {
 		            (long long)times[1]);
 		std::fflush(stdout);
 	};
-	auto training = query("Q323");
-	auto reuse = query("Q324");
-	pair(training, true, false);
-	pair(training, true, true);
+	const bool transfer = mode != PredicateWindow::SAME_JOIN;
+	const bool range = mode == PredicateWindow::RANGE;
+	const bool reverse = transfer && std::getenv("YIHUDB_REVERSE");
+	auto generated = [&](const string &value, const string &threshold) {
+		return "SELECT count(*) FROM (SELECT " + value + " AS x FROM range(32000000) t(i) LIMIT 32000000) s WHERE " +
+		       (range ? "x IS NULL OR x BETWEEN 0 AND " : "x > ") + threshold;
+	};
+	const bool channel = mode == PredicateWindow::CHANNEL;
+	auto training =
+	    transfer && !channel ? generated("CASE WHEN i%101=0 THEN NULL ELSE (i*7919)%10000 END", "5000") : query("Q323");
+	if (transfer) {
+		REQUIRE_NO_FAIL(con.Query(training));
+	}
+	std::printf("PREDICATE_WINDOW,%u,%d\n", static_cast<uint32_t>(mode), reverse);
+	pair(training, true, reverse);
+	pair(training, true, !reverse);
 	auto start = Clock::now();
 	auto report = catalog->RunMaintenance(ctx);
 	auto preparation = micros(start);
@@ -653,7 +667,50 @@ TEST_CASE("Self evolution YihuDB predicate maintenance", "[.][selfevol]") {
 	            (unsigned long long)report.selected->work.eligible_ns, report.savings_ns,
 	            (unsigned long long)report.reserved_jit_bytes);
 	std::fflush(stdout);
-	if (report.status == MaintenanceStatus::PUBLISHED) {
+	if (transfer) {
+		auto &work = report.selected->work;
+		std::printf("PREDICATE_TRAIN,%llu,%llu\n", (unsigned long long)work.rows, (unsigned long long)work.hits);
+		auto measure = [&](const string &name, const string &sql, bool control = false) {
+			INFO(name);
+			FilterObservation::Enable(ctx);
+			KernelCatalog::EnableExperiment(ctx);
+			REQUIRE_NO_FAIL(con.Query(sql));
+			FilterExperiment::Disable(ctx);
+			FilterObservation::Disable(ctx);
+			auto window = FilterObservation::Take(ctx);
+			std::printf("PREDICATE_CASE,%s\n", name.c_str());
+			if (!control) {
+				REQUIRE(window.profile.Entries().size() == 1);
+				auto &entry = window.profile.Entries().front();
+				REQUIRE(entry.graph.Matches(report.selected->graph));
+				REQUIRE(entry.version == report.version);
+				REQUIRE(entry.work.eligible_rows > 0);
+				std::printf("PREDICATE_TRACE,%llu,%llu,%llu,%llu\n", (unsigned long long)entry.version,
+				            (unsigned long long)entry.work.rows, (unsigned long long)entry.work.hits,
+				            (unsigned long long)entry.work.eligible_rows);
+			} else {
+				REQUIRE(window.profile.Entries().empty());
+			}
+			pair(sql, false, reverse);
+			pair(sql, false, !reverse);
+		};
+		if (channel) {
+			measure("channel",
+			        "SELECT c.channel,count(*) FROM test.clicks c LEFT JOIN test.prod p ON c.product_id=p.id "
+			        "WHERE p.id IS NULL OR p.id BETWEEN 10001 AND 100000 GROUP BY c.channel ORDER BY c.channel");
+		} else {
+			measure("low", generated("i//3200", range ? "99" : "9899"));
+			measure("high", generated("CASE WHEN i%5=0 THEN NULL ELSE i%10000 END", range ? "9499" : "499"));
+			if (range) {
+				measure("Q366", query("Q366"));
+			} else {
+				measure("Q633", query("Q633"));
+				measure("Q679", query("Q679"));
+			}
+		}
+		measure("control", "SELECT sum(i%997) FROM range(32000000) t(i)", true);
+	} else if (report.status == MaintenanceStatus::PUBLISHED) {
+		auto reuse = query("Q324");
 		pair(reuse, false, false);
 		pair(reuse, false, true);
 		FilterObservation::Enable(ctx);
@@ -681,6 +738,17 @@ TEST_CASE("Self evolution YihuDB predicate maintenance", "[.][selfevol]") {
 	std::printf("PREDICATE_RETIRE,%lld,%.3f\n", (long long)retirement,
 	            report.retention ? report.retention->ByteSeconds().value_or(-1) : -1);
 	std::fflush(stdout);
+}
+
+TEST_CASE("Self evolution YihuDB predicate maintenance", "[.][selfevol]") {
+	MeasurePredicateWindow(PredicateWindow::SAME_JOIN);
+}
+TEST_CASE("Self evolution YihuDB channel transfer", "[.][selfevol]") {
+	MeasurePredicateWindow(PredicateWindow::CHANNEL);
+}
+TEST_CASE("Self evolution YihuDB predicate transfer", "[.][selfevol]") {
+	MeasurePredicateWindow(PredicateWindow::RANGE);
+	MeasurePredicateWindow(PredicateWindow::GREATER);
 }
 
 TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {

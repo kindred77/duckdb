@@ -307,7 +307,7 @@ TEST_CASE("Self evolution projection SQL", "[.][selfevol]") {
 }
 
 static void MeasureProjection(Connection &con, const shared_ptr<const ProjectionKernel> &code, const string &key,
-                              const string &sql) {
+                              const string &sql, bool trace_only = false) {
 	auto native = con.Query(sql);
 	REQUIRE_FALSE(native->HasError());
 	auto probe = make_shared_ptr<ProjectionProbe>(code);
@@ -322,6 +322,9 @@ static void MeasureProjection(Connection &con, const shared_ptr<const Projection
 	REQUIRE(native->Equals(*actual));
 	REQUIRE(probe->blocks.load() > 0);
 	REQUIRE(probe->compiled.load() > 0);
+	if (trace_only) {
+		return;
+	}
 	for (int round = 0; round < 4; round++) {
 		unique_ptr<QueryResult> results[2];
 		for (int pos = 0; pos < 2; pos++) {
@@ -340,6 +343,25 @@ static void MeasureProjection(Connection &con, const shared_ptr<const Projection
 			std::fflush(stdout);
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
+	}
+}
+
+TEST_CASE("Self evolution YihuDB integer and date projections", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	for (string key : {"Q08", "Q634"}) {
+		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buffer;
+		buffer << file.rdbuf();
+		auto code =
+		    CompileProjection(key == "Q08" ? ProjectionExperiment::Widen() : ProjectionExperiment::DateDifference());
+		MeasureProjection(con, code, key, buffer.str(), true);
 	}
 }
 
