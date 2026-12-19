@@ -831,7 +831,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 			if (!origin) {
 				return true;
 			}
-			// Only the aggregate output rule extends a previously shared set operation.
+			// Only the aggregate output rule extends a previously shared plan.
 			if (layout != SharedAggregateLayout::AGGREGATE_OUTPUT || !origin->intermediate ||
 			    (origin->rule != branch_rule && origin->rule != rule)) {
 				return false;
@@ -842,7 +842,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 			}
 			// A nested input can contain both an earlier consumer and an unmatched aggregate.
 			for (auto input : inputs) {
-				if (context.memo.IsOriginalSetOperationPath(input)) {
+				if (context.memo.IsOriginalSharingPath(input)) {
 					return true;
 				}
 			}

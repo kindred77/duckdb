@@ -134,14 +134,8 @@ bool MemoPattern::IsFullySpecified() const {
 	return true;
 }
 
-bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expression) {
-	const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-	const auto &inputs = memo.GetChildGroups(expression);
-	if (MatchesSetOperation(op.type, inputs.size())) {
-		const auto &set = op.Cast<LogicalSetOperation>();
-		return set.setop_all && !set.correlated_column_count;
-	}
-	if (inputs.size() != 2) {
+bool MemoPattern::MatchesSharedJoin(const LogicalOperator &op, idx_t child_count) {
+	if (child_count != 2) {
 		return false;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -163,8 +157,21 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 	} else if (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		return false;
 	}
+	return true;
+}
+
+bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expression) {
+	const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+	const auto &inputs = memo.GetChildGroups(expression);
+	if (MatchesSetOperation(op.type, inputs.size())) {
+		const auto &set = op.Cast<LogicalSetOperation>();
+		return set.setop_all && !set.correlated_column_count;
+	}
+	if (!MatchesSharedJoin(op, inputs.size())) {
+		return false;
+	}
 	for (auto input : inputs) {
-		if (!memo.IsOriginalSetOperationPath(input) && !memo.IsOriginalProjectedAggregate(input)) {
+		if (!memo.IsOriginalSharingInput(input)) {
 			return false;
 		}
 	}

@@ -14,6 +14,7 @@ public:
 	static MemoPattern CreateGroupPattern();
 	static MemoPattern CreateJoinRegionPattern();
 	static MemoPattern CreateSharedAggregatePattern();
+	static bool MatchesSharedJoin(const LogicalOperator &op, idx_t child_count);
 	static bool MatchesSharedRoot(const Memo &memo, GroupExpressionId expression);
 	bool CanMatchRoot(const Memo &memo, GroupExpressionId expression) const;
 	static bool MatchesSetOperation(LogicalOperatorType type, idx_t child_count);
