@@ -231,6 +231,8 @@ public:
 	//! The frozen member that declared this group's original bindings, even after a merge.
 	//! Check liveness before using it as a rule input.
 	GroupExpressionId GetOriginalRepresentativeExpressionId(GroupId group) const;
+	//! True for an original set operation or a chain of projections directly above it.
+	bool IsOriginalSetOperationPath(GroupId group) const;
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
@@ -294,6 +296,7 @@ private:
 		unordered_map<idx_t, SearchState> search_states;
 		vector<idx_t> parent_slots;
 		bool parent_slots_identity = true;
+		bool original_set_operation_path = false;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
 		idx_t logical_identity = 0;

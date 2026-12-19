@@ -172,10 +172,12 @@ struct NativeCandidatePlan::SharedScanProgress {
 				}
 				// The join stays in its original group. Both inputs must still be safe to reorder.
 				independent = true;
-			} else if (MemoPattern::MatchesSetOperation(op.type, children.size())) {
-				const auto &setop = op.Cast<LogicalSetOperation>();
-				if (!setop.setop_all || setop.correlated_column_count) {
-					return false;
+			} else if (memo.IsOriginalSetOperationPath(group)) {
+				if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+					const auto &setop = op.Cast<LogicalSetOperation>();
+					if (!setop.setop_all || setop.correlated_column_count) {
+						return false;
+					}
 				}
 				if (edge.depth == 1) {
 					nested = id;
@@ -468,8 +470,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 					continue;
 				}
 				const auto id = memo.GetOriginalRepresentativeExpressionId(original[pos]);
-				if (MemoPattern::MatchesSetOperation(memo.GetOperatorSnapshot(id).GetOperator().type,
-				                                     memo.GetChildGroups(id).size())) {
+				if (memo.IsOriginalSetOperationPath(original[pos])) {
 					stack.push_back({id, memo.GetOriginalRepresentativeExpressionId(replacement[pos]), 0});
 					continue;
 				}
@@ -753,8 +754,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				}
 				if (branch != prior[slot]) {
 					auto id = memo.GetOriginalRepresentativeExpressionId(prior[slot]);
-					const auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
-					if (MemoPattern::MatchesSetOperation(type, memo.GetChildGroups(id).size())) {
+					if (memo.IsOriginalSetOperationPath(prior[slot])) {
 						prior_set = id;
 					} else {
 						// Only the consumer itself is opaque. Its set ancestors still have other inputs.
@@ -778,7 +778,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			merged |= memo.ResolveGroup(branch) != branch;
 			if (scan.nested.IsValid()) {
-				if (memo.ResolveGroup(branch) != branch || edge.depth + 1 >= memo.GetMaximumDepth()) {
+				if (edge.depth + 1 >= memo.GetMaximumDepth()) {
 					return false;
 				}
 				edge.nested = scan.nested;
@@ -906,6 +906,10 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 		}
+		auto input_width = [&](idx_t index) {
+			const auto &edge = edges[leaves[eligible[index]]];
+			return memo.GetOperatorSnapshot(edge.parent).GetChildOutputTypes()[edge.slot].size();
+		};
 		if (consumer_slots.empty()) {
 			if (!matcher) {
 				matcher = make_uniq<SiblingOutputMatcher>(binder.context, plan);
@@ -926,7 +930,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				                         // Later groups can use plain projections.
 				                         const bool qualifies = original != source || !aggregate_output ||
 				                                                !projections[index].layers.empty() ||
-				                                                body.children[index]->types.size() < body.column_count;
+				                                                body.children[index]->types.size() < input_width(index);
 				                         return SiblingOutputMatcher::Member {RootInput(index), qualifies};
 			                         });
 			if (!result) {
@@ -939,7 +943,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			budget.CheckInterrupt();
-			if (!aggregate_output && body.children[members[0]]->types.size() != body.column_count) {
+			if (!aggregate_output && body.children[members[0]]->types.size() != input_width(members[0])) {
 				return false;
 			}
 		}

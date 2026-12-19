@@ -832,9 +832,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 			}
 			// A nested input can contain both an earlier consumer and an unmatched aggregate.
 			for (auto input : inputs) {
-				auto id = context.memo.GetOriginalRepresentativeExpressionId(input);
-				if (MemoPattern::MatchesSetOperation(context.memo.GetOperatorSnapshot(id).GetOperator().type,
-				                                     context.memo.GetChildGroups(id).size())) {
+				if (context.memo.IsOriginalSetOperationPath(input)) {
 					return true;
 				}
 			}
