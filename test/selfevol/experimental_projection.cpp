@@ -1339,3 +1339,155 @@ TEST_CASE("Self evolution FSST regions", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("DETACH compressed"));
 	DeleteDatabase(path);
 }
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB region reuse", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto run = [&](string train, string holdout, SuboperatorType kind) {
+		auto read = [&](const string &key) {
+			std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+			REQUIRE(file.good());
+			std::stringstream buf;
+			buf << file.rdbuf();
+			return buf.str();
+		};
+		auto sql = read(train);
+		REQUIRE_NO_FAIL(con.Query(sql));
+		auto begin = Clock::now();
+		auto native = con.Query(sql);
+		auto baseline = Elapsed(begin);
+		REQUIRE_FALSE(native->HasError());
+		begin = Clock::now();
+		ProjectionObservation::Enable(ctx, 4096);
+		auto observed = con.Query(sql);
+		auto window = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		auto observation = Elapsed(begin) - baseline;
+		REQUIRE(native->Equals(*observed));
+		std::optional<Program> graph;
+		for (auto &entry : window.entries) {
+			if (!entry.pattern.graph) {
+				continue;
+			}
+			auto &nodes = entry.pattern.graph->GetRegion().nodes;
+			auto &first = nodes[nodes.back().inputs.front().index];
+			if (first.kind == kind &&
+			    (kind != SuboperatorType::SIGNED_CAST || first.source_type == LogicalTypeId::SMALLINT)) {
+				REQUIRE_FALSE(graph);
+				graph = entry.pattern.graph;
+			}
+		}
+		REQUIRE(graph);
+		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+		begin = Clock::now();
+		auto code = CompileProjection(*graph, pages);
+		auto build = Elapsed(begin);
+		std::printf("REUSE_BUILD,%s,%lld,%lld,%llu\n", train.c_str(), (long long)observation, (long long)build,
+		            (unsigned long long)pages->reserved.load());
+		for (auto &id : {train, holdout}) {
+			INFO(id);
+			auto query = read(id);
+			auto expected = con.Query(query);
+			REQUIRE_FALSE(expected->HasError());
+			ProjectionObservation::Enable(ctx, 4096);
+			ProjectionExperiment::Enable(ctx, code);
+			auto actual = con.Query(query);
+			ProjectionExperiment::Disable(ctx);
+			auto trace = ProjectionObservation::Take(ctx);
+			ProjectionObservation::Disable(ctx);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			idx_t rows = 0;
+			for (auto &entry : trace.entries) {
+				if (entry.pattern.graph && entry.pattern.graph->Matches(*graph)) {
+					REQUIRE(entry.work.rows == entry.specialized_rows);
+					rows += entry.specialized_rows;
+					std::printf("REUSE_TRACE,%s,%llu,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)rows,
+					            (unsigned long long)entry.layouts[0].rows, (unsigned long long)entry.layouts[1].rows,
+					            (unsigned long long)entry.specialized_ns);
+				}
+			}
+			REQUIRE(rows > 0);
+			std::fflush(stdout);
+			for (idx_t pair = 0; pair < 2; pair++) {
+				unique_ptr<QueryResult> result[2];
+				int64_t us[2];
+				for (idx_t pos = 0; pos < 2; pos++) {
+					auto arm = pos ^ pair ^ reverse;
+					begin = Clock::now();
+					if (arm) {
+						ProjectionExperiment::Enable(ctx, code);
+					}
+					result[arm] = con.Query(query);
+					if (arm) {
+						ProjectionExperiment::Disable(ctx);
+					}
+					us[arm] = Elapsed(begin);
+					REQUIRE_FALSE(result[arm]->HasError());
+				}
+				REQUIRE(result[0]->Equals(*result[1]));
+				std::printf("REUSE_PAIR,%s,%llu,%lld,%lld\n", id.c_str(), (unsigned long long)pair, (long long)us[0],
+				            (long long)us[1]);
+				std::fflush(stdout);
+			}
+		}
+		begin = Clock::now();
+		code.reset();
+		REQUIRE(pages->reserved.load() == 0);
+		std::printf("REUSE_RELEASE,%s,%lld\n", train.c_str(), (long long)Elapsed(begin));
+	};
+	run("Q731", "Q732", SuboperatorType::SIGNED_CAST);
+	run("Q559", "Q577", SuboperatorType::TEXT_EQUAL);
+}
+#endif
+
+TEST_CASE("Self evolution dictionary text regions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tokens AS SELECT * FROM (VALUES ('cat'),('z'),('a')) t(s)"));
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(con.Query("SELECT s='cat',prefix(s,'ca') FROM tokens"));
+	auto base = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries[0].pattern.graph);
+	auto code = CompileProjection(*base.entries[0].pattern.graph);
+	DataChunk input;
+	input.Initialize(ctx, {LogicalType::VARCHAR});
+	Vector dict(LogicalType::VARCHAR);
+	dict.Append(Value("cat"));
+	dict.Append(Value(LogicalType::VARCHAR));
+	dict.Append(Value("carriage"));
+	dict.Append(Value("a"));
+	SelectionVector sel(65);
+	for (idx_t j = 0; j < 65; j++) {
+		sel.set_index(j, j % 4);
+	}
+	input.data[0].Dictionary(dict, 4, sel, 65);
+	input.CheckCardinality(65);
+	Vector eq(LogicalType::BOOLEAN), starts(LogicalType::BOOLEAN);
+	REQUIRE(code->TryProjectBatch(input, {0}, {Value("cat"), Value("ca")}, {eq, starts}));
+	REQUIRE(eq.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+	sel.set_index(0, 3);
+	input.Reset();
+	for (idx_t j = 0; j < 65; j++) {
+		if (j % 4 == 1) {
+			REQUIRE(eq.GetValue(j).IsNull());
+			REQUIRE(starts.GetValue(j).IsNull());
+		} else {
+			REQUIRE(eq.GetValue(j) == Value::BOOLEAN(j % 4 == 0));
+			REQUIRE(starts.GetValue(j) == Value::BOOLEAN(j % 2 == 0));
+		}
+	}
+}

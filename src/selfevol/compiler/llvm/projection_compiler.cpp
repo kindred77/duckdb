@@ -249,6 +249,63 @@ public:
 		timer.Mark(diagnostic.compute_store_ns);
 		return success;
 	}
+
+private:
+	// Evaluate a single text input once per dictionary entry, including its NULL slot.
+	bool TryTextDictionary(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                       const vector<reference<Vector>> &outputs) const {
+		auto n = input.size();
+		if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != 1 || slots[0] >= input.ColumnCount() ||
+		    contract.columns.size() != 1 || contract.columns[0] != LogicalType::VARCHAR) {
+			return false;
+		}
+		auto &column = input.data[slots[0]];
+		if (!column.GetBufferRef() || column.GetType() != LogicalType::VARCHAR || column.size() != n ||
+		    column.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
+			return false;
+		}
+		auto &child = DictionaryVector::Child(column);
+		auto size = child.size();
+		if (!child.GetBufferRef() || child.GetType() != LogicalType::VARCHAR ||
+		    child.GetVectorType() != VectorType::FLAT_VECTOR || !size || size > 256 || size * 2 >= n) {
+			return false;
+		}
+		auto &sel = DictionaryVector::SelVector(column);
+		if (!sel.data() || sel.Capacity() < n || reinterpret_cast<uintptr_t>(sel.data()) % alignof(sel_t)) {
+			return false;
+		}
+		SelectionVector ids(n);
+		for (idx_t row = 0; row < n; row++) {
+			auto id = sel.get_index(row);
+			if (id >= size) {
+				return false;
+			}
+			ids.set_index(row, id);
+		}
+		DataChunk compact;
+		compact.InitializeEmpty(contract.columns);
+		compact.data[0].Reference(child);
+		compact.CheckCardinality(size);
+		RegionKernel::Batch batch;
+		if (!batch.Prepare(contract, compact, {0}, constants)) {
+			return false;
+		}
+		vector<int64_t> scratch(2 * size * outputs.size());
+		if (!code.Execute(batch, size, scratch.data())) {
+			return false;
+		}
+		for (idx_t i = 0; i < outputs.size(); i++) {
+			auto &target = outputs[i].get();
+			Vector values(target.GetType(), size);
+			RegionKernel::Visit(target.GetType(), [&](auto tag) {
+				RegionKernel::Write<decltype(tag)>(values, scratch.data() + 2 * i * size, size);
+			});
+			target.Dictionary(values, size, ids, n);
+		}
+		return true;
+	}
+
+public:
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
 		auto n = input.size();
@@ -274,6 +331,9 @@ public:
 					return false;
 				}
 			}
+		}
+		if (TryTextDictionary(input, slots, constants, outputs)) {
+			return true;
 		}
 		RegionKernel::Batch batch;
 		if (!batch.Prepare(contract, input, slots, constants)) {
