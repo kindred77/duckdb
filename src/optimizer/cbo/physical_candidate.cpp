@@ -3668,10 +3668,11 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	struct CTESafetyFrame {
-		CTESafetyFrame(const CostContext &plan, bool query) : plan(plan), query(query) {
+		enum class Role : uint8_t { PRODUCER, INPUT, QUERY };
+		CTESafetyFrame(const CostContext &plan, Role role) : plan(plan), role(role) {
 		}
 		reference<const CostContext> plan;
-		bool query;
+		Role role;
 		bool entered = false;
 		bool checked = false;
 		idx_t child = 0;
@@ -3697,6 +3698,7 @@ struct NativePhysicalCandidateProvider::State {
 		GroupExpressionId expression;
 		vector<shared_ptr<const CostContext>> children;
 		vector<CTESafetyFrame> safety;
+		reference_set_t<const CostContext> safe_producers;
 		idx_t root = 0;
 		vector<CTEColumnFrame> path;
 		idx_t nodes = 0;
@@ -3715,6 +3717,7 @@ struct NativePhysicalCandidateProvider::State {
 	unique_ptr<CTERequestProgress> cte_request;
 
 	bool CTEReorderSafe(CTERequestProgress &cursor, NativeCandidateWork &work) {
+		using Role = CTESafetyFrame::Role;
 		auto &stack = cursor.safety;
 		while (!stack.empty()) {
 			auto &frame = stack.back();
@@ -3734,7 +3737,7 @@ struct NativePhysicalCandidateProvider::State {
 				     op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
 					return false;
 				}
-				if (frame.query &&
+				if (frame.role == Role::QUERY &&
 				    (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N ||
 				     op.type == LogicalOperatorType::LOGICAL_SAMPLE || op.type == LogicalOperatorType::LOGICAL_WINDOW ||
 				     op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
@@ -3751,11 +3754,17 @@ struct NativePhysicalCandidateProvider::State {
 					if (!input) {
 						return false;
 					}
-					stack.emplace_back(*input->producer, false);
+					if (!cursor.safe_producers.count(*input->producer)) {
+						stack.emplace_back(*input->producer, Role::PRODUCER);
+					}
 					continue;
 				}
 			}
 			if (frame.child == plan.children.size()) {
+				// Only completed producers can be reused. Query paths have stricter order barriers.
+				if (frame.role == Role::PRODUCER) {
+					cursor.safe_producers.insert(plan);
+				}
 				stack.pop_back();
 				continue;
 			}
@@ -3763,8 +3772,8 @@ struct NativePhysicalCandidateProvider::State {
 			if (!child) {
 				return false;
 			}
-			const bool query = frame.query;
-			stack.emplace_back(*child, query);
+			const auto role = frame.role == Role::QUERY ? Role::QUERY : Role::INPUT;
+			stack.emplace_back(*child, role);
 		}
 		return true;
 	}
@@ -3874,7 +3883,9 @@ struct NativePhysicalCandidateProvider::State {
 		auto &query = *selected.children[1];
 		while (cursor.root < cursor.children.size()) {
 			if (cursor.safety.empty()) {
-				cursor.safety.emplace_back(*cursor.children[cursor.root], cursor.root == 1);
+				cursor.safety.emplace_back(*cursor.children[cursor.root], cursor.root == 1
+				                                                              ? CTESafetyFrame::Role::QUERY
+				                                                              : CTESafetyFrame::Role::PRODUCER);
 			}
 			if (!CTEReorderSafe(cursor, work)) {
 				return nullopt;

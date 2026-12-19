@@ -2245,6 +2245,153 @@ TEST_CASE("CBO CTE consumer sort keeps its enforced order through fixed native e
 	CHECK(collections == 3);
 }
 
+TEST_CASE("CBO checks shared producer safety once per selected CTE plan", "[cbo][cbo_cte_shared_safety]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE shared_input(k INTEGER, v INTEGER); INSERT INTO shared_input VALUES (1,2)"));
+
+	auto run = [&](idx_t depth) {
+		CAPTURE(depth);
+		string sql = "WITH q0 AS MATERIALIZED (SELECT k,v FROM shared_input)";
+		for (idx_t i = 1; i <= depth; i++) {
+			auto previous = "q" + to_string(i - 1);
+			sql += ",q" + to_string(i) + " AS MATERIALIZED (SELECT a.k,b.v FROM " + previous + " a CROSS JOIN " +
+			       previous + " b)";
+		}
+		sql += " SELECT v,k FROM q" + to_string(depth) + " ORDER BY v,k DESC";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		Memo memo;
+		shared_ptr<Binder> binder;
+		auto root = BindSelectedQuery(con, memo, sql, binder);
+		SearchBudget budget(*con.context, 200000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.OptimizeStages(root, required, {{SearchStageId(0), nullopt, 1}});
+		REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		REQUIRE(result.best);
+		const auto contexts = engine.GetContextCount();
+		auto sequence = result.best;
+		for (idx_t i = 0; i < depth; i++) {
+			REQUIRE(sequence->children.size() == 2);
+			sequence = sequence->children[1];
+		}
+		REQUIRE(sequence->children.size() == 2);
+		REQUIRE(sequence->children[1]->properties.order.keys.size() == 2);
+		auto start = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto request = provider.GetCTEProducerRequest(*sequence, budget);
+		auto work = budget.GetConsumedWork(SearchWork::GENERATE) - start;
+		REQUIRE(request);
+		REQUIRE(request->order.keys.size() == 2);
+		CHECK(request->order.keys[0].slot == 1);
+		CHECK(request->order.keys[1].slot == 0);
+		CHECK(request->order.keys[0].direction == OrderType::ASCENDING);
+		CHECK(request->order.keys[1].direction == OrderType::DESCENDING);
+		for (idx_t slice : {1, 7}) {
+			start = budget.GetConsumedWork(SearchWork::GENERATE);
+			optional<RequiredProperties> resumed;
+			for (idx_t i = 0; i <= work && !resumed; i++) {
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				resumed = provider.GetCTEProducerRequest(*sequence, budget);
+				REQUIRE((resumed || scope.IsSearchStopped()));
+			}
+			REQUIRE(resumed == request);
+			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) - start == work);
+		}
+		if (depth == 2) {
+			auto complete = engine.Optimize(root, required);
+			REQUIRE(complete.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(complete.best);
+			auto &nested = *complete.best->children.at(1);
+			bool adaptive = false, materialized = false;
+			for (auto &record : engine.GetOptimizationContext(nested.context).cost_contexts) {
+				if (record->IsExecutable() && record->input.operation == CostOperation::CTE) {
+					adaptive |= record->input.cte_policy == CTEExecutionPolicy::ADAPTIVE;
+					materialized |= record->input.cte_policy == CTEExecutionPolicy::MATERIALIZE;
+				}
+			}
+			CHECK(adaptive);
+			CHECK(materialized);
+		}
+		auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+		owner.properties.always_require_rebind = false;
+		auto &fixed = owner.physical_plan->Root();
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::CTE) == depth + 1);
+		con.Commit();
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto rows = prepared->Execute();
+			REQUIRE_NO_FAIL(*rows);
+			CHECK(&owner.physical_plan->Root() == &fixed);
+			REQUIRE(rows->Collection().Count() == 1);
+			CHECK(rows->Collection().GetValue(0, 0) == Value::INTEGER(2));
+			CHECK(rows->Collection().GetValue(1, 0) == Value::INTEGER(1));
+		}
+		return make_pair(work, contexts);
+	};
+	const auto shallow = run(2);
+	const auto middle = run(4);
+	const auto deep = run(8);
+	const auto deepest = run(16);
+	auto check_growth = [](idx_t a, idx_t b, idx_t c, idx_t d) {
+		CAPTURE(a, b, c, d);
+		REQUIRE(b > a);
+		REQUIRE(c > b);
+		REQUIRE(d > c);
+		CHECK(c - b <= 2 * (b - a));
+		CHECK(d - c <= 2 * (c - b));
+	};
+	check_growth(shallow.first, middle.first, deep.first, deepest.first);
+	check_growth(shallow.second, middle.second, deep.second, deepest.second);
+}
+
+TEST_CASE("CBO nested CTE seeds preserve the materialization fallback until adaptive admission",
+          "[cbo][cbo_cte_shared_safety]") {
+	const bool constrained = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE seed_input AS SELECT 42 AS k"));
+	con.BeginTransaction();
+	Memo memo;
+	shared_ptr<Binder> binder;
+	auto root = BindSelectedQuery(con, memo,
+	                              "WITH a AS MATERIALIZED (SELECT k FROM seed_input), "
+	                              "b AS MATERIALIZED (SELECT k FROM a) SELECT k FROM b",
+	                              binder);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	if (constrained) {
+		environment.resources.memory_limit_bytes = 1;
+	}
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required, environment);
+	REQUIRE(result.best);
+	CHECK(budget.GetConsumedWork() == 0);
+	auto &nested = *result.best->children.at(1);
+	REQUIRE(nested.input.operation == CostOperation::CTE);
+	CHECK(nested.input.cte_policy == CTEExecutionPolicy::ADAPTIVE);
+	bool attempted = false;
+	for (auto &record : engine.GetOptimizationContext(nested.context).cost_contexts) {
+		if (record->input.operation == CostOperation::CTE &&
+		    record->input.cte_policy == CTEExecutionPolicy::MATERIALIZE) {
+			attempted = true;
+			CHECK(record->cost.rejection == CostRejection::MEMORY);
+		}
+	}
+	CHECK(attempted == constrained);
+	con.Rollback();
+}
+
 TEST_CASE("CBO staged CTE producer requests preserve job counts and selected costs",
           "[cbo][cbo_plan_selection][cbo_a54_cte_reoptimization]") {
 	const auto pruning = GENERATE(false, true);
