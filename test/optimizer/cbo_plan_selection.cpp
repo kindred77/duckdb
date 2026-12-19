@@ -3797,6 +3797,52 @@ TEST_CASE("CBO prices cached tails only on cross product pipelines that drain th
 	}
 }
 
+TEST_CASE("CBO accounts for the packed build tail in a buffered cross product",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
+	const auto full = GENERATE(1, 2);
+	const bool small = GENERATE(false, true);
+	const bool limited = GENERATE(false, true);
+	const idx_t left = full == 1 ? 63 : 31;
+	const idx_t tail = small ? 60 : 512;
+	const idx_t right = full * STANDARD_VECTOR_SIZE + tail;
+	const idx_t full_chunks = full * left;
+	const auto window = 2 * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	const auto width =
+	    small && !limited ? STANDARD_VECTOR_SIZE / MaxValue(left, tail) * MaxValue(left, tail) : MaxValue(left, tail);
+	const auto tail_chunks = (left * tail + width - 1) / width;
+	const auto boundary = full_chunks * STANDARD_VECTOR_SIZE + MinValue(left * tail, (window - full_chunks) * width);
+	CAPTURE(full, small, limited, boundary);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	const string input = limited ? "(SELECT i FROM range(100) t(i) LIMIT " + to_string(left) + ") l"
+	                             : "range(" + to_string(left) + ") l(i)";
+	const auto sql = "WITH q AS MATERIALIZED (SELECT i FROM " + input + ", range(" + to_string(right) +
+	                 ") r(j)) "
+	                 "SELECT i FROM q LIMIT 1 OFFSET ";
+	for (const auto offset : {boundary - 1, boundary}) {
+		if (offset == left * right) {
+			continue;
+		}
+		CAPTURE(offset);
+		auto plan =
+		    PrepareFixedCTEPlan(con, sql + to_string(offset), 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		const auto position = offset - full_chunks * STANDARD_VECTOR_SIZE;
+		const auto expected = left < tail ? position / tail : position % left;
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(expected));
+		REQUIRE(cte.exchange);
+		const auto chunks = MinValue(full_chunks + tail_chunks,
+		                             window + (offset == boundary ? PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS : 0));
+		const auto rows = full_chunks * STANDARD_VECTOR_SIZE + MinValue(left * tail, (chunks - full_chunks) * width);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO keeps the early stop policy local to each streamed UNION ALL branch",
           "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
 	const bool first = GENERATE(false, true);

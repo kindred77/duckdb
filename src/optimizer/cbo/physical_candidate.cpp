@@ -4643,17 +4643,31 @@ struct NativePhysicalCandidateProvider::State {
 		const auto first = offset ? MinValue(rows, double(batch) - offset) : 0;
 		const auto tail = std::fmod(rows - first, double(batch));
 		const auto complete = rows - first - tail;
-		if (right >= double(batch) || std::floor(rows) != rows || std::floor(right) != right) {
-			layout.Append(MinValue(rows * right, limit - layout.Rows()),
-			              CrossProductBatch(rows, batch, offset, right, cache), 0, continuation, may_stop_early);
-			return;
-		}
-		auto append = [&](double count, double width) {
+		auto emit = [&](double count, idx_t width) {
 			if (count > 0 && layout.Rows() < limit) {
-				layout.Append(MinValue(count * right, limit - layout.Rows()),
-				              CrossProductBatch(width, batch, 0, right, cache), 0, continuation, may_stop_early);
+				layout.Append(MinValue(count, limit - layout.Rows()), width, 0, continuation, may_stop_early);
 				continuation = true;
 			}
+		};
+		const bool packed = right > STANDARD_VECTOR_SIZE;
+		if (std::floor(rows) != rows || std::floor(right) != right || (!packed && right >= double(batch))) {
+			emit(rows * right, packed ? STANDARD_VECTOR_SIZE : CrossProductBatch(rows, batch, offset, right, cache));
+			return;
+		}
+		const auto remainder = packed ? std::fmod(right, double(STANDARD_VECTOR_SIZE)) : right;
+		auto append = [&](double count, double width) {
+			if (count <= 0 || layout.Rows() >= limit) {
+				return;
+			}
+			if (packed) {
+				// Repeated short probe chunks alternate full and partial build batches. Keep the layout bounded.
+				if (width == STANDARD_VECTOR_SIZE || count > width || !remainder) {
+					emit(count * right, STANDARD_VECTOR_SIZE);
+					return;
+				}
+				emit(count * (right - remainder), STANDARD_VECTOR_SIZE);
+			}
+			emit(count * remainder, CrossProductBatch(width, batch, 0, remainder, cache));
 		};
 		append(first, first);
 		append(complete, double(batch));
@@ -4757,8 +4771,7 @@ struct NativePhysicalCandidateProvider::State {
 	                         FinalizationProgress &cursor) {
 		const auto &left = cost.inputs[0];
 		const auto &right = cost.inputs[1];
-		if (left.has_unknown_rows || right.has_unknown_rows || left.local_rows <= 0 || right.local_rows <= 0 ||
-		    right.local_rows > STANDARD_VECTOR_SIZE) {
+		if (left.has_unknown_rows || right.has_unknown_rows || left.local_rows <= 0 || right.local_rows <= 0) {
 			return;
 		}
 		if (native_threads != 1) {
@@ -4771,8 +4784,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const bool uneven =
 		    left.local_rows > double(left.batch_rows) && std::fmod(left.local_rows, double(left.batch_rows)) != 0;
+		const auto build_tail = std::fmod(right.local_rows, double(STANDARD_VECTOR_SIZE));
 		const bool small =
-		    right.local_rows <= CachingPhysicalOperator::CACHE_THRESHOLD &&
+		    build_tail > 0 && build_tail <= CachingPhysicalOperator::CACHE_THRESHOLD &&
 		    (left.pipelines || uneven ||
 		     MinValue(left.local_rows, double(left.batch_rows)) <= CachingPhysicalOperator::CACHE_THRESHOLD);
 		if (small && cache_operators && cursor.cache_supported) {
@@ -4787,7 +4801,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		const bool cache = cache_operators && cursor.cache_supported;
-		if (left.pipelines || uneven) {
+		if (left.pipelines || uneven || right.local_rows > STANDARD_VECTOR_SIZE) {
 			PreparePipelines(cost, 0, work, cursor.pipelines, CrossProductInput {right.local_rows, cache});
 		} else {
 			cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows, cache);
