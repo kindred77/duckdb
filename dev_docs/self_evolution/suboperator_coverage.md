@@ -985,3 +985,11 @@ hkfilt、hkright、hkrid、hkrsum、hkrtype、hkrcond、hkrnull、hkemail、hkpa
 [共享账单](benefit_shared.csv)按进程扣一次观测、维护和退役，保留拒绝样本，86 组中 74 组两轮净额均超过对照绝对值。等比例复用回本次数按费用加噪声除以平均毛收益后向下取整加一，毛收益非正留空。运行 python3 test/selfevol/summarize_inventory.py --benefits dev_docs/self_evolution/{benefit_admission,benefit_totals,opportunities,benefit_shared}.csv 可复算。重复记录、缺反序、错误净额、错账、缺命中等六个篡改样本均拒绝。
 
 [逐条独担账单](benefit_totals.csv)按编号取最后通过版本，224 条双轮命中，198 条通过，原生合计 2337.440 秒，净省 843.053 秒（36.0674%，仅通过样本，不能外推全库）。另计早期 Q324、Q554、Q611、Q639，不混进加权时间。累计由 166 增至 202/778。小写合并空白后 Q204 与 Q393 同文，共 201 条不同文本。
+
+## 路径竞争和跨连接退役
+
+复用 SetCostModel、KernelLease 和 AutomaticMaintenance。SMALLINT 集合计数用 64/2048 行、字典 8/128 项、稀疏及稠密样本交错校准原生、通用 C++ 和 LLVM，通用路径按字典项判定后累加，不报 LLVM 命中。Linux Release hltest.unit 六项通过，含 32/33 项插值、越界、重复标定、布局预测、竞争发布、取消、四租约、负收益降级、冷却及重新训练。
+
+原 hlmix 通过，hlrev 的 GROUP_SUM 预测负收益被正确拒绝，测试误要求全部发布。现在该族若收益不抵成本需验证冷却与零占用，照扣准备费用。hl2awin / hl2bwin 冻结，hl2a / hl2b 反转族序和每对执行顺序。两轮实际均七族独立发布、两连接切换，每轮 28 次留出命中，GROUP_SUM 连续负收益退役，六族保留。RANK 在两次空闲窗口由观察转退役，新租约拒绝，旧租约释放前字节仍在账，其余驻留无损。总驻留 199349 字节，关闭后零槽、零字节，峰值 RSS 450816 KiB。
+
+训练总墙钟相对增量 1.157% / 0.829%（逐族正差合计 1.179% / 0.896%），早前低于 1% 的结果不能作上限。扣逐族观测正差、准备、租约释放与会话销毁后留出净省 302.218 / 315.431 ms，无关查询差 −2.394 / −0.108 ms。口径为实验驱动的配对执行窗口，不含比较结果等测试开销，不计入业务准入数。

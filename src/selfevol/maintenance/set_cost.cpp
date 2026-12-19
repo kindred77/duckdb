@@ -58,12 +58,23 @@ double SetCostModel::Estimate(const Profile &p, SetWork flat, SetWork dictionary
 	return ns;
 }
 
-// Only the two calibrated cardinality paths participate. No sorting or allocation per batch.
+void SetCostModel::CalibrateGeneric(Samples sparse, Samples dense) {
+	if (generic) {
+		throw InvalidInputException("Duplicate generic count profile");
+	}
+	SetCostModel checked(graph);
+	checked.Calibrate({}, sparse, dense);
+	generic = checked.profiles.front();
+}
 bool SetCostModel::PreferLinearCount(const FilterBinding &binding, idx_t rows, idx_t entries,
                                      std::optional<idx_t> selected) const {
+	return SelectCount(binding, rows, entries, selected) == Path::LLVM;
+}
+SetCostModel::Path SetCostModel::SelectCount(const FilterBinding &binding, idx_t rows, idx_t entries,
+                                             std::optional<idx_t> selected) const {
 	if (!rows || rows > STANDARD_VECTOR_SIZE || entries > SmallIntSetInput::MAX_ENTRIES ||
 	    (selected && *selected > rows) || !graph.Matches(binding.Graph())) {
-		return false;
+		return Path::NATIVE;
 	}
 	SetWork flat, dict;
 	if (entries) {
@@ -79,7 +90,14 @@ bool SetCostModel::PreferLinearCount(const FilterBinding &binding, idx_t rows, i
 			linear = Estimate(p, flat, dict, selected);
 		}
 	}
-	return linear > 0 && std::isfinite(native) && linear < native;
+	if (!std::isfinite(native) || native <= 0) {
+		return Path::NATIVE;
+	}
+	auto fallback = generic ? Estimate(*generic, flat, dict, selected) : native;
+	if (linear > 0 && linear < std::min(native, fallback)) {
+		return Path::LLVM;
+	}
+	return fallback < native ? Path::GENERIC : Path::NATIVE;
 }
 
 vector<SetCost> SetCostModel::Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary,

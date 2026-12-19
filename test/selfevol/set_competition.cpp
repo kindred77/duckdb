@@ -311,6 +311,16 @@ TEST_CASE("Self evolution set strategy guards", "[.][selfevol]") {
 	REQUIRE(cal.code[0]->TryCount(input, &selectivity, 0) == 2);
 	REQUIRE_FALSE(cal.code[0]->TryCount(input, &selectivity, 6));
 	REQUIRE_FALSE(cal.code[0]->TryCount(input, &selectivity, 7));
+	auto competing = selectivity;
+	competing.CalibrateGeneric({30, 120, 5, 30, 150}, {30, 120, 5, 30, 150});
+	using Path = SetCostModel::Path;
+	REQUIRE(competing.SelectCount(cal.binding, 2048, 0, 0) == Path::LLVM);
+	REQUIRE(competing.SelectCount(cal.binding, 2048, 0, 2048) == Path::NATIVE);
+	REQUIRE(competing.SelectCount(cal.binding, 2048, 32, 0) == Path::GENERIC);
+	REQUIRE(competing.SelectCount(cal.binding, 2048, 8, 0) == Path::GENERIC);
+	REQUIRE(competing.SelectCount(cal.binding, 2048, 128, 0) == Path::LLVM);
+	REQUIRE(competing.SelectCount(cal.binding, 2048, 257, 12) == Path::NATIVE);
+	REQUIRE_THROWS(competing.CalibrateGeneric({30, 120, 5, 30, 150}, {30, 120, 5, 30, 150}));
 	for (idx_t size : {32, 33}) {
 		DataChunk probes;
 		probes.Initialize(*con.context, {LogicalType::SMALLINT});
@@ -332,6 +342,10 @@ TEST_CASE("Self evolution set strategy guards", "[.][selfevol]") {
 		auto expected = cal.code[0]->TrySelect(probes, hits, true);
 		REQUIRE(expected == 2048 / size);
 		REQUIRE(cal.code[0]->TryCount(probes) == expected);
+		REQUIRE(cal.code[0]->GenericCount(probes) == expected);
+		bool used = false;
+		REQUIRE(cal.code[0]->TryCount(probes, &competing, 0, &used) == expected);
+		REQUIRE(used);
 	}
 	for (idx_t n : {1, 64, 747, 2048}) {
 		for (idx_t size : {0, 5, 32, 33, 128, 256}) {

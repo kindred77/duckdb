@@ -201,7 +201,8 @@ public:
 	using Family = MaintenanceFamily;
 	enum class Phase : uint8_t { TRAIN, VERIFY, COOLDOWN, STOPPED };
 	using Replay = std::function<unique_ptr<QueryResult>()>;
-	AutomaticMaintenance(ClientContext &context, Family family, idx_t train_pairs, MaintenanceLimits limits);
+	AutomaticMaintenance(ClientContext &context, Family family, idx_t train_pairs, MaintenanceLimits limits,
+	                     bool reverse = false);
 	~AutomaticMaintenance();
 	AutomaticMaintenance(const AutomaticMaintenance &) = delete;
 	AutomaticMaintenance &operator=(const AutomaticMaintenance &) = delete;
@@ -237,6 +238,7 @@ private:
 	shared_ptr<KernelCatalog> catalog;
 	Family family;
 	idx_t train_pairs;
+	bool reverse;
 	MaintenanceLimits limits;
 	Phase phase = Phase::TRAIN;
 	MaintenanceReport report;

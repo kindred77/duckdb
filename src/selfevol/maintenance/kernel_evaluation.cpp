@@ -398,7 +398,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	auto validate = [&](DataChunk &input) {
 		auto hits = native.SelectExpression(input, reference);
 		if (code->TrySelect(input, result, true) != hits ||
-		    (hot.graph.IsSmallIntSet() && code->TryCount(input) != hits)) {
+		    (hot.graph.IsSmallIntSet() && (code->TryCount(input) != hits || code->GenericCount(input) != hits))) {
 			return false;
 		}
 		for (idx_t i = 0; i < hits; i++) {
@@ -811,7 +811,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	if (small_set) {
 		model = make_uniq<SetCostModel>(hot.graph);
 		using Samples = SetCostModel::Samples;
-		Samples samples[2][2] {};
+		Samples samples[3][2] {};
 		for (bool dense : {false, true}) {
 			auto measure = [&](idx_t n, idx_t entries, double Samples::*field) {
 				DataChunk input;
@@ -838,11 +838,13 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 					return false;
 				}
 				constexpr idx_t repeats = 32;
-				double elapsed[2] {};
-				for (bool fixed : {false, true, true, false}) {
+				double elapsed[3] {};
+				for (auto fixed : {0U, 1U, 2U, 2U, 1U, 0U}) {
 					auto start = std::chrono::steady_clock::now();
 					for (idx_t j = 0; j < repeats; j++) {
-						auto actual = fixed ? code->TryCount(input).value() : native.SelectExpression(input, reference);
+						auto actual = fixed == 2 ? code->GenericCount(input).value()
+						              : fixed    ? code->TryCount(input).value()
+						                         : native.SelectExpression(input, reference);
 						if (actual != hits) {
 							return false;
 						}
@@ -850,7 +852,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 					elapsed[fixed] +=
 					    std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
 				}
-				for (idx_t arm = 0; arm < 2; arm++) {
+				for (idx_t arm = 0; arm < 3; arm++) {
 					samples[arm][dense].*field = elapsed[arm] / (2 * repeats);
 				}
 				report.validation_rows += 2 * repeats * n;
@@ -866,6 +868,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		}
 		model->Calibrate({}, samples[0][0], samples[0][1]);
 		model->Calibrate(SetVariant::LINEAR, samples[1][0], samples[1][1]);
+		model->CalibrateGeneric(samples[2][0], samples[2][1]);
 	}
 	report.savings_ns = report.forecast.Estimate(min_gain);
 	return code;

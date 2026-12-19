@@ -185,8 +185,41 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 	return result;
 }
 
+static idx_t GenericMembership(const FilterBinding &binding, const SmallIntSetInput &small, idx_t n, idx_t entries) {
+	auto &keys = binding.Constants();
+	auto member = [&](int32_t value) {
+		return std::find(keys.begin(), keys.end(), value) != keys.end();
+	};
+	idx_t result = 0;
+	if (!entries) {
+		for (idx_t j = 0; j < n; j++) {
+			result += member(small.flat[j]);
+		}
+	} else {
+		uint8_t present[SmallIntSetInput::MAX_ENTRIES];
+		for (idx_t j = 0; j < entries; j++) {
+			present[j] = member(small.dictionary[j]);
+		}
+		for (idx_t j = 0; j < n; j++) {
+			result += present[small.indices[j]];
+		}
+	}
+	return result;
+}
+std::optional<idx_t> CompiledFilter::GenericCount(const DataChunk &input) const {
+	if (!module->cardinality[0] || !input.size() || input.size() > STANDARD_VECTOR_SIZE ||
+	    binding.Columns().size() != 1 || binding.Columns()[0] >= input.ColumnCount()) {
+		return std::nullopt;
+	}
+	SmallIntSetInput small;
+	auto &v = input.data[binding.Columns()[0]];
+	if (!small.Bind(v, input.size())) {
+		return std::nullopt;
+	}
+	return GenericMembership(binding, small, input.size(), small.indices ? DictionaryVector::Child(v).size() : 0);
+}
 std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_ptr<const SetCostModel> model,
-                                              std::optional<idx_t> selected) const {
+                                              std::optional<idx_t> selected, optional_ptr<bool> generic) const {
 	const auto n = input.size();
 	if (!module->cardinality[0] || !n || n > STANDARD_VECTOR_SIZE || binding.Columns().size() != 1 ||
 	    binding.Columns()[0] >= input.ColumnCount()) {
@@ -197,8 +230,17 @@ std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_p
 		return std::nullopt;
 	}
 	auto size = small.indices ? DictionaryVector::Child(input.data[binding.Columns()[0]]).size() : 0;
-	if (model && !model->PreferLinearCount(binding, n, size, selected)) {
-		return std::nullopt;
+	if (model) {
+		auto path = model->SelectCount(binding, n, size, selected);
+		if (path == SetCostModel::Path::NATIVE) {
+			return std::nullopt;
+		}
+		if (path == SetCostModel::Path::GENERIC) {
+			if (generic) {
+				*generic = true;
+			}
+			return GenericMembership(binding, small, n, size);
+		}
 	}
 	const void *columns[] = {small.indices ? static_cast<const void *>(small.dictionary.data()) : small.flat,
 	                         small.indices};

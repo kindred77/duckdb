@@ -411,7 +411,12 @@ std::optional<idx_t> KernelLease::TryCount(const DataChunk &input, std::optional
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
-	return owner->Record(bound->TryCount(input, owner->cardinality_cost.get(), selected), input.size());
+	bool generic = false;
+	auto result = bound->TryCount(input, owner->cardinality_cost.get(), selected, &generic);
+	if (generic) {
+		return result;
+	}
+	return owner->Record(result, input.size());
 }
 
 shared_ptr<KernelVersion> KernelCatalog::RetireLocked(bool unsafe) {
@@ -765,8 +770,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	return report;
 }
-AutomaticMaintenance::AutomaticMaintenance(ClientContext &ctx, Family kind, idx_t count, MaintenanceLimits budget)
-    : origin(ctx), catalog(KernelCatalog::Get(ctx, kind)), family(kind), train_pairs(count), limits(budget) {
+AutomaticMaintenance::AutomaticMaintenance(ClientContext &ctx, Family kind, idx_t count, MaintenanceLimits budget,
+                                           bool reverse_p)
+    : origin(ctx), catalog(KernelCatalog::Get(ctx, kind)), family(kind), train_pairs(count), reverse(reverse_p),
+      limits(budget) {
 	if (count < 2 || count > 64 || catalog->LiveSlots()) {
 		throw InvalidInputException("Automatic maintenance needs a fresh catalog and 2 to 64 training pairs");
 	}
@@ -902,7 +909,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 	uint64_t elapsed[2];
 	auto before = catalog->ExecutedRows(report);
 	for (idx_t j = 0; j < 2; j++) {
-		auto arm = j ^ (window.pairs % 2);
+		auto arm = j ^ (window.pairs % 2) ^ reverse;
 		auto begin = Clock::now();
 		if (arm) {
 			Install(context);
