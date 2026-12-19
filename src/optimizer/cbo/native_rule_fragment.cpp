@@ -534,33 +534,27 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
 		}
 		// Native passes may inspect the layout, but must not infer an empty relation.
-		const auto canonical = memo.ResolveGroup(binding.group);
-		optional<MemoSlotMapping> local_mapping;
-		auto &mapping = progress ? progress->opaque_mapping : local_mapping;
-		if (!mapping) {
-			mapping = memo.GetSlotMapping(
-			    binding.group, canonical, [&]() { ConsumeWork(); }, progress ? &progress->mapping : nullptr);
-		}
-		auto layout = memo.GetOutputLayout(canonical);
-		const auto &original = memo.GetOriginalOutputBindings(binding.group);
-		if (mapping->GetColumnCount() != original.size() || layout.GetColumnCount() != original.size()) {
-			throw InternalException("Native opaque input layout arity changed");
+		optional<MemoOutputLayout> local_layout;
+		auto &layout = progress ? progress->opaque_layout : local_layout;
+		if (!layout) {
+			layout = memo.GetOutputLayout(
+			    binding.group, [&]() { ConsumeWork(); }, progress ? &progress->mapping : nullptr);
 		}
 		vector<LogicalType> local_types;
 		auto &types = progress ? progress->opaque_types : local_types;
-		types.reserve(layout.GetColumnCount());
-		for (idx_t i = types.size(); i < layout.GetColumnCount(); i++) {
+		types.reserve(layout->GetColumnCount());
+		for (idx_t i = types.size(); i < layout->GetColumnCount(); i++) {
 			ConsumeWork();
-			types.push_back(layout.GetType(mapping->GetTarget(i)));
+			types.push_back(layout->GetType(i));
 		}
-		auto bindings = original;
+		auto bindings = memo.GetOriginalOutputBindings(binding.group);
 		auto carrier = make_uniq<NativeFragmentInput>(types, bindings);
 		carrier->ResolveOperatorTypesFromChildren();
 		boundaries.emplace(reinterpret_cast<uintptr_t>(carrier.get()),
 		                   Boundary {binding.group, carrier->type, bindings, std::move(types)});
 		if (progress) {
 			progress->frames.pop_back();
-			progress->opaque_mapping = nullopt;
+			progress->opaque_layout = nullopt;
 			progress->opaque_types.clear();
 			progress->mapping = Memo::SlotMappingProgress();
 		}

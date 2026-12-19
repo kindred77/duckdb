@@ -167,6 +167,63 @@ TEST_CASE("Memo output layouts retain alias positions and current representative
 	CHECK_THROWS_WITH(memo.GetOutputLayout(GroupId()), Catch::Contains("Group ID"));
 }
 
+TEST_CASE("Memo output layout resumes alias composition without revisiting paid slots",
+          "[cbo][cbo_output_layout][cbo_layout_resume]") {
+	const idx_t width = GENERATE(2, 65);
+	const bool compose = GENERATE(false, true);
+	CAPTURE(width, compose);
+	Memo memo;
+	const auto text = LogicalType::VARCHAR_COLLATION("nocase");
+	auto input = [&](idx_t table, bool reversed) {
+		vector<LogicalType> types(width, LogicalType::INTEGER);
+		types[reversed ? width - 1 : 0] = text;
+		return memo.InsertLogicalPlan(make_uniq<LogicalEmptyResult>(
+		    std::move(types), LogicalOperator::GenerateColumnBindings(TableIndex(table), width)));
+	};
+	auto root = input(1, false);
+	auto middle = input(2, true);
+	auto alias = input(3, !compose);
+	vector<idx_t> reverse;
+	for (idx_t i = 0; i < width; i++) {
+		reverse.push_back(width - 1 - i);
+	}
+	if (compose) {
+		memo.MergeGroups(middle, alias, reverse);
+	}
+	memo.MergeGroups(root, compose ? middle : alias, reverse);
+	idx_t work = 0;
+	auto serial = memo.GetOutputLayout(alias, [&]() { work++; });
+	REQUIRE(work >= width);
+	Memo::SlotMappingProgress progress;
+	struct Stop {};
+	idx_t paid = 0;
+	optional<MemoOutputLayout> resumed;
+	for (idx_t i = 0; i < work && !resumed; i++) {
+		try {
+			resumed = memo.GetOutputLayout(
+			    alias,
+			    [&]() {
+				    if (paid != i) {
+					    throw Stop();
+				    }
+				    paid++;
+			    },
+			    progress);
+		} catch (const Stop &) {
+			REQUIRE(paid == i + 1);
+		}
+	}
+	REQUIRE(resumed);
+	CHECK(paid == work);
+	REQUIRE(resumed->GetColumnCount() == width);
+	for (idx_t i = 0; i < width; i++) {
+		auto &type = resumed->GetType(i);
+		CHECK(type.EqualsIncludingCollation(serial.GetType(i)));
+		CHECK(type.EqualsIncludingCollation(i == (compose ? 0 : width - 1) ? text : LogicalType::INTEGER));
+		CHECK(resumed->GetBinding(i) == ColumnBinding(TableIndex(3), ProjectionIndex(i)));
+	}
+}
+
 TEST_CASE("CBO self slot mappings avoid traversing the same alias coordinates twice",
           "[cbo][cbo_memo_alias_cycle][cbo_identity_mapping]") {
 	Memo memo;

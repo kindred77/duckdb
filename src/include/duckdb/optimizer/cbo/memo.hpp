@@ -115,8 +115,8 @@ private:
 	MemoOutputLayout(const vector<LogicalType> &types, const vector<ColumnBinding> &bindings, vector<idx_t> slots);
 
 private:
-	const vector<LogicalType> &types;
-	const vector<ColumnBinding> &bindings;
+	reference<const vector<LogicalType>> types;
+	reference<const vector<ColumnBinding>> bindings;
 	vector<idx_t> slots;
 };
 
@@ -196,7 +196,8 @@ public:
 	vector<ColumnBinding> GetOutputBindings(GroupId group) const;
 	//! Stable coordinates at group creation; does not materialize any logical plan.
 	const vector<ColumnBinding> &GetOriginalOutputBindings(GroupId group) const;
-	MemoOutputLayout GetOutputLayout(GroupId group, const std::function<void()> &checkpoint = {}) const;
+	MemoOutputLayout GetOutputLayout(GroupId group, const std::function<void()> &checkpoint = {},
+	                                 optional_ptr<SlotMappingProgress> progress = nullptr) const;
 	//! Copy canonical coordinates for inspection; repeated instances can share bindings.
 	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupId group) const;
 	unique_ptr<LogicalOperator> CopyRepresentativePlan(GroupExpressionId expression) const;
@@ -351,7 +352,6 @@ private:
 	void MergeGroupRepresentatives(GroupId left, GroupId right, const vector<idx_t> &mapping, MergeState &merge);
 	void MergeGroupsWithOutputMapping(GroupId left, GroupId right, vector<idx_t> mapping, MergeState &merge);
 	void ComposeSlots(SlotMappingProgress &state, const std::function<void()> &checkpoint) const;
-	bool HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const;
 	void ReindexParents(MergeState &merge);
 	void PublishExpressionBuckets(unordered_map<hash_t, vector<GroupExpressionId>> &buckets, MergeState &merge);
 	idx_t AdvanceLogicalRevision();

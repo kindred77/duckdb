@@ -44,14 +44,9 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 		} else {
 			budget.CheckInterrupt();
 		}
-		optional<MemoSlotMapping> local;
-		auto &mapping = progress ? progress->mapping : local;
-		auto get_mapping = [&](GroupId from, GroupId to) -> const MemoSlotMapping & {
-			if (!mapping) {
-				mapping = memo.GetSlotMapping(from, to, work, progress ? &progress->walk : nullptr);
-			}
-			return *mapping;
-		};
+		optional<MemoOutputLayout> local_layout;
+		auto &layout = progress ? progress->child_layout : local_layout;
+		optional_ptr<Memo::SlotMappingProgress> walk = progress ? &progress->walk : nullptr;
 		idx_t first_child = 0, first_column = 0;
 		auto &child = progress ? progress->child : first_child;
 		auto &column = progress ? progress->column : first_column;
@@ -62,30 +57,36 @@ optional<MemoExpressionHandle> MemoExpressionHandle::Attach(const Memo &memo, Gr
 					progress->child_started = true;
 				}
 			}
-			const auto canonical = memo.ResolveGroup(children[child]);
-			const auto &slots = get_mapping(children[child], canonical);
-			auto layout = memo.GetOutputLayout(canonical, work);
-			if (layout.GetColumnCount() != expected[child].size()) {
+			if (!layout) {
+				layout = memo.GetOutputLayout(children[child], work, walk);
+			}
+			if (layout->GetColumnCount() != expected[child].size()) {
 				throw InternalException("Memo property child output type or position changed");
 			}
-			for (; column < layout.GetColumnCount(); column++) {
+			for (; column < layout->GetColumnCount(); column++) {
 				work();
-				const auto &actual = layout.GetType(slots.GetTarget(column));
+				const auto &actual = layout->GetType(column);
 				const auto &declared = expected[child][column];
 				if (!actual.EqualsIncludingCollation(declared)) {
-					if (mismatch == CollationMismatch::REJECT && canonical != children[child] && actual == declared) {
+					if (mismatch == CollationMismatch::REJECT &&
+					    memo.ResolveGroup(children[child]) != children[child] && actual == declared) {
 						return nullopt;
 					}
 					throw InternalException("Memo property child output type or position changed");
 				}
 			}
-			mapping = nullopt;
+			layout = nullopt;
 			column = 0;
 			if (progress) {
 				progress->child_started = false;
 			}
 		}
-		const auto &output_mapping = get_mapping(group, memo.GetExpressionGroup(expression));
+		optional<MemoSlotMapping> local_mapping;
+		auto &mapping = progress ? progress->output_mapping : local_mapping;
+		if (!mapping) {
+			mapping = memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), work, walk);
+		}
+		const auto &output_mapping = *mapping;
 		if (!output_mapping.IsIdentity()) {
 			auto &bindings = snapshot.GetOutputBindings();
 			shared_ptr<vector<ColumnBinding>> temporary;

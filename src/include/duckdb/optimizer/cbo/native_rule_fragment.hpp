@@ -170,7 +170,7 @@ class NativeRuleFragment::CopyProgress {
 	idx_t nodes = 0;
 	unique_ptr<NativeRuleFragment> fragment;
 	deque<Frame> frames;
-	optional<MemoSlotMapping> opaque_mapping;
+	optional<MemoOutputLayout> opaque_layout;
 	vector<LogicalType> opaque_types;
 	// Only the innermost active frame is rebinding an input or resolving its output.
 	idx_t replaced = 0;

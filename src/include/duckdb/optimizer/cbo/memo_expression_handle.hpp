@@ -33,7 +33,8 @@ public:
 		idx_t column = 0;
 		CommonSubExpressionOptimizer::InputProgress index;
 		Memo::SlotMappingProgress walk;
-		optional<MemoSlotMapping> mapping;
+		optional<MemoOutputLayout> child_layout;
+		optional<MemoSlotMapping> output_mapping;
 		shared_ptr<vector<ColumnBinding>> reordered;
 	};
 

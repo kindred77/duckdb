@@ -150,7 +150,7 @@ struct ColumnLifetimeBuild {
 	idx_t verified = 0;
 	idx_t remaps = 0;
 	Memo::SlotMappingProgress walk;
-	optional<MemoSlotMapping> opaque_slots;
+	optional<MemoOutputLayout> opaque_layout;
 };
 
 struct ColumnLifetimeLayout {
@@ -307,35 +307,32 @@ private:
 			auto &bindings = state.bindings[i];
 			auto &types = state.types[i];
 			const bool reuse = child.children.empty() || child.matches_group_layout;
-			auto owner =
-			    child.op ? memo.GetExpressionGroup(child.binding.expression) : memo.ResolveGroup(child.binding.group);
-			if (!child.op && !state.opaque_slots) {
-				state.opaque_slots = memo.GetSlotMapping(
-				    child.binding.group, owner, [&]() { Step(); }, state.walk);
+			if (!child.op && !state.opaque_layout) {
+				state.opaque_layout = memo.GetOutputLayout(
+				    child.binding.group, [&]() { Step(); }, state.walk);
 			}
-			const auto &owner_types =
-			    child.op ? child.op->types
-			             : memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(owner)).GetOperator().types;
+			const auto count = child.op ? child.op->types.size() : state.opaque_layout->GetColumnCount();
 			const auto &outputs = child.Outputs();
-			if (owner_types.size() != expected.size() || (reuse && outputs.size() != owner_types.size())) {
+			if (count != expected.size() || (reuse && outputs.size() != count)) {
 				throw InternalException("Native column lifetime input layout arity changed");
 			}
+			auto type_at = [&](idx_t slot) -> const LogicalType & {
+				return child.op ? child.op->types.at(slot) : state.opaque_layout->GetType(slot);
+			};
 			for (auto &slot = state.verified; slot < expected.size(); slot++) {
 				Step();
 				auto owner_slot = child.owner_slots ? child.owner_slots->GetTarget(slot) : slot;
-				if (!child.op) {
-					owner_slot = state.opaque_slots->GetTarget(slot);
-				}
-				if (!expected[slot].EqualsIncludingCollation(owner_types.at(owner_slot))) {
+				if (!expected[slot].EqualsIncludingCollation(type_at(owner_slot))) {
 					throw InternalException("Native column lifetime child output type changed");
 				}
 				if (reuse) {
 					bindings.push_back(outputs[slot]);
-					types.push_back(owner_types[child.op ? slot : owner_slot]);
+					types.push_back(type_at(slot));
 				}
 			}
 			if (reuse) {
-				state.inputs.push_back(NativeCandidateInput::ExistingGroup(child.op ? owner : child.binding.group));
+				auto group = child.op ? memo.GetExpressionGroup(child.binding.expression) : child.binding.group;
+				state.inputs.push_back(NativeCandidateInput::ExistingGroup(group));
 			} else {
 				if (!child.built.IsValid()) {
 					Build(child);
@@ -351,7 +348,7 @@ private:
 				state.inputs.push_back(NativeCandidateInput::NewExpression(child.built));
 			}
 			state.verified = 0;
-			state.opaque_slots = nullopt;
+			state.opaque_layout = nullopt;
 		}
 		// Charge the references counted during analysis before mutating the private copy.
 		while (!layout.replacements.empty() && state.remaps < layout.references) {

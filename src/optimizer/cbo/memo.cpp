@@ -102,20 +102,6 @@ idx_t Memo::GetNormalizationVersion() const {
 	return normalization_version;
 }
 
-bool Memo::HasIdentityOutputPath(GroupId group, const std::function<void()> &checkpoint) const {
-	while (groups[group.index]->parent != group) {
-		if (checkpoint) {
-			checkpoint();
-		}
-		auto &entry = *groups[group.index];
-		if (!entry.parent_slots_identity) {
-			return false;
-		}
-		group = entry.parent;
-	}
-	return true;
-}
-
 bool Memo::HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint) const {
 	if (ResolveGroup(left) != ResolveGroup(right)) {
 		return false;
@@ -166,25 +152,19 @@ void Memo::ComposeSlots(SlotMappingProgress &state, const std::function<void()> 
 }
 
 vector<idx_t> Memo::GetGroupSlotMapping(GroupId from, GroupId to, const std::function<void()> &checkpoint) const {
-	auto root = ResolveGroup(from);
-	if (from == to) {
-		vector<idx_t> slots;
-		for (idx_t i = 0; i < groups[from.index]->types.size(); i++) {
-			if (checkpoint) {
-				checkpoint();
-			}
-			slots.push_back(i);
+	auto mapping = GetSlotMapping(from, to, checkpoint);
+	if (!mapping.IsIdentity()) {
+		return std::move(mapping.slots);
+	}
+	vector<idx_t> slots;
+	slots.reserve(mapping.GetColumnCount());
+	for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
+		if (checkpoint) {
+			checkpoint();
 		}
-		return slots;
+		slots.push_back(i);
 	}
-	if (root != ResolveGroup(to)) {
-		throw InternalException("Cannot map outputs between unrelated Memo groups");
-	}
-	SlotMappingProgress state;
-	state.from = from;
-	state.to = to;
-	ComposeSlots(state, checkpoint);
-	return std::move(state.source);
+	return slots;
 }
 
 MemoSlotMapping::MemoSlotMapping(idx_t column_count_p) : column_count(column_count_p) {
@@ -301,32 +281,30 @@ const vector<ColumnBinding> &Memo::GetOriginalOutputBindings(GroupId group) cons
 MemoOutputLayout::MemoOutputLayout(const vector<LogicalType> &types_p, const vector<ColumnBinding> &bindings_p,
                                    vector<idx_t> slots_p)
     : types(types_p), bindings(bindings_p), slots(std::move(slots_p)) {
-	if (types.size() != bindings.size() || (!slots.empty() && slots.size() != types.size())) {
+	if (types_p.size() != bindings_p.size() || (!slots.empty() && slots.size() != types_p.size())) {
 		throw InternalException("Memo output layout arity changed");
 	}
 }
 
 idx_t MemoOutputLayout::GetColumnCount() const {
-	return bindings.size();
+	return bindings.get().size();
 }
 
 const LogicalType &MemoOutputLayout::GetType(idx_t slot) const {
-	return types.at(slots.empty() ? slot : slots.at(slot));
+	return types.get().at(slots.empty() ? slot : slots.at(slot));
 }
 
 const ColumnBinding &MemoOutputLayout::GetBinding(idx_t slot) const {
-	return bindings.at(slot);
+	return bindings.get().at(slot);
 }
 
-MemoOutputLayout Memo::GetOutputLayout(GroupId group, const std::function<void()> &checkpoint) const {
-	auto expression = GetRepresentativeExpressionId(group);
-	auto owner = GetExpressionGroup(expression);
-	vector<idx_t> slots;
-	if (group != owner && !HasIdentityOutputPath(group, checkpoint)) {
-		slots = GetGroupSlotMapping(group, owner, checkpoint);
-	}
+MemoOutputLayout Memo::GetOutputLayout(GroupId group, const std::function<void()> &checkpoint,
+                                       optional_ptr<SlotMappingProgress> progress) const {
+	auto owner = ResolveGroup(group);
+	auto expression = GetOriginalRepresentativeExpressionId(owner);
+	auto mapping = GetSlotMapping(group, owner, checkpoint, progress);
 	return MemoOutputLayout(GetOperatorSnapshot(expression).GetOperator().types, GetOriginalOutputBindings(group),
-	                        std::move(slots));
+	                        std::move(mapping.slots));
 }
 
 const Memo::GroupExpression &Memo::GetRepresentativeExpression(GroupId group) const {
