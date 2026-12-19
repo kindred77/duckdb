@@ -177,6 +177,14 @@ struct RegionKernel {
 		return true;
 	}
 	struct Batch {
+		static constexpr auto identity = [] {
+			std::array<sel_t, STANDARD_VECTOR_SIZE> result {};
+			for (sel_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				result[i] = i;
+			}
+			return result;
+		}();
+
 		const void *inputs[3 * Program::MAX_INPUTS];
 		int32_t narrow_keys[Program::MAX_INPUTS];
 		double double_keys[Program::MAX_INPUTS];
@@ -188,13 +196,6 @@ struct RegionKernel {
 			if (!column.GetBufferRef() || column.GetType() != type || column.size() != n) {
 				return false;
 			}
-			static constexpr auto identity = [] {
-				std::array<sel_t, STANDARD_VECTOR_SIZE> result {};
-				for (sel_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-					result[i] = i;
-				}
-				return result;
-			}();
 			if (column.GetVectorType() == VectorType::SEQUENCE_VECTOR && type == LogicalType::BIGINT) {
 				auto &sequence = column.Buffer().Cast<SequenceBuffer>();
 				scratch.emplace_back(n);
@@ -355,7 +356,8 @@ struct RegionKernel {
 		if (!kernel) {
 			return std::nullopt;
 		}
-		auto result = kernel(batch.inputs, hits.data(), NumericCast<uint32_t>(n), nullptr, nullptr, &valid);
+		auto result = kernel(batch.inputs, hits.data(), NumericCast<uint32_t>(n),
+		                     reinterpret_cast<const uint8_t *>(Batch::identity.data()), nullptr, &valid);
 		if (!result || result - 1 > n) {
 			return std::nullopt;
 		}

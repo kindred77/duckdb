@@ -2,6 +2,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include <chrono>
 
 namespace duckdb {
 
@@ -77,12 +78,15 @@ idx_t TopNBoundarySelector::Select(DataChunk &keys, DataChunk &bound, optional_p
                                    SelectionVector &result) {
 	const auto key_count = orders.size();
 	const auto row_count = keys.size();
+	using Clock = std::chrono::steady_clock;
+	std::optional<Clock::time_point> native_start;
 	if (boundary_kernel && &bound == &boundary_values && !sel && count == row_count &&
 	    ties == TopNBoundaryTies::EXCLUDE && row_order == TopNBoundaryRowOrder::ANY) {
 		auto selected = boundary_kernel->TrySelect(keys, result);
 		if (selected) {
 			return *selected;
 		}
+		native_start = Clock::now();
 	}
 	bound.SetChildCardinality(row_count);
 	for (idx_t i = 0; i < key_count; i++) {
@@ -150,6 +154,10 @@ idx_t TopNBoundarySelector::Select(DataChunk &keys, DataChunk &bound, optional_p
 			result_idx += selected_rows[row_idx];
 		}
 		D_ASSERT(result_idx == final_count);
+	}
+	if (native_start) {
+		auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - *native_start).count();
+		boundary_kernel->RecordBoundary(count, final_count, NumericCast<uint64_t>(elapsed));
 	}
 	return final_count;
 }

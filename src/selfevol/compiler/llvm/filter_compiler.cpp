@@ -70,12 +70,13 @@ FilterRequest DescribeFilter(const Program &program, bool eager_only, SetVariant
 struct CompiledFilter::Module : llvm_backend::JitOwner {
 	explicit Module(const Program &graph, shared_ptr<JitPageBudget> pages)
 	    : JitOwner(std::move(pages)), contract(graph), checked_cast(graph.IsCheckedCastComparison()),
-	      indexed_bigint(graph.IsBigIntSet() || graph.IsBigIntPredicate()) {
+	      indexed_bigint(graph.IsBigIntSet() || graph.IsBigIntPredicate()), ordered_pair(graph.IsOrderedPair()) {
 	}
 	KernelContract contract;
 	unique_ptr<RegionKernel> region;
 	bool checked_cast;
 	bool indexed_bigint;
+	bool ordered_pair;
 
 	SetVariant variant = SetVariant::LINEAR;
 	Kernel kernels[2] = {};
@@ -217,12 +218,35 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		if (trial) {
 			return std::nullopt;
 		}
-		vector<Value> constants;
-
-		for (auto key : binding.BigIntKeys()) {
-			constants.push_back(Value::BIGINT(key));
-		}
 		llvm_backend::RegionKernel::Batch batch;
+		if (!binding.BigIntKeys().empty()) {
+			auto &contract = module->contract;
+			if (binding.Columns().size() != contract.columns.size() ||
+			    binding.BigIntKeys().size() != contract.constants.size()) {
+				return std::nullopt;
+			}
+			for (idx_t i = 0; i < contract.columns.size(); i++) {
+				auto slot = binding.Columns()[i];
+				if (slot >= input.ColumnCount()) {
+					return std::nullopt;
+				}
+				auto &column = input.data[slot];
+				if (module->ordered_pair && column.GetVectorType() != VectorType::FLAT_VECTOR &&
+				    column.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
+					return std::nullopt;
+				}
+				if (!batch.Borrow(column, contract.columns[i], n, i, false)) {
+					return std::nullopt;
+				}
+			}
+			for (idx_t i = 0; i < contract.constants.size(); i++) {
+				auto slot = 3 * (contract.columns.size() + i);
+				batch.inputs[slot] = &binding.BigIntKeys()[i];
+				batch.inputs[slot + 1] = ConstantVector::ZeroSelectionVector()->data();
+				batch.inputs[slot + 2] = nullptr;
+			}
+			return module->region->Select(batch, n, output);
+		}
 		auto &keys = binding.ScanKeys();
 		if (module->contract.columns.size() == 1 && module->contract.columns.front() == LogicalType::VARCHAR) {
 			if (binding.Columns().size() != 1 || binding.Columns().front() >= input.ColumnCount() ||
@@ -246,7 +270,7 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			// Every comparison of the same column has the same NULL positions.
 			batch.inputs[0] = masks[0].data();
 			return module->region->Select(batch, n, output);
-		} else if (!batch.Prepare(module->contract, input, binding.Columns(), keys.empty() ? constants : keys)) {
+		} else if (!batch.Prepare(module->contract, input, binding.Columns(), keys)) {
 			return std::nullopt;
 		}
 		return module->region->Select(batch, n, output);

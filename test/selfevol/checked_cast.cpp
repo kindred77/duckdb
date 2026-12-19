@@ -679,6 +679,191 @@ TEST_CASE("Self evolution YihuDB boundary reuse", "[.][selfevol]") {
 	CheckCompiledPredicate(con, YihuDBQuery(root, "Q184"), true, "Q184", "Q417");
 }
 
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	using Clock = std::chrono::steady_clock;
+	auto micros = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE training AS SELECT (i*7879)%5-2 a,(i*97)%127-63 b FROM range(32000000) t(i)"));
+	const string train = "SELECT a,b FROM training ORDER BY a,b LIMIT 256";
+	class ObserveBoundary final : public FilterKernel {
+	public:
+		explicit ObserveBoundary(FilterWork &work_p) : work(work_p) {
+		}
+		idx_t Id() const override {
+			return 0;
+		}
+		const char *Implementation() const override {
+			return "observe_boundary";
+		}
+		std::optional<idx_t> TrySelect(const DataChunk &, SelectionVector &) const override {
+			return std::nullopt;
+		}
+		void RecordBoundary(idx_t rows, idx_t hits, uint64_t ns) const override {
+			work.Add(rows, hits, true, ns);
+		}
+
+	private:
+		FilterWork &work;
+	};
+	REQUIRE_NO_FAIL(con.Query(train));
+	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto enable = [&] {
+		KernelCatalog::EnableExperiment(ctx, true);
+	};
+	auto pair = [&](const string &key, const string &sql, bool observe, bool swap) {
+		unique_ptr<QueryResult> results[2];
+		int64_t us[2];
+		for (idx_t pos = 0; pos < 2; pos++) {
+			auto arm = pos ^ reverse ^ swap;
+			FilterWork work;
+			std::optional<FilterBinding> observed;
+			auto start = Clock::now();
+			if (arm) {
+				if (observe) {
+					FilterExperiment::EnableBoundary(ctx, [&] {
+						return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+							auto binding = FilterBinding::Lower(expr);
+							if (!binding || (observed && !binding->Graph().Matches(observed->Graph()))) {
+								return nullptr;
+							}
+							if (!observed) {
+								observed = std::move(binding);
+							}
+							return make_uniq<ObserveBoundary>(work);
+						};
+					});
+				} else {
+					enable();
+				}
+			}
+			results[arm] = con.Query(sql);
+			if (arm) {
+				if (observe) {
+					FilterExperiment::Disable(ctx);
+					REQUIRE(observed);
+					REQUIRE(work.eligible_ns > 0);
+					catalog->Commit(observed->Graph(), 0, work);
+				} else {
+					FilterExperiment::Disable(ctx);
+				}
+			}
+			us[arm] = micros(start);
+			REQUIRE_FALSE(results[arm]->HasError());
+		}
+		REQUIRE(results[0]->Equals(*results[1]));
+		std::printf("BOUNDARY_PAIR,%s,%d,%lld,%lld\n", key.c_str(), swap != reverse, (long long)us[0],
+		            (long long)us[1]);
+		std::fflush(stdout);
+		return us[0] - us[1];
+	};
+	int64_t delta = 0;
+	for (bool swap : {false, true, true, false}) {
+		delta += pair("training", train, true, swap);
+	}
+	MaintenanceLimits limits;
+	limits.observation_ns = MaxValue<int64_t>(0, -delta) * 1000;
+	limits.lifetime_ns = 120000000000ULL;
+	limits.max_byte_seconds = 120ULL << 20;
+	auto start = Clock::now();
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, 4, limits);
+	auto preparation = micros(start);
+	std::printf("BOUNDARY_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
+	            (unsigned long long)report.version, (long long)delta, (long long)preparation, report.native_ns,
+	            report.fixed_ns, report.savings_ns, (unsigned long long)report.reserved_jit_bytes,
+	            (unsigned long long)report.worker_peak_rss);
+	std::fflush(stdout);
+	REQUIRE(report.selected);
+	REQUIRE(report.selected->graph.IsOrderedPair());
+	REQUIRE(report.validation_rows > 0);
+	if (report.status == MaintenanceStatus::UNPROFITABLE) {
+		REQUIRE(catalog->LiveSlots() == 0);
+		return;
+	}
+	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	class LeaseProbe final : public FilterKernel {
+	public:
+		LeaseProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p)
+		    : lease(std::move(lease_p)), rows(rows_p) {
+		}
+		idx_t Id() const override {
+			return lease->Id();
+		}
+		const char *Implementation() const override {
+			return lease->Implementation();
+		}
+		std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
+			auto result = lease->TrySelect(input, output);
+			if (result) {
+				rows += input.size();
+			}
+			return result;
+		}
+
+	private:
+		unique_ptr<KernelLease> lease;
+		std::atomic<idx_t> &rows;
+	};
+	int64_t savings = 0;
+	for (string id : {"Q184", "Q417"}) {
+		auto sql = YihuDBQuery(root, id);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		std::atomic<idx_t> binds {0}, rows {0};
+		FilterExperiment::EnableBoundary(ctx, [&] {
+			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+				auto binding = FilterBinding::Lower(expr);
+				if (!binding) {
+					return nullptr;
+				}
+				auto lease = catalog->Acquire(std::move(*binding));
+				if (lease && lease->Id() == report.version) {
+					++binds;
+					return make_uniq<LeaseProbe>(std::move(lease), rows);
+				}
+				return nullptr;
+			};
+		});
+		auto actual = con.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(binds > 0);
+		REQUIRE(rows.load() == 99997952);
+		std::printf("BOUNDARY_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)binds.load(),
+		            (unsigned long long)rows.load());
+		savings += pair(id, sql, false, false);
+		savings += pair(id, sql, false, true);
+	}
+	const string control_sql = "SELECT sum(a) FROM training";
+	REQUIRE_NO_FAIL(con.Query(control_sql));
+	auto control = pair("control", control_sql, false, false);
+	control += pair("control", control_sql, false, true);
+	REQUIRE(catalog->LiveSlots() == 1);
+	start = Clock::now();
+	catalog->Retire(false);
+	auto retire = micros(start);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE(report.retention->Released());
+	std::printf("BOUNDARY_NET,%lld,%lld,%lld,%.3f\n",
+	            (long long)(savings + MinValue<int64_t>(0, delta) - preparation - retire), (long long)control,
+	            (long long)retire, report.retention->ByteSeconds().value());
+}
+#endif
+
 TEST_CASE("Self evolution ranked predicates", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

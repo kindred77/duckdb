@@ -132,7 +132,7 @@ public:
 class KernelCatalog final {
 public:
 	static shared_ptr<KernelCatalog> Get(ClientContext &context);
-	static void EnableExperiment(ClientContext &context);
+	static void EnableExperiment(ClientContext &context, bool boundary = false);
 	void Commit(const Program &graph, idx_t version, const FilterWork &work);
 	KernelSnapshot Capture();
 	//! Accept only the descriptor returned by this snapshot, never a numeric ID

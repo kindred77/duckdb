@@ -124,6 +124,7 @@ public:
 	}
 	DUCKDB_API bool IsBigIntPredicate() const;
 	DUCKDB_API bool IsMultiBigIntPredicate() const;
+	DUCKDB_API bool IsOrderedPair() const;
 	DUCKDB_API bool IsCheckedCastComparison() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
 	DUCKDB_API bool Matches(const Program &other) const;

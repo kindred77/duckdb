@@ -449,6 +449,33 @@ bool Program::IsMultiBigIntPredicate() const {
 	}
 	return true;
 }
+// a < x OR (a = y AND b < z), with either strict comparison reversible.
+bool Program::IsOrderedPair() const {
+	if (!IsMultiBigIntPredicate() || region.column_count != 2 || region.constant_count != 3 || values.size() != 10) {
+		return false;
+	}
+	auto &nodes = region.nodes;
+	auto &root = nodes[nodes.back().inputs[0].index];
+	if (root.kind != SuboperatorType::CONJUNCTION || root.operation != ExpressionType::CONJUNCTION_OR) {
+		return false;
+	}
+	auto &tail = nodes[root.inputs[1].index];
+	if (tail.kind != SuboperatorType::CONJUNCTION || tail.operation != ExpressionType::CONJUNCTION_AND) {
+		return false;
+	}
+	auto matches = [&](IUId id, idx_t slot, bool strict) {
+		auto &node = nodes[id.index];
+		if (node.kind != SuboperatorType::COMPARE || nodes[node.inputs[0].index].slot != slot ||
+		    nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
+			return false;
+		}
+		return strict ? (node.operation == ExpressionType::COMPARE_LESSTHAN ||
+		                 node.operation == ExpressionType::COMPARE_GREATERTHAN)
+		              : node.operation == ExpressionType::COMPARE_EQUAL;
+	};
+	return matches(root.inputs[0], 0, true) && matches(tail.inputs[0], 0, false) && matches(tail.inputs[1], 1, true);
+}
+
 bool Program::IsBigIntPredicate() const {
 	auto &nodes = region.nodes;
 	if (!EmitsSelection() || region.column_count != 1 || nodes[0].kind != SuboperatorType::LOAD_COLUMN ||

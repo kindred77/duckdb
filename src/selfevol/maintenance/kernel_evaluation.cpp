@@ -19,7 +19,8 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
-	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() || graph.IsCheckedCastComparison()) {
+	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() || graph.IsOrderedPair() ||
+	    graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -56,8 +57,11 @@ unique_ptr<Expression> BigIntPredicate(const Program &graph) {
 	for (idx_t i = 1; i + 1 < nodes.size(); i++) {
 		auto &node = nodes[i];
 		switch (node.kind) {
+		case SuboperatorType::LOAD_COLUMN:
+			break;
 		case SuboperatorType::LOAD_CONSTANT:
-			expressions[i] = make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(node.slot) - 1));
+			expressions[i] =
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(graph.IsOrderedPair() ? 0 : int64_t(node.slot) - 1));
 			break;
 		case SuboperatorType::COMPARE: {
 			auto &key = expressions[node.inputs[1].index];
@@ -65,7 +69,9 @@ unique_ptr<Expression> BigIntPredicate(const Program &graph) {
 				return nullptr;
 			}
 			expressions[i] = BoundComparisonExpression::Create(
-			    node.operation, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0), std::move(key));
+			    node.operation,
+			    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, nodes[node.inputs[0].index].slot),
+			    std::move(key));
 			break;
 		}
 		case SuboperatorType::IS_NULL:
@@ -97,7 +103,7 @@ unique_ptr<Expression> BigIntPredicate(const Program &graph) {
 unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
 	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
-	if (graph.IsBigIntPredicate()) {
+	if (graph.IsBigIntPredicate() || graph.IsOrderedPair()) {
 		return BigIntPredicate(graph);
 	}
 	if (graph.IsCheckedCastComparison()) {
@@ -208,6 +214,46 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (hot.graph.IsOrderedPair()) {
+				DataChunk input;
+				input.Initialize(context, {LogicalType::BIGINT, LogicalType::BIGINT});
+				constexpr idx_t n = STANDARD_VECTOR_SIZE;
+				for (idx_t col = 0; col < 2; col++) {
+					vector<int64_t> values(n);
+					for (auto &v : values) {
+						v = int64_t(rng() % (col ? 127 : 5)) - (col ? 63 : 2);
+					}
+					values.front() = INT64_MIN;
+					values.back() = INT64_MAX;
+					if (grouped && !col) {
+						std::sort(values.begin(), values.end());
+					}
+					auto writer = FlatVector::Writer<int64_t>(input.data[col], n);
+					for (auto v : values) {
+						writer.WriteValue(v);
+					}
+				}
+				input.CheckCardinality(n);
+				if (!validate(input)) {
+					return nullptr;
+				}
+				SelectionVector ids(n);
+				for (idx_t j = 0; j < n; j++) {
+					ids.set_index(j, (j * 31) % (n / 2));
+				}
+				input.data[0].Slice(ids, n);
+				if (!validate(input)) {
+					return nullptr;
+				}
+				auto &validity = FlatVector::ValidityMutable(input.data[1]);
+				for (idx_t j = 0; j < n; j += 13) {
+					validity.SetInvalid(j);
+				}
+				if (!validate(input)) {
+					return nullptr;
+				}
+				continue;
+			}
 			if (hot.graph.IsBigIntPredicate()) {
 				vector<int64_t> values(STANDARD_VECTOR_SIZE);
 				const auto width = hot.graph.GetRegion().constant_count + 3;
