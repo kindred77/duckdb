@@ -411,7 +411,7 @@ public:
 		return "fixed_filter_probe";
 	}
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
-		auto selected = code->TrySelect(input, output, true);
+		auto selected = code ? code->TrySelect(input, output, true) : std::nullopt;
 		if (!selected) {
 			++fallbacks;
 		} else if (scanned) {
@@ -1152,4 +1152,118 @@ TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {
 	REQUIRE(pages->reserved.load() == 0);
 }
 #endif
+#endif
+
+#ifdef SELFEVOL_TEST_LLVM
+static void CheckBoundScan(Connection &con, const string &sql, bool expect_key = true, bool refuse = false) {
+	INFO(sql);
+	auto &ctx = *con.context;
+	std::optional<FilterBinding> shape;
+	FilterExperiment::Enable(
+	    ctx,
+	    [&] {
+		    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+			    auto binding = FilterBinding::LowerScan(expr);
+			    if (binding && (!expect_key || !binding->ScanKeys().empty())) {
+				    shape = std::move(binding);
+			    }
+			    return nullptr;
+		    };
+	    },
+	    true);
+	auto expected = con.Query(sql);
+	FilterExperiment::Disable(ctx);
+	REQUIRE_FALSE(expected->HasError());
+	REQUIRE(shape);
+	CompiledFilter code(*shape, true);
+	std::atomic<idx_t> rows {0}, fallback {0};
+	FilterExperiment::Enable(
+	    ctx,
+	    [&] {
+		    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+			    auto next = FilterBinding::LowerScan(expr);
+			    if (!next) {
+				    return nullptr;
+			    }
+			    auto bound = code.Rebind(std::move(*next));
+			    if (!bound) {
+				    return nullptr;
+			    }
+			    if (refuse) {
+				    bound.reset();
+			    }
+			    return make_uniq<FixedFilterProbe>(std::move(bound), fallback, &rows);
+		    };
+	    },
+	    true);
+	auto actual = con.Query(sql);
+	FilterExperiment::Disable(ctx);
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(expected->Equals(*actual));
+	std::printf("BOUND_SCAN,%llu,%llu\n", (unsigned long long)rows.load(), (unsigned long long)fallback.load());
+	if (refuse) {
+		REQUIRE(fallback > 0);
+		REQUIRE(rows == 0);
+	} else {
+		REQUIRE(rows > 0);
+		REQUIRE(fallback == 0);
+	}
+}
+TEST_CASE("Self evolution compound scans", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE search AS SELECT i,NULLIF(i%7,0) a,CASE WHEN i%7=0 THEN NULL WHEN i%3=0 THEN '中文' || "
+	    "repeat('a',40) || 'urgent' ELSE 'pre' || i::VARCHAR END s, NULLIF(i%97,0)::DOUBLE d FROM range(8195) t(i)"));
+	CheckBoundScan(con, "SELECT i FROM search WHERE contains(s,'urgent') ORDER BY i");
+	CheckBoundScan(con, "SELECT i FROM search WHERE contains(s,'urgent') ORDER BY i", true, true);
+	auto cross = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                               make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
+	                                               make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 1));
+	REQUIRE_FALSE(FilterBinding::LowerScan(*cross));
+	CheckBoundScan(con, "SELECT i FROM search WHERE contains(s,'中文') AND contains(s,'gent') ORDER BY i");
+	CheckBoundScan(con, "SELECT i FROM search WHERE d>5 AND d<=53 ORDER BY i");
+	// The optimizer only pushes an optional hint for this OR. Exercise the row predicate directly.
+	vector<unique_ptr<Expression>> terms;
+	for (auto op : {ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_GREATERTHAN}) {
+		terms.push_back(BoundComparisonExpression::Create(
+		    op, make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
+		    make_uniq<BoundConstantExpression>(Value::DOUBLE(op == ExpressionType::COMPARE_LESSTHAN ? 8 : 77))));
+	}
+	auto either = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+	auto binding = FilterBinding::LowerScan(*either);
+	REQUIRE(binding);
+	CompiledFilter filter(*binding, true);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::DOUBLE});
+	for (double d : {7., 8., 77., 78.}) {
+		input.data[0].Append(Value::DOUBLE(d));
+	}
+	input.data[0].Append(Value(LogicalType::DOUBLE));
+	input.CheckCardinality(5);
+	SelectionVector hits(STANDARD_VECTOR_SIZE);
+	REQUIRE(filter.TrySelect(input, hits, true).value() == 2);
+	REQUIRE(hits.get_index(0) == 0);
+	REQUIRE(hits.get_index(1) == 3);
+	CheckBoundScan(con, "SELECT i FROM search WHERE i IS NOT NULL AND a IS NULL ORDER BY i", false);
+}
+TEST_CASE("Self evolution YihuDB contains scan", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (auto id : {"Q212", "Q31"}) {
+		std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buf;
+		buf << file.rdbuf();
+		CheckBoundScan(con, buf.str());
+	}
+}
 #endif

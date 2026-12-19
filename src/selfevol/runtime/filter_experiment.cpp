@@ -62,13 +62,17 @@ unique_ptr<FilterKernel> FilterExperiment::Bind(ClientContext &context, const Ex
 namespace {
 class ScanSelection final : public ExpressionFilterExecutor {
 public:
-	ScanSelection(unique_ptr<FilterKernel> kernel_p, unique_ptr<ExpressionFilterExecutor> native_p)
-	    : kernel(std::move(kernel_p)), native(std::move(native_p)) {
+	ScanSelection(unique_ptr<FilterKernel> kernel_p, ExpressionFilterState &state_p)
+	    : kernel(std::move(kernel_p)), state(state_p), native(std::move(state_p.fast_executor)) {
 	}
 	idx_t FilterSelection(SelectionVector &sel, Vector &column, idx_t scanned, idx_t &approved) override {
+		auto fallback = [&]() {
+			return native ? native->FilterSelection(sel, column, scanned, approved)
+			              : state.ExecuteGeneric(sel, column, scanned, approved);
+		};
 		if (!approved || approved > STANDARD_VECTOR_SIZE || approved > scanned || scanned > column.size() ||
 		    (sel.IsSet() && sel.Capacity() < approved)) {
-			return native->FilterSelection(sel, column, scanned, approved);
+			return fallback();
 		}
 		DataChunk input;
 		input.InitializeEmpty({column.GetType()});
@@ -77,7 +81,7 @@ public:
 			for (idx_t i = 0; i < approved; i++) {
 				identity = identity && sel.get_index(i) == i;
 				if (sel.get_index(i) >= scanned) {
-					return native->FilterSelection(sel, column, scanned, approved);
+					return fallback();
 				}
 			}
 		}
@@ -85,15 +89,14 @@ public:
 			input.data[0].Reference(column);
 		} else if (sel.IsSet()) {
 			input.data[0].Slice(column, sel, approved);
-
 		} else {
-			return native->FilterSelection(sel, column, scanned, approved);
+			return fallback();
 		}
 		input.CheckCardinality(approved);
 		SelectionVector hits(STANDARD_VECTOR_SIZE);
 		auto count = kernel->TrySelect(input, hits);
 		if (!count) {
-			return native->FilterSelection(sel, column, scanned, approved);
+			return fallback();
 		}
 		if (*count > approved) {
 			throw InternalException("Invalid scan selection size");
@@ -116,16 +119,14 @@ public:
 
 private:
 	unique_ptr<FilterKernel> kernel;
+	ExpressionFilterState &state;
 	unique_ptr<ExpressionFilterExecutor> native;
 };
 } // namespace
 void FilterExperiment::BindScan(ClientContext &context, const Expression &expression, ExpressionFilterState &state) {
-	if (!state.fast_executor) {
-		return;
-	}
 	auto code = BindKernel(context, expression, true);
 	if (code) {
-		state.fast_executor = make_uniq<ScanSelection>(std::move(code), std::move(state.fast_executor));
+		state.fast_executor = make_uniq<ScanSelection>(std::move(code), state);
 		state.can_cache = false;
 	}
 }

@@ -63,18 +63,22 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 	if (codes.size() != aggregates.size()) {
 		return nullptr;
 	}
+	auto operations = DescribeMany(context, aggregates);
+	if (operations.size() != codes.size()) {
+		return nullptr;
+	}
 	auto result = make_uniq<AggregateExperiment>();
 	for (idx_t j = 0; j < codes.size(); j++) {
-		auto op = DescribeOne(context, *aggregates[j]);
-		if (!op || *op != codes[j]->operation) {
+		auto op = operations[j];
+		if (op != codes[j]->operation) {
 			return nullptr;
 		}
 		auto &args = aggregates[j]->Cast<BoundAggregateExpression>().GetChildren();
 		auto part = make_uniq<AggregatePartial>();
 		part->code = std::move(codes[j]);
-		part->column = args.front()->Cast<BoundReferenceExpression>().Index();
+		part->column = args.empty() ? 0 : args.front()->Cast<BoundReferenceExpression>().Index();
 		part->partial.Initialize(context, {LogicalType::BIGINT});
-		if (*op == BigIntReduction::COUNT) {
+		if (op == BigIntReduction::COUNT || op == BigIntReduction::HOST_COUNT_STAR) {
 			ConstantVector::Reference(part->partial.data[0], Value::BIGINT(1), count_t(1));
 		}
 		result->parts.push_back(std::move(part));
@@ -96,15 +100,51 @@ std::optional<BigIntReduction> AggregateExperiment::Describe(ClientContext &cont
 	if (aggregates.size() != 1) {
 		return std::nullopt;
 	}
-	return DescribeOne(context, *aggregates.front());
+	auto result = DescribeMany(context, aggregates);
+	return result.empty() ? std::nullopt : std::optional<BigIntReduction>(result.front());
+}
+vector<BigIntReduction> AggregateExperiment::DescribeMany(ClientContext &context,
+                                                          const vector<unique_ptr<Expression>> &aggregates) {
+	if (aggregates.size() > 8) {
+		return {};
+	}
+	vector<BigIntReduction> result;
+	bool compiled = false;
+	for (auto &expr : aggregates) {
+		auto op = DescribeOne(context, *expr);
+		if (!op) {
+			return {};
+		}
+		result.push_back(*op);
+		compiled |= *op != BigIntReduction::HOST_COUNT_STAR;
+	}
+	return compiled ? result : vector<BigIntReduction> {};
 }
 static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const Expression &expr) {
 	auto &agg = expr.Cast<BoundAggregateExpression>();
 	auto &args = agg.GetChildren();
 	auto &fn = agg.Function();
 	auto &name = fn.GetName();
+	if (agg.IsDistinct() || agg.GetFilter() || agg.GetOrderBys() || agg.BindInfo()) {
+		return std::nullopt;
+	}
+	auto matches = [&](const BaseAggregateFunction &expected) {
+		return fn.GetStateUpdateCallback() == expected.GetStateUpdateCallback() &&
+		       fn.GetStateClusterUpdateCallback() == expected.GetStateClusterUpdateCallback() &&
+		       fn.GetStateCombineCallback() == expected.GetStateCombineCallback() &&
+		       fn.GetStateFinalizeCallback() == expected.GetStateFinalizeCallback() &&
+		       fn.GetStateInitCallback() == expected.GetStateInitCallback() &&
+		       fn.GetStateSizeCallback() == expected.GetStateSizeCallback();
+	};
+	if (args.empty() && name == "count_star" && agg.GetReturnType() == LogicalType::BIGINT) {
+		auto builtin = GetBuiltinAggregateFunction(context, "count_star", {});
+		if (matches(*builtin)) {
+			return BigIntReduction::HOST_COUNT_STAR;
+		}
+		return std::nullopt;
+	}
 	BigIntReduction op;
-	if (name == "sum") {
+	if (name == "sum" || name == "sum_no_overflow") {
 		op = BigIntReduction::SUM;
 	} else if (name == "min") {
 		op = BigIntReduction::MIN;
@@ -116,12 +156,19 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 		return std::nullopt;
 	}
 	auto result_type = op == BigIntReduction::SUM ? LogicalType::HUGEINT : LogicalType::BIGINT;
-	if (agg.IsDistinct() || agg.GetFilter() || agg.GetOrderBys() || agg.BindInfo() || args.size() != 1 ||
-	    args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
 	    args.front()->GetReturnType() != LogicalType::BIGINT || agg.GetReturnType() != result_type) {
 		return std::nullopt;
 	}
 	auto builtin = GetBuiltinAggregateFunction(context, name, {LogicalType::BIGINT});
+	if (name == "sum_no_overflow") {
+		// Statistics replace the callbacks while retaining the original SUM definition.
+		if (fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {LogicalType::BIGINT}) ||
+		    !matches(*builtin)) {
+			return std::nullopt;
+		}
+		return op;
+	}
 	if (fn.GetDefinition() != builtin) {
 		return std::nullopt;
 	}
@@ -130,15 +177,15 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	children.push_back(args.front()->Copy());
 	auto bound = FunctionBinder(context).BindAggregateFunction(builtin, std::move(children));
 	auto &expected = bound->Function();
-	if (fn.GetStateUpdateCallback() != expected.GetStateUpdateCallback() ||
-	    fn.GetStateClusterUpdateCallback() != expected.GetStateClusterUpdateCallback() ||
-	    fn.GetStateCombineCallback() != expected.GetStateCombineCallback() ||
-	    fn.GetStateFinalizeCallback() != expected.GetStateFinalizeCallback()) {
+	if (!matches(expected)) {
 		return std::nullopt;
 	}
 	return op;
 }
 std::optional<idx_t> AggregatePartial::PreparePartial(const DataChunk &chunk) {
+	if (code->operation == BigIntReduction::HOST_COUNT_STAR) {
+		return chunk.size();
+	}
 	auto value = code->Partial(chunk.data[column]);
 	if (!value) {
 		return std::nullopt;

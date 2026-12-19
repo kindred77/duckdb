@@ -127,7 +127,7 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
-	if (binding.ScanKey() || binding.Graph().IsMultiBigIntPredicate()) {
+	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate()) {
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}
@@ -182,14 +182,25 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			return std::nullopt;
 		}
 		vector<Value> constants;
-		if (binding.ScanKey()) {
-			constants.push_back(*binding.ScanKey());
-		}
+
 		for (auto key : binding.BigIntKeys()) {
 			constants.push_back(Value::BIGINT(key));
 		}
 		llvm_backend::RegionKernel::Batch batch;
-		if (!batch.Prepare(module->contract, input, binding.Columns(), constants)) {
+		auto &keys = binding.ScanKeys();
+		if (!keys.empty() && keys.front().type() == LogicalType::VARCHAR) {
+			if (!input.ColumnCount() || input.data[0].size() != n ||
+			    !batch.Borrow(input.data[0], LogicalType::VARCHAR, n, 0, false, true)) {
+				return std::nullopt;
+			}
+			for (idx_t i = 0; i < keys.size(); i++) {
+				batch.scratch.emplace_back();
+				if (!binding.SearchText(input.data[0], i, batch.scratch.back())) {
+					return std::nullopt;
+				}
+				batch.inputs[3 * (1 + i)] = batch.scratch.back().data();
+			}
+		} else if (!batch.Prepare(module->contract, input, binding.Columns(), keys.empty() ? constants : keys)) {
 			return std::nullopt;
 		}
 		return module->region->Select(batch, n, output);

@@ -152,6 +152,7 @@ struct ProjectionLowering {
 		case LogicalTypeId::BOOLEAN:
 		case LogicalTypeId::TINYINT:
 		case LogicalTypeId::SMALLINT:
+		case LogicalTypeId::HUGEINT:
 		case LogicalTypeId::FLOAT:
 		case LogicalTypeId::VARCHAR:
 		case LogicalTypeId::INTEGER:
@@ -294,7 +295,11 @@ struct ProjectionLowering {
 			auto &child = *args[0];
 			auto &source = child.GetReturnType();
 			SuboperatorType kind;
-			if (source == LogicalType::BIGINT && type == LogicalType::INTEGER) {
+			if (source == LogicalType::BIGINT && type == LogicalType::HUGEINT) {
+				kind = SuboperatorType::BIGINT_TO_HUGEINT;
+			} else if (source == LogicalType::HUGEINT && type == LogicalType::BIGINT) {
+				kind = SuboperatorType::HUGEINT_TO_BIGINT;
+			} else if (source == LogicalType::BIGINT && type == LogicalType::INTEGER) {
 				kind = SuboperatorType::CHECKED_INT32_CAST;
 			} else if (source == LogicalType::INTEGER && type == LogicalType::BIGINT) {
 				kind = SuboperatorType::INTEGER_TO_BIGINT;

@@ -115,6 +115,7 @@ public:
 	}
 
 	bool TryFilterDictionary(SelectionVector &sel, Vector &vector, idx_t &approved_tuple_count);
+	idx_t ExecuteGeneric(SelectionVector &sel, Vector &vector, idx_t scan_count, idx_t &approved_tuple_count);
 
 	unique_ptr<ExpressionExecutor> executor;
 	unique_ptr<ExpressionFilterExecutor> fast_executor;

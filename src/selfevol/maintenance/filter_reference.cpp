@@ -49,6 +49,11 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		return columns[node.slot];
 	case SuboperatorType::LOAD_CONSTANT:
 		return constants[node.slot];
+	case SuboperatorType::TEXT_CONTAINS:
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(LogicalType::BOOLEAN);
+		}
+		return Value::BOOLEAN(StringValue::Get(arg(0)).find(StringValue::Get(arg(1))) != string::npos);
 	case SuboperatorType::TEXT_EQUAL:
 	case SuboperatorType::TEXT_PREFIX:
 		if (arg(0).IsNull() || arg(1).IsNull()) {
@@ -63,6 +68,10 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		return arg(0).DefaultCastAs(LogicalType::DOUBLE);
 	case SuboperatorType::TIMESTAMP_TO_DATE:
 		return arg(0).DefaultCastAs(LogicalType::DATE);
+	case SuboperatorType::BIGINT_TO_HUGEINT:
+		return arg(0).DefaultCastAs(LogicalType::HUGEINT);
+	case SuboperatorType::HUGEINT_TO_BIGINT:
+		return arg(0).DefaultCastAs(LogicalType::BIGINT);
 	case SuboperatorType::SIGNED_CAST:
 		return arg(0).DefaultCastAs(LogicalType(node.source_type));
 	case SuboperatorType::ADD_SIGNED:

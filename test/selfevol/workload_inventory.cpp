@@ -77,7 +77,7 @@ string Shape(const Expression &expr) {
 // Plan-only audit. Never install a version or execute the business query.
 void Coverage(ClientContext &context, const PhysicalOperator &op, const string &prefix) {
 	using namespace selfevol;
-	std::optional<BigIntReduction> reduction;
+	vector<BigIntReduction> reductions;
 	std::optional<FilterBinding> filter;
 	unique_ptr<ProjectionBinding> projection;
 	vector<FilterBinding> scan;
@@ -90,7 +90,11 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 					complete = false;
 					return;
 				}
-				auto binding = FilterBinding::LowerScan(*f.Cast<ExpressionFilter>().expr);
+				auto &expr = *f.Cast<ExpressionFilter>().expr;
+				if (FilterBinding::PruningOnly(expr)) {
+					return;
+				}
+				auto binding = FilterBinding::LowerScan(expr);
 				if (!binding) {
 					complete = false;
 					return;
@@ -106,11 +110,11 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
 	} else if (op.type == PhysicalOperatorType::UNGROUPED_AGGREGATE) {
-		reduction = AggregateExperiment::Describe(context, op.Cast<PhysicalUngroupedAggregate>().aggregates);
+		reductions = AggregateExperiment::DescribeMany(context, op.Cast<PhysicalUngroupedAggregate>().aggregates);
 	} else {
 		return;
 	}
-	if (!filter && !projection && !reduction && scan.empty()) {
+	if (!filter && !projection && reductions.empty() && scan.empty()) {
 		std::printf("COVER|%srejected\n", prefix.c_str());
 		return;
 	}
@@ -126,9 +130,14 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	} else if (filter) {
 		CompiledFilter code(*filter, false, SetVariant::LINEAR, pages);
 		REQUIRE(code.Graph().Matches(filter->Graph()));
-	} else if (reduction) {
-		auto code = CompileBigIntAggregate(*reduction, pages);
-		REQUIRE(code->operation == *reduction);
+	} else if (!reductions.empty()) {
+		vector<shared_ptr<BigIntAggregateKernel>> codes;
+		for (auto op : reductions) {
+			auto code = CompileBigIntAggregate(op, pages);
+			REQUIRE(code->operation == op);
+			codes.push_back(std::move(code));
+		}
+		REQUIRE(pages->reserved.load() > 0);
 	} else {
 		auto graph = projection->Graph();
 		auto code = CompileProjection(graph, pages);

@@ -135,6 +135,9 @@ struct RegionKernel {
 		case PhysicalType::INT32:
 			function(int32_t(0));
 			break;
+		case PhysicalType::INT128:
+			function(hugeint_t(0));
+			break;
 		case PhysicalType::INT64:
 			function(int64_t(0));
 			break;
@@ -151,7 +154,8 @@ struct RegionKernel {
 		vector<Vector> literals;
 		vector<vector<int64_t>> scratch;
 		bool flat = true;
-		bool Borrow(const Vector &column, const LogicalType &type, idx_t n, idx_t slot, bool literal) {
+		bool Borrow(const Vector &column, const LogicalType &type, idx_t n, idx_t slot, bool literal,
+		            bool validate_only = false) {
 			if (!column.GetBufferRef() || column.GetType() != type || column.size() != n) {
 				return false;
 			}
@@ -178,7 +182,7 @@ struct RegionKernel {
 				inputs[3 * slot + 2] = nullptr;
 				return true;
 			}
-			if (column.GetVectorType() == VectorType::FSST_VECTOR && type == LogicalType::VARCHAR) {
+			if (!validate_only && column.GetVectorType() == VectorType::FSST_VECTOR && type == LogicalType::VARCHAR) {
 				// Packing copies every byte needed by the region before this reference expires.
 				Vector decoded(type, 0);
 				decoded.Reference(column);
@@ -198,8 +202,10 @@ struct RegionKernel {
 			auto &mask = constant ? ConstantVector::Validity(source) : FlatVector::Validity(source);
 			auto bits = mask.GetData();
 			if (!data ||
-			    reinterpret_cast<uintptr_t>(data) %
-			        (type == LogicalType::VARCHAR ? alignof(string_t) : GetTypeIdSize(type.InternalType())) ||
+			    reinterpret_cast<uintptr_t>(data) % (type == LogicalType::VARCHAR ? alignof(string_t)
+			                                         : type == LogicalType::HUGEINT
+			                                             ? alignof(hugeint_t)
+			                                             : GetTypeIdSize(type.InternalType())) ||
 			    (bits && (mask.Capacity() < (constant ? 1 : source.size()) ||
 			              reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
 				return false;
@@ -224,6 +230,9 @@ struct RegionKernel {
 			}
 			if (type == LogicalType::VARCHAR) {
 				flat = false;
+				if (validate_only) {
+					return true;
+				}
 				auto count = literal ? 1 : n;
 				scratch.emplace_back(count);
 				auto &encoded = scratch.back();

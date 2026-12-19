@@ -431,12 +431,12 @@ static idx_t TemplatedNullSelection(UnifiedVectorFormat &vdata, SelectionVector 
 	}
 }
 
-static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vector, ExpressionFilterState &state,
-                                              idx_t scan_count, idx_t &approved_tuple_count) {
+idx_t ExpressionFilterState::ExecuteGeneric(SelectionVector &sel, Vector &vector, idx_t scan_count,
+                                            idx_t &approved_tuple_count) {
 	if (approved_tuple_count == 0) {
 		return 0;
 	}
-	D_ASSERT(state.executor);
+	D_ASSERT(executor);
 	SelectionVector result_sel(approved_tuple_count);
 	if (scan_count > STANDARD_VECTOR_SIZE) {
 		// scan count is > vector size - split up the vector into multiple chunks
@@ -470,7 +470,7 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 			}
 			auto current_result_data = result_sel.data() + result_offset;
 			SelectionVector current_result_sel(current_result_data, result_sel.Capacity() - result_offset);
-			idx_t new_matches = state.executor->SelectExpression(chunk, current_result_sel, current_sel, current_count);
+			idx_t new_matches = executor->SelectExpression(chunk, current_result_sel, current_sel, current_count);
 			// increment all matches by the offset
 			for (idx_t i = 0; i < new_matches; i++) {
 				current_result_data[i] += offset;
@@ -490,7 +490,7 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 			identity_sel = SelectionVector::Incremental(approved_tuple_count);
 			current_sel = &identity_sel;
 		}
-		approved_tuple_count = state.executor->SelectExpression(chunk, result_sel, current_sel, approved_tuple_count);
+		approved_tuple_count = executor->SelectExpression(chunk, result_sel, current_sel, approved_tuple_count);
 	}
 	sel.Initialize(result_sel);
 	return approved_tuple_count;
@@ -514,7 +514,7 @@ idx_t ColumnSegment::FilterSelection(SelectionVector &sel, Vector &vector, Table
 	                                            !vector.GetType().IsNested() && scan_count <= vector.size()))) {
 		return state.fast_executor->FilterSelection(sel, vector, scan_count, approved_tuple_count);
 	}
-	return ExecuteExpressionFilterSelection(sel, vector, state, scan_count, approved_tuple_count);
+	return state.ExecuteGeneric(sel,vector,scan_count,approved_tuple_count);
 }
 
 const CompressionFunction &ColumnSegment::GetCompressionFunction() {

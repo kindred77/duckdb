@@ -31,7 +31,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v5";
+	static constexpr const char *FORMAT = "scalar-region-v6";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -50,7 +50,12 @@ struct RegionEmitter : IRModule {
 			if (!node.bytes && node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
 				return false;
 			}
-			if (node.bytes && node.bytes != 1 && node.bytes != 2 && node.bytes != 4 && node.bytes != 8) {
+			if (node.bytes && node.bytes != 1 && node.bytes != 2 && node.bytes != 4 && node.bytes != 8 &&
+			    node.bytes != 16) {
+				return false;
+			}
+			if (node.bytes == 16 && node.kind != Kind::BIGINT_TO_HUGEINT && node.kind != Kind::LOAD_COLUMN &&
+			    node.kind != Kind::LOAD_CONSTANT) {
 				return false;
 			}
 			cost[i] = 1;
@@ -70,6 +75,8 @@ struct RegionEmitter : IRModule {
 				break;
 			case Kind::BOOLEAN_NOT:
 			case Kind::FLOAT_TO_DOUBLE:
+			case Kind::BIGINT_TO_HUGEINT:
+			case Kind::HUGEINT_TO_BIGINT:
 			case Kind::SIGNED_CAST:
 			case Kind::TIMESTAMP_TO_DATE:
 			case Kind::CHECKED_INT32_CAST:
@@ -106,6 +113,7 @@ struct RegionEmitter : IRModule {
 				}
 				arity = 2;
 				break;
+			case Kind::TEXT_CONTAINS:
 			case Kind::TEXT_EQUAL:
 			case Kind::TEXT_PREFIX:
 			case Kind::ADD_SIGNED:
@@ -126,6 +134,10 @@ struct RegionEmitter : IRModule {
 					return false;
 				}
 				cost[i] += cost[node.args[j]];
+			}
+			if (node.kind == Kind::TEXT_CONTAINS && (!r.selection || r.nodes[node.args[0]].kind != Kind::LOAD_COLUMN ||
+			                                         r.nodes[node.args[1]].kind != Kind::LOAD_CONSTANT)) {
+				return false;
 			}
 			if (cost[i] > 256) {
 				return false;
@@ -149,13 +161,19 @@ struct RegionEmitter : IRModule {
 	LLVMValueRef fn, row, n;
 	static bool Direct(const Request &r) {
 		for (idx_t i = 0; i < r.count; i++) {
+			if (r.nodes[i].bytes == 16) {
+				return false;
+			}
 			switch (r.nodes[i].kind) {
+			case Kind::TEXT_CONTAINS:
 			case Kind::TEXT_EQUAL:
 			case Kind::TEXT_PREFIX:
 			case Kind::ADD_SIGNED:
 			case Kind::SUBTRACT_SIGNED:
 			case Kind::MULTIPLY_SIGNED:
 			case Kind::SCALE_DECIMAL:
+			case Kind::BIGINT_TO_HUGEINT:
+			case Kind::HUGEINT_TO_BIGINT:
 			case Kind::SIGNED_CAST:
 			case Kind::CHECKED_INT32_CAST:
 			case Kind::DIVIDE_DOUBLE:
@@ -217,9 +235,12 @@ struct RegionEmitter : IRModule {
 				auto packed = LLVMBuildLoad2(b, wide, Index(wide, data, id), "");
 				return {packed, LLVMBuildICmp(b, LLVMIntNE, packed, Number(-1), "")};
 			}
-			auto type = LLVMIntTypeInContext(context, node.bytes * 8);
-			auto raw = LLVMBuildLoad2(b, type, Index(type, data, id), "");
-			auto value = node.bytes == 8 ? raw : LLVMBuildSExt(b, raw, wide, "");
+			// HUGEINT stores the low word first. Check sign extension before publishing any output.
+			static_assert(sizeof(hugeint_t) == 16 && offsetof(hugeint_t, upper) == 8, "Invalid HUGEINT layout");
+			auto type = LLVMIntTypeInContext(context, node.bytes == 16 ? 64 : node.bytes * 8);
+			auto offset = node.bytes == 16 ? LLVMBuildShl(b, LLVMBuildZExt(b, id, wide, ""), Number(1), "") : id;
+			auto raw = LLVMBuildLoad2(b, type, Index(type, data, offset), "");
+			auto value = node.bytes >= 8 ? raw : LLVMBuildSExt(b, raw, wide, "");
 			if (direct) {
 				return {value, yes};
 			}
@@ -230,7 +251,18 @@ struct RegionEmitter : IRModule {
 			auto bits = LLVMBuildLoad2(b, wide, Index(wide, safe, LLVMBuildLShr(b, index, Word(6), "")), "");
 			auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, index, Word(63), ""), wide, "");
 			auto valid = LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), bit, "");
+			if (node.bytes == 16) {
+				auto upper = LLVMBuildLoad2(b, wide, Index(wide, data, LLVMBuildAdd(b, offset, Number(1), "")), "");
+				Guard(valid, LLVMBuildICmp(b, LLVMIntNE, upper, LLVMBuildAShr(b, raw, Number(63), ""), ""));
+			}
 			return {LLVMBuildSelect(b, valid, value, Number(0), ""), valid};
+		}
+		if (kind == Kind::TEXT_CONTAINS) {
+			auto slot = r.nodes[node.args[1]].args[0];
+			auto positions = Pointer(LLVMGetParam(fn, 0), 3 * slot);
+			auto position = LLVMBuildLoad2(b, wide, Index(wide, positions, row), "");
+			auto match = LLVMBuildICmp(b, LLVMIntSGE, position, Number(0), "");
+			return {LLVMBuildZExt(b, match, wide, ""), LLVMBuildICmp(b, LLVMIntNE, position, Number(-2), "")};
 		}
 		auto a = Emit(r, node.args[0]);
 		if (kind == Kind::CASE_WHEN) {
@@ -261,6 +293,9 @@ struct RegionEmitter : IRModule {
 		}
 		if (kind == Kind::BOOLEAN_NOT) {
 			return {LLVMBuildZExt(b, LLVMBuildNot(b, Truth(a), ""), wide, ""), a.valid};
+		}
+		if (kind == Kind::BIGINT_TO_HUGEINT || kind == Kind::HUGEINT_TO_BIGINT) {
+			return a;
 		}
 		if (kind == Kind::SIGNED_CAST) {
 			if (node.bytes < 8) {

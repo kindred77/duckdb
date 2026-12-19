@@ -1571,3 +1571,85 @@ TEST_CASE("Self evolution weekday fusion", "[.][selfevol]") {
 		REQUIRE(trace.entries.front().specialized_rows == 97400);
 	}
 }
+
+TEST_CASE("Self evolution hugeint boundaries", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE amounts AS SELECT i, CASE WHEN i=0 THEN NULL WHEN i=1 THEN 9223372036854775807::HUGEINT WHEN i=2 "
+	    "THEN '-9223372036854775808'::HUGEINT ELSE (i-33)::HUGEINT END x FROM range(4099) t(i)"));
+	const string sql = "SELECT i::HUGEINT,x::BIGINT FROM amounts";
+	ProjectionObservation::Enable(ctx, 8);
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto base = ProjectionObservation::Take(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries[0].pattern.graph);
+	auto code = CompileProjection(*base.entries[0].pattern.graph);
+	ProjectionExperiment::Enable(ctx, code);
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE(expected->Equals(*actual));
+	auto trace = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(trace.entries.size() == 1);
+	REQUIRE(trace.entries[0].specialized_rows == 4099);
+	REQUIRE_NO_FAIL(con.Query("UPDATE amounts SET x=9223372036854775808::HUGEINT WHERE i=8"));
+	auto bad = con.Query(sql);
+	REQUIRE(bad->HasError());
+	ProjectionExperiment::Enable(ctx, code);
+	auto retry = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE(retry->HasError());
+	REQUIRE(bad->GetError() == retry->GetError());
+}
+
+TEST_CASE("Self evolution YihuDB hugeint casts", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	std::ifstream file(string(root) + "/test/queries_full/Q750.sql");
+	REQUIRE(file.good());
+	std::stringstream buf;
+	buf << file.rdbuf();
+	ProjectionObservation::Enable(ctx, 64);
+	auto expected = con.Query(buf.str());
+	REQUIRE_FALSE(expected->HasError());
+	auto base = ProjectionObservation::Take(ctx);
+	idx_t matched = 0;
+	for (auto &entry : base.entries) {
+		if (!entry.pattern.graph) {
+			continue;
+		}
+		auto code = CompileProjection(*entry.pattern.graph);
+		if (matched) {
+			ProjectionObservation::Disable(ctx);
+			expected = con.Query(buf.str());
+			REQUIRE_FALSE(expected->HasError());
+			ProjectionObservation::Enable(ctx, 64);
+		}
+		ProjectionExperiment::Enable(ctx, code);
+		auto actual = con.Query(buf.str());
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		auto trace = ProjectionObservation::Take(ctx);
+		idx_t rows = 0;
+		for (auto &hit : trace.entries) {
+			rows += hit.specialized_rows;
+		}
+		REQUIRE(rows > 0);
+		matched++;
+	}
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(matched == 2);
+}

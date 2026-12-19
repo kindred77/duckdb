@@ -16,8 +16,9 @@ inline unique_ptr<Expression> CanonicalNumericCast(const BoundFunctionExpression
 	auto request = GetCastFunctionInput::Default();
 	auto builtin = defaults.GetCastFunction(type, target, request);
 	auto &actual = BoundCastExpression::GetBoundCast(cast);
-	if (!actual.Equals(builtin) && actual.HasSameStatisticsCallback(builtin) && IsRegionInteger(type.id()) &&
-	    IsRegionInteger(target.id())) {
+	if (!actual.Equals(builtin) && actual.HasSameStatisticsCallback(builtin) &&
+	    (IsRegionInteger(type.id()) || type == LogicalType::HUGEINT) &&
+	    (IsRegionInteger(target.id()) || target == LogicalType::HUGEINT)) {
 		// Recreate the optimizer's range-proven implementation on a private descriptor.
 		auto stats = NumericStats::CreateEmpty(type);
 		auto &narrow = GetTypeIdSize(type.InternalType()) < GetTypeIdSize(target.InternalType()) ? type : target;

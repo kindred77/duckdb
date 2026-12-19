@@ -30,10 +30,12 @@ void Mix(uint64_t &hash, uint64_t field) {
 
 bool SourceType(LogicalTypeId id, SuboperatorType sink) {
 	switch (id) {
+	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::VARCHAR:
 		return sink == SuboperatorType::EMIT_VALUES;
+	case LogicalTypeId::VARCHAR:
+		return true;
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
@@ -88,6 +90,10 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			if (id.index >= i) {
 				return false;
 			}
+			if (sink == SuboperatorType::EMIT_SELECTION && values[id.index].type == LogicalType::VARCHAR &&
+			    node.kind != SuboperatorType::TEXT_CONTAINS) {
+				return false;
+			}
 			used[id.index] = true;
 			Mix(hash, id.index);
 		}
@@ -126,6 +132,16 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			result_type =
 			    node.kind == SuboperatorType::CHECKED_INT32_CAST ? LogicalTypeId::INTEGER : LogicalTypeId::DOUBLE;
 			break;
+		case SuboperatorType::HUGEINT_TO_BIGINT:
+		case SuboperatorType::BIGINT_TO_HUGEINT: {
+			bool widen = node.kind == SuboperatorType::BIGINT_TO_HUGEINT;
+			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 1 ||
+			    type(0) != (widen ? LogicalTypeId::BIGINT : LogicalTypeId::HUGEINT)) {
+				return false;
+			}
+			result_type = widen ? LogicalTypeId::HUGEINT : LogicalTypeId::BIGINT;
+			break;
+		}
 		case SuboperatorType::INTEGER_TO_BIGINT:
 			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::INTEGER) {
 				return false;
@@ -146,6 +162,11 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			result_type = type(1);
 			decimal = values[node.inputs[1].index].type;
 			break;
+		case SuboperatorType::TEXT_CONTAINS:
+			if (sink != SuboperatorType::EMIT_SELECTION) {
+				return false;
+			}
+			[[fallthrough]];
 		case SuboperatorType::TEXT_EQUAL:
 		case SuboperatorType::TEXT_PREFIX:
 			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::VARCHAR || type(1) != LogicalTypeId::VARCHAR ||
@@ -314,6 +335,13 @@ bool Program::IsScalarRegion() const {
 		return false;
 	}
 	for (auto &node : region.nodes) {
+		for (auto arg : node.inputs) {
+			if (values[arg.index].type == LogicalType::HUGEINT && node.kind != SuboperatorType::HUGEINT_TO_BIGINT &&
+			    !(node.kind == SuboperatorType::EMIT_VALUES &&
+			      region.nodes[arg.index].kind == SuboperatorType::BIGINT_TO_HUGEINT)) {
+				return false;
+			}
+		}
 		if (node.kind != SuboperatorType::TEXT_EQUAL && node.kind != SuboperatorType::TEXT_PREFIX) {
 			for (auto arg : node.inputs) {
 				if (values[arg.index].type.id() == LogicalTypeId::VARCHAR) {

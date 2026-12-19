@@ -51,7 +51,10 @@ enum class SuboperatorType : uint8_t {
 	MULTIPLY_SIGNED,
 	SCALE_DECIMAL,
 	TEXT_EQUAL,
-	TEXT_PREFIX
+	TEXT_PREFIX,
+	TEXT_CONTAINS,
+	BIGINT_TO_HUGEINT,
+	HUGEINT_TO_BIGINT
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no

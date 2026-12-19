@@ -8,6 +8,14 @@ namespace {
 using namespace llvm_backend;
 using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *);
 
+class HostCountStar final : public BigIntAggregateKernel {
+public:
+	HostCountStar() : BigIntAggregateKernel(BigIntReduction::HOST_COUNT_STAR) {
+	}
+	std::optional<int64_t> Partial(const Vector &) const override {
+		return std::nullopt;
+	}
+};
 class AggregateKernel final : public BigIntAggregateKernel, private JitOwner {
 public:
 	explicit AggregateKernel(BigIntReduction op, shared_ptr<JitPageBudget> budget)
@@ -45,6 +53,9 @@ shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operati
 		budget = make_shared_ptr<JitPageBudget>(1 << 20);
 	}
 #endif
+	if (operation == BigIntReduction::HOST_COUNT_STAR) {
+		return make_shared_ptr<HostCountStar>();
+	}
 	return make_shared_ptr<AggregateKernel>(operation, std::move(budget));
 }
 } // namespace selfevol

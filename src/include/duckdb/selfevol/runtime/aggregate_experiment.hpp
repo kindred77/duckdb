@@ -7,7 +7,7 @@ namespace duckdb {
 class Expression;
 namespace selfevol {
 struct JitPageBudget;
-enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX };
+enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR };
 class BigIntAggregateKernel {
 public:
 	explicit BigIntAggregateKernel(BigIntReduction operation_p) : operation(operation_p) {
@@ -39,6 +39,8 @@ struct AggregatePartial {
 };
 
 struct AggregateExperiment {
+	DUCKDB_API static vector<BigIntReduction> DescribeMany(ClientContext &context,
+	                                                       const vector<unique_ptr<Expression>> &aggregates);
 	DUCKDB_API static void EnableMany(ClientContext &context, vector<shared_ptr<BigIntAggregateKernel>> codes);
 	DUCKDB_API static std::optional<BigIntReduction> Describe(ClientContext &context,
 	                                                          const vector<unique_ptr<Expression>> &aggregates);

@@ -6,7 +6,9 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
-#include "duckdb/planner/table_filter_state.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -16,63 +18,35 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 	return Lower(expr, reason);
 }
 
-std::optional<FilterBinding> FilterBinding::LowerScan(const Expression &expr) {
-	if (!ExpressionFilterExecutor::TryCreate(expr)) {
-		return std::nullopt;
-	}
-	auto regular = Lower(expr);
-	if (regular) {
-		for (auto col : regular->Columns()) {
-			if (col != 0) {
-				return std::nullopt;
-			}
-		}
-		return regular;
-	}
-	if (!BoundComparisonExpression::IsComparison(expr)) {
-		return std::nullopt;
-	}
-	auto &cmp = expr.Cast<BoundFunctionExpression>();
-	auto &args = cmp.GetChildren();
-	auto op = expr.GetExpressionType();
-	if (args.size() != 2) {
-		return std::nullopt;
-	}
-	auto &type = args[0]->GetReturnType();
-	if ((type != LogicalType::DOUBLE && type != LogicalType::SMALLINT && type != LogicalType::INTEGER &&
-	     type != LogicalType::DATE) ||
-	    args[1]->GetReturnType() != type || args[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
-	    args[0]->Cast<BoundReferenceExpression>().Index() != 0 ||
-	    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-	    !cmp.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
-		return std::nullopt;
-	}
-	auto &value = args[1]->Cast<BoundConstantExpression>().GetValue();
-	if (value.IsNull()) {
-		return std::nullopt;
-	}
-	ProgramBuilder builder;
-	auto col = builder.LoadColumn(0, type.id());
-	auto key = builder.LoadConstant(0, type.id());
-	bool negate = op == ExpressionType::COMPARE_NOTEQUAL;
-	auto root = builder.Append({SuboperatorType::COMPARE, {col, key}, 0, negate ? ExpressionType::COMPARE_EQUAL : op});
-	if (negate) {
-		root = builder.Append({SuboperatorType::BOOLEAN_NOT, {root}});
-	}
-	builder.Append({SuboperatorType::EMIT_SELECTION, {root}});
-	auto program = std::move(builder).FinishFilter();
-	if (!program) {
-		return std::nullopt;
-	}
-	FilterBinding result;
-	result.graph = make_shared_ptr<Program>(std::move(*program));
-	result.columns.push_back(0);
-	result.scan_key = make_shared_ptr<Value>(value);
-	return result;
+bool FilterBinding::PruningOnly(const Expression &expr) {
+	return ExpressionFilter::IsPruningOnlyExpression(expr);
 }
-
+bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int64_t> &positions) const {
+	if (input.GetType() != LogicalType::VARCHAR || input.size() > STANDARD_VECTOR_SIZE || key >= scan_keys.size() ||
+	    scan_keys[key].type() != LogicalType::VARCHAR || scan_keys[key].IsNull()) {
+		return false;
+	}
+	auto &str = StringValue::Get(scan_keys[key]);
+	string_t needle(str);
+	positions.resize(input.size());
+	for (auto entry : input.Values<string_t>()) {
+		auto &dest = positions[entry.GetIndex()];
+		if (!entry.IsValid()) {
+			dest = -2;
+			continue;
+		}
+		auto pos = FindStrInStr(entry.GetValue(), needle);
+		dest = pos == DConstants::INVALID_INDEX ? -1 : NumericCast<int64_t>(pos);
+	}
+	return true;
+}
 namespace {
-struct BigIntPredicateBuilder {
+struct PredicateBuilder {
+	explicit PredicateBuilder(bool scan_p = false) : scan(scan_p) {
+	}
+	bool scan;
+	LogicalTypeId type = LogicalTypeId::BIGINT;
+	vector<Value> keys;
 	ProgramBuilder builder;
 	vector<idx_t> columns;
 	vector<int64_t> constants;
@@ -80,7 +54,18 @@ struct BigIntPredicateBuilder {
 
 	vector<IUId> inputs;
 	std::optional<IUId> Column(const Expression &expr) {
-		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF || expr.GetReturnType() != LogicalType::BIGINT) {
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			return std::nullopt;
+		}
+		if (scan && columns.empty()) {
+			auto &t = expr.GetReturnType();
+			if (t != LogicalType::BIGINT && t != LogicalType::INTEGER && t != LogicalType::SMALLINT &&
+			    t != LogicalType::DATE && t != LogicalType::DOUBLE && t != LogicalType::VARCHAR) {
+				return std::nullopt;
+			}
+			type = t.id();
+		}
+		if (expr.GetReturnType() != LogicalType(type) || (scan && expr.Cast<BoundReferenceExpression>().Index() != 0)) {
 			return std::nullopt;
 		}
 		auto index = expr.Cast<BoundReferenceExpression>().Index();
@@ -89,7 +74,7 @@ struct BigIntPredicateBuilder {
 				return inputs[i];
 			}
 		}
-		inputs.push_back(builder.LoadColumn(columns.size(), LogicalType::BIGINT));
+		inputs.push_back(builder.LoadColumn(columns.size(), type));
 		columns.push_back(index);
 		return inputs.back();
 	}
@@ -107,13 +92,20 @@ struct BigIntPredicateBuilder {
 			}
 			// Binary nodes keep the worker request bounded even for n-ary SQL terms.
 			terms += args.size() - 2;
-			auto result = Lower(*args[0]);
-			for (idx_t i = 1; result && i < args.size(); i++) {
-				auto next = Lower(*args[i]);
+			std::optional<IUId> result;
+			for (auto &child : args) {
+				if (scan && op == ExpressionType::CONJUNCTION_AND && FilterBinding::PruningOnly(*child)) {
+					continue;
+				}
+				auto next = Lower(*child);
 				if (!next) {
 					return std::nullopt;
 				}
-				result = builder.Append({SuboperatorType::CONJUNCTION, {*result, *next}, 0, op});
+				if (!result) {
+					result = next;
+				} else {
+					result = builder.Append({SuboperatorType::CONJUNCTION, {*result, *next}, 0, op});
+				}
 			}
 			return result;
 		}
@@ -131,27 +123,61 @@ struct BigIntPredicateBuilder {
 			    op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL : SuboperatorType::IS_NOT_NULL;
 			return builder.Append({kind, {*column}});
 		}
-		if (!BoundComparisonExpression::IsComparison(expr)) {
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 			return std::nullopt;
 		}
 		auto &cmp = expr.Cast<BoundFunctionExpression>();
 		auto &args = cmp.GetChildren();
-		if (args.size() != 2 || args[1]->GetReturnType() != LogicalType::BIGINT) {
+		if (args.size() != 2 || args[1]->GetReturnType() != args[0]->GetReturnType()) {
 			return std::nullopt;
 		}
 		auto left = Column(*args[0]);
-		if (!left ||
+		if (scan && left && type == LogicalTypeId::VARCHAR) {
+			if (cmp.Function().GetName() != "contains" || cmp.BindInfo() ||
+			    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+				return std::nullopt;
+			}
+			auto builtin = GetStringContains();
+			using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+			auto cb = cmp.Function().GetFunctionCallback();
+			auto ref = builtin.GetFunctionCallback();
+			auto actual = cb.target<Callback>();
+			auto expected = ref.target<Callback>();
+			if (!actual || !expected || *actual != *expected) {
+				return std::nullopt;
+			}
+			auto &key = args[1]->Cast<BoundConstantExpression>().GetValue();
+			if (key.IsNull() || StringValue::Get(key).size() > 64) {
+				return std::nullopt;
+			}
+			auto id = builder.LoadConstant(keys.size(), type);
+			keys.push_back(key);
+			return builder.Append({SuboperatorType::TEXT_CONTAINS, {*left, id}});
+		}
+		if (!left || !BoundComparisonExpression::IsComparison(expr) ||
 		    (args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
 		     args[1]->GetExpressionClass() != ExpressionClass::BOUND_REF) ||
 		    !cmp.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
 			return std::nullopt;
 		}
-		if (auto right = Column(*args[1])) {
+		if (args[1]->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			auto right = Column(*args[1]);
+			if (!right) {
+				return std::nullopt;
+			}
 			return builder.Append({SuboperatorType::COMPARE, {*left, *right}, 0, op});
 		}
 		auto &value = args[1]->Cast<BoundConstantExpression>().GetValue();
 		if (value.IsNull()) {
 			return std::nullopt;
+		}
+		if (scan) {
+			auto id = builder.LoadConstant(keys.size(), type);
+			keys.push_back(value);
+			bool negate = op == ExpressionType::COMPARE_NOTEQUAL;
+			auto cmp_id =
+			    builder.Append({SuboperatorType::COMPARE, {*left, id}, 0, negate ? ExpressionType::COMPARE_EQUAL : op});
+			return negate ? builder.Append({SuboperatorType::BOOLEAN_NOT, {cmp_id}}) : cmp_id;
 		}
 		auto id = builder.LoadConstant(constants.size(), LogicalType::BIGINT);
 		constants.push_back(value.GetValue<int64_t>());
@@ -160,12 +186,44 @@ struct BigIntPredicateBuilder {
 };
 } // namespace
 
+std::optional<FilterBinding> FilterBinding::LowerScan(const Expression &expr) {
+	auto regular = Lower(expr);
+	if (regular) {
+		for (auto col : regular->Columns()) {
+			if (col != 0) {
+				return std::nullopt;
+			}
+		}
+		return regular;
+	}
+	PredicateBuilder predicate(true);
+	auto result = predicate.Lower(expr);
+	if (!result || predicate.keys.empty() || predicate.columns.size() != 1) {
+		return std::nullopt;
+	}
+	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});
+	auto program = std::move(predicate.builder).FinishFilter();
+	if (!program) {
+		return std::nullopt;
+	}
+	FilterBinding binding;
+	binding.graph = make_shared_ptr<Program>(std::move(*program));
+	binding.columns = std::move(predicate.columns);
+	if (binding.Graph().IsBigIntPredicate()) {
+		for (auto &value : predicate.keys) {
+			binding.bigint_keys.push_back(value.GetValue<int64_t>());
+		}
+	} else {
+		binding.scan_keys = std::move(predicate.keys);
+	}
+	return binding;
+}
 std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, FilterRejection &reason) {
 	auto fixed = LowerFixed(expr, reason);
 	if (fixed) {
 		return fixed;
 	}
-	BigIntPredicateBuilder predicate;
+	PredicateBuilder predicate;
 	auto result = predicate.Lower(expr);
 	if (!result) {
 		return std::nullopt;

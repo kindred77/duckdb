@@ -233,3 +233,58 @@ TEST_CASE("Self evolution compressed keys", "[.][selfevol]") {
 	REQUIRE(rejected->grouped_rows == 0);
 	REQUIRE(rejected->refused_rows > 0);
 }
+
+TEST_CASE("Self evolution host count with reductions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE amounts AS SELECT i,NULLIF(i%113,0) a FROM range(100003) t(i)"));
+	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto check = [&](const string &sql) {
+		auto baseline = con.Query(sql);
+		REQUIRE_FALSE(baseline->HasError());
+		AggregateExperiment::EnableMany(*con.context, {count, sum});
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(baseline->Equals(*actual));
+	};
+	check("SELECT count(*),sum(a) FROM amounts");
+	REQUIRE(sum->accepted == 100003);
+	check("SELECT count(*),sum(a) FROM amounts WHERE i%113=0");
+	REQUIRE(sum->fallback > 0);
+	auto seen = sum->accepted + sum->fallback;
+	check("SELECT count(*),sum(a) FILTER(WHERE i>1) FROM amounts");
+	REQUIRE(sum->accepted + sum->fallback == seen);
+}
+
+TEST_CASE("Self evolution YihuDB expanded updates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	for (auto id : {"Q512", "Q569"}) {
+		std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buf;
+		buf << file.rdbuf();
+		auto expected = con.Query(buf.str());
+		REQUIRE_FALSE(expected->HasError());
+		auto before = sum->accepted.load();
+		AggregateExperiment::EnableMany(*con.context, {count, sum});
+		auto actual = con.Query(buf.str());
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(sum->accepted > before);
+		std::printf("UPDATE,%s,%llu\n", id, (unsigned long long)(sum->accepted - before));
+	}
+}
