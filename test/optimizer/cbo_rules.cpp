@@ -4802,6 +4802,61 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	CHECK(calls == 4);
 }
 
+TEST_CASE("CBO dispatch keeps shared aggregate eligibility local to each join",
+          "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
+	const bool eligible_first = GENERATE(false, true);
+	const bool cached = GENERATE(false, true);
+	CAPTURE(eligible_first, cached);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	const string grouped = "(SELECT k,count(*) FROM a GROUP BY k)";
+	const string eligible = "SELECT l.k FROM " + grouped + " l JOIN " + grouped + " r ON l.k=r.k";
+	const string plain = "SELECT l.k FROM a l JOIN a r ON l.k=r.k";
+	Parser parser(*con.context);
+	parser.ParseQuery(eligible_first ? eligible + " UNION ALL " + plain : plain + " UNION ALL " + eligible);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	const auto &branches = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	REQUIRE(branches.size() == 2);
+	auto join = [&](idx_t i) {
+		auto project = memo.GetRepresentativeExpressionId(branches[i]);
+		return memo.GetRepresentativeExpressionId(memo.GetChildGroups(project).at(0));
+	};
+	const auto expected = join(!eligible_first);
+	REQUIRE(MemoPattern::MatchesSharedRoot(memo, expected));
+	REQUIRE_FALSE(MemoPattern::MatchesSharedRoot(memo, join(eligible_first)));
+	NativeRuleRegistry registry;
+	NativeRuleDefinition observer;
+	observer.name = "observe_shared_join";
+	observer.dependency = NativeRuleDependency::BINDING_REGION;
+	observer.pattern = MemoPattern::CreateSharedAggregatePattern();
+	observer.root_types.insert(LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	vector<GroupExpressionId> calls;
+	observer.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		calls.push_back(binding.expression);
+		return false;
+	};
+	observer.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+	};
+	registry.RegisterRule(std::move(observer));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	if (cached) {
+		REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	} else {
+		SearchBudget::WorkScope local(budget, 10000);
+		REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	}
+	REQUIRE(calls.size() == 1);
+	CHECK(calls[0] == expected);
+	con.Rollback();
+}
+
 TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
           "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
 	const auto scenario = GENERATE(0, 1, 2, 3);

@@ -816,6 +816,39 @@ shared_ptr<ClientAdmissionInfo> ObserveClientAdmission(Connection &con, LogicalO
 	PlannerExtension::Register(DBConfig::GetConfig(*con.context), std::move(extension));
 	return info;
 }
+
+void CheckAggregateReplay(Connection &con, const string &sql, QueryResult &expected, LogicalOperatorType target,
+                          idx_t independent_scans, bool shared) {
+	auto statement = con.Prepare(sql);
+	REQUIRE_FALSE(statement->HasError());
+	auto admission = ObserveClientAdmission(con, target);
+	auto &config = ClientConfig::GetConfig(*con.context);
+	idx_t collections = 0;
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		collections++;
+		auto &root = data.physical_plan->Root();
+		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == independent_scans - idx_t(shared));
+		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == (shared ? 2 : 0));
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t run = 0; run < 3; run++) {
+		auto result = run ? statement->Execute() : con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == expected.RowCount());
+		CHECK(result->GetNames() == expected.GetNames());
+		REQUIRE(result->GetTypes() == expected.GetTypes());
+		for (idx_t row = 0; row < result->RowCount(); row++) {
+			for (idx_t col = 0; col < result->ColumnCount(); col++) {
+				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+				                             expected.Collection().GetValue(col, row)));
+			}
+		}
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 3);
+	REQUIRE(admission->seen > 0);
+	CHECK(admission->admitted == admission->seen);
+}
 } // namespace
 
 TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {
@@ -896,37 +929,36 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 		}
 		con.Commit();
 	}
-	auto statement = con.Prepare(sql);
-	REQUIRE_FALSE(statement->HasError());
-	auto admission = ObserveClientAdmission(con, cross ? LogicalOperatorType::LOGICAL_CROSS_PRODUCT
-	                                                   : LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
-	auto &config = ClientConfig::GetConfig(*con.context);
-	idx_t collections = 0;
-	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
-		collections++;
-		auto &root = data.physical_plan->Root();
+	CheckAggregateReplay(
+	    con, sql, *expected,
+	    cross ? LogicalOperatorType::LOGICAL_CROSS_PRODUCT : LogicalOperatorType::LOGICAL_COMPARISON_JOIN, 2, shared);
+}
 
-		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == (shared ? 1 : 2));
-		CHECK(ClientPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == (shared ? 2 : 0));
-		return PhysicalResultCollector::GetResultCollector(context, data);
-	};
-	for (idx_t run = 0; run < 3; run++) {
-		auto result = run ? statement->Execute() : con.Query(sql);
-		REQUIRE_NO_FAIL(*result);
-		REQUIRE(result->RowCount() == expected->RowCount());
-		CHECK(result->GetNames() == expected->GetNames());
-		REQUIRE(result->GetTypes() == expected->GetTypes());
-		for (idx_t row = 0; row < result->RowCount(); row++) {
-			for (idx_t col = 0; col < result->ColumnCount(); col++) {
-				CHECK(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
-				                             expected->Collection().GetValue(col, row)));
-			}
-		}
+TEST_CASE("CBO client shares an aggregate through a nested join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {
+	const auto quota = GENERATE(0, 300000);
+	const bool disabled = quota && GENERATE(false, true);
+	const bool join_root = GENERATE(false, true);
+	CAPTURE(quota, disabled, join_root);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT nullif(i%4,3) k FROM range(10003) t(i); "
+	                          "CREATE TABLE b AS SELECT * FROM (VALUES (0::BIGINT),(0),(2),(4)) t(k)"));
+	const string branch = "SELECT k,count(*) n FROM a GROUP BY k";
+	const string nested = "SELECT t.k,t.n FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t "
+	                      "LEFT JOIN b ON t.k=b.k";
+	const string body = join_root ? "SELECT l.k,l.n FROM (" + branch + ") l JOIN (" + nested + ") r ON l.k=r.k"
+	                              : branch + " UNION ALL " + nested;
+	const string sql = body + " ORDER BY 1 NULLS LAST,2";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() == (join_root ? 3 : 7));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
 	}
-	config.get_result_collector = nullptr;
-	CHECK(collections == 3);
-	REQUIRE(admission->seen > 0);
-	CHECK(admission->admitted == admission->seen);
+	CheckAggregateReplay(con, sql, *expected,
+	                     join_root ? LogicalOperatorType::LOGICAL_COMPARISON_JOIN : LogicalOperatorType::LOGICAL_UNION,
+	                     3, quota && !disabled);
 }
 
 TEST_CASE("CBO client preserves independent and shared aggregate consumers",

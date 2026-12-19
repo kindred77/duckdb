@@ -128,7 +128,7 @@ struct MemoSearch::State {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 				return false;
 			}
-			const auto applies = rules->RuleMatchesRoot(expression, rule);
+			const auto applies = rules->RuleMatchesShape(key.first, key.second, rule);
 			if (applies && cacheable) {
 				matching.rules.push_back(rule);
 			}
