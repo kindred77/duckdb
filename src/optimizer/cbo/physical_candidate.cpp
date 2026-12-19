@@ -4693,6 +4693,50 @@ struct NativePhysicalCandidateProvider::State {
 		bool cache;
 	};
 
+	static void AppendCrossProductRun(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
+	                                  CostPipelineLayout::Cycle cycle, CrossProductInput build, double limit,
+	                                  bool continuation, bool may_stop_early) {
+		auto append = [&](double count, idx_t width, double skip) {
+			if (count > 0 && layout.Rows() < limit) {
+				AppendCrossProductBatches(layout, count, width, skip, build.rows, limit, continuation, build.cache,
+				                          may_stop_early);
+				continuation = true;
+			}
+		};
+		if (!cycle.full_rows) {
+			append(rows, batch, offset);
+			return;
+		}
+		// A slice can shorten the first and last chunks. Split only the two boundary cycles.
+		auto slice = [&](double start, double count) {
+			const auto full = MinValue(count, MaxValue(0.0, cycle.full_rows - start));
+			append(full, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
+			const auto tail_offset = MaxValue(0.0, start - cycle.full_rows);
+			append(count - full, batch, std::fmod(tail_offset, double(batch)));
+		};
+		if (offset) {
+			const auto first = MinValue(rows, cycle.Rows() - offset);
+			slice(offset, first);
+			rows -= first;
+		}
+		const auto tail = std::fmod(rows, cycle.Rows());
+		const auto complete = rows - tail;
+		if (complete && layout.Rows() < limit) {
+			const auto right = build.rows;
+			if (right <= STANDARD_VECTOR_SIZE && std::floor(right) == right &&
+			    (right >= batch || std::fmod(cycle.tail_rows, double(batch)) == 0)) {
+				const auto width = CrossProductBatch(batch, batch, 0, right, build.cache && !may_stop_early);
+				layout.Append(MinValue(complete * right, limit - layout.Rows()), width, 0, continuation, may_stop_early,
+				              {cycle.full_rows * right, cycle.tail_rows * right});
+				continuation = true;
+			} else {
+				// A second packed build or another partial tail may need more than two widths per cycle.
+				append(complete, STANDARD_VECTOR_SIZE, 0);
+			}
+		}
+		slice(0, tail);
+	}
+
 	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
 	                             unique_ptr<PipelineProgress> &progress, optional<CrossProductInput> cross = nullopt,
 	                             bool uncached = false) {
@@ -4730,13 +4774,8 @@ struct NativePhysicalCandidateProvider::State {
 					may_stop_early |= entries[j].may_stop_early;
 				}
 				if (cross) {
-					// A second cross product needs a new layout, not the previous cycle's tail width.
-					if (cycle.full_rows) {
-						batch = STANDARD_VECTOR_SIZE;
-						first_offset = 0;
-					}
-					AppendCrossProductBatches(layout, rows, batch, first_offset, cross->rows, cost.output.local_rows,
-					                          continuation, cross->cache, may_stop_early);
+					AppendCrossProductRun(layout, rows, batch, first_offset, cycle, *cross, cost.output.local_rows,
+					                      continuation, may_stop_early);
 					continue;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);

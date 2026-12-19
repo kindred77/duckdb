@@ -3846,6 +3846,7 @@ TEST_CASE("CBO accounts for the packed build tail in a buffered cross product",
 TEST_CASE("CBO prices repeating packed build batches across buffered windows",
           "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
 	const bool sliced = GENERATE(false, true);
+	const idx_t copies = GENERATE(1, 3);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=false"));
@@ -3854,8 +3855,12 @@ TEST_CASE("CBO prices repeating packed build batches across buffered windows",
 	const idx_t right = STANDARD_VECTOR_SIZE + tail;
 	const idx_t skip = sliced ? width * right + width * STANDARD_VECTOR_SIZE + 17 : 0;
 	auto product = "SELECT i FROM (SELECT i FROM range(19) l(i),range(4) r(j)) p,range(" + to_string(right) + ") b(k)";
+	const idx_t trim = sliced && copies > 1 ? 13 : 0;
 	if (sliced) {
-		product += " LIMIT " + to_string(4 * width * right - skip) + " OFFSET " + to_string(skip);
+		product += " LIMIT " + to_string(4 * width * right - skip - trim) + " OFFSET " + to_string(skip);
+	}
+	if (copies > 1) {
+		product = "SELECT i FROM (" + product + ") q0,range(" + to_string(copies) + ") s(x)";
 	}
 	vector<pair<idx_t, idx_t>> chunks;
 	idx_t skipped = skip;
@@ -3865,14 +3870,17 @@ TEST_CASE("CBO prices repeating packed build batches across buffered windows",
 				const auto removed = MinValue(skipped, batch);
 				skipped -= removed;
 				if (batch > removed) {
-					chunks.emplace_back(batch - removed, value);
+					const auto clipped = repeat == 3 && batch == tail && value + 1 == width ? trim : 0;
+					for (idx_t copy = 0; copy < copies; copy++) {
+						chunks.emplace_back(batch - removed - clipped, value);
+					}
 				}
 			}
 		}
 	}
 	idx_t rows = 0;
 	for (idx_t start = 0; start < chunks.size(); start += PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) {
-		CAPTURE(sliced, start, rows);
+		CAPTURE(sliced, copies, start, rows);
 		const auto sql = "WITH q AS MATERIALIZED (" + product + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(rows);
 		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 		auto &cte = plan.root->Cast<PhysicalCTE>();
