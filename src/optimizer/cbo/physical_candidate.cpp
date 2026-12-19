@@ -1604,14 +1604,15 @@ struct NativePhysicalCandidateProvider::State {
 
 	NativeStatisticsColumns GetFunctionInputColumns(GroupExpressionId expression, NativeCandidateWork &work,
 	                                                optional_ptr<const CostContext> selected_input,
-	                                                optional_ptr<Memo::SlotMappingProgress> progress = nullptr) {
-		const auto child = memo.GetChildGroups(expression)[0];
+	                                                optional_ptr<Memo::SlotMappingProgress> progress = nullptr,
+	                                                idx_t child_index = 0) {
+		const auto child = memo.GetChildGroups(expression)[child_index];
 		if (!selected_input) {
 			return statistics.GetGroupColumns(child);
 		}
 		const auto &selected = SelectedFunctionInput(child, *selected_input);
 		auto mapping = Slots(child, selected.group, work, progress);
-		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
+		const auto &bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index];
 		if (selected.GetColumns().size() != mapping.GetColumnCount() || selected.bindings.size() != bindings.size() ||
 		    mapping.GetColumnCount() != bindings.size()) {
 			throw InvalidInputException("CBO plan statistics have an invalid output layout");
@@ -4402,10 +4403,9 @@ struct NativePhysicalCandidateProvider::State {
 		return consumers;
 	}
 
-	struct CTEStorageProgress {
-		CTEDeliveryProgress delivery;
+	struct ColumnDataProgress {
 		vector<LogicalType> types;
-		optional<CostCTEStorageBlock> block;
+		optional<CostColumnDataBlock> block;
 		optional<NativeStatisticsColumns> columns;
 		Memo::SlotMappingProgress mapping;
 		optional_ptr<const CostContext> scan;
@@ -4437,20 +4437,15 @@ struct NativePhysicalCandidateProvider::State {
 		return false;
 	}
 
-	void CTEStorageLayout(GroupExpressionId expression, const CostContext &producer, NativeCandidateWork &work,
-	                      CTEStorageProgress &cursor) {
-		auto &types = cursor.types;
-		auto &outputs = memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[0];
-		while (types.size() < outputs.size()) {
-			work.Step();
-			types.push_back(outputs[types.size()]);
-		}
+	void PrepareColumnDataLayout(GroupExpressionId expression, idx_t child_index, const CostContext &producer,
+	                             NativeCandidateWork &work, ColumnDataProgress &cursor) {
+		const auto &types = memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[child_index];
 		if (types.empty()) {
 			return;
 		}
 		if (!cursor.block) {
 			auto &buffers = BufferManager::GetBufferManager(context);
-			cursor.block = CostCTEStorageBlock {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
+			cursor.block = CostColumnDataBlock {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
 		}
 		auto &block = *cursor.block;
 		auto &columns = cursor.columns;
@@ -4478,6 +4473,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (!TypeIsConstantSize(type) && type != PhysicalType::VARCHAR) {
 				block.vector_bytes.clear();
 				block.dedicated_heaps.clear();
+				slot = types.size();
 				break;
 			}
 			const auto bytes =
@@ -4485,6 +4481,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (bytes > block.payload_bytes) {
 				block.vector_bytes.clear();
 				block.dedicated_heaps.clear();
+				slot = types.size();
 				break;
 			}
 			if (!cursor.descriptor) {
@@ -4495,7 +4492,7 @@ struct NativePhysicalCandidateProvider::State {
 				continue;
 			}
 			if (!columns) {
-				columns.emplace(GetFunctionInputColumns(expression, work, producer, cursor.mapping));
+				columns.emplace(GetFunctionInputColumns(expression, work, producer, cursor.mapping, child_index));
 			}
 			const auto &stats = columns->GetColumn(slot).statistics;
 			if (!stats || stats->GetStatsType() != StatisticsType::STRING_STATS ||
@@ -4739,7 +4736,8 @@ struct NativePhysicalCandidateProvider::State {
 		FinalizedCandidate result;
 		ProjectionCostProgress projection;
 		unique_ptr<ProjectionLayoutProgress> layout;
-		unique_ptr<CTEStorageProgress> cte;
+		unique_ptr<ColumnDataProgress> collection;
+		unique_ptr<CTEDeliveryProgress> delivery;
 		unique_ptr<AggregateCostProgress> aggregate;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
@@ -4832,8 +4830,8 @@ struct NativePhysicalCandidateProvider::State {
 				    result, Register(recipe.expression, implementation, recipe.enforced_order,
 				                     owner.statistics->GetCardinalityForPlan(), work, std::move(program),
 				                     IsAlternateNativePhysicalOperator(recipe.physical_operator), cursor.registration));
-				if (cursor.cte) {
-					result.cost.cte_materialization_block = std::move(cursor.cte->block);
+				if (cursor.collection) {
+					result.cost.column_data_block = std::move(cursor.collection->block);
 				}
 				return std::move(result);
 			};
@@ -4904,6 +4902,11 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
+					if (!cursor.collection) {
+						cursor.collection = make_uniq<ColumnDataProgress>();
+					}
+					const auto build = result.cost.build_child;
+					PrepareColumnDataLayout(owner.expression, build, *owner.children[build], work, *cursor.collection);
 				}
 				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
 					PreparePipelines(result.cost, 0, work, cursor.pipelines);
@@ -4976,18 +4979,27 @@ struct NativePhysicalCandidateProvider::State {
 				vector<shared_ptr<const BaseStatistics>> group_statistics;
 				shared_ptr<const NativeAggregateRecipe> aggregate_program;
 				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
-					if (!cursor.cte) {
-						cursor.cte = make_uniq<CTEStorageProgress>();
+					if (!cursor.collection) {
+						cursor.collection = make_uniq<ColumnDataProgress>();
 					}
 					if (std::holds_alternative<std::monostate>(program)) {
-						CTEStorageLayout(recipe.expression, *owner.children[0], work, *cursor.cte);
+						auto &types = cursor.collection->types;
+						const auto &outputs = memo.GetOperatorSnapshot(recipe.expression).GetChildOutputTypes()[0];
+						while (types.size() < outputs.size()) {
+							work.Step();
+							types.push_back(outputs[types.size()]);
+						}
+						PrepareColumnDataLayout(recipe.expression, 0, *owner.children[0], work, *cursor.collection);
 						auto &op =
 						    memo.GetOperatorSnapshot(recipe.expression).GetOperator().Cast<LogicalMaterializedCTE>();
 						if (result.cost.cte_policy == CTEExecutionPolicy::ADAPTIVE) {
+							if (!cursor.delivery) {
+								cursor.delivery = make_uniq<CTEDeliveryProgress>();
+							}
 							result.cost.cte_delivery =
-							    EstimateCTEDelivery(owner, op.table_index, work, cursor.cte->delivery);
+							    EstimateCTEDelivery(owner, op.table_index, work, *cursor.delivery);
 							if (result.cost.cte_delivery.buffered) {
-								result.cost.consumed_rows = cursor.cte->delivery.prefix_rows;
+								result.cost.consumed_rows = cursor.delivery->prefix_rows;
 								if (native_threads > 1) {
 									auto sources = NativeChildSourceCapabilities({owner.children[0]->properties});
 									// Pending batches have their own watermark when the exchange restores order.
@@ -5004,7 +5016,7 @@ struct NativePhysicalCandidateProvider::State {
 						if (!batch_index && producer.source_batch_index) {
 							batch_index = true;
 						}
-						program = NativeCTEParameters::Freeze(context, std::move(cursor.cte->types), op.materialize,
+						program = NativeCTEParameters::Freeze(context, std::move(types), op.materialize,
 						                                      producer.native_source_order, batch_index,
 						                                      result.cost.cte_policy);
 					}
@@ -5041,7 +5053,7 @@ struct NativePhysicalCandidateProvider::State {
 				default:
 					break;
 				}
-				if (!cursor.cte && !enforced) {
+				if (implementation != NativePhysicalImplementation::MATERIALIZED_CTE && !enforced) {
 					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
 					                                   recipe.GetProgram<TableScanPlan>(),
 					                                   recipe.GetProgram<NativeTableInOutInputPlan>());

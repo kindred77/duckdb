@@ -998,7 +998,7 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 			auto cte = provider.GetParameters(*result.best).GetProgram<NativeCTEParameters>();
 			REQUIRE(cte);
 			REQUIRE(cte->producer_types.size() == producer_width);
-			auto &block = result.best->input.cte_materialization_block;
+			auto &block = result.best->input.column_data_block;
 			REQUIRE(block);
 			REQUIRE(block->vector_bytes.size() > producer_width);
 			REQUIRE(block->dedicated_heaps.size() == 1);
@@ -1115,11 +1115,13 @@ TEST_CASE("CBO selected CTE costs resume wide producer storage layouts",
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); INSERT INTO strings VALUES "
 	                          "(repeat('x',1024),repeat('y',300000)), ('a','b')"));
 	con.BeginTransaction();
-	string sql = "WITH q AS MATERIALIZED (SELECT a,b";
+	string sql = "SELECT a,b";
 	for (idx_t i = 2; i < 24; i++) {
 		sql += ", " + to_string(i);
 	}
-	CheckSelectedCostResume(con, sql + " FROM strings) SELECT 42 FROM q", prune, {}, 24);
+	sql += " FROM strings";
+	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + sql + ") SELECT 42 FROM q", prune, {}, 24);
+	CheckSelectedCostResume(con, "SELECT * FROM range(1) l(i) CROSS JOIN (" + sql + ") r", prune, {});
 	con.Rollback();
 }
 

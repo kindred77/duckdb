@@ -777,17 +777,17 @@ TEST_CASE("CBO cost walks poll for interruption inside large operator inputs",
 		input.inputs.push_back(input.output);
 		input.cte_policy = CTEExecutionPolicy::MATERIALIZE;
 		input.cte_materialization_rows = 128 * STANDARD_VECTOR_SIZE;
-		input.cte_materialization_block = CostCTEStorageBlock {1024, 4096, vector<idx_t>(width, 3)};
-		input.cte_materialization_block->vector_bytes.back() = 5;
+		input.column_data_block = CostColumnDataBlock {1024, 4096, vector<idx_t>(width, 3)};
+		input.column_data_block->vector_bytes.back() = 5;
 	}
 	SECTION("dedicated CTE heaps") {
 		input.operation = CostOperation::CTE;
 		input.inputs.push_back(input.output);
 		input.cte_policy = CTEExecutionPolicy::MATERIALIZE;
 		input.cte_materialization_rows = 100;
-		input.cte_materialization_block = CostCTEStorageBlock {1024, 4096, vector<idx_t>(width, 8)};
+		input.column_data_block = CostColumnDataBlock {1024, 4096, vector<idx_t>(width, 8)};
 		for (idx_t i = 0; i < width; i++) {
-			input.cte_materialization_block->dedicated_heaps.push_back({i, 8192});
+			input.column_data_block->dedicated_heaps.push_back({i, 8192});
 		}
 	}
 	vector<CostEstimate> children(input.inputs.size());
@@ -958,6 +958,34 @@ TEST_CASE("CBO CTE cost stores the producer width once and defers unknown execut
 	CHECK(rejected.rejection == CostRejection::UNKNOWN_MEMORY);
 }
 
+TEST_CASE("CBO cross product build blocks affect admission and preserve the cost bound",
+          "[cbo][cbo_cost_search][cbo_cross_blocks]") {
+	NativeCostModel model;
+	CostInput join;
+	join.operation = CostOperation::NESTED_LOOP_JOIN;
+	join.inputs = {CostRows(3), CostRows(1)};
+	join.output = CostRows(3);
+	CostResources resources;
+	const vector<CostEstimate> children(2);
+	const auto plain = model.Estimate(join, resources, children);
+	CHECK(plain.GetRequiredPeakMemory() == 8);
+	join.column_data_block = CostColumnDataBlock {248, 256, {128}};
+	resources.memory_limit_bytes = 256;
+	const auto cost = model.Estimate(join, resources, children);
+	REQUIRE(cost.feasible);
+	CHECK(cost.GetRequiredPeakMemory() == 256);
+	CHECK(cost.total == plain.total);
+	const auto lower = model.GetLowerBound(join, resources, children);
+	CHECK(lower.feasible);
+	CHECK(lower.total <= cost.total);
+	CHECK(lower.peak_memory_bytes == cost.peak_memory_bytes);
+	resources.memory_limit_bytes = 255;
+	CHECK(model.Estimate(join, resources, children).rejection == CostRejection::MEMORY);
+	CHECK(model.GetLowerBound(join, resources).rejection == CostRejection::MEMORY);
+	join.operation = CostOperation::HASH_JOIN;
+	REQUIRE_THROWS_WITH(model.GetLowerBound(join, resources), Catch::Contains("Invalid CBO column data block layout"));
+}
+
 TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materialization",
           "[cbo][cbo_cost_search][cbo_a54_cte_admission]") {
 	NativeCostModel model;
@@ -966,7 +994,7 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
+	cte.column_data_block = CostColumnDataBlock {248, 256, {}};
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto lower = model.GetLowerBound(cte, resources);
@@ -1266,8 +1294,8 @@ TEST_CASE("CBO prices producer batches separately from exchange capacity and sto
 	cte.inputs = {CostRows(rows, 8), CostRows(1, 8)};
 	cte.inputs[0].batch_rows = batch;
 	cte.output = CostRows(1, 8);
-	cte.cte_materialization_block =
-	    CostCTEStorageBlock {STANDARD_VECTOR_SIZE * 8, STANDARD_VECTOR_SIZE * 8, {STANDARD_VECTOR_SIZE * 8}};
+	cte.column_data_block =
+	    CostColumnDataBlock {STANDARD_VECTOR_SIZE * 8, STANDARD_VECTOR_SIZE * 8, {STANDARD_VECTOR_SIZE * 8}};
 	NativeCostModel model;
 	CostResources resources;
 	auto price = [&]() {
@@ -1305,7 +1333,7 @@ TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logic
 	CostInput cte;
 	cte.operation = CostOperation::CTE;
 	cte.cte_policy = policy;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
+	cte.column_data_block = CostColumnDataBlock {248, 256, {}};
 	cte.cte_materialization_rows = 63;
 	cte.inputs = {CostRows(63, 4), CostRows(1, 4)};
 	cte.output = CostRows(1, 4);
@@ -1332,9 +1360,9 @@ TEST_CASE("CBO CTE startup charges each append segment per nonempty chunk",
 		CAPTURE(rows);
 		cte.inputs = {CostRows(rows, 16), CostRows(1, 8)};
 		cte.cte_materialization_rows = rows;
-		cte.cte_materialization_block = CostCTEStorageBlock {262136, 262144, {32768}};
+		cte.column_data_block = CostColumnDataBlock {262136, 262144, {32768}};
 		const auto single = model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
-		cte.cte_materialization_block = CostCTEStorageBlock {262136, 262144, {16384, 16384}};
+		cte.column_data_block = CostColumnDataBlock {262136, 262144, {16384, 16384}};
 		const auto pair = model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
 		REQUIRE(single.feasible);
 		REQUIRE(pair.feasible);
@@ -1361,7 +1389,7 @@ TEST_CASE("CBO flat CTE allocation follows next-fit vector packing across blocks
 	const vector<vector<idx_t>> layouts {{3, 3}, {3, 5}, {5, 3, 2}, {9, 7, 8, 5}, {4, 6, 9, 2, 1}};
 	for (const auto &sizes : layouts) {
 		for (idx_t capacity = 9; capacity <= 23; capacity++) {
-			cte.cte_materialization_block = CostCTEStorageBlock {capacity, 32, sizes};
+			cte.column_data_block = CostColumnDataBlock {capacity, 32, sizes};
 			idx_t blocks = 0;
 			idx_t available = 0;
 			for (idx_t chunk = 0; chunk < 48; chunk++) {
@@ -1379,35 +1407,35 @@ TEST_CASE("CBO flat CTE allocation follows next-fit vector packing across blocks
 		}
 	}
 	// The trailing four bytes can share a block with the next chunk's first six bytes.
-	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6, 5, 4}, {{0, 64}, {1, 96}}};
+	cte.column_data_block = CostColumnDataBlock {10, 32, {6, 5, 4}, {{0, 64}, {1, 96}}};
 	for (idx_t rows : {idx_t(1), idx_t(STANDARD_VECTOR_SIZE), idx_t(2 * STANDARD_VECTOR_SIZE + 1)}) {
 		cte.cte_materialization_rows = rows;
 		const auto chunks = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 		CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == (2 * chunks + 1) * 32 + rows * 160);
 	}
 	for (idx_t invalid : {idx_t(0), idx_t(3)}) {
-		cte.cte_materialization_block->dedicated_heaps.back().descriptor_index = invalid;
-		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
+		cte.column_data_block->dedicated_heaps.back().descriptor_index = invalid;
+		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO column data dedicated heap"));
 	}
 	cte.cte_materialization_rows = 16;
-	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6}, {{0, 64, 0.25, 2}}};
+	cte.column_data_block = CostColumnDataBlock {10, 32, {6}, {{0, 64, 0.25, 2}}};
 	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == 5 * 32 + 4 * 64);
-	auto &mixed = cte.cte_materialization_block->dedicated_heaps.front();
+	auto &mixed = cte.column_data_block->dedicated_heaps.front();
 	mixed.ordinary_length = 6;
 	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == 13 * 32 + 4 * 64);
 	mixed.ordinary_length = 11;
-	REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
+	REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO column data dedicated heap"));
 	mixed.ordinary_length = 0;
 	for (auto fraction : {0.0, 1.1}) {
 		mixed.oversized_fraction = fraction;
-		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE dedicated heap"));
+		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO column data dedicated heap"));
 	}
-	cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {6, 5}};
+	cte.column_data_block = CostColumnDataBlock {10, 32, {6, 5}};
 	cte.cte_materialization_rows = (idx_t(1) << 32) * STANDARD_VECTOR_SIZE;
 	CHECK(model.GetLowerBound(cte, {}).GetRequiredPeakMemory() == double(idx_t(1) << 38));
 	for (auto invalid : {idx_t(0), idx_t(11)}) {
-		cte.cte_materialization_block = CostCTEStorageBlock {10, 32, {invalid}};
-		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO CTE vector allocation"));
+		cte.column_data_block = CostColumnDataBlock {10, 32, {invalid}};
+		REQUIRE_THROWS_WITH(model.GetLowerBound(cte, {}), Catch::Contains("Invalid CBO column data vector allocation"));
 	}
 }
 
@@ -1419,7 +1447,7 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
+	cte.column_data_block = CostColumnDataBlock {248, 256, {}};
 	CostResources resources;
 	resources.memory_limit_bytes = 64;
 	auto result = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
@@ -1461,7 +1489,7 @@ TEST_CASE("CBO blocking sinks separate projection peaks while retaining adaptive
 	cte.inputs = {CostRows(8, 16), CostRows(1, 8)};
 	cte.output = CostRows(1, 8);
 	cte.memory_check_deferred = true;
-	cte.cte_materialization_block = CostCTEStorageBlock {248, 256, {}};
+	cte.column_data_block = CostColumnDataBlock {248, 256, {}};
 	const auto storage = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
 	REQUIRE(storage.deferred_memory);
 	auto project = [&](const CostEstimate &child, double bytes) {

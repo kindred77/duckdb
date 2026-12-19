@@ -4059,6 +4059,53 @@ TEST_CASE("CBO serial CTE prefixes track exchange appends across refills and off
 	}
 }
 
+TEST_CASE("CBO cross product build memory follows the retained column collection",
+          "[cbo][cbo_plan_selection][cbo_cross_blocks]") {
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
+	CAPTURE(shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto vector_bytes = STANDARD_VECTOR_SIZE * sizeof(int64_t) + ValidityMask::STANDARD_MASK_SIZE;
+	const auto capacity = (buffers.GetBlockSize() / vector_bytes) * STANDARD_VECTOR_SIZE;
+	const vector<idx_t> sizes {0, 1, capacity, capacity + 1, 8192, 2};
+	const auto rows = sizes[shape];
+	const string payload = shape == 4 ? "i,repeat('x',64) s" : shape == 5 ? "repeat('y',300000) s" : "i";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rhs AS SELECT " + payload + " FROM range(" + to_string(rows) + ") t(i)"));
+	auto column_memory = [&] {
+		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	};
+	const auto baseline = column_memory();
+	auto plan = PrepareFixedSharingPlan(con, "SELECT l.i,r.* FROM range(1) l(i) CROSS JOIN rhs r", 200000,
+	                                    PhysicalOperatorType::CROSS_PRODUCT);
+	auto &cross = *plan.root;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == rows);
+		if (rows) {
+			CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+			if (shape == 5) {
+				CHECK(result->Collection().GetValue(1, 0) == Value(string(300000, 'y')));
+			} else {
+				CHECK(result->Collection().GetValue(1, rows - 1) == Value::BIGINT(rows - 1));
+			}
+			if (shape == 4) {
+				CHECK(result->Collection().GetValue(2, 0) == Value(string(64, 'x')));
+			}
+		}
+		result.reset();
+		const auto held = column_memory() - baseline;
+		CHECK(plan.cost.GetRequiredPeakMemory() == double(held));
+		if (shape <= 3) {
+			CHECK(held == (rows ? (rows > capacity ? 2 : 1) : 0) * buffers.GetBlockAllocSize());
+		}
+	}
+	cross.sink_state.reset();
+	CHECK(column_memory() == baseline);
+}
+
 TEST_CASE("CBO tracks independent and gated CTE readers through nested cross products",
           "[cbo][cbo_plan_selection][cbo_cte_gated]") {
 	const bool nested_build = GENERATE(false, true);
@@ -4105,6 +4152,7 @@ TEST_CASE("CBO tracks independent and gated CTE readers through nested cross pro
 		}
 		REQUIRE(plan.cost.deferred_memory);
 		CHECK(plan.cost.deferred_memory->retained_bytes == double(retained));
+		CHECK(plan.cost.GetRequiredPeakMemory() == double(2 * buffers.GetBlockAllocSize()));
 		const auto capacity = window + (threads == 1 ? 0 : buffered);
 		CHECK(plan.cost.deferred_memory->conditional_peak_bytes ==
 		      double(retained + capacity * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
