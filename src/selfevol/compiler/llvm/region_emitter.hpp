@@ -31,7 +31,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v12";
+	static constexpr const char *FORMAT = "scalar-region-v13";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -663,6 +663,146 @@ struct RegionEmitter : IRModule {
 			Build(r, true);
 		}
 	}
+	static bool CanPack(const Request &r) {
+		for (idx_t i = 0; i < r.count; i++) {
+			auto &x = r.nodes[i];
+			if (x.kind == Kind::LOAD_COLUMN || x.kind == Kind::LOAD_CONSTANT) {
+				if (x.bytes != 4 && x.bytes != 8) {
+					return false;
+				}
+			} else if (x.kind == Kind::COMPARE) {
+				auto &a = r.nodes[x.args[0]], &c = r.nodes[x.args[1]];
+				if (a.kind != Kind::LOAD_COLUMN || c.kind != Kind::LOAD_CONSTANT || a.bytes != c.bytes ||
+				    (x.double_compare && a.bytes != 8)) {
+					return false;
+				}
+			} else if (x.kind == Kind::CONJUNCTION) {
+				for (idx_t j = 0; j < 2; j++) {
+					auto k = r.nodes[x.args[j]].kind;
+					if (k != Kind::COMPARE && k != Kind::CONJUNCTION) {
+						return false;
+					}
+				}
+			} else {
+				return false;
+			}
+		}
+		auto root = r.nodes[r.roots[0]].kind;
+		return root == Kind::COMPARE || root == Kind::CONJUNCTION;
+	}
+
+	// Compress only matching lane numbers. Partial vectors keep the scalar path.
+	void PackedSelection(const Request &r) {
+		constexpr uint32_t lanes = 16;
+		auto ids = LLVMVectorType(word, lanes);
+		auto zeros = LLVMConstNull(ids);
+		auto splat = [&](LLVMTypeRef type, LLVMValueRef x) {
+			auto v = LLVMGetUndef(LLVMVectorType(type, lanes));
+			return LLVMBuildShuffleVector(b, LLVMBuildInsertElement(b, v, x, Word(0), ""), v, zeros, "");
+		};
+		auto start = LLVMGetInsertBlock(b);
+		auto loop = Block("pack"), done = Block("finished"), scalar = Block("scalar");
+		auto aligned = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, n, Word(lanes - 1), ""), Word(0), "");
+		if (!direct) {
+			for (idx_t slot = 0; slot < r.inputs; slot++) {
+				aligned =
+				    LLVMBuildAnd(b, aligned, LLVMBuildIsNull(b, Pointer(LLVMGetParam(fn, 0), 3 * slot + 2), ""), "");
+			}
+		}
+		LLVMBuildCondBr(b, LLVMBuildAnd(b, aligned, LLVMBuildICmp(b, LLVMIntNE, n, Word(0), ""), ""), loop, scalar);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto base = LLVMBuildPhi(b, word, "base"), count = LLVMBuildPhi(b, word, "count");
+		auto zero = Word(0);
+		LLVMAddIncoming(base, &zero, &start, 1);
+		LLVMAddIncoming(count, &zero, &start, 1);
+		LLVMValueRef values[Program::MAX_TERMS * 3 + 1] = {};
+		for (idx_t i = 0; i < r.count; i++) {
+			auto &node = r.nodes[i];
+			auto a = values[node.args[0]];
+			if (node.kind == Kind::LOAD_COLUMN || node.kind == Kind::LOAD_CONSTANT) {
+				auto data = Pointer(LLVMGetParam(fn, 0), 3 * node.args[0]);
+				auto type = node.bytes == 4 ? word : wide;
+				if (node.kind == Kind::LOAD_CONSTANT) {
+					values[i] = splat(type, LLVMBuildLoad2(b, type, data, ""));
+				} else if (!direct) {
+					auto index = Pointer(LLVMGetParam(fn, 0), 3 * node.args[0] + 1);
+					auto rows = LLVMBuildLoad2(b, ids, Index(word, index, base), "");
+					LLVMSetAlignment(rows, sizeof(sel_t));
+					auto addresses = LLVMBuildGEP2(b, type, data, &rows, 1, "");
+					LLVMTypeRef types[] = {LLVMVectorType(type, lanes), LLVMTypeOf(addresses)};
+					constexpr char name[] = "llvm.masked.gather";
+					auto callee =
+					    LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(name, sizeof(name) - 1), types, 2);
+					LLVMValueRef args[] = {addresses, Word(node.bytes), LLVMConstAllOnes(LLVMVectorType(bit, lanes)),
+					                       LLVMGetUndef(types[0])};
+					values[i] = LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, 4, "");
+				} else {
+					values[i] = LLVMBuildLoad2(b, LLVMVectorType(type, lanes), Index(type, data, base), "");
+					LLVMSetAlignment(values[i], node.bytes);
+				}
+				continue;
+			}
+			auto c = values[node.args[1]];
+			if (node.kind == Kind::CONJUNCTION) {
+				values[i] =
+				    node.op == ExpressionType::CONJUNCTION_AND ? LLVMBuildAnd(b, a, c, "") : LLVMBuildOr(b, a, c, "");
+			} else if (!node.double_compare) {
+				values[i] = LLVMBuildICmp(b, Predicate(node.op), a, c, "");
+			} else {
+				// DuckDB orders NaNs last, with all NaNs equal.
+				auto fp = LLVMVectorType(LLVMDoubleTypeInContext(context), lanes);
+				a = LLVMBuildBitCast(b, a, fp, "");
+				c = LLVMBuildBitCast(b, c, fp, "");
+				auto less = [&](LLVMValueRef x, LLVMValueRef y) {
+					auto ordinary = LLVMBuildFCmp(b, LLVMRealOLT, x, y, "");
+					auto nan = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealORD, x, x, ""),
+					                        LLVMBuildFCmp(b, LLVMRealUNO, y, y, ""), "");
+					return LLVMBuildOr(b, ordinary, nan, "");
+				};
+				switch (Predicate(node.op)) {
+				case LLVMIntSLT:
+					values[i] = less(a, c);
+					break;
+				case LLVMIntSGT:
+					values[i] = less(c, a);
+					break;
+				case LLVMIntSLE:
+					values[i] = LLVMBuildNot(b, less(c, a), "");
+					break;
+				case LLVMIntSGE:
+					values[i] = LLVMBuildNot(b, less(a, c), "");
+					break;
+				default:
+					values[i] = LLVMBuildNot(b, LLVMBuildOr(b, less(a, c), less(c, a), ""), "");
+					break;
+				}
+			}
+		}
+		auto mask = values[r.roots[0]];
+		LLVMValueRef offsets[lanes];
+		for (uint32_t j = 0; j < lanes; j++)
+			offsets[j] = Word(j);
+		auto seq = LLVMBuildAdd(b, splat(word, base), LLVMConstVector(offsets, lanes), "");
+		auto intrinsic = [&](const char *name, LLVMTypeRef type, LLVMValueRef *args, unsigned argc) {
+			auto id = LLVMLookupIntrinsicID(name, std::strlen(name));
+			auto callee = LLVMGetIntrinsicDeclaration(ir, id, &type, 1);
+			return LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, argc, "");
+		};
+		LLVMValueRef args[] = {seq, Index(word, LLVMGetParam(fn, 1), count), mask};
+		intrinsic("llvm.masked.compressstore", ids, args, 3);
+		auto bits = LLVMIntTypeInContext(context, lanes);
+		auto flags = LLVMBuildBitCast(b, mask, bits, "");
+		auto hits = intrinsic("llvm.ctpop", bits, &flags, 1);
+		auto updated = LLVMBuildAdd(b, count, LLVMBuildZExt(b, hits, word, ""), "");
+		auto next = LLVMBuildAdd(b, base, Word(lanes), "");
+		LLVMAddIncoming(count, &updated, &loop, 1);
+		LLVMAddIncoming(base, &next, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, n, ""), loop, done);
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRet(b, LLVMBuildAdd(b, updated, Word(1), ""));
+		LLVMPositionBuilderAtEnd(b, scalar);
+	}
+
 	void Build(const Request &r, bool fast, bool mapped = false) {
 		cache = {};
 		direct = fast;
@@ -676,6 +816,10 @@ struct RegionEmitter : IRModule {
 		fail = Block("refuse");
 		n = LLVMGetParam(fn, 2);
 		LLVMPositionBuilderAtEnd(b, entry);
+		if (!mapped && r.selection && CanPack(r)) {
+			PackedSelection(r);
+			entry = LLVMGetInsertBlock(b);
+		}
 		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, Word(0), ""), done, loop);
 		LLVMPositionBuilderAtEnd(b, loop);
 		row = LLVMBuildPhi(b, word, "row");

@@ -29,7 +29,7 @@ constexpr int32_t CALENDAR_DAYS = Date::DAYS_PER_YEAR_INTERVAL;
 
 // One immutable Gregorian cycle shared by all leases of a calendar kernel.
 struct CalendarOffsets {
-	std::array<uint8_t, CALENDAR_DAYS> days;
+	std::array<uint8_t, CALENDAR_DAYS + 3> days {};
 	const bool quarter;
 	explicit CalendarOffsets(bool quarter_p) : quarter(quarter_p) {
 		for (int32_t i = 0; i < CALENDAR_DAYS; i++) {
@@ -194,8 +194,21 @@ private:
 		}
 		const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
 		const auto &mask = constant ? ConstantVector::Validity(source) : FlatVector::Validity(source);
-		if (TYPE == LogicalTypeId::TIMESTAMP && !MonthInputRange(column, calendar->quarter)) {
-			return false;
+		if constexpr (TYPE == LogicalTypeId::TIMESTAMP) {
+			// Prove the complete source range once. Unused dictionary entries may be out of range.
+			constexpr int32_t limit = INT64_MAX / Interval::MICROS_PER_DAY;
+			bool safe = false;
+			if (!view->validity && !constant && source.size() <= n) {
+				uint32_t invalid = 0;
+				for (idx_t i = 0; i < source.size(); i++) {
+					auto days = view->data[i].days;
+					invalid |= uint32_t(days > limit || days < -limit + 91);
+				}
+				safe = invalid == 0;
+			}
+			if (!safe && !MonthInputRange(column, calendar->quarter)) {
+				return false;
+			}
 		}
 		auto data = FlatVector::GetDataMutable<OUTPUT>(result);
 		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(OUTPUT)) {

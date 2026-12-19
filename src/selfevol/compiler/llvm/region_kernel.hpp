@@ -178,6 +178,8 @@ struct RegionKernel {
 	}
 	struct Batch {
 		const void *inputs[3 * Program::MAX_INPUTS];
+		int32_t narrow_keys[Program::MAX_INPUTS];
+		double double_keys[Program::MAX_INPUTS];
 		vector<Vector> literals;
 		vector<vector<int64_t>> scratch;
 		bool flat = true;
@@ -309,6 +311,31 @@ struct RegionKernel {
 		bool PrepareConstants(const KernelContract &contract, const vector<Value> &constants, idx_t n) {
 			if (constants.size() != contract.constants.size()) {
 				return false;
+			}
+			if (!constants.empty() && (contract.constants.front() == LogicalType::DATE ||
+			                           contract.constants.front() == LogicalType::DOUBLE)) {
+				bool simple = true;
+				for (idx_t i = 0; i < constants.size(); i++) {
+					auto &key = constants[i];
+					if (key.IsNull() || key.type() != contract.constants.front() ||
+					    key.type() != contract.constants[i]) {
+						simple = false;
+						break;
+					}
+					auto slot = 3 * (contract.columns.size() + i);
+					if (key.type() == LogicalType::DATE) {
+						narrow_keys[i] = key.GetValueUnsafe<date_t>().days;
+						inputs[slot] = &narrow_keys[i];
+					} else {
+						double_keys[i] = key.GetValueUnsafe<double>();
+						inputs[slot] = &double_keys[i];
+					}
+					inputs[slot + 1] = ConstantVector::ZeroSelectionVector()->data();
+					inputs[slot + 2] = nullptr;
+				}
+				if (simple) {
+					return true;
+				}
 			}
 			literals.reserve(constants.size());
 			for (idx_t i = 0; i < constants.size(); i++) {

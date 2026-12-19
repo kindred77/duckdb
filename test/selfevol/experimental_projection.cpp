@@ -857,7 +857,7 @@ static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph,
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
-static void MeasureCalendarReuse(bool weekday) {
+static void MeasureCalendarReuse(bool weekday, bool month = false) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -868,8 +868,10 @@ static void MeasureCalendarReuse(bool weekday) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = weekday ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Quarter();
-	const string id = weekday ? "Q554" : "Q611";
+	auto graph = month     ? ProjectionExperiment::Month()
+	             : weekday ? ProjectionExperiment::DayOfWeek()
+	                       : ProjectionExperiment::Quarter();
+	const string id = month ? "Q545" : weekday ? "Q554" : "Q611";
 	std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 	REQUIRE(file.good());
 	std::stringstream sql;
@@ -878,15 +880,17 @@ static void MeasureCalendarReuse(bool weekday) {
 	const string rows = large ? "32000000" : "4000000";
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" +
 	                          rows + ") t(i)"));
-	if (!weekday) {
+	if (!weekday && !month) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
-	const string train =
-	    weekday ? "SELECT min(dayofweek(d)) FROM training" : "SELECT min(date_trunc('quarter',d)) FROM training";
+	const string train = month     ? "SELECT min(date_trunc('month',d)) FROM training"
+	                     : weekday ? "SELECT min(dayofweek(d)) FROM training"
+	                               : "SELECT min(date_trunc('quarter',d)) FROM training";
 	const string filtered = "SELECT max(date_trunc('quarter',d)) FROM sample_dates WHERE i%3=0";
-	const string control = "SELECT min(date_trunc('month',d)) FROM training";
+	const string control =
+	    month ? "SELECT min(dayofweek(d)) FROM training" : "SELECT min(date_trunc('month',d)) FROM training";
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	auto pair = [&](const string &key, const string &query, bool observe, bool swap) {
 		unique_ptr<QueryResult> results[2];
@@ -913,8 +917,11 @@ static void MeasureCalendarReuse(bool weekday) {
 			REQUIRE_FALSE(results[arm]->HasError());
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
-		std::printf("%s_PAIR,%s,%d,%lld,%lld\n", weekday ? "WEEKDAY" : "QUARTER", key.c_str(), swap != reverse,
-		            (long long)us[0], (long long)us[1]);
+		std::printf("%s_PAIR,%s,%d,%lld,%lld\n",
+		            month     ? "TRUNC_MONTH"
+		            : weekday ? "WEEKDAY"
+		                      : "QUARTER",
+		            key.c_str(), swap != reverse, (long long)us[0], (long long)us[1]);
 		std::fflush(stdout);
 		return us[0] - us[1];
 	};
@@ -932,12 +939,16 @@ static void MeasureCalendarReuse(bool weekday) {
 	auto maintenance = Elapsed(start);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->graph.Matches(graph));
-	std::printf("%s_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n", weekday ? "WEEKDAY" : "QUARTER",
+	std::printf("%s_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n",
+	            month     ? "TRUNC_MONTH"
+	            : weekday ? "WEEKDAY"
+	                      : "QUARTER",
 	            static_cast<uint32_t>(report.status), (long long)delta, (long long)maintenance,
 	            (unsigned long long)report.compilation_ns, (unsigned long long)report.validation_ns,
 	            (unsigned long long)report.calibration_ns, report.savings_ns,
 	            (unsigned long long)report.reserved_jit_bytes);
-	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Month()));
+	REQUIRE_FALSE(
+	    catalog->AcquireProjection(month ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Month()));
 	if (report.status == MaintenanceStatus::UNPROFITABLE) {
 		REQUIRE(catalog->ReservedJitBytes() == 0);
 		return;
@@ -957,22 +968,27 @@ static void MeasureCalendarReuse(bool weekday) {
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(probe->compiled_rows == rows);
 		REQUIRE(probe->rows == rows);
-		std::printf("%s_TRACE,%s,%llu\n", weekday ? "WEEKDAY" : "QUARTER", key.c_str(), (unsigned long long)rows);
+		std::printf("%s_TRACE,%s,%llu\n",
+		            month     ? "TRUNC_MONTH"
+		            : weekday ? "WEEKDAY"
+		                      : "QUARTER",
+		            key.c_str(), (unsigned long long)rows);
 		auto saved = pair(key, query, false, false);
 		return saved + pair(key, query, false, true);
 	};
 	auto main = run(id, sql.str(), 100000000);
 	int64_t drift;
-	if (weekday) {
-		std::ifstream holdout(string(root) + "/test/queries_full/Q639.sql");
+	if (weekday || month) {
+		const string second = month ? "Q552" : "Q639";
+		std::ifstream holdout(string(root) + "/test/queries_full/" + second + ".sql");
 		REQUIRE(holdout.good());
 		std::stringstream query;
 		query << holdout.rdbuf();
-		drift = run("Q639", query.str(), 300000000);
+		drift = run(second, query.str(), month ? 100000000 : 300000000);
 	} else {
 		drift = run("clicks", filtered, 1333333);
 	}
-	auto baseline = run("month", control, 0);
+	auto baseline = run(month ? "weekday" : "month", control, 0);
 	start = Clock::now();
 	catalog->Retire(false);
 	auto retire = Elapsed(start);
@@ -980,9 +996,15 @@ static void MeasureCalendarReuse(bool weekday) {
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 	REQUIRE(report.retention->Released());
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
-	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", weekday ? "WEEKDAY" : "QUARTER", (long long)main,
-	            (long long)drift, (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(),
-	            (long long)net);
+	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n",
+	            month     ? "TRUNC_MONTH"
+	            : weekday ? "WEEKDAY"
+	                      : "QUARTER",
+	            (long long)main, (long long)drift, (long long)baseline, (long long)retire,
+	            report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB month truncation reuse", "[.][selfevol]") {
+	MeasureCalendarReuse(false, true);
 }
 TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
 	MeasureCalendarReuse(false);

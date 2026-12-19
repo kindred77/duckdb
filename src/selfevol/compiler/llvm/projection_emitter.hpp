@@ -11,7 +11,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct ProjectionEmitter : IRModule {
 	using Request = SuboperatorType;
-	static constexpr const char *FORMAT = "projection-v5";
+	static constexpr const char *FORMAT = "projection-v6";
 	static bool ValidRequest(Request operation) {
 		return operation == SuboperatorType::DAY_OF_WEEK || operation == SuboperatorType::INTEGER_TO_BIGINT ||
 		       operation == SuboperatorType::DATE_DIFFERENCE || operation == SuboperatorType::DATE_TRUNC_MONTH ||
@@ -57,6 +57,72 @@ struct ProjectionEmitter : IRModule {
 		return LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), LLVMInt1TypeInContext(context), "");
 	}
 
+	// Process full all-valid vectors. A partial batch uses the scalar loop.
+	void CalendarBlocks(LLVMValueRef fn, bool indexed) {
+		constexpr uint32_t lanes = 16;
+		auto vec = LLVMVectorType(word, lanes);
+
+		auto splat = [&](uint32_t x) {
+			LLVMValueRef data[lanes];
+			for (auto &item : data) {
+				item = Word(x);
+			}
+			return LLVMConstVector(data, lanes);
+		};
+		auto gather = [&](LLVMValueRef base, LLVMValueRef index, LLVMTypeRef unit) {
+			auto addresses = LLVMBuildGEP2(b, unit, base, &index, 1, "");
+			LLVMTypeRef types[] = {vec, LLVMTypeOf(addresses)};
+			constexpr char name[] = "llvm.masked.gather";
+			auto callee = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(name, sizeof(name) - 1), types, 2);
+			LLVMValueRef args[] = {addresses, Word(1),
+			                       LLVMConstAllOnes(LLVMVectorType(LLVMInt1TypeInContext(context), lanes)),
+			                       LLVMGetUndef(vec)};
+			return LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, 4, "");
+		};
+		auto start = LLVMGetInsertBlock(b);
+		auto loop = LLVMAppendBasicBlockInContext(context, fn, "months");
+		auto scalar = LLVMAppendBasicBlockInContext(context, fn, "scalar");
+		auto done = LLVMAppendBasicBlockInContext(context, fn, "finish");
+		auto n = LLVMGetParam(fn, 3);
+		auto aligned = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, n, Word(lanes - 1), ""), Word(0), "");
+		LLVMBuildCondBr(b, LLVMBuildAnd(b, aligned, LLVMBuildICmp(b, LLVMIntNE, n, Word(0), ""), ""), loop, scalar);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto row = LLVMBuildPhi(b, word, "base");
+		auto zero = Word(0);
+		LLVMAddIncoming(row, &zero, &start, 1);
+		auto data = LLVMGetParam(fn, 0);
+		auto raw = LLVMBuildLoad2(b, vec, Index(word, indexed ? LLVMGetParam(fn, 5) : data, row), "");
+		LLVMSetAlignment(raw, 4);
+		auto days = LLVMBuildFreeze(b, indexed ? gather(data, raw, word) : raw, "");
+		auto pos = LLVMBuildICmp(b, LLVMIntEQ, days, splat(date_t::infinity().days), "");
+		auto neg = LLVMBuildICmp(b, LLVMIntEQ, days, splat(static_cast<uint32_t>(date_t::ninfinity().days)), "");
+		constexpr int32_t cycle = Date::DAYS_PER_YEAR_INTERVAL;
+		constexpr int32_t bias = (INT64_MAX / Interval::MICROS_PER_DAY / cycle + 1) * cycle;
+		auto index = LLVMBuildURem(b, LLVMBuildAdd(b, days, splat(bias), ""), splat(cycle), "");
+		// The last unaligned word uses the calendar's three padding bytes.
+		auto raw_offset = gather(LLVMGetParam(fn, 1), index, LLVMInt8TypeInContext(context));
+		auto first = LLVMBuildSub(b, days, LLVMBuildAnd(b, raw_offset, splat(255), ""), "");
+		auto wide = LLVMInt64TypeInContext(context);
+		auto constant = [&](int64_t value) {
+			LLVMValueRef vals[lanes];
+			for (auto &val : vals) {
+				val = LLVMConstInt(wide, static_cast<uint64_t>(value), false);
+			}
+			return LLVMConstVector(vals, lanes);
+		};
+		auto micros = LLVMBuildMul(b, LLVMBuildSExt(b, first, LLVMVectorType(wide, lanes), ""),
+		                           constant(Interval::MICROS_PER_DAY), "");
+		auto result = LLVMBuildSelect(b, pos, constant(timestamp_t::infinity().value), micros, "");
+		result = LLVMBuildSelect(b, neg, constant(timestamp_t::ninfinity().value), result, "");
+		auto store = LLVMBuildStore(b, result, Index(wide, LLVMGetParam(fn, 4), row));
+		LLVMSetAlignment(store, 8);
+		auto next = LLVMBuildAdd(b, row, Word(lanes), "");
+		LLVMAddIncoming(row, &next, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, n, ""), loop, done);
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRetVoid(b);
+		LLVMPositionBuilderAtEnd(b, scalar);
+	}
 	void Emit(uint32_t variant, SuboperatorType operation) {
 		bool nullable = (variant & 1) != 0;
 		bool indexed = (variant & 2) != 0;
@@ -74,6 +140,12 @@ struct ProjectionEmitter : IRModule {
 		};
 		auto entry = block("entry"), loop = block("loop"), step = block("step"), done = block("done");
 		LLVMPositionBuilderAtEnd(b, entry);
+#if defined(__x86_64__) || defined(_M_X64)
+		if (calendar && !nullable) {
+			CalendarBlocks(fn, indexed);
+			entry = LLVMGetInsertBlock(b);
+		}
+#endif
 		auto n = LLVMGetParam(fn, 3);
 		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, Word(0), ""), done, loop);
 		LLVMPositionBuilderAtEnd(b, loop);

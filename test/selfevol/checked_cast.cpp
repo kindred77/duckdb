@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #endif
 
@@ -594,6 +595,56 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 		std::printf("\n");
 	}
 }
+TEST_CASE("Self evolution packed scan lanes", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	DataChunk input;
+	input.Initialize(ctx, {LogicalType::DOUBLE});
+	const double inf = std::numeric_limits<double>::infinity();
+	const double nan = std::numeric_limits<double>::quiet_NaN();
+	const double values[] = {-inf, -0.0, 0.0, 1.0, inf, nan, -nan, -2.0};
+	for (auto op :
+	     {ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO, ExpressionType::COMPARE_EQUAL,
+	      ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_GREATERTHANOREQUALTO}) {
+		unique_ptr<CompiledFilter> code;
+		for (auto literal : {0.0, nan, inf}) {
+			auto cmp =
+			    BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
+			                                      make_uniq<BoundConstantExpression>(Value::DOUBLE(literal)));
+			auto binding = FilterBinding::LowerScan(*cmp);
+			REQUIRE(binding);
+			if (!code) {
+				code = make_uniq<CompiledFilter>(*binding, true);
+			}
+			auto kernel = code->Rebind(*binding);
+			REQUIRE(kernel);
+			ExpressionExecutor reference(ctx, *cmp);
+			for (idx_t n : {15, 16, 32, 33}) {
+				input.Reset();
+				for (idx_t j = 0; j < n; j++) {
+					input.data[0].Append(Value::DOUBLE(values[j % 8]));
+				}
+				input.CheckCardinality(n);
+				SelectionVector ids(n), expected(n), actual(n);
+				for (idx_t j = 0; j < n; j++) {
+					ids.set_index(j, (3 * j + 5) % n);
+				}
+				for (bool indexed : {false, true}) {
+					if (indexed) {
+						input.data[0].Slice(ids, n);
+					}
+					auto hits = reference.SelectExpression(input, expected);
+					REQUIRE(kernel->TrySelect(input, actual, true) == hits);
+					for (idx_t j = 0; j < hits; j++) {
+						REQUIRE(actual.get_index(j) == expected.get_index(j));
+					}
+				}
+			}
+		}
+	}
+}
+
 TEST_CASE("Self evolution double scan", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
