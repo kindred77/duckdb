@@ -6,6 +6,7 @@
 namespace duckdb {
 class ClientContext;
 class DataChunk;
+struct SelectionVector;
 class Expression;
 class PhysicalOperator;
 class PhysicalPlanGenerator;
@@ -17,6 +18,10 @@ class ProjectionKernel {
 public:
 	virtual ~ProjectionKernel() = default;
 	virtual const Program &Graph() const = 0;
+	virtual std::optional<idx_t> TryResidual(const DataChunk &, const vector<idx_t> &, const vector<Value> &,
+	                                         SelectionVector &) const {
+		return std::nullopt;
+	}
 	//! A refusal must leave the output untouched.
 	virtual bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                             const vector<reference<Vector>> &outputs) const {
@@ -36,7 +41,8 @@ enum class ProjectionKind : uint8_t {
 	PACKED_BANDS,
 	WIDE_PRODUCT,
 	DOUBLE_BANDS,
-	DATE_BANDS
+	DATE_BANDS,
+	TEXT_EQUAL
 };
 
 struct ProjectionBinding {
@@ -72,6 +78,7 @@ public:
 	DUCKDB_API static Program DayOfWeek();
 	DUCKDB_API static Program PackedBands(LogicalTypeId input_type = LogicalTypeId::BIGINT, idx_t count = 4);
 	DUCKDB_API static Program WideProduct();
+	DUCKDB_API static Program TextEqual();
 	DUCKDB_API static ProjectionKind Classify(const Program &graph);
 	DUCKDB_API static Program Widen();
 	DUCKDB_API static Program DateDifference();

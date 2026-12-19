@@ -6,7 +6,7 @@
 namespace duckdb {
 namespace selfevol {
 
-enum class KernelOutput : uint8_t { SELECTION, VALUES, DICTIONARY_SUMMARY };
+enum class KernelOutput : uint8_t { SELECTION, VALUES, DICTIONARY_SUMMARY, RANKED_KEYS, GROUPED_SUM };
 enum class KernelLayout : uint8_t {
 	FLAT_ALL_VALID,
 	SMALLINT_FLAT_OR_DICTIONARY,
@@ -22,16 +22,21 @@ enum class KernelLayout : uint8_t {
 	BIGINT_SMALL_DICTIONARY,
 	VARCHAR_SMALL_DICTIONARY,
 	WIDE_PRODUCT_FLAT_DICTIONARY_OR_CONSTANT,
-	DOUBLE_FLAT_DICTIONARY_OR_CONSTANT
+	DOUBLE_FLAT_DICTIONARY_OR_CONSTANT,
+	BIGINT_RANKED_KEYS,
+	BIGINT_GROUPED_SUM,
+	VARCHAR_EQUAL
 };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
 //! Logical boundary of a verified region. Does not imply a compiled implementation.
 struct KernelContract {
 	explicit KernelContract(const Program &graph)
-	    : output(graph.IsDictionarySummary() ? KernelOutput::DICTIONARY_SUMMARY
-	             : graph.EmitsSelection()    ? KernelOutput::SELECTION
-	                                         : KernelOutput::VALUES) {
+	    : output(graph.IsGroupedSum()          ? KernelOutput::GROUPED_SUM
+	             : graph.IsRankedKeys()        ? KernelOutput::RANKED_KEYS
+	             : graph.IsDictionarySummary() ? KernelOutput::DICTIONARY_SUMMARY
+	             : graph.EmitsSelection()      ? KernelOutput::SELECTION
+	                                           : KernelOutput::VALUES) {
 		auto &region = graph.GetRegion();
 		for (idx_t i = 0; i < graph.Values().size(); i++) {
 			auto &node = region.nodes[i];
@@ -85,6 +90,9 @@ struct KernelABI {
 		}
 		if (graph.IsInt32Conjunction()) {
 			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
+		}
+		if (graph.IsVarcharEquality()) {
+			return KernelABI {31, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};
 		}
 		if (graph.IsContains()) {
 			return KernelABI {20, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};

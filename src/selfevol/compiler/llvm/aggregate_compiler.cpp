@@ -16,9 +16,26 @@ public:
 	    : BigIntAggregateKernel(BigIntReduction::TOP_KEYS), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, operation);
 		entry = reinterpret_cast<RankEntry>(Lookup("top_keys"));
+		ii = reinterpret_cast<PackEntry>(Lookup("rank_ii"));
+		it = reinterpret_cast<PackEntry>(Lookup("rank_it"));
+		ti = reinterpret_cast<PackEntry>(Lookup("rank_ti"));
 	}
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
+	}
+	std::optional<idx_t> Compact(const Vector &input, array_ptr<int64_t> out, bool descending,
+	                             int64_t cutoff) const override {
+		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		if (!view || view->validity || !input.size() || input.size() > STANDARD_VECTOR_SIZE ||
+		    out.size() < input.size()) {
+			return std::nullopt;
+		}
+		auto kept =
+		    entry(view->data, view->indices, NumericCast<uint32_t>(input.size()), out.data(), 0, descending, cutoff);
+		if (kept > input.size()) {
+			throw InternalException("Invalid compacted key count");
+		}
+		return kept;
 	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
@@ -26,14 +43,59 @@ public:
 			return false;
 		}
 		auto n = NumericCast<uint32_t>(input.size());
-		if (entry(view->data, view->indices, n, keys.data(), NumericCast<uint32_t>(keys.size()), descending) != n) {
+		if (entry(view->data, view->indices, n, keys.data(), NumericCast<uint32_t>(keys.size()), descending, 0) != n) {
 			throw InternalException("Invalid ranked key result");
 		}
 		return true;
 	}
 
+	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> output) const override {
+		auto n = left.size();
+		if (!n || n > STANDARD_VECTOR_SIZE || n != right.size() || n > output.size()) {
+			return false;
+		}
+		if (left.GetType() == LogicalType::TINYINT) {
+			return PackTyped<int8_t, int32_t>(ti, left, right, mask, output);
+		}
+		if (right.GetType() == LogicalType::TINYINT) {
+			return PackTyped<int32_t, int8_t>(it, left, right, mask, output);
+		}
+		return PackTyped<int32_t, int32_t>(ii, left, right, mask, output);
+	}
+
 private:
-	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t);
+	using PackEntry = void (*)(const void *, const void *, uint64_t, uint64_t *, uint32_t);
+	PackEntry ii, it, ti;
+	template <class T>
+	static const T *ReadLane(const Vector &input, std::array<T, STANDARD_VECTOR_SIZE> &scratch) {
+		if (input.GetType() != (sizeof(T) == 1 ? LogicalType::TINYINT : LogicalType::INTEGER)) {
+			return nullptr;
+		}
+		if (input.GetVectorType() == VectorType::FLAT_VECTOR) {
+			return FlatVector::Validity(input).CheckAllValid(input.size()) ? FlatVector::GetData<T>(input) : nullptr;
+		}
+		for (auto value : input.Values<T>()) {
+			if (!value.IsValid()) {
+				return nullptr;
+			}
+			scratch[value.GetIndex()] = value.GetValue();
+		}
+		return scratch.data();
+	}
+	template <class L, class R>
+	static bool PackTyped(PackEntry pack, const Vector &left, const Vector &right, uint64_t mask,
+	                      array_ptr<uint64_t> output) {
+		std::array<L, STANDARD_VECTOR_SIZE> a;
+		std::array<R, STANDARD_VECTOR_SIZE> b;
+		auto x = ReadLane(left, a);
+		auto y = ReadLane(right, b);
+		if (!x || !y) {
+			return false;
+		}
+		pack(x, y, mask, output.data(), NumericCast<uint32_t>(left.size()));
+		return true;
+	}
+	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t, int64_t);
 	RankEntry entry;
 };
 
@@ -51,6 +113,12 @@ public:
 	    : BigIntAggregateKernel(op), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, op);
 		entry = reinterpret_cast<AggregateEntry>(Lookup("aggregate_batch"));
+		if (op == BigIntReduction::SUM) {
+			pair = reinterpret_cast<PairEntry>(Lookup("pair_sums"));
+		}
+		if (op == BigIntReduction::SUM || op == BigIntReduction::COUNT) {
+			group = reinterpret_cast<GroupEntry>(Lookup("group_batch"));
+		}
 	}
 	std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid) const override {
 		auto n = input.size();
@@ -110,6 +178,55 @@ public:
 		return mask;
 	}
 
+	bool Group(const Vector &input, const sel_t *dict, const uint64_t *ht, GroupScratch &scratch) const override {
+		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		if (!group || !view || !input.size() || input.size() > STANDARD_VECTOR_SIZE || (!dict == !ht) ||
+		    scratch.slots.empty()) {
+			return false;
+		}
+		std::array<validity_t, (STANDARD_VECTOR_SIZE + 63) / 64> bits;
+		if (!view->validity) {
+			if (view->indices && input.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+			    DictionaryVector::Child(input).size() > STANDARD_VECTOR_SIZE) {
+				return false;
+			}
+			bits.fill(UINT64_MAX);
+		}
+		scratch.used =
+		    group(view->data, view->validity ? view->validity : bits.data(), view->indices ? view->indices : Identity(),
+		          dict, ht, scratch.slots.data(), scratch.active.data(), NumericCast<uint32_t>(input.size()),
+		          NumericCast<uint32_t>(scratch.slots.size()));
+		if (!scratch.used || scratch.used > input.size()) {
+			std::fill(scratch.slots.begin(), scratch.slots.end(), 0);
+			return false;
+		}
+		return true;
+	}
+	bool Pair(const Vector &left, const Vector &right, int64_t &x, int64_t &y) const override {
+		auto n = left.size();
+		if (!pair || !n || n > STANDARD_VECTOR_SIZE || n != right.size()) {
+			return false;
+		}
+		auto a = BigIntInput::TryBorrowIndexed(left, n, true);
+		auto b = BigIntInput::TryBorrowIndexed(right, n, true);
+		if (!a || !b || a->validity || b->validity) {
+			return false;
+		}
+		auto first = a->indices, second = b->indices;
+		if (first && !second) {
+			second = Identity();
+		}
+		if (second && !first) {
+			first = Identity();
+		}
+		int64_t result[2];
+		if (!pair(a->data, b->data, first, second, NumericCast<uint32_t>(n), result)) {
+			return false;
+		}
+		x = result[0];
+		y = result[1];
+		return true;
+	}
 	bool PartialRuns(const Vector &input, const ClusteredAggr &clustered, array_ptr<int64_t> sums) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
 		if ((operation != BigIntReduction::SUM && operation != BigIntReduction::COUNT) || !view ||
@@ -188,6 +305,21 @@ private:
 		}
 		return summary;
 	}
+	using GroupEntry = uint32_t (*)(const int64_t *, const validity_t *, const sel_t *, const sel_t *, const uint64_t *,
+	                                uint64_t *, uint32_t *, uint32_t, uint32_t);
+	static const sel_t *Identity() {
+		static constexpr auto identity = [] {
+			std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
+			for (sel_t j = 0; j < map.size(); j++) {
+				map[j] = j;
+			}
+			return map;
+		}();
+		return identity.data();
+	}
+	using PairEntry = uint32_t (*)(const int64_t *, const int64_t *, const sel_t *, const sel_t *, uint32_t, int64_t *);
+	PairEntry pair = nullptr;
+	GroupEntry group = nullptr;
 	AggregateEntry entry;
 };
 } // namespace

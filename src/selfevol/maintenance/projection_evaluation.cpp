@@ -39,6 +39,35 @@ std::optional<double> MaintenanceReport::LayoutSavings(idx_t flat_rows, idx_t di
 	return savings;
 }
 
+double MaintenanceReport::EstimateProjection(double worst_fraction) {
+	conservative_ns = forecast.Estimate(worst_fraction);
+	if (!forecast.observed_executions || !forecast.reuses) {
+		return conservative_ns;
+	}
+	auto &flat = forecast.layouts[0];
+	auto &dict = forecast.layouts[1];
+	auto total = double(flat.native_ns) + double(dict.native_ns);
+	if (total <= 0 || std::abs(total - forecast.native_per_query_ns * forecast.observed_executions) > 0.5) {
+		return conservative_ns;
+	}
+	auto scale = [&](idx_t rows) {
+		if (forecast.reuses == forecast.observed_executions) {
+			return rows;
+		}
+		double projected = double(rows) * forecast.reuses / forecast.observed_executions;
+		return projected >= double(NumericLimits<idx_t>::Maximum()) ? idx_t(0) : idx_t(projected);
+	};
+	auto a = scale(flat.rows), b = scale(dict.rows);
+	if ((flat.native_ns && !a) || (dict.native_ns && !b)) {
+		return conservative_ns;
+	}
+	auto weighted = LayoutSavings(a, b);
+	if (!weighted || *weighted > forecast.MaximumSavings()) {
+		return conservative_ns;
+	}
+	forecast.saved_per_query_ns = *weighted / forecast.reuses;
+	return *weighted;
+}
 double ReuseForecast::MaximumSavings() const {
 	return native_per_query_ns * double(reuses);
 }
@@ -64,6 +93,28 @@ namespace {
 void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 	const auto count = STANDARD_VECTOR_SIZE;
 	input.Reset();
+	if (input.ColumnCount() == 1 && input.data[0].GetType() == LogicalType::VARCHAR) {
+		auto size = indexed ? idx_t(8) : idx_t(count);
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], size);
+			for (idx_t j = 0; j < size; j++) {
+				if (nullable && j % 7 == 0) {
+					writer.WriteNull();
+				} else {
+					writer.WriteStringRef(j % 4 == 0 ? string_t("amber") : string_t("blue"));
+				}
+			}
+		}
+		if (indexed) {
+			SelectionVector sel(count);
+			for (idx_t j = 0; j < count; j++) {
+				sel.set_index(j, (j * 31) % size);
+			}
+			input.data[0].Slice(sel, count);
+		}
+		input.CheckCardinality(count);
+		return;
+	}
 	if (input.ColumnCount() == 3 && input.data[2].GetType() == LogicalType::HUGEINT) {
 		auto x = FlatVector::Writer<int64_t>(input.data[0], count);
 		auto n = FlatVector::Writer<int64_t>(input.data[1], count);
@@ -222,8 +273,13 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 		auto validation_start = Clock::now();
 		MakeProjectionBatch(input, variant & 1, variant & 2);
 		Vector expected(contract.values.front()), actual(contract.values.front());
+		Vector flat(contract.values.front(), 0);
+		flat.Reference(actual);
 		native.ExecuteExpression(input, expected);
 		auto project = [&] {
+			if (actual.GetVectorType() != VectorType::FLAT_VECTOR) {
+				actual.Reference(flat);
+			}
 			return code->TryProjectBatch(input, slots, constants, {actual});
 		};
 		bool valid = constants.empty() ? code->Measure(input, slots, actual, report.diagnostic) : project();
@@ -265,7 +321,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	}
 	report.evaluation_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - evaluation_start).count();
-	report.savings_ns = report.forecast.Estimate(fraction);
+	report.savings_ns = report.EstimateProjection(fraction);
 	return code;
 }
 } // namespace selfevol

@@ -5,6 +5,7 @@
 #include "projection_emitter.hpp"
 #include "region_emitter.hpp"
 #include <cstring>
+#include <type_traits>
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
 #include <llvm-c/TargetMachine.h>
@@ -51,7 +52,15 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 		return 6;
 	}
 	LLVMSetModuleDataLayout(module, LLVMCreateTargetDataLayout(machine));
-	if (LLVMRunPasses(module, "default<O2>", nullptr, LLVMCreatePassBuilderOptions()) || !Valid(module)) {
+	// These emitters already supply their own compact loops. Skip the extra loop pipeline.
+	const char *pipeline = "default<O2>";
+	if constexpr (std::is_same_v<EMITTER, RegionEmitter>) {
+		if (!request.selection && request.outputs == 1 &&
+		    request.nodes[request.roots[0]].kind == RegionRequest::Kind::CASE_WHEN) {
+			pipeline = "function(instcombine,simplifycfg,early-cse)";
+		}
+	}
+	if (LLVMRunPasses(module, pipeline, nullptr, LLVMCreatePassBuilderOptions()) || !Valid(module)) {
 		return 7;
 	}
 	LLVMMemoryBufferRef object = nullptr;
@@ -69,7 +78,7 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 
 int main(int argc, char **argv) {
 	alarm(15);
-	if (argc != 4 || std::strcmp(argv[3], "linked-v4") != 0 || !Limit(RLIMIT_CORE, 0) ||
+	if (argc != 4 || std::strcmp(argv[3], "linked-v8") != 0 || !Limit(RLIMIT_CORE, 0) ||
 	    !Limit(RLIMIT_FSIZE, max_bytes + sizeof(LinkedImage))) {
 		return 1;
 	}

@@ -64,7 +64,9 @@ enum class SuboperatorType : uint8_t {
 	DATE_DAY,
 	TEXT_BYTES,
 	INTEGER_SIGN,
-	REDUCE_DICTIONARY
+	REDUCE_DICTIONARY,
+	RANK_KEYS,
+	GROUP_SUM
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -111,6 +113,12 @@ public:
 	uint64_t Fingerprint() const {
 		return fingerprint;
 	}
+	bool IsGroupedSum() const {
+		return region.nodes.back().kind == SuboperatorType::GROUP_SUM;
+	}
+	bool IsRankedKeys() const {
+		return region.nodes.back().kind == SuboperatorType::RANK_KEYS;
+	}
 	bool IsDictionarySummary() const {
 		return region.nodes.back().kind == SuboperatorType::REDUCE_DICTIONARY;
 	}
@@ -130,6 +138,13 @@ public:
 	DUCKDB_API bool IsMultiBigIntPredicate() const;
 	DUCKDB_API bool IsOrderedPair() const;
 	DUCKDB_API bool IsDateRange() const;
+	bool IsVarcharEquality() const {
+		auto &n = region.nodes;
+		return EmitsSelection() && n.size() == 4 && n[0].kind == SuboperatorType::LOAD_COLUMN &&
+		       n[0].source_type == LogicalTypeId::VARCHAR && n[1].kind == SuboperatorType::LOAD_CONSTANT &&
+		       n[2].kind == SuboperatorType::COMPARE && n[2].operation == ExpressionType::COMPARE_EQUAL &&
+		       n[2].inputs[0].index == 0 && n[2].inputs[1].index == 1 && n[3].inputs[0].index == 2;
+	}
 	bool IsDoubleThreshold() const {
 		auto &n = region.nodes;
 		return EmitsSelection() && n.size() == 4 && n[0].kind == SuboperatorType::LOAD_COLUMN &&
@@ -144,7 +159,7 @@ public:
 		       nodes[2].inputs[0].index == 0 && nodes[2].inputs[1].index == 1 && nodes[3].inputs[0].index == 2;
 	}
 	bool IsDictionaryPredicate() const {
-		return IsDateRange() || IsContains();
+		return IsDateRange() || IsContains() || IsVarcharEquality();
 	}
 	DUCKDB_API bool IsCheckedCastComparison() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
@@ -186,6 +201,8 @@ public:
 		return Append({SuboperatorType::LOAD_CONSTANT, {}, slot, ExpressionType::INVALID, type});
 	}
 	//! Verify the typed graph without claiming equivalence to a bound SQL expression.
+	DUCKDB_API static Program GroupedSum();
+	DUCKDB_API static Program RankedKeys();
 	DUCKDB_API static Program DictionarySummary(LogicalTypeId type = LogicalTypeId::BIGINT);
 	DUCKDB_API std::optional<Program> FinishFilter() &&;
 	//! Ordered result IUs, including duplicates. Each retains its SQL validity.

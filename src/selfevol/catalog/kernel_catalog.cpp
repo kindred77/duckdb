@@ -5,10 +5,59 @@
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
+#include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
 namespace duckdb {
 namespace selfevol {
+static double CalibrateGroups(BigIntAggregateKernel &code, MaintenanceReport &report) {
+	using Clock = std::chrono::steady_clock;
+	constexpr idx_t groups = 12;
+	std::array<uint64_t, STANDARD_VECTOR_SIZE> gids;
+	Vector payload(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(payload, STANDARD_VECTOR_SIZE);
+		for (idx_t j = 0; j < gids.size(); j++) {
+			gids[j] = (j * 17) % groups;
+			writer.WriteValue(int64_t(j % 103) - 51);
+		}
+	}
+	ClusteredAggrState state;
+	state.Initialize();
+	GroupScratch scratch;
+	scratch.slots.resize(groups);
+	for (idx_t rep = 0; rep < 16; rep++) {
+		std::array<uint64_t, groups> expected {};
+		auto begin = Clock::now();
+		ClusteredAggr clustered;
+		if (!state.TryBuild(clustered, gids.data(), gids.size())) {
+			throw InternalException("No calibration runs");
+		}
+		auto values = payload.Values<int64_t>();
+		for (auto &run : clustered.runs()) {
+			int64_t sum = 0;
+			for (idx_t j = 0; j < run.count; j++) {
+				sum += values[run.sel ? run.sel[j] : j].GetValue();
+			}
+			expected[run.gid] += (uint64_t(sum) << 24) + (run.count << 12) + run.count;
+		}
+		auto middle = Clock::now();
+		if (!code.Group(payload, nullptr, gids.data(), scratch)) {
+			throw InternalException("Rejected calibration groups");
+		}
+		auto end = Clock::now();
+		if (scratch.used != groups || !std::equal(expected.begin(), expected.end(), scratch.slots.begin())) {
+			throw InternalException("Grouped differential failed");
+		}
+		for (idx_t j = 0; j < scratch.used; j++) {
+			scratch.slots[scratch.active[j]] = 0;
+		}
+		report.native_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(middle - begin).count();
+		report.fixed_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - middle).count();
+		report.validation_rows += gids.size();
+	}
+	return report.native_ns > 0 ? 1 - report.fixed_ns / report.native_ns : 0;
+}
 uint64_t KernelRetention::ElapsedNs() const {
 	auto now = Clock::now();
 	auto elapsed = final_ns.load();
@@ -59,6 +108,31 @@ public:
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
 	}
+	bool Group(const Vector &input, const sel_t *dict, const uint64_t *ht, GroupScratch &scratch) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined grouped sum");
+		}
+		return owner->summary->Group(input, dict, ht, scratch);
+	}
+	std::optional<idx_t> Compact(const Vector &input, array_ptr<int64_t> out, bool descending,
+	                             int64_t cutoff) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->Compact(input, out, descending, cutoff);
+	}
+	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->Pack(left, right, mask, out);
+	}
+	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->Rank(input, keys, descending);
+	}
 	std::optional<uint64_t> Present(array_ptr<const sel_t> indices) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined dictionary extrema");
@@ -96,6 +170,13 @@ public:
 			throw InvalidInputException("Quarantined projection version");
 		}
 		return owner->projection->TryProject(input, slots, result);
+	}
+	std::optional<idx_t> TryResidual(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                                 SelectionVector &out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined projection version");
+		}
+		return owner->projection->TryResidual(input, slots, constants, out);
 	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
@@ -418,7 +499,36 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		pages->last_worker_rss = 0;
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
-	if (hot->graph.IsDictionarySummary()) {
+	if (hot->graph.IsGroupedSum()) {
+		auto started = std::chrono::steady_clock::now();
+		candidate->summary = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+		auto calibration = std::chrono::steady_clock::now();
+		report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
+		auto gain = CalibrateGroups(*candidate->summary, report);
+		report.calibration_ns =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration)
+		        .count();
+		report.savings_ns = report.forecast.Estimate(gain);
+		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+		KernelABI abi {29U, KernelLayout::BIGINT_GROUPED_SUM};
+		candidate->descriptor =
+		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
+	} else if (hot->graph.IsRankedKeys()) {
+		auto started = std::chrono::steady_clock::now();
+		candidate->summary = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
+		auto calibration = std::chrono::steady_clock::now();
+		report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
+		auto gain = AggregateExperiment::CalibrateRank(context, *candidate->summary, report.validation_rows,
+		                                               report.native_ns, report.fixed_ns);
+		report.calibration_ns =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration)
+		        .count();
+		report.savings_ns = report.forecast.Estimate(gain);
+		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+		KernelABI abi {28U, KernelLayout::BIGINT_RANKED_KEYS};
+		candidate->descriptor =
+		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
+	} else if (hot->graph.IsDictionarySummary()) {
 		auto text = hot->graph.Values().front().type == LogicalType::VARCHAR;
 		candidate->summary = EvaluateSummary(text, report, pages);
 		if (candidate->summary) {
@@ -433,6 +543,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (candidate->projection) {
 			KernelABI abi;
 			switch (ProjectionExperiment::Classify(hot->graph)) {
+			case ProjectionKind::TEXT_EQUAL:
+				abi = {30U, KernelLayout::VARCHAR_EQUAL};
+				break;
 			case ProjectionKind::WIDE_PRODUCT:
 				abi = {25U, KernelLayout::WIDE_PRODUCT_FLAT_DICTIONARY_OR_CONSTANT};
 				break;

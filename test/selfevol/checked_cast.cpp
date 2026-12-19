@@ -403,6 +403,7 @@ namespace {
 // Test-only fixed arm for checking native diagnostics even if maintenance declines publication.
 class FixedFilterProbe final : public FilterKernel {
 public:
+	mutable optional_ptr<std::atomic<idx_t>> direct;
 	explicit FixedFilterProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
 	                          optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
 	    : code(std::move(code_p)), fallbacks(fallbacks_p), scanned(scanned_p) {
@@ -423,6 +424,17 @@ public:
 		return selected;
 	}
 
+	std::optional<idx_t> TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel, idx_t n,
+	                              idx_t offset, idx_t column, SelectionVector &out) const override {
+		auto hits = code->TryChain(probe, pointers, sel, n, offset, column, out);
+		if (hits && scanned) {
+			*scanned += n;
+			if (direct) {
+				*direct += n;
+			}
+		}
+		return hits;
+	}
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected) const override {
 		auto count = code ? code->TryCount(input, nullptr, selected) : std::nullopt;
 		if (!count) {
@@ -669,7 +681,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 	if (pages && !id.empty()) {
 		build.Built(*pages);
 	}
-	std::atomic<idx_t> rows {0}, refused {0};
+	std::atomic<idx_t> rows {0}, refused {0}, direct {0};
 	auto enable = [&] {
 		install([&] {
 			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
@@ -681,7 +693,9 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				if (!bound) {
 					return nullptr;
 				}
-				return make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
+				auto probe = make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
+				probe->direct = &direct;
+				return std::move(probe);
 			};
 		});
 	};
@@ -694,6 +708,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(rows > 0);
+		std::printf("DIRECT_PAIRS,%s,%llu\n", key.c_str(), (unsigned long long)direct.exchange(0));
 		std::printf("PREDICATE_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)rows.load(),
 		            (unsigned long long)refused.load());
 		if (!key.empty()) {
@@ -785,6 +800,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	bool split = fusion && std::getenv("YIHUDB_SPLIT");
 	auto mode = split ? FusionMode::SPLIT : FusionMode::FUSED;
 	bool date_order = family == ScanFamily::CONTAINS_BY_DATE;
+	bool equality = family == ScanFamily::CONTAINS && std::getenv("YIHUDB_SCAN_EQUALITY");
 	bool text = date_order || family == ScanFamily::CONTAINS;
 	bool threshold = family == ScanFamily::DOUBLE;
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
@@ -816,7 +832,11 @@ static void CheckScanAdmission(ScanFamily family) {
 		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
 		                                         make_uniq<BoundConstantExpression>(Value::DOUBLE(17)));
 	} else if (text) {
-		expr = FilterBinding::ContainsPredicate("match");
+		expr = equality
+		           ? BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+		                                               make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0),
+		                                               make_uniq<BoundConstantExpression>(Value("match")))
+		           : FilterBinding::ContainsPredicate("match");
 	} else {
 		vector<unique_ptr<Expression>> terms;
 		for (bool upper : {false, true}) {
@@ -997,9 +1017,10 @@ static void CheckScanAdmission(ScanFamily family) {
 	                                          : vector<string> {"Q31", "Q121", "control"};
 	if (auto holdout = std::getenv("YIHUDB_SCAN_HOLDOUT")) {
 		ids_to_test = StringUtil::Split(holdout, ',');
-		REQUIRE(ids_to_test.size() == 2);
-		REQUIRE(ids_to_test[0] != ids_to_test[1]);
+		REQUIRE(ids_to_test.size() >= 2);
+		unordered_set<string> seen;
 		for (auto &key : ids_to_test) {
+			REQUIRE(seen.insert(key).second);
 			REQUIRE(key.size() > 1);
 			REQUIRE(key.front() == 'Q');
 			REQUIRE(key.find_first_not_of("0123456789", 1) == string::npos);
@@ -1464,6 +1485,9 @@ TEST_CASE("Self evolution chain predicates", "[.][selfevol]") {
 		CheckCompiledPredicate(
 		    con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a." + col + ">b." + col + " ORDER BY 1,2", true);
 	}
+	CheckCompiledPredicate(
+	    con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a.dt>b.dt AND a.d<=b.d ORDER BY 1,2", true);
+	CheckCompiledPredicate(con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a.i>=b.i ORDER BY 1,2", true);
 	// Malformed selections must leave the native matcher with the original row ids.
 	class BadSelection final : public FilterKernel {
 	public:
@@ -1514,6 +1538,10 @@ TEST_CASE("Self evolution YihuDB chain predicates", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (std::getenv("YIHUDB_EXTRA_CHAIN")) {
+		CheckCompiledPredicate(con, YihuDBQuery(root, "Q09"), true, "Q09");
+		return;
+	}
 	CheckCompiledPredicate(con, YihuDBQuery(root, "Q538"), true, "Q538");
 	CheckCompiledPredicate(con, YihuDBQuery(root, "Q648"), true, "Q648");
 }

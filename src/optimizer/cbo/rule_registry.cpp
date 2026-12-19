@@ -1156,9 +1156,11 @@ bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress) {
 	for (; progress.next_candidate < progress.staged.size(); progress.next_candidate++) {
 		auto &candidate = progress.staged[progress.next_candidate];
 		if (candidate.plan) {
+			// Only a budget stop retains the staged plan. Capacity rejection consumes it.
 			if (!sink.TryInsertPlanCandidate(progress.rule, candidate.source, progress.target,
 			                                 std::move(*candidate.plan), std::move(candidate.output_mapping),
-			                                 progress.publication)) {
+			                                 progress.publication) &&
+			    budget.IsExhausted()) {
 				return false;
 			}
 		} else if (!sink.TryInsertCandidate(progress.rule, candidate.source, progress.target,

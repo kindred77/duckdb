@@ -2644,6 +2644,272 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	}
 }
 
+TEST_CASE("CBO chooses the shared aggregate chain by saved rows across layouts", "[cbo][cbo_shared_layout_rank]") {
+	const idx_t rows = GENERATE(256, 512, 768);
+	const bool first = GENERATE(false, true);
+	const bool delayed = GENERATE(false, true);
+	CAPTURE(rows, first, delayed);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT i%4 k FROM range(1024) t(i); "
+	                          "CREATE TABLE b AS SELECT i%4 k FROM range(" +
+	                          to_string(rows) + ") t(i)"));
+	con.BeginTransaction();
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string sep = " UNION ALL ";
+	const string sql =
+	    (first ? b + sep + a : a + sep + b) + sep + b + " HAVING k<3" + sep + a + sep + b + " HAVING k>1";
+	const bool aggregate_first = rows * 2 > 1024 || (rows * 2 == 1024 && first);
+	for (bool reverse : {false, true}) {
+		idx_t work = 0;
+		for (idx_t slice : {10000, 1, 7}) {
+			CAPTURE(reverse, slice);
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			auto source = memo.GetRepresentativeExpressionId(root);
+			const auto branches = memo.GetChildGroups(source);
+			REQUIRE(branches.size() == 5);
+			auto aggregate = [&](GroupId group) {
+				return memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(group))[0];
+			};
+			const auto direct = branches[first ? 1 : 0];
+			const auto grouped = aggregate(branches[first ? 0 : 1]);
+			Optimizer optimizer(*planner.binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativeCommonSubExpressionRules(registry);
+			NativeRulePolicy policy;
+			policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+			SearchBudget budget(*con.context, 30000);
+			NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+			const auto whole = RuleId(registry.GetRuleCount() - 2);
+			const auto inputs = RuleId(registry.GetRuleCount() - 1);
+			REQUIRE(rules.ApplyRule(source, reverse ? inputs : whole) == NativeRuleResult::COMPLETED);
+			const bool early_extension = delayed && reverse == aggregate_first;
+			if (delayed) {
+				REQUIRE(rules.GetCandidateRecords().size() == 1);
+				auto outer = rules.GetCandidateRecords().front().insertion.expression;
+				auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(outer)[1]);
+				REQUIRE(rules.ApplyRule(body, inputs) == NativeRuleResult::COMPLETED);
+				CHECK(rules.GetCandidateRecords().size() == (early_extension ? 2 : 1));
+			}
+			REQUIRE(rules.ApplyRule(source, reverse ? whole : inputs) == NativeRuleResult::COMPLETED);
+			REQUIRE(rules.GetCandidateRecords().size() == (early_extension ? 3 : 2));
+			auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < 30000 && outcome != SchedulerResult::COMPLETED; i++) {
+				auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				outcome = rules.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+			}
+			REQUIRE(outcome == SchedulerResult::COMPLETED);
+			REQUIRE(rules.GetCandidateRecords().size() == 3);
+			for (auto id : memo.GetLogicalGroupExpressions(root)) {
+				if (id == source) {
+					continue;
+				}
+				auto &cte = memo.GetChildGroups(id);
+				REQUIRE((cte[0] == direct || cte[0] == grouped));
+				const auto extend = cte[0] == (aggregate_first ? grouped : direct);
+				auto members = memo.GetLogicalGroupExpressions(cte[1]);
+				REQUIRE(members.size() == (extend ? 2 : 1));
+				if (extend) {
+					CHECK(memo.GetChildGroups(members[1])[0] == (aggregate_first ? aggregate(direct) : grouped));
+				}
+			}
+			if (!work) {
+				work = budget.GetConsumedWork(SearchWork::GENERATE);
+			}
+			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO rechecks shared aggregate limits at publication", "[cbo][cbo_shared_publication]") {
+	const bool parent = GENERATE(false, true);
+	const bool fits = GENERATE(false, true);
+	const bool compact = GENERATE(false, true);
+	const string path = GENERATE("Memo", "Sink", "Search");
+	CAPTURE(parent, fits, compact, path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT); CREATE TABLE b(k BIGINT)"));
+	con.BeginTransaction();
+	const string branch = compact ? "SELECT k,count(*),k FROM a GROUP BY k" : "SELECT k,count(*) FROM a GROUP BY k";
+	Parser parser(*con.context);
+	const string other = compact ? "SELECT count(*),count(*),count(*) FROM a GROUP BY k" : branch;
+	const string separate = compact ? "SELECT k,count(*),k FROM b GROUP BY k" : "SELECT k,count(*) FROM b GROUP BY k";
+	parser.ParseQuery(branch + " UNION ALL " + other + " UNION ALL " + separate);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	const idx_t nodes = compact ? 6 : 4;
+	// The untouched third branch gains a level when shared consumers move under the CTE.
+	Memo memo(parent ? 5 + idx_t(fits) : 100, parent ? 100 : 10 + nodes + idx_t(fits));
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	REQUIRE(memo.GetExpressionCount() == 10);
+	SearchBudget budget(*con.context, 50000);
+	GroupId outer;
+	auto occupy = [&]() {
+		if (parent) {
+			auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+			filter->children.push_back(memo.CopyRepresentativePlan(root));
+			filter->ResolveOperatorTypes();
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(filter));
+			outer = memo.InsertGroupExpression(std::move(captured.snapshot), {root}).group;
+		} else {
+			memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1000)));
+		}
+		REQUIRE(memo.GetExpressionCount() == 11);
+		REQUIRE(memo.GetGroupCount() == 11);
+	};
+	if (path == "Search") {
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+		bool suspended = false;
+		for (idx_t i = 0; i < 50000 && outcome != SchedulerResult::COMPLETED; i++) {
+			SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			outcome = rules.Explore(root);
+			if (!suspended && budget.GetConsumedWork(SearchWork::INSERT) == nodes - 1) {
+				REQUIRE(rules.GetCandidateRecords().empty());
+				occupy();
+				suspended = true;
+			}
+		}
+		REQUIRE(suspended);
+		REQUIRE(outcome == SchedulerResult::COMPLETED);
+		CHECK(rules.GetCandidateRecords().size() == idx_t(fits));
+	} else {
+		auto layout = compact ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
+		auto candidate = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder, layout);
+		REQUIRE(candidate);
+		REQUIRE(candidate->GetExpressionCount() == nodes);
+		occupy();
+		const auto revision = memo.GetRevision();
+		const auto epoch = memo.GetLogicalPropertiesEpoch();
+		if (path == "Memo") {
+			idx_t calls = 0;
+			auto result = memo.InsertEquivalentPlan(root, std::move(*candidate), {}, [&]() {
+				calls++;
+				return true;
+			});
+			CHECK(bool(result) == fits);
+			CHECK(calls == (fits ? nodes : 0));
+		} else {
+			NativeCandidateSink sink(memo, budget);
+			auto result = sink.InsertPlanCandidate(RuleId(0), source, root, std::move(*candidate));
+			CHECK(bool(result) == fits);
+			CHECK(sink.GetCandidateRecords().size() == idx_t(fits));
+			CHECK_FALSE(budget.IsExhausted());
+		}
+		if (!fits) {
+			CHECK(memo.GetRevision() == revision);
+			CHECK(memo.GetLogicalPropertiesEpoch() == epoch);
+		}
+	}
+	CHECK(memo.GetGroupCount() == 11 + (fits ? nodes - 1 : 0));
+	CHECK(memo.GetExpressionCount() == 11 + (fits ? nodes : 0));
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1 + idx_t(fits));
+	CHECK(memo.GetRepresentativeExpressionId(root) == source);
+	REQUIRE(memo.CopyRepresentativePlan(parent ? outer : root) != nullptr);
+	con.Rollback();
+}
+
+TEST_CASE("CBO keeps feasible shared aggregate prefixes at Memo limits", "[cbo][cbo_shared_limits]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(4096) t(i); "
+	                          "CREATE TABLE b AS SELECT i%4 k FROM range(1024) t(i); "
+	                          "CREATE TABLE c AS SELECT i%4 k FROM range(256) t(i)"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string c = "SELECT k,count(*) FROM c GROUP BY k";
+	const string sep = " UNION ALL ";
+	const auto sql = a + sep + b + sep + c + sep + a + sep + b + sep + c;
+	con.BeginTransaction();
+	auto check = [&](idx_t depth, idx_t nodes, idx_t levels, bool wrapped = false, bool filtered = false) {
+		CAPTURE(depth, nodes, levels, wrapped, filtered);
+		const idx_t initial = filtered ? 8 : 19 + idx_t(wrapped);
+		const auto query = filtered ? a + sep + a + " HAVING k<2" : sql;
+		idx_t work = 0;
+		for (idx_t slice : {10000, 1}) {
+			CAPTURE(slice);
+			Parser parser(*con.context);
+			parser.ParseQuery(wrapped ? "SELECT * FROM (" + query + ") t" : query);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo(depth, nodes);
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			auto target = wrapped ? memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0) : root;
+			auto source = memo.GetRepresentativeExpressionId(target);
+			const auto branches = memo.GetChildGroups(source);
+			REQUIRE(branches.size() == (filtered ? 2 : 6));
+			REQUIRE(memo.GetExpressionCount() == initial);
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = source;
+			descriptor.implementation = PhysicalOperatorId(1);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, branches));
+			Optimizer optimizer(*planner.binder, *con.context);
+			NativeRuleRegistry registry;
+			RegisterNativeCommonSubExpressionRules(registry);
+			NativeRulePolicy policy;
+			policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+			SearchBudget budget(*con.context, 500000);
+			NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+			auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+			for (idx_t i = 0; i < 50000 && outcome != SchedulerResult::COMPLETED; i++) {
+				auto before = budget.GetConsumedWork();
+				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				outcome = rules.Explore(root);
+				REQUIRE(budget.GetConsumedWork() - before <= slice);
+			}
+			REQUIRE(outcome == SchedulerResult::COMPLETED);
+			auto &records = rules.GetCandidateRecords();
+			REQUIRE(records.size() == levels);
+			const idx_t added = levels ? (filtered ? 7 : 4) + (levels - 1) * 6 : 0;
+			CHECK(memo.GetExpressionCount() == initial + 1 + added);
+			REQUIRE(memo.CopyRepresentativePlan(root) != nullptr);
+			CHECK(memo.GetChildGroups(source) == branches);
+			auto group = target;
+			for (idx_t i = 0; i < levels; i++) {
+				auto alternatives = memo.GetLogicalGroupExpressions(group);
+				REQUIRE(alternatives.size() == 2);
+				group = memo.GetChildGroups(alternatives[1])[1];
+			}
+			CHECK(memo.GetLogicalGroupExpressions(group).size() == 1);
+			if (work) {
+				CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
+			}
+			work = budget.GetConsumedWork(SearchWork::GENERATE);
+		}
+	};
+	check(100, 22, 0);
+	check(100, 23, 1);
+	check(100, 28, 1);
+	check(100, 29, 2);
+	check(100, 34, 2);
+	check(100, 35, 3);
+	check(4, 100, 0);
+	check(5, 100, 1);
+	check(6, 100, 3);
+	check(5, 100, 0, true);
+	check(6, 100, 1, true);
+	check(7, 100, 3, true);
+	check(5, 14, 0, false, true);
+	check(5, 15, 1, false, true);
+	con.Rollback();
+}
+
 TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consumers", "[cbo][cbo_shared_combination]") {
 	const bool prune = GENERATE(false, true);
 	const auto filtered = GENERATE(0, 1, 3);

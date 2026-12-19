@@ -17,11 +17,15 @@ namespace llvm_backend {
 struct RegionKernel {
 	using Entry = uint32_t (*)(const void *const *, void *, uint32_t, const uint8_t *, const uint8_t *,
 	                           const validity_t *);
+	using ChainEntry = uint32_t (*)(const void *, const data_ptr_t *, const sel_t *, uint32_t, uint32_t, uint32_t,
+	                                sel_t *, const void *, const void *);
+	ChainEntry chain = nullptr;
 	Entry entry;
 	Entry direct = nullptr;
 	Entry scalar = nullptr;
 	Entry mapped = nullptr;
 	Entry checked_boolean = nullptr;
+	Entry residual = nullptr;
 	vector<uint8_t> months, quarters;
 	explicit RegionKernel(JitOwner &owner, const Program &graph) {
 		RegionRequest request {};
@@ -75,7 +79,13 @@ struct RegionKernel {
 			request.roots[request.outputs++] = NumericCast<uint8_t>(root.index);
 		}
 		CompileKernel<RegionEmitter>(owner, request);
+		if (RegionEmitter::CanChain(request)) {
+			chain = reinterpret_cast<ChainEntry>(owner.Lookup("chain_select"));
+		}
 		entry = reinterpret_cast<Entry>(owner.Lookup("project"));
+		if (RegionEmitter::Residual(request)) {
+			residual = reinterpret_cast<Entry>(owner.Lookup("project_indexed_masked"));
+		}
 		if (RegionEmitter::CheckedComparison(request)) {
 			checked_boolean = reinterpret_cast<Entry>(owner.Lookup("project_indexed"));
 		}

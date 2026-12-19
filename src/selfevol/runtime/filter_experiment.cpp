@@ -75,26 +75,37 @@ unique_ptr<Expression> FilterExperiment::ChainPredicate(const vector<JoinConditi
 	if (conditions.size() < 2) {
 		return nullptr;
 	}
-	for (idx_t i = 0; i < conditions.size(); i++) {
-		auto &cond = conditions[i];
+	unique_ptr<Expression> result;
+	idx_t n = 0;
+	for (auto &cond : conditions) {
 		if (!cond.IsComparison()) {
 			return nullptr;
 		}
 		auto op = cond.GetComparisonType();
 		if (op == ExpressionType::COMPARE_EQUAL || op == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			if (n) {
+				return nullptr;
+			}
 			continue;
 		}
 		auto &type = cond.GetLHS().GetReturnType();
-		if (i + 1 != conditions.size() || type != cond.GetRHS().GetReturnType() ||
-		    (type != LogicalType::DATE && type != LogicalType::DOUBLE) ||
+		if (n >= 2 || type != cond.GetRHS().GetReturnType() ||
+		    (type != LogicalType::DATE && type != LogicalType::DOUBLE && type != LogicalType::BIGINT) ||
 		    (op != ExpressionType::COMPARE_GREATERTHAN && op != ExpressionType::COMPARE_LESSTHAN &&
 		     op != ExpressionType::COMPARE_GREATERTHANOREQUALTO && op != ExpressionType::COMPARE_LESSTHANOREQUALTO)) {
 			return nullptr;
 		}
-		return BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(type, 0),
-		                                         make_uniq<BoundReferenceExpression>(type, 1));
+		auto pair = BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(type, 2 * n),
+		                                              make_uniq<BoundReferenceExpression>(type, 2 * n + 1));
+		if (result) {
+			result = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(result),
+			                                               std::move(pair));
+		} else {
+			result = std::move(pair);
+		}
+		n++;
 	}
-	return nullptr;
+	return n < conditions.size() ? std::move(result) : nullptr;
 }
 unique_ptr<Expression> FilterExperiment::BoundaryPredicate(const vector<BoundOrderByNode> &orders,
                                                            optional_ptr<const DataChunk> bound) {

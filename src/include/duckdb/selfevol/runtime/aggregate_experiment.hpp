@@ -7,6 +7,7 @@
 namespace duckdb {
 class Expression;
 class PhysicalTopN;
+class PhysicalStreamingLimit;
 struct AggregateFilterData;
 struct AggregateObject;
 struct ClusteredAggr;
@@ -21,6 +22,11 @@ struct DictionarySummary {
 	int64_t minimum = INT64_MAX;
 	int64_t maximum = INT64_MIN;
 };
+struct GroupScratch {
+	vector<uint64_t> slots;
+	std::array<uint32_t, STANDARD_VECTOR_SIZE> active;
+	idx_t used = 0;
+};
 class BigIntAggregateKernel {
 public:
 	explicit BigIntAggregateKernel(BigIntReduction operation_p) : operation(operation_p) {
@@ -32,6 +38,14 @@ public:
 	virtual std::optional<uint64_t> Present(array_ptr<const sel_t>) const {
 		return std::nullopt;
 	}
+	virtual bool Group(const Vector &, const sel_t *, const uint64_t *, GroupScratch &) const {
+		return false;
+	}
+	std::atomic<idx_t> grouped {0};
+	virtual bool Pair(const Vector &, const Vector &, int64_t &, int64_t &) const {
+		return false;
+	}
+	std::atomic<idx_t> paired {0};
 	virtual bool PartialRuns(const Vector &, const ClusteredAggr &, array_ptr<int64_t>) const {
 		return false;
 	}
@@ -39,6 +53,13 @@ public:
 		return std::nullopt;
 	}
 	static constexpr idx_t MAX_TOP_KEYS = 16;
+	static constexpr idx_t MAX_BUFFERED_KEYS = 100 * STANDARD_VECTOR_SIZE;
+	virtual std::optional<idx_t> Compact(const Vector &, array_ptr<int64_t>, bool, int64_t) const {
+		return std::nullopt;
+	}
+	virtual bool Pack(const Vector &, const Vector &, uint64_t, array_ptr<uint64_t>) const {
+		return false;
+	}
 	virtual bool Rank(const Vector &, array_ptr<int64_t>, bool) const {
 		return false;
 	}
@@ -58,6 +79,12 @@ struct KeyExperiment {
 };
 
 struct ClusteredReduction {
+	std::function<void(idx_t, uint64_t)> observe;
+	bool filtered = false;
+	GroupScratch scratch;
+	bool Scatter(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload, idx_t capacity,
+	             const sel_t *dictionary, const uint64_t *slots, const std::function<data_ptr_t(idx_t)> &address,
+	             optional_ptr<AggregateFilterData> filter = nullptr);
 	static shared_ptr<ClusteredReduction> Bind(ClientContext &context, const vector<AggregateObject> &aggregates,
 	                                           const vector<LogicalType> &payload_types);
 	bool Update(RowOperationsState &state, vector<AggregateObject> &aggregates, Vector &addresses, DataChunk &payload,
@@ -100,8 +127,15 @@ struct AggregateExperiment {
 	bool text_summary = false;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
+	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe);
+	DUCKDB_API static void ObserveRank(ClientContext &context, Observer observe);
+	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
+	                                       double &native_ns, double &fixed_ns);
+	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, Observer &observe);
+	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count);
 	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
-	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op);
+	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op,
+	                                                  Observer &observe);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,
 	                                                     const vector<unique_ptr<Expression>> &aggregates);
 	static bool CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index, DataChunk &payload);

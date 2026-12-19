@@ -908,6 +908,18 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		if (member != members.size() || next != body_index) {
 			throw InvalidInputException("Shared aggregate has unexpected consumer expressions");
 		}
+		// Another group can consume space without invalidating this sharing certificate.
+		const auto added = candidate.expressions.size();
+		if (!HasLogicalAlternativeCapacity(added)) {
+			return nullopt;
+		}
+		// New ancestors do not change the target's input properties.
+		if (shared->revision != GetRevision() && groups.size() + added - 1 > maximum_depth) {
+			AlternativeDepthProgress progress;
+			if (!FitsAlternativeDepth(target, shared->height, progress, {}, check_interrupt)) {
+				return nullopt;
+			}
+		}
 	}
 
 	const auto &row_number = candidate.row_number;
@@ -2118,6 +2130,46 @@ idx_t Memo::GetMaximumDepth() const {
 
 idx_t Memo::GetMaximumNodes() const {
 	return maximum_nodes;
+}
+
+bool Memo::HasLogicalAlternativeCapacity(idx_t count) const {
+	return count && count - 1 <= maximum_nodes - groups.size() &&
+	       count <= maximum_nodes - (expressions.size() - physical_expression_count);
+}
+
+bool Memo::FitsAlternativeDepth(GroupId target, idx_t height, AlternativeDepthProgress &progress,
+                                const std::function<bool()> &step, const std::function<void()> &check_interrupt) const {
+	if (height > maximum_depth) {
+		return false;
+	}
+	if (progress.heights.empty()) {
+		auto root = ResolveGroup(target).index;
+		progress.heights.emplace(root, height);
+		progress.pending.push_back(root);
+	}
+	while (!progress.pending.empty()) {
+		if (step && !step()) {
+			return false;
+		}
+		const auto group = progress.pending.back();
+		progress.pending.pop_back();
+		const auto current = progress.heights.at(group);
+		for (auto parent : groups[group]->logical_parents) {
+			if (check_interrupt) {
+				check_interrupt();
+			}
+			if (current >= maximum_depth) {
+				return false;
+			}
+			const auto owner = ResolveGroup(GroupId(parent)).index;
+			auto &known = progress.heights[owner];
+			if (known < current + 1) {
+				known = current + 1;
+				progress.pending.push_back(owner);
+			}
+		}
+	}
+	return true;
 }
 
 bool Memo::CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,

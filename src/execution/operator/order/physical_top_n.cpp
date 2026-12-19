@@ -1,6 +1,8 @@
 #include "duckdb/execution/operator/order/physical_top_n.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include <chrono>
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -34,12 +36,29 @@ class RankedKeyState {
 public:
 	explicit RankedKeyState(TopNHeap &heap)
 	    : descending(heap.orders[0].type == OrderType::DESCENDING), capacity(heap.heap_size) {
-		D_ASSERT(capacity <= selfevol::BigIntAggregateKernel::MAX_TOP_KEYS);
-		std::fill_n(keys, capacity, descending ? INT64_MIN : INT64_MAX);
+		D_ASSERT(capacity <= selfevol::BigIntAggregateKernel::MAX_BUFFERED_KEYS);
+		cutoff = descending ? INT64_MIN : INT64_MAX;
+		if (Buffered()) {
+			storage = heap.allocator.Allocate(sizeof(int64_t) * (2 * capacity + STANDARD_VECTOR_SIZE));
+		} else {
+			std::fill_n(keys, capacity, cutoff);
+		}
 	}
 
 	bool Add(selfevol::BigIntAggregateKernel &code, const Vector &input) {
 		if (!input.size()) {
+			return true;
+		}
+		if (Buffered()) {
+			auto kept =
+			    code.Compact(input, array_ptr<int64_t>(Data() + used, STANDARD_VECTOR_SIZE), descending, cutoff);
+			if (!kept) {
+				return false;
+			}
+			used += *kept;
+			if (used >= 2 * capacity) {
+				Reduce();
+			}
 			return true;
 		}
 		if (!code.Rank(input, array_ptr<int64_t>(keys, capacity), descending)) {
@@ -49,11 +68,25 @@ public:
 		return true;
 	}
 
+	bool Buffered() const {
+		return capacity > selfevol::BigIntAggregateKernel::MAX_TOP_KEYS;
+	}
+	void Merge(RankedKeyState &other) {
+		Reduce();
+		other.Reduce();
+		std::copy_n(other.Data(), other.used, Data() + used);
+		used += other.used;
+		Reduce();
+	}
 	void Boundary(TopNHeap &heap, TopNBoundaryValue &boundary) {
-		if (!boundary.dynamic_filter || used < capacity || (published && last == keys[capacity - 1])) {
+		if (!boundary.dynamic_filter || used < capacity) {
 			return;
 		}
-		last = keys[capacity - 1];
+		auto value = Buffered() ? cutoff : keys[capacity - 1];
+		if (published && last == value) {
+			return;
+		}
+		last = value;
 		published = true;
 		heap.sort_chunk.Reset();
 		{
@@ -66,26 +99,57 @@ public:
 		boundary.UpdateValue(encoded.Values<string_t>()[0].GetValue());
 	}
 
-	void Materialize(DataChunk &chunk) const {
-		chunk.Reset();
-		auto writer = FlatVector::Writer<int64_t>(chunk.data[0], used);
-		for (idx_t j = 0; j < used; j++) {
-			writer.WriteValue(keys[j]);
+	void Materialize(DataChunk &chunk) {
+		if (Buffered()) {
+			Reduce();
+			std::sort(Data(), Data() + used, [&](int64_t a, int64_t b) { return Better(a, b); });
 		}
+		Write(chunk, 0, used);
 	}
 
 	void ResumeNative(TopNHeap &heap) {
 		if (used) {
 			DataChunk partial;
 			partial.Initialize(heap.allocator, heap.payload_types);
-			Materialize(partial);
-			heap.Sink(partial);
+			if (Buffered()) {
+				Reduce();
+			}
+			for (idx_t start = 0; start < used; start += STANDARD_VECTOR_SIZE) {
+				Write(partial, start, MinValue<idx_t>(used - start, STANDARD_VECTOR_SIZE));
+				heap.Sink(partial);
+				heap.Reduce();
+			}
 		}
 		native = true;
 	}
 	bool native = false;
 
 private:
+	bool Better(int64_t a, int64_t b) const {
+		return descending ? a > b : a < b;
+	}
+	int64_t *Data() {
+		return Buffered() ? reinterpret_cast<int64_t *>(storage.get()) : keys;
+	}
+	void Reduce() {
+		if (used < capacity) {
+			return;
+		}
+		std::nth_element(Data(), Data() + capacity - 1, Data() + used,
+		                 [&](int64_t a, int64_t b) { return Better(a, b); });
+		cutoff = Data()[capacity - 1];
+		used = capacity;
+	}
+	void Write(DataChunk &chunk, idx_t start, idx_t n) {
+		chunk.Reset();
+		D_ASSERT(n <= chunk.GetCapacity());
+		auto writer = FlatVector::Writer<int64_t>(chunk.data[0], n);
+		for (idx_t j = 0; j < n; j++) {
+			writer.WriteValue(Data()[start + j]);
+		}
+	}
+	AllocatedData storage;
+	int64_t cutoff;
 	const bool descending;
 	const idx_t capacity;
 	idx_t used = 0;
@@ -94,11 +158,112 @@ private:
 	int64_t last = 0;
 };
 
+template <class L, class R>
+static void ValidatePackedRank(selfevol::BigIntAggregateKernel &code, idx_t &rows) {
+	constexpr idx_t count = 253;
+	Vector left(sizeof(L) == 1 ? LogicalType::TINYINT : LogicalType::INTEGER, count);
+	Vector right(sizeof(R) == 1 ? LogicalType::TINYINT : LogicalType::INTEGER, count);
+	{
+		auto x = FlatVector::Writer<L>(left, count);
+		auto y = FlatVector::Writer<R>(right, count);
+		for (idx_t i = 0; i < count; i++) {
+			x.WriteValue(i ? static_cast<L>(int32_t(i) - 128) : NumericLimits<L>::Minimum());
+			y.WriteValue(i ? static_cast<R>(126 - int32_t(i)) : NumericLimits<R>::Maximum());
+		}
+	}
+	for (uint64_t mask : {0x800000007fffffffULL, 0x7fffffff80000000ULL}) {
+		uint64_t output[count];
+		if (!code.Pack(left, right, mask, array_ptr<uint64_t>(output, count))) {
+			throw InternalException("Rank lane validation failed");
+		}
+		auto a = left.Values<L>();
+		auto b = right.Values<R>();
+		for (idx_t i = 0; i < count; i++) {
+			auto expected = (uint64_t(uint32_t(a[i].GetValue())) << 32) | uint32_t(b[i].GetValue());
+			if (output[i] != (expected ^ mask)) {
+				throw InternalException("Rank lane mismatch");
+			}
+		}
+		rows += count;
+	}
+}
+double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, selfevol::BigIntAggregateKernel &code,
+                                                    idx_t &rows, double &native_ns, double &fixed_ns) {
+	using Clock = std::chrono::steady_clock;
+	ValidatePackedRank<int8_t, int32_t>(code, rows);
+	ValidatePackedRank<int32_t, int8_t>(code, rows);
+	ValidatePackedRank<int32_t, int32_t>(code, rows);
+	double gain = 1;
+	vector<LogicalType> types {LogicalType::BIGINT};
+	DataChunk chunk;
+	chunk.Initialize(context, types);
+	for (bool descending : {false, true}) {
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(descending ? OrderType::DESCENDING : OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
+		vector<unique_ptr<Expression>> comparisons;
+		comparisons.push_back(BoundComparisonExpression::CreateOnColumns(
+		    context, ExpressionType::COMPARE_NOT_DISTINCT_FROM, LogicalType::BIGINT, 0, LogicalType::BIGINT, 1));
+		for (bool indexed : {false, true}) {
+			chunk.Reset();
+			auto n = STANDARD_VECTOR_SIZE;
+			{
+				auto writer = FlatVector::Writer<int64_t>(chunk.data[0], n);
+				for (idx_t i = 0; i < n; i++) {
+					writer.WriteValue(descending ? int64_t(i) : -int64_t(i));
+				}
+			}
+			if (indexed) {
+				SelectionVector sel(n);
+				for (idx_t j = 0; j < n; j++) {
+					sel.set_index(j, (j * 31) % n);
+				}
+				chunk.data[0].Slice(sel, n);
+			}
+			double times[2] = {};
+			for (bool fixed : {false, true, true, false}) {
+				TopNHeap heap(context, types, orders, comparisons, 5, 0);
+				RankedKeyState rank(heap);
+				auto begin = Clock::now();
+				if (fixed) {
+					if (!rank.Add(code, chunk.data[0])) {
+						throw InternalException("Rank calibration rejected supported input");
+					}
+					rank.Materialize(heap.heap_data);
+				} else {
+					heap.Sink(chunk);
+					heap.Finalize();
+				}
+				times[fixed] += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+				if ((fixed ? heap.heap_data.size() : heap.heap.size()) != 5) {
+					throw InternalException("Rank calibration cardinality mismatch");
+				}
+				auto values = heap.heap_data.data[0].Values<int64_t>();
+				for (idx_t j = 0; j < 5; j++) {
+					auto item = values[fixed ? j : heap.heap[j].index];
+					auto value = int64_t(n - j - 1);
+					if (!item.IsValid() || item.GetValue() != (descending ? value : -value)) {
+						throw InternalException("Rank calibration key mismatch");
+					}
+				}
+				if (fixed) {
+					rows += n;
+				}
+			}
+			native_ns += times[0];
+			fixed_ns += times[1];
+			gain = MinValue<double>(gain, times[0] > 0 ? 1 - times[1] / times[0] : 0);
+		}
+	}
+	return gain;
+}
+
 class TopNGlobalSinkState : public GlobalSinkState {
 public:
 	TopNGlobalSinkState(ClientContext &context, const PhysicalTopN &op)
 	    : heap(context, op.types, op.orders, op.not_distinct_from, op.limit, op.offset),
-	      boundary_value(op.orders[0], op.dynamic_filter), code(selfevol::AggregateExperiment::BindRank(context, op)) {
+	      boundary_value(op.orders[0], op.dynamic_filter),
+	      code(selfevol::AggregateExperiment::BindRank(context, op, observe)) {
 		if (code) {
 			ranked = make_uniq<RankedKeyState>(heap);
 		}
@@ -107,6 +272,7 @@ public:
 	mutex lock;
 	TopNHeap heap;
 	TopNBoundaryValue boundary_value;
+	selfevol::AggregateExperiment::Observer observe;
 	const shared_ptr<selfevol::BigIntAggregateKernel> code;
 	unique_ptr<RankedKeyState> ranked;
 };
@@ -155,8 +321,14 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 		}
 		gstate.code->fallback += chunk.size();
 	}
+	using Clock = std::chrono::steady_clock;
+	auto start = gstate.observe ? Clock::now() : Clock::time_point();
+	auto rows = chunk.size();
 	sink.heap.Sink(chunk, &gstate.boundary_value);
 	sink.heap.Reduce();
+	if (gstate.observe) {
+		gstate.observe(rows, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -173,6 +345,10 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 		}
 		lock_guard<mutex> guard(gstate.lock);
 		if (!lstate.ranked->native && !gstate.ranked->native) {
+			if (gstate.ranked->Buffered()) {
+				gstate.ranked->Merge(*lstate.ranked);
+				return SinkCombineResultType::FINISHED;
+			}
 			lstate.ranked->Materialize(lstate.heap.heap_data);
 			if (gstate.ranked->Add(*gstate.code, lstate.heap.heap_data.data[0])) {
 				return SinkCombineResultType::FINISHED;
@@ -205,7 +381,7 @@ SinkFinalizeType PhysicalTopN::Finalize(Pipeline &pipeline, Event &event, Client
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	// global finalize: compute the final top N
 	if (gstate.ranked && !gstate.ranked->native) {
-		// The compiled merge already ordered every output. The source only needs payload indices.
+		// Materialize in final order so the source only needs payload indices.
 		gstate.ranked->Materialize(gstate.heap.heap_data);
 		for (idx_t j = 0; j < gstate.heap.heap_data.size(); j++) {
 			TopNEntry entry {};
