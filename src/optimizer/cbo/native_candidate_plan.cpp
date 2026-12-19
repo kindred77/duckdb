@@ -204,28 +204,33 @@ struct NativeCandidatePlan::SharedScanProgress {
 };
 
 unique_ptr<LogicalOperator>
-NativeCandidatePlan::SharedProjection::Filter::Rebind(const Memo &memo, TableIndex table,
-                                                      const vector<LogicalType> &types, const vector<idx_t> &mapping,
-                                                      const std::function<void()> &checkpoint) const {
+NativeCandidatePlan::SharedProjection::Layer::Rebind(const Memo &memo, TableIndex table,
+                                                     const vector<LogicalType> &types, const vector<idx_t> &mapping,
+                                                     const std::function<void()> &checkpoint) const {
 	const auto &snapshot = memo.GetOperatorSnapshot(source);
+	if (original_input) {
+		return snapshot.CopyOperatorWithoutChildren();
+	}
 	const auto &bindings = snapshot.GetChildOutputBindings()[0];
 	const auto &input_types = snapshot.GetChildOutputTypes()[0];
 	column_binding_map_t<ColumnBinding> replacements;
 	for (idx_t i = 0; i < bindings.size(); i++) {
 		checkpoint();
-		auto slot = slots.at(i);
+		auto slot = slots.empty() ? i : slots.at(i);
 		if (!mapping.empty()) {
 			slot = mapping.at(slot);
 		}
 		if (!types.at(slot).EqualsIncludingCollation(input_types.at(i))) {
-			throw InvalidInputException("Shared aggregate changed a filter input type");
+			throw InvalidInputException("Shared aggregate changed a consumer input type");
 		}
 		replacements.emplace(bindings[i], ColumnBinding(table, ProjectionIndex(slot)));
 	}
-	auto filter = snapshot.CopyOperatorWithoutChildren();
-	NativeRuleFragment::RebindLocalOperator(*filter, nullptr, replacements, false, checkpoint);
-	filter->types = types;
-	return filter;
+	auto layer = snapshot.CopyOperatorWithoutChildren();
+	NativeRuleFragment::RebindLocalOperator(*layer, nullptr, replacements, false, checkpoint);
+	if (layer->type == LogicalOperatorType::LOGICAL_FILTER) {
+		layer->types = types;
+	}
+	return layer;
 }
 
 struct NativeCandidatePlan::SharedProjectionProgress {
@@ -235,7 +240,8 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 	column_binding_map_t<idx_t> slots;
 	vector<idx_t> outputs;
 	idx_t composed = 0;
-	idx_t predicate = 0;
+	idx_t expression_index = 0;
+	bool computed = false;
 	bool started = false;
 	idx_t output = 0;
 
@@ -307,60 +313,74 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 				auto parent = memo.GetOriginalRepresentativeExpressionId(layers[layer - 1]);
 				declared = memo.GetOperatorSnapshot(parent).GetChildOutputTypes()[0];
 			}
-			if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_FILTER) {
-				// Keep the predicate at this consumer, in its original input coordinates.
-				if (declared && declared->size() != types.size()) {
-					return nullopt;
-				}
-				while (outputs.size() < types.size()) {
-					auto i = outputs.size();
+			const auto id = memo.GetOriginalRepresentativeExpressionId(group);
+			const bool filter = snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_FILTER;
+			const auto width = filter ? types.size() : expressions.size();
+			if (declared && declared->size() != width) {
+				return nullopt;
+			}
+			if (filter) {
+				while (outputs.size() < width) {
+					const auto i = outputs.size();
 					if (!checkpoint() || (declared && !types[i].EqualsIncludingCollation((*declared)[i]))) {
 						return nullopt;
 					}
-					outputs.push_back(composed ? result->slots.at(i) : i);
+					outputs.push_back(result->slots.empty() ? i : result->slots.at(i));
 				}
-				for (; predicate < expressions.size(); predicate++) {
-					if (!checkpoint()) {
-						return nullopt;
-					}
-					bool valid = true;
-					ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-					    *expressions[predicate], [&](const BoundColumnRefExpression &ref) {
-						    auto entry = slots.find(ref.Binding());
-						    valid &= !ref.Depth() && entry != slots.end() &&
-						             ref.GetReturnType().EqualsIncludingCollation(types[entry->second]);
-					    });
-					if (!valid) {
-						return nullopt;
-					}
-				}
-				predicate = 0;
-				result->filters.push_back({memo.GetOriginalRepresentativeExpressionId(group), outputs});
-			} else if (declared && declared->size() != expressions.size()) {
-				return nullopt;
 			}
-			while (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION &&
-			       outputs.size() < expressions.size()) {
-				const auto index = outputs.size();
-				const auto &expression = expressions.at(index);
+			for (; expression_index < expressions.size(); expression_index++) {
 				if (!checkpoint()) {
 					return nullopt;
 				}
-				if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				const auto &expression = *expressions[expression_index];
+				if (!filter && declared &&
+				    !expression.GetReturnType().EqualsIncludingCollation((*declared)[expression_index])) {
+					return nullopt;
+				}
+				bool valid = true;
+				optional_idx input;
+				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				    expression, [&](const BoundColumnRefExpression &ref) {
+					    auto entry = slots.find(ref.Binding());
+					    if (ref.Depth() || entry == slots.end() ||
+					        !ref.GetReturnType().EqualsIncludingCollation(types[entry->second])) {
+						    valid = false;
+					    } else {
+						    input = entry->second;
+					    }
+				    });
+				if (!valid) {
+					return nullopt;
+				}
+				if (filter) {
+					continue;
+				}
+				if (!input.IsValid()) {
 					independent = true;
 					return nullopt;
 				}
-				const auto &column = expression->Cast<BoundColumnRefExpression>();
-				auto found = slots.find(column.Binding());
-				if (column.Depth() || found == slots.end() ||
-				    !column.GetReturnType().EqualsIncludingCollation(types[found->second]) ||
-				    (declared && !column.GetReturnType().EqualsIncludingCollation((*declared)[outputs.size()]))) {
-					return nullopt;
+				if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					computed = true;
+				} else if (!computed && !result->retained_projection) {
+					const auto i = input.GetIndex();
+					outputs.push_back(result->slots.empty() ? i : result->slots.at(i));
 				}
-				outputs.push_back(composed == 0 ? found->second : result->slots.at(found->second));
 			}
-
-			result->slots = std::move(outputs);
+			// A computed projection keeps its output bindings. Preserve every layer above it without inlining.
+			if (result->retained_projection) {
+				result->layers.push_back({id, {}, true});
+			} else if (computed) {
+				result->layers.push_back({id, std::move(result->slots)});
+				result->slots.clear();
+				result->retained_projection = true;
+			} else {
+				if (filter) {
+					result->layers.push_back({id, outputs});
+				}
+				result->slots = std::move(outputs);
+			}
+			expression_index = 0;
+			computed = false;
 			outputs.clear();
 			slots.clear();
 			composed++;
@@ -761,7 +781,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			    [&](idx_t index) {
 				    // A continuation also admits plain projections of the remaining
 				    // groups.
-				    return original != source || !aggregate_output || !projections[index].filters.empty() ||
+				    return original != source || !aggregate_output || !projections[index].layers.empty() ||
 				           body.children[index]->types.size() < body.column_count;
 			    });
 			if (!result) {
@@ -814,7 +834,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			if (!consumer) {
 				height = 1 + branch - (aggregate_output ? projections[index].depth : 0);
 			}
-			branch = 1 + idx_t(!slots.empty()) + (aggregate_output ? projections[index].filters.size() : 0);
+			branch = 1 + idx_t(!slots.empty()) + (aggregate_output ? projections[index].layers.size() : 0);
 			added += branch;
 			position = 0;
 			consumer++;
@@ -882,11 +902,12 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				child = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(child), slots);
 			}
 			if (aggregate_output) {
-				for (auto &filter : projections[members[next]].filters) {
+				auto &input = slots.empty() ? child : child->children[0];
+				for (auto &layer : projections[members[next]].layers) {
 					auto node =
-					    filter.Rebind(memo, table, types, consumer_slots[next], [&]() { budget.CheckInterrupt(); });
-					node->children.push_back(std::move(child->children[0]));
-					child->children[0] = std::move(node);
+					    layer.Rebind(memo, table, types, consumer_slots[next], [&]() { budget.CheckInterrupt(); });
+					node->children.push_back(std::move(input));
+					input = std::move(node);
 				}
 			}
 			// Convert matcher positions to source positions for publication and validation.

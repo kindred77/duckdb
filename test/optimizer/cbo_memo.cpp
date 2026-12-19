@@ -3139,9 +3139,10 @@ TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the grou
 	con.Rollback();
 }
 
-TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cbo_shared_consumer_filter]") {
+TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate",
+          "[cbo][cbo_shared_consumer_filter]") {
 	const bool prune = GENERATE(false, true);
-	const auto variant = GENERATE(0, 1, 2, 3, 4, 5);
+	const auto variant = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
 	const bool one_sided = variant == 2 || variant == 4;
 	CAPTURE(prune, variant);
 	DuckDB db(nullptr);
@@ -3160,6 +3161,13 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING k=0 UNION ALL SELECT count(*),k FROM a GROUP BY k";
 	} else if (variant == 5) {
 		sql = "SELECT k FROM a GROUP BY k HAVING count(*)=25 UNION ALL SELECT k FROM a GROUP BY k HAVING count(*)>25";
+	} else if (variant == 6) {
+		sql = "SELECT CASE WHEN k=1 THEN count(*) ELSE k END, k FROM a GROUP BY k HAVING k<>2 "
+		      "UNION ALL SELECT count(*), CASE WHEN k=0 THEN count(*) ELSE k END FROM a GROUP BY k HAVING k<2";
+	} else if (variant == 7) {
+		sql = "SELECT x,n,x FROM (SELECT CASE WHEN a=1 THEN n ELSE a END x,n "
+		      "FROM (SELECT count(*) n,k AS a FROM a GROUP BY k) t) s WHERE x>1 "
+		      "UNION ALL SELECT k,n,n FROM (SELECT k,count(*) n FROM a GROUP BY k) u";
 	}
 	auto independent = con.Prepare(sql);
 	auto adaptive = con.Prepare(sql);
@@ -3201,7 +3209,11 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 			auto &branch = cte.children[1]->children[i];
 			REQUIRE(branch->type == LogicalOperatorType::LOGICAL_PROJECTION);
 			auto &input = branch->children[0];
-			if (one_sided && i == 1) {
+			if (variant == 7 && !i) {
+				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
+				REQUIRE(input->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+				CHECK(input->children[0]->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF);
+			} else if ((one_sided || variant == 7) && i == 1) {
 				CHECK(input->type == LogicalOperatorType::LOGICAL_CTE_REF);
 			} else {
 				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
@@ -3258,6 +3270,10 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 		expected = {{0, 26}, {26, 0}, {25, 1}, {25, 2}, {25, 3}};
 	} else if (variant == 5) {
 		expected = {{0}, {1}, {2}, {3}};
+	} else if (variant == 6) {
+		expected = {{0, 0}, {25, 1}, {3, 3}, {26, 26}, {25, 1}};
+	} else if (variant == 7) {
+		expected = {{25, 25, 25}, {2, 25, 2}, {3, 25, 3}, {0, 26, 26}, {1, 25, 25}, {2, 25, 25}, {3, 25, 25}};
 	} else if (one_sided) {
 		expected = {{0, 26, 0}, {26, 0, 26}, {25, 1, 25}, {25, 2, 25}, {25, 3, 25}};
 	}

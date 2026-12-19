@@ -90,9 +90,10 @@ private:
 	struct SharedProjectionProgress;
 	struct SharedAggregateGeneration;
 	struct SharedProjection {
-		struct Filter {
+		struct Layer {
 			GroupExpressionId source;
 			vector<idx_t> slots;
+			bool original_input = false;
 
 			unique_ptr<LogicalOperator> Rebind(const Memo &memo, TableIndex table, const vector<LogicalType> &types,
 			                                   const vector<idx_t> &mapping,
@@ -101,7 +102,8 @@ private:
 		GroupId producer;
 		idx_t depth;
 		vector<idx_t> slots;
-		vector<Filter> filters;
+		vector<Layer> layers;
+		bool retained_projection = false;
 	};
 	static optional<SharedProjection> ResolveSharedProjection(const Memo &memo, GroupId branch,
 	                                                          const std::function<bool()> &checkpoint);
