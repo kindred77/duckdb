@@ -32,7 +32,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v21";
+	static constexpr const char *FORMAT = "scalar-region-v25";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -95,7 +95,8 @@ struct RegionEmitter : IRModule {
 				arity = 2;
 				break;
 			case Kind::SCALE_DECIMAL:
-				if (!node.width || node.width > 18 || !node.args[1] || node.args[1] > node.width) {
+				if (!node.width || node.width > 18 || node.args[2] > 1 || (!node.args[2] && !node.args[1]) ||
+				    node.args[1] > node.width) {
 					return false;
 				}
 				arity = 1;
@@ -444,6 +445,25 @@ struct RegionEmitter : IRModule {
 					limit *= 10;
 				}
 			}
+			if (node.args[2]) {
+				auto real = LLVMDoubleTypeInContext(context);
+				limit *= factor;
+				auto scaled = LLVMBuildFMul(b, LLVMBuildBitCast(b, a.value, real, ""), LLVMConstReal(real, factor), "");
+				auto ok = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOGT, scaled, LLVMConstReal(real, -limit), ""),
+				                       LLVMBuildFCmp(b, LLVMRealOLT, scaled, LLVMConstReal(real, limit), ""), "");
+				Guard(a.valid, LLVMBuildNot(b, ok, ""));
+				// Avoid poison on nonfinite and out-of-range input even in an inactive CASE arm.
+				scaled = LLVMBuildSelect(b, ok, scaled, LLVMConstReal(real, 0), "");
+				auto whole = LLVMBuildFPToSI(b, scaled, wide, "");
+				auto frac = LLVMBuildFSub(b, scaled, LLVMBuildSIToFP(b, whole, real, ""), "");
+				auto up = LLVMBuildFCmp(b, LLVMRealOGE, frac, LLVMConstReal(real, 0.5), "");
+				auto down = LLVMBuildFCmp(b, LLVMRealOLE, frac, LLVMConstReal(real, -0.5), "");
+				auto delta = LLVMBuildSub(b, LLVMBuildZExt(b, up, wide, ""), LLVMBuildZExt(b, down, wide, ""), "");
+				auto rounded = LLVMBuildAdd(b, whole, delta, "");
+				Guard(a.valid, LLVMBuildICmp(b, LLVMIntUGT, LLVMBuildAdd(b, rounded, Number(limit - 1), ""),
+				                             Number(2 * (limit - 1)), ""));
+				return {rounded, a.valid};
+			}
 			Guard(a.valid, LLVMBuildICmp(b, LLVMIntUGT, LLVMBuildAdd(b, a.value, Number(limit - 1), ""),
 			                             Number(2 * (limit - 1)), ""));
 			return {LLVMBuildMul(b, a.value, Number(factor), ""), a.valid};
@@ -734,7 +754,102 @@ struct RegionEmitter : IRModule {
 		       r.nodes[2].args[0] == 0 && r.nodes[2].args[1] == 1 && (r.nodes[0].bytes == 4 || r.nodes[0].bytes == 8) &&
 		       r.nodes[1].bytes == r.nodes[0].bytes;
 	}
+	// Probe the native open-addressed directory. Each hit owns the full chain for one equality key.
+	void JoinHeads(bool text) {
+		auto byte = LLVMInt8TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, ptr, wide, wide, wide, wide, word, ptr, ptr, ptr, wide};
+		auto fn = LLVMAddFunction(ir, text ? "join_text" : "join_number", LLVMFunctionType(word, args, 12, false));
+		auto block = [&](const char *name) {
+			return LLVMAppendBasicBlockInContext(context, fn, name);
+		};
+		auto start = block("start"), rows = block("rows"), probe = block("probe"), occupied = block("occupied");
+		auto retry = block("retry"), hit = block("hit"), advance = block("advance"), done = block("done");
+		auto zero = Word(0);
+		auto load = [&](LLVMTypeRef type, LLVMValueRef addr) {
+			auto value = LLVMBuildLoad2(b, type, addr, "");
+			LLVMSetAlignment(value, 1);
+			return value;
+		};
+		auto key = LLVMGetParam(fn, 0), directory = LLVMGetParam(fn, 2), mask = LLVMGetParam(fn, 3);
+		LLVMPositionBuilderAtEnd(b, start);
+		LLVMBuildBr(b, rows);
+		LLVMPositionBuilderAtEnd(b, rows);
+		auto row = LLVMBuildPhi(b, word, "row"), n = LLVMBuildPhi(b, word, "matches");
+		LLVMAddIncoming(row, &zero, &start, 1);
+		LLVMAddIncoming(n, &zero, &start, 1);
+		auto hash = load(wide, Index(wide, LLVMGetParam(fn, 1), row));
+		auto initial = LLVMBuildLShr(b, hash, LLVMGetParam(fn, 4), "");
+		auto lhs = Index(byte, key, LLVMBuildMul(b, row, Word(text ? 16 : 8), ""));
+		LLVMBuildBr(b, probe);
+		LLVMPositionBuilderAtEnd(b, probe);
+		auto slot = LLVMBuildPhi(b, wide, "slot");
+		LLVMAddIncoming(slot, &initial, &rows, 1);
+		auto entry = load(wide, Index(wide, directory, LLVMBuildAnd(b, slot, mask, "")));
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, entry, LLVMConstNull(wide), ""), advance, occupied);
+		LLVMPositionBuilderAtEnd(b, occupied);
+		auto address = LLVMBuildIntToPtr(b, LLVMBuildAnd(b, entry, LLVMGetParam(fn, 5), ""), ptr, "");
+		auto rhs = Index(byte, address, LLVMGetParam(fn, 6));
+		if (!text) {
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, load(wide, lhs), load(wide, rhs), ""), hit, retry);
+		} else {
+			auto check_number = block("check_number"), compare_text = block("compare_text");
+			auto extra = LLVMGetParam(fn, 10);
+			LLVMBuildCondBr(b, LLVMBuildIsNull(b, extra, ""), compare_text, check_number);
+			LLVMPositionBuilderAtEnd(b, check_number);
+			auto akey = load(wide, Index(wide, extra, row));
+			auto bkey = load(wide, Index(byte, address, LLVMGetParam(fn, 11)));
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, akey, bkey, ""), compare_text, retry);
+			LLVMPositionBuilderAtEnd(b, compare_text);
+			auto begin = block("begin"), scan = block("scan"), read = block("read"), step = block("step");
+			auto len = load(word, lhs);
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, len, load(word, rhs), ""), begin, retry);
+			LLVMPositionBuilderAtEnd(b, begin);
+			auto small = LLVMBuildICmp(b, LLVMIntULE, len, Word(12), "");
+			auto bytes = [&](LLVMValueRef str) {
+				return LLVMBuildSelect(b, small, Index(byte, str, Word(4)), load(ptr, Index(byte, str, Word(8))), "");
+			};
+			auto a = bytes(lhs), c = bytes(rhs);
+			LLVMBuildBr(b, scan);
+			LLVMPositionBuilderAtEnd(b, scan);
+			auto pos = LLVMBuildPhi(b, word, "position");
+			LLVMAddIncoming(pos, &zero, &begin, 1);
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, pos, len, ""), hit, read);
+			LLVMPositionBuilderAtEnd(b, read);
+			auto equal =
+			    LLVMBuildICmp(b, LLVMIntEQ, load(byte, Index(byte, a, pos)), load(byte, Index(byte, c, pos)), "");
+			LLVMBuildCondBr(b, equal, step, retry);
+			LLVMPositionBuilderAtEnd(b, step);
+			auto inc = LLVMBuildAdd(b, pos, Word(1), "");
+			LLVMAddIncoming(pos, &inc, &step, 1);
+			LLVMBuildBr(b, scan);
+		}
+		LLVMPositionBuilderAtEnd(b, retry);
+		auto later = LLVMBuildAdd(b, slot, LLVMConstInt(wide, 1, false), "");
+		LLVMAddIncoming(slot, &later, &retry, 1);
+		auto exhausted = block("exhausted");
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, LLVMBuildSub(b, later, initial, ""), mask, ""), exhausted,
+		                probe);
+		LLVMPositionBuilderAtEnd(b, exhausted);
+		LLVMBuildRet(b, Word(UINT32_MAX));
+		LLVMPositionBuilderAtEnd(b, hit);
+		LLVMBuildStore(b, address, Index(ptr, LLVMGetParam(fn, 8), row));
+		LLVMBuildStore(b, row, Index(word, LLVMGetParam(fn, 9), n));
+		auto hits = LLVMBuildAdd(b, n, Word(1), "");
+		LLVMBuildBr(b, advance);
+		LLVMPositionBuilderAtEnd(b, advance);
+		auto count = LLVMBuildPhi(b, word, "count");
+		LLVMAddIncoming(count, &hits, &hit, 1);
+		LLVMAddIncoming(count, &n, &probe, 1);
+		auto next = LLVMBuildAdd(b, row, Word(1), "");
+		LLVMAddIncoming(n, &count, &advance, 1);
+		LLVMAddIncoming(row, &next, &advance, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 7), ""), done, rows);
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRet(b, count);
+	}
 	void Chain(const Request &r) {
+		JoinHeads(false);
+		JoinHeads(true);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, word, word, ptr, ptr, ptr};
 		auto fn = LLVMAddFunction(ir, "chain_select", LLVMFunctionType(word, args, 9, false));
 		auto start = LLVMAppendBasicBlockInContext(context, fn, "start"),
@@ -790,7 +905,56 @@ struct RegionEmitter : IRModule {
 		auto kind = r.nodes[r.roots[0]].kind;
 		return kind == Kind::COMPARE || kind == Kind::CONJUNCTION;
 	}
+	static bool StringCase(const Request &r) {
+		return !r.selection && r.outputs == 1 && r.nodes[r.roots[0]].kind == Kind::TEXT_EQUAL;
+	}
+	// Compile CASE WHEN match THEN string ELSE NULL into payload IDs or a fresh validity mask.
+	void StringSelection() {
+		auto byte = LLVMInt8TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, ptr, ptr, word, word, ptr};
+		auto fn = LLVMAddFunction(ir, "case_string", LLVMFunctionType(LLVMVoidTypeInContext(context), args, 7, false));
+		auto start = LLVMAppendBasicBlockInContext(context, fn, "start");
+		auto done = LLVMAppendBasicBlockInContext(context, fn, "done");
+		auto flat = LLVMAppendBasicBlockInContext(context, fn, "flat"),
+		     dict = LLVMAppendBasicBlockInContext(context, fn, "dict");
+		LLVMPositionBuilderAtEnd(b, start);
+		auto zero = Word(0), ids = LLVMGetParam(fn, 3), output = LLVMGetParam(fn, 6);
+		LLVMBuildCondBr(b, LLVMBuildIsNull(b, ids, ""), flat, dict);
+		for (auto loop : {flat, dict}) {
+			LLVMPositionBuilderAtEnd(b, loop);
+			auto row = LLVMBuildPhi(b, word, "row");
+			LLVMAddIncoming(row, &zero, &start, 1);
+			auto index = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 1), row), "");
+			auto bit = LLVMBuildLoad2(b, byte, Index(byte, LLVMGetParam(fn, 0), index), "");
+			auto valid =
+			    LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 2), LLVMBuildLShr(b, index, Word(6), "")), "");
+			auto offset = [&](LLVMValueRef j) {
+				return LLVMBuildZExt(b, LLVMBuildAnd(b, j, Word(63), ""), wide, "");
+			};
+			auto present =
+			    LLVMBuildTrunc(b, LLVMBuildLShr(b, valid, offset(index), ""), LLVMInt1TypeInContext(context), "");
+			auto keep = LLVMBuildSelect(b, present, LLVMBuildICmp(b, LLVMIntNE, bit, LLVMConstNull(byte), ""),
+			                            LLVMConstNull(LLVMInt1TypeInContext(context)), "");
+			if (loop == dict) {
+				auto id = LLVMBuildLoad2(b, word, Index(word, ids, row), "");
+				LLVMBuildStore(b, LLVMBuildSelect(b, keep, id, LLVMGetParam(fn, 4), ""), Index(word, output, row));
+			} else {
+				auto slot = Index(wide, output, LLVMBuildLShr(b, row, Word(6), ""));
+				auto old = LLVMBuildLoad2(b, wide, slot, "");
+				auto clear = LLVMBuildShl(b, LLVMBuildZExt(b, LLVMBuildNot(b, keep, ""), wide, ""), offset(row), "");
+				LLVMBuildStore(b, LLVMBuildAnd(b, old, LLVMBuildNot(b, clear, ""), ""), slot);
+			}
+			auto next = LLVMBuildAdd(b, row, Word(1), "");
+			LLVMAddIncoming(row, &next, &loop, 1);
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 5), ""), done, loop);
+		}
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRetVoid(b);
+	}
 	explicit RegionEmitter(const Request &r) : IRModule("region") {
+		if (StringCase(r)) {
+			StringSelection();
+		}
 		if (Residual(r)) {
 			Build(r, false, false, true);
 		}

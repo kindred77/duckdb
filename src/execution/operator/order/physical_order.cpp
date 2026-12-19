@@ -61,7 +61,7 @@ public:
 		if (columns[0] == columns[1]) {
 			return nullptr;
 		}
-		selfevol::AggregateExperiment::Observer observer;
+		selfevol::AggregateExperiment::RankObserver observer;
 		auto code = selfevol::AggregateExperiment::ActiveRank(context, observer);
 		if (!code) {
 			return nullptr;

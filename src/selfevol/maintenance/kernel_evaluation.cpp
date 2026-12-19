@@ -162,7 +162,7 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 			continue;
 		}
 		const auto selectivity = double(work.hits) / work.rows;
-		if ((!HasValidationCorpus(entry.graph) && !entry.graph.IsGroupedSum() && !entry.graph.IsRankedKeys() &&
+		if ((!HasValidationCorpus(entry.graph) && !entry.graph.IsGroupedReduction() && !entry.graph.IsRankedKeys() &&
 		     !entry.graph.IsDictionarySummary()) ||
 		    (entry.graph.IsInt32Conjunction() && (selectivity < 0.08 || selectivity > 0.11))) {
 			++report.rejected_graphs;

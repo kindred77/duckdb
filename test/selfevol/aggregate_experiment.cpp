@@ -20,6 +20,34 @@ static shared_ptr<BigIntAggregateKernel> RankKernel() {
 #endif
 }
 
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution rank preparation costs", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (idx_t j = 0; j < 9; j++) {
+		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+		using Clock = std::chrono::steady_clock;
+		auto begin = Clock::now();
+		auto code = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
+		auto compiled = Clock::now();
+		idx_t rows = 0;
+		double native = 0, fixed = 0;
+		auto gain = AggregateExperiment::CalibrateRank(*con.context, *code, rows, native, fixed);
+		auto done = Clock::now();
+		REQUIRE(rows > 0);
+		REQUIRE(pages->worker_cpu_ns > 0);
+		std::printf("PREP_COST,%llu,%llu,%llu,%llu,%llu,%llu,%.6f\n", (unsigned long long)j,
+		            (unsigned long long)pages->worker_cpu_ns.load(),
+		            (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(compiled - begin).count(),
+		            (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(done - compiled).count(),
+		            (unsigned long long)pages->last_worker_rss.load(), (unsigned long long)pages->reserved.load(),
+		            gain);
+		code.reset();
+		REQUIRE(pages->reserved == 0);
+	}
+}
+#endif
 TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -57,6 +85,19 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE scores AS SELECT CASE WHEN i%9121=0 THEN '-9223372036854775808'::BIGINT WHEN i%4211=0 "
 	              "THEN 9223372036854775807 ELSE i*173%97 END k, i id FROM range(500013) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	FilterWork observed;
+	idx_t callbacks = 0;
+	AggregateExperiment::ObserveRank(*con.context, [&](const FilterWork &local) {
+		observed.Accumulate(local);
+		callbacks++;
+	});
+	REQUIRE_NO_FAIL(con.Query("SELECT k FROM range(2000000) t(k) ORDER BY k DESC LIMIT 6"));
+	AggregateExperiment::Disable(*con.context);
+	REQUIRE(callbacks == 1);
+	REQUIRE(observed.rows == 2000000);
+	REQUIRE(observed.blocks == (2000000 + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
+	REQUIRE(observed.eligible_ns > 0);
 	auto code = RankKernel();
 	auto check = [&](const string &sql, bool match) {
 		INFO(sql);
@@ -74,6 +115,7 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
 		for (string order : {"ASC", "DESC"}) {
+			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 1", true);
 			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 6 OFFSET 10", true);
 			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3", true);
 			check("SELECT k FROM scores WHERE id<3 ORDER BY k " + order + " LIMIT 2 OFFSET 4", true);
@@ -81,10 +123,20 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3000 OFFSET 100", true);
 			check("SELECT id FROM scores ORDER BY id " + order + " LIMIT 5000", true);
 		}
-		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 5", false);
+		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 5", true);
+		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 1025", false);
+		check("SELECT id,repeat('界',20)||id payload,k FROM scores ORDER BY k DESC,id LIMIT 1000 OFFSET 8", true);
+		check("SELECT id,CASE WHEN k%3=0 THEN NULL ELSE repeat('界',20)||k END s,k FROM scores "
+		      "ORDER BY s DESC NULLS FIRST,id ASC LIMIT 9 OFFSET 3",
+		      true);
+		check("SELECT id,CASE WHEN k%3=0 THEN 'NaN'::DOUBLE ELSE k::DOUBLE END d,k FROM scores "
+		      "ORDER BY d DESC NULLS LAST,id DESC LIMIT 8",
+		      true);
+		check("SELECT id,DATE '2020-01-01'+(id%59)::INT dt FROM scores ORDER BY dt,id LIMIT 1", true);
 	}
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO scores VALUES(NULL,500014)"));
+	check("SELECT k FROM scores ORDER BY k NULLS FIRST LIMIT 1", true);
 	check("SELECT k FROM scores ORDER BY k NULLS FIRST LIMIT 5", true);
 	REQUIRE(code->fallback > 0);
 	check("SELECT k FROM scores ORDER BY k NULLS FIRST LIMIT 5000", true);
@@ -125,6 +177,7 @@ TEST_CASE("Self evolution YihuDB ranked keys", "[.][selfevol]") {
 		disable();
 		REQUIRE_FALSE(result->HasError());
 		REQUIRE(expected->Equals(*result));
+		std::printf("ENCODED_ROWS,%s,%llu\n", key.c_str(), (unsigned long long)code->filtered_rows.exchange(0));
 		std::printf("KEY_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)code->accepted.load(),
 		            (unsigned long long)code->fallback.load());
 		std::fflush(stdout);
@@ -497,14 +550,19 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = grouped ? ProgramBuilder::GroupedSum()
-	             : rank  ? ProgramBuilder::RankedKeys()
-	                     : ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
+	bool counting = grouped && std::getenv("YIHUDB_GROUP_COUNT");
+	auto graph = counting  ? ProgramBuilder::GroupedCount()
+	             : grouped ? ProgramBuilder::GroupedSum()
+	             : rank    ? ProgramBuilder::RankedKeys()
+	                       : ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
 	REQUIRE_FALSE(graph.IsScalarRegion());
 	REQUIRE_FALSE(graph.EmitsSelection());
 	REQUIRE_FALSE(KernelABI::PublishedFilter(graph));
 	auto file = TestCreatePath(text ? "selfevol_train_extrema.parquet" : "selfevol_train_summary.parquet");
-	if (grouped) {
+	if (counting) {
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i%13 a,i%3 b,NULLIF(i%5,1) v FROM range(32000000) r(i)) TO '" + file +
+		                          "' (FORMAT PARQUET)"));
+	} else if (grouped) {
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i%20 a,i%3 b,i%12345 v FROM range(24000000) r(i)) TO '" + file +
 		                          "' (FORMAT PARQUET)"));
 	} else if (rank) {
@@ -522,11 +580,13 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	}
 	auto host = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
 	auto train =
-	    grouped ? "SELECT a*10000000000,b,count(*),sum(v) FROM read_parquet('" + file + "') GROUP BY 1,2 ORDER BY 1,2"
-	    : rank  ? string(std::getenv("YIHUDB_BUFFERED_RANK") ? "SELECT k FROM rank_train ORDER BY k DESC LIMIT 1000"
-	                                                         : "SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
-	            : (text ? "SELECT min(v) FROM read_parquet('"
-	                    : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
+	    counting
+	        ? "SELECT a*10000000000,b,count(*),count(v) FROM read_parquet('" + file + "') GROUP BY 1,2 ORDER BY 1,2"
+	    : grouped ? "SELECT a*10000000000,b,count(*),sum(v) FROM read_parquet('" + file + "') GROUP BY 1,2 ORDER BY 1,2"
+	    : rank    ? string(std::getenv("YIHUDB_BUFFERED_RANK") ? "SELECT k FROM rank_train ORDER BY k DESC LIMIT 1000"
+	                                                           : "SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
+	              : (text ? "SELECT min(v) FROM read_parquet('"
+	                      : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
 	                 file + "')";
 	if (text) {
 		train += " WHERE v > 'category-1'";
@@ -557,8 +617,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 					AggregateExperiment::ObserveGroups(
 					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
 				} else if (observe && rank) {
-					AggregateExperiment::ObserveRank(
-					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
+					AggregateExperiment::ObserveRank(ctx, [&](const FilterWork &local) { work.Accumulate(local); });
 				} else if (observe) {
 					AggregateExperiment::ObserveShared(
 					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); }, text);
@@ -617,7 +676,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	idx_t repeat = rank ? 2 : 4;
 	if (auto keys = std::getenv("YIHUDB_REDUCTION_HOLDOUT")) {
 		ids = StringUtil::Split(keys, ',');
-		REQUIRE(ids.size() >= 2);
+		REQUIRE(ids.size() >= (counting ? 1 : 2));
 		unordered_set<string> seen;
 		for (auto &id : ids) {
 			REQUIRE(id.size() > 1);
@@ -646,6 +705,10 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 		std::printf("REDUCE_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)lease->accepted.load(),
 		            (unsigned long long)lease->fallback.load());
 		std::fflush(stdout);
+		if (grouped) {
+			std::printf("GROUP_PROBED,%s,%llu\n", id.c_str(), (unsigned long long)lease->filtered_rows.load());
+			std::fflush(stdout);
+		}
 		if (rank) {
 			std::printf("RANK_SKIPPED,%s,%llu\n", id.c_str(), (unsigned long long)lease->filtered_rows.load());
 			std::fflush(stdout);
@@ -1053,6 +1116,7 @@ TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cnt AS SELECT 'long group key '||CAST(i%5 AS VARCHAR) k, CASE WHEN i%5=1 "
 	                          "OR i%7=0 THEN NULL ELSE i END v FROM range(20003) t(i)"));
 	check("SELECT k,count(*),count(v) FROM cnt GROUP BY k ORDER BY k", "");
+	REQUIRE(code->filtered_rows > 0);
 	if (root && std::getenv("YIHUDB_GROUP_COUNTS")) {
 		check(YihuDBQuery(root, "Q533"), "Q533");
 	}
@@ -1083,6 +1147,19 @@ TEST_CASE("Self evolution clustered sum runs", "[.][selfevol]") {
 	auto pairs =
 	    "SELECT coalesce(k,'missing') a,coalesce(k,'na')||'X' b,count(*),sum(v) FROM runs GROUP BY a,b ORDER BY a,b";
 	REQUIRE(check(pairs) > 0);
+	REQUIRE(sum->filtered_rows > 0);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE(check(pairs) > 0);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (STANDARD_VECTOR_SIZE >= 257) {
+		uint64_t keys[257];
+		sel_t reps[257], ids[257];
+		for (idx_t j = 0; j < 257; j++) {
+			keys[j] = j * 512;
+		}
+		REQUIRE(sum->ProbeGroups({keys, 256}, {reps, 256}, {ids, 256}) == 256);
+		REQUIRE(sum->ProbeGroups({keys, 257}, {reps, 257}, {ids, 257}) == 0);
+	}
 	auto filtered = sum->grouped.load();
 	REQUIRE(check("SELECT k,count(*),sum(v) FILTER(WHERE v>3) FROM runs GROUP BY k ORDER BY k") > 0);
 	REQUIRE(sum->grouped > filtered);

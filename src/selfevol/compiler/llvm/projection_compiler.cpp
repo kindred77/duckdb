@@ -9,6 +9,7 @@
 #include "projection_emitter.hpp"
 #include "region_kernel.hpp"
 #include <array>
+#include "duckdb/common/vector/vector_writer.hpp"
 #include <chrono>
 
 namespace duckdb {
@@ -268,6 +269,70 @@ public:
 	}
 
 private:
+	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
+		auto n = mask.size();
+		if (!code.strings || !n || values.size() != n || out.GetType() != LogicalType::VARCHAR ||
+		    n > STANDARD_VECTOR_SIZE) {
+			return false;
+		}
+		auto flags = NullableInput<bool, LogicalTypeId::BOOLEAN>::TryBorrowProjection(mask, n);
+		auto payload = NullableInput<string_t, LogicalTypeId::VARCHAR>::TryBorrowProjection(values, n);
+		if (!flags || !payload ||
+		    (mask.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+		     DictionaryVector::Child(mask).size() > STANDARD_VECTOR_SIZE)) {
+			return false;
+		}
+		static constexpr auto identity = [] {
+			std::array<sel_t, STANDARD_VECTOR_SIZE> ids {};
+			for (sel_t j = 0; j < ids.size(); j++) {
+				ids[j] = j;
+			}
+			return ids;
+		}();
+		std::array<validity_t, (STANDARD_VECTOR_SIZE + 63) / 64> all;
+		if (!flags->validity) {
+			all.fill(UINT64_MAX);
+		}
+		auto run = [&](void *result, idx_t sentinel) {
+			code.strings(flags->data, flags->indices ? flags->indices : identity.data(),
+			             flags->validity ? flags->validity : all.data(), payload->indices,
+			             NumericCast<uint32_t>(sentinel), NumericCast<uint32_t>(n), result);
+		};
+		if (!payload->indices) {
+			ValidityMask valid;
+			valid.Initialize(n);
+			run(valid.GetData(), 0);
+			valid.Combine(FlatVector::Validity(values), n);
+			out.Slice(values, 0, n);
+			FlatVector::SetValidity(out, valid);
+			return true;
+		}
+		bool constant = values.GetVectorType() == VectorType::CONSTANT_VECTOR;
+		auto &child = constant ? values : DictionaryVector::Child(values);
+		auto size = constant ? 1 : child.size();
+		if (!size || size > STANDARD_VECTOR_SIZE) {
+			return false;
+		}
+		SelectionVector mapping(n);
+		run(mapping.data(), size);
+		Vector extended(LogicalType::VARCHAR, size + 1);
+		StringVector::AddHeapReference(extended, child);
+		{
+			auto writer = FlatVector::Writer<string_t>(extended, size + 1);
+			auto strings = child.Values<string_t>();
+			for (idx_t j = 0; j < size; j++) {
+				auto value = strings[j];
+				if (value.IsValid()) {
+					writer.WriteStringRef(value.GetValue());
+				} else {
+					writer.WriteNull();
+				}
+			}
+			writer.WriteNull();
+		}
+		out.Dictionary(extended, size + 1, mapping, n);
+		return true;
+	}
 	// Evaluate a single text input once per dictionary entry, including its NULL slot.
 	bool TryTextDictionary(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                       const vector<reference<Vector>> &outputs) const {

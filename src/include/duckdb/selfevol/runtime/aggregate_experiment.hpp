@@ -14,6 +14,7 @@ struct ClusteredAggr;
 struct RowOperationsState;
 struct AggregateFilterDataSet;
 namespace selfevol {
+struct FilterWork;
 struct JitPageBudget;
 enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR, TOP_KEYS };
 struct DictionarySummary {
@@ -38,6 +39,9 @@ public:
 	virtual std::optional<uint64_t> Present(array_ptr<const sel_t>) const {
 		return std::nullopt;
 	}
+	virtual idx_t ProbeGroups(array_ptr<const uint64_t>, array_ptr<sel_t>, array_ptr<sel_t>) const {
+		return 0;
+	}
 	virtual bool Group(const Vector &, const sel_t *, const uint64_t *, GroupScratch &) const {
 		return false;
 	}
@@ -51,6 +55,10 @@ public:
 	}
 	virtual std::optional<DictionarySummary> Summarize(const Vector &) const {
 		return std::nullopt;
+	}
+	static constexpr idx_t MAX_ENCODED_KEYS = STANDARD_VECTOR_SIZE < 1024 ? STANDARD_VECTOR_SIZE : 1024;
+	virtual idx_t RankEncoded(array_ptr<const string_t>, array_ptr<const string_t>, array_ptr<sel_t>) const {
+		throw InternalException("Missing encoded rank kernel");
 	}
 	static constexpr idx_t MAX_TOP_KEYS = 16;
 	static constexpr idx_t MAX_BUFFERED_KEYS = 100 * STANDARD_VECTOR_SIZE;
@@ -82,6 +90,10 @@ struct ClusteredReduction {
 	std::function<void(idx_t, uint64_t)> observe;
 	bool filtered = false;
 	GroupScratch scratch;
+	DataChunk compact;
+	bool PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload);
+	bool Flush(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload,
+	           const std::function<data_ptr_t(idx_t)> &address);
 	bool Scatter(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload, idx_t capacity,
 	             const sel_t *dictionary, const uint64_t *slots, const std::function<data_ptr_t(idx_t)> &address,
 	             optional_ptr<AggregateFilterData> filter = nullptr);
@@ -111,6 +123,7 @@ struct AggregatePartial {
 struct AggregateExperiment {
 	DUCKDB_API static vector<BigIntReduction> DescribeMany(ClientContext &context,
 	                                                       const vector<unique_ptr<Expression>> &aggregates);
+	using RankObserver = std::function<void(const FilterWork &)>;
 	using Observer = std::function<void(idx_t, uint64_t)>;
 	DUCKDB_API static void ObserveShared(ClientContext &context, Observer observe, bool text = false);
 	DUCKDB_API static void EnableShared(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
@@ -128,14 +141,14 @@ struct AggregateExperiment {
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe);
-	DUCKDB_API static void ObserveRank(ClientContext &context, Observer observe);
+	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);
-	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, Observer &observe);
+	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, RankObserver &observe);
 	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count);
 	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
 	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op,
-	                                                  Observer &observe);
+	                                                  RankObserver &observe);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,
 	                                                     const vector<unique_ptr<Expression>> &aggregates);
 	static bool CollapseGroups(BigIntAggregateKernel &code, DataChunk &keys, idx_t key_index, DataChunk &payload);

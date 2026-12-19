@@ -1,4 +1,5 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "catch.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
@@ -19,6 +20,132 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
+	using Family = AutomaticMaintenance::Family;
+	using Phase = AutomaticMaintenance::Phase;
+	for (auto family : {Family::PROJECTION, Family::RANK, Family::FILTER}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto &ctx = *con.context;
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto catalog = KernelCatalog::Get(ctx);
+		MaintenanceLimits limits;
+		limits.lifetime_ns = 60000000000ULL;
+		limits.max_byte_seconds = 60ULL << 20;
+		limits.max_worker_cpu_ns = 1000000000;
+		limits.max_worker_rss = 512ULL << 20;
+		limits.max_resident_bytes = 1 << 20;
+		limits.max_wall_ns = 2000000000;
+		string train, hold;
+		idx_t pairs = family == Family::FILTER ? 48 : family == Family::RANK ? 10 : 6;
+		if (family == Family::FILTER) {
+			REQUIRE_NO_FAIL(
+			    con.Query("CREATE TABLE events AS SELECT i id,(i%17)::SMALLINT k FROM range(6000000) t(i)"));
+			train = "SELECT count(*) FROM (SELECT * FROM events LIMIT 6000000) e WHERE k IN (1,4)";
+			hold = "SELECT sum(id) FROM (SELECT * FROM events LIMIT 6000000) e WHERE k IN (3,8)";
+		} else if (family == Family::PROJECTION) {
+			REQUIRE_NO_FAIL(
+			    con.Query("CREATE TABLE dates AS SELECT DATE '1969-01-01'+(i%20000)::INT d FROM range(4000000) t(i)"));
+			train = "SELECT min(date_trunc('quarter',d)) FROM dates";
+			hold = "SELECT max(date_trunc('quarter',d)) FROM dates";
+		} else {
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE mixed AS SELECT i k,i+1 id FROM range(8192) t(i)"));
+			train = "SELECT k FROM range(2000000) scores(k) ORDER BY k DESC LIMIT 6";
+			hold = "SELECT k,id FROM mixed ORDER BY k DESC,id LIMIT 1000";
+		}
+		{
+			AutomaticMaintenance cycle(ctx, family, pairs, limits);
+			auto run = [&](const string &sql, idx_t reps) {
+				for (idx_t j = 0; j < reps; j++) {
+					cycle.Submit([&]() -> unique_ptr<QueryResult> { return con.Query(sql); });
+				}
+			};
+			auto publish = [&]() {
+				run(train, pairs);
+				auto &r = cycle.Publication();
+				std::printf("AUTO_PUBLISH,%u,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.0f\n", unsigned(family),
+				            unsigned(r.status), (unsigned long long)r.version, (unsigned long long)r.worker_cpu_ns,
+				            (unsigned long long)r.worker_peak_rss, (unsigned long long)r.reserved_jit_bytes,
+				            (unsigned long long)r.elapsed_ns, (unsigned long long)r.limits.observation_ns,
+				            (unsigned long long)r.validation_rows, r.savings_ns);
+				std::fflush(stdout);
+				CAPTURE(unsigned(family), r.savings_ns, r.elapsed_ns, r.limits.observation_ns);
+				REQUIRE(r.status == MaintenanceStatus::PUBLISHED);
+				REQUIRE(r.worker_cpu_ns > 0);
+				REQUIRE(cycle.State() == Phase::VERIFY);
+				return r.version;
+			};
+			auto first = publish();
+			if (family == Family::RANK) {
+				vector<std::future<idx_t>> workers;
+				std::promise<void> start;
+				auto gate = start.get_future().share();
+				for (idx_t j = 0; j < 4; j++) {
+					auto lease = catalog->AcquireSummary(first);
+					workers.emplace_back(std::async(std::launch::async, [&, gate, lease]() {
+						Connection client(db);
+						if (client.Query("SET debug_enable_cbo=false")->HasError()) {
+							return idx_t(0);
+						}
+						if (!lease) {
+							return idx_t(0);
+						}
+						auto sql = "SELECT k,id FROM mixed ORDER BY k DESC,id LIMIT 6";
+						auto expected = client.Query(sql);
+						gate.wait();
+						AggregateExperiment::Enable(*client.context, lease);
+						auto actual = client.Query(sql);
+						AggregateExperiment::Disable(*client.context);
+						if (expected->HasError() || actual->HasError() || !expected->Equals(*actual)) {
+							return idx_t(0);
+						}
+						return lease->accepted.load();
+					}));
+				}
+				start.set_value();
+				idx_t total = 0;
+				for (auto &worker : workers) {
+					auto accepted = worker.get();
+					REQUIRE(accepted > 0);
+					total += accepted;
+				}
+				REQUIRE(catalog->LiveSlots() == 1);
+				REQUIRE(catalog->ReservedJitBytes() == cycle.Publication().reserved_jit_bytes);
+				std::printf("AUTO_SHARED,4,%llu,%llu\n", (unsigned long long)total,
+				            (unsigned long long)catalog->ReservedJitBytes());
+			}
+			for (idx_t window = 0; window < 2; window++) {
+				run(hold, 2);
+				auto &w = cycle.LastWindow();
+				std::printf("AUTO_REVIEW,%u,%u,%llu,%llu,%llu\n", unsigned(family), unsigned(cycle.LastReview()),
+				            (unsigned long long)w.native_ns, (unsigned long long)w.specialized_ns,
+				            (unsigned long long)cycle.Hits());
+				std::fflush(stdout);
+				REQUIRE(cycle.Hits() > 0);
+				if (family == Family::RANK) {
+					REQUIRE(w.specialized_ns > w.native_ns);
+					REQUIRE(cycle.LastReview() == (window ? ReviewStatus::RETIRED : ReviewStatus::WATCH));
+				}
+			}
+			if (family == Family::RANK) {
+				REQUIRE(cycle.State() == Phase::COOLDOWN);
+				REQUIRE(catalog->ReservedJitBytes() == 0);
+				REQUIRE(cycle.Publication().retention->Released());
+				run(train, pairs);
+				REQUIRE(cycle.State() == Phase::TRAIN);
+				REQUIRE(publish() > first);
+			} else if (family == Family::PROJECTION) {
+				auto hits = cycle.Hits();
+				run("SELECT 1", 4);
+				REQUIRE(cycle.Hits() == hits);
+				REQUIRE(cycle.State() == Phase::COOLDOWN);
+			}
+		}
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+		REQUIRE(catalog->LiveSlots() == 0);
+	}
+}
 TEST_CASE("Self evolution observed maintenance", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection workload(db), driver(db);
@@ -206,6 +333,22 @@ TEST_CASE("Self evolution quarter admission", "[.][selfevol]") {
 	limits.lifetime_ns = 60000000000ULL;
 	limits.max_byte_seconds = 1;
 	auto denied = publish(2, limits);
+	for (idx_t mode = 0; mode < 4; mode++) {
+		MaintenanceLimits budget;
+		if (mode == 0) {
+			budget.max_worker_cpu_ns = 1;
+		} else if (mode == 1) {
+			budget.max_worker_rss = 1;
+		} else if (mode == 2) {
+			budget.max_wall_ns = 1;
+		} else {
+			budget.max_resident_bytes = 1;
+		}
+		auto refused = publish(2, budget);
+		REQUIRE(refused.status == MaintenanceStatus::RESOURCE_LIMIT);
+		REQUIRE(refused.worker_cpu_ns > 0);
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+	}
 	REQUIRE(denied.status == MaintenanceStatus::RESOURCE_LIMIT);
 	REQUIRE(denied.validation_rows == 4 * STANDARD_VECTOR_SIZE);
 	REQUIRE(catalog->ReservedJitBytes() == 0);

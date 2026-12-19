@@ -3,6 +3,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include <chrono>
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -190,6 +191,14 @@ static void ValidatePackedRank(selfevol::BigIntAggregateKernel &code, idx_t &row
 double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, selfevol::BigIntAggregateKernel &code,
                                                     idx_t &rows, double &native_ns, double &fixed_ns) {
 	using Clock = std::chrono::steady_clock;
+	string_t old_keys[] = {string_t("ab"), string_t("ac")};
+	string_t batch[] = {string_t("aa"), string_t("ab"), string_t("a"), string_t("ac"), string_t("abcd")};
+	sel_t order[5];
+	if (code.RankEncoded({batch, 5}, {old_keys, 2}, {order, 5}) != 5 || order[0] != 4 || order[1] != 2 ||
+	    order[2] != 0 || order[3] != 3 || order[4] != 6) {
+		throw InternalException("Encoded Top-N validation failed");
+	}
+	rows += 5;
 	ValidatePackedRank<int8_t, int32_t>(code, rows);
 	ValidatePackedRank<int32_t, int8_t>(code, rows);
 	ValidatePackedRank<int32_t, int32_t>(code, rows);
@@ -206,7 +215,7 @@ double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, self
 		    context, ExpressionType::COMPARE_NOT_DISTINCT_FROM, LogicalType::BIGINT, 0, LogicalType::BIGINT, 1));
 		for (bool indexed : {false, true}) {
 			chunk.Reset();
-			auto n = STANDARD_VECTOR_SIZE;
+			auto n = STANDARD_VECTOR_SIZE / 2;
 			{
 				auto writer = FlatVector::Writer<int64_t>(chunk.data[0], n);
 				for (idx_t i = 0; i < n; i++) {
@@ -258,13 +267,63 @@ double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, self
 	return gain;
 }
 
+// Reuse native boundary pruning and sort encoding. Only surviving rows own payloads.
+static void AddEncoded(TopNHeap &heap, selfevol::BigIntAggregateKernel &code, DataChunk &input,
+                       optional_ptr<TopNBoundaryValue> boundary) {
+	heap.sort_chunk.Reset();
+	heap.executor.Execute(input, heap.sort_chunk);
+	if (boundary && !heap.CheckBoundaryValues(heap.sort_chunk, input, *boundary)) {
+		return;
+	}
+	heap.sort_keys.Reset();
+	auto &v = heap.sort_keys.data[0];
+	CreateSortKeyHelpers::CreateSortKey(heap.sort_chunk, heap.modifiers, v, heap.sort_key_state);
+	auto keys = FlatVector::GetData<string_t>(v);
+	constexpr auto bound = selfevol::BigIntAggregateKernel::MAX_ENCODED_KEYS;
+	string_t prior[bound];
+	idx_t indices[bound];
+	sel_t order[bound];
+	auto old = heap.heap.size();
+	for (idx_t j = 0; j < old; j++) {
+		prior[j] = heap.heap[j].sort_key;
+		indices[j] = heap.heap[j].index;
+	}
+	auto count = code.RankEncoded(array_ptr<const string_t>(keys, input.size()), array_ptr<const string_t>(prior, old),
+	                              array_ptr<sel_t>(order, heap.heap_size));
+	if (boundary) {
+		code.filtered_rows += input.size();
+	}
+	heap.heap.clear();
+	idx_t matched = 0;
+	for (idx_t j = 0; j < count; j++) {
+		TopNEntry entry;
+		auto id = order[j];
+		if (id < old) {
+			entry.index = indices[id];
+			entry.sort_key = prior[id];
+		} else {
+			entry.sort_key = heap.sort_key_heap.AddBlob(keys[id - old]);
+			entry.index = heap.heap_data.size() + matched;
+			heap.matching_sel.set_index(matched++, id - old);
+		}
+		heap.heap.push_back(entry);
+	}
+	if (matched) {
+		heap.heap_data.Append(input, heap.matching_sel, matched, VectorAppendMode::ALLOW_RESIZE);
+		heap.Reduce();
+		if (boundary && count == heap.heap_size) {
+			boundary->UpdateValue(heap.heap.back().sort_key);
+		}
+	}
+}
+
 class TopNGlobalSinkState : public GlobalSinkState {
 public:
 	TopNGlobalSinkState(ClientContext &context, const PhysicalTopN &op)
 	    : heap(context, op.types, op.orders, op.not_distinct_from, op.limit, op.offset),
 	      boundary_value(op.orders[0], op.dynamic_filter),
 	      code(selfevol::AggregateExperiment::BindRank(context, op, observe)) {
-		if (code) {
+		if (code && op.orders.size() == 1) {
 			ranked = make_uniq<RankedKeyState>(heap);
 		}
 	}
@@ -272,7 +331,7 @@ public:
 	mutex lock;
 	TopNHeap heap;
 	TopNBoundaryValue boundary_value;
-	selfevol::AggregateExperiment::Observer observe;
+	selfevol::AggregateExperiment::RankObserver observe;
 	const shared_ptr<selfevol::BigIntAggregateKernel> code;
 	unique_ptr<RankedKeyState> ranked;
 };
@@ -286,6 +345,7 @@ public:
 	}
 
 	TopNHeap heap;
+	selfevol::FilterWork observed;
 	unique_ptr<RankedKeyState> ranked;
 };
 
@@ -308,6 +368,12 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	auto &sink = input.local_state.Cast<TopNLocalSinkState>();
 	if (gstate.code) {
+		if (orders.size() == 2) {
+			auto rows = chunk.size();
+			AddEncoded(sink.heap, *gstate.code, chunk, gstate.boundary_value);
+			gstate.code->accepted += rows;
+			return SinkResultType::NEED_MORE_INPUT;
+		}
 		if (!sink.ranked) {
 			sink.ranked = make_uniq<RankedKeyState>(sink.heap);
 		}
@@ -327,7 +393,8 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 	sink.heap.Sink(chunk, &gstate.boundary_value);
 	sink.heap.Reduce();
 	if (gstate.observe) {
-		gstate.observe(rows, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+		sink.observed.Add(rows, rows, true,
+		                  std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
 	}
 	return SinkResultType::NEED_MORE_INPUT;
 }
@@ -340,6 +407,21 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 	auto &lstate = input.local_state.Cast<TopNLocalSinkState>();
 
 	if (gstate.code) {
+		if (orders.size() == 2) {
+			auto &local = lstate.heap;
+			if (!local.heap.empty()) {
+				SelectionVector sel(local.heap.size());
+				for (idx_t j = 0; j < local.heap.size(); j++) {
+					sel.set_index(j, local.heap[j].index);
+				}
+				DataChunk survivors;
+				survivors.Initialize(local.allocator, types);
+				local.heap_data.Copy(survivors, sel, local.heap.size());
+				lock_guard<mutex> guard(gstate.lock);
+				AddEncoded(gstate.heap, *gstate.code, survivors, nullptr);
+			}
+			return SinkCombineResultType::FINISHED;
+		}
 		if (!lstate.ranked) {
 			return SinkCombineResultType::FINISHED;
 		}
@@ -364,6 +446,9 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 		lstate.heap.Finalize();
 		gstate.heap.Combine(lstate.heap);
 		return SinkCombineResultType::FINISHED;
+	}
+	if (gstate.observe && lstate.observed.blocks) {
+		gstate.observe(lstate.observed);
 	}
 	// scan the local top N and append it to the global heap
 	lstate.heap.Finalize();

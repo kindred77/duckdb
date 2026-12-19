@@ -453,6 +453,9 @@ struct ProjectionLowering {
 				kind = SuboperatorType::SIGNED_CAST;
 			} else if (source == LogicalType::FLOAT && type == LogicalType::DOUBLE) {
 				kind = SuboperatorType::FLOAT_TO_DOUBLE;
+			} else if (source == LogicalType::DOUBLE && type.id() == LogicalTypeId::DECIMAL &&
+			           DecimalType::GetWidth(type) <= 18) {
+				kind = SuboperatorType::SCALE_DECIMAL;
 			} else if (source == LogicalType::TIMESTAMP && type == LogicalType::DATE) {
 				kind = SuboperatorType::TIMESTAMP_TO_DATE;
 			} else if (source.id() == LogicalTypeId::DECIMAL && type.id() == LogicalTypeId::DECIMAL &&
@@ -664,6 +667,7 @@ struct ProjectionLowering {
 
 Program ProjectionBinding::Graph() const {
 	switch (kind) {
+	case ProjectionKind::PAIRED_BANDS:
 	case ProjectionKind::TEXT_EQUAL:
 	case ProjectionKind::REGION:
 		return region.value();
@@ -756,6 +760,55 @@ Program ProjectionExperiment::WideProduct() {
 	b.Append({SuboperatorType::EMIT_VALUES, {result}});
 	return std::move(b).FinishProjection().value();
 }
+Program ProjectionExperiment::PairedBands() {
+	ProgramBuilder builder;
+	vector<IUId> values;
+	for (idx_t col = 0; col < 2; col++) {
+		auto type = col ? LogicalTypeId::DOUBLE : LogicalTypeId::INTEGER;
+		auto label = col ? LogicalTypeId::UHUGEINT : LogicalTypeId::UBIGINT;
+		auto input = builder.LoadColumn(col, type);
+		vector<std::pair<IUId, IUId>> checks;
+		for (idx_t j = 0; j < 3; j++) {
+			auto threshold = builder.LoadConstant(7 * col + 2 * j, type);
+			auto op = col ? ExpressionType::COMPARE_LESSTHAN
+			          : j ? ExpressionType::COMPARE_LESSTHANOREQUALTO
+			              : ExpressionType::COMPARE_EQUAL;
+			auto test = builder.Append({SuboperatorType::COMPARE, {input, threshold}, 0, op});
+			checks.emplace_back(test, builder.LoadConstant(7 * col + 2 * j + 1, label));
+		}
+		auto result = builder.LoadConstant(7 * col + 6, label);
+		for (auto it = checks.rbegin(); it != checks.rend(); ++it) {
+			result = builder.Append({SuboperatorType::CASE_WHEN, {it->first, it->second, result}});
+		}
+		values.push_back(result);
+	}
+	builder.Append({SuboperatorType::EMIT_VALUES, std::move(values)});
+	return std::move(builder).FinishProjection().value();
+}
+vector<unique_ptr<Expression>> ProjectionExperiment::ReferenceBands() {
+	vector<unique_ptr<Expression>> result;
+	for (idx_t col = 0; col < 2; col++) {
+		auto type = col ? LogicalType::UHUGEINT : LogicalType::UBIGINT;
+		auto labels = make_uniq<BoundCaseExpression>(LogicalType::VARCHAR);
+		for (int32_t j = 0; j < 3; j++) {
+			auto threshold = col ? Value::DOUBLE(j * 40.5 + 0.25) : Value::INTEGER(j * 71);
+			auto op = col ? ExpressionType::COMPARE_LESSTHAN
+			          : j ? ExpressionType::COMPARE_LESSTHANOREQUALTO
+			              : ExpressionType::COMPARE_EQUAL;
+			auto cmp = BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(threshold.type(), col),
+			                                             make_uniq<BoundConstantExpression>(threshold));
+			labels->CaseChecksMutable().push_back({std::move(cmp), make_uniq<BoundConstantExpression>(Value(
+			                                                           (col ? "bracket_" : "unit_") + to_string(j)))});
+		}
+		labels->ElseMutable() = make_uniq<BoundConstantExpression>(Value("outside"));
+		vector<unique_ptr<Expression>> args;
+		args.push_back(std::move(labels));
+		BoundScalarFunction pack(CMStringCompressFun::GetFunction(type));
+		pack.SetReturnType(type);
+		result.push_back(make_uniq<BoundFunctionExpression>(std::move(pack), std::move(args), nullptr));
+	}
+	return result;
+}
 Program ProjectionExperiment::TextEqual() {
 	ProgramBuilder builder;
 	auto col = builder.LoadColumn(0, LogicalTypeId::VARCHAR);
@@ -765,6 +818,9 @@ Program ProjectionExperiment::TextEqual() {
 	return std::move(builder).FinishProjection().value();
 }
 ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
+	if (graph.GetRegion().constant_count == 14 && graph.GetRegion().column_count == 2 && graph.Matches(PairedBands())) {
+		return ProjectionKind::PAIRED_BANDS;
+	}
 	if (graph.GetRegion().column_count == 1 && graph.GetRegion().constant_count == 1 && graph.Matches(TextEqual())) {
 		return ProjectionKind::TEXT_EQUAL;
 	}
@@ -1088,55 +1144,8 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 		if (!kernel->TryProjectBatch(input, slots, constants, {mask})) {
 			return false;
 		}
-		auto &values = input.data[col];
-		auto &out = result.data[output];
-		if (values.GetVectorType() == VectorType::DICTIONARY_VECTOR && DictionaryVector::Child(values).size() <= 256) {
-			auto &child = DictionaryVector::Child(values);
-			auto size = child.size();
-			Vector extended(LogicalType::VARCHAR, size + 1);
-			StringVector::AddHeapReference(extended, child);
-			{
-				auto writer = FlatVector::Writer<string_t>(extended, size + 1);
-				for (auto value : child.Values<string_t>()) {
-					if (value.IsValid()) {
-						writer.WriteStringRef(value.GetValue());
-					} else {
-						writer.WriteNull();
-					}
-				}
-				writer.WriteNull();
-			}
-			SelectionVector mapping(input.size());
-			auto &source = DictionaryVector::SelVector(values);
-			for (auto bit : mask.Values<bool>()) {
-				auto j = bit.GetIndex();
-				mapping.set_index(j, bit.IsValid() && bit.GetValue() ? source.get_index(j) : size);
-			}
-			out.Dictionary(extended, size + 1, mapping, input.size());
-		} else if (values.GetVectorType() == VectorType::FLAT_VECTOR) {
-			// Share the strings and their owner, but never mutate a borrowed validity mask.
-			ValidityMask valid;
-			valid.Initialize(input.size());
-			for (auto bit : mask.Values<bool>()) {
-				if (!bit.IsValid() || !bit.GetValue()) {
-					valid.SetInvalidUnsafe(bit.GetIndex());
-				}
-			}
-			valid.Combine(FlatVector::Validity(values), input.size());
-			out.Slice(values, 0, input.size());
-			FlatVector::SetValidity(out, valid);
-		} else {
-			StringVector::AddHeapReference(out, values);
-			auto strings = values.Values<string_t>();
-			auto writer = FlatVector::Writer<string_t>(out, input.size());
-			for (auto bit : mask.Values<bool>()) {
-				auto item = strings[bit.GetIndex()];
-				if (!bit.IsValid() || !bit.GetValue() || !item.IsValid()) {
-					writer.WriteNull();
-				} else {
-					writer.WriteStringRef(item.GetValue());
-				}
-			}
+		if (!kernel->MapStrings(mask, input.data[col], result.data[output])) {
+			return false;
 		}
 	} else if (region) {
 		vector<reference<Vector>> targets;

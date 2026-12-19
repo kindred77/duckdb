@@ -1,4 +1,5 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include <chrono>
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
@@ -265,6 +266,42 @@ LocalUngroupedAggregateState::LocalUngroupedAggregateState(GlobalUngroupedAggreg
     : allocator(gstate.CreateAllocator()), state(gstate.state), repeated_state_vector(LogicalType::POINTER) {
 }
 
+// Compare adjacent full batches, charging all partial-state updates. Decide once per local pipeline.
+struct PairTiming {
+	using Clock = std::chrono::steady_clock;
+	idx_t samples = 0;
+	uint64_t native_ns = 0, paired_ns = 0;
+	bool native = false;
+	Clock::time_point start;
+	bool Begin(idx_t rows) {
+		if (samples >= 128) {
+			return native;
+		}
+		if (rows != STANDARD_VECTOR_SIZE) {
+			return false;
+		}
+		start = Clock::now();
+		return samples % 4 == 1 || samples % 4 == 2;
+	}
+	void Finish(idx_t rows, bool baseline) {
+		if (samples >= 128 || rows != STANDARD_VECTOR_SIZE) {
+			return;
+		}
+		auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+		(baseline ? native_ns : paired_ns) += ns;
+		if (++samples == 128) {
+			native = paired_ns >= native_ns;
+		}
+	}
+};
+struct FilteredCountState {
+	FilteredCountState(ClientContext &context, Expression &expression)
+	    : native(context, expression), dispatch(expression) {
+	}
+	ExpressionExecutor native;
+	SelectionVector selection {STANDARD_VECTOR_SIZE};
+	selfevol::CountDispatch dispatch;
+};
 class UngroupedAggregateLocalSinkState : public LocalSinkState {
 public:
 	UngroupedAggregateLocalSinkState(const PhysicalUngroupedAggregate &op, const vector<LogicalType> &child_types,
@@ -272,7 +309,20 @@ public:
 	    : state(gstate_p.state), execute_state(context.client, op.aggregates, child_types) {
 		auto &gstate = gstate_p.Cast<UngroupedAggregateGlobalSinkState>();
 		InitializeDistinctAggregates(op, gstate, context);
-		experiment = selfevol::AggregateExperiment::Bind(context.client, op.aggregates);
+		if (op.scan_count) {
+			filtered_count = make_uniq<FilteredCountState>(context.client, *op.scan_count->expression);
+		} else {
+			experiment = selfevol::AggregateExperiment::Bind(context.client, op.aggregates);
+			if (experiment && experiment->parts.size() == 3) {
+				auto &parts = experiment->parts;
+				using Reduction = selfevol::BigIntReduction;
+				if (parts[0]->operation == Reduction::HOST_COUNT_STAR && parts[1]->operation == Reduction::SUM &&
+				    parts[2]->operation == Reduction::SUM && parts[1]->code == parts[2]->code && !parts[0]->filtered &&
+				    !parts[1]->filtered && !parts[2]->filtered) {
+					timing = make_uniq<PairTiming>();
+				}
+			}
+		}
 	}
 
 	//! The local aggregate state
@@ -280,6 +330,8 @@ public:
 	//! The ungrouped aggregate execute state
 	UngroupedAggregateExecuteState execute_state;
 	unique_ptr<selfevol::AggregateExperiment> experiment;
+	unique_ptr<FilteredCountState> filtered_count;
+	unique_ptr<PairTiming> timing;
 	//! The local sink states of the distinct aggregates hash tables
 	vector<unique_ptr<LocalSinkState>> radix_states;
 
@@ -382,6 +434,18 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
                                                 OperatorSinkInput &input) const {
 	auto &sink = input.local_state.Cast<UngroupedAggregateLocalSinkState>();
 
+	if (sink.filtered_count) {
+		auto &local = *sink.filtered_count;
+		auto hits = local.dispatch.Execute(chunk, local.native, local.selection, *scan_count->kernel);
+		if (hits > chunk.size()) {
+			throw InternalException("Invalid scan count");
+		}
+
+		if (hits) {
+			sink.state.Sink(chunk, 0, 0, hits);
+		}
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	// perform the aggregation inside the local state
 	sink.execute_state.Reset();
 	if (sink.experiment && sink.experiment->observe) {
@@ -398,7 +462,8 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 		}
 		return SinkResultType::NEED_MORE_INPUT;
 	}
-	if (sink.experiment && sink.experiment->Prepare(chunk, sink.execute_state.filter_set)) {
+	auto baseline = sink.timing && sink.timing->Begin(chunk.size());
+	if (sink.experiment && !baseline && sink.experiment->Prepare(chunk, sink.execute_state.filter_set)) {
 		for (idx_t i = 0; i < sink.experiment->parts.size(); i++) {
 			auto &part = *sink.experiment->parts[i];
 			if (part.count) {
@@ -415,14 +480,19 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 				break;
 			}
 		}
+		if (sink.timing) {
+			sink.timing->Finish(chunk.size(), false);
+		}
 		return SinkResultType::NEED_MORE_INPUT;
 	}
-
 	if (distinct_data) {
 		SinkDistinct(context, chunk, input);
 	}
 
 	sink.execute_state.Sink(sink.state, chunk);
+	if (sink.timing) {
+		sink.timing->Finish(chunk.size(), baseline);
+	}
 	if (sink.experiment) {
 		for (auto &part : sink.experiment->parts) {
 			part->code->fallback += chunk.size();

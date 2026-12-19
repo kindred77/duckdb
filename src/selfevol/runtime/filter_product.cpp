@@ -5,6 +5,8 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include <algorithm>
+#include <chrono>
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
@@ -16,6 +18,120 @@
 
 namespace duckdb {
 namespace selfevol {
+CountDispatch::CountDispatch(const Expression &predicate) {
+	auto binding = FilterBinding::Lower(predicate);
+	if (!binding || !binding->IsSmallIntSet() || binding->Columns().size() != 1 || binding->Constants().empty()) {
+		throw InternalException("Invalid membership count");
+	}
+	keys = binding->Constants();
+	column = binding->Columns()[0];
+}
+idx_t CountDispatch::Execute(DataChunk &input, ExpressionExecutor &native, SelectionVector &scratch,
+                             const FilterKernel &kernel) {
+	auto n = input.size();
+	auto base = [&]() {
+		return native.SelectExpression(input, scratch);
+	};
+	if (!n || n > STANDARD_VECTOR_SIZE || column >= input.ColumnCount()) {
+		return base();
+	}
+	auto &v = input.data[column];
+	idx_t layout;
+	bool nullable;
+	switch (v.GetVectorType()) {
+	case VectorType::FLAT_VECTOR:
+		layout = 0;
+		nullable = !FlatVector::Validity(v).CannotHaveNull();
+		break;
+	case VectorType::DICTIONARY_VECTOR: {
+		auto &child = DictionaryVector::Child(v);
+		if (child.GetVectorType() != VectorType::FLAT_VECTOR) {
+			return base();
+		}
+		layout = child.size() <= 32 ? 1 : 2;
+		nullable = !FlatVector::Validity(child).CannotHaveNull();
+		break;
+	}
+	case VectorType::CONSTANT_VECTOR:
+		layout = 3;
+		nullable = ConstantVector::IsNull(v);
+		break;
+	default:
+		return base();
+	}
+	std::optional<idx_t> selected;
+	if (rows) {
+		selected = hits * n / rows;
+	}
+	auto generic = [&]() -> idx_t {
+		auto values = v.Values<int16_t>();
+		auto matches = [&](idx_t j) {
+			auto entry = values[j];
+			return entry.IsValid() && std::find(keys.begin(), keys.end(), int32_t(entry.GetValue())) != keys.end();
+		};
+		if (layout == 3) {
+			return matches(0) ? n : 0;
+		}
+		idx_t count = 0;
+		for (idx_t j = 0; j < n; j++) {
+			count += matches(j);
+		}
+		return count;
+	};
+	auto run = [&](idx_t arm) -> std::optional<idx_t> {
+		if (arm == 0) {
+			return base();
+		}
+		if (arm == 1) {
+			return generic();
+		}
+		return kernel.TryCount(input, selected);
+	};
+	auto key = layout * 8 + idx_t(nullable) * 4 + idx_t(n < 256) * 2 + idx_t(selected && *selected > n / 2);
+	auto &cost = costs[key];
+	// Retrain on a bounded interval. Reversed pairs keep the reference off the timed candidate path.
+	auto step = cost.visits++ % 1024;
+	if (step < 2) {
+		if (!step) {
+			cost.nanos = {};
+		}
+		std::array<std::optional<idx_t>, 3> results;
+		for (idx_t j = 0; j < 3; j++) {
+			auto arm = step ? 2 - j : j;
+			auto start = std::chrono::steady_clock::now();
+			results[arm] = run(arm);
+			auto ns =
+			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+			if (!results[arm]) {
+				cost.nanos[arm] = UINT64_MAX;
+			} else if (cost.nanos[arm] != UINT64_MAX) {
+				cost.nanos[arm] += ns;
+			}
+		}
+		if (results[0] != results[1] || (results[2] && results[0] != results[2])) {
+			throw InternalException("Membership count differential failed");
+		}
+		cost.best = 0;
+		for (idx_t j = 1; j < 3; j++) {
+			if (cost.nanos[j] < cost.nanos[cost.best]) {
+				cost.best = j;
+			}
+		}
+		samples++;
+		hits = *results[0];
+	} else {
+		auto result = run(cost.best);
+		if (!result) {
+			cost.best = 0;
+			hits = base();
+		} else {
+			hits = *result;
+		}
+		calls[cost.best]++;
+	}
+	rows = n;
+	return hits;
+}
 namespace {
 class ConstantFilterState final : public OperatorState {
 public:
@@ -175,6 +291,39 @@ private:
 };
 } // namespace
 
+optional_ptr<PhysicalFilter> ProjectionExperiment::ScanCount(ClientContext &context, PhysicalOperator &plan,
+                                                             const vector<unique_ptr<Expression>> &aggregates) {
+	if (plan.type != PhysicalOperatorType::PROJECTION || plan.children.size() != 1 || aggregates.size() != 1 ||
+	    plan.children[0].get().type != PhysicalOperatorType::FILTER || Fusion(context) != FusionMode::SCAN_COUNT) {
+		return nullptr;
+	}
+	auto &projection = plan.Cast<PhysicalProjection>();
+	auto &filter = plan.children[0].get().Cast<PhysicalFilter>();
+	if (!filter.kernel || filter.children.size() != 1 ||
+	    filter.children[0].get().type != PhysicalOperatorType::TABLE_SCAN || projection.select_list.size() != 1 ||
+	    projection.select_list.front()->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return nullptr;
+	}
+	auto &agg = aggregates.front()->Cast<BoundAggregateExpression>();
+	auto &fn = agg.Function();
+	if (agg.GetFilter() || agg.IsDistinct() || agg.GetOrderBys() || agg.BindInfo() || !agg.GetChildren().empty() ||
+	    agg.GetReturnType() != LogicalType::BIGINT) {
+		return nullptr;
+	}
+	auto builtin = GetBuiltinAggregateFunction(context, "count_star", {});
+	if (fn.GetDefinition() != builtin ||
+	    fn.GetStateClusterUpdateCallback() != builtin->GetStateClusterUpdateCallback() ||
+	    fn.GetStateUpdateCallback() != builtin->GetStateUpdateCallback() ||
+	    fn.GetStateCombineCallback() != builtin->GetStateCombineCallback() ||
+	    fn.GetStateFinalizeCallback() != builtin->GetStateFinalizeCallback()) {
+		return nullptr;
+	}
+	auto binding = FilterBinding::Lower(*filter.expression);
+	if (!binding || !binding->IsSmallIntSet()) {
+		return nullptr;
+	}
+	return filter;
+}
 optional_ptr<PhysicalOperator> ProjectionExperiment::TryFuse(ClientContext &context, PhysicalPlanGenerator &generator,
                                                              LogicalProjection &op, PhysicalOperator &child) {
 	if (child.type == PhysicalOperatorType::FILTER) {

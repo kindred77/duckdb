@@ -73,6 +73,9 @@ public:
 		}
 		return hits;
 	}
+	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
+		return code->MapStrings(mask, values, out);
+	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
 		if (constants.empty() && outputs.size() == 1) {
@@ -139,6 +142,8 @@ TEST_CASE("Self evolution scalar regions", "[.][selfevol]") {
 	      "SELECT k,NOT flag,flag AND t>5,flag OR s<6 FROM narrow",
 	      "SELECT k,t IN (1,3,NULL),s BETWEEN 2 AND 7,t NOT IN (2,4,NULL) FROM narrow", "SELECT k,ts::DATE FROM narrow",
 	      "SELECT k,dayofweek(ts::DATE) FROM narrow", "SELECT k,p::DECIMAL(11,4) FROM scalar_data",
+	      "SELECT k,((a-2048.5::DOUBLE)/4::DOUBLE)::DECIMAL(10,2) FROM scalar_data",
+	      "SELECT k,(x::DOUBLE/2::DOUBLE)::DECIMAL(18,0) FROM scalar_data",
 	      "SELECT k,x+k::BIGINT,x-k::BIGINT,x*k::BIGINT FROM scalar_data",
 	      "SELECT k,x::INTEGER,k::BIGINT FROM scalar_data WHERE k<>2",
 	      "SELECT k,CASE WHEN x IS NULL THEN 42 WHEN x>2147483647 THEN -1 ELSE x::INTEGER END FROM scalar_data",
@@ -222,6 +227,31 @@ TEST_CASE("Self evolution region fallback", "[.][selfevol]") {
 	ProjectionObservation::Disable(ctx);
 }
 
+TEST_CASE("Self evolution decimal region guards", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE nums AS SELECT i,(i-8)::DOUBLE / 8 d FROM range(17) t(i)"));
+	const string sql = "SELECT i,d::DECIMAL(10,2) FROM nums";
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	auto window = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(window.entries.size() == 1);
+	REQUIRE(window.entries[0].pattern.graph);
+	auto code = CompileProjection(*window.entries[0].pattern.graph);
+	for (string value : {"'NaN'", "'Infinity'", "'-Infinity'", "99999999.999", "-99999999.999", "1e200"}) {
+		REQUIRE_NO_FAIL(con.Query("UPDATE nums SET d=" + value + "::DOUBLE WHERE i=16"));
+		auto native = con.Query(sql);
+		REQUIRE(native->HasError());
+		ProjectionExperiment::Enable(ctx, code);
+		auto result = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE(result->HasError());
+		REQUIRE(result->GetError() == native->GetError());
+	}
+}
 TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -528,6 +558,9 @@ TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
 	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
 	for (auto sample : vector<std::pair<string, SuboperatorType>> {{"Q08", SuboperatorType::CHECKED_INT32_CAST},
 	                                                               {"Q734", SuboperatorType::CASE_WHEN},
+	                                                               {"Q753", SuboperatorType::SCALE_DECIMAL},
+	                                                               {"Q754", SuboperatorType::SCALE_DECIMAL},
+	                                                               {"Q763", SuboperatorType::SCALE_DECIMAL},
 	                                                               {"Q554", SuboperatorType::DAY_OF_WEEK},
 	                                                               {"Q611", SuboperatorType::DATE_TRUNC_QUARTER},
 	                                                               {"Q658", SuboperatorType::DIVIDE_DOUBLE}}) {
@@ -913,11 +946,13 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
 	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
+	const bool paired = kind == ProjectionKind::PAIRED_BANDS;
 	const bool text = kind == ProjectionKind::TEXT_EQUAL;
 	const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
 	const bool date = kind == ProjectionKind::DATE_BANDS;
 	const bool bands = date || floating || kind == ProjectionKind::PACKED_BANDS;
-	const auto family = text       ? "TEXT_EQUAL"
+	const auto family = paired     ? "PAIRED_BANDS"
+	                    : text     ? "TEXT_EQUAL"
 	                    : date     ? "DATE_BANDS"
 	                    : floating ? "FLOAT_BANDS"
 	                    : wide     ? "WIDE"
@@ -937,7 +972,8 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	}
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = text    ? ProjectionExperiment::TextEqual()
+	auto graph = paired  ? ProjectionExperiment::PairedBands()
+	             : text  ? ProjectionExperiment::TextEqual()
 	             : wide  ? ProjectionExperiment::WideProduct()
 	             : bands ? ProjectionExperiment::PackedBands(date       ? LogicalTypeId::DATE
 	                                                         : floating ? LogicalTypeId::DOUBLE
@@ -973,13 +1009,20 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 		              path + "' (FORMAT PARQUET)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW text_train AS SELECT * FROM read_parquet('" + path + "')"));
 	}
-	if (!weekday && !month && !bands && !wide && !text) {
+	if (paired) {
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE pair_train AS SELECT (i%887)::INTEGER x,((i*511)%4000)::DOUBLE y FROM range(6000000) r(i)"));
+	}
+	if (!weekday && !month && !bands && !wide && !text && !paired) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
 	const string train =
-	    text   ? "SELECT count(distinct CASE WHEN k='blue' THEN v END) FROM text_train"
+	    paired ? "SELECT CASE WHEN x=4 THEN 'a' WHEN x<=27 THEN 'bb' WHEN x<=340 THEN 'ccc' ELSE 'outside' END a,CASE "
+	             "WHEN y<0.5 THEN 'earliest' WHEN y<28.4 THEN 'normal' WHEN y<721.5 THEN 'priority' ELSE 'end' END "
+	             "b,count(*) FROM pair_train GROUP BY 1,2 ORDER BY 1,2"
+	    : text ? "SELECT count(distinct CASE WHEN k='blue' THEN v END) FROM text_train"
 	    : date ? "SELECT CASE WHEN d<DATE '1972-02-01' THEN 'first_range' WHEN d<DATE '1983-01-01' THEN 'second_range' "
 	             "WHEN d<DATE '1997-01-01' THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : floating ? "SELECT CASE WHEN k::DOUBLE<517.25 THEN 'first_range' WHEN k::DOUBLE<1101.75 THEN 'second_range' "
@@ -1028,7 +1071,7 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	};
 	REQUIRE_NO_FAIL(con.Query(train));
 	int64_t delta = 0;
-	const idx_t repetitions = floating && std::getenv("YIHUDB_EXTENDED_BANDS") ? 4 : 1;
+	const idx_t repetitions = (floating || paired) && std::getenv("YIHUDB_EXTENDED_BANDS") ? 4 : 1;
 	for (idx_t j = 0; j < 4 * repetitions; j++) {
 		delta += pair("train", train, true, j % 4 == 1 || j % 4 == 2);
 	}
@@ -1042,7 +1085,7 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	std::printf("FORECAST,%.0f,%.0f,%llu,%llu\n", report.conservative_ns, report.savings_ns,
 	            (unsigned long long)report.forecast.layouts[0].rows,
 	            (unsigned long long)report.forecast.layouts[1].rows);
-	if (bands || wide || text) {
+	if (bands || wide || text || paired) {
 		std::printf("%s_VERSION,%u,%llu,%llu\n", family, static_cast<unsigned>(report.status),
 		            (unsigned long long)report.version, (unsigned long long)report.worker_peak_rss);
 		std::fflush(stdout);
@@ -1062,7 +1105,7 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 		}
 		std::fflush(stdout);
 	}
-	if (!bands && !wide && !text && report.status == MaintenanceStatus::UNPROFITABLE) {
+	if (!bands && !wide && !text && !paired && report.status == MaintenanceStatus::UNPROFITABLE) {
 		REQUIRE(catalog->ReservedJitBytes() == 0);
 		return;
 	}
@@ -1109,7 +1152,9 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	};
 	auto main = run(id, sql.str(), targets.first_rows ? targets.first_rows : floating ? 10000000 : 100000000);
 	int64_t drift;
-	if (weekday || month || bands || wide || text) {
+	if (paired) {
+		drift = 0;
+	} else if (weekday || month || bands || wide || text) {
 		const string second = !targets.second.empty() ? targets.second
 		                      : floating              ? "Q684"
 		                      : wide                  ? "Q646"
@@ -1138,6 +1183,20 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution paired band reference", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto refs = ProjectionExperiment::ReferenceBands();
+	auto graph = ProjectionExperiment::PairedBands();
+	con.context->RunFunctionInTransaction([&] {
+		auto binding = ProjectionExperiment::Describe(*con.context, refs);
+		REQUIRE(binding);
+		REQUIRE(binding->Graph().Matches(graph));
+	});
+}
+TEST_CASE("Self evolution YihuDB paired bands admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::PAIRED_BANDS, {"Q685", 9007824, "", 0});
 }
 TEST_CASE("Self evolution YihuDB text mask admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::TEXT_EQUAL, {"Q716", 200000000, "Q627", 300000000});

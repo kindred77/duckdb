@@ -216,11 +216,21 @@ def opportunities(plans, directory, output, samples):
     compiled = defaultdict(list)
     peers = defaultdict(set)
     lines = Path(plans).read_text().splitlines()
-    ranked_receipts = [line[5:] for line in lines if line.startswith("RANK|")]
-    ranked_nodes = set(ranked_receipts)
-    covered = {line[6:] for line in lines if line.startswith("COVER|") and line.endswith("|TOP_N|compiled")}
-    if len(ranked_nodes) != len(ranked_receipts) or not ranked_nodes <= covered:
-        raise ValueError("Missing or duplicate Top-N receipt")
+
+    def receipts(prefix, operator):
+        rows = [line[len(prefix) :] for line in lines if line.startswith(prefix)]
+        nodes = set(rows)
+        covered = {
+            line[6:] for line in lines if line.startswith("COVER|") and line.endswith("|" + operator + "|compiled")
+        }
+        if len(rows) != len(nodes) or not nodes <= covered:
+            raise ValueError("Missing or duplicate " + operator + " receipt")
+        return nodes
+
+    heads = receipts("HEADS|", "HASH_JOIN")
+    string_ids = receipts("STRING|", "PROJECTION")
+    keyed = receipts("KEYED|", "HASH_GROUP_BY")
+    ranked_nodes = receipts("RANK|", "TOP_N")
     for line in lines:
         if not line.startswith("COVER|") or not line.endswith("|compiled"):
             continue
@@ -228,17 +238,25 @@ def opportunities(plans, directory, output, samples):
         key = q, path
         if op == "TOP_N" and line[6:] in ranked_nodes:
             op = "TOP_KEYS"
-        # Masked CASE still uses the host for string materialization.
-        if op == "PROJECTION" and any(
-            shape.startswith("CASE_EXPR(") and re.search(r";ref\d+:VARCHAR;VALUE_CONSTANT:VARCHAR\):VARCHAR$", shape)
-            for role, shape in shapes[key]
+        if op == "HASH_GROUP_BY" and line[6:] in keyed:
+            op = "KEYED_GROUP"
+        if op == "HASH_JOIN" and line[6:] in heads:
+            op = "JOIN_PROBE"
+        if (
+            op == "PROJECTION"
+            and line[6:] not in string_ids
+            and any(
+                shape.startswith("CASE_EXPR(")
+                and re.search(r";ref\d+:VARCHAR;VALUE_CONSTANT:VARCHAR\):VARCHAR$", shape)
+                for role, shape in shapes[key]
+            )
         ):
             op = "CASE_MASK"
         signature = op, tuple(keys[key])
         peers[signature].add(q)
         compiled[q].append((path, signature))
     ranked = []
-    complete = {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS"}
+    complete = {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
     plan_paths = defaultdict(list)
     for query, path in nodes:
         plan_paths[query].append(path)

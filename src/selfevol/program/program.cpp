@@ -109,7 +109,8 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			if (node.kind != sink || node.inputs.empty()) {
 				return false;
 			}
-			if ((sink == SuboperatorType::RANK_KEYS || sink == SuboperatorType::GROUP_SUM) &&
+			if ((sink == SuboperatorType::RANK_KEYS || sink == SuboperatorType::GROUP_SUM ||
+			     sink == SuboperatorType::GROUP_COUNT) &&
 			    (i != 1 || node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT || region.column_count != 1)) {
 				return false;
 			}
@@ -248,8 +249,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			result_type = type(0);
 			break;
 		case SuboperatorType::SCALE_DECIMAL:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DECIMAL ||
-			    DecimalType::GetScale(values[node.inputs[0].index].type) >= node.scale) {
+			if (node.inputs.size() != 1 || (type(0) != LogicalTypeId::DOUBLE &&
+			                                (type(0) != LogicalTypeId::DECIMAL ||
+			                                 DecimalType::GetScale(values[node.inputs[0].index].type) >= node.scale))) {
 				return false;
 			}
 			result_type = LogicalTypeId::DECIMAL;
@@ -373,6 +375,12 @@ IUId ProgramBuilder::Append(Suboperator node) {
 	return {nodes.size() - 1};
 }
 
+Program ProgramBuilder::GroupedCount() {
+	ProgramBuilder builder;
+	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
+	builder.Append({SuboperatorType::GROUP_COUNT, {column}});
+	return std::move(builder).FinishWithSink(SuboperatorType::GROUP_COUNT).value();
+}
 Program ProgramBuilder::GroupedSum() {
 	ProgramBuilder builder;
 	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
@@ -414,8 +422,8 @@ std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 }
 
 bool Program::IsScalarRegion() const {
-	if (EmitsSelection() || IsGroupedSum() || IsRankedKeys() || IsDictionarySummary() || values.size() > MAX_TERMS ||
-	    region.nodes.back().inputs.size() > MAX_OUTPUTS) {
+	if (EmitsSelection() || IsGroupedReduction() || IsRankedKeys() || IsDictionarySummary() ||
+	    values.size() > MAX_TERMS || region.nodes.back().inputs.size() > MAX_OUTPUTS) {
 		return false;
 	}
 	for (auto &node : region.nodes) {

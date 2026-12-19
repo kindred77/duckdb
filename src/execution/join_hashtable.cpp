@@ -2,6 +2,8 @@
 
 #include "duckdb/execution/join_hashtable.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
@@ -1730,6 +1732,25 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
                           ProbeState &probe_state, optional_ptr<Vector> precomputed_hashes) {
+	if (!perfect_hash_table && scan_structure.CanProbeHeads()) {
+		optional_ptr<const SelectionVector> active;
+		InitializeScanStructure(scan_structure, keys, key_state, active);
+		if (!scan_structure.count) {
+			return;
+		}
+		if (scan_structure.count == keys.size() || equality_predicate_columns.size() == keys.ColumnCount()) {
+			auto &hashes = precomputed_hashes ? *precomputed_hashes : probe_state.hashes;
+			if (!precomputed_hashes) {
+				Hash(keys, probe_state.hash_executor, hashes);
+			}
+			if (scan_structure.ProbeHeads(keys, hashes)) {
+				return;
+			}
+		}
+		GetRowPointers(keys, key_state, probe_state, precomputed_hashes, active, scan_structure.count,
+		               scan_structure.pointers, scan_structure.sel_vector, scan_structure.has_null_value_filter);
+		return;
+	}
 	// Compressed probes resolve distinct keys instead of using hashes for the full chunk.
 	if (probe_state.dict_state && !precomputed_hashes) {
 		auto &lhs_key = keys.data[0];
@@ -2044,6 +2065,29 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
       found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
       is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
       last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
+	bool single_key = ht.join_type == JoinType::INNER && !ht.residual_predicate && ht.conditions.size() == 1 &&
+	                  ht.equality_predicate_columns.size() == 1 &&
+	                  ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	                  (ht.condition_types[0] == LogicalType::BIGINT || ht.condition_types[0] == LogicalType::VARCHAR);
+	bool composite = (ht.join_type == JoinType::LEFT || ht.join_type == JoinType::ANTI) && !ht.residual_predicate &&
+	                 ht.conditions.size() == 2 && ht.equality_predicate_columns.size() == 2 &&
+	                 ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	                 ht.conditions[1].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	                 ((ht.condition_types[0] == LogicalType::BIGINT && ht.condition_types[1] == LogicalType::VARCHAR) ||
+	                  (ht.condition_types[1] == LogicalType::BIGINT && ht.condition_types[0] == LogicalType::VARCHAR));
+	if (single_key || composite) {
+		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, single_key);
+		if (binder) {
+			auto expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+			                                              make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+			                                              make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1));
+			auto kernel = binder(*expr);
+			if (kernel) {
+				chain_filter = make_shared_ptr<ChainFilter>();
+				chain_filter->kernel = std::move(kernel);
+			}
+		}
+	}
 	if (ht.join_type == JoinType::INNER && !ht.residual_predicate && !ht.non_equality_predicates.empty() &&
 	    ht.non_equality_predicates.size() <= 2) {
 		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context);
@@ -2188,6 +2232,32 @@ void ScanStructure::Next(DataChunk &keys, DataChunk &probe_data, DataChunk &resu
 	}
 }
 
+bool ScanStructure::CanProbeHeads() const {
+	if (!chain_filter || !chain_filter->kernel || ht.conditions.size() > 2 || ht.equality_predicate_columns.empty() ||
+	    ht.equality_predicate_columns.front() != 0 ||
+	    ht.conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+		return false;
+	}
+	auto &type = ht.condition_types[0];
+	return type == LogicalType::BIGINT || type == LogicalType::VARCHAR;
+}
+bool ScanStructure::ProbeHeads(DataChunk &keys, const Vector &hashes) {
+	selfevol::JoinDirectory directory {
+	    {ht.GetEntries().get(), ht.bitmask + 1}, ht.GetBucketShift(), ht.layout_ptr->GetOffsets()[0]};
+	idx_t col = 0;
+	if (ht.equality_predicate_columns.size() == 2) {
+		col = ht.condition_types[0] == LogicalType::VARCHAR ? 0 : 1;
+		directory.key_offset = ht.layout_ptr->GetOffsets()[col];
+		directory.number = keys.data[1 - col];
+		directory.number_offset = ht.layout_ptr->GetOffsets()[1 - col];
+	}
+	auto found = chain_filter->kernel->TryHeads(keys.data[col], hashes, directory, pointers, sel_vector);
+	if (!found) {
+		return false;
+	}
+	count = *found;
+	return true;
+}
 bool ScanStructure::PointersExhausted() const {
 	// AdvancePointers creates a "new_count" for every pointer advanced during the
 	// previous advance pointers call. If no pointers are advanced, new_count = 0.
@@ -2202,7 +2272,8 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 		match_sel.set_index(i, this->sel_vector.get_index(i));
 	}
 
-	if (chain_filter && chain_filter->kernel && !no_match_sel && count && count <= STANDARD_VECTOR_SIZE) {
+	if (chain_filter && chain_filter->kernel && !ht.non_equality_predicates.empty() && !no_match_sel && count &&
+	    count <= STANDARD_VECTOR_SIZE) {
 		auto &input = chain_filter->input;
 		auto &selected = chain_filter->selected;
 		std::optional<idx_t> n;

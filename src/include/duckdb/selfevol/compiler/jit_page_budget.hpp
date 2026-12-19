@@ -14,6 +14,7 @@ struct JitPageBudget {
 	const idx_t compiler_bytes;
 	const idx_t request_bytes;
 	std::atomic<idx_t> last_worker_rss {0};
+	std::atomic<uint64_t> worker_cpu_ns {0};
 	std::atomic<idx_t> reserved {0};
 };
 

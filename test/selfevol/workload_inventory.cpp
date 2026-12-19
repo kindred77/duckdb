@@ -192,6 +192,32 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	if (reductions.size() == 1 && reductions.front() == BigIntReduction::TOP_KEYS) {
 		std::printf("RANK|%scompiled\n", prefix.c_str());
 	}
+	if (op.type == PhysicalOperatorType::HASH_GROUP_BY && reductions.size() == 2) {
+		auto &agg = op.Cast<PhysicalHashAggregate>();
+		auto &keys = agg.grouped_aggregate_data.groups;
+		bool supported = agg.grouping_sets.size() == 1 && (keys.size() == 1 || keys.size() == 2) &&
+		                 agg.grouping_sets.front().size() == keys.size();
+		for (auto &key : keys) {
+			supported &=
+			    key->GetExpressionClass() == ExpressionClass::BOUND_REF && key->GetReturnType() == LogicalType::VARCHAR;
+		}
+		if (supported) {
+			std::printf("KEYED|%scompiled\n", prefix.c_str());
+		}
+	}
+	if (op.type == PhysicalOperatorType::HASH_JOIN && filter) {
+		auto &conds = op.Cast<PhysicalHashJoin>().conditions;
+		if (conds.size() == 2 && conds[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
+			auto &type = conds[0].GetLHS().GetReturnType();
+			if (type == LogicalType::BIGINT || type == LogicalType::VARCHAR) {
+				std::printf("HEADS|%scompiled\n", prefix.c_str());
+			}
+		}
+	}
+	if (projection && projection->masked_string.IsValid() &&
+	    ProjectionExperiment::Classify(projection->Graph()) == ProjectionKind::TEXT_EQUAL) {
+		std::printf("STRING|%scompiled\n", prefix.c_str());
+	}
 	std::printf("COVER|%scompiled\n", prefix.c_str());
 #else
 	std::printf("COVER|%sbound\n", prefix.c_str());

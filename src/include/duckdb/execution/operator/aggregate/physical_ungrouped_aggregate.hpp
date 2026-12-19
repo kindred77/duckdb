@@ -17,6 +17,7 @@
 #include "duckdb/common/unordered_map.hpp"
 
 namespace duckdb {
+class PhysicalFilter;
 
 //! PhysicalUngroupedAggregate is an aggregate operator that can only perform aggregates without any groups
 class PhysicalUngroupedAggregate : public PhysicalOperator {
@@ -28,6 +29,10 @@ public:
 	                           vector<unique_ptr<Expression>> expressions, idx_t estimated_cardinality,
 	                           TupleDataValidityType distinct_validity);
 
+	optional_ptr<PhysicalFilter> scan_count;
+	string GetName() const override {
+		return scan_count ? "FUSED_SCAN_COUNT" : PhysicalOperator::GetName();
+	}
 	//! The aggregates that have to be computed
 	vector<unique_ptr<Expression>> aggregates;
 	unique_ptr<DistinctAggregateData> distinct_data;
