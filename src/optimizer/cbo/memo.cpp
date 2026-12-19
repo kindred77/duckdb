@@ -8,6 +8,7 @@
 #include <queue>
 
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -786,7 +787,6 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			throw InvalidInputException("Shared aggregate has a different Memo, source, target or mapping");
 		}
 		auto &branches = GetChildGroups(shared->source);
-		auto &branch_types = GetOperatorSnapshot(shared->source).GetChildOutputTypes();
 		auto &root = candidate.expressions.back();
 		const auto body_index = candidate.expressions.size() - 2;
 		auto &body = candidate.expressions[body_index];
@@ -796,23 +796,63 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		    root.children.size() != 2 || root.children[1].expression != CandidateExpressionId(body_index) ||
 		    body.children.size() != branches.size() || !setop.setop_all || setop.correlated_column_count ||
 		    !OperatorParametersEqual(setop, GetOperatorSnapshot(shared->source).GetOperator()) ||
-		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || members[0] >= branches.size()) {
+		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS) {
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
 		}
-		const bool aggregate_output = root.children[0].group != branches[members[0]];
+		bool aggregate_output = false;
 		unordered_set<TableIndex> references;
 		idx_t member = 0;
 		idx_t next = 0;
-		for (idx_t i = 0; i < branches.size(); i++) {
+		idx_t ordinal = 0;
+		struct SetFrame {
+			GroupExpressionId original;
+			idx_t replacement;
+			idx_t slot;
+			idx_t first_member;
+		};
+		vector<SetFrame> stack {{shared->source, body_index, 0, 0}};
+		while (!stack.empty()) {
 			if (check_interrupt) {
 				check_interrupt();
 			}
+			auto &frame = stack.back();
+			const auto &inputs = GetChildGroups(frame.original);
+			if (frame.slot == inputs.size()) {
+				if (frame.replacement != next++ || frame.first_member == member) {
+					throw InvalidInputException("Shared aggregate changed a set operation path");
+				}
+				stack.pop_back();
+				continue;
+			}
+			auto slot_index = frame.slot++;
+			auto branch = inputs[slot_index];
+			const auto &input = candidate.expressions[frame.replacement].children[slot_index];
+			if (input.expression.IsValid()) {
+				auto id = GetOriginalRepresentativeExpressionId(branch);
+				const auto &op = GetOperatorSnapshot(id).GetOperator();
+				if (MemoPattern::MatchesSetOperation(op.type, GetChildGroups(id).size())) {
+					auto &nested = candidate.expressions.at(input.expression.index);
+					auto &set = op.Cast<LogicalSetOperation>();
+					if (input.expression.index >= frame.replacement || !set.setop_all || set.correlated_column_count ||
+					    nested.children.size() != GetChildGroups(id).size() ||
+					    !OperatorParametersEqual(op, nested.snapshot->GetOperator())) {
+						throw InvalidInputException("Shared aggregate changed a nested set operation");
+					}
+					stack.push_back({id, input.expression.index, 0, member});
+					continue;
+				}
+			}
+			auto i = ordinal++;
 			if (member == members.size() || members[member] != i) {
-				if (body.children[i].group != branches[i] || body.children[i].expression.IsValid()) {
+				if (input.group != branch || input.expression.IsValid()) {
 					throw InvalidInputException("Shared aggregate changed an independent branch");
 				}
 				continue;
 			}
+			if (!member) {
+				aggregate_output = root.children[0].group != branch;
+			}
+			const auto &branch_types = GetOperatorSnapshot(frame.original).GetChildOutputTypes()[slot_index];
 			const auto &slots = mappings[member++];
 			if (!slots.empty() && slots.size() != cte.column_count) {
 				throw InvalidInputException("Shared aggregate has an incompatible consumer width");
@@ -829,12 +869,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			const bool projected = aggregate_output || !slots.empty();
 			if (ref.cte_index != cte.table_index || ref.is_recurring || ref.correlated_columns ||
 			    ref.types != root.snapshot->GetChildOutputTypes()[0] || ref.types.size() != cte.column_count ||
-			    branch_types[i].size() != setop.column_count || !references.insert(ref.table_index).second) {
+			    branch_types.size() != setop.column_count || !references.insert(ref.table_index).second) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
 			}
 			optional<NativeCandidatePlan::SharedProjection> original;
 			if (aggregate_output) {
-				original = NativeCandidatePlan::ResolveSharedProjection(*this, branches[i], [&]() {
+				original = NativeCandidatePlan::ResolveSharedProjection(*this, branch, [&]() {
 					if (check_interrupt) {
 						check_interrupt();
 					}
@@ -864,21 +904,21 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 			const bool retained = original && original->retained_projection;
 			const auto consumer = retained ? input_index : projected ? next++ : ref_index;
-			if (body.children[i].expression != CandidateExpressionId(consumer)) {
+			if (input.expression != CandidateExpressionId(consumer)) {
 				throw InvalidInputException("Shared aggregate changed a consumer edge");
 			}
-			if (i == members[0] && root.children[0].group != (aggregate_output ? original->producer : branches[i])) {
+			if (i == members[0] && root.children[0].group != (aggregate_output ? original->producer : branch)) {
 				throw InvalidInputException("Shared aggregate changed its producer");
 			}
 			if (retained) {
 				if (candidate.expressions.at(consumer).snapshot->GetOutputBindings() !=
-				    GetOriginalOutputBindings(branches[i])) {
+				    GetOriginalOutputBindings(branch)) {
 					throw InvalidInputException("Shared aggregate changed computed output bindings");
 				}
 				continue;
 			}
 			if (!projected) {
-				if (ref.types != branch_types[i]) {
+				if (ref.types != branch_types) {
 					throw InvalidInputException("Shared aggregate changed its direct consumer layout");
 				}
 				continue;
@@ -899,7 +939,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				auto slot = binding.column_index.GetIndex();
 				if (slot >= cte.column_count || column.Depth() || binding.table_index != ref.table_index ||
 				    !column.GetReturnType().EqualsIncludingCollation(ref.chunk_types.at(slot)) ||
-				    !column.GetReturnType().EqualsIncludingCollation(branch_types[i][col])) {
+				    !column.GetReturnType().EqualsIncludingCollation(branch_types[col])) {
 					throw InvalidInputException("Shared aggregate has an invalid consumer slot");
 				}
 				auto original_slot = inverse.empty() ? slot : inverse[slot];
@@ -913,7 +953,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 				}
 			}
 		}
-		if (member != members.size() || next != body_index) {
+		if (member != members.size() || next != body_index + 1) {
 			throw InvalidInputException("Shared aggregate has unexpected consumer expressions");
 		}
 		// Another group can consume space without invalidating this sharing certificate.
@@ -2248,15 +2288,49 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 			vector<idx_t> expected = producer;
 			idx_t consumers = 0;
 			vector<idx_t> covered;
-			for (idx_t i = 0; i < source.children.size(); i++) {
+			struct Edge {
+				GroupId before;
+				GroupId after;
+				idx_t depth;
+			};
+			vector<Edge> pending;
+			auto push = [&](const vector<GroupId> &before, const vector<GroupId> &after, idx_t depth) {
+				if (before.size() != after.size() || before.size() > maximum_nodes - pending.size()) {
+					throw InvalidInputException("Memo shared aggregate changed set operation arity");
+				}
+				for (idx_t i = before.size(); i > 0; i--) {
+					pending.push_back({before[i - 1], after[i - 1], depth});
+				}
+			};
+			push(source.children, body, level + 1);
+			idx_t visited = 0;
+			while (!pending.empty()) {
 				if (merge) {
 					merge->Step();
 				}
-				const auto &original = collect(source.children[i], level + 1).occurrences;
+				auto edge = pending.back();
+				pending.pop_back();
+				CheckDepthLimit(edge.depth);
+				if (++visited > maximum_nodes) {
+					throw InvalidInputException("Memo occurrence traversal limit exceeded");
+				}
+				if (edge.before != edge.after) {
+					auto before = GetOriginalRepresentativeExpressionId(edge.before);
+					auto &op = GetOperatorSnapshot(before).GetOperator();
+					if (MemoPattern::MatchesSetOperation(op.type, GetChildGroups(before).size())) {
+						auto after = GetOriginalRepresentativeExpressionId(edge.after);
+						if (!OperatorParametersEqual(op, GetOperatorSnapshot(after).GetOperator())) {
+							throw InvalidInputException("Memo shared aggregate changed set operation semantics");
+						}
+						push(GetChildGroups(before), GetChildGroups(after), edge.depth + 1);
+						continue;
+					}
+				}
+				const auto &original = collect(edge.before, edge.depth).occurrences;
 				if (original.size() > maximum_nodes - covered.size()) {
 					throw InvalidInputException("Memo occurrence limit exceeded");
 				}
-				if (source.children[i] == body[i]) {
+				if (edge.before == edge.after) {
 					expected.insert(expected.end(), original.begin(), original.end());
 				} else {
 					if (original.size() != 1 || (!consumers && original != producer)) {

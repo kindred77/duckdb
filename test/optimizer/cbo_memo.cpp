@@ -2767,7 +2767,8 @@ TEST_CASE("CBO rechecks shared aggregate limits at publication", "[cbo][cbo_shar
 	const bool fits = GENERATE(false, true);
 	const bool compact = GENERATE(false, true);
 	const string path = GENERATE("Memo", "Sink", "Search");
-	CAPTURE(parent, fits, compact, path);
+	const bool nested = GENERATE(false, true);
+	CAPTURE(parent, fits, compact, path, nested);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT); CREATE TABLE b(k BIGINT)"));
@@ -2776,15 +2777,17 @@ TEST_CASE("CBO rechecks shared aggregate limits at publication", "[cbo][cbo_shar
 	Parser parser(*con.context);
 	const string other = compact ? "SELECT count(*),count(*),count(*) FROM a GROUP BY k" : branch;
 	const string separate = compact ? "SELECT k,count(*),k FROM b GROUP BY k" : "SELECT k,count(*) FROM b GROUP BY k";
-	parser.ParseQuery(branch + " UNION ALL " + other + " UNION ALL " + separate);
+	parser.ParseQuery(branch + " UNION ALL " +
+	                  (nested ? "(" + other + " EXCEPT ALL " + separate + ")" : other + " UNION ALL " + separate));
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
-	const idx_t nodes = compact ? 6 : 4;
+	const idx_t initial = 10 + idx_t(nested);
+	const idx_t nodes = (compact ? 6 : 4) + idx_t(nested);
 	// The untouched third branch gains a level when shared consumers move under the CTE.
-	Memo memo(parent ? 5 + idx_t(fits) : 100, parent ? 100 : 10 + nodes + idx_t(fits));
+	Memo memo(parent ? 5 + idx_t(nested) + idx_t(fits) : 100, parent ? 100 : initial + nodes + idx_t(fits));
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	auto source = memo.GetRepresentativeExpressionId(root);
-	REQUIRE(memo.GetExpressionCount() == 10);
+	REQUIRE(memo.GetExpressionCount() == initial);
 	SearchBudget budget(*con.context, 50000);
 	GroupId outer;
 	auto occupy = [&]() {
@@ -2797,8 +2800,8 @@ TEST_CASE("CBO rechecks shared aggregate limits at publication", "[cbo][cbo_shar
 		} else {
 			memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1000)));
 		}
-		REQUIRE(memo.GetExpressionCount() == 11);
-		REQUIRE(memo.GetGroupCount() == 11);
+		REQUIRE(memo.GetExpressionCount() == initial + 1);
+		REQUIRE(memo.GetGroupCount() == initial + 1);
 	};
 	if (path == "Search") {
 		Optimizer optimizer(*planner.binder, *con.context);
@@ -2849,8 +2852,8 @@ TEST_CASE("CBO rechecks shared aggregate limits at publication", "[cbo][cbo_shar
 			CHECK(memo.GetLogicalPropertiesEpoch() == epoch);
 		}
 	}
-	CHECK(memo.GetGroupCount() == 11 + (fits ? nodes - 1 : 0));
-	CHECK(memo.GetExpressionCount() == 11 + (fits ? nodes : 0));
+	CHECK(memo.GetGroupCount() == initial + 1 + (fits ? nodes - 1 : 0));
+	CHECK(memo.GetExpressionCount() == initial + 1 + (fits ? nodes : 0));
 	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1 + idx_t(fits));
 	CHECK(memo.GetRepresentativeExpressionId(root) == source);
 	REQUIRE(memo.CopyRepresentativePlan(parent ? outer : root) != nullptr);
@@ -3203,36 +3206,9 @@ TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the grou
 	con.Rollback();
 }
 
-TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate",
-          "[cbo][cbo_shared_consumer_filter]") {
-	const bool prune = GENERATE(false, true);
-	const auto variant = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
-	const bool one_sided = variant == 2 || variant == 4;
-	CAPTURE(prune, variant);
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 AS k FROM range(101) t(i)"));
-	const string left = variant == 1
-	                        ? "SELECT k,n,k FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t WHERE n=25"
-	                        : "SELECT k,count(*),k FROM a GROUP BY k HAVING k<>2 AND count(*)=25";
-	string sql = one_sided ? "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>25 "
-	                         "UNION ALL SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u"
-	                       : left + " UNION ALL SELECT count(*),k,k FROM a GROUP BY k HAVING k<2";
-	if (variant == 3) {
-		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING count(*)=25 "
-		      "UNION ALL SELECT count(*),k FROM a GROUP BY k HAVING k<2";
-	} else if (variant == 4) {
-		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING k=0 UNION ALL SELECT count(*),k FROM a GROUP BY k";
-	} else if (variant == 5) {
-		sql = "SELECT k FROM a GROUP BY k HAVING count(*)=25 UNION ALL SELECT k FROM a GROUP BY k HAVING count(*)>25";
-	} else if (variant == 6) {
-		sql = "SELECT CASE WHEN k=1 THEN count(*) ELSE k END, k FROM a GROUP BY k HAVING k<>2 "
-		      "UNION ALL SELECT count(*), CASE WHEN k=0 THEN count(*) ELSE k END FROM a GROUP BY k HAVING k<2";
-	} else if (variant == 7) {
-		sql = "SELECT x,n,x FROM (SELECT CASE WHEN a=1 THEN n ELSE a END x,n "
-		      "FROM (SELECT count(*) n,k AS a FROM a GROUP BY k) t) s WHERE x>1 "
-		      "UNION ALL SELECT k,n,n FROM (SELECT k,count(*) n FROM a GROUP BY k) u";
-	}
+static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
+                                 const std::multiset<vector<int64_t>> &expected, SharedAggregateLayout layout,
+                                 const std::function<void(const Memo &, GroupExpressionId, GroupExpressionId)> &check) {
 	auto independent = con.Prepare(sql);
 	auto adaptive = con.Prepare(sql);
 	auto materialized = con.Prepare(sql);
@@ -3264,31 +3240,9 @@ TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate
 		REQUIRE(outcome == SchedulerResult::COMPLETED);
 		REQUIRE(rules.GetCandidateRecords().size() == 1);
 		auto shared = rules.GetCandidateRecords().front().insertion.expression;
-		auto plan = memo.CopyRepresentativePlan(shared);
-		auto &cte = plan->Cast<LogicalMaterializedCTE>();
-		CHECK(cte.column_count == 2);
-		CHECK(cte.children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
-		REQUIRE(cte.children[1]->children.size() == 2);
-		for (idx_t i = 0; i < 2; i++) {
-			auto &branch = cte.children[1]->children[i];
-			REQUIRE(branch->type == LogicalOperatorType::LOGICAL_PROJECTION);
-			auto &input = branch->children[0];
-			if (variant == 7 && !i) {
-				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
-				REQUIRE(input->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
-				CHECK(input->children[0]->children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF);
-			} else if ((one_sided || variant == 7) && i == 1) {
-				CHECK(input->type == LogicalOperatorType::LOGICAL_CTE_REF);
-			} else {
-				REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
-				if (variant == 1 && i == 0) {
-					CHECK(input->children[0]->type == LogicalOperatorType::LOGICAL_FILTER);
-				}
-			}
-		}
+		check(memo, source, shared);
 		SearchBudget duplicate(*con.context, 10000);
-		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, duplicate, *planner.binder,
-		                                                       SharedAggregateLayout::AGGREGATE_OUTPUT));
+		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, duplicate, *planner.binder, layout));
 		CHECK_FALSE(duplicate.IsExhausted());
 		if (work) {
 			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
@@ -3327,20 +3281,6 @@ TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate
 		install(*materialized, shared, CTEExecutionPolicy::MATERIALIZE);
 	}
 	con.Commit();
-	std::multiset<vector<int64_t>> expected {{1, 25, 1}, {3, 25, 3}, {26, 0, 0}, {25, 1, 1}};
-	if (variant == 3) {
-		expected = {{1, 25}, {2, 25}, {3, 25}, {26, 0}, {25, 1}};
-	} else if (variant == 4) {
-		expected = {{0, 26}, {26, 0}, {25, 1}, {25, 2}, {25, 3}};
-	} else if (variant == 5) {
-		expected = {{0}, {1}, {2}, {3}};
-	} else if (variant == 6) {
-		expected = {{0, 0}, {25, 1}, {3, 3}, {26, 26}, {25, 1}};
-	} else if (variant == 7) {
-		expected = {{25, 25, 25}, {2, 25, 2}, {3, 25, 3}, {0, 26, 26}, {1, 25, 25}, {2, 25, 25}, {3, 25, 25}};
-	} else if (one_sided) {
-		expected = {{0, 26, 0}, {26, 0, 26}, {25, 1, 25}, {25, 2, 25}, {25, 3, 25}};
-	}
 	auto &config = ClientConfig::GetConfig(*con.context);
 	for (auto &statement : vector<reference<PreparedStatement>> {*independent, *adaptive, *materialized}) {
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.get().GetName()));
@@ -3368,6 +3308,147 @@ TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate
 		config.get_result_collector = nullptr;
 		CHECK(collections == 2);
 	}
+}
+
+TEST_CASE("CBO keeps consumer expressions and filters above the shared aggregate",
+          "[cbo][cbo_shared_consumer_filter]") {
+	const bool prune = GENERATE(false, true);
+	const auto variant = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
+	const bool one_sided = variant == 2 || variant == 4;
+	CAPTURE(prune, variant);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 AS k FROM range(101) t(i)"));
+	const string left = variant == 1
+	                        ? "SELECT k,n,k FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t WHERE n=25"
+	                        : "SELECT k,count(*),k FROM a GROUP BY k HAVING k<>2 AND count(*)=25";
+	string sql = one_sided ? "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>25 "
+	                         "UNION ALL SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u"
+	                       : left + " UNION ALL SELECT count(*),k,k FROM a GROUP BY k HAVING k<2";
+	if (variant == 3) {
+		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING count(*)=25 "
+		      "UNION ALL SELECT count(*),k FROM a GROUP BY k HAVING k<2";
+	} else if (variant == 4) {
+		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING k=0 UNION ALL SELECT count(*),k FROM a GROUP BY k";
+	} else if (variant == 5) {
+		sql = "SELECT k FROM a GROUP BY k HAVING count(*)=25 UNION ALL SELECT k FROM a GROUP BY k HAVING count(*)>25";
+	} else if (variant == 6) {
+		sql = "SELECT CASE WHEN k=1 THEN count(*) ELSE k END, k FROM a GROUP BY k HAVING k<>2 "
+		      "UNION ALL SELECT count(*), CASE WHEN k=0 THEN count(*) ELSE k END FROM a GROUP BY k HAVING k<2";
+	} else if (variant == 7) {
+		sql = "SELECT x,n,x FROM (SELECT CASE WHEN a=1 THEN n ELSE a END x,n "
+		      "FROM (SELECT count(*) n,k AS a FROM a GROUP BY k) t) s WHERE x>1 "
+		      "UNION ALL SELECT k,n,n FROM (SELECT k,count(*) n FROM a GROUP BY k) u";
+	}
+	std::multiset<vector<int64_t>> expected {{1, 25, 1}, {3, 25, 3}, {26, 0, 0}, {25, 1, 1}};
+	if (variant == 3) {
+		expected = {{1, 25}, {2, 25}, {3, 25}, {26, 0}, {25, 1}};
+	} else if (variant == 4) {
+		expected = {{0, 26}, {26, 0}, {25, 1}, {25, 2}, {25, 3}};
+	} else if (variant == 5) {
+		expected = {{0}, {1}, {2}, {3}};
+	} else if (variant == 6) {
+		expected = {{0, 0}, {25, 1}, {3, 3}, {26, 26}, {25, 1}};
+	} else if (variant == 7) {
+		expected = {{25, 25, 25}, {2, 25, 2}, {3, 25, 3}, {0, 26, 26}, {1, 25, 25}, {2, 25, 25}, {3, 25, 25}};
+	} else if (one_sided) {
+		expected = {{0, 26, 0}, {26, 0, 26}, {25, 1, 25}, {25, 2, 25}, {25, 3, 25}};
+	}
+	CheckSharedConsumers(con, sql, prune, expected, SharedAggregateLayout::AGGREGATE_OUTPUT,
+	                     [&](const Memo &memo, GroupExpressionId, GroupExpressionId shared) {
+		                     auto plan = memo.CopyRepresentativePlan(shared);
+		                     auto &cte = plan->Cast<LogicalMaterializedCTE>();
+		                     CHECK(cte.column_count == 2);
+		                     CHECK(cte.children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		                     REQUIRE(cte.children[1]->children.size() == 2);
+		                     for (idx_t i = 0; i < 2; i++) {
+			                     auto &branch = cte.children[1]->children[i];
+			                     REQUIRE(branch->type == LogicalOperatorType::LOGICAL_PROJECTION);
+			                     auto &input = branch->children[0];
+			                     if (variant == 7 && !i) {
+				                     REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
+				                     REQUIRE(input->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+				                     CHECK(input->children[0]->children[0]->type ==
+				                           LogicalOperatorType::LOGICAL_CTE_REF);
+			                     } else if ((one_sided || variant == 7) && i == 1) {
+				                     CHECK(input->type == LogicalOperatorType::LOGICAL_CTE_REF);
+			                     } else {
+				                     REQUIRE(input->type == LogicalOperatorType::LOGICAL_FILTER);
+				                     if (variant == 1 && i == 0) {
+					                     CHECK(input->children[0]->type == LogicalOperatorType::LOGICAL_FILTER);
+				                     }
+			                     }
+		                     }
+	                     });
+}
+
+TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_shared_paths]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT); CREATE TABLE b(k BIGINT)"));
+	con.BeginTransaction();
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	auto check = [&](const string &sql, bool expected) {
+		CAPTURE(sql);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 100000);
+		auto plan = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,
+		                                                       SharedAggregateLayout::BRANCH_OUTPUT);
+		CHECK(bool(plan) == expected);
+		CHECK_FALSE(budget.IsExhausted());
+	};
+	check(a + " UNION ALL (" + b + " EXCEPT ALL " + a + ")", true);
+	check(b + " UNION ALL (" + a + " EXCEPT ALL " + a + ")", false);
+	check(a + " UNION ALL (" + b + " EXCEPT " + a + ")", false);
+	check(a + " UNION ALL (" + b + " HAVING random()>0.5 EXCEPT ALL " + a + ")", false);
+	check(a + " UNION ALL (" + b + " EXCEPT ALL SELECT k,count(k) FROM a GROUP BY k)", false);
+	con.Rollback();
+}
+
+TEST_CASE("CBO preserves nested ALL edges when sharing across branches", "[cbo][cbo_shared_paths]") {
+	const bool prune = GENERATE(false, true);
+	const bool nested_first = GENERATE(false, true);
+	const bool filtered = GENERATE(false, true);
+	const bool deeper = GENERATE(false, true);
+	CAPTURE(prune, nested_first, filtered, deeper);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(100) t(i); "
+	                          "CREATE TABLE b AS SELECT i%3 k FROM range(76) t(i)"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string rhs = deeper ? "(" + a + " INTERSECT ALL SELECT k,count(*) FROM b WHERE k<>0 GROUP BY k)" : a;
+	const string nested = "(" + b + " EXCEPT ALL " + rhs + ")";
+	const string outer = a + (filtered ? " HAVING k<>3" : "");
+	const string sql = nested_first ? nested + " UNION ALL " + outer : outer + " UNION ALL " + nested;
+	std::multiset<vector<int64_t>> expected {{0, 25}, {1, 25}, {2, 25}, {0, 26}};
+	if (!filtered) {
+		expected.insert({3, 25});
+	}
+	const auto layout = filtered ? SharedAggregateLayout::AGGREGATE_OUTPUT : SharedAggregateLayout::BRANCH_OUTPUT;
+	CheckSharedConsumers(
+	    con, sql, prune, expected, layout, [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto original = memo.GetChildGroups(source)[nested_first ? 0 : 1];
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    auto replacement = memo.GetChildGroups(body)[nested_first ? 0 : 1];
+		    for (idx_t depth = 0; depth <= idx_t(deeper); depth++) {
+			    auto before = memo.GetOriginalRepresentativeExpressionId(original);
+			    auto after = memo.GetOriginalRepresentativeExpressionId(replacement);
+			    CHECK(memo.GetOperatorSnapshot(after).GetOperator().type ==
+			          (depth ? LogicalOperatorType::LOGICAL_INTERSECT : LogicalOperatorType::LOGICAL_EXCEPT));
+			    CHECK(memo.GetChildGroups(before)[depth] == memo.GetChildGroups(after)[depth]);
+			    original = memo.GetChildGroups(before)[1 - depth];
+			    replacement = memo.GetChildGroups(after)[1 - depth];
+			    CHECK(original != replacement);
+		    }
+	    });
 }
 
 TEST_CASE("CBO common aggregate sharing competes with independent execution under pruning",
