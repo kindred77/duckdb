@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/runtime/dictionary_selection.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -150,7 +151,7 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 			continue;
 		}
 		const auto selectivity = double(work.hits) / work.rows;
-		if (!HasValidationCorpus(entry.graph) ||
+		if ((!HasValidationCorpus(entry.graph) && !entry.graph.IsDictionarySummary()) ||
 		    (entry.graph.IsInt32Conjunction() && (selectivity < 0.08 || selectivity > 0.11))) {
 			++report.rejected_graphs;
 			continue;
@@ -160,6 +161,69 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 		}
 	}
 	return best;
+}
+
+shared_ptr<BigIntAggregateKernel> EvaluateSummary(MaintenanceReport &report, const shared_ptr<JitPageBudget> &pages) {
+	using Clock = std::chrono::steady_clock;
+	auto start = Clock::now();
+	auto code = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+	report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	report.status = MaintenanceStatus::INVALID;
+	constexpr idx_t n = STANDARD_VECTOR_SIZE;
+	double min_gain = 1;
+	for (idx_t width : {7, 32, 64}) {
+		Vector child(LogicalType::BIGINT);
+		{
+			auto writer = FlatVector::Writer<int64_t>(child, width);
+			for (idx_t i = 0; i < width; i++) {
+				if (i % 17 == 0) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(int64_t(i * 13 % 53) - 27);
+				}
+			}
+		}
+		SelectionVector ids(n);
+		for (bool grouped : {false, true}) {
+			for (idx_t i = 0; i < n; i++) {
+				ids.set_index(i, grouped ? (i * width / n) : ((i * 37 + 3) % width));
+			}
+			Vector input(child, ids, n);
+			auto native = [&]() {
+				DictionarySummary summary;
+				for (auto x : input.ValidValues<int64_t>()) {
+					auto value = x.GetValue();
+					summary.sum += value;
+					summary.count++;
+					summary.minimum = MinValue(summary.minimum, value);
+					summary.maximum = MaxValue(summary.maximum, value);
+				}
+				return summary;
+			};
+			auto expected = native();
+			auto run = [&](bool fixed) {
+				auto before = Clock::now();
+				for (idx_t j = 0; j < 32; j++) {
+					auto actual = fixed ? code->Summarize(input) : std::optional<DictionarySummary>(native());
+					if (!actual || actual->sum != expected.sum || actual->count != expected.count ||
+					    actual->minimum != expected.minimum || actual->maximum != expected.maximum) {
+						return 0.;
+					}
+				}
+				return std::chrono::duration<double, std::nano>(Clock::now() - before).count();
+			};
+			auto a = run(false), b = run(true), c = run(true), d = run(false);
+			if (!a || !b || !c || !d) {
+				return nullptr;
+			}
+			report.validation_rows += 64 * n;
+			report.native_ns += a + d;
+			report.fixed_ns += b + c;
+			min_gain = std::min(min_gain, 1 - (b + c) / (a + d));
+		}
+	}
+	report.savings_ns = report.forecast.Estimate(min_gain);
+	return code;
 }
 
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,

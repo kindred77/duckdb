@@ -10,6 +10,7 @@
 namespace duckdb {
 namespace selfevol {
 
+class BigIntAggregateKernel;
 //! Native queries and explicit replay fixtures own separate windows.
 enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION };
 
@@ -142,6 +143,7 @@ public:
 	                             FilterBinding binding) const;
 	//! Convenience for isolated calls outside optimizer search.
 	unique_ptr<KernelLease> Acquire(FilterBinding binding);
+	shared_ptr<BigIntAggregateKernel> AcquireSummary(idx_t version);
 	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
 	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED,
 	                                 std::optional<idx_t> reuse_limit = std::nullopt, MaintenanceLimits limits = {});

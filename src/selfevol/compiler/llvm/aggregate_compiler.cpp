@@ -6,7 +6,8 @@ namespace duckdb {
 namespace selfevol {
 namespace {
 using namespace llvm_backend;
-using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *);
+using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *,
+                                    uint64_t *);
 
 class HostCountStar final : public BigIntAggregateKernel {
 public:
@@ -25,7 +26,9 @@ public:
 	}
 	std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid) const override {
 		auto n = input.size();
-		auto view = BigIntInput::TryBorrowProjection(input, n);
+		auto view = input.GetVectorType() == VectorType::DICTIONARY_VECTOR
+		                ? BigIntInput::TryBorrowIndexed(input, n, true)
+		                : BigIntInput::TryBorrowProjection(input, n);
 		if (!view || n > STANDARD_VECTOR_SIZE) {
 			return std::nullopt;
 		}
@@ -35,8 +38,18 @@ public:
 		if (operation == BigIntReduction::COUNT && input.GetVectorType() == VectorType::FLAT_VECTOR) {
 			return NumericCast<int64_t>(FlatVector::Validity(input).CountValid(n));
 		}
+		if (operation == BigIntReduction::SUM && view->validity && n >= 128 && n % 8 == 0 &&
+		    input.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			auto summary = Summarize(input, *view);
+			if (summary) {
+				if (valid) {
+					*valid = summary->count;
+				}
+				return summary->sum;
+			}
+		}
 		int64_t result;
-		auto rows = entry(view->data, view->validity, NumericCast<uint32_t>(n), &result, view->indices);
+		auto rows = entry(view->data, view->validity, NumericCast<uint32_t>(n), &result, view->indices, nullptr);
 		if (!rows || rows > n) {
 			return std::nullopt;
 		}
@@ -46,7 +59,55 @@ public:
 		return result;
 	}
 
+	std::optional<DictionarySummary> Summarize(const Vector &input) const override {
+		if (operation != BigIntReduction::SUM || input.GetVectorType() != VectorType::DICTIONARY_VECTOR ||
+		    input.size() > STANDARD_VECTOR_SIZE || input.size() % 8 != 0) {
+			return std::nullopt;
+		}
+		auto view = BigIntInput::TryBorrowIndexed(input, input.size());
+		if (!view) {
+			return std::nullopt;
+		}
+		return Summarize(input, *view);
+	}
+
 private:
+	std::optional<DictionarySummary> Summarize(const Vector &input, const BigIntInput &view) const {
+		auto &child = DictionaryVector::Child(input);
+		if (child.size() > 64) {
+			return std::nullopt;
+		}
+		// One high word per valid entry. The signed sum stays below half a word.
+		constexpr int64_t unit = int64_t(1) << 32;
+		constexpr int64_t limit = INT32_MAX / STANDARD_VECTOR_SIZE;
+		std::array<int64_t, 64> encoded;
+		for (auto item : child.Values<int64_t>()) {
+			auto v = item.IsValid() ? item.GetValue() : 0;
+			if (v < -limit || v > limit) {
+				return std::nullopt;
+			}
+			encoded[item.GetIndex()] = item.IsValid() ? unit + v : 0;
+		}
+		int64_t result = 0;
+		uint64_t seen = 0;
+		auto n = NumericCast<uint32_t>(input.size());
+		if (entry(encoded.data(), nullptr, n, &result, view.indices, &seen) != n) {
+			return std::nullopt;
+		}
+		DictionarySummary summary;
+		summary.count = NumericCast<idx_t>((result + unit / 2) / unit);
+		if (!summary.count || summary.count > n) {
+			return std::nullopt;
+		}
+		summary.sum = result - int64_t(summary.count) * unit;
+		for (idx_t i = 0; i < child.size(); i++) {
+			if ((seen & (uint64_t(1) << i)) && encoded[i]) {
+				summary.minimum = MinValue(summary.minimum, encoded[i] - unit);
+				summary.maximum = MaxValue(summary.maximum, encoded[i] - unit);
+			}
+		}
+		return summary;
+	}
 	AggregateEntry entry;
 };
 } // namespace

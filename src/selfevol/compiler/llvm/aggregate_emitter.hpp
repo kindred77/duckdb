@@ -8,15 +8,93 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v3";
+	static constexpr const char *FORMAT = "bigint-reduction-v5";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT;
+	}
+	// High and low word sums fit independently for a standard batch.
+	void PackedSum(LLVMValueRef fn, LLVMBasicBlockRef start, bool indexed, bool summary = false) {
+		auto wide = LLVMInt64TypeInContext(context);
+		auto huge = LLVMInt128TypeInContext(context);
+		auto lanes = LLVMVectorType(wide, 8);
+		auto loop = LLVMAppendBasicBlockInContext(context, fn, "packed_sum");
+		auto finish = LLVMAppendBasicBlockInContext(context, fn, "check_sum");
+		LLVMPositionBuilderAtEnd(b, start);
+		LLVMBuildBr(b, loop);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto row = LLVMBuildPhi(b, word, "row");
+		auto low = LLVMBuildPhi(b, lanes, "lo");
+		auto high = LLVMBuildPhi(b, lanes, "hi");
+		auto zero = Word(0);
+		auto zeros = LLVMConstNull(lanes);
+		LLVMAddIncoming(row, &zero, &start, 1);
+		LLVMAddIncoming(low, &zeros, &start, 1);
+		LLVMAddIncoming(high, &zeros, &start, 1);
+		auto data = LLVMGetParam(fn, 0);
+		LLVMValueRef values, positions = nullptr;
+		if (indexed) {
+			auto ids = LLVMBuildLoad2(b, LLVMVectorType(word, 8), Index(word, LLVMGetParam(fn, 4), row), "");
+			LLVMSetAlignment(ids, sizeof(sel_t));
+			if (summary) {
+				// All positions have already been checked against a dictionary of at most 64 entries.
+				LLVMValueRef ones[8];
+				for (auto &one : ones) {
+					one = LLVMConstInt(wide, 1, false);
+				}
+				positions = LLVMBuildShl(b, LLVMConstVector(ones, 8), LLVMBuildZExt(b, ids, lanes, ""), "");
+			}
+			auto addresses = Index(wide, data, ids);
+			LLVMTypeRef types[] = {lanes, LLVMTypeOf(addresses)};
+			constexpr char gather[] = "llvm.masked.gather";
+			auto callee = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(gather, sizeof(gather) - 1), types, 2);
+			LLVMValueRef args[] = {addresses, Word(8),
+			                       LLVMConstAllOnes(LLVMVectorType(LLVMInt1TypeInContext(context), 8)), zeros};
+			values = LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, 4, "");
+		} else {
+			values = LLVMBuildLoad2(b, lanes, Index(wide, data, row), "");
+			LLVMSetAlignment(values, 8);
+		}
+		LLVMValueRef shifts[8];
+		for (auto &shift : shifts) {
+			shift = LLVMConstInt(wide, 32, false);
+		}
+		auto lo = LLVMBuildZExt(b, LLVMBuildTrunc(b, values, LLVMVectorType(word, 8), ""), lanes, "");
+		auto hi = LLVMBuildAShr(b, values, LLVMConstVector(shifts, 8), "");
+		auto lower = LLVMBuildAdd(b, low, summary ? values : lo, "");
+		auto upper = summary ? LLVMBuildOr(b, high, positions, "") : LLVMBuildAdd(b, high, hi, "");
+		auto next = LLVMBuildAdd(b, row, Word(8), "");
+		LLVMAddIncoming(row, &next, &loop, 1);
+		LLVMAddIncoming(low, &lower, &loop, 1);
+		LLVMAddIncoming(high, &upper, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 2), ""), finish, loop);
+		LLVMPositionBuilderAtEnd(b, finish);
+		constexpr char sum[] = "llvm.vector.reduce.add";
+		auto reduce = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(sum, sizeof(sum) - 1), &lanes, 1);
+		auto horizontal = [&](LLVMValueRef v) {
+			return LLVMBuildCall2(b, LLVMGlobalGetValueType(reduce), reduce, &v, 1, "");
+		};
+		if (summary) {
+			constexpr char combine[] = "llvm.vector.reduce.or";
+			auto used = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(combine, sizeof(combine) - 1), &lanes, 1);
+			auto bits = LLVMBuildCall2(b, LLVMGlobalGetValueType(used), used, &upper, 1, "");
+			LLVMBuildStore(b, bits, LLVMGetParam(fn, 5));
+			LLVMBuildStore(b, horizontal(lower), LLVMGetParam(fn, 3));
+			LLVMBuildRet(b, LLVMGetParam(fn, 2));
+			return;
+		}
+		auto upper_sum = LLVMBuildSExt(b, horizontal(upper), huge, "");
+		auto lower_sum = LLVMBuildZExt(b, horizontal(lower), huge, "");
+		auto total = LLVMBuildAdd(b, LLVMBuildShl(b, upper_sum, LLVMConstInt(huge, 32, false), ""), lower_sum, "");
+		auto narrowed = LLVMBuildTrunc(b, total, wide, "");
+		LLVMBuildStore(b, narrowed, LLVMGetParam(fn, 3));
+		auto fits = LLVMBuildICmp(b, LLVMIntEQ, total, LLVMBuildSExt(b, narrowed, huge, ""), "");
+		LLVMBuildRet(b, LLVMBuildSelect(b, fits, LLVMGetParam(fn, 2), Word(0), ""));
 	}
 	explicit AggregateEmitter(Request op) : IRModule("aggregate") {
 		auto wide = LLVMInt64TypeInContext(context);
 		auto huge = LLVMInt128TypeInContext(context);
-		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr};
-		auto fn = LLVMAddFunction(ir, "aggregate_batch", LLVMFunctionType(word, args, 5, false));
+		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};
+		auto fn = LLVMAddFunction(ir, "aggregate_batch", LLVMFunctionType(word, args, 6, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};
@@ -28,6 +106,22 @@ struct AggregateEmitter : IRModule {
 
 		auto bits = LLVMGetParam(fn, 1);
 		auto valid = LLVMBuildIsNull(b, bits, "");
+		if (op == Request::SUM) {
+			auto dispatch = block("dispatch"), flat = block("flat"), dict = block("dictionary"),
+			     fallback = block("fallback");
+			auto aligned = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, LLVMGetParam(fn, 2), Word(7), ""), Word(0), "");
+			LLVMBuildCondBr(b, LLVMBuildAnd(b, valid, aligned, ""), dispatch, fallback);
+			LLVMPositionBuilderAtEnd(b, dispatch);
+			LLVMBuildCondBr(b, LLVMBuildIsNull(b, indices, ""), flat, dict);
+			PackedSum(fn, flat, false);
+			auto ordinary = block("ordinary"), summary = block("summary");
+			LLVMPositionBuilderAtEnd(b, dict);
+			LLVMBuildCondBr(b, LLVMBuildIsNull(b, LLVMGetParam(fn, 5), ""), ordinary, summary);
+			PackedSum(fn, ordinary, true);
+			PackedSum(fn, summary, true, true);
+			LLVMPositionBuilderAtEnd(b, fallback);
+			entry = fallback;
+		}
 		LLVMBuildBr(b, loop);
 		LLVMPositionBuilderAtEnd(b, loop);
 		auto row = LLVMBuildPhi(b, word, "row");

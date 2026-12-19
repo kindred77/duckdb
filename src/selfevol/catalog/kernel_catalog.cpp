@@ -3,6 +3,7 @@
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -39,12 +40,40 @@ struct KernelVersion {
 	unique_ptr<KernelSlot> slot;
 	unique_ptr<CompiledFilter> code;
 	shared_ptr<const ProjectionKernel> projection;
+	shared_ptr<BigIntAggregateKernel> summary;
 	shared_ptr<const KernelCandidate> descriptor;
 	std::atomic<bool> unsafe {false};
 	std::optional<uint64_t> lifetime_ns;
 	idx_t last_review = 0;
 	bool watching = false;
 };
+
+class SummaryLease final : public BigIntAggregateKernel {
+public:
+	explicit SummaryLease(shared_ptr<KernelVersion> owner_p)
+	    : BigIntAggregateKernel(BigIntReduction::SUM), owner(std::move(owner_p)) {
+	}
+	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
+		return std::nullopt;
+	}
+	std::optional<DictionarySummary> Summarize(const Vector &input) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined dictionary summary");
+		}
+		return owner->summary->Summarize(input);
+	}
+
+private:
+	shared_ptr<KernelVersion> owner;
+};
+shared_ptr<BigIntAggregateKernel> KernelCatalog::AcquireSummary(idx_t version) {
+	auto snapshot = Capture();
+	auto &current = snapshot.version;
+	if (!current || !current->summary || current->unsafe.load() || current->descriptor->version != version) {
+		return nullptr;
+	}
+	return make_shared_ptr<SummaryLease>(current);
+}
 
 class ProjectionLease final : public ProjectionKernel {
 public:
@@ -359,7 +388,15 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		pages->last_worker_rss = 0;
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
-	if (projection) {
+	if (hot->graph.IsDictionarySummary()) {
+		candidate->summary = EvaluateSummary(report, pages);
+		if (candidate->summary) {
+			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
+			KernelABI abi {21U, KernelLayout::BIGINT_SMALL_DICTIONARY};
+			candidate->descriptor =
+			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
+		}
+	} else if (projection) {
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
 			KernelABI abi;

@@ -1641,6 +1641,52 @@ TEST_CASE("Self evolution hugeint boundaries", "[.][selfevol]") {
 	REQUIRE(bad->GetError() == retry->GetError());
 }
 
+TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	for (string id : {"Q674", "Q645", "Q526"}) {
+		auto sql = YihuDBQuery(root, id);
+		auto start = std::chrono::steady_clock::now();
+		ProjectionObservation::Enable(ctx, 500000);
+		auto actual = con.Query(sql);
+		auto work = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		INFO((actual->HasError() ? actual->GetError() : ""));
+		REQUIRE_FALSE(actual->HasError());
+		std::printf(
+		    "GROUP_CAST_QUERY,%s,%lld\n", id.c_str(),
+		    (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start)
+		        .count());
+		for (auto &entry : work.entries) {
+			if (!entry.pattern.graph) {
+				continue;
+			}
+			auto &graph = *entry.pattern.graph;
+			auto &region = graph.GetRegion();
+			for (auto &node : region.nodes) {
+				if (node.kind != SuboperatorType::BIGINT_TO_HUGEINT &&
+				    node.kind != SuboperatorType::HUGEINT_TO_BIGINT) {
+					continue;
+				}
+				std::printf("GROUP_CAST,%s,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", id.c_str(),
+				            node.kind == SuboperatorType::BIGINT_TO_HUGEINT ? "wide" : "narrow",
+				            (unsigned long long)region.nodes.back().inputs.size(), (unsigned long long)entry.work.rows,
+				            (unsigned long long)entry.timed_rows, (unsigned long long)entry.native_ns,
+				            (unsigned long long)entry.layouts[0].rows, (unsigned long long)entry.layouts[1].rows,
+				            (unsigned long long)entry.work.eligible_rows);
+			}
+		}
+		std::fflush(stdout);
+	}
+}
+
 TEST_CASE("Self evolution YihuDB hugeint casts", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

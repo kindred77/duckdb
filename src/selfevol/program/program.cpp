@@ -108,6 +108,10 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			if (node.kind != sink || node.inputs.empty()) {
 				return false;
 			}
+			if (sink == SuboperatorType::REDUCE_DICTIONARY &&
+			    (i != 1 || node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT || region.column_count != 1)) {
+				return false;
+			}
 			if (sink == SuboperatorType::EMIT_SELECTION &&
 			    (node.inputs.size() != 1 || node.inputs[0].index != i - 1 || type(0) != LogicalTypeId::BOOLEAN)) {
 				return false;
@@ -362,6 +366,13 @@ IUId ProgramBuilder::Append(Suboperator node) {
 	return {nodes.size() - 1};
 }
 
+Program ProgramBuilder::DictionarySummary() {
+	ProgramBuilder builder;
+	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
+	builder.Append({SuboperatorType::REDUCE_DICTIONARY, {column}});
+	return std::move(builder).FinishWithSink(SuboperatorType::REDUCE_DICTIONARY).value();
+}
+
 std::optional<Program> ProgramBuilder::FinishFilter() && {
 	return std::move(*this).FinishWithSink(SuboperatorType::EMIT_SELECTION);
 }
@@ -380,7 +391,8 @@ std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 }
 
 bool Program::IsScalarRegion() const {
-	if (EmitsSelection() || values.size() > MAX_TERMS || region.nodes.back().inputs.size() > MAX_OUTPUTS) {
+	if (EmitsSelection() || IsDictionarySummary() || values.size() > MAX_TERMS ||
+	    region.nodes.back().inputs.size() > MAX_OUTPUTS) {
 		return false;
 	}
 	for (auto &node : region.nodes) {

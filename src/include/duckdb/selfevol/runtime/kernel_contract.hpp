@@ -6,7 +6,7 @@
 namespace duckdb {
 namespace selfevol {
 
-enum class KernelOutput : uint8_t { SELECTION, VALUES };
+enum class KernelOutput : uint8_t { SELECTION, VALUES, DICTIONARY_SUMMARY };
 enum class KernelLayout : uint8_t {
 	FLAT_ALL_VALID,
 	SMALLINT_FLAT_OR_DICTIONARY,
@@ -18,14 +18,17 @@ enum class KernelLayout : uint8_t {
 	INTEGER_FLAT_DICTIONARY_OR_CONSTANT,
 	DATE_PAIR_FLAT_DICTIONARY_OR_CONSTANT,
 	BIGINT_PAIR_FLAT_OR_DICTIONARY,
-	VARCHAR_FLAT_DICTIONARY_OR_CONSTANT
+	VARCHAR_FLAT_DICTIONARY_OR_CONSTANT,
+	BIGINT_SMALL_DICTIONARY
 };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
 //! Logical boundary of a verified region. Does not imply a compiled implementation.
 struct KernelContract {
 	explicit KernelContract(const Program &graph)
-	    : output(graph.EmitsSelection() ? KernelOutput::SELECTION : KernelOutput::VALUES) {
+	    : output(graph.IsDictionarySummary() ? KernelOutput::DICTIONARY_SUMMARY
+	             : graph.EmitsSelection()    ? KernelOutput::SELECTION
+	                                         : KernelOutput::VALUES) {
 		auto &region = graph.GetRegion();
 		for (idx_t i = 0; i < graph.Values().size(); i++) {
 			auto &node = region.nodes[i];

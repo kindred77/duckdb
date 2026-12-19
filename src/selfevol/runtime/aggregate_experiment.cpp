@@ -25,11 +25,36 @@ public:
 		return &AGGREGATE_TAG;
 	}
 	vector<shared_ptr<BigIntAggregateKernel>> codes;
+	bool shared = false;
+	AggregateExperiment::Observer observe;
 };
 } // namespace
 
 void AggregateExperiment::Enable(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
 	EnableMany(context, {std::move(code)});
+}
+void AggregateExperiment::ObserveShared(ClientContext &context, Observer observe) {
+	if (!observe) {
+		throw InvalidInputException("Missing aggregate observer");
+	}
+	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->observe = std::move(observe);
+	state->shared = true;
+	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
+		throw InvalidInputException("Duplicate aggregate experiment");
+	}
+}
+
+void AggregateExperiment::EnableShared(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
+	if (!code || code->operation != BigIntReduction::SUM) {
+		throw InvalidInputException("Dictionary summary requires a sum kernel");
+	}
+	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->codes.push_back(std::move(code));
+	state->shared = true;
+	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
+		throw InvalidInputException("Duplicate aggregate experiment");
+	}
 }
 void AggregateExperiment::EnableMany(ClientContext &context, vector<shared_ptr<BigIntAggregateKernel>> codes) {
 	if (codes.empty() || codes.size() > 8) {
@@ -58,11 +83,21 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		return nullptr;
 	}
 	vector<shared_ptr<BigIntAggregateKernel>> codes;
+	bool shared = false;
+	Observer observe;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &AGGREGATE_TAG) {
 			codes = s.Cast<AggregateExperimentState>().codes;
+			shared = s.Cast<AggregateExperimentState>().shared;
+			observe = s.Cast<AggregateExperimentState>().observe;
 		}
 	});
+	if (shared) {
+		if (aggregates.size() < 2) {
+			return nullptr;
+		}
+		codes.resize(aggregates.size(), observe ? nullptr : codes.front());
+	}
 	if (codes.size() != aggregates.size()) {
 		return nullptr;
 	}
@@ -71,17 +106,30 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		return nullptr;
 	}
 	auto result = make_uniq<AggregateExperiment>();
+	result->observe = std::move(observe);
 	for (idx_t j = 0; j < codes.size(); j++) {
 		auto op = operations[j];
-		if (op != codes[j]->operation) {
+		if (!shared && op != codes[j]->operation) {
 			return nullptr;
 		}
 		auto &args = aggregates[j]->Cast<BoundAggregateExpression>().GetChildren();
 		auto part = make_uniq<AggregatePartial>();
 		part->code = std::move(codes[j]);
+		part->operation = op;
 		part->column = args.empty() ? 0 : args.front()->Cast<BoundReferenceExpression>().Index();
 		part->filtered = bool(aggregates[j]->Cast<BoundAggregateExpression>().GetFilter());
 		auto type = args.empty() ? LogicalType::BIGINT : args.front()->GetReturnType();
+		if (shared) {
+			if (part->filtered || type != LogicalType::BIGINT) {
+				return nullptr;
+			}
+			if (!args.empty()) {
+				if (result->shared_column.IsValid() && result->shared_column.GetIndex() != part->column) {
+					return nullptr;
+				}
+				result->shared_column = part->column;
+			}
+		}
 		part->partial.Initialize(context, {type});
 		if (op == BigIntReduction::COUNT || op == BigIntReduction::HOST_COUNT_STAR) {
 			ConstantVector::Reference(part->partial.data[0], Value::Numeric(type, int64_t(1)), count_t(1));
@@ -91,6 +139,42 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 	return result;
 }
 bool AggregateExperiment::Prepare(DataChunk &chunk, AggregateFilterDataSet &filters) {
+	if (shared_column.IsValid()) {
+		auto &column = chunk.data[shared_column.GetIndex()];
+		auto summary = parts.front()->code->Summarize(column);
+		if (!summary) {
+			return false;
+		}
+		for (auto &part : parts) {
+			part->selected = chunk.size();
+			int64_t value;
+			switch (part->operation) {
+			case BigIntReduction::HOST_COUNT_STAR:
+				part->count = chunk.size();
+				continue;
+			case BigIntReduction::MIN:
+				value = summary->minimum;
+				break;
+			case BigIntReduction::MAX:
+				value = summary->maximum;
+				break;
+			case BigIntReduction::COUNT:
+				value = NumericCast<int64_t>(summary->count);
+				break;
+			case BigIntReduction::SUM:
+				value = summary->sum;
+				break;
+			default:
+				return false;
+			}
+			auto count = part->Store(value);
+			if (!count) {
+				return false;
+			}
+			part->count = *count;
+		}
+		return true;
+	}
 	for (auto &filter : filters.filter_data) {
 		filter->Select(chunk);
 	}
@@ -258,23 +342,26 @@ std::optional<idx_t> AggregatePartial::PreparePartial(DataChunk &chunk, std::opt
 	if (!value) {
 		return std::nullopt;
 	}
+	return Store(*value);
+}
+std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 	// COUNT consumes one non-null constant run of exactly the valid input cardinality.
-	auto count = code->operation == BigIntReduction::COUNT ? NumericCast<idx_t>(*value) : 1;
+	auto count = operation == BigIntReduction::COUNT ? NumericCast<idx_t>(value) : 1;
 	if (count > selected) {
 		throw InternalException("Invalid aggregate partial count");
 	}
 	if (count) {
-		if (code->operation == BigIntReduction::COUNT) {
+		if (operation == BigIntReduction::COUNT) {
 			partial.data[0].BufferMutable().SetVectorSize(count);
 		} else if (partial.data[0].GetType() != LogicalType::BIGINT) {
-			auto typed = Value::BIGINT(*value).DefaultTryCastAs(partial.data[0].GetType());
+			auto typed = Value::BIGINT(value).DefaultTryCastAs(partial.data[0].GetType());
 			if (!typed) {
 				return std::nullopt;
 			}
 			partial.data[0].Reference(*typed, count_t(1));
 		} else {
 			auto writer = FlatVector::Writer<int64_t>(partial.data[0], 1);
-			writer.WriteValue(*value);
+			writer.WriteValue(value);
 		}
 		partial.CheckCardinality(count);
 	}

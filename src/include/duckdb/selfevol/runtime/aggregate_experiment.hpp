@@ -2,6 +2,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include <atomic>
 #include <optional>
+#include <functional>
 
 namespace duckdb {
 class Expression;
@@ -10,6 +11,12 @@ struct AggregateFilterDataSet;
 namespace selfevol {
 struct JitPageBudget;
 enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR };
+struct DictionarySummary {
+	idx_t count = 0;
+	int64_t sum = 0;
+	int64_t minimum = INT64_MAX;
+	int64_t maximum = INT64_MIN;
+};
 class BigIntAggregateKernel {
 public:
 	explicit BigIntAggregateKernel(BigIntReduction operation_p) : operation(operation_p) {
@@ -18,6 +25,9 @@ public:
 	virtual ~BigIntAggregateKernel() = default;
 	//! No value means the host must process the original batch.
 	virtual std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid = nullptr) const = 0;
+	virtual std::optional<DictionarySummary> Summarize(const Vector &) const {
+		return std::nullopt;
+	}
 	std::atomic<idx_t> accepted {0};
 	std::atomic<idx_t> fallback {0};
 };
@@ -34,6 +44,7 @@ struct KeyExperiment {
 
 struct AggregatePartial {
 	shared_ptr<BigIntAggregateKernel> code;
+	BigIntReduction operation;
 	idx_t column;
 	DataChunk partial;
 	idx_t count = 0;
@@ -41,12 +52,16 @@ struct AggregatePartial {
 	bool filtered = false;
 	optional_ptr<AggregateFilterData> filter;
 	idx_t selected = 0;
+	std::optional<idx_t> Store(int64_t value);
 	std::optional<idx_t> PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count = {});
 };
 
 struct AggregateExperiment {
 	DUCKDB_API static vector<BigIntReduction> DescribeMany(ClientContext &context,
 	                                                       const vector<unique_ptr<Expression>> &aggregates);
+	using Observer = std::function<void(idx_t, uint64_t)>;
+	DUCKDB_API static void ObserveShared(ClientContext &context, Observer observe);
+	DUCKDB_API static void EnableShared(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
 	DUCKDB_API static void EnableMany(ClientContext &context, vector<shared_ptr<BigIntAggregateKernel>> codes);
 	DUCKDB_API static std::optional<BigIntReduction> Describe(ClientContext &context,
 	                                                          const vector<unique_ptr<Expression>> &aggregates);
@@ -55,6 +70,8 @@ struct AggregateExperiment {
 	static unique_ptr<AggregateExperiment> Bind(ClientContext &context,
 	                                            const vector<unique_ptr<Expression>> &aggregates);
 
+	Observer observe;
+	optional_idx shared_column;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,

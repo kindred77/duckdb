@@ -1,4 +1,6 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include <chrono>
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -382,6 +384,19 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	// perform the aggregation inside the local state
 	sink.execute_state.Reset();
+	if (sink.experiment && sink.experiment->observe) {
+		auto &column = chunk.data[sink.experiment->shared_column.GetIndex()];
+		bool eligible = column.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+		                DictionaryVector::Child(column).size() <= 64 && chunk.size() % 8 == 0;
+		auto begin = std::chrono::steady_clock::now();
+		sink.execute_state.Sink(sink.state, chunk);
+		if (eligible) {
+			auto elapsed =
+			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count();
+			sink.experiment->observe(chunk.size(), NumericCast<uint64_t>(elapsed));
+		}
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	if (sink.experiment && sink.experiment->Prepare(chunk, sink.execute_state.filter_set)) {
 		for (idx_t i = 0; i < sink.experiment->parts.size(); i++) {
 			auto &part = *sink.experiment->parts[i];
@@ -392,6 +407,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 		}
 		for (auto &part : sink.experiment->parts) {
 			part->code->accepted += chunk.size();
+			if (sink.experiment->shared_column.IsValid()) {
+				break;
+			}
 		}
 		return SinkResultType::NEED_MORE_INPUT;
 	}
@@ -404,6 +422,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 	if (sink.experiment) {
 		for (auto &part : sink.experiment->parts) {
 			part->code->fallback += chunk.size();
+			if (sink.experiment->shared_column.IsValid()) {
+				break;
+			}
 		}
 	}
 	return SinkResultType::NEED_MORE_INPUT;

@@ -31,7 +31,8 @@ struct NullableInput {
 		}
 		return NullableInput {data, bits, ConstantVector::ZeroSelectionVector()->data()};
 	}
-	static std::optional<NullableInput> TryBorrowIndexed(const Vector &column, idx_t count) {
+	static std::optional<NullableInput> TryBorrowIndexed(const Vector &column, idx_t count,
+	                                                     bool check_validity = false) {
 		if (!column.GetBufferRef() || column.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 			return TryBorrow(column, count);
 		}
@@ -53,6 +54,9 @@ struct NullableInput {
 		}
 		if (maximum >= child.size() || maximum > INT32_MAX) {
 			return std::nullopt;
+		}
+		if (check_validity && view->validity && FlatVector::Validity(child).CheckAllValid(idx_t(maximum) + 1)) {
+			view->validity = nullptr;
 		}
 		view->indices = sel.data();
 		return view;
