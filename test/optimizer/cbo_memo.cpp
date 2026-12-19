@@ -3548,28 +3548,41 @@ TEST_CASE("CBO rejects unsupported join roots before publishing shared aggregate
 	con.Rollback();
 }
 
-TEST_CASE("CBO matches aggregate sharing at a join of set inputs", "[cbo][cbo_shared_join_root]") {
+TEST_CASE("CBO matches aggregate sharing at a join of projected and set inputs", "[cbo][cbo_shared_join_root]") {
 	const bool prune = GENERATE(false, true);
 	const bool cross = GENERATE(false, true);
-	CAPTURE(prune, cross);
+	const bool left_set = GENERATE(false, true);
+	const bool right_set = GENERATE(false, true);
+	CAPTURE(prune, cross, left_set, right_set);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%2 k FROM range(8) t(i); "
 	                          "CREATE TABLE b AS SELECT 0::BIGINT k; CREATE TABLE c AS SELECT 1::BIGINT k"));
 	const string a = "SELECT k,count(*) FROM a GROUP BY k";
-	const auto sql = "SELECT * FROM (" + a + " UNION ALL SELECT k,count(*) FROM b GROUP BY k) l(k,n) " +
-	                 (cross ? "CROSS JOIN " : "JOIN ") + "(SELECT k,count(*) FROM c GROUP BY k UNION ALL " + a +
-	                 ") r(k,n)" + (cross ? "" : " ON l.k=r.k");
+	const string lhs = left_set ? a + " UNION ALL SELECT k,count(*) FROM b GROUP BY k" : a;
+	const string rhs =
+	    right_set ? "SELECT k,count(*) FROM c GROUP BY k UNION ALL " + a : "SELECT count(*),k FROM a GROUP BY k";
+	const auto sql = "SELECT * FROM (" + lhs + ") l(k,n) " + (cross ? "CROSS JOIN " : "JOIN ") + "(" + rhs +
+	                 (right_set ? ") r(k,n)" : ") r(n,k)") + (cross ? "" : " ON l.k=r.k");
 	std::multiset<vector<int64_t>> expected;
-	for (const auto &left : vector<vector<int64_t>> {{0, 4}, {1, 4}, {0, 1}}) {
-		for (const auto &right : vector<vector<int64_t>> {{1, 1}, {0, 4}, {1, 4}}) {
+	vector<vector<int64_t>> left_rows {{0, 4}, {1, 4}};
+	auto right_rows = left_rows;
+	if (left_set) {
+		left_rows.push_back({0, 1});
+	}
+	if (right_set) {
+		right_rows.push_back({1, 1});
+	}
+	for (const auto &left : left_rows) {
+		for (const auto &right : right_rows) {
 			if (cross || left[0] == right[0]) {
-				expected.insert({left[0], left[1], right[0], right[1]});
+				expected.insert({left[0], left[1], right[!right_set], right[right_set]});
 			}
 		}
 	}
 	CheckSharedConsumers(
-	    con, sql, prune, expected, SharedAggregateLayout::BRANCH_OUTPUT,
+	    con, sql, prune, expected,
+	    left_set && right_set ? SharedAggregateLayout::BRANCH_OUTPUT : SharedAggregateLayout::AGGREGATE_OUTPUT,
 	    [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
 		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
 		    auto &before = memo.GetOperatorSnapshot(source);

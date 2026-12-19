@@ -871,10 +871,12 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 			const auto &parent = GetOperatorSnapshot(frame.original);
 			const auto &branch_types = parent.GetChildOutputTypes()[slot_index];
-			if (!MemoPattern::MatchesSetOperation(parent.GetOperator().type, inputs.size())) {
-				throw InvalidInputException("Shared aggregate consumer must replace a set operation input");
+			const bool preserve_output = !MemoPattern::MatchesSetOperation(parent.GetOperator().type, inputs.size());
+			if (preserve_output && (frame.original != shared->source || !aggregate_output)) {
+				throw InvalidInputException("Shared join input requires a retained projection");
 			}
-			const auto width = parent.GetOperator().Cast<LogicalSetOperation>().column_count;
+			const auto width =
+			    preserve_output ? branch_types.size() : parent.GetOperator().Cast<LogicalSetOperation>().column_count;
 			const auto &slots = mappings[member++];
 			if (!slots.empty() && slots.size() != cte.column_count) {
 				throw InvalidInputException("Shared aggregate has an incompatible consumer width");
@@ -896,13 +898,14 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 			optional<NativeCandidatePlan::SharedProjection> original;
 			if (aggregate_output) {
-				original = NativeCandidatePlan::ResolveSharedProjection(*this, branch, [&]() {
+				original = NativeCandidatePlan::ResolveSharedProjection(*this, branch, preserve_output, [&]() {
 					if (check_interrupt) {
 						check_interrupt();
 					}
 					return true;
 				});
-				if (!original || (!original->retained_projection && original->slots.size() != width) ||
+				if (!original || (preserve_output && !original->retained_projection) ||
+				    (!original->retained_projection && original->slots.size() != width) ||
 				    GetOriginalOutputBindings(original->producer).size() != cte.column_count) {
 					throw InvalidInputException("Shared aggregate lost its source projection");
 				}

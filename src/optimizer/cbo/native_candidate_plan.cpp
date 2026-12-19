@@ -264,7 +264,8 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 	bool started = false;
 	idx_t output = 0;
 
-	optional<SharedProjection> Resolve(const Memo &memo, GroupId branch, const std::function<bool()> &checkpoint,
+	optional<SharedProjection> Resolve(const Memo &memo, GroupId branch, bool preserve_output,
+	                                   const std::function<bool()> &checkpoint,
 	                                   optional_ptr<const vector<LogicalType>> expected = nullptr) {
 		if (!result) {
 			auto group = layers.empty()
@@ -385,10 +386,10 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 					outputs.push_back(result->slots.empty() ? i : result->slots.at(i));
 				}
 			}
-			// A computed projection keeps its output bindings. Preserve every layer above it without inlining.
+			// Keep computed outputs and the original projection bindings read by a join.
 			if (result->retained_projection) {
 				result->layers.push_back({id, {}, true});
-			} else if (computed) {
+			} else if (computed || (preserve_output && !layer && !filter)) {
 				result->layers.push_back({id, std::move(result->slots)});
 				result->slots.clear();
 				result->retained_projection = true;
@@ -409,10 +410,10 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 };
 
 optional<NativeCandidatePlan::SharedProjection>
-NativeCandidatePlan::ResolveSharedProjection(const Memo &memo, GroupId branch,
+NativeCandidatePlan::ResolveSharedProjection(const Memo &memo, GroupId branch, bool preserve_output,
                                              const std::function<bool()> &checkpoint) {
 	SharedProjectionProgress progress;
-	return progress.Resolve(memo, branch, checkpoint);
+	return progress.Resolve(memo, branch, preserve_output, checkpoint);
 }
 
 struct NativeCandidatePlan::SharedAggregateGeneration {
@@ -805,15 +806,19 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				scanned = false;
 				continue;
 			}
-			// Only a set operation gives a replacement reader fresh output bindings. Keep other join inputs intact.
-			if (!MemoPattern::MatchesSetOperation(memo.GetOperatorSnapshot(parent).GetOperator().type,
-			                                      branches.size())) {
+			const auto &parent_op = memo.GetOperatorSnapshot(parent).GetOperator();
+			const bool preserve_output = !MemoPattern::MatchesSetOperation(parent_op.type, branches.size());
+			if (preserve_output &&
+			    (!aggregate_output || parent != source ||
+			     memo.GetOperatorSnapshot(memo.GetOriginalRepresentativeExpressionId(branch)).GetOperator().type !=
+			         LogicalOperatorType::LOGICAL_PROJECTION)) {
 				scan.independent = true;
 			}
 			if (aggregate_output && !scan.independent) {
 				const auto &expected = memo.GetOperatorSnapshot(parent).GetChildOutputTypes()[slot];
 				auto resolved = projection.Resolve(
-				    memo, branch, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }, expected);
+				    memo, branch, preserve_output, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
+				    expected);
 				if (resolved) {
 					projections.push_back(std::move(*resolved));
 				} else if (projection.independent) {

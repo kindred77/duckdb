@@ -146,7 +146,22 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 	                            op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER))) {
 		return false;
 	}
-	return memo.IsOriginalSetOperationPath(inputs[0]) && memo.IsOriginalSetOperationPath(inputs[1]);
+	for (auto input : inputs) {
+		if (memo.IsOriginalSetOperationPath(input)) {
+			continue;
+		}
+		auto id = memo.GetOriginalRepresentativeExpressionId(input);
+		const auto &children = memo.GetChildGroups(id);
+		if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION ||
+		    children.size() != 1) {
+			return false;
+		}
+		auto child = memo.GetOriginalRepresentativeExpressionId(children[0]);
+		if (memo.GetOperatorSnapshot(child).GetOperator().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			return false;
+		}
+	}
+	return true;
 }
 
 bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
