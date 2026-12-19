@@ -740,38 +740,87 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 }
 
 bool ClusteredReduction::CanPackKeys(const DataChunk &keys) {
-	if (keys.ColumnCount() > 2) {
+	if (keys.ColumnCount() > 3) {
 		return false;
 	}
-	for (auto &key : keys.data) {
+	for (idx_t col = 0; col < keys.ColumnCount(); col++) {
+		auto &key = keys.data[col];
+		const bool narrow = keys.ColumnCount() == 3 && col < 2;
 		if (key.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			if (narrow && DictionaryVector::Child(key).size() > 65536) {
+				return false;
+			}
 			continue;
 		}
 		switch (key.GetType().id()) {
+		case LogicalTypeId::BIGINT:
+			if (keys.ColumnCount() != 1 && (col != 1 || keys.ColumnCount() != 2)) {
+				return false;
+			}
+			continue;
 		case LogicalTypeId::DATE:
 		case LogicalTypeId::INTEGER:
-		case LogicalTypeId::TINYINT:
-		case LogicalTypeId::SMALLINT:
-		case LogicalTypeId::UTINYINT:
 		case LogicalTypeId::UINTEGER:
-			if (key.Validity().CanHaveNull()) {
+			if (narrow) {
 				return false;
 			}
 			break;
+		case LogicalTypeId::TINYINT:
+		case LogicalTypeId::SMALLINT:
+		case LogicalTypeId::UTINYINT:
+			break;
 		default:
+			return false;
+		}
+		if (key.Validity().CanHaveNull()) {
 			return false;
 		}
 	}
 	return true;
 }
 
+static inline void StoreLane(uint64_t &token, uint32_t lane, idx_t shift) {
+	token = shift ? token | (uint64_t(lane) << shift) : lane;
+	if (shift == 16) {
+		// Retain the middle lane while mixing it into the bucket index.
+		token ^= (lane * 131U) & 65535U;
+	}
+}
+
 template <class T>
-static void PackLane(const Vector &key, array_ptr<uint64_t> tokens, idx_t col) {
+static void PackLane(const Vector &key, array_ptr<uint64_t> tokens, idx_t shift) {
 	for (auto entry : key.Values<T>()) {
 		auto j = entry.GetIndex();
-		auto lane = static_cast<uint32_t>(entry.GetValue());
-		tokens[j] = col ? tokens[j] | (uint64_t(lane) << 32) : lane;
+		auto lane = sizeof(T) <= 2 ? static_cast<uint16_t>(entry.GetValue()) : static_cast<uint32_t>(entry.GetValue());
+		StoreLane(tokens[j], lane, shift);
 	}
+}
+
+static bool PackBigInt(const Vector &key, array_ptr<uint64_t> tokens, idx_t shift) {
+	if (!shift && key.GetVectorType() == VectorType::FLAT_VECTOR &&
+	    FlatVector::Validity(key).CheckAllValid(key.size())) {
+		for (auto entry : key.Values<int64_t>()) {
+			tokens[entry.GetIndex()] = static_cast<uint64_t>(entry.GetValue());
+		}
+		return true;
+	}
+	// Reserve one code for NULL. A real key at that code sends the entire batch to the native table.
+	for (auto entry : key.Values<int64_t>()) {
+		auto j = entry.GetIndex();
+		if (!shift) {
+			if (entry.IsValid() && entry.GetValue() == INT64_MIN) {
+				return false;
+			}
+			tokens[j] = static_cast<uint64_t>(entry.IsValid() ? entry.GetValue() : INT64_MIN);
+		} else {
+			if (entry.IsValid() && (entry.GetValue() <= INT32_MIN || entry.GetValue() > INT32_MAX)) {
+				return false;
+			}
+			auto lane = static_cast<uint32_t>(entry.IsValid() ? entry.GetValue() : INT32_MIN);
+			tokens[j] |= uint64_t(lane) << shift;
+		}
+	}
+	return true;
 }
 
 // A dictionary index identifies one value within a batch. Flat keys require a collision check.
@@ -780,7 +829,7 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	auto n = keys.size();
 	if (!n || n > STANDARD_VECTOR_SIZE || (!distinct_keys && payload.size() != n) ||
 	    payload.ColumnCount() != (star_only || distinct_keys ? 0 : 1) || !keys.ColumnCount() ||
-	    keys.ColumnCount() > (hashes ? 3 : 2)) {
+	    keys.ColumnCount() > ((star_only || distinct_keys) ? 3 : 2)) {
 		return false;
 	}
 	if (skip_compaction) {
@@ -798,39 +847,57 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	}
 	uint64_t tokens[STANDARD_VECTOR_SIZE];
 	bool encoded = !hashes;
-	if (!hashes && (star_only || distinct_keys)) {
-		// The caller checked the two 32-bit lanes. Keep both values so no collision check is needed.
+	if (!hashes && (star_only || distinct_keys) && keys.ColumnCount() == 3 &&
+	    keys.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+	    keys.data[1].GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+	    keys.data[2].GetVectorType() == VectorType::FLAT_VECTOR && keys.data[2].GetType() == LogicalType::INTEGER) {
+		auto &first = DictionaryVector::SelVector(keys.data[0]);
+		auto &second = DictionaryVector::SelVector(keys.data[1]);
+		for (auto entry : keys.data[2].Values<int32_t>()) {
+			auto j = entry.GetIndex();
+			uint64_t lane = static_cast<uint32_t>(entry.GetValue());
+			tokens[j] = (lane << 32) | first.get_index(j);
+			StoreLane(tokens[j], second.get_index(j), 16);
+		}
+	} else if (!hashes && (star_only || distinct_keys)) {
+		// Use either two 32-bit lanes or a 16/16/32 layout.
 		for (idx_t col = 0; col < keys.ColumnCount(); col++) {
 			auto &key = keys.data[col];
+			const idx_t shift = keys.ColumnCount() == 3 ? col * 16 : col * 32;
 			if (key.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
 				auto &sel = DictionaryVector::SelVector(key);
 				for (idx_t j = 0; j < n; j++) {
 					auto lane = sel.get_index(j);
-					tokens[j] = col ? tokens[j] | (uint64_t(lane) << 32) : lane;
+					StoreLane(tokens[j], lane, shift);
 				}
 				continue;
 			}
 			switch (key.GetType().id()) {
+			case LogicalTypeId::BIGINT:
+				if (!PackBigInt(key, {tokens, n}, shift)) {
+					return false;
+				}
+				break;
 			case LogicalTypeId::INTEGER:
-				PackLane<int32_t>(key, {tokens, n}, col);
+				PackLane<int32_t>(key, {tokens, n}, shift);
 				break;
 			case LogicalTypeId::TINYINT:
-				PackLane<int8_t>(key, {tokens, n}, col);
+				PackLane<int8_t>(key, {tokens, n}, shift);
 				break;
 			case LogicalTypeId::SMALLINT:
-				PackLane<int16_t>(key, {tokens, n}, col);
+				PackLane<int16_t>(key, {tokens, n}, shift);
 				break;
 			case LogicalTypeId::UTINYINT:
-				PackLane<uint8_t>(key, {tokens, n}, col);
+				PackLane<uint8_t>(key, {tokens, n}, shift);
 				break;
 			case LogicalTypeId::UINTEGER:
-				PackLane<uint32_t>(key, {tokens, n}, col);
+				PackLane<uint32_t>(key, {tokens, n}, shift);
 				break;
 			case LogicalTypeId::DATE:
 				for (auto entry : key.Values<date_t>()) {
 					auto j = entry.GetIndex();
 					auto lane = static_cast<uint32_t>(entry.GetValue().days);
-					tokens[j] = col ? tokens[j] | (uint64_t(lane) << 32) : lane;
+					StoreLane(tokens[j], lane, shift);
 				}
 				break;
 			default:
