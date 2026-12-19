@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v7";
+	static constexpr const char *FORMAT = "bigint-reduction-v8";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
 		       op == Request::TOP_KEYS;
@@ -158,7 +158,68 @@ struct AggregateEmitter : IRModule {
 		LLVMBuildRet(b, count);
 	}
 
+	// Pack row count, non-null count and signed sum into disjoint 12/12/40-bit fields.
+	void GroupBatch(bool count_only) {
+		static_assert(STANDARD_VECTOR_SIZE <= 2048);
+		auto wide = LLVMInt64TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, ptr, ptr, ptr, ptr, ptr, word, word};
+		auto fn = LLVMAddFunction(ir, "group_batch", LLVMFunctionType(word, args, 9, false));
+		auto start = LLVMAppendBasicBlockInContext(context, fn, "start");
+		LLVMPositionBuilderAtEnd(b, start);
+		auto dict = LLVMGetParam(fn, 3), ht = LLVMGetParam(fn, 4);
+		auto zero = Word(0);
+		auto c = [&](uint64_t x) {
+			return LLVMConstInt(wide, x, false);
+		};
+		auto a = LLVMAppendBasicBlockInContext(context, fn, "dict"),
+		     d = LLVMAppendBasicBlockInContext(context, fn, "ht");
+		LLVMBuildCondBr(b, LLVMBuildIsNull(b, dict, ""), d, a);
+		for (bool dictionary : {true, false}) {
+			auto loop = dictionary ? a : d;
+			auto done = LLVMAppendBasicBlockInContext(context, fn, "done");
+			LLVMPositionBuilderAtEnd(b, loop);
+			auto row = LLVMBuildPhi(b, word, "row"), used = LLVMBuildPhi(b, word, "used"),
+			     bad = LLVMBuildPhi(b, word, "bad");
+			LLVMAddIncoming(row, &zero, &start, 1);
+			LLVMAddIncoming(used, &zero, &start, 1);
+			LLVMAddIncoming(bad, &zero, &start, 1);
+			auto load = [&](LLVMTypeRef type, LLVMValueRef data, LLVMValueRef pos) {
+				return LLVMBuildLoad2(b, type, Index(type, data, pos), "");
+			};
+			auto gid = dictionary ? LLVMBuildZExt(b, load(word, dict, row), wide, "") : load(wide, ht, row);
+			auto ok = LLVMBuildICmp(b, LLVMIntULT, gid, LLVMBuildZExt(b, LLVMGetParam(fn, 8), wide, ""), "");
+			auto safe = LLVMBuildSelect(b, ok, gid, c(0), "");
+			auto id = load(word, LLVMGetParam(fn, 2), row);
+			auto mask = load(wide, LLVMGetParam(fn, 1), LLVMBuildLShr(b, id, Word(6), ""));
+			auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, id, Word(63), ""), wide, "");
+			auto valid = LLVMBuildAnd(b, LLVMBuildLShr(b, mask, shift, ""), c(1), "");
+			auto add = LLVMBuildAdd(b, c(1), LLVMBuildShl(b, valid, c(12), ""), "");
+			if (!count_only) {
+				auto value = load(wide, LLVMGetParam(fn, 0), id);
+				value = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, valid, c(1), ""), value, c(0), "");
+				auto fits = LLVMBuildICmp(b, LLVMIntULT, LLVMBuildAdd(b, value, c(1ULL << 28), ""), c(1ULL << 29), "");
+				ok = LLVMBuildAnd(b, ok, fits, "");
+				add = LLVMBuildAdd(b, add, LLVMBuildShl(b, value, c(24), ""), "");
+			}
+			auto slot = Index(wide, LLVMGetParam(fn, 5), safe);
+			auto old = LLVMBuildLoad2(b, wide, slot, "");
+			LLVMBuildStore(b, LLVMBuildAdd(b, old, add, ""), slot);
+			LLVMBuildStore(b, LLVMBuildTrunc(b, safe, word, ""), Index(word, LLVMGetParam(fn, 6), used));
+			auto n = LLVMBuildAdd(b, used, LLVMBuildZExt(b, LLVMBuildICmp(b, LLVMIntEQ, old, c(0), ""), word, ""), "");
+			auto error = LLVMBuildOr(b, bad, LLVMBuildZExt(b, LLVMBuildNot(b, ok, ""), word, ""), "");
+			auto next = LLVMBuildAdd(b, row, Word(1), "");
+			LLVMAddIncoming(row, &next, &loop, 1);
+			LLVMAddIncoming(used, &n, &loop, 1);
+			LLVMAddIncoming(bad, &error, &loop, 1);
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 7), ""), done, loop);
+			LLVMPositionBuilderAtEnd(b, done);
+			LLVMBuildRet(b, LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, error, zero, ""), n, zero, ""));
+		}
+	}
 	explicit AggregateEmitter(Request op) : IRModule("aggregate") {
+		if (op == Request::SUM || op == Request::COUNT) {
+			GroupBatch(op == Request::COUNT);
+		}
 		if (op == Request::TOP_KEYS) {
 			TopKeys();
 			return;

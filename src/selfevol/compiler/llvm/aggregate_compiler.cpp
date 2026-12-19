@@ -51,6 +51,9 @@ public:
 	    : BigIntAggregateKernel(op), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, op);
 		entry = reinterpret_cast<AggregateEntry>(Lookup("aggregate_batch"));
+		if (op == BigIntReduction::SUM || op == BigIntReduction::COUNT) {
+			group = reinterpret_cast<GroupEntry>(Lookup("group_batch"));
+		}
 	}
 	std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid) const override {
 		auto n = input.size();
@@ -110,6 +113,37 @@ public:
 		return mask;
 	}
 
+	bool Group(const Vector &input, const sel_t *dict, const uint64_t *ht, GroupScratch &scratch) const override {
+		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		if (!group || !view || !input.size() || input.size() > STANDARD_VECTOR_SIZE || (!dict == !ht) ||
+		    scratch.slots.empty()) {
+			return false;
+		}
+		std::array<validity_t, (STANDARD_VECTOR_SIZE + 63) / 64> bits;
+		if (!view->validity) {
+			if (view->indices && input.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+			    DictionaryVector::Child(input).size() > STANDARD_VECTOR_SIZE) {
+				return false;
+			}
+			bits.fill(UINT64_MAX);
+		}
+		static constexpr auto identity = [] {
+			std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
+			for (sel_t j = 0; j < map.size(); j++) {
+				map[j] = j;
+			}
+			return map;
+		}();
+		scratch.used = group(view->data, view->validity ? view->validity : bits.data(),
+		                     view->indices ? view->indices : identity.data(), dict, ht, scratch.slots.data(),
+		                     scratch.active.data(), NumericCast<uint32_t>(input.size()),
+		                     NumericCast<uint32_t>(scratch.slots.size()));
+		if (!scratch.used || scratch.used > input.size()) {
+			std::fill(scratch.slots.begin(), scratch.slots.end(), 0);
+			return false;
+		}
+		return true;
+	}
 	bool PartialRuns(const Vector &input, const ClusteredAggr &clustered, array_ptr<int64_t> sums) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
 		if ((operation != BigIntReduction::SUM && operation != BigIntReduction::COUNT) || !view ||
@@ -188,6 +222,9 @@ private:
 		}
 		return summary;
 	}
+	using GroupEntry = uint32_t (*)(const int64_t *, const validity_t *, const sel_t *, const sel_t *, const uint64_t *,
+	                                uint64_t *, uint32_t *, uint32_t, uint32_t);
+	GroupEntry group = nullptr;
 	AggregateEntry entry;
 };
 } // namespace

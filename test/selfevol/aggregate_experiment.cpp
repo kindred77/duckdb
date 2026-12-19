@@ -448,7 +448,7 @@ TEST_CASE("Self evolution dictionary summary fallback", "[.][selfevol]") {
 	check("avg(a)", true);
 }
 
-static void MeasureSummary(bool text, bool rank = false) {
+static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -463,13 +463,17 @@ static void MeasureSummary(bool text, bool rank = false) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = rank ? ProgramBuilder::RankedKeys()
-	                  : ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
+	auto graph = grouped ? ProgramBuilder::GroupedSum()
+	             : rank  ? ProgramBuilder::RankedKeys()
+	                     : ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
 	REQUIRE_FALSE(graph.IsScalarRegion());
 	REQUIRE_FALSE(graph.EmitsSelection());
 	REQUIRE_FALSE(KernelABI::PublishedFilter(graph));
 	auto file = TestCreatePath(text ? "selfevol_train_extrema.parquet" : "selfevol_train_summary.parquet");
-	if (rank) {
+	if (grouped) {
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i%20 a,i%3 b,i%12345 v FROM range(24000000) r(i)) TO '" + file +
+		                          "' (FORMAT PARQUET)"));
+	} else if (rank) {
 		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i+17 k FROM range(2000000) r(i)) TO '" + file + "' (FORMAT PARQUET)"));
 	} else if (text) {
 		REQUIRE_NO_FAIL(
@@ -482,10 +486,13 @@ static void MeasureSummary(bool text, bool rank = false) {
 	if (rank) {
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW rank_train AS SELECT * FROM read_parquet('" + file + "')"));
 	}
-	auto train = rank ? string("SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
-	                  : (text ? "SELECT min(v) FROM read_parquet('"
-	                          : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
-	                        file + "')";
+	auto host = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto train =
+	    grouped ? "SELECT a*10000000000,b,count(*),sum(v) FROM read_parquet('" + file + "') GROUP BY 1,2 ORDER BY 1,2"
+	    : rank  ? string("SELECT k FROM rank_train ORDER BY k DESC LIMIT 6")
+	            : (text ? "SELECT min(v) FROM read_parquet('"
+	                    : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
+	                 file + "')";
 	if (text) {
 		train += " WHERE v > 'category-1'";
 	}
@@ -494,7 +501,9 @@ static void MeasureSummary(bool text, bool rank = false) {
 	idx_t version = 0;
 	auto enable = [&](shared_ptr<BigIntAggregateKernel> code) {
 		REQUIRE(code);
-		if (rank) {
+		if (grouped) {
+			AggregateExperiment::EnableMany(ctx, {host, code});
+		} else if (rank) {
 			AggregateExperiment::Enable(ctx, std::move(code));
 		} else {
 			AggregateExperiment::EnableShared(ctx, std::move(code));
@@ -509,7 +518,10 @@ static void MeasureSummary(bool text, bool rank = false) {
 			FilterWork work;
 			auto begin = Clock::now();
 			if (arm) {
-				if (observe && rank) {
+				if (observe && grouped) {
+					AggregateExperiment::ObserveGroups(
+					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
+				} else if (observe && rank) {
 					AggregateExperiment::ObserveRank(
 					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
 				} else if (observe) {
@@ -561,9 +573,10 @@ static void MeasureSummary(bool text, bool rank = false) {
 	version = report.version;
 	REQUIRE_FALSE(catalog->AcquireSummary(version + 1));
 	int64_t savings = 0, control = 0;
-	auto ids = rank   ? vector<string> {"Q37", "Q94", "Q182", "Q252", "Q88", "control"}
-	           : text ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"}
-	                  : vector<string> {"Q189", "Q419", "control"};
+	auto ids = grouped ? vector<string> {"Q573", "Q669", "control"}
+	           : rank  ? vector<string> {"Q37", "Q94", "Q182", "Q252", "Q88", "control"}
+	           : text  ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"}
+	                   : vector<string> {"Q189", "Q419", "control"};
 	for (auto &id : ids) {
 		auto sql = id == "control" ? (rank ? string("SELECT sum(k) FROM rank_train")
 		                                   : string("SELECT min(discount) FROM test.orders"))
@@ -580,7 +593,7 @@ static void MeasureSummary(bool text, bool rank = false) {
 		std::printf("REDUCE_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)lease->accepted.load(),
 		            (unsigned long long)lease->fallback.load());
 		std::fflush(stdout);
-		if (rank) {
+		if (rank || grouped) {
 			REQUIRE((lease->accepted.load() > 0) == (id != "control"));
 		} else {
 			REQUIRE(lease->accepted.load() == (id == "control" ? 0 : text && id != "Q682" ? 96998792 : 100000000));
@@ -602,6 +615,9 @@ static void MeasureSummary(bool text, bool rank = false) {
 	            (long long)control, (long long)retire, report.retention->ByteSeconds().value());
 }
 
+TEST_CASE("Self evolution YihuDB group admission", "[.][selfevol]") {
+	MeasureSummary(false, false, true);
+}
 TEST_CASE("Self evolution YihuDB rank admission", "[.][selfevol]") {
 	MeasureSummary(false, true);
 }
@@ -986,9 +1002,13 @@ TEST_CASE("Self evolution clustered sum runs", "[.][selfevol]") {
 	REQUIRE(check(pairs) > 0);
 	REQUIRE(check("SELECT k,count(*),sum(v) FILTER(WHERE v>3) FROM runs GROUP BY k ORDER BY k") == 0);
 	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=NULL WHERE k IS NULL"));
-	auto before = sum->fallback.load();
-	check(sql);
-	REQUIRE(sum->fallback > before);
+	auto before = sum->grouped.load();
+	REQUIRE(check(sql) > 0);
+	REQUIRE(sum->grouped > before);
+	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=CASE WHEN k IS NULL THEN NULL ELSE -268435456 END"));
+	REQUIRE(check(pairs) > 0);
+	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=NULL"));
+	REQUIRE(check(pairs) > 0);
 	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=9223372036854775807"));
 	REQUIRE(check(sql) == 0);
 	REQUIRE(check(pairs) == 0);
@@ -1024,6 +1044,7 @@ TEST_CASE("Self evolution YihuDB clustered updates", "[.][selfevol]") {
 		auto expected = con.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
 		auto before = sum->accepted.load(), rejected = sum->fallback.load();
+		auto direct = sum->grouped.load();
 		enable();
 		auto actual = con.Query(sql);
 		disable();
@@ -1033,6 +1054,7 @@ TEST_CASE("Self evolution YihuDB clustered updates", "[.][selfevol]") {
 		            (unsigned long long)(sum->fallback - rejected));
 		std::fflush(stdout);
 		REQUIRE(sum->accepted > before);
+		std::printf("DIRECT_GROUP,%s,%llu\n", id.c_str(), (unsigned long long)(sum->grouped.load() - direct));
 		YihuDBFixedWindow(id).Measure(con, sql, enable, disable);
 	}
 }

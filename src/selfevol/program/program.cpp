@@ -109,7 +109,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			if (node.kind != sink || node.inputs.empty()) {
 				return false;
 			}
-			if (sink == SuboperatorType::RANK_KEYS &&
+			if ((sink == SuboperatorType::RANK_KEYS || sink == SuboperatorType::GROUP_SUM) &&
 			    (i != 1 || node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT || region.column_count != 1)) {
 				return false;
 			}
@@ -373,6 +373,12 @@ IUId ProgramBuilder::Append(Suboperator node) {
 	return {nodes.size() - 1};
 }
 
+Program ProgramBuilder::GroupedSum() {
+	ProgramBuilder builder;
+	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
+	builder.Append({SuboperatorType::GROUP_SUM, {column}});
+	return std::move(builder).FinishWithSink(SuboperatorType::GROUP_SUM).value();
+}
 Program ProgramBuilder::RankedKeys() {
 	ProgramBuilder builder;
 	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
@@ -408,7 +414,7 @@ std::optional<Program> ProgramBuilder::FinishWithSink(SuboperatorType sink) && {
 }
 
 bool Program::IsScalarRegion() const {
-	if (EmitsSelection() || IsRankedKeys() || IsDictionarySummary() || values.size() > MAX_TERMS ||
+	if (EmitsSelection() || IsGroupedSum() || IsRankedKeys() || IsDictionarySummary() || values.size() > MAX_TERMS ||
 	    region.nodes.back().inputs.size() > MAX_OUTPUTS) {
 		return false;
 	}

@@ -14,9 +14,10 @@ struct LinkTarget {
 
 struct LinkedImage {
 	static constexpr const char *NAMES[] = {
-	    "project",      "project_masked", "project_indexed", "project_indexed_masked", "filter_short",
-	    "filter_eager", "dict_short",     "dict_eager",      "aggregate_batch",        "flat_count",
-	    "dict_count",   "mask_count",     "top_keys"};
+	    "project",         "project_masked", "project_indexed", "project_indexed_masked",
+	    "filter_short",    "filter_eager",   "dict_short",      "dict_eager",
+	    "aggregate_batch", "flat_count",     "dict_count",      "mask_count",
+	    "top_keys",        "group_batch"};
 	static constexpr uint32_t COUNT = sizeof(NAMES) / sizeof(NAMES[0]);
 	uint32_t size = 0;
 	uint32_t executable = 0;
