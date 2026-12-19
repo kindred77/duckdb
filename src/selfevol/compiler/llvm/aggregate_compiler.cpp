@@ -65,6 +65,9 @@ public:
 	    : BigIntAggregateKernel(op), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, op);
 		entry = reinterpret_cast<AggregateEntry>(Lookup("aggregate_batch"));
+		if (op == BigIntReduction::SUM) {
+			pair = reinterpret_cast<PairEntry>(Lookup("pair_sums"));
+		}
 		if (op == BigIntReduction::SUM || op == BigIntReduction::COUNT) {
 			group = reinterpret_cast<GroupEntry>(Lookup("group_batch"));
 		}
@@ -141,21 +144,39 @@ public:
 			}
 			bits.fill(UINT64_MAX);
 		}
-		static constexpr auto identity = [] {
-			std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
-			for (sel_t j = 0; j < map.size(); j++) {
-				map[j] = j;
-			}
-			return map;
-		}();
-		scratch.used = group(view->data, view->validity ? view->validity : bits.data(),
-		                     view->indices ? view->indices : identity.data(), dict, ht, scratch.slots.data(),
-		                     scratch.active.data(), NumericCast<uint32_t>(input.size()),
-		                     NumericCast<uint32_t>(scratch.slots.size()));
+		scratch.used =
+		    group(view->data, view->validity ? view->validity : bits.data(), view->indices ? view->indices : Identity(),
+		          dict, ht, scratch.slots.data(), scratch.active.data(), NumericCast<uint32_t>(input.size()),
+		          NumericCast<uint32_t>(scratch.slots.size()));
 		if (!scratch.used || scratch.used > input.size()) {
 			std::fill(scratch.slots.begin(), scratch.slots.end(), 0);
 			return false;
 		}
+		return true;
+	}
+	bool Pair(const Vector &left, const Vector &right, int64_t &x, int64_t &y) const override {
+		auto n = left.size();
+		if (!pair || !n || n > STANDARD_VECTOR_SIZE || n != right.size()) {
+			return false;
+		}
+		auto a = BigIntInput::TryBorrowIndexed(left, n, true);
+		auto b = BigIntInput::TryBorrowIndexed(right, n, true);
+		if (!a || !b || a->validity || b->validity) {
+			return false;
+		}
+		auto first = a->indices, second = b->indices;
+		if (first && !second) {
+			second = Identity();
+		}
+		if (second && !first) {
+			first = Identity();
+		}
+		int64_t result[2];
+		if (!pair(a->data, b->data, first, second, NumericCast<uint32_t>(n), result)) {
+			return false;
+		}
+		x = result[0];
+		y = result[1];
 		return true;
 	}
 	bool PartialRuns(const Vector &input, const ClusteredAggr &clustered, array_ptr<int64_t> sums) const override {
@@ -238,6 +259,18 @@ private:
 	}
 	using GroupEntry = uint32_t (*)(const int64_t *, const validity_t *, const sel_t *, const sel_t *, const uint64_t *,
 	                                uint64_t *, uint32_t *, uint32_t, uint32_t);
+	static const sel_t *Identity() {
+		static constexpr auto identity = [] {
+			std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
+			for (sel_t j = 0; j < map.size(); j++) {
+				map[j] = j;
+			}
+			return map;
+		}();
+		return identity.data();
+	}
+	using PairEntry = uint32_t (*)(const int64_t *, const int64_t *, const sel_t *, const sel_t *, uint32_t, int64_t *);
+	PairEntry pair = nullptr;
 	GroupEntry group = nullptr;
 	AggregateEntry entry;
 };

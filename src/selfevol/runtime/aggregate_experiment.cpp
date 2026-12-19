@@ -281,6 +281,23 @@ bool AggregateExperiment::Prepare(DataChunk &chunk, AggregateFilterDataSet &filt
 		part.selected = part.filter ? part.filter->selected_count : chunk.size();
 		part.valid = 0;
 	}
+	if (parts.size() == 3 && parts[0]->operation == BigIntReduction::HOST_COUNT_STAR && !parts[0]->filtered &&
+	    parts[1]->operation == BigIntReduction::SUM && parts[2]->operation == BigIntReduction::SUM &&
+	    !parts[1]->filtered && !parts[2]->filtered && parts[1]->code == parts[2]->code) {
+		auto &a = *parts[1], &b = *parts[2];
+		int64_t x, y;
+		if (a.code->Pair(chunk.data[a.column], chunk.data[b.column], x, y)) {
+			auto nx = a.Store(x), ny = b.Store(y);
+			if (!nx || !ny) {
+				return false;
+			}
+			parts[0]->count = chunk.size();
+			a.count = *nx;
+			b.count = *ny;
+			a.code->paired += chunk.size();
+			return true;
+		}
+	}
 	for (bool counting : {false, true}) {
 		for (auto &part : parts) {
 			if ((part->code->operation == BigIntReduction::COUNT) != counting) {
@@ -514,7 +531,11 @@ std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
                                                         const vector<AggregateObject> &aggregates,
                                                         const vector<LogicalType> &payload_types) {
-	if (aggregates.size() != 2 || payload_types.size() != 1 || payload_types[0] != LogicalType::BIGINT ||
+	if (aggregates.size() != 2 || aggregates[0].filter) {
+		return nullptr;
+	}
+	bool filtered = bool(aggregates[1].filter);
+	if (payload_types.size() != (filtered ? 2 : 1) || payload_types[0] != LogicalType::BIGINT ||
 	    aggregates[0].child_count != 0 || aggregates[1].child_count != 1) {
 		return nullptr;
 	}
@@ -532,11 +553,16 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 			}
 		}
 	});
+	if (filtered && (!kernel || payload_types[1] != LogicalType::BOOLEAN ||
+	                 aggregates[1].filter->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	                 aggregates[1].filter->Cast<BoundReferenceExpression>().Index() != 1)) {
+		return nullptr;
+	}
 	if (!kernel && !observe) {
 		return nullptr;
 	}
 	for (auto &agg : aggregates) {
-		if (agg.filter || agg.GetFunctionData() || agg.IsDistinct() || !agg.function.GetStateClusterUpdateCallback()) {
+		if (agg.GetFunctionData() || agg.IsDistinct() || !agg.function.GetStateClusterUpdateCallback()) {
 			return nullptr;
 		}
 	}
@@ -551,6 +577,7 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 	}
 	auto result = make_shared_ptr<ClusteredReduction>();
 	result->observe = std::move(observe);
+	result->filtered = filtered;
 	result->code = std::move(kernel);
 	result->partial.Initialize(context, {LogicalType::BIGINT});
 	if (counting) {
@@ -561,14 +588,38 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 
 bool ClusteredReduction::Scatter(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload,
                                  idx_t capacity, const sel_t *dictionary, const uint64_t *slots,
-                                 const std::function<data_ptr_t(idx_t)> &address) {
-	if (!capacity || capacity > (1 << 18) || payload.ColumnCount() != 1 || payload.size() < 64) {
+                                 const std::function<data_ptr_t(idx_t)> &address,
+                                 optional_ptr<AggregateFilterData> filter) {
+	if (!capacity || capacity > (1 << 18) || filtered != bool(filter) || payload.ColumnCount() != (filtered ? 2 : 1) ||
+	    payload.size() < 64) {
 		return false;
 	}
 	if (scratch.slots.size() != capacity) {
 		scratch.slots.resize(capacity);
 	}
-	if (!code->Group(payload.data[0], dictionary, slots, scratch)) {
+	auto &input = payload.data[0];
+	if (filter && !filter->all_selected) {
+		if (input.GetVectorType() != VectorType::FLAT_VECTOR) {
+			return false;
+		}
+		ValidityMask allowed;
+		allowed.Initialize(payload.size());
+		allowed.SetAllInvalid(payload.size());
+		for (idx_t j = 0; j < filter->selected_count; j++) {
+			auto row = filter->true_sel.get_index(j);
+			if (row >= payload.size()) {
+				return false;
+			}
+			allowed.SetValid(row);
+		}
+		allowed.Combine(FlatVector::Validity(input), payload.size());
+		Vector conditional(LogicalType::BIGINT, 0);
+		conditional.Slice(input, 0, payload.size());
+		FlatVector::SetValidity(conditional, allowed);
+		if (!code->Group(conditional, dictionary, slots, scratch)) {
+			return false;
+		}
+	} else if (!code->Group(input, dictionary, slots, scratch)) {
 		return false;
 	}
 	idx_t writes = 0;

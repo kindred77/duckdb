@@ -41,7 +41,8 @@ enum class ProjectionKind : uint8_t {
 	PACKED_BANDS,
 	WIDE_PRODUCT,
 	DOUBLE_BANDS,
-	DATE_BANDS
+	DATE_BANDS,
+	TEXT_EQUAL
 };
 
 struct ProjectionBinding {
@@ -77,6 +78,7 @@ public:
 	DUCKDB_API static Program DayOfWeek();
 	DUCKDB_API static Program PackedBands(LogicalTypeId input_type = LogicalTypeId::BIGINT, idx_t count = 4);
 	DUCKDB_API static Program WideProduct();
+	DUCKDB_API static Program TextEqual();
 	DUCKDB_API static ProjectionKind Classify(const Program &graph);
 	DUCKDB_API static Program Widen();
 	DUCKDB_API static Program DateDifference();

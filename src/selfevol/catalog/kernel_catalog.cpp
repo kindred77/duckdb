@@ -537,6 +537,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (candidate->projection) {
 			KernelABI abi;
 			switch (ProjectionExperiment::Classify(hot->graph)) {
+			case ProjectionKind::TEXT_EQUAL:
+				abi = {30U, KernelLayout::VARCHAR_EQUAL};
+				break;
 			case ProjectionKind::WIDE_PRODUCT:
 				abi = {25U, KernelLayout::WIDE_PRODUCT_FLAT_DICTIONARY_OR_CONSTANT};
 				break;

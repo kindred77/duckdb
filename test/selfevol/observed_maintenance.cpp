@@ -157,6 +157,9 @@ TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
 	REQUIRE(report.LayoutSavings(0, 0).value() == 0);
 	REQUIRE_FALSE(report.LayoutSavings(1, 0));
 	report.diagnostic.calibration = {{{100, 25}, {100, 50}, {100, 125}, {100, 80}}};
+	REQUIRE(report.EstimateProjection(-0.25) == 150);
+	REQUIRE(report.conservative_ns == -150);
+	REQUIRE(forecast.RequiredReuses(150).value() == 3);
 	REQUIRE(report.LayoutSavings(40, 0).value() == 200);
 	REQUIRE(report.LayoutSavings(0, 10).value() == -50);
 	REQUIRE(report.LayoutSavings(20, 5).value() == 75);
@@ -165,6 +168,7 @@ TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
 	forecast.SetWindow(4, 1200, 4);
 	REQUIRE_FALSE(report.LayoutSavings(1, 0));
 	forecast.layouts[0] = {80, 800};
+	REQUIRE(report.EstimateProjection(-0.25) == -300);
 	REQUIRE(report.LayoutSavings(80, 0).value() == 400);
 	REQUIRE_FALSE(report.LayoutSavings(0, 1));
 	forecast.SetWindow(4, 1200, 0);

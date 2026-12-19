@@ -15,29 +15,31 @@
 | 编号 | 工作和验收依据 |
 |---|---|
 | P0.1 | [盘点通过](suboperator_coverage.md#同版全量盘点与候选排序)，649 条按同构潜力排序，26 条定向画像，实测热点单列 |
-| P0.2 | [扫描复用通过](suboperator_coverage.md#扫描同版复用和成本汇总)，Q248、Q105、Q171 新增正例，继续扩量 |
+| P0.2 | [扫描复用通过](suboperator_coverage.md#扫描同版复用和成本汇总)，Q248、Q105、Q171 新增正例 |
 | P0.3 | [Q601、Q684 同版通过](suboperator_coverage.md#独立复用压缩分组键) |
 | P0.4 | [五条原 SQL 完成端到端初筛](suboperator_coverage.md#同版扩展和四线程账单)，[Q686 独立键及日期键通过](suboperator_coverage.md#整数和日期分组键迁移) |
 | P0.5 | [Q573、Q669 分组准入通过](suboperator_coverage.md#分组双状态归约)，Q510、Q533 仅初筛 |
-| P0.6 | [三条原 SQL 初筛](suboperator_coverage.md#连接选择与字典掩码)，Q716 待独立准入 |
+| P0.6 | [三条原 SQL 初筛](suboperator_coverage.md#连接选择与字典掩码)，[Q716 全成本通过，Q627 只复用](suboperator_coverage.md#字符串比较跨查询复用) |
 | P0.7 | [账单统计通过](benefit_totals.csv)，逐窗核算、累计与加权收益、回本次数随新验收更新 |
-| P1.1 | 降低编译与维护耗时 |
+| P1.1 | [同图同复用次数比较通过](suboperator_coverage.md#条件键的编译与预测) |
 | P1.2 | [同构键复用通过](suboperator_coverage.md#独立复用压缩分组键)，两种不同输出组合只需一次编译 |
 | P1.3 | [字典直读和空值计数通过](suboperator_coverage.md#分组双状态归约) |
-| P1.4 | 多列多状态共享归约 |
+| P1.4 | [Q681 双列共享通过](suboperator_coverage.md#双列与条件更新)，成本未通过 |
 | P1.5 | [连接直接生成选择向量通过](suboperator_coverage.md#连接选择与字典掩码) |
 | P1.6 | [分组直读](suboperator_coverage.md#分组双状态归约)和[连接直读通过](suboperator_coverage.md#连接选择与字典掩码) |
-| P1.7 | 校正预测偏差，对照实际准入结果 |
+| P1.7 | [布局校正与实际账单对比通过](suboperator_coverage.md#条件键的编译与预测) |
 | P1.8 | [四线程 Q597、Q668 通过](suboperator_coverage.md#同版扩展和四线程账单)。Q601 不扩大到并行准入 |
 | P2.1 | [18 条局部升级为完整 Top-N](suboperator_coverage.md#单列排序键的完整-top-n)，630 条通过 |
-| P2.2 | 扩展 CASE、条件聚合、嵌套转换及复合谓词 |
-| P2.3 | 扩展多键多状态及条件分组 |
+| P2.2 | [条件和嵌套表达式差分通过](suboperator_coverage.md#双列与条件更新) |
+| P2.3 | [双键和 FILTER 差分通过](suboperator_coverage.md#双列与条件更新) |
 | P2.4 | [多等值键、双范围与匹配后投影通过](suboperator_coverage.md#连接选择与字典掩码) |
 | P2.5 | [单列有序插入与合并通过](suboperator_coverage.md#单列排序键的完整-top-n)，[五条留出准入](suboperator_coverage.md#有序键目录准入)，[大 LIMIT 四条通过](suboperator_coverage.md#大-limit-同版验收)，多载荷保留原生 |
 | P2.6 | [Q549 分区接口评估通过](suboperator_coverage.md#ntile-分区接口评估)，仅一条，计算占窗口约 1.1% |
 | P2.7 | 分开统计有效业务工作量、元数据及空计划 |
 
 P1 改动均回到原 SQL 对比。P2 分开记录可编译、实际命中、差分和净收益。P0.1 需要核对不同历史批次遗漏的交集，原始片段分属多个 ABI，不能直接给出当前同版结构和分母。复用 YihuDB inventory 和 summarize_inventory.py，在同一 Linux Release 构建下逐份只规划并受限编译 778 条，按查询与节点路径去重，保留 SHA256。此阶段不执行全库业务 SQL。
+
+末轮核验范围。连接与分组的识别、完整 Top-N 和编译接口均已变化，原先仅看 185 条缺口会漏掉已通过项目的退化与同一查询上的交集。对 778 份原 SQL 重新只规划、受限编译并按节点比较，复用形状匹配的定向画像。常规定向样本不足以覆盖共享链接、目录、扫描、连接、投影、聚合、排序及空值溢出相互影响，因此顺序执行原 114 项相关回归与新增的布局、共享归约、独立输出和排序等具名用例。不开全套，不运行全业务库。
 
 ## 未达标事项与验收条件
 

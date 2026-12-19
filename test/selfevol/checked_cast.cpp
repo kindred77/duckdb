@@ -1532,6 +1532,10 @@ TEST_CASE("Self evolution YihuDB chain predicates", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (std::getenv("YIHUDB_EXTRA_CHAIN")) {
+		CheckCompiledPredicate(con, YihuDBQuery(root, "Q09"), true, "Q09");
+		return;
+	}
 	CheckCompiledPredicate(con, YihuDBQuery(root, "Q538"), true, "Q538");
 	CheckCompiledPredicate(con, YihuDBQuery(root, "Q648"), true, "Q648");
 }

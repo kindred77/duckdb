@@ -1990,6 +1990,7 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 struct ScanStructure::ChainFilter {
 	unique_ptr<selfevol::ProjectionBinding> residual;
 	vector<idx_t> sources;
+	DataChunk wide_output;
 	std::optional<idx_t> SelectResidual(DataChunk &chunk, idx_t n, SelectionVector &sel) {
 		input.Reset();
 		for (idx_t i = 0; i < sources.size(); i++) {
@@ -2004,6 +2005,22 @@ struct ScanStructure::ChainFilter {
 			}
 		}
 		input.CheckCardinality(n);
+		// The flat wide multiply benefits from the vectorized projection loop.
+		if (wide_output.ColumnCount() && std::all_of(input.data.begin(), input.data.end(), [](const Vector &v) {
+			    return v.GetVectorType() == VectorType::FLAT_VECTOR;
+		    })) {
+			wide_output.Reset();
+			if (!residual->TryExecute(input, wide_output)) {
+				return std::nullopt;
+			}
+			idx_t count = 0;
+			for (auto item : wide_output.data[0].Values<bool>()) {
+				if (item.IsValid() && item.GetValue()) {
+					sel.set_index(count++, item.GetIndex());
+				}
+			}
+			return count;
+		}
 		auto hits = residual->kernel->TryResidual(input, residual->slots, residual->constants, sel);
 		if (!hits || *hits > n) {
 			return std::nullopt;
@@ -2099,6 +2116,10 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 				}
 				state->residual = std::move(binding);
 				state->input.Initialize(ht.context, types);
+				if (selfevol::ProjectionExperiment::Classify(state->residual->kernel->Graph()) ==
+				    selfevol::ProjectionKind::WIDE_PRODUCT) {
+					state->wide_output.Initialize(ht.context, {LogicalType::BOOLEAN});
+				}
 
 				chain_filter = std::move(state);
 			}

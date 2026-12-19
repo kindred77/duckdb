@@ -64,7 +64,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 	state.owner = this;
 	state.initialized = true;
 	clustered_state.all_clustered = AllAggregatesClustered(aggregate_objects_p);
-	if (clustered_state.all_clustered && aggregate_objects_p.size() == 2) {
+	if (aggregate_objects_p.size() == 2) {
 		reduction = selfevol::ClusteredReduction::Bind(context, aggregate_objects_p, payload_types);
 	}
 	clustered_state.n_clustered = CountAggregatesClustered(aggregate_objects_p);
@@ -618,8 +618,8 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 		}
 		dict_addresses[dict_idx] = addr;
 	}
-	if (reduction && reduction->code && filter.size() == 2 && filter[0] == 0 && filter[1] == 1 &&
-	    payload.size() == row_count && offsets.data() && offsets.Capacity() >= row_count &&
+	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
+	    filter[1] == 1 && payload.size() == row_count && offsets.data() && offsets.Capacity() >= row_count &&
 	    reduction->Scatter(state.row_state, aggregates, payload, dict_size, offsets.data(), nullptr,
 	                       [&](idx_t id) { return reinterpret_cast<data_ptr_t>(dict_addresses[id]); })) {
 		return new_group_count;
@@ -745,9 +745,11 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 		}
 		if (reduction && reduction->code && filter.size() == 2 && filter[0] == 0 && filter[1] == 1 &&
 		    payload.size() == count && this->count <= 256 &&
-		    reduction->Scatter(state.row_state, layout_ptr->GetAggregates(), payload, capacity, nullptr,
-		                       FlatVector::GetData<uint64_t>(state.ht_offsets),
-		                       [&](idx_t slot) { return entries[slot].GetPointer() + layout_ptr->GetAggrOffset(); })) {
+		    reduction->Scatter(
+		        state.row_state, layout_ptr->GetAggregates(), payload, capacity, nullptr,
+		        FlatVector::GetData<uint64_t>(state.ht_offsets),
+		        [&](idx_t slot) { return entries[slot].GetPointer() + layout_ptr->GetAggrOffset(); },
+		        reduction->filtered ? &filter_set.GetFilterData(1) : nullptr)) {
 			return true;
 		}
 		if (!clustered_state.TryBuild(clustered, FlatVector::GetData<uint64_t>(state.ht_offsets), count)) {
@@ -776,8 +778,8 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 
 	const bool skip_addresses = clustered_state.all_clustered;
 	auto &aggregates = layout_ptr->GetAggregates();
-	if (reduction && reduction->code && filter.size() == 2 && filter[0] == 0 && filter[1] == 1 &&
-	    payload.size() == count &&
+	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
+	    filter[1] == 1 && payload.size() == count &&
 	    reduction->Update(state.row_state, aggregates, state.addresses, payload, clustered)) {
 		return true;
 	}

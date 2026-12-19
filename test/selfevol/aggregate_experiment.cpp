@@ -678,6 +678,31 @@ TEST_CASE("Self evolution YihuDB dictionary aggregates", "[.][selfevol]") {
 	}
 }
 
+TEST_CASE("Self evolution paired sums", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE two AS SELECT i a,7-i b FROM range(10003) r(i)"));
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto star = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto check = [&](const string &sql, bool hit) {
+		auto expected = con.Query(sql);
+		AggregateExperiment::EnableMany(*con.context, {star, sum, sum});
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(expected->HasError());
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE((sum->paired.exchange(0) > 0) == hit);
+	};
+	string sql = "SELECT count(*),sum(a),sum(b) FROM two";
+	check(sql, true);
+	check(sql + " WHERE a%3=0", true);
+	REQUIRE_NO_FAIL(con.Query("UPDATE two SET b=9223372036854775807"));
+	check(sql, false);
+	REQUIRE_NO_FAIL(con.Query("UPDATE two SET b=NULL"));
+	check(sql, false);
+}
 TEST_CASE("Self evolution YihuDB shared sums", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -722,6 +747,7 @@ TEST_CASE("Self evolution YihuDB shared sums", "[.][selfevol]") {
 		disable();
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
+		std::printf("PAIR_TRACE,%s,%llu\n", id.c_str(), (unsigned long long)sum->paired.exchange(0));
 		std::printf("SUM_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)sum->accepted.load(),
 		            (unsigned long long)sum->fallback.load());
 		std::fflush(stdout);
@@ -1007,7 +1033,14 @@ TEST_CASE("Self evolution clustered sum runs", "[.][selfevol]") {
 	auto pairs =
 	    "SELECT coalesce(k,'missing') a,coalesce(k,'na')||'X' b,count(*),sum(v) FROM runs GROUP BY a,b ORDER BY a,b";
 	REQUIRE(check(pairs) > 0);
-	REQUIRE(check("SELECT k,count(*),sum(v) FILTER(WHERE v>3) FROM runs GROUP BY k ORDER BY k") == 0);
+	auto filtered = sum->grouped.load();
+	REQUIRE(check("SELECT k,count(*),sum(v) FILTER(WHERE v>3) FROM runs GROUP BY k ORDER BY k") > 0);
+	REQUIRE(sum->grouped > filtered);
+	REQUIRE(check("SELECT k,coalesce(k,'x') b,count(*),sum(v) FILTER(WHERE v>3 AND v<13) FROM runs GROUP BY k,b ORDER "
+	              "BY k,b") > 0);
+	REQUIRE(check("SELECT k,count(*),sum(CASE WHEN v>2 OR v IS NULL THEN (v::INTEGER)::BIGINT END) FROM runs GROUP BY "
+	              "k ORDER BY k") > 0);
+	REQUIRE(check("SELECT k,count(*) FILTER(WHERE v>3),sum(v) FROM runs GROUP BY k ORDER BY k") == 0);
 	REQUIRE_NO_FAIL(con.Query("UPDATE runs SET v=NULL WHERE k IS NULL"));
 	auto before = sum->grouped.load();
 	REQUIRE(check(sql) > 0);

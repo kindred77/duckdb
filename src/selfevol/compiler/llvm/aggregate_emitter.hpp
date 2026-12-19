@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v9";
+	static constexpr const char *FORMAT = "bigint-reduction-v10";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
 		       op == Request::TOP_KEYS;
@@ -239,7 +239,54 @@ struct AggregateEmitter : IRModule {
 			LLVMBuildRet(b, LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, error, zero, ""), n, zero, ""));
 		}
 	}
+	// Accumulate both columns before publishing either partial. Reject any value outside the per-batch bound.
+	void PairSums() {
+		auto key = LLVMInt64TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, ptr, ptr, word, ptr};
+		auto fn = LLVMAddFunction(ir, "pair_sums", LLVMFunctionType(word, args, 6, false));
+		auto start = LLVMAppendBasicBlockInContext(context, fn, "start");
+		LLVMPositionBuilderAtEnd(b, start);
+		auto zero = Word(0), blank = LLVMConstNull(key);
+		auto flat = LLVMAppendBasicBlockInContext(context, fn, "flat"),
+		     indexed = LLVMAppendBasicBlockInContext(context, fn, "indexed");
+		LLVMBuildCondBr(b, LLVMBuildIsNull(b, LLVMGetParam(fn, 2), ""), flat, indexed);
+		for (auto loop : {flat, indexed}) {
+			LLVMPositionBuilderAtEnd(b, loop);
+			auto pos = LLVMBuildPhi(b, word, "row");
+			LLVMAddIncoming(pos, &zero, &start, 1);
+			auto combined = LLVMBuildPhi(b, key, "range");
+			LLVMAddIncoming(combined, &blank, &start, 1);
+			LLVMValueRef sums[2], updated[2];
+			for (auto &sum : sums) {
+				sum = LLVMBuildPhi(b, key, "sum");
+				LLVMAddIncoming(sum, &blank, &start, 1);
+			}
+			auto check = combined;
+			for (uint32_t k = 0; k < 2; k++) {
+				auto id = loop == flat ? pos : LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 2 + k), pos), "");
+				auto val = LLVMBuildLoad2(b, key, Index(key, LLVMGetParam(fn, k), id), "");
+				auto magnitude = LLVMBuildXor(b, val, LLVMBuildAShr(b, val, LLVMConstInt(key, 63, false), ""), "");
+				check = LLVMBuildOr(b, check, magnitude, "");
+				updated[k] = LLVMBuildAdd(b, sums[k], val, "");
+				LLVMAddIncoming(sums[k], &updated[k], &loop, 1);
+			}
+			auto next = LLVMBuildAdd(b, pos, Word(1), "");
+			LLVMAddIncoming(pos, &next, &loop, 1);
+			LLVMAddIncoming(combined, &check, &loop, 1);
+			auto finish = LLVMAppendBasicBlockInContext(context, fn, "finish");
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 4), ""), finish, loop);
+			LLVMPositionBuilderAtEnd(b, finish);
+			for (uint32_t k = 0; k < 2; k++) {
+				LLVMBuildStore(b, updated[k], Index(key, LLVMGetParam(fn, 5), Word(k)));
+			}
+			auto limit = LLVMConstInt(key, (uint64_t(1) << 63) / STANDARD_VECTOR_SIZE, false);
+			LLVMBuildRet(b, LLVMBuildZExt(b, LLVMBuildICmp(b, LLVMIntULT, check, limit, ""), word, ""));
+		}
+	}
 	explicit AggregateEmitter(Request op) : IRModule("aggregate") {
+		if (op == Request::SUM) {
+			PairSums();
+		}
 		if (op == Request::SUM || op == Request::COUNT) {
 			GroupBatch(op == Request::COUNT);
 		}

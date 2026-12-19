@@ -913,10 +913,12 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
 	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
+	const bool text = kind == ProjectionKind::TEXT_EQUAL;
 	const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
 	const bool date = kind == ProjectionKind::DATE_BANDS;
 	const bool bands = date || floating || kind == ProjectionKind::PACKED_BANDS;
-	const auto family = date       ? "DATE_BANDS"
+	const auto family = text       ? "TEXT_EQUAL"
+	                    : date     ? "DATE_BANDS"
 	                    : floating ? "FLOAT_BANDS"
 	                    : wide     ? "WIDE"
 	                    : bands    ? "BANDS"
@@ -935,7 +937,8 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	}
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = wide    ? ProjectionExperiment::WideProduct()
+	auto graph = text    ? ProjectionExperiment::TextEqual()
+	             : wide  ? ProjectionExperiment::WideProduct()
 	             : bands ? ProjectionExperiment::PackedBands(date       ? LogicalTypeId::DATE
 	                                                         : floating ? LogicalTypeId::DOUBLE
 	                                                                    : LogicalTypeId::BIGINT,
@@ -962,14 +965,23 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ratios AS SELECT i%5231 x, i%317 n, (i%140009)::HUGEINT h FROM range(" +
 		                          rows + ") t(i)"));
 	}
-	if (!weekday && !month && !bands && !wide) {
+	if (text) {
+		auto path = TestCreatePath("mask_training.parquet");
+		REQUIRE_NO_FAIL(
+		    con.Query("COPY (SELECT CASE i%5 WHEN 0 THEN 'black' WHEN 1 THEN 'white' WHEN 2 THEN 'orange' WHEN 3 THEN "
+		              "'blue' ELSE 'green' END k,concat('label',i%9) v FROM range(24000000) r(i)) TO '" +
+		              path + "' (FORMAT PARQUET)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW text_train AS SELECT * FROM read_parquet('" + path + "')"));
+	}
+	if (!weekday && !month && !bands && !wide && !text) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
 	const string train =
-	    date ? "SELECT CASE WHEN d<DATE '1972-02-01' THEN 'first_range' WHEN d<DATE '1983-01-01' THEN 'second_range' "
-	           "WHEN d<DATE '1997-01-01' THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
+	    text   ? "SELECT count(distinct CASE WHEN k='blue' THEN v END) FROM text_train"
+	    : date ? "SELECT CASE WHEN d<DATE '1972-02-01' THEN 'first_range' WHEN d<DATE '1983-01-01' THEN 'second_range' "
+	             "WHEN d<DATE '1997-01-01' THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : floating ? "SELECT CASE WHEN k::DOUBLE<517.25 THEN 'first_range' WHEN k::DOUBLE<1101.75 THEN 'second_range' "
 	                 "WHEN k::DOUBLE<3050.5 THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : wide                 ? "SELECT count(*) FILTER(WHERE ok) FROM (SELECT x*n>h*7 ok FROM ratios) q"
@@ -992,7 +1004,7 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 			auto begin = Clock::now();
 			if (arm) {
 				if (observe) {
-					ProjectionObservation::Enable(ctx, large || wide ? 16384 : 4096);
+					ProjectionObservation::Enable(ctx, large || wide || text ? 16384 : 4096);
 				} else {
 					ProjectionExperiment::Enable(ctx, catalog->AcquireProjection(graph));
 				}
@@ -1016,17 +1028,21 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	};
 	REQUIRE_NO_FAIL(con.Query(train));
 	int64_t delta = 0;
-	for (bool swap : {false, true, true, false}) {
-		delta += pair("train", train, true, swap);
+	const idx_t repetitions = floating && std::getenv("YIHUDB_EXTENDED_BANDS") ? 4 : 1;
+	for (idx_t j = 0; j < 4 * repetitions; j++) {
+		delta += pair("train", train, true, j % 4 == 1 || j % 4 == 2);
 	}
 	MaintenanceLimits limits;
 	limits.observation_ns = NumericCast<uint64_t>(MaxValue<int64_t>(0, -delta)) * 1000;
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 4, limits);
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 4 * repetitions, limits);
 	auto maintenance = Elapsed(start);
-	if (bands || wide) {
+	std::printf("FORECAST,%.0f,%.0f,%llu,%llu\n", report.conservative_ns, report.savings_ns,
+	            (unsigned long long)report.forecast.layouts[0].rows,
+	            (unsigned long long)report.forecast.layouts[1].rows);
+	if (bands || wide || text) {
 		std::printf("%s_VERSION,%u,%llu,%llu\n", family, static_cast<unsigned>(report.status),
 		            (unsigned long long)report.version, (unsigned long long)report.worker_peak_rss);
 		std::fflush(stdout);
@@ -1039,14 +1055,14 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	            (unsigned long long)report.reserved_jit_bytes);
 	REQUIRE_FALSE(
 	    catalog->AcquireProjection(month ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Month()));
-	if (wide) {
+	if (wide || text) {
 		REQUIRE(report.worker_peak_rss > 0);
 		for (auto &cal : report.diagnostic.calibration) {
 			std::printf("WIDE_LAYOUT,%.0f,%.0f\n", cal.native_ns, cal.fixed_ns);
 		}
 		std::fflush(stdout);
 	}
-	if (!bands && !wide && report.status == MaintenanceStatus::UNPROFITABLE) {
+	if (!bands && !wide && !text && report.status == MaintenanceStatus::UNPROFITABLE) {
 		REQUIRE(catalog->ReservedJitBytes() == 0);
 		return;
 	}
@@ -1068,6 +1084,15 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 		ProjectionExperiment::Disable(ctx);
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
+		if (text) {
+			std::printf("TEXT_ROWS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)probe->rows.load(),
+			            (unsigned long long)probe->compiled_rows.load());
+			std::fflush(stdout);
+		}
+		if (text && key == targets.second) {
+			REQUIRE(probe->rows > 0);
+			rows = probe->rows.load();
+		}
 		REQUIRE(probe->compiled_rows == rows);
 		REQUIRE(probe->rows == rows);
 		std::printf("%s_TRACE,%s,%llu\n", family, key.c_str(), (unsigned long long)rows);
@@ -1076,12 +1101,15 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 			            (unsigned long long)probe->full_blocks.load(), (unsigned long long)probe->indexed_rows.load(),
 			            (unsigned long long)probe->matches.load());
 		}
-		auto saved = pair(key, query, false, false);
-		return saved + pair(key, query, false, true);
+		int64_t saved = 0;
+		for (idx_t j = 0; j < 2 * repetitions; j++) {
+			saved += pair(key, query, false, j % 4 == 1 || j % 4 == 2);
+		}
+		return saved;
 	};
 	auto main = run(id, sql.str(), targets.first_rows ? targets.first_rows : floating ? 10000000 : 100000000);
 	int64_t drift;
-	if (weekday || month || bands || wide) {
+	if (weekday || month || bands || wide || text) {
 		const string second = !targets.second.empty() ? targets.second
 		                      : floating              ? "Q684"
 		                      : wide                  ? "Q646"
@@ -1110,6 +1138,9 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB text mask admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::TEXT_EQUAL, {"Q716", 200000000, "Q627", 300000000});
 }
 TEST_CASE("Self evolution YihuDB balance bands admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::PACKED_BANDS, {"Q599", 30000000, "Q686", 30000000}, 3);

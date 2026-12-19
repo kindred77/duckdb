@@ -664,6 +664,7 @@ struct ProjectionLowering {
 
 Program ProjectionBinding::Graph() const {
 	switch (kind) {
+	case ProjectionKind::TEXT_EQUAL:
 	case ProjectionKind::REGION:
 		return region.value();
 	case ProjectionKind::PRODUCT:
@@ -755,7 +756,18 @@ Program ProjectionExperiment::WideProduct() {
 	b.Append({SuboperatorType::EMIT_VALUES, {result}});
 	return std::move(b).FinishProjection().value();
 }
+Program ProjectionExperiment::TextEqual() {
+	ProgramBuilder builder;
+	auto col = builder.LoadColumn(0, LogicalTypeId::VARCHAR);
+	auto constant = builder.LoadConstant(0, LogicalTypeId::VARCHAR);
+	auto equal = builder.Append({SuboperatorType::TEXT_EQUAL, {col, constant}});
+	builder.Append({SuboperatorType::EMIT_VALUES, {equal}});
+	return std::move(builder).FinishProjection().value();
+}
 ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
+	if (graph.GetRegion().column_count == 1 && graph.GetRegion().constant_count == 1 && graph.Matches(TextEqual())) {
+		return ProjectionKind::TEXT_EQUAL;
+	}
 	if (graph.GetRegion().column_count == 3 && graph.GetRegion().constant_count == 1 && graph.Matches(WideProduct())) {
 		return ProjectionKind::WIDE_PRODUCT;
 	}
@@ -808,7 +820,11 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 	vector<unique_ptr<Expression>> args;
 	vector<unique_ptr<Expression>> expressions;
 	auto kind = Classify(graph);
-	if (kind == ProjectionKind::WIDE_PRODUCT) {
+	if (kind == ProjectionKind::TEXT_EQUAL) {
+		expressions.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_EQUAL, make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0),
+		    make_uniq<BoundConstantExpression>(Value("amber"))));
+	} else if (kind == ProjectionKind::WIDE_PRODUCT) {
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1));
 		auto left = BoundCastExpression::AddCastToType(

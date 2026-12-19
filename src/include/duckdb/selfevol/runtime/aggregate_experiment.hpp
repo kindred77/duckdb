@@ -41,6 +41,10 @@ public:
 		return false;
 	}
 	std::atomic<idx_t> grouped {0};
+	virtual bool Pair(const Vector &, const Vector &, int64_t &, int64_t &) const {
+		return false;
+	}
+	std::atomic<idx_t> paired {0};
 	virtual bool PartialRuns(const Vector &, const ClusteredAggr &, array_ptr<int64_t>) const {
 		return false;
 	}
@@ -72,9 +76,11 @@ struct KeyExperiment {
 
 struct ClusteredReduction {
 	std::function<void(idx_t, uint64_t)> observe;
+	bool filtered = false;
 	GroupScratch scratch;
 	bool Scatter(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload, idx_t capacity,
-	             const sel_t *dictionary, const uint64_t *slots, const std::function<data_ptr_t(idx_t)> &address);
+	             const sel_t *dictionary, const uint64_t *slots, const std::function<data_ptr_t(idx_t)> &address,
+	             optional_ptr<AggregateFilterData> filter = nullptr);
 	static shared_ptr<ClusteredReduction> Bind(ClientContext &context, const vector<AggregateObject> &aggregates,
 	                                           const vector<LogicalType> &payload_types);
 	bool Update(RowOperationsState &state, vector<AggregateObject> &aggregates, Vector &addresses, DataChunk &payload,

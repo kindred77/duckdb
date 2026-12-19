@@ -86,9 +86,12 @@ private:
 struct MaintenanceReport {
 	MaintenanceLimits limits;
 	std::optional<double> projected_byte_seconds;
-	//! Diagnostic only. Requested volumes must fit each layout's capped sample.
+	//! Requested volumes must fit each layout's capped sample.
 	std::optional<double> LayoutSavings(idx_t flat_rows, idx_t dictionary_rows) const;
 
+	//! Weight only a complete observed mix. Missing or partial evidence uses the worst calibrated layout.
+	double EstimateProjection(double worst_fraction);
+	double conservative_ns = 0;
 	ReuseForecast forecast;
 	ProjectionDiagnostic diagnostic;
 	shared_ptr<const KernelRetention> retention;
