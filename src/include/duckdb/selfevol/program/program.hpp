@@ -41,7 +41,17 @@ enum class SuboperatorType : uint8_t {
 	MULTIPLY_DECIMAL,
 	DAY_OF_WEEK,
 	DATE_TRUNC_QUARTER,
-	WIDEN_DECIMAL
+	WIDEN_DECIMAL,
+	BOOLEAN_NOT,
+	SIGNED_CAST,
+	FLOAT_TO_DOUBLE,
+	TIMESTAMP_TO_DATE,
+	ADD_SIGNED,
+	SUBTRACT_SIGNED,
+	MULTIPLY_SIGNED,
+	SCALE_DECIMAL,
+	TEXT_EQUAL,
+	TEXT_PREFIX
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -52,11 +62,16 @@ struct Suboperator {
 	idx_t slot = 0;
 	//! Comparison predicate or AND/OR for CONJUNCTION.
 	ExpressionType operation = ExpressionType::INVALID;
-	//! Only loads declare a type. All other results are inferred.
+	//! Loads and signed casts declare the result type.
 	LogicalTypeId source_type = LogicalTypeId::INVALID;
 	uint8_t width = 0;
 	uint8_t scale = 0;
 };
+
+inline bool IsRegionInteger(LogicalTypeId type) {
+	return type == LogicalTypeId::TINYINT || type == LogicalTypeId::SMALLINT || type == LogicalTypeId::INTEGER ||
+	       type == LogicalTypeId::BIGINT;
+}
 
 struct Region {
 	vector<Suboperator> nodes;

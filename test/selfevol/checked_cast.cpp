@@ -400,8 +400,9 @@ namespace {
 // Test-only fixed arm for checking native diagnostics even if maintenance declines publication.
 class BigIntProbe final : public FilterKernel {
 public:
-	explicit BigIntProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p)
-	    : code(std::move(code_p)), fallbacks(fallbacks_p) {
+	explicit BigIntProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
+	                     optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
+	    : code(std::move(code_p)), fallbacks(fallbacks_p), scanned(scanned_p) {
 	}
 	idx_t Id() const override {
 		return 1;
@@ -413,6 +414,8 @@ public:
 		auto selected = code->TrySelect(input, output, true);
 		if (!selected) {
 			++fallbacks;
+		} else if (scanned) {
+			*scanned += input.size();
 		}
 		return selected;
 	}
@@ -420,6 +423,7 @@ public:
 private:
 	unique_ptr<CompiledFilter> code;
 	std::atomic<idx_t> &fallbacks;
+	mutable optional_ptr<std::atomic<idx_t>> scanned;
 };
 
 void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx_t> &fallbacks) {
@@ -438,6 +442,52 @@ void EnableProbe(ClientContext &ctx, const CompiledFilter &code, std::atomic<idx
 	});
 }
 } // namespace
+
+TEST_CASE("Self evolution scan selection", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE events AS SELECT i, NULLIF(i%103,0) a,i%7 b FROM range(100003) t(i)"));
+	auto expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+	                                              make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+	                                              make_uniq<BoundConstantExpression>(Value::BIGINT(7)));
+	auto shape = FilterBinding::Lower(*expr);
+	REQUIRE(shape);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+	for (string sql :
+	     {"SELECT i FROM events WHERE a>31 ORDER BY i", "SELECT i FROM events WHERE b=1 AND a>82 ORDER BY i"}) {
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		std::atomic<idx_t> scanned {0}, fallbacks {0};
+		FilterExperiment::Enable(
+		    ctx,
+		    [&] {
+			    return [&](const Expression &expression) -> unique_ptr<FilterKernel> {
+				    auto binding = FilterBinding::Lower(expression);
+				    if (!binding) {
+					    return nullptr;
+				    }
+				    auto bound = code.Rebind(std::move(*binding));
+				    if (!bound) {
+					    return nullptr;
+				    }
+				    return make_uniq<BigIntProbe>(std::move(bound), fallbacks, &scanned);
+			    };
+		    },
+		    true);
+		auto actual = con.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(scanned > 0);
+	}
+}
 
 TEST_CASE("Self evolution checked cast replay", "[.][selfevol]") {
 	DuckDB db(nullptr);

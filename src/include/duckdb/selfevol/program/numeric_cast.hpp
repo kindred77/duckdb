@@ -1,5 +1,6 @@
 #pragma once
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/selfevol/program/program.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -15,12 +16,13 @@ inline unique_ptr<Expression> CanonicalNumericCast(const BoundFunctionExpression
 	auto request = GetCastFunctionInput::Default();
 	auto builtin = defaults.GetCastFunction(type, target, request);
 	auto &actual = BoundCastExpression::GetBoundCast(cast);
-	if (!actual.Equals(builtin) && actual.HasSameStatisticsCallback(builtin) &&
-	    (type == LogicalType::INTEGER || target == LogicalType::INTEGER)) {
+	if (!actual.Equals(builtin) && actual.HasSameStatisticsCallback(builtin) && IsRegionInteger(type.id()) &&
+	    IsRegionInteger(target.id())) {
 		// Recreate the optimizer's range-proven implementation on a private descriptor.
 		auto stats = NumericStats::CreateEmpty(type);
-		NumericStats::SetMin(stats, Value::INTEGER(INT32_MIN).DefaultCastAs(type));
-		NumericStats::SetMax(stats, Value::INTEGER(INT32_MAX).DefaultCastAs(type));
+		auto &narrow = GetTypeIdSize(type.InternalType()) < GetTypeIdSize(target.InternalType()) ? type : target;
+		NumericStats::SetMin(stats, Value::MinimumValue(narrow).DefaultCastAs(type));
+		NumericStats::SetMax(stats, Value::MaximumValue(narrow).DefaultCastAs(type));
 		builtin.PropagateStatistics(type, target, stats);
 	}
 	if (actual.GetCastData() || actual.HasInitLocalState() || !actual.Equals(builtin)) {

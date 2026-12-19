@@ -1,6 +1,9 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_between_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/common/operator/numeric_binary_operators.hpp"
@@ -147,6 +150,10 @@ struct ProjectionLowering {
 	static bool SupportedType(const LogicalType &type) {
 		switch (type.id()) {
 		case LogicalTypeId::BOOLEAN:
+		case LogicalTypeId::TINYINT:
+		case LogicalTypeId::SMALLINT:
+		case LogicalTypeId::FLOAT:
+		case LogicalTypeId::VARCHAR:
 		case LogicalTypeId::INTEGER:
 		case LogicalTypeId::BIGINT:
 		case LogicalTypeId::DATE:
@@ -214,8 +221,54 @@ struct ProjectionLowering {
 			return value;
 		}
 		auto op = expr.GetExpressionType();
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+			auto &args = expr.Cast<BoundConjunctionExpression>().GetChildren();
+			if (args.size() < 2 || args.size() > remaining) {
+				return std::nullopt;
+			}
+			auto value = Lower(*args.front());
+			for (idx_t i = 1; value && i < args.size(); i++) {
+				auto right = Lower(*args[i]);
+				if (!right) {
+					return std::nullopt;
+				}
+				value = builder.Intern({SuboperatorType::CONJUNCTION, {*value, *right}, 0, op});
+			}
+			return value;
+		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
-		    (op == ExpressionType::OPERATOR_IS_NULL || op == ExpressionType::OPERATOR_IS_NOT_NULL)) {
+		    (op == ExpressionType::COMPARE_IN || op == ExpressionType::COMPARE_NOT_IN)) {
+			auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
+			if (args.size() < 2 || args.size() > remaining) {
+				return std::nullopt;
+			}
+			auto key = Lower(*args[0]);
+			if (!key) {
+				return std::nullopt;
+			}
+			std::optional<IUId> match;
+			for (idx_t i = 1; i < args.size(); i++) {
+				if (args[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+					return std::nullopt;
+				}
+				auto item = Lower(*args[i]);
+				if (!item) {
+					return std::nullopt;
+				}
+				auto equal =
+				    builder.Intern({SuboperatorType::COMPARE, {*key, *item}, 0, ExpressionType::COMPARE_EQUAL});
+				match = match ? builder.Intern(
+				                    {SuboperatorType::CONJUNCTION, {*match, equal}, 0, ExpressionType::CONJUNCTION_OR})
+				              : equal;
+			}
+			if (op == ExpressionType::COMPARE_NOT_IN) {
+				return builder.Intern({SuboperatorType::BOOLEAN_NOT, {*match}});
+			}
+			return match;
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+		    (op == ExpressionType::OPERATOR_NOT || op == ExpressionType::OPERATOR_IS_NULL ||
+		     op == ExpressionType::OPERATOR_IS_NOT_NULL)) {
 			auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
 			if (args.size() != 1) {
 				return std::nullopt;
@@ -224,9 +277,10 @@ struct ProjectionLowering {
 			if (!a) {
 				return std::nullopt;
 			}
-			return builder.Intern(
-			    {op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL : SuboperatorType::IS_NOT_NULL,
-			     {*a}});
+			return builder.Intern({op == ExpressionType::OPERATOR_NOT       ? SuboperatorType::BOOLEAN_NOT
+			                       : op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL
+			                                                                : SuboperatorType::IS_NOT_NULL,
+			                       {*a}});
 		}
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 			return std::nullopt;
@@ -246,6 +300,15 @@ struct ProjectionLowering {
 				kind = SuboperatorType::INTEGER_TO_BIGINT;
 			} else if (source == LogicalType::BIGINT && type == LogicalType::DOUBLE) {
 				kind = SuboperatorType::BIGINT_TO_DOUBLE;
+			} else if (IsRegionInteger(source.id()) && IsRegionInteger(type.id())) {
+				kind = SuboperatorType::SIGNED_CAST;
+			} else if (source == LogicalType::FLOAT && type == LogicalType::DOUBLE) {
+				kind = SuboperatorType::FLOAT_TO_DOUBLE;
+			} else if (source == LogicalType::TIMESTAMP && type == LogicalType::DATE) {
+				kind = SuboperatorType::TIMESTAMP_TO_DATE;
+			} else if (source.id() == LogicalTypeId::DECIMAL && type.id() == LogicalTypeId::DECIMAL &&
+			           DecimalType::GetScale(source) < DecimalType::GetScale(type)) {
+				kind = SuboperatorType::SCALE_DECIMAL;
 			} else if (source.id() == LogicalTypeId::DECIMAL && type.id() == LogicalTypeId::DECIMAL &&
 			           DecimalType::GetScale(source) == DecimalType::GetScale(type) &&
 			           DecimalType::GetWidth(source) <= DecimalType::GetWidth(type)) {
@@ -264,6 +327,9 @@ struct ProjectionLowering {
 			if (!canonical || !fn.Equals(*canonical)) {
 				return std::nullopt;
 			}
+			if (kind == SuboperatorType::SIGNED_CAST) {
+				return builder.Intern({kind, {*input}, 0, ExpressionType::INVALID, type.id()});
+			}
 			return Append({kind, {*input}}, type);
 		}
 		if (fn.Function().GetName() == "date_trunc") {
@@ -278,6 +344,23 @@ struct ProjectionLowering {
 			}
 			return builder.Intern(
 			    {month ? SuboperatorType::DATE_TRUNC_MONTH : SuboperatorType::DATE_TRUNC_QUARTER, {*a}});
+		}
+		if (op == ExpressionType::COMPARE_BETWEEN && args.size() == 3 && BoundBetweenExpression::HasValidBindData(fn)) {
+			auto canonical = BoundBetweenExpression::Create(context, args[0]->Copy(), args[1]->Copy(), args[2]->Copy(),
+			                                                BoundBetweenExpression::LowerInclusive(fn),
+			                                                BoundBetweenExpression::UpperInclusive(fn));
+			if (!fn.Equals(*canonical)) {
+				return std::nullopt;
+			}
+			auto value = Lower(*args[0]), lo = Lower(*args[1]), hi = Lower(*args[2]);
+			if (!value || !lo || !hi) {
+				return std::nullopt;
+			}
+			auto l = builder.Intern(
+			    {SuboperatorType::COMPARE, {*value, *lo}, 0, BoundBetweenExpression::LowerComparisonType(fn)});
+			auto h = builder.Intern(
+			    {SuboperatorType::COMPARE, {*value, *hi}, 0, BoundBetweenExpression::UpperComparisonType(fn)});
+			return builder.Intern({SuboperatorType::CONJUNCTION, {l, h}, 0, ExpressionType::CONJUNCTION_AND});
 		}
 		if (args.empty() || args.size() > 2) {
 			return std::nullopt;
@@ -306,6 +389,28 @@ struct ProjectionLowering {
 		if (!b) {
 			return std::nullopt;
 		}
+		if (args[0]->GetReturnType() == LogicalType::VARCHAR && args[1]->GetReturnType() == LogicalType::VARCHAR &&
+		    args[0]->GetExpressionClass() == ExpressionClass::BOUND_REF &&
+		    args[1]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			auto &literal = args[1]->Cast<BoundConstantExpression>().GetValue();
+			if (literal.IsNull() || StringValue::Get(literal).size() > 7) {
+				return std::nullopt;
+			}
+			if (BoundComparisonExpression::IsComparison(expr) && op == ExpressionType::COMPARE_EQUAL &&
+			    fn.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
+				return builder.Intern({SuboperatorType::TEXT_EQUAL, {*a, *b}});
+			}
+			if (fn.Function().GetName() != "prefix" || !actual || fn.BindInfo()) {
+				return std::nullopt;
+			}
+			auto builtin = GetBuiltinScalarFunction(context, "prefix", {LogicalType::VARCHAR, LogicalType::VARCHAR});
+			auto cb = builtin->GetFunctionCallback();
+			auto expected = cb.target<Callback>();
+			if (!expected || *actual != *expected || fn.Function().GetDefinition() != builtin) {
+				return std::nullopt;
+			}
+			return builder.Intern({SuboperatorType::TEXT_PREFIX, {*a, *b}});
+		}
 		if (BoundComparisonExpression::IsComparison(expr)) {
 			if (!fn.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
 				return std::nullopt;
@@ -321,11 +426,11 @@ struct ProjectionLowering {
 		}
 		auto &name = fn.Function().GetName();
 		if ((name != "+" && name != "-" && name != "*" && name != "/") ||
-		    (type != LogicalType::DOUBLE && type.id() != LogicalTypeId::DECIMAL)) {
+		    (type != LogicalType::DOUBLE && type.id() != LogicalTypeId::DECIMAL && !IsRegionInteger(type.id()))) {
 			return std::nullopt;
 		}
 		auto decimal = type.id() == LogicalTypeId::DECIMAL;
-		if ((decimal && name == "/") || args[0]->GetReturnType().id() != type.id() ||
+		if ((type != LogicalType::DOUBLE && name == "/") || args[0]->GetReturnType().id() != type.id() ||
 		    args[1]->GetReturnType().id() != type.id()) {
 			return std::nullopt;
 		}
@@ -339,14 +444,28 @@ struct ProjectionLowering {
 		auto builtin = BindBuiltinScalarFunction(context, name, std::move(operands));
 		auto cb = builtin->Function().GetFunctionCallback();
 		auto expected = cb.target<Callback>();
+		auto proven = [&](auto tag) {
+			using T = decltype(tag);
+			return (name == "+" && *actual == &ScalarFunction::BinaryFunction<T, T, T, AddOperator>) ||
+			       (name == "-" && *actual == &ScalarFunction::BinaryFunction<T, T, T, SubtractOperator>) ||
+			       (name == "*" && *actual == &ScalarFunction::BinaryFunction<T, T, T, MultiplyOperator>);
+		};
+		bool range_proven = (type == LogicalType::TINYINT && proven(int8_t(0))) ||
+		                    (type == LogicalType::SMALLINT && proven(int16_t(0))) ||
+		                    (type == LogicalType::INTEGER && proven(int32_t(0))) ||
+		                    (type == LogicalType::BIGINT && proven(int64_t(0)));
 		if (!expected || builtin->Function().GetDefinition() != fn.Function().GetDefinition() ||
 		    builtin->GetReturnType() != type ||
-		    (*actual != *expected &&
+		    (*actual != *expected && !range_proven &&
 		     !(name == "/" && *actual == &ScalarFunction::BinaryFunction<double, double, double, DivideOperator>))) {
 			return std::nullopt;
 		}
 		SuboperatorType kind;
-		if (name == "+") {
+		if (IsRegionInteger(type.id())) {
+			kind = name == "+"   ? SuboperatorType::ADD_SIGNED
+			       : name == "-" ? SuboperatorType::SUBTRACT_SIGNED
+			                     : SuboperatorType::MULTIPLY_SIGNED;
+		} else if (name == "+") {
 			kind = decimal ? SuboperatorType::ADD_DECIMAL : SuboperatorType::ADD_DOUBLE;
 		} else if (name == "-") {
 			kind = decimal ? SuboperatorType::SUBTRACT_DECIMAL : SuboperatorType::SUBTRACT_DOUBLE;

@@ -49,6 +49,34 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		return columns[node.slot];
 	case SuboperatorType::LOAD_CONSTANT:
 		return constants[node.slot];
+	case SuboperatorType::TEXT_EQUAL:
+	case SuboperatorType::TEXT_PREFIX:
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(LogicalType::BOOLEAN);
+		}
+		return Value::BOOLEAN(node.kind == SuboperatorType::TEXT_EQUAL
+		                          ? arg(0) == arg(1)
+		                          : StringUtil::StartsWith(StringValue::Get(arg(0)), StringValue::Get(arg(1))));
+	case SuboperatorType::BOOLEAN_NOT:
+		return arg(0).IsNull() ? Value(LogicalType::BOOLEAN) : Value::BOOLEAN(!arg(0).GetValue<bool>());
+	case SuboperatorType::FLOAT_TO_DOUBLE:
+		return arg(0).DefaultCastAs(LogicalType::DOUBLE);
+	case SuboperatorType::TIMESTAMP_TO_DATE:
+		return arg(0).DefaultCastAs(LogicalType::DATE);
+	case SuboperatorType::SIGNED_CAST:
+		return arg(0).DefaultCastAs(LogicalType(node.source_type));
+	case SuboperatorType::ADD_SIGNED:
+	case SuboperatorType::SUBTRACT_SIGNED:
+	case SuboperatorType::MULTIPLY_SIGNED: {
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(arg(0).type());
+		}
+		auto x = arg(0).GetValue<hugeint_t>(), y = arg(1).GetValue<hugeint_t>();
+		return Value::HUGEINT(node.kind == SuboperatorType::ADD_SIGNED        ? x + y
+		                      : node.kind == SuboperatorType::SUBTRACT_SIGNED ? x - y
+		                                                                      : x * y)
+		    .DefaultCastAs(arg(0).type());
+	}
 	case SuboperatorType::CHECKED_INT32_CAST:
 		return arg(0).DefaultCastAs(LogicalType::INTEGER);
 	case SuboperatorType::BIGINT_TO_DOUBLE:
@@ -60,6 +88,7 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 			return Value(LogicalType::BIGINT);
 		}
 		return Value::BIGINT(int64_t(arg(0).GetValue<date_t>().days) - int64_t(arg(1).GetValue<date_t>().days));
+	case SuboperatorType::SCALE_DECIMAL:
 	case SuboperatorType::WIDEN_DECIMAL:
 		return arg(0).DefaultCastAs(LogicalType::DECIMAL(node.width, node.scale));
 	case SuboperatorType::ADD_DECIMAL:

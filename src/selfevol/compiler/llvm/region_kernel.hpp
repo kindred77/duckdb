@@ -30,7 +30,12 @@ struct RegionKernel {
 			dest.kind = src.kind;
 			dest.op = src.operation;
 			dest.width = src.width;
-			dest.bytes = NumericCast<uint8_t>(GetTypeIdSize(graph.Values()[i].type.InternalType()));
+			if (src.kind == SuboperatorType::SCALE_DECIMAL) {
+				dest.args[1] = src.scale - DecimalType::GetScale(graph.Values()[src.inputs[0].index].type);
+			}
+			dest.bytes = graph.Values()[i].type == LogicalType::VARCHAR
+			                 ? 0
+			                 : NumericCast<uint8_t>(GetTypeIdSize(graph.Values()[i].type.InternalType()));
 			if (src.kind == SuboperatorType::LOAD_COLUMN || src.kind == SuboperatorType::LOAD_CONSTANT) {
 				dest.args[0] = NumericCast<uint8_t>(
 				    src.slot + (src.kind == SuboperatorType::LOAD_COLUMN ? 0 : region.column_count));
@@ -73,7 +78,12 @@ struct RegionKernel {
 
 	template <class T>
 	static T Decode(int64_t value) {
-		if constexpr (std::is_same<T, double>::value) {
+		if constexpr (std::is_same<T, float>::value) {
+			auto bits = static_cast<uint32_t>(value);
+			float result;
+			std::memcpy(&result, &bits, sizeof(result));
+			return result;
+		} else if constexpr (std::is_same<T, double>::value) {
 			double result;
 			std::memcpy(&result, &value, sizeof(result));
 			return result;
@@ -105,6 +115,12 @@ struct RegionKernel {
 			return true;
 		}
 		switch (type.InternalType()) {
+		case PhysicalType::INT8:
+			function(int8_t(0));
+			break;
+		case PhysicalType::FLOAT:
+			function(float(0));
+			break;
 		case PhysicalType::BOOL:
 			function(false);
 			break;
@@ -128,6 +144,7 @@ struct RegionKernel {
 	struct Batch {
 		const void *inputs[3 * Program::MAX_INPUTS];
 		vector<Vector> literals;
+		vector<vector<int64_t>> strings;
 		bool flat = true;
 		bool Borrow(const Vector &column, const LogicalType &type, idx_t n, idx_t slot, bool literal) {
 			if (!column.GetBufferRef() || column.GetType() != type || column.size() != n) {
@@ -152,7 +169,9 @@ struct RegionKernel {
 			auto data = constant ? ConstantVector::GetData(source) : FlatVector::GetData(source);
 			auto &mask = constant ? ConstantVector::Validity(source) : FlatVector::Validity(source);
 			auto bits = mask.GetData();
-			if (!data || reinterpret_cast<uintptr_t>(data) % GetTypeIdSize(type.InternalType()) ||
+			if (!data ||
+			    reinterpret_cast<uintptr_t>(data) %
+			        (type == LogicalType::VARCHAR ? alignof(string_t) : GetTypeIdSize(type.InternalType())) ||
 			    (bits && (mask.Capacity() < (constant ? 1 : source.size()) ||
 			              reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
 				return false;
@@ -174,6 +193,33 @@ struct RegionKernel {
 				}
 			} else if (constant) {
 				ids = ConstantVector::ZeroSelectionVector()->data();
+			}
+			if (type == LogicalType::VARCHAR) {
+				flat = false;
+				auto count = literal ? 1 : n;
+				strings.emplace_back(count);
+				auto &encoded = strings.back();
+				auto values = column.Values<string_t>();
+				for (idx_t i = 0; i < count; i++) {
+					auto value = values[i];
+					if (!value.IsValid()) {
+						encoded[i] = -1;
+						continue;
+					}
+					auto &str = value.GetValue();
+					if (literal && str.GetSize() > 7) {
+						return false;
+					}
+					uint64_t packed = MinValue<idx_t>(8, str.GetSize());
+					for (idx_t j = 0; j < MinValue<idx_t>(7, str.GetSize()); j++) {
+						packed |= uint64_t(static_cast<uint8_t>(str.GetData()[j])) << (8 * (j + 1));
+					}
+					std::memcpy(&encoded[i], &packed, sizeof(packed));
+				}
+				inputs[3 * slot] = encoded.data();
+				inputs[3 * slot + 1] = identity.data();
+				inputs[3 * slot + 2] = nullptr;
+				return true;
 			}
 			flat = flat && !bits && (literal || column.GetVectorType() == VectorType::FLAT_VECTOR);
 			inputs[slot * 3] = data;

@@ -31,6 +31,9 @@ void Mix(uint64_t &hash, uint64_t field) {
 bool SourceType(LogicalTypeId id) {
 	switch (id) {
 	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::VARCHAR:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
 	case LogicalTypeId::BIGINT:
@@ -56,7 +59,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		const bool load = node.kind == SuboperatorType::LOAD_COLUMN || node.kind == SuboperatorType::LOAD_CONSTANT;
 		const bool has_operation = node.kind == SuboperatorType::COMPARE || node.kind == SuboperatorType::CONJUNCTION;
 		const idx_t max_inputs = Program::MAX_TERMS + (node.kind == SuboperatorType::SET_CONTAINS ? 1 : 0);
-		if (node.inputs.size() > max_inputs || (!load && (node.slot || node.source_type != LogicalTypeId::INVALID)) ||
+		if (node.inputs.size() > max_inputs ||
+		    (!load && (node.slot ||
+		               (node.kind != SuboperatorType::SIGNED_CAST && node.source_type != LogicalTypeId::INVALID))) ||
 		    (!has_operation && node.operation != ExpressionType::INVALID)) {
 			return false;
 		}
@@ -65,9 +70,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		Mix(hash, static_cast<uint64_t>(node.operation));
 		Mix(hash, static_cast<uint64_t>(node.source_type));
 		const bool decimal_node =
-		    node.kind == SuboperatorType::WIDEN_DECIMAL || (load && node.source_type == LogicalTypeId::DECIMAL) ||
-		    node.kind == SuboperatorType::ADD_DECIMAL || node.kind == SuboperatorType::SUBTRACT_DECIMAL ||
-		    node.kind == SuboperatorType::MULTIPLY_DECIMAL;
+		    node.kind == SuboperatorType::SCALE_DECIMAL || node.kind == SuboperatorType::WIDEN_DECIMAL ||
+		    (load && node.source_type == LogicalTypeId::DECIMAL) || node.kind == SuboperatorType::ADD_DECIMAL ||
+		    node.kind == SuboperatorType::SUBTRACT_DECIMAL || node.kind == SuboperatorType::MULTIPLY_DECIMAL;
 		if (decimal_node) {
 			if (!node.width || node.width > 18 || node.scale > node.width) {
 				return false;
@@ -138,6 +143,52 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			}
 			result_type = type(1);
 			decimal = values[node.inputs[1].index].type;
+			break;
+		case SuboperatorType::TEXT_EQUAL:
+		case SuboperatorType::TEXT_PREFIX:
+			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::VARCHAR || type(1) != LogicalTypeId::VARCHAR ||
+			    nodes[node.inputs[0].index].kind != SuboperatorType::LOAD_COLUMN ||
+			    nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
+				return false;
+			}
+			break;
+		case SuboperatorType::BOOLEAN_NOT:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::BOOLEAN) {
+				return false;
+			}
+			break;
+		case SuboperatorType::SIGNED_CAST:
+			if (node.inputs.size() != 1 || !IsRegionInteger(type(0)) || !IsRegionInteger(node.source_type)) {
+				return false;
+			}
+			result_type = node.source_type;
+			break;
+		case SuboperatorType::FLOAT_TO_DOUBLE:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::FLOAT) {
+				return false;
+			}
+			result_type = LogicalTypeId::DOUBLE;
+			break;
+		case SuboperatorType::TIMESTAMP_TO_DATE:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::TIMESTAMP) {
+				return false;
+			}
+			result_type = LogicalTypeId::DATE;
+			break;
+		case SuboperatorType::ADD_SIGNED:
+		case SuboperatorType::SUBTRACT_SIGNED:
+		case SuboperatorType::MULTIPLY_SIGNED:
+			if (node.inputs.size() != 2 || !IsRegionInteger(type(0)) || type(0) != type(1)) {
+				return false;
+			}
+			result_type = type(0);
+			break;
+		case SuboperatorType::SCALE_DECIMAL:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DECIMAL ||
+			    DecimalType::GetScale(values[node.inputs[0].index].type) >= node.scale) {
+				return false;
+			}
+			result_type = LogicalTypeId::DECIMAL;
 			break;
 		case SuboperatorType::WIDEN_DECIMAL:
 			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DECIMAL ||
@@ -261,12 +312,20 @@ bool Program::IsScalarRegion() const {
 		return false;
 	}
 	for (auto &node : region.nodes) {
-		if (node.kind == SuboperatorType::SET_CONTAINS || node.kind == SuboperatorType::CONJUNCTION) {
+		if (node.kind != SuboperatorType::TEXT_EQUAL && node.kind != SuboperatorType::TEXT_PREFIX) {
+			for (auto arg : node.inputs) {
+				if (values[arg.index].type.id() == LogicalTypeId::VARCHAR) {
+					return false;
+				}
+			}
+		}
+		if (node.kind == SuboperatorType::SET_CONTAINS ||
+		    (node.kind == SuboperatorType::CONJUNCTION && node.inputs.size() != 2)) {
 			return false;
 		}
 		if (node.kind == SuboperatorType::COMPARE) {
 			auto type = values[node.inputs.front().index].type.id();
-			if (type != LogicalTypeId::INTEGER && type != LogicalTypeId::BIGINT && type != LogicalTypeId::DATE) {
+			if (!IsRegionInteger(type) && type != LogicalTypeId::TIMESTAMP && type != LogicalTypeId::DATE) {
 				return false;
 			}
 		}

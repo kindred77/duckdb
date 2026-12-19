@@ -77,8 +77,20 @@ TEST_CASE("Self evolution scalar regions", "[.][selfevol]") {
 #ifdef SELFEVOL_JITLINK_BUDGET
 	pages = make_shared_ptr<JitPageBudget>(1 << 20);
 #endif
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE narrow AS SELECT i k, NULLIF((i%117)::TINYINT,0) t, (i%101)::SMALLINT s, "
+	                          "CASE WHEN i=0 THEN 'NaN'::FLOAT WHEN i=2 THEN '-Infinity'::FLOAT ELSE i::FLOAT END f, "
+	                          "CASE WHEN i=1 THEN 'infinity'::TIMESTAMP WHEN i=2 THEN '-infinity'::TIMESTAMP ELSE "
+	                          "TIMESTAMP '1969-12-31 23:59:59.999999'+i*INTERVAL '1 second' END ts,"
+	                          "NULLIF(i%3,0)=1 flag,CASE WHEN i%5=0 THEN NULL WHEN i%3=0 THEN '中国abc' WHEN i%2=0 "
+	                          "THEN 'abc' ELSE 'abcdefghi' END txt FROM range(4099) t(i)"));
 	for (string sql :
-	     {"SELECT k,x::INTEGER,k::BIGINT FROM scalar_data WHERE k<>2",
+	     {"SELECT k,txt='abc',prefix(txt,'中国'),txt LIKE 'abc%' FROM narrow",
+	      "SELECT k,t::BIGINT,t::SMALLINT,s::TINYINT,f::DOUBLE FROM narrow",
+	      "SELECT k,NOT flag,flag AND t>5,flag OR s<6 FROM narrow",
+	      "SELECT k,t IN (1,3,NULL),s BETWEEN 2 AND 7,t NOT IN (2,4,NULL) FROM narrow", "SELECT k,ts::DATE FROM narrow",
+	      "SELECT k,dayofweek(ts::DATE) FROM narrow", "SELECT k,p::DECIMAL(11,4) FROM scalar_data",
+	      "SELECT k,x+k::BIGINT,x-k::BIGINT,x*k::BIGINT FROM scalar_data",
+	      "SELECT k,x::INTEGER,k::BIGINT FROM scalar_data WHERE k<>2",
 	      "SELECT k,CASE WHEN x IS NULL THEN 42 WHEN x>2147483647 THEN -1 ELSE x::INTEGER END FROM scalar_data",
 	      "SELECT k,(x::DOUBLE*(a-b)+b)/b FROM scalar_data", "SELECT k,p+q,p-q,p*q FROM scalar_data",
 	      "SELECT k,dayofweek(d),date_trunc('quarter',d),date_trunc('month',d) FROM scalar_data",

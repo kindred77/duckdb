@@ -1,4 +1,5 @@
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -1254,7 +1255,9 @@ unique_ptr<ExpressionFilterExecutor> ExpressionFilterExecutor::TryCreate(const E
 
 unique_ptr<TableFilterState> TableFilterState::Initialize(ClientContext &context, const TableFilter &filter) {
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "TableFilterState::Initialize");
-	return make_uniq<ExpressionFilterState>(context.GetContext(), *expr_filter.expr);
+	auto state = make_uniq<ExpressionFilterState>(context.GetContext(), *expr_filter.expr);
+	selfevol::FilterExperiment::BindScan(context, *expr_filter.expr, *state);
+	return std::move(state);
 }
 
 } // namespace duckdb

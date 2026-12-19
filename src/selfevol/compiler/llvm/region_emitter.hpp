@@ -29,7 +29,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v2";
+	static constexpr const char *FORMAT = "scalar-region-v3";
 	static bool ValidRequest(const Request &r) {
 		if (!r.count || r.count > sizeof(r.nodes) / sizeof(r.nodes[0]) || !r.inputs || r.inputs > Program::MAX_INPUTS ||
 		    !r.outputs || r.outputs > Program::MAX_OUTPUTS) {
@@ -39,7 +39,10 @@ struct RegionEmitter : IRModule {
 		idx_t cost[Program::MAX_TERMS * 3 + 1] = {};
 		for (idx_t i = 0; i < r.count; i++) {
 			auto &node = r.nodes[i];
-			if (node.bytes != 1 && node.bytes != 2 && node.bytes != 4 && node.bytes != 8) {
+			if (!node.bytes && node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
+				return false;
+			}
+			if (node.bytes && node.bytes != 1 && node.bytes != 2 && node.bytes != 4 && node.bytes != 8) {
 				return false;
 			}
 			cost[i] = 1;
@@ -51,6 +54,16 @@ struct RegionEmitter : IRModule {
 					return false;
 				}
 				break;
+			case Kind::SCALE_DECIMAL:
+				if (!node.width || node.width > 18 || !node.args[1] || node.args[1] > node.width) {
+					return false;
+				}
+				arity = 1;
+				break;
+			case Kind::BOOLEAN_NOT:
+			case Kind::FLOAT_TO_DOUBLE:
+			case Kind::SIGNED_CAST:
+			case Kind::TIMESTAMP_TO_DATE:
 			case Kind::CHECKED_INT32_CAST:
 			case Kind::WIDEN_DECIMAL:
 			case Kind::INTEGER_TO_BIGINT:
@@ -85,6 +98,11 @@ struct RegionEmitter : IRModule {
 				}
 				arity = 2;
 				break;
+			case Kind::TEXT_EQUAL:
+			case Kind::TEXT_PREFIX:
+			case Kind::ADD_SIGNED:
+			case Kind::SUBTRACT_SIGNED:
+			case Kind::MULTIPLY_SIGNED:
 			case Kind::DATE_DIFFERENCE:
 			case Kind::MULTIPLY_DOUBLE:
 			case Kind::ADD_DOUBLE:
@@ -124,6 +142,13 @@ struct RegionEmitter : IRModule {
 	static bool Direct(const Request &r) {
 		for (idx_t i = 0; i < r.count; i++) {
 			switch (r.nodes[i].kind) {
+			case Kind::TEXT_EQUAL:
+			case Kind::TEXT_PREFIX:
+			case Kind::ADD_SIGNED:
+			case Kind::SUBTRACT_SIGNED:
+			case Kind::MULTIPLY_SIGNED:
+			case Kind::SCALE_DECIMAL:
+			case Kind::SIGNED_CAST:
 			case Kind::CHECKED_INT32_CAST:
 			case Kind::DIVIDE_DOUBLE:
 			case Kind::ADD_DECIMAL:
@@ -180,6 +205,10 @@ struct RegionEmitter : IRModule {
 			auto id = kind == Kind::LOAD_CONSTANT ? Word(0)
 			          : direct                    ? row
 			                   : LLVMBuildLoad2(b, word, Index(word, Pointer(base, slot + 1), row), "");
+			if (!node.bytes) {
+				auto packed = LLVMBuildLoad2(b, wide, Index(wide, data, id), "");
+				return {packed, LLVMBuildICmp(b, LLVMIntNE, packed, Number(-1), "")};
+			}
 			auto type = LLVMIntTypeInContext(context, node.bytes * 8);
 			auto raw = LLVMBuildLoad2(b, type, Index(type, data, id), "");
 			auto value = node.bytes == 8 ? raw : LLVMBuildSExt(b, raw, wide, "");
@@ -222,6 +251,43 @@ struct RegionEmitter : IRModule {
 			auto v = kind == Kind::IS_NULL ? LLVMBuildNot(b, a.valid, "") : a.valid;
 			return {LLVMBuildZExt(b, v, wide, ""), yes};
 		}
+		if (kind == Kind::BOOLEAN_NOT) {
+			return {LLVMBuildZExt(b, LLVMBuildNot(b, Truth(a), ""), wide, ""), a.valid};
+		}
+		if (kind == Kind::SIGNED_CAST) {
+			if (node.bytes < 8) {
+				auto small = LLVMBuildTrunc(b, a.value, LLVMIntTypeInContext(context, 8 * node.bytes), "");
+				Guard(a.valid, LLVMBuildICmp(b, LLVMIntNE, a.value, LLVMBuildSExt(b, small, wide, ""), ""));
+			}
+			return a;
+		}
+		if (kind == Kind::FLOAT_TO_DOUBLE) {
+			auto f = LLVMBuildBitCast(b, LLVMBuildTrunc(b, a.value, word, ""), LLVMFloatTypeInContext(context), "");
+			return {LLVMBuildBitCast(b, LLVMBuildFPExt(b, f, LLVMDoubleTypeInContext(context), ""), wide, ""), a.valid};
+		}
+		if (kind == Kind::TIMESTAMP_TO_DATE) {
+			auto unit = Number(Interval::MICROS_PER_DAY);
+			auto days = LLVMBuildSDiv(b, a.value, unit, "");
+			auto before = LLVMBuildICmp(b, LLVMIntSLT, LLVMBuildSRem(b, a.value, unit, ""), Number(0), "");
+			days = LLVMBuildSub(b, days, LLVMBuildZExt(b, before, wide, ""), "");
+			auto pos = LLVMBuildICmp(b, LLVMIntEQ, a.value, Number(timestamp_t::infinity().value), "");
+			auto neg = LLVMBuildICmp(b, LLVMIntEQ, a.value, Number(timestamp_t::ninfinity().value), "");
+			days = LLVMBuildSelect(b, pos, Number(date_t::infinity().days), days, "");
+			return {LLVMBuildSelect(b, neg, Number(date_t::ninfinity().days), days, ""), a.valid};
+		}
+		if (kind == Kind::SCALE_DECIMAL) {
+			int64_t factor = 1, limit = 1;
+			for (idx_t i = 0; i < node.width; i++) {
+				if (i < node.args[1]) {
+					factor *= 10;
+				} else {
+					limit *= 10;
+				}
+			}
+			Guard(a.valid, LLVMBuildICmp(b, LLVMIntUGT, LLVMBuildAdd(b, a.value, Number(limit - 1), ""),
+			                             Number(2 * (limit - 1)), ""));
+			return {LLVMBuildMul(b, a.value, Number(factor), ""), a.valid};
+		}
 		if (kind == Kind::INTEGER_TO_BIGINT || kind == Kind::WIDEN_DECIMAL) {
 			return a;
 		}
@@ -257,6 +323,19 @@ struct RegionEmitter : IRModule {
 		}
 		auto c = Emit(r, node.args[1]);
 		auto valid = LLVMBuildAnd(b, a.valid, c.valid, "");
+		if (kind == Kind::TEXT_EQUAL || kind == Kind::TEXT_PREFIX) {
+			auto equal = LLVMBuildICmp(b, LLVMIntEQ, a.value, c.value, "");
+			if (kind == Kind::TEXT_PREFIX) {
+				auto length = LLVMBuildAnd(b, c.value, Number(7), "");
+				auto bytes = LLVMBuildMul(b, length, Number(8), "");
+				auto mask = LLVMBuildSub(b, LLVMBuildShl(b, Number(1), bytes, ""), Number(1), "");
+				auto diff = LLVMBuildLShr(b, LLVMBuildXor(b, a.value, c.value, ""), Number(8), "");
+				auto matched = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, diff, mask, ""), Number(0), "");
+				auto enough = LLVMBuildICmp(b, LLVMIntUGE, LLVMBuildAnd(b, a.value, Number(255), ""), length, "");
+				equal = LLVMBuildAnd(b, matched, enough, "");
+			}
+			return {LLVMBuildZExt(b, equal, wide, ""), valid};
+		}
 		if (kind == Kind::DATE_DIFFERENCE) {
 			return {LLVMBuildSub(b, a.value, c.value, ""), valid};
 		}
@@ -264,10 +343,25 @@ struct RegionEmitter : IRModule {
 			return {LLVMBuildZExt(b, LLVMBuildICmp(b, Predicate(node.op), a.value, c.value, ""), wide, ""), valid};
 		}
 		if (kind == Kind::CONJUNCTION) {
-			// Filter sinks observe only TRUE.
+			auto disjunction = node.op == ExpressionType::CONJUNCTION_OR;
+			auto decisive = [&](Lane x) {
+				auto t = Truth(x);
+				return disjunction ? t : LLVMBuildAnd(b, x.valid, LLVMBuildNot(b, t, ""), "");
+			};
+			auto known = LLVMBuildOr(b, valid, LLVMBuildOr(b, decisive(a), decisive(c), ""), "");
 			auto v = node.op == ExpressionType::CONJUNCTION_AND ? LLVMBuildAnd(b, Truth(a), Truth(c), "")
 			                                                    : LLVMBuildOr(b, Truth(a), Truth(c), "");
-			return {LLVMBuildZExt(b, v, wide, ""), yes};
+			return {LLVMBuildZExt(b, v, wide, ""), known};
+		}
+		if (kind == Kind::ADD_SIGNED || kind == Kind::SUBTRACT_SIGNED || kind == Kind::MULTIPLY_SIGNED) {
+			auto huge = LLVMInt128TypeInContext(context);
+			auto x = LLVMBuildSExt(b, a.value, huge, ""), y = LLVMBuildSExt(b, c.value, huge, "");
+			auto z = kind == Kind::ADD_SIGNED        ? LLVMBuildAdd(b, x, y, "")
+			         : kind == Kind::SUBTRACT_SIGNED ? LLVMBuildSub(b, x, y, "")
+			                                         : LLVMBuildMul(b, x, y, "");
+			auto small = LLVMBuildTrunc(b, z, LLVMIntTypeInContext(context, node.bytes * 8), "");
+			Guard(valid, LLVMBuildICmp(b, LLVMIntNE, z, LLVMBuildSExt(b, small, huge, ""), ""));
+			return {LLVMBuildTrunc(b, z, wide, ""), valid};
 		}
 		if (kind == Kind::ADD_DECIMAL || kind == Kind::SUBTRACT_DECIMAL || kind == Kind::MULTIPLY_DECIMAL) {
 			auto huge = LLVMInt128TypeInContext(context);
