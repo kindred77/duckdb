@@ -173,6 +173,54 @@ TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution quarter admission", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dates AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(4000000) t(i)"));
+	auto publish = [&](idx_t cap, MaintenanceLimits limits) {
+		ProjectionObservation::Enable(ctx, 4096);
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE_NO_FAIL(con.Query("SELECT min(date_trunc('quarter',d)) FROM dates"));
+		}
+		ProjectionObservation::Disable(ctx);
+		return catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, cap, limits);
+	};
+	auto cold = publish(0, {});
+	REQUIRE(cold.status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(cold.compilation_ns == 0);
+	MaintenanceLimits limits;
+	limits.observation_ns = UINT64_MAX;
+	auto costly = publish(2, limits);
+	REQUIRE(costly.status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(costly.compilation_ns == 0);
+	limits.observation_ns = 0;
+	limits.lifetime_ns = 60000000000ULL;
+	limits.max_byte_seconds = 1;
+	auto denied = publish(2, limits);
+	REQUIRE(denied.status == MaintenanceStatus::RESOURCE_LIMIT);
+	REQUIRE(denied.validation_rows == 4 * STANDARD_VECTOR_SIZE);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	auto live = publish(2, {});
+	REQUIRE(live.status == MaintenanceStatus::PUBLISHED);
+	auto graph = ProjectionExperiment::Quarter();
+	auto lease = catalog->AcquireProjection(graph);
+	REQUIRE(lease);
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Month()));
+	REQUIRE(catalog->Review(live, {1, 2, 200, 100, 10}) == ReviewStatus::KEPT);
+	REQUIRE(catalog->Review(live, {2, 2, 100, 200, 10}) == ReviewStatus::WATCH);
+	REQUIRE(catalog->Review(live, {3, 2, 100, 200, 10}) == ReviewStatus::RETIRED);
+	REQUIRE_FALSE(catalog->AcquireProjection(graph));
+	REQUIRE(catalog->ReservedJitBytes() == live.reserved_jit_bytes);
+	lease.reset();
+	REQUIRE(live.retention->Released());
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+}
+
 TEST_CASE("Self evolution publication review", "[.][selfevol]") {
 	DuckDB db(nullptr), other(nullptr);
 	Connection con(db), peer(other);

@@ -360,6 +360,8 @@ Program ProjectionBinding::Graph() const {
 		return region.value();
 	case ProjectionKind::PRODUCT:
 		return ProjectionExperiment::Product();
+	case ProjectionKind::QUARTER:
+		return ProjectionExperiment::Quarter();
 	case ProjectionKind::MONTH:
 		return ProjectionExperiment::Month();
 	case ProjectionKind::WIDEN:
@@ -386,12 +388,38 @@ Program ProjectionExperiment::DateDifference() {
 	return std::move(b).FinishProjection().value();
 }
 
-Program ProjectionExperiment::Month() {
+static Program TruncationGraph(SuboperatorType kind) {
 	ProgramBuilder b;
 	auto input = b.LoadColumn(0, LogicalType::DATE);
-	auto month = b.Append({SuboperatorType::DATE_TRUNC_MONTH, {input}});
-	b.Append({SuboperatorType::EMIT_VALUES, {month}});
+	auto value = b.Append({kind, {input}});
+	b.Append({SuboperatorType::EMIT_VALUES, {value}});
 	return std::move(b).FinishProjection().value();
+}
+
+Program ProjectionExperiment::Month() {
+	return TruncationGraph(SuboperatorType::DATE_TRUNC_MONTH);
+}
+Program ProjectionExperiment::Quarter() {
+	return TruncationGraph(SuboperatorType::DATE_TRUNC_QUARTER);
+}
+
+ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
+	if (graph.Matches(Month())) {
+		return ProjectionKind::MONTH;
+	}
+	if (graph.Matches(Quarter())) {
+		return ProjectionKind::QUARTER;
+	}
+	if (graph.Matches(Product())) {
+		return ProjectionKind::PRODUCT;
+	}
+	if (graph.Matches(Widen())) {
+		return ProjectionKind::WIDEN;
+	}
+	if (graph.Matches(DateDifference())) {
+		return ProjectionKind::DATE_DIFFERENCE;
+	}
+	return ProjectionKind::REGION;
 }
 
 Program ProjectionExperiment::Product() {
@@ -407,19 +435,19 @@ Program ProjectionExperiment::Product() {
 unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &context, const Program &graph) {
 	vector<unique_ptr<Expression>> args;
 	vector<unique_ptr<Expression>> expressions;
-	const bool month = graph.Matches(Month());
-	if (month) {
-		args.push_back(make_uniq<BoundConstantExpression>(Value("month")));
+	auto kind = Classify(graph);
+	if (kind == ProjectionKind::MONTH || kind == ProjectionKind::QUARTER) {
+		args.push_back(make_uniq<BoundConstantExpression>(Value(kind == ProjectionKind::MONTH ? "month" : "quarter")));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
 		expressions.push_back(BindBuiltinScalarExpression(context, "date_trunc", std::move(args)));
-	} else if (graph.Matches(Widen())) {
+	} else if (kind == ProjectionKind::WIDEN) {
 		expressions.push_back(BoundCastExpression::AddCastToType(
 		    context, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0), LogicalType::BIGINT));
-	} else if (graph.Matches(DateDifference())) {
+	} else if (kind == ProjectionKind::DATE_DIFFERENCE) {
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 1));
 		expressions.push_back(BindBuiltinScalarExpression(context, "-", std::move(args)));
-	} else if (graph.Matches(Product())) {
+	} else if (kind == ProjectionKind::PRODUCT) {
 		auto left = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
 		args.push_back(BoundCastExpression::AddCastToType(context, std::move(left), LogicalType::DOUBLE));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 1));
@@ -507,6 +535,8 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 			binding->kind = ProjectionKind::PRODUCT;
 		} else if (BindTrunc(context, expr, binding->slots, DatePartSpecifier::MONTH)) {
 			binding->kind = ProjectionKind::MONTH;
+		} else if (BindTrunc(context, expr, binding->slots, DatePartSpecifier::QUARTER)) {
+			binding->kind = ProjectionKind::QUARTER;
 		} else if (BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, binding->slots)) {
 			binding->kind = ProjectionKind::WIDEN;
 		} else if (BindDifference(expr, binding->slots)) {

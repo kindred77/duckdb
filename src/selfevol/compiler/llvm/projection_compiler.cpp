@@ -21,17 +21,18 @@ using WidenEntry = void (*)(const int32_t *, const uint8_t *, const validity_t *
 using ProductEntry = void (*)(const int64_t *, const double *, validity_t *, uint32_t, double *, const sel_t *,
                               const sel_t *, const validity_t *, const validity_t *);
 
-using MonthEntry = void (*)(const date_t *, const uint8_t *, const validity_t *, uint32_t, timestamp_t *,
-                            const sel_t *);
+using CalendarEntry = void (*)(const date_t *, const uint8_t *, const validity_t *, uint32_t, timestamp_t *,
+                               const sel_t *);
 
 constexpr int32_t CALENDAR_DAYS = Date::DAYS_PER_YEAR_INTERVAL;
 
-// One immutable Gregorian cycle shared by all leases of a month kernel.
-struct MonthOffsets {
+// One immutable Gregorian cycle shared by all leases of a calendar kernel.
+struct CalendarOffsets {
 	std::array<uint8_t, CALENDAR_DAYS> days;
-	MonthOffsets() {
+	const bool quarter;
+	explicit CalendarOffsets(bool quarter_p) : quarter(quarter_p) {
 		for (int32_t i = 0; i < CALENDAR_DAYS; i++) {
-			days[i] = static_cast<uint8_t>(Date::ExtractDay(date_t(i)) - 1);
+			days[i] = CalendarOffset(i, quarter);
 		}
 	}
 };
@@ -153,8 +154,8 @@ public:
 	explicit UnaryKernel(Program program, shared_ptr<JitPageBudget> pages)
 	    : ValueKernel<ENTRY>(std::move(program), std::move(pages)) {
 		if constexpr (TYPE == LogicalTypeId::TIMESTAMP) {
-			this->ReserveData(sizeof(MonthOffsets));
-			calendar = make_uniq<MonthOffsets>();
+			this->ReserveData(sizeof(CalendarOffsets));
+			calendar = make_uniq<CalendarOffsets>(this->Graph().Matches(ProjectionExperiment::Quarter()));
 		}
 	}
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
@@ -174,7 +175,7 @@ private:
 			timer.emplace();
 		}
 		static_assert(sizeof(date_t) == 4 && sizeof(timestamp_t) == 8 && ValidityMask::BITS_PER_VALUE == 64,
-		              "Invalid month ABI");
+		              "Invalid calendar ABI");
 		auto n = input.size();
 		if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != 1 || slots[0] >= input.ColumnCount()) {
 			return false;
@@ -192,7 +193,7 @@ private:
 		}
 		const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
 		const auto &mask = constant ? ConstantVector::Validity(source) : FlatVector::Validity(source);
-		if (TYPE == LogicalTypeId::TIMESTAMP && !MonthInputRange(column)) {
+		if (TYPE == LogicalTypeId::TIMESTAMP && !MonthInputRange(column, calendar->quarter)) {
 			return false;
 		}
 		auto data = FlatVector::GetDataMutable<OUTPUT>(result);
@@ -224,7 +225,7 @@ private:
 	}
 
 private:
-	unique_ptr<MonthOffsets> calendar;
+	unique_ptr<CalendarOffsets> calendar;
 };
 class ScalarProjection final : public CompiledProjection, private JitOwner {
 	Program graph;
@@ -291,20 +292,21 @@ public:
 } // namespace
 
 shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_ptr<JitPageBudget> pages) {
-	using MonthKernel = UnaryKernel<MonthEntry, DateInput, timestamp_t, LogicalTypeId::TIMESTAMP>;
+	using CalendarKernel = UnaryKernel<CalendarEntry, DateInput, timestamp_t, LogicalTypeId::TIMESTAMP>;
 	using WidenKernel = UnaryKernel<WidenEntry, IntegerInput, int64_t, LogicalTypeId::BIGINT>;
 	using ProductKernel = BinaryKernel<ProductEntry, ProductInput, double, LogicalTypeId::DOUBLE>;
 	using DifferenceKernel = BinaryKernel<DifferenceEntry, DatePairInput, int64_t, LogicalTypeId::BIGINT>;
-	if (program.Matches(ProjectionExperiment::Widen())) {
+	auto kind = ProjectionExperiment::Classify(program);
+	if (kind == ProjectionKind::WIDEN) {
 		return make_shared_ptr<WidenKernel>(std::move(program), std::move(pages));
 	}
-	if (program.Matches(ProjectionExperiment::DateDifference())) {
+	if (kind == ProjectionKind::DATE_DIFFERENCE) {
 		return make_shared_ptr<DifferenceKernel>(std::move(program), std::move(pages));
 	}
-	if (program.Matches(ProjectionExperiment::Month())) {
-		return make_shared_ptr<MonthKernel>(std::move(program), std::move(pages));
+	if (kind == ProjectionKind::MONTH || kind == ProjectionKind::QUARTER) {
+		return make_shared_ptr<CalendarKernel>(std::move(program), std::move(pages));
 	}
-	if (!program.Matches(ProjectionExperiment::Product())) {
+	if (kind != ProjectionKind::PRODUCT) {
 		if (program.IsScalarRegion()) {
 			return make_shared_ptr<ScalarProjection>(std::move(program), std::move(pages));
 		}

@@ -345,13 +345,25 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	if (projection) {
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
-			auto month = hot->graph.Matches(ProjectionExperiment::Month());
-			KernelABI abi {month ? 11U : 12U, month ? KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT
-			                                        : KernelLayout::PRODUCT_FLAT_DICTIONARY_OR_CONSTANT};
-			if (hot->graph.Matches(ProjectionExperiment::Widen())) {
+			KernelABI abi;
+			switch (ProjectionExperiment::Classify(hot->graph)) {
+			case ProjectionKind::MONTH:
+				abi = {11U, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
+			case ProjectionKind::PRODUCT:
+				abi = {12U, KernelLayout::PRODUCT_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
+			case ProjectionKind::WIDEN:
 				abi = {13U, KernelLayout::INTEGER_FLAT_DICTIONARY_OR_CONSTANT};
-			} else if (hot->graph.Matches(ProjectionExperiment::DateDifference())) {
+				break;
+			case ProjectionKind::DATE_DIFFERENCE:
 				abi = {14U, KernelLayout::DATE_PAIR_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
+			case ProjectionKind::QUARTER:
+				abi = {15U, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
+			default:
+				throw InternalException("Missing calibrated projection ABI");
 			}
 			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
 			candidate->descriptor =

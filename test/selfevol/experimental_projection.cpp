@@ -9,6 +9,7 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "test_helpers.hpp"
 #include "yihudb_fixture.hpp"
 #include <atomic>
@@ -667,6 +668,27 @@ TEST_CASE("Self evolution month projection", "[.][selfevol]") {
 	REQUIRE(native->GetError() == actual->GetError());
 	REQUIRE(probe->blocks.load() == 1);
 	REQUIRE(probe->compiled.load() == 0);
+	code = CompileProjection(ProjectionExperiment::Quarter());
+	check("SELECT id,date_trunc('quarter',d),label FROM calendar ORDER BY id", 292194);
+	check("SELECT date_trunc('QUARTER',d),i FROM special ORDER BY i", 131);
+	check("SELECT date_trunc('month',d),i FROM special ORDER BY i", 0);
+	check("SELECT date_trunc('quarter',d::TIMESTAMP),i FROM special ORDER BY i", 0);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::DATE});
+	auto limit = INT64_MAX / Interval::MICROS_PER_DAY;
+	input.data[0].Append(Value::DATE(date_t(NumericCast<int32_t>(-limit + 31))));
+	input.CheckCardinality(1);
+	Vector output(LogicalType::TIMESTAMP);
+	REQUIRE_FALSE(code->TryProject(input, {0}, output));
+	Vector constant(Value::DATE(Date::FromDate(2000, 2, 29)), count_t(129));
+	input.data[0].Reference(constant);
+	input.CheckCardinality(129);
+	REQUIRE(code->TryProject(input, {0}, output));
+	for (auto value : output.Values<timestamp_t>()) {
+		REQUIRE(value.IsValid());
+		REQUIRE(value.GetValue() ==
+		        Value::DATE(Date::FromDate(2000, 1, 1)).DefaultCastAs(LogicalType::TIMESTAMP).GetValue<timestamp_t>());
+	}
 }
 
 TEST_CASE("Self evolution YihuDB month projection", "[.][selfevol]") {
@@ -814,6 +836,117 @@ static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph,
 	REQUIRE(entry.layouts[filtered ? 1 : 0].rows == entry.work.rows);
 	return entry;
 }
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	auto graph = ProjectionExperiment::Quarter();
+	std::ifstream file(string(root) + "/test/queries_full/Q611.sql");
+	REQUIRE(file.good());
+	std::stringstream sql;
+	sql << file.rdbuf();
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(4000000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
+	                          "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
+	const string train = "SELECT min(date_trunc('quarter',d)) FROM training";
+	const string filtered = "SELECT max(date_trunc('quarter',d)) FROM sample_dates WHERE i%3=0";
+	const string control = "SELECT min(date_trunc('month',d)) FROM training";
+	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto pair = [&](const string &key, const string &query, bool observe, bool swap) {
+		unique_ptr<QueryResult> results[2];
+		int64_t us[2];
+		for (idx_t pos = 0; pos < 2; pos++) {
+			auto arm = pos ^ swap ^ reverse;
+			auto begin = Clock::now();
+			if (arm) {
+				if (observe) {
+					ProjectionObservation::Enable(ctx, 4096);
+				} else {
+					ProjectionExperiment::Enable(ctx, catalog->AcquireProjection(graph));
+				}
+			}
+			results[arm] = con.Query(query);
+			if (arm) {
+				if (observe) {
+					ProjectionObservation::Disable(ctx);
+				} else {
+					ProjectionExperiment::Disable(ctx);
+				}
+			}
+			us[arm] = Elapsed(begin);
+			REQUIRE_FALSE(results[arm]->HasError());
+		}
+		REQUIRE(results[0]->Equals(*results[1]));
+		std::printf("QUARTER_PAIR,%s,%d,%lld,%lld\n", key.c_str(), swap != reverse, (long long)us[0], (long long)us[1]);
+		std::fflush(stdout);
+		return us[0] - us[1];
+	};
+	REQUIRE_NO_FAIL(con.Query(train));
+	int64_t delta = 0;
+	for (bool swap : {false, true, true, false}) {
+		delta += pair("train", train, true, swap);
+	}
+	MaintenanceLimits limits;
+	limits.observation_ns = NumericCast<uint64_t>(MaxValue<int64_t>(0, -delta)) * 1000;
+	limits.lifetime_ns = 120000000000ULL;
+	limits.max_byte_seconds = 120ULL << 20;
+	auto start = Clock::now();
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 4, limits);
+	auto maintenance = Elapsed(start);
+	REQUIRE(report.selected);
+	REQUIRE(report.selected->graph.Matches(graph));
+	std::printf("QUARTER_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n", static_cast<uint32_t>(report.status),
+	            (long long)delta, (long long)maintenance, (unsigned long long)report.compilation_ns,
+	            (unsigned long long)report.validation_ns, (unsigned long long)report.calibration_ns, report.savings_ns,
+	            (unsigned long long)report.reserved_jit_bytes);
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Month()));
+	if (report.status == MaintenanceStatus::UNPROFITABLE) {
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+		return;
+	}
+	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	REQUIRE(report.validation_rows == 4 * STANDARD_VECTOR_SIZE);
+	auto run = [&](const string &key, const string &query, idx_t rows) {
+		auto expected = con.Query(query);
+		REQUIRE_FALSE(expected->HasError());
+		auto lease = catalog->AcquireProjection(graph);
+		REQUIRE(lease);
+		auto probe = make_shared_ptr<ProjectionProbe>(lease);
+		ProjectionExperiment::Enable(ctx, probe);
+		auto actual = con.Query(query);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(probe->compiled_rows == rows);
+		REQUIRE(probe->rows == rows);
+		std::printf("QUARTER_TRACE,%s,%llu\n", key.c_str(), (unsigned long long)rows);
+		auto saved = pair(key, query, false, false);
+		return saved + pair(key, query, false, true);
+	};
+	auto main = run("Q611", sql.str(), 100000000);
+	auto drift = run("clicks", filtered, 1333333);
+	auto baseline = run("month", control, 0);
+	start = Clock::now();
+	catalog->Retire(false);
+	auto retire = Elapsed(start);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE(report.retention->Released());
+	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
+	std::printf("QUARTER_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", (long long)main, (long long)drift, (long long)baseline,
+	            (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+#endif
 
 enum class ProductWindow : uint8_t { MIXED, DRIFT, SYNTHETIC };
 

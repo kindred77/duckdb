@@ -1,5 +1,6 @@
 #pragma once
 #include "region_emitter.hpp"
+#include "duckdb/selfevol/runtime/month_input.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
@@ -49,10 +50,7 @@ struct RegionKernel {
 				}
 				calendar.resize(days);
 				for (int32_t day = 0; day < Date::DAYS_PER_YEAR_INTERVAL; day++) {
-					int32_t year, m, d;
-					Date::Convert(date_t(day), year, m, d);
-					auto first = month ? m : ((m - 1) / 3) * 3 + 1;
-					calendar[day] = NumericCast<uint8_t>(day - Date::FromDate(year, first, 1).days);
+					calendar[day] = CalendarOffset(day, !month);
 				}
 			}
 		}

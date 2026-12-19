@@ -14,6 +14,29 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+TEST_CASE("Self evolution calibrated projection ranking", "[.][selfevol]") {
+	ProjectionWindow window;
+	ProjectionWork work;
+	work.work.Add(128, 128, true, 100);
+	ProjectionPattern pattern;
+	ProgramBuilder b;
+	auto input = b.LoadColumn(0, LogicalTypeId::BIGINT);
+	auto cast = b.Append({SuboperatorType::CHECKED_INT32_CAST, {input}});
+	b.Append({SuboperatorType::EMIT_VALUES, {cast}});
+	pattern.graph = std::move(b).FinishProjection();
+	REQUIRE(pattern.graph);
+	pattern.computation = static_cast<uint8_t>(ProjectionKind::MONTH);
+	window.Merge(pattern, work, true);
+	window.Merge(pattern, work, true);
+	REQUIRE_FALSE(window.HottestNative());
+	pattern.graph = ProjectionExperiment::Quarter();
+	pattern.computation = static_cast<uint8_t>(ProjectionKind::REGION);
+	work.work.eligible_ns = 10;
+	window.Merge(pattern, work, true);
+	window.Merge(pattern, work, true);
+	REQUIRE(window.HottestNative() == &window.entries.back());
+}
+
 TEST_CASE("Self evolution projection observation", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db), peer(db);

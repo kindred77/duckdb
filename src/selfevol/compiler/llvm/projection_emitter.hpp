@@ -11,10 +11,11 @@ namespace selfevol {
 namespace llvm_backend {
 struct ProjectionEmitter : IRModule {
 	using Request = SuboperatorType;
-	static constexpr const char *FORMAT = "projection-v3";
+	static constexpr const char *FORMAT = "projection-v4";
 	static bool ValidRequest(Request operation) {
 		return operation == SuboperatorType::INTEGER_TO_BIGINT || operation == SuboperatorType::DATE_DIFFERENCE ||
-		       operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::MULTIPLY_DOUBLE;
+		       operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::DATE_TRUNC_QUARTER ||
+		       operation == SuboperatorType::MULTIPLY_DOUBLE;
 	}
 	static constexpr uint32_t VARIANTS = 4;
 	explicit ProjectionEmitter(SuboperatorType operation) : IRModule("projection") {
@@ -22,7 +23,7 @@ struct ProjectionEmitter : IRModule {
 			Emit(i, operation);
 		}
 	}
-	void EmitMonth(LLVMValueRef fn, LLVMValueRef row, bool indexed) {
+	void EmitCalendar(LLVMValueRef fn, LLVMValueRef row, bool indexed) {
 		auto wide = LLVMInt64TypeInContext(context);
 		auto byte = LLVMInt8TypeInContext(context);
 		auto physical = indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 5), row), "") : row;
@@ -62,8 +63,9 @@ struct ProjectionEmitter : IRModule {
 		auto wide = LLVMInt64TypeInContext(context);
 		auto real = LLVMDoubleTypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, ptr, ptr, ptr, ptr, ptr};
-		const bool unary =
-		    operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::INTEGER_TO_BIGINT;
+		const bool calendar =
+		    operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::DATE_TRUNC_QUARTER;
+		const bool unary = calendar || operation == SuboperatorType::INTEGER_TO_BIGINT;
 		auto fn = LLVMAddFunction(ir, Name(variant),
 		                          LLVMFunctionType(LLVMVoidTypeInContext(context), args, unary ? 6 : 9, false));
 		auto block = [&](const char *name) {
@@ -77,14 +79,13 @@ struct ProjectionEmitter : IRModule {
 		auto row = LLVMBuildPhi(b, word, "row");
 		auto zero = Word(0);
 		LLVMAddIncoming(row, &zero, &entry, 1);
-		const bool month = operation == SuboperatorType::DATE_TRUNC_MONTH;
 		if (nullable && (!indexed || unary)) {
 			auto compute = block("compute");
 			LLVMBuildCondBr(b, IsValid(LLVMGetParam(fn, 2), row), compute, step);
 			LLVMPositionBuilderAtEnd(b, compute);
 		}
-		if (month) {
-			EmitMonth(fn, row, indexed);
+		if (calendar) {
+			EmitCalendar(fn, row, indexed);
 		} else if (unary) {
 			auto physical = indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 5), row), "") : row;
 			auto value = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 0), physical), "");

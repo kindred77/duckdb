@@ -78,7 +78,7 @@ void ProjectionWindow::Merge(const ProjectionPattern &pattern, const ProjectionW
 const ObservedProjection *ProjectionWindow::HottestNative() const {
 	const ObservedProjection *best = nullptr;
 	for (auto &entry : entries) {
-		if (entry.pattern.computation == static_cast<uint8_t>(ProjectionKind::REGION) || !entry.pattern.graph ||
+		if (!entry.pattern.graph || ProjectionExperiment::Classify(*entry.pattern.graph) == ProjectionKind::REGION ||
 		    entry.pattern.truncated || entry.specialized_rows || entry.work.executions < 2 || !entry.work.eligible_ns) {
 			continue;
 		}
@@ -229,12 +229,14 @@ ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 		           ? ProjectionRefusal::NONE
 		           : ProjectionRefusal::LAYOUT;
 	}
-	if (binding->kind == ProjectionKind::MONTH) {
+	if (binding->kind == ProjectionKind::MONTH || binding->kind == ProjectionKind::QUARTER) {
 		auto view = DateInput::TryBorrowProjection(input.data[binding->slots[0]], input.size());
 		if (!view) {
 			return ProjectionRefusal::LAYOUT;
 		}
-		return MonthInputRange(input.data[binding->slots[0]]) ? ProjectionRefusal::NONE : ProjectionRefusal::DATE_RANGE;
+		return MonthInputRange(input.data[binding->slots[0]], binding->kind == ProjectionKind::QUARTER)
+		           ? ProjectionRefusal::NONE
+		           : ProjectionRefusal::DATE_RANGE;
 	}
 	return ProductInput::TryBorrow(input.data[binding->slots[0]], input.data[binding->slots[1]], input.size())
 	           ? ProjectionRefusal::NONE
