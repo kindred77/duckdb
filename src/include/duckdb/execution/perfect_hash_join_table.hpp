@@ -60,6 +60,21 @@ public:
 	Type GetType() const {
 		return type;
 	}
+	static constexpr idx_t DefaultRowCapacity() {
+		return MAX_BYTES / sizeof(uint64_t);
+	}
+	void EnableDirectProbe() {
+		direct_probe = true;
+	}
+	bool HasDirectProbe() const {
+		return direct_probe && !IsBitmap();
+	}
+	int32_t DirectMinimum() const {
+		return direct_minimum;
+	}
+	array_ptr<const uint64_t> DirectEntries() const {
+		return GetEntries();
+	}
 	bool TracksMatches() const {
 		return track_matches;
 	}
@@ -82,6 +97,8 @@ protected:
 		return {reinterpret_cast<atomic<uint64_t> *>(match_entries.get()), EntryCount()};
 	}
 
+	bool direct_probe = false;
+	int32_t direct_minimum = 0;
 	static constexpr idx_t MAX_BYTES = 8ULL * 1024 * 1024;
 	HugeAllocation entries;
 	mutable HugeAllocation match_entries;

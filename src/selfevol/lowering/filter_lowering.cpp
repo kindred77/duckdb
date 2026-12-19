@@ -251,7 +251,8 @@ struct PredicateBuilder {
 		}
 		if (args[1]->GetExpressionClass() == ExpressionClass::BOUND_REF) {
 			if (scan && (!row || (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE &&
-			                      type != LogicalTypeId::BIGINT))) {
+			                      type != LogicalTypeId::BIGINT &&
+			                      !(type == LogicalTypeId::INTEGER && op == ExpressionType::COMPARE_EQUAL)))) {
 				return std::nullopt;
 			}
 			auto right = Column(*args[1]);
@@ -334,7 +335,8 @@ std::optional<FilterBinding> FilterBinding::LowerTyped(const Expression &expr, b
 		for (idx_t j = 0; j < predicate.types.size(); j += 2) {
 			auto type = predicate.types[j];
 			if (type != predicate.types[j + 1] ||
-			    (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE && type != LogicalTypeId::BIGINT)) {
+			    (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE && type != LogicalTypeId::BIGINT &&
+			     !(type == LogicalTypeId::INTEGER && expr.GetExpressionType() == ExpressionType::COMPARE_EQUAL))) {
 				return std::nullopt;
 			}
 		}

@@ -1,6 +1,7 @@
 #include "duckdb/execution/operator/order/physical_order.hpp"
 
 #include "duckdb/common/sorting/sort.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
@@ -36,11 +37,11 @@ public:
 			return nullptr;
 		}
 		for (auto &type : op.types) {
-			if (type != LogicalType::INTEGER && type != LogicalType::TINYINT) {
+			if (type != LogicalType::INTEGER && type != LogicalType::TINYINT && type != LogicalType::VARCHAR) {
 				return nullptr;
 			}
 		}
-		if (op.types[0] == LogicalType::TINYINT && op.types[1] == LogicalType::TINYINT) {
+		if (op.types[0] != LogicalType::INTEGER && op.types[1] != LogicalType::INTEGER) {
 			return nullptr;
 		}
 		idx_t columns[2];
@@ -72,11 +73,54 @@ public:
 			return nullptr;
 		}
 		auto result = make_uniq<PackedOrder>();
+		for (idx_t j = 0; j < 2; j++) {
+			auto &order = op.orders[j];
+			if (order.null_order != OrderByNullType::NULLS_FIRST && order.null_order != OrderByNullType::NULLS_LAST) {
+				return nullptr;
+			}
+			bool low = (order.null_order == OrderByNullType::NULLS_FIRST) == (order.type == OrderType::ASCENDING);
+			result->null_key[columns[j]] = low ? INT32_MIN : INT32_MAX;
+		}
 		result->code = std::move(code);
 		result->first = columns[0];
 		result->mask = mask;
 		result->capacity = cap;
 		return result;
+	}
+	// Midpoints preserve byte order without renumbering buffered keys. Exhaustion triggers native replay.
+	bool EncodeText(const Vector &input, idx_t col) {
+		if (!expanded) {
+			expanded = make_uniq<Vector>(LogicalType::INTEGER);
+		}
+		auto writer = FlatVector::Writer<int32_t>(*expanded, input.size());
+		for (auto entry : input.Values<string_t>()) {
+			if (!entry.IsValid()) {
+				writer.WriteValue(null_key[col]);
+				continue;
+			}
+			auto key = entry.GetValue();
+			if (key.GetSize() > 64) {
+				writer.Truncate();
+				return false;
+			}
+			auto text = key.GetString();
+			auto found = labels.lower_bound(text);
+			if (found != labels.end() && found->first == text) {
+				writer.WriteValue(found->second);
+				continue;
+			}
+			int64_t high = found == labels.end() ? INT32_MAX : found->second;
+			int64_t low = found == labels.begin() ? INT32_MIN : std::prev(found)->second;
+			if (labels.size() >= 256 || high - low < 2) {
+				writer.Truncate();
+				return false;
+			}
+			auto codepoint = NumericCast<int32_t>(low + (high - low) / 2);
+			labels.emplace_hint(found, text, codepoint);
+			strings.emplace(codepoint, std::move(text));
+			writer.WriteValue(codepoint);
+		}
+		return true;
 	}
 	bool Add(ClientContext &ctx, DataChunk &input) {
 		if (!input.size()) {
@@ -92,9 +136,35 @@ public:
 				return false;
 			}
 		}
-		if (!code->Pack(input.data[first], input.data[1 - first], mask,
-		                array_ptr<uint64_t>(Keys() + size, input.size()))) {
-			return false;
+		array_ptr<uint64_t> output(Keys() + size, input.size());
+		if (input.data[0].GetType() == LogicalType::VARCHAR || input.data[1].GetType() == LogicalType::VARCHAR) {
+			idx_t col = input.data[0].GetType() == LogicalType::VARCHAR ? 0 : 1;
+			if (!EncodeText(input.data[col], col)) {
+				return false;
+			}
+			auto &other = input.data[1 - col];
+			if (!code->Pack(first == col ? *expanded : other, first == col ? other : *expanded, mask, output)) {
+				return false;
+			}
+		} else if (!code->Pack(input.data[first], input.data[1 - first], mask, output)) {
+			// The unused part of a signed byte's 32-bit lane can represent NULL exactly.
+			idx_t small = input.data[0].GetType() == LogicalType::TINYINT ? 0 : 1;
+			if (input.data[small].GetType() != LogicalType::TINYINT) {
+				return false;
+			}
+			if (!expanded) {
+				expanded = make_uniq<Vector>(LogicalType::INTEGER);
+			}
+			{
+				auto writer = FlatVector::Writer<int32_t>(*expanded, input.size());
+				for (auto v : input.data[small].Values<int8_t>()) {
+					writer.WriteValue(v.IsValid() ? int32_t(v.GetValue()) : null_key[small]);
+				}
+			}
+			auto &other = input.data[1 - small];
+			if (!code->Pack(first == small ? *expanded : other, first == small ? other : *expanded, mask, output)) {
+				return false;
+			}
 		}
 		size += input.size();
 		return true;
@@ -110,7 +180,11 @@ public:
 			auto bits = uint32_t((Keys()[pos + j] ^ mask) >> shift);
 			int32_t value;
 			memcpy(&value, &bits, sizeof(value));
-			writer.WriteValue(static_cast<T>(value));
+			if (sizeof(T) == 1 && value == null_key[index]) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(static_cast<T>(value));
+			}
 		}
 	}
 	void Unpack(DataChunk &output, idx_t pos, idx_t n) {
@@ -118,6 +192,19 @@ public:
 			auto &v = output.data[j];
 			if (v.GetType() == LogicalType::INTEGER) {
 				Write<int32_t>(v, j, pos, n);
+			} else if (v.GetType() == LogicalType::VARCHAR) {
+				auto writer = FlatVector::Writer<string_t>(v, n);
+				auto shift = j == first ? 32 : 0;
+				for (idx_t row = 0; row < n; row++) {
+					auto bits = uint32_t((Keys()[pos + row] ^ mask) >> shift);
+					int32_t label;
+					memcpy(&label, &bits, sizeof(label));
+					if (label == null_key[j]) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(string_t(strings.at(label)));
+					}
+				}
 			} else {
 				Write<int8_t>(v, j, pos, n);
 			}
@@ -146,12 +233,14 @@ public:
 				if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
 					continue;
 				}
-				if (!BoundCastExpression::IsCast(*expr) || expr->GetReturnType() != LogicalType::BIGINT) {
+				if (!BoundCastExpression::IsCast(*expr) ||
+				    (expr->GetReturnType() != LogicalType::BIGINT && expr->GetReturnType() != LogicalType::SMALLINT)) {
 					return;
 				}
 				auto &child = BoundCastExpression::Child(expr->Cast<BoundFunctionExpression>());
 				if (child.GetExpressionClass() != ExpressionClass::BOUND_REF ||
-				    (child.GetReturnType() != LogicalType::TINYINT && child.GetReturnType() != LogicalType::INTEGER)) {
+				    (child.GetReturnType() != LogicalType::TINYINT &&
+				     (child.GetReturnType() != LogicalType::INTEGER || expr->GetReturnType() != LogicalType::BIGINT))) {
 					return;
 				}
 			}
@@ -182,6 +271,10 @@ public:
 	}
 	shared_ptr<selfevol::BigIntAggregateKernel> code;
 	AllocatedData data;
+	unique_ptr<Vector> expanded;
+	int32_t null_key[2];
+	map<string, int32_t> labels;
+	map<int32_t, string> strings;
 	idx_t first = 0, capacity = 0, size = 0, position = 0, end = 0;
 	uint64_t mask = 0;
 };

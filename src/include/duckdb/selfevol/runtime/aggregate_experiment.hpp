@@ -57,6 +57,11 @@ public:
 		return std::nullopt;
 	}
 	static constexpr idx_t MAX_ENCODED_KEYS = STANDARD_VECTOR_SIZE < 1024 ? STANDARD_VECTOR_SIZE : 1024;
+	std::atomic<idx_t> boundary_rows {0};
+	virtual std::optional<idx_t> BeforePair(const Vector &, const Vector &, int64_t, int64_t, bool, bool, bool, bool,
+	                                        SelectionVector &) const {
+		return std::nullopt;
+	}
 	virtual idx_t RankEncoded(array_ptr<const string_t>, array_ptr<const string_t>, array_ptr<sel_t>) const {
 		throw InternalException("Missing encoded rank kernel");
 	}
@@ -140,7 +145,8 @@ struct AggregateExperiment {
 	bool text_summary = false;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
-	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe);
+	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe,
+	                                     std::optional<BigIntReduction> operation = {});
 	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);

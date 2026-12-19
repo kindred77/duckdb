@@ -76,7 +76,18 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	check("SELECT b,c FROM ord ORDER BY b,c DESC LIMIT 1 OFFSET 310000", true);
 	check("SELECT a,b,c FROM ord ORDER BY b,c LIMIT 5 OFFSET 270000", false);
 	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET a=NULL WHERE c=282710"));
-	check("SELECT a,b FROM ord ORDER BY a DESC NULLS FIRST,b LIMIT 10 OFFSET 250000", false);
+	check("SELECT a,b FROM ord ORDER BY a DESC NULLS FIRST,b LIMIT 10 OFFSET 250000", true);
+	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET a=NULL WHERE c%11=0"));
+	check("SELECT a,b FROM ord ORDER BY a ASC NULLS LAST,b DESC LIMIT 10 OFFSET 295000", true);
+	check("SELECT b,a FROM ord ORDER BY b DESC,a NULLS FIRST LIMIT 10 OFFSET 215000", true);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tags AS SELECT CASE WHEN c%7=0 THEN NULL WHEN c%11=0 THEN '' ELSE "
+	                          "repeat('界',6)||c%3 END s,b,c FROM ord"));
+	check("SELECT s,b FROM tags ORDER BY s DESC NULLS LAST,b LIMIT 10 OFFSET 290000", true);
+	check("SELECT b,s FROM tags ORDER BY s NULLS FIRST,b DESC LIMIT 10 OFFSET 150000", true);
+	check("SELECT CASE WHEN c<100000 THEN s ELSE c::VARCHAR END t,b FROM tags ORDER BY t,b LIMIT 10 OFFSET 150000",
+	      false);
+	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET b=NULL WHERE c=299000"));
+	check("SELECT a,b FROM ord ORDER BY a DESC NULLS LAST,b LIMIT 10 OFFSET 250000", false);
 }
 TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	DuckDB db(nullptr);
@@ -99,6 +110,12 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	REQUIRE(observed.blocks == (2000000 + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
 	REQUIRE(observed.eligible_ns > 0);
 	auto code = RankKernel();
+	Vector overflow(LogicalType::BIGINT);
+	overflow.Sequence(INT64_MAX, 1, 65);
+	int64_t keys[65] = {};
+	REQUIRE_FALSE(code->Rank(overflow, {keys, 1}, false));
+	REQUIRE_FALSE(code->Compact(overflow, {keys, 65}, true, 0));
+	REQUIRE(keys[0] == 0);
 	auto check = [&](const string &sql, bool match) {
 		INFO(sql);
 		auto expected = con.Query(sql);
@@ -115,6 +132,8 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
 		for (string order : {"ASC", "DESC"}) {
+			check("SELECT k FROM range(12457) t(k) ORDER BY k " + order + " LIMIT 9", true);
+			check("SELECT k FROM range(12457,0,-3) t(k) ORDER BY k " + order + " LIMIT 130", true);
 			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 1", true);
 			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 6 OFFSET 10", true);
 			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3", true);
@@ -123,7 +142,11 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3000 OFFSET 100", true);
 			check("SELECT id FROM scores ORDER BY id " + order + " LIMIT 5000", true);
 		}
+		code->boundary_rows = 0;
 		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 5", true);
+		REQUIRE(code->boundary_rows > 0);
+		check("SELECT id,k FROM scores WHERE id%3=1 ORDER BY k DESC,id LIMIT 6 OFFSET 2", true);
+		check("SELECT k,id FROM scores ORDER BY k DESC,id DESC LIMIT 7", true);
 		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 1025", false);
 		check("SELECT id,repeat('界',20)||id payload,k FROM scores ORDER BY k DESC,id LIMIT 1000 OFFSET 8", true);
 		check("SELECT id,CASE WHEN k%3=0 THEN NULL ELSE repeat('界',20)||k END s,k FROM scores "
@@ -143,6 +166,9 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	REQUIRE(code->fallback > 0);
 	check("SELECT k FROM scores ORDER BY k DESC NULLS LAST LIMIT 5", true);
 	REQUIRE(code->fallback > 0);
+	REQUIRE_NO_FAIL(con.Query("UPDATE scores SET k=NULL WHERE id%17=3"));
+	check("SELECT k,id FROM scores ORDER BY k DESC NULLS FIRST,id DESC LIMIT 7", true);
+	check("SELECT k,id FROM scores ORDER BY k ASC NULLS LAST,id LIMIT 7", true);
 }
 
 TEST_CASE("Self evolution YihuDB ranked keys", "[.][selfevol]") {
@@ -710,6 +736,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			std::fflush(stdout);
 		}
 		if (rank) {
+			std::printf("PAIR_BOUNDARY,%s,%llu\n", id.c_str(), (unsigned long long)lease->boundary_rows.load());
 			std::printf("RANK_SKIPPED,%s,%llu\n", id.c_str(), (unsigned long long)lease->filtered_rows.load());
 			std::fflush(stdout);
 		}

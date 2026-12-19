@@ -17,6 +17,9 @@
 #endif
 #include <array>
 #include <cstring>
+#include <chrono>
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -40,6 +43,7 @@ public:
 		binder = nullptr;
 	}
 	FilterExperiment::Capture capture;
+	FilterExperiment::ScanSampler sample;
 	FilterExperiment::Binder binder;
 	const bool scan_only;
 	const bool boundary;
@@ -56,6 +60,13 @@ void FilterExperiment::Enable(ClientContext &context, Capture capture, bool scan
 	}
 }
 
+void FilterExperiment::ObserveScans(ClientContext &context, ScanSampler sample) {
+	auto state = make_shared_ptr<FilterExperimentState>([] { return Binder(); }, true);
+	state->sample = std::move(sample);
+	if (!state->sample || context.GetContext().GetRegisteredState().GetOrInsert(EXPERIMENT_KEY, state) != state) {
+		throw InvalidInputException("Missing or duplicate scan observer");
+	}
+}
 void FilterExperiment::EnableBoundary(ClientContext &context, Capture capture, bool single_key) {
 	auto state = context.GetContext().GetRegisteredState().GetOrInsert(
 	    EXPERIMENT_KEY, make_shared_ptr<FilterExperimentState>(std::move(capture), false, true, single_key));
@@ -74,6 +85,11 @@ FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context
 		}
 	});
 	return binder;
+}
+unique_ptr<Expression> FilterExperiment::DirectPredicate() {
+	return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1));
 }
 unique_ptr<Expression> FilterExperiment::ChainPredicate(const vector<JoinCondition> &conditions) {
 	if (conditions.size() < 2) {
@@ -169,11 +185,50 @@ void FilterExperiment::Disable(ClientContext &context) {
 	    EXPERIMENT_KEY, [](ClientContextState &s) { return s.GetStateTag() == &EXPERIMENT_TAG; });
 }
 
-static unique_ptr<FilterKernel> BindKernel(ClientContext &context, const Expression &expression, bool scan) {
+namespace {
+class ObservedScan final : public ExpressionFilterExecutor {
+public:
+	ObservedScan(unique_ptr<ExpressionFilterExecutor> native_p, shared_ptr<FilterWork> work_p)
+	    : native(std::move(native_p)), work(std::move(work_p)) {
+	}
+	bool CanCache() const override {
+		return native->CanCache();
+	}
+	unique_ptr<TableFilterCache> CreateCache(Vector &values, idx_t n) override {
+		return native->CreateCache(values, n);
+	}
+	idx_t FilterSelection(SelectionVector &sel, Vector &input, idx_t n, idx_t &approved) override {
+		auto rows = approved;
+		bool eligible = rows == n && n == input.size() && n >= 256 && n <= STANDARD_VECTOR_SIZE && n % 16 == 0 &&
+		                input.GetVectorType() == VectorType::FLAT_VECTOR &&
+		                FlatVector::Validity(input).CannotHaveNull();
+		using Clock = std::chrono::steady_clock;
+		auto start = eligible ? Clock::now() : Clock::time_point();
+		auto hits = native->FilterSelection(sel, input, n, approved);
+		auto elapsed =
+		    eligible ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+		work->Add(rows, approved, eligible, elapsed);
+		return hits;
+	}
+
+private:
+	unique_ptr<ExpressionFilterExecutor> native;
+	shared_ptr<FilterWork> work;
+};
+} // namespace
+static unique_ptr<FilterKernel> BindKernel(ClientContext &context, const Expression &expression, bool scan,
+                                           optional_ptr<ExpressionFilterState> state = nullptr) {
 	unique_ptr<FilterKernel> result;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &EXPERIMENT_TAG) {
 			auto &binder = s.Cast<FilterExperimentState>().binder;
+			auto &sample = s.Cast<FilterExperimentState>().sample;
+			if (state && sample && state->fast_executor) {
+				auto work = sample(expression);
+				if (work) {
+					state->fast_executor = make_uniq<ObservedScan>(std::move(state->fast_executor), std::move(work));
+				}
+			}
 			if (binder && !s.Cast<FilterExperimentState>().boundary &&
 			    s.Cast<FilterExperimentState>().scan_only == scan) {
 				result = binder(expression);
@@ -340,7 +395,7 @@ idx_t SparseSelection::Select(const SelectionVector &values, SelectionVector &re
 }
 
 void FilterExperiment::BindScan(ClientContext &context, const Expression &expression, ExpressionFilterState &state) {
-	auto code = BindKernel(context, expression, true);
+	auto code = BindKernel(context, expression, true, state);
 	if (code) {
 		state.fast_executor = make_uniq<ScanSelection>(std::move(code), state);
 		// Only pure expressions can replace the native result cache. Adaptive feedback must stay live.

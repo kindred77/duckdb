@@ -134,7 +134,8 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
-	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate() ||
+	if ((eager_only && binding.Graph().IsBigIntThreshold()) || !binding.ScanKeys().empty() ||
+	    binding.Graph().IsDirectProbe() || binding.Graph().IsMultiBigIntPredicate() ||
 	    (module->contract.constants.empty() && !module->indexed_bigint &&
 	     (module->contract.columns.size() == 1 ||
 	      (module->contract.columns.size() == 4 ||
@@ -221,6 +222,42 @@ std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_p
 	return count;
 }
 
+std::optional<idx_t> CompiledFilter::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
+                                               Vector &pointers, SelectionVector &out,
+                                               optional_ptr<SelectionVector> mapping) const {
+	auto n = keys.size();
+	if (!module->region || !module->region->direct_probe || !n || n > STANDARD_VECTOR_SIZE ||
+	    keys.GetType() != LogicalType::INTEGER || !keys.GetBufferRef() || directory.size() < 2 ||
+	    directory[directory.size() - 1] != 0 || sizeof(data_ptr_t) != 8 || pointers.GetType() != LogicalType::POINTER ||
+	    !pointers.GetBufferRef() || pointers.GetVectorType() != VectorType::FLAT_VECTOR ||
+	    FlatVector::GetCapacity(pointers) < n || !out.data() || out.Capacity() < n) {
+		return std::nullopt;
+	}
+	auto fn = mapping ? module->region->direct_dict : module->region->direct_probe;
+	if (!fn || (mapping && (!mapping->data() || mapping->Capacity() < n))) {
+		return std::nullopt;
+	}
+	void *target = mapping ? static_cast<void *>(mapping->data())
+	                       : static_cast<void *>(FlatVector::GetDataMutable<data_ptr_t>(pointers));
+	int32_t materialized[STANDARD_VECTOR_SIZE];
+	auto view = IntegerInput::TryBorrowIndexed(keys, n, true);
+	if (!view) {
+		return std::nullopt;
+	}
+	auto data = view->data;
+	if (view->indices || view->validity) {
+		for (auto value : keys.Values<int32_t>()) {
+			if (!value.IsValid()) {
+				return std::nullopt;
+			}
+			materialized[value.GetIndex()] = value.GetValue();
+		}
+		data = materialized;
+	}
+	auto result = fn(data, directory.data(), lower, directory.size() - 1, NumericCast<uint32_t>(n), target, out.data());
+	FlatVector::SetSize(pointers, n);
+	return result;
+}
 std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
                                               Vector &pointers, SelectionVector &out) const {
 	auto n = keys.size();

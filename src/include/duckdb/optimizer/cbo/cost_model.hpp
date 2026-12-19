@@ -72,34 +72,36 @@ struct CostBatchWork {
 
 class CostPipelineLayout {
 public:
-	struct Pipeline {
+	//! Consecutive chunks of the same width within a serial pipeline.
+	struct BatchRun {
+		idx_t first_run;
 		double end_rows;
 		idx_t batch_rows;
 		//! Rows skipped within the first input chunk by streaming limits.
 		double first_offset;
 		double end_chunks;
 
-		bool operator==(const Pipeline &other) const {
-			return end_rows == other.end_rows && batch_rows == other.batch_rows && first_offset == other.first_offset &&
-			       end_chunks == other.end_chunks;
+		bool operator==(const BatchRun &other) const {
+			return first_run == other.first_run && end_rows == other.end_rows && batch_rows == other.batch_rows &&
+			       first_offset == other.first_offset && end_chunks == other.end_chunks;
 		}
 	};
 
 public:
-	void Append(double rows, idx_t batch_rows, double first_offset = 0);
+	void Append(double rows, idx_t batch_rows, double first_offset = 0, bool continues_pipeline = false);
 	CostBatchWork Prefix(double prefix, idx_t chunks_per_fill) const;
 	double Rows() const {
-		return pipelines.empty() ? 0 : pipelines.back().end_rows;
+		return runs.empty() ? 0 : runs.back().end_rows;
 	}
 	double Chunks() const {
-		return pipelines.empty() ? 0 : pipelines.back().end_chunks;
+		return runs.empty() ? 0 : runs.back().end_chunks;
 	}
-	const vector<Pipeline> &Pipelines() const {
-		return pipelines;
+	const vector<BatchRun> &Runs() const {
+		return runs;
 	}
 
 private:
-	vector<Pipeline> pipelines;
+	vector<BatchRun> runs;
 };
 
 struct CostRelation {
@@ -113,6 +115,8 @@ struct CostRelation {
 	idx_t batch_rows = STANDARD_VECTOR_SIZE;
 	//! Selected serial pipelines in delivery order, when known.
 	shared_ptr<const CostPipelineLayout> pipelines = nullptr;
+	//! Alternative delivery when a downstream operator can stop this pipeline early.
+	shared_ptr<const CostPipelineLayout> uncached_pipelines = nullptr;
 
 	CostBatchWork Batches() const;
 	bool SameBatching(const CostRelation &other) const;

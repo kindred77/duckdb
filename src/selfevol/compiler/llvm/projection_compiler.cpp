@@ -269,17 +269,29 @@ public:
 	}
 
 private:
-	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
+	bool MapPayload(const Vector &mask, const Vector &values, Vector &out) const override {
 		auto n = mask.size();
-		if (!code.strings || !n || values.size() != n || out.GetType() != LogicalType::VARCHAR ||
+		if (!code.strings || !n || values.size() != n || out.GetType() != values.GetType() ||
 		    n > STANDARD_VECTOR_SIZE) {
 			return false;
 		}
 		auto flags = NullableInput<bool, LogicalTypeId::BOOLEAN>::TryBorrowProjection(mask, n);
-		auto payload = NullableInput<string_t, LogicalTypeId::VARCHAR>::TryBorrowProjection(values, n);
-		if (!flags || !payload ||
-		    (mask.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
-		     DictionaryVector::Child(mask).size() > STANDARD_VECTOR_SIZE)) {
+		const sel_t *indices = nullptr;
+		if (values.GetType() == LogicalType::VARCHAR) {
+			auto payload = NullableInput<string_t, LogicalTypeId::VARCHAR>::TryBorrowProjection(values, n);
+			if (!payload) {
+				return false;
+			}
+			indices = payload->indices;
+		} else {
+			auto payload = BigIntInput::TryBorrowProjection(values, n);
+			if (!payload) {
+				return false;
+			}
+			indices = payload->indices;
+		}
+		if (!flags || (mask.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+		               DictionaryVector::Child(mask).size() > STANDARD_VECTOR_SIZE)) {
 			return false;
 		}
 		static constexpr auto identity = [] {
@@ -295,10 +307,10 @@ private:
 		}
 		auto run = [&](void *result, idx_t sentinel) {
 			code.strings(flags->data, flags->indices ? flags->indices : identity.data(),
-			             flags->validity ? flags->validity : all.data(), payload->indices,
-			             NumericCast<uint32_t>(sentinel), NumericCast<uint32_t>(n), result);
+			             flags->validity ? flags->validity : all.data(), indices, NumericCast<uint32_t>(sentinel),
+			             NumericCast<uint32_t>(n), result);
 		};
-		if (!payload->indices) {
+		if (!indices) {
 			ValidityMask valid;
 			valid.Initialize(n);
 			run(valid.GetData(), 0);
@@ -315,9 +327,12 @@ private:
 		}
 		SelectionVector mapping(n);
 		run(mapping.data(), size);
-		Vector extended(LogicalType::VARCHAR, size + 1);
-		StringVector::AddHeapReference(extended, child);
-		{
+		Vector extended(values.GetType(), size + 1);
+		if (values.GetType() == LogicalType::BIGINT) {
+			extended.Append(child, size);
+			extended.Append(Value(LogicalType::BIGINT));
+		} else {
+			StringVector::AddHeapReference(extended, child);
 			auto writer = FlatVector::Writer<string_t>(extended, size + 1);
 			auto strings = child.Values<string_t>();
 			for (idx_t j = 0; j < size; j++) {

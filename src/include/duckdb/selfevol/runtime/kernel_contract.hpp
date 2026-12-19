@@ -87,7 +87,16 @@ struct KernelContract {
 
 //! Only published implementations have an ABI. A valid graph alone cannot authorize dispatch.
 struct KernelABI {
-	static std::optional<KernelABI> PublishedFilter(const Program &graph) {
+	static std::optional<KernelABI> PublishedFilter(const Program &graph, bool flat_scan = false) {
+		if (flat_scan) {
+			if (!graph.IsBigIntThreshold()) {
+				return std::nullopt;
+			}
+			return KernelABI {34, KernelLayout::FLAT_ALL_VALID};
+		}
+		if (graph.IsDirectProbe()) {
+			return KernelABI {35, KernelLayout::FLAT_ALL_VALID};
+		}
 		if (graph.IsCheckedCastComparison()) {
 			return KernelABI {3, KernelLayout::FLAT_WITH_VALIDITY};
 		}

@@ -1,6 +1,9 @@
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -22,8 +25,9 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
-	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() || graph.IsOrderedPair() ||
-	    graph.IsDictionaryPredicate() || graph.IsDoubleThreshold() || graph.IsCheckedCastComparison()) {
+	if (graph.IsDirectProbe() || graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() ||
+	    graph.IsOrderedPair() || graph.IsDictionaryPredicate() || graph.IsDoubleThreshold() ||
+	    graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -304,11 +308,75 @@ shared_ptr<BigIntAggregateKernel> EvaluateSummary(bool text, MaintenanceReport &
 	return code;
 }
 
+static unique_ptr<CompiledFilter> EvaluateProbe(const HotFilter &hot, MaintenanceReport &report,
+                                                const shared_ptr<JitPageBudget> &pages) {
+	auto expr = FilterExperiment::DirectPredicate();
+	auto binding = FilterBinding::LowerRow(*expr);
+	report.status = MaintenanceStatus::INVALID;
+	if (!binding || !hot.graph.Matches(binding->Graph())) {
+		return nullptr;
+	}
+	auto code = make_uniq<CompiledFilter>(*binding, true, SetVariant::LINEAR, pages);
+	constexpr idx_t size = 4096;
+	constexpr int32_t lower = -173;
+	std::array<uint64_t, size + 1> directory {};
+	Vector keys(LogicalType::INTEGER), ptrs(LogicalType::POINTER), control(LogicalType::POINTER);
+	SelectionVector matches(STANDARD_VECTOR_SIZE), expected(STANDARD_VECTOR_SIZE);
+	for (bool holes : {false, true}) {
+		for (idx_t j = 0; j < size; j++) {
+			directory[j] =
+			    (holes && j % 5 == 0) ? 0 : cast_pointer_to_uint64(reinterpret_cast<data_ptr_t>(&directory[j]));
+		}
+		for (idx_t n : {idx_t(256), idx_t(STANDARD_VECTOR_SIZE)}) {
+			{
+				auto writer = FlatVector::Writer<int32_t>(keys, n);
+				for (idx_t j = 0; j < n; j++) {
+					writer.WriteValue(j == 0 ? INT32_MIN : j == 1 ? INT32_MAX : int32_t((j * 1193) % 4609) + lower);
+				}
+			}
+			auto native = [&] {
+				auto input = keys.Values<int32_t>();
+				FlatVector::SetSize(control, n);
+				auto pointers = FlatVector::ScatterWriter<data_ptr_t>(control);
+				idx_t count = 0;
+				for (auto entry : input) {
+					auto slot = entry.IsValid() ? uint64_t(int64_t(entry.GetValue()) - lower) : size;
+					auto value = slot < size ? directory[slot] : 0;
+					pointers[entry.GetIndex()] = cast_uint64_to_pointer(value);
+					if (value) {
+						expected.set_index(count++, entry.GetIndex());
+					}
+				}
+				return count;
+			};
+			auto fixed = [&] {
+				return code->TryDirect(keys, {directory.data(), directory.size()}, lower, ptrs, matches, nullptr);
+			};
+			auto count = native();
+			if (fixed() != count) {
+				return nullptr;
+			}
+			auto a = ptrs.Values<data_ptr_t>();
+			auto b = control.Values<data_ptr_t>();
+			for (idx_t j = 0; j < n; j++) {
+				if (a[j].GetValue() != b[j].GetValue() ||
+				    (j < count && matches.get_index(j) != expected.get_index(j))) {
+					return nullptr;
+				}
+			}
+			report.validation_rows += n;
+		}
+	}
+	return code;
+}
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,
                                           const shared_ptr<JitPageBudget> &pages, unique_ptr<SetCostModel> &model) {
 	if (!HasValidationCorpus(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
+	}
+	if (hot.graph.IsDirectProbe()) {
+		return EvaluateProbe(hot, report, pages);
 	}
 	auto predicate = EvaluationPredicate(context, hot.graph);
 	if (!predicate) {
@@ -476,6 +544,32 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (report.flat_scan) {
+				for (idx_t n : {idx_t(256), idx_t(STANDARD_VECTOR_SIZE)}) {
+					DataChunk input;
+					input.Initialize(context, {LogicalType::BIGINT});
+					vector<int64_t> values(n);
+					for (auto &v : values) {
+						v = int64_t(rng() % 100) - (grouped ? 20 : 40);
+					}
+					values[0] = INT64_MIN;
+					values[1] = INT64_MAX;
+					if (grouped) {
+						std::sort(values.begin(), values.end());
+					}
+					{
+						auto writer = FlatVector::Writer<int64_t>(input.data[0], n);
+						for (auto v : values) {
+							writer.WriteValue(v);
+						}
+					}
+					input.CheckCardinality(n);
+					if (!validate(input)) {
+						return nullptr;
+					}
+				}
+				continue;
+			}
 			if (hot.graph.IsDoubleThreshold()) {
 				for (idx_t n : {idx_t(256), idx_t(STANDARD_VECTOR_SIZE)}) {
 					DataChunk input;

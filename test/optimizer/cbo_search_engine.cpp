@@ -1384,10 +1384,16 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 	full.cost.output.batch_rows = 512;
 	auto split = FrameworkLeaf(producer, 2, 1);
 	split.cost.output = full.cost.output;
-	const auto shape = GENERATE(0, 1, 2);
+	const auto shape = GENERATE(0, 1, 2, 3, 4);
 	const auto later = shape == 1;
 	const auto sliced = shape == 2;
 	auto layout = make_shared_ptr<CostPipelineLayout>();
+	if (shape == 3) {
+		auto alternative = make_shared_ptr<CostPipelineLayout>();
+		alternative->Append(512, 512);
+		alternative->Append(512, 512, 0, true);
+		full.cost.output.pipelines = std::move(alternative);
+	}
 	if (later) {
 		auto alternative = make_shared_ptr<CostPipelineLayout>();
 		alternative->Append(256, 512);
@@ -1407,7 +1413,11 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 		layout->Append(later ? 256 : 512, 512);
 		layout->Append(512, 512);
 	}
-	split.cost.output.pipelines = std::move(layout);
+	if (shape == 4) {
+		split.cost.output.uncached_pipelines = std::move(layout);
+	} else {
+		split.cost.output.pipelines = std::move(layout);
+	}
 	auto parent = FrameworkLeaf(expression, 4, 0);
 	parent.children = groups;
 	parent.cost.operation = CostOperation::CTE;
@@ -1432,6 +1442,10 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost = cost;
 		result.cost.inputs[0] = owner.children[0]->input.output;
+		auto &input = result.cost.inputs[0];
+		if (input.uncached_pipelines) {
+			input.pipelines = std::move(input.uncached_pipelines);
+		}
 		return optional<FinalizedCandidate>(std::move(result));
 	};
 	provider.candidates = {full, split, FrameworkLeaf(consumer, 3, 0), parent};

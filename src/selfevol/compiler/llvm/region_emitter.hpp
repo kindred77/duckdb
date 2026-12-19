@@ -755,6 +755,110 @@ struct RegionEmitter : IRModule {
 		       r.nodes[1].bytes == r.nodes[0].bytes;
 	}
 	// Probe the native open-addressed directory. Each hit owns the full chain for one equality key.
+	void DirectProbe(bool dict) {
+		LLVMTypeRef args[] = {ptr, ptr, wide, wide, word, ptr, ptr};
+		auto f = LLVMAddFunction(ir, dict ? "join_direct_dict" : "join_direct", LLVMFunctionType(word, args, 7, false));
+		auto start = LLVMAppendBasicBlockInContext(context, f, "start");
+		auto rows = LLVMAppendBasicBlockInContext(context, f, "rows");
+		auto done = LLVMAppendBasicBlockInContext(context, f, "done");
+		LLVMPositionBuilderAtEnd(b, start);
+		auto zero = Word(0);
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+		if (__builtin_cpu_supports("avx512f") &&
+		    LLVMLookupIntrinsicID("llvm.x86.avx512.mask.compress", sizeof("llvm.x86.avx512.mask.compress") - 1)) {
+			constexpr uint32_t lanes = 16;
+			auto packed = LLVMAppendBasicBlockInContext(context, f, "packed");
+			auto end = LLVMAppendBasicBlockInContext(context, f, "packed_end");
+			auto scalar = LLVMAppendBasicBlockInContext(context, f, "tail_batch");
+			auto n = LLVMGetParam(f, 4);
+			auto aligned = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, n, Word(lanes - 1), ""), zero, "");
+			LLVMBuildCondBr(b, aligned, packed, scalar);
+			LLVMPositionBuilderAtEnd(b, packed);
+			auto base = LLVMBuildPhi(b, word, "base");
+			auto used = LLVMBuildPhi(b, word, "used");
+			LLVMAddIncoming(base, &zero, &start, 1);
+			LLVMAddIncoming(used, &zero, &start, 1);
+			auto ids = LLVMVectorType(word, lanes);
+			auto values = LLVMVectorType(wide, lanes);
+			auto splat = [&](LLVMValueRef v, LLVMTypeRef type) {
+				auto empty = LLVMGetUndef(type);
+				return LLVMBuildShuffleVector(b, LLVMBuildInsertElement(b, empty, v, zero, ""), empty,
+				                              LLVMConstNull(ids), "");
+			};
+			auto input = LLVMBuildLoad2(b, ids, Index(word, LLVMGetParam(f, 0), base), "");
+			LLVMSetAlignment(input, sizeof(int32_t));
+			auto delta = LLVMBuildSub(b, LLVMBuildSExt(b, input, values, ""), splat(LLVMGetParam(f, 2), values), "");
+			auto limit = splat(LLVMGetParam(f, 3), values);
+			auto valid = LLVMBuildICmp(b, LLVMIntULT, delta, limit, "");
+			auto offsets = LLVMBuildSelect(b, valid, delta, limit, "");
+			auto addresses = LLVMBuildGEP2(b, wide, LLVMGetParam(f, 1), &offsets, 1, "");
+			LLVMTypeRef types[] = {values, LLVMTypeOf(addresses)};
+			constexpr char gather[] = "llvm.masked.gather";
+			auto fn = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(gather, sizeof(gather) - 1), types, 2);
+			LLVMValueRef args[] = {addresses, Word(8), LLVMConstAllOnes(LLVMTypeOf(valid)), LLVMConstNull(values)};
+			auto pointers = LLVMBuildCall2(b, LLVMGlobalGetValueType(fn), fn, args, 4, "");
+			auto present = LLVMBuildICmp(b, LLVMIntNE, pointers, LLVMConstNull(values), "");
+			auto compress = [&](LLVMValueRef seq, LLVMValueRef output) {
+				constexpr char name[] = "llvm.x86.avx512.mask.compress";
+				auto intrinsic =
+				    LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(name, sizeof(name) - 1), &ids, 1);
+				LLVMValueRef args[] = {seq, LLVMConstNull(ids), present};
+				auto result = LLVMBuildCall2(b, LLVMGlobalGetValueType(intrinsic), intrinsic, args, 3, "");
+				LLVMSetAlignment(LLVMBuildStore(b, result, Index(word, output, used)), sizeof(uint32_t));
+			};
+			if (dict) {
+				auto positions = LLVMBuildTrunc(b, LLVMBuildSub(b, pointers, splat(Number(1), values), ""), ids, "");
+				compress(positions, LLVMGetParam(f, 5));
+			} else {
+				LLVMSetAlignment(LLVMBuildStore(b, pointers, Index(wide, LLVMGetParam(f, 5), base)), sizeof(uint64_t));
+			}
+			LLVMValueRef seq[lanes];
+			for (uint32_t j = 0; j < lanes; j++) {
+				seq[j] = Word(j);
+			}
+			compress(LLVMBuildAdd(b, LLVMConstVector(seq, lanes), splat(base, ids), ""), LLVMGetParam(f, 6));
+			auto bits = LLVMIntTypeInContext(context, lanes);
+			auto mask = LLVMBuildBitCast(b, present, bits, "");
+			auto pop = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID("llvm.ctpop", 10), &bits, 1);
+			auto hits = LLVMBuildCall2(b, LLVMGlobalGetValueType(pop), pop, &mask, 1, "");
+			auto total = LLVMBuildAdd(b, used, LLVMBuildZExt(b, hits, word, ""), "");
+			auto next = LLVMBuildAdd(b, base, Word(lanes), "");
+			LLVMAddIncoming(used, &total, &packed, 1);
+			LLVMAddIncoming(base, &next, &packed, 1);
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, n, ""), packed, end);
+			LLVMPositionBuilderAtEnd(b, end);
+			LLVMBuildRet(b, total);
+			LLVMPositionBuilderAtEnd(b, scalar);
+			start = scalar;
+		}
+#endif
+		LLVMBuildBr(b, rows);
+		LLVMPositionBuilderAtEnd(b, rows);
+		auto row = LLVMBuildPhi(b, word, "row"), count = LLVMBuildPhi(b, word, "count");
+		LLVMAddIncoming(row, &zero, &start, 1);
+		LLVMAddIncoming(count, &zero, &start, 1);
+		auto key = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(f, 0), row), "");
+		auto index = LLVMBuildSub(b, LLVMBuildSExt(b, key, wide, ""), LLVMGetParam(f, 2), "");
+		auto size = LLVMGetParam(f, 3);
+		auto in_range = LLVMBuildICmp(b, LLVMIntULT, index, size, "");
+		auto slot = LLVMBuildSelect(b, in_range, index, size, "");
+		auto pointer = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(f, 1), slot), "");
+		if (dict) {
+			LLVMBuildStore(b, LLVMBuildTrunc(b, LLVMBuildSub(b, pointer, Number(1), ""), word, ""),
+			               Index(word, LLVMGetParam(f, 5), count));
+		} else {
+			LLVMBuildStore(b, pointer, Index(wide, LLVMGetParam(f, 5), row));
+		}
+		LLVMBuildStore(b, row, Index(word, LLVMGetParam(f, 6), count));
+		auto hit = LLVMBuildICmp(b, LLVMIntNE, pointer, Number(0), "");
+		auto updated = LLVMBuildAdd(b, count, LLVMBuildZExt(b, hit, word, ""), "");
+		auto next = LLVMBuildAdd(b, row, Word(1), "");
+		LLVMAddIncoming(count, &updated, &rows, 1);
+		LLVMAddIncoming(row, &next, &rows, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, LLVMGetParam(f, 4), ""), rows, done);
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRet(b, updated);
+	}
 	void JoinHeads(bool text) {
 		auto byte = LLVMInt8TypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, wide, wide, wide, wide, word, ptr, ptr, ptr, wide};
@@ -848,6 +952,8 @@ struct RegionEmitter : IRModule {
 		LLVMBuildRet(b, count);
 	}
 	void Chain(const Request &r) {
+		DirectProbe(false);
+		DirectProbe(true);
 		JoinHeads(false);
 		JoinHeads(true);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, word, word, ptr, ptr, ptr};

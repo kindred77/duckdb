@@ -112,6 +112,11 @@ public:
 		if (!size) {
 			return false;
 		}
+		if constexpr (std::is_same<T, int32_t>::value) {
+			if (direct_probe && has_bounds) {
+				direct_minimum = min;
+			}
+		}
 		domain_size = has_bounds ? KeyDistance(max, min).lower + 1 : 0;
 		const auto bytes = size / (track_matches ? 2 : 1);
 		entries = allocator.AllocateHuge(bytes);
@@ -375,7 +380,7 @@ private:
 
 private:
 	idx_t GetMaxBytes() const {
-		return IsBitmap() ? MAX_BITMAP_BYTES : MAX_BYTES;
+		return IsBitmap() ? MAX_BITMAP_BYTES : direct_probe ? 256ULL * 1024 * 1024 : MAX_BYTES;
 	}
 
 	static constexpr idx_t MAX_BITMAP_BYTES = 64ULL * 1024ULL * 1024ULL;

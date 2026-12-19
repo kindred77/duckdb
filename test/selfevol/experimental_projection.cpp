@@ -73,8 +73,12 @@ public:
 		}
 		return hits;
 	}
-	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
-		return code->MapStrings(mask, values, out);
+	bool MapPayload(const Vector &mask, const Vector &values, Vector &out) const override {
+		auto ok = code->MapPayload(mask, values, out);
+		if (ok) {
+			mapped_rows += values.size();
+		}
+		return ok;
 	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
@@ -107,7 +111,7 @@ public:
 	const bool measure;
 	mutable std::atomic<uint64_t> kernel_ns {0};
 	mutable std::atomic<idx_t> full_blocks {0}, indexed_rows {0}, matches {0};
-	mutable std::atomic<idx_t> blocks {0}, compiled {0}, rows {0}, compiled_rows {0};
+	mutable std::atomic<idx_t> blocks {0}, compiled {0}, rows {0}, compiled_rows {0}, mapped_rows {0};
 	mutable std::atomic<int> left {-1}, right {-1};
 };
 } // namespace
@@ -1132,6 +1136,9 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 			            (unsigned long long)probe->compiled_rows.load());
 			std::fflush(stdout);
 		}
+		if (text && id == "Q715") {
+			REQUIRE(probe->mapped_rows == rows);
+		}
 		if (text && key == targets.second) {
 			REQUIRE(probe->rows > 0);
 			rows = probe->rows.load();
@@ -1197,6 +1204,9 @@ TEST_CASE("Self evolution paired band reference", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB paired bands admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::PAIRED_BANDS, {"Q685", 9007824, "", 0});
+}
+TEST_CASE("Self evolution YihuDB masked ids admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::TEXT_EQUAL, {"Q715", 600000000, "Q716", 200000000});
 }
 TEST_CASE("Self evolution YihuDB text mask admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::TEXT_EQUAL, {"Q716", 200000000, "Q627", 300000000});
@@ -1686,10 +1696,12 @@ TEST_CASE("Self evolution masked strings", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query(
 	    "CREATE TABLE strings AS SELECT CASE WHEN i%7=0 THEN NULL WHEN i%3=0 THEN 'long status' WHEN i%2=0 THEN 'a' "
-	    "ELSE 'b' END k,CASE WHEN i%5=0 THEN NULL ELSE repeat('abc',8)||i END v FROM range(8195) r(i)"));
+	    "ELSE 'b' END k,CASE WHEN i%5=0 THEN NULL ELSE repeat('abc',8)||i END v,NULLIF(i,4) id FROM range(8195) r(i)"));
 	CheckPackedGroups(con,
 	                  {{"", "SELECT CASE WHEN k='a' THEN v END FROM strings"},
-	                   {"", "SELECT CASE WHEN k='b' THEN v END,v FROM strings"}},
+	                   {"", "SELECT CASE WHEN k='b' THEN v END,v FROM strings"},
+	                   {"", "SELECT CASE WHEN k='a' THEN id END,id FROM strings"},
+	                   {"", "SELECT CASE WHEN k='b' THEN id END FROM strings WHERE id%3<>0"}},
 	                  LogicalType::BOOLEAN);
 }
 TEST_CASE("Self evolution YihuDB masked strings", "[.][selfevol]") {

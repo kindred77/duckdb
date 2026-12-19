@@ -498,6 +498,7 @@ struct NativePhysicalCandidateProvider::State {
 	bool enable_optimizer;
 	bool statistics_enabled;
 	bool preserve_insertion_order;
+	bool cache_operators;
 	bool sample_pushdown_enabled;
 	bool force_external;
 	bool verify_parallelism;
@@ -515,6 +516,7 @@ struct NativePhysicalCandidateProvider::State {
 	      enable_optimizer(Settings::Get<EnableOptimizerSetting>(context)),
 	      statistics_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)),
 	      preserve_insertion_order(Settings::Get<PreserveInsertionOrderSetting>(context)),
+	      cache_operators(Settings::Get<EnableCachingOperatorsSetting>(context)),
 	      sample_pushdown_enabled(!Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)),
 	      force_external(Settings::Get<DebugForceExternalSetting>(context)),
 	      verify_parallelism(ClientConfig::GetConfig(context).verify_parallelism),
@@ -525,6 +527,9 @@ struct NativePhysicalCandidateProvider::State {
 		if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads ||
 		    ClientConfig::GetConfig(context).verify_parallelism != verify_parallelism) {
 			throw InternalException("Native thread policy changed during planning");
+		}
+		if (Settings::Get<EnableCachingOperatorsSetting>(context) != cache_operators) {
+			throw InternalException("Native operator caching policy changed during planning");
 		}
 		if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
 			throw InternalException("Native physical source order policy changed during planning");
@@ -1528,6 +1533,7 @@ struct NativePhysicalCandidateProvider::State {
 					dedup_input.global_rows = MinValue(dedup_input.global_rows, qualifying_rows);
 					dedup_input.local_rows = qualifying_rows;
 					dedup_input.pipelines.reset();
+					dedup_input.uncached_pipelines.reset();
 					grouping_cost.inputs = {dedup_input};
 					grouping_cost.output = {rows, rows, double(layout.GetRowWidth()), cost.inputs[0].has_unknown_rows,
 					                        !layout.AllConstant()};
@@ -1576,6 +1582,7 @@ struct NativePhysicalCandidateProvider::State {
 		relation.batch_rows = child.input.output.batch_rows;
 		if (relation.local_rows == child.input.output.local_rows) {
 			relation.pipelines = child.input.output.pipelines;
+			relation.uncached_pipelines = child.input.output.uncached_pipelines;
 		}
 		relation.has_unknown_rows = relation.has_unknown_rows || child.cost.statistics_unknown;
 		return relation;
@@ -4595,29 +4602,59 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	// CrossProductExecutor repeats the larger chunk for each row of the smaller one.
-	static idx_t CrossProductBatch(double rows, idx_t batch, double offset, double right) {
+	static idx_t CrossProductBatch(double rows, idx_t batch, double offset, double right, bool cache) {
 		const auto left = MinValue(rows, double(batch));
 		const auto width = MaxValue(left, right);
-		if (width <= CachingPhysicalOperator::CACHE_THRESHOLD) {
-			return STANDARD_VECTOR_SIZE;
-		}
 		// A short first or last chunk can change the repeated width within this pipeline.
 		if (left > right && rows + offset > double(batch) && (offset || std::fmod(rows, double(batch)) != 0)) {
 			return STANDARD_VECTOR_SIZE;
 		}
-		return idx_t(std::ceil(width));
+		const auto size = idx_t(std::ceil(width));
+		// The cache appends whole chunks and flushes before the next chunk would overflow.
+		if (cache && size && size <= CachingPhysicalOperator::CACHE_THRESHOLD) {
+			return (STANDARD_VECTOR_SIZE / size) * size;
+		}
+		return size;
+	}
+
+	static void AppendCrossProductBatches(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
+	                                      double right, double limit, bool continuation, bool cache) {
+		const auto first = offset ? MinValue(rows, double(batch) - offset) : 0;
+		const auto tail = std::fmod(rows - first, double(batch));
+		const auto complete = rows - first - tail;
+		auto cached = [&](double width) {
+			return cache && width > 0 && MaxValue(width, right) <= CachingPhysicalOperator::CACHE_THRESHOLD;
+		};
+		if (right >= double(batch) || cached(first) || cached(tail) || cached(double(batch)) ||
+		    std::floor(rows) != rows || std::floor(right) != right) {
+			layout.Append(MinValue(rows * right, limit - layout.Rows()),
+			              CrossProductBatch(rows, batch, offset, right, cache), 0, continuation);
+			return;
+		}
+		auto append = [&](double count, double width) {
+			if (count > 0 && layout.Rows() < limit) {
+				layout.Append(MinValue(count * right, limit - layout.Rows()), idx_t(MaxValue(width, right)), 0,
+				              continuation);
+				continuation = true;
+			}
+		};
+		append(first, first);
+		append(complete, double(batch));
+		append(tail, tail);
 	}
 
 	struct PipelineProgress {
 		CostPipelineLayout layout;
 		idx_t child = 0;
-		idx_t pipeline = 0;
+		idx_t run = 0;
 		double skip = 0;
 	};
 
-	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
-	                             unique_ptr<PipelineProgress> &progress, optional<double> cross_rows = nullopt) {
-		if (cost.output.pipelines || !cost.output.local_rows || cost.output.has_unknown_rows) {
+	void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
+	                      unique_ptr<PipelineProgress> &progress, optional<double> cross_rows = nullopt,
+	                      bool uncached = false) {
+		auto &output = uncached ? cost.output.uncached_pipelines : cost.output.pipelines;
+		if (output || !cost.output.local_rows || cost.output.has_unknown_rows) {
 			return;
 		}
 		if (!progress) {
@@ -4630,34 +4667,38 @@ struct NativePhysicalCandidateProvider::State {
 		const auto inputs = cross_rows ? idx_t(1) : cost.inputs.size();
 		for (auto &i = cursor.child; i < inputs && layout.Rows() < cost.output.local_rows; i++) {
 			const auto &input = cost.inputs[i];
-			const auto count = input.pipelines ? input.pipelines->Pipelines().size() : 1;
-			for (auto &j = cursor.pipeline; j < count && layout.Rows() < cost.output.local_rows; j++) {
+			const auto &pipelines = uncached && input.uncached_pipelines ? input.uncached_pipelines : input.pipelines;
+			const auto count = pipelines ? pipelines->Runs().size() : 1;
+			for (auto &j = cursor.run; j < count && layout.Rows() < cost.output.local_rows; j++) {
 				work.Step();
 				auto rows = input.local_rows;
 				auto batch = input.batch_rows;
 				double first_offset = 0;
-				if (input.pipelines) {
-					const auto &entries = input.pipelines->Pipelines();
+				bool continuation = false;
+				if (pipelines) {
+					const auto &entries = pipelines->Runs();
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
 					first_offset = entries[j].first_offset;
+					continuation = entries[j].first_run != j;
 				}
 				if (cross_rows) {
-					batch = CrossProductBatch(rows, batch, first_offset, *cross_rows);
-					rows *= *cross_rows;
-					first_offset = 0;
+					AppendCrossProductBatches(layout, rows, batch, first_offset, *cross_rows, cost.output.local_rows,
+					                          continuation, cache_operators && !uncached);
+					continue;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
 				cursor.skip -= skipped;
 				if (skipped > 0) {
 					first_offset = std::fmod(first_offset + skipped, double(batch));
 				}
-				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset);
+				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset,
+				              continuation);
 			}
-			cursor.pipeline = 0;
+			cursor.run = 0;
 		}
 		if (layout.Rows() == cost.output.local_rows) {
-			cost.output.pipelines = make_shared_ptr<CostPipelineLayout>(std::move(layout));
+			output = make_shared_ptr<CostPipelineLayout>(std::move(layout));
 		}
 	}
 
@@ -4675,6 +4716,8 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<AggregateCostProgress> aggregate;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
+		unique_ptr<PipelineProgress> uncached;
+		bool has_uncached = false;
 		unique_ptr<TopKeySourceProgress> top_key;
 		NativeCandidateProgram program;
 		RegistrationProgress registration;
@@ -4762,6 +4805,7 @@ struct NativePhysicalCandidateProvider::State {
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
 					if (implementation == NativePhysicalImplementation::UNION_ALL) {
 						AddUnionBatch(result.cost.output, result.cost.inputs[i], i);
+						cursor.has_uncached |= bool(result.cost.inputs[i].uncached_pipelines);
 					}
 				}
 				if (!cursor.consumer) {
@@ -4790,22 +4834,49 @@ struct NativePhysicalCandidateProvider::State {
 					const auto &right = result.cost.inputs[1];
 					if (!left.has_unknown_rows && !right.has_unknown_rows && left.local_rows > 0 &&
 					    right.local_rows > 0 && right.local_rows <= STANDARD_VECTOR_SIZE) {
-						if (left.pipelines && native_threads == 1) {
+						const bool uneven = left.local_rows > double(left.batch_rows) &&
+						                    std::fmod(left.local_rows, double(left.batch_rows)) != 0;
+						if ((left.pipelines || uneven) && native_threads == 1) {
 							PreparePipelines(result.cost, 0, work, cursor.pipelines, right.local_rows);
-						} else if (native_threads == 1 || (left.local_rows <= double(left.batch_rows) &&
-						                                   right.local_rows <= double(right.batch_rows))) {
-							result.cost.output.batch_rows =
-							    CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows);
+						} else if (native_threads == 1) {
+							result.cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0,
+							                                                  right.local_rows, cache_operators);
+						} else if (left.local_rows <= double(left.batch_rows) &&
+						           right.local_rows <= double(right.batch_rows)) {
+							const auto width = MaxValue(left.local_rows, right.local_rows);
+							if (width > CachingPhysicalOperator::CACHE_THRESHOLD) {
+								result.cost.output.batch_rows = idx_t(std::ceil(width));
+							}
+						}
+						const bool small = right.local_rows <= CachingPhysicalOperator::CACHE_THRESHOLD &&
+						                   (left.pipelines || uneven ||
+						                    MinValue(left.local_rows, double(left.batch_rows)) <=
+						                        CachingPhysicalOperator::CACHE_THRESHOLD);
+						if (native_threads == 1 && cache_operators && (small || left.uncached_pipelines)) {
+							PreparePipelines(result.cost, 0, work, cursor.uncached, right.local_rows, true);
 						}
 					}
 				}
 				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
 					PreparePipelines(result.cost, 0, work, cursor.pipelines);
+					if (cursor.has_uncached) {
+						PreparePipelines(result.cost, 0, work, cursor.uncached, nullopt, true);
+					}
 				}
 				if (implementation == NativePhysicalImplementation::STREAMING_LIMIT ||
 				    implementation == NativePhysicalImplementation::PROJECTION) {
-					const auto &input = result.cost.inputs[0];
+					auto &input = result.cost.inputs[0];
+					// Pipeline::CanStopSourceEarly disables caching along the streaming path.
+					if (implementation == NativePhysicalImplementation::STREAMING_LIMIT && input.uncached_pipelines) {
+						input.pipelines = std::move(input.uncached_pipelines);
+						if (input.pipelines->Runs().size() == 1) {
+							input.batch_rows = input.pipelines->Runs().front().batch_rows;
+						}
+					}
 					result.cost.output.batch_rows = input.batch_rows;
+					if (rows == input.local_rows) {
+						result.cost.output.uncached_pipelines = input.uncached_pipelines;
+					}
 					if (input.pipelines && rows == input.local_rows) {
 						result.cost.output.pipelines = input.pipelines;
 					} else if (native_threads == 1 && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {

@@ -6,6 +6,7 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -162,6 +163,13 @@ public:
 		}
 		return owner->summary->Pack(left, right, mask, out);
 	}
+	std::optional<idx_t> BeforePair(const Vector &a, const Vector &b, int64_t x, int64_t y, bool desc_x, bool desc_y,
+	                                bool null_first, bool cutoff_null, SelectionVector &out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->BeforePair(a, b, x, y, desc_x, desc_y, null_first, cutoff_null, out);
+	}
 	idx_t RankEncoded(array_ptr<const string_t> input, array_ptr<const string_t> prior,
 	                  array_ptr<sel_t> order) const override {
 		if (owner->unsafe.load()) {
@@ -220,11 +228,11 @@ public:
 		}
 		return owner->Record(owner->projection->TryResidual(input, slots, constants, out), input.size());
 	}
-	bool MapStrings(const Vector &mask, const Vector &values, Vector &out) const override {
+	bool MapPayload(const Vector &mask, const Vector &values, Vector &out) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined projection version");
 		}
-		return owner->projection->MapStrings(mask, values, out);
+		return owner->projection->MapPayload(mask, values, out);
 	}
 	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                     const vector<reference<Vector>> &outputs) const override {
@@ -262,8 +270,15 @@ namespace {
 // The cache owns the instance lifetime even when callers retain the catalog.
 class CatalogOwner final : public ObjectCacheEntry {
 public:
+	CatalogOwner() {
+		for (idx_t j = 0; j < catalogs.size(); j++) {
+			catalogs[j] = make_shared_ptr<KernelCatalog>(static_cast<MaintenanceFamily>(j));
+		}
+	}
 	~CatalogOwner() override {
-		catalog->Retire(true);
+		for (auto &catalog : catalogs) {
+			catalog->Retire(true);
+		}
 	}
 	string GetObjectType() override {
 		return "selfevol.catalog.v2";
@@ -271,32 +286,39 @@ public:
 	optional_idx GetEstimatedCacheMemory() const override {
 		return optional_idx();
 	}
-	shared_ptr<KernelCatalog> catalog = make_shared_ptr<KernelCatalog>();
+	std::array<shared_ptr<KernelCatalog>, static_cast<idx_t>(MaintenanceFamily::COUNT)> catalogs;
 };
 } // namespace
 
-shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context) {
+shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context, MaintenanceFamily family) {
+	if (family >= MaintenanceFamily::COUNT) {
+		throw InvalidInputException("Invalid maintenance family");
+	}
 	auto entry = ObjectCache::GetObjectCache(context).GetOrCreateObject("selfevol.catalog.v2",
 	                                                                    [] { return make_shared_ptr<CatalogOwner>(); });
 	if (entry->GetObjectType() != "selfevol.catalog.v2") {
 		throw InternalException("Unexpected self evolution catalog entry");
 	}
-	return shared_ptr_cast<ObjectCacheEntry, CatalogOwner>(entry)->catalog;
+	return shared_ptr_cast<ObjectCacheEntry, CatalogOwner>(entry)->catalogs[static_cast<idx_t>(family)];
 }
 
-static void EnableFilterExperiment(ClientContext &context, bool boundary, bool scan) {
-	auto catalog = KernelCatalog::Get(context);
+static void EnableFilterExperiment(ClientContext &context, bool boundary, bool scan,
+                                   MaintenanceFamily family = MaintenanceFamily::FILTER) {
+	auto catalog = KernelCatalog::Get(context, family);
 	FilterExperiment::Capture capture = [catalog, boundary, scan]() {
 		auto snapshot = catalog->Capture();
 		return [catalog, snapshot, boundary, scan](const Expression &expr) -> unique_ptr<FilterKernel> {
 			if (scan && expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND &&
 			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_LESSTHANOREQUALTO &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHAN) {
 				return nullptr;
 			}
 			auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::Lower(expr);
 			if (!binding || (boundary && !binding->Graph().IsOrderedPair()) ||
-			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold())) {
+			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold() &&
+			     !binding->Graph().IsBigIntThreshold())) {
 				return nullptr;
 			}
 			auto candidate = snapshot.Lookup(binding->Graph());
@@ -360,11 +382,23 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 	return Bind(snapshot, *candidate, std::move(binding));
 }
 
+std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
+                                            Vector &pointers, SelectionVector &out,
+                                            optional_ptr<SelectionVector> mapping) const {
+	if (owner->unsafe.load()) {
+		throw InvalidInputException("Quarantined direct probe");
+	}
+	if (directory.size() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+		return std::nullopt;
+	}
+	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping), keys.size());
+}
 std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
-	if (bound->Graph().IsDoubleThreshold() &&
+	if ((bound->Graph().IsDoubleThreshold() ||
+	     (bound->Graph().IsBigIntThreshold() && owner->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID)) &&
 	    (input.ColumnCount() != 1 || !input.data[0].GetBufferRef() || input.size() < 256 || input.size() % 16 ||
 	     input.data[0].GetVectorType() != VectorType::FLAT_VECTOR ||
 	     !FlatVector::Validity(input.data[0]).CannotHaveNull())) {
@@ -454,8 +488,9 @@ ReviewStatus KernelCatalog::Review(const MaintenanceReport &publication, const K
 }
 
 MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source,
-                                                std::optional<idx_t> reuse_limit, MaintenanceLimits limits) {
-	if (Get(context).get() != this) {
+                                                std::optional<idx_t> reuse_limit, MaintenanceLimits limits,
+                                                const DirectReplay &probe) {
+	if (Get(context, family).get() != this) {
 		throw InvalidInputException("Foreign maintenance context");
 	}
 	MaintenanceReport report;
@@ -485,7 +520,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		expired = ExpireLocked();
 		epoch = generation;
-		if (source == MaintenanceSource::REPLAY) {
+		report.flat_scan = source == MaintenanceSource::FLAT_SCAN;
+		if (source == MaintenanceSource::REPLAY || report.flat_scan) {
 			frozen = std::move(profile);
 			profile = WorkloadProfile();
 		}
@@ -521,6 +557,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		return report;
 	}
+	if (report.flat_scan && !hot->graph.IsBigIntThreshold()) {
+		report.status = MaintenanceStatus::UNSUPPORTED;
+		return report;
+	}
 	report.selected = *hot;
 	if (!projection) {
 		report.forecast.SetWindow(hot->work.executions, hot->work.eligible_ns, reuse_limit);
@@ -537,7 +577,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
-		if (ready && ready->descriptor->graph.Matches(hot->graph)) {
+		if (ready && ready->descriptor->graph.Matches(hot->graph) &&
+		    (!hot->graph.IsBigIntThreshold() ||
+		     report.flat_scan == (ready->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID))) {
 			report.status = MaintenanceStatus::REUSED;
 			report.version = ready->descriptor->version;
 			return report;
@@ -651,8 +693,35 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	} else {
 		candidate->code = EvaluateFilter(context, *hot, report, pages, candidate->cardinality_cost);
 	}
+	if (candidate->code && hot->graph.IsDirectProbe()) {
+		if (!probe) {
+			report.status = MaintenanceStatus::UNSUPPORTED;
+			return report;
+		}
+		// Larger domains replace native hashing, so price the complete join including directory construction.
+		double worst = 1;
+		for (idx_t rep = 0; rep < 2; rep++) {
+			unique_ptr<QueryResult> results[2];
+			double ns[2];
+			for (idx_t j = 0; j < 2; j++) {
+				auto arm = j ^ rep;
+				auto begin = std::chrono::steady_clock::now();
+				results[arm] = probe(arm ? candidate->code.get() : nullptr);
+				ns[arm] = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count();
+			}
+			if (!results[0] || !results[1] || results[0]->HasError() || results[1]->HasError() ||
+			    !results[0]->Equals(*results[1])) {
+				report.status = MaintenanceStatus::INVALID;
+				return report;
+			}
+			report.native_ns += ns[0];
+			report.fixed_ns += ns[1];
+			worst = std::min(worst, ns[0] > 0 ? 1 - ns[1] / ns[0] : 0.);
+		}
+		report.savings_ns = report.forecast.Estimate(worst);
+	}
 	if (candidate->code) {
-		auto abi = KernelABI::PublishedFilter(candidate->code->Graph());
+		auto abi = KernelABI::PublishedFilter(candidate->code->Graph(), report.flat_scan);
 		if (!abi || candidate->code->Variant() != SetVariant::LINEAR || !candidate->code->Graph().Matches(hot->graph)) {
 			report.status = MaintenanceStatus::UNSUPPORTED;
 			return report;
@@ -697,7 +766,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	return report;
 }
 AutomaticMaintenance::AutomaticMaintenance(ClientContext &ctx, Family kind, idx_t count, MaintenanceLimits budget)
-    : context(ctx), catalog(KernelCatalog::Get(ctx)), family(kind), train_pairs(count), limits(budget) {
+    : origin(ctx), catalog(KernelCatalog::Get(ctx, kind)), family(kind), train_pairs(count), limits(budget) {
 	if (count < 2 || count > 64 || catalog->LiveSlots()) {
 		throw InvalidInputException("Automatic maintenance needs a fresh catalog and 2 to 64 training pairs");
 	}
@@ -714,21 +783,50 @@ AutomaticMaintenance::~AutomaticMaintenance() {
 		catalog->RetireIfCurrent(report);
 	}
 }
-void AutomaticMaintenance::Install() {
+void AutomaticMaintenance::Install(ClientContext &context) {
 	if (phase == Phase::TRAIN) {
 		if (family == Family::FILTER) {
 			FilterObservation::Enable(context);
+		} else if (family == Family::SCAN) {
+			scans.clear();
+			FilterExperiment::ObserveScans(context, [this](const Expression &expr) -> shared_ptr<FilterWork> {
+				auto binding = FilterBinding::LowerScan(expr);
+				if (!binding || !binding->Graph().IsBigIntThreshold()) {
+					return nullptr;
+				}
+				lock_guard<mutex> guard(work_lock);
+				if (scans.size() >= 64) {
+					return nullptr;
+				}
+				auto local = make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}});
+				scans.push_back(local);
+				return shared_ptr<FilterWork>(local, &local->work);
+			});
 		} else if (family == Family::PROJECTION) {
 			ProjectionObservation::Enable(context, 1024);
 		} else {
 			work = {};
-			AggregateExperiment::ObserveRank(context, [this](const FilterWork &local) {
-				lock_guard<mutex> guard(work_lock);
-				work.Accumulate(local);
-			});
+			if (family == Family::RANK) {
+				AggregateExperiment::ObserveRank(context, [this](const FilterWork &local) {
+					lock_guard<mutex> guard(work_lock);
+					work.Accumulate(local);
+				});
+			} else {
+				auto observe = [this](idx_t rows, uint64_t ns) {
+					lock_guard<mutex> guard(work_lock);
+					work.Add(rows, rows, true, ns);
+				};
+				if (family == Family::GROUP_SUM) {
+					AggregateExperiment::ObserveGroups(context, observe, BigIntReduction::SUM);
+				} else {
+					AggregateExperiment::ObserveShared(context, observe, family == Family::TEXT_EXTREMA);
+				}
+			}
 		}
 	} else if (family == Family::FILTER) {
 		KernelCatalog::EnableExperiment(context);
+	} else if (family == Family::SCAN) {
+		EnableFilterExperiment(context, false, true, family);
 	} else if (family == Family::PROJECTION) {
 		auto code = catalog->AcquireProjection(report.selected->graph);
 		if (!code) {
@@ -736,15 +834,24 @@ void AutomaticMaintenance::Install() {
 		}
 		ProjectionExperiment::Enable(context, std::move(code));
 	} else {
-		rank = catalog->AcquireSummary(report.version);
-		if (!rank) {
-			throw InvalidInputException("Rank version expired");
+		aggregate = catalog->AcquireSummary(report.version);
+		if (!aggregate) {
+			throw InvalidInputException("Aggregate or rank version expired");
 		}
-		AggregateExperiment::Enable(context, rank);
+		if (family == Family::GROUP_SUM) {
+			AggregateExperiment::EnableMany(context,
+			                                {CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR), aggregate});
+		} else if (family == Family::RANK) {
+			AggregateExperiment::Enable(context, aggregate);
+		} else {
+			AggregateExperiment::EnableShared(context, aggregate);
+		}
 	}
 }
-void AutomaticMaintenance::Uninstall() {
-	if (family == Family::RANK) {
+void AutomaticMaintenance::Uninstall(ClientContext &context) {
+	if (family == Family::SCAN) {
+		FilterExperiment::Disable(context);
+	} else if (family != Family::FILTER && family != Family::PROJECTION) {
 		AggregateExperiment::Disable(context);
 	} else if (phase == Phase::TRAIN) {
 		if (family == Family::FILTER) {
@@ -763,9 +870,15 @@ void AutomaticMaintenance::Cool() {
 	cooldown = train_pairs;
 	window = {};
 	window_hits = 0;
-	rank.reset();
+	aggregate.reset();
 }
 void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
+	SubmitOn(origin, execute, noise_ns);
+}
+void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execute, uint64_t noise_ns) {
+	if (KernelCatalog::Get(context, family) != catalog) {
+		throw InvalidInputException("Foreign automatic maintenance context");
+	}
 	using Clock = std::chrono::steady_clock;
 	if (phase == Phase::STOPPED) {
 		throw InvalidInputException("Stopped maintenance cycle");
@@ -782,7 +895,7 @@ void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 	}
 	if (phase == Phase::VERIFY && (!report.retention || report.retention->Released())) {
 		Cool();
-		Submit(execute);
+		SubmitOn(context, execute, noise_ns);
 		return;
 	}
 	unique_ptr<QueryResult> results[2];
@@ -792,18 +905,18 @@ void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 		auto arm = j ^ (window.pairs % 2);
 		auto begin = Clock::now();
 		if (arm) {
-			Install();
+			Install(context);
 		}
 		try {
 			results[arm] = execute();
 		} catch (...) {
 			if (arm) {
-				Uninstall();
+				Uninstall(context);
 			}
 			throw;
 		}
 		if (arm) {
-			Uninstall();
+			Uninstall(context);
 		}
 		elapsed[arm] = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
 	}
@@ -812,7 +925,7 @@ void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 		if (phase == Phase::VERIFY) {
 			review = catalog->Review(report, {window.sequence + 1, 0, 0, 0, 0, false});
 		}
-		rank.reset();
+		aggregate.reset();
 		phase = Phase::STOPPED;
 		throw InvalidInputException("Maintenance differential failed");
 	}
@@ -821,13 +934,32 @@ void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 	window.specialized_ns += elapsed[1];
 	window.noise_ns = MaxValue<uint64_t>(window.noise_ns, noise_ns);
 	if (phase == Phase::TRAIN) {
-		if (family == Family::RANK && work.rows) {
-			catalog->Commit(ProgramBuilder::RankedKeys(), 0, work);
+		auto merge_start = Clock::now();
+		if (family == Family::SCAN) {
+			WorkloadProfile local;
+			for (auto &entry : scans) {
+				local.Merge(entry->graph, 0, entry->work);
+			}
+			for (auto &entry : local.Entries()) {
+				catalog->Commit(entry.graph, 0, entry.work);
+			}
+			scans.clear();
 		}
+		if (work.rows) {
+			auto graph = family == Family::RANK ? ProgramBuilder::RankedKeys()
+			             : family == Family::GROUP_SUM
+			                 ? ProgramBuilder::GroupedSum()
+			                 : ProgramBuilder::DictionarySummary(
+			                       family == Family::TEXT_EXTREMA ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
+			catalog->Commit(graph, 0, work);
+		}
+		window.specialized_ns +=
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - merge_start).count();
 		if (window.pairs < train_pairs) {
 			return;
 		}
-		auto source = family == Family::FILTER       ? MaintenanceSource::OBSERVED
+		auto source = family == Family::SCAN         ? MaintenanceSource::FLAT_SCAN
+		              : family == Family::FILTER     ? MaintenanceSource::OBSERVED
 		              : family == Family::PROJECTION ? MaintenanceSource::PROJECTION
 		                                             : MaintenanceSource::REPLAY;
 		auto budget = limits;
@@ -835,7 +967,10 @@ void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 			auto cost = window.specialized_ns - window.native_ns;
 			budget.observation_ns += MinValue<uint64_t>(cost, UINT64_MAX - budget.observation_ns);
 		}
+		training = window;
+		auto prepare_start = Clock::now();
 		report = catalog->RunMaintenance(context, source, train_pairs, budget);
+		preparation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - prepare_start).count();
 		window = {};
 		if (report.status == MaintenanceStatus::PUBLISHED) {
 			phase = Phase::VERIFY;
@@ -845,8 +980,8 @@ void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 		return;
 	}
 	auto after = catalog->ExecutedRows(report);
-	auto rows = rank ? rank->accepted.load() : after >= before ? after - before : 0;
-	rank.reset();
+	auto rows = aggregate ? aggregate->accepted.load() : after >= before ? after - before : 0;
+	aggregate.reset();
 	hits += rows;
 	window_hits += rows;
 	if (window.pairs < 2) {

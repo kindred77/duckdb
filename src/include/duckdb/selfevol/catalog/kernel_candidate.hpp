@@ -27,7 +27,8 @@ struct KernelCandidate {
 	FilterPolicy policy = FilterPolicy::FIXED_EAGER;
 
 	bool SupportsFilter(const Program &requested) const {
-		auto expected = KernelABI::PublishedFilter(requested);
+		auto expected = KernelABI::PublishedFilter(requested, requested.IsBigIntThreshold() &&
+		                                                          abi.layout == KernelLayout::FLAT_ALL_VALID);
 		return version != 0 && expected && abi.Matches(*expected) && policy == FilterPolicy::FIXED_EAGER &&
 		       contract.output == KernelOutput::SELECTION && graph.Matches(requested);
 	}

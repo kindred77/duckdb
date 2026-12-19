@@ -22,6 +22,8 @@ struct RegionKernel {
 	using HeadsEntry = uint32_t (*)(const void *, const hash_t *, const void *, uint64_t, uint64_t, uint64_t, uint64_t,
 	                                uint32_t, data_ptr_t *, sel_t *, const int64_t *, uint64_t);
 	HeadsEntry number = nullptr, text_heads = nullptr;
+	using DirectEntry = uint32_t (*)(const int32_t *, const uint64_t *, int64_t, uint64_t, uint32_t, void *, sel_t *);
+	DirectEntry direct_probe = nullptr, direct_dict = nullptr;
 	using StringEntry = void (*)(const bool *, const sel_t *, const validity_t *, const sel_t *, uint32_t, uint32_t,
 	                             void *);
 	StringEntry strings = nullptr;
@@ -91,6 +93,8 @@ struct RegionKernel {
 			strings = reinterpret_cast<StringEntry>(owner.Lookup("case_string"));
 		}
 		if (RegionEmitter::CanChain(request)) {
+			direct_dict = reinterpret_cast<DirectEntry>(owner.Lookup("join_direct_dict"));
+			direct_probe = reinterpret_cast<DirectEntry>(owner.Lookup("join_direct"));
 			number = reinterpret_cast<HeadsEntry>(owner.Lookup("join_number"));
 			text_heads = reinterpret_cast<HeadsEntry>(owner.Lookup("join_text"));
 			chain = reinterpret_cast<ChainEntry>(owner.Lookup("chain_select"));
@@ -227,14 +231,10 @@ struct RegionKernel {
 				return false;
 			}
 			if (column.GetVectorType() == VectorType::SEQUENCE_VECTOR && type == LogicalType::BIGINT) {
-				auto &sequence = column.Buffer().Cast<SequenceBuffer>();
 				scratch.emplace_back(n);
 				auto &values = scratch.back();
-				values[0] = sequence.start;
-				for (idx_t row = 1; row < n; row++) {
-					if (!TryAddOperator::Operation(values[row - 1], sequence.increment, values[row])) {
-						return false;
-					}
+				if (!ExpandSequence(column, {values.data(), values.size()})) {
+					return false;
 				}
 				flat = false;
 				inputs[3 * slot] = values.data();

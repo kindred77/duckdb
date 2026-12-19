@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v13";
+	static constexpr const char *FORMAT = "bigint-reduction-v14";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
 		       op == Request::TOP_KEYS;
@@ -200,7 +200,58 @@ struct AggregateEmitter : IRModule {
 		LLVMPositionBuilderAtEnd(b, end);
 		LLVMBuildRet(b, count);
 	}
+	// Use the local Kth tuple as a strict cutoff before encoding any payload.
+	void PairBoundary() {
+		auto wide = LLVMInt64TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, ptr, ptr, wide, wide, wide, wide, ptr, word, ptr, word, word};
+		auto fn = LLVMAddFunction(ir, "rank_before_pair", LLVMFunctionType(word, args, 13, false));
+		auto block = [&](const char *name) {
+			return LLVMAppendBasicBlockInContext(context, fn, name);
+		};
+		auto start = block("start"), loop = block("loop"), end = block("end");
+		auto param = [&](uint32_t j) {
+			return LLVMGetParam(fn, j);
+		};
+		LLVMPositionBuilderAtEnd(b, start);
+		auto zero = Word(0);
+		auto left = LLVMBuildXor(b, param(4), param(6), "");
+		auto right = LLVMBuildXor(b, param(5), param(7), "");
+		LLVMBuildBr(b, loop);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto row = LLVMBuildPhi(b, word, "row"), n = LLVMBuildPhi(b, word, "matches");
+		LLVMAddIncoming(row, &zero, &start, 1);
+		LLVMAddIncoming(n, &zero, &start, 1);
+		auto value = [&](uint32_t col) {
+			auto index = LLVMBuildLoad2(b, word, Index(word, param(2 + col), row), "");
+			return LLVMBuildXor(b, LLVMBuildLoad2(b, wide, Index(wide, param(col), index), ""), param(6 + col), "");
+		};
+		auto x = value(0), y = value(1);
+		auto before = LLVMBuildICmp(b, LLVMIntSLT, x, left, "");
+		auto tied = LLVMBuildICmp(b, LLVMIntEQ, x, left, "");
+		auto tie_break = LLVMBuildICmp(b, LLVMIntSLT, y, right, "");
+		auto ordinary = LLVMBuildOr(b, before, LLVMBuildAnd(b, tied, tie_break, ""), "");
+		auto idx = LLVMBuildLoad2(b, word, Index(word, param(2), row), "");
+		auto bits = LLVMBuildLoad2(b, wide, Index(wide, param(10), LLVMBuildLShr(b, idx, Word(6), "")), "");
+		auto bit = LLVMBuildZExt(b, LLVMBuildAnd(b, idx, Word(63), ""), wide, "");
+		auto one = LLVMConstInt(wide, 1, false);
+		auto valid = LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, bits, LLVMBuildShl(b, one, bit, ""), ""),
+		                           LLVMConstNull(wide), "");
+		auto null_first = LLVMBuildICmp(b, LLVMIntNE, param(11), zero, "");
+		auto cutoff_null = LLVMBuildICmp(b, LLVMIntNE, param(12), zero, "");
+		auto when_valid = LLVMBuildSelect(b, cutoff_null, LLVMBuildNot(b, null_first, ""), ordinary, "");
+		auto when_null = LLVMBuildSelect(b, cutoff_null, tie_break, null_first, "");
+		auto keep = LLVMBuildSelect(b, valid, when_valid, when_null, "");
+		LLVMBuildStore(b, row, Index(word, param(8), n));
+		auto count = LLVMBuildAdd(b, n, LLVMBuildZExt(b, keep, word, ""), "");
+		auto step = LLVMBuildAdd(b, row, Word(1), "");
+		LLVMAddIncoming(row, &step, &loop, 1);
+		LLVMAddIncoming(n, &count, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, step, param(9), ""), loop, end);
+		LLVMPositionBuilderAtEnd(b, end);
+		LLVMBuildRet(b, count);
+	}
 	void TopKeys() {
+		PairBoundary();
 		RankEncoded();
 		PackKeys("rank_ii", false, false);
 		PackKeys("rank_it", false, true);

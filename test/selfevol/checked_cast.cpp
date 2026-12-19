@@ -406,6 +406,17 @@ public:
 	mutable optional_ptr<std::atomic<idx_t>> direct;
 	mutable optional_ptr<std::atomic<idx_t>> heads;
 	bool single_key = false;
+	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t minimum,
+	                               Vector &pointers, SelectionVector &out,
+	                               optional_ptr<SelectionVector> mapping) const override {
+		auto count = code->TryDirect(keys, directory, minimum, pointers, out, mapping);
+		if (count && scanned) {
+			*scanned += keys.size();
+		} else if (!count) {
+			++fallbacks;
+		}
+		return count;
+	}
 	std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
 	                              Vector &pointers, SelectionVector &out) const override {
 		auto n = code->TryHeads(keys, hashes, table, pointers, out);
@@ -725,6 +736,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		}
 		REQUIRE(expected->Equals(*actual));
 		INFO(query);
+		CAPTURE(refused.load());
 		REQUIRE(rows > 0);
 		std::printf("HASH_PROBED,%s,%llu\n", key.c_str(), (unsigned long long)heads.exchange(0));
 		std::printf("DIRECT_PAIRS,%s,%llu\n", key.c_str(), (unsigned long long)direct.exchange(0));
@@ -823,6 +835,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	bool equality = family == ScanFamily::CONTAINS && std::getenv("YIHUDB_SCAN_EQUALITY");
 	bool text = date_order || family == ScanFamily::CONTAINS;
 	bool threshold = family == ScanFamily::DOUBLE;
+	bool integer = threshold && std::getenv("YIHUDB_INTEGER_SCAN");
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root || (!fusion && !SparseSelection::Available())) {
 		return;
@@ -847,6 +860,12 @@ static void CheckScanAdmission(ScanFamily family) {
 			    make_uniq<BoundConstantExpression>(Value::SMALLINT(key))));
 		}
 		expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+	} else if (integer) {
+		expr = BoundComparisonExpression::Create(std::getenv("YIHUDB_UPPER_SCAN")
+		                                             ? ExpressionType::COMPARE_LESSTHANOREQUALTO
+		                                             : ExpressionType::COMPARE_GREATERTHAN,
+		                                         make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		                                         make_uniq<BoundConstantExpression>(Value::BIGINT(17)));
 	} else if (threshold) {
 		expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
 		                                         make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
@@ -870,6 +889,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	auto binding = fusion ? FilterBinding::Lower(*expr) : FilterBinding::LowerScan(*expr);
 	REQUIRE(binding);
 	REQUIRE((fusion      ? binding->IsSmallIntSet()
+	         : integer   ? binding->Graph().IsBigIntThreshold()
 	         : threshold ? binding->Graph().IsDoubleThreshold()
 	                     : binding->Graph().IsDictionaryPredicate()));
 	// Replay the native cache selector on independent dictionaries. Charge only the indexed portion.
@@ -884,6 +904,15 @@ static void CheckScanAdmission(ScanFamily family) {
 			auto writer = FlatVector::Writer<int16_t>(training.data[0], n);
 			for (idx_t j = 0; j < n; j++) {
 				writer.WriteValue(static_cast<int16_t>(7 + (j * 113) % 5));
+			}
+		}
+		training.CheckCardinality(n);
+	} else if (integer) {
+		training.Initialize(ctx, {LogicalType::BIGINT});
+		{
+			auto writer = FlatVector::Writer<int64_t>(training.data[0], n);
+			for (idx_t j = 0; j < n; j++) {
+				writer.WriteValue((j * 173) % 61);
 			}
 		}
 		training.CheckCardinality(n);
@@ -933,7 +962,8 @@ static void CheckScanAdmission(ScanFamily family) {
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, pairs, limits);
+	auto report =
+	    catalog->RunMaintenance(ctx, integer ? MaintenanceSource::FLAT_SCAN : MaintenanceSource::REPLAY, pairs, limits);
 	auto prep = micros(start);
 	std::printf("DICT_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)prep, report.native_ns,
@@ -1077,11 +1107,12 @@ static void CheckScanAdmission(ScanFamily family) {
 			            (unsigned long long)stats.entries, (unsigned long long)stats.hits,
 			            (unsigned long long)stats.declined);
 			REQUIRE(stats.flat + stats.indexed == rows.load() + stats.declined);
-		} else {
+		} else if (!integer) {
 			REQUIRE(failures.load() == 0);
 		}
 		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));
 		for (idx_t rep = 0; rep < pairs / 2; rep++) {
+			auto executed = catalog->ExecutedRows(report);
 			unique_ptr<QueryResult> result[2];
 			int64_t us[2];
 			for (idx_t pos = 0; pos < 2; pos++) {
@@ -1106,6 +1137,9 @@ static void CheckScanAdmission(ScanFamily family) {
 				REQUIRE_FALSE(result[arm]->HasError());
 			}
 			REQUIRE(result[0]->Equals(*result[1]));
+			auto after = catalog->ExecutedRows(report);
+			REQUIRE((id == "control" ? after == executed : after > executed));
+			std::printf("DICT_EXEC,%s,%llu\n", id.c_str(), (unsigned long long)(after - executed));
 			std::printf("DICT_PAIR,%s,%u,%lld,%lld\n", id.c_str(), unsigned(reverse ^ (rep % 2)), (long long)us[0],
 			            (long long)us[1]);
 			(id == "control" ? control : savings) += us[0] - us[1];
@@ -1154,7 +1188,20 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto catalog = KernelCatalog::Get(ctx);
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE training AS SELECT (i*7879)%5-2 a,(i*97)%127-63 b FROM range(32000000) t(i)"));
-	const string train = "SELECT a,b FROM training ORDER BY a,b LIMIT 256";
+	auto requested = std::getenv("YIHUDB_JOIN_HOLDOUT");
+	bool direct = requested != nullptr;
+	if (direct) {
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE calibration_dimension AS SELECT i::INTEGER id,i%83 v FROM range(1250000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE calibration_fact AS SELECT (hash(i+7)%1300000)::INTEGER id FROM range(3000000) t(i)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE dimension AS SELECT i::INTEGER id, (i%97)::INTEGER v FROM range(3000000) t(i)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE fact AS SELECT (hash(i)%3200000)::INTEGER id FROM range(12000000) t(i)"));
+	}
+	const string train =
+	    direct ? "SELECT sum(v) FROM fact JOIN dimension USING(id)" : "SELECT a,b FROM training ORDER BY a,b LIMIT 256";
 	class ObserveBoundary final : public FilterKernel {
 	public:
 		explicit ObserveBoundary(FilterWork &work_p) : work(work_p) {
@@ -1178,7 +1225,24 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query(train));
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	auto enable = [&] {
-		KernelCatalog::EnableExperiment(ctx, true);
+		if (direct) {
+			FilterExperiment::EnableBoundary(
+			    ctx,
+			    [&] {
+				    auto snapshot = catalog->Capture();
+				    return [&, snapshot](const Expression &expr) -> unique_ptr<FilterKernel> {
+					    auto binding = FilterBinding::LowerRow(expr);
+					    if (!binding || !binding->Graph().IsDirectProbe()) {
+						    return nullptr;
+					    }
+					    auto match = snapshot.Lookup(binding->Graph());
+					    return match ? catalog->Bind(snapshot, *match, std::move(*binding)) : nullptr;
+				    };
+			    },
+			    true);
+		} else {
+			KernelCatalog::EnableExperiment(ctx, true);
+		}
 	};
 	auto pair = [&](const string &key, const string &sql, bool observe, bool swap) {
 		unique_ptr<QueryResult> results[2];
@@ -1190,18 +1254,21 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			auto start = Clock::now();
 			if (arm) {
 				if (observe) {
-					FilterExperiment::EnableBoundary(ctx, [&] {
-						return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
-							auto binding = FilterBinding::Lower(expr);
-							if (!binding || (observed && !binding->Graph().Matches(observed->Graph()))) {
-								return nullptr;
-							}
-							if (!observed) {
-								observed = std::move(binding);
-							}
-							return make_uniq<ObserveBoundary>(work);
-						};
-					});
+					FilterExperiment::EnableBoundary(
+					    ctx,
+					    [&] {
+						    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+							    auto binding = direct ? FilterBinding::LowerRow(expr) : FilterBinding::Lower(expr);
+							    if (!binding || (observed && !binding->Graph().Matches(observed->Graph()))) {
+								    return nullptr;
+							    }
+							    if (!observed) {
+								    observed = std::move(binding);
+							    }
+							    return make_uniq<ObserveBoundary>(work);
+						    };
+					    },
+					    direct);
 				} else {
 					enable();
 				}
@@ -1235,7 +1302,34 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, 4, limits);
+	KernelCatalog::DirectReplay calibrate;
+	if (direct) {
+		calibrate = [&](optional_ptr<const CompiledFilter> code) -> unique_ptr<QueryResult> {
+			std::atomic<idx_t> refused {0}, rows {0};
+			if (code) {
+				FilterExperiment::EnableBoundary(
+				    ctx,
+				    [&] {
+					    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+						    auto graph = FilterBinding::LowerRow(expr);
+						    if (!graph || !graph->Graph().IsDirectProbe()) {
+							    return nullptr;
+						    }
+						    return make_uniq<FixedFilterProbe>(code->Rebind(std::move(*graph)), refused, &rows);
+					    };
+				    },
+				    true);
+			}
+			auto result =
+			    con.Query("SELECT count(*),sum(d.v) FROM calibration_fact f JOIN calibration_dimension d USING(id)");
+			if (code) {
+				FilterExperiment::Disable(ctx);
+				REQUIRE(rows > 0);
+			}
+			return result;
+		};
+	}
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, 4, limits, calibrate);
 	auto preparation = micros(start);
 	std::printf("BOUNDARY_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)preparation, report.native_ns,
@@ -1243,7 +1337,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	            (unsigned long long)report.worker_peak_rss);
 	std::fflush(stdout);
 	REQUIRE(report.selected);
-	REQUIRE(report.selected->graph.IsOrderedPair());
+	REQUIRE((direct ? report.selected->graph.IsDirectProbe() : report.selected->graph.IsOrderedPair()));
 	REQUIRE(report.validation_rows > 0);
 	if (report.status == MaintenanceStatus::UNPROFITABLE) {
 		REQUIRE(catalog->LiveSlots() == 0);
@@ -1257,6 +1351,15 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		}
 		idx_t Id() const override {
 			return lease->Id();
+		}
+		std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> entries, int32_t low,
+		                               Vector &pointers, SelectionVector &out,
+		                               optional_ptr<SelectionVector> dict) const override {
+			auto result = lease->TryDirect(keys, entries, low, pointers, out, dict);
+			if (result) {
+				rows += keys.size();
+			}
+			return result;
 		}
 		const char *Implementation() const override {
 			return lease->Implementation();
@@ -1274,35 +1377,48 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		std::atomic<idx_t> &rows;
 	};
 	int64_t savings = 0;
-	for (string id : {"Q184", "Q417"}) {
+	auto holdouts = direct ? StringUtil::Split(requested, ',') : vector<string> {"Q184", "Q417"};
+	unordered_set<string> seen;
+	REQUIRE(holdouts.size() >= 2);
+	for (auto &id : holdouts) {
+		REQUIRE(id.size() > 1);
+		REQUIRE(id.front() == 'Q');
+		REQUIRE(id.find_first_not_of("0123456789", 1) == string::npos);
+		REQUIRE(seen.insert(id).second);
 		auto sql = YihuDBQuery(root, id);
 		auto expected = con.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
 		std::atomic<idx_t> binds {0}, rows {0};
-		FilterExperiment::EnableBoundary(ctx, [&] {
-			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
-				auto binding = FilterBinding::Lower(expr);
-				if (!binding) {
-					return nullptr;
-				}
-				auto lease = catalog->Acquire(std::move(*binding));
-				if (lease && lease->Id() == report.version) {
-					++binds;
-					return make_uniq<LeaseProbe>(std::move(lease), rows);
-				}
-				return nullptr;
-			};
-		});
+		FilterExperiment::EnableBoundary(
+		    ctx,
+		    [&] {
+			    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+				    auto binding = direct ? FilterBinding::LowerRow(expr) : FilterBinding::Lower(expr);
+				    if (!binding) {
+					    return nullptr;
+				    }
+				    auto lease = catalog->Acquire(std::move(*binding));
+				    if (lease && lease->Id() == report.version) {
+					    ++binds;
+					    return make_uniq<LeaseProbe>(std::move(lease), rows);
+				    }
+				    return nullptr;
+			    };
+		    },
+		    direct);
 		auto actual = con.Query(sql);
 		FilterExperiment::Disable(ctx);
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(binds > 0);
-		REQUIRE(rows.load() == 99997952);
+		REQUIRE((direct ? rows.load() > 0 : rows.load() == 99997952));
 		std::printf("BOUNDARY_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)binds.load(),
 		            (unsigned long long)rows.load());
-		savings += pair(id, sql, false, false);
-		savings += pair(id, sql, false, true);
+		for (bool swap : {false, true}) {
+			auto before = catalog->ExecutedRows(report);
+			savings += pair(id, sql, false, swap);
+			REQUIRE(catalog->ExecutedRows(report) > before);
+		}
 	}
 	const string control_sql = "SELECT sum(a) FROM training";
 	REQUIRE_NO_FAIL(con.Query(control_sql));
@@ -1348,6 +1464,56 @@ TEST_CASE("Self evolution YihuDB ranked predicates", "[.][selfevol]") {
 	}
 }
 
+TEST_CASE("Self evolution packed integer thresholds", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	for (auto op : {ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO}) {
+		auto make = [&](int64_t key) {
+			return BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+			                                         make_uniq<BoundConstantExpression>(Value::BIGINT(key)));
+		};
+		auto graph = FilterBinding::LowerScan(*make(17));
+		REQUIRE(graph);
+		REQUIRE(graph->Graph().IsBigIntThreshold());
+		CompiledFilter module(*graph, true);
+		auto flat = KernelABI::PublishedFilter(graph->Graph(), true);
+		REQUIRE(flat);
+		REQUIRE_FALSE(flat->Matches(*KernelABI::PublishedFilter(graph->Graph())));
+		for (auto key : {int64_t(-1), int64_t(0), int64_t(INT64_MIN), int64_t(INT64_MAX)}) {
+			auto expr = make(key);
+			auto bound = module.Rebind(*FilterBinding::LowerScan(*expr));
+			REQUIRE(bound);
+			ExpressionExecutor native(ctx, *expr);
+			DataChunk input;
+			input.Initialize(ctx, {LogicalType::BIGINT});
+			SelectionVector expected(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE), ids(STANDARD_VECTOR_SIZE);
+			for (idx_t n : {idx_t(1), idx_t(15), idx_t(16), idx_t(255), idx_t(256), idx_t(2047), idx_t(2048)}) {
+				input.Reset();
+				{
+					auto writer = FlatVector::Writer<int64_t>(input.data[0], n);
+					for (idx_t j = 0; j < n; j++) {
+						writer.WriteValue(j == 0 ? INT64_MIN : j == 1 ? INT64_MAX : int64_t(j % 11) - 5);
+						ids.set_index(j, (j * 23) % n);
+					}
+				}
+				input.CheckCardinality(n);
+				auto check = [&] {
+					auto count = native.SelectExpression(input, expected);
+					REQUIRE(bound->TrySelect(input, result, true) == count);
+					for (idx_t j = 0; j < count; j++) {
+						REQUIRE(expected.get_index(j) == result.get_index(j));
+					}
+				};
+				check();
+				FlatVector::ValidityMutable(input.data[0]).SetInvalid(n / 2);
+				check();
+				input.Slice(ids, n);
+				check();
+			}
+		}
+	}
+}
 TEST_CASE("Self evolution packed scan lanes", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1549,6 +1715,54 @@ TEST_CASE("Self evolution chain predicates", "[.][selfevol]") {
 	REQUIRE(expected->Equals(*actual));
 }
 
+TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE items AS SELECT i id,((hash(i)%7101)::INTEGER-3500) k FROM range(42011) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE labels AS SELECT i::INTEGER k,NULLIF(i%137,0) v FROM range(-3000,3000) t(i) WHERE i%7<>0"));
+	auto expr = FilterExperiment::DirectPredicate();
+	auto binding = FilterBinding::LowerRow(*expr);
+	REQUIRE(binding);
+	REQUIRE(binding->Graph().IsDirectProbe());
+	CompiledFilter filter(*binding, true);
+	Vector keys(LogicalType::INTEGER), pointers(LogicalType::POINTER);
+	for (int32_t key : {INT32_MIN, -2, -1, 0, 1, INT32_MAX}) {
+		keys.Append(Value::INTEGER(key));
+	}
+	SelectionVector out(6), dict(6);
+	uint64_t directory[] = {2, 0, 1, 0};
+	auto probe = [&] {
+		return filter.TryDirect(keys, {directory, 4}, -2, pointers, out, &dict);
+	};
+	REQUIRE(probe() == 2);
+	REQUIRE(out.get_index(0) == 1);
+	REQUIRE(out.get_index(1) == 3);
+	REQUIRE(dict.get_index(0) == 1);
+	REQUIRE(dict.get_index(1) == 0);
+	directory[3] = 1;
+	REQUIRE_FALSE(probe());
+	directory[3] = 0;
+	FlatVector::ValidityMutable(keys).SetInvalid(2);
+	REQUIRE_FALSE(probe());
+	for (auto &table : vector<string> {"labels", "duplicates"}) {
+		if (table == "duplicates") {
+			REQUIRE_NO_FAIL(con.Query(
+			    "CREATE TABLE duplicates AS SELECT * FROM labels UNION ALL SELECT * FROM labels WHERE k%11=0"));
+			REQUIRE_NO_FAIL(con.Query("INSERT INTO duplicates VALUES(NULL,31)"));
+			REQUIRE_NO_FAIL(con.Query("INSERT INTO items VALUES(99000,NULL),(99001,2147483647),(99002,-2147483648)"));
+		}
+		for (auto threads : {"1", "4"}) {
+			REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
+			for (auto join : {" JOIN ", " LEFT JOIN "}) {
+				auto sql = "SELECT a.id,a.k,b.v FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
+				CheckCompiledPredicate(con, sql, true, "", "", false, true);
+			}
+		}
+	}
+}
 TEST_CASE("Self evolution hash probe output", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

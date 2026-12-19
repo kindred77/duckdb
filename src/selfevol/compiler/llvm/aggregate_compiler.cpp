@@ -10,11 +10,32 @@ using namespace llvm_backend;
 using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *,
                                     uint64_t *);
 
+static std::optional<BigIntInput> BorrowRankKeys(const Vector &input, array_ptr<int64_t> scratch) {
+	if (input.GetVectorType() != VectorType::SEQUENCE_VECTOR) {
+		return BigIntInput::TryBorrowProjection(input, input.size());
+	}
+	if (!ExpandSequence(input, scratch)) {
+		return std::nullopt;
+	}
+	return BigIntInput {scratch.data(), nullptr};
+}
+static const sel_t *Identity() {
+	static constexpr auto identity = [] {
+		std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
+		for (sel_t j = 0; j < map.size(); j++) {
+			map[j] = j;
+		}
+		return map;
+	}();
+	return identity.data();
+}
+
 class RankedKeys final : public BigIntAggregateKernel, private JitOwner {
 public:
 	explicit RankedKeys(shared_ptr<JitPageBudget> budget)
 	    : BigIntAggregateKernel(BigIntReduction::TOP_KEYS), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, operation);
+		before_pair = reinterpret_cast<PairBoundaryEntry>(Lookup("rank_before_pair"));
 		encoded = reinterpret_cast<EncodedEntry>(Lookup("rank_encoded"));
 		entry = reinterpret_cast<RankEntry>(Lookup("top_keys"));
 		ii = reinterpret_cast<PackEntry>(Lookup("rank_ii"));
@@ -26,7 +47,8 @@ public:
 	}
 	std::optional<idx_t> Compact(const Vector &input, array_ptr<int64_t> out, bool descending,
 	                             int64_t cutoff) const override {
-		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		int64_t scratch[STANDARD_VECTOR_SIZE];
+		auto view = BorrowRankKeys(input, {scratch, STANDARD_VECTOR_SIZE});
 		if (!view || view->validity || !input.size() || input.size() > STANDARD_VECTOR_SIZE ||
 		    out.size() < input.size()) {
 			return std::nullopt;
@@ -37,6 +59,34 @@ public:
 			throw InternalException("Invalid compacted key count");
 		}
 		return kept;
+	}
+	std::optional<idx_t> BeforePair(const Vector &a, const Vector &b, int64_t x, int64_t y, bool desc_x, bool desc_y,
+	                                bool null_first, bool cutoff_null, SelectionVector &out) const override {
+		auto n = a.size();
+		if (!n || n > STANDARD_VECTOR_SIZE || b.size() != n || !out.data() || out.Capacity() < n) {
+			return std::nullopt;
+		}
+		auto first = BigIntInput::TryBorrowProjection(a, n), second = BigIntInput::TryBorrowProjection(b, n);
+		if (!first || !second || second->validity) {
+			return std::nullopt;
+		}
+		auto identity = Identity();
+		std::array<validity_t, (STANDARD_VECTOR_SIZE + 63) / 64> all;
+		if (!first->validity) {
+			if (first->indices && a.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+			    DictionaryVector::Child(a).size() > STANDARD_VECTOR_SIZE) {
+				return std::nullopt;
+			}
+			all.fill(UINT64_MAX);
+		}
+		auto count = before_pair(first->data, second->data, first->indices ? first->indices : identity,
+		                         second->indices ? second->indices : identity, x, y, desc_x ? -1 : 0, desc_y ? -1 : 0,
+		                         out.data(), NumericCast<uint32_t>(n), first->validity ? first->validity : all.data(),
+		                         null_first, cutoff_null);
+		if (count > n) {
+			throw InternalException("Rank boundary cardinality exceeds input");
+		}
+		return count;
 	}
 	idx_t RankEncoded(array_ptr<const string_t> input, array_ptr<const string_t> prior,
 	                  array_ptr<sel_t> order) const override {
@@ -73,7 +123,8 @@ public:
 		return n;
 	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
-		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		int64_t scratch[STANDARD_VECTOR_SIZE];
+		auto view = BorrowRankKeys(input, {scratch, STANDARD_VECTOR_SIZE});
 		if (!view || view->validity || keys.empty() || keys.size() > MAX_TOP_KEYS) {
 			return false;
 		}
@@ -132,6 +183,10 @@ private:
 	}
 	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t, int64_t);
 	using EncodedEntry = uint32_t (*)(const_data_ptr_t *, uint32_t *, uint32_t, uint32_t, uint32_t, sel_t *);
+	using PairBoundaryEntry = uint32_t (*)(const int64_t *, const int64_t *, const sel_t *, const sel_t *, int64_t,
+	                                       int64_t, int64_t, int64_t, sel_t *, uint32_t, const validity_t *, uint32_t,
+	                                       uint32_t);
+	PairBoundaryEntry before_pair;
 	EncodedEntry encoded;
 	RankEntry entry;
 };
@@ -353,16 +408,6 @@ private:
 	}
 	using GroupEntry = uint32_t (*)(const int64_t *, const validity_t *, const sel_t *, const sel_t *, const uint64_t *,
 	                                uint64_t *, uint32_t *, uint32_t, uint32_t);
-	static const sel_t *Identity() {
-		static constexpr auto identity = [] {
-			std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
-			for (sel_t j = 0; j < map.size(); j++) {
-				map[j] = j;
-			}
-			return map;
-		}();
-		return identity.data();
-	}
 	using PairEntry = uint32_t (*)(const int64_t *, const int64_t *, const sel_t *, const sel_t *, uint32_t, int64_t *);
 	PairEntry pair = nullptr;
 	using ProbeEntry = uint32_t (*)(const uint64_t *, uint32_t *, sel_t *, sel_t *, uint32_t);
