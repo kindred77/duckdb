@@ -1413,7 +1413,9 @@ TEST_CASE("Self evolution FSST regions", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
-static void CheckPackedGroups(Connection &con, const vector<std::pair<string, string>> &queries) {
+static void CheckPackedGroups(Connection &con, const vector<std::pair<string, string>> &queries,
+                              const LogicalType &type = LogicalType::UHUGEINT,
+                              std::optional<SuboperatorType> kind = {}) {
 	auto &ctx = *con.context;
 	shared_ptr<const CompiledProjection> code;
 	shared_ptr<JitPageBudget> pages;
@@ -1435,8 +1437,10 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 			}
 			auto &graph = *e.pattern.graph;
 			auto &outputs = graph.GetRegion().nodes.back().inputs;
-			if (std::none_of(outputs.begin(), outputs.end(),
-			                 [&](IUId id) { return graph.Values()[id.index].type == LogicalType::UHUGEINT; })) {
+			if (std::none_of(outputs.begin(), outputs.end(), [&](IUId id) {
+				    return graph.Values()[id.index].type == type &&
+				           (!kind || graph.GetRegion().nodes[id.index].kind == *kind);
+			    })) {
 				continue;
 			}
 			if (!code) {
@@ -1476,6 +1480,98 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 		}
 	}
 }
+TEST_CASE("Self evolution masked strings", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE strings AS SELECT CASE WHEN i%7=0 THEN NULL WHEN i%3=0 THEN 'long status' WHEN i%2=0 THEN 'a' "
+	    "ELSE 'b' END k,CASE WHEN i%5=0 THEN NULL ELSE repeat('abc',8)||i END v FROM range(8195) r(i)"));
+	CheckPackedGroups(con,
+	                  {{"", "SELECT CASE WHEN k='a' THEN v END FROM strings"},
+	                   {"", "SELECT CASE WHEN k='b' THEN v END FROM strings"}},
+	                  LogicalType::BOOLEAN);
+}
+TEST_CASE("Self evolution YihuDB masked strings", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CheckPackedGroups(con, {{"Q716", YihuDBQuery(root, "Q716")}}, LogicalType::BOOLEAN);
+}
+
+TEST_CASE("Self evolution grouped wide defaults", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE src AS SELECT NULLIF(i%31,0)::INTEGER j,NULLIF(i%512,0)::HUGEINT h FROM range(4101) r(i)"));
+	CheckPackedGroups(con,
+	                  {{"", "SELECT CASE WHEN h IS NULL THEN 0 ELSE h END FROM src"},
+	                   {"", "SELECT CASE WHEN h IS NULL THEN -2 ELSE h END FROM src"}},
+	                  LogicalType::HUGEINT);
+	CheckPackedGroups(con, {{"", "SELECT j::HUGEINT FROM src"}}, LogicalType::HUGEINT);
+	CheckPackedGroups(con, {{"", "SELECT h::INTEGER FROM src"}}, LogicalType::INTEGER);
+	auto &ctx = *con.context;
+	auto sql = "SELECT CASE WHEN h IS NULL THEN 42 ELSE h END FROM src";
+	REQUIRE_NO_FAIL(con.Query("UPDATE src SET h='-9223372036854775809'::HUGEINT WHERE j=7"));
+	ProjectionObservation::Enable(ctx, 8);
+	auto expected = con.Query(sql);
+	auto base = ProjectionObservation::Take(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries[0].pattern.graph);
+	auto code = CompileProjection(*base.entries[0].pattern.graph);
+	ProjectionExperiment::Enable(ctx, code);
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	auto trace = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(expected->Equals(*actual));
+	REQUIRE(trace.entries.size() == 1);
+	REQUIRE(trace.entries[0].specialized_rows < 4101);
+	REQUIRE_NO_FAIL(con.Query("UPDATE src SET h=2147483648 WHERE j=7"));
+	ProjectionObservation::Enable(ctx, 8);
+	auto bad = con.Query("SELECT h::INTEGER FROM src");
+	REQUIRE(bad->HasError());
+	ProjectionObservation::Disable(ctx);
+	REQUIRE_NO_FAIL(con.Query("UPDATE src SET h=3 WHERE j=7"));
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(con.Query("SELECT h::INTEGER FROM src"));
+	auto cast = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(cast.entries.size() == 1);
+	REQUIRE(cast.entries[0].pattern.graph);
+	REQUIRE_NO_FAIL(con.Query("UPDATE src SET h=2147483648 WHERE j=7"));
+	ProjectionExperiment::Enable(ctx, CompileProjection(*cast.entries[0].pattern.graph));
+	auto retry = con.Query("SELECT h::INTEGER FROM src");
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE(retry->HasError());
+	REQUIRE(retry->GetError() == bad->GetError());
+}
+
+TEST_CASE("Self evolution YihuDB wide defaults", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CheckPackedGroups(con, {{"Q510", YihuDBQuery(root, "Q510")}}, LogicalType::HUGEINT);
+	CheckPackedGroups(con, {{"Q510", YihuDBQuery(root, "Q510")}}, LogicalType::INTEGER);
+	CheckPackedGroups(
+	    con,
+	    {{"Q573", YihuDBQuery(root, "Q573")}, {"Q575", YihuDBQuery(root, "Q575")}, {"Q574", YihuDBQuery(root, "Q574")}},
+	    LogicalType::HUGEINT, SuboperatorType::CASE_WHEN);
+}
+
 TEST_CASE("Self evolution packed group labels", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -14,6 +14,10 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/selfevol/runtime/nullable_input.hpp"
 #include "duckdb/selfevol/program/numeric_cast.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
@@ -433,11 +437,12 @@ struct ProjectionLowering {
 			auto &child = *args[0];
 			auto &source = child.GetReturnType();
 			SuboperatorType kind;
-			if (source == LogicalType::BIGINT && type == LogicalType::HUGEINT) {
+			if ((source == LogicalType::INTEGER || source == LogicalType::BIGINT) && type == LogicalType::HUGEINT) {
 				kind = SuboperatorType::BIGINT_TO_HUGEINT;
 			} else if (source == LogicalType::HUGEINT && type == LogicalType::BIGINT) {
 				kind = SuboperatorType::HUGEINT_TO_BIGINT;
-			} else if (source == LogicalType::BIGINT && type == LogicalType::INTEGER) {
+			} else if ((source == LogicalType::HUGEINT || source == LogicalType::BIGINT) &&
+			           type == LogicalType::INTEGER) {
 				kind = SuboperatorType::CHECKED_INT32_CAST;
 			} else if (source == LogicalType::INTEGER && type == LogicalType::BIGINT) {
 				kind = SuboperatorType::INTEGER_TO_BIGINT;
@@ -469,6 +474,11 @@ struct ProjectionLowering {
 			}
 			if (!canonical || !fn.Equals(*canonical)) {
 				return std::nullopt;
+			}
+			if (kind == SuboperatorType::BIGINT_TO_HUGEINT && source == LogicalType::INTEGER) {
+				input = builder.Intern({SuboperatorType::INTEGER_TO_BIGINT, {*input}});
+			} else if (kind == SuboperatorType::CHECKED_INT32_CAST && source == LogicalType::HUGEINT) {
+				input = builder.Intern({SuboperatorType::HUGEINT_TO_BIGINT, {*input}});
 			}
 			if (kind == SuboperatorType::SIGNED_CAST) {
 				return builder.Intern({kind, {*input}, 0, ExpressionType::INVALID, type.id()});
@@ -884,7 +894,19 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 	ProjectionLowering lowering {context, *binding, {}};
 	vector<IUId> values;
 	for (auto pos : binding->outputs) {
-		auto value = lowering.Lower(*expressions[pos]);
+		auto source = expressions[pos].get();
+		if (binding->outputs.size() == 1 && source->GetExpressionClass() == ExpressionClass::BOUND_CASE &&
+		    source->GetReturnType() == LogicalType::VARCHAR) {
+			auto &c = source->Cast<BoundCaseExpression>();
+			if (!c.Operand() && c.CaseChecks().size() == 1 &&
+			    c.Else().GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			    c.Else().Cast<BoundConstantExpression>().GetValue().IsNull() &&
+			    c.CaseChecks()[0].then_expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				binding->masked_string = c.CaseChecks()[0].then_expr->Cast<BoundReferenceExpression>().Index();
+				source = c.CaseChecks()[0].when_expr.get();
+			}
+		}
+		auto value = lowering.Lower(*source);
 		if (!value) {
 			return nullptr;
 		}
@@ -909,7 +931,31 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 			return false;
 		}
 	}
-	if (region) {
+	if (masked_string.IsValid()) {
+		auto col = masked_string.GetIndex();
+		using Strings = NullableInput<string_t, LogicalTypeId::VARCHAR>;
+		if (col >= input.ColumnCount() || result.data[output].GetType() != LogicalType::VARCHAR ||
+		    input.size() > STANDARD_VECTOR_SIZE || !Strings::TryBorrowProjection(input.data[col], input.size())) {
+			return false;
+		}
+		Vector mask(LogicalType::BOOLEAN, input.size());
+		if (!kernel->TryProjectBatch(input, slots, constants, {mask})) {
+			return false;
+		}
+		auto &values = input.data[col];
+		auto &out = result.data[output];
+		StringVector::AddHeapReference(out, values);
+		auto strings = values.Values<string_t>();
+		auto writer = FlatVector::Writer<string_t>(out, input.size());
+		for (auto bit : mask.Values<bool>()) {
+			auto item = strings[bit.GetIndex()];
+			if (!bit.IsValid() || !bit.GetValue() || !item.IsValid()) {
+				writer.WriteNull();
+			} else {
+				writer.WriteStringRef(item.GetValue());
+			}
+		}
+	} else if (region) {
 		vector<reference<Vector>> targets;
 		for (auto pos : outputs) {
 			targets.emplace_back(result.data[pos]);

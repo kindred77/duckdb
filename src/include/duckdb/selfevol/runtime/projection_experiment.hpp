@@ -40,6 +40,7 @@ struct ProjectionBinding {
 	shared_ptr<const ProjectionKernel> kernel;
 	vector<idx_t> slots;
 	idx_t output = 0;
+	optional_idx masked_string;
 	vector<idx_t> outputs;
 	vector<Value> constants;
 	std::optional<Program> region;

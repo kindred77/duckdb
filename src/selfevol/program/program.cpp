@@ -404,8 +404,11 @@ bool Program::IsScalarRegion() const {
 				return false;
 			}
 			if (values[arg.index].type == LogicalType::HUGEINT && node.kind != SuboperatorType::HUGEINT_TO_BIGINT &&
+			    node.kind != SuboperatorType::IS_NULL && node.kind != SuboperatorType::IS_NOT_NULL &&
+			    node.kind != SuboperatorType::CASE_WHEN &&
 			    !(node.kind == SuboperatorType::EMIT_VALUES &&
-			      region.nodes[arg.index].kind == SuboperatorType::BIGINT_TO_HUGEINT)) {
+			      (region.nodes[arg.index].kind == SuboperatorType::BIGINT_TO_HUGEINT ||
+			       region.nodes[arg.index].kind == SuboperatorType::CASE_WHEN))) {
 				return false;
 			}
 		}

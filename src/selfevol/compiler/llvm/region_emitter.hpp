@@ -32,7 +32,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v16";
+	static constexpr const char *FORMAT = "scalar-region-v17";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -61,7 +61,7 @@ struct RegionEmitter : IRModule {
 				return false;
 			}
 			if (node.bytes == 16 && !node.label && node.kind != Kind::BIGINT_TO_HUGEINT &&
-			    node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
+			    node.kind != Kind::CASE_WHEN && node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
 				return false;
 			}
 			cost[i] = 1;
