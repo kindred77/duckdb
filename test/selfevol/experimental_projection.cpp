@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
@@ -326,4 +328,110 @@ TEST_CASE("Self evolution YihuDB month projection", "[.][selfevol]") {
 		buffer << file.rdbuf();
 		MeasureProjection(con, code, key, buffer.str());
 	}
+}
+
+TEST_CASE("Self evolution YihuDB projection holdout", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	auto read = [&](const string &name) {
+		std::ifstream stream(string(root) + "/test/queries_full/" + name + ".sql");
+		REQUIRE(stream.good());
+		std::stringstream sql;
+		sql << stream.rdbuf();
+		return sql.str();
+	};
+	auto run = [&](const string &key, const string &sql, const shared_ptr<const ProjectionKernel> &code) {
+		INFO(key);
+		auto query = [&](bool active) {
+			auto start = Clock::now();
+			if (active) {
+				ProjectionExperiment::Enable(ctx, code);
+			}
+			auto result = con.Query(sql);
+			if (active) {
+				ProjectionExperiment::Disable(ctx);
+			}
+			auto elapsed = Elapsed(start);
+			REQUIRE_FALSE(result->HasError());
+			std::printf("H_TIME,%s,%d,%lld\n", key.c_str(), active, (long long)elapsed);
+			std::fflush(stdout);
+			return result;
+		};
+		auto truth = query(false);
+		auto first = query(true);
+		REQUIRE(truth->Equals(*first));
+		ProjectionObservation::Enable(ctx, 0);
+		query(true);
+		auto window = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		for (auto &entry : window.entries) {
+			std::printf("H_LAYOUT,%s,%u,%llu,%llu,%llu,%llu,%llu\n", key.c_str(),
+			            static_cast<uint32_t>(entry.pattern.computation), (unsigned long long)entry.specialized_rows,
+			            (unsigned long long)entry.layouts[0].rows, (unsigned long long)entry.layouts[1].rows,
+			            (unsigned long long)entry.layouts[2].rows, (unsigned long long)entry.layouts[3].rows);
+		}
+		for (idx_t i = 0; i < 4; i++) {
+			auto a = query(i % 2 == 1);
+			auto b = query(i % 2 == 0);
+			REQUIRE(a->Equals(*b));
+		}
+	};
+	for (bool month : {true, false}) {
+		auto graph = month ? ProjectionExperiment::Month() : ProjectionExperiment::Product();
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d, "
+		                          "i AS a,(i%101)::DOUBLE b FROM range(4000000) t(i)"));
+		string train = month ? "SELECT min(date_trunc('month',d)) FROM training" : "SELECT sum(a*b) FROM training";
+		auto start = Clock::now();
+		ProjectionObservation::Enable(ctx, 4096);
+		REQUIRE_NO_FAIL(con.Query(train));
+		REQUIRE_NO_FAIL(con.Query(train));
+		ProjectionObservation::Disable(ctx);
+		auto observed = Elapsed(start);
+		auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION);
+		REQUIRE((report.status == MaintenanceStatus::PUBLISHED || report.status == MaintenanceStatus::UNPROFITABLE));
+		auto code = catalog->AcquireProjection(graph);
+		REQUIRE(bool(code) == (report.status == MaintenanceStatus::PUBLISHED));
+		auto begin = Clock::now();
+		if (!code) {
+#ifdef SELFEVOL_JITLINK_BUDGET
+			code = CompileProjection(graph, make_shared_ptr<JitPageBudget>(1 << 20));
+#else
+			code = CompileProjection(graph);
+#endif
+		}
+		std::printf("H_PREP,%d,%u,%lld,%llu,%llu,%llu,%lld,%llu\n", month, static_cast<uint32_t>(report.status),
+		            (long long)observed, (unsigned long long)report.compilation_ns,
+		            (unsigned long long)report.evaluation_ns, (unsigned long long)report.elapsed_ns,
+		            (long long)Elapsed(begin), (unsigned long long)report.reserved_jit_bytes);
+		if (month) {
+			run("Q547", read("Q547"), code);
+			run("Q611", read("Q611"), code);
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, "
+			                          "CASE WHEN hash(click_date)%7=0 THEN NULL ELSE click_date END d "
+			                          "FROM test.clicks LIMIT 4000000"));
+			string sql = "SELECT max(date_trunc('month',d)) FROM sample_dates";
+			run("clicks", sql, code);
+			run("clicks_filtered", sql + " WHERE i%3=0", code);
+		} else {
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_price AS SELECT id,pay_amount a,tax_amount b "
+			                          "FROM test.orders LIMIT 4000000"));
+			string sql = "SELECT max(a*b) FROM sample_price";
+			run("price", sql, code);
+			run("price_filtered", sql + " WHERE id%3=0", code);
+		}
+		start = Clock::now();
+		catalog->Retire(false);
+		code.reset();
+		REQUIRE(catalog->LiveSlots() == 0);
+		std::printf("H_RETIRE,%lld\n", (long long)Elapsed(start));
+	}
+	std::fflush(stdout);
 }
