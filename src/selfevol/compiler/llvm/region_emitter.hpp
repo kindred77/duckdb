@@ -31,7 +31,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v7";
+	static constexpr const char *FORMAT = "scalar-region-v8";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -135,8 +135,9 @@ struct RegionEmitter : IRModule {
 				}
 				cost[i] += cost[node.args[j]];
 			}
-			if (node.kind == Kind::TEXT_CONTAINS && (!r.selection || r.nodes[node.args[0]].kind != Kind::LOAD_COLUMN ||
-			                                         r.nodes[node.args[1]].kind != Kind::LOAD_CONSTANT)) {
+			if ((node.kind == Kind::TEXT_CONTAINS || (node.kind == Kind::COMPARE && !r.nodes[node.args[0]].bytes)) &&
+			    (!r.selection || r.nodes[node.args[0]].kind != Kind::LOAD_COLUMN ||
+			     r.nodes[node.args[1]].kind != Kind::LOAD_CONSTANT)) {
 				return false;
 			}
 			if (cost[i] > 256) {
@@ -227,6 +228,11 @@ struct RegionEmitter : IRModule {
 			auto base = LLVMGetParam(fn, 0);
 			auto slot = 3 * node.args[0];
 			auto data = Pointer(base, slot);
+			if (!node.bytes && r.selection) {
+				auto byte = LLVMInt8TypeInContext(context);
+				auto value = LLVMBuildLoad2(b, byte, Index(byte, data, row), "");
+				return {Number(0), LLVMBuildICmp(b, LLVMIntNE, value, LLVMConstInt(byte, 254, false), "")};
+			}
 			auto id = kind == Kind::LOAD_CONSTANT ? Word(0)
 			          : direct                    ? row
 			                   : LLVMBuildLoad2(b, word, Index(word, Pointer(base, slot + 1), row), "");
@@ -256,13 +262,15 @@ struct RegionEmitter : IRModule {
 			}
 			return {LLVMBuildSelect(b, valid, value, Number(0), ""), valid};
 		}
-		if (kind == Kind::TEXT_CONTAINS) {
+		if (kind == Kind::TEXT_CONTAINS || (kind == Kind::COMPARE && !r.nodes[node.args[0]].bytes)) {
 			auto slot = r.nodes[node.args[1]].args[0];
 			auto mask = Pointer(LLVMGetParam(fn, 0), 3 * slot);
 			auto byte = LLVMInt8TypeInContext(context);
 			auto value = LLVMBuildLoad2(b, byte, Index(byte, mask, row), "");
-			auto match = LLVMBuildICmp(b, LLVMIntSGT, value, LLVMConstNull(byte), "");
-			return {LLVMBuildZExt(b, match, wide, ""), LLVMBuildICmp(b, LLVMIntSGE, value, LLVMConstNull(byte), "")};
+			auto match = LLVMBuildICmp(b, kind == Kind::TEXT_CONTAINS ? LLVMIntSGT : Predicate(node.op), value,
+			                           LLVMConstNull(byte), "");
+			return {LLVMBuildZExt(b, match, wide, ""),
+			        LLVMBuildICmp(b, LLVMIntNE, value, LLVMConstInt(byte, 254, false), "")};
 		}
 		auto a = Emit(r, node.args[0]);
 		if (kind == Kind::CASE_WHEN) {

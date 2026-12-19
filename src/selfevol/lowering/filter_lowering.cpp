@@ -9,6 +9,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -29,10 +30,27 @@ bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int8_t> &m
 	auto &str = StringValue::Get(scan_keys[key]);
 	string_t needle(str);
 	matches.resize(input.size());
+	bool contains = false;
+	auto &nodes = Graph().GetRegion().nodes;
+	for (auto &node : nodes) {
+		if (node.kind == SuboperatorType::TEXT_CONTAINS && nodes[node.inputs[1].index].slot == key) {
+			contains = true;
+			break;
+		}
+	}
 	auto search = [&](const Vector &source, vector<int8_t> &out) {
 		for (auto entry : source.Values<string_t>()) {
-			out[entry.GetIndex()] =
-			    !entry.IsValid() ? -1 : FindStrInStr(entry.GetValue(), needle) != DConstants::INVALID_INDEX;
+			auto &result = out[entry.GetIndex()];
+			if (!entry.IsValid()) {
+				result = -2;
+				continue;
+			}
+			auto &value = entry.GetValue();
+			if (contains) {
+				result = FindStrInStr(value, needle) != DConstants::INVALID_INDEX;
+			} else {
+				result = value == needle ? 0 : value < needle ? -1 : 1;
+			}
 		}
 	};
 	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
@@ -78,7 +96,8 @@ struct PredicateBuilder {
 		if (scan && columns.empty()) {
 			auto &t = expr.GetReturnType();
 			if (t != LogicalType::BIGINT && t != LogicalType::INTEGER && t != LogicalType::SMALLINT &&
-			    t != LogicalType::DATE && t != LogicalType::DOUBLE && t != LogicalType::VARCHAR) {
+			    t != LogicalType::DATE && t != LogicalType::DOUBLE && t != LogicalType::TINYINT &&
+			    t != LogicalType::TIMESTAMP && t != LogicalType::VARCHAR) {
 				return std::nullopt;
 			}
 			type = t.id();
@@ -150,7 +169,7 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		auto left = Column(*args[0]);
-		if (scan && left && type == LogicalTypeId::VARCHAR) {
+		if (scan && left && type == LogicalTypeId::VARCHAR && !BoundComparisonExpression::IsComparison(expr)) {
 			if (cmp.Function().GetName() != "contains" || cmp.BindInfo() ||
 			    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 				return std::nullopt;
@@ -179,6 +198,9 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		if (args[1]->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			if (scan) {
+				return std::nullopt;
+			}
 			auto right = Column(*args[1]);
 			if (!right) {
 				return std::nullopt;
@@ -190,6 +212,9 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		if (scan) {
+			if (type == LogicalTypeId::VARCHAR && StringValue::Get(value).size() > 64) {
+				return std::nullopt;
+			}
 			auto id = builder.LoadConstant(keys.size(), type);
 			keys.push_back(value);
 			bool negate = op == ExpressionType::COMPARE_NOTEQUAL;
@@ -216,7 +241,7 @@ std::optional<FilterBinding> FilterBinding::LowerScan(const Expression &expr) {
 	}
 	PredicateBuilder predicate(true);
 	auto result = predicate.Lower(expr);
-	if (!result || predicate.keys.empty() || predicate.columns.size() != 1) {
+	if (!result || predicate.columns.size() != 1) {
 		return std::nullopt;
 	}
 	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});

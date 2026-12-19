@@ -133,7 +133,10 @@ TEST_CASE("Self evolution typed filter verification", "[.][selfevol]") {
 	REQUIRE(Membership(LogicalType::SMALLINT, Program::MAX_TERMS).has_value());
 	REQUIRE_FALSE(Membership(LogicalType::SMALLINT, Program::MAX_TERMS + 1).has_value());
 	REQUIRE_FALSE(Membership(LogicalType::VARCHAR, 2).has_value());
-	REQUIRE_FALSE(Membership(LogicalType::VARCHAR, 2, true).has_value());
+	auto text = Membership(LogicalType::VARCHAR, 2, true);
+	REQUIRE(text.has_value());
+	REQUIRE_FALSE(text->IsSmallIntSet());
+	REQUIRE_FALSE(text->IsBigIntSet());
 	REQUIRE_FALSE(Membership(LogicalType::FLOAT, 2).has_value());
 	REQUIRE_FALSE(Membership(LogicalType::TINYINT, 2).has_value());
 	vector<Value> literals {Value::SMALLINT(-1), Value(LogicalType::SMALLINT)};

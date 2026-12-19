@@ -1,4 +1,5 @@
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
@@ -127,7 +128,8 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
-	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate()) {
+	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate() ||
+	    (module->contract.constants.empty() && !module->indexed_bigint && module->contract.columns.size() == 1)) {
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}
@@ -188,18 +190,26 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		}
 		llvm_backend::RegionKernel::Batch batch;
 		auto &keys = binding.ScanKeys();
-		if (!keys.empty() && keys.front().type() == LogicalType::VARCHAR) {
+		if (module->contract.columns.size() == 1 && module->contract.columns.front() == LogicalType::VARCHAR) {
 			if (!input.ColumnCount() || input.data[0].size() != n ||
 			    !batch.Borrow(input.data[0], LogicalType::VARCHAR, n, 0, false, true)) {
 				return std::nullopt;
 			}
-			vector<vector<int8_t>> masks(keys.size());
+			vector<vector<int8_t>> masks(MaxValue<idx_t>(1, keys.size()));
+			if (keys.empty()) {
+				masks[0].resize(n);
+				for (auto v : input.data[0].Values<string_t>()) {
+					masks[0][v.GetIndex()] = v.IsValid() ? 0 : -2;
+				}
+			}
 			for (idx_t i = 0; i < keys.size(); i++) {
 				if (!binding.SearchText(input.data[0], i, masks[i])) {
 					return std::nullopt;
 				}
 				batch.inputs[3 * (1 + i)] = masks[i].data();
 			}
+			// Every comparison of the same column has the same NULL positions.
+			batch.inputs[0] = masks[0].data();
 			return module->region->Select(batch, n, output);
 		} else if (!batch.Prepare(module->contract, input, binding.Columns(), keys.empty() ? constants : keys)) {
 			return std::nullopt;

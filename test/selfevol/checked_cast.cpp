@@ -1267,6 +1267,12 @@ TEST_CASE("Self evolution compound scans", "[.][selfevol]") {
 	REQUIRE_FALSE(FilterBinding::LowerScan(*cross));
 	CheckBoundScan(con, "SELECT i FROM search WHERE contains(s,'中文') AND contains(s,'gent') ORDER BY i");
 	CheckBoundScan(con, "SELECT i FROM search WHERE d>5 AND d<=53 ORDER BY i");
+	CheckBoundScan(con, "SELECT i FROM search WHERE s='pre1' ORDER BY i");
+	CheckBoundScan(con, "SELECT i FROM search WHERE s<>'pre1' ORDER BY i");
+	CheckBoundScan(con, "SELECT i FROM search WHERE s>'pre1' AND s<='pre2000' ORDER BY i");
+	CheckBoundScan(con, "SELECT i FROM search WHERE s IS NULL ORDER BY i", false);
+	CheckBoundScan(con, "SELECT i FROM search WHERE s IS NOT NULL ORDER BY i", false);
+	CheckBoundScan(con, "SELECT i FROM search WHERE contains(s,'gent') AND s>'pre3' ORDER BY i");
 	// The optimizer only pushes an optional hint for this OR. Exercise the row predicate directly.
 	vector<unique_ptr<Expression>> terms;
 	for (auto op : {ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_GREATERTHAN}) {
@@ -1306,6 +1312,22 @@ TEST_CASE("Self evolution YihuDB contains scan", "[.][selfevol]") {
 			ids.resize(1);
 		}
 		CheckBoundScan(con, YihuDBQuery(root, ids.front()), true, false, ids);
+	}
+}
+#endif
+
+#ifdef SELFEVOL_TEST_LLVM
+TEST_CASE("Self evolution YihuDB string ranges", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (auto id : {"Q310", "Q311", "Q490", "Q283"}) {
+		CheckBoundScan(con, YihuDBQuery(root, id), false);
 	}
 }
 #endif

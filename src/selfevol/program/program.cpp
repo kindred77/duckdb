@@ -31,11 +31,10 @@ void Mix(uint64_t &hash, uint64_t field) {
 bool SourceType(LogicalTypeId id, SuboperatorType sink) {
 	switch (id) {
 	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::FLOAT:
 		return sink == SuboperatorType::EMIT_VALUES;
 	case LogicalTypeId::VARCHAR:
-		return true;
+	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
@@ -91,7 +90,8 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 				return false;
 			}
 			if (sink == SuboperatorType::EMIT_SELECTION && values[id.index].type == LogicalType::VARCHAR &&
-			    node.kind != SuboperatorType::TEXT_CONTAINS) {
+			    node.kind != SuboperatorType::TEXT_CONTAINS && node.kind != SuboperatorType::COMPARE &&
+			    node.kind != SuboperatorType::IS_NULL && node.kind != SuboperatorType::IS_NOT_NULL) {
 				return false;
 			}
 			used[id.index] = true;
@@ -259,6 +259,12 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			result_type = LogicalTypeId::TIMESTAMP;
 			break;
 		case SuboperatorType::COMPARE:
+			if (node.inputs.size() == 2 && type(0) == LogicalTypeId::VARCHAR &&
+			    (sink != SuboperatorType::EMIT_SELECTION ||
+			     nodes[node.inputs[0].index].kind != SuboperatorType::LOAD_COLUMN ||
+			     nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT)) {
+				return false;
+			}
 			if (!Supported(node.operation) || node.inputs.size() != 2 || type(0) != type(1)) {
 				return false;
 			}
@@ -282,7 +288,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			}
 			break;
 		case SuboperatorType::SET_CONTAINS:
-			if (node.inputs.size() < 2) {
+			if (node.inputs.size() < 2 || type(0) == LogicalTypeId::TINYINT) {
 				return false;
 			}
 			for (idx_t j = 1; j < node.inputs.size(); j++) {
