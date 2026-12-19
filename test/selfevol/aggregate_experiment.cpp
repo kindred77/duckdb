@@ -20,6 +20,36 @@ static shared_ptr<BigIntAggregateKernel> RankKernel() {
 #endif
 }
 
+TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ord AS SELECT (i%251-125)::TINYINT a,(i*173%900001-320000)::INTEGER "
+	                          "b,i::INTEGER c FROM range(300005) r(i)"));
+	auto code = RankKernel();
+	auto check = [&](const string &sql, bool match) {
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		code->accepted = 0;
+		code->fallback = 0;
+		AggregateExperiment::Enable(*con.context, code);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		INFO(code->fallback.load());
+		REQUIRE((code->accepted.load() > 0) == match);
+	};
+	check("SELECT a,b FROM ord ORDER BY a DESC,b LIMIT 9 OFFSET 210000", true);
+	check("SELECT a,b FROM ord ORDER BY b DESC,a DESC LIMIT 4000 OFFSET 299001", true);
+	check("SELECT b,c FROM ord ORDER BY b,c DESC LIMIT 1 OFFSET 310000", true);
+	check("SELECT a,b,c FROM ord ORDER BY b,c LIMIT 5 OFFSET 270000", false);
+	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET a=NULL WHERE c=282710"));
+	check("SELECT a,b FROM ord ORDER BY a DESC NULLS FIRST,b LIMIT 10 OFFSET 250000", false);
+}
 TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -616,6 +646,10 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 		std::printf("REDUCE_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)lease->accepted.load(),
 		            (unsigned long long)lease->fallback.load());
 		std::fflush(stdout);
+		if (rank) {
+			std::printf("RANK_SKIPPED,%s,%llu\n", id.c_str(), (unsigned long long)lease->filtered_rows.load());
+			std::fflush(stdout);
+		}
 		if (rank || grouped) {
 			REQUIRE((lease->accepted.load() > 0) == (id != "control"));
 		} else {

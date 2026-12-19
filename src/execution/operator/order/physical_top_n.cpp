@@ -158,9 +158,41 @@ private:
 	int64_t last = 0;
 };
 
+template <class L, class R>
+static void ValidatePackedRank(selfevol::BigIntAggregateKernel &code, idx_t &rows) {
+	constexpr idx_t count = 253;
+	Vector left(sizeof(L) == 1 ? LogicalType::TINYINT : LogicalType::INTEGER, count);
+	Vector right(sizeof(R) == 1 ? LogicalType::TINYINT : LogicalType::INTEGER, count);
+	{
+		auto x = FlatVector::Writer<L>(left, count);
+		auto y = FlatVector::Writer<R>(right, count);
+		for (idx_t i = 0; i < count; i++) {
+			x.WriteValue(i ? static_cast<L>(int32_t(i) - 128) : NumericLimits<L>::Minimum());
+			y.WriteValue(i ? static_cast<R>(126 - int32_t(i)) : NumericLimits<R>::Maximum());
+		}
+	}
+	for (uint64_t mask : {0x800000007fffffffULL, 0x7fffffff80000000ULL}) {
+		uint64_t output[count];
+		if (!code.Pack(left, right, mask, array_ptr<uint64_t>(output, count))) {
+			throw InternalException("Rank lane validation failed");
+		}
+		auto a = left.Values<L>();
+		auto b = right.Values<R>();
+		for (idx_t i = 0; i < count; i++) {
+			auto expected = (uint64_t(uint32_t(a[i].GetValue())) << 32) | uint32_t(b[i].GetValue());
+			if (output[i] != (expected ^ mask)) {
+				throw InternalException("Rank lane mismatch");
+			}
+		}
+		rows += count;
+	}
+}
 double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, selfevol::BigIntAggregateKernel &code,
                                                     idx_t &rows, double &native_ns, double &fixed_ns) {
 	using Clock = std::chrono::steady_clock;
+	ValidatePackedRank<int8_t, int32_t>(code, rows);
+	ValidatePackedRank<int32_t, int8_t>(code, rows);
+	ValidatePackedRank<int32_t, int32_t>(code, rows);
 	double gain = 1;
 	vector<LogicalType> types {LogicalType::BIGINT};
 	DataChunk chunk;

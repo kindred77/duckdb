@@ -121,6 +121,12 @@ public:
 		}
 		return owner->summary->Compact(input, out, descending, cutoff);
 	}
+	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined ranked keys");
+		}
+		return owner->summary->Pack(left, right, mask, out);
+	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined ranked keys");

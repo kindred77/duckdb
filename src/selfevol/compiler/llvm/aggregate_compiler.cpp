@@ -16,6 +16,9 @@ public:
 	    : BigIntAggregateKernel(BigIntReduction::TOP_KEYS), JitOwner(std::move(budget)) {
 		CompileKernel<AggregateEmitter>(*this, operation);
 		entry = reinterpret_cast<RankEntry>(Lookup("top_keys"));
+		ii = reinterpret_cast<PackEntry>(Lookup("rank_ii"));
+		it = reinterpret_cast<PackEntry>(Lookup("rank_it"));
+		ti = reinterpret_cast<PackEntry>(Lookup("rank_ti"));
 	}
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
@@ -46,7 +49,52 @@ public:
 		return true;
 	}
 
+	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> output) const override {
+		auto n = left.size();
+		if (!n || n > STANDARD_VECTOR_SIZE || n != right.size() || n > output.size()) {
+			return false;
+		}
+		if (left.GetType() == LogicalType::TINYINT) {
+			return PackTyped<int8_t, int32_t>(ti, left, right, mask, output);
+		}
+		if (right.GetType() == LogicalType::TINYINT) {
+			return PackTyped<int32_t, int8_t>(it, left, right, mask, output);
+		}
+		return PackTyped<int32_t, int32_t>(ii, left, right, mask, output);
+	}
+
 private:
+	using PackEntry = void (*)(const void *, const void *, uint64_t, uint64_t *, uint32_t);
+	PackEntry ii, it, ti;
+	template <class T>
+	static const T *ReadLane(const Vector &input, std::array<T, STANDARD_VECTOR_SIZE> &scratch) {
+		if (input.GetType() != (sizeof(T) == 1 ? LogicalType::TINYINT : LogicalType::INTEGER)) {
+			return nullptr;
+		}
+		if (input.GetVectorType() == VectorType::FLAT_VECTOR) {
+			return FlatVector::Validity(input).CheckAllValid(input.size()) ? FlatVector::GetData<T>(input) : nullptr;
+		}
+		for (auto value : input.Values<T>()) {
+			if (!value.IsValid()) {
+				return nullptr;
+			}
+			scratch[value.GetIndex()] = value.GetValue();
+		}
+		return scratch.data();
+	}
+	template <class L, class R>
+	static bool PackTyped(PackEntry pack, const Vector &left, const Vector &right, uint64_t mask,
+	                      array_ptr<uint64_t> output) {
+		std::array<L, STANDARD_VECTOR_SIZE> a;
+		std::array<R, STANDARD_VECTOR_SIZE> b;
+		auto x = ReadLane(left, a);
+		auto y = ReadLane(right, b);
+		if (!x || !y) {
+			return false;
+		}
+		pack(x, y, mask, output.data(), NumericCast<uint32_t>(left.size()));
+		return true;
+	}
 	using RankEntry = uint32_t (*)(const int64_t *, const sel_t *, uint32_t, int64_t *, uint32_t, uint32_t, int64_t);
 	RankEntry entry;
 };

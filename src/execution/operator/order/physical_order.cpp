@@ -1,6 +1,16 @@
 #include "duckdb/execution/operator/order/physical_order.hpp"
 
 #include "duckdb/common/sorting/sort.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -13,16 +23,183 @@ PhysicalOrder::PhysicalOrder(PhysicalPlan &physical_plan, vector<LogicalType> ty
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
+// Both ordered fields are the entire row. No row identity or payload is lost by packing.
+class PackedOrder {
+public:
+	static unique_ptr<PackedOrder> Bind(const PhysicalOrder &op, ClientContext &context) {
+		if (op.is_index_sort || op.orders.size() != 2 || op.types.size() != 2 || op.children.size() != 1 ||
+		    op.children[0].get().types != op.types || TaskScheduler::GetScheduler(context).NumberOfThreads() != 1) {
+			return nullptr;
+		}
+		if (!op.projections.empty() &&
+		    (op.projections.size() != 2 || op.projections[0] != 0 || op.projections[1] != 1)) {
+			return nullptr;
+		}
+		for (auto &type : op.types) {
+			if (type != LogicalType::INTEGER && type != LogicalType::TINYINT) {
+				return nullptr;
+			}
+		}
+		if (op.types[0] == LogicalType::TINYINT && op.types[1] == LogicalType::TINYINT) {
+			return nullptr;
+		}
+		idx_t columns[2];
+		uint64_t mask = 0;
+		for (idx_t i = 0; i < 2; i++) {
+			auto &order = op.orders[i];
+			auto &expr = *order.expression;
+			if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    (order.type != OrderType::ASCENDING && order.type != OrderType::DESCENDING)) {
+				return nullptr;
+			}
+			columns[i] = expr.Cast<BoundReferenceExpression>().Index();
+			if (columns[i] >= 2 || expr.GetReturnType() != op.types[columns[i]]) {
+				return nullptr;
+			}
+			mask = (mask << 32) | (order.type == OrderType::ASCENDING ? 0x80000000ULL : 0x7fffffffULL);
+		}
+		if (columns[0] == columns[1]) {
+			return nullptr;
+		}
+		selfevol::AggregateExperiment::Observer observer;
+		auto code = selfevol::AggregateExperiment::ActiveRank(context, observer);
+		if (!code) {
+			return nullptr;
+		}
+		auto &manager = BufferManager::GetBufferManager(context);
+		auto cap = MinValue<idx_t>(1ULL << 30, manager.GetMaxMemory() / 4) / sizeof(uint64_t);
+		if (cap < STANDARD_VECTOR_SIZE || manager.GetUsedMemory() > manager.GetMaxMemory() / 2) {
+			return nullptr;
+		}
+		auto result = make_uniq<PackedOrder>();
+		result->code = std::move(code);
+		result->first = columns[0];
+		result->mask = mask;
+		result->capacity = cap;
+		return result;
+	}
+	bool Add(ClientContext &ctx, DataChunk &input) {
+		if (!input.size()) {
+			return true;
+		}
+		if (input.size() > capacity - size) {
+			return false;
+		}
+		if (!size) {
+			try {
+				data = BufferAllocator::Get(ctx).Allocate(capacity * sizeof(uint64_t));
+			} catch (OutOfMemoryException &) {
+				return false;
+			}
+		}
+		if (!code->Pack(input.data[first], input.data[1 - first], mask,
+		                array_ptr<uint64_t>(Keys() + size, input.size()))) {
+			return false;
+		}
+		size += input.size();
+		return true;
+	}
+	uint64_t *Keys() {
+		return reinterpret_cast<uint64_t *>(data.get());
+	}
+	template <class T>
+	void Write(Vector &column, idx_t index, idx_t pos, idx_t n) {
+		auto writer = FlatVector::Writer<T>(column, n);
+		auto shift = index == first ? 32 : 0;
+		for (idx_t j = 0; j < n; j++) {
+			auto bits = uint32_t((Keys()[pos + j] ^ mask) >> shift);
+			int32_t value;
+			memcpy(&value, &bits, sizeof(value));
+			writer.WriteValue(static_cast<T>(value));
+		}
+	}
+	void Unpack(DataChunk &output, idx_t pos, idx_t n) {
+		for (idx_t j = 0; j < 2; j++) {
+			auto &v = output.data[j];
+			if (v.GetType() == LogicalType::INTEGER) {
+				Write<int32_t>(v, j, pos, n);
+			} else {
+				Write<int8_t>(v, j, pos, n);
+			}
+		}
+		output.CheckCardinality(n);
+	}
+	// Only cardinality-preserving, non-throwing widening projections may be skipped.
+	void Window(ExecutionContext &context, idx_t &offset, idx_t &count) {
+		if (!context.pipeline) {
+			return;
+		}
+		auto ops = context.pipeline->GetOperators();
+		for (idx_t i = 1; i < ops.size(); i++) {
+			auto &op = ops[i].get();
+			if (op.children.size() != 1 || &op.children[0].get() != &ops[i - 1].get()) {
+				return;
+			}
+			if (op.type == PhysicalOperatorType::STREAMING_LIMIT) {
+				selfevol::AggregateExperiment::Seek(op.Cast<PhysicalStreamingLimit>(), offset, count);
+				return;
+			}
+			if (op.type != PhysicalOperatorType::PROJECTION) {
+				return;
+			}
+			for (auto &expr : op.Cast<PhysicalProjection>().select_list) {
+				if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+					continue;
+				}
+				if (!BoundCastExpression::IsCast(*expr) || expr->GetReturnType() != LogicalType::BIGINT) {
+					return;
+				}
+				auto &child = BoundCastExpression::Child(expr->Cast<BoundFunctionExpression>());
+				if (child.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+				    (child.GetReturnType() != LogicalType::TINYINT && child.GetReturnType() != LogicalType::INTEGER)) {
+					return;
+				}
+			}
+		}
+	}
+	void Order(ExecutionContext &context) {
+		idx_t take = size;
+		Window(context, position, take);
+		code->filtered_rows += MinValue(position, size);
+		position = MinValue(position, size);
+		end = position + MinValue(size - position, take);
+		if (position == end) {
+			return;
+		}
+		auto begin = Keys(), stop = begin + size;
+		if (std::is_sorted(begin, stop)) {
+			return;
+		}
+		context.client.InterruptCheck();
+		if (position) {
+			std::nth_element(begin, begin + position, stop);
+		}
+		context.client.InterruptCheck();
+		if (end < size) {
+			std::nth_element(begin + position, begin + end, stop);
+		}
+		std::sort(begin + position, begin + end);
+	}
+	shared_ptr<selfevol::BigIntAggregateKernel> code;
+	AllocatedData data;
+	idx_t first = 0, capacity = 0, size = 0, position = 0, end = 0;
+	uint64_t mask = 0;
+};
+
 class OrderGlobalSinkState : public GlobalSinkState {
 public:
 	OrderGlobalSinkState(const PhysicalOrder &op, ClientContext &context)
 	    : sort(context, op.orders, op.children[0].get().types, op.projections, op.is_index_sort),
-	      state(sort.GetGlobalSinkState(context)) {
+	      state(sort.GetGlobalSinkState(context)), packed(PackedOrder::Bind(op, context)) {
 	}
 
 public:
 	Sort sort;
 	unique_ptr<GlobalSinkState> state;
+	unique_ptr<PackedOrder> packed;
+	idx_t MaxThreads(idx_t source_max_threads) override {
+		return packed ? 1 : source_max_threads;
+	}
 };
 
 class OrderLocalSinkState : public LocalSinkState {
@@ -45,8 +222,26 @@ unique_ptr<GlobalSinkState> PhysicalOrder::GetGlobalSinkState(ClientContext &con
 SinkResultType PhysicalOrder::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<OrderLocalSinkState>();
+	if (gstate.packed && gstate.packed->Add(context.client, chunk)) {
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	if (!lstate.state) {
 		lstate.state = gstate.sort.GetLocalSinkState(context);
+	}
+	if (gstate.packed) {
+		auto prior = std::move(gstate.packed);
+		prior->code->fallback += prior->size + chunk.size();
+		DataChunk replay;
+		replay.Initialize(context.client, types);
+		OperatorSinkInput target {*gstate.state, *lstate.state, input.interrupt_state};
+		for (idx_t pos = 0; pos < prior->size; pos += STANDARD_VECTOR_SIZE) {
+			context.client.InterruptCheck();
+			replay.Reset();
+			prior->Unpack(replay, pos, MinValue<idx_t>(STANDARD_VECTOR_SIZE, prior->size - pos));
+			if (gstate.sort.Sink(context, replay, target) != SinkResultType::NEED_MORE_INPUT) {
+				throw InternalException("Unexpected native sort replay result");
+			}
+		}
 	}
 	OperatorSinkInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
 	return gstate.sort.Sink(context, chunk, sort_input);
@@ -65,6 +260,10 @@ SinkCombineResultType PhysicalOrder::Combine(ExecutionContext &context, Operator
 SinkFinalizeType PhysicalOrder::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                          OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
+	if (gstate.packed) {
+		gstate.packed->code->accepted += gstate.packed->size;
+		return SinkFinalizeType::READY;
+	}
 	OperatorSinkFinalizeInput sort_input {*gstate.state, input.interrupt_state};
 	return gstate.sort.Finalize(context, sort_input);
 }
@@ -81,23 +280,33 @@ ProgressData PhysicalOrder::GetSinkProgress(ClientContext &context, GlobalSinkSt
 class OrderGlobalSourceState : public GlobalSourceState {
 public:
 	explicit OrderGlobalSourceState(ClientContext &context, OrderGlobalSinkState &sink)
-	    : sort(sink.sort), state(sort.GetGlobalSourceState(context, *sink.state)) {
+	    : sort(sink.sort), packed(sink.packed.get()) {
+		if (packed) {
+			packed->position = 0;
+			packed->end = 0;
+		} else {
+			state = sort.GetGlobalSourceState(context, *sink.state);
+		}
 	}
 
 public:
 	idx_t MaxThreads() override {
-		return state->MaxThreads();
+		return packed ? 1 : state->MaxThreads();
 	}
 
 public:
 	Sort &sort;
+	optional_ptr<PackedOrder> packed;
+	bool started = false;
 	unique_ptr<GlobalSourceState> state;
 };
 
 class OrderLocalSourceState : public LocalSourceState {
 public:
-	explicit OrderLocalSourceState(ExecutionContext &context, OrderGlobalSourceState &gstate)
-	    : state(gstate.sort.GetLocalSourceState(context, *gstate.state)) {
+	explicit OrderLocalSourceState(ExecutionContext &context, OrderGlobalSourceState &gstate) {
+		if (!gstate.packed) {
+			state = gstate.sort.GetLocalSourceState(context, *gstate.state);
+		}
 	}
 
 public:
@@ -118,6 +327,20 @@ SourceResultType PhysicalOrder::GetDataInternal(ExecutionContext &context, DataC
                                                 OperatorSourceInput &input) const {
 	auto &gstate = input.global_state.Cast<OrderGlobalSourceState>();
 	auto &lstate = input.local_state.Cast<OrderLocalSourceState>();
+	if (gstate.packed) {
+		auto &rank = *gstate.packed;
+		if (!gstate.started) {
+			rank.Order(context);
+			gstate.started = true;
+		}
+		if (rank.position == rank.end) {
+			return SourceResultType::FINISHED;
+		}
+		auto n = MinValue<idx_t>(STANDARD_VECTOR_SIZE, rank.end - rank.position);
+		rank.Unpack(chunk, rank.position, n);
+		rank.position += n;
+		return SourceResultType::HAVE_MORE_OUTPUT;
+	}
 	OperatorSourceInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
 	return gstate.sort.GetData(context, chunk, sort_input);
 }
@@ -130,11 +353,17 @@ OperatorPartitionData PhysicalOrder::GetPartitionData(ExecutionContext &context,
 	if (partition_info.RequiresPartitionColumns()) {
 		throw InternalException("PhysicalOrder::GetPartitionData: partition columns not supported");
 	}
+	if (gstate.packed) {
+		return OperatorPartitionData(0);
+	}
 	return gstate.sort.GetPartitionData(context, chunk, *gstate.state, *lstate.state, partition_info);
 }
 
 ProgressData PhysicalOrder::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<OrderGlobalSourceState>();
+	if (gstate.packed) {
+		return ProgressData();
+	}
 	return gstate.sort.GetProgress(context, *gstate.state);
 }
 

@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v10";
+	static constexpr const char *FORMAT = "bigint-reduction-v11";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
 		       op == Request::TOP_KEYS;
@@ -100,7 +100,43 @@ struct AggregateEmitter : IRModule {
 		LLVMBuildRet(b, LLVMBuildSelect(b, fits, LLVMGetParam(fn, 2), Word(0), ""));
 	}
 	// Keep a sorted prefix of at most sixteen keys. The caller seeds unused slots with the worst key.
+	// Sign-extend each ordered field into a separate 32-bit lane before applying the order mask.
+	void PackKeys(const char *name, bool first_small, bool second_small) {
+		auto wide = LLVMInt64TypeInContext(context);
+		auto byte = LLVMInt8TypeInContext(context);
+		LLVMTypeRef args[] = {ptr, ptr, wide, ptr, word};
+		auto fn = LLVMAddFunction(ir, name, LLVMFunctionType(LLVMVoidTypeInContext(context), args, 5, false));
+		auto start = LLVMAppendBasicBlockInContext(context, fn, "start");
+		auto loop = LLVMAppendBasicBlockInContext(context, fn, "pack");
+		auto end = LLVMAppendBasicBlockInContext(context, fn, "end");
+		LLVMPositionBuilderAtEnd(b, start);
+		LLVMBuildBr(b, loop);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto row = LLVMBuildPhi(b, word, "row");
+		auto zero = Word(0);
+		LLVMAddIncoming(row, &zero, &start, 1);
+		auto load = [&](uint32_t col, bool small) {
+			auto type = small ? byte : word;
+			auto value = LLVMBuildLoad2(b, type, Index(type, LLVMGetParam(fn, col), row), "");
+			if (small) {
+				value = LLVMBuildSExt(b, value, word, "");
+			}
+			return LLVMBuildZExt(b, value, wide, "");
+		};
+		auto high = LLVMBuildShl(b, load(0, first_small), LLVMConstInt(wide, 32, false), "");
+		auto both = LLVMBuildOr(b, high, load(1, second_small), "");
+		auto packed = LLVMBuildXor(b, both, LLVMGetParam(fn, 2), "");
+		LLVMBuildStore(b, packed, Index(wide, LLVMGetParam(fn, 3), row));
+		auto next = LLVMBuildAdd(b, row, Word(1), "");
+		LLVMAddIncoming(row, &next, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMGetParam(fn, 4), ""), end, loop);
+		LLVMPositionBuilderAtEnd(b, end);
+		LLVMBuildRetVoid(b);
+	}
 	void TopKeys() {
+		PackKeys("rank_ii", false, false);
+		PackKeys("rank_it", false, true);
+		PackKeys("rank_ti", true, false);
 		auto key = LLVMInt64TypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr, word, word, key};
 		auto fn = LLVMAddFunction(ir, "top_keys", LLVMFunctionType(word, args, 7, false));

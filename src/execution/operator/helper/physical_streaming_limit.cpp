@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/execution/operator/helper/physical_limit.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
 namespace duckdb {
 
@@ -36,6 +37,25 @@ public:
 	optional_idx offset;
 };
 
+// A single sorted source may discharge the exact constant offset before emitting the first chunk.
+bool selfevol::AggregateExperiment::Seek(PhysicalStreamingLimit &op, idx_t &offset, idx_t &count) {
+	if (!op.op_state || op.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+	    op.offset_val.Type() != LimitNodeType::CONSTANT_VALUE) {
+		return false;
+	}
+	auto skip = op.offset_val.GetConstantValue(), take = op.limit_val.GetConstantValue();
+	if (!take || take > 1 << 18 || skip > NumericLimits<idx_t>::Maximum() - take) {
+		return false;
+	}
+	auto &state = op.op_state->Cast<StreamingLimitGlobalState>();
+	idx_t initial = 0;
+	if (!state.current_offset.compare_exchange_strong(initial, skip)) {
+		return false;
+	}
+	offset = skip;
+	count = take;
+	return true;
+}
 void PhysicalStreamingLimit::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
 	// every output column only references or slices the input
 	chunk.Initialize(allocator, types, vector<bool>(types.size(), false));

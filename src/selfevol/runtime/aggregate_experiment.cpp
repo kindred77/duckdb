@@ -110,7 +110,13 @@ bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
 
 shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &context, const PhysicalTopN &op,
                                                                 Observer &observe) {
-	if (!CanRank(op) || Settings::Get<DebugEnableCboSetting>(context)) {
+	if (!CanRank(op)) {
+		return nullptr;
+	}
+	return ActiveRank(context, observe);
+}
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext &context, Observer &observe) {
+	if (Settings::Get<DebugEnableCboSetting>(context)) {
 		return nullptr;
 	}
 	shared_ptr<BigIntAggregateKernel> code;

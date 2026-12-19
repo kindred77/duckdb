@@ -7,6 +7,7 @@
 namespace duckdb {
 class Expression;
 class PhysicalTopN;
+class PhysicalStreamingLimit;
 struct AggregateFilterData;
 struct AggregateObject;
 struct ClusteredAggr;
@@ -55,6 +56,9 @@ public:
 	static constexpr idx_t MAX_BUFFERED_KEYS = 100 * STANDARD_VECTOR_SIZE;
 	virtual std::optional<idx_t> Compact(const Vector &, array_ptr<int64_t>, bool, int64_t) const {
 		return std::nullopt;
+	}
+	virtual bool Pack(const Vector &, const Vector &, uint64_t, array_ptr<uint64_t>) const {
+		return false;
 	}
 	virtual bool Rank(const Vector &, array_ptr<int64_t>, bool) const {
 		return false;
@@ -127,6 +131,8 @@ struct AggregateExperiment {
 	DUCKDB_API static void ObserveRank(ClientContext &context, Observer observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);
+	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, Observer &observe);
+	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count);
 	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
 	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op,
 	                                                  Observer &observe);
