@@ -225,19 +225,20 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		llvm_backend::RegionKernel::Batch batch;
 		auto &keys = binding.ScanKeys();
 		if (module->contract.columns.size() == 1 && module->contract.columns.front() == LogicalType::VARCHAR) {
-			if (!input.ColumnCount() || input.data[0].size() != n ||
-			    !batch.Borrow(input.data[0], LogicalType::VARCHAR, n, 0, false, true)) {
+			if (binding.Columns().size() != 1 || binding.Columns().front() >= input.ColumnCount() ||
+			    input.data[binding.Columns().front()].size() != n ||
+			    !batch.Borrow(input.data[binding.Columns().front()], LogicalType::VARCHAR, n, 0, false, true)) {
 				return std::nullopt;
 			}
 			vector<vector<int8_t>> masks(MaxValue<idx_t>(1, keys.size()));
 			if (keys.empty()) {
 				masks[0].resize(n);
-				for (auto v : input.data[0].Values<string_t>()) {
+				for (auto v : input.data[binding.Columns().front()].Values<string_t>()) {
 					masks[0][v.GetIndex()] = v.IsValid() ? 0 : -2;
 				}
 			}
 			for (idx_t i = 0; i < keys.size(); i++) {
-				if (!binding.SearchText(input.data[0], i, masks[i])) {
+				if (!binding.SearchText(input.data[binding.Columns().front()], i, masks[i])) {
 					return std::nullopt;
 				}
 				batch.inputs[3 * (1 + i)] = masks[i].data();

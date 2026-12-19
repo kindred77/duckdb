@@ -14,6 +14,7 @@
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 
 namespace duckdb {
 
@@ -127,6 +128,8 @@ private:
 	//! The shared boundary as this thread last saw it: in sort-key format and as constant vectors
 	string boundary_val;
 	DataChunk boundary_values;
+	selfevol::FilterExperiment::Binder bind_boundary;
+	unique_ptr<selfevol::FilterKernel> boundary_kernel;
 	DataChunk compare_chunk;
 	//! The input of not_distinct_from: [keys..., boundary values...]
 	DataChunk boundary_compare_chunk;

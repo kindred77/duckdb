@@ -21,6 +21,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #ifdef SELFEVOL_JITLINK_BUDGET
@@ -74,6 +75,18 @@ string Shape(const Expression &expr) {
 	return name + ":" + expr.GetReturnType().ToString();
 }
 
+static bool ReadsTable(const PhysicalOperator &op) {
+	if (op.type == PhysicalOperatorType::TABLE_SCAN) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (ReadsTable(child.get())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Plan-only audit. Never install a version or execute the business query.
 void Coverage(ClientContext &context, const PhysicalOperator &op, const string &prefix) {
 	using namespace selfevol;
@@ -81,7 +94,15 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	std::optional<FilterBinding> filter;
 	unique_ptr<ProjectionBinding> projection;
 	vector<FilterBinding> scan;
-	if (op.type == PhysicalOperatorType::TABLE_SCAN && std::getenv("YIHUDB_AUDIT_SCAN")) {
+	if (op.type == PhysicalOperatorType::TOP_N && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+		auto &top = op.Cast<PhysicalTopN>();
+		if (top.limit && (top.limit > 1 || top.offset > 0) && ReadsTable(op)) {
+			auto expr = FilterExperiment::BoundaryPredicate(top.orders);
+			if (expr) {
+				filter = FilterBinding::Lower(*expr);
+			}
+		}
+	} else if (op.type == PhysicalOperatorType::TABLE_SCAN && std::getenv("YIHUDB_AUDIT_SCAN")) {
 		auto &filters = op.Cast<PhysicalTableScan>().table_filters;
 		bool complete = true;
 		if (filters) {
@@ -106,7 +127,8 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 			scan.clear();
 		}
 	} else if (op.type == PhysicalOperatorType::FILTER) {
-		filter = FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
+		filter = std::getenv("YIHUDB_AUDIT_BOUNDARY") ? FilterBinding::LowerRow(*op.Cast<PhysicalFilter>().expression)
+		                                              : FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
 	} else if (op.type == PhysicalOperatorType::UNGROUPED_AGGREGATE) {
@@ -263,6 +285,9 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	REQUIRE_FALSE((ids && plan_ids));
 	if (plan_ids) {
 		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
+		if (std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+			std::printf("AUDIT|TOP_N\n");
+		}
 		if (std::getenv("YIHUDB_AUDIT_SCAN")) {
 			std::printf("AUDIT|TABLE_SCAN\n");
 		}

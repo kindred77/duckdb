@@ -78,9 +78,10 @@ bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int8_t> &m
 }
 namespace {
 struct PredicateBuilder {
-	explicit PredicateBuilder(bool scan_p = false) : scan(scan_p) {
+	explicit PredicateBuilder(bool scan_p = false, bool row_p = false) : scan(scan_p), row(row_p) {
 	}
 	bool scan;
+	bool row;
 	LogicalTypeId type = LogicalTypeId::BIGINT;
 	vector<Value> keys;
 	ProgramBuilder builder;
@@ -102,7 +103,8 @@ struct PredicateBuilder {
 			}
 			type = t.id();
 		}
-		if (expr.GetReturnType() != LogicalType(type) || (scan && expr.Cast<BoundReferenceExpression>().Index() != 0)) {
+		if (expr.GetReturnType() != LogicalType(type) ||
+		    (scan && !row && expr.Cast<BoundReferenceExpression>().Index() != 0)) {
 			return std::nullopt;
 		}
 		auto index = expr.Cast<BoundReferenceExpression>().Index();
@@ -131,7 +133,7 @@ struct PredicateBuilder {
 			terms += args.size() - 2;
 			std::optional<IUId> result;
 			for (auto &child : args) {
-				if (scan && op == ExpressionType::CONJUNCTION_AND && FilterBinding::PruningOnly(*child)) {
+				if (scan && !row && op == ExpressionType::CONJUNCTION_AND && FilterBinding::PruningOnly(*child)) {
 					continue;
 				}
 				auto next = Lower(*child);
@@ -239,7 +241,17 @@ std::optional<FilterBinding> FilterBinding::LowerScan(const Expression &expr) {
 		}
 		return regular;
 	}
-	PredicateBuilder predicate(true);
+	return LowerTyped(expr, false);
+}
+std::optional<FilterBinding> FilterBinding::LowerRow(const Expression &expr) {
+	auto regular = Lower(expr);
+	if (regular) {
+		return regular;
+	}
+	return LowerTyped(expr, true);
+}
+std::optional<FilterBinding> FilterBinding::LowerTyped(const Expression &expr, bool row) {
+	PredicateBuilder predicate(true, row);
 	auto result = predicate.Lower(expr);
 	if (!result || predicate.columns.size() != 1) {
 		return std::nullopt;

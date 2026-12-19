@@ -19,6 +19,7 @@ enum class FilterRejection : uint8_t {
 class FilterBinding {
 public:
 	DUCKDB_API static std::optional<FilterBinding> Lower(const Expression &expr);
+	DUCKDB_API static std::optional<FilterBinding> LowerRow(const Expression &expr);
 	DUCKDB_API static std::optional<FilterBinding> LowerScan(const Expression &expr);
 	const vector<Value> &ScanKeys() const {
 		return scan_keys;
@@ -46,6 +47,7 @@ public:
 	}
 
 private:
+	static std::optional<FilterBinding> LowerTyped(const Expression &expr, bool row);
 	static std::optional<FilterBinding> LowerFixed(const Expression &expr, FilterRejection &reason);
 	FilterBinding() = default;
 	shared_ptr<const Program> graph;

@@ -14,6 +14,7 @@ TopNBoundarySelector::TopNBoundarySelector(ClientContext &context, Allocator &al
     : orders(orders_p), true_sel(STANDARD_VECTOR_SIZE), false_sel(STANDARD_VECTOR_SIZE),
       new_remaining_sel(STANDARD_VECTOR_SIZE) {
 	D_ASSERT(not_distinct_from_p.size() == orders.size());
+	bind_boundary = selfevol::FilterExperiment::BoundaryBinder(context);
 	vector<LogicalType> key_types;
 	for (auto &order : orders) {
 		key_types.push_back(order.expression->GetReturnType());
@@ -46,6 +47,11 @@ bool TopNBoundarySelector::Refresh(TopNBoundaryValue &global_boundary) {
 	if (boundary_updated) {
 		// new boundary value - decode
 		Decode(boundary_val, boundary_values);
+		if (bind_boundary) {
+			boundary_values.SetChildCardinality(1);
+			auto expr = selfevol::FilterExperiment::BoundaryPredicate(orders, boundary_values);
+			boundary_kernel = expr ? bind_boundary(*expr) : nullptr;
+		}
 	}
 	return true;
 }
@@ -71,6 +77,13 @@ idx_t TopNBoundarySelector::Select(DataChunk &keys, DataChunk &bound, optional_p
                                    SelectionVector &result) {
 	const auto key_count = orders.size();
 	const auto row_count = keys.size();
+	if (boundary_kernel && &bound == &boundary_values && !sel && count == row_count &&
+	    ties == TopNBoundaryTies::EXCLUDE && row_order == TopNBoundaryRowOrder::ANY) {
+		auto selected = boundary_kernel->TrySelect(keys, result);
+		if (selected) {
+			return *selected;
+		}
+	}
 	bound.SetChildCardinality(row_count);
 	for (idx_t i = 0; i < key_count; i++) {
 		boundary_compare_chunk.data[i].Reference(keys.data[i]);

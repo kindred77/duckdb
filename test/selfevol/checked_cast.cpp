@@ -595,6 +595,117 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 		std::printf("\n");
 	}
 }
+static void CheckCompiledPredicate(Connection &con, const string &sql, bool boundary, const string &id = "",
+                                   const string &reuse = "") {
+	auto &ctx = *con.context;
+	auto install = [&](FilterExperiment::Capture capture) {
+		if (boundary) {
+			FilterExperiment::EnableBoundary(ctx, std::move(capture));
+		} else {
+			FilterExperiment::Enable(ctx, std::move(capture));
+		}
+	};
+	std::optional<FilterBinding> shape;
+	install([&] {
+		return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+			if (!shape) {
+				shape = FilterBinding::LowerRow(expr);
+			}
+			return nullptr;
+		};
+	});
+	auto expected = con.Query(sql);
+	FilterExperiment::Disable(ctx);
+	REQUIRE_FALSE(expected->HasError());
+	REQUIRE(shape);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build(id);
+	CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+	if (pages && !id.empty()) {
+		build.Built(*pages);
+	}
+	std::atomic<idx_t> rows {0}, refused {0};
+	auto enable = [&] {
+		install([&] {
+			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+				auto next = FilterBinding::LowerRow(expr);
+				if (!next) {
+					return nullptr;
+				}
+				auto bound = code.Rebind(std::move(*next));
+				if (!bound) {
+					return nullptr;
+				}
+				return make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
+			};
+		});
+	};
+	auto run = [&](const string &key, const string &query) {
+		rows = 0;
+		refused = 0;
+		enable();
+		auto actual = con.Query(query);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(rows > 0);
+		std::printf("PREDICATE_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)rows.load(),
+		            (unsigned long long)refused.load());
+		if (!key.empty()) {
+			YihuDBFixedWindow(key).Measure(con, query, enable, [&] { FilterExperiment::Disable(ctx); });
+		}
+	};
+	run(id, sql);
+	if (!reuse.empty()) {
+		auto next = YihuDBQuery(std::getenv("YIHUDB_COVERAGE_ROOT"), reuse);
+		expected = con.Query(next);
+		REQUIRE_FALSE(expected->HasError());
+		run(reuse, next);
+	}
+}
+
+TEST_CASE("Self evolution YihuDB boundary reuse", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CheckCompiledPredicate(con, YihuDBQuery(root, "Q184"), true, "Q184", "Q417");
+}
+
+TEST_CASE("Self evolution ranked predicates", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ranked AS SELECT i,NULLIF((i*97)%103,0) k FROM range(245789) t(i)"));
+	for (string order : {"i DESC", "k ASC NULLS LAST,i DESC", "k DESC NULLS FIRST,i ASC", "k DESC NULLS LAST,i"}) {
+		INFO(order);
+		CheckCompiledPredicate(con, "SELECT i,k FROM ranked ORDER BY " + order + " LIMIT 3100 OFFSET 7", true);
+	}
+}
+
+TEST_CASE("Self evolution YihuDB ranked predicates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (string id : {"Q37", "Q415", "Q271", "Q279"}) {
+		INFO(id);
+		CheckCompiledPredicate(con, YihuDBQuery(root, id), id == "Q37" || id == "Q415", id);
+	}
+}
+
 TEST_CASE("Self evolution packed scan lanes", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
