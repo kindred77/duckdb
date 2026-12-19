@@ -428,7 +428,7 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 	insert->BeginStatement();
 	DataChunk first, second;
 	Rows(first, allocator, {{2, 20}});
-	Rows(second, allocator, {{4, 40}});
+	Rows(second, allocator, {{4, 40}, {6, 60}, {7, 70}, {8, 80}, {9, 90}, {10, 100}});
 	insert->Stage(table, 1, MutationKind::INSERT, first, BOTH);
 	insert->Stage(table, 2, MutationKind::INSERT, second, BOTH);
 	insert->FinishStatement();
@@ -453,6 +453,18 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 	sparse->Stage(table, 1, MutationKind::INSERT, gaps, BOTH);
 	sparse->FinishStatement();
 	sparse->Rollback();
+	// A later duplicate must survive both a short gap and a gap exceeding the iterator budget.
+	for (int64_t stride : {3, 7}) {
+		CAPTURE(stride);
+		auto conflict = domain.Begin();
+		conflict->BeginStatement();
+		DataChunk batch;
+		Rows(batch, allocator, {{3 - stride, 10}, {3, 30}, {3 + stride, 50}});
+		REQUIRE_THROWS_MATCHES(
+		    conflict->Stage(table, 1, MutationKind::INSERT, batch, BOTH), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Duplicate storage primary key")));
+		conflict->Rollback();
+	}
 	auto old = domain.CaptureSnapshot();
 	const auto key = EncodePrimaryKey(int64_t(2));
 	const auto original = old->Lookup(table, 1, key);
