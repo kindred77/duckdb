@@ -275,8 +275,31 @@ public:
 				}
 			}
 		}
-		vector<int64_t> scratch;
-		if (!code.Run(contract, input, slots, constants, scratch)) {
+		RegionKernel::Batch batch;
+		if (!batch.Prepare(contract, input, slots, constants)) {
+			return false;
+		}
+		if (code.direct && batch.flat) {
+			data_ptr_t targets[Program::MAX_OUTPUTS];
+			for (idx_t i = 0; i < outputs.size(); i++) {
+				auto &target = outputs[i].get();
+				targets[i] = FlatVector::GetDataMutable(target);
+				if (!targets[i] ||
+				    reinterpret_cast<uintptr_t>(targets[i]) % GetTypeIdSize(target.GetType().InternalType())) {
+					return false;
+				}
+			}
+			if (!code.Execute(batch, n, targets, true)) {
+				return false;
+			}
+			for (auto &output : outputs) {
+				FlatVector::ValidityMutable(output.get()).Reset(n);
+				FlatVector::SetSize(output.get(), n);
+			}
+			return true;
+		}
+		vector<int64_t> scratch(2 * n * outputs.size());
+		if (!code.Execute(batch, n, scratch.data())) {
 			return false;
 		}
 		for (idx_t i = 0; i < outputs.size(); i++) {

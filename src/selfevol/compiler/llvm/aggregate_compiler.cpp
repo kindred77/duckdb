@@ -21,6 +21,12 @@ public:
 		if (!view || n > STANDARD_VECTOR_SIZE) {
 			return std::nullopt;
 		}
+		if (operation == BigIntReduction::COUNT && !view->validity) {
+			return NumericCast<int64_t>(n);
+		}
+		if (operation == BigIntReduction::COUNT && input.GetVectorType() == VectorType::FLAT_VECTOR) {
+			return NumericCast<int64_t>(FlatVector::Validity(input).CountValid(n));
+		}
 		int64_t result;
 		if (!entry(view->data, view->validity, NumericCast<uint32_t>(n), &result, view->indices)) {
 			return std::nullopt;

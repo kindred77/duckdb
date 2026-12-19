@@ -164,7 +164,7 @@ struct ProjectionLowering {
 			op.width = NumericCast<uint8_t>(DecimalType::GetWidth(type));
 			op.scale = NumericCast<uint8_t>(DecimalType::GetScale(type));
 		}
-		return builder.Append(std::move(op));
+		return builder.Intern(std::move(op));
 	}
 
 	std::optional<IUId> Lower(const Expression &expr) {
@@ -174,9 +174,15 @@ struct ProjectionLowering {
 		}
 		--remaining;
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-			binding.slots.push_back(expr.Cast<BoundReferenceExpression>().Index());
-			return Append(
-			    {SuboperatorType::LOAD_COLUMN, {}, binding.slots.size() - 1, ExpressionType::INVALID, type.id()}, type);
+			auto column = expr.Cast<BoundReferenceExpression>().Index();
+			idx_t slot = 0;
+			while (slot < binding.slots.size() && binding.slots[slot] != column) {
+				slot++;
+			}
+			if (slot == binding.slots.size()) {
+				binding.slots.push_back(column);
+			}
+			return Append({SuboperatorType::LOAD_COLUMN, {}, slot, ExpressionType::INVALID, type.id()}, type);
 		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			binding.constants.push_back(expr.Cast<BoundConstantExpression>().GetValue());
@@ -203,7 +209,7 @@ struct ProjectionLowering {
 				return std::nullopt;
 			}
 			for (auto it = cases.rbegin(); it != cases.rend(); ++it) {
-				value = builder.Append({SuboperatorType::CASE_WHEN, {it->first, it->second, *value}});
+				value = builder.Intern({SuboperatorType::CASE_WHEN, {it->first, it->second, *value}});
 			}
 			return value;
 		}
@@ -218,7 +224,7 @@ struct ProjectionLowering {
 			if (!a) {
 				return std::nullopt;
 			}
-			return builder.Append(
+			return builder.Intern(
 			    {op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL : SuboperatorType::IS_NOT_NULL,
 			     {*a}});
 		}
@@ -270,7 +276,7 @@ struct ProjectionLowering {
 			if (!a) {
 				return std::nullopt;
 			}
-			return builder.Append(
+			return builder.Intern(
 			    {month ? SuboperatorType::DATE_TRUNC_MONTH : SuboperatorType::DATE_TRUNC_QUARTER, {*a}});
 		}
 		if (args.empty() || args.size() > 2) {
@@ -294,7 +300,7 @@ struct ProjectionLowering {
 			if (!actual || !expected || *actual != *expected || fn.Function().GetDefinition() != builtin) {
 				return std::nullopt;
 			}
-			return builder.Append({SuboperatorType::DAY_OF_WEEK, {*a}});
+			return builder.Intern({SuboperatorType::DAY_OF_WEEK, {*a}});
 		}
 		auto b = Lower(*args[1]);
 		if (!b) {
@@ -304,14 +310,14 @@ struct ProjectionLowering {
 			if (!fn.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
 				return std::nullopt;
 			}
-			return builder.Append({SuboperatorType::COMPARE, {*a, *b}, 0, op});
+			return builder.Intern({SuboperatorType::COMPARE, {*a, *b}, 0, op});
 		}
 		if (!actual) {
 			return std::nullopt;
 		}
 		vector<idx_t> slots;
 		if (BindDifference(expr, slots)) {
-			return builder.Append({SuboperatorType::DATE_DIFFERENCE, {*a, *b}});
+			return builder.Intern({SuboperatorType::DATE_DIFFERENCE, {*a, *b}});
 		}
 		auto &name = fn.Function().GetName();
 		if ((name != "+" && name != "-" && name != "*" && name != "/") ||

@@ -1,5 +1,7 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
@@ -55,6 +57,9 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 	result->code = std::move(code);
 	result->column = args.front()->Cast<BoundReferenceExpression>().Index();
 	result->partial.Initialize(context, {LogicalType::BIGINT});
+	if (*op == BigIntReduction::COUNT) {
+		ConstantVector::Reference(result->partial.data[0], Value::BIGINT(1), count_t(1));
+	}
 	return result;
 }
 
@@ -113,8 +118,12 @@ std::optional<idx_t> AggregateExperiment::PreparePartial(const DataChunk &chunk)
 		throw InternalException("Invalid aggregate partial count");
 	}
 	if (count) {
-		Vector result(Value::BIGINT(*value), count_t(count));
-		partial.data[0].Reference(result);
+		if (code->operation == BigIntReduction::COUNT) {
+			partial.data[0].BufferMutable().SetVectorSize(count);
+		} else {
+			auto writer = FlatVector::Writer<int64_t>(partial.data[0], 1);
+			writer.WriteValue(*value);
+		}
 		partial.CheckCardinality(count);
 	}
 	return count;

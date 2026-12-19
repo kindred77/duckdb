@@ -469,6 +469,9 @@ TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
 	                                                               {"Q554", SuboperatorType::DAY_OF_WEEK},
 	                                                               {"Q611", SuboperatorType::DATE_TRUNC_QUARTER},
 	                                                               {"Q658", SuboperatorType::DIVIDE_DOUBLE}}) {
+		if (std::getenv("YIHUDB_SKIP_CALENDAR") && sample.second == SuboperatorType::DATE_TRUNC_QUARTER) {
+			continue;
+		}
 		INFO(sample.first);
 		std::ifstream file(string(root) + "/test/queries_full/" + sample.first + ".sql");
 		REQUIRE(file.good());

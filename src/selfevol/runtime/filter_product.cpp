@@ -5,6 +5,12 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include <algorithm>
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -16,13 +22,16 @@ public:
 
 class FilterProduct final : public PhysicalOperator {
 public:
-	FilterProduct(PhysicalPlan &plan, LogicalProjection &op, unique_ptr<ProjectionBinding> binding,
-	              vector<int64_t> keys, FusionMode mode)
-	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, op.types, op.estimated_cardinality),
-	      binding(std::move(binding)), keys(std::move(keys)), fused(mode == FusionMode::FUSED) {
+	FilterProduct(PhysicalPlan &plan, const vector<LogicalType> &types_p, idx_t estimate,
+	              unique_ptr<ProjectionBinding> binding, vector<int64_t> keys, FusionMode mode, bool reduce_p = false)
+	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, types_p, estimate), binding(std::move(binding)),
+	      keys(std::move(keys)), fused(mode == FusionMode::FUSED), reduce(reduce_p) {
 	}
 
 	string GetName() const override {
+		if (reduce) {
+			return "FUSED_PRODUCT_MIN";
+		}
 		return fused ? "FUSED_PRODUCT" : "SPLIT_PRODUCT";
 	}
 
@@ -46,6 +55,32 @@ public:
 		auto right = input.data[binding->slots[1]].Values<double>();
 		auto &out = chunk.data[binding->output];
 		idx_t count = 0;
+		if (reduce) {
+			std::optional<double> minimum;
+			for (auto item : left) {
+				if (!item.IsValid() || std::find(keys.begin(), keys.end(), item.GetValue()) == keys.end()) {
+					continue;
+				}
+				auto factor = right[item.GetIndex()];
+				if (!factor.IsValid()) {
+					continue;
+				}
+				auto product = static_cast<double>(item.GetValue()) * factor.GetValue();
+				if (!minimum || LessThan::Operation<double>(product, *minimum)) {
+					minimum = product;
+				}
+			}
+			{
+				auto writer = FlatVector::Writer<double>(out, 1);
+				if (minimum) {
+					writer.WriteValue(*minimum);
+				} else {
+					writer.WriteNull();
+				}
+			}
+			chunk.CheckCardinality(1);
+			return OperatorResultType::NEED_MORE_INPUT;
+		}
 		auto writer = FlatVector::Writer<double>(out, input.size());
 		auto emit = [&](idx_t row, int64_t value) {
 			auto factor = right[row];
@@ -84,6 +119,7 @@ private:
 	unique_ptr<ProjectionBinding> binding;
 	vector<int64_t> keys;
 	bool fused;
+	bool reduce;
 };
 } // namespace
 
@@ -97,13 +133,61 @@ optional_ptr<PhysicalOperator> ProjectionExperiment::TryFuse(ClientContext &cont
 			auto product = ProjectionExperiment::Describe(context, op.expressions);
 			if (predicate && predicate->IsBigIntSet() && product && product->kind == ProjectionKind::PRODUCT &&
 			    predicate->Columns().front() == product->slots.front()) {
-				auto &result = generator.Make<FilterProduct>(op, std::move(product), predicate->BigIntKeys(), mode);
+				auto &result = generator.Make<FilterProduct>(op.types, op.estimated_cardinality, std::move(product),
+				                                             predicate->BigIntKeys(), mode);
 				result.children.push_back(filter.children[0]);
 				return result;
 			}
 		}
 	}
 	return nullptr;
+}
+optional_ptr<PhysicalOperator>
+ProjectionExperiment::TryFuseReduction(ClientContext &context, PhysicalPlanGenerator &generator, PhysicalOperator &plan,
+                                       const vector<unique_ptr<Expression>> &aggregates) {
+	if (aggregates.size() != 1 || plan.children.size() != 1 ||
+	    plan.children[0].get().type != PhysicalOperatorType::FILTER || Fusion(context) != FusionMode::FUSED) {
+		return nullptr;
+	}
+	auto &agg = aggregates[0]->Cast<BoundAggregateExpression>();
+	auto &args = agg.GetChildren();
+	auto &fn = agg.Function();
+	if (agg.IsDistinct() || agg.GetFilter() || agg.BindInfo() || agg.GetOrderBys() || fn.GetName() != "min" ||
+	    agg.GetReturnType() != LogicalType::DOUBLE || args.size() != 1 ||
+	    args[0]->GetReturnType() != LogicalType::DOUBLE ||
+	    args[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	    args[0]->Cast<BoundReferenceExpression>().Index() != 0) {
+		return nullptr;
+	}
+	auto builtin = GetBuiltinAggregateFunction(context, "min", {LogicalType::DOUBLE});
+	if (fn.GetDefinition() != builtin) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> children;
+	children.push_back(args[0]->Copy());
+	auto canonical = FunctionBinder(context).BindAggregateFunction(builtin, std::move(children));
+	auto &expected = canonical->Function();
+	if (fn.GetStateUpdateCallback() != expected.GetStateUpdateCallback() ||
+	    fn.GetStateClusterUpdateCallback() != expected.GetStateClusterUpdateCallback() ||
+	    fn.GetStateCombineCallback() != expected.GetStateCombineCallback() ||
+	    fn.GetStateFinalizeCallback() != expected.GetStateFinalizeCallback()) {
+		return nullptr;
+	}
+	auto &projection = plan.Cast<PhysicalProjection>();
+	auto &filter = plan.children[0].get().Cast<PhysicalFilter>();
+	if (filter.kernel || projection.select_list.size() != 1) {
+		return nullptr;
+	}
+	auto product = Describe(context, projection.select_list);
+	auto predicate = FilterBinding::Lower(*filter.expression);
+	if (!product || product->kind != ProjectionKind::PRODUCT || !predicate || !predicate->IsBigIntSet() ||
+	    predicate->Columns().front() != product->slots.front()) {
+		return nullptr;
+	}
+	auto &result = generator.Make<FilterProduct>(plan.types, plan.estimated_cardinality, std::move(product),
+	                                             predicate->BigIntKeys(), FusionMode::FUSED, true);
+	result.children.push_back(filter.children[0]);
+	return result;
 }
 } // namespace selfevol
 } // namespace duckdb

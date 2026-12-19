@@ -1,5 +1,6 @@
 #pragma once
 #include "filter_emitter.hpp"
+#include <array>
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/timestamp.hpp"
@@ -16,6 +17,7 @@ struct RegionRequest {
 		ExpressionType op;
 		uint8_t args[3];
 		uint8_t width;
+		uint8_t bytes = 8;
 	};
 	uint8_t count;
 	uint8_t inputs;
@@ -27,7 +29,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v1";
+	static constexpr const char *FORMAT = "scalar-region-v2";
 	static bool ValidRequest(const Request &r) {
 		if (!r.count || r.count > sizeof(r.nodes) / sizeof(r.nodes[0]) || !r.inputs || r.inputs > Program::MAX_INPUTS ||
 		    !r.outputs || r.outputs > Program::MAX_OUTPUTS) {
@@ -37,6 +39,9 @@ struct RegionEmitter : IRModule {
 		idx_t cost[Program::MAX_TERMS * 3 + 1] = {};
 		for (idx_t i = 0; i < r.count; i++) {
 			auto &node = r.nodes[i];
+			if (node.bytes != 1 && node.bytes != 2 && node.bytes != 4 && node.bytes != 8) {
+				return false;
+			}
 			cost[i] = 1;
 			idx_t arity = 0;
 			switch (node.kind) {
@@ -114,7 +119,30 @@ struct RegionEmitter : IRModule {
 	};
 	LLVMTypeRef wide = LLVMInt64TypeInContext(context);
 	LLVMTypeRef bit = LLVMInt1TypeInContext(context);
+	bool direct = false;
 	LLVMValueRef fn, row, n;
+	static bool Direct(const Request &r) {
+		for (idx_t i = 0; i < r.count; i++) {
+			switch (r.nodes[i].kind) {
+			case Kind::CHECKED_INT32_CAST:
+			case Kind::DIVIDE_DOUBLE:
+			case Kind::ADD_DECIMAL:
+			case Kind::SUBTRACT_DECIMAL:
+			case Kind::MULTIPLY_DECIMAL:
+			case Kind::DAY_OF_WEEK:
+			case Kind::DATE_TRUNC_MONTH:
+			case Kind::DATE_TRUNC_QUARTER:
+				return false;
+			default:
+				break;
+			}
+		}
+		return true;
+	}
+	LLVMValueRef Pointer(LLVMValueRef array, idx_t slot) {
+		return LLVMBuildLoad2(b, ptr, Index(ptr, array, Word(slot)), "");
+	}
+
 	LLVMBasicBlockRef fail;
 	LLVMValueRef Number(int64_t value) {
 		return LLVMConstInt(wide, static_cast<uint64_t>(value), false);
@@ -134,27 +162,52 @@ struct RegionEmitter : IRModule {
 		LLVMBuildCondBr(b, LLVMBuildAnd(b, valid, bad, ""), fail, next);
 		LLVMPositionBuilderAtEnd(b, next);
 	}
+	std::array<Lane, Program::MAX_TERMS * 3 + 1> cache {};
 	Lane Emit(const Request &r, uint8_t id) {
+		if (!cache[id].value) {
+			cache[id] = Compute(r, id);
+		}
+		return cache[id];
+	}
+	Lane Compute(const Request &r, uint8_t id) {
 		auto &node = r.nodes[id];
 		auto kind = node.kind;
 		auto yes = LLVMConstInt(bit, 1, false);
 		if (kind == Kind::LOAD_COLUMN || kind == Kind::LOAD_CONSTANT) {
 			auto base = LLVMGetParam(fn, 0);
-			auto offset = Offset(node.args[0]);
-			auto value = LLVMBuildLoad2(b, wide, Index(wide, base, offset), "");
-			auto valid = LLVMBuildLoad2(b, wide, Index(wide, base, LLVMBuildAdd(b, offset, Word(1), "")), "");
-			return {value, LLVMBuildTrunc(b, valid, bit, "")};
+			auto slot = 3 * node.args[0];
+			auto data = Pointer(base, slot);
+			auto id = kind == Kind::LOAD_CONSTANT ? Word(0)
+			          : direct                    ? row
+			                   : LLVMBuildLoad2(b, word, Index(word, Pointer(base, slot + 1), row), "");
+			auto type = LLVMIntTypeInContext(context, node.bytes * 8);
+			auto raw = LLVMBuildLoad2(b, type, Index(type, data, id), "");
+			auto value = node.bytes == 8 ? raw : LLVMBuildSExt(b, raw, wide, "");
+			if (direct) {
+				return {value, yes};
+			}
+			auto mask = Pointer(base, slot + 2);
+			auto absent = LLVMBuildIsNull(b, mask, "");
+			auto index = LLVMBuildSelect(b, absent, Word(0), id, "");
+			auto safe = LLVMBuildSelect(b, absent, LLVMGetParam(fn, 5), mask, "");
+			auto bits = LLVMBuildLoad2(b, wide, Index(wide, safe, LLVMBuildLShr(b, index, Word(6), "")), "");
+			auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, index, Word(63), ""), wide, "");
+			auto valid = LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), bit, "");
+			return {LLVMBuildSelect(b, valid, value, Number(0), ""), valid};
 		}
 		auto a = Emit(r, node.args[0]);
 		if (kind == Kind::CASE_WHEN) {
 			auto left = Block("then"), right = Block("else"), join = Block("merge");
 			LLVMBuildCondBr(b, Truth(a), left, right);
 			LLVMPositionBuilderAtEnd(b, left);
+			auto dominating = cache;
 			auto x = Emit(r, node.args[1]);
+			cache = dominating;
 			left = LLVMGetInsertBlock(b);
 			LLVMBuildBr(b, join);
 			LLVMPositionBuilderAtEnd(b, right);
 			auto y = Emit(r, node.args[2]);
+			cache = dominating;
 			right = LLVMGetInsertBlock(b);
 			LLVMBuildBr(b, join);
 			LLVMPositionBuilderAtEnd(b, join);
@@ -250,9 +303,102 @@ struct RegionEmitter : IRModule {
 		}
 		return {LLVMBuildBitCast(b, value, wide, ""), valid};
 	}
+	static bool Narrow(const Request &r) {
+		for (idx_t i = 0; i < r.outputs; i++) {
+			auto &root = r.nodes[r.roots[i]];
+			if (root.kind != Kind::CHECKED_INT32_CAST || r.nodes[root.args[0]].kind != Kind::LOAD_COLUMN) {
+				return false;
+			}
+		}
+		return true;
+	}
+	// Validate all columns before committing any lane, including the final short vector.
+	void NarrowLoop(const Request &r, bool simd, bool accumulate = false) {
+		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};
+		fn = LLVMAddFunction(ir,
+		                     accumulate ? "project_indexed_masked"
+		                     : simd     ? "project_masked"
+		                                : "project_indexed",
+		                     LLVMFunctionType(word, args, 6, false));
+		auto start = Block("start"), invalid = Block("invalid");
+		LLVMPositionBuilderAtEnd(b, invalid);
+		LLVMBuildRet(b, Word(0));
+		LLVMPositionBuilderAtEnd(b, start);
+		n = LLVMGetParam(fn, 2);
+		auto stride = Word(simd ? 4 : 1);
+		auto last = LLVMBuildSub(b, n, stride, "");
+		auto source = simd ? LLVMVectorType(wide, 4) : wide;
+		auto target = simd ? LLVMVectorType(word, 4) : word;
+		auto flags = simd ? LLVMVectorType(bit, 4) : bit;
+		for (bool commit : {false, true}) {
+			auto loop = Block("loop"), done = Block("done"), before = LLVMGetInsertBlock(b);
+			LLVMBuildBr(b, loop);
+			LLVMPositionBuilderAtEnd(b, loop);
+			auto pos = LLVMBuildPhi(b, word, "position");
+			LLVMValueRef pending = nullptr;
+			if (accumulate && !commit) {
+				pending = LLVMBuildPhi(b, flags, "pending");
+				auto clear = LLVMConstNull(flags);
+				LLVMAddIncoming(pending, &clear, &before, 1);
+			}
+			auto zero = Word(0);
+			LLVMAddIncoming(pos, &zero, &before, 1);
+			auto final = LLVMBuildICmp(b, LLVMIntUGE, pos, last, "");
+			auto offset = LLVMBuildSelect(b, final, last, pos, "");
+			auto bad = pending ? pending : LLVMConstNull(flags);
+			for (idx_t i = 0; i < r.outputs; i++) {
+				auto &load = r.nodes[r.nodes[r.roots[i]].args[0]];
+				auto column = Pointer(LLVMGetParam(fn, 0), 3 * load.args[0]);
+				auto x = LLVMBuildLoad2(b, source, Index(wide, column, offset), "");
+				LLVMSetAlignment(x, 8);
+				auto y = LLVMBuildTrunc(b, x, target, "");
+				if (commit) {
+					auto dest = Pointer(LLVMGetParam(fn, 1), i);
+					LLVMSetAlignment(LLVMBuildStore(b, y, Index(word, dest, offset)), 4);
+				} else {
+					bad = LLVMBuildOr(b, bad, LLVMBuildICmp(b, LLVMIntNE, x, LLVMBuildSExt(b, y, source, ""), ""), "");
+				}
+			}
+			if (pending) {
+				LLVMAddIncoming(pending, &bad, &loop, 1);
+			} else if (!commit) {
+				auto good = Block("good");
+				auto check = bad;
+				if (simd) {
+					auto bits = LLVMIntTypeInContext(context, 4);
+					check = LLVMBuildICmp(b, LLVMIntNE, LLVMBuildBitCast(b, bad, bits, ""), LLVMConstNull(bits), "");
+				}
+				LLVMBuildCondBr(b, check, invalid, good);
+				LLVMPositionBuilderAtEnd(b, good);
+			}
+			auto next = LLVMBuildAdd(b, pos, stride, "");
+			auto end = LLVMGetInsertBlock(b);
+			LLVMAddIncoming(pos, &next, &end, 1);
+			LLVMBuildCondBr(b, final, done, loop);
+			LLVMPositionBuilderAtEnd(b, done);
+			if (pending) {
+				auto safe = Block("safe");
+				LLVMBuildCondBr(b, bad, invalid, safe);
+				LLVMPositionBuilderAtEnd(b, safe);
+			}
+		}
+		LLVMBuildRet(b, Word(1));
+	}
 	explicit RegionEmitter(const Request &r) : IRModule("region") {
-		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr};
-		fn = LLVMAddFunction(ir, "project", LLVMFunctionType(word, args, 5, false));
+		Build(r, false);
+		if (Narrow(r)) {
+			NarrowLoop(r, true);
+			NarrowLoop(r, false);
+			NarrowLoop(r, false, true);
+		} else if (Direct(r)) {
+			Build(r, true);
+		}
+	}
+	void Build(const Request &r, bool fast) {
+		cache = {};
+		direct = fast;
+		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};
+		fn = LLVMAddFunction(ir, direct ? "project_masked" : "project", LLVMFunctionType(word, args, 6, false));
 		auto entry = Block("entry"), loop = Block("loop"), done = Block("done");
 		fail = Block("refuse");
 		n = LLVMGetParam(fn, 2);
@@ -265,6 +411,13 @@ struct RegionEmitter : IRModule {
 		auto out = LLVMGetParam(fn, 1);
 		for (idx_t i = 0; i < r.outputs; i++) {
 			auto value = Emit(r, r.roots[i]);
+			if (direct) {
+				auto bytes = r.nodes[r.roots[i]].bytes;
+				auto type = LLVMIntTypeInContext(context, 8 * bytes);
+				auto payload = bytes == 8 ? value.value : LLVMBuildTrunc(b, value.value, type, "");
+				LLVMBuildStore(b, payload, Index(type, Pointer(out, i), row));
+				continue;
+			}
 			auto offset = Offset(i);
 			LLVMBuildStore(b, value.value, Index(wide, out, offset));
 			LLVMBuildStore(b, LLVMBuildZExt(b, value.valid, wide, ""),

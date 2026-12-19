@@ -11,10 +11,13 @@ namespace duckdb {
 namespace selfevol {
 namespace llvm_backend {
 
-// A bounded batch of (payload, validity) pairs, with no borrowed host storage in the code.
+// Synchronous, non-owning descriptors. Only widths and slot numbers cross the worker boundary.
 struct RegionKernel {
-	using Entry = uint32_t (*)(const int64_t *, int64_t *, uint32_t, const uint8_t *, const uint8_t *);
+	using Entry = uint32_t (*)(const void *const *, void *, uint32_t, const uint8_t *, const uint8_t *,
+	                           const validity_t *);
 	Entry entry;
+	Entry direct = nullptr;
+	Entry scalar = nullptr;
 	vector<uint8_t> months, quarters;
 	explicit RegionKernel(JitOwner &owner, const Program &graph) {
 		RegionRequest request {};
@@ -27,6 +30,7 @@ struct RegionKernel {
 			dest.kind = src.kind;
 			dest.op = src.operation;
 			dest.width = src.width;
+			dest.bytes = NumericCast<uint8_t>(GetTypeIdSize(graph.Values()[i].type.InternalType()));
 			if (src.kind == SuboperatorType::LOAD_COLUMN || src.kind == SuboperatorType::LOAD_CONSTANT) {
 				dest.args[0] = NumericCast<uint8_t>(
 				    src.slot + (src.kind == SuboperatorType::LOAD_COLUMN ? 0 : region.column_count));
@@ -59,22 +63,14 @@ struct RegionKernel {
 		}
 		CompileKernel<RegionEmitter>(owner, request);
 		entry = reinterpret_cast<Entry>(owner.Lookup("project"));
-	}
-
-	template <class T>
-	static int64_t Encode(T value) {
-		if constexpr (std::is_same<T, double>::value) {
-			int64_t result;
-			std::memcpy(&result, &value, sizeof(result));
-			return result;
-		} else if constexpr (std::is_same<T, date_t>::value) {
-			return value.days;
-		} else if constexpr (std::is_same<T, timestamp_t>::value) {
-			return value.value;
-		} else {
-			return static_cast<int64_t>(value);
+		if (RegionEmitter::Narrow(request)) {
+			scalar = reinterpret_cast<Entry>(owner.Lookup("project_indexed"));
+		}
+		if (!graph.EmitsSelection() && (scalar || RegionEmitter::Direct(request))) {
+			direct = reinterpret_cast<Entry>(owner.Lookup("project_masked"));
 		}
 	}
+
 	template <class T>
 	static T Decode(int64_t value) {
 		if constexpr (std::is_same<T, double>::value) {
@@ -85,13 +81,6 @@ struct RegionKernel {
 			return date_t(static_cast<int32_t>(value));
 		} else {
 			return static_cast<T>(value);
-		}
-	}
-	template <class T>
-	static void Read(const Vector &column, int64_t *out) {
-		for (auto item : column.Values<T>()) {
-			*out++ = item.IsValid() ? Encode(item.GetValue()) : 0;
-			*out++ = item.IsValid();
 		}
 	}
 	template <class T>
@@ -136,50 +125,89 @@ struct RegionKernel {
 		}
 		return true;
 	}
-	static bool Pack(const Vector &column, const LogicalType &type, idx_t n, int64_t *out) {
-		if (column.GetType() != type || !column.GetBufferRef() || column.size() != n) {
-			return false;
-		}
-		auto layout = column.GetVectorType();
-		if (layout == VectorType::DICTIONARY_VECTOR) {
-			auto &child = DictionaryVector::Child(column);
-			auto &sel = DictionaryVector::SelVector(column);
-			if (!child.GetBufferRef() || child.GetVectorType() != VectorType::FLAT_VECTOR || child.GetType() != type ||
-			    !sel.data() || sel.Capacity() < n) {
+	struct Batch {
+		const void *inputs[3 * Program::MAX_INPUTS];
+		vector<Vector> literals;
+		bool flat = true;
+		bool Borrow(const Vector &column, const LogicalType &type, idx_t n, idx_t slot, bool literal) {
+			if (!column.GetBufferRef() || column.GetType() != type || column.size() != n) {
 				return false;
 			}
-			for (idx_t i = 0; i < n; i++) {
-				if (sel.get_index(i) >= child.size()) {
+			static constexpr auto identity = [] {
+				std::array<sel_t, STANDARD_VECTOR_SIZE> result {};
+				for (sel_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+					result[i] = i;
+				}
+				return result;
+			}();
+			auto &source =
+			    column.GetVectorType() == VectorType::DICTIONARY_VECTOR ? DictionaryVector::Child(column) : column;
+			if (!source.GetBufferRef() || source.GetType() != type) {
+				return false;
+			}
+			auto constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
+			if (!constant && source.GetVectorType() != VectorType::FLAT_VECTOR) {
+				return false;
+			}
+			auto data = constant ? ConstantVector::GetData(source) : FlatVector::GetData(source);
+			auto &mask = constant ? ConstantVector::Validity(source) : FlatVector::Validity(source);
+			auto bits = mask.GetData();
+			if (!data || reinterpret_cast<uintptr_t>(data) % GetTypeIdSize(type.InternalType()) ||
+			    (bits && (mask.Capacity() < (constant ? 1 : source.size()) ||
+			              reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
+				return false;
+			}
+			const sel_t *ids = identity.data();
+			if (column.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+				auto &sel = DictionaryVector::SelVector(column);
+				if (constant || !sel.data() || sel.Capacity() < n ||
+				    reinterpret_cast<uintptr_t>(sel.data()) % alignof(sel_t)) {
+					return false;
+				}
+				ids = sel.data();
+				sel_t maximum = 0;
+				for (idx_t i = 0; i < n; i++) {
+					maximum = MaxValue(maximum, ids[i]);
+				}
+				if (maximum >= source.size() || maximum > INT32_MAX) {
+					return false;
+				}
+			} else if (constant) {
+				ids = ConstantVector::ZeroSelectionVector()->data();
+			}
+			flat = flat && !bits && (literal || column.GetVectorType() == VectorType::FLAT_VECTOR);
+			inputs[slot * 3] = data;
+			inputs[slot * 3 + 1] = ids;
+			inputs[slot * 3 + 2] = bits;
+			return true;
+		}
+		bool Prepare(const KernelContract &contract, const DataChunk &input, const vector<idx_t> &slots,
+		             const vector<Value> &constants) {
+			auto n = input.size();
+			if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != contract.columns.size() ||
+			    constants.size() != contract.constants.size()) {
+				return false;
+			}
+			for (idx_t i = 0; i < slots.size(); i++) {
+				if (slots[i] >= input.ColumnCount() ||
+				    !Borrow(input.data[slots[i]], contract.columns[i], n, i, false)) {
 					return false;
 				}
 			}
-		} else if (layout != VectorType::FLAT_VECTOR && layout != VectorType::CONSTANT_VECTOR) {
-			return false;
-		}
-		return Visit(type, [&](auto tag) { Read<decltype(tag)>(column, out); });
-	}
-	bool Run(const KernelContract &contract, const DataChunk &input, const vector<idx_t> &slots,
-	         const vector<Value> &constants, vector<int64_t> &result) const {
-		auto n = input.size();
-		if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != contract.columns.size() ||
-		    constants.size() != contract.constants.size()) {
-			return false;
-		}
-		vector<int64_t> packed(2 * n * (slots.size() + constants.size()));
-		for (idx_t i = 0; i < slots.size(); i++) {
-			if (slots[i] >= input.ColumnCount() ||
-			    !Pack(input.data[slots[i]], contract.columns[i], n, packed.data() + 2 * i * n)) {
-				return false;
+			literals.reserve(constants.size());
+			for (idx_t i = 0; i < constants.size(); i++) {
+				literals.emplace_back(constants[i], count_t(n));
+				if (!Borrow(literals.back(), contract.constants[i], n, slots.size() + i, true)) {
+					return false;
+				}
 			}
+			return true;
 		}
-		for (idx_t i = 0; i < constants.size(); i++) {
-			Vector value(constants[i], count_t(n));
-			if (!Pack(value, contract.constants[i], n, packed.data() + 2 * (slots.size() + i) * n)) {
-				return false;
-			}
-		}
-		result.resize(2 * n * MaxValue<idx_t>(1, contract.values.size()));
-		return entry(packed.data(), result.data(), NumericCast<uint32_t>(n), months.data(), quarters.data()) != 0;
+	};
+	bool Execute(const Batch &batch, idx_t n, void *output, bool fast = false) const {
+		constexpr validity_t valid = ~validity_t(0);
+		auto kernel = fast ? (scalar && n < 4 ? scalar : direct) : entry;
+		return kernel(batch.inputs, output, NumericCast<uint32_t>(n), months.data(), quarters.data(), &valid) != 0;
 	}
 };
 } // namespace llvm_backend

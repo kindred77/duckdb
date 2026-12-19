@@ -112,6 +112,24 @@ private:
 class ProgramBuilder {
 public:
 	DUCKDB_API IUId Append(Suboperator node);
+	IUId Intern(Suboperator node) {
+		for (idx_t i = 0; i < nodes.size(); i++) {
+			auto &old = nodes[i];
+			if (old.kind != node.kind || old.slot != node.slot || old.operation != node.operation ||
+			    old.source_type != node.source_type || old.width != node.width || old.scale != node.scale ||
+			    old.inputs.size() != node.inputs.size()) {
+				continue;
+			}
+			idx_t j = 0;
+			while (j < node.inputs.size() && old.inputs[j].index == node.inputs[j].index) {
+				j++;
+			}
+			if (j == node.inputs.size()) {
+				return {i};
+			}
+		}
+		return Append(std::move(node));
+	}
 	IUId LoadColumn(idx_t slot, LogicalTypeId type) {
 		return Append({SuboperatorType::LOAD_COLUMN, {}, slot, ExpressionType::INVALID, type});
 	}

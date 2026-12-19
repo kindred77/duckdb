@@ -1,4 +1,5 @@
 #include "duckdb/main/settings.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/function/partition_stats.hpp"
 
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
@@ -287,6 +288,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	}
 
 	if (op.groups.empty() && op.grouping_sets.size() <= 1) {
+		if (plan.get().type == PhysicalOperatorType::PROJECTION) {
+			auto fused = selfevol::ProjectionExperiment::TryFuseReduction(context, *this, plan, op.expressions);
+			if (fused) {
+				plan = *fused;
+			}
+		}
 		// no groups: use the dedicated ungrouped aggregate path
 		auto &group_by = Make<PhysicalUngroupedAggregate>(op.types, std::move(op.expressions), op.estimated_cardinality,
 		                                                  op.distinct_validity);

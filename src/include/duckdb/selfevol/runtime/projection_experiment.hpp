@@ -48,6 +48,9 @@ public:
 	static optional_ptr<PhysicalOperator> TryFuse(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                              LogicalProjection &op, PhysicalOperator &child);
 	static FusionMode Fusion(ClientContext &context);
+	static optional_ptr<PhysicalOperator> TryFuseReduction(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                                       PhysicalOperator &plan,
+	                                                       const vector<unique_ptr<Expression>> &aggregates);
 	DUCKDB_API static Program Product();
 	DUCKDB_API static Program Month();
 	DUCKDB_API static Program Quarter();

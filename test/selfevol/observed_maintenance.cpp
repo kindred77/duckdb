@@ -680,7 +680,14 @@ TEST_CASE("Self evolution region costs", "[.][selfevol]") {
 	RegionKernel kernel(owner, graph);
 	constexpr idx_t n = STANDARD_VECTOR_SIZE;
 	for (bool nullable : {false, true}) {
-		Vector column(LogicalType::BIGINT), target(LogicalType::INTEGER);
+		DuckDB db(nullptr);
+		Connection con(db);
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::BIGINT});
+		auto &column = input.data[0];
+		Vector target(LogicalType::INTEGER);
+		KernelContract contract(graph);
+		vector<idx_t> slots {0};
 		{
 			auto writer = FlatVector::Writer<int64_t>(column, n);
 			for (idx_t i = 0; i < n; i++) {
@@ -691,6 +698,7 @@ TEST_CASE("Self evolution region costs", "[.][selfevol]") {
 				}
 			}
 		}
+		input.CheckCardinality(n);
 		uint64_t times[5] = {};
 		for (idx_t j = 0; j <= 2048; j++) {
 			auto prev = Clock::now();
@@ -701,11 +709,12 @@ TEST_CASE("Self evolution region costs", "[.][selfevol]") {
 				}
 				prev = now;
 			};
-			vector<int64_t> in(2 * n), out(2 * n);
+			vector<int64_t> out(2 * n);
 			mark(0);
-			auto ok = RegionKernel::Pack(column, LogicalType::BIGINT, n, in.data());
+			RegionKernel::Batch batch;
+			auto ok = batch.Prepare(contract, input, slots, {});
 			mark(1);
-			auto done = kernel.entry(in.data(), out.data(), n, nullptr, nullptr);
+			auto done = ok && kernel.Execute(batch, n, out.data());
 			mark(2);
 			FlatVector::ValidityMutable(target).Reset(n);
 			mark(3);
@@ -715,6 +724,32 @@ TEST_CASE("Self evolution region costs", "[.][selfevol]") {
 			REQUIRE(done);
 		}
 		REQUIRE(target.GetValue(1).GetValue<int32_t>() == 1);
+		if (!nullable) {
+			RegionKernel::Batch batch;
+			REQUIRE(batch.Prepare(contract, input, slots, {}));
+			REQUIRE(batch.flat);
+			data_ptr_t dest[] = {FlatVector::GetDataMutable(target)};
+			constexpr validity_t valid = ~validity_t(0);
+			auto branchless = reinterpret_cast<RegionKernel::Entry>(owner.Lookup("project_indexed_masked"));
+			for (auto fn : {kernel.scalar, branchless, kernel.direct, kernel.direct, branchless, kernel.scalar}) {
+				REQUIRE(fn);
+				auto start = Clock::now();
+				uint32_t accepted = 0;
+				for (idx_t j = 0; j < 2048; j++) {
+					accepted += fn(batch.inputs, dest, n, nullptr, nullptr, &valid);
+				}
+				auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+				REQUIRE(accepted == 2048);
+				std::printf("NARROW,%d,%.3f\n", fn == branchless ? 2 : fn == kernel.direct, double(elapsed) / 1e6);
+			}
+			for (auto e : target.Values<int32_t>()) {
+				REQUIRE(e.GetValue() == NumericCast<int32_t>(e.GetIndex()));
+			}
+			column.SetValue(6, Value::BIGINT(INT64_MAX));
+			target.SetValue(0, Value::INTEGER(77));
+			REQUIRE_FALSE(kernel.Execute(batch, 7, dest, true));
+			REQUIRE(target.GetValue(0) == Value::INTEGER(77));
+		}
 		std::printf("STAGES,%d", nullable);
 		for (auto value : times) {
 			std::printf(",%.3f", double(value) / 1e6);

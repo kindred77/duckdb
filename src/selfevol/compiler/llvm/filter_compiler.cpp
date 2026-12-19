@@ -185,15 +185,21 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		for (auto key : binding.BigIntKeys()) {
 			constants.push_back(Value::BIGINT(key));
 		}
-		vector<int64_t> results;
-		if (!module->region->Run(module->contract, input, binding.Columns(), constants, results)) {
+		llvm_backend::RegionKernel::Batch batch;
+		if (!batch.Prepare(module->contract, input, binding.Columns(), constants)) {
+			return std::nullopt;
+		}
+		vector<int64_t> results(2 * n);
+		if (!module->region->Execute(batch, n, results.data())) {
 			return std::nullopt;
 		}
 		idx_t hits = 0;
 		for (idx_t i = 0; i < n; i++) {
-			if (results[2 * i + 1] && results[2 * i]) {
-				output.set_index(hits++, i);
+			bool hit = results[2 * i + 1] && results[2 * i];
+			if (eager || hit) {
+				output.set_index(hits, i);
 			}
+			hits += hit;
 		}
 		return hits;
 	}

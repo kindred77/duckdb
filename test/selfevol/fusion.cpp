@@ -51,3 +51,23 @@ TEST_CASE("Self evolution fixed fusion", "[.][selfevol]") {
 	}
 	std::fflush(stdout);
 }
+
+TEST_CASE("Self evolution fused minimum", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE items AS SELECT NULLIF(i%17,0) a, NULLIF(i%101,0)::DOUBLE b FROM range(100003) t(i)"));
+	for (string sql : {"SELECT min(a*b) FROM items WHERE a=1 OR a=4 OR a=9",
+	                   "SELECT min(a*b) FROM items WHERE a=1 OR a=4", "SELECT max(a*b) FROM items WHERE a=1 OR a=4"}) {
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		ProjectionExperiment::EnableFusion(*con.context, FusionMode::FUSED);
+		auto explain = con.Query("EXPLAIN " + sql)->ToString();
+		INFO(explain);
+		REQUIRE((explain.find("Fused Product Min") != string::npos) == (sql.find("min(") != string::npos));
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(*con.context);
+		REQUIRE(native->Equals(*actual));
+	}
+}
