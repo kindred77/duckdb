@@ -748,6 +748,10 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	    keys.ColumnCount() > (hashes ? 3 : 2)) {
 		return false;
 	}
+	// For paired SUM keys, reuse resolved native slots instead of building a second batch-local hash table.
+	if (keys.ColumnCount() == 2 && code->operation == BigIntReduction::SUM) {
+		return false;
+	}
 	// A single dense dictionary already has stable slots in the native table.
 	if (keys.ColumnCount() == 1 && keys.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR &&
 	    DictionaryVector::Child(keys.data[0]).size() <= 256 && code->operation == BigIntReduction::SUM) {

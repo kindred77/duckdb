@@ -564,12 +564,22 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 	auto &unique_entries = dict_state.unique_entries;
 	idx_t unique_count = 0;
 	const auto row_count = groups.size();
+	// Reuse the compiled list of touched slots to resolve new dictionary entries.
+	bool prepared = false;
+	if (reduction && reduction->code && reduction->code->operation == selfevol::BigIntReduction::SUM &&
+	    !reduction->filtered && filter.size() == 2 && filter[0] == 0 && filter[1] == 1 && dict_size &&
+	    dict_size <= 64 && payload.ColumnCount() == 1 && payload.size() == row_count && offsets.data() &&
+	    offsets.Capacity() >= row_count) {
+		reduction->scratch.slots.resize(dict_size);
+		prepared = reduction->code->Group(payload.data[0], offsets.data(), nullptr, reduction->scratch);
+	}
 	// for each of the dictionary entries - check if we have already done a look-up into the hash table
 	// if we have, we can just use the cached group pointers
 	// once every dict slot has been seen the walk would produce no new entries - skip it
 	if (dict_state.resolved_count < dict_size) {
-		for (idx_t i = 0; i < row_count; i++) {
-			auto dict_idx = offsets.get_index(i);
+		auto entries_to_check = prepared ? reduction->scratch.used : row_count;
+		for (idx_t i = 0; i < entries_to_check; i++) {
+			auto dict_idx = prepared ? reduction->scratch.active[i] : offsets.get_index(i);
 			unique_entries.set_index(unique_count, dict_idx);
 			unique_count += !found_entry[dict_idx];
 			found_entry[dict_idx] = true;
@@ -617,6 +627,11 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 			}
 		}
 		dict_addresses[dict_idx] = addr;
+	}
+	if (prepared) {
+		reduction->Flush(state.row_state, aggregates, payload,
+		                 [&](idx_t id) { return reinterpret_cast<data_ptr_t>(dict_addresses[id]); });
+		return new_group_count;
 	}
 	if (reduction && reduction->code && !reduction->filtered &&
 	    ((reduction->star_only && filter.size() == 1 && filter[0] == 0) ||
