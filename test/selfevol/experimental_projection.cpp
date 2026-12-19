@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
@@ -747,4 +749,77 @@ TEST_CASE("Self evolution product drift", "[.][selfevol]") {
 
 TEST_CASE("Self evolution product layout shift", "[.][selfevol]") {
 	MeasureProductReuse(ProductWindow::SYNTHETIC, nullptr);
+}
+
+TEST_CASE("Self evolution product batch calibration", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	auto graph = ProjectionExperiment::Product();
+	unique_ptr<Expression> expr;
+	ctx.RunFunctionInTransaction([&] { expr = ProjectionExperiment::ReferenceExpression(ctx, graph); });
+	REQUIRE(expr);
+	ExpressionExecutor native(ctx, *expr);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	auto code = CompileProjection(graph, pages);
+	const vector<idx_t> slots {0, 1};
+	constexpr idx_t size = STANDARD_VECTOR_SIZE;
+	Vector x(LogicalType::BIGINT), y(LogicalType::DOUBLE);
+	{
+		auto a = FlatVector::Writer<int64_t>(x, size);
+		auto b = FlatVector::Writer<double>(y, size);
+		for (idx_t i = 0; i < size; i++) {
+			a.WriteValue(int64_t(i) - 1024);
+			b.WriteValue(double(i % 101));
+		}
+	}
+	const idx_t counts[] = {MinValue<idx_t>(128, size), (size + 2) / 3, size};
+	for (bool reverse : {false, true}) {
+		for (idx_t pos = 0; pos < 9; pos++) {
+			auto cell = reverse ? 8 - pos : pos;
+			auto count = counts[cell / 3];
+			auto layout = cell % 3;
+			SelectionVector left(count), right(count);
+			for (idx_t i = 0; i < count; i++) {
+				left.set_index(i, layout == 0 ? i : layout == 1 ? (3 * i) % size : (31 * i) % (size / 2));
+				right.set_index(i, (17 * i + 3) % size);
+			}
+			DataChunk input;
+			input.Initialize(ctx, {LogicalType::BIGINT, LogicalType::DOUBLE});
+			input.data[0].Slice(x, left, count);
+			input.data[1].Slice(y, layout == 2 ? right : left, count);
+			input.CheckCardinality(count);
+			for (auto &col : input.data) {
+				REQUIRE(col.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+			}
+			Vector expected(LogicalType::DOUBLE), actual(LogicalType::DOUBLE);
+			native.ExecuteExpression(input, expected);
+			REQUIRE(code->TryProject(input, slots, actual));
+			REQUIRE(expected.size() == count);
+			REQUIRE(actual.size() == count);
+			for (idx_t i = 0; i < count; i++) {
+				REQUIRE(expected.GetValue(i) == actual.GetValue(i));
+			}
+			constexpr idx_t repeats = 128;
+			int64_t ns[2] {};
+			for (idx_t arm : {0, 1, 1, 0}) {
+				auto start = Clock::now();
+				for (idx_t i = 0; i < repeats; i++) {
+					if (!arm) {
+						native.ExecuteExpression(input, expected);
+					} else if (!code->TryProject(input, slots, actual)) {
+						FAIL("Calibrated dictionary input refused");
+					}
+				}
+				ns[arm] += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+			}
+			std::printf("PRODUCT_BATCH,%d,%llu,%llu,%llu,%lld,%lld\n", reverse, (unsigned long long)count,
+			            (unsigned long long)layout, (unsigned long long)(count * repeats * 2), (long long)ns[0],
+			            (long long)ns[1]);
+		}
+	}
+	std::fflush(stdout);
 }

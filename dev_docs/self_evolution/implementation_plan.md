@@ -97,3 +97,9 @@ P2 单聚合验证局部更新语义。固定计划实验没有测得可归因�
 按 [覆盖盘点](suboperator_coverage.md)实施。复用 FilterBinding、ProgramBuilder、现有 32 项编译请求、BigIntInput、KernelABI、维护差分与预算。已有集合和受检转换优先，只扩展一个 BIGINT 槽与非空同型常量、内建比较、IS NULL、IS NOT NULL、AND/OR。只在 Filter 的 TRUE 选行边界组合，不把 UNKNOWN 当作投影 FALSE。限制图大小、拒绝其他回调、混列和异常表达式。先测 39 份候选及拒绝对照的实际构图与受限编译，独立测布局、重绑与回收。不将编译当成业务命中或盈利。
 
 [定向覆盖复核](suboperator_coverage.md)确认新增 39 条，合计至少 55/778。只验证构图与编译。
+
+### P0-B 字典校准
+
+冻结 a36ec6ea2c3。沿用 I.8 的 BIGINT 乘 DOUBLE。复用 ProjectionExperiment::ReferenceExpression、ExpressionExecutor 和 CompileProjection，输入均取同一 2048 行无 NULL 子列。独立改变逻辑批长（128、683、2048）、两列索引（共享连续、共享步长 3、独立置换）。每轮 9 个组合按正反序各一次，每组合原生、专用、专用、原生各 128 次，按同批比较每个值。两轮新进程，计时不含造批、编译与差分。直接调用微基准只验证校准代表性，不推断查询收益或调整发布门。
+
+[批长与索引对照](m53i9.md)无法复现查询内预测偏差，暂停按批长调参。转入 P1 业务命中验证。
