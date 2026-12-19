@@ -23,6 +23,7 @@ struct RegionKernel {
 	vector<uint8_t> months, quarters;
 	explicit RegionKernel(JitOwner &owner, const Program &graph) {
 		RegionRequest request {};
+		request.selection = graph.EmitsSelection();
 		auto &region = graph.GetRegion();
 		request.inputs = NumericCast<uint8_t>(region.column_count + region.constant_count);
 		request.count = NumericCast<uint8_t>(graph.Values().size());
@@ -75,7 +76,7 @@ struct RegionKernel {
 		if (RegionEmitter::Narrow(request)) {
 			scalar = reinterpret_cast<Entry>(owner.Lookup("project_indexed"));
 		}
-		if (!graph.EmitsSelection() && (scalar || RegionEmitter::Direct(request))) {
+		if (scalar || RegionEmitter::Direct(request)) {
 			direct = reinterpret_cast<Entry>(owner.Lookup("project_masked"));
 		}
 	}
@@ -277,6 +278,16 @@ struct RegionKernel {
 			return true;
 		}
 	};
+	std::optional<idx_t> Select(const Batch &batch, idx_t n, SelectionVector &hits) const {
+		static_assert(sizeof(sel_t) == sizeof(uint32_t), "Selection width");
+		constexpr validity_t valid = ~validity_t(0);
+		auto kernel = batch.flat && direct ? direct : entry;
+		auto result = kernel(batch.inputs, hits.data(), NumericCast<uint32_t>(n), nullptr, nullptr, &valid);
+		if (!result || result - 1 > n) {
+			return std::nullopt;
+		}
+		return result - 1;
+	}
 	bool Execute(const Batch &batch, idx_t n, void *output, bool fast = false) const {
 		constexpr validity_t valid = ~validity_t(0);
 		auto kernel = fast ? (scalar && n < 4 ? scalar : direct) : entry;

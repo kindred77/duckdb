@@ -72,15 +72,20 @@ public:
 		}
 		DataChunk input;
 		input.InitializeEmpty({column.GetType()});
+		bool identity = approved == column.size();
 		if (sel.IsSet()) {
 			for (idx_t i = 0; i < approved; i++) {
+				identity = identity && sel.get_index(i) == i;
 				if (sel.get_index(i) >= scanned) {
 					return native->FilterSelection(sel, column, scanned, approved);
 				}
 			}
-			input.data[0].Slice(column, sel, approved);
-		} else if (approved == column.size()) {
+		}
+		if (identity) {
 			input.data[0].Reference(column);
+		} else if (sel.IsSet()) {
+			input.data[0].Slice(column, sel, approved);
+
 		} else {
 			return native->FilterSelection(sel, column, scanned, approved);
 		}
@@ -98,7 +103,9 @@ public:
 			if (row >= approved) {
 				throw InternalException("Invalid scan selection index");
 			}
-			hits.set_index(i, sel.get_index(row));
+			if (!identity) {
+				hits.set_index(i, sel.get_index(row));
+			}
 		}
 		if (*count != approved) {
 			sel.Initialize(hits);

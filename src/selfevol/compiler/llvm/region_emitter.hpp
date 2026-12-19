@@ -23,6 +23,7 @@ struct RegionRequest {
 	uint8_t count;
 	uint8_t inputs;
 	uint8_t outputs;
+	uint8_t selection = 0;
 	Node nodes[Program::MAX_TERMS * 3 + 1];
 	uint8_t roots[Program::MAX_OUTPUTS];
 };
@@ -30,8 +31,11 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v4";
+	static constexpr const char *FORMAT = "scalar-region-v5";
 	static bool ValidRequest(const Request &r) {
+		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
+			return false;
+		}
 		if (!r.count || r.count > sizeof(r.nodes) / sizeof(r.nodes[0]) || !r.inputs || r.inputs > Program::MAX_INPUTS ||
 		    !r.outputs || r.outputs > Program::MAX_OUTPUTS) {
 			return false;
@@ -497,6 +501,12 @@ struct RegionEmitter : IRModule {
 	}
 	explicit RegionEmitter(const Request &r) : IRModule("region") {
 		Build(r, false);
+		if (r.selection) {
+			if (Direct(r)) {
+				Build(r, true);
+			}
+			return;
+		}
 		if (Narrow(r)) {
 			NarrowLoop(r, true);
 			NarrowLoop(r, false);
@@ -520,8 +530,18 @@ struct RegionEmitter : IRModule {
 		auto zero = Word(0);
 		LLVMAddIncoming(row, &zero, &entry, 1);
 		auto out = LLVMGetParam(fn, 1);
+		LLVMValueRef count = nullptr, updated = nullptr;
+		if (r.selection) {
+			count = LLVMBuildPhi(b, word, "selected");
+			LLVMAddIncoming(count, &zero, &entry, 1);
+		}
 		for (idx_t i = 0; i < r.outputs; i++) {
 			auto value = Emit(r, r.roots[i]);
+			if (r.selection) {
+				LLVMBuildStore(b, row, Index(word, out, count));
+				updated = LLVMBuildAdd(b, count, LLVMBuildZExt(b, Truth(value), word, ""), "");
+				continue;
+			}
 			if (direct) {
 				auto bytes = r.nodes[r.roots[i]].bytes;
 				auto type = LLVMIntTypeInContext(context, 8 * bytes);
@@ -537,9 +557,20 @@ struct RegionEmitter : IRModule {
 		auto next = LLVMBuildAdd(b, row, Word(1), "");
 		auto end = LLVMGetInsertBlock(b);
 		LLVMAddIncoming(row, &next, &end, 1);
+		if (r.selection) {
+			LLVMAddIncoming(count, &updated, &end, 1);
+		}
 		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, n, ""), loop, done);
 		LLVMPositionBuilderAtEnd(b, done);
-		LLVMBuildRet(b, Word(1));
+		if (r.selection) {
+			auto hits = LLVMBuildPhi(b, word, "hits");
+			LLVMAddIncoming(hits, &zero, &entry, 1);
+			LLVMAddIncoming(hits, &updated, &end, 1);
+			// Zero is reserved for refusing the batch.
+			LLVMBuildRet(b, LLVMBuildAdd(b, hits, Word(1), ""));
+		} else {
+			LLVMBuildRet(b, Word(1));
+		}
 		LLVMPositionBuilderAtEnd(b, fail);
 		LLVMBuildRet(b, Word(0));
 	}

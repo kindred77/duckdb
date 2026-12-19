@@ -499,6 +499,86 @@ static void CheckScanQueries(Connection &con, const vector<string> &queries, Val
 	}
 }
 
+TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	auto cmp = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+	                                             make_uniq<BoundReferenceExpression>(LogicalType::DOUBLE, 0),
+	                                             make_uniq<BoundConstantExpression>(Value::DOUBLE(1023)));
+	auto binding = FilterBinding::LowerScan(*cmp);
+	REQUIRE(binding);
+	CompiledFilter filter(*binding, true);
+	constexpr idx_t n = STANDARD_VECTOR_SIZE;
+	Vector numbers(LogicalType::DOUBLE), dict(LogicalType::VARCHAR);
+	dict.Append(Value("abc"));
+	dict.Append(Value("def"));
+	SelectionVector sel(n), hits(n);
+	for (idx_t i = 0; i < n; i++) {
+		numbers.Append(Value::DOUBLE(i));
+		sel.set_index(i, n - 1 - i);
+	}
+	DataChunk input, output;
+	input.Initialize(ctx, {LogicalType::VARCHAR});
+	output.Initialize(ctx, {LogicalType::BOOLEAN});
+	SelectionVector ids(n);
+	for (idx_t i = 0; i < n; i++) {
+		ids.set_index(i, i % 2);
+	}
+	input.data[0].Dictionary(dict, 2, ids, n);
+	input.CheckCardinality(n);
+	ProgramBuilder b;
+	auto col = b.LoadColumn(0, LogicalType::VARCHAR);
+	auto literal = b.LoadConstant(0, LogicalType::VARCHAR);
+	auto eq = b.Append({SuboperatorType::TEXT_EQUAL, {col, literal}});
+	b.Append({SuboperatorType::EMIT_VALUES, {eq}});
+	auto kernel = CompileProjection(std::move(b).FinishProjection().value());
+	BoundReferenceExpression flag(LogicalType::BOOLEAN, 0);
+	ExpressionExecutor consumer(ctx, flag);
+	using Timer = std::chrono::steady_clock;
+	for (bool flatten : {false, true}) {
+		int64_t ns[6] = {};
+		for (idx_t rep = 0; rep <= 2048; rep++) {
+			auto start = Timer::now();
+			auto mark = [&](idx_t i) {
+				auto now = Timer::now();
+				if (rep) {
+					ns[i] += std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count();
+				}
+				start = now;
+			};
+			DataChunk slice;
+			slice.InitializeEmpty({LogicalType::DOUBLE});
+			slice.data[0].Slice(numbers, sel, n);
+			slice.CheckCardinality(n);
+			mark(0);
+			auto count = filter.TrySelect(slice, hits, true);
+			mark(1);
+			for (idx_t j = 0; j < count.value(); j++) {
+				hits.set_index(j, sel.get_index(hits.get_index(j)));
+			}
+			mark(2);
+			output.Reset();
+			auto success = kernel->TryProjectBatch(input, {0}, {Value("abc")}, {output.data[0]});
+			output.CheckCardinality(n);
+			mark(3);
+			if (flatten) {
+				output.data[0].Flatten();
+			}
+			mark(4);
+			auto selected = consumer.SelectExpression(output, hits);
+			mark(5);
+			REQUIRE(success);
+			REQUIRE(count.value() == n - 1024);
+			REQUIRE(selected == n / 2);
+		}
+		std::printf("PATH_COST,%u", unsigned(flatten));
+		for (auto elapsed : ns) {
+			std::printf(",%lld", (long long)elapsed);
+		}
+		std::printf("\n");
+	}
+}
 TEST_CASE("Self evolution double scan", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

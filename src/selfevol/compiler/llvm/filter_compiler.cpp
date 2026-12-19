@@ -192,19 +192,7 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		if (!batch.Prepare(module->contract, input, binding.Columns(), constants)) {
 			return std::nullopt;
 		}
-		vector<int64_t> results(2 * n);
-		if (!module->region->Execute(batch, n, results.data())) {
-			return std::nullopt;
-		}
-		idx_t hits = 0;
-		for (idx_t i = 0; i < n; i++) {
-			bool hit = results[2 * i + 1] && results[2 * i];
-			if (eager || hit) {
-				output.set_index(hits, i);
-			}
-			hits += hit;
-		}
-		return hits;
+		return module->region->Select(batch, n, output);
 	}
 	const void *columns[Program::MAX_INPUTS];
 	SmallIntSetInput small;

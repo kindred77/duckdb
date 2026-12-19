@@ -274,14 +274,15 @@ private:
 		if (!sel.data() || sel.Capacity() < n || reinterpret_cast<uintptr_t>(sel.data()) % alignof(sel_t)) {
 			return false;
 		}
-		SelectionVector ids(n);
+		sel_t maximum = 0;
 		for (idx_t row = 0; row < n; row++) {
-			auto id = sel.get_index(row);
-			if (id >= size) {
-				return false;
-			}
-			ids.set_index(row, id);
+			maximum = MaxValue(maximum, sel.data()[row]);
 		}
+		if (maximum >= size) {
+			return false;
+		}
+		SelectionVector ids(n);
+		std::memcpy(ids.data(), sel.data(), n * sizeof(sel_t));
 		DataChunk compact;
 		compact.InitializeEmpty(contract.columns);
 		compact.data[0].Reference(child);
