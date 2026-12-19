@@ -5981,6 +5981,102 @@ TEST_CASE("CBO late high priority enforcers remain eligible after damping",
 	con.Rollback();
 }
 
+TEST_CASE("CBO pricing resumes across selected child costs and the pruning frontier",
+          "[cbo][cbo_stage_sequence][cbo_price_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	constexpr idx_t width = 24;
+	constexpr idx_t alternatives = 9;
+	auto run = [&](idx_t slice, bool prune) {
+		CAPTURE(slice, prune);
+		Memo memo;
+		vector<unique_ptr<LogicalOperator>> inputs;
+		for (idx_t i = 0; i < width; i++) {
+			inputs.push_back(FilterInputProjection(i + 1));
+		}
+		auto plan = make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(inputs),
+		                                           LogicalOperatorType::LOGICAL_UNION, true);
+		plan->ResolveOperatorTypes();
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		auto children = memo.GetChildGroups(expression);
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		for (idx_t i = 0; i < width; i++) {
+			provider.candidates.push_back(FrameworkLeaf(memo.GetRepresentativeExpressionId(children[i]), i + 1, 1));
+		}
+		idx_t finalized = 0;
+		OptimizationContextId owner;
+		for (idx_t i = 1; i <= alternatives; i++) {
+			auto candidate = FrameworkLeaf(expression, width + i, double(i));
+			candidate.children = children;
+			candidate.child_request = [](idx_t, const OptimizationContextKey &,
+			                             const vector<shared_ptr<const CostContext>> &) {
+				return FrameworkRequest();
+			};
+			candidate.finalize = [&, i](const CostContext &context, SearchBudget &, bool) {
+				owner = context.context;
+				finalized++;
+				FinalizedCandidate result;
+				result.implementation = context.implementation;
+				static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+				result.cost.operation = CostOperation::UNION_ALL;
+				result.cost.inputs.resize(width);
+				result.cost.extra_cpu_work = double(i);
+				// Only the last two can dominate one another.
+				result.cost.output.batch_rows = MinValue<idx_t>(i, alternatives - 1);
+				return optional<FinalizedCandidate>(std::move(result));
+			};
+			provider.candidates.push_back(std::move(candidate));
+		}
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		SearchResult result;
+		idx_t pending = 0;
+		for (idx_t step = 0; step < 10000; step++) {
+			const auto start = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(9), nullopt, slice}});
+			REQUIRE(budget.GetConsumedWork() - start <= slice);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome ==
+			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+			if (finalized == alternatives && engine.GetOptimizationContext(owner).cost_contexts.empty()) {
+				pending++;
+			}
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		CHECK(result.best->implementation == ImplementationId(width + 1));
+		CHECK(finalized == alternatives);
+		if (slice == 1) {
+			CHECK(pending >= width);
+		}
+		const auto &context = engine.GetOptimizationContext(owner);
+		REQUIRE(context.cost_contexts.size() == alternatives);
+		CHECK(context.frontier.size() == alternatives - 1);
+		for (idx_t i = 0; i < alternatives; i++) {
+			auto &record = *context.cost_contexts[i];
+			CHECK(record.implementation == ImplementationId(width + i + 1));
+			CHECK(record.cost.child_cost == double(width));
+			CHECK(record.cost.total == double(2 * width + i + 1));
+			CHECK(record.pruned == (prune && i + 1 == alternatives));
+		}
+		return make_pair(budget.GetConsumedWork(SearchWork::GENERATE), engine.GetFrontierComparisonCount());
+	};
+	const auto full = run(100000, false);
+	const auto pruned = run(100000, true);
+	CHECK(pruned.second == full.second);
+	CHECK(pruned.first == full.first + alternatives - 1);
+	for (idx_t slice : {1, 7}) {
+		CHECK(run(slice, false) == full);
+		CHECK(run(slice, true) == pruned);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
 	const bool prune = GENERATE(false, true);
 	const bool seed = GENERATE(false, true);

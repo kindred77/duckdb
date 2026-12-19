@@ -789,8 +789,16 @@ struct SearchEngine::State {
 		idx_t compared = 0;
 	};
 
+	struct PricingProgress {
+		vector<CostEstimate> children;
+		optional<CostEstimate> lower;
+		bool deferred_admission = false;
+		bool can_prune = true;
+	};
+
 	// A budget stop keeps the interrupted job at the head of the queue, so the frontier stays stable.
 	struct FrontierCursor {
+		unique_ptr<PricingProgress> pricing;
 		unique_ptr<PlanComparison> comparison;
 		bool best_checked = false;
 		bool comparable = false;
@@ -1003,16 +1011,11 @@ struct SearchEngine::State {
 	}
 
 	bool CanPrune(const OptimizationContext &context, const CostContext &plan, const CostEstimate &lower,
-	              const vector<CostEstimate> &child_costs, FrontierCursor &cursor) {
+	              FrontierCursor &cursor) {
 		// PreferPlan ranks admitted plans first. Only a strictly cheaper, non-deferred plan can prune.
 		if (!context.best || context.best->cost.total >= lower.total || lower.memory_check_deferred ||
 		    lower.reclaimable_memory_bytes) {
 			return false;
-		}
-		for (auto &child : child_costs) {
-			if (child.reclaimable_memory_bytes > 0 || child.memory_check_deferred) {
-				return false;
-			}
 		}
 		// Incompatible entries cannot dominate after pricing either. Resume at the first comparable plan.
 		for (; cursor.compare < context.frontier.size(); cursor.compare++) {
@@ -1038,26 +1041,51 @@ struct SearchEngine::State {
 			UpdateFrontier(context, std::move(plan), cursor, initial);
 			return;
 		}
-		vector<CostEstimate> child_costs;
-		bool deferred_admission = false;
-		for (auto &child : plan->children) {
-			child_costs.push_back(child->cost);
-			deferred_admission = deferred_admission || deferred_admissions.count(child->id.index) != 0;
+		PricingProgress local;
+		auto &pricing = cursor.pricing ? *cursor.pricing : local;
+		auto suspend = [&]() {
+			if (!cursor.pricing) {
+				cursor.pricing = make_uniq<PricingProgress>(std::move(local));
+			}
+		};
+		auto &children = pricing.children;
+		children.reserve(plan->children.size());
+		while (children.size() < plan->children.size()) {
+			if (initial) {
+				budget.RecordMandatoryWork();
+			} else if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				suspend();
+				return;
+			}
+			auto &child = plan->children[children.size()];
+			children.push_back(child->cost);
+			pricing.deferred_admission |= deferred_admissions.count(child->id.index) != 0;
+			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.memory_check_deferred;
 		}
 		auto &input = plan->input;
 		// Even a dominated CTE can request a different producer order after costing.
-		if (pruning && !initial && !context.frontier.empty() && input.operation != CostOperation::CTE) {
-			auto lower = costs.GetLowerBound(input, context.key.environment.resources, child_costs);
-			if (CanPrune(context, *plan, lower, child_costs, cursor)) {
-				PublishCost(context, plan, lower, true);
+		if (pruning && !initial && pricing.can_prune && !context.frontier.empty() &&
+		    input.operation != CostOperation::CTE) {
+			if (!pricing.lower) {
+				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					suspend();
+					return;
+				}
+				pricing.lower = costs.GetLowerBound(input, context.key.environment.resources, children);
+			}
+			if (CanPrune(context, *plan, *pricing.lower, cursor)) {
+				PublishCost(context, plan, *pricing.lower, true);
 				pruned++;
 				return;
 			}
 			if (budget.IsExhausted()) {
+				suspend();
 				return;
 			}
 		}
-		auto cost = costs.Estimate(input, context.key.environment.resources, child_costs);
+		auto cost = costs.Estimate(input, context.key.environment.resources, children);
+		auto deferred_admission = pricing.deferred_admission;
+		cursor.pricing.reset();
 		PublishCost(context, plan, cost);
 		if (!cost.feasible) {
 			return;
