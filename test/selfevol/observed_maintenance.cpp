@@ -664,3 +664,62 @@ TEST_CASE("Self evolution reduction and region requests", "[.][selfevol]") {
 	REQUIRE_FALSE(RegionEmitter::ValidRequest(request));
 }
 #endif
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+#include "../../src/selfevol/compiler/llvm/region_kernel.hpp"
+TEST_CASE("Self evolution region costs", "[.][selfevol]") {
+	using namespace llvm_backend;
+	using Clock = std::chrono::steady_clock;
+	ProgramBuilder builder;
+	auto a = builder.LoadColumn(0, LogicalTypeId::BIGINT);
+	auto v = builder.Append({SuboperatorType::CHECKED_INT32_CAST, {a}});
+	builder.Append({SuboperatorType::EMIT_VALUES, {v}});
+	auto graph = std::move(builder).FinishProjection().value();
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	JitOwner owner(pages);
+	RegionKernel kernel(owner, graph);
+	constexpr idx_t n = STANDARD_VECTOR_SIZE;
+	for (bool nullable : {false, true}) {
+		Vector column(LogicalType::BIGINT), target(LogicalType::INTEGER);
+		{
+			auto writer = FlatVector::Writer<int64_t>(column, n);
+			for (idx_t i = 0; i < n; i++) {
+				if (nullable && i % 17 == 0) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(i);
+				}
+			}
+		}
+		uint64_t times[5] = {};
+		for (idx_t j = 0; j <= 2048; j++) {
+			auto prev = Clock::now();
+			auto mark = [&](idx_t k) {
+				auto now = Clock::now();
+				if (j) {
+					times[k] += std::chrono::duration_cast<std::chrono::nanoseconds>(now - prev).count();
+				}
+				prev = now;
+			};
+			vector<int64_t> in(2 * n), out(2 * n);
+			mark(0);
+			auto ok = RegionKernel::Pack(column, LogicalType::BIGINT, n, in.data());
+			mark(1);
+			auto done = kernel.entry(in.data(), out.data(), n, nullptr, nullptr);
+			mark(2);
+			FlatVector::ValidityMutable(target).Reset(n);
+			mark(3);
+			RegionKernel::Write<int32_t>(target, out.data(), n);
+			mark(4);
+			REQUIRE(ok);
+			REQUIRE(done);
+		}
+		REQUIRE(target.GetValue(1).GetValue<int32_t>() == 1);
+		std::printf("STAGES,%d", nullable);
+		for (auto value : times) {
+			std::printf(",%.3f", double(value) / 1e6);
+		}
+		std::printf("\n");
+	}
+}
+#endif
