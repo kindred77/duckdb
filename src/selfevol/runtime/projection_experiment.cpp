@@ -1132,7 +1132,7 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 	if (binding->outputs.empty() && binding->references.empty()) {
 		for (auto &literal : binding->literal_outputs) {
 			auto &type = literal.second.type();
-			if (type == LogicalType::VARCHAR || type == LogicalType::HUGEINT || type == LogicalType::UHUGEINT) {
+			if (type == LogicalType::HUGEINT || type == LogicalType::UHUGEINT) {
 				return nullptr;
 			}
 			binding->outputs.push_back(literal.first);

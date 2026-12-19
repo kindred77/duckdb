@@ -8,10 +8,10 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v15";
+	static constexpr const char *FORMAT = "bigint-reduction-v16";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
-		       op == Request::TOP_KEYS;
+		       op == Request::TOP_KEYS || op == Request::COUNT_STAR;
 	}
 	// High and low word sums fit independently for a standard batch.
 	void PackedSum(LLVMValueRef fn, LLVMBasicBlockRef start, bool indexed, bool summary = false,
@@ -636,6 +636,15 @@ struct AggregateEmitter : IRModule {
 		auto huge = LLVMInt128TypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, word, ptr, ptr, ptr};
 		auto fn = LLVMAddFunction(ir, "aggregate_batch", LLVMFunctionType(word, args, 6, false));
+		if (op == Request::COUNT_STAR) {
+			LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(context, fn, "update"));
+			auto state = LLVMGetParam(fn, 3);
+			auto total = LLVMBuildLoad2(b, wide, state, "");
+			auto rows = LLVMBuildZExt(b, LLVMGetParam(fn, 2), wide, "");
+			LLVMBuildStore(b, LLVMBuildAdd(b, total, rows, ""), state);
+			LLVMBuildRet(b, Word(1));
+			return;
+		}
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};

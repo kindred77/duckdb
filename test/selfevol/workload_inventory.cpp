@@ -149,7 +149,8 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		}
 	} else if (op.type == PhysicalOperatorType::TOP_N && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &top = op.Cast<PhysicalTopN>();
-		if (AggregateExperiment::CanRank(top) && ReadsTable(op)) {
+		// Use the physical binder even when pruning leaves the supported Top-N with no rows.
+		if (AggregateExperiment::CanRank(top)) {
 			reductions.push_back(BigIntReduction::TOP_KEYS);
 		} else if (top.limit && (top.limit > 1 || top.offset > 0 || top.orders.size() > 1) && ReadsTable(op)) {
 			auto expr = FilterExperiment::BoundaryPredicate(top.orders);

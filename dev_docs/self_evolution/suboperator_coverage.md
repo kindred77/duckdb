@@ -1060,3 +1060,13 @@ cmp build/jc_shared.csv dev_docs/self_evolution/benefit_shared.csv
 两份输出逐字节一致。分别注入重复行、缺轮、独担净额错误、共享净额错误、维护费置零、命中置零、计划缺行、未知范围、未知历史编号、重复历史编号，十项均拒绝。Q54 同时作历史和当期样本仍只计一条。
 
 jcreg.unit 初跑 16 过 1 失败。合成排序退役后再训练十对预计省 13.86 ms，低于准备和观察合计 45.09 ms，按规则拒绝发布。只将该合成用例排序训练窗口扩大至 48 对，保留两次发布、亏损退役和冷却断言，不改实际发布策略、业务样本或成本门槛。jc1test.unit 单项通过。jcreg1.freeze 前后校验通过，Linux Release 串行零重试，jcreg1.unit 23 秒 17 过 0 失败 0 跳过。专项覆盖 ordered payload windows、packed rank windows、ranked keys、binary sort payloads、ranked predicates、mixed order predicates、reduction and region requests、automatic maintenance、maintenance contention、observed maintenance、partition indexes，另跑 test/sql/order 下 test_limit、test_order_by、limit_union、top_n_nulls、test_limit_parameter、top_n_limit_zero。未跑全库。
+
+## 基数聚合与静态回执
+
+c92cb0b8aaf 后，独立 count_star 用受限 LLVM 向内建 int64 本地状态累加已选行数，复用回调校验、原生过滤及归并。多项聚合仍保留宿主计数。空子树上方的 Top-N 使用执行器同一 CanRank 判定。无输入列的短字符串投影复用区域常量，七字节上限。默认关闭。
+
+Linux Release，ka1/2 测试读取接口编译失败后改用 Collection。ka3/4 中可抛异常的取模过滤不绑定，简单过滤推到聚合之前，按实际输入 33335 行验证。短文本直接输出此前被程序校验拒绝。ka5test、ka6test 各八项通过，含空批、跨批、多线程、过滤、错配、重复字面量、NULL、中文和空 Top-N。
+
+ka778/plan.freeze 前后校验，778 个原 SQL 仅规划并编译，峰值 693008 KiB。初盘 741，逐节点发现九个回执回退，原因是额外的函数定义身份检查排除了内建回调别名。恢复原回调校验后 ka778/repair.freeze 仅复测 Q367、473、477、508、509、523、618、632、708，INV 逐行相同再替换对应整组回执。merged.log 核对旧 hm778 所有已编译节点均保留。同批 356 份画像复算 730 个完整节点查询和 12 个仅扫描查询，共 742/778。新增 77 条中 71 条来自空计划、3 条单行常量、2 条空分支、1 条普通表。剩余 24 条列数据、6 条空计划、6 条单行。静态覆盖包含零输入，不能代表收益。
+
+kacard.freeze 双进程正反执行，单线程 4 GB，固定版本预热全结果一致，JIT 4096 B，退出归零，进程峰值 225984 / 224088 KiB。[筛查](paired_screens.csv)每轮四对累计原生减固定版再减编译费，Q230、231 一亿行，Q307 一千万行，净额分别为 −24068/−18320、−23973/−24915、−17543/−14197 微秒。仅编译费已使两轮均亏损，不进入全成本准入。Q02 零输入只核对结果。复算沿用排序载荷最终核验命令，最后追加 dev_docs/self_evolution/query_status.csv 和 dev_docs/self_evolution/paired_screens.csv。paired_hit 仅指正式账单双轮命中。

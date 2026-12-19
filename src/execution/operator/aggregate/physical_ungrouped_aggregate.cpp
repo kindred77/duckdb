@@ -491,6 +491,12 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 	if (sink.experiment && !baseline && sink.experiment->Prepare(chunk, sink.execute_state.filter_set)) {
 		for (idx_t i = 0; i < sink.experiment->parts.size(); i++) {
 			auto &part = *sink.experiment->parts[i];
+			if (part.operation == selfevol::BigIntReduction::COUNT_STAR) {
+				// Bind verifies the built-in nullary int64 state and all callbacks.
+				part.code->AddRows(sink.state.state.aggregate_data[i].get(), part.selected);
+				sink.state.state.counts[i] += part.selected;
+				continue;
+			}
 			if (part.count) {
 				sink.state.Sink(part.partial, 0, i, part.count);
 			}

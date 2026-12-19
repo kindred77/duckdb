@@ -459,6 +459,10 @@ vector<BigIntReduction> AggregateExperiment::DescribeMany(ClientContext &context
 		result.push_back(*op);
 		compiled |= *op != BigIntReduction::HOST_COUNT_STAR;
 	}
+	if (!compiled && result.size() == 1) {
+		result.front() = BigIntReduction::COUNT_STAR;
+		return result;
+	}
 	return compiled ? result : vector<BigIntReduction> {};
 }
 static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const Expression &expr) {
@@ -566,7 +570,8 @@ static std::optional<idx_t> TextExtreme(AggregatePartial &part, const Vector &so
 }
 
 std::optional<idx_t> AggregatePartial::PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count) {
-	if (!selected || code->operation == BigIntReduction::HOST_COUNT_STAR) {
+	if (!selected || code->operation == BigIntReduction::HOST_COUNT_STAR ||
+	    code->operation == BigIntReduction::COUNT_STAR) {
 		return selected;
 	}
 	if (partial.data[0].GetType() == LogicalType::VARCHAR) {

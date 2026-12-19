@@ -210,6 +210,12 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	REQUIRE(observed.blocks == (2000000 + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
 	REQUIRE(observed.eligible_ns > 0);
 	auto code = RankKernel();
+	AggregateExperiment::Enable(*con.context, code);
+	auto empty = con.Query("SELECT k FROM scores WHERE false ORDER BY k LIMIT 5");
+	AggregateExperiment::Disable(*con.context);
+	REQUIRE_FALSE(empty->HasError());
+	REQUIRE(empty->RowCount() == 0);
+	REQUIRE(code->accepted == 0);
 	Vector overflow(LogicalType::BIGINT);
 	overflow.Sequence(INT64_MAX, 1, 65);
 	int64_t keys[65] = {};
@@ -539,6 +545,80 @@ TEST_CASE("Self evolution compressed keys", "[.][selfevol]") {
 	REQUIRE(rejected->grouped_rows == 0);
 	REQUIRE(rejected->refused_rows > 0);
 }
+
+TEST_CASE("Self evolution compiled cardinality", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto count = CompileBigIntAggregate(BigIntReduction::COUNT_STAR);
+	auto check = [&](const string &sql, idx_t rows) {
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto before = count->accepted.load();
+		AggregateExperiment::Enable(*con.context, count);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(count->accepted == before + rows);
+	};
+	check("SELECT count(*) FROM range(0)", 0);
+	check("SELECT count(*) FROM range(1)", 1);
+	check("SELECT count(*) FROM range(100003)", 100003);
+	check("SELECT count(*) FILTER (WHERE i<33335) FROM range(100003) t(i)", 33335);
+	check("SELECT count(*) FILTER (WHERE i%3=0) FROM range(100003) t(i)", 0);
+	check("SELECT count(DISTINCT i%7) FROM range(100003) t(i)", 0);
+	check("SELECT count(nullif(i, 1)) FROM range(100003) t(i)", 0);
+	check("SELECT count(*), sum(i) FROM range(100003) t(i)", 0);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	check("SELECT count(*) FROM range(4000003)", 4000003);
+	REQUIRE(count->fallback == 0);
+}
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB cardinality", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	for (auto id : {"Q02", "Q230", "Q231", "Q307"}) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		YihuDBFixedWindow window(id);
+		auto code = CompileBigIntAggregate(BigIntReduction::COUNT_STAR, pages);
+		window.Built(*pages);
+		auto enable = [&] {
+			AggregateExperiment::Enable(*con.context, code);
+		};
+		auto disable = [&] {
+			AggregateExperiment::Disable(*con.context);
+		};
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		auto rows = expected->Collection().GetValue(0, 0).GetValue<int64_t>();
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(code->accepted == NumericCast<idx_t>(rows));
+		std::printf("COUNT_STAR,%s,%lld\n", id, (long long)rows);
+		if (rows) {
+			window.Measure(con, sql, enable, disable);
+		}
+		REQUIRE(code->fallback == 0);
+		code.reset();
+		REQUIRE(pages->reserved == 0);
+	}
+}
+#endif
 
 TEST_CASE("Self evolution host count with reductions", "[.][selfevol]") {
 	DuckDB db(nullptr);

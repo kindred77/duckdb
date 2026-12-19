@@ -225,6 +225,23 @@ public:
 		return std::nullopt;
 	}
 };
+class CountStarKernel final : public BigIntAggregateKernel, private JitOwner {
+public:
+	explicit CountStarKernel(shared_ptr<JitPageBudget> budget)
+	    : BigIntAggregateKernel(BigIntReduction::COUNT_STAR), JitOwner(std::move(budget)) {
+		CompileKernel<AggregateEmitter>(*this, operation);
+		entry = reinterpret_cast<AggregateEntry>(Lookup("aggregate_batch"));
+	}
+	void AddRows(data_ptr_t state, idx_t rows) const override {
+		entry(nullptr, nullptr, NumericCast<uint32_t>(rows), reinterpret_cast<int64_t *>(state), nullptr, nullptr);
+	}
+	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
+		return std::nullopt;
+	}
+
+private:
+	AggregateEntry entry;
+};
 class AggregateKernel final : public BigIntAggregateKernel, private JitOwner {
 public:
 	explicit AggregateKernel(BigIntReduction op, shared_ptr<JitPageBudget> budget)
@@ -451,6 +468,9 @@ shared_ptr<BigIntAggregateKernel> CompileBigIntAggregate(BigIntReduction operati
 #endif
 	if (operation == BigIntReduction::TOP_KEYS) {
 		return make_shared_ptr<RankedKeys>(std::move(budget));
+	}
+	if (operation == BigIntReduction::COUNT_STAR) {
+		return make_shared_ptr<CountStarKernel>(std::move(budget));
 	}
 	if (operation == BigIntReduction::HOST_COUNT_STAR) {
 		return make_shared_ptr<HostCountStar>();
