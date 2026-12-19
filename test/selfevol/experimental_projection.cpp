@@ -890,18 +890,20 @@ struct ProjectionHoldout {
 	string second;
 	idx_t second_rows;
 };
-static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout targets = {}) {
+static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout targets = {}, idx_t bounds = 4) {
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
 	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
 	const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
-	const bool bands = floating || kind == ProjectionKind::PACKED_BANDS;
-	const auto family = floating  ? "FLOAT_BANDS"
-	                    : wide    ? "WIDE"
-	                    : bands   ? "BANDS"
-	                    : month   ? "TRUNC_MONTH"
-	                    : weekday ? "WEEKDAY"
-	                              : "QUARTER";
+	const bool date = kind == ProjectionKind::DATE_BANDS;
+	const bool bands = date || floating || kind == ProjectionKind::PACKED_BANDS;
+	const auto family = date       ? "DATE_BANDS"
+	                    : floating ? "FLOAT_BANDS"
+	                    : wide     ? "WIDE"
+	                    : bands    ? "BANDS"
+	                    : month    ? "TRUNC_MONTH"
+	                    : weekday  ? "WEEKDAY"
+	                               : "QUARTER";
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -914,8 +916,11 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	}
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = wide      ? ProjectionExperiment::WideProduct()
-	             : bands   ? ProjectionExperiment::PackedBands(floating)
+	auto graph = wide    ? ProjectionExperiment::WideProduct()
+	             : bands ? ProjectionExperiment::PackedBands(date       ? LogicalTypeId::DATE
+	                                                         : floating ? LogicalTypeId::DOUBLE
+	                                                                    : LogicalTypeId::BIGINT,
+	                                                         (floating || date) ? 3 : bounds)
 	             : month   ? ProjectionExperiment::Month()
 	             : weekday ? ProjectionExperiment::DayOfWeek()
 	                       : ProjectionExperiment::Quarter();
@@ -944,9 +949,13 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
 	const string train =
-	    floating ? "SELECT CASE WHEN k::DOUBLE<517.25 THEN 'first_range' WHEN k::DOUBLE<1101.75 THEN 'second_range' "
-	               "WHEN k::DOUBLE<3050.5 THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
-	    : wide  ? "SELECT count(*) FILTER(WHERE ok) FROM (SELECT x*n>h*7 ok FROM ratios) q"
+	    date ? "SELECT CASE WHEN d<DATE '1972-02-01' THEN 'first_range' WHEN d<DATE '1983-01-01' THEN 'second_range' "
+	           "WHEN d<DATE '1997-01-01' THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
+	    : floating ? "SELECT CASE WHEN k::DOUBLE<517.25 THEN 'first_range' WHEN k::DOUBLE<1101.75 THEN 'second_range' "
+	                 "WHEN k::DOUBLE<3050.5 THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
+	    : wide                 ? "SELECT count(*) FILTER(WHERE ok) FROM (SELECT x*n>h*7 ok FROM ratios) q"
+	    : bands && bounds == 3 ? "SELECT CASE WHEN k<517 THEN 'first_range' WHEN k<1101 THEN 'second_range' WHEN "
+	                             "k<3050 THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : bands ? "SELECT CASE WHEN k<517 THEN 'first_range' WHEN k<1101 THEN 'second_range' WHEN k<3050 THEN 'third' "
 	              "WHEN k<3421 THEN 'fourth' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : month   ? "SELECT min(date_trunc('month',d)) FROM training"
@@ -1082,6 +1091,12 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB balance bands admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::PACKED_BANDS, {"Q599", 30000000, "Q686", 30000000}, 3);
+}
+TEST_CASE("Self evolution YihuDB registration bands admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::DATE_BANDS, {"Q670", 29888713, "Q643", 16405330});
 }
 TEST_CASE("Self evolution YihuDB spend bands admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::DOUBLE_BANDS, {"Q662", 9007824, "Q685", 9007824});
@@ -1667,7 +1682,7 @@ TEST_CASE("Self evolution independent packed output", "[selfevol]") {
 	const string key =
 	    "CASE WHEN x<1.5 THEN 'short' WHEN x<25.0 THEN 'medium_length' WHEN x<40.25 THEN 'long' ELSE 'other' END";
 	const string peer = "CASE WHEN n<2 THEN 'first_label' WHEN n<5 THEN 'second_label' ELSE 'last' END";
-	auto graph = ProjectionExperiment::PackedBands(true);
+	auto graph = ProjectionExperiment::PackedBands(LogicalTypeId::DOUBLE, 3);
 	REQUIRE(ProjectionExperiment::Classify(graph) == ProjectionKind::DOUBLE_BANDS);
 	shared_ptr<JitPageBudget> pages;
 #ifdef SELFEVOL_JITLINK_BUDGET

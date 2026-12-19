@@ -17,7 +17,7 @@
 | P0.1 | [盘点通过](suboperator_coverage.md#同版全量盘点与候选排序)，649 条按同构潜力排序，26 条定向画像，实测热点单列 |
 | P0.2 | [扫描复用通过](suboperator_coverage.md#扫描同版复用和成本汇总)，Q248、Q105、Q171 新增正例，继续扩量 |
 | P0.3 | [Q601、Q684 同版通过](suboperator_coverage.md#独立复用压缩分组键) |
-| P0.4 | [五条原 SQL 完成端到端初筛](suboperator_coverage.md#同版扩展和四线程账单)，继续验证 Q686 的独立键 |
+| P0.4 | [五条原 SQL 完成端到端初筛](suboperator_coverage.md#同版扩展和四线程账单)，[Q686 独立键及日期键通过](suboperator_coverage.md#整数和日期分组键迁移) |
 | P0.5 | 分组更新在 Q510、Q533、Q573、Q669 等原 SQL 上验证收益 |
 | P0.6 | 复杂表达式、连接比较在 Q538、Q648、Q716 等原 SQL 上验证收益 |
 | P0.7 | [账单统计通过](benefit_totals.csv)，逐窗核算、累计与加权收益、回本次数随新验收更新 |

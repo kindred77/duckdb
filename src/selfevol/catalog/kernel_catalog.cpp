@@ -436,6 +436,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			case ProjectionKind::WIDE_PRODUCT:
 				abi = {25U, KernelLayout::WIDE_PRODUCT_FLAT_DICTIONARY_OR_CONSTANT};
 				break;
+			case ProjectionKind::DATE_BANDS:
+				abi = {27U, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
 			case ProjectionKind::DOUBLE_BANDS:
 				abi = {26U, KernelLayout::DOUBLE_FLAT_DICTIONARY_OR_CONSTANT};
 				break;
