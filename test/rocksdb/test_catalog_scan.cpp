@@ -60,6 +60,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/execution_context.hpp"
@@ -3030,6 +3031,32 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 	REQUIRE(all->base_gets == 12);
 	REQUIRE(all->delta_gets == 6);
 	REQUIRE(all->base_bytes == 195768);
+	auto range_work = [&](int64_t lower, int64_t upper, bool key_only) {
+		auto get = make_get(*binding);
+		if (key_only) {
+			get->SetColumnIds({ColumnIndex(0)});
+		}
+		auto between = BoundBetweenExpression::Create(
+		    *connection.context, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(lower)),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(upper)), true, true);
+		get->table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(between)));
+		vector<unique_ptr<Expression>> filters;
+		function.pushdown_complex_filter(*connection.context, *get, get->bind_data.get(), filters);
+		auto result = function.get_scan_work(*connection.context, *get, facts);
+		REQUIRE(result);
+		REQUIRE(result->storage_predicate_evaluations == 0);
+		return result;
+	};
+	auto first = range_work(0, 16, false);
+	REQUIRE(first->base_gets == 4);
+	first->base_gets = 0;
+	REQUIRE(range_work(0, 16, false)->base_gets == 4);
+	REQUIRE(range_work(0, 16, true)->base_gets == 2);
+	REQUIRE(range_work(0, 5999, true)->base_gets == 6);
+	REQUIRE(range_work(6000, 6001, true)->base_gets == 0);
+	REQUIRE(range_work(5999, 6001, true)->base_gets == 2);
+	REQUIRE(range_work(0, 16, false)->base_gets == 4);
 	auto compile = [&](ExpressionType operation) {
 		auto get = make_get(*binding);
 		vector<unique_ptr<Expression>> expressions;

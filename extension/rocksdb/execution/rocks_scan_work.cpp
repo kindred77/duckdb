@@ -53,6 +53,16 @@ struct Layout {
 	vector<idx_t> base, delta, ranges;
 	bool synopsis_complete = false;
 };
+struct RangeWork {
+	struct Key {
+		uint64_t projection = 0, early = 0, final = 0;
+		idx_t batch_rows = 0, filter_count = 0;
+		int64_t lower = 0, upper = 0;
+		bool operator==(const Key &) const = default;
+	};
+	Key key;
+	TableScanWork work;
+};
 struct SourceFacts {
 	shared_ptr<RocksTableEntry> entry;
 	shared_ptr<StorageSnapshot> view;
@@ -60,6 +70,7 @@ struct SourceFacts {
 	StorageTableInfo table;
 	std::shared_ptr<Admission> workspace;
 	vector<Layout> layouts;
+	std::optional<RangeWork> ordinary_range, staged_range;
 };
 struct ScanWorkState final : public TableFunctionInfo {
 	explicit ScanWorkState(BufferManager &manager) : metadata(manager, sizeof(*this) + 1024), bytes(metadata.bytes) {
@@ -296,6 +307,41 @@ std::pair<uint32_t, uint64_t> DeltaRangeBounds(const BaseScanPageLayout &page, u
 	D_ASSERT(page.row_count && rows_per_range);
 	return {page.first_row_ordinal / rows_per_range,
 	        (uint64_t(page.first_row_ordinal) + page.row_count - 1) / rows_per_range};
+}
+
+static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const vector<uint32_t> &columns,
+                                              const vector<ColumnPredicate> &predicates, idx_t filter_count,
+                                              optional_ptr<const StagedScanWork> staged) {
+	const auto &schema = source.table.definition.columns;
+	if (schema.empty() || schema.size() > 64 || predicates.size() != 2 ||
+	    predicates[0].operation != PredicateOperator::GREATER_OR_EQUAL ||
+	    predicates[1].operation != PredicateOperator::LESS_OR_EQUAL) {
+		return std::nullopt;
+	}
+	for (const auto &predicate : predicates) {
+		if (predicate.column_id != schema.front().column_id || !predicate.value || predicate.value->IsNull() ||
+		    predicate.value->type() != LogicalType::BIGINT || predicate.value->type().HasAlias()) {
+			return std::nullopt;
+		}
+	}
+	auto mask = [](const vector<uint32_t> &input) {
+		uint64_t bits = 0;
+		for (auto column : input) {
+			bits |= uint64_t(1) << column;
+		}
+		return bits;
+	};
+	RangeWork::Key key;
+	key.projection = mask(columns);
+	key.filter_count = filter_count;
+	key.lower = predicates[0].value->GetValue<int64_t>();
+	key.upper = predicates[1].value->GetValue<int64_t>();
+	if (staged) {
+		key.early = mask(staged->early_columns);
+		key.final = mask(staged->final_columns);
+		key.batch_rows = staged->batch_rows;
+	}
+	return key;
 }
 
 unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint32_t> &columns,
@@ -586,8 +632,21 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 			resolve(staged->early_columns, physical.early_columns);
 			resolve(staged->final_columns, physical.final_columns);
 		}
-		return Estimate(*source, columns, predicates, get.table_filters.ColumnFilterCount(), context,
-		                staged ? &physical : nullptr, pruning_only);
+		const auto filter_count = get.table_filters.ColumnFilterCount();
+		// Several alternatives cost the same inclusive PK range on this captured layout.
+		auto &previous = staged ? source->staged_range : source->ordinary_range;
+		const auto key = pruning_only && source->filtering && predicates
+		                     ? RangeKey(*source, columns, *predicates, filter_count, staged ? &physical : nullptr)
+		                     : std::nullopt;
+		if (key && previous && previous->key == *key) {
+			return make_uniq<TableScanWork>(previous->work);
+		}
+		auto result =
+		    Estimate(*source, columns, predicates, filter_count, context, staged ? &physical : nullptr, pruning_only);
+		if (key && result) {
+			previous = RangeWork {*key, *result};
+		}
+		return result;
 	} catch (const std::bad_alloc &) {
 		context.InterruptCheck();
 	} catch (const std::exception &error) {
