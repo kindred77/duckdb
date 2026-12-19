@@ -139,7 +139,11 @@ bool FilterObservation::Eligible(const DataChunk &input) const {
 	if (!binding || !input.size() || input.size() > STANDARD_VECTOR_SIZE) {
 		return false;
 	}
-	if (binding->IsBigIntSet() || binding->Graph().IsBigIntPredicate()) {
+	if (binding->Graph().IsBigIntPredicate()) {
+		auto col = binding->Columns().front();
+		return col < input.ColumnCount() && BorrowBigIntPredicate(input.data[col], input.size()).has_value();
+	}
+	if (binding->IsBigIntSet()) {
 		auto col = binding->Columns().front();
 		return col < input.ColumnCount() && BigIntInput::TryBorrowIndexed(input.data[col], input.size()).has_value();
 	}

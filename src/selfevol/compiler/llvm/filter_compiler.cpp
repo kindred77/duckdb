@@ -171,14 +171,18 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 	const void *columns[Program::MAX_INPUTS];
 	SmallIntSetInput small;
 	auto kernels = module->kernels;
+	bool constant = false;
 	idx_t slot = 0;
 	for (auto column : binding.Columns()) {
 		if (column >= input.ColumnCount() || slot >= Program::MAX_INPUTS) {
 			return std::nullopt;
 		}
 		if (module->checked_cast || module->indexed_bigint) {
-			auto view = module->indexed_bigint ? BigIntInput::TryBorrowIndexed(input.data[column], n)
-			                                   : BigIntInput::TryBorrow(input.data[column], n);
+			auto &vector = input.data[column];
+			auto view = module->checked_cast    ? BigIntInput::TryBorrow(vector, n)
+			            : binding.IsBigIntSet() ? BigIntInput::TryBorrowIndexed(vector, n)
+			                                    : BorrowBigIntPredicate(vector, n);
+			constant = vector.GetVectorType() == VectorType::CONSTANT_VECTOR;
 			if (!view) {
 				return std::nullopt;
 			}
@@ -231,7 +235,15 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		}
 		const void *keys = module->indexed_bigint ? static_cast<const void *>(binding.BigIntKeys().data())
 		                                          : binding.Constants().data();
-		return kernels[arm](columns, keys, static_cast<uint32_t>(n), output.data());
+		auto selected = kernels[arm](columns, keys, constant ? 1U : static_cast<uint32_t>(n), output.data());
+		if (constant && selected == 1) {
+			// The kernel already wrote logical row zero.
+			for (idx_t i = 1; i < n; i++) {
+				output.set_index(i, i);
+			}
+			return static_cast<uint32_t>(n);
+		}
+		return selected;
 	};
 	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);
 	if (module->checked_cast && hits == CAST_OVERFLOW) {

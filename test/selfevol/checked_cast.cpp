@@ -117,6 +117,14 @@ TEST_CASE("Self evolution bigint predicate", "[.][selfevol]") {
 		input.Slice(sel, 131);
 		check(input, *expr, code);
 		check(input, *other, *rebound);
+		for (auto &value : {Value(LogicalType::BIGINT), Value::BIGINT(-8), Value::BIGINT(0), Value::BIGINT(20)}) {
+			Vector constant(value, count_t(131));
+			input.data[0].Reference(constant);
+			check(input, *expr, code);
+			check(input, *other, *rebound);
+			SelectionVector short_output(130);
+			REQUIRE_FALSE(code.TrySelect(input, short_output, true));
+		}
 	}
 	if (pages) {
 		REQUIRE(pages->reserved.load() == 0);
@@ -470,4 +478,63 @@ TEST_CASE("Self evolution YihuDB checked cast", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB bigint membership", "[.][selfevol]") {
 	CheckBigIntWorkload({"Q274"}, true);
 }
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &ctx = *con.context;
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	{
+		// Deliberately different literals: only the bound SQL supplies execution values.
+		auto shape = FilterBinding::Lower(*BigIntCondition(-3, 5));
+		REQUIRE(shape);
+		CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+		bool fixed_first = false;
+		for (string key : {"Q320", "Q329"}) {
+			INFO(key);
+			std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+			REQUIRE(file.good());
+			std::stringstream buffer;
+			buffer << file.rdbuf();
+			auto sql = buffer.str();
+			std::atomic<idx_t> fallbacks {0};
+			unique_ptr<QueryResult> results[2];
+			for (bool fixed : {fixed_first, !fixed_first}) {
+				if (fixed) {
+					EnableProbe(ctx, code, fallbacks);
+					FilterObservation::Enable(ctx);
+				}
+				results[fixed] = con.Query(sql);
+				if (fixed) {
+					FilterObservation::Disable(ctx);
+					FilterExperiment::Disable(ctx);
+				}
+				REQUIRE_FALSE(results[fixed]->HasError());
+			}
+			REQUIRE(results[0]->Equals(*results[1]));
+			auto window = FilterObservation::Take(ctx);
+			REQUIRE(window.profile.Entries().size() == 1);
+			auto &entry = window.profile.Entries().front();
+			REQUIRE(entry.version == 1);
+			REQUIRE(entry.graph.Matches(code.Graph()));
+			auto &work = entry.work;
+			std::printf("BIGINT_TRACE,%s,%llu,%llu,%llu,%llu,%llu\n", key.c_str(), (unsigned long long)work.rows,
+			            (unsigned long long)work.hits, (unsigned long long)work.blocks,
+			            (unsigned long long)work.eligible_rows, (unsigned long long)fallbacks.load());
+			std::fflush(stdout);
+			REQUIRE(work.eligible_rows > 0);
+			REQUIRE(work.eligible_blocks + fallbacks.load() == work.blocks);
+			REQUIRE(work.eligible_rows == work.rows);
+			REQUIRE(fallbacks.load() == 0);
+			fixed_first = !fixed_first;
+		}
+	}
+	REQUIRE(pages->reserved.load() == 0);
+}
+#endif
 #endif

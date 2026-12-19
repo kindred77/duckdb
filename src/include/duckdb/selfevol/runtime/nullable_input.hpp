@@ -1,5 +1,6 @@
 #pragma once
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include <optional>
 
@@ -56,6 +57,25 @@ struct NullableInput {
 	}
 };
 using BigIntInput = NullableInput<int64_t, LogicalTypeId::BIGINT>;
+
+// The caller evaluates one physical row for a constant and expands its selection.
+inline std::optional<BigIntInput> BorrowBigIntPredicate(const Vector &column, idx_t count) {
+	if (!column.GetBufferRef() || column.GetVectorType() != VectorType::CONSTANT_VECTOR) {
+		return BigIntInput::TryBorrowIndexed(column, count);
+	}
+	if (!count || column.size() != count || column.GetType() != LogicalType::BIGINT) {
+		return std::nullopt;
+	}
+	auto data = ConstantVector::GetData<int64_t>(column);
+	auto &mask = ConstantVector::Validity(column);
+	auto bits = mask.GetData();
+	if (!data || reinterpret_cast<uintptr_t>(data) % alignof(int64_t) ||
+	    (bits && (!mask.Capacity() || reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
+		return std::nullopt;
+	}
+	return BigIntInput {data, bits};
+}
+
 using DateInput = NullableInput<date_t, LogicalTypeId::DATE>;
 using DoubleInput = NullableInput<double, LogicalTypeId::DOUBLE>;
 
