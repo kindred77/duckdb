@@ -79,22 +79,26 @@ unique_ptr<Expression> FilterExperiment::BoundaryPredicate(const vector<BoundOrd
 	for (idx_t k = orders.size(); k > 0; k--) {
 		const auto i = k - 1;
 		auto &order = orders[i];
-		if (order.expression->GetReturnType() != LogicalType::BIGINT ||
+		auto &type = order.expression->GetReturnType();
+		if ((type != LogicalType::BIGINT && type != LogicalType::INTEGER && type != LogicalType::SMALLINT &&
+		     type != LogicalType::DOUBLE && type != LogicalType::DATE && !(i == 0 && type == LogicalType::VARCHAR)) ||
 		    (order.type != OrderType::ASCENDING && order.type != OrderType::DESCENDING) ||
 		    (order.null_order != OrderByNullType::NULLS_FIRST && order.null_order != OrderByNullType::NULLS_LAST)) {
 			return nullptr;
 		}
-		if (bound && (!bound->data[i].GetBufferRef() || !bound->data[i].size() ||
-		              bound->data[i].GetVectorType() != VectorType::CONSTANT_VECTOR ||
-		              bound->data[i].GetType() != LogicalType::BIGINT)) {
+		if (bound &&
+		    (!bound->data[i].GetBufferRef() || !bound->data[i].size() ||
+		     bound->data[i].GetVectorType() != VectorType::CONSTANT_VECTOR || bound->data[i].GetType() != type)) {
 			return nullptr;
 		}
-		auto value = bound ? bound->data[i].GetValue(0) : Value::BIGINT(0);
+		auto value = bound                          ? bound->data[i].GetValue(0)
+		             : type == LogicalType::VARCHAR ? Value("")
+		                                            : Value::MinimumValue(type);
 		if (value.IsNull()) {
 			return nullptr;
 		}
 		auto column = [&]() {
-			return make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, i);
+			return make_uniq<BoundReferenceExpression>(type, i);
 		};
 		auto compare = [&](ExpressionType op) {
 			return BoundComparisonExpression::Create(op, column(), make_uniq<BoundConstantExpression>(value));

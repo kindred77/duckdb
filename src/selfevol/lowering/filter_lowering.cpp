@@ -90,11 +90,12 @@ struct PredicateBuilder {
 	idx_t terms = 0;
 
 	vector<IUId> inputs;
+	vector<LogicalTypeId> types;
 	std::optional<IUId> Column(const Expression &expr) {
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
 			return std::nullopt;
 		}
-		if (scan && columns.empty()) {
+		if (scan && (row || columns.empty())) {
 			auto &t = expr.GetReturnType();
 			if (t != LogicalType::BIGINT && t != LogicalType::INTEGER && t != LogicalType::SMALLINT &&
 			    t != LogicalType::DATE && t != LogicalType::DOUBLE && t != LogicalType::TINYINT &&
@@ -110,9 +111,16 @@ struct PredicateBuilder {
 		auto index = expr.Cast<BoundReferenceExpression>().Index();
 		for (idx_t i = 0; i < columns.size(); i++) {
 			if (columns[i] == index) {
+				if (types[i] != type) {
+					return std::nullopt;
+				}
 				return inputs[i];
 			}
 		}
+		if (row && !columns.empty() && type == LogicalTypeId::VARCHAR) {
+			return std::nullopt;
+		}
+		types.push_back(type);
 		inputs.push_back(builder.LoadColumn(columns.size(), type));
 		columns.push_back(index);
 		return inputs.back();
@@ -147,6 +155,48 @@ struct PredicateBuilder {
 				}
 			}
 			return result;
+		}
+		if (scan && expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+		    (op == ExpressionType::OPERATOR_NOT || op == ExpressionType::COMPARE_IN ||
+		     op == ExpressionType::COMPARE_NOT_IN)) {
+			auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
+			if (op == ExpressionType::OPERATOR_NOT) {
+				if (args.size() != 1) {
+					return std::nullopt;
+				}
+				auto child = Lower(*args.front());
+				if (!child) {
+					return std::nullopt;
+				}
+				return builder.Append({SuboperatorType::BOOLEAN_NOT, {*child}});
+			}
+			if (args.size() < 2 || args.size() > Program::MAX_TERMS ||
+			    args[0]->GetReturnType() != LogicalType::SMALLINT) {
+				return std::nullopt;
+			}
+			auto column = Column(*args[0]);
+			if (!column) {
+				return std::nullopt;
+			}
+			std::optional<IUId> match;
+			for (idx_t j = 1; j < args.size(); j++) {
+				if (args[j]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+				    args[j]->GetReturnType() != LogicalType::SMALLINT || ++terms > Program::MAX_TERMS) {
+					return std::nullopt;
+				}
+				auto &value = args[j]->Cast<BoundConstantExpression>().GetValue();
+				if (value.IsNull()) {
+					return std::nullopt;
+				}
+				auto rhs = builder.LoadConstant(keys.size(), type);
+				keys.push_back(value);
+				auto eq = builder.Append({SuboperatorType::COMPARE, {*column, rhs}, 0, ExpressionType::COMPARE_EQUAL});
+				match = match ? builder.Append(
+				                    {SuboperatorType::CONJUNCTION, {*match, eq}, 0, ExpressionType::CONJUNCTION_OR})
+				              : eq;
+			}
+			return op == ExpressionType::COMPARE_NOT_IN ? builder.Append({SuboperatorType::BOOLEAN_NOT, {*match}})
+			                                            : match;
 		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
 		    (op == ExpressionType::OPERATOR_IS_NULL || op == ExpressionType::OPERATOR_IS_NOT_NULL)) {
@@ -200,7 +250,7 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		if (args[1]->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-			if (scan) {
+			if (scan && (!row || type != LogicalTypeId::DATE)) {
 				return std::nullopt;
 			}
 			auto right = Column(*args[1]);
@@ -270,7 +320,11 @@ std::optional<FilterBinding> FilterBinding::LowerRow(const Expression &expr) {
 std::optional<FilterBinding> FilterBinding::LowerTyped(const Expression &expr, bool row) {
 	PredicateBuilder predicate(true, row);
 	auto result = predicate.Lower(expr);
-	if (!result || predicate.columns.size() != 1) {
+	if (!result || predicate.columns.empty() || predicate.columns.size() > (row ? 2U : 1U)) {
+		return std::nullopt;
+	}
+	if (predicate.columns.size() > 1 && predicate.keys.empty() &&
+	    (predicate.types[0] != LogicalTypeId::DATE || predicate.types[1] != LogicalTypeId::DATE)) {
 		return std::nullopt;
 	}
 	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});

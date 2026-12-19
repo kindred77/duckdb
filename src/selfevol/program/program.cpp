@@ -413,6 +413,7 @@ bool Program::IsScalarRegion() const {
 			for (auto arg : node.inputs) {
 				if (values[arg.index].type.id() == LogicalTypeId::VARCHAR &&
 				    node.kind != SuboperatorType::COMPRESS_TEXT && node.kind != SuboperatorType::TEXT_BYTES &&
+				    node.kind != SuboperatorType::IS_NULL && node.kind != SuboperatorType::IS_NOT_NULL &&
 				    node.kind != SuboperatorType::CASE_WHEN &&
 				    !(node.kind == SuboperatorType::EMIT_VALUES &&
 				      region.nodes[arg.index].kind == SuboperatorType::DECOMPRESS_TEXT)) {

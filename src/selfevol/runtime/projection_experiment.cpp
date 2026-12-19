@@ -191,7 +191,7 @@ struct ProjectionLowering {
 				return std::nullopt;
 			}
 			auto &text = arm.Cast<BoundConstantExpression>().GetValue();
-			if (text.IsNull() || StringValue::Get(text).size() > 15) {
+			if (text.IsNull() || StringValue::Get(text).size() >= GetTypeIdSize(fn.GetReturnType().InternalType())) {
 				return std::nullopt;
 			}
 			auto packed = fn.Copy();
@@ -379,10 +379,21 @@ struct ProjectionLowering {
 				auto left = actual.target<Callback>(), right = expected.target<Callback>();
 				return left && right && *left == *right;
 			};
-			if (pack && type == LogicalType::UHUGEINT && source == LogicalType::VARCHAR && args.size() == 1 &&
+			if (pack &&
+			    (type == LogicalType::UHUGEINT || type == LogicalType::UBIGINT || type == LogicalType::UINTEGER) &&
+			    source == LogicalType::VARCHAR && args.size() == 1 &&
 			    args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE &&
 			    canonical(CMStringCompressFun::GetFunction(type))) {
-				return CompressedCase(fn, args.front()->Cast<BoundCaseExpression>());
+				auto &c = args.front()->Cast<BoundCaseExpression>();
+				auto literal = [](const Expression &e) {
+					return e.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+					       !e.Cast<BoundConstantExpression>().GetValue().IsNull();
+				};
+				if (literal(c.Else()) &&
+				    std::all_of(c.CaseChecks().begin(), c.CaseChecks().end(),
+				                [&](const BoundCaseCheck &check) { return literal(*check.then_expr); })) {
+					return CompressedCase(fn, c);
+				}
 			}
 			if (args.size() == 1 && (pack ? source : type) == LogicalType::VARCHAR &&
 			    (packed == LogicalType::UBIGINT || packed == LogicalType::UINTEGER)) {
@@ -558,6 +569,10 @@ struct ProjectionLowering {
 		if (BoundComparisonExpression::IsComparison(expr)) {
 			if (!fn.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
 				return std::nullopt;
+			}
+			if (args[0]->GetReturnType() == LogicalType::FLOAT && args[1]->GetReturnType() == LogicalType::FLOAT) {
+				a = builder.Intern({SuboperatorType::FLOAT_TO_DOUBLE, {*a}});
+				b = builder.Intern({SuboperatorType::FLOAT_TO_DOUBLE, {*b}});
 			}
 			return builder.Intern({SuboperatorType::COMPARE, {*a, *b}, 0, op});
 		}

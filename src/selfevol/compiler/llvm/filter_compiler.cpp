@@ -131,7 +131,9 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
 	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate() ||
-	    (module->contract.constants.empty() && !module->indexed_bigint && module->contract.columns.size() == 1)) {
+	    (module->contract.constants.empty() && !module->indexed_bigint &&
+	     (module->contract.columns.size() == 1 ||
+	      (module->contract.columns.size() == 2 && module->contract.columns[0] == LogicalType::DATE)))) {
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}
@@ -273,27 +275,46 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 			return module->region->Select(batch, n, output);
 		}
 		auto &keys = binding.ScanKeys();
-		if (module->contract.columns.size() == 1 && module->contract.columns.front() == LogicalType::VARCHAR) {
-			if (binding.Columns().size() != 1 || binding.Columns().front() >= input.ColumnCount() ||
-			    input.data[binding.Columns().front()].size() != n ||
+		if (!module->contract.columns.empty() && module->contract.columns.front() == LogicalType::VARCHAR) {
+			if (binding.Columns().size() != module->contract.columns.size() ||
+			    binding.Columns().front() >= input.ColumnCount() || input.data[binding.Columns().front()].size() != n ||
 			    !batch.Borrow(input.data[binding.Columns().front()], LogicalType::VARCHAR, n, 0, false, true)) {
 				return std::nullopt;
 			}
+			for (idx_t j = 1; j < binding.Columns().size(); j++) {
+				auto col = binding.Columns()[j];
+				if (col >= input.ColumnCount() ||
+				    !batch.Borrow(input.data[col], module->contract.columns[j], n, j, false)) {
+					return std::nullopt;
+				}
+			}
 			vector<vector<int8_t>> masks(MaxValue<idx_t>(1, keys.size()));
-			if (keys.empty()) {
+			optional_idx first;
+			for (idx_t i = 0; i < keys.size(); i++) {
+				auto slot = binding.Columns().size() + i;
+				if (keys[i].type() != LogicalType::VARCHAR) {
+					batch.literals.emplace_back(keys[i], count_t(n));
+					if (!batch.Borrow(batch.literals.back(), module->contract.constants[i], n, slot, true)) {
+						return std::nullopt;
+					}
+					continue;
+				}
+				if (!first.IsValid()) {
+					first = i;
+				}
+				if (!binding.SearchText(input.data[binding.Columns().front()], i, masks[i])) {
+					return std::nullopt;
+				}
+				batch.inputs[3 * slot] = masks[i].data();
+			}
+			if (!first.IsValid()) {
 				masks[0].resize(n);
 				for (auto v : input.data[binding.Columns().front()].Values<string_t>()) {
 					masks[0][v.GetIndex()] = v.IsValid() ? 0 : -2;
 				}
 			}
-			for (idx_t i = 0; i < keys.size(); i++) {
-				if (!binding.SearchText(input.data[binding.Columns().front()], i, masks[i])) {
-					return std::nullopt;
-				}
-				batch.inputs[3 * (1 + i)] = masks[i].data();
-			}
 			// Every comparison of the same column has the same NULL positions.
-			batch.inputs[0] = masks[0].data();
+			batch.inputs[0] = masks[first.IsValid() ? first.GetIndex() : 0].data();
 			return module->region->Select(batch, n, output);
 		} else if (!batch.Prepare(module->contract, input, binding.Columns(), keys)) {
 			return std::nullopt;

@@ -637,20 +637,20 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 	}
 }
 static void CheckCompiledPredicate(Connection &con, const string &sql, bool boundary, const string &id = "",
-                                   const string &reuse = "") {
+                                   const string &reuse = "", bool scan = false) {
 	auto &ctx = *con.context;
 	auto install = [&](FilterExperiment::Capture capture) {
 		if (boundary) {
 			FilterExperiment::EnableBoundary(ctx, std::move(capture));
 		} else {
-			FilterExperiment::Enable(ctx, std::move(capture));
+			FilterExperiment::Enable(ctx, std::move(capture), scan);
 		}
 	};
 	std::optional<FilterBinding> shape;
 	install([&] {
 		return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
 			if (!shape) {
-				shape = FilterBinding::LowerRow(expr);
+				shape = scan ? FilterBinding::LowerScan(expr) : FilterBinding::LowerRow(expr);
 			}
 			return nullptr;
 		};
@@ -672,7 +672,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 	auto enable = [&] {
 		install([&] {
 			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
-				auto next = FilterBinding::LowerRow(expr);
+				auto next = scan ? FilterBinding::LowerScan(expr) : FilterBinding::LowerRow(expr);
 				if (!next) {
 					return nullptr;
 				}
@@ -705,6 +705,37 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		expected = con.Query(next);
 		REQUIRE_FALSE(expected->HasError());
 		run(reuse, next);
+	}
+}
+
+TEST_CASE("Self evolution mixed order predicates", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE mixed AS SELECT i,(i%11)::SMALLINT s,(i%73)::INTEGER k, CASE WHEN i%7=0 THEN 'NaN'::DOUBLE WHEN "
+	    "i%17=0 THEN NULL ELSE (i%3)::DOUBLE END x, 't'||(i%9)::VARCHAR label,DATE "
+	    "'2020-01-01'+NULLIF(i%13,0)::INTEGER d,DATE '2020-01-03'+(i%11)::INTEGER e FROM range(100001) t(i)"));
+	for (string keys : {"s,i DESC", "i,k", "x,i", "label DESC,i"}) {
+		CheckCompiledPredicate(con, "SELECT i FROM mixed ORDER BY " + keys + " LIMIT 7", true);
+	}
+	CheckCompiledPredicate(con, "SELECT count(*) FROM (SELECT * FROM mixed LIMIT 100001) t WHERE d IS NOT NULL AND e<d",
+	                       false);
+	CheckCompiledPredicate(con, "SELECT count(*) FROM mixed WHERE s NOT IN (1,3)", false, "", "", true);
+}
+
+TEST_CASE("Self evolution YihuDB mixed predicates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (string id : {"Q38", "Q59", "Q373", "Q416", "Q270", "Q591"}) {
+		CheckCompiledPredicate(con, YihuDBQuery(root, id), id != "Q270" && id != "Q591", id, "", id == "Q270");
 	}
 }
 

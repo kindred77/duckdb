@@ -1434,7 +1434,9 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 				continue;
 			}
 			auto &graph = *e.pattern.graph;
-			if (graph.Values()[graph.GetRegion().nodes.back().inputs.front().index].type != LogicalType::UHUGEINT) {
+			auto &outputs = graph.GetRegion().nodes.back().inputs;
+			if (std::none_of(outputs.begin(), outputs.end(),
+			                 [&](IUId id) { return graph.Values()[id.index].type == LogicalType::UHUGEINT; })) {
 				continue;
 			}
 			if (!code) {
@@ -1496,7 +1498,7 @@ TEST_CASE("Self evolution YihuDB packed groups", "[.][selfevol]") {
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	CheckPackedGroups(con, {{"Q597", YihuDBQuery(root, "Q597")}, {"Q668", YihuDBQuery(root, "Q668")}});
-	for (string id : {"Q601", "Q684"}) {
+	for (string id : {"Q673", "Q686", "Q699", "Q601", "Q684"}) {
 		CheckPackedGroups(con, {{id, YihuDBQuery(root, id)}});
 	}
 }

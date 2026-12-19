@@ -99,7 +99,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		if (top.limit && (top.limit > 1 || top.offset > 0) && ReadsTable(op)) {
 			auto expr = FilterExperiment::BoundaryPredicate(top.orders);
 			if (expr) {
-				filter = FilterBinding::Lower(*expr);
+				filter = FilterBinding::LowerRow(*expr);
 			}
 		}
 	} else if (op.type == PhysicalOperatorType::TABLE_SCAN && std::getenv("YIHUDB_AUDIT_SCAN")) {
