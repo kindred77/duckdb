@@ -141,25 +141,35 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
 	if (!code) {
 		return nullptr;
 	}
+	auto binding = Describe(context, expressions);
+	if (!binding || !code->Graph().Matches(binding->month ? Month() : Product())) {
+		return nullptr;
+	}
+	binding->kernel = std::move(code);
+	return binding;
+}
+
+unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &context,
+                                                             const vector<unique_ptr<Expression>> &expressions) {
 	auto binding = make_uniq<ProjectionBinding>();
-	const bool month = Month().Matches(code->Graph());
 	for (idx_t i = 0; i < expressions.size(); i++) {
 		auto &expr = *expressions[i];
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 			binding->references.emplace_back(i, expr.Cast<BoundReferenceExpression>().Index());
 		} else {
-			if (!binding->slots.empty() ||
-			    !(month ? BindMonth(context, expr, binding->slots) : BindProduct(expr, binding->slots))) {
+			if (!binding->slots.empty()) {
 				return nullptr;
+			}
+			if (!BindProduct(expr, binding->slots)) {
+				if (!BindMonth(context, expr, binding->slots)) {
+					return nullptr;
+				}
+				binding->month = true;
 			}
 			binding->output = i;
 		}
 	}
-	if (binding->slots.empty()) {
-		return nullptr;
-	}
-	binding->kernel = std::move(code);
-	return binding;
+	return binding->slots.empty() ? nullptr : std::move(binding);
 }
 
 bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) const {

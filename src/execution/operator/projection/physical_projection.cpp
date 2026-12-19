@@ -1,5 +1,7 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/selfevol/feedback/projection_observation.hpp"
+#include <chrono>
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -12,15 +14,26 @@ class ProjectionState : public OperatorState {
 public:
 	explicit ProjectionState(ExecutionContext &context, const vector<unique_ptr<Expression>> &expressions)
 	    : executor(context.client, expressions),
-	      projection(selfevol::ProjectionExperiment::Bind(context.client, expressions)) {
+	      projection(selfevol::ProjectionExperiment::Bind(context.client, expressions)),
+	      observation(selfevol::ProjectionObservation::Create(context.client, expressions)) {
 	}
 
 	ExpressionExecutor executor;
 	unique_ptr<selfevol::ProjectionBinding> projection;
+	unique_ptr<selfevol::ProjectionObservation> observation;
 
 public:
 	void Finalize(const PhysicalOperator &op, ExecutionContext &context) override {
 		context.thread.profiler.Flush(op);
+		if (observation) {
+			observation->Finalize();
+		}
+	}
+
+	void Reset() override {
+		if (observation) {
+			observation->Reset();
+		}
 	}
 
 	bool SupportsReuse() const override {
@@ -47,8 +60,17 @@ void PhysicalProjection::InitializeOutputChunk(Allocator &allocator, DataChunk &
 OperatorResultType PhysicalProjection::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                                GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<ProjectionState>();
-	if (!state.projection || !state.projection->TryExecute(input, chunk)) {
+	using Clock = std::chrono::steady_clock;
+	auto refusal = state.observation ? state.observation->Check(input) : selfevol::ProjectionRefusal::NONE;
+	const bool timed = state.observation && state.observation->ShouldTime();
+	auto start = timed ? Clock::now() : Clock::time_point();
+	const bool specialized = state.projection && state.projection->TryExecute(input, chunk);
+	if (!specialized) {
 		state.executor.Execute(input, chunk);
+	}
+	if (state.observation) {
+		auto ns = timed ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+		state.observation->Record(input, refusal, specialized, ns, timed);
 	}
 	return OperatorResultType::NEED_MORE_INPUT;
 }

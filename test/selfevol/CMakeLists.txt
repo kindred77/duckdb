@@ -1,5 +1,6 @@
 duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp maintenance.cpp
   physical_filter_observation.cpp
+  projection_observation.cpp
   workload_coverage.cpp
   workload_inventory.cpp
   opportunity.cpp

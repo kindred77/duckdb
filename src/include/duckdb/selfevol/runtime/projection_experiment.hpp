@@ -21,6 +21,7 @@ struct ProjectionBinding {
 	shared_ptr<const ProjectionKernel> kernel;
 	vector<idx_t> slots;
 	idx_t output = 0;
+	bool month = false;
 	vector<std::pair<idx_t, idx_t>> references;
 	bool TryExecute(const DataChunk &input, DataChunk &result) const;
 };
@@ -31,6 +32,8 @@ public:
 	DUCKDB_API static Program Month();
 	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code);
 	DUCKDB_API static void Disable(ClientContext &context);
+	static unique_ptr<ProjectionBinding> Describe(ClientContext &context,
+	                                              const vector<unique_ptr<Expression>> &expressions);
 	static unique_ptr<ProjectionBinding> Bind(ClientContext &context,
 	                                          const vector<unique_ptr<Expression>> &expressions);
 };

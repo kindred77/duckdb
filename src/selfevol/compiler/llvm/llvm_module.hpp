@@ -43,8 +43,8 @@ struct IRModule {
 	}
 	IRModule(const IRModule &) = delete;
 	IRModule &operator=(const IRModule &) = delete;
-	LLVMContextRef context = LLVMContextCreate();
-	LLVMOrcThreadSafeContextRef owner = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
+	LLVMOrcThreadSafeContextRef owner = LLVMOrcCreateNewThreadSafeContext();
+	LLVMContextRef context = LLVMOrcThreadSafeContextGetContext(owner);
 	LLVMModuleRef ir;
 	LLVMBuilderRef b = LLVMCreateBuilderInContext(context);
 	LLVMTypeRef word = LLVMInt32TypeInContext(context);

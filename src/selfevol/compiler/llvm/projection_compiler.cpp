@@ -1,5 +1,6 @@
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
+#include "duckdb/selfevol/runtime/month_input.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -199,14 +200,8 @@ public:
 			return false;
 		}
 		const auto &mask = FlatVector::Validity(source);
-		// Truncation may move a date back by 30 days. Let the native executor resolve
-		// boundary months and raise any original conversion error before emitting a row.
-		for (idx_t i = 0; i < n; i++) {
-			auto pos = view->indices ? view->indices[i] : i;
-			if (mask.RowIsValid(pos) && view->data[pos].IsFinite() &&
-			    (view->data[pos].days < -MAX_DAYS + 30 || view->data[pos].days > MAX_DAYS)) {
-				return false;
-			}
+		if (!MonthInputRange(column)) {
+			return false;
 		}
 		auto data = FlatVector::GetDataMutable<timestamp_t>(result);
 		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(timestamp_t)) {
