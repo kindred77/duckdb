@@ -112,7 +112,11 @@ TEST_CASE("Self evolution ordered payload windows", "[.][selfevol]") {
 	auto code = RankKernel();
 	auto check = [&](const string &sql, bool match, bool replay) {
 		INFO(sql);
+		FilterWork observed;
+		AggregateExperiment::ObserveRank(*con.context, [&](const FilterWork &sample) { observed.Accumulate(sample); });
 		auto expected = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE(observed.eligible_rows == (match ? 300005 : 0));
 		REQUIRE_FALSE(expected->HasError());
 		code->accepted = 0;
 		code->fallback = 0;

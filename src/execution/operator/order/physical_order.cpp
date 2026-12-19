@@ -11,6 +11,8 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
+#include <chrono>
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -118,7 +120,8 @@ private:
 // Both ordered fields are the entire row. No row identity or payload is lost by packing.
 class PackedOrder {
 public:
-	static unique_ptr<PackedOrder> Bind(const PhysicalOrder &op, ClientContext &context) {
+	static unique_ptr<PackedOrder> Bind(const PhysicalOrder &op, ClientContext &context,
+	                                    selfevol::AggregateExperiment::RankObserver &observe) {
 		if (op.is_index_sort || op.orders.empty() || op.types.empty() || op.types.size() > 3 ||
 		    op.children.size() != 1 || op.children[0].get().types != op.types ||
 		    TaskScheduler::GetScheduler(context).NumberOfThreads() != 1) {
@@ -138,8 +141,8 @@ public:
 			if (!OrderedPayload::Supports(op)) {
 				return nullptr;
 			}
-			selfevol::AggregateExperiment::RankObserver ignored;
-			auto kernel = selfevol::AggregateExperiment::ActiveRank(context, ignored);
+
+			auto kernel = selfevol::AggregateExperiment::ActiveRank(context, observe);
 			if (!kernel) {
 				return nullptr;
 			}
@@ -451,12 +454,13 @@ class OrderGlobalSinkState : public GlobalSinkState {
 public:
 	OrderGlobalSinkState(const PhysicalOrder &op, ClientContext &context)
 	    : sort(context, op.orders, op.children[0].get().types, op.projections, op.is_index_sort),
-	      state(sort.GetGlobalSinkState(context)), packed(PackedOrder::Bind(op, context)) {
+	      state(sort.GetGlobalSinkState(context)), packed(PackedOrder::Bind(op, context, observe)) {
 	}
 
 public:
 	Sort sort;
 	unique_ptr<GlobalSinkState> state;
+	selfevol::AggregateExperiment::RankObserver observe;
 	unique_ptr<PackedOrder> packed;
 	idx_t MaxThreads(idx_t source_max_threads) override {
 		return packed ? 1 : source_max_threads;
@@ -470,6 +474,23 @@ public:
 
 public:
 	unique_ptr<LocalSinkState> state;
+	selfevol::FilterWork observed;
+	std::optional<int32_t> previous;
+	bool eligible = true;
+
+	// Reject the entire stream on a tie, reversal or NULL, including across batch boundaries.
+	bool CheckOrder(const BoundOrderByNode &order, const DataChunk &chunk) {
+		auto slot = order.expression->Cast<BoundReferenceExpression>().Index();
+		for (auto value : chunk.data[slot].Values<int32_t>()) {
+			if (!value.IsValid() ||
+			    (previous && (order.type == OrderType::ASCENDING ? value.GetValue() <= *previous
+			                                                     : value.GetValue() >= *previous))) {
+				return false;
+			}
+			previous = value.GetValue();
+		}
+		return true;
+	}
 };
 
 unique_ptr<LocalSinkState> PhysicalOrder::GetLocalSinkState(ExecutionContext &) const {
@@ -506,6 +527,18 @@ SinkResultType PhysicalOrder::Sink(ExecutionContext &context, DataChunk &chunk, 
 		}
 	}
 	OperatorSinkInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
+	if (gstate.observe && lstate.eligible) {
+		lstate.eligible = lstate.CheckOrder(orders.front(), chunk);
+		if (lstate.eligible) {
+			using Clock = std::chrono::steady_clock;
+			auto rows = chunk.size();
+			auto begin = Clock::now();
+			auto result = gstate.sort.Sink(context, chunk, sort_input);
+			lstate.observed.Add(rows, rows, true,
+			                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count());
+			return result;
+		}
+	}
 	return gstate.sort.Sink(context, chunk, sort_input);
 }
 
@@ -514,6 +547,9 @@ SinkCombineResultType PhysicalOrder::Combine(ExecutionContext &context, Operator
 	auto &lstate = input.local_state.Cast<OrderLocalSinkState>();
 	if (!lstate.state) {
 		return SinkCombineResultType::FINISHED;
+	}
+	if (gstate.observe && lstate.eligible && lstate.observed.rows) {
+		gstate.observe(lstate.observed);
 	}
 	OperatorSinkCombineInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
 	return gstate.sort.Combine(context, sort_input);
