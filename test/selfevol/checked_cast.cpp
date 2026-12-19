@@ -2018,6 +2018,107 @@ TEST_CASE("Self evolution YihuDB outer probe", "[.][selfevol]") {
 	REQUIRE(native->Equals(*preserved));
 	CheckCompiledPredicate(con, sql, true, "Q307");
 }
+TEST_CASE("Self evolution YihuDB chain admission", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE samples AS SELECT (i%97)::INTEGER k, "
+	                          "IF(i%41=0,NULL,(i%701)::DOUBLE) v FROM range(1600000) t(i)"));
+	const string train = "SELECT count(*), sum(k) FROM samples a WHERE a.v > "
+	                     "(SELECT avg(b.v) FROM samples b WHERE b.k=a.k)";
+	using Clock = std::chrono::steady_clock;
+	auto elapsed = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+	};
+	auto expected = con.Query(train);
+	REQUIRE_FALSE(expected->HasError());
+	auto &ctx = *con.context;
+	std::optional<FilterBinding> shape;
+	unique_ptr<CompiledFilter> code;
+	std::atomic<idx_t> rows {0}, refused {0}, direct {0};
+	auto enable = [&] {
+		FilterExperiment::EnableBoundary(ctx, [&] {
+			return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+				auto binding = FilterBinding::LowerRow(expr);
+				if (!binding) {
+					return nullptr;
+				}
+				if (!code) {
+					if (!shape) {
+						shape = std::move(binding);
+					}
+					return nullptr;
+				}
+				auto bound = code->Rebind(std::move(*binding));
+				if (!bound) {
+					return nullptr;
+				}
+				auto probe = make_uniq<FixedFilterProbe>(std::move(bound), refused, &rows);
+				probe->direct = &direct;
+				probe->chain_only = true;
+				return std::move(probe);
+			};
+		});
+	};
+	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto window = [&](const char *name, const string &sql, idx_t count, bool hit) {
+		idx_t work = 0;
+		for (idx_t pair = 0; pair < count; pair++) {
+			unique_ptr<QueryResult> result[2];
+			int64_t us[2];
+			auto first = (pair % 2) ^ reverse;
+			for (idx_t pos = 0; pos < 2; pos++) {
+				auto arm = pos ^ first;
+				auto start = Clock::now();
+				if (arm) {
+					enable();
+				}
+				result[arm] = con.Query(sql);
+				if (arm) {
+					FilterExperiment::Disable(ctx);
+				}
+				us[arm] = elapsed(start);
+				REQUIRE_FALSE(result[arm]->HasError());
+			}
+			REQUIRE(result[0]->Equals(*result[1]));
+			auto n = direct.exchange(0);
+			REQUIRE(rows.exchange(0) == n);
+			REQUIRE(refused.load() == 0);
+			REQUIRE((n > 0) == hit);
+			if (!pair) {
+				work = n;
+			}
+			REQUIRE(work == n);
+			std::printf("CHAIN_PAIR,%s,%u,%lld,%lld,%llu\n", name, NumericCast<uint32_t>(first), (long long)us[0],
+			            (long long)us[1], (unsigned long long)n);
+		}
+	};
+	window("observe", train, 4, false);
+	REQUIRE(shape);
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto start = Clock::now();
+	code = make_uniq<CompiledFilter>(*shape, true, SetVariant::LINEAR, pages);
+	window("calibrate", train, 2, true);
+	auto prep = elapsed(start);
+	auto reserved = pages->reserved.load();
+	REQUIRE(reserved > 0);
+	REQUIRE(pages->last_worker_rss.load() > 0);
+	auto pairs = YihuDBReusePairs(4);
+	window("Q538", YihuDBQuery(root, "Q538"), pairs, true);
+	window("control", "SELECT sum(price) FROM test.prod", pairs, false);
+	start = Clock::now();
+	code.reset();
+	auto retire = elapsed(start);
+	REQUIRE(pages->reserved.load() == 0);
+	std::printf("CHAIN_COST,%lld,%lld,%llu,%llu\n", (long long)prep, (long long)retire, (unsigned long long)reserved,
+	            (unsigned long long)pages->last_worker_rss.load());
+}
+
 TEST_CASE("Self evolution YihuDB chain predicates", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

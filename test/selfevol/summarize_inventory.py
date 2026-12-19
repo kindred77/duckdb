@@ -1,6 +1,7 @@
 """Summarize YihuDB inventory logs. Input is one complete plan run and one or more sampled runs."""
 
 import csv
+import hashlib
 import re
 import sys
 from collections import Counter, defaultdict
@@ -792,7 +793,81 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
     print(f"queries={len(unique)} native_us={native} net_us={net} weighted={net/native if native else 0:.4%}")
 
 
+def automatic_windows(prefixes, output):
+    """Reconcile CheckBusinessCycle logs with the ordered training and holdout SQL in each freeze."""
+    result = []
+    seen = set()
+    for prefix in prefixes:
+        name = Path(prefix).name
+        inputs = []
+        texts = set()
+        for line in Path(prefix + ".freeze").read_text().splitlines():
+            digest, filename = line.split(maxsplit=1)
+            path = Path(filename)
+            if path.parent.name != "queries_full" or path.suffix != ".sql":
+                continue
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest or not data.strip():
+                raise ValueError(("Invalid SQL input", path))
+            inputs.append(path.stem)
+            texts.add(data.strip())
+        if len(inputs) != 3 or len(texts) != 3 or len(set(inputs)) != 3 or name in seen:
+            raise ValueError(("Expected one training SQL and two distinct holdouts", prefix))
+        seen.add(name)
+        previous_pairs = None
+        for process in (0, 1):
+            log = f"{prefix}{process}.log"
+            events = defaultdict(list)
+            with Path(log).open(encoding="utf-8") as stream:
+                for row in csv.reader(stream):
+                    if row:
+                        events[row[0]].append(row[1:])
+            if events["state_database"] != [["test_count"]]:
+                raise ValueError(("Incomplete test", log))
+            (publication,) = events["ORDER_AUTO"]
+            status, version, obs, prep, saving, validated, reserved, rss = map(int, publication)
+            (work,) = events["TRAIN_WORK"]
+            (cost,) = events["ORDER_NET"]
+            net, noise, retire = map(int, cost)
+            if (status != 7 or min(version, saving, validated, reserved, rss) <= 0
+                    or min(obs, prep, retire) < 0 or reserved > 2**20 or rss > 2**31
+                    or len(work) != 4 or min(map(int, work)) <= 0):
+                raise ValueError(("Invalid publication", log))
+            windows = events["ORDER_WINDOW"]
+            pairs = len(windows) - 1
+            order = inputs[1:][::1 - 2 * process] * (pairs // 2) + ["control"]
+            if pairs < 2 or [w[0] for w in windows] != order:
+                raise ValueError(("Invalid holdout order", log))
+            if previous_pairs is not None and pairs != previous_pairs:
+                raise ValueError(("Unbalanced holdouts", prefix))
+            previous_pairs = pairs
+            hits = events["BUSINESS_HITS"]
+            if [q for q, _ in hits] != [q for q in order for _ in range(2)]:
+                raise ValueError(("Missing paired hits", log))
+            deltas = []
+            for index, (query, rows, native, candidate, review) in enumerate(windows):
+                control = query == "control"
+                if review != ("3" if control else "2") or min(int(native), int(candidate)) <= 0:
+                    raise ValueError(("Invalid review", log, query))
+                for _, hit in hits[2 * index:2 * index + 2]:
+                    valid = int(hit) == int(rows) == 0 if control else 0 < int(hit) <= int(rows)
+                    if not valid:
+                        raise ValueError(("Incorrect hit count", log, query))
+                deltas.append(int(native) - int(candidate))
+            gross = sum(deltas[:-1])
+            if noise != deltas[-1] or net != gross - obs - prep - retire or net <= abs(noise):
+                raise ValueError(("Invalid automatic net", log))
+            result.append([name, process, *inputs, version, pairs, obs, prep, retire, gross, net, noise, reserved, rss])
+    write(output, "run process training holdout_a holdout_b version pairs_per_holdout observation_ns "
+          "preparation_ns retirement_ns gross_ns net_ns control_delta_ns reserved_bytes worker_rss_bytes", result)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--automatic-windows"]:
+        if len(sys.argv) < 4:
+            sys.exit("Usage: summarize_inventory.py --automatic-windows OUTPUT_CSV PREFIX [PREFIX ...]")
+        automatic_windows(sys.argv[3:], Path(sys.argv[2]))
+        sys.exit(0)
     if sys.argv[1:2] in (["--scan-screens"], ["--fixed-screens"]):
         if len(sys.argv) < 5:
             sys.exit("Usage: summarize_inventory.py --scan-screens OUTPUT_CSV LOG_A LOG_B [LOG_A LOG_B ...]")
