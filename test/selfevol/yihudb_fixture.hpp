@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 namespace duckdb {
 inline void SetupYihuDB(Connection &con, const char *root) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
@@ -14,6 +16,14 @@ inline void SetupYihuDB(Connection &con, const char *root) {
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW test." + table + " AS SELECT * FROM read_parquet('" + string(root) +
 		                          "/data/" + table + ".parquet')"));
 	}
+}
+
+inline string YihuDBQuery(const string &root, const string &key) {
+	std::ifstream file(root + "/test/queries_full/" + key + ".sql");
+	REQUIRE(file.good());
+	std::stringstream buf;
+	buf << file.rdbuf();
+	return buf.str();
 }
 
 class YihuDBFixedWindow {
@@ -40,7 +50,7 @@ public:
 		for (idx_t pair = 0; pair < 4; pair++) {
 			unique_ptr<QueryResult> result[2];
 			for (idx_t pos = 0; pos < 2; pos++) {
-				auto fixed = pos ^ (pair == 1 || pair == 2);
+				auto fixed = pos ^ (pair == 1 || pair == 2) ^ (std::getenv("YIHUDB_REVERSE") != nullptr);
 				auto begin = Clock::now();
 				if (fixed) {
 					enable();

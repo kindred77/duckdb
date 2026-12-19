@@ -1155,7 +1155,8 @@ TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {
 #endif
 
 #ifdef SELFEVOL_TEST_LLVM
-static void CheckBoundScan(Connection &con, const string &sql, bool expect_key = true, bool refuse = false) {
+static void CheckBoundScan(Connection &con, const string &sql, bool expect_key = true, bool refuse = false,
+                           const vector<string> &ids = {}) {
 	INFO(sql);
 	auto &ctx = *con.context;
 	std::optional<FilterBinding> shape;
@@ -1175,38 +1176,60 @@ static void CheckBoundScan(Connection &con, const string &sql, bool expect_key =
 	FilterExperiment::Disable(ctx);
 	REQUIRE_FALSE(expected->HasError());
 	REQUIRE(shape);
-	CompiledFilter code(*shape, true);
-	std::atomic<idx_t> rows {0}, fallback {0};
-	FilterExperiment::Enable(
-	    ctx,
-	    [&] {
-		    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
-			    auto next = FilterBinding::LowerScan(expr);
-			    if (!next) {
-				    return nullptr;
-			    }
-			    auto bound = code.Rebind(std::move(*next));
-			    if (!bound) {
-				    return nullptr;
-			    }
-			    if (refuse) {
-				    bound.reset();
-			    }
-			    return make_uniq<FixedFilterProbe>(std::move(bound), fallback, &rows);
-		    };
-	    },
-	    true);
-	auto actual = con.Query(sql);
-	FilterExperiment::Disable(ctx);
-	REQUIRE_FALSE(actual->HasError());
-	REQUIRE(expected->Equals(*actual));
-	std::printf("BOUND_SCAN,%llu,%llu\n", (unsigned long long)rows.load(), (unsigned long long)fallback.load());
-	if (refuse) {
-		REQUIRE(fallback > 0);
-		REQUIRE(rows == 0);
-	} else {
-		REQUIRE(rows > 0);
-		REQUIRE(fallback == 0);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build(ids.empty() ? "scan" : ids.front());
+	CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+	if (pages && !ids.empty()) {
+		build.Built(*pages);
+	}
+	for (idx_t i = 0; i < MaxValue<idx_t>(1, ids.size()); i++) {
+		auto query = i ? YihuDBQuery(std::getenv("YIHUDB_COVERAGE_ROOT"), ids[i]) : sql;
+		if (i) {
+			expected = con.Query(query);
+			REQUIRE_FALSE(expected->HasError());
+		}
+
+		std::atomic<idx_t> rows {0}, fallback {0};
+		auto enable = [&] {
+			FilterExperiment::Enable(
+			    ctx,
+			    [&] {
+				    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+					    auto next = FilterBinding::LowerScan(expr);
+					    if (!next) {
+						    return nullptr;
+					    }
+					    auto bound = code.Rebind(std::move(*next));
+					    if (!bound) {
+						    return nullptr;
+					    }
+					    if (refuse) {
+						    bound.reset();
+					    }
+					    return make_uniq<FixedFilterProbe>(std::move(bound), fallback, &rows);
+				    };
+			    },
+			    true);
+		};
+		enable();
+		auto actual = con.Query(query);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("BOUND_SCAN,%llu,%llu\n", (unsigned long long)rows.load(), (unsigned long long)fallback.load());
+		if (refuse) {
+			REQUIRE(fallback > 0);
+			REQUIRE(rows == 0);
+		} else {
+			REQUIRE(rows > 0);
+			REQUIRE(fallback == 0);
+		}
+		if (!ids.empty()) {
+			YihuDBFixedWindow(ids[i]).Measure(con, query, enable, [&] { FilterExperiment::Disable(ctx); });
+		}
 	}
 }
 TEST_CASE("Self evolution compound scans", "[.][selfevol]") {
@@ -1258,12 +1281,12 @@ TEST_CASE("Self evolution YihuDB contains scan", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	for (auto id : {"Q212", "Q31"}) {
-		std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
-		REQUIRE(file.good());
-		std::stringstream buf;
-		buf << file.rdbuf();
-		CheckBoundScan(con, buf.str());
+	bool measure = std::getenv("YIHUDB_FIXED_WINDOW");
+	for (vector<string> ids : vector<vector<string>> {{"Q212", "Q213"}, {"Q31", "Q259"}, {"Q121"}}) {
+		if (!measure) {
+			ids.resize(1);
+		}
+		CheckBoundScan(con, YihuDBQuery(root, ids.front()), true, false, ids);
 	}
 }
 #endif

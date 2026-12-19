@@ -217,3 +217,9 @@ d24bacd4257。P0 先分解扫描准备/选择/还原与字典输出/消费，再
 [P1 结果](suboperator_coverage.md)大样本通过显式维护和真实跨查询复用，小样本保留拒绝。P2 用 p0_plan 减去 p08_coverage、p08_aggplan_cli、p3plans、p4scan、p4more 的 compiled 并集得到 322 条。针对单列合取、析取、精确字节 contains、BIGINT 与 HUGEINT 互转、无分组多项更新，复用现有图、表达式执行回退、原生字符串搜索、批内宿主聚合与计划盘点。只复核含相应形态的查询，区分完整算子、完整行谓词、仅部分可替换，剪枝提示不计收益，纯 COUNT(*) 不作为编译覆盖。
 
 [P2 回执](expanded_coverage.csv)和[差分结果](suboperator_coverage.md)已核对。99 条目标计划新增 79 条，5 条原 SQL 执行差分通过，67 项定向相邻检查通过。P0 至 P2 本轮收口，累计 535/778。后续候选为 243 条缺回执的算子和新增能力的维护后净收益，默认策略不变。
+
+### 535 条后续推进
+
+57298bbb902。按 P0.1–7、P1.1–7、P2.1–4 顺序。P0 复用 YihuDBFixedWindow、Probe、ProjectionObservation、AggregateExperiment、受限编译和目录，新增日期区间、contains、宽整数、聚合与融合的原 SQL 正反配对和查询级收益表。先用两轮各四对与编译成本筛选，扣除全成本前已不稳定或亏损、工作量不足则拒绝，入围再训练留出。P1 针对选择映射、字典、文字搜索、宽整数、聚合共享遍历、跨算子融合、布局批长选择率做有界优化和差分。P2 先复核遗漏，再按扫描和投影、聚合和分组、压缩、复杂表达式和复用扩展，目标 584 条，逐批与 535 去重。Linux Release 关 CBO，定向 Catch 和 SQL，冻结独占窗口。不改默认、不启动 M5.4，不将宿主直通或纯计数算编译收益。
+
+[P0 初筛](benefit_screen.csv)无新增准入，派生 MIN 融合两轮正向。P1 复用 RegionEmitter、FilterExperiment、AggregateEmitter、FilterProduct 和 SetCostModel，重点验证选择索引、字典与搜索内存、宽整数直接写回、同输入有效计数共享、MAX 融合和选择率校准。保留原生回退和旧窗口，复测受影响的业务臂。

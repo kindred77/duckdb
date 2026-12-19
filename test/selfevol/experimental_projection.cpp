@@ -1617,39 +1617,59 @@ TEST_CASE("Self evolution YihuDB hugeint casts", "[.][selfevol]") {
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
-	std::ifstream file(string(root) + "/test/queries_full/Q750.sql");
-	REQUIRE(file.good());
-	std::stringstream buf;
-	buf << file.rdbuf();
+	auto sql = YihuDBQuery(root, "Q750");
 	ProjectionObservation::Enable(ctx, 64);
-	auto expected = con.Query(buf.str());
-	REQUIRE_FALSE(expected->HasError());
+	REQUIRE_NO_FAIL(con.Query(sql));
 	auto base = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
 	idx_t matched = 0;
 	for (auto &entry : base.entries) {
 		if (!entry.pattern.graph) {
 			continue;
 		}
-		auto code = CompileProjection(*entry.pattern.graph);
-		if (matched) {
-			ProjectionObservation::Disable(ctx);
-			expected = con.Query(buf.str());
+		auto &nodes = entry.pattern.graph->GetRegion().nodes;
+		auto kind = nodes[nodes.back().inputs.front().index].kind;
+		REQUIRE((kind == SuboperatorType::BIGINT_TO_HUGEINT || kind == SuboperatorType::HUGEINT_TO_BIGINT));
+		string suffix = kind == SuboperatorType::BIGINT_TO_HUGEINT ? "_wide" : "_narrow";
+		shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+		pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+		YihuDBFixedWindow build("Q750" + suffix);
+		auto code = CompileProjection(*entry.pattern.graph, pages);
+		if (pages) {
+			build.Built(*pages);
+		}
+		for (string id : {"Q750", "Q511", "Q565", "Q636", "Q647"}) {
+			if (id != "Q750" && !std::getenv("YIHUDB_FIXED_WINDOW")) {
+				break;
+			}
+			auto query = YihuDBQuery(root, id);
+			auto expected = con.Query(query);
 			REQUIRE_FALSE(expected->HasError());
 			ProjectionObservation::Enable(ctx, 64);
+			auto enable = [&] {
+				ProjectionExperiment::Enable(ctx, code);
+			};
+			enable();
+			auto actual = con.Query(query);
+			ProjectionExperiment::Disable(ctx);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			auto trace = ProjectionObservation::Take(ctx);
+			ProjectionObservation::Disable(ctx);
+			idx_t rows = 0;
+			for (auto &hit : trace.entries) {
+				rows += hit.specialized_rows;
+			}
+			std::printf("CAST_ROWS,%s,%llu\n", (id + suffix).c_str(), (unsigned long long)rows);
+			if (!rows) {
+				REQUIRE(expected->RowCount() == 0);
+				continue;
+			}
+			YihuDBFixedWindow(id + suffix).Measure(con, query, enable, [&] { ProjectionExperiment::Disable(ctx); });
 		}
-		ProjectionExperiment::Enable(ctx, code);
-		auto actual = con.Query(buf.str());
-		ProjectionExperiment::Disable(ctx);
-		REQUIRE_FALSE(actual->HasError());
-		REQUIRE(expected->Equals(*actual));
-		auto trace = ProjectionObservation::Take(ctx);
-		idx_t rows = 0;
-		for (auto &hit : trace.entries) {
-			rows += hit.specialized_rows;
-		}
-		REQUIRE(rows > 0);
 		matched++;
 	}
-	ProjectionObservation::Disable(ctx);
 	REQUIRE(matched == 2);
 }

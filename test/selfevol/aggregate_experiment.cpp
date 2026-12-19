@@ -269,8 +269,16 @@ TEST_CASE("Self evolution YihuDB expanded updates", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("Q512");
 	auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
-	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
 	for (auto id : {"Q512", "Q569"}) {
 		std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 		REQUIRE(file.good());
@@ -279,12 +287,16 @@ TEST_CASE("Self evolution YihuDB expanded updates", "[.][selfevol]") {
 		auto expected = con.Query(buf.str());
 		REQUIRE_FALSE(expected->HasError());
 		auto before = sum->accepted.load();
-		AggregateExperiment::EnableMany(*con.context, {count, sum});
+		auto enable = [&] {
+			AggregateExperiment::EnableMany(*con.context, {count, sum});
+		};
+		enable();
 		auto actual = con.Query(buf.str());
 		AggregateExperiment::Disable(*con.context);
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(sum->accepted > before);
+		YihuDBFixedWindow(id).Measure(con, buf.str(), enable, [&] { AggregateExperiment::Disable(*con.context); });
 		std::printf("UPDATE,%s,%llu\n", id, (unsigned long long)(sum->accepted - before));
 	}
 }

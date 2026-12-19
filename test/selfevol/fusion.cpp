@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "yihudb_fixture.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include <chrono>
 #include <cstdio>
@@ -70,4 +71,32 @@ TEST_CASE("Self evolution fused minimum", "[.][selfevol]") {
 		ProjectionExperiment::Disable(*con.context);
 		REQUIRE(native->Equals(*actual));
 	}
+}
+
+TEST_CASE("Self evolution YihuDB fusion window", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE src AS SELECT pay_amount%17 a,tax_amount b FROM test.orders WHERE id<=4000000"));
+	string sql = "SELECT min(a*b) FROM src WHERE a=1 OR a=4 OR a=9";
+	auto native = con.Query(sql);
+	auto enable = [&] {
+		ProjectionExperiment::EnableFusion(*con.context, FusionMode::FUSED);
+	};
+	auto disable = [&] {
+		ProjectionExperiment::Disable(*con.context);
+	};
+	enable();
+	REQUIRE(con.Query("EXPLAIN " + sql)->ToString().find("Fused Product Min") != string::npos);
+	auto actual = con.Query(sql);
+	disable();
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(native->Equals(*actual));
+	YihuDBFixedWindow("derived_min").Measure(con, sql, enable, disable);
 }
