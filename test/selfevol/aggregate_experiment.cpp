@@ -757,6 +757,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
 	bool counting = grouped && std::getenv("YIHUDB_GROUP_COUNT");
+	const bool runs = rank && std::getenv("YIHUDB_SORT_RUNS");
 	const bool audit_groups = grouped && std::getenv("YIHUDB_AUDIT_GROUPS");
 	idx_t traced_rows = 0, traced_fallback = 0;
 	auto graph = counting  ? ProgramBuilder::GroupedCount()
@@ -806,6 +807,8 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 		REQUIRE(code);
 		if (grouped) {
 			AggregateExperiment::EnableMany(ctx, {host, code});
+		} else if (runs) {
+			AggregateExperiment::EnableRuns(ctx, std::move(code));
 		} else if (rank) {
 			AggregateExperiment::Enable(ctx, std::move(code));
 		} else {
@@ -857,6 +860,10 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			REQUIRE_FALSE(results[arm]->HasError());
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
+		if (rank && !observe) {
+			REQUIRE((executions > 0) == (key != "control"));
+			REQUIRE(fallbacks == 0);
+		}
 		if (audit_groups && !observe) {
 			std::printf("GROUP_EXEC,%s,%llu,%llu\n", key.c_str(), (unsigned long long)executions,
 			            (unsigned long long)fallbacks);
