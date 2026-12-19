@@ -1685,3 +1685,182 @@ TEST_CASE("Self evolution YihuDB hugeint casts", "[.][selfevol]") {
 	}
 	REQUIRE(matched == 2);
 }
+
+TEST_CASE("Self evolution compressed values", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	using K = SuboperatorType;
+	for (LogicalType type : {LogicalType::UINTEGER, LogicalType::UBIGINT}) {
+		ProgramBuilder b;
+		auto input = b.LoadColumn(0, LogicalType::VARCHAR);
+		auto pack = b.Append({K::COMPRESS_TEXT, {input}, 0, ExpressionType::INVALID, type.id()});
+		auto unpack = b.Append({K::DECOMPRESS_TEXT, {pack}});
+		b.Append({K::EMIT_VALUES, {pack, unpack}});
+		auto program = std::move(b).FinishProjection();
+		REQUIRE(program);
+		auto code = CompileProjection(*program);
+		Vector keys(type), text(LogicalType::VARCHAR);
+		DataChunk data;
+		data.Initialize(ctx, {LogicalType::VARCHAR});
+		auto &column = data.data[0];
+		column.Append(Value("abc"));
+		column.Append(Value(""));
+		column.Append(Value(LogicalType::VARCHAR));
+		column.Append(Value("字"));
+		column.Append(Value(string("a\0c", 3)));
+		data.CheckCardinality(5);
+		REQUIRE(code->TryProjectBatch(data, {0}, {}, {keys, text}));
+		auto key = keys.GetValue(0).GetValue<uint64_t>();
+		REQUIRE(key == (type == LogicalType::UINTEGER ? 0x61626303ULL : 0x6162630000000003ULL));
+		for (idx_t i = 0; i < 5; i++) {
+			REQUIRE(Value::NotDistinctFrom(column.GetValue(i), text.GetValue(i)));
+		}
+		column.Append(Value("abcdefgh"));
+		data.CheckCardinality(6);
+		REQUIRE_FALSE(code->TryProjectBatch(data, {0}, {}, {keys, text}));
+		REQUIRE(keys.size() == 5);
+	}
+	ProgramBuilder b;
+	auto source = b.LoadColumn(0, LogicalType::BIGINT);
+	auto base = b.LoadConstant(0, LogicalType::BIGINT);
+	auto small = b.Append({K::COMPRESS_INTEGER, {source, base}});
+	auto large = b.Append({K::DECOMPRESS_INTEGER, {small, base}});
+	b.Append({K::EMIT_VALUES, {small, large}});
+	auto code = CompileProjection(std::move(b).FinishProjection().value());
+	DataChunk data;
+	data.Initialize(ctx, {LogicalType::BIGINT});
+	data.data[0].Append(Value::BIGINT(-100));
+	data.data[0].Append(Value::BIGINT(155));
+	data.CheckCardinality(2);
+	Vector packed(LogicalType::UTINYINT), restored(LogicalType::BIGINT);
+	REQUIRE(code->TryProjectBatch(data, {0}, {Value::BIGINT(-100)}, {packed, restored}));
+	REQUIRE(restored.GetValue(1) == Value::BIGINT(155));
+	REQUIRE(packed.GetValue(1) == Value::UTINYINT(255));
+	for (int64_t offset : {-101, -99}) {
+		REQUIRE_FALSE(code->TryProjectBatch(data, {0}, {Value::BIGINT(offset)}, {packed, restored}));
+		REQUIRE(restored.GetValue(1) == Value::BIGINT(155));
+	}
+}
+
+TEST_CASE("Self evolution date parts and constants", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dates AS SELECT i, CASE WHEN i=0 THEN DATE '-infinity' WHEN i=1 THEN DATE 'infinity' "
+	              "WHEN i=2 THEN NULL ELSE DATE '0001-01-01'+(i-73049)::INTEGER END d FROM range(146103) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "INSERT INTO dates VALUES(146103,DATE '2000-02-29'),(146104,DATE '1900-03-01'),(146105,DATE '1970-01-01')"));
+	for (string sql : {"SELECT i,year(d),month(d),day(d),'label',42 FROM dates",
+	                   "SELECT CASE WHEN (i>5 AND i<30) OR d IS NULL THEN i+1 ELSE i-1 END, i=5 FROM dates"}) {
+		INFO(sql);
+		ProjectionObservation::Enable(ctx, 32);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto observed = ProjectionObservation::Take(ctx);
+		REQUIRE(observed.entries.size() == 1);
+		REQUIRE(observed.entries[0].pattern.graph);
+		auto &graph = *observed.entries[0].pattern.graph;
+		if (sql.find("CASE") != string::npos) {
+			REQUIRE(graph.GetRegion().constant_count == 3);
+		}
+		auto code = CompileProjection(graph);
+		ProjectionExperiment::Enable(ctx, code);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		auto trace = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		REQUIRE(trace.entries.at(0).specialized_rows == 146106);
+	}
+}
+
+TEST_CASE("Self evolution YihuDB compressed groups", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (string id : {"Q555", "Q700", "Q727"}) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		ProjectionObservation::Enable(ctx, 4096);
+		REQUIRE_NO_FAIL(con.Query(sql));
+		auto observed = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		idx_t hits = 0;
+		for (auto &entry : observed.entries) {
+			if (!entry.pattern.graph) {
+				continue;
+			}
+			auto &graph = *entry.pattern.graph;
+			bool compressed = false;
+			for (auto &node : graph.GetRegion().nodes) {
+				using K = SuboperatorType;
+				compressed |= node.kind == K::COMPRESS_INTEGER || node.kind == K::DECOMPRESS_INTEGER ||
+				              node.kind == K::COMPRESS_TEXT || node.kind == K::DECOMPRESS_TEXT;
+			}
+			if (!compressed) {
+				continue;
+			}
+			auto expected = con.Query(sql);
+			REQUIRE_FALSE(expected->HasError());
+			auto code = CompileProjection(graph);
+			ProjectionObservation::Enable(ctx, 4096);
+			ProjectionExperiment::Enable(ctx, code);
+			auto actual = con.Query(sql);
+			ProjectionExperiment::Disable(ctx);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			auto trace = ProjectionObservation::Take(ctx);
+			ProjectionObservation::Disable(ctx);
+			idx_t rows = 0;
+			for (auto &item : trace.entries) {
+				rows += item.specialized_rows;
+			}
+			REQUIRE(rows > 0);
+			std::printf("COMPRESSED,%s,%llu\n", id.c_str(), (unsigned long long)rows);
+			hits++;
+		}
+		REQUIRE(hits >= 2);
+	}
+}
+
+TEST_CASE("Self evolution string bytes and sign", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE symbols AS SELECT (i-1000) v, CASE WHEN i%7=0 THEN NULL WHEN i%2=0 THEN "
+	                          "'字' ELSE 'xyz1234' END s FROM range(4096) t(i)"));
+	string sql = "SELECT sign(v),strlen(s) FROM symbols";
+	ProjectionObservation::Enable(ctx, 8);
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto base = ProjectionObservation::Take(ctx);
+	REQUIRE(base.entries.size() == 1);
+	REQUIRE(base.entries.at(0).pattern.graph);
+	auto code = CompileProjection(*base.entries.at(0).pattern.graph);
+	ProjectionExperiment::Enable(ctx, code);
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE(expected->Equals(*actual));
+	auto trace = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(trace.entries.at(0).specialized_rows == 4096);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO symbols VALUES (NULL,'a longer value')"));
+	expected = con.Query(sql);
+	ProjectionExperiment::Enable(ctx, code);
+	actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE(expected->Equals(*actual));
+}

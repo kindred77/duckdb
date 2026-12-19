@@ -153,6 +153,9 @@ struct ProjectionLowering {
 		case LogicalTypeId::TINYINT:
 		case LogicalTypeId::SMALLINT:
 		case LogicalTypeId::HUGEINT:
+		case LogicalTypeId::UTINYINT:
+		case LogicalTypeId::UINTEGER:
+		case LogicalTypeId::UBIGINT:
 		case LogicalTypeId::FLOAT:
 		case LogicalTypeId::VARCHAR:
 		case LogicalTypeId::INTEGER:
@@ -193,7 +196,20 @@ struct ProjectionLowering {
 			return Append({SuboperatorType::LOAD_COLUMN, {}, slot, ExpressionType::INVALID, type.id()}, type);
 		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			binding.constants.push_back(expr.Cast<BoundConstantExpression>().GetValue());
+			auto &literal = expr.Cast<BoundConstantExpression>().GetValue();
+			if (type == LogicalType::VARCHAR && !literal.IsNull() && StringValue::Get(literal).size() > 7) {
+				return std::nullopt;
+			}
+			if (IsRegionInteger(type.id()) || type == LogicalType::DATE || type == LogicalType::BOOLEAN ||
+			    type == LogicalType::VARCHAR) {
+				for (idx_t j = 0; j < binding.constants.size(); j++) {
+					if (binding.constants[j].type() == type && Value::NotDistinctFrom(literal, binding.constants[j])) {
+						return Append({SuboperatorType::LOAD_CONSTANT, {}, j, ExpressionType::INVALID, type.id()},
+						              type);
+					}
+				}
+			}
+			binding.constants.push_back(literal);
 			return Append(
 			    {SuboperatorType::LOAD_CONSTANT, {}, binding.constants.size() - 1, ExpressionType::INVALID, type.id()},
 			    type);
@@ -288,6 +304,52 @@ struct ProjectionLowering {
 		}
 		auto &fn = expr.Cast<BoundFunctionExpression>();
 		auto &args = fn.GetChildren();
+		auto direction = CMUtils::GetExpressionType(fn);
+		if (direction == CMExpressionType::COMPRESS || direction == CMExpressionType::DECOMPRESS) {
+			if (args.empty() || fn.BindInfo()) {
+				return std::nullopt;
+			}
+			bool pack = direction == CMExpressionType::COMPRESS;
+			auto &source = args.front()->GetReturnType();
+			auto &packed = pack ? type : source;
+			auto canonical = [&](const ScalarFunction &function) {
+				using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+				auto actual = fn.Function().GetFunctionCallback();
+				auto expected = function.GetFunctionCallback();
+				auto left = actual.target<Callback>(), right = expected.target<Callback>();
+				return left && right && *left == *right;
+			};
+			if (args.size() == 1 && (pack ? source : type) == LogicalType::VARCHAR &&
+			    (packed == LogicalType::UBIGINT || packed == LogicalType::UINTEGER)) {
+				if (!canonical(pack ? CMStringCompressFun::GetFunction(type)
+				                    : CMStringDecompressFun::GetFunction(source))) {
+					return std::nullopt;
+				}
+				auto a = Lower(*args.front());
+				if (!a) {
+					return std::nullopt;
+				}
+				if (!pack) {
+					return builder.Intern({SuboperatorType::DECOMPRESS_TEXT, {*a}});
+				}
+				return builder.Intern({SuboperatorType::COMPRESS_TEXT, {*a}, 0, ExpressionType::INVALID, type.id()});
+			}
+			if (args.size() == 2 && packed == LogicalType::UTINYINT && (pack ? source : type) == LogicalType::BIGINT &&
+			    args[1]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			    args[1]->GetReturnType() == LogicalType::BIGINT) {
+				if (!canonical(pack ? CMIntegralCompressFun::GetFunction(source, type)
+				                    : CMIntegralDecompressFun::GetFunction(source, type))) {
+					return std::nullopt;
+				}
+				auto a = Lower(*args.front()), b = Lower(*args[1]);
+				if (!a || !b) {
+					return std::nullopt;
+				}
+				return builder.Intern(
+				    {pack ? SuboperatorType::COMPRESS_INTEGER : SuboperatorType::DECOMPRESS_INTEGER, {*a, *b}});
+			}
+			return std::nullopt;
+		}
 		if (BoundCastExpression::IsCast(expr)) {
 			if (!BoundCastExpression::HasValidBindData(fn) || BoundCastExpression::IsTryCast(fn)) {
 				return std::nullopt;
@@ -378,17 +440,29 @@ struct ProjectionLowering {
 		auto callback = fn.Function().GetFunctionCallback();
 		auto actual = callback.target<Callback>();
 		if (args.size() == 1) {
-			if (fn.Function().GetName() != "dayofweek" || args[0]->GetReturnType() != LogicalType::DATE ||
-			    type != LogicalType::BIGINT || fn.BindInfo()) {
+			auto &name = fn.Function().GetName();
+			auto &source = args[0]->GetReturnType();
+			bool date = (name == "dayofweek" || name == "year" || name == "month" || name == "day") &&
+			            source == LogicalType::DATE && type == LogicalType::BIGINT;
+			bool bytes = name == "strlen" && source == LogicalType::VARCHAR && type == LogicalType::BIGINT;
+			bool sign = name == "sign" && IsRegionInteger(source.id()) && type == LogicalType::TINYINT;
+			if ((!date && !bytes && !sign) || fn.BindInfo()) {
 				return std::nullopt;
 			}
-			auto builtin = GetBuiltinScalarFunction(context, "dayofweek", {LogicalType::DATE});
+			auto builtin = GetBuiltinScalarFunction(context, name, {source});
 			auto cb = builtin->GetFunctionCallback();
 			auto expected = cb.target<Callback>();
 			if (!actual || !expected || *actual != *expected || fn.Function().GetDefinition() != builtin) {
 				return std::nullopt;
 			}
-			return builder.Intern({SuboperatorType::DAY_OF_WEEK, {*a}});
+			if (!date) {
+				return builder.Intern({bytes ? SuboperatorType::TEXT_BYTES : SuboperatorType::INTEGER_SIGN, {*a}});
+			}
+			auto part = name == "dayofweek" ? SuboperatorType::DAY_OF_WEEK
+			            : name == "year"    ? SuboperatorType::DATE_YEAR
+			            : name == "month"   ? SuboperatorType::DATE_MONTH
+			                                : SuboperatorType::DATE_DAY;
+			return builder.Intern({part, {*a}});
 		}
 		auto b = Lower(*args[1]);
 		if (!b) {
@@ -660,6 +734,14 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 		auto &expr = *expressions[i];
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 			binding->references.emplace_back(i, expr.Cast<BoundReferenceExpression>().Index());
+		} else if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			auto &value = expr.Cast<BoundConstantExpression>().GetValue();
+			if (!ProjectionLowering::SupportedType(value.type()) ||
+			    binding->literal_outputs.size() >= Program::MAX_OUTPUTS ||
+			    (value.type() == LogicalType::VARCHAR && !value.IsNull() && StringValue::Get(value).size() > 64)) {
+				return nullptr;
+			}
+			binding->literal_outputs.emplace_back(i, value);
 		} else {
 			binding->outputs.push_back(i);
 		}
@@ -704,7 +786,8 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 }
 
 bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) const {
-	if (result.ColumnCount() != references.size() + outputs.size() || input.size() > result.GetCapacity()) {
+	if (result.ColumnCount() != references.size() + outputs.size() + literal_outputs.size() ||
+	    input.size() > result.GetCapacity()) {
 		return false;
 	}
 	for (auto &ref : references) {
@@ -725,6 +808,9 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 	}
 	for (auto &ref : references) {
 		result.data[ref.first].Reference(input.data[ref.second]);
+	}
+	for (auto &literal : literal_outputs) {
+		result.data[literal.first].Reference(literal.second, count_t(input.size()));
 	}
 	result.CheckCardinality(input.size());
 	return true;

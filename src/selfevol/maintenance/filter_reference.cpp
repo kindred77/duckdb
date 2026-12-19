@@ -49,6 +49,56 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		return columns[node.slot];
 	case SuboperatorType::LOAD_CONSTANT:
 		return constants[node.slot];
+	case SuboperatorType::COMPRESS_INTEGER:
+	case SuboperatorType::DECOMPRESS_INTEGER: {
+		bool pack = node.kind == SuboperatorType::COMPRESS_INTEGER;
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(pack ? LogicalType::UTINYINT : LogicalType::BIGINT);
+		}
+		auto value = arg(0).GetValue<int64_t>(), minimum = arg(1).GetValue<int64_t>();
+		if (pack) {
+			auto delta = uint64_t(value) - uint64_t(minimum);
+			if (value < minimum || delta > 255) {
+				throw OutOfRangeException("Invalid compressed integer");
+			}
+			return Value::UTINYINT(NumericCast<uint8_t>(delta));
+		}
+		if (minimum > INT64_MAX - value) {
+			throw OutOfRangeException("Invalid decompressed integer");
+		}
+		return Value::BIGINT(minimum + value);
+	}
+	case SuboperatorType::COMPRESS_TEXT: {
+		auto type = LogicalType(node.source_type);
+		if (arg(0).IsNull()) {
+			return Value(type);
+		}
+		auto width = GetTypeIdSize(type.InternalType());
+		auto &str = StringValue::Get(arg(0));
+		if (str.size() >= width) {
+			throw OutOfRangeException("Invalid short string");
+		}
+		uint64_t bits = str.size();
+		for (idx_t i = 0; i < str.size(); i++) {
+			bits |= uint64_t(uint8_t(str[i])) << (8 * (width - i - 1));
+		}
+		return type == LogicalType::UBIGINT ? Value::UBIGINT(bits) : Value::UINTEGER(NumericCast<uint32_t>(bits));
+	}
+	case SuboperatorType::DECOMPRESS_TEXT: {
+		if (arg(0).IsNull()) {
+			return Value(LogicalType::VARCHAR);
+		}
+		auto bits = arg(0).GetValue<uint64_t>();
+		auto width = GetTypeIdSize(arg(0).type().InternalType());
+		string str;
+		if ((bits & 255) >= width) {
+			throw OutOfRangeException("Invalid packed length");
+		}
+		for (idx_t i = 0; i < (bits & 255); i++) {
+			str.push_back(static_cast<char>(bits >> (8 * (width - i - 1))));
+		}
+		return Value(str);
+	}
 	case SuboperatorType::TEXT_CONTAINS:
 		if (arg(0).IsNull() || arg(1).IsNull()) {
 			return Value(LogicalType::BOOLEAN);
@@ -119,9 +169,29 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		}
 		return Value::DECIMAL(static_cast<int64_t>(result), node.width, node.scale);
 	}
+	case SuboperatorType::TEXT_BYTES:
+		return arg(0).IsNull() ? Value(LogicalType::BIGINT)
+		                       : Value::BIGINT(NumericCast<int64_t>(StringValue::Get(arg(0)).size()));
+	case SuboperatorType::INTEGER_SIGN: {
+		if (arg(0).IsNull()) {
+			return Value(LogicalType::TINYINT);
+		}
+		auto x = arg(0).GetValue<int64_t>();
+		return Value::TINYINT(x < 0 ? -1 : x > 0 ? 1 : 0);
+	}
+	case SuboperatorType::DATE_YEAR:
+	case SuboperatorType::DATE_MONTH:
+	case SuboperatorType::DATE_DAY:
 	case SuboperatorType::DAY_OF_WEEK:
 		if (arg(0).IsNull() || !arg(0).GetValue<date_t>().IsFinite()) {
 			return Value(LogicalType::BIGINT);
+		}
+		if (node.kind != SuboperatorType::DAY_OF_WEEK) {
+			int32_t year, month, day;
+			Date::Convert(arg(0).GetValue<date_t>(), year, month, day);
+			return Value::BIGINT(node.kind == SuboperatorType::DATE_YEAR    ? year
+			                     : node.kind == SuboperatorType::DATE_MONTH ? month
+			                                                                : day);
 		}
 		return Value::BIGINT(Date::ExtractISODayOfTheWeek(arg(0).GetValue<date_t>()) % 7);
 	case SuboperatorType::ADD_DOUBLE:

@@ -31,7 +31,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v8";
+	static constexpr const char *FORMAT = "scalar-region-v11";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -47,7 +47,8 @@ struct RegionEmitter : IRModule {
 			if (node.double_compare && (node.double_compare != 1 || node.kind != Kind::COMPARE)) {
 				return false;
 			}
-			if (!node.bytes && node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
+			if (!node.bytes && node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT &&
+			    node.kind != Kind::DECOMPRESS_TEXT && node.kind != Kind::CASE_WHEN) {
 				return false;
 			}
 			if (node.bytes && node.bytes != 1 && node.bytes != 2 && node.bytes != 4 && node.bytes != 8 &&
@@ -67,6 +68,27 @@ struct RegionEmitter : IRModule {
 					return false;
 				}
 				break;
+			case Kind::COMPRESS_TEXT:
+			case Kind::DECOMPRESS_TEXT:
+				if (r.selection || node.args[0] >= i) {
+					return false;
+				}
+				if (node.kind == Kind::COMPRESS_TEXT
+				        ? (r.nodes[node.args[0]].bytes || (node.bytes != 4 && node.bytes != 8))
+				        : (node.bytes || (r.nodes[node.args[0]].bytes != 4 && r.nodes[node.args[0]].bytes != 8))) {
+					return false;
+				}
+				arity = 1;
+				break;
+			case Kind::COMPRESS_INTEGER:
+			case Kind::DECOMPRESS_INTEGER:
+				if (r.selection || node.args[0] >= i || node.args[1] >= i || r.nodes[node.args[1]].bytes != 8 ||
+				    node.bytes != (node.kind == Kind::COMPRESS_INTEGER ? 1 : 8) ||
+				    r.nodes[node.args[0]].bytes != (node.kind == Kind::COMPRESS_INTEGER ? 8 : 1)) {
+					return false;
+				}
+				arity = 2;
+				break;
 			case Kind::SCALE_DECIMAL:
 				if (!node.width || node.width > 18 || !node.args[1] || node.args[1] > node.width) {
 					return false;
@@ -85,6 +107,11 @@ struct RegionEmitter : IRModule {
 			case Kind::BIGINT_TO_DOUBLE:
 			case Kind::IS_NULL:
 			case Kind::IS_NOT_NULL:
+			case Kind::TEXT_BYTES:
+			case Kind::INTEGER_SIGN:
+			case Kind::DATE_YEAR:
+			case Kind::DATE_MONTH:
+			case Kind::DATE_DAY:
 			case Kind::DAY_OF_WEEK:
 			case Kind::DATE_TRUNC_MONTH:
 			case Kind::DATE_TRUNC_QUARTER:
@@ -162,10 +189,14 @@ struct RegionEmitter : IRModule {
 	LLVMValueRef fn, row, n;
 	static bool Direct(const Request &r) {
 		for (idx_t i = 0; i < r.count; i++) {
-			if (r.nodes[i].bytes == 16 && r.nodes[i].kind != Kind::BIGINT_TO_HUGEINT) {
+			if (!r.nodes[i].bytes || (r.nodes[i].bytes == 16 && r.nodes[i].kind != Kind::BIGINT_TO_HUGEINT)) {
 				return false;
 			}
 			switch (r.nodes[i].kind) {
+			case Kind::COMPRESS_INTEGER:
+			case Kind::DECOMPRESS_INTEGER:
+			case Kind::COMPRESS_TEXT:
+			case Kind::DECOMPRESS_TEXT:
 			case Kind::TEXT_CONTAINS:
 			case Kind::TEXT_EQUAL:
 			case Kind::TEXT_PREFIX:
@@ -180,6 +211,11 @@ struct RegionEmitter : IRModule {
 			case Kind::ADD_DECIMAL:
 			case Kind::SUBTRACT_DECIMAL:
 			case Kind::MULTIPLY_DECIMAL:
+			case Kind::TEXT_BYTES:
+			case Kind::INTEGER_SIGN:
+			case Kind::DATE_YEAR:
+			case Kind::DATE_MONTH:
+			case Kind::DATE_DAY:
 			case Kind::DAY_OF_WEEK:
 			case Kind::DATE_TRUNC_MONTH:
 			case Kind::DATE_TRUNC_QUARTER:
@@ -273,6 +309,29 @@ struct RegionEmitter : IRModule {
 			        LLVMBuildICmp(b, LLVMIntNE, value, LLVMConstInt(byte, 254, false), "")};
 		}
 		auto a = Emit(r, node.args[0]);
+		if (kind == Kind::TEXT_BYTES) {
+			auto len = LLVMBuildAnd(b, a.value, Number(255), "");
+			Guard(a.valid, LLVMBuildICmp(b, LLVMIntUGT, len, Number(7), ""));
+			return {len, a.valid};
+		}
+		if (kind == Kind::INTEGER_SIGN) {
+			auto pos = LLVMBuildICmp(b, LLVMIntSGT, a.value, Number(0), "");
+			auto neg = LLVMBuildICmp(b, LLVMIntSLT, a.value, Number(0), "");
+			return {LLVMBuildSub(b, LLVMBuildZExt(b, pos, wide, ""), LLVMBuildZExt(b, neg, wide, ""), ""), a.valid};
+		}
+		if (kind == Kind::COMPRESS_TEXT || kind == Kind::DECOMPRESS_TEXT) {
+			// The region packs length first and bytes in ascending order. Host keys sort the bytes most significant
+			// first.
+			auto width = kind == Kind::COMPRESS_TEXT ? node.bytes : r.nodes[node.args[0]].bytes;
+			auto length = LLVMBuildAnd(b, a.value, Number(255), "");
+			Guard(a.valid, LLVMBuildICmp(b, LLVMIntUGE, length, Number(width), ""));
+			auto packed = length;
+			for (idx_t i = 1; i < width; i++) {
+				auto byte = LLVMBuildAnd(b, LLVMBuildLShr(b, a.value, Number(8 * i), ""), Number(255), "");
+				packed = LLVMBuildOr(b, packed, LLVMBuildShl(b, byte, Number(8 * (width - i)), ""), "");
+			}
+			return {packed, a.valid};
+		}
 		if (kind == Kind::CASE_WHEN) {
 			auto left = Block("then"), right = Block("else"), join = Block("merge");
 			LLVMBuildCondBr(b, Truth(a), left, right);
@@ -351,10 +410,44 @@ struct RegionEmitter : IRModule {
 		if (kind == Kind::BIGINT_TO_DOUBLE) {
 			return {LLVMBuildBitCast(b, LLVMBuildSIToFP(b, a.value, real, ""), wide, ""), a.valid};
 		}
-		if (kind == Kind::DAY_OF_WEEK || kind == Kind::DATE_TRUNC_MONTH || kind == Kind::DATE_TRUNC_QUARTER) {
+		bool extract = kind == Kind::DATE_YEAR || kind == Kind::DATE_MONTH || kind == Kind::DATE_DAY;
+		if (extract || kind == Kind::DAY_OF_WEEK || kind == Kind::DATE_TRUNC_MONTH ||
+		    kind == Kind::DATE_TRUNC_QUARTER) {
 			auto pos = LLVMBuildICmp(b, LLVMIntEQ, a.value, Number(date_t::infinity().days), "");
 			auto neg = LLVMBuildICmp(b, LLVMIntEQ, a.value, Number(date_t::ninfinity().days), "");
 			auto finite = LLVMBuildNot(b, LLVMBuildOr(b, pos, neg, ""), "");
+			if (extract) {
+				// March-based Gregorian eras. Shift by complete 400-year cycles to keep division unsigned.
+				auto add = [&](LLVMValueRef x, LLVMValueRef y) {
+					return LLVMBuildAdd(b, x, y, "");
+				};
+				auto sub = [&](LLVMValueRef x, LLVMValueRef y) {
+					return LLVMBuildSub(b, x, y, "");
+				};
+				auto mul = [&](LLVMValueRef x, int64_t n) {
+					return LLVMBuildMul(b, x, Number(n), "");
+				};
+				auto div = [&](LLVMValueRef x, int64_t n) {
+					return LLVMBuildUDiv(b, x, Number(n), "");
+				};
+				constexpr int64_t cycle = Date::DAYS_PER_YEAR_INTERVAL;
+				auto shifted = add(a.value, Number(719468 + cycle * 16000));
+				auto era = div(shifted, cycle);
+				auto day = sub(shifted, mul(era, cycle));
+				auto year = div(sub(add(sub(day, div(day, 1460)), div(day, 36524)), div(day, 146096)), 365);
+				auto doy = sub(day, sub(add(mul(year, 365), div(year, 4)), div(year, 100)));
+				auto mp = div(add(mul(doy, 5), Number(2)), 153);
+				auto winter = LLVMBuildICmp(b, LLVMIntUGE, mp, Number(10), "");
+				LLVMValueRef result;
+				if (kind == Kind::DATE_YEAR) {
+					result = add(add(mul(sub(era, Number(16000)), 400), year), LLVMBuildZExt(b, winter, wide, ""));
+				} else if (kind == Kind::DATE_MONTH) {
+					result = add(mp, LLVMBuildSelect(b, winter, Number(-9), Number(3), ""));
+				} else {
+					result = sub(add(doy, Number(1)), div(add(mul(mp, 153), Number(2)), 5));
+				}
+				return {result, LLVMBuildAnd(b, finite, a.valid, "")};
+			}
 			if (kind == Kind::DAY_OF_WEEK) {
 				auto shifted = LLVMBuildAdd(b, a.value, Number(4 + 7LL * 400000000), "");
 				return {LLVMBuildURem(b, shifted, Number(7), ""), LLVMBuildAnd(b, finite, a.valid, "")};
@@ -374,6 +467,17 @@ struct RegionEmitter : IRModule {
 		}
 		auto c = Emit(r, node.args[1]);
 		auto valid = LLVMBuildAnd(b, a.valid, c.valid, "");
+		if (kind == Kind::COMPRESS_INTEGER) {
+			auto delta = LLVMBuildSub(b, a.value, c.value, "");
+			auto under = LLVMBuildICmp(b, LLVMIntSLT, a.value, c.value, "");
+			Guard(valid, LLVMBuildOr(b, under, LLVMBuildICmp(b, LLVMIntUGT, delta, Number(255), ""), ""));
+			return {delta, valid};
+		}
+		if (kind == Kind::DECOMPRESS_INTEGER) {
+			auto value = LLVMBuildAdd(b, LLVMBuildAnd(b, a.value, Number(255), ""), c.value, "");
+			Guard(valid, LLVMBuildICmp(b, LLVMIntSLT, value, c.value, ""));
+			return {value, valid};
+		}
 		if (kind == Kind::TEXT_EQUAL || kind == Kind::TEXT_PREFIX) {
 			auto equal = LLVMBuildICmp(b, LLVMIntEQ, a.value, c.value, "");
 			if (kind == Kind::TEXT_PREFIX) {

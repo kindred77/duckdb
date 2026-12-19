@@ -37,6 +37,7 @@ struct ProjectionBinding {
 	ProjectionKind kind = ProjectionKind::PRODUCT;
 	DUCKDB_API Program Graph() const;
 	vector<std::pair<idx_t, idx_t>> references;
+	vector<std::pair<idx_t, Value>> literal_outputs;
 	bool TryExecute(const DataChunk &input, DataChunk &result) const;
 };
 

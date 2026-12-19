@@ -54,7 +54,16 @@ enum class SuboperatorType : uint8_t {
 	TEXT_PREFIX,
 	TEXT_CONTAINS,
 	BIGINT_TO_HUGEINT,
-	HUGEINT_TO_BIGINT
+	HUGEINT_TO_BIGINT,
+	COMPRESS_INTEGER,
+	DECOMPRESS_INTEGER,
+	COMPRESS_TEXT,
+	DECOMPRESS_TEXT,
+	DATE_YEAR,
+	DATE_MONTH,
+	DATE_DAY,
+	TEXT_BYTES,
+	INTEGER_SIGN
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -65,7 +74,7 @@ struct Suboperator {
 	idx_t slot = 0;
 	//! Comparison predicate or AND/OR for CONJUNCTION.
 	ExpressionType operation = ExpressionType::INVALID;
-	//! Loads and signed casts declare the result type.
+	//! Loads, casts and compression nodes declare the result type.
 	LogicalTypeId source_type = LogicalTypeId::INVALID;
 	uint8_t width = 0;
 	uint8_t scale = 0;

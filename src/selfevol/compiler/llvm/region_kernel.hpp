@@ -83,7 +83,18 @@ struct RegionKernel {
 
 	template <class T>
 	static T Decode(int64_t value) {
-		if constexpr (std::is_same<T, float>::value) {
+		if constexpr (std::is_same<T, string_t>::value) {
+			auto bits = static_cast<uint64_t>(value);
+			char bytes[7];
+			auto len = bits & 255;
+			if (len > 7) {
+				throw InternalException("Invalid short string length");
+			}
+			for (idx_t i = 0; i < len; i++) {
+				bytes[i] = static_cast<char>(bits >> (8 * (i + 1)));
+			}
+			return string_t(bytes, NumericCast<uint32_t>(len));
+		} else if constexpr (std::is_same<T, float>::value) {
 			auto bits = static_cast<uint32_t>(value);
 			float result;
 			std::memcpy(&result, &bits, sizeof(result));
@@ -120,6 +131,18 @@ struct RegionKernel {
 			return true;
 		}
 		switch (type.InternalType()) {
+		case PhysicalType::VARCHAR:
+			function(string_t());
+			break;
+		case PhysicalType::UINT8:
+			function(uint8_t(0));
+			break;
+		case PhysicalType::UINT32:
+			function(uint32_t(0));
+			break;
+		case PhysicalType::UINT64:
+			function(uint64_t(0));
+			break;
 		case PhysicalType::INT8:
 			function(int8_t(0));
 			break;

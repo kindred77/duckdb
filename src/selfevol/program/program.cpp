@@ -31,6 +31,9 @@ void Mix(uint64_t &hash, uint64_t field) {
 bool SourceType(LogicalTypeId id, SuboperatorType sink) {
 	switch (id) {
 	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
 	case LogicalTypeId::FLOAT:
 		return sink == SuboperatorType::EMIT_VALUES;
 	case LogicalTypeId::VARCHAR:
@@ -62,8 +65,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		const bool has_operation = node.kind == SuboperatorType::COMPARE || node.kind == SuboperatorType::CONJUNCTION;
 		const idx_t max_inputs = Program::MAX_TERMS + (node.kind == SuboperatorType::SET_CONTAINS ? 1 : 0);
 		if (node.inputs.size() > max_inputs ||
-		    (!load && (node.slot ||
-		               (node.kind != SuboperatorType::SIGNED_CAST && node.source_type != LogicalTypeId::INVALID))) ||
+		    (!load &&
+		     (node.slot || (node.kind != SuboperatorType::SIGNED_CAST && node.kind != SuboperatorType::COMPRESS_TEXT &&
+		                    node.source_type != LogicalTypeId::INVALID))) ||
 		    (!has_operation && node.operation != ExpressionType::INVALID)) {
 			return false;
 		}
@@ -140,6 +144,32 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 				return false;
 			}
 			result_type = widen ? LogicalTypeId::HUGEINT : LogicalTypeId::BIGINT;
+			break;
+		}
+		case SuboperatorType::COMPRESS_INTEGER:
+		case SuboperatorType::DECOMPRESS_INTEGER: {
+			bool compress = node.kind == SuboperatorType::COMPRESS_INTEGER;
+			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 2 ||
+			    type(0) != (compress ? LogicalTypeId::BIGINT : LogicalTypeId::UTINYINT) ||
+			    type(1) != LogicalTypeId::BIGINT ||
+			    nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
+				return false;
+			}
+			result_type = compress ? LogicalTypeId::UTINYINT : LogicalTypeId::BIGINT;
+			break;
+		}
+		case SuboperatorType::COMPRESS_TEXT:
+		case SuboperatorType::DECOMPRESS_TEXT: {
+			bool compress = node.kind == SuboperatorType::COMPRESS_TEXT;
+			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 1 ||
+			    (compress && type(0) != LogicalTypeId::VARCHAR)) {
+				return false;
+			}
+			auto packed = compress ? node.source_type : type(0);
+			if (packed != LogicalTypeId::UINTEGER && packed != LogicalTypeId::UBIGINT) {
+				return false;
+			}
+			result_type = compress ? packed : LogicalTypeId::VARCHAR;
 			break;
 		}
 		case SuboperatorType::INTEGER_TO_BIGINT:
@@ -236,6 +266,19 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			result_type = LogicalTypeId::DECIMAL;
 			break;
 		}
+		case SuboperatorType::TEXT_BYTES:
+		case SuboperatorType::INTEGER_SIGN: {
+			bool bytes = node.kind == SuboperatorType::TEXT_BYTES;
+			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 1 ||
+			    (bytes ? type(0) != LogicalTypeId::VARCHAR : !IsRegionInteger(type(0)))) {
+				return false;
+			}
+			result_type = bytes ? LogicalTypeId::BIGINT : LogicalTypeId::TINYINT;
+			break;
+		}
+		case SuboperatorType::DATE_YEAR:
+		case SuboperatorType::DATE_MONTH:
+		case SuboperatorType::DATE_DAY:
 		case SuboperatorType::DAY_OF_WEEK:
 			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DATE) {
 				return false;
@@ -350,7 +393,11 @@ bool Program::IsScalarRegion() const {
 		}
 		if (node.kind != SuboperatorType::TEXT_EQUAL && node.kind != SuboperatorType::TEXT_PREFIX) {
 			for (auto arg : node.inputs) {
-				if (values[arg.index].type.id() == LogicalTypeId::VARCHAR) {
+				if (values[arg.index].type.id() == LogicalTypeId::VARCHAR &&
+				    node.kind != SuboperatorType::COMPRESS_TEXT && node.kind != SuboperatorType::TEXT_BYTES &&
+				    node.kind != SuboperatorType::CASE_WHEN &&
+				    !(node.kind == SuboperatorType::EMIT_VALUES &&
+				      region.nodes[arg.index].kind == SuboperatorType::DECOMPRESS_TEXT)) {
 					return false;
 				}
 			}
