@@ -407,9 +407,9 @@ public:
 	mutable optional_ptr<std::atomic<idx_t>> heads;
 	bool single_key = false;
 	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t minimum,
-	                               Vector &pointers, SelectionVector &out,
-	                               optional_ptr<SelectionVector> mapping) const override {
-		auto count = code->TryDirect(keys, directory, minimum, pointers, out, mapping);
+	                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> mapping,
+	                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
+		auto count = code->TryDirect(keys, directory, minimum, pointers, out, mapping, flags, domain);
 		if (count && scanned) {
 			*scanned += keys.size();
 		} else if (!count) {
@@ -1198,7 +1198,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE dimension AS SELECT i::INTEGER id, (i%97)::INTEGER v FROM range(3000000) t(i)"));
 		REQUIRE_NO_FAIL(
-		    con.Query("CREATE TABLE fact AS SELECT (hash(i)%3200000)::INTEGER id FROM range(12000000) t(i)"));
+		    con.Query("CREATE TABLE fact AS SELECT (hash(i)%3200000)::INTEGER id FROM range(18000000) t(i)"));
 	}
 	const string train =
 	    direct ? "SELECT sum(v) FROM fact JOIN dimension USING(id)" : "SELECT a,b FROM training ORDER BY a,b LIMIT 256";
@@ -1353,9 +1353,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			return lease->Id();
 		}
 		std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> entries, int32_t low,
-		                               Vector &pointers, SelectionVector &out,
-		                               optional_ptr<SelectionVector> dict) const override {
-			auto result = lease->TryDirect(keys, entries, low, pointers, out, dict);
+		                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> dict,
+		                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
+			auto result = lease->TryDirect(keys, entries, low, pointers, out, dict, flags, domain);
 			if (result) {
 				rows += keys.size();
 			}
@@ -1414,7 +1414,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		REQUIRE((direct ? rows.load() > 0 : rows.load() == 99997952));
 		std::printf("BOUNDARY_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)binds.load(),
 		            (unsigned long long)rows.load());
-		for (bool swap : {false, true}) {
+		const idx_t repeats = direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8 : 2;
+		for (idx_t j = 0; j < repeats; j++) {
+			const bool swap = j % 4 == 1 || j % 4 == 2;
 			auto before = catalog->ExecutedRows(report);
 			savings += pair(id, sql, false, swap);
 			REQUIRE(catalog->ExecutedRows(report) > before);
@@ -1422,8 +1424,10 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	}
 	const string control_sql = "SELECT sum(a) FROM training";
 	REQUIRE_NO_FAIL(con.Query(control_sql));
-	auto control = pair("control", control_sql, false, false);
-	control += pair("control", control_sql, false, true);
+	int64_t control = 0;
+	for (idx_t j = 0; j < (direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8U : 2U); j++) {
+		control += pair("control", control_sql, false, j % 4 == 1 || j % 4 == 2);
+	}
 	REQUIRE(catalog->LiveSlots() == 1);
 	start = Clock::now();
 	catalog->Retire(false);
@@ -1742,6 +1746,13 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 	REQUIRE(out.get_index(1) == 3);
 	REQUIRE(dict.get_index(0) == 1);
 	REQUIRE(dict.get_index(1) == 0);
+	bool flags[6] = {};
+	uint64_t bits[] = {5};
+	REQUIRE(filter.TryDirect(keys, {bits, 1}, -2, pointers, out, nullptr, array_ptr<bool>(flags, 6), 3) == 2);
+	for (idx_t j = 0; j < 6; j++) {
+		REQUIRE(flags[j] == (j == 1 || j == 3));
+	}
+	REQUIRE_FALSE(filter.TryDirect(keys, {bits, 1}, -2, pointers, out, nullptr, array_ptr<bool>(flags, 6), 64));
 	directory[3] = 1;
 	REQUIRE_FALSE(probe());
 	directory[3] = 0;
@@ -1756,7 +1767,11 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 		}
 		for (auto threads : {"1", "4"}) {
 			REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
-			for (auto join : {" JOIN ", " LEFT JOIN "}) {
+			for (auto join : {" SEMI JOIN ", " ANTI JOIN "}) {
+				auto sql = "SELECT a.id,a.k FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
+				CheckCompiledPredicate(con, sql, true, "", "", false, true);
+			}
+			for (auto join : {" JOIN ", " LEFT JOIN ", " RIGHT JOIN ", " FULL OUTER JOIN "}) {
 				auto sql = "SELECT a.id,a.k,b.v FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
 				CheckCompiledPredicate(con, sql, true, "", "", false, true);
 			}

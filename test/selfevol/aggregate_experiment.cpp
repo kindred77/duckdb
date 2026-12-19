@@ -48,6 +48,56 @@ TEST_CASE("Self evolution rank preparation costs", "[.][selfevol]") {
 	}
 }
 #endif
+TEST_CASE("Self evolution partition indexes", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE win AS SELECT i,CASE WHEN i<8200 THEN 0 ELSE i%211 END p,DATE "
+	                          "'2005-01-01'+NULLIF(i%73,11)::INT d FROM range(9011) t(i)"));
+	auto code = RankKernel();
+	for (auto threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
+		for (string fn : {"row_number()", "ntile(10)", "ntile(10000)", "lag(d)", "lag(d,2049,DATE '2020-01-01')",
+		                  "lag(i,0)", "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
+			auto sql = "SELECT i," + fn + " OVER(PARTITION BY p ORDER BY i) FROM win ORDER BY i";
+			INFO(sql);
+			auto expected = con.Query(sql);
+			REQUIRE_FALSE(expected->HasError());
+			code->accepted = 0;
+			AggregateExperiment::Enable(*con.context, code);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			bool native = fn == "lag(d,-1)" || fn == "lag(d IGNORE NULLS)" || fn == "ntile(i+1)";
+			REQUIRE(code->accepted.load() == (native ? 0 : 9011));
+		}
+	}
+}
+TEST_CASE("Self evolution binary sort payloads", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE packed AS SELECT i, NULLIF(i%23,5) k, CASE WHEN i%5=0 THEN NULL WHEN i%7=0 "
+	                          "THEN '' ELSE repeat('中',(i%32)::INT)||i::VARCHAR END v FROM range(65539) t(i)"));
+	auto code = RankKernel();
+	for (auto threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
+		for (string order : {"i DESC", "k DESC NULLS FIRST,i", "v DESC NULLS LAST,i", "k,v DESC,i", "v,k,i DESC"}) {
+			auto sql = "SELECT i,k,v,hash(i) FROM packed ORDER BY " + order;
+			INFO(sql);
+			auto expected = con.Query(sql);
+			REQUIRE_FALSE(expected->HasError());
+			code->accepted = 0;
+			AggregateExperiment::EnableRuns(*con.context, code);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			REQUIRE(code->accepted.load() == 65539);
+		}
+	}
+}
 TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -72,6 +122,16 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 		REQUIRE((code->accepted.load() > 0) == match);
 	};
 	check("SELECT a,b FROM ord ORDER BY a DESC,b LIMIT 9 OFFSET 210000", true);
+	check("SELECT DATE '1990-01-01'+NULLIF(a,42)::INTEGER d,b FROM ord ORDER BY d DESC NULLS FIRST,b LIMIT 17 OFFSET "
+	      "270000",
+	      true);
+	check("SELECT CASE WHEN a=42 THEN DATE 'infinity' ELSE DATE '1990-01-01'+a::INTEGER END d,b FROM ord ORDER BY d "
+	      "ASC NULLS LAST,b LIMIT 17 OFFSET 270000",
+	      false);
+	check("SELECT b FROM ord ORDER BY b DESC LIMIT 41 OFFSET 220000", true);
+	check("SELECT a FROM ord ORDER BY a LIMIT 20 OFFSET 200000", true);
+	check("SELECT DATE '1990-01-01'+a::INTEGER d,b FROM ord ORDER BY d DESC,b LIMIT 17 OFFSET 270000", true);
+	check("SELECT DATE '1990-01-01'+a::INTEGER d FROM ord ORDER BY d LIMIT 17 OFFSET 270000", true);
 	check("SELECT a,b FROM ord ORDER BY b DESC,a DESC LIMIT 4000 OFFSET 299001", true);
 	check("SELECT b,c FROM ord ORDER BY b,c DESC LIMIT 1 OFFSET 310000", true);
 	check("SELECT a,b,c FROM ord ORDER BY b,c LIMIT 5 OFFSET 270000", false);
@@ -833,11 +893,32 @@ TEST_CASE("Self evolution paired sums", "[.][selfevol]") {
 		REQUIRE_FALSE(expected->HasError());
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
+		INFO(sql);
 		REQUIRE((sum->paired.exchange(0) > 0) == hit);
 	};
 	string sql = "SELECT count(*),sum(a),sum(b) FROM two";
 	check(sql, true);
 	check(sql + " WHERE a%3=0", true);
+	check("SELECT count(*),sum(a) FILTER(WHERE b<0),sum(b) FILTER(WHERE b<0) FROM two", true);
+	check("SELECT count(*),sum(a) FILTER(WHERE b<0),sum(b) FILTER(WHERE b>0) FROM two", false);
+	const string many = "SELECT count(*),sum(a),sum(b),sum(a+b) FROM two";
+	auto expected = con.Query(many);
+	AggregateExperiment::EnableMany(*con.context, {star, sum, sum, sum});
+	auto actual = con.Query(many);
+	AggregateExperiment::Disable(*con.context);
+	REQUIRE_FALSE(expected->HasError());
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(expected->Equals(*actual));
+	REQUIRE(sum->paired.exchange(0) == 10003);
+	const string mixed = "SELECT count(*),sum(a),sum(b),sum(NULLIF(a,4)::DOUBLE/7) FROM two";
+	expected = con.Query(mixed);
+	AggregateExperiment::EnableMany(*con.context, {star, sum, sum, sum});
+	actual = con.Query(mixed);
+	AggregateExperiment::Disable(*con.context);
+	REQUIRE_FALSE(expected->HasError());
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(expected->Equals(*actual));
+	REQUIRE(sum->paired.exchange(0) == 10003);
 	REQUIRE_NO_FAIL(con.Query("UPDATE two SET b=9223372036854775807"));
 	check(sql, false);
 	REQUIRE_NO_FAIL(con.Query("UPDATE two SET b=NULL"));
@@ -936,6 +1017,36 @@ TEST_CASE("Self evolution YihuDB expanded updates", "[.][selfevol]") {
 	}
 }
 
+TEST_CASE("Self evolution YihuDB multi column sums", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto star = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto sum = CompileBigIntAggregate(BigIntReduction::SUM);
+	for (string id : {"Q506", "Q681"}) {
+		auto sql = YihuDBQuery(root, id);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		vector<shared_ptr<BigIntAggregateKernel>> codes {star, sum, sum};
+		if (id == "Q506") {
+			codes.push_back(sum);
+		}
+		AggregateExperiment::EnableMany(*con.context, std::move(codes));
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		auto rows = sum->paired.exchange(0);
+		std::printf("PAIRED,%s,%llu,%llu\n", id.c_str(), (unsigned long long)rows,
+		            (unsigned long long)sum->fallback.exchange(0));
+		REQUIRE(rows > 0);
+	}
+}
 TEST_CASE("Self evolution YihuDB conditional updates", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -1143,6 +1254,12 @@ TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cnt AS SELECT 'long group key '||CAST(i%5 AS VARCHAR) k, CASE WHEN i%5=1 "
 	                          "OR i%7=0 THEN NULL ELSE i END v FROM range(20003) t(i)"));
 	check("SELECT k,count(*),count(v) FROM cnt GROUP BY k ORDER BY k", "");
+	check("SELECT k,count(*) FROM cnt GROUP BY k ORDER BY k", "");
+	check("SELECT DISTINCT v::INTEGER i,DATE '2020-01-01'+(v%70)::INT d FROM cnt ORDER BY ALL", "");
+	check("SELECT v::INTEGER i,DATE '2020-01-01'+(v%70)::INT d,count(*) FROM cnt GROUP BY ALL ORDER BY ALL", "");
+	check("SELECT k,v%10 x,DATE '2020-01-01'+(v%70)::INT d,count(*) FROM cnt GROUP BY ALL ORDER BY ALL", "");
+
+	check("SELECT k,CASE WHEN v IS NULL THEN NULL ELSE k END s,count(*) FROM cnt GROUP BY k,s ORDER BY k,s", "");
 	REQUIRE(code->filtered_rows > 0);
 	if (root && std::getenv("YIHUDB_GROUP_COUNTS")) {
 		check(YihuDBQuery(root, "Q533"), "Q533");
@@ -1185,7 +1302,7 @@ TEST_CASE("Self evolution clustered sum runs", "[.][selfevol]") {
 			keys[j] = j * 512;
 		}
 		REQUIRE(sum->ProbeGroups({keys, 256}, {reps, 256}, {ids, 256}) == 256);
-		REQUIRE(sum->ProbeGroups({keys, 257}, {reps, 257}, {ids, 257}) == 0);
+		REQUIRE(sum->ProbeGroups({keys, 257}, {reps, 257}, {ids, 257}) == 257);
 	}
 	auto filtered = sum->grouped.load();
 	REQUIRE(check("SELECT k,count(*),sum(v) FILTER(WHERE v>3) FROM runs GROUP BY k ORDER BY k") > 0);

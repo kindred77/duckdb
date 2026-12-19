@@ -8,7 +8,7 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v14";
+	static constexpr const char *FORMAT = "bigint-reduction-v15";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT ||
 		       op == Request::TOP_KEYS;
@@ -134,6 +134,54 @@ struct AggregateEmitter : IRModule {
 		LLVMBuildRetVoid(b);
 	}
 	// Keep stable row references to the best K native binary sort keys.
+	void WindowIndex(const char *name, ExpressionType type) {
+		auto wide = LLVMInt64TypeInContext(context);
+		LLVMTypeRef args[] = {wide, ptr, ptr, wide, ptr, word};
+		auto fn = LLVMAddFunction(ir, name, LLVMFunctionType(LLVMVoidTypeInContext(context), args, 6, false));
+		auto param = [&](uint32_t j) {
+			return LLVMGetParam(fn, j);
+		};
+		auto start = LLVMAppendBasicBlockInContext(context, fn, "start");
+		auto loop = LLVMAppendBasicBlockInContext(context, fn, "rows");
+		auto done = LLVMAppendBasicBlockInContext(context, fn, "done");
+		LLVMPositionBuilderAtEnd(b, start);
+		LLVMBuildBr(b, loop);
+		LLVMPositionBuilderAtEnd(b, loop);
+		auto row = LLVMBuildPhi(b, word, "row"), zero = Word(0);
+		LLVMAddIncoming(row, &zero, &start, 1);
+		auto one = LLVMConstInt(wide, 1, false);
+		auto add = [&](LLVMValueRef a, LLVMValueRef c) {
+			return LLVMBuildAdd(b, a, c, "");
+		};
+		auto sub = [&](LLVMValueRef a, LLVMValueRef c) {
+			return LLVMBuildSub(b, a, c, "");
+		};
+		auto at = add(param(0), LLVMBuildZExt(b, row, wide, ""));
+		auto begin = LLVMBuildLoad2(b, wide, Index(wide, param(1), row), "");
+		auto pos = sub(at, begin);
+		auto value = add(pos, one);
+		if (type == ExpressionType::WINDOW_LAG) {
+			auto absent = LLVMBuildICmp(b, LLVMIntULT, pos, param(3), "");
+			value = LLVMBuildSelect(b, absent, LLVMConstAllOnes(wide), sub(at, param(3)), "");
+		} else if (type == ExpressionType::WINDOW_NTILE) {
+			auto end = LLVMBuildLoad2(b, wide, Index(wide, param(2), row), "");
+			auto size = sub(end, begin);
+			auto buckets = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, size, param(3), ""), size, param(3), "");
+			auto width = LLVMBuildUDiv(b, size, buckets, "");
+			auto extra = LLVMBuildURem(b, size, buckets, "");
+			auto large = add(width, one);
+			auto split = LLVMBuildMul(b, large, extra, "");
+			auto early = LLVMBuildUDiv(b, pos, large, "");
+			auto late = add(extra, LLVMBuildUDiv(b, sub(pos, split), width, ""));
+			value = add(one, LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, pos, split, ""), early, late, ""));
+		}
+		LLVMBuildStore(b, value, Index(wide, param(4), row));
+		auto next = add(row, Word(1));
+		LLVMAddIncoming(row, &next, &loop, 1);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, param(5), ""), loop, done);
+		LLVMPositionBuilderAtEnd(b, done);
+		LLVMBuildRetVoid(b);
+	}
 	void RankEncoded() {
 		auto byte = LLVMInt8TypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, word, word, word, ptr};
@@ -252,6 +300,9 @@ struct AggregateEmitter : IRModule {
 	}
 	void TopKeys() {
 		PairBoundary();
+		WindowIndex("row_number", ExpressionType::WINDOW_ROW_NUMBER);
+		WindowIndex("tile_number", ExpressionType::WINDOW_NTILE);
+		WindowIndex("lag_index", ExpressionType::WINDOW_LAG);
 		RankEncoded();
 		PackKeys("rank_ii", false, false);
 		PackKeys("rank_it", false, true);
@@ -365,7 +416,7 @@ struct AggregateEmitter : IRModule {
 		LLVMPositionBuilderAtEnd(b, probe);
 		auto slot = LLVMBuildPhi(b, word, "slot");
 		LLVMAddIncoming(slot, &hash, &rows, 1);
-		auto location = Index(word, table, LLVMBuildAnd(b, slot, Word(511), ""));
+		auto location = Index(word, table, LLVMBuildAnd(b, slot, Word(2 * STANDARD_VECTOR_SIZE - 1), ""));
 		auto value = LLVMBuildLoad2(b, word, location, "");
 		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, value, zero, ""), add, check);
 		LLVMPositionBuilderAtEnd(b, check);
@@ -377,7 +428,7 @@ struct AggregateEmitter : IRModule {
 		LLVMAddIncoming(slot, &step, &next, 1);
 		LLVMBuildBr(b, probe);
 		LLVMPositionBuilderAtEnd(b, add);
-		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, used, Word(256), ""), save, reject);
+		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, used, Word(STANDARD_VECTOR_SIZE), ""), save, reject);
 		LLVMPositionBuilderAtEnd(b, save);
 		auto more = LLVMBuildAdd(b, used, Word(1), "");
 		LLVMBuildStore(b, more, location);

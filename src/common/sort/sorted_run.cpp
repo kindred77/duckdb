@@ -3,6 +3,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/sorting/sorted_run.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
 
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
@@ -384,6 +385,41 @@ static void TemplatedSort(ClientContext &context, TupleDataCollection &key_data,
 	// order, so that no merge anywhere in this sort allocates on its own (BufferedMerge never does)
 	SortMergeBuffer merge_buffer(BufferAllocator::Get(context), key_data.Count(), sizeof(SORT_KEY));
 	const BufferedMergePolicy<SORT_KEY> merge(merge_buffer);
+	// Rank short runs of complete binary keys. Only permute the original records, including payload pointers.
+	if (!is_index_sort) {
+		auto code = selfevol::AggregateExperiment::ActiveRuns(context);
+		if (code && key_data.Count()) {
+			constexpr idx_t width = MinValue<idx_t>(32, selfevol::BigIntAggregateKernel::MAX_ENCODED_KEYS);
+			const auto count = key_data.Count();
+			SORT_KEY original[width], scratch[width];
+			string_t keys[width];
+			sel_t order[width];
+			for (idx_t base = 0; base < count; base += width) {
+				context.FastInterruptCheck();
+				auto n = MinValue<idx_t>(width, count - base);
+				for (idx_t j = 0; j < n; j++) {
+					original[j] = *(begin + (base + j));
+					scratch[j] = original[j];
+					scratch[j].Deconstruct(keys[j]);
+				}
+				if (code->RankEncoded({keys, n}, {keys, 0}, {order, n}) != n) {
+					throw InternalException("Incomplete sort permutation");
+				}
+				for (idx_t j = 0; j < n; j++) {
+					*(begin + (base + j)) = original[order[j]];
+				}
+			}
+			for (idx_t span = width; span < count; span *= 2) {
+				for (idx_t base = 0; base + span < count; base += 2 * span) {
+					context.FastInterruptCheck();
+					merge(begin + base, begin + (base + span), begin + MinValue<idx_t>(count, base + 2 * span),
+					      std::less<SORT_KEY>());
+				}
+			}
+			code->accepted += count;
+			return;
+		}
+	}
 	const auto sort_ties = [&context](const BLOCK_ITERATOR &b, const BLOCK_ITERATOR &e,
 	                                  SkaExtractKey<SORT_KEY> &extract_key,
 	                                  const BufferedMergePolicy<SORT_KEY> &policy) {

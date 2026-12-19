@@ -118,6 +118,7 @@ public:
 			}
 		}
 		domain_size = has_bounds ? KeyDistance(max, min).lower + 1 : 0;
+		direct_domain = domain_size;
 		const auto bytes = size / (track_matches ? 2 : 1);
 		entries = allocator.AllocateHuge(bytes);
 		if (track_matches) {

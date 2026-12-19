@@ -64,7 +64,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 	state.owner = this;
 	state.initialized = true;
 	clustered_state.all_clustered = AllAggregatesClustered(aggregate_objects_p);
-	if (aggregate_objects_p.size() == 2) {
+	if (aggregate_objects_p.size() == 2 || (aggregate_objects_p.size() <= 1 && payload_types.empty())) {
 		reduction = selfevol::ClusteredReduction::Bind(context, aggregate_objects_p, payload_types);
 	}
 	clustered_state.n_clustered = CountAggregatesClustered(aggregate_objects_p);
@@ -618,8 +618,10 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 		}
 		dict_addresses[dict_idx] = addr;
 	}
-	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
-	    filter[1] == 1 && payload.size() == row_count && offsets.data() && offsets.Capacity() >= row_count &&
+	if (reduction && reduction->code && !reduction->filtered &&
+	    ((reduction->star_only && filter.size() == 1 && filter[0] == 0) ||
+	     (!reduction->star_only && filter.size() == 2 && filter[0] == 0 && filter[1] == 1)) &&
+	    payload.size() == row_count && offsets.data() && offsets.Capacity() >= row_count &&
 	    reduction->Scatter(state.row_state, aggregates, payload, dict_size, offsets.data(), nullptr,
 	                       [&](idx_t id) { return reinterpret_cast<data_ptr_t>(dict_addresses[id]); })) {
 		return new_group_count;
@@ -718,12 +720,32 @@ optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups
 
 idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter) {
 	adaptivity.AddInput(groups.size());
-
-	if (reduction && reduction->code && !reduction->filtered && filter.size() == 2 && filter[0] == 0 &&
-	    filter[1] == 1 && reduction->PrepareKeys(allocator, groups, payload)) {
+	if (reduction && reduction->star_only && groups.ColumnCount() == 1 &&
+	    groups.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		auto result = TryAddCompressedGroups(groups, payload, filter);
+		if (result.IsValid()) {
+			return result.GetIndex();
+		}
+	}
+	optional_ptr<Vector> hashes;
+	if (reduction && (reduction->star_only || reduction->distinct_keys) && groups.size() && groups.ColumnCount() <= 3) {
+		HashGroups(groups, state, state.hashes);
+		hashes = state.hashes;
+	}
+	if (reduction && reduction->code && !reduction->filtered &&
+	    ((reduction->distinct_keys && filter.empty()) ||
+	     (reduction->star_only && filter.size() == 1 && filter[0] == 0) ||
+	     (!reduction->star_only && !reduction->distinct_keys && filter.size() == 2 && filter[0] == 0 &&
+	      filter[1] == 1)) &&
+	    reduction->PrepareKeys(allocator, groups, payload, hashes)) {
 		auto &keys = reduction->compact;
 		HashGroups(keys, state, state.hashes);
 		auto created = FindOrCreateGroups(keys, state.hashes, state.addresses, state.new_groups);
+		if (reduction->distinct_keys) {
+			reduction->code->accepted += groups.size();
+			reduction->code->filtered_rows += groups.size();
+			return created;
+		}
 		auto addresses = state.addresses.Values<uintptr_t>();
 		auto offset = layout_ptr->GetAggrOffset();
 		reduction->Flush(state.row_state, layout_ptr->GetAggregates(), payload,

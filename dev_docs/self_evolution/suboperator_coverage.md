@@ -967,3 +967,54 @@ hh2test 曾暴露过滤后的索引布局零命中。修复后 hh3test、hh5test
 build/hh5win.freeze、hiwork.freeze，Linux Release 单线程，4 GB，独立训练四对，留出完整结果预热差分及两个反序进程各两对，每次计时核验版本执行行数，另测无关 SUM 对照。hh5join 的 Q233、Q454，hiavg 的 Q342、Q457、Q464–466、Q472，hisum 的 Q43、Q455、Q467、Q776、Q778、Q779 各命中 98502324 行。三组共享成本后两轮分别净省 1.799 / 1.684、6.087 / 6.026、6.342 / 5.168 秒。14 条各自独担成本后最低仍净省 432364 微秒，超过最大绝对对照 2563 微秒，累计 155 个编号，其中 Q204 和 Q393 文本重复。每轮代码页 8192 B，退役后归零，进程 RSS 峰值 2488576 KiB。
 
 hifilt0 在 Q781–783 后进入小范围 Q739 未通过测试，未完成整组对照，不计上述四条。后续拆出大范围负载并保留失败记录。
+
+## 分组计数与混合列更新
+
+检查 ClusteredReduction、AggregateFilterDataSet、Pair、PackedOrder 后沿用现有分组探测、聚合回调和排序窗口。纯 COUNT(*) 复用编译分组计数的总行数通道。双字符串相等时 XOR 退化为零，改为先散列首键再组合，仍校验原值。Linux Release，hj3test 和 hj4test 各 7 项通过，含 NULL 键、相同及不同过滤选区、求和溢出回退。保留 hjtest 和 hj2test 的失败，模运算条件受 CanThrow 限制，非空 COUNT(a) 合并到 COUNT(*) 后按实际物理状态绑定。
+
+build/hj4pair.log，Q506 原有 DOUBLE 使整批拒绝。现按内置函数定义与回调核验后保持浮点列原生更新，任意相邻 BIGINT SUM 共用相同过滤选区，差分 5000001 行命中、零回退。Q681 自适应配对仅 131072 行，两个状态合计回退 199737856 行。无独立收益结论。hjstar.freeze 的 hjcnt 双轮独担成本后 Q539（1 亿行）净损失 939678 / 905179 微秒，Q672（50 万行）损失 26640 / 39197 微秒，均保留原生。
+
+hjrank.freeze，hjid、hjcol、hjsparse，单列复用双通道打包，按 OFFSET 只排序输出区间。Q39、Q49–53、Q55、Q57、Q351、Q361、Q372 各有 3000 万至 1 亿行命中，独担成本最小净省 127571 微秒，对照最大绝对值 2325 微秒，RSS 峰值 1795292 KiB。累计 166 个正收益编号。hjdates0 中 Q235 已命中 17305498 行但回退 15804 行，验收失败。
+
+## 外连接与共享回本复核
+
+沿用 DirectReplay 与原生匹配标记，扩到 RIGHT、FULL；日期排序以保留值表示 NULL，真实日期冲突回放。分组计数复用原生字典槽。Linux Release，hktest.unit 七项和 hkttest.unit 三项通过。单线程、4 GB，hkmain、hkrmore、hkouter、hkord、hkgrps、hktaxwin 的 freeze 核对源码、输入和二进制。RSS 峰值 4125528 KiB。独立训练 1800 万行事实表，每轮四对。常规连接留出两对，税额过滤组预设 YIHUDB_SELECTIVE_JOIN=1，留出和无关对照各八对，另起进程反序。差分对比完整输出，每对检查目录执行量增长。hjleft0、hkdays0 未通过，不补记收益。Q235 仍回退 15804 行，日期 NULL 支持未消除该回退。
+
+hkfilt、hkright、hkrid、hkrsum、hkrtype、hkrcond、hkrnull、hkemail、hkpayload、hkpred、hkdict、hktax 共 39 条，36 条通过。Q413 独担净额 +588853 / −283828 微秒，Q539、Q672 经字典复用仍亏损。hktax 在 Q86、Q71、Q83 两轮合计各净省 5.199 / 5.053 秒。Q71 仅记录 4074 行编译探测，独担净省 132281 / 251744 微秒，只归因于整条查询的实验路径，不外推为每行收益。
+
+[共享账单](benefit_shared.csv)按进程扣一次观测、维护和退役，保留拒绝样本，86 组中 74 组两轮净额均超过对照绝对值。等比例复用回本次数按费用加噪声除以平均毛收益后向下取整加一，毛收益非正留空。运行 python3 test/selfevol/summarize_inventory.py --benefits dev_docs/self_evolution/{benefit_admission,benefit_totals,opportunities,benefit_shared}.csv 可复算。重复记录、缺反序、错误净额、错账、缺命中等六个篡改样本均拒绝。
+
+[逐条独担账单](benefit_totals.csv)按编号取最后通过版本，224 条双轮命中，198 条通过，原生合计 2337.440 秒，净省 843.053 秒（36.0674%，仅通过样本，不能外推全库）。另计早期 Q324、Q554、Q611、Q639，不混进加权时间。累计由 166 增至 202/778。小写合并空白后 Q204 与 Q393 同文，共 201 条不同文本。
+
+## 路径竞争和跨连接退役
+
+复用 SetCostModel、KernelLease 和 AutomaticMaintenance。SMALLINT 集合计数用 64/2048 行、字典 8/128 项、稀疏及稠密样本交错校准原生、通用 C++ 和 LLVM，通用路径按字典项判定后累加，不报 LLVM 命中。Linux Release hltest.unit 六项通过，含 32/33 项插值、越界、重复标定、布局预测、竞争发布、取消、四租约、负收益降级、冷却及重新训练。
+
+原 hlmix 通过，hlrev 的 GROUP_SUM 预测负收益被正确拒绝，测试误要求全部发布。现在该族若收益不抵成本需验证冷却与零占用，照扣准备费用。hl2awin / hl2bwin 冻结，hl2a / hl2b 反转族序和每对执行顺序。两轮实际均七族独立发布、两连接切换，每轮 28 次留出命中，GROUP_SUM 连续负收益退役，六族保留。RANK 在两次空闲窗口由观察转退役，新租约拒绝，旧租约释放前字节仍在账，其余驻留无损。总驻留 199349 字节，关闭后零槽、零字节，峰值 RSS 450816 KiB。
+
+训练总墙钟相对增量 1.157% / 0.829%（逐族正差合计 1.179% / 0.896%），早前低于 1% 的结果不能作上限。扣逐族观测正差、准备、租约释放与会话销毁后留出净省 302.218 / 315.431 ms，无关查询差 −2.394 / −0.108 ms。口径为实验驱动的配对执行窗口，不含比较结果等测试开销，不计入业务准入数。
+
+## 表达式和联合计数差分
+
+复用 Program、RegionEmitter、FilterBinding、ProjectionExperiment 与原生聚合回调。在同一 VARCHAR 列上复用 contains 搜索结果及 NULL 判断，字典小于等于 256 项且行数超过字典两倍时复用逐项搜索。仍只接收一枚非空值常量，最长 64 字节。Linux Release，hmreal.log，单线程原 SQL Q561、Q562 全结果差分通过，编译分别命中 100000000、29888713 行。仅常量的值投影生成一个元组并保持常量向量布局，Q65、66、67、707 各命中一次。峰值 RSS 275496 KiB，无净收益主张。
+
+hm3test.unit 中 scalar regions、decimal rescaling、decimal region guards、compressed values、region fallback、date parts and constants 覆盖精度不超过 18 位的乘减和缩位、正负半值远离零、舍入溢出原生错误、宽整数基值与 8/16 位无符号差值往返、越界拒绝、小整数转 DOUBLE、跨纪元及无穷时间戳、嵌套 CASE/IN/NULL。缩位用整数除法，时间戳先取 DATE 再复用日历实现。保持原生错误路径。
+
+joint predicate counts 将同一批次的 2 至 8 个独立过滤计数谓词合并为单个多输出图。在原生无分组聚合入口消费扫描传来的批次，全部掩码生成成功才更新各自的原生计数，失败仍走原生执行器。仅接受确定、无异常、无 DISTINCT/排序的内置 count_star。1、4 线程复用投影生成的同一份三输出代码，交换列重绑，两条查询各命中 150003 行且全结果一致。fixed fusion 也通过。范围限同一流水线的计数区域，未合并任意物理子树。
+
+## 分组位图和窗口差分
+
+复用 HashGroups 散列，至多三键的 DISTINCT 和 COUNT(*) 以批内代表行压缩，重复散列逐列按 NotDistinctFrom 核验后再更新原生表。编译探测表为两倍标准向量长度。hm3test.unit 中 clustered counts、clustered sum runs、paired sums、typed filtered reductions 覆盖高基数、空值、日期、字典、多列更新和分组选区。保留旧版双状态回调限制。
+
+通过现有直接探测接口传递位图及域大小，保留原生不匹配输出和外连接标记。直接探测 ABI 37，进程协议 linked-v16。direct integer probes 在 1、4 线程校验 SEMI、ANTI、INNER、LEFT、RIGHT、FULL，含越界、NULL 和重复键。hmanti.freeze 的 hmbits 双轮原 SQL Q303、Q308 各有 1 亿行探测，完整差分通过，独担成本后分别为 −337723 / −388475、−355885 / −270925 微秒。两条均拒绝，峰值 RSS 1681364 KiB。共 87 组、226 个账内编号，198 个通过，连同早期四条累计仍为 202。
+
+复用现有排序编码、载荷及缓冲归并。显式 EnableRuns 开启时短段按完整二进制键生成置换，原记录连同载荷指针整体换位。窗口沿用原生分区和取值游标，受检下标支持 ROW_NUMBER、常量 NTILE 和固定偏移 LAG，其他情况走原生。binary sort payloads 每种排序 65539 行，partition indexes 每种 9011 行，1、4 线程，含跨批偏移、桶多于行、默认值及原生回退。bigint-reduction-v15。hm 构建发现空数组参数错误，hm2test 暴露空指针、UINT16 访问和非零列绑定问题。修正后 hm3test 全部 19 项通过。
+
+## 三十二项最终核验
+
+基线 7bbc43092b1，Linux Release，build/hm778/plan.freeze 核验输入、源码和二进制。778 条只取计划及逐节点编译回执，峰值 RSS 641876 KiB。以 YIHUDB_INVENTORY_PLAN_IDS、YIHUDB_AUDIT_BOUNDARY=1、YIHUDB_AUDIT_SCAN=1 运行 Self evolution YihuDB inventory，使用 summarize_inventory.py --opportunities 合并原计划路径与 fa_profile、fd_profile、ga120、haimg0–7 的 356 条原生画像。二次生成的[覆盖表](opportunities.csv)、[独担成本](benefit_totals.csv)、[共享成本](benefit_shared.csv)与入库文件逐字节一致。
+
+- 查询 651 → 665/778（85.48%），650 条有完整算子入口，另 15 条仅完整扫描谓词。新增普通读表 Q65、66、67、549、707，空结果上方的 Q479，以及 DUMMY_SCAN 上方的 Q755、757、765、766、768、770、771、772。普通读表 645/646，剩余 Q307；另有 Q230、231 空分支及 77 条空结果、24 条元数据、9 条无扫描计划。静态覆盖只要求至少一个完整入口，不保证实际有输入。
+- 5840 个计划节点中完整算子 2768，完整扫描谓词 572，合计 3340（43.07% → 57.19%）。排序 331、窗口 19、完整分组 236、连接探测 163。局部节点逐个复核，21 个分组仅更新、29 个 Top-N 仅局部键处理，分属 50 个另有完整入口的查询，均不进分子。
+- 逐节点两次原生画像取中位数，完整算子及扫描的输出行次合计 41321657859.5 / 72009690487（57.38%），不同节点重复经过同一行，各计一次。工作线程耗时分别为 504198.399、94423.902 ms，合计 598622.301 / 766179.577 ms（78.13%）。按节点归属，包含原生归并、分区、输出和扫描开销，不能解释为内核耗时或可节省比例。局部 3522.346 ms 不进分子。
+- hmreg.unit 按名称串行执行 134 项，零跳过。最终二进制 hmfinala、hmfinalb 各七族发布、28 次留出命中，六族通过，GROUP_SUM 退役，再验证 RANK 空闲退役及租约结束。训练墙钟增量 0.650% / 0.736%，混合净省 323.714 / 320.503 ms，对照差 −0.218 / −0.221 ms，峰值 RSS 447264 KiB。实验默认关闭。全成本正收益为分批累计，未对 202 条在最后版本重跑。

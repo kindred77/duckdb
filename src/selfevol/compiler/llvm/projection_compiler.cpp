@@ -1,4 +1,5 @@
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
+#include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
 #include "duckdb/selfevol/runtime/month_input.hpp"
 #include "duckdb/common/vector_size.hpp"
@@ -249,10 +250,14 @@ class ScalarProjection final : public CompiledProjection, private JitOwner {
 	Program graph;
 	KernelContract contract;
 	RegionKernel code;
+	bool contains = false;
 
 public:
 	ScalarProjection(Program graph_p, shared_ptr<JitPageBudget> budget)
 	    : JitOwner(std::move(budget)), graph(std::move(graph_p)), contract(graph), code(*this, graph) {
+		for (auto &node : graph.GetRegion().nodes) {
+			contains |= node.kind == SuboperatorType::TEXT_CONTAINS;
+		}
 	}
 	const Program &Graph() const override {
 		return graph;
@@ -407,7 +412,7 @@ public:
 	std::optional<idx_t> TryResidual(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
 	                                 SelectionVector &out) const override {
 		auto n = input.size();
-		if (!code.residual || !out.data() || out.Capacity() < n) {
+		if (contains || !code.residual || !out.data() || out.Capacity() < n) {
 			return std::nullopt;
 		}
 		RegionKernel::Batch batch;
@@ -448,12 +453,26 @@ public:
 				}
 			}
 		}
-		if (std::find(contract.values.begin(), contract.values.end(), LogicalType::UHUGEINT) == contract.values.end() &&
+		if (!contains &&
+		    std::find(contract.values.begin(), contract.values.end(), LogicalType::UHUGEINT) == contract.values.end() &&
 		    TryTextDictionary(input, slots, constants, outputs)) {
 			return true;
 		}
 		RegionKernel::Batch batch;
-		if (!batch.Prepare(contract, input, slots, constants)) {
+		vector<int8_t> mask;
+		if (contains) {
+			if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != 1 || slots.front() >= input.ColumnCount() ||
+			    constants.size() != 1 || constants.front().type() != LogicalType::VARCHAR ||
+			    constants.front().IsNull() || StringValue::Get(constants.front()).size() > 64 ||
+			    input.data[slots.front()].size() != n ||
+			    !FilterBinding::MatchText(input.data[slots.front()], StringValue::Get(constants.front()), true, mask) ||
+			    !batch.Borrow(input.data[slots.front()], LogicalType::VARCHAR, n, 0, false)) {
+				return false;
+			}
+			batch.inputs[3] = mask.data();
+			batch.all_valid = false;
+			batch.flat = false;
+		} else if (!batch.Prepare(contract, input, slots, constants)) {
 			return false;
 		}
 		if (code.checked_boolean && batch.all_valid) {

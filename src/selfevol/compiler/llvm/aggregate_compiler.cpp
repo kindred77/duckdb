@@ -41,6 +41,9 @@ public:
 		ii = reinterpret_cast<PackEntry>(Lookup("rank_ii"));
 		it = reinterpret_cast<PackEntry>(Lookup("rank_it"));
 		ti = reinterpret_cast<PackEntry>(Lookup("rank_ti"));
+		number = reinterpret_cast<WindowEntry>(Lookup("row_number"));
+		tile = reinterpret_cast<WindowEntry>(Lookup("tile_number"));
+		lag = reinterpret_cast<WindowEntry>(Lookup("lag_index"));
 	}
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
@@ -135,6 +138,27 @@ public:
 		return true;
 	}
 
+	bool Window(ExpressionType type, idx_t first, array_ptr<const idx_t> starts, array_ptr<const idx_t> ends,
+	            idx_t argument, array_ptr<int64_t> out) const override {
+		auto n = out.size();
+		if (!n || n > STANDARD_VECTOR_SIZE || starts.size() != n || first > idx_t(INT64_MAX) - n) {
+			return false;
+		}
+		auto fn = type == ExpressionType::WINDOW_ROW_NUMBER ? number
+		          : type == ExpressionType::WINDOW_NTILE    ? tile
+		          : type == ExpressionType::WINDOW_LAG      ? lag
+		                                                    : nullptr;
+		if (!fn || (fn == tile && (!argument || ends.size() != n))) {
+			return false;
+		}
+		for (idx_t j = 0; j < n; j++) {
+			if (starts[j] > first + j || (fn == tile && (ends[j] <= first + j || ends[j] > idx_t(INT64_MAX)))) {
+				return false;
+			}
+		}
+		fn(first, starts.data(), ends.empty() ? nullptr : ends.data(), argument, out.data(), NumericCast<uint32_t>(n));
+		return true;
+	}
 	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> output) const override {
 		auto n = left.size();
 		if (!n || n > STANDARD_VECTOR_SIZE || n != right.size() || n > output.size()) {
@@ -150,6 +174,8 @@ public:
 	}
 
 private:
+	using WindowEntry = void (*)(idx_t, const idx_t *, const idx_t *, idx_t, int64_t *, uint32_t);
+	WindowEntry number, tile, lag;
 	using PackEntry = void (*)(const void *, const void *, uint64_t, uint64_t *, uint32_t);
 	PackEntry ii, it, ti;
 	template <class T>
@@ -276,7 +302,7 @@ public:
 		    ids.size() < keys.size()) {
 			return 0;
 		}
-		uint32_t table[512] = {};
+		uint32_t table[2 * STANDARD_VECTOR_SIZE] = {};
 		return probe(keys.data(), table, reps.data(), ids.data(), NumericCast<uint32_t>(keys.size()));
 	}
 	bool Group(const Vector &input, const sel_t *dict, const uint64_t *ht, GroupScratch &scratch) const override {

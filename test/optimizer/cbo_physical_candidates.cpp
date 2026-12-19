@@ -4101,6 +4101,23 @@ TEST_CASE("CBO resumes uncached CTE producer layouts and guards the operator cac
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes the cross product cache check through a late nested column",
+          "[cbo][cbo_native_physical][cbo_cte_cache_types]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	con.BeginTransaction();
+	string columns;
+	for (idx_t i = 0; i < 17; i++) {
+		columns += "i AS c" + to_string(i) + ",";
+	}
+	const auto body = "SELECT i FROM (SELECT i," + columns +
+	                  "struct_pack(v := [i]) AS payload FROM range(63) t(i)) a, range(61) r(k)";
+	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + body + ") SELECT i FROM q LIMIT 1", prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branches",
           "[cbo][cbo_native_physical][cbo_cte_delivery_resume]") {
 	const auto prune = GENERATE(false, true);

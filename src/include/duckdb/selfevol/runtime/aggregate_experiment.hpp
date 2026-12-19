@@ -1,5 +1,6 @@
 #pragma once
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/enums/expression_type.hpp"
 #include <atomic>
 #include <optional>
 #include <functional>
@@ -70,6 +71,10 @@ public:
 	virtual std::optional<idx_t> Compact(const Vector &, array_ptr<int64_t>, bool, int64_t) const {
 		return std::nullopt;
 	}
+	virtual bool Window(ExpressionType, idx_t, array_ptr<const idx_t>, array_ptr<const idx_t>, idx_t,
+	                    array_ptr<int64_t>) const {
+		return false;
+	}
 	virtual bool Pack(const Vector &, const Vector &, uint64_t, array_ptr<uint64_t>) const {
 		return false;
 	}
@@ -94,9 +99,11 @@ struct KeyExperiment {
 struct ClusteredReduction {
 	std::function<void(idx_t, uint64_t)> observe;
 	bool filtered = false;
+	bool star_only = false;
+	bool distinct_keys = false;
 	GroupScratch scratch;
 	DataChunk compact;
-	bool PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload);
+	bool PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload, optional_ptr<Vector> hashes);
 	bool Flush(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload,
 	           const std::function<data_ptr_t(idx_t)> &address);
 	bool Scatter(RowOperationsState &state, vector<AggregateObject> &aggregates, DataChunk &payload, idx_t capacity,
@@ -147,6 +154,8 @@ struct AggregateExperiment {
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe,
 	                                     std::optional<BigIntReduction> operation = {});
+	DUCKDB_API static void EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
+	static shared_ptr<BigIntAggregateKernel> ActiveRuns(ClientContext &context);
 	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);

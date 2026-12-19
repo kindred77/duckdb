@@ -95,7 +95,7 @@ struct KernelABI {
 			return KernelABI {34, KernelLayout::FLAT_ALL_VALID};
 		}
 		if (graph.IsDirectProbe()) {
-			return KernelABI {35, KernelLayout::FLAT_ALL_VALID};
+			return KernelABI {37, KernelLayout::FLAT_ALL_VALID};
 		}
 		if (graph.IsCheckedCastComparison()) {
 			return KernelABI {3, KernelLayout::FLAT_WITH_VALIDITY};

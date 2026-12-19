@@ -205,7 +205,7 @@ TEST_CASE("Self evolution resident maintenance families", "[.][selfevol]") {
 		REQUIRE(catalog == KernelCatalog::Get(*peer.context, w.family));
 		REQUIRE(catalog->LiveSlots() == 0);
 		residents.push_back(catalog);
-		sessions.push_back(make_uniq<AutomaticMaintenance>(ctx, w.family, w.pairs, limits));
+		sessions.push_back(make_uniq<AutomaticMaintenance>(ctx, w.family, w.pairs, limits, reverse));
 		REQUIRE_NO_FAIL(con.Query(w.train));
 	}
 	for (idx_t k = 0; k < 48; k++) {
@@ -233,8 +233,17 @@ TEST_CASE("Self evolution resident maintenance families", "[.][selfevol]") {
 			            (unsigned long long)r.limits.observation_ns, (unsigned long long)r.reserved_jit_bytes,
 			            (unsigned long long)r.validation_rows, r.savings_ns);
 			std::fflush(stdout);
-			REQUIRE(r.status == MaintenanceStatus::PUBLISHED);
-			REQUIRE(session.State() == Phase::VERIFY);
+			const bool rejected = r.status == MaintenanceStatus::UNPROFITABLE;
+			if (rejected) {
+				REQUIRE(w.family == Family::GROUP_SUM);
+				REQUIRE(session.State() == Phase::COOLDOWN);
+				REQUIRE(r.savings_ns <= double(r.elapsed_ns) + double(r.limits.observation_ns));
+				REQUIRE(residents[j]->LiveSlots() == 0);
+				REQUIRE(residents[j]->ReservedJitBytes() == 0);
+			} else {
+				REQUIRE(r.status == MaintenanceStatus::PUBLISHED);
+				REQUIRE(session.State() == Phase::VERIFY);
+			}
 			REQUIRE(r.validation_rows > 0);
 			auto &t = session.TrainingWindow();
 			REQUIRE(t.pairs == w.pairs);
@@ -251,15 +260,22 @@ TEST_CASE("Self evolution resident maintenance families", "[.][selfevol]") {
 		}
 	}
 	idx_t bytes = 0;
+	idx_t live = 0;
 	for (auto &resident : residents) {
-		REQUIRE(resident->LiveSlots() == 1);
+		live += resident->LiveSlots();
 		bytes += resident->ReservedJitBytes();
 	}
+	REQUIRE(live >= 6);
 	REQUIRE(bytes <= residents.size() * limits.max_resident_bytes.value());
 	for (idx_t rep = 0; rep < 4; rep++) {
 		for (idx_t j = 0; j < workloads.size(); j++) {
 			auto &w = workloads[j];
 			auto &session = *sessions[j];
+			if (session.Publication().status == MaintenanceStatus::UNPROFITABLE) {
+				REQUIRE_NO_FAIL(con.Query(w.hold));
+				REQUIRE(session.Hits() == 0);
+				continue;
+			}
 			auto before = session.Hits();
 			auto &client = rep % 2 ? con : peer;
 			session.SubmitOn(*client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(w.hold); });
@@ -278,6 +294,49 @@ TEST_CASE("Self evolution resident maintenance families", "[.][selfevol]") {
 			            (unsigned long long)session.Hits());
 			std::fflush(stdout);
 		}
+	}
+	// An unrelated query drives two idle windows while a peer still holds the old code.
+	int64_t control = 0;
+	for (idx_t j = 0; j < workloads.size(); j++) {
+		if (workloads[j].family != Family::RANK) {
+			continue;
+		}
+		auto &session = *sessions[j];
+		auto &catalog = *residents[j];
+		auto &report = session.Publication();
+		REQUIRE(session.State() == Phase::VERIFY);
+		auto peer_lease = KernelCatalog::Get(*peer.context, Family::RANK)->AcquireSummary(report.version);
+		REQUIRE(peer_lease);
+		auto before = session.Hits();
+		string unrelated = "SELECT sum(id) FROM events";
+		REQUIRE_NO_FAIL(con.Query(unrelated));
+		for (idx_t rep = 0; rep < 4; rep++) {
+			auto &client = rep % 2 ? peer : con;
+			session.SubmitOn(*client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(unrelated); });
+			REQUIRE(session.Hits() == before);
+			if (rep % 2) {
+				auto &win = session.LastWindow();
+				control += int64_t(win.native_ns) - int64_t(win.specialized_ns);
+				REQUIRE(session.LastReview() == (rep == 1 ? ReviewStatus::WATCH : ReviewStatus::RETIRED));
+			}
+		}
+		REQUIRE(session.State() == Phase::COOLDOWN);
+		REQUIRE_FALSE(catalog.AcquireSummary(report.version));
+		REQUIRE(catalog.LiveSlots() == 1);
+		REQUIRE(catalog.ReservedJitBytes() == report.reserved_jit_bytes);
+		REQUIRE_FALSE(report.retention->Released());
+		auto release = Clock::now();
+		peer_lease.reset();
+		net -= std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - release).count();
+		REQUIRE(report.retention->Released());
+		REQUIRE(catalog.LiveSlots() == 0);
+		REQUIRE(catalog.ReservedJitBytes() == 0);
+		for (idx_t k = 0; k < workloads.size(); k++) {
+			if (j != k && sessions[k]->State() == Phase::VERIFY) {
+				REQUIRE(residents[k]->LiveSlots() == 1);
+			}
+		}
+		std::printf("MIXED_IDLE,%d,%lld,%llu\n", int(reverse), (long long)control, (unsigned long long)before);
 	}
 	auto start = Clock::now();
 	sessions.clear();

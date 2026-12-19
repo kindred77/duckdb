@@ -147,6 +147,8 @@ def coverage(plans, directory, output=None):
             if line.rstrip() in (
                 "AUDIT|UNGROUPED_AGGREGATE",
                 "AUDIT|TABLE_SCAN",
+                "AUDIT|ORDER_BY",
+                "AUDIT|WINDOW",
                 "AUDIT|TOP_N",
                 "AUDIT|HASH_GROUP_BY",
                 "AUDIT|HASH_JOIN",
@@ -203,12 +205,14 @@ def opportunities(plans, directory, output, samples):
     """Rank measured nodes by worker time and unmeasured nodes by structural reuse."""
     nodes, shapes, counts, _, keys = coverage(plans, directory)
     times = defaultdict(list)
+    cardinalities = defaultdict(list)
     scanned = defaultdict(Counter)
     scan_ms = defaultdict(Counter)
     outputs = defaultdict(Counter)
     for sample in samples:
         for q, run, _, path, op, _, _, returned, rows, ms in measure(sample, nodes, shapes):
             times[q, path].append(float(ms))
+            cardinalities[q, path].append(int(returned))
             if op == "TABLE_SCAN":
                 scanned[q][sample, run] += int(rows)
                 scan_ms[q][sample, run] += float(ms)
@@ -227,6 +231,7 @@ def opportunities(plans, directory, output, samples):
             raise ValueError("Missing or duplicate " + operator + " receipt")
         return nodes
 
+    literals = receipts("LITERALS|", "PROJECTION")
     heads = receipts("HEADS|", "HASH_JOIN")
     string_ids = receipts("STRING|", "PROJECTION")
     keyed = receipts("KEYED|", "HASH_GROUP_BY")
@@ -236,6 +241,8 @@ def opportunities(plans, directory, output, samples):
             continue
         _, q, path, op, _ = line.split("|")
         key = q, path
+        if op == "PROJECTION" and line[6:] in literals:
+            op = "LITERAL_PROJECT"
         if op == "TOP_N" and line[6:] in ranked_nodes:
             op = "TOP_KEYS"
         if op == "HASH_GROUP_BY" and line[6:] in keyed:
@@ -256,7 +263,7 @@ def opportunities(plans, directory, output, samples):
         peers[signature].add(q)
         compiled[q].append((path, signature))
     ranked = []
-    complete = {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
+    complete = {"LITERAL_PROJECT", "ORDER_BY", "WINDOW", "FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
     plan_paths = defaultdict(list)
     for query, path in nodes:
         plan_paths[query].append(path)
@@ -331,12 +338,14 @@ def opportunities(plans, directory, output, samples):
         paths = {path: op for path, (op, _) in compiled[query]}
         stages = Counter()
         costs = Counter()
+        emitted = Counter()
         for path in plan_paths[query]:
             op = paths.get(path)
             stage = "host" if op is None else "scan" if op == "TABLE_SCAN" else "node" if op in complete else "partial"
             stages[stage] += 1
             if times[query, path]:
                 costs[stage] += median(times[query, path])
+                emitted[stage] += median(cardinalities[query, path])
         total = sum(costs.values())
         item.extend([sum(stages.values()), stages["node"], stages["scan"], stages["partial"]])
         item.extend(
@@ -350,18 +359,24 @@ def opportunities(plans, directory, output, samples):
             if costs
             else [""] * 5
         )
+        item.extend(
+            [sum(emitted.values()), emitted["node"], emitted["scan"], emitted["partial"]]
+            if emitted
+            else [""] * 4
+        )
     print(Counter(r[7] for r in ranked))
     print(Counter((r[7], r[1]) for r in ranked))
     write(
         output,
         "query scope operator path peers worker_ms compiled_nodes source scan_runs min_scanned max_scanned scan_worker_ms min_scan_output max_scan_output "
-        "plan_nodes full_nodes scan_nodes partial_nodes total_worker_ms full_worker_ms scan_predicate_node_ms partial_worker_ms covered_time_fraction",
+        "plan_nodes full_nodes scan_nodes partial_nodes total_worker_ms full_worker_ms scan_predicate_node_ms partial_worker_ms covered_time_fraction "
+        "total_output_rows full_output_rows scan_output_rows partial_output_rows",
         ranked,
     )
     print(Counter(r[1] for r in ranked))
 
 
-def benefits(ledger, output, workloads=None):
+def benefits(ledger, output, workloads=None, shared_output=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -381,6 +396,7 @@ def benefits(ledger, output, workloads=None):
     if not windows:
         raise ValueError("Empty ledger")
     entries = defaultdict(list)
+    cohorts = []
     for (name, label), window in windows.items():
         if window.keys() != windows.get((name, "b" if label == "a" else "a"), {}).keys():
             raise ValueError(("Unpaired queries", name))
@@ -403,6 +419,25 @@ def benefits(ledger, output, workloads=None):
             entries[name, query].append((row, runs))
         if gross - sum(shared[0]) != shared[2]:
             raise ValueError(("Incorrect shared net", name, label))
+        pairs = sum(r["pairs"] for r in window.values())
+        cost = sum(shared[0])
+        noise = abs(shared[1])
+        # Keep rejected workloads in the original mix. One training bill per process.
+        cohorts.append(
+            [
+                name,
+                label,
+                " ".join(window),
+                len(window),
+                pairs,
+                gross,
+                cost,
+                shared[2],
+                noise,
+                int(shared[2] > noise),
+                (cost + noise) * pairs // gross + 1 if gross > 0 else "",
+            ]
+        )
     results = []
     for (name, query), samples in entries.items():
         accepted = all(r["standalone_net_us"] > abs(r["control_delta_us"]) for r, _ in samples)
@@ -429,6 +464,12 @@ def benefits(ledger, output, workloads=None):
             ]
         )
     write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
+    if shared_output:
+        write(
+            shared_output,
+            "family window queries distinct_ids executions gross_us charges_us net_us noise_us positive break_even_runs",
+            cohorts,
+        )
     # Prefer the last recorded passing version per query, not the largest observed speedup.
     unique = {}
     for row in results:
@@ -454,9 +495,14 @@ def benefits(ledger, output, workloads=None):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--benefits"]:
-        if len(sys.argv) not in (4, 5):
-            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV [OPPORTUNITIES]")
-        benefits(sys.argv[2], Path(sys.argv[3]), sys.argv[4] if len(sys.argv) == 5 else None)
+        if len(sys.argv) not in (4, 5, 6):
+            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV [OPPORTUNITIES [SHARED_CSV]]")
+        benefits(
+            sys.argv[2],
+            Path(sys.argv[3]),
+            sys.argv[4] if len(sys.argv) >= 5 else None,
+            Path(sys.argv[5]) if len(sys.argv) == 6 else None,
+        )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:
         if len(sys.argv) < 5:

@@ -52,16 +52,17 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 	case SuboperatorType::COMPRESS_INTEGER:
 	case SuboperatorType::DECOMPRESS_INTEGER: {
 		bool pack = node.kind == SuboperatorType::COMPRESS_INTEGER;
+		bool wide = node.source_type == LogicalTypeId::USMALLINT;
 		if (arg(0).IsNull() || arg(1).IsNull()) {
-			return Value(pack ? LogicalType::UTINYINT : LogicalType::BIGINT);
+			return Value(pack ? (wide ? LogicalType::USMALLINT : LogicalType::UTINYINT) : LogicalType::BIGINT);
 		}
 		auto value = arg(0).GetValue<int64_t>(), minimum = arg(1).GetValue<int64_t>();
 		if (pack) {
 			auto delta = uint64_t(value) - uint64_t(minimum);
-			if (value < minimum || delta > 255) {
+			if (value < minimum || delta > (wide ? 65535U : 255U)) {
 				throw OutOfRangeException("Invalid compressed integer");
 			}
-			return Value::UTINYINT(NumericCast<uint8_t>(delta));
+			return wide ? Value::USMALLINT(NumericCast<uint16_t>(delta)) : Value::UTINYINT(NumericCast<uint8_t>(delta));
 		}
 		if (minimum > INT64_MAX - value) {
 			throw OutOfRangeException("Invalid decompressed integer");

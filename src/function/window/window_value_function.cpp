@@ -3,6 +3,7 @@
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/window/window_executor.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include <cmath>
 #include "duckdb/common/operator/add.hpp"
@@ -275,6 +276,8 @@ public:
 	                         const ValidityMask &partition_mask, const ValidityMask &order_mask)
 	    // The value tree must share the row tree's total ordering
 	    : WindowValueGlobalState(client, executor, payload_count, partition_mask, order_mask, true) {
+		selfevol::AggregateExperiment::RankObserver ignored;
+		rank = selfevol::AggregateExperiment::ActiveRank(client, ignored);
 		if (value_tree) {
 			use_framing = true;
 
@@ -298,6 +301,7 @@ public:
 
 	//! Flag that we are using framing, even if we don't need the trees
 	bool use_framing = false;
+	shared_ptr<selfevol::BigIntAggregateKernel> rank;
 
 	//! Merge sort tree to map partition offset to row number (algorithm from Section 4.5)
 	unique_ptr<WindowTokenTree> row_tree;
@@ -828,6 +832,28 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 		can_shift = can_shift && wexpr.GetChildren()[2]->IsFoldable();
 	}
 
+	if (glstate.rank && can_shift && count && count <= STANDARD_VECTOR_SIZE &&
+	    wexpr.GetExpressionType() == ExpressionType::WINDOW_LAG && !wexpr.IgnoreNulls() &&
+	    (!has_offset || (eval_chunk.data[offset_idx].GetVectorType() == VectorType::CONSTANT_VECTOR &&
+	                     !leadlag_offset.CellIsNull(0)))) {
+		auto argument = has_offset ? leadlag_offset.GetCell<int64_t>(0) : int64_t(1);
+		int64_t positions[STANDARD_VECTOR_SIZE];
+		if (argument >= 0 &&
+		    glstate.rank->Window(ExpressionType::WINDOW_LAG, row_idx, {partition_begin, count}, {partition_begin, 0},
+		                         NumericCast<idx_t>(argument), {positions, count})) {
+			for (idx_t j = 0; j < count; j++) {
+				if (positions[j] >= 0) {
+					cursor.CopyCell(0, NumericCast<idx_t>(positions[j]), result, j);
+				} else if (has_default) {
+					leadlag_default.CopyCell(result, j);
+				} else {
+					FlatVector::SetNull(result, j, true);
+				}
+			}
+			glstate.rank->accepted += count;
+			return;
+		}
+	}
 	const auto row_end = row_idx + count;
 	for (idx_t i = 0; i < count;) {
 		int64_t offset = 1;

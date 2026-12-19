@@ -157,6 +157,13 @@ public:
 		}
 		return owner->summary->Compact(input, out, descending, cutoff);
 	}
+	bool Window(ExpressionType type, idx_t first, array_ptr<const idx_t> starts, array_ptr<const idx_t> ends,
+	            idx_t argument, array_ptr<int64_t> out) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined window kernel");
+		}
+		return owner->summary->Window(type, first, starts, ends, argument, out);
+	}
 	bool Pack(const Vector &left, const Vector &right, uint64_t mask, array_ptr<uint64_t> out) const override {
 		if (owner->unsafe.load()) {
 			throw InvalidInputException("Quarantined ranked keys");
@@ -384,14 +391,15 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 
 std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
                                             Vector &pointers, SelectionVector &out,
-                                            optional_ptr<SelectionVector> mapping) const {
+                                            optional_ptr<SelectionVector> mapping, std::optional<array_ptr<bool>> flags,
+                                            idx_t domain) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined direct probe");
 	}
-	if (directory.size() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+	if ((!flags ? directory.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity()) {
 		return std::nullopt;
 	}
-	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping), keys.size());
+	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping, flags, domain), keys.size());
 }
 std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
 	if (owner->unsafe.load()) {
@@ -411,7 +419,12 @@ std::optional<idx_t> KernelLease::TryCount(const DataChunk &input, std::optional
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
-	return owner->Record(bound->TryCount(input, owner->cardinality_cost.get(), selected), input.size());
+	bool generic = false;
+	auto result = bound->TryCount(input, owner->cardinality_cost.get(), selected, &generic);
+	if (generic) {
+		return result;
+	}
+	return owner->Record(result, input.size());
 }
 
 shared_ptr<KernelVersion> KernelCatalog::RetireLocked(bool unsafe) {
@@ -629,7 +642,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		        .count();
 		report.savings_ns = report.forecast.Estimate(gain);
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-		KernelABI abi {28U, KernelLayout::BIGINT_RANKED_KEYS};
+		KernelABI abi {36U, KernelLayout::BIGINT_RANKED_KEYS};
 		candidate->descriptor =
 		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
 	} else if (hot->graph.IsDictionarySummary()) {
@@ -765,8 +778,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	return report;
 }
-AutomaticMaintenance::AutomaticMaintenance(ClientContext &ctx, Family kind, idx_t count, MaintenanceLimits budget)
-    : origin(ctx), catalog(KernelCatalog::Get(ctx, kind)), family(kind), train_pairs(count), limits(budget) {
+AutomaticMaintenance::AutomaticMaintenance(ClientContext &ctx, Family kind, idx_t count, MaintenanceLimits budget,
+                                           bool reverse_p)
+    : origin(ctx), catalog(KernelCatalog::Get(ctx, kind)), family(kind), train_pairs(count), reverse(reverse_p),
+      limits(budget) {
 	if (count < 2 || count > 64 || catalog->LiveSlots()) {
 		throw InvalidInputException("Automatic maintenance needs a fresh catalog and 2 to 64 training pairs");
 	}
@@ -902,7 +917,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 	uint64_t elapsed[2];
 	auto before = catalog->ExecutedRows(report);
 	for (idx_t j = 0; j < 2; j++) {
-		auto arm = j ^ (window.pairs % 2);
+		auto arm = j ^ (window.pairs % 2) ^ reverse;
 		auto begin = Clock::now();
 		if (arm) {
 			Install(context);
