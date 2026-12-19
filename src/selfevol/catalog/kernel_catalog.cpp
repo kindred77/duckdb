@@ -273,6 +273,11 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			auto month = hot->graph.Matches(ProjectionExperiment::Month());
 			KernelABI abi {month ? 6U : 7U,
 			               month ? KernelLayout::DATE_FLAT_OR_DICTIONARY : KernelLayout::PRODUCT_FLAT_OR_DICTIONARY};
+			if (hot->graph.Matches(ProjectionExperiment::Widen())) {
+				abi = {9U, KernelLayout::INTEGER_FLAT_OR_DICTIONARY};
+			} else if (hot->graph.Matches(ProjectionExperiment::DateDifference())) {
+				abi = {10U, KernelLayout::DATE_PAIR_FLAT_OR_DICTIONARY};
+			}
 			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
 			candidate->descriptor =
 			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});

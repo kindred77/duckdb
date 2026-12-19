@@ -1,4 +1,4 @@
-#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/selfevol/program/numeric_cast.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -6,8 +6,6 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
-#include "duckdb/storage/statistics/base_statistics.hpp"
-#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -142,23 +140,10 @@ std::optional<FilterBinding> FilterBinding::LowerFixed(const Expression &expr, F
 		    right.Cast<BoundConstantExpression>().GetValue().IsNull()) {
 			return reject(FilterRejection::OPERAND);
 		}
-		// Match the default cast function itself. Matching statistics callbacks alone is insufficient.
-		CastFunctionSet defaults;
-		auto request = GetCastFunctionInput::Default();
-		auto builtin = defaults.GetCastFunction(LogicalType::BIGINT, LogicalType::INTEGER, request);
-		auto &actual = BoundCastExpression::GetBoundCast(cast);
-		if (!actual.Equals(builtin) && actual.HasSameStatisticsCallback(builtin)) {
-			// Statistics propagation can replace the default checked loop with its range-proven variant.
-			// Reconstruct that function on a private descriptor only. Generated code always checks every value.
-			auto stats = NumericStats::CreateEmpty(LogicalType::BIGINT);
-			NumericStats::SetMin(stats, Value::BIGINT(INT32_MIN));
-			NumericStats::SetMax(stats, Value::BIGINT(INT32_MAX));
-			builtin.PropagateStatistics(LogicalType::BIGINT, LogicalType::INTEGER, stats);
-		}
-		if (actual.GetCastData() || actual.HasInitLocalState() || !actual.Equals(builtin)) {
+		auto canonical = CanonicalNumericCast(cast, source, LogicalType::INTEGER);
+		if (!canonical) {
 			return reject(FilterRejection::IMPLEMENTATION);
 		}
-		auto canonical = BoundCastExpression::Create(source.Copy(), LogicalType::INTEGER, std::move(builtin));
 		auto op = expr.GetExpressionType();
 		if (!cmp.Equals(*BoundComparisonExpression::Create(op, std::move(canonical), right.Copy()))) {
 			return reject(FilterRejection::IMPLEMENTATION);

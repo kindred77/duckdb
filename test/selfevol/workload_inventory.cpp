@@ -95,7 +95,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		CompiledFilter code(*filter, false, SetVariant::LINEAR, pages);
 		REQUIRE(code.Graph().Matches(filter->Graph()));
 	} else {
-		auto graph = projection->month ? ProjectionExperiment::Month() : ProjectionExperiment::Product();
+		auto graph = projection->Graph();
 		auto code = CompileProjection(graph, pages);
 		REQUIRE(code->Graph().Matches(graph));
 	}

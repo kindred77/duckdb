@@ -14,6 +14,9 @@ namespace duckdb {
 namespace selfevol {
 namespace {
 using namespace llvm_backend;
+using DifferenceEntry = void (*)(const date_t *, const date_t *, validity_t *, uint32_t, int64_t *, const sel_t *,
+                                 const sel_t *, const validity_t *, const validity_t *);
+using WidenEntry = void (*)(const int32_t *, const uint8_t *, const validity_t *, uint32_t, int64_t *, const sel_t *);
 using ProductEntry = void (*)(const int64_t *, const double *, validity_t *, uint32_t, double *, const sel_t *,
                               const sel_t *, const validity_t *, const validity_t *);
 
@@ -70,9 +73,10 @@ struct ProjectionTimer {
 	}
 };
 
-class ProductKernel final : public ValueKernel<ProductEntry> {
+template <class ENTRY, class INPUT, class OUTPUT, LogicalTypeId TYPE>
+class BinaryKernel final : public ValueKernel<ENTRY> {
 public:
-	using ValueKernel<ProductEntry>::ValueKernel;
+	using ValueKernel<ENTRY>::ValueKernel;
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
 		return Project<false>(input, slots, result, nullptr);
 	}
@@ -96,8 +100,8 @@ private:
 		}
 		auto &lhs = input.data[slots[0]];
 		auto &rhs = input.data[slots[1]];
-		auto view = ProductInput::TryBorrow(lhs, rhs, n);
-		if (!view || result.GetType() != LogicalType::DOUBLE || !result.GetBufferRef() ||
+		auto view = INPUT::TryBorrow(lhs, rhs, n);
+		if (!view || result.GetType() != LogicalType(TYPE) || !result.GetBufferRef() ||
 		    result.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(result) < n) {
 			return false;
 		}
@@ -107,8 +111,9 @@ private:
 		if (result.GetBufferRef() == a.GetBufferRef() || result.GetBufferRef() == b.GetBufferRef()) {
 			return false;
 		}
-		auto data = FlatVector::GetDataMutable<double>(result);
-		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(double) || data == view->right.data ||
+		auto data = FlatVector::GetDataMutable<OUTPUT>(result);
+		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(OUTPUT) ||
+		    reinterpret_cast<const void *>(data) == view->right.data ||
 		    reinterpret_cast<const void *>(data) == view->left.data) {
 			return false;
 		}
@@ -131,8 +136,8 @@ private:
 			timer->Mark(diagnostic->validity_ns);
 		}
 		auto variant = (indexed ? 2 : 0) + (mask.GetData() ? 1 : 0);
-		entries[variant](view->left.data, view->right.data, mask.GetData(), static_cast<uint32_t>(n), data,
-		                 view->left.indices, view->right.indices, view->left.validity, view->right.validity);
+		this->entries[variant](view->left.data, view->right.data, mask.GetData(), static_cast<uint32_t>(n), data,
+		                       view->left.indices, view->right.indices, view->left.validity, view->right.validity);
 		FlatVector::SetSize(result, n);
 		if (MEASURE) {
 			timer->Mark(diagnostic->compute_store_ns);
@@ -141,12 +146,15 @@ private:
 	}
 };
 
-class MonthKernel final : public ValueKernel<MonthEntry> {
+template <class ENTRY, class INPUT, class OUTPUT, LogicalTypeId TYPE>
+class UnaryKernel final : public ValueKernel<ENTRY> {
 public:
-	explicit MonthKernel(Program program, shared_ptr<JitPageBudget> pages)
-	    : ValueKernel<MonthEntry>(std::move(program), std::move(pages)) {
-		ReserveData(sizeof(MonthOffsets));
-		calendar = make_uniq<MonthOffsets>();
+	explicit UnaryKernel(Program program, shared_ptr<JitPageBudget> pages)
+	    : ValueKernel<ENTRY>(std::move(program), std::move(pages)) {
+		if constexpr (TYPE == LogicalTypeId::TIMESTAMP) {
+			this->ReserveData(sizeof(MonthOffsets));
+			calendar = make_uniq<MonthOffsets>();
+		}
 	}
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
 		return Project<false>(input, slots, result, nullptr);
@@ -171,8 +179,8 @@ private:
 			return false;
 		}
 		auto &column = input.data[slots[0]];
-		auto view = DateInput::TryBorrowIndexed(column, n);
-		if (!view || !result.GetBufferRef() || result.GetType() != LogicalType::TIMESTAMP ||
+		auto view = INPUT::TryBorrowIndexed(column, n);
+		if (!view || !result.GetBufferRef() || result.GetType() != LogicalType(TYPE) ||
 		    result.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(result) < n) {
 			return false;
 		}
@@ -181,11 +189,11 @@ private:
 			return false;
 		}
 		const auto &mask = FlatVector::Validity(source);
-		if (!MonthInputRange(column)) {
+		if (TYPE == LogicalTypeId::TIMESTAMP && !MonthInputRange(column)) {
 			return false;
 		}
-		auto data = FlatVector::GetDataMutable<timestamp_t>(result);
-		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(timestamp_t)) {
+		auto data = FlatVector::GetDataMutable<OUTPUT>(result);
+		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(OUTPUT)) {
 			return false;
 		}
 		if (MEASURE) {
@@ -202,8 +210,8 @@ private:
 		if (MEASURE) {
 			timer->Mark(diagnostic->validity_ns);
 		}
-		entries[variant](view->data, calendar->days.data(), validity.GetData(), static_cast<uint32_t>(n), data,
-		                 view->indices);
+		this->entries[variant](view->data, calendar ? calendar->days.data() : nullptr, validity.GetData(),
+		                       static_cast<uint32_t>(n), data, view->indices);
 		FlatVector::SetSize(result, n);
 		if (MEASURE) {
 			timer->Mark(diagnostic->compute_store_ns);
@@ -217,6 +225,16 @@ private:
 } // namespace
 
 shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_ptr<JitPageBudget> pages) {
+	using MonthKernel = UnaryKernel<MonthEntry, DateInput, timestamp_t, LogicalTypeId::TIMESTAMP>;
+	using WidenKernel = UnaryKernel<WidenEntry, IntegerInput, int64_t, LogicalTypeId::BIGINT>;
+	using ProductKernel = BinaryKernel<ProductEntry, ProductInput, double, LogicalTypeId::DOUBLE>;
+	using DifferenceKernel = BinaryKernel<DifferenceEntry, DatePairInput, int64_t, LogicalTypeId::BIGINT>;
+	if (program.Matches(ProjectionExperiment::Widen())) {
+		return make_shared_ptr<WidenKernel>(std::move(program), std::move(pages));
+	}
+	if (program.Matches(ProjectionExperiment::DateDifference())) {
+		return make_shared_ptr<DifferenceKernel>(std::move(program), std::move(pages));
+	}
 	if (program.Matches(ProjectionExperiment::Month())) {
 		return make_shared_ptr<MonthKernel>(std::move(program), std::move(pages));
 	}

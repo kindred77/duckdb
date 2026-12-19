@@ -61,16 +61,36 @@ std::optional<idx_t> ProjectionForecast::RequiredReuses(uint64_t cost_ns) const 
 }
 
 namespace {
-void MakeProjectionBatch(DataChunk &input, bool month, bool nullable, bool indexed) {
+void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 	const auto count = STANDARD_VECTOR_SIZE;
 	input.Reset();
-	if (month) {
+	if (input.data[0].GetType() == LogicalType::INTEGER) {
+		auto writer = FlatVector::Writer<int32_t>(input.data[0], count);
+		for (idx_t i = 0; i < count; i++) {
+			if (nullable && i % 13 == 0) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(i == 1 ? INT32_MIN : i == 2 ? INT32_MAX : static_cast<int32_t>(i) - 1024);
+			}
+		}
+	} else if (input.data[0].GetType() == LogicalType::DATE) {
+		if (input.ColumnCount() == 2) {
+			auto right = FlatVector::Writer<date_t>(input.data[1], count);
+			for (idx_t i = 0; i < count; i++) {
+				if (nullable && i % 13 == 0) {
+					right.WriteNull();
+				} else {
+					right.WriteValue(i == 1 ? date_t::ninfinity() : date_t(static_cast<int32_t>(i) - 4096));
+				}
+			}
+		}
+
 		auto writer = FlatVector::Writer<date_t>(input.data[0], count);
 		for (idx_t i = 0; i < count; i++) {
 			if (nullable && i % 17 == 0) {
 				writer.WriteNull();
 			} else {
-				writer.WriteValue(date_t(static_cast<int32_t>(i * 97 % 40000) - 20000));
+				writer.WriteValue(i == 1 ? date_t::infinity() : date_t(static_cast<int32_t>(i * 97 % 40000) - 20000));
 			}
 		}
 	} else {
@@ -96,7 +116,7 @@ void MakeProjectionBatch(DataChunk &input, bool month, bool nullable, bool index
 			sel.set_index(i, (i * 31) % (count / 2));
 		}
 		input.data[0].Slice(sel, count);
-		if (!month) {
+		if (input.ColumnCount() == 2) {
 			SelectionVector right(count);
 			for (idx_t i = 0; i < count; i++) {
 				right.set_index(i, (i * 17 + 3) % count);
@@ -131,14 +151,14 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(evaluation_start - compile_start).count();
 	ExpressionExecutor native(context, *expr);
 	KernelContract contract(hot.graph);
-	const bool month = hot.graph.Matches(ProjectionExperiment::Month());
-	vector<idx_t> slots = month ? vector<idx_t> {0} : vector<idx_t> {0, 1};
+
+	vector<idx_t> slots = contract.columns.size() == 1 ? vector<idx_t> {0} : vector<idx_t> {0, 1};
 	DataChunk input;
 	input.Initialize(context, contract.columns);
 	double fraction = 1;
 	for (idx_t variant = 0; variant < report.diagnostic.calibration.size(); variant++) {
 		auto validation_start = Clock::now();
-		MakeProjectionBatch(input, month, variant & 1, variant & 2);
+		MakeProjectionBatch(input, variant & 1, variant & 2);
 		Vector expected(contract.values.front()), actual(contract.values.front());
 		native.ExecuteExpression(input, expected);
 		if (!code->Measure(input, slots, actual, report.diagnostic) || actual.size() != expected.size()) {

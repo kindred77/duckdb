@@ -20,11 +20,14 @@ public:
 	virtual bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const = 0;
 };
 
+enum class ProjectionKind : uint8_t { PRODUCT = 1, MONTH, WIDEN, DATE_DIFFERENCE };
+
 struct ProjectionBinding {
 	shared_ptr<const ProjectionKernel> kernel;
 	vector<idx_t> slots;
 	idx_t output = 0;
-	bool month = false;
+	ProjectionKind kind = ProjectionKind::PRODUCT;
+	DUCKDB_API Program Graph() const;
 	vector<std::pair<idx_t, idx_t>> references;
 	bool TryExecute(const DataChunk &input, DataChunk &result) const;
 };
@@ -39,6 +42,8 @@ public:
 	static FusionMode Fusion(ClientContext &context);
 	DUCKDB_API static Program Product();
 	DUCKDB_API static Program Month();
+	DUCKDB_API static Program Widen();
+	DUCKDB_API static Program DateDifference();
 	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code);
 	DUCKDB_API static void Disable(ClientContext &context);
 	DUCKDB_API static unique_ptr<Expression> ReferenceExpression(ClientContext &context, const Program &graph);

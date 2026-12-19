@@ -185,8 +185,8 @@ ProjectionObservation::ProjectionObservation(shared_ptr<PendingProjections> pend
 		binding = ProjectionExperiment::Describe(context, expressions);
 	}
 	if (binding) {
-		pattern.computation = binding->month ? 2 : 1;
-		pattern.graph = binding->month ? ProjectionExperiment::Month() : ProjectionExperiment::Product();
+		pattern.computation = static_cast<uint8_t>(binding->kind);
+		pattern.graph = binding->Graph();
 	}
 	pattern.count = MinValue<idx_t>(expressions.size(), ProjectionPattern::MAX_OUTPUTS);
 	pattern.truncated = expressions.size() > pattern.count;
@@ -207,7 +207,16 @@ ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 			return ProjectionRefusal::LAYOUT;
 		}
 	}
-	if (binding->month) {
+	if (binding->kind == ProjectionKind::WIDEN) {
+		return IntegerInput::TryBorrowIndexed(input.data[binding->slots[0]], input.size()) ? ProjectionRefusal::NONE
+		                                                                                   : ProjectionRefusal::LAYOUT;
+	}
+	if (binding->kind == ProjectionKind::DATE_DIFFERENCE) {
+		return DatePairInput::TryBorrow(input.data[binding->slots[0]], input.data[binding->slots[1]], input.size())
+		           ? ProjectionRefusal::NONE
+		           : ProjectionRefusal::LAYOUT;
+	}
+	if (binding->kind == ProjectionKind::MONTH) {
 		auto view = DateInput::TryBorrowIndexed(input.data[binding->slots[0]], input.size());
 		if (!view) {
 			return ProjectionRefusal::LAYOUT;

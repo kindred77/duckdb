@@ -95,7 +95,7 @@ optional_ptr<PhysicalOperator> ProjectionExperiment::TryFuse(ClientContext &cont
 		if (mode != FusionMode::OFF && !filter.kernel) {
 			auto predicate = FilterBinding::Lower(*filter.expression);
 			auto product = ProjectionExperiment::Describe(context, op.expressions);
-			if (predicate && predicate->IsBigIntSet() && product && !product->month &&
+			if (predicate && predicate->IsBigIntSet() && product && product->kind == ProjectionKind::PRODUCT &&
 			    predicate->Columns().front() == product->slots.front()) {
 				auto &result = generator.Make<FilterProduct>(op, std::move(product), predicate->BigIntKeys(), mode);
 				result.children.push_back(filter.children[0]);

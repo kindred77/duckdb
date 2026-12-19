@@ -104,6 +104,18 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			result_type =
 			    node.kind == SuboperatorType::CHECKED_INT32_CAST ? LogicalTypeId::INTEGER : LogicalTypeId::DOUBLE;
 			break;
+		case SuboperatorType::INTEGER_TO_BIGINT:
+			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::INTEGER) {
+				return false;
+			}
+			result_type = LogicalTypeId::BIGINT;
+			break;
+		case SuboperatorType::DATE_DIFFERENCE:
+			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::DATE || type(1) != LogicalTypeId::DATE) {
+				return false;
+			}
+			result_type = LogicalTypeId::BIGINT;
+			break;
 		case SuboperatorType::MULTIPLY_DOUBLE:
 			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::DOUBLE || type(1) != LogicalTypeId::DOUBLE) {
 				return false;

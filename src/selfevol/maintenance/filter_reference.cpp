@@ -39,6 +39,13 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		return arg(0).DefaultCastAs(LogicalType::INTEGER);
 	case SuboperatorType::BIGINT_TO_DOUBLE:
 		return arg(0).DefaultCastAs(LogicalType::DOUBLE);
+	case SuboperatorType::INTEGER_TO_BIGINT:
+		return arg(0).DefaultCastAs(LogicalType::BIGINT);
+	case SuboperatorType::DATE_DIFFERENCE:
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(LogicalType::BIGINT);
+		}
+		return Value::BIGINT(int64_t(arg(0).GetValue<date_t>().days) - int64_t(arg(1).GetValue<date_t>().days));
 	case SuboperatorType::MULTIPLY_DOUBLE:
 		if (arg(0).IsNull() || arg(1).IsNull()) {
 			return Value(LogicalType::DOUBLE);

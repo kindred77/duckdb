@@ -11,9 +11,10 @@ namespace selfevol {
 namespace llvm_backend {
 struct ProjectionEmitter : IRModule {
 	using Request = SuboperatorType;
-	static constexpr const char *FORMAT = "projection-v2";
+	static constexpr const char *FORMAT = "projection-v3";
 	static bool ValidRequest(Request operation) {
-		return operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::MULTIPLY_DOUBLE;
+		return operation == SuboperatorType::INTEGER_TO_BIGINT || operation == SuboperatorType::DATE_DIFFERENCE ||
+		       operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::MULTIPLY_DOUBLE;
 	}
 	static constexpr uint32_t VARIANTS = 4;
 	explicit ProjectionEmitter(SuboperatorType operation) : IRModule("projection") {
@@ -61,9 +62,10 @@ struct ProjectionEmitter : IRModule {
 		auto wide = LLVMInt64TypeInContext(context);
 		auto real = LLVMDoubleTypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, ptr, ptr, ptr, ptr, ptr};
+		const bool unary =
+		    operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::INTEGER_TO_BIGINT;
 		auto fn = LLVMAddFunction(ir, Name(variant),
-		                          LLVMFunctionType(LLVMVoidTypeInContext(context), args,
-		                                           operation == SuboperatorType::DATE_TRUNC_MONTH ? 6 : 9, false));
+		                          LLVMFunctionType(LLVMVoidTypeInContext(context), args, unary ? 6 : 9, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};
@@ -76,13 +78,17 @@ struct ProjectionEmitter : IRModule {
 		auto zero = Word(0);
 		LLVMAddIncoming(row, &zero, &entry, 1);
 		const bool month = operation == SuboperatorType::DATE_TRUNC_MONTH;
-		if (nullable && (!indexed || month)) {
+		if (nullable && (!indexed || unary)) {
 			auto compute = block("compute");
 			LLVMBuildCondBr(b, IsValid(LLVMGetParam(fn, 2), row), compute, step);
 			LLVMPositionBuilderAtEnd(b, compute);
 		}
 		if (month) {
 			EmitMonth(fn, row, indexed);
+		} else if (unary) {
+			auto physical = indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 5), row), "") : row;
+			auto value = LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, 0), physical), "");
+			LLVMBuildStore(b, LLVMBuildSExt(b, value, wide, ""), Index(wide, LLVMGetParam(fn, 4), row));
 		} else {
 			auto physical = [&](uint32_t slot) {
 				return indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, slot), row), "") : row;
@@ -113,10 +119,19 @@ struct ProjectionEmitter : IRModule {
 				LLVMBuildBr(b, step);
 				LLVMPositionBuilderAtEnd(b, compute);
 			}
-			auto left = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 0), lhs), "");
-			auto right = LLVMBuildLoad2(b, real, Index(real, LLVMGetParam(fn, 1), rhs), "");
-			auto value = LLVMBuildFMul(b, LLVMBuildSIToFP(b, left, real, ""), right, "");
-			LLVMBuildStore(b, value, Index(real, LLVMGetParam(fn, 4), row));
+			if (operation == SuboperatorType::DATE_DIFFERENCE) {
+				auto load = [&](uint32_t slot, LLVMValueRef index) {
+					return LLVMBuildSExt(b, LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, slot), index), ""),
+					                     wide, "");
+				};
+				auto value = LLVMBuildSub(b, load(0, lhs), load(1, rhs), "");
+				LLVMBuildStore(b, value, Index(wide, LLVMGetParam(fn, 4), row));
+			} else {
+				auto left = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 0), lhs), "");
+				auto right = LLVMBuildLoad2(b, real, Index(real, LLVMGetParam(fn, 1), rhs), "");
+				auto value = LLVMBuildFMul(b, LLVMBuildSIToFP(b, left, real, ""), right, "");
+				LLVMBuildStore(b, value, Index(real, LLVMGetParam(fn, 4), row));
+			}
 		}
 		LLVMBuildBr(b, step);
 		LLVMPositionBuilderAtEnd(b, step);

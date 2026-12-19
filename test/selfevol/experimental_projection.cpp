@@ -62,6 +62,97 @@ public:
 };
 } // namespace
 
+TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE projection_pairs AS SELECT (i-70)::INTEGER x, "
+	                          "DATE '1970-01-01'+i::INTEGER a, DATE '1970-01-01'-i::INTEGER b FROM range(131) t(i)"));
+	for (bool dates : {false, true}) {
+		auto graph = dates ? ProjectionExperiment::DateDifference() : ProjectionExperiment::Widen();
+		ProgramBuilder bad;
+		auto wrong = bad.LoadColumn(0, LogicalType::BIGINT);
+		auto value = bad.Append({dates ? SuboperatorType::DATE_DIFFERENCE : SuboperatorType::INTEGER_TO_BIGINT,
+		                         dates ? vector<IUId> {wrong, wrong} : vector<IUId> {wrong}});
+		bad.Append({SuboperatorType::EMIT_VALUES, {value}});
+		REQUIRE_FALSE(std::move(bad).FinishProjection());
+		unique_ptr<Expression> expr;
+		ctx.RunFunctionInTransaction([&] { expr = ProjectionExperiment::ReferenceExpression(ctx, graph); });
+		REQUIRE(expr);
+		ExpressionExecutor native(ctx, *expr);
+		auto code = CompileProjection(graph);
+		KernelContract contract(graph);
+		DataChunk input;
+		input.Initialize(ctx, contract.columns);
+		vector<idx_t> slots = dates ? vector<idx_t> {0, 1} : vector<idx_t> {0};
+		Vector expected(LogicalType::BIGINT), result(LogicalType::BIGINT), small(LogicalType::BIGINT, 1);
+		for (bool nullable : {false, true}) {
+			input.Reset();
+			constexpr idx_t n = 131;
+			if (dates) {
+				auto left = FlatVector::Writer<date_t>(input.data[0], n);
+				auto right = FlatVector::Writer<date_t>(input.data[1], n);
+				for (idx_t row = 0; row < n; row++) {
+					if (nullable && row % 13 == 0) {
+						left.WriteNull();
+					} else {
+						left.WriteValue(row == 1 ? date_t::infinity() : date_t(-int32_t(row)));
+					}
+					if (nullable && row % 17 == 0) {
+						right.WriteNull();
+					} else {
+						right.WriteValue(row == 1 ? date_t::ninfinity() : date_t(int32_t(row)));
+					}
+				}
+			} else {
+				auto writer = FlatVector::Writer<int32_t>(input.data[0], n);
+				for (idx_t row = 0; row < n; row++) {
+					if (nullable && row % 7 == 0) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(row == 1 ? INT32_MIN : row == 2 ? INT32_MAX : int32_t(row) - 70);
+					}
+				}
+			}
+			input.CheckCardinality(n);
+			for (bool indexed : {false, true}) {
+				if (indexed) {
+					for (idx_t col = 0; col < input.ColumnCount(); col++) {
+						SelectionVector sel(n);
+						for (idx_t row = 0; row < n; row++) {
+							sel.set_index(row, col ? (row * 7) % n : n - 1 - row);
+						}
+						input.data[col].Slice(sel, n);
+						if (dates && !col) {
+							REQUIRE_FALSE(code->TryProject(input, slots, result));
+						}
+					}
+				}
+				native.ExecuteExpression(input, expected);
+				REQUIRE_FALSE(code->TryProject(input, slots, small));
+				REQUIRE_FALSE(code->TryProject(input, {}, result));
+				REQUIRE_FALSE(code->TryProject(input, slots, input.data[0]));
+				REQUIRE(code->TryProject(input, slots, result));
+				REQUIRE(result.size() == n);
+				for (idx_t row = 0; row < n; row++) {
+					REQUIRE(Value::NotDistinctFrom(result.GetValue(row), expected.GetValue(row)));
+				}
+			}
+		}
+		auto probe = make_shared_ptr<ProjectionProbe>(code);
+		string sql = dates ? "SELECT x,a-b FROM projection_pairs" : "SELECT b,x::BIGINT FROM projection_pairs";
+		auto baseline = con.Query(sql);
+		REQUIRE_FALSE(baseline->HasError());
+		ProjectionExperiment::Enable(ctx, probe);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(baseline->Equals(*actual));
+		REQUIRE(probe->compiled_rows == 131);
+	}
+}
+
 TEST_CASE("Self evolution projection values", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

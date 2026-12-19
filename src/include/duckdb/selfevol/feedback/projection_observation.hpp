@@ -11,7 +11,7 @@ struct ProjectionPattern {
 	std::array<ComputationPattern, MAX_OUTPUTS> outputs;
 	idx_t count = 0;
 	bool truncated = false;
-	//! Recognized computation: 0 unknown, 1 product, 2 month. Diagnostic only.
+	//! Recognized computation: 0 unknown, otherwise ProjectionKind. Diagnostic only.
 	uint8_t computation = 0;
 	//! Only populated by exact semantic binding, never inferred from diagnostic tokens.
 	std::optional<Program> graph;

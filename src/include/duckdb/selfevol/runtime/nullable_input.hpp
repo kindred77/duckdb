@@ -79,21 +79,25 @@ inline std::optional<BigIntInput> BorrowBigIntPredicate(const Vector &column, id
 using DateInput = NullableInput<date_t, LogicalTypeId::DATE>;
 using DoubleInput = NullableInput<double, LogicalTypeId::DOUBLE>;
 
-struct ProductInput {
-	BigIntInput left;
-	DoubleInput right;
+using IntegerInput = NullableInput<int32_t, LogicalTypeId::INTEGER>;
+template <class L, class R>
+struct InputPair {
+	L left;
+	R right;
 
-	static std::optional<ProductInput> TryBorrow(const Vector &lhs, const Vector &rhs, idx_t count) {
+	static std::optional<InputPair> TryBorrow(const Vector &lhs, const Vector &rhs, idx_t count) {
 		if (lhs.GetVectorType() != rhs.GetVectorType()) {
 			return std::nullopt;
 		}
-		auto a = BigIntInput::TryBorrowIndexed(lhs, count);
-		auto b = DoubleInput::TryBorrowIndexed(rhs, count);
+		auto a = L::TryBorrowIndexed(lhs, count);
+		auto b = R::TryBorrowIndexed(rhs, count);
 		if (!a || !b) {
 			return std::nullopt;
 		}
-		return ProductInput {*a, *b};
+		return InputPair {*a, *b};
 	}
 };
+using ProductInput = InputPair<BigIntInput, DoubleInput>;
+using DatePairInput = InputPair<DateInput, DateInput>;
 } // namespace selfevol
 } // namespace duckdb

@@ -1,10 +1,12 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
-#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/selfevol/program/numeric_cast.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
@@ -28,6 +30,53 @@ public:
 };
 
 //! Check the actual implementation in the host binary, never a SQL spelling or alias.
+bool BindCast(const Expression &expr, const LogicalType &source, const LogicalType &target, vector<idx_t> &slots) {
+	if (expr.GetReturnType() != target || !BoundCastExpression::IsCast(expr)) {
+		return false;
+	}
+	auto &cast = expr.Cast<BoundFunctionExpression>();
+	if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast)) {
+		return false;
+	}
+	auto &left = BoundCastExpression::Child(cast);
+	if (left.GetExpressionClass() != ExpressionClass::BOUND_REF || left.GetReturnType() != source) {
+		return false;
+	}
+	auto canonical = CanonicalNumericCast(cast, left, target);
+	if (canonical && source == LogicalType::INTEGER && CMUtils::GetExpressionType(cast) == CMExpressionType::CAST) {
+		CMUtils::MarkCast(canonical->Cast<BoundFunctionExpression>());
+	}
+	if (!canonical || !cast.Equals(*canonical)) {
+		return false;
+	}
+	slots = {left.Cast<BoundReferenceExpression>().Index()};
+	return true;
+}
+
+bool BindDifference(const Expression &expr, vector<idx_t> &slots) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || expr.GetReturnType() != LogicalType::BIGINT) {
+		return false;
+	}
+	auto &fn = expr.Cast<BoundFunctionExpression>();
+	auto &args = fn.GetChildren();
+	if (fn.BindInfo() || args.size() != 2) {
+		return false;
+	}
+	using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+	auto callback = fn.Function().GetFunctionCallback();
+	auto target = callback.target<Callback>();
+	if (!target || *target != &ScalarFunction::BinaryFunction<date_t, date_t, int64_t, SubtractOperator>) {
+		return false;
+	}
+	for (auto &arg : args) {
+		if (arg->GetExpressionClass() != ExpressionClass::BOUND_REF || arg->GetReturnType() != LogicalType::DATE) {
+			return false;
+		}
+	}
+	slots = {args[0]->Cast<BoundReferenceExpression>().Index(), args[1]->Cast<BoundReferenceExpression>().Index()};
+	return true;
+}
+
 bool BindProduct(const Expression &expr, vector<idx_t> &slots) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || expr.GetReturnType() != LogicalType::DOUBLE) {
 		return false;
@@ -45,23 +94,10 @@ bool BindProduct(const Expression &expr, vector<idx_t> &slots) {
 	if (!target || *target != &ScalarFunction::BinaryFunction<double, double, double, MultiplyOperator>) {
 		return false;
 	}
-	auto &cast = args[0]->Cast<BoundFunctionExpression>();
-	if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast)) {
+	if (!BindCast(*args[0], LogicalType::BIGINT, LogicalType::DOUBLE, slots)) {
 		return false;
 	}
-	auto &left = BoundCastExpression::Child(cast);
-	if (left.GetExpressionClass() != ExpressionClass::BOUND_REF || left.GetReturnType() != LogicalType::BIGINT) {
-		return false;
-	}
-	CastFunctionSet defaults;
-	auto request = GetCastFunctionInput::Default();
-	auto builtin = defaults.GetCastFunction(LogicalType::BIGINT, LogicalType::DOUBLE, request);
-	auto &actual = BoundCastExpression::GetBoundCast(cast);
-	if (actual.GetCastData() || actual.HasInitLocalState() || !actual.Equals(builtin) ||
-	    !cast.Equals(*BoundCastExpression::Create(left.Copy(), LogicalType::DOUBLE, std::move(builtin)))) {
-		return false;
-	}
-	slots = {left.Cast<BoundReferenceExpression>().Index(), args[1]->Cast<BoundReferenceExpression>().Index()};
+	slots.push_back(args[1]->Cast<BoundReferenceExpression>().Index());
 	return true;
 }
 
@@ -98,6 +134,36 @@ bool BindMonth(ClientContext &context, const Expression &expr, vector<idx_t> &sl
 }
 } // namespace
 
+Program ProjectionBinding::Graph() const {
+	switch (kind) {
+	case ProjectionKind::PRODUCT:
+		return ProjectionExperiment::Product();
+	case ProjectionKind::MONTH:
+		return ProjectionExperiment::Month();
+	case ProjectionKind::WIDEN:
+		return ProjectionExperiment::Widen();
+	case ProjectionKind::DATE_DIFFERENCE:
+		return ProjectionExperiment::DateDifference();
+	default:
+		throw InternalException("Unknown projection kind");
+	}
+}
+Program ProjectionExperiment::Widen() {
+	ProgramBuilder b;
+	auto input = b.LoadColumn(0, LogicalType::INTEGER);
+	auto value = b.Append({SuboperatorType::INTEGER_TO_BIGINT, {input}});
+	b.Append({SuboperatorType::EMIT_VALUES, {value}});
+	return std::move(b).FinishProjection().value();
+}
+Program ProjectionExperiment::DateDifference() {
+	ProgramBuilder b;
+	auto left = b.LoadColumn(0, LogicalType::DATE);
+	auto right = b.LoadColumn(1, LogicalType::DATE);
+	auto value = b.Append({SuboperatorType::DATE_DIFFERENCE, {left, right}});
+	b.Append({SuboperatorType::EMIT_VALUES, {value}});
+	return std::move(b).FinishProjection().value();
+}
+
 Program ProjectionExperiment::Month() {
 	ProgramBuilder b;
 	auto input = b.LoadColumn(0, LogicalType::DATE);
@@ -124,6 +190,13 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 		args.push_back(make_uniq<BoundConstantExpression>(Value("month")));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
 		expressions.push_back(BindBuiltinScalarExpression(context, "date_trunc", std::move(args)));
+	} else if (graph.Matches(Widen())) {
+		expressions.push_back(BoundCastExpression::AddCastToType(
+		    context, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0), LogicalType::BIGINT));
+	} else if (graph.Matches(DateDifference())) {
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 1));
+		expressions.push_back(BindBuiltinScalarExpression(context, "-", std::move(args)));
 	} else if (graph.Matches(Product())) {
 		auto left = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
 		args.push_back(BoundCastExpression::AddCastToType(context, std::move(left), LogicalType::DOUBLE));
@@ -133,14 +206,15 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 		return nullptr;
 	}
 	auto binding = Describe(context, expressions);
-	if (!binding || binding->month != month) {
+	if (!binding || !binding->Graph().Matches(graph)) {
 		return nullptr;
 	}
 	return std::move(expressions.front());
 }
 
 void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code) {
-	if (!code || (!Product().Matches(code->Graph()) && !Month().Matches(code->Graph()))) {
+	if (!code || (!Product().Matches(code->Graph()) && !Month().Matches(code->Graph()) &&
+	              !Widen().Matches(code->Graph()) && !DateDifference().Matches(code->Graph()))) {
 		throw InvalidInputException("Unsupported projection program");
 	}
 	auto state = make_shared_ptr<ProjectionExperimentState>(std::move(code));
@@ -184,7 +258,7 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
 		return nullptr;
 	}
 	auto binding = Describe(context, expressions);
-	if (!binding || !code->Graph().Matches(binding->month ? Month() : Product())) {
+	if (!binding || !code->Graph().Matches(binding->Graph())) {
 		return nullptr;
 	}
 	binding->kernel = std::move(code);
@@ -202,11 +276,16 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 			if (!binding->slots.empty()) {
 				return nullptr;
 			}
-			if (!BindProduct(expr, binding->slots)) {
-				if (!BindMonth(context, expr, binding->slots)) {
-					return nullptr;
-				}
-				binding->month = true;
+			if (BindProduct(expr, binding->slots)) {
+				binding->kind = ProjectionKind::PRODUCT;
+			} else if (BindMonth(context, expr, binding->slots)) {
+				binding->kind = ProjectionKind::MONTH;
+			} else if (BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, binding->slots)) {
+				binding->kind = ProjectionKind::WIDEN;
+			} else if (BindDifference(expr, binding->slots)) {
+				binding->kind = ProjectionKind::DATE_DIFFERENCE;
+			} else {
+				return nullptr;
 			}
 			binding->output = i;
 		}

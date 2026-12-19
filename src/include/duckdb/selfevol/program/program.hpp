@@ -29,7 +29,9 @@ enum class SuboperatorType : uint8_t {
 	BIGINT_TO_DOUBLE,
 	MULTIPLY_DOUBLE,
 	DATE_TRUNC_MONTH,
-	EMIT_VALUES
+	EMIT_VALUES,
+	INTEGER_TO_BIGINT,
+	DATE_DIFFERENCE
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
