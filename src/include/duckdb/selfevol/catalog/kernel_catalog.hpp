@@ -32,6 +32,8 @@ struct MaintenanceReport {
 	std::optional<HotFilter> selected;
 	idx_t version = 0;
 	uint64_t elapsed_ns = 0;
+	idx_t worker_peak_rss = 0;
+	idx_t reserved_jit_bytes = 0;
 	uint64_t compilation_ns = 0;
 	uint64_t evaluation_ns = 0;
 	idx_t validation_rows = 0;

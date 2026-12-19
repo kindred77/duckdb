@@ -7,9 +7,12 @@ namespace selfevol {
 
 //! Page-rounded JITLink segment reservations. Finalization scratch stays charged until module disposal.
 struct JitPageBudget {
-	explicit JitPageBudget(idx_t limit_p) : limit(limit_p) {
+	explicit JitPageBudget(idx_t limit_p, idx_t compiler_limit = 512ULL << 20)
+	    : limit(limit_p), compiler_bytes(compiler_limit) {
 	}
 	const idx_t limit;
+	const idx_t compiler_bytes;
+	std::atomic<idx_t> last_worker_rss {0};
 	std::atomic<idx_t> reserved {0};
 };
 

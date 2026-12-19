@@ -20,6 +20,7 @@ inline void CheckLLVM(LLVMErrorRef error) {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+void InstallIsolated(LLVMOrcLLJITRef jit, LLVMModuleRef ir, JitPageBudget &budget);
 LLVMOrcLLJITBuilderRef BudgetedBuilder(JitPageReservation &reservation);
 #endif
 struct JitOwner {
@@ -99,10 +100,17 @@ struct IRModule {
 		return LLVMConstInt(word, value, false);
 	}
 
-	void Install(LLVMOrcLLJITRef jit) {
+	void Install(JitOwner &target) {
+		auto jit = target.jit;
 		LLVMSetTarget(ir, LLVMOrcLLJITGetTripleString(jit));
 		LLVMSetDataLayout(ir, LLVMOrcLLJITGetDataLayoutStr(jit));
 		Verify();
+#ifdef SELFEVOL_JITLINK_BUDGET
+		if (target.pages.budget) {
+			InstallIsolated(jit, ir, *target.pages.budget);
+			return;
+		}
+#endif
 		auto options = LLVMCreatePassBuilderOptions();
 		auto error = LLVMRunPasses(ir, "default<O2>", nullptr, options);
 		LLVMDisposePassBuilderOptions(options);

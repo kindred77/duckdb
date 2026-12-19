@@ -21,7 +21,7 @@ using MonthEntry = void (*)(const date_t *, const uint8_t *, const validity_t *,
 constexpr int32_t CALENDAR_DAYS = Date::DAYS_PER_YEAR_INTERVAL;
 constexpr int32_t MAX_DAYS = INT64_MAX / Interval::MICROS_PER_DAY;
 
-// One immutable epoch-aligned Gregorian cycle shared by all compiled month kernels.
+// One immutable Gregorian cycle shared by all leases of a month kernel.
 struct MonthOffsets {
 	std::array<uint8_t, CALENDAR_DAYS> days;
 	MonthOffsets() {
@@ -117,7 +117,7 @@ public:
 		for (unsigned i = 0; i < COUNT; i++) {
 			emitter.Emit(i, operation);
 		}
-		emitter.Install(jit);
+		emitter.Install(*this);
 		for (unsigned i = 0; i < COUNT; i++) {
 			LLVMOrcExecutorAddress address = 0;
 			CheckLookup(LLVMOrcLLJITLookup(jit, &address, ProjectionEmitter::Name(i)));
@@ -129,6 +129,11 @@ public:
 	}
 
 protected:
+	void ReserveData(idx_t bytes) {
+		if (pages.budget && !pages.Reserve(bytes, 0)) {
+			throw OutOfMemoryException("JIT page budget exhausted by constant data");
+		}
+	}
 	ENTRY entries[COUNT] = {};
 
 private:
@@ -181,8 +186,8 @@ class MonthKernel final : public ValueKernel<MonthEntry, 4> {
 public:
 	explicit MonthKernel(Program program, shared_ptr<JitPageBudget> pages)
 	    : ValueKernel<MonthEntry, 4>(std::move(program), std::move(pages)) {
-		static const MonthOffsets calendar;
-		offsets = calendar.days.data();
+		ReserveData(sizeof(MonthOffsets));
+		calendar = make_uniq<MonthOffsets>();
 	}
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
 		static_assert(sizeof(date_t) == 4 && sizeof(timestamp_t) == 8 && ValidityMask::BITS_PER_VALUE == 64,
@@ -217,13 +222,14 @@ public:
 			validity.Copy(mask, n);
 		}
 		unsigned variant = (view->indices ? 2 : 0) + (validity.GetData() ? 1 : 0);
-		entries[variant](view->data, offsets, validity.GetData(), static_cast<uint32_t>(n), data, view->indices);
+		entries[variant](view->data, calendar->days.data(), validity.GetData(), static_cast<uint32_t>(n), data,
+		                 view->indices);
 		FlatVector::SetSize(result, n);
 		return true;
 	}
 
 private:
-	const uint8_t *offsets;
+	unique_ptr<MonthOffsets> calendar;
 };
 } // namespace
 

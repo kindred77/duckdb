@@ -240,6 +240,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		candidate = make_shared_ptr<KernelVersion>();
 		candidate->slot = make_uniq<KernelSlot>(live);
 	}
+	if (pages) {
+		pages->last_worker_rss = 0;
+	}
 	// The task mutex is never acquired by lookup, binding or query execution.
 	if (projection) {
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
@@ -263,6 +266,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
 		candidate->descriptor =
 		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
+	}
+	report.reserved_jit_bytes = ReservedJitBytes();
+	if (pages) {
+		report.worker_peak_rss = pages->last_worker_rss.load();
 	}
 	report.elapsed_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();

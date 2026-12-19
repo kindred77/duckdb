@@ -1,5 +1,6 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "catch.hpp"
+#include "duckdb/common/types/date.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "test_helpers.hpp"
@@ -152,6 +153,13 @@ TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
 	REQUIRE(report.evaluation_ns > 0);
 	REQUIRE(report.elapsed_ns >= report.compilation_ns + report.evaluation_ns);
 	REQUIRE(report.savings_ns > report.elapsed_ns);
+#ifdef SELFEVOL_JITLINK_BUDGET
+	REQUIRE(report.worker_peak_rss > 0);
+	REQUIRE(report.reserved_jit_bytes == catalog->ReservedJitBytes());
+	std::printf("I4_BUDGET,%llu,%llu,%llu,%llu\n", (unsigned long long)report.worker_peak_rss,
+	            (unsigned long long)report.reserved_jit_bytes, (unsigned long long)report.compilation_ns,
+	            (unsigned long long)report.elapsed_ns);
+#endif
 	auto graph = ProjectionExperiment::Month();
 	auto lease = catalog->AcquireProjection(graph);
 	REQUIRE(lease);
@@ -282,13 +290,20 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 
 #ifdef SELFEVOL_JITLINK_BUDGET
 TEST_CASE("Self evolution JIT page admission", "[.][selfevol]") {
+	auto tiny = make_shared_ptr<JitPageBudget>(1024 * 1024, 1);
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Product(), tiny), Catch::Contains("compiler budget"));
+	REQUIRE(tiny->reserved == 0);
 	auto budget = make_shared_ptr<JitPageBudget>(1);
 	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Product(), budget), Catch::Contains("page budget"));
 	REQUIRE(budget->reserved == 0);
 	auto allowed = make_shared_ptr<JitPageBudget>(1024 * 1024);
 	auto code = CompileProjection(ProjectionExperiment::Month(), allowed);
 	auto held = allowed->reserved.load();
-	REQUIRE(held > 0);
+	REQUIRE(allowed->last_worker_rss > 0);
+	REQUIRE(held > Date::DAYS_PER_YEAR_INTERVAL);
+	auto insufficient = make_shared_ptr<JitPageBudget>(held - 1);
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Month(), insufficient), Catch::Contains("page budget"));
+	REQUIRE(insufficient->reserved == 0);
 	REQUIRE(held <= allowed->limit);
 	auto lease = code;
 	code.reset();

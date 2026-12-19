@@ -175,7 +175,7 @@ struct FilterEmitter : IRModule {
 		LLVMBuildRet(b, LLVMBuildLoad2(b, word, count, ""));
 	}
 
-	void Compile(LLVMOrcLLJITRef jit, const Program &program, bool eager_only) {
+	void Compile(JitOwner &jit, const Program &program, bool eager_only) {
 		if (!eager_only) {
 			Emit(program, false);
 		}
@@ -260,7 +260,7 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	}
 	module->variant = variant;
 	BindBitmap();
-	FilterEmitter(variant).Compile(module->jit, binding.Graph(), eager_only);
+	FilterEmitter(variant).Compile(*module, binding.Graph(), eager_only);
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		LLVMOrcExecutorAddress address = 0;
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
