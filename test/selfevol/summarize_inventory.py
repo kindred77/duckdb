@@ -1,4 +1,5 @@
 """Summarize YihuDB inventory logs. Input is one complete plan run and one or more sampled runs."""
+
 import csv
 import re
 import sys
@@ -21,7 +22,7 @@ def write(path, header, rows):
         writer.writerows(rows)
 
 
-def inventory(plans):
+def inventory(plans, expected_ids=None):
     nodes = {}
     shapes = defaultdict(list)
     counts = defaultdict(Counter)
@@ -45,7 +46,10 @@ def inventory(plans):
             normalized = re.sub(r"ref(\d+):", lambda m: f"ref{slots.setdefault(m[1], len(slots))}:", shape)
             signatures[op, role, normalized][query] += 1
             shape_keys[key].append((op, role, normalized))
-    if len(counts) != 804:
+    if expected_ids is not None:
+        if set(counts) != expected_ids or any((q, "0") not in nodes for q in expected_ids):
+            raise ValueError("Plan IDs do not match the SQL manifest")
+    elif len(counts) != 804:
         raise ValueError("Expected all 804 plans")
     return nodes, shapes, counts, signatures, shape_keys
 
@@ -130,7 +134,55 @@ def summarize(plans, samples, output):
     )
 
 
+def coverage(plans, directory, output):
+    """Join plan-only binding receipts to complete operators, not isolated expression roots."""
+    ids = {p.stem for p in directory.glob("*.sql")}
+    if not ids or any(not re.fullmatch(r"Q[0-9]+", q) for q in ids):
+        raise ValueError("Invalid SQL manifest")
+    nodes, shapes, counts, signatures, _ = inventory(plans, ids)
+    expected = {key for key, op in nodes.items() if op in ("FILTER", "PROJECTION")}
+    statuses = {}
+    with Path(plans).open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.startswith("COVER|"):
+                continue
+            _, query, path, op, status = line.rstrip().split("|")
+            key = query, path
+            if key not in expected or key in statuses or nodes[key] != op:
+                raise ValueError(("Unexpected operator", key))
+            if status not in ("bound", "compiled", "rejected"):
+                raise ValueError(("Unknown status", status))
+            statuses[key] = status
+    if statuses.keys() != expected:
+        raise ValueError("Incomplete coverage receipts")
+    bound = {q for (q, _), status in statuses.items() if status != "rejected"}
+    compiled = {q for (q, _), status in statuses.items() if status == "compiled"}
+    groups = defaultdict(Counter)
+    for key, status in statuses.items():
+        roots = [re.split(r"[( :]", shape, 1)[0] for role, shape in shapes[key] if role != "pass"]
+        # Preserve multiple outputs. A single supported child does not cover its parent.
+        label = " ".join(sorted(roots)) or "pass"
+        groups[nodes[key], status, label][key[0]] += 1
+    rows = []
+    for (op, status, label), queries in sorted(groups.items()):
+        missing = set(queries) - bound
+        rows.append([op, status, label, len(queries), sum(queries.values()), len(missing), " ".join(queries)])
+    write(output, "operator status roots queries nodes outside_bound ids", rows)
+    print(
+        f"plans={len(counts)} nodes={len(nodes)} signatures={len(signatures)} bound={len(bound)} compiled={len(compiled)}"
+    )
+    for op in ("FILTER", "PROJECTION"):
+        for stage in ("rejected", "bound", "compiled"):
+            keys = [key for key, status in statuses.items() if nodes[key] == op and status == stage]
+            print(op, stage, len(keys), len({q for q, _ in keys}))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--coverage"]:
+        if len(sys.argv) != 5:
+            sys.exit("Usage: summarize_inventory.py --coverage PLAN_LOG SQL_DIR OUTPUT_CSV")
+        coverage(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
+        sys.exit(0)
     if len(sys.argv) < 4:
         sys.exit("Usage: summarize_inventory.py OUTPUT_DIR PLAN_LOG SAMPLE_LOG [REPEAT_LOG ...]")
     summarize(sys.argv[2], sys.argv[3:], Path(sys.argv[1]))

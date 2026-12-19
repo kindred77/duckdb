@@ -21,6 +21,11 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#ifdef SELFEVOL_JITLINK_BUDGET
+#include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#include "duckdb/selfevol/compiler/compiled_projection.hpp"
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -68,12 +73,48 @@ string Shape(const Expression &expr) {
 	return name + ":" + expr.GetReturnType().ToString();
 }
 
-void Inventory(const PhysicalOperator &op, const string &key, const string &path) {
+// Plan-only audit. Never install a version or execute the business query.
+void Coverage(ClientContext &context, const PhysicalOperator &op, const string &prefix) {
+	using namespace selfevol;
+	std::optional<FilterBinding> filter;
+	unique_ptr<ProjectionBinding> projection;
+	if (op.type == PhysicalOperatorType::FILTER) {
+		filter = FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
+	} else if (op.type == PhysicalOperatorType::PROJECTION) {
+		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
+	} else {
+		return;
+	}
+	if (!filter && !projection) {
+		std::printf("COVER|%srejected\n", prefix.c_str());
+		return;
+	}
+#ifdef SELFEVOL_JITLINK_BUDGET
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	if (filter) {
+		CompiledFilter code(*filter, false, SetVariant::LINEAR, pages);
+		REQUIRE(code.Graph().Matches(filter->Graph()));
+	} else {
+		auto graph = projection->month ? ProjectionExperiment::Month() : ProjectionExperiment::Product();
+		auto code = CompileProjection(graph, pages);
+		REQUIRE(code->Graph().Matches(graph));
+	}
+	REQUIRE(pages->reserved.load() == 0);
+	std::printf("COVER|%scompiled\n", prefix.c_str());
+#else
+	std::printf("COVER|%sbound\n", prefix.c_str());
+#endif
+}
+
+void Inventory(const PhysicalOperator &op, const string &key, const string &path, optional_ptr<ClientContext> audit) {
 	auto prefix = key + "|" + path + "|" + EnumUtil::ToString(op.type) + "|";
 	auto emit = [&](const string &role, const string &shape) {
 		std::printf("INV|%s%s|%s\n", prefix.c_str(), role.c_str(), shape.c_str());
 	};
 	emit("node", "");
+	if (audit) {
+		Coverage(*audit, op, prefix);
+	}
 	auto list = [&](const string &role, const vector<unique_ptr<Expression>> &items) {
 		for (auto &item : items) {
 			emit(role, Shape(*item));
@@ -150,7 +191,7 @@ void Inventory(const PhysicalOperator &op, const string &key, const string &path
 	}
 	idx_t i = 0;
 	for (auto &child : op.children) {
-		Inventory(child.get(), key, path + "." + to_string(i++));
+		Inventory(child.get(), key, path + "." + to_string(i++), audit);
 	}
 }
 
@@ -174,12 +215,23 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	auto ids = std::getenv("YIHUDB_INVENTORY_IDS");
+	auto plan_ids = std::getenv("YIHUDB_INVENTORY_PLAN_IDS");
+	REQUIRE_FALSE((ids && plan_ids));
 	idx_t total = 0;
-	for (int i = 1; i <= 810; i++) {
-		auto key = "Q" + string(i < 10 ? "0" : "") + to_string(i);
-		if (ids && ("," + string(ids) + ",").find("," + key + ",") == string::npos) {
-			continue;
+	vector<string> keys;
+	if (ids || plan_ids) {
+		keys = StringUtil::Split(ids ? ids : plan_ids, ',');
+	} else {
+		for (idx_t i = 1; i <= 810; i++) {
+			keys.push_back("Q" + string(i < 10 ? "0" : "") + to_string(i));
 		}
+	}
+	unordered_set<string> seen;
+	for (auto &key : keys) {
+		REQUIRE(key.size() > 1);
+		REQUIRE(key.front() == 'Q');
+		REQUIRE(key.find_first_not_of("0123456789", 1) == string::npos);
+		REQUIRE(seen.insert(key).second);
 		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
 		if (!file.good()) {
 			continue;
@@ -197,7 +249,7 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 			planner.Optimize();
 			PhysicalPlanGenerator generator(*con.context);
 			auto plan = generator.Plan(std::move(planner.plan));
-			Inventory(plan->Root(), key, "0");
+			Inventory(plan->Root(), key, "0", plan_ids ? con.context.get() : nullptr);
 		});
 		total++;
 		std::fflush(stdout);
@@ -221,5 +273,6 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 		}
 		con.DisableProfiling();
 	}
-	REQUIRE(total == (ids ? StringUtil::Split(ids, ',').size() : 804));
+	REQUIRE(total > 0);
+	REQUIRE(total == (ids || plan_ids ? keys.size() : 804));
 }

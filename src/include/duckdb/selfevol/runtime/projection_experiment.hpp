@@ -42,8 +42,8 @@ public:
 	DUCKDB_API static void Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code);
 	DUCKDB_API static void Disable(ClientContext &context);
 	DUCKDB_API static unique_ptr<Expression> ReferenceExpression(ClientContext &context, const Program &graph);
-	static unique_ptr<ProjectionBinding> Describe(ClientContext &context,
-	                                              const vector<unique_ptr<Expression>> &expressions);
+	DUCKDB_API static unique_ptr<ProjectionBinding> Describe(ClientContext &context,
+	                                                         const vector<unique_ptr<Expression>> &expressions);
 	static unique_ptr<ProjectionBinding> Bind(ClientContext &context,
 	                                          const vector<unique_ptr<Expression>> &expressions);
 };
