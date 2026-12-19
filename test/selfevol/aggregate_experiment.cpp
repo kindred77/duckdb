@@ -146,7 +146,9 @@ TEST_CASE("Self evolution YihuDB reductions", "[.][selfevol]") {
 		sql << file.rdbuf();
 		auto expected = con.Query(sql.str());
 		REQUIRE_FALSE(expected->HasError());
+		YihuDBFixedWindow window(key);
 		auto code = CompileBigIntAggregate(op, pages);
+		window.Built(*pages);
 		REQUIRE(pages->reserved.load() > 0);
 		AggregateExperiment::Enable(*con.context, code);
 		auto actual = con.Query(sql.str());
@@ -156,6 +158,10 @@ TEST_CASE("Self evolution YihuDB reductions", "[.][selfevol]") {
 		std::printf("REDUCTION|%s|%llu|%llu\n", key.c_str(), (unsigned long long)code->accepted.load(),
 		            (unsigned long long)code->fallback.load());
 		REQUIRE(code->accepted > 0);
+		window.Measure(
+		    con, sql.str(), [&] { AggregateExperiment::Enable(*con.context, code); },
+		    [&] { AggregateExperiment::Disable(*con.context); });
+		REQUIRE(code->fallback == 0);
 	};
 	check("Q320", BigIntReduction::COUNT);
 	REQUIRE(pages->reserved.load() == 0);

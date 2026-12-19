@@ -1,5 +1,9 @@
 #pragma once
 #include "test_helpers.hpp"
+#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 namespace duckdb {
 inline void SetupYihuDB(Connection &con, const char *root) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
@@ -12,4 +16,55 @@ inline void SetupYihuDB(Connection &con, const char *root) {
 	}
 }
 
+class YihuDBFixedWindow {
+	using Clock = std::chrono::steady_clock;
+
+public:
+	explicit YihuDBFixedWindow(const string &key_p) : key(key_p), start(Clock::now()) {
+	}
+	void Built(const selfevol::JitPageBudget &pages) const {
+		auto us = Elapsed(start);
+		if (enabled) {
+			REQUIRE(pages.reserved.load() > 0);
+			REQUIRE(pages.last_worker_rss.load() > 0);
+			std::printf("FIXED_BUILD,%s,%lld,%llu,%llu\n", key.c_str(), (long long)us,
+			            (unsigned long long)pages.reserved.load(), (unsigned long long)pages.last_worker_rss.load());
+		}
+	}
+	// The caller warms both arms and removes observation before entering the window.
+	template <class ENABLE, class DISABLE>
+	void Measure(Connection &con, const string &sql, ENABLE enable, DISABLE disable) const {
+		if (!enabled) {
+			return;
+		}
+		for (idx_t pair = 0; pair < 4; pair++) {
+			unique_ptr<QueryResult> result[2];
+			for (idx_t pos = 0; pos < 2; pos++) {
+				auto fixed = pos ^ (pair == 1 || pair == 2);
+				auto begin = Clock::now();
+				if (fixed) {
+					enable();
+				}
+				result[fixed] = con.Query(sql);
+				if (fixed) {
+					disable();
+				}
+				auto elapsed = Elapsed(begin);
+				REQUIRE_FALSE(result[fixed]->HasError());
+				std::printf("FIXED_TIME,%s,%u,%u,%u,%lld\n", key.c_str(), NumericCast<uint32_t>(pair),
+				            NumericCast<uint32_t>(pos), NumericCast<uint32_t>(fixed), (long long)elapsed);
+			}
+			REQUIRE(result[0]->Equals(*result[1]));
+			std::fflush(stdout);
+		}
+	}
+
+private:
+	static int64_t Elapsed(Clock::time_point begin) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
+	}
+	const bool enabled = std::getenv("YIHUDB_FIXED_WINDOW") != nullptr;
+	const string key;
+	const Clock::time_point start;
+};
 } // namespace duckdb

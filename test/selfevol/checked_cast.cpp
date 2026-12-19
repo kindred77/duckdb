@@ -832,7 +832,9 @@ TEST_CASE("Self evolution YihuDB multi column predicate", "[.][selfevol]") {
 	REQUIRE(shape);
 	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
 	{
+		YihuDBFixedWindow timing("Q398");
 		CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+		timing.Built(*pages);
 		std::atomic<idx_t> fallbacks {0};
 		EnableProbe(ctx, code, fallbacks);
 		FilterObservation::Enable(ctx);
@@ -850,6 +852,9 @@ TEST_CASE("Self evolution YihuDB multi column predicate", "[.][selfevol]") {
 		std::printf("MULTI_TRACE,Q398,%llu,%llu,%llu\n", (unsigned long long)entry.work.rows,
 		            (unsigned long long)entry.work.hits, (unsigned long long)fallbacks.load());
 		std::fflush(stdout);
+		REQUIRE(fallbacks.load() == 0);
+		timing.Measure(
+		    con, buffer.str(), [&] { EnableProbe(ctx, code, fallbacks); }, [&] { FilterExperiment::Disable(ctx); });
 		REQUIRE(fallbacks.load() == 0);
 	}
 	REQUIRE(pages->reserved.load() == 0);

@@ -491,7 +491,10 @@ TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
 			}
 		}
 		REQUIRE(graph);
-		ProjectionExperiment::Enable(ctx, CompileProjection(*graph, pages));
+		YihuDBFixedWindow window(sample.first);
+		auto code = CompileProjection(*graph, pages);
+		window.Built(*pages);
+		ProjectionExperiment::Enable(ctx, code);
 		auto actual = con.Query(sql);
 		ProjectionExperiment::Disable(ctx);
 		REQUIRE_FALSE(actual->HasError());
@@ -510,6 +513,9 @@ TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
 		std::fflush(stdout);
 		REQUIRE(compiled > 0);
 		REQUIRE(compiled == rows);
+		window.Measure(
+		    con, sql, [&] { ProjectionExperiment::Enable(ctx, code); }, [&] { ProjectionExperiment::Disable(ctx); });
+		code.reset();
 		REQUIRE(pages->reserved.load() == 0);
 	}
 }
