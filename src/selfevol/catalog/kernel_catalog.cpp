@@ -267,8 +267,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
 			auto month = hot->graph.Matches(ProjectionExperiment::Month());
-			KernelABI abi {month ? 6U : 5U,
-			               month ? KernelLayout::DATE_FLAT_OR_DICTIONARY : KernelLayout::FLAT_WITH_VALIDITY};
+			KernelABI abi {month ? 6U : 7U,
+			               month ? KernelLayout::DATE_FLAT_OR_DICTIONARY : KernelLayout::PRODUCT_FLAT_OR_DICTIONARY};
 			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
 			candidate->descriptor =
 			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});

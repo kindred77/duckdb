@@ -76,8 +76,8 @@ void ProjectionWindow::Merge(const ProjectionPattern &pattern, const ProjectionW
 const ObservedProjection *ProjectionWindow::HottestNative() const {
 	const ObservedProjection *best = nullptr;
 	for (auto &entry : entries) {
-		if (!entry.pattern.graph || entry.pattern.truncated || entry.specialized_rows ||
-		    entry.work.executions < 2 || !entry.work.eligible_ns) {
+		if (!entry.pattern.graph || entry.pattern.truncated || entry.specialized_rows || entry.work.executions < 2 ||
+		    !entry.work.eligible_ns) {
 			continue;
 		}
 		if (!best || entry.work.eligible_ns > best->work.eligible_ns) {
@@ -212,9 +212,7 @@ ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 		}
 		return MonthInputRange(input.data[binding->slots[0]]) ? ProjectionRefusal::NONE : ProjectionRefusal::DATE_RANGE;
 	}
-	using DoubleInput = NullableInput<double, LogicalTypeId::DOUBLE>;
-	return BigIntInput::TryBorrow(input.data[binding->slots[0]], input.size()).has_value() &&
-	               DoubleInput::TryBorrow(input.data[binding->slots[1]], input.size()).has_value()
+	return ProductInput::TryBorrow(input.data[binding->slots[0]], input.data[binding->slots[1]], input.size())
 	           ? ProjectionRefusal::NONE
 	           : ProjectionRefusal::LAYOUT;
 }

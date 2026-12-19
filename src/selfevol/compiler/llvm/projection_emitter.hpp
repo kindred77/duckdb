@@ -11,13 +11,13 @@ namespace selfevol {
 namespace llvm_backend {
 struct ProjectionEmitter : IRModule {
 	using Request = SuboperatorType;
-	static constexpr const char *FORMAT = "projection-v1";
+	static constexpr const char *FORMAT = "projection-v2";
 	static bool ValidRequest(Request operation) {
 		return operation == SuboperatorType::DATE_TRUNC_MONTH || operation == SuboperatorType::MULTIPLY_DOUBLE;
 	}
+	static constexpr uint32_t VARIANTS = 4;
 	explicit ProjectionEmitter(SuboperatorType operation) : IRModule("projection") {
-		auto variants = operation == SuboperatorType::DATE_TRUNC_MONTH ? 4U : 2U;
-		for (uint32_t i = 0; i < variants; i++) {
+		for (uint32_t i = 0; i < VARIANTS; i++) {
 			Emit(i, operation);
 		}
 	}
@@ -47,15 +47,23 @@ struct ProjectionEmitter : IRModule {
 		static const char *names[] = {"project", "project_masked", "project_indexed", "project_indexed_masked"};
 		return names[variant];
 	}
+	LLVMValueRef IsValid(LLVMValueRef mask, LLVMValueRef index) {
+		auto wide = LLVMInt64TypeInContext(context);
+		auto offset = LLVMBuildLShr(b, index, Word(6), "");
+		auto bits = LLVMBuildLoad2(b, wide, Index(wide, mask, offset), "");
+		auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, index, Word(63), ""), wide, "");
+		return LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), LLVMInt1TypeInContext(context), "");
+	}
+
 	void Emit(uint32_t variant, SuboperatorType operation) {
 		bool nullable = (variant & 1) != 0;
 		bool indexed = (variant & 2) != 0;
 		auto wide = LLVMInt64TypeInContext(context);
 		auto real = LLVMDoubleTypeInContext(context);
-		LLVMTypeRef args[] = {ptr, ptr, ptr, word, ptr, ptr};
+		LLVMTypeRef args[] = {ptr, ptr, ptr, word, ptr, ptr, ptr, ptr, ptr};
 		auto fn = LLVMAddFunction(ir, Name(variant),
 		                          LLVMFunctionType(LLVMVoidTypeInContext(context), args,
-		                                           operation == SuboperatorType::DATE_TRUNC_MONTH ? 6 : 5, false));
+		                                           operation == SuboperatorType::DATE_TRUNC_MONTH ? 6 : 9, false));
 		auto block = [&](const char *name) {
 			return LLVMAppendBasicBlockInContext(context, fn, name);
 		};
@@ -67,21 +75,46 @@ struct ProjectionEmitter : IRModule {
 		auto row = LLVMBuildPhi(b, word, "row");
 		auto zero = Word(0);
 		LLVMAddIncoming(row, &zero, &entry, 1);
-		if (nullable) {
-			// Never load payload bytes from an invalid lane.
-			auto offset = LLVMBuildLShr(b, row, Word(6), "");
-			auto bits = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 2), offset), "");
-			auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, row, Word(63), ""), wide, "");
-			auto valid = LLVMBuildTrunc(b, LLVMBuildLShr(b, bits, shift, ""), LLVMInt1TypeInContext(context), "");
+		const bool month = operation == SuboperatorType::DATE_TRUNC_MONTH;
+		if (nullable && (!indexed || month)) {
 			auto compute = block("compute");
-			LLVMBuildCondBr(b, valid, compute, step);
+			LLVMBuildCondBr(b, IsValid(LLVMGetParam(fn, 2), row), compute, step);
 			LLVMPositionBuilderAtEnd(b, compute);
 		}
-		if (operation == SuboperatorType::DATE_TRUNC_MONTH) {
+		if (month) {
 			EmitMonth(fn, row, indexed);
 		} else {
-			auto left = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 0), row), "");
-			auto right = LLVMBuildLoad2(b, real, Index(real, LLVMGetParam(fn, 1), row), "");
+			auto physical = [&](uint32_t slot) {
+				return indexed ? LLVMBuildLoad2(b, word, Index(word, LLVMGetParam(fn, slot), row), "") : row;
+			};
+			auto lhs = physical(5);
+			auto rhs = physical(6);
+			if (indexed && nullable) {
+				// Check each child in its own index space before reading either payload.
+				auto invalid = block("invalid");
+				auto check = [&](LLVMValueRef mask, LLVMValueRef index) {
+					auto inspect = block("inspect");
+					auto next = block("valid");
+					LLVMBuildCondBr(b, LLVMBuildIsNull(b, mask, ""), next, inspect);
+					LLVMPositionBuilderAtEnd(b, inspect);
+					LLVMBuildCondBr(b, IsValid(mask, index), next, invalid);
+					LLVMPositionBuilderAtEnd(b, next);
+				};
+				check(LLVMGetParam(fn, 7), lhs);
+				check(LLVMGetParam(fn, 8), rhs);
+				auto compute = LLVMGetInsertBlock(b);
+				LLVMPositionBuilderAtEnd(b, invalid);
+				auto offset = LLVMBuildLShr(b, row, Word(6), "");
+				auto dest = Index(wide, LLVMGetParam(fn, 2), offset);
+				auto bits = LLVMBuildLoad2(b, wide, dest, "");
+				auto shift = LLVMBuildZExt(b, LLVMBuildAnd(b, row, Word(63), ""), wide, "");
+				auto bit = LLVMBuildShl(b, LLVMConstInt(wide, 1, false), shift, "");
+				LLVMBuildStore(b, LLVMBuildAnd(b, bits, LLVMBuildNot(b, bit, ""), ""), dest);
+				LLVMBuildBr(b, step);
+				LLVMPositionBuilderAtEnd(b, compute);
+			}
+			auto left = LLVMBuildLoad2(b, wide, Index(wide, LLVMGetParam(fn, 0), lhs), "");
+			auto right = LLVMBuildLoad2(b, real, Index(real, LLVMGetParam(fn, 1), rhs), "");
 			auto value = LLVMBuildFMul(b, LLVMBuildSIToFP(b, left, real, ""), right, "");
 			LLVMBuildStore(b, value, Index(real, LLVMGetParam(fn, 4), row));
 		}

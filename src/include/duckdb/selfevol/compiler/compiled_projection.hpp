@@ -1,10 +1,18 @@
 #pragma once
+#include <array>
 #include "duckdb/selfevol/compiler/jit_page_budget.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 
 namespace duckdb {
 namespace selfevol {
+struct ProjectionCalibration {
+	double native_ns = 0;
+	double fixed_ns = 0;
+};
+
 struct ProjectionDiagnostic {
+	//! Flat and indexed inputs, each with and without a validity mask.
+	std::array<ProjectionCalibration, 4> calibration {};
 	uint64_t adapt_ns = 0;
 	uint64_t validity_ns = 0;
 	uint64_t compute_store_ns = 0;

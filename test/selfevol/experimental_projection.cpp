@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
@@ -111,6 +112,67 @@ TEST_CASE("Self evolution projection values", "[.][selfevol]") {
 	input.data[1].Reference(constant);
 	REQUIRE_FALSE(code->TryProject(input, {0, 1}, result));
 	REQUIRE(result.size() == 65);
+}
+
+TEST_CASE("Self evolution product dictionary", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto code = CompileProjection(ProjectionExperiment::Product());
+	Vector result(LogicalType::DOUBLE);
+	for (idx_t mode : {3, 1, 2, 4, 0}) {
+		Vector x(LogicalType::BIGINT), y(LogicalType::DOUBLE);
+		{
+			auto a = FlatVector::Writer<int64_t>(x, 7);
+			auto b = FlatVector::Writer<double>(y, 5);
+			for (int64_t i = 0; i < 7; i++) {
+				if (mode == 4 || ((mode & 1) && i == 3)) {
+					a.WriteNull();
+				} else {
+					a.WriteValue(i == 0 ? INT64_MIN : i - 2);
+				}
+			}
+			for (int64_t i = 0; i < 5; i++) {
+				if ((mode & 2) && i == 1) {
+					b.WriteNull();
+				} else {
+					b.WriteValue(double(i) / 4);
+				}
+			}
+		}
+		SelectionVector left(131), right(131);
+		for (idx_t i = 0; i < 131; i++) {
+			left.set_index(i, (i * 3 + 1) % 7);
+			right.set_index(i, (i * 2 + 3) % 5);
+		}
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::BIGINT, LogicalType::DOUBLE});
+		input.data[0].Slice(x, left, 131);
+		input.data[1].Slice(y, right, 131);
+		input.CheckCardinality(131);
+		REQUIRE_FALSE(code->TryProject(input, {0, 1}, y));
+		REQUIRE(code->TryProject(input, {0, 1}, result));
+		auto a = input.data[0].Values<int64_t>();
+		auto b = input.data[1].Values<double>();
+		auto out = result.Values<double>();
+		REQUIRE(out.size() == 131);
+		for (auto row : out) {
+			auto i = row.GetIndex();
+			REQUIRE(row.IsValid() == (a[i].IsValid() && b[i].IsValid()));
+			if (row.IsValid()) {
+				auto expected = double(a[i].GetValue()) * b[i].GetValue();
+				REQUIRE(row.GetValue() == expected);
+				REQUIRE(std::signbit(row.GetValue()) == std::signbit(expected));
+			}
+		}
+		for (idx_t slot : {0, 1}) {
+			auto &sel = DictionaryVector::SelVector(input.data[slot]);
+			auto saved = sel.get_index(130);
+			sel.set_index(130, slot ? 5 : 7);
+			REQUIRE_FALSE(code->TryProject(input, {0, 1}, result));
+			sel.set_index(130, saved);
+			REQUIRE(result.size() == 131);
+		}
+	}
 }
 
 TEST_CASE("Self evolution projection SQL", "[.][selfevol]") {
@@ -433,5 +495,124 @@ TEST_CASE("Self evolution YihuDB projection holdout", "[.][selfevol]") {
 		REQUIRE(catalog->LiveSlots() == 0);
 		std::printf("H_RETIRE,%lld\n", (long long)Elapsed(start));
 	}
+	std::fflush(stdout);
+}
+
+TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE product_window AS SELECT i a, (i%101)::DOUBLE b FROM range(8000000) t(i)"));
+	auto catalog = KernelCatalog::Get(ctx);
+	auto graph = ProjectionExperiment::Product();
+	auto timed = [&](const string &sql, bool observe, const shared_ptr<const ProjectionKernel> &code, int64_t &us) {
+		auto start = Clock::now();
+		if (observe) {
+			ProjectionObservation::Enable(ctx, 4096);
+		}
+		if (code) {
+			ProjectionExperiment::Enable(ctx, code);
+		}
+		auto result = con.Query(sql);
+		if (code) {
+			ProjectionExperiment::Disable(ctx);
+		}
+		if (observe) {
+			ProjectionObservation::Disable(ctx);
+		}
+		us = Elapsed(start);
+		REQUIRE_FALSE(result->HasError());
+		return result;
+	};
+	auto compare = [&](const string &sql, bool training, const shared_ptr<const ProjectionKernel> &code, idx_t round,
+	                   bool filtered) {
+		int64_t times[2] {};
+		unique_ptr<QueryResult> results[2];
+		for (idx_t pos = 0; pos < 2; pos++) {
+			auto arm = pos ^ (round % 2);
+			results[arm] = timed(sql, training && arm, arm ? code : nullptr, times[arm]);
+		}
+		REQUIRE(results[0]->Equals(*results[1]));
+		std::printf("PRODUCT_PAIR,%d,%d,%llu,%lld,%lld\n", training, filtered, (unsigned long long)round,
+		            (long long)times[0], (long long)times[1]);
+	};
+	for (idx_t i = 0; i < 6; i++) {
+		for (bool filtered : {false, true}) {
+			string sql = "SELECT sum(a*b) FROM product_window";
+			if (filtered) {
+				sql += " WHERE a%3=0";
+			}
+			compare(sql, true, nullptr, i, filtered);
+		}
+	}
+	auto start = Clock::now();
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION);
+	auto code = catalog->AcquireProjection(graph);
+	auto preparation = Elapsed(start);
+	REQUIRE((report.status == MaintenanceStatus::PUBLISHED || report.status == MaintenanceStatus::UNPROFITABLE));
+	REQUIRE(bool(code) == (report.status == MaintenanceStatus::PUBLISHED));
+	REQUIRE(report.selected.has_value());
+	REQUIRE(report.forecast.reuses == 12);
+	REQUIRE(report.selected->work.eligible_rows == 6 * (8000000 + 2666667));
+	std::printf("PRODUCT_PREP,%d,%lld,%.0f,%.0f,%llu\n", bool(code), (long long)preparation,
+	            report.forecast.MaximumSavings(), report.savings_ns, (unsigned long long)report.compilation_ns);
+	for (auto &sample : report.diagnostic.calibration) {
+		std::printf("PRODUCT_CAL,%.0f,%.0f\n", sample.native_ns, sample.fixed_ns);
+	}
+	std::fflush(stdout);
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (root) {
+		SetupYihuDB(con, root);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE prices AS SELECT id,pay_amount a,tax_amount b FROM test.orders LIMIT "
+		                          "8000000 OFFSET 16000000"));
+		bool forced = !code;
+		if (forced) {
+			start = Clock::now();
+#ifdef SELFEVOL_JITLINK_BUDGET
+			code = CompileProjection(graph, make_shared_ptr<JitPageBudget>(1 << 20));
+#else
+			code = CompileProjection(graph);
+#endif
+			std::printf("PRODUCT_FORCED,%lld\n", (long long)Elapsed(start));
+		}
+		for (bool filtered : {false, true}) {
+			string sql = filtered ? "SELECT avg(a*b) FROM prices WHERE id%3=0" : "SELECT sum(a*b) FROM prices";
+			for (idx_t i = 0; i < 6; i++) {
+				compare(sql, false, code, i, filtered);
+			}
+			int64_t us;
+			timed(sql, true, code, us);
+			auto window = ProjectionObservation::Take(ctx);
+			// AVG may also project the final division.
+			optional_ptr<const ObservedProjection> product;
+			for (auto &candidate : window.entries) {
+				if (candidate.pattern.graph && candidate.pattern.graph->Matches(graph)) {
+					REQUIRE_FALSE(product);
+					product = candidate;
+				}
+			}
+			REQUIRE(product);
+			auto &entry = *product;
+			REQUIRE(entry.specialized_rows > 0);
+			REQUIRE(entry.specialized_rows == entry.work.rows);
+			REQUIRE(entry.layouts[filtered ? 1 : 0].rows > 0);
+			std::printf("PRODUCT_ROWS,%d,%llu,%llu,%llu\n", filtered, (unsigned long long)entry.specialized_rows,
+			            (unsigned long long)entry.layouts[0].rows, (unsigned long long)entry.layouts[1].rows);
+		}
+	}
+	start = Clock::now();
+	catalog->Retire(false);
+	code.reset();
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	auto retired = Elapsed(start);
+	if (report.retention) {
+		REQUIRE(report.retention->Released());
+	}
+	std::printf("PRODUCT_RETIRE,%lld,%.3f\n", (long long)retired,
+	            report.retention ? report.retention->ByteSeconds().value_or(-1) : -1);
 	std::fflush(stdout);
 }

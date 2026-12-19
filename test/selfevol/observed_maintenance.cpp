@@ -257,7 +257,15 @@ TEST_CASE("Self evolution product maintenance", "[.][selfevol]") {
 	}
 	ProjectionObservation::Disable(ctx);
 	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION);
-	REQUIRE(report.validation_rows == STANDARD_VECTOR_SIZE * 2);
+	REQUIRE(report.validation_rows == STANDARD_VECTOR_SIZE * 4);
+	for (auto &sample : report.diagnostic.calibration) {
+		REQUIRE(sample.native_ns > 0);
+		REQUIRE(sample.fixed_ns > 0);
+		std::printf("PRODUCT_CAL,%.0f,%.0f\n", sample.native_ns, sample.fixed_ns);
+	}
+	std::printf("PRODUCT_GATE,%.0f,%llu,%.0f\n", report.forecast.MaximumSavings(),
+	            (unsigned long long)report.elapsed_ns, report.savings_ns);
+	std::fflush(stdout);
 	REQUIRE(report.compilation_ns > 0);
 	REQUIRE(report.evaluation_ns > 0);
 	REQUIRE(catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION).status == MaintenanceStatus::COLD);

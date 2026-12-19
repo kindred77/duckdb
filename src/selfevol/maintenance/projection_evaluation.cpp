@@ -69,6 +69,13 @@ void MakeProjectionBatch(DataChunk &input, bool month, bool nullable, bool index
 			sel.set_index(i, (i * 31) % (count / 2));
 		}
 		input.data[0].Slice(sel, count);
+		if (!month) {
+			SelectionVector right(count);
+			for (idx_t i = 0; i < count; i++) {
+				right.set_index(i, (i * 17 + 3) % count);
+			}
+			input.data[1].Slice(right, count);
+		}
 	}
 }
 } // namespace
@@ -102,7 +109,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	DataChunk input;
 	input.Initialize(context, contract.columns);
 	double fraction = 1;
-	for (idx_t variant = 0; variant < (month ? 4U : 2U); variant++) {
+	for (idx_t variant = 0; variant < report.diagnostic.calibration.size(); variant++) {
 		auto validation_start = Clock::now();
 		MakeProjectionBatch(input, month, variant & 1, variant & 2);
 		Vector expected(contract.values.front()), actual(contract.values.front());
@@ -138,6 +145,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 		}
 		report.calibration_ns +=
 		    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - calibration_start).count();
+		report.diagnostic.calibration[variant] = {times[0], times[1]};
 		report.native_ns += times[0];
 		report.fixed_ns += times[1];
 		fraction = MinValue<double>(fraction, times[0] > 0 ? 1 - times[1] / times[0] : 0);

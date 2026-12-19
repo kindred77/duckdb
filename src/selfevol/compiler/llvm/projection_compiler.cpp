@@ -14,7 +14,8 @@ namespace duckdb {
 namespace selfevol {
 namespace {
 using namespace llvm_backend;
-using ProductEntry = void (*)(const int64_t *, const double *, const validity_t *, uint32_t, double *);
+using ProductEntry = void (*)(const int64_t *, const double *, validity_t *, uint32_t, double *, const sel_t *,
+                              const sel_t *, const validity_t *, const validity_t *);
 
 using MonthEntry = void (*)(const date_t *, const uint8_t *, const validity_t *, uint32_t, timestamp_t *,
                             const sel_t *);
@@ -31,7 +32,7 @@ struct MonthOffsets {
 	}
 };
 
-template <class ENTRY, unsigned COUNT = 2>
+template <class ENTRY>
 class ValueKernel : public CompiledProjection, private JitOwner {
 public:
 	explicit ValueKernel(Program program, shared_ptr<JitPageBudget> pages)
@@ -39,7 +40,7 @@ public:
 		auto &nodes = graph.GetRegion().nodes;
 		auto operation = nodes[nodes.back().inputs.front().index].kind;
 		CompileKernel<ProjectionEmitter>(*this, operation);
-		for (unsigned i = 0; i < COUNT; i++) {
+		for (uint32_t i = 0; i < ProjectionEmitter::VARIANTS; i++) {
 			entries[i] = reinterpret_cast<ENTRY>(Lookup(ProjectionEmitter::Name(i)));
 		}
 	}
@@ -53,7 +54,7 @@ protected:
 			throw OutOfMemoryException("JIT page budget exhausted by constant data");
 		}
 	}
-	ENTRY entries[COUNT] = {};
+	ENTRY entries[ProjectionEmitter::VARIANTS] = {};
 
 private:
 	Program graph;
@@ -95,38 +96,43 @@ private:
 		}
 		auto &lhs = input.data[slots[0]];
 		auto &rhs = input.data[slots[1]];
-		auto left = BigIntInput::TryBorrow(lhs, n);
-		if (!left || !rhs.GetBufferRef() || rhs.GetType() != LogicalType::DOUBLE ||
-		    rhs.GetVectorType() != VectorType::FLAT_VECTOR || rhs.size() != n ||
-		    result.GetType() != LogicalType::DOUBLE || !result.GetBufferRef() ||
-		    result.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(result) < n ||
-		    result.GetBufferRef().get() == rhs.GetBufferRef().get() ||
-		    result.GetBufferRef().get() == lhs.GetBufferRef().get()) {
+		auto view = ProductInput::TryBorrow(lhs, rhs, n);
+		if (!view || result.GetType() != LogicalType::DOUBLE || !result.GetBufferRef() ||
+		    result.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(result) < n) {
 			return false;
 		}
-		auto right = FlatVector::GetData<double>(rhs);
-		auto &rm = FlatVector::Validity(rhs);
-		if (!right || reinterpret_cast<uintptr_t>(right) % alignof(double) || (rm.GetData() && rm.Capacity() < n)) {
+		const bool indexed = view->left.indices != nullptr;
+		auto &a = indexed ? DictionaryVector::Child(lhs) : lhs;
+		auto &b = indexed ? DictionaryVector::Child(rhs) : rhs;
+		if (result.GetBufferRef() == a.GetBufferRef() || result.GetBufferRef() == b.GetBufferRef()) {
 			return false;
 		}
-		// DuckDB owns a fresh computed column. Copy the mask before combining to avoid aliasing borrowed input.
-		auto &lm = FlatVector::Validity(lhs);
 		auto data = FlatVector::GetDataMutable<double>(result);
-		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(double) || data == right) {
+		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(double) || data == view->right.data ||
+		    reinterpret_cast<const void *>(data) == view->left.data) {
 			return false;
 		}
 		if (MEASURE) {
 			timer->Mark(diagnostic->adapt_ns);
 		}
 		auto &mask = FlatVector::ValidityMutable(result);
-		mask.Copy(left->validity ? lm : rm, n);
-		if (left->validity && rm.GetData()) {
-			mask.Combine(rm, n);
+		if (indexed) {
+			mask.Reset(n);
+			if (view->left.validity || view->right.validity) {
+				mask.EnsureWritable();
+			}
+		} else {
+			mask.Copy(view->left.validity ? FlatVector::Validity(lhs) : FlatVector::Validity(rhs), n);
+			if (view->left.validity && view->right.validity) {
+				mask.Combine(FlatVector::Validity(rhs), n);
+			}
 		}
 		if (MEASURE) {
 			timer->Mark(diagnostic->validity_ns);
 		}
-		entries[mask.GetData() != nullptr](left->data, right, mask.GetData(), static_cast<uint32_t>(n), data);
+		auto variant = (indexed ? 2 : 0) + (mask.GetData() ? 1 : 0);
+		entries[variant](view->left.data, view->right.data, mask.GetData(), static_cast<uint32_t>(n), data,
+		                 view->left.indices, view->right.indices, view->left.validity, view->right.validity);
 		FlatVector::SetSize(result, n);
 		if (MEASURE) {
 			timer->Mark(diagnostic->compute_store_ns);
@@ -135,10 +141,10 @@ private:
 	}
 };
 
-class MonthKernel final : public ValueKernel<MonthEntry, 4> {
+class MonthKernel final : public ValueKernel<MonthEntry> {
 public:
 	explicit MonthKernel(Program program, shared_ptr<JitPageBudget> pages)
-	    : ValueKernel<MonthEntry, 4>(std::move(program), std::move(pages)) {
+	    : ValueKernel<MonthEntry>(std::move(program), std::move(pages)) {
 		ReserveData(sizeof(MonthOffsets));
 		calendar = make_uniq<MonthOffsets>();
 	}

@@ -27,10 +27,14 @@ struct NullableInput {
 		    reinterpret_cast<uintptr_t>(sel.data()) % alignof(sel_t)) {
 			return std::nullopt;
 		}
+		// Unsigned indices permit a single range check after a vectorizable reduction.
+		sel_t maximum = 0;
+		auto indices = sel.data();
 		for (idx_t i = 0; i < count; i++) {
-			if (sel.data()[i] >= child.size() || sel.data()[i] > INT32_MAX) {
-				return std::nullopt;
-			}
+			maximum = MaxValue<sel_t>(maximum, indices[i]);
+		}
+		if (maximum >= child.size() || maximum > INT32_MAX) {
+			return std::nullopt;
 		}
 		view->indices = sel.data();
 		return view;
@@ -53,5 +57,23 @@ struct NullableInput {
 };
 using BigIntInput = NullableInput<int64_t, LogicalTypeId::BIGINT>;
 using DateInput = NullableInput<date_t, LogicalTypeId::DATE>;
+using DoubleInput = NullableInput<double, LogicalTypeId::DOUBLE>;
+
+struct ProductInput {
+	BigIntInput left;
+	DoubleInput right;
+
+	static std::optional<ProductInput> TryBorrow(const Vector &lhs, const Vector &rhs, idx_t count) {
+		if (lhs.GetVectorType() != rhs.GetVectorType()) {
+			return std::nullopt;
+		}
+		auto a = BigIntInput::TryBorrowIndexed(lhs, count);
+		auto b = DoubleInput::TryBorrowIndexed(rhs, count);
+		if (!a || !b) {
+			return std::nullopt;
+		}
+		return ProductInput {*a, *b};
+	}
+};
 } // namespace selfevol
 } // namespace duckdb
