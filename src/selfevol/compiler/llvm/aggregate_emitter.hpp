@@ -8,12 +8,13 @@ namespace selfevol {
 namespace llvm_backend {
 struct AggregateEmitter : IRModule {
 	using Request = BigIntReduction;
-	static constexpr const char *FORMAT = "bigint-reduction-v5";
+	static constexpr const char *FORMAT = "bigint-reduction-v6";
 	static bool ValidRequest(Request op) {
 		return op == Request::SUM || op == Request::MIN || op == Request::MAX || op == Request::COUNT;
 	}
 	// High and low word sums fit independently for a standard batch.
-	void PackedSum(LLVMValueRef fn, LLVMBasicBlockRef start, bool indexed, bool summary = false) {
+	void PackedSum(LLVMValueRef fn, LLVMBasicBlockRef start, bool indexed, bool summary = false,
+	               bool presence_only = false) {
 		auto wide = LLVMInt64TypeInContext(context);
 		auto huge = LLVMInt128TypeInContext(context);
 		auto lanes = LLVMVectorType(wide, 8);
@@ -43,13 +44,18 @@ struct AggregateEmitter : IRModule {
 				}
 				positions = LLVMBuildShl(b, LLVMConstVector(ones, 8), LLVMBuildZExt(b, ids, lanes, ""), "");
 			}
-			auto addresses = Index(wide, data, ids);
-			LLVMTypeRef types[] = {lanes, LLVMTypeOf(addresses)};
-			constexpr char gather[] = "llvm.masked.gather";
-			auto callee = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(gather, sizeof(gather) - 1), types, 2);
-			LLVMValueRef args[] = {addresses, Word(8),
-			                       LLVMConstAllOnes(LLVMVectorType(LLVMInt1TypeInContext(context), 8)), zeros};
-			values = LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, 4, "");
+			if (presence_only) {
+				values = zeros;
+			} else {
+				auto addresses = Index(wide, data, ids);
+				LLVMTypeRef types[] = {lanes, LLVMTypeOf(addresses)};
+				constexpr char gather[] = "llvm.masked.gather";
+				auto callee =
+				    LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(gather, sizeof(gather) - 1), types, 2);
+				LLVMValueRef args[] = {addresses, Word(8),
+				                       LLVMConstAllOnes(LLVMVectorType(LLVMInt1TypeInContext(context), 8)), zeros};
+				values = LLVMBuildCall2(b, LLVMGlobalGetValueType(callee), callee, args, 4, "");
+			}
 		} else {
 			values = LLVMBuildLoad2(b, lanes, Index(wide, data, row), "");
 			LLVMSetAlignment(values, 8);
@@ -78,7 +84,9 @@ struct AggregateEmitter : IRModule {
 			auto used = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(combine, sizeof(combine) - 1), &lanes, 1);
 			auto bits = LLVMBuildCall2(b, LLVMGlobalGetValueType(used), used, &upper, 1, "");
 			LLVMBuildStore(b, bits, LLVMGetParam(fn, 5));
-			LLVMBuildStore(b, horizontal(lower), LLVMGetParam(fn, 3));
+			if (!presence_only) {
+				LLVMBuildStore(b, horizontal(lower), LLVMGetParam(fn, 3));
+			}
 			LLVMBuildRet(b, LLVMGetParam(fn, 2));
 			return;
 		}
@@ -121,6 +129,12 @@ struct AggregateEmitter : IRModule {
 			PackedSum(fn, summary, true, true);
 			LLVMPositionBuilderAtEnd(b, fallback);
 			entry = fallback;
+		} else if (op == Request::MIN || op == Request::MAX) {
+			auto ordinary = block("ordinary"), presence = block("presence");
+			LLVMBuildCondBr(b, LLVMBuildIsNull(b, LLVMGetParam(fn, 5), ""), ordinary, presence);
+			PackedSum(fn, presence, true, true, true);
+			LLVMPositionBuilderAtEnd(b, ordinary);
+			entry = ordinary;
 		}
 		LLVMBuildBr(b, loop);
 		LLVMPositionBuilderAtEnd(b, loop);

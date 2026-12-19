@@ -28,6 +28,9 @@ public:
 	virtual ~BigIntAggregateKernel() = default;
 	//! No value means the host must process the original batch.
 	virtual std::optional<int64_t> Partial(const Vector &input, optional_ptr<idx_t> valid = nullptr) const = 0;
+	virtual std::optional<uint64_t> Present(array_ptr<const sel_t>) const {
+		return std::nullopt;
+	}
 	virtual bool PartialRuns(const Vector &, const ClusteredAggr &, array_ptr<int64_t>) const {
 		return false;
 	}
@@ -77,7 +80,7 @@ struct AggregateExperiment {
 	DUCKDB_API static vector<BigIntReduction> DescribeMany(ClientContext &context,
 	                                                       const vector<unique_ptr<Expression>> &aggregates);
 	using Observer = std::function<void(idx_t, uint64_t)>;
-	DUCKDB_API static void ObserveShared(ClientContext &context, Observer observe);
+	DUCKDB_API static void ObserveShared(ClientContext &context, Observer observe, bool text = false);
 	DUCKDB_API static void EnableShared(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
 	DUCKDB_API static void EnableMany(ClientContext &context, vector<shared_ptr<BigIntAggregateKernel>> codes);
 	DUCKDB_API static std::optional<BigIntReduction> Describe(ClientContext &context,
@@ -89,6 +92,7 @@ struct AggregateExperiment {
 
 	Observer observe;
 	optional_idx shared_column;
+	bool text_summary = false;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	static shared_ptr<BigIntAggregateKernel> BindGrouped(ClientContext &context,

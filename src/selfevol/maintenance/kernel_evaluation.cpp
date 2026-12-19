@@ -169,14 +169,80 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 	return best;
 }
 
-shared_ptr<BigIntAggregateKernel> EvaluateSummary(MaintenanceReport &report, const shared_ptr<JitPageBudget> &pages) {
+shared_ptr<BigIntAggregateKernel> EvaluateSummary(bool text, MaintenanceReport &report,
+                                                  const shared_ptr<JitPageBudget> &pages) {
 	using Clock = std::chrono::steady_clock;
 	auto start = Clock::now();
-	auto code = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+	auto code = CompileBigIntAggregate(text ? BigIntReduction::MIN : BigIntReduction::SUM, pages);
 	report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 	report.status = MaintenanceStatus::INVALID;
 	constexpr idx_t n = STANDARD_VECTOR_SIZE;
 	double min_gain = 1;
+	if (text) {
+		for (idx_t width : {7, 32, 64}) {
+			Vector child(LogicalType::VARCHAR, width);
+			{
+				auto writer = FlatVector::Writer<string_t>(child, width);
+				for (idx_t j = 0; j < width; j++) {
+					if (j % 17 == 0) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(string_t("dictionary-item-" + std::to_string((j * 37) % 71)));
+					}
+				}
+			}
+			SelectionVector ids(n);
+			for (idx_t j = 0; j < n; j++) {
+				ids.set_index(j, (j * 13 + 1) % (width - 1));
+			}
+			DataChunk input;
+			input.InitializeEmpty({LogicalType::VARCHAR});
+			input.data[0].Slice(child, ids, n);
+			input.CheckCardinality(n);
+			AggregatePartial part;
+			part.column = 0;
+			part.code = code;
+			part.selected = n;
+			part.partial.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR});
+			for (auto op : {BigIntReduction::MIN, BigIntReduction::MAX}) {
+				part.operation = op;
+				auto native = [&]() {
+					std::optional<string_t> best;
+					for (auto item : input.data[0].ValidValues<string_t>()) {
+						auto value = item.GetValue();
+						if (!best || (op == BigIntReduction::MIN ? value < *best : value > *best)) {
+							best = value;
+						}
+					}
+					return Value(best->GetString());
+				};
+				auto expected = native();
+				double elapsed[2] = {};
+				for (bool fixed : {false, true, true, false}) {
+					auto before = Clock::now();
+					for (idx_t r = 0; r < 32; r++) {
+						if (fixed && part.PreparePartial(input) != 1) {
+							return nullptr;
+						}
+						auto value = fixed ? part.partial.data[0].GetValue(0) : native();
+						if (!Value::NotDistinctFrom(expected, value)) {
+							return nullptr;
+						}
+					}
+					elapsed[fixed] += std::chrono::duration<double, std::nano>(Clock::now() - before).count();
+				}
+				if (!elapsed[0] || !elapsed[1]) {
+					return nullptr;
+				}
+				report.validation_rows += 64 * n;
+				report.native_ns += elapsed[0];
+				report.fixed_ns += elapsed[1];
+				min_gain = std::min(min_gain, 1 - elapsed[1] / elapsed[0]);
+			}
+		}
+		report.savings_ns = report.forecast.Estimate(min_gain);
+		return code;
+	}
 	for (idx_t width : {7, 32, 64}) {
 		Vector child(LogicalType::BIGINT);
 		{

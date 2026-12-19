@@ -110,7 +110,8 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 				return false;
 			}
 			if (sink == SuboperatorType::REDUCE_DICTIONARY &&
-			    (i != 1 || node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT || region.column_count != 1)) {
+			    (i != 1 || node.inputs.size() != 1 ||
+			     (type(0) != LogicalTypeId::BIGINT && type(0) != LogicalTypeId::VARCHAR) || region.column_count != 1)) {
 				return false;
 			}
 			if (sink == SuboperatorType::EMIT_SELECTION &&
@@ -368,9 +369,12 @@ IUId ProgramBuilder::Append(Suboperator node) {
 	return {nodes.size() - 1};
 }
 
-Program ProgramBuilder::DictionarySummary() {
+Program ProgramBuilder::DictionarySummary(LogicalTypeId type) {
+	if (type != LogicalTypeId::VARCHAR && type != LogicalTypeId::BIGINT) {
+		throw InvalidInputException("Unsupported dictionary summary type");
+	}
 	ProgramBuilder builder;
-	auto column = builder.LoadColumn(0, LogicalTypeId::BIGINT);
+	auto column = builder.LoadColumn(0, type);
 	builder.Append({SuboperatorType::REDUCE_DICTIONARY, {column}});
 	return std::move(builder).FinishWithSink(SuboperatorType::REDUCE_DICTIONARY).value();
 }

@@ -360,7 +360,7 @@ TEST_CASE("Self evolution dictionary summary fallback", "[.][selfevol]") {
 	check("avg(a)", true);
 }
 
-TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
+static void MeasureSummary(bool text) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -375,14 +375,25 @@ TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = ProgramBuilder::DictionarySummary();
+	auto graph = ProgramBuilder::DictionarySummary(text ? LogicalTypeId::VARCHAR : LogicalTypeId::BIGINT);
 	REQUIRE_FALSE(graph.IsScalarRegion());
 	REQUIRE_FALSE(graph.EmitsSelection());
 	REQUIRE_FALSE(KernelABI::PublishedFilter(graph));
-	auto file = TestCreatePath("selfevol_train_summary.parquet");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT NULLIF((i*4099)%37,0)-18 AS v FROM range(32000000) r(i)) TO '" + file +
-	                          "' (FORMAT PARQUET)"));
-	auto train = "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('" + file + "')";
+	auto file = TestCreatePath(text ? "selfevol_train_extrema.parquet" : "selfevol_train_summary.parquet");
+	if (text) {
+		REQUIRE_NO_FAIL(
+		    con.Query("COPY (SELECT 'category-'||NULLIF((i*31)%11,0)::VARCHAR AS v FROM range(32000000) r(i)) TO '" +
+		              file + "' (FORMAT PARQUET)"));
+	} else {
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT NULLIF((i*4099)%37,0)-18 AS v FROM range(32000000) r(i)) TO '" + file +
+		                          "' (FORMAT PARQUET)"));
+	}
+	auto train =
+	    (text ? "SELECT min(v) FROM read_parquet('" : "SELECT sum(v),count(v),min(v),max(v) FROM read_parquet('") +
+	    file + "')";
+	if (text) {
+		train += " WHERE v > 'category-1'";
+	}
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	REQUIRE_NO_FAIL(con.Query(train));
 	idx_t version = 0;
@@ -397,7 +408,7 @@ TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
 			if (arm) {
 				if (observe) {
 					AggregateExperiment::ObserveShared(
-					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); });
+					    ctx, [&](idx_t rows, uint64_t nanos) { work.Add(rows, rows, true, nanos); }, text);
 				} else {
 					AggregateExperiment::EnableShared(ctx, catalog->AcquireSummary(version));
 				}
@@ -440,7 +451,9 @@ TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
 	version = report.version;
 	REQUIRE_FALSE(catalog->AcquireSummary(version + 1));
 	int64_t savings = 0, control = 0;
-	for (string id : {"Q189", "Q419", "control"}) {
+	auto ids =
+	    text ? vector<string> {"Q444", "Q497", "Q499", "Q682", "control"} : vector<string> {"Q189", "Q419", "control"};
+	for (auto &id : ids) {
 		auto sql = id == "control" ? string("SELECT min(discount) FROM test.orders") : YihuDBQuery(root, id);
 		auto expected = con.Query(sql);
 		auto lease = catalog->AcquireSummary(version);
@@ -454,7 +467,7 @@ TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
 		std::printf("REDUCE_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)lease->accepted.load(),
 		            (unsigned long long)lease->fallback.load());
 		std::fflush(stdout);
-		REQUIRE(lease->accepted.load() == (id == "control" ? 0 : 100000000));
+		REQUIRE(lease->accepted.load() == (id == "control" ? 0 : text && id != "Q682" ? 96998792 : 100000000));
 		REQUIRE(lease->fallback.load() == 0);
 		for (bool swap : {false, true, true, false}) {
 			(id == "control" ? control : savings) += pair(id, sql, swap);
@@ -471,6 +484,12 @@ TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
 	            (long long)control, (long long)retire, report.retention->ByteSeconds().value());
 }
 
+TEST_CASE("Self evolution YihuDB summary admission", "[.][selfevol]") {
+	MeasureSummary(false);
+}
+TEST_CASE("Self evolution YihuDB extrema admission", "[.][selfevol]") {
+	MeasureSummary(true);
+}
 TEST_CASE("Self evolution YihuDB dictionary aggregates", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -653,6 +672,89 @@ TEST_CASE("Self evolution YihuDB conditional updates", "[.][selfevol]") {
 		if (sum->filtered_rows > selected) {
 			YihuDBFixedWindow(id).Measure(con, sql, enable, [&] { AggregateExperiment::Disable(*con.context); });
 		}
+	}
+}
+
+TEST_CASE("Self evolution dictionary extrema", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto low = CompileBigIntAggregate(BigIntReduction::MIN);
+	auto high = CompileBigIntAggregate(BigIntReduction::MAX);
+	sel_t ids[] = {0, 1, 63, 3, 3, 3, 3, 3, 4};
+	REQUIRE(low->Present(array_ptr<const sel_t>(ids, 9)) == ((uint64_t(1) << 63) | 27));
+	ids[8] = 64;
+	REQUIRE_FALSE(high->Present(array_ptr<const sel_t>(ids, 9)));
+	REQUIRE_FALSE(low->Present(array_ptr<const sel_t>(ids, 7)));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dates AS SELECT CASE WHEN i%5=0 THEN NULL ELSE DATE '1960-01-01'+i::INT "
+	                          "END d, repeat('a',i%40) s FROM range(4107) t(i)"));
+	auto check = [&](const string &sql) {
+		auto expected = con.Query(sql);
+		AggregateExperiment::EnableMany(*con.context, {low, high});
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+	};
+	check("SELECT min(d),max(d) FROM dates");
+	REQUIRE(low->accepted == 4107);
+	check("SELECT min(s),max(s) FROM dates");
+	REQUIRE(low->fallback > 0);
+}
+
+TEST_CASE("Self evolution YihuDB dictionary extrema", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("Q499");
+	auto low = CompileBigIntAggregate(BigIntReduction::MIN, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
+	for (string id : {"Q499", "Q682"}) {
+		vector<shared_ptr<BigIntAggregateKernel>> codes {low};
+		idx_t uses = 1;
+		if (id == "Q682") {
+			YihuDBFixedWindow more(id);
+			auto high = CompileBigIntAggregate(BigIntReduction::MAX, pages);
+			auto sum = CompileBigIntAggregate(BigIntReduction::SUM, pages);
+			auto count = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+			codes = {count, sum, low, high, low, high, low};
+			uses = 3;
+			if (pages) {
+				more.Built(*pages);
+			}
+		}
+		auto sql = YihuDBQuery(root, id);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto before = low->accepted.load(), refused = low->fallback.load();
+		auto enable = [&] {
+			AggregateExperiment::EnableMany(*con.context, codes);
+		};
+		auto disable = [&] {
+			AggregateExperiment::Disable(*con.context);
+		};
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("EXTREMA,%s,%llu,%llu\n", id.c_str(), (unsigned long long)((low->accepted - before) / uses),
+		            (unsigned long long)((low->fallback - refused) / uses));
+		std::fflush(stdout);
+		REQUIRE(low->accepted > before);
+		YihuDBFixedWindow(id).Measure(con, sql, enable, disable);
 	}
 }
 

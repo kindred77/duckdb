@@ -60,6 +60,29 @@ public:
 		return result;
 	}
 
+	std::optional<uint64_t> Present(array_ptr<const sel_t> indices) const override {
+		if ((operation != BigIntReduction::MIN && operation != BigIntReduction::MAX) || indices.size() < 8 ||
+		    indices.size() > STANDARD_VECTOR_SIZE) {
+			return std::nullopt;
+		}
+		sel_t maximum = 0;
+		for (auto index : indices) {
+			maximum = MaxValue(maximum, index);
+		}
+		if (maximum >= 64) {
+			return std::nullopt;
+		}
+		auto n = NumericCast<uint32_t>(indices.size() & ~idx_t(7));
+		uint64_t mask = 0;
+		if (entry(nullptr, nullptr, n, nullptr, indices.data(), &mask) != n) {
+			return std::nullopt;
+		}
+		for (idx_t j = n; j < indices.size(); j++) {
+			mask |= uint64_t(1) << indices[j];
+		}
+		return mask;
+	}
+
 	bool PartialRuns(const Vector &input, const ClusteredAggr &clustered, array_ptr<int64_t> sums) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
 		if (operation != BigIntReduction::SUM || !view || input.size() > STANDARD_VECTOR_SIZE ||

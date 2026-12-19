@@ -4,7 +4,8 @@ namespace duckdb {
 namespace selfevol {
 //! Rank only graphs covered by the synthetic validation corpus.
 const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceReport &report);
-shared_ptr<BigIntAggregateKernel> EvaluateSummary(MaintenanceReport &report, const shared_ptr<JitPageBudget> &pages);
+shared_ptr<BigIntAggregateKernel> EvaluateSummary(bool text, MaintenanceReport &report,
+                                                  const shared_ptr<JitPageBudget> &pages);
 shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, const HotFilter &hot,
                                                       MaintenanceReport &report,
                                                       const shared_ptr<JitPageBudget> &pages);

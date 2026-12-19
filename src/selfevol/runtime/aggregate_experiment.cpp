@@ -6,6 +6,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
+#include "duckdb/selfevol/runtime/nullable_input.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -27,7 +28,7 @@ public:
 		return &AGGREGATE_TAG;
 	}
 	vector<shared_ptr<BigIntAggregateKernel>> codes;
-	bool shared = false;
+	bool shared = false, text = false;
 	AggregateExperiment::Observer observe;
 };
 } // namespace
@@ -35,12 +36,13 @@ public:
 void AggregateExperiment::Enable(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
 	EnableMany(context, {std::move(code)});
 }
-void AggregateExperiment::ObserveShared(ClientContext &context, Observer observe) {
+void AggregateExperiment::ObserveShared(ClientContext &context, Observer observe, bool text) {
 	if (!observe) {
 		throw InvalidInputException("Missing aggregate observer");
 	}
 	auto state = make_shared_ptr<AggregateExperimentState>();
 	state->observe = std::move(observe);
+	state->text = text;
 	state->shared = true;
 	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
 		throw InvalidInputException("Duplicate aggregate experiment");
@@ -48,10 +50,11 @@ void AggregateExperiment::ObserveShared(ClientContext &context, Observer observe
 }
 
 void AggregateExperiment::EnableShared(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
-	if (!code || code->operation != BigIntReduction::SUM) {
-		throw InvalidInputException("Dictionary summary requires a sum kernel");
+	if (!code || (code->operation != BigIntReduction::SUM && code->operation != BigIntReduction::MIN)) {
+		throw InvalidInputException("Dictionary summary requires a sum or extremum kernel");
 	}
 	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->text = code->operation == BigIntReduction::MIN;
 	state->codes.push_back(std::move(code));
 	state->shared = true;
 	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
@@ -93,17 +96,18 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		return nullptr;
 	}
 	vector<shared_ptr<BigIntAggregateKernel>> codes;
-	bool shared = false;
+	bool shared = false, text = false;
 	Observer observe;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &AGGREGATE_TAG) {
 			codes = s.Cast<AggregateExperimentState>().codes;
 			shared = s.Cast<AggregateExperimentState>().shared;
+			text = s.Cast<AggregateExperimentState>().text;
 			observe = s.Cast<AggregateExperimentState>().observe;
 		}
 	});
 	if (shared) {
-		if (aggregates.size() < 2) {
+		if (!text && aggregates.size() < 2) {
 			return nullptr;
 		}
 		codes.resize(aggregates.size(), observe ? nullptr : codes.front());
@@ -117,6 +121,7 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 	}
 	auto result = make_uniq<AggregateExperiment>();
 	result->observe = std::move(observe);
+	result->text_summary = text;
 	for (idx_t j = 0; j < codes.size(); j++) {
 		auto op = operations[j];
 		if (!shared && op != codes[j]->operation) {
@@ -129,7 +134,14 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		part->column = args.empty() ? 0 : args.front()->Cast<BoundReferenceExpression>().Index();
 		part->filtered = bool(aggregates[j]->Cast<BoundAggregateExpression>().GetFilter());
 		auto type = args.empty() ? LogicalType::BIGINT : args.front()->GetReturnType();
-		if (shared) {
+		if (text) {
+			if (part->filtered) {
+				return nullptr;
+			}
+			if (type == LogicalType::VARCHAR && !result->shared_column.IsValid()) {
+				result->shared_column = part->column;
+			}
+		} else if (shared) {
 			if (part->filtered || type != LogicalType::BIGINT) {
 				return nullptr;
 			}
@@ -146,9 +158,32 @@ unique_ptr<AggregateExperiment> AggregateExperiment::Bind(ClientContext &context
 		}
 		result->parts.push_back(std::move(part));
 	}
+	if (text && !result->shared_column.IsValid()) {
+		return nullptr;
+	}
 	return result;
 }
 bool AggregateExperiment::Prepare(DataChunk &chunk, AggregateFilterDataSet &filters) {
+	if (text_summary) {
+		for (auto &part : parts) {
+			part->selected = chunk.size();
+			part->count = chunk.size();
+			if (part->operation == BigIntReduction::HOST_COUNT_STAR) {
+				continue;
+			}
+			if (part->partial.data[0].GetType() == LogicalType::VARCHAR) {
+				auto n = part->PreparePartial(chunk);
+				if (!n) {
+					return false;
+				}
+				part->count = *n;
+			} else {
+				part->partial.data[0].Reference(chunk.data[part->column]);
+				part->partial.CheckCardinality(chunk.size());
+			}
+		}
+		return true;
+	}
 	if (shared_column.IsValid()) {
 		auto &column = chunk.data[shared_column.GetIndex()];
 		auto summary = parts.front()->code->Summarize(column);
@@ -287,7 +322,9 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	}
 	auto &type = args.front()->GetReturnType();
 	if (type != LogicalType::BIGINT && type != LogicalType::INTEGER && type != LogicalType::SMALLINT &&
-	    type != LogicalType::TINYINT) {
+	    type != LogicalType::TINYINT &&
+	    !((op == BigIntReduction::MIN || op == BigIntReduction::MAX) &&
+	      (type == LogicalType::DATE || type == LogicalType::VARCHAR))) {
 		return std::nullopt;
 	}
 	auto result_type = op == BigIntReduction::SUM     ? LogicalType::HUGEINT
@@ -320,16 +357,68 @@ static std::optional<BigIntReduction> DescribeOne(ClientContext &context, const 
 	}
 	return op;
 }
+static std::optional<idx_t> TextExtreme(AggregatePartial &part, const Vector &source) {
+	using Strings = NullableInput<string_t, LogicalTypeId::VARCHAR>;
+	if (source.GetVectorType() != VectorType::DICTIONARY_VECTOR || DictionaryVector::Child(source).size() > 64) {
+		return std::nullopt;
+	}
+	auto view = Strings::TryBorrowIndexed(source, source.size());
+	if (!view) {
+		return std::nullopt;
+	}
+	auto mask = part.code->Present(array_ptr<const sel_t>(view->indices, source.size()));
+	if (!mask) {
+		return std::nullopt;
+	}
+	auto &child = DictionaryVector::Child(source);
+	auto values = child.Values<string_t>();
+	optional_idx best;
+	for (auto item : values) {
+		if (!item.IsValid() || !(*mask & (uint64_t(1) << item.GetIndex()))) {
+			continue;
+		}
+		if (!best.IsValid() ||
+		    (part.operation == BigIntReduction::MIN ? item.GetValue() < values[best.GetIndex()].GetValue()
+		                                            : item.GetValue() > values[best.GetIndex()].GetValue())) {
+			best = item.GetIndex();
+		}
+	}
+	if (!best.IsValid()) {
+		return std::nullopt;
+	}
+	part.partial.data[0].Reference(child.GetValue(best.GetIndex()), count_t(1));
+	part.partial.CheckCardinality(1);
+	return 1;
+}
+
 std::optional<idx_t> AggregatePartial::PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count) {
 	if (!selected || code->operation == BigIntReduction::HOST_COUNT_STAR) {
 		return selected;
+	}
+	if (partial.data[0].GetType() == LogicalType::VARCHAR) {
+		if (filter && !filter->all_selected) {
+			Vector slice(chunk.data[column], filter->true_sel, selected);
+			return TextExtreme(*this, slice);
+		}
+		return TextExtreme(*this, chunk.data[column]);
 	}
 	auto compute = [&](Vector &source) {
 		if (source.GetType() == LogicalType::BIGINT) {
 			return code->Partial(source, valid);
 		}
 		Vector widened(LogicalType::BIGINT, selected);
-		VectorOperations::DefaultCast(source, widened, selected);
+		if (source.GetType() == LogicalType::DATE) {
+			auto writer = FlatVector::Writer<int64_t>(widened, selected);
+			for (auto date : source.Values<date_t>()) {
+				if (date.IsValid()) {
+					writer.WriteValue(date.GetValue().days);
+				} else {
+					writer.WriteNull();
+				}
+			}
+		} else {
+			VectorOperations::DefaultCast(source, widened, selected);
+		}
 		return code->Partial(widened, valid);
 	};
 	std::optional<int64_t> value;
@@ -356,6 +445,8 @@ std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 	if (count) {
 		if (operation == BigIntReduction::COUNT) {
 			partial.data[0].BufferMutable().SetVectorSize(count);
+		} else if (partial.data[0].GetType() == LogicalType::DATE) {
+			partial.data[0].Reference(Value::DATE(date_t(NumericCast<int32_t>(value))), count_t(1));
 		} else if (partial.data[0].GetType() != LogicalType::BIGINT) {
 			auto typed = Value::BIGINT(value).DefaultTryCastAs(partial.data[0].GetType());
 			if (!typed) {

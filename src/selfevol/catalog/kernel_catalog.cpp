@@ -54,10 +54,16 @@ struct KernelVersion {
 class SummaryLease final : public BigIntAggregateKernel {
 public:
 	explicit SummaryLease(shared_ptr<KernelVersion> owner_p)
-	    : BigIntAggregateKernel(BigIntReduction::SUM), owner(std::move(owner_p)) {
+	    : BigIntAggregateKernel(owner_p->summary->operation), owner(std::move(owner_p)) {
 	}
 	std::optional<int64_t> Partial(const Vector &, optional_ptr<idx_t>) const override {
 		return std::nullopt;
+	}
+	std::optional<uint64_t> Present(array_ptr<const sel_t> indices) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined dictionary extrema");
+		}
+		return owner->summary->Present(indices);
 	}
 	std::optional<DictionarySummary> Summarize(const Vector &input) const override {
 		if (owner->unsafe.load()) {
@@ -413,10 +419,12 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
 	if (hot->graph.IsDictionarySummary()) {
-		candidate->summary = EvaluateSummary(report, pages);
+		auto text = hot->graph.Values().front().type == LogicalType::VARCHAR;
+		candidate->summary = EvaluateSummary(text, report, pages);
 		if (candidate->summary) {
 			KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-			KernelABI abi {21U, KernelLayout::BIGINT_SMALL_DICTIONARY};
+			auto abi = text ? KernelABI {24U, KernelLayout::VARCHAR_SMALL_DICTIONARY}
+			                : KernelABI {21U, KernelLayout::BIGINT_SMALL_DICTIONARY};
 			candidate->descriptor =
 			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
 		}

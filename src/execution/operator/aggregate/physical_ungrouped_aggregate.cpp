@@ -387,7 +387,8 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 	if (sink.experiment && sink.experiment->observe) {
 		auto &column = chunk.data[sink.experiment->shared_column.GetIndex()];
 		bool eligible = column.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
-		                DictionaryVector::Child(column).size() <= 64 && chunk.size() % 8 == 0;
+		                DictionaryVector::Child(column).size() <= 64 &&
+		                (sink.experiment->text_summary ? chunk.size() >= 8 : chunk.size() % 8 == 0);
 		auto begin = std::chrono::steady_clock::now();
 		sink.execute_state.Sink(sink.state, chunk);
 		if (eligible) {

@@ -186,7 +186,7 @@ public:
 		return Append({SuboperatorType::LOAD_CONSTANT, {}, slot, ExpressionType::INVALID, type});
 	}
 	//! Verify the typed graph without claiming equivalence to a bound SQL expression.
-	DUCKDB_API static Program DictionarySummary();
+	DUCKDB_API static Program DictionarySummary(LogicalTypeId type = LogicalTypeId::BIGINT);
 	DUCKDB_API std::optional<Program> FinishFilter() &&;
 	//! Ordered result IUs, including duplicates. Each retains its SQL validity.
 	DUCKDB_API std::optional<Program> FinishProjection() &&;
