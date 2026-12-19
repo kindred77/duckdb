@@ -1,5 +1,6 @@
 #pragma once
 #include <utility>
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/selfevol/program/program.hpp"
 
 namespace duckdb {
@@ -17,15 +18,22 @@ public:
 	virtual ~ProjectionKernel() = default;
 	virtual const Program &Graph() const = 0;
 	//! A refusal must leave the output untouched.
+	virtual bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                             const vector<reference<Vector>> &outputs) const {
+		return constants.empty() && outputs.size() == 1 && TryProject(input, slots, outputs[0].get());
+	}
 	virtual bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const = 0;
 };
 
-enum class ProjectionKind : uint8_t { PRODUCT = 1, MONTH, WIDEN, DATE_DIFFERENCE };
+enum class ProjectionKind : uint8_t { PRODUCT = 1, MONTH, WIDEN, DATE_DIFFERENCE, REGION };
 
 struct ProjectionBinding {
 	shared_ptr<const ProjectionKernel> kernel;
 	vector<idx_t> slots;
 	idx_t output = 0;
+	vector<idx_t> outputs;
+	vector<Value> constants;
+	std::optional<Program> region;
 	ProjectionKind kind = ProjectionKind::PRODUCT;
 	DUCKDB_API Program Graph() const;
 	vector<std::pair<idx_t, idx_t>> references;

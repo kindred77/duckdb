@@ -139,9 +139,13 @@ bool FilterObservation::Eligible(const DataChunk &input) const {
 	if (!binding || !input.size() || input.size() > STANDARD_VECTOR_SIZE) {
 		return false;
 	}
-	if (binding->Graph().IsBigIntPredicate()) {
-		auto col = binding->Columns().front();
-		return col < input.ColumnCount() && BorrowBigIntPredicate(input.data[col], input.size()).has_value();
+	if (binding->Graph().IsBigIntPredicate() || binding->Graph().IsMultiBigIntPredicate()) {
+		for (auto col : binding->Columns()) {
+			if (col >= input.ColumnCount() || !BorrowBigIntPredicate(input.data[col], input.size())) {
+				return false;
+			}
+		}
+		return true;
 	}
 	if (binding->IsBigIntSet()) {
 		auto col = binding->Columns().front();

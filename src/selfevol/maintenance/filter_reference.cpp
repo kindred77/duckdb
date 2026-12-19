@@ -1,6 +1,7 @@
 #include "duckdb/selfevol/maintenance/filter_reference.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -25,6 +26,19 @@ Value CompareValues(ExpressionType operation, const Value &lhs, const Value &rhs
 	}
 }
 
+hugeint_t Unscaled(const Value &value) {
+	switch (value.type().InternalType()) {
+	case PhysicalType::INT16:
+		return value.GetValueUnsafe<int16_t>();
+	case PhysicalType::INT32:
+		return value.GetValueUnsafe<int32_t>();
+	case PhysicalType::INT64:
+		return value.GetValueUnsafe<int64_t>();
+	default:
+		throw InternalException("Invalid decimal representation");
+	}
+}
+
 Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const vector<Value> &columns,
                    const vector<Value> &constants) {
 	auto arg = [&](idx_t i) -> const Value & {
@@ -46,11 +60,53 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 			return Value(LogicalType::BIGINT);
 		}
 		return Value::BIGINT(int64_t(arg(0).GetValue<date_t>().days) - int64_t(arg(1).GetValue<date_t>().days));
+	case SuboperatorType::WIDEN_DECIMAL:
+		return arg(0).DefaultCastAs(LogicalType::DECIMAL(node.width, node.scale));
+	case SuboperatorType::ADD_DECIMAL:
+	case SuboperatorType::SUBTRACT_DECIMAL:
+	case SuboperatorType::MULTIPLY_DECIMAL: {
+		if (arg(0).IsNull() || arg(1).IsNull()) {
+			return Value(LogicalType::DECIMAL(node.width, node.scale));
+		}
+		auto a = Unscaled(arg(0)), b = Unscaled(arg(1));
+		auto result = node.kind == SuboperatorType::ADD_DECIMAL        ? a + b
+		              : node.kind == SuboperatorType::SUBTRACT_DECIMAL ? a - b
+		                                                               : a * b;
+		int64_t limit = 1;
+		for (uint8_t i = 0; i < node.width; i++) {
+			limit *= 10;
+		}
+		if (result >= hugeint_t(limit) || result <= hugeint_t(-limit)) {
+			throw OutOfRangeException("Decimal result out of range");
+		}
+		return Value::DECIMAL(static_cast<int64_t>(result), node.width, node.scale);
+	}
+	case SuboperatorType::DAY_OF_WEEK:
+		if (arg(0).IsNull() || !arg(0).GetValue<date_t>().IsFinite()) {
+			return Value(LogicalType::BIGINT);
+		}
+		return Value::BIGINT(Date::ExtractISODayOfTheWeek(arg(0).GetValue<date_t>()) % 7);
+	case SuboperatorType::ADD_DOUBLE:
+	case SuboperatorType::SUBTRACT_DOUBLE:
+	case SuboperatorType::DIVIDE_DOUBLE:
 	case SuboperatorType::MULTIPLY_DOUBLE:
 		if (arg(0).IsNull() || arg(1).IsNull()) {
 			return Value(LogicalType::DOUBLE);
 		}
+		if (node.kind == SuboperatorType::ADD_DOUBLE) {
+			return Value::DOUBLE(arg(0).GetValue<double>() + arg(1).GetValue<double>());
+		}
+		if (node.kind == SuboperatorType::SUBTRACT_DOUBLE) {
+			return Value::DOUBLE(arg(0).GetValue<double>() - arg(1).GetValue<double>());
+		}
+		if (node.kind == SuboperatorType::DIVIDE_DOUBLE) {
+			if (arg(1).GetValue<double>() == 0) {
+				throw OutOfRangeException("Division by zero requires host settings");
+			}
+			return Value::DOUBLE(arg(0).GetValue<double>() / arg(1).GetValue<double>());
+		}
 		return Value::DOUBLE(arg(0).GetValue<double>() * arg(1).GetValue<double>());
+	case SuboperatorType::DATE_TRUNC_QUARTER:
 	case SuboperatorType::DATE_TRUNC_MONTH: {
 		if (arg(0).IsNull()) {
 			return Value(LogicalType::TIMESTAMP);
@@ -61,6 +117,9 @@ Value EvaluateNode(const Suboperator &node, const vector<Value> &values, const v
 		}
 		int32_t year, month, day;
 		Date::Convert(date, year, month, day);
+		if (node.kind == SuboperatorType::DATE_TRUNC_QUARTER) {
+			month = ((month - 1) / 3) * 3 + 1;
+		}
 		return Value::DATE(Date::FromDate(year, month, 1)).DefaultCastAs(LogicalType::TIMESTAMP);
 	}
 	case SuboperatorType::COMPARE:
@@ -111,10 +170,29 @@ std::optional<vector<Value>> EvaluateRegion(const Program &program, const vector
 		return std::nullopt;
 	}
 	const auto &nodes = program.GetRegion().nodes;
-	vector<Value> values;
-	values.reserve(program.Values().size());
-	for (idx_t i = 0; i + 1 < nodes.size(); i++) {
-		values.push_back(EvaluateNode(nodes[i], values, columns, constants));
+	vector<Value> values(program.Values().size());
+	vector<bool> done(values.size(), false);
+	auto evaluate = [&](auto &self, idx_t i) -> void {
+		if (done[i]) {
+			return;
+		}
+		auto &node = nodes[i];
+		if (node.kind == SuboperatorType::CASE_WHEN) {
+			auto condition = node.inputs[0].index;
+			self(self, condition);
+			auto branch = node.inputs[!values[condition].IsNull() && values[condition].GetValue<bool>() ? 1 : 2].index;
+			self(self, branch);
+			values[i] = values[branch];
+		} else {
+			for (auto input : node.inputs) {
+				self(self, input.index);
+			}
+			values[i] = EvaluateNode(node, values, columns, constants);
+		}
+		done[i] = true;
+	};
+	for (auto root : nodes.back().inputs) {
+		evaluate(evaluate, root.index);
 	}
 	return values;
 }

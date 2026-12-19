@@ -7,7 +7,7 @@ namespace duckdb {
 namespace selfevol {
 
 struct ProjectionPattern {
-	static constexpr idx_t MAX_OUTPUTS = 8;
+	static constexpr idx_t MAX_OUTPUTS = Program::MAX_OUTPUTS;
 	std::array<ComputationPattern, MAX_OUTPUTS> outputs;
 	idx_t count = 0;
 	bool truncated = false;

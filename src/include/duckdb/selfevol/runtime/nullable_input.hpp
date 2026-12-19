@@ -3,6 +3,7 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include <optional>
+#include <array>
 
 namespace duckdb {
 namespace selfevol {
@@ -14,6 +15,22 @@ struct NullableInput {
 	const validity_t *validity;
 	const sel_t *indices = nullptr;
 
+	static std::optional<NullableInput> TryBorrowProjection(const Vector &column, idx_t count) {
+		if (!column.GetBufferRef() || column.GetVectorType() != VectorType::CONSTANT_VECTOR) {
+			return TryBorrowIndexed(column, count);
+		}
+		if (!count || count > STANDARD_VECTOR_SIZE || column.size() != count || column.GetType() != LogicalType(TYPE)) {
+			return std::nullopt;
+		}
+		auto data = ConstantVector::GetData<T>(column);
+		auto &mask = ConstantVector::Validity(column);
+		auto bits = mask.GetData();
+		if (!data || reinterpret_cast<uintptr_t>(data) % alignof(T) ||
+		    (bits && (!mask.Capacity() || reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
+			return std::nullopt;
+		}
+		return NullableInput {data, bits, ConstantVector::ZeroSelectionVector()->data()};
+	}
 	static std::optional<NullableInput> TryBorrowIndexed(const Vector &column, idx_t count) {
 		if (!column.GetBufferRef() || column.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 			return TryBorrow(column, count);
@@ -60,20 +77,11 @@ using BigIntInput = NullableInput<int64_t, LogicalTypeId::BIGINT>;
 
 // The caller evaluates one physical row for a constant and expands its selection.
 inline std::optional<BigIntInput> BorrowBigIntPredicate(const Vector &column, idx_t count) {
-	if (!column.GetBufferRef() || column.GetVectorType() != VectorType::CONSTANT_VECTOR) {
-		return BigIntInput::TryBorrowIndexed(column, count);
+	auto view = BigIntInput::TryBorrowProjection(column, count);
+	if (view && column.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		view->indices = nullptr;
 	}
-	if (!count || column.size() != count || column.GetType() != LogicalType::BIGINT) {
-		return std::nullopt;
-	}
-	auto data = ConstantVector::GetData<int64_t>(column);
-	auto &mask = ConstantVector::Validity(column);
-	auto bits = mask.GetData();
-	if (!data || reinterpret_cast<uintptr_t>(data) % alignof(int64_t) ||
-	    (bits && (!mask.Capacity() || reinterpret_cast<uintptr_t>(bits) % alignof(validity_t)))) {
-		return std::nullopt;
-	}
-	return BigIntInput {data, bits};
+	return view;
 }
 
 using DateInput = NullableInput<date_t, LogicalTypeId::DATE>;
@@ -86,13 +94,27 @@ struct InputPair {
 	R right;
 
 	static std::optional<InputPair> TryBorrow(const Vector &lhs, const Vector &rhs, idx_t count) {
-		if (lhs.GetVectorType() != rhs.GetVectorType()) {
+		if (count > STANDARD_VECTOR_SIZE) {
 			return std::nullopt;
 		}
-		auto a = L::TryBorrowIndexed(lhs, count);
-		auto b = R::TryBorrowIndexed(rhs, count);
+		auto a = L::TryBorrowProjection(lhs, count);
+		auto b = R::TryBorrowProjection(rhs, count);
 		if (!a || !b) {
 			return std::nullopt;
+		}
+		if ((a->indices == nullptr) != (b->indices == nullptr)) {
+			static constexpr auto identity = [] {
+				std::array<sel_t, STANDARD_VECTOR_SIZE> result {};
+				for (sel_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+					result[i] = i;
+				}
+				return result;
+			}();
+			if (!a->indices) {
+				a->indices = identity.data();
+			} else {
+				b->indices = identity.data();
+			}
 		}
 		return InputPair {*a, *b};
 	}

@@ -31,7 +31,17 @@ enum class SuboperatorType : uint8_t {
 	DATE_TRUNC_MONTH,
 	EMIT_VALUES,
 	INTEGER_TO_BIGINT,
-	DATE_DIFFERENCE
+	DATE_DIFFERENCE,
+	CASE_WHEN,
+	ADD_DOUBLE,
+	SUBTRACT_DOUBLE,
+	DIVIDE_DOUBLE,
+	ADD_DECIMAL,
+	SUBTRACT_DECIMAL,
+	MULTIPLY_DECIMAL,
+	DAY_OF_WEEK,
+	DATE_TRUNC_QUARTER,
+	WIDEN_DECIMAL
 };
 
 //! Single-result nodes define IU #i at node #i. The final sink defines no
@@ -44,6 +54,8 @@ struct Suboperator {
 	ExpressionType operation = ExpressionType::INVALID;
 	//! Only loads declare a type. All other results are inferred.
 	LogicalTypeId source_type = LogicalTypeId::INVALID;
+	uint8_t width = 0;
+	uint8_t scale = 0;
 };
 
 struct Region {
@@ -59,6 +71,8 @@ class ProgramBuilder;
 class Program {
 public:
 	static constexpr idx_t MAX_TERMS = 32;
+	static constexpr idx_t MAX_OUTPUTS = 8;
+	DUCKDB_API bool IsScalarRegion() const;
 	static constexpr idx_t MAX_INPUTS = 2 * MAX_TERMS;
 	const Region &GetRegion() const {
 		return region;
@@ -82,6 +96,7 @@ public:
 		return IsIntegerSet(LogicalTypeId::BIGINT);
 	}
 	DUCKDB_API bool IsBigIntPredicate() const;
+	DUCKDB_API bool IsMultiBigIntPredicate() const;
 	DUCKDB_API bool IsCheckedCastComparison() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
 	DUCKDB_API bool Matches(const Program &other) const;

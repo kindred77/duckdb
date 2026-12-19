@@ -90,7 +90,7 @@ TEST_CASE("Self evolution projection unsupported and date observation", "[.][sel
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE date_observed AS SELECT i a, (i%19)::DOUBLE b, "
 	                          "DATE '1969-01-01'+(i%1000)::INTEGER d FROM range(20000) t(i)"));
 	ProjectionObservation::Enable(*con.context, 64);
-	REQUIRE_NO_FAIL(con.Query("SELECT sum(a+b) FROM date_observed"));
+	REQUIRE_NO_FAIL(con.Query("SELECT sum(sin(b)) FROM date_observed"));
 	auto unknown = ProjectionObservation::Take(*con.context);
 	REQUIRE(unknown.entries.size() == 1);
 	REQUIRE(unknown.entries[0].pattern.computation == 0);
@@ -111,7 +111,7 @@ TEST_CASE("Self evolution projection unsupported and date observation", "[.][sel
 		REQUIRE(multi.entries.size() == 1);
 		auto &entry = multi.entries.front();
 		REQUIRE(entry.work.rows == 20000);
-		REQUIRE(entry.work.eligible_rows == (sql.find("b+1") == string::npos ? 20000 : 0));
+		REQUIRE(entry.work.eligible_rows == 20000);
 	}
 	ProjectionObservation::Disable(*con.context);
 }

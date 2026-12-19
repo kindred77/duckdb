@@ -78,8 +78,8 @@ void ProjectionWindow::Merge(const ProjectionPattern &pattern, const ProjectionW
 const ObservedProjection *ProjectionWindow::HottestNative() const {
 	const ObservedProjection *best = nullptr;
 	for (auto &entry : entries) {
-		if (!entry.pattern.graph || entry.pattern.truncated || entry.specialized_rows || entry.work.executions < 2 ||
-		    !entry.work.eligible_ns) {
+		if (entry.pattern.computation == static_cast<uint8_t>(ProjectionKind::REGION) || !entry.pattern.graph ||
+		    entry.pattern.truncated || entry.specialized_rows || entry.work.executions < 2 || !entry.work.eligible_ns) {
 			continue;
 		}
 		if (!best || entry.work.eligible_ns > best->work.eligible_ns) {
@@ -207,9 +207,22 @@ ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 			return ProjectionRefusal::LAYOUT;
 		}
 	}
+	if (binding->region) {
+		for (auto slot : binding->slots) {
+			auto &col = input.data[slot];
+			auto layout = col.GetVectorType();
+			if (col.size() != input.size() ||
+			    (layout != VectorType::CONSTANT_VECTOR && layout != VectorType::FLAT_VECTOR &&
+			     layout != VectorType::DICTIONARY_VECTOR)) {
+				return ProjectionRefusal::LAYOUT;
+			}
+		}
+		return ProjectionRefusal::NONE;
+	}
 	if (binding->kind == ProjectionKind::WIDEN) {
-		return IntegerInput::TryBorrowIndexed(input.data[binding->slots[0]], input.size()) ? ProjectionRefusal::NONE
-		                                                                                   : ProjectionRefusal::LAYOUT;
+		return IntegerInput::TryBorrowProjection(input.data[binding->slots[0]], input.size())
+		           ? ProjectionRefusal::NONE
+		           : ProjectionRefusal::LAYOUT;
 	}
 	if (binding->kind == ProjectionKind::DATE_DIFFERENCE) {
 		return DatePairInput::TryBorrow(input.data[binding->slots[0]], input.data[binding->slots[1]], input.size())
@@ -217,7 +230,7 @@ ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 		           : ProjectionRefusal::LAYOUT;
 	}
 	if (binding->kind == ProjectionKind::MONTH) {
-		auto view = DateInput::TryBorrowIndexed(input.data[binding->slots[0]], input.size());
+		auto view = DateInput::TryBorrowProjection(input.data[binding->slots[0]], input.size());
 		if (!view) {
 			return ProjectionRefusal::LAYOUT;
 		}

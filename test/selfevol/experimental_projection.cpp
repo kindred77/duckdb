@@ -62,6 +62,103 @@ public:
 };
 } // namespace
 
+TEST_CASE("Self evolution scalar regions", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE scalar_data AS SELECT i::INTEGER k, CASE WHEN i=2 THEN 3000000000 ELSE NULLIF(i,0) END x,"
+	    "i::DOUBLE a,(i+1)::DOUBLE b, DATE '1968-01-01'+i::INTEGER d, (i%100)::DECIMAL(7,2) p,(i%11)::DECIMAL(7,2) q "
+	    "FROM range(4099) t(i)"));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	for (string sql :
+	     {"SELECT k,x::INTEGER,k::BIGINT FROM scalar_data WHERE k<>2",
+	      "SELECT k,CASE WHEN x IS NULL THEN 42 WHEN x>2147483647 THEN -1 ELSE x::INTEGER END FROM scalar_data",
+	      "SELECT k,(x::DOUBLE*(a-b)+b)/b FROM scalar_data", "SELECT k,p+q,p-q,p*q FROM scalar_data",
+	      "SELECT k,dayofweek(d),date_trunc('quarter',d),date_trunc('month',d) FROM scalar_data",
+	      "SELECT k,CASE WHEN k>100 THEN a ELSE b END,a+b FROM scalar_data"}) {
+		INFO(sql);
+		ProjectionObservation::Enable(ctx, 64);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto base = ProjectionObservation::Take(ctx);
+		REQUIRE(base.entries.size() == 1);
+		auto &pattern = base.entries[0].pattern;
+		REQUIRE(pattern.graph);
+		REQUIRE(pattern.computation == static_cast<uint8_t>(ProjectionKind::REGION));
+		auto code = CompileProjection(*pattern.graph, pages);
+		ProjectionExperiment::Enable(ctx, code);
+		auto actual = con.Query(sql);
+		REQUIRE_FALSE(actual->HasError());
+		auto after = ProjectionObservation::Take(ctx);
+		REQUIRE(after.entries.size() == 1);
+		REQUIRE(after.entries[0].specialized_rows == base.entries[0].work.rows);
+		REQUIRE(expected->Equals(*actual));
+		ProjectionExperiment::Disable(ctx);
+		ProjectionObservation::Disable(ctx);
+	}
+	if (pages) {
+		REQUIRE(pages->reserved.load() == 0);
+	}
+}
+
+TEST_CASE("Self evolution region fallback", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cases AS SELECT i::INTEGER x,CASE WHEN i=2 THEN 3000000000 ELSE i END y,"
+	                          "i::DOUBLE a, (i-2)::DOUBLE b FROM range(131) t(i)"));
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(con.Query("SELECT x::BIGINT,y::INTEGER FROM cases WHERE x<>2"));
+	auto window = ProjectionObservation::Take(ctx);
+	REQUIRE(window.entries.size() == 1);
+	REQUIRE(window.entries[0].pattern.graph);
+	auto code = CompileProjection(*window.entries[0].pattern.graph);
+	DataChunk input;
+	input.Initialize(ctx, {LogicalType::INTEGER, LogicalType::BIGINT});
+	input.data[0].Append(Value::INTEGER(-1));
+	input.data[1].Append(Value::BIGINT(INT64_MAX));
+	input.CheckCardinality(1);
+	Vector left(LogicalType::BIGINT), right(LogicalType::INTEGER);
+	left.Append(Value::BIGINT(4));
+	right.Append(Value::INTEGER(7));
+	REQUIRE_FALSE(code->TryProjectBatch(input, {0, 1}, {}, {left, right}));
+	REQUIRE(left.GetValue(0) == Value::BIGINT(4));
+	REQUIRE(right.GetValue(0) == Value::INTEGER(7));
+	REQUIRE_FALSE(code->TryProjectBatch(input, {0, 1}, {}, {left, left}));
+	REQUIRE_FALSE(code->TryProjectBatch(input, {0, 1}, {}, {left, input.data[0]}));
+	ProjectionExperiment::Enable(ctx, code);
+	auto error = con.Query("SELECT x::BIGINT,y::INTEGER FROM cases");
+	ProjectionExperiment::Disable(ctx);
+	auto native = con.Query("SELECT x::BIGINT,y::INTEGER FROM cases");
+	REQUIRE(native->HasError());
+	REQUIRE(error->HasError());
+	REQUIRE(native->GetError() == error->GetError());
+	REQUIRE_NO_FAIL(con.Query("SELECT try_cast(y AS INTEGER) FROM cases"));
+	auto unsupported = ProjectionObservation::Take(ctx);
+	REQUIRE(unsupported.entries.size() == 1);
+	REQUIRE_FALSE(unsupported.entries[0].pattern.graph);
+	const string sql = "SELECT a/b FROM cases";
+	auto expected = con.Query(sql);
+	auto observed = ProjectionObservation::Take(ctx);
+	REQUIRE(observed.entries.size() == 1);
+	REQUIRE(observed.entries[0].pattern.graph);
+	ProjectionExperiment::Enable(ctx, CompileProjection(*observed.entries[0].pattern.graph));
+	auto actual = con.Query(sql);
+	ProjectionExperiment::Disable(ctx);
+	REQUIRE(expected->Equals(*actual));
+	auto after = ProjectionObservation::Take(ctx);
+	REQUIRE(after.entries.size() == 1);
+	REQUIRE(after.entries[0].specialized_rows == 0);
+	ProjectionObservation::Disable(ctx);
+}
+
 TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -125,7 +222,11 @@ TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 						}
 						input.data[col].Slice(sel, n);
 						if (dates && !col) {
-							REQUIRE_FALSE(code->TryProject(input, slots, result));
+							native.ExecuteExpression(input, expected);
+							REQUIRE(code->TryProject(input, slots, result));
+							for (idx_t row = 0; row < n; row++) {
+								REQUIRE(Value::NotDistinctFrom(result.GetValue(row), expected.GetValue(row)));
+							}
 						}
 					}
 				}
@@ -208,12 +309,16 @@ TEST_CASE("Self evolution projection values", "[.][selfevol]") {
 		indices.set_index(i, input.size() - 1 - i);
 	}
 	input.data[0].Slice(indices, input.size());
-	REQUIRE_FALSE(code->TryProject(input, {0, 1}, result));
+	REQUIRE(code->TryProject(input, {0, 1}, result));
 	input.data[0].Flatten();
 	Vector constant(Value::DOUBLE(1), count_t(input.size()));
 	input.data[1].Reference(constant);
-	REQUIRE_FALSE(code->TryProject(input, {0, 1}, result));
+	REQUIRE(code->TryProject(input, {0, 1}, result));
 	REQUIRE(result.size() == 65);
+	Vector null_value(Value(LogicalType::BIGINT), count_t(input.size()));
+	input.data[0].Reference(null_value);
+	REQUIRE(code->TryProject(input, {0, 1}, result));
+	REQUIRE(FlatVector::Validity(result).CountValid(65) == 0);
 }
 
 TEST_CASE("Self evolution product dictionary", "[.][selfevol]") {
@@ -346,6 +451,69 @@ static void MeasureProjection(Connection &con, const shared_ptr<const Projection
 	}
 }
 
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB scalar regions", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	for (auto sample : vector<std::pair<string, SuboperatorType>> {{"Q08", SuboperatorType::CHECKED_INT32_CAST},
+	                                                               {"Q734", SuboperatorType::CASE_WHEN},
+	                                                               {"Q554", SuboperatorType::DAY_OF_WEEK},
+	                                                               {"Q611", SuboperatorType::DATE_TRUNC_QUARTER},
+	                                                               {"Q658", SuboperatorType::DIVIDE_DOUBLE}}) {
+		INFO(sample.first);
+		std::ifstream file(string(root) + "/test/queries_full/" + sample.first + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buffer;
+		buffer << file.rdbuf();
+		auto sql = buffer.str();
+		ProjectionObservation::Enable(ctx, 0);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto observed = ProjectionObservation::Take(ctx);
+		std::optional<Program> graph;
+		for (auto &entry : observed.entries) {
+			if (!entry.pattern.graph) {
+				continue;
+			}
+			auto &nodes = entry.pattern.graph->GetRegion().nodes;
+			if (nodes[nodes.back().inputs.front().index].kind == sample.second &&
+			    (sample.second != SuboperatorType::CHECKED_INT32_CAST || nodes.back().inputs.size() > 1)) {
+				graph = entry.pattern.graph;
+				break;
+			}
+		}
+		REQUIRE(graph);
+		ProjectionExperiment::Enable(ctx, CompileProjection(*graph, pages));
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		auto after = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		idx_t rows = 0, compiled = 0;
+		for (auto &entry : after.entries) {
+			if (entry.pattern.graph && entry.pattern.graph->Matches(*graph)) {
+				rows += entry.work.rows;
+				compiled += entry.specialized_rows;
+			}
+		}
+		std::printf("REGION_TRACE,%s,%llu,%llu\n", sample.first.c_str(), (unsigned long long)rows,
+		            (unsigned long long)compiled);
+		std::fflush(stdout);
+		REQUIRE(compiled > 0);
+		REQUIRE(compiled == rows);
+		REQUIRE(pages->reserved.load() == 0);
+	}
+}
+#endif
 TEST_CASE("Self evolution YihuDB integer and date projections", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include "filter_emitter.hpp"
+#include "region_kernel.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -71,6 +72,7 @@ struct CompiledFilter::Module : llvm_backend::JitOwner {
 	      indexed_bigint(graph.IsBigIntSet() || graph.IsBigIntPredicate()) {
 	}
 	KernelContract contract;
+	unique_ptr<RegionKernel> region;
 	bool checked_cast;
 	bool indexed_bigint;
 
@@ -125,6 +127,13 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
                                shared_ptr<JitPageBudget> pages)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
+	if (binding.Graph().IsMultiBigIntPredicate()) {
+		if (variant != SetVariant::LINEAR) {
+			throw InvalidInputException("Invalid predicate variant");
+		}
+		module->region = make_uniq<RegionKernel>(*module, binding.Graph());
+		return;
+	}
 	if (!module->checked_cast && !module->indexed_bigint &&
 	    !(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
 		throw InvalidInputException("Unsupported LLVM filter shape");
@@ -167,6 +176,26 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 	if ((trial && module->checked_cast) || n > STANDARD_VECTOR_SIZE || !output.data() ||
 	    !module->contract.AcceptsSelection(n, output.Capacity())) {
 		return std::nullopt;
+	}
+	if (module->region) {
+		if (trial) {
+			return std::nullopt;
+		}
+		vector<Value> constants;
+		for (auto key : binding.BigIntKeys()) {
+			constants.push_back(Value::BIGINT(key));
+		}
+		vector<int64_t> results;
+		if (!module->region->Run(module->contract, input, binding.Columns(), constants, results)) {
+			return std::nullopt;
+		}
+		idx_t hits = 0;
+		for (idx_t i = 0; i < n; i++) {
+			if (results[2 * i + 1] && results[2 * i]) {
+				output.set_index(hits++, i);
+			}
+		}
+		return hits;
 	}
 	const void *columns[Program::MAX_INPUTS];
 	SmallIntSetInput small;

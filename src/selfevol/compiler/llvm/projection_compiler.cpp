@@ -7,6 +7,7 @@
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "projection_emitter.hpp"
+#include "region_kernel.hpp"
 #include <array>
 #include <chrono>
 
@@ -106,8 +107,8 @@ private:
 			return false;
 		}
 		const bool indexed = view->left.indices != nullptr;
-		auto &a = indexed ? DictionaryVector::Child(lhs) : lhs;
-		auto &b = indexed ? DictionaryVector::Child(rhs) : rhs;
+		auto &a = lhs.GetVectorType() == VectorType::DICTIONARY_VECTOR ? DictionaryVector::Child(lhs) : lhs;
+		auto &b = rhs.GetVectorType() == VectorType::DICTIONARY_VECTOR ? DictionaryVector::Child(rhs) : rhs;
 		if (result.GetBufferRef() == a.GetBufferRef() || result.GetBufferRef() == b.GetBufferRef()) {
 			return false;
 		}
@@ -179,16 +180,18 @@ private:
 			return false;
 		}
 		auto &column = input.data[slots[0]];
-		auto view = INPUT::TryBorrowIndexed(column, n);
+		auto view = INPUT::TryBorrowProjection(column, n);
 		if (!view || !result.GetBufferRef() || result.GetType() != LogicalType(TYPE) ||
 		    result.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(result) < n) {
 			return false;
 		}
-		const auto &source = view->indices ? DictionaryVector::Child(column) : column;
+		const auto &source =
+		    column.GetVectorType() == VectorType::DICTIONARY_VECTOR ? DictionaryVector::Child(column) : column;
 		if (source.GetBufferRef() == result.GetBufferRef()) {
 			return false;
 		}
-		const auto &mask = FlatVector::Validity(source);
+		const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
+		const auto &mask = constant ? ConstantVector::Validity(source) : FlatVector::Validity(source);
 		if (TYPE == LogicalTypeId::TIMESTAMP && !MonthInputRange(column)) {
 			return false;
 		}
@@ -202,7 +205,8 @@ private:
 		auto &validity = FlatVector::ValidityMutable(result);
 		if (view->indices) {
 			validity.Reset(n);
-			validity.CopySel(mask, DictionaryVector::SelVector(column), 0, 0, n);
+			validity.CopySel(
+			    mask, constant ? *ConstantVector::ZeroSelectionVector() : DictionaryVector::SelVector(column), 0, 0, n);
 		} else {
 			validity.Copy(mask, n);
 		}
@@ -222,6 +226,68 @@ private:
 private:
 	unique_ptr<MonthOffsets> calendar;
 };
+class ScalarProjection final : public CompiledProjection, private JitOwner {
+	Program graph;
+	KernelContract contract;
+	RegionKernel code;
+
+public:
+	ScalarProjection(Program graph_p, shared_ptr<JitPageBudget> budget)
+	    : JitOwner(std::move(budget)), graph(std::move(graph_p)), contract(graph), code(*this, graph) {
+	}
+	const Program &Graph() const override {
+		return graph;
+	}
+	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
+		return TryProjectBatch(input, slots, {}, {result});
+	}
+	bool Measure(const DataChunk &input, const vector<idx_t> &slots, Vector &result,
+	             ProjectionDiagnostic &diagnostic) const override {
+		ProjectionTimer timer;
+		auto success = TryProject(input, slots, result);
+		timer.Mark(diagnostic.compute_store_ns);
+		return success;
+	}
+	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                     const vector<reference<Vector>> &outputs) const override {
+		auto n = input.size();
+		if (outputs.size() != contract.values.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < outputs.size(); i++) {
+			auto &target = outputs[i].get();
+			if (!target.GetBufferRef() || target.GetType() != contract.values[i] ||
+			    target.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(target) < n ||
+			    !RegionKernel::Visit(target.GetType(), [](auto) {})) {
+				return false;
+			}
+			for (idx_t j = 0; j < i; j++) {
+				if (outputs[j].get().GetBufferRef() == target.GetBufferRef()) {
+					return false;
+				}
+			}
+			for (auto &column : input.data) {
+				if (column.GetBufferRef() == target.GetBufferRef() ||
+				    (column.GetBufferRef() && column.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+				     DictionaryVector::Child(column).GetBufferRef() == target.GetBufferRef())) {
+					return false;
+				}
+			}
+		}
+		vector<int64_t> scratch;
+		if (!code.Run(contract, input, slots, constants, scratch)) {
+			return false;
+		}
+		for (idx_t i = 0; i < outputs.size(); i++) {
+			auto &target = outputs[i].get();
+			FlatVector::ValidityMutable(target).Reset(n);
+			RegionKernel::Visit(target.GetType(), [&](auto tag) {
+				RegionKernel::Write<decltype(tag)>(target, scratch.data() + 2 * i * n, n);
+			});
+		}
+		return true;
+	}
+};
 } // namespace
 
 shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_ptr<JitPageBudget> pages) {
@@ -239,6 +305,9 @@ shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_p
 		return make_shared_ptr<MonthKernel>(std::move(program), std::move(pages));
 	}
 	if (!program.Matches(ProjectionExperiment::Product())) {
+		if (program.IsScalarRegion()) {
+			return make_shared_ptr<ScalarProjection>(std::move(program), std::move(pages));
+		}
 		throw InvalidInputException("Unsupported LLVM projection");
 	}
 	return make_shared_ptr<ProductKernel>(std::move(program), std::move(pages));

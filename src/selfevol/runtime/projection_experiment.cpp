@@ -1,5 +1,9 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/common/operator/numeric_binary_operators.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
@@ -43,7 +47,7 @@ bool BindCast(const Expression &expr, const LogicalType &source, const LogicalTy
 		return false;
 	}
 	auto canonical = CanonicalNumericCast(cast, left, target);
-	if (canonical && source == LogicalType::INTEGER && CMUtils::GetExpressionType(cast) == CMExpressionType::CAST) {
+	if (canonical && CMUtils::GetExpressionType(cast) == CMExpressionType::CAST) {
 		CMUtils::MarkCast(canonical->Cast<BoundFunctionExpression>());
 	}
 	if (!canonical || !cast.Equals(*canonical)) {
@@ -101,7 +105,7 @@ bool BindProduct(const Expression &expr, vector<idx_t> &slots) {
 	return true;
 }
 
-bool BindMonth(ClientContext &context, const Expression &expr, vector<idx_t> &slots) {
+bool BindTrunc(ClientContext &context, const Expression &expr, vector<idx_t> &slots, DatePartSpecifier expected_part) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
 	    expr.GetReturnType() != LogicalType::TIMESTAMP) {
 		return false;
@@ -116,7 +120,7 @@ bool BindMonth(ClientContext &context, const Expression &expr, vector<idx_t> &sl
 	}
 	auto &unit = args[0]->Cast<BoundConstantExpression>().GetValue();
 	DatePartSpecifier part;
-	if (unit.IsNull() || !TryGetDatePartSpecifier(unit.GetValue<string>(), part) || part != DatePartSpecifier::MONTH) {
+	if (unit.IsNull() || !TryGetDatePartSpecifier(unit.GetValue<string>(), part) || part != expected_part) {
 		return false;
 	}
 	// The original definition and the currently bound callback must both match the system overload.
@@ -132,10 +136,228 @@ bool BindMonth(ClientContext &context, const Expression &expr, vector<idx_t> &sl
 	slots = {args[1]->Cast<BoundReferenceExpression>().Index()};
 	return true;
 }
+
+// Preserve binding and physical slots separately from the reusable computation.
+struct ProjectionLowering {
+	ClientContext &context;
+	ProjectionBinding &binding;
+	ProgramBuilder builder;
+	idx_t remaining = Program::MAX_TERMS;
+
+	static bool SupportedType(const LogicalType &type) {
+		switch (type.id()) {
+		case LogicalTypeId::BOOLEAN:
+		case LogicalTypeId::INTEGER:
+		case LogicalTypeId::BIGINT:
+		case LogicalTypeId::DATE:
+		case LogicalTypeId::DOUBLE:
+		case LogicalTypeId::TIMESTAMP:
+			return type == LogicalType(type.id());
+		case LogicalTypeId::DECIMAL:
+			return DecimalType::GetWidth(type) <= 18;
+		default:
+			return false;
+		}
+	}
+	IUId Append(Suboperator op, const LogicalType &type) {
+		if (type.id() == LogicalTypeId::DECIMAL && op.kind != SuboperatorType::CASE_WHEN) {
+			op.width = NumericCast<uint8_t>(DecimalType::GetWidth(type));
+			op.scale = NumericCast<uint8_t>(DecimalType::GetScale(type));
+		}
+		return builder.Append(std::move(op));
+	}
+
+	std::optional<IUId> Lower(const Expression &expr) {
+		auto &type = expr.GetReturnType();
+		if (!remaining || !SupportedType(type)) {
+			return std::nullopt;
+		}
+		--remaining;
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			binding.slots.push_back(expr.Cast<BoundReferenceExpression>().Index());
+			return Append(
+			    {SuboperatorType::LOAD_COLUMN, {}, binding.slots.size() - 1, ExpressionType::INVALID, type.id()}, type);
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			binding.constants.push_back(expr.Cast<BoundConstantExpression>().GetValue());
+			return Append(
+			    {SuboperatorType::LOAD_CONSTANT, {}, binding.constants.size() - 1, ExpressionType::INVALID, type.id()},
+			    type);
+		}
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+			auto &c = expr.Cast<BoundCaseExpression>();
+			if (c.Operand() || c.CaseChecks().empty() || c.CaseChecks().size() > remaining) {
+				return std::nullopt;
+			}
+			vector<std::pair<IUId, IUId>> cases;
+			for (auto &check : c.CaseChecks()) {
+				auto when = Lower(*check.when_expr);
+				auto then = Lower(*check.then_expr);
+				if (!when || !then) {
+					return std::nullopt;
+				}
+				cases.emplace_back(*when, *then);
+			}
+			auto value = Lower(c.Else());
+			if (!value) {
+				return std::nullopt;
+			}
+			for (auto it = cases.rbegin(); it != cases.rend(); ++it) {
+				value = builder.Append({SuboperatorType::CASE_WHEN, {it->first, it->second, *value}});
+			}
+			return value;
+		}
+		auto op = expr.GetExpressionType();
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+		    (op == ExpressionType::OPERATOR_IS_NULL || op == ExpressionType::OPERATOR_IS_NOT_NULL)) {
+			auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
+			if (args.size() != 1) {
+				return std::nullopt;
+			}
+			auto a = Lower(*args[0]);
+			if (!a) {
+				return std::nullopt;
+			}
+			return builder.Append(
+			    {op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL : SuboperatorType::IS_NOT_NULL,
+			     {*a}});
+		}
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return std::nullopt;
+		}
+		auto &fn = expr.Cast<BoundFunctionExpression>();
+		auto &args = fn.GetChildren();
+		if (BoundCastExpression::IsCast(expr)) {
+			if (!BoundCastExpression::HasValidBindData(fn) || BoundCastExpression::IsTryCast(fn)) {
+				return std::nullopt;
+			}
+			auto &child = *args[0];
+			auto &source = child.GetReturnType();
+			SuboperatorType kind;
+			if (source == LogicalType::BIGINT && type == LogicalType::INTEGER) {
+				kind = SuboperatorType::CHECKED_INT32_CAST;
+			} else if (source == LogicalType::INTEGER && type == LogicalType::BIGINT) {
+				kind = SuboperatorType::INTEGER_TO_BIGINT;
+			} else if (source == LogicalType::BIGINT && type == LogicalType::DOUBLE) {
+				kind = SuboperatorType::BIGINT_TO_DOUBLE;
+			} else if (source.id() == LogicalTypeId::DECIMAL && type.id() == LogicalTypeId::DECIMAL &&
+			           DecimalType::GetScale(source) == DecimalType::GetScale(type) &&
+			           DecimalType::GetWidth(source) <= DecimalType::GetWidth(type)) {
+				kind = SuboperatorType::WIDEN_DECIMAL;
+			} else {
+				return std::nullopt;
+			}
+			auto input = Lower(child);
+			if (!input) {
+				return std::nullopt;
+			}
+			auto canonical = CanonicalNumericCast(fn, child, type);
+			if (canonical && CMUtils::GetExpressionType(fn) == CMExpressionType::CAST) {
+				CMUtils::MarkCast(canonical->Cast<BoundFunctionExpression>());
+			}
+			if (!canonical || !fn.Equals(*canonical)) {
+				return std::nullopt;
+			}
+			return Append({kind, {*input}}, type);
+		}
+		if (fn.Function().GetName() == "date_trunc") {
+			vector<idx_t> slots;
+			bool month = BindTrunc(context, expr, slots, DatePartSpecifier::MONTH);
+			if (!month && !BindTrunc(context, expr, slots, DatePartSpecifier::QUARTER)) {
+				return std::nullopt;
+			}
+			auto a = Lower(*args[1]);
+			if (!a) {
+				return std::nullopt;
+			}
+			return builder.Append(
+			    {month ? SuboperatorType::DATE_TRUNC_MONTH : SuboperatorType::DATE_TRUNC_QUARTER, {*a}});
+		}
+		if (args.empty() || args.size() > 2) {
+			return std::nullopt;
+		}
+		auto a = Lower(*args[0]);
+		if (!a) {
+			return std::nullopt;
+		}
+		using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+		auto callback = fn.Function().GetFunctionCallback();
+		auto actual = callback.target<Callback>();
+		if (args.size() == 1) {
+			if (fn.Function().GetName() != "dayofweek" || args[0]->GetReturnType() != LogicalType::DATE ||
+			    type != LogicalType::BIGINT || fn.BindInfo()) {
+				return std::nullopt;
+			}
+			auto builtin = GetBuiltinScalarFunction(context, "dayofweek", {LogicalType::DATE});
+			auto cb = builtin->GetFunctionCallback();
+			auto expected = cb.target<Callback>();
+			if (!actual || !expected || *actual != *expected || fn.Function().GetDefinition() != builtin) {
+				return std::nullopt;
+			}
+			return builder.Append({SuboperatorType::DAY_OF_WEEK, {*a}});
+		}
+		auto b = Lower(*args[1]);
+		if (!b) {
+			return std::nullopt;
+		}
+		if (BoundComparisonExpression::IsComparison(expr)) {
+			if (!fn.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
+				return std::nullopt;
+			}
+			return builder.Append({SuboperatorType::COMPARE, {*a, *b}, 0, op});
+		}
+		if (!actual) {
+			return std::nullopt;
+		}
+		vector<idx_t> slots;
+		if (BindDifference(expr, slots)) {
+			return builder.Append({SuboperatorType::DATE_DIFFERENCE, {*a, *b}});
+		}
+		auto &name = fn.Function().GetName();
+		if ((name != "+" && name != "-" && name != "*" && name != "/") ||
+		    (type != LogicalType::DOUBLE && type.id() != LogicalTypeId::DECIMAL)) {
+			return std::nullopt;
+		}
+		auto decimal = type.id() == LogicalTypeId::DECIMAL;
+		if ((decimal && name == "/") || args[0]->GetReturnType().id() != type.id() ||
+		    args[1]->GetReturnType().id() != type.id()) {
+			return std::nullopt;
+		}
+		vector<unique_ptr<Expression>> operands;
+		auto &logical = fn.Function().GetLogicalArguments();
+		if (decimal && logical.size() != 2) {
+			return std::nullopt;
+		}
+		operands.push_back(make_uniq<BoundReferenceExpression>(decimal ? logical[0] : args[0]->GetReturnType(), 0));
+		operands.push_back(make_uniq<BoundReferenceExpression>(decimal ? logical[1] : args[1]->GetReturnType(), 1));
+		auto builtin = BindBuiltinScalarFunction(context, name, std::move(operands));
+		auto cb = builtin->Function().GetFunctionCallback();
+		auto expected = cb.target<Callback>();
+		if (!expected || builtin->Function().GetDefinition() != fn.Function().GetDefinition() ||
+		    builtin->GetReturnType() != type ||
+		    (*actual != *expected &&
+		     !(name == "/" && *actual == &ScalarFunction::BinaryFunction<double, double, double, DivideOperator>))) {
+			return std::nullopt;
+		}
+		SuboperatorType kind;
+		if (name == "+") {
+			kind = decimal ? SuboperatorType::ADD_DECIMAL : SuboperatorType::ADD_DOUBLE;
+		} else if (name == "-") {
+			kind = decimal ? SuboperatorType::SUBTRACT_DECIMAL : SuboperatorType::SUBTRACT_DOUBLE;
+		} else if (name == "*") {
+			kind = decimal ? SuboperatorType::MULTIPLY_DECIMAL : SuboperatorType::MULTIPLY_DOUBLE;
+		} else {
+			kind = SuboperatorType::DIVIDE_DOUBLE;
+		}
+		return Append({kind, {*a, *b}}, type);
+	}
+};
 } // namespace
 
 Program ProjectionBinding::Graph() const {
 	switch (kind) {
+	case ProjectionKind::REGION:
+		return region.value();
 	case ProjectionKind::PRODUCT:
 		return ProjectionExperiment::Product();
 	case ProjectionKind::MONTH:
@@ -213,8 +435,7 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 }
 
 void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const ProjectionKernel> code) {
-	if (!code || (!Product().Matches(code->Graph()) && !Month().Matches(code->Graph()) &&
-	              !Widen().Matches(code->Graph()) && !DateDifference().Matches(code->Graph()))) {
+	if (!code || !code->Graph().IsScalarRegion()) {
 		throw InvalidInputException("Unsupported projection program");
 	}
 	auto state = make_shared_ptr<ProjectionExperimentState>(std::move(code));
@@ -273,28 +494,48 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 			binding->references.emplace_back(i, expr.Cast<BoundReferenceExpression>().Index());
 		} else {
-			if (!binding->slots.empty()) {
-				return nullptr;
-			}
-			if (BindProduct(expr, binding->slots)) {
-				binding->kind = ProjectionKind::PRODUCT;
-			} else if (BindMonth(context, expr, binding->slots)) {
-				binding->kind = ProjectionKind::MONTH;
-			} else if (BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, binding->slots)) {
-				binding->kind = ProjectionKind::WIDEN;
-			} else if (BindDifference(expr, binding->slots)) {
-				binding->kind = ProjectionKind::DATE_DIFFERENCE;
-			} else {
-				return nullptr;
-			}
-			binding->output = i;
+			binding->outputs.push_back(i);
 		}
 	}
-	return binding->slots.empty() ? nullptr : std::move(binding);
+	if (binding->outputs.empty() || binding->outputs.size() > Program::MAX_OUTPUTS) {
+		return nullptr;
+	}
+	binding->output = binding->outputs.front();
+	if (binding->outputs.size() == 1) {
+		auto &expr = *expressions[binding->output];
+		if (BindProduct(expr, binding->slots)) {
+			binding->kind = ProjectionKind::PRODUCT;
+		} else if (BindTrunc(context, expr, binding->slots, DatePartSpecifier::MONTH)) {
+			binding->kind = ProjectionKind::MONTH;
+		} else if (BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, binding->slots)) {
+			binding->kind = ProjectionKind::WIDEN;
+		} else if (BindDifference(expr, binding->slots)) {
+			binding->kind = ProjectionKind::DATE_DIFFERENCE;
+		}
+		if (!binding->slots.empty()) {
+			return binding;
+		}
+	}
+	ProjectionLowering lowering {context, *binding, {}};
+	vector<IUId> values;
+	for (auto pos : binding->outputs) {
+		auto value = lowering.Lower(*expressions[pos]);
+		if (!value) {
+			return nullptr;
+		}
+		values.push_back(*value);
+	}
+	lowering.builder.Append({SuboperatorType::EMIT_VALUES, std::move(values)});
+	binding->region = std::move(lowering.builder).FinishProjection();
+	if (!binding->region || !binding->region->IsScalarRegion()) {
+		return nullptr;
+	}
+	binding->kind = ProjectionKind::REGION;
+	return binding;
 }
 
 bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) const {
-	if (result.ColumnCount() != references.size() + 1 || input.size() > result.GetCapacity()) {
+	if (result.ColumnCount() != references.size() + outputs.size() || input.size() > result.GetCapacity()) {
 		return false;
 	}
 	for (auto &ref : references) {
@@ -302,7 +543,15 @@ bool ProjectionBinding::TryExecute(const DataChunk &input, DataChunk &result) co
 			return false;
 		}
 	}
-	if (!kernel->TryProject(input, slots, result.data[output])) {
+	if (region) {
+		vector<reference<Vector>> targets;
+		for (auto pos : outputs) {
+			targets.emplace_back(result.data[pos]);
+		}
+		if (!kernel->TryProjectBatch(input, slots, constants, targets)) {
+			return false;
+		}
+	} else if (!kernel->TryProject(input, slots, result.data[output])) {
 		return false;
 	}
 	for (auto &ref : references) {

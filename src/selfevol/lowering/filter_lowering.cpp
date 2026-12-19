@@ -22,16 +22,20 @@ struct BigIntPredicateBuilder {
 	vector<int64_t> constants;
 	idx_t terms = 0;
 
-	bool Column(const Expression &expr) {
+	vector<IUId> inputs;
+	std::optional<IUId> Column(const Expression &expr) {
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF || expr.GetReturnType() != LogicalType::BIGINT) {
-			return false;
+			return std::nullopt;
 		}
 		auto index = expr.Cast<BoundReferenceExpression>().Index();
-		if (columns.empty()) {
-			columns.push_back(index);
-			builder.LoadColumn(0, LogicalType::BIGINT);
+		for (idx_t i = 0; i < columns.size(); i++) {
+			if (columns[i] == index) {
+				return inputs[i];
+			}
 		}
-		return columns[0] == index;
+		inputs.push_back(builder.LoadColumn(columns.size(), LogicalType::BIGINT));
+		columns.push_back(index);
+		return inputs.back();
 	}
 
 	std::optional<IUId> Lower(const Expression &expr) {
@@ -60,29 +64,42 @@ struct BigIntPredicateBuilder {
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
 		    (op == ExpressionType::OPERATOR_IS_NULL || op == ExpressionType::OPERATOR_IS_NOT_NULL)) {
 			auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
-			if (args.size() != 1 || !Column(*args[0])) {
+			if (args.size() != 1) {
+				return std::nullopt;
+			}
+			auto column = Column(*args[0]);
+			if (!column) {
 				return std::nullopt;
 			}
 			auto kind =
 			    op == ExpressionType::OPERATOR_IS_NULL ? SuboperatorType::IS_NULL : SuboperatorType::IS_NOT_NULL;
-			return builder.Append({kind, {{0}}});
+			return builder.Append({kind, {*column}});
 		}
 		if (!BoundComparisonExpression::IsComparison(expr)) {
 			return std::nullopt;
 		}
 		auto &cmp = expr.Cast<BoundFunctionExpression>();
 		auto &args = cmp.GetChildren();
-		if (args.size() != 2 || !Column(*args[0]) || args[1]->GetReturnType() != LogicalType::BIGINT ||
-		    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		if (args.size() != 2 || args[1]->GetReturnType() != LogicalType::BIGINT) {
 			return std::nullopt;
 		}
+		auto left = Column(*args[0]);
+		if (!left ||
+		    (args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
+		     args[1]->GetExpressionClass() != ExpressionClass::BOUND_REF) ||
+		    !cmp.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
+			return std::nullopt;
+		}
+		if (auto right = Column(*args[1])) {
+			return builder.Append({SuboperatorType::COMPARE, {*left, *right}, 0, op});
+		}
 		auto &value = args[1]->Cast<BoundConstantExpression>().GetValue();
-		if (value.IsNull() || !cmp.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
+		if (value.IsNull()) {
 			return std::nullopt;
 		}
 		auto id = builder.LoadConstant(constants.size(), LogicalType::BIGINT);
 		constants.push_back(value.GetValue<int64_t>());
-		return builder.Append({SuboperatorType::COMPARE, {{0}, id}, 0, op});
+		return builder.Append({SuboperatorType::COMPARE, {*left, id}, 0, op});
 	}
 };
 } // namespace
@@ -99,7 +116,7 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr, Filter
 	}
 	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});
 	auto program = std::move(predicate.builder).FinishFilter();
-	if (!program || !program->IsBigIntPredicate()) {
+	if (!program || (!program->IsBigIntPredicate() && !program->IsMultiBigIntPredicate())) {
 		return std::nullopt;
 	}
 	FilterBinding binding;

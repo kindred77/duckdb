@@ -3,6 +3,7 @@
 #include "linked_image.hpp"
 #include "filter_emitter.hpp"
 #include "projection_emitter.hpp"
+#include "region_emitter.hpp"
 #include <cstring>
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
@@ -85,6 +86,9 @@ int main(int argc, char **argv) {
 	    destination.address % getpagesize() || !destination.capacity || destination.capacity > max_bytes ||
 	    destination.capacity % getpagesize() || destination.address > UINT64_MAX - destination.capacity) {
 		return 3;
+	}
+	if (std::strcmp(argv[2], RegionEmitter::FORMAT) == 0) {
+		return CompileRequest<RegionEmitter>(info, destination);
 	}
 	if (std::strcmp(argv[2], ProjectionEmitter::FORMAT) == 0) {
 		return CompileRequest<ProjectionEmitter>(info, destination);

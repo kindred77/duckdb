@@ -67,7 +67,11 @@ TEST_CASE("Self evolution bigint predicate", "[.][selfevol]") {
 	REQUIRE_FALSE(binding->IsBigIntSet());
 	REQUIRE(binding->Columns().size() == 1);
 	REQUIRE(binding->BigIntKeys().size() == 2);
-	REQUIRE_FALSE(FilterBinding::Lower(*BigIntCondition(-3, 5, 1)));
+	auto multi = FilterBinding::Lower(*BigIntCondition(-3, 5, 1));
+	REQUIRE(multi);
+	REQUIRE(multi->Graph().IsMultiBigIntPredicate());
+	REQUIRE_FALSE(multi->Graph().Matches(binding->Graph()));
+	REQUIRE_FALSE(KernelABI::PublishedFilter(multi->Graph()));
 	auto other = BigIntCondition(INT64_MIN, -6);
 	auto second = FilterBinding::Lower(*other);
 	REQUIRE(second);
@@ -117,6 +121,47 @@ TEST_CASE("Self evolution bigint predicate", "[.][selfevol]") {
 		input.Slice(sel, 131);
 		check(input, *expr, code);
 		check(input, *other, *rebound);
+		{
+			auto condition = BigIntCondition(-3, 5, 1);
+			CompiledFilter multi_code(*multi, false, SetVariant::LINEAR, pages);
+			auto cmp = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+			                                             make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1),
+			                                             make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
+			auto columns = FilterBinding::Lower(*cmp);
+			REQUIRE(columns);
+			CompiledFilter compare(*columns, true, SetVariant::LINEAR, pages);
+			DataChunk pair;
+			pair.Initialize(ctx, {LogicalType::BIGINT, LogicalType::BIGINT});
+			pair.data[0].Reference(input.data[0]);
+			{
+				auto writer = FlatVector::Writer<int64_t>(pair.data[1], 131);
+				for (idx_t row = 0; row < 131; row++) {
+					if (row % 7 == 0) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(int64_t(row % 13) - 5);
+					}
+				}
+			}
+			pair.CheckCardinality(131);
+			check(pair, *condition, multi_code);
+			check(pair, *cmp, compare);
+			SelectionVector reverse(131);
+			for (idx_t row = 0; row < 131; row++) {
+				reverse.set_index(row, 130 - row);
+			}
+			pair.data[1].Slice(reverse, 131);
+			check(pair, *condition, multi_code);
+			check(pair, *cmp, compare);
+			Vector constant(Value(LogicalType::BIGINT), count_t(131));
+			pair.data[1].Reference(constant);
+			check(pair, *condition, multi_code);
+			check(pair, *cmp, compare);
+			auto changed = BigIntCondition(0, 3, 1);
+			auto rebind = multi_code.Rebind(*FilterBinding::Lower(*changed));
+			REQUIRE(rebind);
+			check(pair, *changed, *rebind);
+		}
 		for (auto &value : {Value(LogicalType::BIGINT), Value::BIGINT(-8), Value::BIGINT(0), Value::BIGINT(20)}) {
 			Vector constant(value, count_t(131));
 			input.data[0].Reference(constant);
@@ -759,6 +804,55 @@ TEST_CASE("Self evolution YihuDB channel transfer", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB predicate transfer", "[.][selfevol]") {
 	MeasurePredicateWindow(PredicateWindow::RANGE);
 	MeasurePredicateWindow(PredicateWindow::GREATER);
+}
+
+TEST_CASE("Self evolution YihuDB multi column predicate", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &ctx = *con.context;
+	std::ifstream file(string(root) + "/test/queries_full/Q398.sql");
+	REQUIRE(file.good());
+	std::stringstream buffer;
+	buffer << file.rdbuf();
+	auto expected = con.Query(buffer.str());
+	REQUIRE_FALSE(expected->HasError());
+	vector<unique_ptr<Expression>> terms;
+	terms.push_back(make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+	                                                   make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0)));
+	terms.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
+	                                                  make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1),
+	                                                  make_uniq<BoundConstantExpression>(Value::BIGINT(-1))));
+	auto shape =
+	    FilterBinding::Lower(*BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms)));
+	REQUIRE(shape);
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	{
+		CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+		std::atomic<idx_t> fallbacks {0};
+		EnableProbe(ctx, code, fallbacks);
+		FilterObservation::Enable(ctx);
+		auto actual = con.Query(buffer.str());
+		FilterObservation::Disable(ctx);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		auto window = FilterObservation::Take(ctx);
+		REQUIRE(window.profile.Entries().size() == 1);
+		auto &entry = window.profile.Entries()[0];
+		REQUIRE(entry.version == 1);
+		REQUIRE(entry.graph.Matches(shape->Graph()));
+		REQUIRE(entry.work.rows > 0);
+		std::printf("MULTI_TRACE,Q398,%llu,%llu,%llu\n", (unsigned long long)entry.work.rows,
+		            (unsigned long long)entry.work.hits, (unsigned long long)fallbacks.load());
+		std::fflush(stdout);
+		REQUIRE(fallbacks.load() == 0);
+	}
+	REQUIRE(pages->reserved.load() == 0);
 }
 
 TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {

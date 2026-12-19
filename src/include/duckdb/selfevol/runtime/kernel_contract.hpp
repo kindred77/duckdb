@@ -12,11 +12,11 @@ enum class KernelLayout : uint8_t {
 	SMALLINT_FLAT_OR_DICTIONARY,
 	FLAT_WITH_VALIDITY,
 	BIGINT_FLAT_OR_DICTIONARY,
-	DATE_FLAT_OR_DICTIONARY,
-	PRODUCT_FLAT_OR_DICTIONARY,
+	DATE_FLAT_DICTIONARY_OR_CONSTANT,
+	PRODUCT_FLAT_DICTIONARY_OR_CONSTANT,
 	BIGINT_FLAT_DICTIONARY_OR_CONSTANT,
-	INTEGER_FLAT_OR_DICTIONARY,
-	DATE_PAIR_FLAT_OR_DICTIONARY
+	INTEGER_FLAT_DICTIONARY_OR_CONSTANT,
+	DATE_PAIR_FLAT_DICTIONARY_OR_CONSTANT
 };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
@@ -25,11 +25,12 @@ struct KernelContract {
 	explicit KernelContract(const Program &graph)
 	    : output(graph.EmitsSelection() ? KernelOutput::SELECTION : KernelOutput::VALUES) {
 		auto &region = graph.GetRegion();
-		for (auto &node : region.nodes) {
+		for (idx_t i = 0; i < graph.Values().size(); i++) {
+			auto &node = region.nodes[i];
 			if (node.kind == SuboperatorType::LOAD_COLUMN) {
-				columns.emplace_back(node.source_type);
+				columns.emplace_back(graph.Values()[i].type);
 			} else if (node.kind == SuboperatorType::LOAD_CONSTANT) {
-				constants.emplace_back(node.source_type);
+				constants.emplace_back(graph.Values()[i].type);
 			}
 		}
 		if (output == KernelOutput::VALUES) {
