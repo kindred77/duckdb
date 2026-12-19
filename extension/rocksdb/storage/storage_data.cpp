@@ -1198,12 +1198,12 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		std::unordered_set<string> unique;
 		vector<std::string_view> probes;
 		probes.reserve(count);
-		// A strictly increasing rewrite batch is already unique and its slots own the destination keys.
-		const bool ordered_rewrite =
-		    !rewrite_slots.empty() &&
-		    std::adjacent_find(keys.begin(), keys.end(), std::greater_equal<string>()) == keys.end();
-		if (ordered_rewrite) {
-			for (const auto &key : keys) {
+		// Keep probe bytes stable while ResolveRows fills destination keys for the local tablet.
+		vector<string> ordered_keys;
+		const bool ordered = std::adjacent_find(keys.begin(), keys.end(), std::greater_equal<string>()) == keys.end();
+		if (ordered) {
+			ordered_keys.swap(keys);
+			for (const auto &key : ordered_keys) {
 				probes.emplace_back(key);
 			}
 		} else {
@@ -1230,7 +1230,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				reused = true;
 				continue;
 			}
-			if (ordered_rewrite && count > 1 && DisjointRewriteKeys(transaction, table_id, key_tablet, probes)) {
+			if (ordered && !rewrite_slots.empty() && count > 1 &&
+			    DisjointRewriteKeys(transaction, table_id, key_tablet, probes)) {
 				continue;
 			}
 			const auto existing =
