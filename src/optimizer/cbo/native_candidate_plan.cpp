@@ -278,8 +278,7 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 				started = false;
 				output = 0;
 			}
-			if (layers.empty() ||
-			    memo.GetOriginalOutputBindings(group).size() >= memo.GetOriginalOutputBindings(branch).size()) {
+			if (layers.empty()) {
 				independent = true;
 				return nullopt;
 			}
@@ -377,10 +376,10 @@ NativeCandidatePlan::ResolveSharedProjection(const Memo &memo, GroupId branch,
 
 struct NativeCandidatePlan::SharedAggregateGeneration {
 	SharedAggregateGeneration(const Memo &memo, SharedAggregateLayout layout)
-	    : revision(memo.GetRevision()), compact(layout == SharedAggregateLayout::AGGREGATE_OUTPUT) {
+	    : revision(memo.GetRevision()), aggregate_output(layout == SharedAggregateLayout::AGGREGATE_OUTPUT) {
 	}
 	idx_t revision;
-	bool compact;
+	bool aggregate_output;
 	idx_t member_position = 0;
 	bool checked = false;
 	GroupPropertyVersion version {};
@@ -436,10 +435,13 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				auto origin = memo.GetExpressionOrigin(*member);
 				if (origin && origin->source == source &&
 				    memo.GetOperatorSnapshot(*member).GetOperator().type ==
-				        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
-				    (memo.GetOperatorSnapshot(*member).GetOperator().Cast<LogicalMaterializedCTE>().column_count <
-				     op.Cast<LogicalSetOperation>().column_count) == compact) {
-					return false;
+				        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+					// A whole branch is a direct input. A shared aggregate lies below its consumer layers.
+					const auto producer = memo.GetChildGroups(*member)[0];
+					const bool direct = std::find(branches.begin(), branches.end(), producer) != branches.end();
+					if (direct != aggregate_output) {
+						return false;
+					}
 				}
 			}
 
@@ -457,14 +459,14 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			const auto branch = branches[next_branch];
 			merged |= memo.ResolveGroup(branch) != branch;
-			if (compact && !scan.independent) {
+			if (aggregate_output && !scan.independent) {
 				const auto &expected = memo.GetOperatorSnapshot(source).GetChildOutputTypes()[next_branch];
 				auto resolved = projection.Resolve(
 				    memo, branch, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }, expected);
 				if (resolved) {
 					projections.push_back(std::move(*resolved));
 				} else if (projection.independent) {
-					// A safe branch without a compact layout stays on its original Memo edge.
+					// A safe branch without a supported consumer layout stays on its original Memo edge.
 					scan.independent = true;
 				} else {
 					return false;
@@ -498,7 +500,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			return budget.TryConsumeWork(SearchWork::GENERATE);
 		};
 		auto &path = paths[index];
-		const auto skip = compact ? projections[index].depth : idx_t(0);
+		const auto skip = aggregate_output ? projections[index].depth : idx_t(0);
 		while (path.size() > skip) {
 			const auto &snapshot = memo.GetOperatorSnapshot(memo.GetOriginalRepresentativeExpressionId(path.back()));
 			const auto &op = snapshot.GetOperator();
@@ -582,12 +584,18 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			}
 			auto result = matcher->ResumeGroup([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); },
 			                                   [&](idx_t first) -> const vector<ColumnBinding> & {
-				                                   producer_group = compact ? projections[first].producer
-				                                                            : branches[eligible[first]];
+				                                   producer_group = aggregate_output ? projections[first].producer
+				                                                                     : branches[eligible[first]];
 				                                   return memo.GetOriginalOutputBindings(producer_group);
 			                                   },
 			                                   [&](idx_t first, optional<double> &work) {
 				                                   return EstimateWork(memo, first, budget, binder, context, work);
+			                                   },
+			                                   [&](idx_t index) {
+				                                   // A filter can need producer columns absent from the final
+				                                   // projection.
+				                                   return !aggregate_output || !projections[index].filters.empty() ||
+				                                          body.children[index]->types.size() < body.column_count;
 			                                   });
 			if (!result) {
 				return false;
@@ -599,7 +607,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			budget.CheckInterrupt();
-			if (!compact && body.children[members[0]]->types.size() != body.column_count) {
+			if (!aggregate_output && body.children[members[0]]->types.size() != body.column_count) {
 				return false;
 			}
 		}
@@ -607,7 +615,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 
 	const vector<idx_t> &ConsumerSlots(idx_t index) const {
-		return compact ? projections[members[index]].slots : consumer_slots[index];
+		return aggregate_output ? projections[members[index]].slots : consumer_slots[index];
 	}
 
 	bool PrepareConsumers(SearchBudget &budget) {
@@ -629,7 +637,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
-				if (compact && !consumer_slots[consumer].empty()) {
+				if (aggregate_output && !consumer_slots[consumer].empty()) {
 					projections[members[consumer]].slots[position] = consumer_slots[consumer].at(slots[position]);
 				}
 				position++;
@@ -664,7 +672,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			if (!slots.empty()) {
 				child = CommonSubplanOptimizer::ProjectCTERef(binder, std::move(child), slots);
 			}
-			if (compact) {
+			if (aggregate_output) {
 				for (auto &filter : projections[members[next]].filters) {
 					auto node =
 					    filter.Rebind(memo, table, types, consumer_slots[next], [&]() { budget.CheckInterrupt(); });

@@ -2639,10 +2639,75 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	}
 }
 
+TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the group",
+          "[cbo][cbo_shared_ranking][cbo_shared_consumer_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT i%4 k FROM range(65536) t(i); "
+	                          "CREATE TABLE b AS SELECT i%4 k FROM range(4) t(i); "
+	                          "CREATE TABLE c AS SELECT i%4 k FROM range(1024) t(i)"));
+	con.BeginTransaction();
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string c = "SELECT k,count(*) FROM c GROUP BY k";
+	const string sep = " UNION ALL ";
+	const string sql =
+	    a + sep + b + sep + c + sep + b + sep + a + sep + a + sep + b + " HAVING k=0" + sep + c + " HAVING k=1";
+	idx_t work = 0;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(slice);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		const auto branches = memo.GetChildGroups(source);
+		REQUIRE(branches.size() == 8);
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		SearchBudget budget(*con.context, 30000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 30000 && outcome != SchedulerResult::COMPLETED; i++) {
+			auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			outcome = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		REQUIRE(outcome == SchedulerResult::COMPLETED);
+		REQUIRE(rules.GetCandidateRecords().size() == 2);
+		const auto c_aggregate = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branches[2]))[0];
+		set<idx_t> producers;
+		for (auto &record : rules.GetCandidateRecords()) {
+			auto id = record.insertion.expression;
+			auto &cte = memo.GetChildGroups(id);
+			producers.insert(cte[0].index);
+			CHECK(memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalMaterializedCTE>().column_count == 2);
+			auto &body = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(cte[1]));
+			REQUIRE(body.size() == branches.size());
+			for (idx_t i = 0; i < branches.size(); i++) {
+				const bool replaced = cte[0] == c_aggregate ? i == 2 || i == 7 : i == 0 || i == 4 || i == 5;
+				CHECK((body[i] != branches[i]) == replaced);
+			}
+		}
+		CHECK(producers == set<idx_t> {branches[0].index, c_aggregate.index});
+		if (!work) {
+			work = budget.GetConsumedWork(SearchWork::GENERATE);
+		}
+		CHECK(work == budget.GetConsumedWork(SearchWork::GENERATE));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cbo_shared_consumer_filter]") {
 	const bool prune = GENERATE(false, true);
-	const auto variant = GENERATE(0, 1, 2);
-	const bool one_sided = variant == 2;
+	const auto variant = GENERATE(0, 1, 2, 3, 4, 5);
+	const bool one_sided = variant == 2 || variant == 4;
 	CAPTURE(prune, variant);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -2650,9 +2715,17 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 	const string left = variant == 1
 	                        ? "SELECT k,n,k FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t WHERE n=25"
 	                        : "SELECT k,count(*),k FROM a GROUP BY k HAVING k<>2 AND count(*)=25";
-	const string sql = one_sided ? "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>25 "
-	                               "UNION ALL SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u"
-	                             : left + " UNION ALL SELECT count(*),k,k FROM a GROUP BY k HAVING k<2";
+	string sql = one_sided ? "SELECT k,n,k FROM (SELECT k,count(*) AS n FROM a GROUP BY k) t WHERE n>25 "
+	                         "UNION ALL SELECT n,k,n FROM (SELECT k,count(*) AS n FROM a GROUP BY k) u"
+	                       : left + " UNION ALL SELECT count(*),k,k FROM a GROUP BY k HAVING k<2";
+	if (variant == 3) {
+		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING count(*)=25 "
+		      "UNION ALL SELECT count(*),k FROM a GROUP BY k HAVING k<2";
+	} else if (variant == 4) {
+		sql = "SELECT k,count(*) FROM a GROUP BY k HAVING k=0 UNION ALL SELECT count(*),k FROM a GROUP BY k";
+	} else if (variant == 5) {
+		sql = "SELECT k FROM a GROUP BY k HAVING count(*)=25 UNION ALL SELECT k FROM a GROUP BY k HAVING count(*)>25";
+	}
 	auto independent = con.Prepare(sql);
 	auto adaptive = con.Prepare(sql);
 	auto materialized = con.Prepare(sql);
@@ -2702,6 +2775,10 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 				}
 			}
 		}
+		SearchBudget duplicate(*con.context, 10000);
+		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, duplicate, *planner.binder,
+		                                                       SharedAggregateLayout::AGGREGATE_OUTPUT));
+		CHECK_FALSE(duplicate.IsExhausted());
 		if (work) {
 			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
 			continue;
@@ -2740,7 +2817,13 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 	}
 	con.Commit();
 	std::multiset<vector<int64_t>> expected {{1, 25, 1}, {3, 25, 3}, {26, 0, 0}, {25, 1, 1}};
-	if (one_sided) {
+	if (variant == 3) {
+		expected = {{1, 25}, {2, 25}, {3, 25}, {26, 0}, {25, 1}};
+	} else if (variant == 4) {
+		expected = {{0, 26}, {26, 0}, {25, 1}, {25, 2}, {25, 3}};
+	} else if (variant == 5) {
+		expected = {{0}, {1}, {2}, {3}};
+	} else if (one_sided) {
 		expected = {{0, 26, 0}, {26, 0, 26}, {25, 1, 25}, {25, 2, 25}, {25, 3, 25}};
 	}
 	auto &config = ClientConfig::GetConfig(*con.context);
@@ -2759,8 +2842,11 @@ TEST_CASE("CBO keeps each consumer filter above the shared aggregate", "[cbo][cb
 			auto rows = result->Collection().GetRows();
 			std::multiset<vector<int64_t>> actual;
 			for (idx_t i = 0; i < result->Collection().Count(); i++) {
-				actual.insert({rows.GetValue(0, i).GetValue<int64_t>(), rows.GetValue(1, i).GetValue<int64_t>(),
-				               rows.GetValue(2, i).GetValue<int64_t>()});
+				vector<int64_t> tuple;
+				for (idx_t col = 0; col < result->GetTypes().size(); col++) {
+					tuple.push_back(rows.GetValue(col, i).GetValue<int64_t>());
+				}
+				actual.insert(std::move(tuple));
 			}
 			CHECK(actual == expected);
 		}

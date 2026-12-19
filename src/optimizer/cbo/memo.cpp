@@ -792,14 +792,14 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		auto &body = candidate.expressions[body_index];
 		auto &cte = root.snapshot->GetOperator().Cast<LogicalMaterializedCTE>();
 		auto &setop = body.snapshot->GetOperator().Cast<LogicalSetOperation>();
-		const bool compact = cte.column_count < setop.column_count;
 		if (members.size() < 2 || mappings.size() != members.size() || !mappings[0].empty() ||
 		    root.children.size() != 2 || root.children[1].expression != CandidateExpressionId(body_index) ||
 		    body.children.size() != branches.size() || !setop.setop_all || setop.correlated_column_count ||
 		    !OperatorParametersEqual(setop, GetOperatorSnapshot(shared->source).GetOperator()) ||
-		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || cte.column_count > setop.column_count) {
+		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || members[0] >= branches.size()) {
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
 		}
+		const bool aggregate_output = root.children[0].group != branches[members[0]];
 		unordered_set<TableIndex> references;
 		idx_t member = 0;
 		idx_t next = 0;
@@ -826,14 +826,14 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 			const auto ref_index = next++;
 			auto &ref = candidate.expressions.at(ref_index).snapshot->GetOperator().Cast<LogicalCTERef>();
-			const bool projected = compact || !slots.empty();
+			const bool projected = aggregate_output || !slots.empty();
 			if (ref.cte_index != cte.table_index || ref.is_recurring || ref.correlated_columns ||
 			    ref.types != root.snapshot->GetChildOutputTypes()[0] || ref.types.size() != cte.column_count ||
 			    branch_types[i].size() != setop.column_count || !references.insert(ref.table_index).second) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
 			}
 			optional<NativeCandidatePlan::SharedProjection> original;
-			if (compact) {
+			if (aggregate_output) {
 				original = NativeCandidatePlan::ResolveSharedProjection(*this, branches[i], [&]() {
 					if (check_interrupt) {
 						check_interrupt();
@@ -866,7 +866,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			if (body.children[i].expression != CandidateExpressionId(consumer)) {
 				throw InvalidInputException("Shared aggregate changed a consumer edge");
 			}
-			if (i == members[0] && root.children[0].group != (compact ? original->producer : branches[i])) {
+			if (i == members[0] && root.children[0].group != (aggregate_output ? original->producer : branches[i])) {
 				throw InvalidInputException("Shared aggregate changed its producer");
 			}
 			if (!projected) {
@@ -895,7 +895,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 					throw InvalidInputException("Shared aggregate has an invalid consumer slot");
 				}
 				auto original_slot = inverse.empty() ? slot : inverse[slot];
-				if (compact) {
+				if (aggregate_output) {
 					// A repeated slot is legal only at the exact positions that read it in the source projection.
 					if (original->slots[col] != original_slot) {
 						throw InvalidInputException("Shared aggregate changed an original column read");

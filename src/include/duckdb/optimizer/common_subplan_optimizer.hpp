@@ -31,10 +31,12 @@ public:
 	};
 	//! Return false to suspend, or leave work unset if the estimate is unknown.
 	using EstimateWork = std::function<bool(idx_t, optional<double> &work)>;
+	//! When supplied, at least one member must qualify for a group to enter ranking.
+	using Qualifies = std::function<bool(idx_t)>;
 	//! No result means suspended. An empty group means no compatible siblings.
 	optional<Group> ResumeGroup(const std::function<bool()> &checkpoint,
 	                            const std::function<const vector<ColumnBinding> &(idx_t)> &expected = {},
-	                            const EstimateWork &estimate = {});
+	                            const EstimateWork &estimate = {}, const Qualifies &qualifies = {});
 
 private:
 	struct State;
