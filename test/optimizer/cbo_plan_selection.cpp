@@ -3617,6 +3617,50 @@ TEST_CASE("CBO prices small producer batches at the selected cross product bound
 	}
 }
 
+TEST_CASE("CBO prices nested cross products using streamed and materialized batch boundaries",
+          "[cbo][cbo_plan_selection][cbo_cte_nested_cross]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const idx_t batch = STANDARD_VECTOR_SIZE / 4;
+	const idx_t fill = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	const idx_t repeats = 2 * fill + 3;
+	auto cross = [](idx_t rows, idx_t copies) {
+		return "SELECT i FROM range(" + to_string(rows) + ") t(i), range(" + to_string(copies) + ") u(j)";
+	};
+	auto check = [&](const string &product, idx_t offset, idx_t value, idx_t chunks, idx_t rows) {
+		CAPTURE(product, offset, chunks, rows);
+		const auto sql = "WITH q AS MATERIALIZED (SELECT l.i FROM " + product + ") SELECT i FROM q LIMIT 1 OFFSET " +
+		                 to_string(offset);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(value));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	};
+	const auto streamed = "(" + cross(batch, repeats) + ") l";
+	const auto larger = batch + batch / 2;
+	const auto packed = "range(" + to_string(repeats) + ") r(k), (" + cross(batch, 3) + ") l";
+	const auto branches = "(" + cross(batch / 2, 3) + " UNION ALL " + cross(batch, repeats) + ") l, range(2) r(k)";
+	const auto prior = 2 * (batch / 2) * 3;
+	for (idx_t window : {0, 1}) {
+		const auto start = window * fill;
+		const auto end = start + fill;
+		check(streamed + ", range(2) r(k)", start * batch, 0, end, end * batch);
+		check(streamed + ", range(" + to_string(larger) + ") r(k)", start * larger, start, end, end * larger);
+		check(packed, start * 3 * batch, 0, end, end * 3 * batch);
+		check(branches, prior + start * batch, 0, 6 + end, prior + end * batch);
+	}
+	// Reversing the first product packs the right input into full vectors and one short tail.
+	const auto reversed = "range(2) r(k), " + streamed;
+	check(reversed, 0, 0, fill, fill * STANDARD_VECTOR_SIZE);
+	check(reversed, fill * STANDARD_VECTOR_SIZE, 0, 2 * ((repeats + 3) / 4), 2 * repeats * batch);
+}
+
 TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform union inputs",
           "[cbo][cbo_plan_selection][cbo_cte_batch_sources]") {
 	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);

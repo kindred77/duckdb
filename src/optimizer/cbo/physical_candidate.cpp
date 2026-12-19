@@ -4594,6 +4594,20 @@ struct NativePhysicalCandidateProvider::State {
 		output.batch_rows = !index || output.batch_rows == batch ? batch : STANDARD_VECTOR_SIZE;
 	}
 
+	// CrossProductExecutor repeats the larger chunk for each row of the smaller one.
+	static idx_t CrossProductBatch(double rows, idx_t batch, double offset, double right) {
+		const auto left = MinValue(rows, double(batch));
+		const auto width = MaxValue(left, right);
+		if (width <= CachingPhysicalOperator::CACHE_THRESHOLD) {
+			return STANDARD_VECTOR_SIZE;
+		}
+		// A short first or last chunk can change the repeated width within this pipeline.
+		if (left > right && rows + offset > double(batch) && (offset || std::fmod(rows, double(batch)) != 0)) {
+			return STANDARD_VECTOR_SIZE;
+		}
+		return idx_t(std::ceil(width));
+	}
+
 	struct PipelineProgress {
 		CostPipelineLayout layout;
 		idx_t child = 0;
@@ -4602,7 +4616,7 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
-	                             unique_ptr<PipelineProgress> &progress) {
+	                             unique_ptr<PipelineProgress> &progress, optional<double> cross_rows = nullopt) {
 		if (cost.output.pipelines || !cost.output.local_rows || cost.output.has_unknown_rows) {
 			return;
 		}
@@ -4612,7 +4626,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto &cursor = *progress;
 		auto &layout = cursor.layout;
-		for (auto &i = cursor.child; i < cost.inputs.size() && layout.Rows() < cost.output.local_rows; i++) {
+		// A cross product streams the left pipelines and scans its packed right input for each left chunk.
+		const auto inputs = cross_rows ? idx_t(1) : cost.inputs.size();
+		for (auto &i = cursor.child; i < inputs && layout.Rows() < cost.output.local_rows; i++) {
 			const auto &input = cost.inputs[i];
 			const auto count = input.pipelines ? input.pipelines->Pipelines().size() : 1;
 			for (auto &j = cursor.pipeline; j < count && layout.Rows() < cost.output.local_rows; j++) {
@@ -4625,6 +4641,11 @@ struct NativePhysicalCandidateProvider::State {
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
 					first_offset = entries[j].first_offset;
+				}
+				if (cross_rows) {
+					batch = CrossProductBatch(rows, batch, first_offset, *cross_rows);
+					rows *= *cross_rows;
+					first_offset = 0;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
 				cursor.skip -= skipped;
@@ -4767,13 +4788,15 @@ struct NativePhysicalCandidateProvider::State {
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					const auto &left = result.cost.inputs[0];
 					const auto &right = result.cost.inputs[1];
-					// CrossProductExecutor repeats the larger chunk for each row of the smaller one.
-					const auto batch = MaxValue(left.local_rows, right.local_rows);
 					if (!left.has_unknown_rows && !right.has_unknown_rows && left.local_rows > 0 &&
-					    right.local_rows > 0 && left.local_rows <= double(left.batch_rows) &&
-					    right.local_rows <= double(right.batch_rows) &&
-					    batch > CachingPhysicalOperator::CACHE_THRESHOLD) {
-						result.cost.output.batch_rows = idx_t(std::ceil(batch));
+					    right.local_rows > 0 && right.local_rows <= STANDARD_VECTOR_SIZE) {
+						if (left.pipelines && native_threads == 1) {
+							PreparePipelines(result.cost, 0, work, cursor.pipelines, right.local_rows);
+						} else if (native_threads == 1 || (left.local_rows <= double(left.batch_rows) &&
+						                                   right.local_rows <= double(right.batch_rows))) {
+							result.cost.output.batch_rows =
+							    CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows);
+						}
 					}
 				}
 				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
