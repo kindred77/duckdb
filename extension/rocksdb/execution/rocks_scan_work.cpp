@@ -300,7 +300,8 @@ std::pair<uint32_t, uint64_t> DeltaRangeBounds(const BaseScanPageLayout &page, u
 
 unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint32_t> &columns,
                                    optional_ptr<const vector<ColumnPredicate>> predicates, idx_t filter_count,
-                                   ClientContext &context, optional_ptr<const StagedScanWork> staged) {
+                                   ClientContext &context, optional_ptr<const StagedScanWork> staged,
+                                   bool pruning_only) {
 	const bool filtered = source.filtering && predicates && !predicates->empty();
 	auto work = make_uniq<TableScanWork>();
 	const auto &schema = source.table.definition;
@@ -450,7 +451,7 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 		}
 		const auto native_rows =
 		    filtered ? MinValue(candidate_rows, *layout.stats.visible_row_count) : *layout.stats.visible_row_count;
-		if (filtered) {
+		if (filtered && !pruning_only) {
 			work->storage_predicate_evaluations += double(native_rows) * predicates->size();
 		}
 		work->native_filter_rows += double(native_rows) * filter_count;
@@ -474,7 +475,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
                       const shared_ptr<RocksTableEntry> &entry, const shared_ptr<StorageSnapshot> &view, bool filtering,
                       optional_ptr<const vector<ColumnPredicate>> predicates, optional_ptr<const StagedScanWork> staged,
                       shared_ptr<PlanningFactsState> facts, std::optional<idx_t> facts_source,
-                      std::optional<idx_t> lookup_key_bytes, idx_t lookup_keys) {
+                      std::optional<idx_t> lookup_key_bytes, idx_t lookup_keys, bool pruning_only) {
 	PlanningCallbackProfiler<> profile(context, "work", "Rocks planning");
 	try {
 		context.InterruptCheck();
@@ -586,7 +587,7 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 			resolve(staged->final_columns, physical.final_columns);
 		}
 		return Estimate(*source, columns, predicates, get.table_filters.ColumnFilterCount(), context,
-		                staged ? &physical : nullptr);
+		                staged ? &physical : nullptr, pruning_only);
 	} catch (const std::bad_alloc &) {
 		context.InterruptCheck();
 	} catch (const std::exception &error) {

@@ -252,6 +252,8 @@ struct ScanReadPlan {
 	bool allow_pruning = false;
 	//! Ordinary scans can keep validated compact PK material instead of eager RowTargets.
 	bool defer_row_targets = false;
+	//! Keep the complete native evaluator for rows surviving synopsis pruning.
+	bool pruning_only = false;
 };
 struct ScanPageToken {
 	std::array<std::byte, 16> authority {};

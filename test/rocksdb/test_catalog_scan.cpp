@@ -1821,6 +1821,49 @@ uint64_t RocksCounter(const InsertionOrderPreservingMap<string> &info, const str
 	return std::stoull(value->second);
 }
 } // namespace
+TEST_CASE("Rocks range pruning preserves native evaluation and snapshot visibility", "[rocks_range_pruning]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection writer(db), reader(db);
+	Execute(writer,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(writer,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-range-pruning")) + " AS rocks (TYPE rocksdb)");
+	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, v BIGINT)");
+	Execute(writer, "INSERT INTO rocks.main.t SELECT i, CASE WHEN i=4096 THEN NULL ELSE i END FROM range(6144) t(i)");
+	Execute(writer, "SET enable_profiling='no_output'");
+	for (const auto &predicate : vector<string> {"id>=2048 AND id<2080", "id>2047 AND id<=2079",
+	                                             "id BETWEEN 2048 AND 2079", "id>2047 AND id<2080"}) {
+		for (const auto &operation : vector<string> {"DELETE FROM rocks.main.t", "UPDATE rocks.main.t SET v=-1"}) {
+			CAPTURE(predicate, operation);
+			writer.BeginTransaction();
+			auto result = RunQuery(writer, operation + " WHERE " + predicate);
+			REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 32);
+			const auto info = RocksProfile(writer);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.rows_pruned") >= 2048);
+			REQUIRE(RocksCounter(info, "rocks_scan.total.predicate_evaluations") == 0);
+			REQUIRE(RocksCounter(info, "rocks_scan.native.filter_input_rows") > 32);
+			REQUIRE(RocksCounter(info, "rocks_scan.native.selected_rows") == 32);
+			writer.Rollback();
+		}
+	}
+	auto check = [](Connection &connection, const vector<int64_t> &expected) {
+		auto rows = RunQuery(connection, "SELECT id FROM rocks.main.t WHERE v BETWEEN 4095 AND 4097 ORDER BY id");
+		REQUIRE(rows->RowCount() == expected.size());
+		for (idx_t i = 0; i < expected.size(); ++i) {
+			REQUIRE(rows->Collection().GetValue(0, i).GetValue<int64_t>() == expected[i]);
+		}
+	};
+	reader.BeginTransaction();
+	check(reader, {4095, 4097});
+	Execute(writer, "UPDATE rocks.main.t SET v=4096 WHERE id=1");
+	Execute(writer, "DELETE FROM rocks.main.t WHERE id=4097");
+	check(writer, {1, 4095});
+	check(reader, {4095, 4097});
+	reader.Commit();
+}
+
 TEST_CASE("Rocks SQL profiling reports original cumulative source work after EOF", "[rocks_scan_profile_sql]") {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);

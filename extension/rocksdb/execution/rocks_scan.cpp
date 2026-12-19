@@ -35,6 +35,7 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -83,7 +84,7 @@ struct CompiledStoragePredicates {
 		reservation.Resize(bytes);
 	}
 	bool Equals(const CompiledStoragePredicates &other) const {
-		if (values.size() != other.values.size()) {
+		if (pruning_only != other.pruning_only || values.size() != other.values.size()) {
 			return false;
 		}
 		for (idx_t i = 0; i < values.size(); ++i) {
@@ -101,6 +102,7 @@ struct CompiledStoragePredicates {
 	StorageReservation reservation;
 	idx_t retained = sizeof(*this) + 256;
 	vector<ColumnPredicate> values;
+	bool pruning_only = false;
 };
 
 struct BoundScanDependencies {
@@ -479,9 +481,10 @@ shared_ptr<const TableScanPlan> PlanStagedSource(ClientContext &context, const L
 			return nullptr;
 		}
 
-		auto work =
-		    EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
-		                          predicates, &request, binding.statistics->facts, binding.statistics->facts_source);
+		auto work = EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
+		                                  predicates, &request, binding.statistics->facts,
+		                                  binding.statistics->facts_source, std::nullopt, 1,
+		                                  binding.storage_predicates && binding.storage_predicates->pruning_only);
 		if (!work) {
 			return nullptr;
 		}
@@ -1322,8 +1325,31 @@ RocksScanState &ScanLocal(optional_ptr<LocalTableFunctionState> local, optional_
 }
 
 template <class RESOLVE, class APPEND>
-bool AppendStoragePredicates(const Expression &expression, const RESOLVE &resolve, const APPEND &append) {
+bool AppendStoragePredicates(const Expression &expression, const RESOLVE &resolve, const APPEND &append,
+                             optional_ptr<bool> pruning_only = nullptr) {
 	const auto kind = expression.GetExpressionType();
+	if (pruning_only && expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    kind == ExpressionType::COMPARE_BETWEEN) {
+		const auto &between = expression.Cast<BoundFunctionExpression>();
+		if (!BoundBetweenExpression::HasValidBindData(between)) {
+			return false;
+		}
+		const auto &input = BoundBetweenExpression::Input(between);
+		const auto &lower = BoundBetweenExpression::LowerBound(between);
+		const auto &upper = BoundBetweenExpression::UpperBound(between);
+		if (!resolve(input) || lower.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    upper.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    !input.GetReturnType().EqualsIncludingCollation(lower.GetReturnType()) ||
+		    !input.GetReturnType().EqualsIncludingCollation(upper.GetReturnType())) {
+			return false;
+		}
+		*pruning_only = true;
+		auto lo = BoundComparisonExpression::Create(BoundBetweenExpression::LowerComparisonType(between), input.Copy(),
+		                                            lower.Copy());
+		auto hi = BoundComparisonExpression::Create(BoundBetweenExpression::UpperComparisonType(between), input.Copy(),
+		                                            upper.Copy());
+		return AppendStoragePredicates(*lo, resolve, append) && AppendStoragePredicates(*hi, resolve, append);
+	}
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
 	    kind == ExpressionType::CONJUNCTION_AND) {
 		const auto &children = expression.Cast<BoundConjunctionExpression>().GetChildren();
@@ -1331,7 +1357,7 @@ bool AppendStoragePredicates(const Expression &expression, const RESOLVE &resolv
 			return false;
 		}
 		for (const auto &child : children) {
-			if (!AppendStoragePredicates(*child, resolve, append)) {
+			if (!AppendStoragePredicates(*child, resolve, append, pruning_only)) {
 				return false;
 			}
 		}
@@ -1479,7 +1505,7 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 			        }
 			        return resolve_index(subject.Cast<BoundReferenceExpression>().Index(), subject.GetReturnType());
 		        },
-		        append) &&
+		        append, &captured->pruning_only) &&
 		    complete;
 	}
 	for (const auto &expression : filters) {
@@ -1499,7 +1525,7 @@ void CaptureStoragePredicates(ClientContext &context, LogicalGet &get, optional_
 			               }
 			               return resolve_index(column.Binding().column_index.GetIndex(), subject.GetReturnType());
 		               },
-		               append) &&
+		               append, &captured->pruning_only) &&
 		           complete;
 	}
 	if (!complete) {
@@ -1992,6 +2018,7 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 			plan.early_columns = state.early_columns;
 			plan.predicates = state.predicates;
 			plan.allow_pruning = !plan.predicates.empty();
+			plan.pruning_only = bind.storage_predicates && bind.storage_predicates->pruning_only;
 			plan.batch_rows = uint32_t(MinValue(state.batch_rows, output.GetCapacity()));
 			state.cursor = state.storage->OpenColumnScan(bind.entry->oid, tablet, plan, {}, state.include_targets);
 		}
@@ -2453,7 +2480,9 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 			predicates = &binding.storage_predicates->values;
 		}
 		return EstimateRocksScanWork(context, get, state, binding.entry, binding.view, binding.storage_filtering,
-		                             predicates, nullptr, binding.statistics->facts, binding.statistics->facts_source);
+		                             predicates, nullptr, binding.statistics->facts, binding.statistics->facts_source,
+		                             std::nullopt, 1,
+		                             binding.storage_predicates && binding.storage_predicates->pruning_only);
 	};
 	function.pushdown_complex_filter = CaptureStoragePredicates;
 	function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {

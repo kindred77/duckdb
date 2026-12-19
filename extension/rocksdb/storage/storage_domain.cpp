@@ -2107,6 +2107,9 @@ struct ColumnScanCursor::State {
 	}
 	void BuildReadProjection(const vector<uint32_t> &columns) {
 		read_columns = columns;
+		if (pruning_only) {
+			return;
+		}
 		for (const auto &binding : predicates) {
 			const auto &predicate = binding.predicate;
 			if (std::find(read_columns.begin(), read_columns.end(), predicate.column_id) == read_columns.end()) {
@@ -2117,7 +2120,7 @@ struct ColumnScanCursor::State {
 	void FilterAndProject(Page &loaded, const vector<uint32_t> &columns) {
 		auto &batch = loaded.batch;
 		const auto rows = batch.data.size();
-		if (!rows || predicates.empty()) {
+		if (!rows || predicates.empty() || pruning_only) {
 			return;
 		}
 		ScanReadTimer filter_time(Metrics(), &ScanReadMetrics::filter_project_ns);
@@ -2624,6 +2627,7 @@ struct ColumnScanCursor::State {
 	DataChunk synopsis_values;
 	std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> synopsis_bytes {};
 	bool allow_pruning = false;
+	bool pruning_only = false;
 	idx_t batch_rows = 0, first = 0, last_first = 0, last_count = 0;
 	uint32_t next_page = 0, last_page = 0;
 	ColumnScanRange range;
@@ -2978,6 +2982,7 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 	}
 	s.early_columns = plan.early_columns;
 	s.allow_pruning = plan.allow_pruning;
+	s.pruning_only = plan.pruning_only;
 	if (s.allow_pruning && !plan.predicates.empty()) {
 		Require(s.control->tryGrow(16384, {}).isOk(), "Scan synopsis exceeds workspace");
 	}
