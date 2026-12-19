@@ -4,7 +4,7 @@
 
 ## 逻辑输出与可执行实现
 
-[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，[M5.3I.1](m53i1.md) 已实现单个 DOUBLE 计算结果的专用写入入口。下述四个选择 ABI 均不能接收值出口。
+[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，[M5.3I.1](m53i1.md) 已实现单个 DOUBLE 计算结果的专用写入入口。下述选择 ABI 均不能接收值出口。
 
 ## 调用边界
 
@@ -28,6 +28,10 @@
 
 - Flat 使用与 ABI 3 一致的数据和有效位指针，常量宽度不同。
 - 单层 Dictionary 的第 0、1 项借用 Flat 子向量的数据和有效位，第 2 项借用 sel_t 索引。进入机器码前逐项检查边界，拒绝超出有符号 32 位 GEP 索引范围的偏移。按物理位置检查有效位及取值，输出逻辑行号。借用仅在本批调用内有效，无需逐行展开。
+
+### BIGINT 判空与比较组合（ABI 8）
+
+[组合谓词](suboperator_coverage.md)使用单列 BIGINT，Flat 与 Dictionary 沿用 ABI 4 的物理列、有效位与索引。Constant 仅求值物理第零行，命中时按逻辑顺序展开。宿主验证输出容量，常量键为本次绑定的非 NULL int64 列表。纯判空不读取键。只接受无副作用的内建比较、判空和二元 AND/OR 树。编译请求 filter-v2 最多 32 项，组合只能引用在先结果。无效行执行独立的 TRUE 集合判断，不读取载荷。显式维护重建合成参数后必须重新绑定并核对整图。
 
 ### BIGINT 受检转换与比较（ABI 3）
 

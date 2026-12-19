@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -18,7 +19,7 @@ namespace {
 // columns one strict, one inclusive and one equality yield 3/32 hits.
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
-	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsCheckedCastComparison()) {
+	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() || graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -48,9 +49,57 @@ bool HasValidationCorpus(const Program &graph) {
 	return strict == 1 && inclusive == 1 && equal == 1;
 }
 
+// Rebuild a tree with synthetic parameters. Never retain literals from the observed query.
+unique_ptr<Expression> BigIntPredicate(const Program &graph) {
+	auto &nodes = graph.GetRegion().nodes;
+	vector<unique_ptr<Expression>> expressions(nodes.size());
+	for (idx_t i = 1; i + 1 < nodes.size(); i++) {
+		auto &node = nodes[i];
+		switch (node.kind) {
+		case SuboperatorType::LOAD_CONSTANT:
+			expressions[i] = make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(node.slot) - 1));
+			break;
+		case SuboperatorType::COMPARE: {
+			auto &key = expressions[node.inputs[1].index];
+			if (!key) {
+				return nullptr;
+			}
+			expressions[i] = BoundComparisonExpression::Create(
+			    node.operation, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0), std::move(key));
+			break;
+		}
+		case SuboperatorType::IS_NULL:
+		case SuboperatorType::IS_NOT_NULL: {
+			auto op = node.kind == SuboperatorType::IS_NULL ? ExpressionType::OPERATOR_IS_NULL
+			                                                : ExpressionType::OPERATOR_IS_NOT_NULL;
+			expressions[i] = make_uniq<BoundOperatorExpression>(
+			    op, LogicalType::BOOLEAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
+			break;
+		}
+		case SuboperatorType::CONJUNCTION: {
+			vector<unique_ptr<Expression>> terms;
+			for (auto id : node.inputs) {
+				if (!expressions[id.index]) {
+					return nullptr;
+				}
+				terms.push_back(std::move(expressions[id.index]));
+			}
+			expressions[i] = BoundConjunctionExpression::Create(node.operation, std::move(terms));
+			break;
+		}
+		default:
+			return nullptr;
+		}
+	}
+	return std::move(expressions[nodes.size() - 2]);
+}
+
 unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
 	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
+	if (graph.IsBigIntPredicate()) {
+		return BigIntPredicate(graph);
+	}
 	if (graph.IsCheckedCastComparison()) {
 		auto source = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
 		auto cast = BoundCastExpression::AddCastToType(context, std::move(source), LogicalType::INTEGER);
@@ -108,6 +157,10 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		return nullptr;
 	}
 	auto predicate = EvaluationPredicate(context, hot.graph);
+	if (!predicate) {
+		report.status = MaintenanceStatus::UNSUPPORTED;
+		return nullptr;
+	}
 	auto binding = FilterBinding::Lower(*predicate);
 	if (!binding || !binding->Graph().Matches(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
@@ -155,6 +208,51 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	for (auto seed : {42, 907}) {
 		for (bool grouped : {false, true}) {
 			std::mt19937 rng(seed);
+			if (hot.graph.IsBigIntPredicate()) {
+				vector<int64_t> values(STANDARD_VECTOR_SIZE);
+				const auto width = hot.graph.GetRegion().constant_count + 3;
+				for (auto &value : values) {
+					value = int64_t(rng() % width) - 2;
+				}
+				values.front() = INT64_MIN;
+				values.back() = INT64_MAX;
+				if (grouped) {
+					std::sort(values.begin(), values.end());
+				}
+				DataChunk input;
+				input.Initialize(context, {LogicalType::BIGINT});
+				{
+					auto writer = FlatVector::Writer<int64_t>(input.data[0], values.size());
+					for (auto value : values) {
+						writer.WriteValue(value);
+					}
+				}
+				input.CheckCardinality(values.size());
+				if (!validate(input)) {
+					return nullptr;
+				}
+				auto &mask = FlatVector::ValidityMutable(input.data[0]);
+				for (idx_t i = 3; i < values.size(); i += 17) {
+					mask.SetInvalid(i);
+				}
+				if (!validate(input)) {
+					return nullptr;
+				}
+				SelectionVector ids(values.size());
+				for (idx_t i = 0; i < values.size(); i++) {
+					ids.set_index(i, (i * 31) % (values.size() / 2));
+				}
+				input.Slice(ids, values.size());
+				if (!validate(input)) {
+					return nullptr;
+				}
+				Vector constant(grouped ? Value(LogicalType::BIGINT) : Value::BIGINT(0), count_t(values.size()));
+				input.data[0].Reference(constant);
+				if (!validate(input)) {
+					return nullptr;
+				}
+				continue;
+			}
 			if (hot.graph.IsCheckedCastComparison()) {
 				// Choose values on either side of the synthetic threshold, including equality for inclusive predicates.
 				auto &nodes = hot.graph.GetRegion().nodes;

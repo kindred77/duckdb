@@ -132,6 +132,59 @@ TEST_CASE("Self evolution bigint predicate", "[.][selfevol]") {
 #endif
 }
 
+TEST_CASE("Self evolution bigint predicate boundaries", "[.][selfevol]") {
+	auto ref = [] {
+		return make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
+	};
+	auto make_terms = [&](idx_t count) {
+		vector<unique_ptr<Expression>> terms;
+		terms.push_back(
+		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, ref()));
+		for (idx_t i = 1; i < count; i++) {
+			terms.push_back(
+			    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, ref(),
+			                                      make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(i)))));
+		}
+		return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+	};
+	auto accepted = make_terms(Program::MAX_TERMS / 2);
+	auto binding = FilterBinding::Lower(*accepted);
+	REQUIRE(binding);
+	REQUIRE(binding->Graph().IsBigIntPredicate());
+	REQUIRE_FALSE(FilterBinding::Lower(*make_terms(Program::MAX_TERMS / 2 + 1)));
+	auto null_key = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, ref(),
+	                                                  make_uniq<BoundConstantExpression>(Value(LogicalType::BIGINT)));
+	REQUIRE_FALSE(FilterBinding::Lower(*null_key));
+	auto unequal = BoundComparisonExpression::Create(ExpressionType::COMPARE_NOTEQUAL, ref(),
+	                                                 make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
+	REQUIRE_FALSE(FilterBinding::Lower(*unequal));
+#ifdef SELFEVOL_JITLINK_BUDGET
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	DuckDB db(nullptr);
+	Connection con(db);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::BIGINT});
+	input.data[0].Append(Value(LogicalType::BIGINT));
+	input.data[0].Append(Value::BIGINT(Program::MAX_TERMS / 2 - 1));
+	input.data[0].Append(Value::BIGINT(Program::MAX_TERMS / 2));
+	input.CheckCardinality(3);
+	SelectionVector output(3);
+	CompiledFilter code(*binding, true, SetVariant::LINEAR, pages);
+	REQUIRE(code.TrySelect(input, output, true) == 1);
+	REQUIRE(output.get_index(0) == 2);
+	for (auto kind : {ExpressionType::OPERATOR_IS_NULL, ExpressionType::OPERATOR_IS_NOT_NULL}) {
+		BoundOperatorExpression expr(kind, LogicalType::BOOLEAN, ref());
+		auto test = FilterBinding::Lower(expr);
+		REQUIRE(test);
+		REQUIRE(test->BigIntKeys().empty());
+		CompiledFilter unary(*test, true, SetVariant::LINEAR, pages);
+		auto is_null = kind == ExpressionType::OPERATOR_IS_NULL;
+		REQUIRE(unary.TrySelect(input, output, true) == (is_null ? 1 : 2));
+		REQUIRE(output.get_index(0) == (is_null ? 0 : 1));
+	}
+#endif
+}
+
 TEST_CASE("Self evolution bigint membership", "[.][selfevol]") {
 	auto predicate = BigIntSetPredicate({INT64_MIN, INT64_MAX, INT64_MIN});
 	auto binding = FilterBinding::Lower(*predicate);
@@ -479,6 +532,157 @@ TEST_CASE("Self evolution YihuDB bigint membership", "[.][selfevol]") {
 	CheckBigIntWorkload({"Q274"}, true);
 }
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution bigint predicate maintenance", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	auto binding = FilterBinding::Lower(*BigIntCondition(-3, 5)).value();
+	auto other = FilterBinding::Lower(*BigIntCondition(100, 200)).value();
+	auto denied = make_shared_ptr<JitPageBudget>(1);
+	REQUIRE_THROWS_WITH(CompiledFilter(binding, true, SetVariant::LINEAR, denied), Catch::Contains("page budget"));
+	REQUIRE(denied->reserved.load() == 0);
+	auto abi = KernelABI::PublishedFilter(binding.Graph());
+	REQUIRE(abi);
+	REQUIRE(abi->version == 8);
+	auto replay = [&](uint64_t ns) {
+		FilterWork work;
+		work.Add(2048, 1024, true, ns);
+		catalog->Commit(binding.Graph(), 0, work);
+		catalog->Commit(binding.Graph(), 0, work);
+		return catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY);
+	};
+	auto cold = replay(1);
+	REQUIRE(cold.status == MaintenanceStatus::UNPROFITABLE);
+	REQUIRE(cold.validation_rows > 0);
+	REQUIRE_FALSE(catalog->Acquire(binding));
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+	auto report = replay(1000000000);
+	REQUIRE((report.status == MaintenanceStatus::UNPROFITABLE || report.status == MaintenanceStatus::PUBLISHED));
+	std::printf("PREDICATE_GATE,%d,%llu,%.0f,%llu\n", report.status == MaintenanceStatus::PUBLISHED,
+	            (unsigned long long)report.elapsed_ns, report.savings_ns,
+	            (unsigned long long)report.reserved_jit_bytes);
+	std::fflush(stdout);
+	if (report.status == MaintenanceStatus::PUBLISHED) {
+		auto lease = catalog->Acquire(other);
+		REQUIRE(lease);
+		REQUIRE_FALSE(catalog->Acquire(FilterBinding::Lower(*BigIntSetPredicate({100, 200})).value()));
+		auto reused = replay(1000000000);
+		REQUIRE(reused.status == MaintenanceStatus::REUSED);
+		REQUIRE(reused.version == report.version);
+		catalog->Retire(false);
+		REQUIRE_FALSE(catalog->Acquire(binding));
+		REQUIRE(catalog->LiveSlots() == 1);
+		REQUIRE(catalog->ReservedJitBytes() == report.reserved_jit_bytes);
+		REQUIRE(replay(1000000000).status == MaintenanceStatus::FULL);
+		DataChunk input;
+		input.Initialize(ctx, {LogicalType::BIGINT});
+		input.data[0].Append(Value::BIGINT(0));
+		input.data[0].Append(Value::BIGINT(150));
+		input.data[0].Append(Value(LogicalType::BIGINT));
+		input.CheckCardinality(3);
+		SelectionVector output(3);
+		REQUIRE(lease->TrySelect(input, output) == 2);
+		REQUIRE(output.get_index(0) == 1);
+		REQUIRE(output.get_index(1) == 2);
+		lease.reset();
+		REQUIRE(report.retention->Released());
+	}
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+}
+
+TEST_CASE("Self evolution YihuDB predicate maintenance", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	using Clock = std::chrono::steady_clock;
+	auto micros = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+	};
+	auto query = [&](const string &key) {
+		std::ifstream file(string(root) + "/test/queries_full/" + key + ".sql");
+		REQUIRE(file.good());
+		std::stringstream buffer;
+		buffer << file.rdbuf();
+		return buffer.str();
+	};
+	auto pair = [&](const string &sql, bool training, bool experiment_first) {
+		unique_ptr<QueryResult> results[2];
+		int64_t times[2] {};
+		for (bool arm : {experiment_first, !experiment_first}) {
+			auto start = Clock::now();
+			if (arm && training) {
+				FilterObservation::Enable(ctx);
+			} else if (arm) {
+				KernelCatalog::EnableExperiment(ctx);
+			}
+			results[arm] = con.Query(sql);
+			if (arm && training) {
+				FilterObservation::Disable(ctx);
+			} else if (arm) {
+				FilterExperiment::Disable(ctx);
+			}
+			times[arm] = micros(start);
+			REQUIRE_FALSE(results[arm]->HasError());
+		}
+		REQUIRE(results[0]->Equals(*results[1]));
+		std::printf("PREDICATE_PAIR,%d,%d,%lld,%lld\n", training, experiment_first, (long long)times[0],
+		            (long long)times[1]);
+		std::fflush(stdout);
+	};
+	auto training = query("Q323");
+	auto reuse = query("Q324");
+	pair(training, true, false);
+	pair(training, true, true);
+	auto start = Clock::now();
+	auto report = catalog->RunMaintenance(ctx);
+	auto preparation = micros(start);
+	REQUIRE(report.selected);
+	REQUIRE(report.selected->graph.IsBigIntPredicate());
+	REQUIRE(report.selected->work.executions == 2);
+	REQUIRE((report.status == MaintenanceStatus::PUBLISHED || report.status == MaintenanceStatus::UNPROFITABLE));
+	std::printf("PREDICATE_PREP,%llu,%lld,%llu,%.0f,%llu\n", (unsigned long long)report.version, (long long)preparation,
+	            (unsigned long long)report.selected->work.eligible_ns, report.savings_ns,
+	            (unsigned long long)report.reserved_jit_bytes);
+	std::fflush(stdout);
+	if (report.status == MaintenanceStatus::PUBLISHED) {
+		pair(reuse, false, false);
+		pair(reuse, false, true);
+		FilterObservation::Enable(ctx);
+		KernelCatalog::EnableExperiment(ctx);
+		REQUIRE_NO_FAIL(con.Query(reuse));
+		FilterExperiment::Disable(ctx);
+		FilterObservation::Disable(ctx);
+		auto window = FilterObservation::Take(ctx);
+		REQUIRE(window.profile.Entries().size() == 1);
+		auto &entry = window.profile.Entries().front();
+		REQUIRE(entry.version == report.version);
+		REQUIRE(entry.graph.Matches(report.selected->graph));
+		REQUIRE(entry.work.eligible_rows > 0);
+		REQUIRE(entry.work.eligible_rows == entry.work.rows);
+		std::printf("PREDICATE_REUSE,%llu,%llu,%llu\n", (unsigned long long)entry.version,
+		            (unsigned long long)entry.work.rows, (unsigned long long)entry.work.hits);
+	} else {
+		REQUIRE_FALSE(catalog->Capture().Lookup(report.selected->graph));
+	}
+	start = Clock::now();
+	catalog->Retire(false);
+	auto retirement = micros(start);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+	std::printf("PREDICATE_RETIRE,%lld,%.3f\n", (long long)retirement,
+	            report.retention ? report.retention->ByteSeconds().value_or(-1) : -1);
+	std::fflush(stdout);
+}
+
 TEST_CASE("Self evolution YihuDB bigint predicate", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
