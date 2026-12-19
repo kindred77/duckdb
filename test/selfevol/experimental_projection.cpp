@@ -54,6 +54,20 @@ public:
 		}
 		return success;
 	}
+	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                     const vector<reference<Vector>> &outputs) const override {
+		if (constants.empty() && outputs.size() == 1) {
+			return TryProject(input, slots, outputs[0].get());
+		}
+		++blocks;
+		rows += input.size();
+		if (!code->TryProjectBatch(input, slots, constants, outputs)) {
+			return false;
+		}
+		++compiled;
+		compiled_rows += input.size();
+		return true;
+	}
 	shared_ptr<const ProjectionKernel> code;
 	const bool measure;
 	mutable std::atomic<uint64_t> kernel_ns {0};
@@ -857,7 +871,11 @@ static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph,
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
-static void MeasureCalendarReuse(bool weekday, bool month = false) {
+static void MeasureProjectionReuse(ProjectionKind kind) {
+	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
+	const bool month = kind == ProjectionKind::MONTH;
+	const bool bands = kind == ProjectionKind::PACKED_BANDS;
+	const auto family = bands ? "BANDS" : month ? "TRUNC_MONTH" : weekday ? "WEEKDAY" : "QUARTER";
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -868,26 +886,31 @@ static void MeasureCalendarReuse(bool weekday, bool month = false) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = month     ? ProjectionExperiment::Month()
+	auto graph = bands     ? ProjectionExperiment::PackedBands()
+	             : month   ? ProjectionExperiment::Month()
 	             : weekday ? ProjectionExperiment::DayOfWeek()
 	                       : ProjectionExperiment::Quarter();
-	const string id = month ? "Q545" : weekday ? "Q554" : "Q611";
+	const string id = bands ? "Q597" : month ? "Q545" : weekday ? "Q554" : "Q611";
 	std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 	REQUIRE(file.good());
 	std::stringstream sql;
 	sql << file.rdbuf();
 	const bool large = weekday && std::getenv("YIHUDB_LARGE_TRAINING");
 	const string rows = large ? "32000000" : "4000000";
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" +
-	                          rows + ") t(i)"));
-	if (!weekday && !month) {
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE training AS SELECT i%4093 k, DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" +
+	              rows + ") t(i)"));
+	if (!weekday && !month && !bands) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
-	const string train = month     ? "SELECT min(date_trunc('month',d)) FROM training"
-	                     : weekday ? "SELECT min(dayofweek(d)) FROM training"
-	                               : "SELECT min(date_trunc('quarter',d)) FROM training";
+	const string train =
+	    bands ? "SELECT CASE WHEN k<517 THEN 'first_range' WHEN k<1101 THEN 'second_range' WHEN k<3050 THEN 'third' "
+	            "WHEN k<3421 THEN 'fourth' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
+	    : month   ? "SELECT min(date_trunc('month',d)) FROM training"
+	    : weekday ? "SELECT min(dayofweek(d)) FROM training"
+	              : "SELECT min(date_trunc('quarter',d)) FROM training";
 	const string filtered = "SELECT max(date_trunc('quarter',d)) FROM sample_dates WHERE i%3=0";
 	const string control =
 	    month ? "SELECT min(dayofweek(d)) FROM training" : "SELECT min(date_trunc('month',d)) FROM training";
@@ -917,11 +940,8 @@ static void MeasureCalendarReuse(bool weekday, bool month = false) {
 			REQUIRE_FALSE(results[arm]->HasError());
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
-		std::printf("%s_PAIR,%s,%d,%lld,%lld\n",
-		            month     ? "TRUNC_MONTH"
-		            : weekday ? "WEEKDAY"
-		                      : "QUARTER",
-		            key.c_str(), swap != reverse, (long long)us[0], (long long)us[1]);
+		std::printf("%s_PAIR,%s,%d,%lld,%lld\n", family, key.c_str(), swap != reverse, (long long)us[0],
+		            (long long)us[1]);
 		std::fflush(stdout);
 		return us[0] - us[1];
 	};
@@ -937,24 +957,30 @@ static void MeasureCalendarReuse(bool weekday, bool month = false) {
 	auto start = Clock::now();
 	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 4, limits);
 	auto maintenance = Elapsed(start);
+	if (bands) {
+		std::printf("BANDS_VERSION,%u,%llu,%llu\n", static_cast<unsigned>(report.status),
+		            (unsigned long long)report.version, (unsigned long long)report.worker_peak_rss);
+		std::fflush(stdout);
+	}
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->graph.Matches(graph));
-	std::printf("%s_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n",
-	            month     ? "TRUNC_MONTH"
-	            : weekday ? "WEEKDAY"
-	                      : "QUARTER",
-	            static_cast<uint32_t>(report.status), (long long)delta, (long long)maintenance,
-	            (unsigned long long)report.compilation_ns, (unsigned long long)report.validation_ns,
-	            (unsigned long long)report.calibration_ns, report.savings_ns,
+	std::printf("%s_PREP,%u,%lld,%lld,%llu,%llu,%llu,%.0f,%llu\n", family, static_cast<uint32_t>(report.status),
+	            (long long)delta, (long long)maintenance, (unsigned long long)report.compilation_ns,
+	            (unsigned long long)report.validation_ns, (unsigned long long)report.calibration_ns, report.savings_ns,
 	            (unsigned long long)report.reserved_jit_bytes);
 	REQUIRE_FALSE(
 	    catalog->AcquireProjection(month ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Month()));
-	if (report.status == MaintenanceStatus::UNPROFITABLE) {
+	if (!bands && report.status == MaintenanceStatus::UNPROFITABLE) {
 		REQUIRE(catalog->ReservedJitBytes() == 0);
 		return;
 	}
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.validation_rows == 4 * STANDARD_VECTOR_SIZE);
+	if (bands) {
+		for (auto &cal : report.diagnostic.calibration) {
+			std::printf("BANDS_LAYOUT,%.0f,%.0f\n", cal.native_ns, cal.fixed_ns);
+		}
+	}
 	auto run = [&](const string &key, const string &query, idx_t rows) {
 		auto expected = con.Query(query);
 		REQUIRE_FALSE(expected->HasError());
@@ -968,23 +994,19 @@ static void MeasureCalendarReuse(bool weekday, bool month = false) {
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(probe->compiled_rows == rows);
 		REQUIRE(probe->rows == rows);
-		std::printf("%s_TRACE,%s,%llu\n",
-		            month     ? "TRUNC_MONTH"
-		            : weekday ? "WEEKDAY"
-		                      : "QUARTER",
-		            key.c_str(), (unsigned long long)rows);
+		std::printf("%s_TRACE,%s,%llu\n", family, key.c_str(), (unsigned long long)rows);
 		auto saved = pair(key, query, false, false);
 		return saved + pair(key, query, false, true);
 	};
 	auto main = run(id, sql.str(), 100000000);
 	int64_t drift;
-	if (weekday || month) {
-		const string second = month ? "Q552" : "Q639";
+	if (weekday || month || bands) {
+		const string second = bands ? "Q668" : month ? "Q552" : "Q639";
 		std::ifstream holdout(string(root) + "/test/queries_full/" + second + ".sql");
 		REQUIRE(holdout.good());
 		std::stringstream query;
 		query << holdout.rdbuf();
-		drift = run(second, query.str(), month ? 100000000 : 300000000);
+		drift = run(second, query.str(), (bands || month) ? 100000000 : 300000000);
 	} else {
 		drift = run("clicks", filtered, 1333333);
 	}
@@ -996,21 +1018,20 @@ static void MeasureCalendarReuse(bool weekday, bool month = false) {
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 	REQUIRE(report.retention->Released());
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
-	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n",
-	            month     ? "TRUNC_MONTH"
-	            : weekday ? "WEEKDAY"
-	                      : "QUARTER",
-	            (long long)main, (long long)drift, (long long)baseline, (long long)retire,
-	            report.retention->ByteSeconds().value(), (long long)net);
+	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
+	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB packed band admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::PACKED_BANDS);
 }
 TEST_CASE("Self evolution YihuDB month truncation reuse", "[.][selfevol]") {
-	MeasureCalendarReuse(false, true);
+	MeasureProjectionReuse(ProjectionKind::MONTH);
 }
 TEST_CASE("Self evolution YihuDB quarter reuse", "[.][selfevol]") {
-	MeasureCalendarReuse(false);
+	MeasureProjectionReuse(ProjectionKind::QUARTER);
 }
 TEST_CASE("Self evolution YihuDB weekday reuse", "[.][selfevol]") {
-	MeasureCalendarReuse(true);
+	MeasureProjectionReuse(ProjectionKind::DAY_OF_WEEK);
 }
 #endif
 
@@ -1392,6 +1413,94 @@ TEST_CASE("Self evolution FSST regions", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+static void CheckPackedGroups(Connection &con, const vector<std::pair<string, string>> &queries) {
+	auto &ctx = *con.context;
+	shared_ptr<const CompiledProjection> code;
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	for (auto &query : queries) {
+		auto &sql = query.second;
+		INFO(sql);
+		ProjectionObservation::Enable(ctx, 100000);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto base = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		idx_t rows = 0;
+		for (auto &e : base.entries) {
+			if (!e.pattern.graph) {
+				continue;
+			}
+			auto &graph = *e.pattern.graph;
+			if (graph.Values()[graph.GetRegion().nodes.back().inputs.front().index].type != LogicalType::UHUGEINT) {
+				continue;
+			}
+			if (!code) {
+				YihuDBFixedWindow build(query.first);
+				code = CompileProjection(graph, pages);
+				if (pages) {
+					build.Built(*pages);
+				}
+			}
+			REQUIRE(code->Graph().Matches(graph));
+			rows += e.work.rows;
+		}
+		std::printf("GROUP_LABEL,%s,%llu\n", query.first.c_str(), (unsigned long long)rows);
+		std::fflush(stdout);
+		REQUIRE(rows > 0);
+		auto enable = [&] {
+			ProjectionExperiment::Enable(ctx, code);
+		};
+		auto disable = [&] {
+			ProjectionExperiment::Disable(ctx);
+		};
+		ProjectionObservation::Enable(ctx, 100000);
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		auto trace = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		idx_t hits = 0;
+		for (auto &e : trace.entries) {
+			hits += e.specialized_rows;
+		}
+		REQUIRE(hits == rows);
+		if (!query.first.empty()) {
+			YihuDBFixedWindow(query.first).Measure(con, sql, enable, disable);
+		}
+	}
+}
+TEST_CASE("Self evolution packed group labels", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE points AS SELECT CASE WHEN i%7=0 THEN NULL ELSE i-1500 END k FROM range(4111) t(i)"));
+	CheckPackedGroups(con, {{"", "SELECT CASE WHEN k<0 THEN 'abcdefghijklmn0' WHEN k<100 THEN '中国abc' ELSE 'x' END "
+	                             "g,count(*) FROM points GROUP BY g ORDER BY g"},
+	                        {"", "SELECT CASE WHEN k<=0 THEN 'abcdefghijklmn1' WHEN k<=300 THEN 'y' ELSE '' END "
+	                             "g,count(*) FROM points GROUP BY g ORDER BY g"}});
+}
+TEST_CASE("Self evolution YihuDB packed groups", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CheckPackedGroups(con, {{"Q597", YihuDBQuery(root, "Q597")}, {"Q668", YihuDBQuery(root, "Q668")}});
+	for (string id : {"Q601", "Q684"}) {
+		CheckPackedGroups(con, {{id, YihuDBQuery(root, id)}});
+	}
+}
+
 TEST_CASE("Self evolution YihuDB region reuse", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

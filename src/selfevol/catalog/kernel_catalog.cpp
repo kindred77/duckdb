@@ -89,6 +89,13 @@ public:
 		}
 		return owner->projection->TryProject(input, slots, result);
 	}
+	bool TryProjectBatch(const DataChunk &input, const vector<idx_t> &slots, const vector<Value> &constants,
+	                     const vector<reference<Vector>> &outputs) const override {
+		if (owner->unsafe.load()) {
+			throw InvalidInputException("Quarantined projection version");
+		}
+		return owner->projection->TryProjectBatch(input, slots, constants, outputs);
+	}
 
 private:
 	shared_ptr<KernelVersion> owner;
@@ -416,6 +423,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (candidate->projection) {
 			KernelABI abi;
 			switch (ProjectionExperiment::Classify(hot->graph)) {
+			case ProjectionKind::PACKED_BANDS:
+				abi = {23U, KernelLayout::BIGINT_FLAT_DICTIONARY_OR_CONSTANT};
+				break;
 			case ProjectionKind::MONTH:
 				abi = {11U, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
 				break;

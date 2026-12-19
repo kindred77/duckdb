@@ -19,6 +19,7 @@ struct RegionRequest {
 		uint8_t width;
 		uint8_t bytes = 8;
 		uint8_t double_compare = 0;
+		uint8_t label = 0;
 	};
 	uint8_t count;
 	uint8_t inputs;
@@ -31,7 +32,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v15";
+	static constexpr const char *FORMAT = "scalar-region-v16";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -55,8 +56,12 @@ struct RegionEmitter : IRModule {
 			    node.bytes != 16) {
 				return false;
 			}
-			if (node.bytes == 16 && node.kind != Kind::BIGINT_TO_HUGEINT && node.kind != Kind::LOAD_COLUMN &&
-			    node.kind != Kind::LOAD_CONSTANT) {
+			if (node.label && (node.label != 1 || r.selection || node.bytes != 16 ||
+			                   (node.kind != Kind::LOAD_CONSTANT && node.kind != Kind::CASE_WHEN))) {
+				return false;
+			}
+			if (node.bytes == 16 && !node.label && node.kind != Kind::BIGINT_TO_HUGEINT &&
+			    node.kind != Kind::LOAD_COLUMN && node.kind != Kind::LOAD_CONSTANT) {
 				return false;
 			}
 			cost[i] = 1;
@@ -160,6 +165,10 @@ struct RegionEmitter : IRModule {
 				if (node.args[j] >= i) {
 					return false;
 				}
+				auto want_label = node.label && node.kind == Kind::CASE_WHEN && j > 0;
+				if (bool(r.nodes[node.args[j]].label) != want_label) {
+					return false;
+				}
 				cost[i] += cost[node.args[j]];
 			}
 			if ((node.kind == Kind::TEXT_CONTAINS || (node.kind == Kind::COMPARE && !r.nodes[node.args[0]].bytes)) &&
@@ -189,7 +198,8 @@ struct RegionEmitter : IRModule {
 	LLVMValueRef fn, row, n;
 	static bool Direct(const Request &r) {
 		for (idx_t i = 0; i < r.count; i++) {
-			if (!r.nodes[i].bytes || (r.nodes[i].bytes == 16 && r.nodes[i].kind != Kind::BIGINT_TO_HUGEINT)) {
+			if (!r.nodes[i].bytes ||
+			    (r.nodes[i].bytes == 16 && !r.nodes[i].label && r.nodes[i].kind != Kind::BIGINT_TO_HUGEINT)) {
 				return false;
 			}
 			switch (r.nodes[i].kind) {
@@ -264,6 +274,11 @@ struct RegionEmitter : IRModule {
 			auto base = LLVMGetParam(fn, 0);
 			auto slot = 3 * node.args[0];
 			auto data = Pointer(base, slot);
+			if (node.label) {
+				auto key = LLVMBuildLoad2(b, LLVMIntTypeInContext(context, 128), data, "");
+				LLVMSetAlignment(key, 8);
+				return {key, yes};
+			}
 			if (!node.bytes && r.selection) {
 				auto byte = LLVMInt8TypeInContext(context);
 				auto value = LLVMBuildLoad2(b, byte, Index(byte, data, row), "");
@@ -347,7 +362,7 @@ struct RegionEmitter : IRModule {
 			right = LLVMGetInsertBlock(b);
 			LLVMBuildBr(b, join);
 			LLVMPositionBuilderAtEnd(b, join);
-			Lane result {LLVMBuildPhi(b, wide, ""), LLVMBuildPhi(b, bit, "")};
+			Lane result {LLVMBuildPhi(b, LLVMTypeOf(x.value), ""), LLVMBuildPhi(b, bit, "")};
 			LLVMAddIncoming(result.value, &x.value, &left, 1);
 			LLVMAddIncoming(result.value, &y.value, &right, 1);
 			LLVMAddIncoming(result.valid, &x.valid, &left, 1);
@@ -923,6 +938,13 @@ struct RegionEmitter : IRModule {
 				    mapped ? LLVMBuildLoad2(b, word, Index(word, Pointer(LLVMGetParam(fn, 0), 1), row), "") : row;
 				LLVMBuildStore(b, index, Index(word, out, count));
 				updated = LLVMBuildAdd(b, count, LLVMBuildZExt(b, Truth(value), word, ""), "");
+				continue;
+			}
+			if (r.nodes[r.roots[i]].label) {
+				// Non-null labels occupy the complete two-word scratch slot.
+				auto target =
+				    direct ? Index(LLVMTypeOf(value.value), Pointer(out, i), row) : Index(wide, out, Offset(i));
+				LLVMSetAlignment(LLVMBuildStore(b, value.value, target), 8);
 				continue;
 			}
 			if (direct) {

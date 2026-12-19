@@ -32,6 +32,7 @@ struct RegionKernel {
 			auto &src = region.nodes[i];
 			auto &dest = request.nodes[i];
 			dest.kind = src.kind;
+			dest.label = graph.Values()[i].type == LogicalType::UHUGEINT;
 			dest.op = src.operation;
 			dest.double_compare =
 			    src.kind == SuboperatorType::COMPARE && graph.Values()[src.inputs[0].index].type == LogicalType::DOUBLE;
@@ -233,7 +234,7 @@ struct RegionKernel {
 			auto bits = mask.GetData();
 			if (!data ||
 			    reinterpret_cast<uintptr_t>(data) % (type == LogicalType::VARCHAR ? alignof(string_t)
-			                                         : type == LogicalType::HUGEINT
+			                                         : (type == LogicalType::HUGEINT || type == LogicalType::UHUGEINT)
 			                                             ? alignof(hugeint_t)
 			                                             : GetTypeIdSize(type.InternalType())) ||
 			    (bits && (mask.Capacity() < (constant ? 1 : source.size()) ||
@@ -344,6 +345,9 @@ struct RegionKernel {
 			}
 			literals.reserve(constants.size());
 			for (idx_t i = 0; i < constants.size(); i++) {
+				if (contract.constants[i] == LogicalType::UHUGEINT && constants[i].IsNull()) {
+					return false;
+				}
 				literals.emplace_back(constants[i], count_t(n));
 				if (!Borrow(literals.back(), contract.constants[i], n, contract.columns.size() + i, true)) {
 					return false;

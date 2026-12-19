@@ -334,7 +334,7 @@ public:
 			auto &target = outputs[i].get();
 			if (!target.GetBufferRef() || target.GetType() != contract.values[i] ||
 			    target.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(target) < n ||
-			    !RegionKernel::Visit(target.GetType(), [](auto) {})) {
+			    (target.GetType() != LogicalType::UHUGEINT && !RegionKernel::Visit(target.GetType(), [](auto) {}))) {
 				return false;
 			}
 			for (idx_t j = 0; j < i; j++) {
@@ -350,7 +350,8 @@ public:
 				}
 			}
 		}
-		if (TryTextDictionary(input, slots, constants, outputs)) {
+		if (std::find(contract.values.begin(), contract.values.end(), LogicalType::UHUGEINT) == contract.values.end() &&
+		    TryTextDictionary(input, slots, constants, outputs)) {
 			return true;
 		}
 		RegionKernel::Batch batch;
@@ -363,9 +364,10 @@ public:
 				auto &target = outputs[i].get();
 				targets[i] = FlatVector::GetDataMutable(target);
 				if (!targets[i] ||
-				    reinterpret_cast<uintptr_t>(targets[i]) % (target.GetType() == LogicalType::HUGEINT
-				                                                   ? alignof(hugeint_t)
-				                                                   : GetTypeIdSize(target.GetType().InternalType()))) {
+				    reinterpret_cast<uintptr_t>(targets[i]) %
+				        ((target.GetType() == LogicalType::HUGEINT || target.GetType() == LogicalType::UHUGEINT)
+				             ? alignof(hugeint_t)
+				             : GetTypeIdSize(target.GetType().InternalType()))) {
 					return false;
 				}
 			}
@@ -392,6 +394,12 @@ public:
 		for (idx_t i = 0; i < outputs.size(); i++) {
 			auto &target = outputs[i].get();
 			FlatVector::ValidityMutable(target).Reset(n);
+			if (target.GetType() == LogicalType::UHUGEINT) {
+				static_assert(sizeof(uhugeint_t) == 2 * sizeof(int64_t), "Packed key width");
+				std::memcpy(FlatVector::GetDataMutable(target), scratch + 2 * i * n, n * sizeof(uhugeint_t));
+				FlatVector::SetSize(target, n);
+				continue;
+			}
 			RegionKernel::Visit(target.GetType(),
 			                    [&](auto tag) { RegionKernel::Write<decltype(tag)>(target, scratch + 2 * i * n, n); });
 		}

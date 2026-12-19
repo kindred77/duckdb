@@ -93,6 +93,17 @@ void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 				writer.WriteValue(i == 1 ? date_t::infinity() : date_t(static_cast<int32_t>(i * 97 % 40000) - 20000));
 			}
 		}
+	} else if (input.ColumnCount() == 1 && input.data[0].GetType() == LogicalType::BIGINT) {
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], count);
+		for (idx_t i = 0; i < count; i++) {
+			if (nullable && i % 13 == 0) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(i == 1   ? INT64_MIN
+				                  : i == 2 ? INT64_MAX
+				                           : static_cast<int64_t>(i * 257 % count) - 1024);
+			}
+		}
 	} else {
 		auto left = FlatVector::Writer<int64_t>(input.data[0], count);
 		auto right = FlatVector::Writer<double>(input.data[1], count);
@@ -133,7 +144,20 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	using Clock = std::chrono::steady_clock;
 	auto start = Clock::now();
 	unique_ptr<Expression> expr;
-	context.RunFunctionInTransaction([&] { expr = ProjectionExperiment::ReferenceExpression(context, hot.graph); });
+	vector<Value> constants;
+	context.RunFunctionInTransaction([&] {
+		expr = ProjectionExperiment::ReferenceExpression(context, hot.graph);
+		if (expr && hot.graph.GetRegion().constant_count) {
+			vector<unique_ptr<Expression>> expressions;
+			expressions.push_back(expr->Copy());
+			auto binding = ProjectionExperiment::Describe(context, expressions);
+			if (!binding || !binding->Graph().Matches(hot.graph)) {
+				expr.reset();
+				return;
+			}
+			constants = std::move(binding->constants);
+		}
+	});
 	if (!expr) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
@@ -161,7 +185,11 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 		MakeProjectionBatch(input, variant & 1, variant & 2);
 		Vector expected(contract.values.front()), actual(contract.values.front());
 		native.ExecuteExpression(input, expected);
-		if (!code->Measure(input, slots, actual, report.diagnostic) || actual.size() != expected.size()) {
+		auto project = [&] {
+			return code->TryProjectBatch(input, slots, constants, {actual});
+		};
+		bool valid = constants.empty() ? code->Measure(input, slots, actual, report.diagnostic) : project();
+		if (!valid || actual.size() != expected.size()) {
 			report.status = MaintenanceStatus::INVALID;
 			return nullptr;
 		}
@@ -183,7 +211,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 			for (idx_t repeat = 0; repeat < 16; repeat++) {
 				if (!arm) {
 					native.ExecuteExpression(input, expected);
-				} else if (!code->TryProject(input, slots, actual)) {
+				} else if (!(constants.empty() ? code->TryProject(input, slots, actual) : project())) {
 					report.status = MaintenanceStatus::INVALID;
 					return nullptr;
 				}

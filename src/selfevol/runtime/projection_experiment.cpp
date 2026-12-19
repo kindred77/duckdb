@@ -1,5 +1,6 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -153,6 +154,7 @@ struct ProjectionLowering {
 		case LogicalTypeId::TINYINT:
 		case LogicalTypeId::SMALLINT:
 		case LogicalTypeId::HUGEINT:
+		case LogicalTypeId::UHUGEINT:
 		case LogicalTypeId::UTINYINT:
 		case LogicalTypeId::UINTEGER:
 		case LogicalTypeId::UBIGINT:
@@ -178,6 +180,61 @@ struct ProjectionLowering {
 		return builder.Intern(std::move(op));
 	}
 
+	// Compress literal arms once with the canonical host function, preserving CASE order and NULL semantics.
+	std::optional<IUId> CompressedCase(const BoundFunctionExpression &fn, const BoundCaseExpression &c) {
+		if (c.Operand() || c.CaseChecks().empty() || c.CaseChecks().size() > remaining) {
+			return std::nullopt;
+		}
+		auto label = [&](const Expression &arm) -> std::optional<IUId> {
+			if (arm.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+			    arm.GetReturnType() != LogicalType::VARCHAR) {
+				return std::nullopt;
+			}
+			auto &text = arm.Cast<BoundConstantExpression>().GetValue();
+			if (text.IsNull() || StringValue::Get(text).size() > 15) {
+				return std::nullopt;
+			}
+			auto packed = fn.Copy();
+			packed->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] = arm.Copy();
+			auto value = ExpressionExecutor::EvaluateScalar(context, *packed);
+			return Lower(BoundConstantExpression(std::move(value)));
+		};
+		vector<std::pair<IUId, IUId>> cases;
+		for (auto &check : c.CaseChecks()) {
+			auto &test = *check.when_expr;
+			unique_ptr<Expression> inclusive;
+			if (test.GetExpressionType() == ExpressionType::COMPARE_LESSTHAN &&
+			    BoundComparisonExpression::IsComparison(test)) {
+				auto &cmp = test.Cast<BoundFunctionExpression>();
+				auto &lhs = BoundComparisonExpression::Left(cmp);
+				auto &rhs = BoundComparisonExpression::Right(cmp);
+				if (lhs.GetReturnType() == LogicalType::BIGINT && rhs.GetReturnType() == LogicalType::BIGINT &&
+				    rhs.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+				    cmp.Equals(*BoundComparisonExpression::Create(test.GetExpressionType(), lhs.Copy(), rhs.Copy()))) {
+					auto &key = rhs.Cast<BoundConstantExpression>().GetValue();
+					if (!key.IsNull() && key.GetValueUnsafe<int64_t>() > INT64_MIN) {
+						inclusive = BoundComparisonExpression::Create(
+						    ExpressionType::COMPARE_LESSTHANOREQUALTO, lhs.Copy(),
+						    make_uniq<BoundConstantExpression>(Value::BIGINT(key.GetValueUnsafe<int64_t>() - 1)));
+					}
+				}
+			}
+			auto when = Lower(inclusive ? *inclusive : test);
+			auto then = label(*check.then_expr);
+			if (!when || !then) {
+				return std::nullopt;
+			}
+			cases.emplace_back(*when, *then);
+		}
+		auto value = label(c.Else());
+		if (!value) {
+			return std::nullopt;
+		}
+		for (auto it = cases.rbegin(); it != cases.rend(); ++it) {
+			value = builder.Intern({SuboperatorType::CASE_WHEN, {it->first, it->second, *value}});
+		}
+		return value;
+	}
 	std::optional<IUId> Lower(const Expression &expr) {
 		auto &type = expr.GetReturnType();
 		if (!remaining || !SupportedType(type)) {
@@ -197,6 +254,9 @@ struct ProjectionLowering {
 		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			auto &literal = expr.Cast<BoundConstantExpression>().GetValue();
+			if (type == LogicalType::UHUGEINT && literal.IsNull()) {
+				return std::nullopt;
+			}
 			if (type == LogicalType::VARCHAR && !literal.IsNull() && StringValue::Get(literal).size() > 7) {
 				return std::nullopt;
 			}
@@ -319,6 +379,11 @@ struct ProjectionLowering {
 				auto left = actual.target<Callback>(), right = expected.target<Callback>();
 				return left && right && *left == *right;
 			};
+			if (pack && type == LogicalType::UHUGEINT && source == LogicalType::VARCHAR && args.size() == 1 &&
+			    args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE &&
+			    canonical(CMStringCompressFun::GetFunction(type))) {
+				return CompressedCase(fn, args.front()->Cast<BoundCaseExpression>());
+			}
 			if (args.size() == 1 && (pack ? source : type) == LogicalType::VARCHAR &&
 			    (packed == LogicalType::UBIGINT || packed == LogicalType::UINTEGER)) {
 				if (!canonical(pack ? CMStringCompressFun::GetFunction(type)
@@ -610,7 +675,27 @@ Program ProjectionExperiment::Quarter() {
 Program ProjectionExperiment::DayOfWeek() {
 	return UnaryDateGraph(SuboperatorType::DAY_OF_WEEK);
 }
+Program ProjectionExperiment::PackedBands() {
+	ProgramBuilder b;
+	auto input = b.LoadColumn(0, LogicalType::BIGINT);
+	vector<std::pair<IUId, IUId>> checks;
+	for (idx_t j = 0; j < 4; j++) {
+		auto threshold = b.LoadConstant(2 * j, LogicalType::BIGINT);
+		auto cmp =
+		    b.Append({SuboperatorType::COMPARE, {input, threshold}, 0, ExpressionType::COMPARE_LESSTHANOREQUALTO});
+		checks.emplace_back(cmp, b.LoadConstant(2 * j + 1, LogicalType::UHUGEINT));
+	}
+	auto result = b.LoadConstant(8, LogicalType::UHUGEINT);
+	for (auto it = checks.rbegin(); it != checks.rend(); ++it) {
+		result = b.Append({SuboperatorType::CASE_WHEN, {it->first, it->second, result}});
+	}
+	b.Append({SuboperatorType::EMIT_VALUES, {result}});
+	return std::move(b).FinishProjection().value();
+}
 ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
+	if (graph.GetRegion().constant_count == 9 && graph.Matches(PackedBands())) {
+		return ProjectionKind::PACKED_BANDS;
+	}
 	if (graph.Matches(DayOfWeek())) {
 		return ProjectionKind::DAY_OF_WEEK;
 	}
@@ -646,7 +731,21 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 	vector<unique_ptr<Expression>> args;
 	vector<unique_ptr<Expression>> expressions;
 	auto kind = Classify(graph);
-	if (kind == ProjectionKind::MONTH || kind == ProjectionKind::QUARTER) {
+	if (kind == ProjectionKind::PACKED_BANDS) {
+		auto labels = make_uniq<BoundCaseExpression>(LogicalType::VARCHAR);
+		for (int64_t j = 0; j < 4; j++) {
+			auto cmp = BoundComparisonExpression::Create(
+			    ExpressionType::COMPARE_LESSTHANOREQUALTO, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(j * 400 - 600)));
+			labels->CaseChecksMutable().push_back(
+			    {std::move(cmp), make_uniq<BoundConstantExpression>(Value("bucket_set_" + to_string(j)))});
+		}
+		labels->ElseMutable() = make_uniq<BoundConstantExpression>(Value("outside"));
+		args.push_back(std::move(labels));
+		BoundScalarFunction pack(CMStringCompressFun::GetFunction(LogicalType::UHUGEINT));
+		pack.SetReturnType(LogicalType::UHUGEINT);
+		expressions.push_back(make_uniq<BoundFunctionExpression>(std::move(pack), std::move(args), nullptr));
+	} else if (kind == ProjectionKind::MONTH || kind == ProjectionKind::QUARTER) {
 		args.push_back(make_uniq<BoundConstantExpression>(Value(kind == ProjectionKind::MONTH ? "month" : "quarter")));
 		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0));
 		expressions.push_back(BindBuiltinScalarExpression(context, "date_trunc", std::move(args)));

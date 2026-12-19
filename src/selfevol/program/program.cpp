@@ -31,6 +31,7 @@ void Mix(uint64_t &hash, uint64_t field) {
 bool SourceType(LogicalTypeId id, SuboperatorType sink) {
 	switch (id) {
 	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::UINTEGER:
 	case LogicalTypeId::UBIGINT:
@@ -126,6 +127,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		case SuboperatorType::LOAD_CONSTANT: {
 			auto &count = node.kind == SuboperatorType::LOAD_COLUMN ? region.column_count : region.constant_count;
 			if (!node.inputs.empty() || node.slot != count++ ||
+			    (node.source_type == LogicalTypeId::UHUGEINT && node.kind != SuboperatorType::LOAD_CONSTANT) ||
 			    (!decimal_node && !SourceType(node.source_type, sink))) {
 				return false;
 			}
@@ -397,6 +399,10 @@ bool Program::IsScalarRegion() const {
 	}
 	for (auto &node : region.nodes) {
 		for (auto arg : node.inputs) {
+			if (values[arg.index].type == LogicalType::UHUGEINT && node.kind != SuboperatorType::CASE_WHEN &&
+			    node.kind != SuboperatorType::EMIT_VALUES) {
+				return false;
+			}
 			if (values[arg.index].type == LogicalType::HUGEINT && node.kind != SuboperatorType::HUGEINT_TO_BIGINT &&
 			    !(node.kind == SuboperatorType::EMIT_VALUES &&
 			      region.nodes[arg.index].kind == SuboperatorType::BIGINT_TO_HUGEINT)) {
