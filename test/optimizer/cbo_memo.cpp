@@ -2004,6 +2004,8 @@ TEST_CASE("CBO rejects unproven shared aggregate sources before publication",
 	        " UNION ALL SELECT l.k, r.k FROM a l CROSS JOIN (SELECT random()::BIGINT k FROM b) r",
 	    branch + " UNION ALL SELECT k, count(*) FROM b GROUP BY k UNION ALL SELECT k, count(*) FROM a WHERE v > 0 "
 	             "GROUP BY k",
+	    branch + " UNION ALL " + branch +
+	        " UNION ALL SELECT k,v FROM (SELECT k,v FROM a EXCEPT ALL SELECT k,random()::BIGINT FROM b) t",
 	    branch + " INTERSECT ALL SELECT k, count(*) FROM b GROUP BY k",
 	    branch + " EXCEPT ALL SELECT k, count(*) FROM a WHERE v > 0 GROUP BY k",
 	    ordered + " INTERSECT ALL " + ordered,
@@ -2265,7 +2267,17 @@ TEST_CASE("CBO checks predicates and aggregate arguments through merged filter o
 	con.Rollback();
 }
 
-enum class IndependentInput { FILTERED_AGGREGATE, CONSTANT, SCAN, JOIN, GROUPED_CONSTANT, HAVING, FULL_WIDTH };
+enum class IndependentInput {
+	FILTERED_AGGREGATE,
+	CONSTANT,
+	SCAN,
+	JOIN,
+	GROUPED_CONSTANT,
+	HAVING,
+	FULL_WIDTH,
+	SET_SCAN,
+	SET_OPERATION
+};
 
 static string SharedSetQuery(const string &left, const string &operation, const string &right, idx_t branches,
                              idx_t separate, IndependentInput independent) {
@@ -2285,6 +2297,11 @@ static string SharedSetQuery(const string &left, const string &operation, const 
 				sql += " FROM a WHERE k=1";
 			} else if (independent == IndependentInput::JOIN) {
 				sql += " FROM a l JOIN a r ON l.k=r.k WHERE l.k=1";
+			} else if (independent == IndependentInput::SET_SCAN) {
+				sql += " FROM (SELECT k FROM a WHERE k=1 EXCEPT ALL SELECT k FROM a WHERE k=2) t";
+			} else if (independent == IndependentInput::SET_OPERATION) {
+				sql += " FROM (SELECT k,count(*) FROM a WHERE k=1 GROUP BY k EXCEPT ALL SELECT k,count(*) FROM a WHERE "
+				       "k=2 GROUP BY k) t";
 			} else if (independent == IndependentInput::GROUPED_CONSTANT) {
 				sql += " FROM a GROUP BY k";
 			} else if (independent == IndependentInput::HAVING) {
@@ -2306,11 +2323,12 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 	const string operation = extra ? GENERATE(" UNION ALL ", " EXCEPT ALL ", " INTERSECT ALL ") : " UNION ALL ";
 	const idx_t branches = extra && operation == " UNION ALL " ? GENERATE(2, 3, 5) : 2;
 	const idx_t separate = branches == 3 ? GENERATE(0, 1, 2, 3) : branches;
-	const auto residual = separate < branches ? GENERATE(IndependentInput::FILTERED_AGGREGATE,
-	                                                     IndependentInput::CONSTANT, IndependentInput::SCAN,
-	                                                     IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT,
-	                                                     IndependentInput::HAVING, IndependentInput::FULL_WIDTH)
-	                                          : IndependentInput::FILTERED_AGGREGATE;
+	const auto residual =
+	    separate < branches
+	        ? GENERATE(IndependentInput::FILTERED_AGGREGATE, IndependentInput::CONSTANT, IndependentInput::SCAN,
+	                   IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT, IndependentInput::HAVING,
+	                   IndependentInput::FULL_WIDTH, IndependentInput::SET_SCAN, IndependentInput::SET_OPERATION)
+	        : IndependentInput::FILTERED_AGGREGATE;
 	const bool mixed = residual != IndependentInput::FILTERED_AGGREGATE;
 	const auto alias = input != SharedInput::TABLE ? (SharedInputLevels(input) | 1)
 	                   : width == 3                ? GENERATE(0, 1, 2, 4, 7)
@@ -2421,11 +2439,12 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	const bool is_union = operation == " UNION ALL ";
 	const idx_t branches = extra && is_union && !aliases ? GENERATE(2, 3, 5) : 2;
 	const idx_t separate = branches == 3 ? GENERATE(0, 1, 2, 3) : branches;
-	const auto residual = separate < branches ? GENERATE(IndependentInput::FILTERED_AGGREGATE,
-	                                                     IndependentInput::CONSTANT, IndependentInput::SCAN,
-	                                                     IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT,
-	                                                     IndependentInput::HAVING, IndependentInput::FULL_WIDTH)
-	                                          : IndependentInput::FILTERED_AGGREGATE;
+	const auto residual =
+	    separate < branches
+	        ? GENERATE(IndependentInput::FILTERED_AGGREGATE, IndependentInput::CONSTANT, IndependentInput::SCAN,
+	                   IndependentInput::JOIN, IndependentInput::GROUPED_CONSTANT, IndependentInput::HAVING,
+	                   IndependentInput::FULL_WIDTH, IndependentInput::SET_SCAN, IndependentInput::SET_OPERATION)
+	        : IndependentInput::FILTERED_AGGREGATE;
 	const bool mixed = residual != IndependentInput::FILTERED_AGGREGATE;
 	const bool swap_right = is_union ? reordered : GENERATE(false, true);
 	const bool duplicates = !is_union && GENERATE(false, true);
@@ -2575,9 +2594,9 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			const auto per_key = rows / groups;
 			const idx_t extra_rows =
 			    (residual == IndependentInput::GROUPED_CONSTANT || residual == IndependentInput::FULL_WIDTH) ? groups
-			    : residual == IndependentInput::JOIN ? per_key * per_key
-			    : residual == IndependentInput::SCAN ? per_key
-			                                         : idx_t(mixed);
+			    : residual == IndependentInput::JOIN                                           ? per_key * per_key
+			    : residual == IndependentInput::SCAN || residual == IndependentInput::SET_SCAN ? per_key
+			                                                                                   : idx_t(mixed);
 			const auto expected_rows =
 			    mixed ? groups * (copies - 1) + extra_rows : groups * copies - idx_t(separate < branches);
 			REQUIRE(result->Collection().Count() == expected_rows);

@@ -64,10 +64,10 @@ struct NativeCandidatePlan::SharedScanProgress {
 		GroupExpressionId parent;
 		idx_t child;
 		idx_t depth;
+		bool aggregated;
 	};
 	vector<Edge> pending;
 	idx_t height = 0;
-	bool aggregated = false;
 	bool independent = false;
 	vector<GroupId> path;
 	MemoExpressionHandle::InputProgress input;
@@ -79,11 +79,12 @@ struct NativeCandidatePlan::SharedScanProgress {
 			return budget.TryConsumeWork(SearchWork::GENERATE);
 		};
 		if (pending.empty()) {
-			pending.push_back({source, branch, 1});
+			pending.push_back({source, branch, 1, false});
 		}
 		while (!pending.empty()) {
 			budget.CheckInterrupt();
 			const auto edge = pending.back();
+			bool aggregated = edge.aggregated;
 			if (edge.depth >= memo.GetMaximumDepth() || nodes >= memo.GetMaximumNodes()) {
 				return false;
 			}
@@ -170,6 +171,13 @@ struct NativeCandidatePlan::SharedScanProgress {
 				}
 				// The join stays in its original group. Both inputs must still be safe to reorder.
 				independent = true;
+			} else if (MemoPattern::MatchesSetOperation(op.type, children.size())) {
+				const auto &setop = op.Cast<LogicalSetOperation>();
+				if (!setop.setop_all || setop.correlated_column_count) {
+					return false;
+				}
+				// Leave this subtree in its own group. Its local rule can share below this ancestor.
+				independent = true;
 			} else if (children.size() != 1) {
 				return false;
 			} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !aggregated) {
@@ -195,7 +203,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 			nodes++;
 			pending.pop_back();
 			for (idx_t i = children.size(); i > 0; i--) {
-				pending.push_back({id, i - 1, edge.depth + 1});
+				pending.push_back({id, i - 1, edge.depth + 1, aggregated});
 			}
 			output = 0;
 		}
