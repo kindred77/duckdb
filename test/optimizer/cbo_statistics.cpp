@@ -1705,7 +1705,7 @@ TEST_CASE("CBO window statistics retain input bounds across group aliases", "[cb
 }
 
 TEST_CASE("CBO statistics remapping preserves same-slot storage and permutes key coordinates",
-          "[cbo][cbo_statistics_remapping]") {
+          "[cbo][cbo_statistics_remapping][cbo_snapshot_layout]") {
 	const bool swapped = GENERATE(false, true);
 	const bool memo_layout = GENERATE(false, true);
 	DuckDB db(nullptr);
@@ -1744,6 +1744,21 @@ TEST_CASE("CBO statistics remapping preserves same-slot storage and permutes key
 		CHECK(slots.IsIdentity() == !swapped);
 		NativeStatisticsSnapshot frozen({1, 2, 3, 4, 5}, input, source, budget, GroupPropertyVersion {1, 1}, {});
 		auto full = NativeStatisticsView::Remap(std::move(source), slots, aliases, budget);
+		auto validate = [&](const NativeStatisticsView &candidate) {
+			NativeStatisticsSnapshot snapshot(frozen.version, output, candidate, budget,
+			                                  memo.GetLogicalPropertiesVersion(output), {});
+			snapshot.ValidateLayout(memo, budget);
+		};
+		validate(full);
+		auto invalid = full;
+		invalid.columns[mapping[1]].type = LogicalType::VARCHAR;
+		REQUIRE_THROWS_WITH(validate(invalid), Catch::Contains("native column type"));
+		invalid = full;
+		invalid.columns[mapping[1]].statistics = metadata;
+		REQUIRE_THROWS_WITH(validate(invalid), Catch::Contains("native column type"));
+		invalid = full;
+		invalid.relation.columns[0].binding = source_bindings[0];
+		REQUIRE_THROWS_WITH(validate(invalid), Catch::Contains("invalid output layout"));
 		const auto before = budget.GetMandatoryWorkCount();
 		auto relation = frozen.CopyRelationStatistics(slots, aliases, budget);
 		// One snapshot, two columns and three key positions.
@@ -3557,6 +3572,14 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 	CHECK_THROWS_MATCHES(
 	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(77), outputs[0]}}),
 	    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
+	auto invalid = current->CopyStatistics(budget);
+	invalid.columns[0].type = LogicalType::VARCHAR;
+	auto wrong_type = provider.CreateSnapshot(source, invalid, budget);
+	CHECK_THROWS_MATCHES(
+	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(77), wrong_type}}),
+	    std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                     Catch::Contains("CTE statistics snapshot changes its native column type")));
 	NativeStatisticsProvider foreign(*con.context, memo, budget, 1);
 	CHECK_THROWS_MATCHES(
 	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {},

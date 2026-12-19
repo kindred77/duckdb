@@ -527,26 +527,7 @@ struct SearchEngine::State {
 		if (!snapshot || !(snapshot->version == *statistics_version)) {
 			throw InvalidInputException("CBO statistics snapshot belongs to a different query or Memo version");
 		}
-		if (!snapshot->HasCurrentGroup(memo, budget)) {
-			throw InvalidInputException("stale CBO statistics snapshot group");
-		}
-		auto canonical = memo.ResolveGroup(snapshot->group);
-		const auto &bindings = memo.GetOriginalOutputBindings(snapshot->group);
-		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
-		auto mapping = memo.GetSlotMapping(snapshot->group, canonical, [&]() { budget.RecordMandatoryWork(); });
-		if (snapshot->bindings != bindings || snapshot->GetColumns().size() != bindings.size() ||
-		    !std::isfinite(snapshot->width_bytes) || snapshot->width_bytes < 0 ||
-		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
-			throw InvalidInputException("CBO statistics snapshot has an invalid output layout or estimate");
-		}
-		for (idx_t i = 0; i < mapping.GetColumnCount(); i++) {
-			budget.RecordMandatoryWork();
-			auto &column = snapshot->GetColumns()[i];
-			if (!column.type.EqualsIncludingCollation(types[mapping.GetTarget(i)]) ||
-			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
-				throw InvalidInputException("CBO statistics snapshot changes its native column type");
-			}
-		}
+		snapshot->ValidateLayout(memo, budget);
 	}
 
 	void ValidateStatisticsPair(const shared_ptr<const NativeStatisticsSnapshot> &selected,
@@ -706,11 +687,11 @@ struct SearchEngine::State {
 		for (auto &slot : required.distribution.keys) {
 			slot = remap(slot);
 		}
-		const auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(canonical)).GetOperator().types;
+		const auto layout = memo.GetOutputLayout(canonical);
 		for (auto &column : inputs.relational.statistics_columns) {
 			budget.RecordMandatoryWork();
 			column.slot = remap(column.slot);
-			if (!column.type.EqualsIncludingCollation(types[column.slot])) {
+			if (!column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
 				throw InvalidInputException("CBO relational statistics request changes a column type");
 			}
 		}
@@ -1010,10 +991,10 @@ struct SearchEngine::State {
 		plan->properties = std::move(finalized.properties);
 		auto &properties = plan->properties;
 		properties.Validate(context.key.environment.topology);
-		auto &types =
-		    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(context.key.group)).GetOperator().types;
+		const auto layout = memo.GetOutputLayout(context.key.group);
 		for (auto &column : properties.columns) {
-			if (column.slot >= types.size() || !column.type.EqualsIncludingCollation(types[column.slot])) {
+			if (column.slot >= layout.GetColumnCount() ||
+			    !column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
 				throw InternalException("CBO implementation derived an invalid output schema");
 			}
 		}

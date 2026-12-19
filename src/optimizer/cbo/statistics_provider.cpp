@@ -345,6 +345,28 @@ bool NativeStatisticsSnapshot::HasCurrentGroup(const Memo &memo, SearchBudget &b
 	return true;
 }
 
+void NativeStatisticsSnapshot::ValidateLayout(const Memo &memo, SearchBudget &budget, const string &role) const {
+	if (!HasCurrentGroup(memo, budget)) {
+		throw InvalidInputException("stale %s statistics snapshot group or dependencies", role);
+	}
+	auto layout = memo.GetOutputLayout(group, [&]() { budget.RecordMandatoryWork(); });
+	if (bindings.size() != layout.GetColumnCount() || GetColumns().size() != bindings.size() ||
+	    !std::isfinite(width_bytes) || width_bytes < 0 || (rows.IsValid() && rows.GetIndex() != estimated_rows)) {
+		throw InvalidInputException("%s statistics snapshot has an invalid output layout or estimate", role);
+	}
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		budget.RecordMandatoryWork();
+		if (bindings[i] != layout.GetBinding(i)) {
+			throw InvalidInputException("%s statistics snapshot has an invalid output layout", role);
+		}
+		const auto &column = GetColumns()[i];
+		if (!column.type.EqualsIncludingCollation(layout.GetType(i)) ||
+		    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
+			throw InvalidInputException("%s statistics snapshot changes its native column type", role);
+		}
+	}
+}
+
 struct NativeStatisticsProvider::DependencyBuild {
 	struct Input {
 		GroupId group;
@@ -1238,26 +1260,7 @@ static unordered_map<TableIndex, idx_t> IndexCTEStatistics(const Memo &memo, Sta
 		    snapshot->group.index >= memo.GetGroupCount() || !result.emplace(input.cte, i).second) {
 			throw InvalidInputException("Invalid, foreign or duplicate native CTE statistics input");
 		}
-		if (!snapshot->HasCurrentGroup(memo, budget)) {
-			throw InvalidInputException("stale CBO statistics group instance or dependencies");
-		}
-		auto group = memo.ResolveGroup(snapshot->group);
-		auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().types;
-		auto mapping = memo.GetGroupSlotMapping(snapshot->group, group, [&]() { budget.RecordMandatoryWork(); });
-		if (snapshot->bindings != memo.GetOriginalOutputBindings(snapshot->group) ||
-		    snapshot->GetColumns().size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
-		    snapshot->width_bytes < 0 ||
-		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
-			throw InvalidInputException("Invalid native CTE statistics layout");
-		}
-		for (idx_t j = 0; j < mapping.size(); j++) {
-			budget.RecordMandatoryWork();
-			auto &column = snapshot->GetColumns()[j];
-			if (!column.type.EqualsIncludingCollation(types[mapping[j]]) ||
-			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
-				throw InvalidInputException("Native CTE statistics change a producer column type");
-			}
-		}
+		snapshot->ValidateLayout(memo, budget, "Native CTE");
 	}
 	return result;
 }
@@ -1582,25 +1585,9 @@ static NativeScopeIndex IndexOuterStatistics(const Memo &memo, StatisticsVersion
 		    !snapshot->group.IsValid() || snapshot->group.index >= memo.GetGroupCount()) {
 			throw InvalidInputException("Invalid or foreign native outer statistics scope");
 		}
-		if (!snapshot->HasCurrentGroup(memo, budget)) {
-			throw InvalidInputException("stale CBO statistics group instance or dependencies");
-		}
-		auto group = memo.ResolveGroup(snapshot->group);
-		auto &types = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator().types;
-		auto mapping = memo.GetGroupSlotMapping(snapshot->group, group, [&]() { budget.RecordMandatoryWork(); });
-		if (snapshot->bindings != memo.GetOriginalOutputBindings(snapshot->group) ||
-		    snapshot->GetColumns().size() != mapping.size() || !std::isfinite(snapshot->width_bytes) ||
-		    snapshot->width_bytes < 0 ||
-		    (snapshot->rows.IsValid() && snapshot->rows.GetIndex() != snapshot->estimated_rows)) {
-			throw InvalidInputException("Invalid native outer statistics layout");
-		}
-		for (idx_t j = 0; j < mapping.size(); j++) {
+		snapshot->ValidateLayout(memo, budget, "Native outer");
+		for (idx_t j = 0; j < snapshot->bindings.size(); j++) {
 			budget.RecordMandatoryWork();
-			auto &column = snapshot->GetColumns()[j];
-			if (!column.type.EqualsIncludingCollation(types[mapping[j]]) ||
-			    (column.statistics && !column.statistics->GetType().EqualsIncludingCollation(column.type))) {
-				throw InvalidInputException("Native outer statistics change a column type");
-			}
 			if (!result[scope.depth].emplace(snapshot->bindings[j], make_pair(i, j)).second) {
 				throw InvalidInputException("Ambiguous native outer statistics binding");
 			}

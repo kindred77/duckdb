@@ -35,3 +35,21 @@
 本纪元完整CBO为769通过/2失败/0跳过（179s）：原Q16预算门，以及此前也出现过的`Fixed native SAMPLE roots execute multi row group inputs with two configured threads`。后者在`pushdown=true`、零可选预算、`1 PERCENT (system,42)`时固定根与原生根的行ID不同；同一二进制单项复现通过，不能据此抹去完整轮失败。
 
 进一步使用公共DuckDB API、`debug_enable_cbo=false`，创建相同524288行数据，执行两个普通原生prepared statement的相同SYSTEM样本20对；第12对原生自身出现4096行与2048行不一致（其余19对一致）。此对照不创建Memo、CBO候选或固定根，证明相同症状可在原生执行路径独立出现。尚未证明并行扫描/采样的具体竞态位置；不据此放宽原断言、关闭SAMPLE门或宣称已修复。保留[控制源码和原始输出](acceptance/artifacts/alignment/a6_output_layout_v1/sample_native_control/run/tests.log.gz)。
+
+## 统计快照与搜索请求的布局校验
+
+2026-12-19。核对 SearchEngine、NativeStatisticsProvider 和 MemoOutputLayout 后，
+将搜索输入、CTE 生产者、外层作用域的三份校验合入 `NativeStatisticsSnapshot::ValidateLayout`。
+调用方先核对会话版本与输入身份。快照检查组实例和依赖版本，再按原始列位置读取 Memo 绑定和
+当前代表的类型，逐列检查排序规则及原生列统计类型。外层索引单独按列计费。
+同序路径无需为 CTE 和外层输入构造恒等排列。搜索请求的统计列和最终物理输出也使用 Memo 布局。
+固定孩子与父输入之间仍须按两组坐标映射，保留该处校验及 current / baseline 区分。
+
+- `[cbo_snapshot_layout]` 在同序与反序归并下验证 INTEGER 和带 nocase 的 VARCHAR。
+  移除排序规则、错配列统计类型、使用归并前另一组的绑定均拒绝。
+- 首轮 20 项通过，1 项失败。外层类型错误仍被拒绝，但统一诊断丢失 outer 标识。
+  恢复调用来源，保留原断言，新增 CTE 生产者类型错误对照。
+- 最终 Linux reldebug 定向 21 项、相邻 39 项通过，含两项重复，去重 58 项，零跳过。
+  覆盖相关查询、统计生命周期、CTE、Q16 成本图及上下文恢复。核对公共头的 19 个实际依赖
+  均重建，18 个 C++17 对象及 1 个 RocksDB 目录扫描 C++20 对象。未跑全量回归。
+  本次只关闭上述布局读取和校验迁移，未校准性能或关闭完整原生适配。

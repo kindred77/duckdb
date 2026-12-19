@@ -94,6 +94,8 @@ public:
 	bool operator==(const NativeStatisticsSnapshot &other) const;
 	hash_t HashValue() const;
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
+	//! Check the original group bindings and types, including permutations after a Memo merge.
+	void ValidateLayout(const Memo &memo, SearchBudget &budget, const string &role = "CBO") const;
 	NativeStatisticsView CopyStatistics(SearchBudget &budget) const;
 	//! Keep frozen native column metadata and detach the mutable relational roles.
 	NativeStatisticsView CopyDerivationInput(SearchBudget &budget) const;
