@@ -498,7 +498,7 @@ TEST_CASE("Self evolution YihuDB projection holdout", "[.][selfevol]") {
 	std::fflush(stdout);
 }
 
-TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
+static void MeasureProductReuse(bool drift, const char *root) {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &ctx = *con.context;
@@ -562,12 +562,12 @@ TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
 		std::printf("PRODUCT_CAL,%.0f,%.0f\n", sample.native_ns, sample.fixed_ns);
 	}
 	std::fflush(stdout);
-	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (root) {
 		SetupYihuDB(con, root);
 		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE prices AS SELECT id,pay_amount a,tax_amount b FROM test.orders LIMIT "
-		                          "8000000 OFFSET 16000000"));
+		                          "8000000 OFFSET " +
+		                          string(drift ? "32000000" : "16000000")));
 		bool forced = !code;
 		if (forced) {
 			start = Clock::now();
@@ -579,8 +579,11 @@ TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
 			std::printf("PRODUCT_FORCED,%lld\n", (long long)Elapsed(start));
 		}
 		for (bool filtered : {false, true}) {
+			if (drift && !filtered) {
+				continue;
+			}
 			string sql = filtered ? "SELECT avg(a*b) FROM prices WHERE id%3=0" : "SELECT sum(a*b) FROM prices";
-			for (idx_t i = 0; i < 6; i++) {
+			for (idx_t i = 0; i < (drift ? 12U : 6U); i++) {
 				compare(sql, false, code, i, filtered);
 			}
 			int64_t us;
@@ -598,9 +601,33 @@ TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
 			auto &entry = *product;
 			REQUIRE(entry.specialized_rows > 0);
 			REQUIRE(entry.specialized_rows == entry.work.rows);
-			REQUIRE(entry.layouts[filtered ? 1 : 0].rows > 0);
+			REQUIRE(entry.layouts[filtered ? 1 : 0].rows == entry.work.rows);
 			std::printf("PRODUCT_ROWS,%d,%llu,%llu,%llu\n", filtered, (unsigned long long)entry.specialized_rows,
 			            (unsigned long long)entry.layouts[0].rows, (unsigned long long)entry.layouts[1].rows);
+		}
+		if (drift) {
+			std::ifstream file(string(root) + "/test/queries_full/Q75.sql");
+			REQUIRE(file.good());
+			std::stringstream buffer;
+			buffer << file.rdbuf();
+			auto sql = buffer.str();
+			std::printf("PRODUCT_CONTROL,Q75\n");
+			for (idx_t i = 0; i < 2; i++) {
+				compare(sql, false, code, i, false);
+			}
+			int64_t us;
+			timed(sql, true, code, us);
+			auto window = ProjectionObservation::Take(ctx);
+			REQUIRE_FALSE(window.entries.empty());
+			REQUIRE(window.overflow.work.rows == 0);
+			idx_t rows = 0;
+			for (auto &entry : window.entries) {
+				REQUIRE(entry.specialized_rows == 0);
+				REQUIRE_FALSE((entry.pattern.graph && entry.pattern.graph->Matches(graph)));
+				rows += entry.work.rows;
+			}
+			REQUIRE(rows > 0);
+			std::printf("PRODUCT_CONTROL_ROWS,%llu\n", (unsigned long long)rows);
 		}
 	}
 	start = Clock::now();
@@ -615,4 +642,15 @@ TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
 	std::printf("PRODUCT_RETIRE,%lld,%.3f\n", (long long)retired,
 	            report.retention ? report.retention->ByteSeconds().value_or(-1) : -1);
 	std::fflush(stdout);
+}
+
+TEST_CASE("Self evolution product reuse", "[.][selfevol]") {
+	MeasureProductReuse(false, std::getenv("YIHUDB_COVERAGE_ROOT"));
+}
+
+TEST_CASE("Self evolution product drift", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (root) {
+		MeasureProductReuse(true, root);
+	}
 }
