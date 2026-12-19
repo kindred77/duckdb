@@ -796,11 +796,14 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		const auto body_index = candidate.expressions.size() - 2;
 		auto &body = candidate.expressions[body_index];
 		auto &cte = root.snapshot->GetOperator().Cast<LogicalMaterializedCTE>();
-		auto &setop = body.snapshot->GetOperator().Cast<LogicalSetOperation>();
+		const auto &source = GetOperatorSnapshot(shared->source);
+		const bool set_root = MemoPattern::MatchesSetOperation(source.GetOperator().type, branches.size());
 		if (members.size() < 2 || mappings.size() != members.size() || !mappings[0].empty() ||
 		    root.children.size() != 2 || root.children[1].expression != CandidateExpressionId(body_index) ||
-		    body.children.size() != branches.size() || !setop.setop_all || setop.correlated_column_count ||
-		    !OperatorParametersEqual(setop, GetOperatorSnapshot(shared->source).GetOperator()) ||
+		    body.children.size() != branches.size() || !MemoPattern::MatchesSharedRoot(*this, shared->source) ||
+		    !OperatorParametersEqual(body.snapshot->GetOperator(), source.GetOperator()) ||
+		    (!set_root && (source.GetChildOutputBindings() != body.snapshot->GetChildOutputBindings() ||
+		                   source.GetOutputBindings() != body.snapshot->GetOutputBindings())) ||
 		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS) {
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
 		}

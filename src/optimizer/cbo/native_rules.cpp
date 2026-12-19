@@ -824,10 +824,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		                                                             : "common_subplan_aggregate_inputs";
 		shared.option = OptimizerType::COMMON_SUBPLAN;
 		shared.dependency = NativeRuleDependency::BINDING_REGION;
-		shared.pattern = MemoPattern::CreateSetOperationPattern();
-		shared.root_predicate = [](const LogicalOperator &op) {
-			return op.Cast<LogicalSetOperation>().setop_all;
-		};
+		shared.pattern = MemoPattern::CreateSharedAggregatePattern();
 		const auto rule = RuleId(registry.GetRuleCount());
 		shared.legal = [layout, branch_rule, rule](const MemoBinding &binding, NativeRuleContext &context) {
 			auto origin = context.memo.GetExpressionOrigin(binding.expression);

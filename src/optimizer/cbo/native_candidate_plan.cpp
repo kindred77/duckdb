@@ -598,7 +598,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				current.input = memo.GetChildGroups(*id)[0];
 			}
 		}
-		// Only the original set operation can publish two layouts.
+		// Only the original root can publish two layouts.
 		if (memo.GetExpressionOrigin(parent)) {
 			return true;
 		}
@@ -680,13 +680,26 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 		if (!checked) {
 			auto &op = memo.GetOperatorSnapshot(source).GetOperator();
 			auto target = memo.GetExpressionGroup(source);
-			if (!MemoPattern::MatchesSetOperation(op.type, branches.size()) ||
-			    !op.Cast<LogicalSetOperation>().setop_all || branches.size() >= memo.GetMaximumNodes() ||
+			if (!MemoPattern::MatchesSharedRoot(memo, source) || branches.size() >= memo.GetMaximumNodes() ||
 			    memo.ResolveGroup(target) != target || memo.GetRepresentativeExpressionId(target) != source ||
 			    !binder.context.HasActiveTransaction()) {
 				return false;
 			}
 
+			if (!MemoPattern::MatchesSetOperation(op.type, branches.size())) {
+				const auto &snapshot = memo.GetOperatorSnapshot(source);
+				if (!snapshot.IsLocalRewriteSafe([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }) ||
+				    ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
+					return false;
+				}
+				bool barrier = false;
+				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+					barrier |= ExpressionBarrier::Contains(**expr) || (*expr)->CanThrow();
+				});
+				if (barrier) {
+					return false;
+				}
+			}
 			if (!ResolveSource(memo, source, budget, binder, context)) {
 				return false;
 			}
@@ -904,11 +917,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 			plan = memo.GetOperatorSnapshot(source).CopyOperatorWithoutChildren();
-			if (plan->Cast<LogicalSetOperation>().correlated_column_count) {
-				return false;
-			}
 		}
-		auto &body = plan->Cast<LogicalSetOperation>();
+		auto &body = *plan;
 		while (body.children.size() < eligible.size()) {
 			if (!BuildBranch(memo, body.children.size(), budget)) {
 				return false;
@@ -963,7 +973,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 
 	bool PrepareConsumers(SearchBudget &budget) {
-		const auto &body = plan->Cast<LogicalSetOperation>();
+		const auto &body = *plan;
 		const auto &types = body.children[members[0]]->types;
 		while (names.size() < types.size()) {
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -1048,7 +1058,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 
 	void Capture(const Memo &memo, GroupExpressionId source, Binder &binder, SearchBudget &budget) {
-		auto &body = plan->Cast<LogicalSetOperation>();
+		auto &body = *plan;
 		// Allocate binder indexes only once the full consumer layout is ready.
 		auto producer = std::move(body.children[members[0]]);
 		body.children.clear();

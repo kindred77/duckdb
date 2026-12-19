@@ -672,8 +672,7 @@ bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoi
 bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule_id) const {
 	auto &rule = registry.rules[rule_id.index];
 	auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
-	return (rule.root_types.empty() || rule.root_types.count(type)) &&
-	       rule.pattern.CanMatchRoot(type, memo.GetChildGroups(expression).size());
+	return (rule.root_types.empty() || rule.root_types.count(type)) && rule.pattern.CanMatchRoot(memo, expression);
 }
 
 bool NativeRuleSearch::RootEligible(GroupExpressionId expression, RuleId rule_id) const {

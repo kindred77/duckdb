@@ -7,6 +7,8 @@
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -120,8 +122,9 @@ bool MemoPattern::IsFullySpecified() const {
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		if (current.group_leaf || current.set_operation || current.projection_order || current.projection_aggregate ||
-		    current.aggregate_input || current.column_lifetime || current.filter_local) {
+		if (current.group_leaf || current.shared_aggregate || current.projection_order ||
+		    current.projection_aggregate || current.aggregate_input || current.column_lifetime ||
+		    current.filter_local) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -131,6 +134,29 @@ bool MemoPattern::IsFullySpecified() const {
 	return true;
 }
 
+bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expression) {
+	const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+	const auto &inputs = memo.GetChildGroups(expression);
+	if (MatchesSetOperation(op.type, inputs.size())) {
+		const auto &set = op.Cast<LogicalSetOperation>();
+		return set.setop_all && !set.correlated_column_count;
+	}
+	if (inputs.size() != 2 || (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+	                           (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	                            op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER))) {
+		return false;
+	}
+	return memo.IsOriginalSetOperationPath(inputs[0]) && memo.IsOriginalSetOperationPath(inputs[1]);
+}
+
+bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+	if (shared_aggregate) {
+		return MatchesSharedRoot(memo, expression);
+	}
+	return CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                    memo.GetChildGroups(expression).size());
+}
+
 bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const {
 	if (group_leaf) {
 		return true;
@@ -138,8 +164,10 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (aggregate_input) {
 		return true;
 	}
-	if (set_operation) {
-		return MatchesSetOperation(operator_type, child_count);
+	if (shared_aggregate) {
+		return MatchesSetOperation(operator_type, child_count) ||
+		       (child_count == 2 && (operator_type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+		                             operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
 	}
 	if (join_region) {
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
@@ -187,10 +215,10 @@ bool MemoPattern::MatchesSetOperation(LogicalOperatorType type, idx_t child_coun
 	       (type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT);
 }
 
-MemoPattern MemoPattern::CreateSetOperationPattern() {
+MemoPattern MemoPattern::CreateSharedAggregatePattern() {
 	MemoPattern result;
 	result.group_leaf = false;
-	result.set_operation = true;
+	result.shared_aggregate = true;
 	return result;
 }
 
@@ -353,7 +381,7 @@ struct NativeBindingCursor::State {
 		}
 		const auto &pattern = frame.pattern.get();
 		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
-		if (!pattern.CanMatchRoot(type, children.size())) {
+		if (!pattern.CanMatchRoot(memo, expression)) {
 			return false;
 		}
 		if (pattern.filter_local && frame.depth >= 2 && type != LogicalOperatorType::LOGICAL_FILTER &&
@@ -379,7 +407,7 @@ struct NativeBindingCursor::State {
 			return true;
 		}
 		// Recursive children share the cursor's pattern. Only the match state belongs to each frame.
-		if (pattern.set_operation) {
+		if (pattern.shared_aggregate) {
 			frame.child_pattern = group_leaf;
 		} else if (pattern.join_region) {
 			frame.child_pattern = join_child;

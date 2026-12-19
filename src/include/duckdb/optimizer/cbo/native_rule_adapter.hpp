@@ -13,7 +13,9 @@ class MemoPattern {
 public:
 	static MemoPattern CreateGroupPattern();
 	static MemoPattern CreateJoinRegionPattern();
-	static MemoPattern CreateSetOperationPattern();
+	static MemoPattern CreateSharedAggregatePattern();
+	static bool MatchesSharedRoot(const Memo &memo, GroupExpressionId expression);
+	bool CanMatchRoot(const Memo &memo, GroupExpressionId expression) const;
 	static bool MatchesSetOperation(LogicalOperatorType type, idx_t child_count);
 	static MemoPattern CreateProjectionOrderPattern();
 	static MemoPattern CreateProjectionAggregatePattern();
@@ -31,7 +33,7 @@ private:
 	friend class NativeBindingCursor;
 	bool group_leaf = true;
 	bool join_region = false;
-	bool set_operation = false;
+	bool shared_aggregate = false;
 	bool projection_order = false;
 	bool projection_aggregate = false;
 	bool aggregate_output_filters = false;

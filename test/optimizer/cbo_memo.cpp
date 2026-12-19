@@ -3260,7 +3260,8 @@ TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the grou
 
 static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
                                  const std::multiset<vector<int64_t>> &expected, SharedAggregateLayout layout,
-                                 const std::function<void(const Memo &, GroupExpressionId, GroupExpressionId)> &check) {
+                                 const std::function<void(const Memo &, GroupExpressionId, GroupExpressionId)> &check,
+                                 bool join_root = false) {
 	auto independent = con.Prepare(sql);
 	auto adaptive = con.Prepare(sql);
 	auto materialized = con.Prepare(sql);
@@ -3273,6 +3274,11 @@ static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		Memo memo;
+		if (join_root) {
+			REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+			auto join = std::move(planner.plan->children.at(0));
+			planner.plan = std::move(join);
+		}
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		auto source = memo.GetRepresentativeExpressionId(root);
 		Optimizer optimizer(*planner.binder, *con.context);
@@ -3495,6 +3501,89 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 	check(a + " UNION ALL SELECT k+1,n FROM (" + b + " EXCEPT ALL " + a + ") t(k,n)", false);
 	check(a + " UNION ALL (" + b + " EXCEPT ALL SELECT k,count(k) FROM a GROUP BY k)", false);
 	con.Rollback();
+}
+
+TEST_CASE("CBO rejects unsupported join roots before publishing shared aggregates", "[cbo][cbo_shared_join_root]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT); CREATE TABLE b(k BIGINT); CREATE TABLE c(k BIGINT)"));
+	con.BeginTransaction();
+	const string branch = "SELECT k,count(*) FROM a GROUP BY k";
+	const string left = "(" + branch + " UNION ALL SELECT k,count(*) FROM b GROUP BY k) l(k,n)";
+	const string right = "(SELECT k,count(*) FROM c GROUP BY k UNION ALL " + branch + ") r(k,n)";
+	auto check = [&](const string &from, bool eligible) {
+		CAPTURE(from);
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM " + from);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan->children.at(0)));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+		CHECK(MemoPattern::MatchesSharedRoot(memo, source) == eligible);
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		SearchBudget budget(*con.context, 10000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto version = memo.GetVersion();
+		for (idx_t rule : {2, 3}) {
+			REQUIRE(search.ApplyRule(source, RuleId(rule)) == NativeRuleResult::COMPLETED);
+		}
+		if (!eligible) {
+			CHECK(search.GetRuleTriggers().empty());
+			CHECK(budget.GetConsumedWork() == 0);
+		}
+		CHECK(search.GetCandidateRecords().empty());
+		CHECK(memo.GetVersion() == version);
+		CHECK_FALSE(budget.IsExhausted());
+	};
+	check("a l JOIN a r ON l.k=r.k", false);
+	check(left + " JOIN a r ON l.k=r.k", false);
+	check(left + " LEFT JOIN " + right + " ON l.k=r.k", false);
+	check(left + " JOIN " + right + " ON l.k+random()=r.k", true);
+	check(left + " JOIN " + right + " ON CAST(l.k AS TINYINT)=r.k", true);
+	con.Rollback();
+}
+
+TEST_CASE("CBO matches aggregate sharing at a join of set inputs", "[cbo][cbo_shared_join_root]") {
+	const bool prune = GENERATE(false, true);
+	const bool cross = GENERATE(false, true);
+	CAPTURE(prune, cross);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%2 k FROM range(8) t(i); "
+	                          "CREATE TABLE b AS SELECT 0::BIGINT k; CREATE TABLE c AS SELECT 1::BIGINT k"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const auto sql = "SELECT * FROM (" + a + " UNION ALL SELECT k,count(*) FROM b GROUP BY k) l(k,n) " +
+	                 (cross ? "CROSS JOIN " : "JOIN ") + "(SELECT k,count(*) FROM c GROUP BY k UNION ALL " + a +
+	                 ") r(k,n)" + (cross ? "" : " ON l.k=r.k");
+	std::multiset<vector<int64_t>> expected;
+	for (const auto &left : vector<vector<int64_t>> {{0, 4}, {1, 4}, {0, 1}}) {
+		for (const auto &right : vector<vector<int64_t>> {{1, 1}, {0, 4}, {1, 4}}) {
+			if (cross || left[0] == right[0]) {
+				expected.insert({left[0], left[1], right[0], right[1]});
+			}
+		}
+	}
+	CheckSharedConsumers(
+	    con, sql, prune, expected, SharedAggregateLayout::BRANCH_OUTPUT,
+	    [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    auto &before = memo.GetOperatorSnapshot(source);
+		    auto &after = memo.GetOperatorSnapshot(body);
+		    CHECK(before.GetOperator().type ==
+		          (cross ? LogicalOperatorType::LOGICAL_CROSS_PRODUCT : LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
+		    CHECK(after.GetOperator().type == before.GetOperator().type);
+		    CHECK(before.GetChildOutputBindings() == after.GetChildOutputBindings());
+		    CHECK(before.GetOutputBindings() == after.GetOutputBindings());
+		    for (idx_t i = 0; i < 2; i++) {
+			    CHECK(memo.GetChildGroups(source)[i] != memo.GetChildGroups(body)[i]);
+		    }
+	    },
+	    true);
 }
 
 TEST_CASE("CBO preserves join bindings while sharing below nested set operations", "[cbo][cbo_shared_join_path]") {
