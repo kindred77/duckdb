@@ -101,7 +101,8 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 	return best;
 }
 
-unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report) {
+unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,
+                                          const shared_ptr<JitPageBudget> &pages) {
 	if (!HasValidationCorpus(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
@@ -112,7 +113,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
-	auto code = make_uniq<CompiledFilter>(std::move(*binding), true);
+	auto code = make_uniq<CompiledFilter>(std::move(*binding), true, SetVariant::LINEAR, pages);
 	ExpressionExecutor native(context, *predicate);
 	SelectionVector reference(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE);
 	report.status = MaintenanceStatus::INVALID;

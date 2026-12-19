@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
 #include "duckdb/common/exception.hpp"
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
@@ -18,14 +19,33 @@ inline void CheckLLVM(LLVMErrorRef error) {
 	}
 }
 
+#ifdef SELFEVOL_JITLINK_BUDGET
+LLVMOrcLLJITBuilderRef BudgetedBuilder(JitPageReservation &reservation);
+#endif
 struct JitOwner {
+	JitPageReservation pages;
 	LLVMOrcLLJITRef jit = nullptr;
-	JitOwner() {
+	explicit JitOwner(shared_ptr<JitPageBudget> budget) : pages(std::move(budget)) {
 		static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
 		if (!ready) {
 			throw InternalException("LLVM target unavailable");
 		}
-		CheckLLVM(LLVMOrcCreateLLJIT(&jit, nullptr));
+		LLVMOrcLLJITBuilderRef builder = nullptr;
+		if (pages.budget) {
+#ifdef SELFEVOL_JITLINK_BUDGET
+			builder = BudgetedBuilder(pages);
+#else
+			throw NotImplementedException("JIT page budget unavailable");
+#endif
+		}
+		CheckLLVM(LLVMOrcCreateLLJIT(&jit, builder));
+	}
+	void CheckLookup(LLVMErrorRef error) {
+		if (error && pages.denied) {
+			LLVMConsumeError(error);
+			throw OutOfMemoryException("JIT page budget exhausted");
+		}
+		CheckLLVM(error);
 	}
 	JitOwner(const JitOwner &) = delete;
 	JitOwner &operator=(const JitOwner &) = delete;
@@ -33,6 +53,10 @@ struct JitOwner {
 		if (jit) {
 			if (auto error = LLVMOrcDisposeLLJIT(jit)) {
 				LLVMConsumeError(error);
+				return;
+			}
+			if (pages.budget) {
+				pages.budget->reserved -= pages.held.load();
 			}
 		}
 	}

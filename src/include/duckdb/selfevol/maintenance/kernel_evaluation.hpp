@@ -5,7 +5,9 @@ namespace selfevol {
 //! Rank only graphs covered by the synthetic validation corpus.
 const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceReport &report);
 shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, const HotFilter &hot,
-                                                      MaintenanceReport &report);
-unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report);
+                                                      MaintenanceReport &report,
+                                                      const shared_ptr<JitPageBudget> &pages);
+unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,
+                                          const shared_ptr<JitPageBudget> &pages);
 } // namespace selfevol
 } // namespace duckdb

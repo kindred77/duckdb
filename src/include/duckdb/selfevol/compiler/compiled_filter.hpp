@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 
@@ -10,7 +11,8 @@ enum class SetVariant : uint8_t { LINEAR, BITMAP, DICTIONARY_LOOKUP };
 class KernelTrial;
 class CompiledFilter {
 public:
-	explicit CompiledFilter(FilterBinding binding, bool eager_only = false, SetVariant variant = SetVariant::LINEAR);
+	explicit CompiledFilter(FilterBinding binding, bool eager_only = false, SetVariant variant = SetVariant::LINEAR,
+	                        shared_ptr<JitPageBudget> pages = nullptr);
 	static bool Supports(const FilterBinding &binding, SetVariant variant);
 	SetVariant Variant() const;
 	const Program &Graph() const {

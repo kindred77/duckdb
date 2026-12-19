@@ -57,16 +57,10 @@ public:
 };
 
 //! Experimental single-ready-version catalog, one per database instance.
-class KernelCatalog final : public ObjectCacheEntry {
+class KernelCatalog final {
 public:
 	static shared_ptr<KernelCatalog> Get(ClientContext &context);
 	static void EnableExperiment(ClientContext &context);
-	string GetObjectType() override {
-		return "selfevol.filter.v1";
-	}
-	optional_idx GetEstimatedCacheMemory() const override {
-		return optional_idx();
-	}
 	void Commit(const Program &graph, idx_t version, const FilterWork &work);
 	KernelSnapshot Capture();
 	//! Accept only the descriptor returned by this snapshot, never a numeric ID
@@ -78,6 +72,9 @@ public:
 	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
 	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED);
 	void Retire(bool unsafe);
+	idx_t ReservedJitBytes() const {
+		return pages ? pages->reserved.load() : 0;
+	}
 	idx_t LiveSlots() const {
 		return live->load();
 	}
@@ -89,6 +86,11 @@ private:
 	shared_ptr<KernelVersion> ready;
 	idx_t generation = 0;
 	mutex maintenance_guard;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	shared_ptr<JitPageBudget> pages = make_shared_ptr<JitPageBudget>(1024 * 1024);
+#else
+	shared_ptr<JitPageBudget> pages;
+#endif
 	weak_ptr<KernelVersion> retired;
 	bool quarantined = false;
 };

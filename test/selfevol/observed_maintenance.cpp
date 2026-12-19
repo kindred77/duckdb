@@ -4,6 +4,8 @@
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "test_helpers.hpp"
 #include <cstdio>
+#include <future>
+#include <thread>
 
 using namespace duckdb;
 using namespace duckdb::selfevol;
@@ -205,3 +207,100 @@ TEST_CASE("Self evolution product maintenance", "[.][selfevol]") {
 		REQUIRE(catalog->LiveSlots() == 0);
 	}
 }
+
+TEST_CASE("Self evolution projection shutdown", "[.][selfevol]") {
+	shared_ptr<KernelCatalog> retained;
+	shared_ptr<const ProjectionKernel> lease;
+	auto graph = ProjectionExperiment::Month();
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto &ctx = *con.context;
+		retained = KernelCatalog::Get(ctx);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE dates AS SELECT DATE '2001-01-01'+(i%5000)::INTEGER d "
+		                          "FROM range(4000000) t(i)"));
+		ProjectionObservation::Enable(ctx, 4096);
+		for (idx_t i = 0; i < 3; i++) {
+			REQUIRE_NO_FAIL(con.Query("SELECT min(date_trunc('month',d)) FROM dates"));
+		}
+		ProjectionObservation::Disable(ctx);
+		auto report = retained->RunMaintenance(ctx, MaintenanceSource::PROJECTION);
+		REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+		lease = retained->AcquireProjection(graph);
+		REQUIRE(lease);
+	}
+	REQUIRE_FALSE(retained->AcquireProjection(graph));
+	REQUIRE(retained->LiveSlots() == 1);
+#ifdef SELFEVOL_JITLINK_BUDGET
+	REQUIRE(retained->ReservedJitBytes() > 0);
+#endif
+	DataChunk input;
+	Vector output(LogicalType::TIMESTAMP);
+	REQUIRE_THROWS_WITH(lease->TryProject(input, {0}, output), Catch::Contains("Quarantined projection version"));
+	lease.reset();
+	REQUIRE(retained->LiveSlots() == 0);
+	REQUIRE(retained->ReservedJitBytes() == 0);
+}
+
+TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection workload(db), driver(db);
+	auto &ctx = *workload.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	REQUIRE_NO_FAIL(workload.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(workload.Query("CREATE TABLE items AS SELECT i a,(i%19)::DOUBLE b FROM range(200000) t(i)"));
+	ProjectionObservation::Enable(ctx, 256);
+	auto observe = [&] {
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE_NO_FAIL(workload.Query("SELECT sum(a*b) FROM items"));
+		}
+	};
+	observe();
+	std::future<MaintenanceReport> task;
+	// Hold the reference binder's context until the competing request and retirement finish.
+	driver.context->RunFunctionInTransaction([&] {
+		task = std::async(std::launch::async,
+		                  [&] { return catalog->RunMaintenance(*driver.context, MaintenanceSource::PROJECTION); });
+		auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!catalog->LiveSlots() && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::yield();
+		}
+		REQUIRE(catalog->LiveSlots() == 1);
+		observe();
+		REQUIRE(catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION).status == MaintenanceStatus::BUSY);
+		catalog->Retire(false);
+	});
+	REQUIRE(task.get().status == MaintenanceStatus::CANCELLED);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Product()));
+	auto next = ProjectionObservation::Take(ctx);
+	REQUIRE(next.entries.size() == 1);
+	REQUIRE(next.entries.front().work.executions == 2);
+	ProjectionObservation::Disable(ctx);
+}
+
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution JIT page admission", "[.][selfevol]") {
+	auto budget = make_shared_ptr<JitPageBudget>(1);
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Product(), budget), Catch::Contains("page budget"));
+	REQUIRE(budget->reserved == 0);
+	auto allowed = make_shared_ptr<JitPageBudget>(1024 * 1024);
+	auto code = CompileProjection(ProjectionExperiment::Month(), allowed);
+	auto held = allowed->reserved.load();
+	REQUIRE(held > 0);
+	REQUIRE(held <= allowed->limit);
+	auto lease = code;
+	code.reset();
+	REQUIRE(allowed->reserved == held);
+	lease.reset();
+	REQUIRE(allowed->reserved == 0);
+	auto exact = make_shared_ptr<JitPageBudget>(held);
+	auto first = CompileProjection(ProjectionExperiment::Month(), exact);
+	REQUIRE(exact->reserved == held);
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Month(), exact), Catch::Contains("page budget"));
+	REQUIRE(exact->reserved == held);
+	first.reset();
+	REQUIRE(exact->reserved == 0);
+}
+#endif

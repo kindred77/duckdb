@@ -64,10 +64,30 @@ shared_ptr<const KernelCandidate> KernelSnapshot::Lookup(const Program &graph) c
 	return version->descriptor;
 }
 
+namespace {
+// The cache owns the instance lifetime even when callers retain the catalog.
+class CatalogOwner final : public ObjectCacheEntry {
+public:
+	~CatalogOwner() override {
+		catalog->Retire(true);
+	}
+	string GetObjectType() override {
+		return "selfevol.catalog.v2";
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+	shared_ptr<KernelCatalog> catalog = make_shared_ptr<KernelCatalog>();
+};
+} // namespace
+
 shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context) {
-	auto entry = ObjectCache::GetObjectCache(context).GetOrCreateObject(
-	    "selfevol.filter.v1", [] { return make_shared_ptr<KernelCatalog>(); });
-	return shared_ptr_cast<ObjectCacheEntry, KernelCatalog>(entry);
+	auto entry = ObjectCache::GetObjectCache(context).GetOrCreateObject("selfevol.catalog.v2",
+	                                                                    [] { return make_shared_ptr<CatalogOwner>(); });
+	if (entry->GetObjectType() != "selfevol.catalog.v2") {
+		throw InternalException("Unexpected self evolution catalog entry");
+	}
+	return shared_ptr_cast<ObjectCacheEntry, CatalogOwner>(entry)->catalog;
 }
 
 void KernelCatalog::EnableExperiment(ClientContext &context) {
@@ -222,7 +242,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	}
 	// The task mutex is never acquired by lookup, binding or query execution.
 	if (projection) {
-		candidate->projection = EvaluateProjection(context, *hot, report);
+		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
 			auto month = hot->graph.Matches(ProjectionExperiment::Month());
 			KernelABI abi {month ? 6U : 5U,
@@ -232,7 +252,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, abi});
 		}
 	} else {
-		candidate->code = EvaluateFilter(context, *hot, report);
+		candidate->code = EvaluateFilter(context, *hot, report, pages);
 	}
 	if (candidate->code) {
 		auto abi = KernelABI::PublishedFilter(candidate->code->Graph());

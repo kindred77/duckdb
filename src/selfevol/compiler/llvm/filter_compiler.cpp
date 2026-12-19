@@ -194,7 +194,8 @@ struct FilterEmitter : IRModule {
 } // namespace
 
 struct CompiledFilter::Module : llvm_backend::JitOwner {
-	explicit Module(const Program &graph) : contract(graph), checked_cast(graph.IsCheckedCastComparison()) {
+	explicit Module(const Program &graph, shared_ptr<JitPageBudget> pages)
+	    : JitOwner(std::move(pages)), contract(graph), checked_cast(graph.IsCheckedCastComparison()) {
 	}
 	KernelContract contract;
 	bool checked_cast;
@@ -247,8 +248,9 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 	return unique_ptr<CompiledFilter>(new CompiledFilter(module, std::move(other)));
 }
 
-CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant)
-    : module(make_shared_ptr<Module>(binding_p.Graph())), binding(std::move(binding_p)) {
+CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
+                               shared_ptr<JitPageBudget> pages)
+    : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
 	if (!module->checked_cast && !binding.Graph().IsBigIntSet() &&
 	    !(binding.IsSmallIntSet() ? binding.Graph().IsSmallIntSet() : binding.Graph().IsInt32Conjunction())) {
 		throw InvalidInputException("Unsupported LLVM filter shape");
@@ -262,11 +264,11 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	for (unsigned i = eager_only ? 1 : 0; i < 2; i++) {
 		LLVMOrcExecutorAddress address = 0;
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
-			CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
+			module->CheckLookup(LLVMOrcLLJITLookup(module->jit, &address, i ? "filter_eager" : "filter_short"));
 			module->kernels[i] = reinterpret_cast<Kernel>(address);
 		}
 		if (binding.IsSmallIntSet() || binding.IsBigIntSet()) {
-			CheckLLVM(LLVMOrcLLJITLookup(module->jit, &address, i ? "dict_eager" : "dict_short"));
+			module->CheckLookup(LLVMOrcLLJITLookup(module->jit, &address, i ? "dict_eager" : "dict_short"));
 			module->dictionary[i] = reinterpret_cast<Kernel>(address);
 		}
 	}

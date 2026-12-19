@@ -109,7 +109,8 @@ struct ProjectionEmitter : IRModule {
 template <class ENTRY, unsigned COUNT = 2>
 class ValueKernel : public ProjectionKernel, private JitOwner {
 public:
-	explicit ValueKernel(Program program) : graph(std::move(program)) {
+	explicit ValueKernel(Program program, shared_ptr<JitPageBudget> pages)
+	    : JitOwner(std::move(pages)), graph(std::move(program)) {
 		ProjectionEmitter emitter;
 		auto &nodes = graph.GetRegion().nodes;
 		auto operation = nodes[nodes.back().inputs.front().index].kind;
@@ -119,7 +120,7 @@ public:
 		emitter.Install(jit);
 		for (unsigned i = 0; i < COUNT; i++) {
 			LLVMOrcExecutorAddress address = 0;
-			CheckLLVM(LLVMOrcLLJITLookup(jit, &address, ProjectionEmitter::Name(i)));
+			CheckLookup(LLVMOrcLLJITLookup(jit, &address, ProjectionEmitter::Name(i)));
 			entries[i] = reinterpret_cast<ENTRY>(address);
 		}
 	}
@@ -178,7 +179,8 @@ public:
 
 class MonthKernel final : public ValueKernel<MonthEntry, 4> {
 public:
-	explicit MonthKernel(Program program) : ValueKernel<MonthEntry, 4>(std::move(program)) {
+	explicit MonthKernel(Program program, shared_ptr<JitPageBudget> pages)
+	    : ValueKernel<MonthEntry, 4>(std::move(program), std::move(pages)) {
 		static const MonthOffsets calendar;
 		offsets = calendar.days.data();
 	}
@@ -225,14 +227,14 @@ private:
 };
 } // namespace
 
-shared_ptr<const ProjectionKernel> CompileProjection(Program program) {
+shared_ptr<const ProjectionKernel> CompileProjection(Program program, shared_ptr<JitPageBudget> pages) {
 	if (program.Matches(ProjectionExperiment::Month())) {
-		return make_shared_ptr<MonthKernel>(std::move(program));
+		return make_shared_ptr<MonthKernel>(std::move(program), std::move(pages));
 	}
 	if (!program.Matches(ProjectionExperiment::Product())) {
 		throw InvalidInputException("Unsupported LLVM projection");
 	}
-	return make_shared_ptr<ProductKernel>(std::move(program));
+	return make_shared_ptr<ProductKernel>(std::move(program), std::move(pages));
 }
 } // namespace selfevol
 } // namespace duckdb

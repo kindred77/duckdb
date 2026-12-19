@@ -47,7 +47,8 @@ void MakeProjectionBatch(DataChunk &input, bool month, bool nullable, bool index
 } // namespace
 
 shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, const HotFilter &hot,
-                                                      MaintenanceReport &report) {
+                                                      MaintenanceReport &report,
+                                                      const shared_ptr<JitPageBudget> &pages) {
 	using Clock = std::chrono::steady_clock;
 	auto start = Clock::now();
 	unique_ptr<Expression> expr;
@@ -63,7 +64,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 		return nullptr;
 	}
 	auto compile_start = Clock::now();
-	auto code = CompileProjection(hot.graph);
+	auto code = CompileProjection(hot.graph, pages);
 	auto evaluation_start = Clock::now();
 	report.compilation_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(evaluation_start - compile_start).count();
