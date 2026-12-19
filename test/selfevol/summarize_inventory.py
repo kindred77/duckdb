@@ -238,10 +238,14 @@ def opportunities(plans, directory, output, samples):
         peers[signature].add(q)
         compiled[q].append((path, signature))
     ranked = []
+    complete = {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS"}
+    plan_paths = defaultdict(list)
+    for query, path in nodes:
+        plan_paths[query].append(path)
     for q, ops in counts.items():
         candidates = compiled[q]
         kinds = {sig[0] for _, sig in candidates}
-        if kinds & {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS"}:
+        if kinds & complete:
             scope = "node"
         elif "TABLE_SCAN" in kinds:
             scope = "scan"
@@ -304,25 +308,57 @@ def opportunities(plans, directory, output, samples):
                 max(outputs[q].values(), default=""),
             ]
         )
+    for item in ranked:
+        query = item[0]
+        paths = {path: op for path, (op, _) in compiled[query]}
+        stages = Counter()
+        costs = Counter()
+        for path in plan_paths[query]:
+            op = paths.get(path)
+            stage = "host" if op is None else "scan" if op == "TABLE_SCAN" else "node" if op in complete else "partial"
+            stages[stage] += 1
+            if times[query, path]:
+                costs[stage] += median(times[query, path])
+        total = sum(costs.values())
+        item.extend([sum(stages.values()), stages["node"], stages["scan"], stages["partial"]])
+        item.extend(
+            [
+                round(total, 4),
+                round(costs["node"], 4),
+                round(costs["scan"], 4),
+                round(costs["partial"], 4),
+                round((costs["node"] + costs["scan"]) / total, 6) if total else "",
+            ]
+            if costs
+            else [""] * 5
+        )
     print(Counter(r[7] for r in ranked))
     print(Counter((r[7], r[1]) for r in ranked))
     write(
         output,
-        "query scope operator path peers worker_ms compiled_nodes source scan_runs min_scanned max_scanned scan_worker_ms min_scan_output max_scan_output",
+        "query scope operator path peers worker_ms compiled_nodes source scan_runs min_scanned max_scanned scan_worker_ms min_scan_output max_scan_output "
+        "plan_nodes full_nodes scan_nodes partial_nodes total_worker_ms full_worker_ms scan_predicate_node_ms partial_worker_ms covered_time_fraction",
         ranked,
     )
     print(Counter(r[1] for r in ranked))
 
 
-def benefits(ledger, output):
+def benefits(ledger, output, workloads=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
+    hits = defaultdict(dict)
     with Path(ledger).open(encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             name, label, query = (row.pop(key) for key in ("family", "window", "query"))
             window = windows[name, label]
             if query in window or label not in ("a", "b"):
                 raise ValueError((name, label, query))
+            if "work_unit" in row:
+                unit = row.pop("work_unit")
+                work = int(row.pop("hit_work"))
+                if work < 0 or unit not in {"row", "predicate_input"}:
+                    raise ValueError(("Invalid workload receipt", name, query))
+                hits[name, query][label] = (unit, work)
             window[query] = {k: int(v) for k, v in row.items()}
     if not windows:
         raise ValueError("Empty ledger")
@@ -352,6 +388,14 @@ def benefits(ledger, output):
     results = []
     for (name, query), samples in entries.items():
         accepted = all(r["standalone_net_us"] > abs(r["control_delta_us"]) for r, _ in samples)
+        if hits:
+            evidence = hits[name, query]
+            if (
+                evidence.keys() != {"a", "b"}
+                or evidence["a"][0] != evidence["b"][0]
+                or (accepted and not min(evidence[w][1] for w in "ab"))
+            ):
+                raise ValueError(("Missing paired work", name, query))
         native = sum(r["native_us"] for r, _ in samples)
         net = sum(r["standalone_net_us"] for r, _ in samples)
         runs = [n for _, n in samples]
@@ -374,14 +418,27 @@ def benefits(ledger, output):
             unique[row[1]] = row
     native = sum(r[4] for r in unique.values())
     net = sum(r[5] for r in unique.values())
+    if workloads:
+        with Path(workloads).open(encoding="utf-8") as stream:
+            plans = list(csv.DictReader(stream))
+        eligible = {r["query"] for r in plans if r["scope"] in {"partial", "scan", "node"}}
+        tested = {q for _, q in entries}
+        active = {q for (_, q), pair in hits.items() if all(n > 0 for _, n in pair.values())}
+        if not hits or not tested <= {r["query"] for r in plans} or len(plans) != len({r["query"] for r in plans}):
+            raise ValueError("Need unique workload plans and paired receipts")
+        print(
+            f"eligible={len(eligible)}/{len(plans)} ({len(eligible)/len(plans):.2%}) "
+            f"tested={len(tested)} hit_twice={len(active)} ({len(active)/len(tested):.2%}) "
+            f"positive={len(unique)} ({len(unique)/len(tested):.2%})"
+        )
     print(f"queries={len(unique)} native_us={native} net_us={net} weighted={net/native if native else 0:.4%}")
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--benefits"]:
-        if len(sys.argv) != 4:
-            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV")
-        benefits(sys.argv[2], Path(sys.argv[3]))
+        if len(sys.argv) not in (4, 5):
+            sys.exit("Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV [OPPORTUNITIES]")
+        benefits(sys.argv[2], Path(sys.argv[3]), sys.argv[4] if len(sys.argv) == 5 else None)
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:
         if len(sys.argv) < 5:
