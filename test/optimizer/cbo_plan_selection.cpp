@@ -2351,6 +2351,74 @@ TEST_CASE("CBO checks shared producer safety once per selected CTE plan", "[cbo]
 	check_growth(shallow.second, middle.second, deep.second, deepest.second);
 }
 
+TEST_CASE("CBO bounds nested CTE seed work under sustained memory pressure", "[cbo][cbo_cte_pressure]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pressure_input AS SELECT 42 AS k"));
+	const auto block = BufferManager::GetBufferManager(*con.context).GetBlockAllocSize();
+	const auto limit = GENERATE(1, 2, 3);
+	const auto memory = limit == 1 ? idx_t(1) : limit == 2 ? block - 1 : block;
+	CAPTURE(memory);
+	auto run = [&](idx_t depth, idx_t allowance = 0) {
+		CAPTURE(depth);
+		string sql = "WITH q0 AS MATERIALIZED (SELECT k FROM pressure_input)";
+		for (idx_t i = 1; i <= depth; i++) {
+			sql += ",q" + to_string(i) + " AS MATERIALIZED (SELECT k FROM q" + to_string(i - 1) + ")";
+		}
+		sql += " SELECT k FROM q" + to_string(depth);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		Memo memo;
+		shared_ptr<Binder> binder;
+		auto root = BindSelectedQuery(con, memo, sql, binder);
+		SearchBudget budget(*con.context, allowance);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEnvironment environment;
+		environment.resources.memory_limit_bytes = memory;
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, required, environment);
+		REQUIRE(result.best);
+		if (allowance) {
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			auto &nested = *result.best->children.at(1);
+			REQUIRE(nested.input.operation == CostOperation::CTE);
+			bool attempted = false;
+			for (auto &record : engine.GetOptimizationContext(nested.context).cost_contexts) {
+				if (record->input.operation == CostOperation::CTE &&
+				    record->input.cte_policy == CTEExecutionPolicy::MATERIALIZE) {
+					attempted = true;
+				}
+			}
+			CHECK(attempted);
+		} else {
+			CHECK(budget.GetConsumedWork() == 0);
+		}
+		auto contexts = engine.GetContextCount();
+		auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+		owner.properties.always_require_rebind = false;
+		auto &fixed = owner.physical_plan->Root();
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::CTE) == depth + 1);
+		con.Commit();
+		auto rows = prepared->Execute();
+		REQUIRE_NO_FAIL(*rows);
+		REQUIRE(&owner.physical_plan->Root() == &fixed);
+		REQUIRE(rows->Collection().Count() == 1);
+		CHECK(rows->Collection().GetValue(0, 0) == Value::INTEGER(42));
+		return contexts;
+	};
+	auto a = run(2), b = run(4), c = run(8), d = run(16);
+	CAPTURE(a, b, c, d);
+	CHECK(c - b <= 2 * (b - a));
+	CHECK(d - c <= 2 * (c - b));
+	run(2, 200000);
+}
+
 TEST_CASE("CBO nested CTE seeds preserve the materialization fallback until adaptive admission",
           "[cbo][cbo_cte_shared_safety]") {
 	const bool constrained = GENERATE(false, true);

@@ -1264,15 +1264,18 @@ struct SearchEngine::State {
 				}
 				ValidateCandidate(context, candidate);
 				RegisterPhysicalExpression(context, candidate, nullptr);
-				// A nested materialization is an admission fallback. Keep its template for optional search
-				// without seeding the whole consumer subtree again after an admitted adaptive plan.
+				// Retry local admission failures. Leave combinations of nested fallbacks to optional search
+				// when the consumer CTE already requires deferred admission itself.
 				const auto &seed = context.seed_plan;
 				if (!candidate.optimization_request && candidate.cost.operation == CostOperation::CTE &&
 				    candidate.cost.cte_policy == CTEExecutionPolicy::MATERIALIZE &&
 				    !context.key.inputs.cte_plans.empty() && seed && seed->expression == candidate.expression &&
 				    seed->input.operation == CostOperation::CTE &&
 				    seed->input.cte_policy == CTEExecutionPolicy::ADAPTIVE &&
-				    !deferred_admissions.count(seed->id.index)) {
+				    (!deferred_admissions.count(seed->id.index) ||
+				     (candidate.native_parameters && seed->children.size() == 2 &&
+				      seed->children[1]->input.operation == CostOperation::CTE &&
+				      deferred_admissions.count(seed->children[1]->id.index)))) {
 					frame.Advance();
 					continue;
 				}
