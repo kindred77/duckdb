@@ -6,6 +6,7 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
@@ -381,6 +382,17 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 	return Bind(snapshot, *candidate, std::move(binding));
 }
 
+std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
+                                            Vector &pointers, SelectionVector &out,
+                                            optional_ptr<SelectionVector> mapping) const {
+	if (owner->unsafe.load()) {
+		throw InvalidInputException("Quarantined direct probe");
+	}
+	if (directory.size() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+		return std::nullopt;
+	}
+	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping), keys.size());
+}
 std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
@@ -476,7 +488,8 @@ ReviewStatus KernelCatalog::Review(const MaintenanceReport &publication, const K
 }
 
 MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source,
-                                                std::optional<idx_t> reuse_limit, MaintenanceLimits limits) {
+                                                std::optional<idx_t> reuse_limit, MaintenanceLimits limits,
+                                                const DirectReplay &probe) {
 	if (Get(context, family).get() != this) {
 		throw InvalidInputException("Foreign maintenance context");
 	}
@@ -679,6 +692,33 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 	} else {
 		candidate->code = EvaluateFilter(context, *hot, report, pages, candidate->cardinality_cost);
+	}
+	if (candidate->code && hot->graph.IsDirectProbe()) {
+		if (!probe) {
+			report.status = MaintenanceStatus::UNSUPPORTED;
+			return report;
+		}
+		// Larger domains replace native hashing, so price the complete join including directory construction.
+		double worst = 1;
+		for (idx_t rep = 0; rep < 2; rep++) {
+			unique_ptr<QueryResult> results[2];
+			double ns[2];
+			for (idx_t j = 0; j < 2; j++) {
+				auto arm = j ^ rep;
+				auto begin = std::chrono::steady_clock::now();
+				results[arm] = probe(arm ? candidate->code.get() : nullptr);
+				ns[arm] = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - begin).count();
+			}
+			if (!results[0] || !results[1] || results[0]->HasError() || results[1]->HasError() ||
+			    !results[0]->Equals(*results[1])) {
+				report.status = MaintenanceStatus::INVALID;
+				return report;
+			}
+			report.native_ns += ns[0];
+			report.fixed_ns += ns[1];
+			worst = std::min(worst, ns[0] > 0 ? 1 - ns[1] / ns[0] : 0.);
+		}
+		report.savings_ns = report.forecast.Estimate(worst);
 	}
 	if (candidate->code) {
 		auto abi = KernelABI::PublishedFilter(candidate->code->Graph(), report.flat_scan);

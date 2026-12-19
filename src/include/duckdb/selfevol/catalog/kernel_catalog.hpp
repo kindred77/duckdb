@@ -136,6 +136,8 @@ public:
 	const char *Implementation() const override {
 		return "LLVM";
 	}
+	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
+	                               optional_ptr<SelectionVector>) const override;
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
 };
@@ -159,8 +161,10 @@ public:
 	unique_ptr<KernelLease> Acquire(FilterBinding binding);
 	shared_ptr<BigIntAggregateKernel> AcquireSummary(idx_t version);
 	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
+	using DirectReplay = std::function<unique_ptr<QueryResult>(optional_ptr<const CompiledFilter>)>;
 	MaintenanceReport RunMaintenance(ClientContext &context, MaintenanceSource source = MaintenanceSource::OBSERVED,
-	                                 std::optional<idx_t> reuse_limit = std::nullopt, MaintenanceLimits limits = {});
+	                                 std::optional<idx_t> reuse_limit = std::nullopt, MaintenanceLimits limits = {},
+	                                 const DirectReplay &probe = {});
 	ReviewStatus Review(const MaintenanceReport &publication, const KernelReview &window);
 	void Retire(bool unsafe);
 	void RetireIfCurrent(const MaintenanceReport &publication);

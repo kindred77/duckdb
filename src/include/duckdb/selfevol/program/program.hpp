@@ -149,6 +149,15 @@ public:
 		       n[2].kind == SuboperatorType::COMPARE && n[2].operation == ExpressionType::COMPARE_EQUAL &&
 		       n[2].inputs[0].index == 0 && n[2].inputs[1].index == 1 && n[3].inputs[0].index == 2;
 	}
+	bool IsDirectProbe() const {
+		auto &n = region.nodes;
+		return EmitsSelection() && n.size() == 4 && region.column_count == 2 &&
+		       n[0].kind == SuboperatorType::LOAD_COLUMN && n[1].kind == SuboperatorType::LOAD_COLUMN &&
+		       n[0].source_type == LogicalTypeId::INTEGER && n[1].source_type == LogicalTypeId::INTEGER &&
+		       n[0].slot == 0 && n[1].slot == 1 && n[2].kind == SuboperatorType::COMPARE &&
+		       n[2].operation == ExpressionType::COMPARE_EQUAL && n[2].inputs[0].index == 0 &&
+		       n[2].inputs[1].index == 1 && n[3].inputs[0].index == 2;
+	}
 	bool IsBigIntThreshold() const {
 		auto &n = region.nodes;
 		return n.size() == 4 && IsBigIntPredicate() && n[1].kind == SuboperatorType::LOAD_CONSTANT &&

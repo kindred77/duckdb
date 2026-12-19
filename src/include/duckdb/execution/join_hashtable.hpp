@@ -266,6 +266,8 @@ public:
 		shared_ptr<ChainFilter> chain_filter;
 
 	public:
+		std::function<void(idx_t, idx_t, uint64_t)> observe_direct;
+		bool ProbeDirect(DataChunk &keys);
 		bool CanProbeHeads() const;
 		bool ProbeHeads(DataChunk &keys, const Vector &hashes);
 		void AdvancePointers();

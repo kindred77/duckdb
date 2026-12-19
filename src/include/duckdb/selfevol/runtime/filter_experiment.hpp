@@ -33,6 +33,10 @@ public:
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+	virtual std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &,
+	                                       SelectionVector &, optional_ptr<SelectionVector>) const {
+		return std::nullopt;
+	}
 	virtual std::optional<idx_t> TryHeads(const Vector &, const Vector &, const JoinDirectory &, Vector &,
 	                                      SelectionVector &) const {
 		return std::nullopt;
@@ -86,6 +90,7 @@ public:
 	DUCKDB_API static void Enable(ClientContext &context, Capture capture, bool scan_only = false);
 	DUCKDB_API static void EnableBoundary(ClientContext &context, Capture capture, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> ChainPredicate(const vector<JoinCondition> &conditions);
+	DUCKDB_API static unique_ptr<Expression> DirectPredicate();
 	static Binder BoundaryBinder(ClientContext &context, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> BoundaryPredicate(const vector<BoundOrderByNode> &orders,
 	                                                           optional_ptr<const DataChunk> bound = nullptr);

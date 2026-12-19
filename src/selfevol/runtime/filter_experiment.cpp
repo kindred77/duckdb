@@ -86,6 +86,11 @@ FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context
 	});
 	return binder;
 }
+unique_ptr<Expression> FilterExperiment::DirectPredicate() {
+	return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1));
+}
 unique_ptr<Expression> FilterExperiment::ChainPredicate(const vector<JoinCondition> &conditions) {
 	if (conditions.size() < 2) {
 		return nullptr;

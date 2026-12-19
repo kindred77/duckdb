@@ -20,7 +20,7 @@ struct LinkedImage {
 	    "top_keys",         "group_batch",    "chain_select",    "pair_sums",
 	    "rank_ii",          "rank_it",        "rank_ti",         "rank_encoded",
 	    "rank_before_pair", "group_probe",    "join_number",     "join_text",
-	    "case_string"};
+	    "case_string",      "join_direct",    "join_direct_dict"};
 	static constexpr uint32_t COUNT = sizeof(NAMES) / sizeof(NAMES[0]);
 	uint32_t size = 0;
 	uint32_t executable = 0;

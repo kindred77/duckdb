@@ -30,6 +30,8 @@ public:
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, bool eager) const;
 	std::optional<idx_t> TryCount(const DataChunk &input, optional_ptr<const SetCostModel> model = nullptr,
 	                              std::optional<idx_t> selected = {}) const;
+	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
+	                               optional_ptr<SelectionVector>) const;
 	std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
 	                              Vector &pointers, SelectionVector &out) const;
 	std::optional<idx_t> TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel, idx_t n,

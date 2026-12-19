@@ -192,6 +192,17 @@ void JoinHashTable::FinishInitWithLayout(shared_ptr<TupleDataLayout> published_l
 		                      : PerfectHashJoinTable::Type::ROWS;
 		perfect_hash_candidate = PerfectHashJoinTable::Create(equality_types[0].InternalType(), type,
 		                                                      null_values_are_equal[0], track_matches);
+		if (perfect_hash_candidate && (join_type == JoinType::INNER || join_type == JoinType::LEFT) &&
+		    equality_types[0] == LogicalType::INTEGER && !null_values_are_equal[0] && !residual_predicate &&
+		    conditions.size() == 1) {
+			auto binder = selfevol::FilterExperiment::BoundaryBinder(context, true);
+			if (binder) {
+				auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
+				if (kernel && kernel->Id()) {
+					perfect_hash_candidate->EnableDirectProbe();
+				}
+			}
+		}
 	}
 
 	// Initialize the row matcher that are used for filtering during the probing only if there are non-equality preds
@@ -1732,6 +1743,9 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
                           ProbeState &probe_state, optional_ptr<Vector> precomputed_hashes) {
+	if (perfect_hash_table && perfect_hash_table->HasDirectProbe() && scan_structure.ProbeDirect(keys)) {
+		return;
+	}
 	if (!perfect_hash_table && scan_structure.CanProbeHeads()) {
 		optional_ptr<const SelectionVector> active;
 		InitializeScanStructure(scan_structure, keys, key_state, active);
@@ -1770,8 +1784,15 @@ void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleD
 	if (scan_structure.count == 0) {
 		return;
 	}
+	using Clock = std::chrono::steady_clock;
+	auto &observe = scan_structure.observe_direct;
+	auto start = observe ? Clock::now() : Clock::time_point();
 	GetRowPointers(keys, key_state, probe_state, precomputed_hashes, current_sel, scan_structure.count,
 	               scan_structure.pointers, scan_structure.sel_vector, scan_structure.has_null_value_filter);
+	if (observe) {
+		observe(keys.size(), scan_structure.count,
+		        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+	}
 }
 
 bool JoinHashTable::TryProbeDictionary(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
@@ -2065,6 +2086,9 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
       found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
       is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
       last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
+	bool direct = (ht.join_type == JoinType::INNER || ht.join_type == JoinType::LEFT) && !ht.residual_predicate &&
+	              ht.conditions.size() == 1 && ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	              ht.condition_types[0] == LogicalType::INTEGER;
 	bool single_key = ht.join_type == JoinType::INNER && !ht.residual_predicate && ht.conditions.size() == 1 &&
 	                  ht.equality_predicate_columns.size() == 1 &&
 	                  ht.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
@@ -2075,7 +2099,21 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 	                 ht.conditions[1].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	                 ((ht.condition_types[0] == LogicalType::BIGINT && ht.condition_types[1] == LogicalType::VARCHAR) ||
 	                  (ht.condition_types[1] == LogicalType::BIGINT && ht.condition_types[0] == LogicalType::VARCHAR));
-	if (single_key || composite) {
+	if (direct) {
+		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, true);
+		if (binder) {
+			auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
+			if (kernel) {
+				chain_filter = make_shared_ptr<ChainFilter>();
+				chain_filter->kernel = std::move(kernel);
+				if (!chain_filter->kernel->Id()) {
+					observe_direct = [owner = chain_filter](idx_t rows, idx_t hits, uint64_t ns) {
+						owner->kernel->RecordBoundary(rows, hits, ns);
+					};
+				}
+			}
+		}
+	} else if (single_key || composite) {
 		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, single_key);
 		if (binder) {
 			auto expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
@@ -2232,6 +2270,32 @@ void ScanStructure::Next(DataChunk &keys, DataChunk &probe_data, DataChunk &resu
 	}
 }
 
+bool ScanStructure::ProbeDirect(DataChunk &keys) {
+	if (!chain_filter || !chain_filter->kernel || keys.ColumnCount() != 1) {
+		return false;
+	}
+	auto &table = *ht.perfect_hash_table;
+	auto dictionary = table.GetType() == PerfectHashJoinTable::Type::DICTIONARY;
+	if (dictionary && !dictionary_selection) {
+		dictionary_selection = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
+	}
+	auto result = chain_filter->kernel->TryDirect(keys.data[0], table.DirectEntries(), table.DirectMinimum(), pointers,
+	                                              sel_vector, dictionary ? dictionary_selection.get() : nullptr);
+	if (!result) {
+		return false;
+	}
+	is_null = false;
+	finished = false;
+	has_null_value_filter = false;
+	count = *result;
+	if (ht.join_type != JoinType::INNER) {
+		memset(found_match.get(), 0, sizeof(bool) * STANDARD_VECTOR_SIZE);
+	}
+	if (dictionary) {
+		local_probe_matches += count;
+	}
+	return true;
+}
 bool ScanStructure::CanProbeHeads() const {
 	if (!chain_filter || !chain_filter->kernel || ht.conditions.size() > 2 || ht.equality_predicate_columns.empty() ||
 	    ht.equality_predicate_columns.front() != 0 ||
