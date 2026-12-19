@@ -134,12 +134,12 @@ def summarize(plans, samples, output):
     )
 
 
-def coverage(plans, directory, output):
+def coverage(plans, directory, output=None):
     """Join plan-only binding receipts to complete operators, not isolated expression roots."""
     ids = {p.stem for p in directory.glob("*.sql")}
     if not ids or any(not re.fullmatch(r"Q[0-9]+", q) for q in ids):
         raise ValueError("Invalid SQL manifest")
-    nodes, shapes, counts, signatures, _ = inventory(plans, ids)
+    nodes, shapes, counts, signatures, shape_keys = inventory(plans, ids)
     operators = ["FILTER", "PROJECTION"]
     statuses = {}
     with Path(plans).open(encoding="utf-8") as stream:
@@ -165,6 +165,8 @@ def coverage(plans, directory, output):
     expected = {key for key, op in nodes.items() if op in operators}
     if statuses.keys() != expected:
         raise ValueError("Incomplete coverage receipts")
+    if output is None:
+        return nodes, shapes, counts, signatures, shape_keys
     bound = {q for (q, _), status in statuses.items() if status != "rejected"}
     compiled = {q for (q, _), status in statuses.items() if status == "compiled"}
     groups = defaultdict(Counter)
@@ -176,7 +178,17 @@ def coverage(plans, directory, output):
     rows = []
     for (op, status, label), queries in sorted(groups.items()):
         missing = set(queries) - bound
-        rows.append([op, status, label, len(queries), sum(queries.values()), len(missing), " ".join(queries)])
+        rows.append(
+            [
+                op,
+                status,
+                label,
+                len(queries),
+                sum(queries.values()),
+                len(missing),
+                " ".join(queries),
+            ]
+        )
     write(output, "operator status roots queries nodes outside_bound ids", rows)
     print(
         f"plans={len(counts)} nodes={len(nodes)} signatures={len(signatures)} bound={len(bound)} compiled={len(compiled)}"
@@ -187,7 +199,80 @@ def coverage(plans, directory, output):
             print(op, stage, len(keys), len({q for q, _ in keys}))
 
 
+def opportunities(plans, directory, output, samples):
+    """Rank measured nodes by worker time and unmeasured nodes by structural reuse."""
+    nodes, shapes, counts, _, keys = coverage(plans, directory)
+    times = defaultdict(list)
+    for sample in samples:
+        for q, _, _, path, _, _, _, _, _, ms in measure(sample, nodes, shapes):
+            times[q, path].append(float(ms))
+    compiled = defaultdict(list)
+    peers = defaultdict(set)
+    for line in Path(plans).read_text().splitlines():
+        if not line.startswith("COVER|") or not line.endswith("|compiled"):
+            continue
+        _, q, path, op, _ = line.split("|")
+        key = q, path
+        # Masked CASE still uses the host for string materialization.
+        if op == "PROJECTION" and any(
+            shape.startswith("CASE_EXPR(") and re.search(r";ref\d+:VARCHAR;VALUE_CONSTANT:VARCHAR\):VARCHAR$", shape)
+            for role, shape in shapes[key]
+        ):
+            op = "CASE_MASK"
+        signature = op, tuple(keys[key])
+        peers[signature].add(q)
+        compiled[q].append((path, signature))
+    ranked = []
+    for q, ops in counts.items():
+        candidates = compiled[q]
+        kinds = {sig[0] for _, sig in candidates}
+        if kinds & {"FILTER", "PROJECTION", "UNGROUPED_AGGREGATE"}:
+            scope = "node"
+        elif "TABLE_SCAN" in kinds:
+            scope = "scan"
+        elif kinds:
+            scope = "partial"
+        elif ops["TABLE_SCAN"]:
+            scope = "remaining"
+        elif ops["EMPTY_RESULT"]:
+            scope = "empty"
+        elif ops["COLUMN_DATA_SCAN"]:
+            scope = "metadata"
+        else:
+            scope = "no_scan"
+        if not candidates:
+            ranked.append([q, scope, "", "", "", "", ""])
+            continue
+
+        def priority(item):
+            path, sig = item
+            samples_ms = times.get((q, path))
+            return (median(samples_ms) if samples_ms else -1, len(peers[sig]))
+
+        path, sig = max(candidates, key=priority)
+        ms, size = priority((path, sig))
+        ranked.append(
+            [
+                q,
+                scope,
+                sig[0],
+                path,
+                size - 1,
+                round(ms, 3) if ms >= 0 else "",
+                len(candidates),
+            ]
+        )
+    ranked.sort(key=lambda r: (-(r[5] or 0), -(r[4] or 0), int(r[0][1:])))
+    write(output, "query scope operator path peers worker_ms compiled_nodes", ranked)
+    print(Counter(r[1] for r in ranked))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--opportunities"]:
+        if len(sys.argv) < 5:
+            sys.exit("Usage: summarize_inventory.py --opportunities PLAN_LOG SQL_DIR OUTPUT_CSV [SAMPLE_LOG ...]")
+        opportunities(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5:])
+        sys.exit(0)
     if sys.argv[1:2] == ["--coverage"]:
         if len(sys.argv) != 5:
             sys.exit("Usage: summarize_inventory.py --coverage PLAN_LOG SQL_DIR OUTPUT_CSV")
