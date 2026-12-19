@@ -1609,9 +1609,6 @@ struct SearchEngine::State {
 					return Complete();
 				}
 				owner.state = OptimizationContextState::OPTIMIZING;
-				if (!CollectExpressions()) {
-					return SearchJobResult::YIELD;
-				}
 				SetPhase(GroupOptimizationState::OPTIMIZING_CHILDREN);
 			}
 			search.CheckStable();
@@ -1620,6 +1617,9 @@ struct SearchEngine::State {
 					return SearchJobResult::YIELD;
 				}
 				auto &owner = *search.contexts[context.index];
+				if (high.empty()) {
+					level = OptimizationLevel::LOW;
+				}
 				auto &expressions = level == OptimizationLevel::HIGH ? high : low;
 				for (; next_template < expressions.size(); next_template++) {
 					auto physical = expressions[next_template];
@@ -1720,28 +1720,19 @@ struct SearchEngine::State {
 			auto &owner = *search.contexts[context.index];
 			auto add = [&](GroupExpressionId id) {
 				auto priority = search.memo.GetPhysicalExpression(id).optimization_level;
-				if (phase == GroupOptimizationState::INITIALIZED && priority > level) {
-					level = priority;
-				}
 				// Late enforcers cannot wait for a priority level that has already finished.
 				auto &queue = priority == OptimizationLevel::HIGH && level == OptimizationLevel::HIGH ? high : low;
 				queue.push_back(id);
 			};
-			auto position = next_member;
-			while (auto id = search.memo.NextGroupExpression(owner.key.group, position)) {
-				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return false;
-				}
-				next_member = position;
-				if (search.memo.IsLogicalExpression(*id)) {
-					continue;
-				}
+			while (auto id = search.memo.NextPhysicalGroupExpression(owner.key.group, next_member, search.budget)) {
 				auto &physical = search.memo.GetPhysicalExpression(*id);
 				if (!physical.enforcer && physical.implementation_version == owner.key.implementations) {
 					add(*id);
 				}
 			}
-			next_member = position;
+			if (search.budget.IsExhausted()) {
+				return false;
+			}
 			for (; next_enforcer < owner.enforcers.size(); next_enforcer++) {
 				if (!search.budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
@@ -1769,7 +1760,7 @@ struct SearchEngine::State {
 		OptimizationContextId context;
 		bool root;
 		GroupOptimizationState phase = GroupOptimizationState::INITIALIZED;
-		OptimizationLevel level = OptimizationLevel::LOW;
+		OptimizationLevel level = OptimizationLevel::HIGH;
 		vector<GroupExpressionId> high;
 		vector<GroupExpressionId> low;
 		idx_t next_template = 0;

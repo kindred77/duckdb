@@ -862,6 +862,10 @@ struct MemoSearch::State {
 	private:
 		bool ScheduleChildren(GroupExpressionId source) {
 			const auto &children = search.memo.GetChildGroups(source);
+			// A leaf template has no child visit to account for the implementation walk.
+			if (source != expression && children.empty()) {
+				return search.budget.TryConsumeWork(SearchWork::CONTEXT);
+			}
 			for (; child_cursor.next < children.size(); child_cursor.Advance()) {
 				if (!child_cursor.Enter(search.budget) ||
 				    !scheduler.AddDependency(GetTaskId(),

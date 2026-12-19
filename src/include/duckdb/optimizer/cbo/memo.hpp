@@ -211,6 +211,8 @@ public:
 	//! Charge skipped templates too. Pass nullopt for mandatory work and check optional budgets on an empty result.
 	optional<GroupExpressionId> NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
 	                                                       optional<SearchWork> work) const;
+	//! Visit raw member positions under the optimization budget, returning only current physical expressions.
+	optional<GroupExpressionId> NextPhysicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget) const;
 	//! Current non-enforcer implementations in insertion order for one logical expression.
 	optional<GroupExpressionId> NextImplementation(GroupExpressionId origin,
 	                                               GroupExpressionId previous = GroupExpressionId()) const;

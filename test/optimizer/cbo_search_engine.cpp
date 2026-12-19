@@ -2745,6 +2745,99 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 	con.Rollback();
 }
 
+TEST_CASE("CBO implementation visits leaf templates within each stage budget",
+          "[cbo][cbo_implementation_jobs][cbo_template_walk]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	constexpr idx_t width = 65;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(slice);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		FrameworkProvider provider(memo);
+		for (idx_t i = 1; i <= width; i++) {
+			provider.candidates.push_back(FrameworkLeaf(source, i, 1));
+		}
+		SearchBudget budget(*con.context, 10000);
+		idx_t before = 0;
+		provider.on_templates = [&]() {
+			before = budget.GetConsumedWork(SearchWork::CONTEXT);
+		};
+		MemoSearch jobs(memo, budget, nullptr, &provider);
+		jobs.Prepare();
+		SearchScheduler scheduler(budget);
+		jobs.ScheduleImplementation(scheduler, root);
+		for (idx_t step = 0; step < 1024; step++) {
+			const auto start = budget.GetConsumedWork();
+			SearchBudget::WorkScope stage(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto result = scheduler.ExecuteTasks();
+			REQUIRE(budget.GetConsumedWork() - start <= slice);
+			if (result == SchedulerResult::COMPLETED) {
+				break;
+			}
+			REQUIRE(stage.IsSearchStopped());
+		}
+		REQUIRE(jobs.GetState(root) == MemoState::IMPLEMENTED);
+		CHECK(memo.GetGroupExpressions(root).size() == width + 1);
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before == width);
+	}
+}
+
+TEST_CASE("CBO group optimization resumes across obsolete physical templates",
+          "[cbo][cbo_optimization_jobs][cbo_template_walk]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	constexpr idx_t width = 65;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(slice);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		for (idx_t i = 1; i <= width; i++) {
+			PhysicalExpressionDescriptor descriptor;
+			descriptor.origin = source;
+			descriptor.implementation = PhysicalOperatorId(i);
+			REQUIRE(memo.InsertPhysicalExpression(descriptor, {}));
+		}
+		memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(2)));
+		REQUIRE(memo.GetGroupExpressions(root).size() == 1);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.candidates = {FrameworkLeaf(source, 1, 2), FrameworkLeaf(source, 2, 1)};
+		idx_t before = 0;
+		provider.on_templates = [&]() {
+			before = budget.GetConsumedWork(SearchWork::CONTEXT);
+		};
+		vector<idx_t> visits;
+		provider.on_enumerate = [&]() {
+			visits.push_back(budget.GetConsumedWork(SearchWork::CONTEXT) - before);
+		};
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		SearchResult result;
+		for (idx_t step = 0; step < 1024; step++) {
+			const auto start = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(4), nullopt, slice}});
+			REQUIRE(budget.GetConsumedWork() - start <= slice);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome ==
+			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		CHECK(result.best->implementation == ImplementationId(2));
+		REQUIRE_FALSE(visits.empty());
+		// Two leaf implementations, then the logical member, obsolete templates and both current templates.
+		CHECK(visits.front() == 2 + 1 + width + 2);
+		CHECK(engine.GetOptimizationContext(result.best->context).cost_contexts.size() == 2);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO implementation resumes wide logical and physical child lists",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	const idx_t limit = GENERATE(1, 2, 32, 10000);

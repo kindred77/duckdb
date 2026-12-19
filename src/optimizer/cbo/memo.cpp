@@ -3070,6 +3070,22 @@ optional<GroupExpressionId> Memo::NextLogicalGroupExpression(GroupId group, idx_
 	return nullopt;
 }
 
+optional<GroupExpressionId> Memo::NextPhysicalGroupExpression(GroupId group, idx_t &position,
+                                                              SearchBudget &budget) const {
+	const auto &members = groups[ResolveGroup(group).index]->expressions;
+	while (position < members.size()) {
+		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+			return nullopt;
+		}
+		auto id = members[position++];
+		const auto &physical = expressions[id.index]->physical;
+		if (physical && physical->memo_version == version) {
+			return id;
+		}
+	}
+	return nullopt;
+}
+
 vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {
 	group = ResolveGroup(group);
 	vector<GroupExpressionId> result;
