@@ -763,7 +763,11 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 		    EncodePrimaryIndexKey({KeyDomain::PRIMARY_KEY, snapshot.domain->catalog, table, tablet}, keys[probe]);
 		bool private_key = false;
 		for (const auto changes : {pending, finished}) {
-			if (!changes) {
+			if (!changes || changes->primary.empty()) {
+				continue;
+			}
+			// Compare each full key independently, including unordered and cross-tablet inserts.
+			if (insert_keys && changes->primary.rbegin()->first < key) {
 				continue;
 			}
 			const auto found = changes->primary.find(key);
