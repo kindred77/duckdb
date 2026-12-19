@@ -1228,3 +1228,42 @@ TEXT_SCAN 增加 contains，原生无 fast_executor 时保留 ExecuteGeneric，2
 Linux Release，kx1test 四项通过。build/kxc{0,1}.log（YIHUDB_CHAIN_ONLY、YIHUDB_FIXED_WINDOW、YIHUDB_REUSE_PAIRS=40）保留原生探测，每次链比较 1691231 行，无回退，结果一致。两轮原生/候选/构建分别 1274529/1189555/45014、1277821/1193932/46090 µs，构建后余 39960/37799 µs。Q538 仍是初筛，下一轮独立校准。kxi（YIHUDB_INTEGER_SCAN、YIHUDB_SCAN_HOLDOUT=Q539、YIHUDB_REUSE_PAIRS=20）每次 122880 行，独担 −10372/+61487 µs，对照 −30776/−18465，拒绝。最大 RSS 278144 KiB。
 
 逐项复算 778 份输入、771 份不同原文件，742 完整，277 准入。其余按主因分解为成本 318、缺命中 37、无入口 36、无输入 77、小输入 22、构建 10、回退 1。九组自动维护日志按冻结 SQL 哈希核对训练和两份异文留出、反序、每对命中、零对照命中，重算十八个净额，最小超对照 34493292 ns。前二十三轮清单均通过。复算 40 组双轮正毛省估算涉及 36 个拒绝编号，四十次以内 Q211/152/207、540、539 已独立延长复验未通过，Q297/25/619/296/516/18/96/24/737 排序输入至多 372，无法将整条 SQL 波动归因于少量键。其余至少需 63 次，缺实际复用频率。保留恢复条件，优先解决有实际大批链比较的 Q538。M5.4 暂缓，当前证据不含 CBO 竞争。
+
+## 链比较校准与全局验收
+
+2026-12-20，af7ac8e2af7 至 56a7a9e5f00。Linux Release 单线程、4 GB，CBO 关闭。ky1test 三项具名回归通过。复用 FilterBinding、CompiledFilter、FixedFilterProbe、JitPageBudget，在测试中用独立的可空 DOUBLE 相关子查询取形、编译和校准。独立数据 160 万行，四对观测按总开销正部收费，正反各一对校准，准备时间包含编译与两对完整差分。业务及无关对照各四十对，另一进程反序。命令入口 Self evolution YihuDB chain admission，YIHUDB_COVERAGE_ROOT 指向同一 yihudb，YIHUDB_REUSE_PAIRS=40，第二进程另设 YIHUDB_REVERSE=1。见 build/kya.freeze、kya{0,1}.log 与 .rss。每对完整结果一致，校准及业务分别命中 781444、1691231 行，回退和对照命中均为零。
+
+| 进程 | 观测 µs | 准备 µs | 校准较差对毛省 × 40 µs | Q538 原生 µs | 候选 µs | 释放 µs | 净省 µs | 对照差 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 2389 | 99991 | −165440 | 1316302 | 1219299 | 61 | −5438 | −1234 |
+| 1 | 1212 | 100374 | −126480 | 1263956 | 1207476 | 32 | −45138 | −12867 |
+
+两次预留 8192 B，释放后归零，编译子进程峰值 221642752 B，测试进程最高 268916 KiB。独立校准和业务净额均失败，固定候选不发布。Q538 仍归初筛构建成本，未进入正式目录计费。恢复需要独立同型负载也能稳定获益及更低准备成本，仅延长业务留出无法解决校准退化。
+
+### 全量核账
+
+25 轮共 P0 26 项、P1 25 项、P2 25 项。以 ka778/plan.freeze 对齐全部原 SQL，778 编号共 771 份不同文本。七份 Parquet 哈希与九组自动维护及本轮输入一致。按[逐条状态](query_status.csv)复核，未分类为零。
+
+- 完整结构从 665 增至 742（95.37%），超过 740 下限两条。730 个完整节点、12 个完整扫描，其中 76 条源为空计划。其余 24 个元数据、6 个空计划、6 个无扫描，见[逐条回执](no_scan_receipts.csv)。仅在原生计划出现可执行输入时重评。
+- [统一账单](benefit_admission.csv)共 1426 个查询窗口，实测 230 → 559，双轮命中 526。273 条独担全成本后两轮均超过对照，253 条成本拒绝，33 条缺双轮命中。按每个通过编号最后通过版本累加，原生 3581.535844 秒，净省 936.463432 秒（26.1470%），各窗口执行次数不同，不能外推到全库。历史独有 Q324、Q554、Q611、Q639 只合并编号，累计 206 → 277，文本 205 → 275。
+- 另有 102 个初筛编号，65 成本、22 极小输入、10 构建费用、4 缺命中、1 回退。77 个零工作。与 36 个无入口合计 215，不计为通过。已复核其他算子、相邻复用、长窗口和字典路径。成本拒绝待出现更低开销实现或可核对的复用频次，缺命中及极小输入待有适配布局或有效批量。不能把上游波动记作局部收益。
+- [自动维护](automatic_windows.csv)覆盖 FILTER、RANK、TEXT_EXTREMA、SUMMARY、PROJECTION、GROUP_SUM、SCAN、TEXT_SCAN（等值及包含）。每组真实训练后同版本跨连接运行两条异文留出，两个进程反序，扫描每条每轮六对，其余两对。原测试核对结果、冷启动、版本、评估、释放和退役后零槽零预留。十八个窗口逐一重算，最小净省超对照 34493292 ns，最高预留 154293 B、编译进程峰值 1315475456 B。按共享版本评价，不重复计入单条收益。复算器另拒绝 SQL 哈希、净额、对照误命中、留出顺序、完成标志、发布状态、业务零命中七种异常。
+- 范围内未决缺陷和有实测依据可继续的路线为零。M5.4 暂缓，当前证据覆盖显式实验和自动维护。未来接入 CBO 还须验证有利、不利成本下的竞争和缺统计回退，保持默认关闭。
+
+从仓库根目录使用本地冻结输入和日志复算，自动维护前缀按训练、留出 A、留出 B 顺序冻结。第二进程反转留出顺序。
+
+```bash
+python3 test/selfevol/summarize_inventory.py --benefits \
+  dev_docs/self_evolution/benefit_admission.csv \
+  dev_docs/self_evolution/benefit_totals.csv \
+  dev_docs/self_evolution/opportunities.csv \
+  dev_docs/self_evolution/benefit_shared.csv ../yihudb/test/queries_full Q324,Q554,Q611,Q639 \
+  dev_docs/self_evolution/query_status.csv \
+  dev_docs/self_evolution/paired_screens.csv \
+  dev_docs/self_evolution/no_scan_receipts.csv \
+  dev_docs/self_evolution/fixed_screens.csv \
+  dev_docs/self_evolution/reuse_estimates.csv
+python3 test/selfevol/summarize_inventory.py --automatic-windows build/ky_auto.csv \
+  build/{kf3membership,kf3orderedpayloads,kf3extrema,kf3summary,kf3month,kf3groups,kuf,kwe_,kwc}
+cmp build/ky_auto.csv dev_docs/self_evolution/automatic_windows.csv
+```
