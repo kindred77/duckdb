@@ -38,6 +38,7 @@ private:
 	void Refresh();
 	void CheckGroup(GroupId group);
 	bool BuildDependencyKey(GroupId group, DependencyBuild &build);
+	optional_ptr<const MemoOutputLayout> GetOutputLayout(GroupId group, Memo::SlotMappingProgress &progress);
 	optional_ptr<MemoExpressionHandle> GetExpressionHandle(GroupId group, GroupExpressionId expression,
 	                                                       optional_ptr<bool> charged = nullptr);
 	bool FindInputFilter(GroupId group, const Expression &filter, bool hint);
@@ -57,6 +58,8 @@ private:
 	};
 	struct GroupHandles {
 		MemoExpressionHandle::BindingIndex outputs;
+		optional<MemoOutputLayout> layout;
+		idx_t layout_revision = DConstants::INVALID_INDEX;
 		unordered_map<idx_t, HandleEntry> expressions;
 	};
 	unordered_map<idx_t, GroupHandles> handles;

@@ -336,6 +336,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [共享聚合的输入布局和标量性质](gporca_alignment_a5_6_expression_sharing.md#共享聚合的输入布局和标量性质)。逐槽核对分支输出，在实际读取表达式根和节点时消耗生成预算。
 - [x] [统计快照与搜索请求的布局校验](gporca_alignment_a6_output_layout.md#统计快照与搜索请求的布局校验)已核对同序和反序归并、排序规则、列统计类型和原始绑定，保留来源诊断。
 - [x] [按槽位恢复组输出布局](gporca_alignment_a6_output_layout.md#按槽位恢复组输出布局)统一孩子及未展开输入的布局读取，核对反序和反序抵消时的工作量与列坐标。
+- [x] [过滤性质共享组输出布局](gporca_alignment_a6_output_layout.md#过滤性质共享组输出布局)已验证重复请求、换序和暂停恢复，区分借用布局有效期与组性质有效期。
 - [ ] 对齐 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
 - [ ] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与选中物理参数，减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
 - [ ] 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。

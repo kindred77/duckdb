@@ -66,7 +66,6 @@ struct NativeFilterProperties::FilterSearch {
 		GroupId group;
 		unique_ptr<Expression> predicate;
 		bool entered = false;
-		optional<MemoSlotMapping> slots;
 		idx_t position = 0;
 		optional<GroupExpressionId> expression;
 		idx_t condition = 0;
@@ -398,6 +397,27 @@ optional<bool> NativeFilterProperties::BuildRewriteSafety(SafetyBuild &build) {
 	}
 }
 
+optional_ptr<const MemoOutputLayout> NativeFilterProperties::GetOutputLayout(GroupId group,
+                                                                             Memo::SlotMappingProgress &progress) {
+	auto &entry = handles[group.index];
+	// The layout borrows Memo storage. Reacquire it even if an unrelated revision preserved the group facts.
+	if (!entry.layout || entry.layout_revision != memo.GetRevision()) {
+		struct Incomplete {};
+		auto step = [&]() {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				throw Incomplete();
+			}
+		};
+		try {
+			entry.layout = memo.GetOutputLayout(group, step, progress);
+		} catch (const Incomplete &) {
+			return nullptr;
+		}
+		entry.layout_revision = memo.GetRevision();
+	}
+	return *entry.layout;
+}
+
 optional_ptr<MemoExpressionHandle>
 NativeFilterProperties::GetExpressionHandle(GroupId group, GroupExpressionId expression, optional_ptr<bool> charged) {
 	if (charged && !*charged) {
@@ -514,15 +534,11 @@ optional<bool> NativeFilterProperties::ResumeInputFilter(FilterSearch &search, c
 		if (!handle) {
 			return nullopt;
 		}
-		const auto canonical = memo.ResolveGroup(group);
-		if (!frame.slots) {
-			frame.slots = memo.TryGetSlotMapping(group, canonical, search.mapping, budget, SearchWork::GENERATE);
-			if (!frame.slots) {
-				return nullopt;
-			}
+		auto layout = GetOutputLayout(group, search.mapping);
+		if (!layout) {
+			return nullopt;
 		}
 		auto &bindings = memo.GetOriginalOutputBindings(group);
-		auto layout = memo.GetOutputLayout(canonical);
 		auto mapped = frame.predicate ? frame.predicate->Copy() : filter.Copy();
 		bool compatible = true;
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
@@ -536,7 +552,7 @@ optional<bool> NativeFilterProperties::ResumeInputFilter(FilterSearch &search, c
 				    return;
 			    }
 			    auto slot = match.GetIndex();
-			    const auto &type = layout.GetType(frame.slots->GetTarget(slot));
+			    const auto &type = layout->GetType(slot);
 			    if (column.GetReturnType() != type ||
 			        (hint && !column.GetReturnType().EqualsIncludingCollation(type))) {
 				    compatible = false;
@@ -712,12 +728,11 @@ bool NativeFilterProperties::Collect(GuaranteeBuild &build) {
 			throw InternalException("Native filter property requested an invalid group column");
 		}
 		auto slot = match.GetIndex();
-		auto canonical = memo.ResolveGroup(group);
-		auto slots = memo.TryGetSlotMapping(group, canonical, build.mapping, budget, SearchWork::GENERATE);
-		if (!slots) {
+		auto layout = GetOutputLayout(group, build.mapping);
+		if (!layout) {
 			return false;
 		}
-		const auto &type = memo.GetOutputLayout(canonical).GetType(slots->GetTarget(slot));
+		const auto &type = layout->GetType(slot);
 		if (!column.GetReturnType().EqualsIncludingCollation(type)) {
 			if (column.GetReturnType() == type) {
 				return true;

@@ -11717,12 +11717,49 @@ TEST_CASE("CBO filter properties resume logical member reads across implementati
 		REQUIRE(filters.size() == 1);
 		CHECK(FilterSetImplies(*con.context, filters, *weak));
 		CHECK_FALSE(FilterSetImplies(*con.context, filters, *strong));
+		// A warm guarantee reads the request and its one result, without composing the alias again.
+		filters.clear();
+		const auto before = budget.GetConsumedWork();
+		CHECK(read([&]() { return properties.CollectGuaranteedFilters(alias, key, filters); }, true) == 0);
+		REQUIRE(filters.size() == 1);
+		CHECK(budget.GetConsumedWork() - before == 2);
+		CHECK(FilterSetImplies(*con.context, filters, *weak));
+		BoundColumnRefExpression wrong_type(LogicalType::VARCHAR, key.Binding());
+		REQUIRE_THROWS_WITH(properties.CollectGuaranteedFilters(alias, wrong_type, filters),
+		                    Catch::Contains("incompatible group column type"));
+		REQUIRE(filters.size() == 1);
 		return budget.GetConsumedWork();
 	};
 	// Warm immutable operator safety metadata before comparing fresh property services.
 	measure(10000);
 	const auto serial = measure(10000);
 	CHECK(measure(slice) == serial);
+
+	// An unrelated insertion preserves inferred facts but ends the borrowed layout's lifetime.
+	SearchBudget budget(*con.context, 100000);
+	NativeFilterProperties properties(optimizer, memo, budget);
+	vector<unique_ptr<Expression>> filters;
+	REQUIRE(properties.CollectGuaranteedFilters(alias, key, filters));
+	REQUIRE(filters.size() == 1);
+	const auto revision = memo.GetRevision();
+	const auto facts = memo.GetLogicalPropertiesVersion(alias);
+	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(planner.binder->GenerateTableIndex()));
+	REQUIRE(memo.GetRevision() != revision);
+	REQUIRE(memo.GetLogicalPropertiesVersion(alias) == facts);
+	idx_t mapping_work = 0;
+	memo.GetOutputLayout(alias, [&]() { mapping_work++; });
+	REQUIRE(mapping_work > 0);
+	filters.clear();
+	auto before = budget.GetConsumedWork();
+	{
+		SearchBudget::WorkScope scope(budget, 2, SearchBudget::WorkScope::LimitMode::THROW);
+		REQUIRE_THROWS_AS(properties.CollectGuaranteedFilters(alias, key, filters), SearchBudget::WorkLimitReached);
+		REQUIRE(filters.empty());
+	}
+	REQUIRE(properties.CollectGuaranteedFilters(alias, key, filters));
+	CHECK(budget.GetConsumedWork() - before == mapping_work + 2);
+	REQUIRE(filters.size() == 1);
+	CHECK(FilterSetImplies(*con.context, filters, *weak));
 	con.Rollback();
 }
 
