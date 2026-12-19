@@ -884,7 +884,13 @@ static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph,
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
-static void MeasureProjectionReuse(ProjectionKind kind) {
+struct ProjectionHoldout {
+	string first;
+	idx_t first_rows;
+	string second;
+	idx_t second_rows;
+};
+static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout targets = {}) {
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
 	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
@@ -903,7 +909,9 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	DuckDB db(nullptr);
 	Connection con(db);
 	SetupYihuDB(con, root);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (!std::getenv("YIHUDB_PARALLEL_HOLDOUT")) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	}
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
 	auto graph = wide      ? ProjectionExperiment::WideProduct()
@@ -911,7 +919,13 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	             : month   ? ProjectionExperiment::Month()
 	             : weekday ? ProjectionExperiment::DayOfWeek()
 	                       : ProjectionExperiment::Quarter();
-	const string id = floating ? "Q601" : wide ? "Q645" : bands ? "Q597" : month ? "Q545" : weekday ? "Q554" : "Q611";
+	const string id = !targets.first.empty() ? targets.first
+	                  : floating             ? "Q601"
+	                  : wide                 ? "Q645"
+	                  : bands                ? "Q597"
+	                  : month                ? "Q545"
+	                  : weekday              ? "Q554"
+	                                         : "Q611";
 	std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 	REQUIRE(file.good());
 	std::stringstream sql;
@@ -1037,15 +1051,23 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 		auto saved = pair(key, query, false, false);
 		return saved + pair(key, query, false, true);
 	};
-	auto main = run(id, sql.str(), floating ? 10000000 : 100000000);
+	auto main = run(id, sql.str(), targets.first_rows ? targets.first_rows : floating ? 10000000 : 100000000);
 	int64_t drift;
 	if (weekday || month || bands || wide) {
-		const string second = floating ? "Q684" : wide ? "Q646" : bands ? "Q668" : month ? "Q552" : "Q639";
+		const string second = !targets.second.empty() ? targets.second
+		                      : floating              ? "Q684"
+		                      : wide                  ? "Q646"
+		                      : bands                 ? "Q668"
+		                      : month                 ? "Q552"
+		                                              : "Q639";
 		std::ifstream holdout(string(root) + "/test/queries_full/" + second + ".sql");
 		REQUIRE(holdout.good());
 		std::stringstream query;
 		query << holdout.rdbuf();
-		drift = run(second, query.str(), (bands || month) ? 100000000 : 300000000);
+		drift = run(second, query.str(),
+		            targets.second_rows ? targets.second_rows
+		            : (bands || month)  ? 100000000
+		                                : 300000000);
 	} else {
 		drift = run("clicks", filtered, 1333333);
 	}
@@ -1060,6 +1082,12 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB spend bands admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::DOUBLE_BANDS, {"Q662", 9007824, "Q685", 9007824});
+}
+TEST_CASE("Self evolution YihuDB refund bands admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::DOUBLE_BANDS, {"Q704", 10000000, "Q671", 2000000});
 }
 TEST_CASE("Self evolution YihuDB floating bands admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::DOUBLE_BANDS);
@@ -1669,6 +1697,12 @@ TEST_CASE("Self evolution YihuDB packed groups", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (std::getenv("YIHUDB_MIXED_OUTPUTS")) {
+		for (string id : {"Q673", "Q686", "Q699"}) {
+			CheckPackedGroups(con, {{id, YihuDBQuery(root, id)}});
+		}
+		return;
+	}
 	CheckPackedGroups(con, {{"Q597", YihuDBQuery(root, "Q597")}, {"Q668", YihuDBQuery(root, "Q668")}});
 	for (string id : {"Q673", "Q686", "Q699", "Q601", "Q684"}) {
 		CheckPackedGroups(con, {{id, YihuDBQuery(root, id)}});

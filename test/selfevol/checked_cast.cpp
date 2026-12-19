@@ -735,6 +735,11 @@ TEST_CASE("Self evolution YihuDB mixed predicates", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	if (std::getenv("YIHUDB_MIXED_OUTPUTS")) {
+		CheckCompiledPredicate(con, YihuDBQuery(root, "Q270"), false, "Q270", "", true);
+		CheckCompiledPredicate(con, YihuDBQuery(root, "Q591"), false, "Q591");
+		return;
+	}
 	for (string id : {"Q38", "Q59", "Q373", "Q416", "Q270", "Q591", "Q570"}) {
 		CheckCompiledPredicate(con, YihuDBQuery(root, id), id != "Q270" && id != "Q591", id, "", id == "Q270");
 	}
