@@ -219,6 +219,17 @@ struct PredicateBuilder {
 			}
 			auto id = builder.LoadConstant(keys.size(), type);
 			keys.push_back(value);
+			// Discrete scan bounds share one inclusive comparison shape.
+			if (!row && type == LogicalTypeId::DATE) {
+				auto days = value.GetValueUnsafe<date_t>().days;
+				if (op == ExpressionType::COMPARE_GREATERTHAN && days < INT32_MAX) {
+					keys.back() = Value::DATE(date_t(days + 1));
+					op = ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+				} else if (op == ExpressionType::COMPARE_LESSTHAN && days > INT32_MIN) {
+					keys.back() = Value::DATE(date_t(days - 1));
+					op = ExpressionType::COMPARE_LESSTHANOREQUALTO;
+				}
+			}
 			bool negate = op == ExpressionType::COMPARE_NOTEQUAL;
 			auto cmp_id =
 			    builder.Append({SuboperatorType::COMPARE, {*left, id}, 0, negate ? ExpressionType::COMPARE_EQUAL : op});
@@ -231,6 +242,12 @@ struct PredicateBuilder {
 };
 } // namespace
 
+unique_ptr<Expression> FilterBinding::ContainsPredicate(const string &key) {
+	vector<unique_ptr<Expression>> args;
+	args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0));
+	args.push_back(make_uniq<BoundConstantExpression>(Value(key)));
+	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(GetStringContains()), std::move(args), nullptr);
+}
 std::optional<FilterBinding> FilterBinding::LowerScan(const Expression &expr) {
 	auto regular = Lower(expr);
 	if (regular) {

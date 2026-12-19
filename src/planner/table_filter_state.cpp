@@ -1,5 +1,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -25,7 +26,7 @@
 
 namespace duckdb {
 
-class BooleanFilterCache final : public TableFilterCache {
+class BooleanFilterCache : public TableFilterCache {
 public:
 	BooleanFilterCache(const SelectionVector &selected, idx_t selected_count, idx_t count)
 	    : matches(make_unsafe_uniq_array<bool>(count)), match_count(selected_count), value_count(count) {
@@ -98,6 +99,56 @@ static unique_ptr<TableFilterCache> CreateBooleanCache(ExpressionFilterExecutor 
 	executor.FilterSelection(selected, values, count, selected_count);
 	return make_uniq<BooleanFilterCache>(selected, selected_count, count);
 }
+
+namespace selfevol {
+class SparseFilterCache final : public BooleanFilterCache {
+public:
+	SparseFilterCache(const SelectionVector &selected, idx_t hits, idx_t count)
+	    : BooleanFilterCache(selected, hits, count) {
+		for (idx_t i = 0; i < positions.keys.size(); i++) {
+			positions.keys[i] = selected.get_index(i % hits);
+		}
+	}
+	void FilterInternal(const SelectionVector &values, SelectionVector &sel, idx_t &count) override {
+		if (!count || count > STANDARD_VECTOR_SIZE || sel.IsSet() || !values.IsSet() || values.Capacity() < count) {
+			BooleanFilterCache::FilterInternal(values, sel, count);
+			return;
+		}
+		SelectionVector output(count);
+		auto hits = positions.Select(values, output, count);
+		if (hits != count) {
+			sel = std::move(output);
+		}
+		count = hits;
+	}
+
+private:
+	SparseSelection positions;
+};
+
+unique_ptr<TableFilterCache> CreateScanCache(ExpressionFilterExecutor &executor, Vector &values, idx_t count) {
+	if (!count || count > 20000 || values.GetVectorType() != VectorType::FLAT_VECTOR || count != values.size()) {
+		return CreateBooleanCache(executor, values, count);
+	}
+	SelectionVector selected(count);
+	idx_t total = 0;
+	for (idx_t offset = 0; offset < count; offset += STANDARD_VECTOR_SIZE) {
+		auto size = MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - offset);
+		Vector slice(values.GetType(), 0);
+		slice.Slice(values, offset, offset + size);
+		SelectionVector local;
+		auto hits = size;
+		executor.FilterSelection(local, slice, size, hits);
+		for (idx_t i = 0; i < hits; i++) {
+			selected.set_index(total++, offset + local.get_index(i));
+		}
+	}
+	if (total && total < count && total <= SparseSelection::CAPACITY && SparseSelection::Available()) {
+		return make_uniq<SparseFilterCache>(selected, total, count);
+	}
+	return make_uniq<BooleanFilterCache>(selected, total, count);
+}
+} // namespace selfevol
 
 TableFilterState::~TableFilterState() {
 	if (cache_identity) {

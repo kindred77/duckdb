@@ -450,6 +450,27 @@ bool Program::IsMultiBigIntPredicate() const {
 	return true;
 }
 // a < x OR (a = y AND b < z), with either strict comparison reversible.
+bool Program::IsDateRange() const {
+	auto &n = region.nodes;
+	if (!EmitsSelection() || region.column_count != 1 || region.constant_count != 2 || n.size() != 7 ||
+	    n[0].kind != SuboperatorType::LOAD_COLUMN || n[0].source_type != LogicalTypeId::DATE ||
+	    n[5].kind != SuboperatorType::CONJUNCTION || n[5].operation != ExpressionType::CONJUNCTION_AND ||
+	    n[6].inputs[0].index != 5) {
+		return false;
+	}
+	for (idx_t k = 0; k < 2; k++) {
+		auto pos = 2 + 2 * k;
+		auto &cmp = n[pos];
+		if (n[pos - 1].kind != SuboperatorType::LOAD_CONSTANT || cmp.kind != SuboperatorType::COMPARE ||
+		    cmp.inputs[0].index != 0 || cmp.inputs[1].index != pos - 1 || n[5].inputs[k].index != pos ||
+		    cmp.operation !=
+		        (k ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHANOREQUALTO)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Program::IsOrderedPair() const {
 	if (!IsMultiBigIntPredicate() || region.column_count != 2 || region.constant_count != 3 || values.size() != 10) {
 		return false;

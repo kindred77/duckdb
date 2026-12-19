@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -20,7 +21,7 @@ namespace {
 bool HasValidationCorpus(const Program &graph) {
 	const auto &region = graph.GetRegion();
 	if (graph.IsSmallIntSet() || graph.IsBigIntSet() || graph.IsBigIntPredicate() || graph.IsOrderedPair() ||
-	    graph.IsCheckedCastComparison()) {
+	    graph.IsDictionaryPredicate() || graph.IsCheckedCastComparison()) {
 		return true;
 	}
 	if (!graph.IsInt32Conjunction() || region.constant_count || region.column_count != 6) {
@@ -51,7 +52,7 @@ bool HasValidationCorpus(const Program &graph) {
 }
 
 // Rebuild a tree with synthetic parameters. Never retain literals from the observed query.
-unique_ptr<Expression> BigIntPredicate(const Program &graph) {
+unique_ptr<Expression> ComparisonTree(const Program &graph) {
 	auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> expressions(nodes.size());
 	for (idx_t i = 1; i + 1 < nodes.size(); i++) {
@@ -60,8 +61,9 @@ unique_ptr<Expression> BigIntPredicate(const Program &graph) {
 		case SuboperatorType::LOAD_COLUMN:
 			break;
 		case SuboperatorType::LOAD_CONSTANT:
-			expressions[i] =
-			    make_uniq<BoundConstantExpression>(Value::BIGINT(graph.IsOrderedPair() ? 0 : int64_t(node.slot) - 1));
+			expressions[i] = make_uniq<BoundConstantExpression>(
+			    graph.IsDateRange() ? Value::DATE(date_t(node.slot ? 1 : -1))
+			                        : Value::BIGINT(graph.IsOrderedPair() ? 0 : int64_t(node.slot) - 1));
 			break;
 		case SuboperatorType::COMPARE: {
 			auto &key = expressions[node.inputs[1].index];
@@ -70,7 +72,8 @@ unique_ptr<Expression> BigIntPredicate(const Program &graph) {
 			}
 			expressions[i] = BoundComparisonExpression::Create(
 			    node.operation,
-			    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, nodes[node.inputs[0].index].slot),
+			    make_uniq<BoundReferenceExpression>(graph.IsDateRange() ? LogicalType::DATE : LogicalType::BIGINT,
+			                                        nodes[node.inputs[0].index].slot),
 			    std::move(key));
 			break;
 		}
@@ -103,8 +106,11 @@ unique_ptr<Expression> BigIntPredicate(const Program &graph) {
 unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program &graph) {
 	const auto &nodes = graph.GetRegion().nodes;
 	vector<unique_ptr<Expression>> terms;
-	if (graph.IsBigIntPredicate() || graph.IsOrderedPair()) {
-		return BigIntPredicate(graph);
+	if (graph.IsContains()) {
+		return FilterBinding::ContainsPredicate("needle");
+	}
+	if (graph.IsBigIntPredicate() || graph.IsOrderedPair() || graph.IsDateRange()) {
+		return ComparisonTree(graph);
 	}
 	if (graph.IsCheckedCastComparison()) {
 		auto source = make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0);
@@ -167,7 +173,8 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
-	auto binding = FilterBinding::Lower(*predicate);
+	auto binding =
+	    hot.graph.IsDictionaryPredicate() ? FilterBinding::LowerScan(*predicate) : FilterBinding::Lower(*predicate);
 	if (!binding || !binding->Graph().Matches(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
@@ -209,6 +216,99 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
 		return true;
 	};
+	if (hot.graph.IsDictionaryPredicate()) {
+		// This replay measures indexed selection only. Validate the compiled dictionary predicate separately.
+		if (!SparseSelection::Available()) {
+			report.status = MaintenanceStatus::UNSUPPORTED;
+			return nullptr;
+		}
+		constexpr idx_t n = STANDARD_VECTOR_SIZE;
+		for (auto seed : {42, 907}) {
+			std::mt19937 rng(seed);
+			DataChunk input;
+			if (hot.graph.IsContains()) {
+				input.Initialize(context, {LogicalType::VARCHAR});
+				auto writer = FlatVector::Writer<string_t>(input.data[0], n);
+				for (idx_t j = 0; j < n; j++) {
+					if (j % 19 == 0) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(j == 4 ? string_t("a needle in hay") : string_t("other"));
+					}
+				}
+			} else {
+				input.Initialize(context, {LogicalType::DATE});
+				auto writer = FlatVector::Writer<date_t>(input.data[0], n);
+				for (idx_t j = 0; j < n; j++) {
+					if (j % 19 == 0) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(date_t(static_cast<int32_t>(j) - 65));
+					}
+				}
+			}
+			input.CheckCardinality(n);
+			auto hits = native.SelectExpression(input, reference);
+			if (hits != (hot.graph.IsContains() ? 1 : 3) || code->TrySelect(input, result, true) != hits) {
+				return nullptr;
+			}
+			SparseSelection sparse;
+			std::array<bool, n> mask {};
+			for (idx_t j = 0; j < hits; j++) {
+				if (reference.get_index(j) != result.get_index(j)) {
+					return nullptr;
+				}
+				mask[result.get_index(j)] = true;
+				sparse.keys[j] = result.get_index(j);
+			}
+			for (idx_t i = hits; i < sparse.keys.size(); i++) {
+				sparse.keys[i] = sparse.keys.front();
+			}
+			SelectionVector ids(n);
+			for (idx_t j = 0; j < n; j++) {
+				ids.set_index(j, rng() % (hot.graph.IsContains() ? 23 : n));
+			}
+			for (bool grouped : {false, true}) {
+				if (grouped) {
+					std::sort(ids.data(), ids.data() + n);
+				}
+				auto run = [&](bool fixed, idx_t count) {
+					return fixed ? sparse.Select(ids, result, count)
+					             : SelectionVector::SelectFromBoolean(mask.data(), &ids, count,
+					                                                  array_ptr<sel_t>(reference.data(), n));
+				};
+				for (auto count : {n - 1, n}) {
+					auto expected = run(false, count);
+					if (run(true, count) != expected ||
+					    !std::equal(reference.data(), reference.data() + expected, result.data())) {
+						return nullptr;
+					}
+				}
+				auto expected_hits = run(false, n);
+				auto time = [&](bool fixed) {
+					auto start = std::chrono::steady_clock::now();
+					idx_t selected = 0;
+					for (idx_t j = 0; j < 64; j++) {
+						selected += run(fixed, n);
+					}
+					if (selected != 64 * expected_hits) {
+						throw InternalException("Dictionary selection changed during calibration");
+					}
+					return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+				};
+				auto base = time(false);
+				auto compiled = time(true);
+				compiled += time(true);
+				base += time(false);
+				report.validation_rows += 128 * n;
+				report.native_ns += base;
+				report.fixed_ns += compiled;
+				min_gain = std::min(min_gain, base > 0 ? 1 - compiled / base : 0.);
+			}
+		}
+		report.savings_ns = report.forecast.Estimate(min_gain);
+		return code;
+	}
 	const bool small_set = hot.graph.IsSmallIntSet();
 	// Independent seeds, each in random and grouped order. All cases must pass.
 	for (auto seed : {42, 907}) {

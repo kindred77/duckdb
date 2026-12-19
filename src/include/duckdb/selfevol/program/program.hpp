@@ -125,6 +125,16 @@ public:
 	DUCKDB_API bool IsBigIntPredicate() const;
 	DUCKDB_API bool IsMultiBigIntPredicate() const;
 	DUCKDB_API bool IsOrderedPair() const;
+	DUCKDB_API bool IsDateRange() const;
+	bool IsContains() const {
+		auto &nodes = region.nodes;
+		return EmitsSelection() && nodes.size() == 4 && nodes[0].kind == SuboperatorType::LOAD_COLUMN &&
+		       nodes[1].kind == SuboperatorType::LOAD_CONSTANT && nodes[2].kind == SuboperatorType::TEXT_CONTAINS &&
+		       nodes[2].inputs[0].index == 0 && nodes[2].inputs[1].index == 1 && nodes[3].inputs[0].index == 2;
+	}
+	bool IsDictionaryPredicate() const {
+		return IsDateRange() || IsContains();
+	}
 	DUCKDB_API bool IsCheckedCastComparison() const;
 	DUCKDB_API bool AcceptsBindings(const vector<LogicalType> &columns, const vector<Value> &constants) const;
 	DUCKDB_API bool Matches(const Program &other) const;

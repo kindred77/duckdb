@@ -110,13 +110,18 @@ shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context) {
 	return shared_ptr_cast<ObjectCacheEntry, CatalogOwner>(entry)->catalog;
 }
 
-void KernelCatalog::EnableExperiment(ClientContext &context, bool boundary) {
-	auto catalog = Get(context);
-	FilterExperiment::Capture capture = [catalog, boundary]() {
+static void EnableFilterExperiment(ClientContext &context, bool boundary, bool scan) {
+	auto catalog = KernelCatalog::Get(context);
+	FilterExperiment::Capture capture = [catalog, boundary, scan]() {
 		auto snapshot = catalog->Capture();
-		return [catalog, snapshot, boundary](const Expression &expr) -> unique_ptr<FilterKernel> {
-			auto binding = FilterBinding::Lower(expr);
-			if (!binding || (boundary && !binding->Graph().IsOrderedPair())) {
+		return [catalog, snapshot, boundary, scan](const Expression &expr) -> unique_ptr<FilterKernel> {
+			if (scan && expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND &&
+			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION) {
+				return nullptr;
+			}
+			auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::Lower(expr);
+			if (!binding || (boundary && !binding->Graph().IsOrderedPair()) ||
+			    (scan && !binding->Graph().IsDictionaryPredicate())) {
 				return nullptr;
 			}
 			auto candidate = snapshot.Lookup(binding->Graph());
@@ -133,8 +138,15 @@ void KernelCatalog::EnableExperiment(ClientContext &context, bool boundary) {
 	if (boundary) {
 		FilterExperiment::EnableBoundary(context, std::move(capture));
 	} else {
-		FilterExperiment::Enable(context, std::move(capture));
+		FilterExperiment::Enable(context, std::move(capture), scan);
 	}
+}
+
+void KernelCatalog::EnableExperiment(ClientContext &context, bool boundary) {
+	EnableFilterExperiment(context, boundary, false);
+}
+void KernelCatalog::EnableScanExperiment(ClientContext &context) {
+	EnableFilterExperiment(context, false, true);
 }
 
 void KernelCatalog::Commit(const Program &graph, idx_t version, const FilterWork &work) {

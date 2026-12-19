@@ -20,6 +20,7 @@ class FilterBinding {
 public:
 	DUCKDB_API static std::optional<FilterBinding> Lower(const Expression &expr);
 	DUCKDB_API static std::optional<FilterBinding> LowerRow(const Expression &expr);
+	DUCKDB_API static unique_ptr<Expression> ContainsPredicate(const string &key);
 	DUCKDB_API static std::optional<FilterBinding> LowerScan(const Expression &expr);
 	const vector<Value> &ScanKeys() const {
 		return scan_keys;

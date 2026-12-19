@@ -17,7 +17,8 @@ enum class KernelLayout : uint8_t {
 	BIGINT_FLAT_DICTIONARY_OR_CONSTANT,
 	INTEGER_FLAT_DICTIONARY_OR_CONSTANT,
 	DATE_PAIR_FLAT_DICTIONARY_OR_CONSTANT,
-	BIGINT_PAIR_FLAT_OR_DICTIONARY
+	BIGINT_PAIR_FLAT_OR_DICTIONARY,
+	VARCHAR_FLAT_DICTIONARY_OR_CONSTANT
 };
 enum class KernelFallback : uint8_t { NATIVE_BATCH };
 
@@ -78,6 +79,12 @@ struct KernelABI {
 		}
 		if (graph.IsInt32Conjunction()) {
 			return KernelABI {1, KernelLayout::FLAT_ALL_VALID};
+		}
+		if (graph.IsContains()) {
+			return KernelABI {20, KernelLayout::VARCHAR_FLAT_DICTIONARY_OR_CONSTANT};
+		}
+		if (graph.IsDateRange()) {
+			return KernelABI {19, KernelLayout::DATE_FLAT_DICTIONARY_OR_CONSTANT};
 		}
 		if (graph.IsOrderedPair()) {
 			return KernelABI {18, KernelLayout::BIGINT_PAIR_FLAT_OR_DICTIONARY};

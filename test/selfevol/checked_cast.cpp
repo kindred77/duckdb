@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/kernel_contract.hpp"
+#include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "test_helpers.hpp"
 #ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/execution/expression_executor.hpp"
@@ -680,6 +681,217 @@ TEST_CASE("Self evolution YihuDB boundary reuse", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution sparse dictionary positions", "[.][selfevol]") {
+	SparseSelection sparse;
+	sparse.keys = {0, 37, 29, 37};
+	SelectionVector ids(STANDARD_VECTOR_SIZE), hits(STANDARD_VECTOR_SIZE);
+	for (idx_t j = 0; j < STANDARD_VECTOR_SIZE; j++) {
+		ids.set_index(j, (j * 23) % 47);
+	}
+	for (idx_t n : {idx_t(0), idx_t(1), idx_t(15), idx_t(16), idx_t(17), idx_t(63), idx_t(2047), idx_t(2048)}) {
+		auto count = sparse.Select(ids, hits, n);
+		idx_t expected = 0;
+		for (idx_t j = 0; j < n; j++) {
+			auto v = ids.get_index(j);
+			if (v == 0 || v == 37 || v == 29) {
+				REQUIRE(hits.get_index(expected++) == j);
+			}
+		}
+		REQUIRE(count == expected);
+	}
+	REQUIRE_THROWS(sparse.Select(ids, hits, STANDARD_VECTOR_SIZE + 1));
+}
+
+static void CheckDictionaryAdmission(bool text, bool date_order = false) {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root || !SparseSelection::Available()) {
+		return;
+	}
+	using Clock = std::chrono::steady_clock;
+	auto micros = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	unique_ptr<Expression> expr;
+	if (text) {
+		expr = FilterBinding::ContainsPredicate("match");
+	} else {
+		vector<unique_ptr<Expression>> terms;
+		for (bool upper : {false, true}) {
+			terms.push_back(BoundComparisonExpression::Create(
+			    upper ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+			    make_uniq<BoundReferenceExpression>(LogicalType::DATE, 0),
+			    make_uniq<BoundConstantExpression>(Value::DATE(date_t(upper ? 102 : 100)))));
+		}
+		expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+	}
+	auto binding = FilterBinding::LowerScan(*expr);
+	REQUIRE(binding);
+	REQUIRE(binding->Graph().IsDictionaryPredicate());
+	// Replay the native cache selector on independent dictionaries. Charge only the indexed portion.
+	constexpr idx_t n = STANDARD_VECTOR_SIZE;
+	const idx_t pairs = text ? 8 : 24;
+	const idx_t blocks = (text ? 100000000 : 30000000) / n;
+	std::array<bool, 4096> mask {};
+	for (idx_t j = 0; j < mask.size(); j++) {
+		mask[j] = text ? j == 4 : j >= 100 && j <= 102;
+	}
+	SelectionVector ids(n), output(n);
+	for (idx_t j = 0; j < n; j++) {
+		ids.set_index(j, (j * 373 + 37) % (text ? 23 : mask.size()));
+	}
+	int64_t delta = 0;
+	for (idx_t rep = 0; rep < pairs; rep++) {
+		idx_t totals[2] = {};
+		for (idx_t pos = 0; pos < 2; pos++) {
+			auto observe = pos ^ reverse ^ (rep % 2);
+			FilterWork work;
+			auto start = Clock::now();
+			for (idx_t j = 0; j < blocks; j++) {
+				auto hits =
+				    SelectionVector::SelectFromBoolean(mask.data(), &ids, n, array_ptr<sel_t>(output.data(), n));
+				totals[observe] += hits;
+			}
+			if (observe) {
+				auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+				work.Add(blocks * n, totals[observe], true, ns);
+				catalog->Commit(binding->Graph(), 0, work);
+			}
+			delta += observe ? -micros(start) : micros(start);
+		}
+		REQUIRE(totals[0] == totals[1]);
+	}
+	MaintenanceLimits limits;
+	limits.observation_ns = MaxValue<int64_t>(0, -delta) * 1000;
+	limits.lifetime_ns = 120000000000ULL;
+	limits.max_byte_seconds = 120ULL << 20;
+	auto start = Clock::now();
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, pairs, limits);
+	auto prep = micros(start);
+	std::printf("DICT_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
+	            (unsigned long long)report.version, (long long)delta, (long long)prep, report.native_ns,
+	            report.fixed_ns, report.savings_ns, (unsigned long long)report.reserved_jit_bytes,
+	            (unsigned long long)report.worker_peak_rss);
+	std::fflush(stdout);
+	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+	REQUIRE(report.validation_rows > 0);
+	std::atomic<idx_t> rows {0}, failures {0};
+	class ScanProbe final : public FilterKernel {
+	public:
+		ScanProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &failures_p)
+		    : lease(std::move(lease_p)), rows(rows_p), failures(failures_p) {
+		}
+		idx_t Id() const override {
+			return lease->Id();
+		}
+		const char *Implementation() const override {
+			return lease->Implementation();
+		}
+		std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
+			auto count = lease->TrySelect(input, output);
+			if (count) {
+				rows += input.size();
+			} else {
+				++failures;
+			}
+			return count;
+		}
+
+	private:
+		unique_ptr<KernelLease> lease;
+		std::atomic<idx_t> &rows, &failures;
+	};
+	auto enable = [&] {
+		FilterExperiment::Enable(
+		    ctx,
+		    [&] {
+			    auto snapshot = catalog->Capture();
+			    return [&, snapshot](const Expression &expression) -> unique_ptr<FilterKernel> {
+				    auto next = FilterBinding::LowerScan(expression);
+				    if (!next) {
+					    return nullptr;
+				    }
+				    auto candidate = snapshot.Lookup(next->Graph());
+				    if (!candidate) {
+					    return nullptr;
+				    }
+				    auto lease = catalog->Bind(snapshot, *candidate, std::move(*next));
+				    if (!lease || lease->Id() != report.version) {
+					    throw InternalException("Unexpected dictionary lease");
+				    }
+				    return make_uniq<ScanProbe>(std::move(lease), rows, failures);
+			    };
+		    },
+		    true);
+	};
+	int64_t savings = 0, control = 0;
+	vector<string> ids_to_test = date_order ? vector<string> {"Q220", "Q251", "control"}
+	                             : text     ? vector<string> {"Q217", "Q247", "control"}
+	                                        : vector<string> {"Q31", "Q121", "control"};
+	for (auto &id : ids_to_test) {
+		auto sql = id == "control" ? string("SELECT count(*) FROM test.cust WHERE created_at=DATE '2018-02-01'")
+		                           : YihuDBQuery(root, id);
+		rows = 0;
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		enable();
+		auto actual = con.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		std::printf("DICT_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)rows.load(),
+		            (unsigned long long)failures.load());
+		std::fflush(stdout);
+		REQUIRE(failures.load() == 0);
+		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));
+		for (idx_t rep = 0; rep < pairs / 2; rep++) {
+			unique_ptr<QueryResult> result[2];
+			int64_t us[2];
+			for (idx_t pos = 0; pos < 2; pos++) {
+				auto arm = pos ^ reverse ^ (rep % 2);
+				auto begin = Clock::now();
+				if (arm) {
+					KernelCatalog::EnableScanExperiment(ctx);
+				}
+				result[arm] = con.Query(sql);
+				if (arm) {
+					FilterExperiment::Disable(ctx);
+				}
+				us[arm] = micros(begin);
+				REQUIRE_FALSE(result[arm]->HasError());
+			}
+			REQUIRE(result[0]->Equals(*result[1]));
+			std::printf("DICT_PAIR,%s,%u,%lld,%lld\n", id.c_str(), unsigned(reverse ^ (rep % 2)), (long long)us[0],
+			            (long long)us[1]);
+			(id == "control" ? control : savings) += us[0] - us[1];
+		}
+	}
+	REQUIRE(catalog->LiveSlots() == 1);
+	start = Clock::now();
+	catalog->Retire(false);
+	auto retire = micros(start);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	REQUIRE(report.retention->Released());
+	std::printf("DICT_NET,%lld,%lld,%lld,%.3f\n", (long long)(savings + MinValue<int64_t>(0, delta) - prep - retire),
+	            (long long)control, (long long)retire, report.retention->ByteSeconds().value());
+}
+
+TEST_CASE("Self evolution YihuDB date admission", "[.][selfevol]") {
+	CheckDictionaryAdmission(false);
+}
+TEST_CASE("Self evolution YihuDB contains admission", "[.][selfevol]") {
+	CheckDictionaryAdmission(true);
+}
+TEST_CASE("Self evolution YihuDB contains by date", "[.][selfevol]") {
+	CheckDictionaryAdmission(true, true);
+}
 TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -1613,6 +1825,25 @@ static void CheckBoundScan(Connection &con, const string &sql, bool expect_key =
 		}
 	}
 }
+TEST_CASE("Self evolution dictionary scan cache", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto file = TestCreatePath("selfevol_cached_selection.parquet");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i, DATE '2000-01-01'+NULLIF((i*71)%4301,0)::INTEGER d, "
+	                          "CASE WHEN i%9=0 THEN NULL WHEN i%13=0 THEN 'hit' ELSE 'miss' END s "
+	                          "FROM range(260133) r(i)) TO '" +
+	                          file + "' (FORMAT PARQUET, ROW_GROUP_SIZE 122880)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW items AS SELECT * FROM read_parquet('" + file + "')"));
+	for (string cond : {"d>'2000-02-01' AND d<'2000-02-05'", "d BETWEEN '2000-03-01' AND '2007-01-01'",
+	                    "contains(s,'hit')", "contains(s,'i')", "contains(s,'zz')", "s IS NULL"}) {
+		auto sql = "SELECT i FROM items WHERE " + cond + " ORDER BY i";
+		CheckBoundScan(con, sql, cond != "s IS NULL");
+	}
+	CheckBoundScan(con, "SELECT i FROM items WHERE contains(s,'hit') ORDER BY i", true, true);
+}
+
 TEST_CASE("Self evolution compound scans", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
