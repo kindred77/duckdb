@@ -256,6 +256,7 @@ namespace {
 // Parent costs can depend on both batch size and source finalization.
 bool SameParentCostInputs(const CostContext &left, const CostContext &right) {
 	return left.input.output.batch_rows == right.input.output.batch_rows &&
+	       left.input.output.first_pipeline_rows == right.input.output.first_pipeline_rows &&
 	       GetFinalizeSource(left.input.operation) == GetFinalizeSource(right.input.operation);
 }
 

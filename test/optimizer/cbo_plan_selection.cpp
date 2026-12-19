@@ -3061,6 +3061,7 @@ struct CTELifecycleSource {
 };
 
 struct CTELifecyclePlan {
+	idx_t producer_batch = 0;
 	double delivery_writes = 0;
 	PipelineBroadcastExchangeConsumerSummary delivery;
 	unique_ptr<PreparedStatement> prepared;
@@ -3163,6 +3164,7 @@ CTELifecyclePlan PrepareFixedSharingPlan(Connection &con, const string &sql, idx
 		}
 
 		if (selected.best->input.operation == CostOperation::CTE) {
+			result.producer_batch = selected.best->input.inputs[0].batch_rows;
 			result.delivery_writes = selected.best->cost.write_bytes;
 			for (auto &child : selected.best->children) {
 				result.delivery_writes -= child->cost.write_bytes;
@@ -3611,6 +3613,48 @@ TEST_CASE("CBO prices small producer batches at the selected cross product bound
 		REQUIRE(cte.exchange->AppendedChunkCount() == expected);
 		CHECK(cte.working_table->Count() == 0);
 		const auto copied = expected * width + (shape == 2 ? rows : 0);
+		CHECK(plan.delivery_writes == double(copied * sizeof(int64_t)));
+	}
+}
+
+TEST_CASE("CBO buffered CTEs retain small batches through limits and uniform union inputs",
+          "[cbo][cbo_plan_selection][cbo_cte_batch_sources]") {
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
+	CAPTURE(shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const idx_t width = STANDARD_VECTOR_SIZE / 4;
+	const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * width;
+	auto source = [&](idx_t rows) {
+		return "SELECT i AS k FROM range(" + to_string(rows) + ") t(i)";
+	};
+	auto cross = [&](idx_t batches) {
+		return source(width) + ",range(" + to_string(batches) + ") u(j)";
+	};
+	const vector<string> producers {cross(2 * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 3) + " LIMIT " +
+	                                    to_string(2 * window + 1) + " OFFSET " + to_string(width),
+	                                cross(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + 1) + " UNION ALL " + cross(3),
+	                                source(width) + " UNION ALL " + source(width),
+	                                source(width) + " UNION ALL " + source(width / 2),
+	                                source(width) + " UNION ALL " + source(width),
+	                                source(width) + " UNION ALL " + source(width) + " LIMIT " + to_string(width + 1) +
+	                                    " OFFSET 1"};
+	const string sql = "WITH q AS MATERIALIZED (" + producers[shape] + ") SELECT k FROM q LIMIT 1" +
+	                   (shape == 4 ? " OFFSET " + to_string(width) : "");
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	CHECK(plan.producer_batch == (shape == 3 ? STANDARD_VECTOR_SIZE : width));
+	const auto copied = shape < 2 ? window : shape == 4 ? 2 * width : shape == 5 ? width - 1 : width;
+	const auto chunks = shape < 2 ? PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS : shape == 4 ? 2 : 1;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(shape == 5 ? 1 : 0));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->GetConsumerSummary().buffered == 1);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
 		CHECK(plan.delivery_writes == double(copied * sizeof(int64_t)));
 	}
 }

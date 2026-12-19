@@ -363,6 +363,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [长前缀与常量偏移的缓冲交付](gporca_alignment_a6_cte_admission.md#长前缀与常量偏移的缓冲交付)。单线程 64 次固定回放核对累计追加批次和工作表，分开计算累计复制和单轮峰值。
 
 - [x] [小批交叉连接的交付与候选保留](gporca_alignment_a6_cte_admission.md#小批交叉连接的交付与候选保留)。按选中孩子的交付批量计算投影和交换成本，验证父计划反转孩子排名时的候选保留。
+- [x] [流式 LIMIT 与 UNION ALL 的交付批量](gporca_alignment_a6_cte_admission.md#流式-limit-与-union-all-的交付批量)核对六种固定计划、分段恢复及相同批量的首分支长度反转父级排名。
 
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。

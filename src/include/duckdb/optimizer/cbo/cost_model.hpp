@@ -73,6 +73,8 @@ struct CostRelation {
 	bool has_variable_width = false;
 	//! Expected rows per full output batch of the selected plan, independent of vector allocation capacity.
 	idx_t batch_rows = STANDARD_VECTOR_SIZE;
+	//! Estimated rows before the first serial UNION ALL pipeline ends, or zero if unknown.
+	double first_pipeline_rows = 0;
 	static CostRelation FromStatistics(const NativeStatisticsView &statistics, double local_rows);
 	static CostRelation FromStatistics(const NativeStatisticsSnapshot &statistics, double local_rows);
 	static CostRelation FromSingleHostStatistics(const NativeStatisticsSnapshot &statistics);

@@ -4027,9 +4027,11 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	con.BeginTransaction();
-	const string sql = "WITH q AS MATERIALIZED (SELECT a.i+b.j AS k FROM range(67) a(i),range(512) b(j)) "
-	                   "SELECT k FROM q LIMIT 1 OFFSET 16384";
-	CheckSelectedCostResume(con, sql, prune, {});
+	const auto shape = GENERATE(0, 1, 2);
+	const string cross = "SELECT a.i+b.j AS k FROM range(67) a(i),range(512) b(j)";
+	const vector<string> sources {cross, cross + " LIMIT 32769 OFFSET 512", cross + " UNION ALL " + cross};
+	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + sources[shape] + ") SELECT k FROM q LIMIT 1 OFFSET 16384",
+	                        prune, {});
 	con.Rollback();
 }
 

@@ -137,6 +137,10 @@ void ValidateRelation(const CostRelation &relation, const LocalTopology &topolog
 	ValidateCostNumber(relation.global_rows);
 	ValidateCostNumber(relation.local_rows);
 	ValidateCostNumber(relation.width_bytes);
+	ValidateCostNumber(relation.first_pipeline_rows);
+	if (relation.first_pipeline_rows > relation.local_rows) {
+		throw InvalidInputException("Invalid CBO first pipeline row count");
+	}
 	if (!relation.batch_rows || relation.batch_rows > STANDARD_VECTOR_SIZE) {
 		throw InvalidInputException("Invalid CBO relation batch size");
 	}
@@ -468,7 +472,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		auto same_relation = [](const CostRelation &a, const CostRelation &b) {
 			return a.global_rows == b.global_rows && a.local_rows == b.local_rows && a.width_bytes == b.width_bytes &&
 			       a.has_unknown_rows == b.has_unknown_rows && a.has_variable_width == b.has_variable_width &&
-			       a.batch_rows == b.batch_rows;
+			       a.batch_rows == b.batch_rows && a.first_pipeline_rows == b.first_pipeline_rows;
 		};
 		CostEstimate running;
 		if (!children.empty()) {
@@ -856,7 +860,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			// A serial consumer drains a full window before the producer runs again.
 			const auto window = double(PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) * batch_rows;
 			const auto fills = MaxValue(1.0, std::ceil(input.consumed_rows / window));
-			const auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
+			auto copied = spool ? rows : MinValue(rows, MultiplyCost(fills, window));
+			// A lone serial reader can finish at a UNION ALL pipeline boundary before the pool fills.
+			const auto first = input.inputs[0].first_pipeline_rows;
+			if (delivery.buffered == 1 && !delivery.direct && !delivery.materialized && input.consumed_rows > 0 &&
+			    input.consumed_rows <= first) {
+				copied = MinValue(copied, first);
+			}
 			cpu = AddCost(cpu, copied);
 			read_bytes = write_bytes = MultiplyCost(copied, width);
 			pool_bytes = MultiplyCost(pool_rows, width);

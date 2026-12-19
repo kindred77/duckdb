@@ -1012,6 +1012,36 @@ TEST_CASE("CBO serial CTE refills increase transfers without growing the pool re
 	}
 }
 
+TEST_CASE("CBO serial CTE prefixes can end in the first producer pipeline",
+          "[cbo][cbo_cost_search][cbo_cte_batch_sources]") {
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {CostRows(1024, 8), CostRows(1, 8)};
+	cte.output = CostRows(1, 8);
+	cte.cte_delivery.buffered = 1;
+	cte.inputs[0].batch_rows = 512;
+	NativeCostModel model;
+	auto price = [&]() {
+		return model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
+	};
+	cte.consumed_rows = 1;
+	auto full = price();
+	REQUIRE(full.feasible);
+	CHECK(full.write_bytes == 8192);
+	cte.inputs[0].first_pipeline_rows = 512;
+	auto prefix = price();
+	REQUIRE(prefix.feasible);
+	CHECK(prefix.write_bytes == 4096);
+	CHECK(prefix.peak_memory_bytes == full.peak_memory_bytes);
+	cte.consumed_rows = 513;
+	CHECK(price().write_bytes == full.write_bytes);
+	cte.consumed_rows = 1;
+	cte.cte_delivery.buffered = 2;
+	CHECK(price().write_bytes == full.write_bytes);
+	cte.inputs[0].first_pipeline_rows = 1025;
+	REQUIRE_THROWS_WITH(price(), Catch::Contains("first pipeline row count"));
+}
+
 TEST_CASE("CBO prices producer batches separately from exchange capacity and storage vectors",
           "[cbo][cbo_cost_search][cbo_cte_small_batches]") {
 	const idx_t batch = STANDARD_VECTOR_SIZE / 4;

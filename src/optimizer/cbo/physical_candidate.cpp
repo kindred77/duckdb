@@ -1575,6 +1575,7 @@ struct NativePhysicalCandidateProvider::State {
 	static CostRelation SelectedInputRelation(const CostContext &child) {
 		auto relation = CostRelation::FromSingleHostStatistics(*child.statistics);
 		relation.batch_rows = child.input.output.batch_rows;
+		relation.first_pipeline_rows = MinValue(relation.local_rows, child.input.output.first_pipeline_rows);
 		relation.has_unknown_rows = relation.has_unknown_rows || child.cost.statistics_unknown;
 		return relation;
 	}
@@ -4574,6 +4575,19 @@ struct NativePhysicalCandidateProvider::State {
 		return cursor.sources > maximum / workers ? maximum : cursor.sources * workers;
 	}
 
+	// UNION ALL connects child pipelines without combining their chunks.
+	static void AddUnionBatch(CostRelation &output, const CostRelation &input, idx_t index) {
+		auto batch = input.batch_rows;
+		if (input.has_unknown_rows || input.local_rows <= 0) {
+			batch = STANDARD_VECTOR_SIZE;
+		} else if (input.local_rows < double(batch)) {
+			batch = idx_t(std::ceil(input.local_rows));
+		} else if (std::fmod(input.local_rows, double(batch)) != 0) {
+			batch = STANDARD_VECTOR_SIZE;
+		}
+		output.batch_rows = !index || output.batch_rows == batch ? batch : STANDARD_VECTOR_SIZE;
+	}
+
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -4672,6 +4686,9 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.inputs[i] = SelectedInputRelation(*child);
 					result.cost.output.has_unknown_rows =
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
+					if (implementation == NativePhysicalImplementation::UNION_ALL) {
+						AddUnionBatch(result.cost.output, result.cost.inputs[i], i);
+					}
 				}
 				if (!cursor.consumer) {
 					vector<reference<const DerivedProperties>> properties;
@@ -4706,8 +4723,30 @@ struct NativePhysicalCandidateProvider::State {
 						result.cost.output.batch_rows = idx_t(std::ceil(batch));
 					}
 				}
+				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1 &&
+				    !result.cost.output.has_unknown_rows) {
+					const auto &first = result.cost.inputs[0];
+					result.cost.output.first_pipeline_rows =
+					    MinValue(rows, first.first_pipeline_rows > 0 ? first.first_pipeline_rows : first.local_rows);
+				}
+				if (implementation == NativePhysicalImplementation::STREAMING_LIMIT ||
+				    implementation == NativePhysicalImplementation::PROJECTION) {
+					// Both operators forward the input chunks. OFFSET can slice the first chunk.
+					const auto &input = result.cost.inputs[0];
+					result.cost.output.batch_rows = input.batch_rows;
+					auto first = input.first_pipeline_rows;
+					if (first > 0 && implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+						const auto &offset =
+						    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalLimit>().offset_val;
+						if (offset.Type() == LimitNodeType::CONSTANT_VALUE) {
+							first = MaxValue(0.0, first - double(offset.GetConstantValue()));
+						} else if (offset.Type() != LimitNodeType::UNSET) {
+							first = 0;
+						}
+					}
+					result.cost.output.first_pipeline_rows = MinValue(rows, first);
+				}
 				if (implementation == NativePhysicalImplementation::PROJECTION) {
-					result.cost.output.batch_rows = result.cost.inputs[0].batch_rows;
 					if (projection.column_references_only && !cursor.layout) {
 						cursor.layout = make_uniq<ProjectionLayoutProgress>();
 					}

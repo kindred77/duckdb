@@ -1360,6 +1360,75 @@ TEST_CASE("CBO retains different child batch sizes when a vector projection reve
 	con.Rollback();
 }
 
+TEST_CASE("CBO preserves equal batch producers with different first pipeline sizes", "[cbo][cbo_batch_frontier]") {
+	const bool prune = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto ref = make_uniq<LogicalCTERef>(TableIndex(1), TableIndex(77), vector<LogicalType> {LogicalType::INTEGER},
+	                                    vector<Identifier> {"k"});
+	auto root = memo.InsertLogicalPlan(
+	    make_uniq<LogicalMaterializedCTE>("ct", TableIndex(77), 1, make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                      std::move(ref), CTEMaterialize::CTE_MATERIALIZE_ALWAYS));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(expression);
+	auto producer = memo.GetRepresentativeExpressionId(groups[0]);
+	auto consumer = memo.GetRepresentativeExpressionId(groups[1]);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto full = FrameworkLeaf(producer, 1, 0);
+	full.cost.output = {1024, 1024, 8};
+	full.cost.output.batch_rows = 512;
+	auto split = FrameworkLeaf(producer, 2, 1);
+	split.cost.output = full.cost.output;
+	split.cost.output.first_pipeline_rows = 512;
+	auto parent = FrameworkLeaf(expression, 4, 0);
+	parent.children = groups;
+	parent.cost.operation = CostOperation::CTE;
+	parent.cost.inputs.resize(2);
+	parent.cost.cte_delivery.buffered = 1;
+	parent.cost.consumed_rows = 1;
+	parent.child_request = [](idx_t index, const OptimizationContextKey &key,
+	                          const vector<shared_ptr<const CostContext>> &previous) {
+		ChildOptimizationRequest request(FrameworkRequest());
+		if (index == 1) {
+			auto inputs = key.inputs;
+			auto &producer = previous.at(0);
+			inputs.cte_statistics.push_back({TableIndex(77), producer->statistics, producer->baseline_statistics});
+			inputs.cte_plans.push_back({TableIndex(77), producer, CTEExecutionPolicy::ADAPTIVE});
+			request.inputs = std::move(inputs);
+		}
+		return request;
+	};
+	parent.finalize = [cost = parent.cost](const CostContext &owner, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost = cost;
+		result.cost.inputs[0] = owner.children[0]->input.output;
+		return optional<FinalizedCandidate>(std::move(result));
+	};
+	provider.candidates = {full, split, FrameworkLeaf(consumer, 3, 0), parent};
+	if (reverse) {
+		std::reverse(provider.candidates.begin(), provider.candidates.end());
+	}
+	provider.seeds = {1, 3, 4};
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	const auto &winner = *result.best->children.at(0);
+	const auto &context = engine.GetOptimizationContext(winner.context);
+	CHECK(context.frontier.size() == 2);
+	CHECK(context.best->implementation == ImplementationId(1));
+	CHECK(winner.implementation == ImplementationId(2));
+	CHECK(result.best->cost.write_bytes == 4096);
+	con.Rollback();
+}
+
 TEST_CASE("CBO retains a higher cost child when aggregate finalization changes the parent cost",
           "[cbo][cbo_search_engine][cbo_dense_projection_frontier]") {
 	const bool prune = GENERATE(false, true);
