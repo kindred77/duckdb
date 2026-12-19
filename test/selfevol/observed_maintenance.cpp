@@ -29,7 +29,7 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 		auto &ctx = *con.context;
 		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
-		auto catalog = KernelCatalog::Get(ctx);
+		auto catalog = KernelCatalog::Get(ctx, family);
 		MaintenanceLimits limits;
 		limits.lifetime_ns = 60000000000ULL;
 		limits.max_byte_seconds = 60ULL << 20;
@@ -145,6 +145,148 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 		REQUIRE(catalog->ReservedJitBytes() == 0);
 		REQUIRE(catalog->LiveSlots() == 0);
 	}
+}
+TEST_CASE("Self evolution resident maintenance families", "[.][selfevol]") {
+	using Family = AutomaticMaintenance::Family;
+	using Phase = AutomaticMaintenance::Phase;
+	DuckDB db(nullptr);
+	Connection con(db), peer(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE events AS SELECT i id,(i%17)::SMALLINT k FROM range(6000000) t(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dates AS SELECT DATE '1969-01-01'+(i%20000)::INT d FROM range(4000000) t(i)"));
+	auto path = TestCreatePath("resident.parquet");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i%20 a,i%3 b,i%12345 v,NULLIF((i*4099)%37,0)-18 "
+	                          "n,'category-'||NULLIF((i*31)%11,0)::VARCHAR AS s FROM range(32000000) r(i)) TO '" +
+	                          path + "' (FORMAT PARQUET)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW events_view AS SELECT * FROM read_parquet('" + path + "')"));
+	struct Workload {
+		Family family;
+		idx_t pairs;
+		string train, hold;
+	};
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE scan_events AS SELECT ((hash(i)%4096)::BIGINT) k FROM range(16000000) t(i)"));
+	vector<Workload> workloads {
+	    {Family::SCAN, 12, "SELECT count(*) FROM scan_events WHERE k>1762",
+	     "SELECT count(*) FROM scan_events WHERE k>2334"},
+	    {Family::FILTER, 48, "SELECT count(*) FROM (SELECT * FROM events LIMIT 6000000) e WHERE k IN (1,4)",
+	     "SELECT count(*) FROM (SELECT * FROM events LIMIT 6000000) e WHERE k IN (3,8)"},
+	    {Family::PROJECTION, 6, "SELECT min(date_trunc('quarter',d)) FROM dates",
+	     "SELECT max(date_trunc('quarter',d)) FROM dates"},
+	    {Family::RANK, 10, "SELECT k FROM range(2000000) scores(k) ORDER BY k DESC LIMIT 6",
+	     "SELECT k FROM range(2100000) scores(k) ORDER BY k DESC LIMIT 9"},
+	    {Family::GROUP_SUM, 8, "SELECT a*10000000000,b,count(*),sum(v) FROM events_view GROUP BY 1,2 ORDER BY 1,2",
+	     "SELECT b*20000000000,a,count(*),sum(v) FROM events_view GROUP BY 1,2 ORDER BY 1,2"},
+	    {Family::SUMMARY, 8, "SELECT sum(n),count(n),min(n),max(n) FROM events_view",
+	     "SELECT max(n),count(n),min(n),sum(n) FROM events_view"},
+	    {Family::TEXT_EXTREMA, 8, "SELECT min(s) FROM events_view WHERE s>'category-1'",
+	     "SELECT min(s) FROM events_view WHERE s>'category-2'"}};
+	MaintenanceLimits limits;
+	limits.lifetime_ns = 120000000000ULL;
+	limits.max_byte_seconds = 120ULL << 20;
+	limits.max_worker_cpu_ns = 1000000000;
+	limits.max_worker_rss = 512ULL << 20;
+	limits.max_resident_bytes = 1 << 20;
+	limits.max_wall_ns = 2000000000;
+	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	if (reverse) {
+		std::reverse(workloads.begin(), workloads.end());
+	}
+	vector<unique_ptr<AutomaticMaintenance>> sessions;
+	vector<shared_ptr<KernelCatalog>> residents;
+	int64_t net = 0;
+	using Clock = std::chrono::steady_clock;
+	for (auto &w : workloads) {
+		auto catalog = KernelCatalog::Get(ctx, w.family);
+		REQUIRE(catalog == KernelCatalog::Get(*peer.context, w.family));
+		REQUIRE(catalog->LiveSlots() == 0);
+		residents.push_back(catalog);
+		sessions.push_back(make_uniq<AutomaticMaintenance>(ctx, w.family, w.pairs, limits));
+		REQUIRE_NO_FAIL(con.Query(w.train));
+	}
+	for (idx_t k = 0; k < 48; k++) {
+		for (idx_t j = 0; j < workloads.size(); j++) {
+			auto &w = workloads[j];
+			if (k >= w.pairs) {
+				continue;
+			}
+			auto &session = *sessions[j];
+			auto &client = k % 2 ? peer : con;
+			auto query = w.train;
+			if (w.family == Family::SCAN && k % 2) {
+				query = "SELECT count(*) FROM scan_events WHERE k>2142";
+			}
+			if (w.family == Family::FILTER && k % 2) {
+				query = "SELECT count(*) FROM (SELECT * FROM events LIMIT 6000000) e WHERE k IN (5,7)";
+			}
+			session.SubmitOn(*client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(query); });
+			if (k + 1 != w.pairs) {
+				continue;
+			}
+			auto &r = session.Publication();
+			std::printf("MIXED_PUBLISH,%u,%u,%llu,%llu,%llu,%llu,%llu,%.0f\n", unsigned(w.family), unsigned(r.status),
+			            (unsigned long long)r.version, (unsigned long long)r.elapsed_ns,
+			            (unsigned long long)r.limits.observation_ns, (unsigned long long)r.reserved_jit_bytes,
+			            (unsigned long long)r.validation_rows, r.savings_ns);
+			std::fflush(stdout);
+			REQUIRE(r.status == MaintenanceStatus::PUBLISHED);
+			REQUIRE(session.State() == Phase::VERIFY);
+			REQUIRE(r.validation_rows > 0);
+			auto &t = session.TrainingWindow();
+			REQUIRE(t.pairs == w.pairs);
+			if (w.family == Family::SCAN || w.family == Family::FILTER) {
+				REQUIRE(r.selected->work.executions == w.pairs);
+			}
+			REQUIRE(t.native_ns > 0);
+			REQUIRE(session.PreparationNs() >= r.elapsed_ns);
+			std::printf("MIXED_TRAIN,%u,%llu,%llu,%llu,%llu,%llu\n", unsigned(w.family),
+			            (unsigned long long)t.native_ns, (unsigned long long)t.specialized_ns,
+			            (unsigned long long)session.PreparationNs(), (unsigned long long)r.selected->work.executions,
+			            (unsigned long long)r.selected->work.eligible_rows);
+			net -= int64_t(session.PreparationNs() + r.limits.observation_ns);
+		}
+	}
+	idx_t bytes = 0;
+	for (auto &resident : residents) {
+		REQUIRE(resident->LiveSlots() == 1);
+		bytes += resident->ReservedJitBytes();
+	}
+	REQUIRE(bytes <= residents.size() * limits.max_resident_bytes.value());
+	for (idx_t rep = 0; rep < 4; rep++) {
+		for (idx_t j = 0; j < workloads.size(); j++) {
+			auto &w = workloads[j];
+			auto &session = *sessions[j];
+			auto before = session.Hits();
+			auto &client = rep % 2 ? con : peer;
+			session.SubmitOn(*client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(w.hold); });
+			std::printf("MIXED_HIT,%u,%llu,%llu\n", unsigned(w.family), (unsigned long long)rep,
+			            (unsigned long long)(session.Hits() - before));
+			std::fflush(stdout);
+			CAPTURE(unsigned(w.family), rep, session.Hits(), before);
+			REQUIRE(session.Hits() > before);
+			if (rep % 2 == 0) {
+				continue;
+			}
+			auto &window = session.LastWindow();
+			net += int64_t(window.native_ns) - int64_t(window.specialized_ns);
+			std::printf("MIXED_VERIFY,%u,%u,%llu,%llu,%llu\n", unsigned(w.family), unsigned(session.LastReview()),
+			            (unsigned long long)window.native_ns, (unsigned long long)window.specialized_ns,
+			            (unsigned long long)session.Hits());
+			std::fflush(stdout);
+		}
+	}
+	auto start = Clock::now();
+	sessions.clear();
+	net -= std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	for (auto &resident : residents) {
+		REQUIRE(resident->LiveSlots() == 0);
+		REQUIRE(resident->ReservedJitBytes() == 0);
+	}
+	std::printf("MIXED_NET,%lld,%llu\n", (long long)net, (unsigned long long)bytes);
 }
 TEST_CASE("Self evolution observed maintenance", "[.][selfevol]") {
 	DuckDB db(nullptr);

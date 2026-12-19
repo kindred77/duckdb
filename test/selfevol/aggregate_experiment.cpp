@@ -110,6 +110,12 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	REQUIRE(observed.blocks == (2000000 + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE);
 	REQUIRE(observed.eligible_ns > 0);
 	auto code = RankKernel();
+	Vector overflow(LogicalType::BIGINT);
+	overflow.Sequence(INT64_MAX, 1, 65);
+	int64_t keys[65] = {};
+	REQUIRE_FALSE(code->Rank(overflow, {keys, 1}, false));
+	REQUIRE_FALSE(code->Compact(overflow, {keys, 65}, true, 0));
+	REQUIRE(keys[0] == 0);
 	auto check = [&](const string &sql, bool match) {
 		INFO(sql);
 		auto expected = con.Query(sql);
@@ -126,6 +132,8 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
 		for (string order : {"ASC", "DESC"}) {
+			check("SELECT k FROM range(12457) t(k) ORDER BY k " + order + " LIMIT 9", true);
+			check("SELECT k FROM range(12457,0,-3) t(k) ORDER BY k " + order + " LIMIT 130", true);
 			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 1", true);
 			check("SELECT k FROM scores ORDER BY k " + order + " LIMIT 6 OFFSET 10", true);
 			check("SELECT k FROM scores WHERE id%3=1 ORDER BY k " + order + " LIMIT 3", true);

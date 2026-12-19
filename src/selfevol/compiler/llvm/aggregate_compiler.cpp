@@ -10,6 +10,15 @@ using namespace llvm_backend;
 using AggregateEntry = uint32_t (*)(const int64_t *, const validity_t *, uint32_t, int64_t *, const sel_t *,
                                     uint64_t *);
 
+static std::optional<BigIntInput> BorrowRankKeys(const Vector &input, array_ptr<int64_t> scratch) {
+	if (input.GetVectorType() != VectorType::SEQUENCE_VECTOR) {
+		return BigIntInput::TryBorrowProjection(input, input.size());
+	}
+	if (!ExpandSequence(input, scratch)) {
+		return std::nullopt;
+	}
+	return BigIntInput {scratch.data(), nullptr};
+}
 static const sel_t *Identity() {
 	static constexpr auto identity = [] {
 		std::array<sel_t, STANDARD_VECTOR_SIZE> map {};
@@ -38,7 +47,8 @@ public:
 	}
 	std::optional<idx_t> Compact(const Vector &input, array_ptr<int64_t> out, bool descending,
 	                             int64_t cutoff) const override {
-		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		int64_t scratch[STANDARD_VECTOR_SIZE];
+		auto view = BorrowRankKeys(input, {scratch, STANDARD_VECTOR_SIZE});
 		if (!view || view->validity || !input.size() || input.size() > STANDARD_VECTOR_SIZE ||
 		    out.size() < input.size()) {
 			return std::nullopt;
@@ -113,7 +123,8 @@ public:
 		return n;
 	}
 	bool Rank(const Vector &input, array_ptr<int64_t> keys, bool descending) const override {
-		auto view = BigIntInput::TryBorrowProjection(input, input.size());
+		int64_t scratch[STANDARD_VECTOR_SIZE];
+		auto view = BorrowRankKeys(input, {scratch, STANDARD_VECTOR_SIZE});
 		if (!view || view->validity || keys.empty() || keys.size() > MAX_TOP_KEYS) {
 			return false;
 		}

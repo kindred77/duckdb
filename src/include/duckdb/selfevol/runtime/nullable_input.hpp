@@ -1,4 +1,6 @@
 #pragma once
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/vector/sequence_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
@@ -79,6 +81,20 @@ struct NullableInput {
 };
 using BigIntInput = NullableInput<int64_t, LogicalTypeId::BIGINT>;
 
+inline bool ExpandSequence(const Vector &column, array_ptr<int64_t> output) {
+	if (!column.GetBufferRef() || column.GetVectorType() != VectorType::SEQUENCE_VECTOR ||
+	    column.GetType() != LogicalType::BIGINT || !column.size() || column.size() > output.size()) {
+		return false;
+	}
+	auto &sequence = column.Buffer().Cast<SequenceBuffer>();
+	output[0] = sequence.start;
+	for (idx_t j = 1; j < column.size(); j++) {
+		if (!TryAddOperator::Operation(output[j - 1], sequence.increment, output[j])) {
+			return false;
+		}
+	}
+	return true;
+}
 // The caller evaluates one physical row for a constant and expands its selection.
 inline std::optional<BigIntInput> BorrowBigIntPredicate(const Vector &column, idx_t count) {
 	auto view = BigIntInput::TryBorrowProjection(column, count);

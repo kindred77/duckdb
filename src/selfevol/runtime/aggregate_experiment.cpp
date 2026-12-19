@@ -35,6 +35,7 @@ public:
 	AggregateExperiment::Observer observe;
 	AggregateExperiment::RankObserver observe_rank;
 	AggregateExperiment::Observer observe_groups;
+	std::optional<BigIntReduction> group_operation;
 };
 } // namespace
 
@@ -81,9 +82,11 @@ void AggregateExperiment::EnableMany(ClientContext &context, vector<shared_ptr<B
 		throw InvalidInputException("Missing or duplicate aggregate experiment");
 	}
 }
-void AggregateExperiment::ObserveGroups(ClientContext &context, Observer observe) {
+void AggregateExperiment::ObserveGroups(ClientContext &context, Observer observe,
+                                        std::optional<BigIntReduction> operation) {
 	auto state = make_shared_ptr<AggregateExperimentState>();
 	state->observe_groups = std::move(observe);
+	state->group_operation = operation;
 	if (!state->observe_groups ||
 	    context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
 		throw InvalidInputException("Missing or duplicate grouped observation");
@@ -576,7 +579,11 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &AGGREGATE_TAG) {
 			auto &state = s.Cast<AggregateExperimentState>();
-			observe = state.observe_groups;
+			if (!state.group_operation ||
+			    *state.group_operation ==
+			        (aggregates[1].function.GetName() == "count" ? BigIntReduction::COUNT : BigIntReduction::SUM)) {
+				observe = state.observe_groups;
+			}
 			if (!state.shared && state.codes.size() == 2 &&
 			    state.codes[0]->operation == BigIntReduction::HOST_COUNT_STAR &&
 			    (state.codes[1]->operation == BigIntReduction::SUM ||

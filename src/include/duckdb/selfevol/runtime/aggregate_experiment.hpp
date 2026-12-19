@@ -145,7 +145,8 @@ struct AggregateExperiment {
 	bool text_summary = false;
 	vector<unique_ptr<AggregatePartial>> parts;
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
-	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe);
+	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe,
+	                                     std::optional<BigIntReduction> operation = {});
 	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);

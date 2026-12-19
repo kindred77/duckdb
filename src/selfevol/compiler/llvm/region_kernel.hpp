@@ -227,14 +227,10 @@ struct RegionKernel {
 				return false;
 			}
 			if (column.GetVectorType() == VectorType::SEQUENCE_VECTOR && type == LogicalType::BIGINT) {
-				auto &sequence = column.Buffer().Cast<SequenceBuffer>();
 				scratch.emplace_back(n);
 				auto &values = scratch.back();
-				values[0] = sequence.start;
-				for (idx_t row = 1; row < n; row++) {
-					if (!TryAddOperator::Operation(values[row - 1], sequence.increment, values[row])) {
-						return false;
-					}
+				if (!ExpandSequence(column, {values.data(), values.size()})) {
+					return false;
 				}
 				flat = false;
 				inputs[3 * slot] = values.data();

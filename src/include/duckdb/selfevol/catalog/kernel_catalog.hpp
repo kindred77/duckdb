@@ -140,10 +140,13 @@ public:
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
 };
 
-//! Experimental single-ready-version catalog, one per database instance.
+enum class MaintenanceFamily : uint8_t { FILTER, PROJECTION, RANK, GROUP_SUM, SUMMARY, TEXT_EXTREMA, SCAN, COUNT };
+//! A database owns one independently budgeted resident version per family.
 class KernelCatalog final {
 public:
-	static shared_ptr<KernelCatalog> Get(ClientContext &context);
+	explicit KernelCatalog(MaintenanceFamily family_p = MaintenanceFamily::FILTER) : family(family_p) {
+	}
+	static shared_ptr<KernelCatalog> Get(ClientContext &context, MaintenanceFamily family = MaintenanceFamily::FILTER);
 	static void EnableExperiment(ClientContext &context, bool boundary = false);
 	static void EnableScanExperiment(ClientContext &context);
 	void Commit(const Program &graph, idx_t version, const FilterWork &work);
@@ -170,6 +173,7 @@ public:
 	}
 
 private:
+	const MaintenanceFamily family;
 	shared_ptr<KernelVersion> RetireLocked(bool unsafe);
 	shared_ptr<KernelVersion> ExpireLocked();
 	mutex guard;
@@ -190,7 +194,7 @@ private:
 //! A caller supplies a fresh materialized result per arm, never a live production statement.
 class AutomaticMaintenance {
 public:
-	enum class Family : uint8_t { FILTER, PROJECTION, RANK };
+	using Family = MaintenanceFamily;
 	enum class Phase : uint8_t { TRAIN, VERIFY, COOLDOWN, STOPPED };
 	using Replay = std::function<unique_ptr<QueryResult>()>;
 	AutomaticMaintenance(ClientContext &context, Family family, idx_t train_pairs, MaintenanceLimits limits);
@@ -198,6 +202,7 @@ public:
 	AutomaticMaintenance(const AutomaticMaintenance &) = delete;
 	AutomaticMaintenance &operator=(const AutomaticMaintenance &) = delete;
 	void Submit(const Replay &execute, uint64_t noise_ns = 0);
+	void SubmitOn(ClientContext &context, const Replay &execute, uint64_t noise_ns = 0);
 	Phase State() const {
 		return phase;
 	}
@@ -210,15 +215,21 @@ public:
 	idx_t Hits() const {
 		return hits;
 	}
+	const KernelReview &TrainingWindow() const {
+		return training;
+	}
+	uint64_t PreparationNs() const {
+		return preparation_ns;
+	}
 	const KernelReview &LastWindow() const {
 		return last;
 	}
 
 private:
-	void Install();
-	void Uninstall();
+	void Install(ClientContext &context);
+	void Uninstall(ClientContext &context);
 	void Cool();
-	ClientContext &context;
+	ClientContext &origin;
 	shared_ptr<KernelCatalog> catalog;
 	Family family;
 	idx_t train_pairs;
@@ -226,9 +237,11 @@ private:
 	Phase phase = Phase::TRAIN;
 	MaintenanceReport report;
 	ReviewStatus review = ReviewStatus::STALE;
-	KernelReview window {}, last {};
-	shared_ptr<BigIntAggregateKernel> rank;
+	KernelReview window {}, last {}, training {};
+	uint64_t preparation_ns = 0;
+	shared_ptr<BigIntAggregateKernel> aggregate;
 	FilterWork work;
+	vector<shared_ptr<HotFilter>> scans;
 	mutex work_lock;
 	idx_t hits = 0, window_hits = 0, cooldown = 0;
 };
