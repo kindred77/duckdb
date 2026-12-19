@@ -26,6 +26,20 @@ inline string YihuDBQuery(const string &root, const string &key) {
 	return buf.str();
 }
 
+inline idx_t YihuDBReusePairs(idx_t default_pairs) {
+	auto value = std::getenv("YIHUDB_REUSE_PAIRS");
+	if (!value) {
+		return default_pairs;
+	}
+	string option(value);
+	for (idx_t pairs : {8U, 12U, 16U, 20U, 40U}) {
+		if (option == std::to_string(pairs) && pairs >= default_pairs) {
+			return pairs;
+		}
+	}
+	throw InvalidInputException("Unsupported YihuDB reuse window");
+}
+
 class YihuDBFixedWindow {
 	using Clock = std::chrono::steady_clock;
 

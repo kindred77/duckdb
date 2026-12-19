@@ -448,6 +448,19 @@ def fixed_screens(logs, output):
     write(output, "query window operator fingerprint graphs min_binds min_rows max_rows fallback pairs native_us fixed_us build_us", result)
 
 
+def screening_gap(work, windows):
+    """Account for binding, gross margins and the build before requesting a full-cost window."""
+    if not work:
+        return "no_input"
+    if work <= 2:
+        return "tiny_input"
+    if any(native <= fixed for native, fixed, _ in windows):
+        return "cost"
+    if any(native - fixed <= build for native, fixed, build in windows):
+        return "build_cost"
+    return "review_screen"
+
+
 def read_fixed_screens(path, plans):
     index = {p["query"]: p for p in plans}
     windows = defaultdict(dict)
@@ -485,10 +498,11 @@ def read_fixed_screens(path, plans):
             result[q] = "missing_hit"
         elif any(v["fallback"] for v in pair.values()):
             result[q] = "fallback"
-        elif all(v["native_us"] > v["fixed_us"] for v in pair.values()):
-            result[q] = "review_screen"
         else:
-            result[q] = "cost"
+            result[q] = screening_gap(
+                max(v["max_rows"] for v in pair.values()),
+                [(v["native_us"], v["fixed_us"], v["build_us"]) for v in pair.values()],
+            )
     return result
 
 
@@ -598,14 +612,19 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
                 rows = int(row["rows"])
                 if rows < 0:
                     raise ValueError(("Invalid work", q))
+                costs = []
                 for label in ("a", "b"):
                     native, fixed, build = (int(row[f"{key}_{label}_us"]) for key in ("native", "fixed", "build"))
                     if build <= 0 or min(native, fixed) < 0 or bool(native) != bool(rows) or bool(fixed) != bool(rows):
                         raise ValueError(("Invalid screening costs", q))
+                    costs.append((native, fixed, build))
                 if q in audited and (audited[q] != "tiny_input" or not rows):
                     raise ValueError(("Contradictory screen", q))
-                if rows or q not in screened:
-                    screened[q] = "screened" if rows else "zero_work"
+                # Retain the most promising measured alternative across multiple candidate graphs.
+                priority = ("no_input", "tiny_input", "cost", "build_cost", "review_screen")
+                gap = screening_gap(rows, costs)
+                if q not in screened or priority.index(gap) > priority.index(screened[q]):
+                    screened[q] = gap
     result = []
     for plan in sorted(plans, key=lambda r: int(r["query"][1:])):
         q = plan["query"]
@@ -619,8 +638,8 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
         elif q in fixed_results:
             status, gap = "screened", fixed_results[q]
         elif q in screened:
-            status = screened[q]
-            gap = "no_input" if status == "zero_work" else "review_screen"
+            gap = screened[q]
+            status = "zero_work" if gap == "no_input" else "screened"
         elif q in audited:
             status = audited[q]
             gap = "no_input" if status == "zero_work" else status

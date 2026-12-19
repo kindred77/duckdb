@@ -1170,6 +1170,7 @@ static void CheckScanAdmission(ScanFamily family) {
 		}
 		ids_to_test.push_back("control");
 	}
+	const idx_t holdout_pairs = YihuDBReusePairs(pairs / 2);
 	for (auto &id : ids_to_test) {
 		auto sql = id == "control"
 		               ? string(indexed ? "SELECT count(*) FROM test.cust WHERE id=7"
@@ -1206,7 +1207,7 @@ static void CheckScanAdmission(ScanFamily family) {
 			REQUIRE(failures.load() == 0);
 		}
 		REQUIRE((id == "control" ? rows.load() == 0 : rows.load() > 0));
-		for (idx_t rep = 0; rep < pairs / 2; rep++) {
+		for (idx_t rep = 0; rep < holdout_pairs; rep++) {
 			auto executed = catalog->ExecutedRows(report);
 			unique_ptr<QueryResult> result[2];
 			int64_t us[2];
@@ -1398,8 +1399,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		return us[0] - us[1];
 	};
 	int64_t delta = 0;
-	for (bool swap : {false, true, true, false}) {
-		delta += pair("training", train, true, swap);
+	const idx_t training_pairs = direct && std::getenv("YIHUDB_LONG_JOIN_TRAINING") ? 8 : 4;
+	for (idx_t j = 0; j < training_pairs; j++) {
+		delta += pair("training", train, true, j % 4 == 1 || j % 4 == 2);
 	}
 	MaintenanceLimits limits;
 	limits.observation_ns = MaxValue<int64_t>(0, -delta) * 1000;
@@ -1433,7 +1435,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			return result;
 		};
 	}
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, 4, limits, calibrate);
+	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, training_pairs, limits, calibrate);
 	auto preparation = micros(start);
 	std::printf("BOUNDARY_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)preparation, report.native_ns,
@@ -1483,7 +1485,8 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	int64_t savings = 0;
 	auto holdouts = direct ? StringUtil::Split(requested, ',') : vector<string> {"Q184", "Q417"};
 	unordered_set<string> seen;
-	REQUIRE(holdouts.size() >= 2);
+	REQUIRE(holdouts.size() >= (direct && std::getenv("YIHUDB_REUSE_PAIRS") ? 1 : 2));
+	const idx_t repeats = YihuDBReusePairs(direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8 : 2);
 	for (auto &id : holdouts) {
 		REQUIRE(id.size() > 1);
 		REQUIRE(id.front() == 'Q');
@@ -1522,7 +1525,6 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		}
 		std::printf("BOUNDARY_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)binds.load(),
 		            (unsigned long long)rows.load());
-		const idx_t repeats = direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8 : 2;
 		for (idx_t j = 0; j < repeats; j++) {
 			const bool swap = j % 4 == 1 || j % 4 == 2;
 			auto before = catalog->ExecutedRows(report);
@@ -1539,7 +1541,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query(control_sql));
 	auto before_control = catalog->ExecutedRows(report);
 	int64_t control = 0;
-	for (idx_t j = 0; j < (direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8U : 2U); j++) {
+	for (idx_t j = 0; j < repeats; j++) {
 		control += pair("control", control_sql, false, j % 4 == 1 || j % 4 == 2);
 		REQUIRE(catalog->ExecutedRows(report) == before_control);
 	}

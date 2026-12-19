@@ -924,6 +924,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			repeat = 8;
 		}
 	}
+	repeat = YihuDBReusePairs(repeat);
 	for (auto &id : ids) {
 		auto sql = id == "control" ? (rank ? string("SELECT sum(k) FROM rank_train")
 		                                   : string("SELECT min(discount) FROM test.orders"))
