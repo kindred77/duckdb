@@ -173,8 +173,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 				// The join stays in its original group. Both inputs must still be safe to reorder.
 				independent = true;
 			} else if (memo.IsOriginalSetOperationPath(group)) {
-				if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
-				    op.type != LogicalOperatorType::LOGICAL_FILTER) {
+				if (MemoPattern::MatchesSetOperation(op.type, children.size())) {
 					const auto &setop = op.Cast<LogicalSetOperation>();
 					if (!setop.setop_all || setop.correlated_column_count) {
 						return false;

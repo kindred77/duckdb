@@ -843,7 +843,8 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 					throw InvalidInputException("Shared aggregate changed a nested set operation path");
 				}
 				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
-				    op.type == LogicalOperatorType::LOGICAL_FILTER) {
+				    op.type == LogicalOperatorType::LOGICAL_FILTER ||
+				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 					if (snapshot.GetChildOutputBindings() != nested.snapshot->GetChildOutputBindings() ||
 					    snapshot.GetOutputBindings() != nested.snapshot->GetOutputBindings()) {
 						throw InvalidInputException("Shared aggregate changed a set path binding");
@@ -1350,10 +1351,14 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	group->logical_members_version = group->logical_identity;
 	group->parent = GroupId(groups.size());
 	group->representative = GroupExpressionId(expressions.size());
-	const auto type = expression->snapshot->GetOperator().type;
+	const auto &op = expression->snapshot->GetOperator();
+	const auto type = op.type;
+	// UNION DISTINCT is bound as a grouping-only aggregate above UNION ALL.
+	const bool grouping = type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.expressions.empty() &&
+	                      !op.Cast<LogicalAggregate>().preserve_input_order;
 	group->original_set_operation_path =
 	    MemoPattern::MatchesSetOperation(type, expression->children.size()) ||
-	    ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
+	    ((grouping || type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER) &&
 	     expression->children.size() == 1 && IsOriginalSetOperationPath(expression->children[0]));
 	group->expressions.push_back(group->representative);
 	group->original_bindings = expression->snapshot->GetOutputBindings();

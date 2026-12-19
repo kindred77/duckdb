@@ -860,3 +860,14 @@ PreparePipelines、CrossProductBatch 和 CostPipelineLayout，单线程下分别
   [cbo_shared_paths] 新增 random() 过滤拒绝。其他公共祖先及非 ALL 集合不在本批范围。
 - 基于 e7a5774cbb0 的 Linux reldebug 单任务构建，memo.hpp 的 22 个已登记依赖对象
   全部重编，21 个 C++17、1 个 C++20。定向 100 项通过，零跳过，CPU 最高 77°C。未跑全量。
+
+### 跨嵌套去重分组共享聚合
+
+- 普通 UNION 在绑定时变成 UNION ALL、分组去重、投影。仅修改集合标志检查时，
+  嵌套用例仍产生零个共享候选。保留原 ALL 门槛，在 Memo 路径中识别无聚合表达式、
+  不要求输入顺序的分组层。插入时核对算子参数、分组及绑定，去重位置保持不变。
+- [cbo_shared_union_distinct] 内层两支合计 7 行去重为 5 行，外层再追加 4 行，
+  预期 9 行。交换内外分支并开关剪枝，对照分段探索和连续探索，固定独立、自适应、
+  强制物化三种计划各执行两次。非 ALL 差集和交集绑定为连接，仍不在此路径。
+- 基于 ad440ce326a 的 Linux reldebug 单任务构建，memo.hpp 的 22 个依赖对象均已
+  重编（21 个 C++17、1 个 C++20），101 项通过，零跳过，CPU 最高 79°C。未跑全量。

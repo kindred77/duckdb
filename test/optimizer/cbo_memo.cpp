@@ -3490,6 +3490,39 @@ TEST_CASE("CBO only shares safe inputs at their common ancestor", "[cbo][cbo_sha
 	con.Rollback();
 }
 
+TEST_CASE("CBO preserves grouping above nested UNION during aggregate sharing", "[cbo][cbo_shared_union_distinct]") {
+	const bool prune = GENERATE(false, true);
+	const bool first = GENERATE(false, true);
+	CAPTURE(prune, first);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(100) t(i); "
+	                          "CREATE TABLE b AS SELECT i%3 k FROM range(76) t(i)"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string nested = "(SELECT k,count(*) FROM b GROUP BY k UNION " + a + ")";
+	const auto sql = first ? nested + " UNION ALL " + a : a + " UNION ALL " + nested;
+	const std::multiset<vector<int64_t>> expected {{0, 25}, {1, 25}, {2, 25}, {3, 25}, {0, 26},
+	                                               {0, 25}, {1, 25}, {2, 25}, {3, 25}};
+	CheckSharedConsumers(con, sql, prune, expected, SharedAggregateLayout::BRANCH_OUTPUT,
+	                     [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		                     auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		                     auto original = memo.GetChildGroups(source).at(idx_t(!first));
+		                     auto replacement = memo.GetChildGroups(body).at(idx_t(!first));
+		                     for (auto type : {LogicalOperatorType::LOGICAL_PROJECTION,
+		                                       LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+		                                       LogicalOperatorType::LOGICAL_UNION}) {
+			                     auto before = memo.GetOriginalRepresentativeExpressionId(original);
+			                     auto after = memo.GetOriginalRepresentativeExpressionId(replacement);
+			                     REQUIRE(memo.GetOperatorSnapshot(after).GetOperator().type == type);
+			                     CHECK(memo.GetOriginalOutputBindings(original) ==
+			                           memo.GetOriginalOutputBindings(replacement));
+			                     original = memo.GetChildGroups(before).at(0);
+			                     replacement = memo.GetChildGroups(after).at(0);
+		                     }
+		                     CHECK(original == replacement);
+	                     });
+}
+
 TEST_CASE("CBO preserves filters between shared aggregate set operations", "[cbo][cbo_shared_filter_path]") {
 	const bool prune = GENERATE(false, true);
 	const bool first = GENERATE(false, true);
