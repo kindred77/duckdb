@@ -27,7 +27,8 @@ int64_t Elapsed(Clock::time_point start) {
 
 class ProjectionProbe final : public ProjectionKernel {
 public:
-	explicit ProjectionProbe(shared_ptr<const ProjectionKernel> code_p) : code(std::move(code_p)) {
+	explicit ProjectionProbe(shared_ptr<const ProjectionKernel> code_p, bool measure_p = false)
+	    : code(std::move(code_p)), measure(measure_p) {
 	}
 	const Program &Graph() const override {
 		return code->Graph();
@@ -35,7 +36,12 @@ public:
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
 		++blocks;
 		rows += input.size();
+		auto start = measure ? Clock::now() : Clock::time_point();
 		bool success = code->TryProject(input, slots, result);
+		if (measure) {
+			kernel_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+			full_blocks += input.size() == STANDARD_VECTOR_SIZE;
+		}
 		if (success) {
 			++compiled;
 			compiled_rows += input.size();
@@ -46,6 +52,9 @@ public:
 		return success;
 	}
 	shared_ptr<const ProjectionKernel> code;
+	const bool measure;
+	mutable std::atomic<uint64_t> kernel_ns {0};
+	mutable std::atomic<idx_t> full_blocks {0};
 	mutable std::atomic<idx_t> blocks {0}, compiled {0}, rows {0}, compiled_rows {0};
 	mutable std::atomic<int> left {-1}, right {-1};
 };
@@ -498,6 +507,25 @@ TEST_CASE("Self evolution YihuDB projection holdout", "[.][selfevol]") {
 	std::fflush(stdout);
 }
 
+static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph, bool filtered, bool specialized) {
+	auto window = ProjectionObservation::Take(ctx);
+	REQUIRE(window.overflow.work.rows == 0);
+	// AVG may also project the final division.
+	optional_ptr<const ObservedProjection> product;
+	for (auto &candidate : window.entries) {
+		if (candidate.pattern.graph && candidate.pattern.graph->Matches(graph)) {
+			REQUIRE_FALSE(product);
+			product = candidate;
+		}
+	}
+	REQUIRE(product);
+	auto &entry = *product;
+	REQUIRE(entry.work.rows > 0);
+	REQUIRE(entry.specialized_rows == (specialized ? entry.work.rows : 0));
+	REQUIRE(entry.layouts[filtered ? 1 : 0].rows == entry.work.rows);
+	return entry;
+}
+
 enum class ProductWindow : uint8_t { MIXED, DRIFT, SYNTHETIC };
 
 static void MeasureProductReuse(ProductWindow scenario, const char *root) {
@@ -610,9 +638,40 @@ static void MeasureProductReuse(ProductWindow scenario, const char *root) {
 					}
 				}
 			}
+			auto trace_pair = [&](idx_t round) {
+				int64_t query_us[2] {};
+				uint64_t projection_ns[2] {};
+				unique_ptr<QueryResult> results[2];
+				idx_t blocks = 0;
+				for (idx_t pos = 0; pos < 2; pos++) {
+					auto arm = pos ^ (round % 2);
+					results[arm] = timed(sql, true, arm ? code : nullptr, query_us[arm]);
+					auto entry = TakeProductTrace(ctx, graph, true, arm != 0);
+					REQUIRE(entry.work.rows == filtered_rows);
+					REQUIRE(entry.work.eligible_rows == filtered_rows);
+					REQUIRE(entry.timed_rows == filtered_rows);
+					REQUIRE(entry.timed_blocks == entry.work.blocks);
+					if (pos) {
+						REQUIRE(entry.timed_blocks == blocks);
+					}
+					blocks = entry.timed_blocks;
+					REQUIRE((arm ? entry.native_ns : entry.specialized_ns) == 0);
+					projection_ns[arm] = arm ? entry.specialized_ns : entry.native_ns;
+				}
+				REQUIRE(results[0]->Equals(*results[1]));
+				std::printf("PRODUCT_TRACE,%llu,%llu,%lld,%lld,%llu,%llu\n", (unsigned long long)round,
+				            (unsigned long long)blocks, (long long)query_us[0], (long long)query_us[1],
+				            (unsigned long long)projection_ns[0], (unsigned long long)projection_ns[1]);
+			};
 			int64_t saved_us = 0;
 			for (idx_t i = 0; i < (drift ? 12U : 6U); i++) {
+				if (synthetic && i % 2) {
+					trace_pair(i);
+				}
 				saved_us += compare(sql, false, code, i, filtered);
+				if (synthetic && !(i % 2)) {
+					trace_pair(i);
+				}
 				if (synthetic && !forced && (i == 0 || i == 2 || i == 5)) {
 					auto estimate = report.LayoutSavings(0, (i + 1) * filtered_rows);
 					REQUIRE(estimate);
@@ -621,24 +680,18 @@ static void MeasureProductReuse(ProductWindow scenario, const char *root) {
 				}
 			}
 			int64_t us;
-			timed(sql, true, code, us);
-			auto window = ProjectionObservation::Take(ctx);
-			// AVG may also project the final division.
-			optional_ptr<const ObservedProjection> product;
-			for (auto &candidate : window.entries) {
-				if (candidate.pattern.graph && candidate.pattern.graph->Matches(graph)) {
-					REQUIRE_FALSE(product);
-					product = candidate;
-				}
-			}
-			REQUIRE(product);
-			auto &entry = *product;
-			REQUIRE(entry.specialized_rows > 0);
+			auto probe = synthetic ? make_shared_ptr<ProjectionProbe>(code, true) : nullptr;
+			timed(sql, true, synthetic ? probe : code, us);
+			auto entry = TakeProductTrace(ctx, graph, filtered, true);
 			if (synthetic) {
 				REQUIRE(entry.specialized_rows == filtered_rows);
+				REQUIRE(probe->compiled.load() == entry.timed_blocks);
+				REQUIRE(probe->compiled_rows.load() == filtered_rows);
+				REQUIRE(probe->kernel_ns.load() <= entry.specialized_ns);
+				std::printf("PRODUCT_PROBE,%llu,%llu,%llu,%llu,%llu\n", (unsigned long long)STANDARD_VECTOR_SIZE,
+				            (unsigned long long)entry.timed_blocks, (unsigned long long)probe->full_blocks.load(),
+				            (unsigned long long)entry.specialized_ns, (unsigned long long)probe->kernel_ns.load());
 			}
-			REQUIRE(entry.specialized_rows == entry.work.rows);
-			REQUIRE(entry.layouts[filtered ? 1 : 0].rows == entry.work.rows);
 			std::printf("PRODUCT_ROWS,%d,%llu,%llu,%llu\n", filtered, (unsigned long long)entry.specialized_rows,
 			            (unsigned long long)entry.layouts[0].rows, (unsigned long long)entry.layouts[1].rows);
 		}
