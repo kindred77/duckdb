@@ -877,8 +877,10 @@ TEST_CASE("Self evolution indexed comparison shapes", "[.][selfevol]") {
 	REQUIRE_FALSE(binding->Graph().IsIndexedComparison());
 }
 
-enum class ScanFamily { DATE, CONTAINS, CONTAINS_BY_DATE, DOUBLE, CONSTANT_FILTER };
+enum class ScanFamily { DATE, CONTAINS, CONTAINS_BY_DATE, DOUBLE, CONSTANT_FILTER, ROW_SET, ROW_LESS };
 static void CheckScanAdmission(ScanFamily family) {
+	const bool membership = family == ScanFamily::ROW_SET;
+	const bool row = membership || family == ScanFamily::ROW_LESS;
 	bool fusion = family == ScanFamily::CONSTANT_FILTER;
 	bool split = fusion && std::getenv("YIHUDB_SPLIT");
 	bool count_sink = fusion && !split && std::getenv("YIHUDB_COUNT_SINK");
@@ -890,7 +892,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	bool threshold = family == ScanFamily::DOUBLE;
 	bool integer = threshold && std::getenv("YIHUDB_INTEGER_SCAN");
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
-	if (!root || (!fusion && !SparseSelection::Available())) {
+	if (!root || (!row && !fusion && !SparseSelection::Available())) {
 		return;
 	}
 	using Clock = std::chrono::steady_clock;
@@ -905,7 +907,13 @@ static void CheckScanAdmission(ScanFamily family) {
 	auto catalog = KernelCatalog::Get(ctx);
 	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	unique_ptr<Expression> expr;
-	if (indexed) {
+	if (membership) {
+		expr = BigIntSetPredicate({7, 21});
+	} else if (row) {
+		expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+		                                         make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+		                                         make_uniq<BoundConstantExpression>(Value::BIGINT(17)));
+	} else if (indexed) {
 		expr = IndexedPredicate(indexed);
 	} else if (fusion) {
 		vector<unique_ptr<Expression>> terms;
@@ -942,17 +950,24 @@ static void CheckScanAdmission(ScanFamily family) {
 		}
 		expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
 	}
-	auto binding = fusion ? FilterBinding::Lower(*expr) : FilterBinding::LowerScan(*expr);
+	auto binding = row      ? FilterBinding::LowerRow(*expr)
+	               : fusion ? FilterBinding::Lower(*expr)
+	                        : FilterBinding::LowerScan(*expr);
 	REQUIRE(binding);
-	REQUIRE((indexed     ? binding->Graph().IsIndexedComparison()
+	REQUIRE((membership  ? binding->IsBigIntSet()
+	         : row       ? binding->Graph().IsBigIntPredicate()
+	         : indexed   ? binding->Graph().IsIndexedComparison()
 	         : fusion    ? binding->IsSmallIntSet()
 	         : integer   ? binding->Graph().IsBigIntThreshold()
 	         : threshold ? binding->Graph().IsDoubleThreshold()
 	                     : binding->Graph().IsDictionaryPredicate()));
 	// Replay the native cache selector on independent dictionaries. Charge only the indexed portion.
 	constexpr idx_t n = STANDARD_VECTOR_SIZE;
-	const idx_t pairs = text && std::getenv("YIHUDB_LONG_SCAN") ? 16 : threshold ? 12 : (fusion || text) ? 8 : 24;
-	const idx_t blocks = (fusion ? 32000000 : threshold ? 16000000 : text ? 100000000 : 30000000) / n;
+	const idx_t pairs = row || (text && std::getenv("YIHUDB_LONG_SCAN")) ? 16
+	                    : threshold                                      ? 12
+	                    : (fusion || text)                               ? 8
+	                                                                     : 24;
+	const idx_t blocks = ((row || fusion) ? 32000000 : threshold ? 16000000 : text ? 100000000 : 30000000) / n;
 	DataChunk training;
 	ExpressionExecutor executor(ctx, *expr);
 	if (fusion) {
@@ -964,7 +979,7 @@ static void CheckScanAdmission(ScanFamily family) {
 			}
 		}
 		training.CheckCardinality(n);
-	} else if (integer) {
+	} else if (integer || row) {
 		training.Initialize(ctx, {LogicalType::BIGINT});
 		{
 			auto writer = FlatVector::Writer<int64_t>(training.data[0], n);
@@ -1000,7 +1015,7 @@ static void CheckScanAdmission(ScanFamily family) {
 			auto start = Clock::now();
 			for (idx_t j = 0; j < blocks; j++) {
 				auto hits =
-				    (fusion || threshold)
+				    (row || fusion || threshold)
 				        ? executor.SelectExpression(training, output)
 				        : SelectionVector::SelectFromBoolean(mask.data(), &ids, n, array_ptr<sel_t>(output.data(), n));
 				totals[observe] += hits;
@@ -1020,9 +1035,10 @@ static void CheckScanAdmission(ScanFamily family) {
 	limits.max_byte_seconds = 120ULL << 20;
 	auto start = Clock::now();
 	auto report = catalog->RunMaintenance(ctx,
-	                                      indexed   ? MaintenanceSource::DICTIONARY_SCAN
-	                                      : integer ? MaintenanceSource::FLAT_SCAN
-	                                                : MaintenanceSource::REPLAY,
+	                                      family == ScanFamily::ROW_LESS ? MaintenanceSource::FLAT_SCAN
+	                                      : indexed                      ? MaintenanceSource::DICTIONARY_SCAN
+	                                      : integer                      ? MaintenanceSource::FLAT_SCAN
+	                                                                     : MaintenanceSource::REPLAY,
 	                                      pairs, limits);
 	auto prep = micros(start);
 	std::printf("DICT_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
@@ -1030,6 +1046,13 @@ static void CheckScanAdmission(ScanFamily family) {
 	            report.fixed_ns, report.savings_ns, (unsigned long long)report.reserved_jit_bytes,
 	            (unsigned long long)report.worker_peak_rss);
 	std::fflush(stdout);
+	if (row && report.status == MaintenanceStatus::UNPROFITABLE) {
+		REQUIRE(report.selected);
+		REQUIRE(report.selected->graph.Matches(binding->Graph()));
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+		return;
+	}
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.validation_rows > 0);
 	if (indexed) {
@@ -1106,7 +1129,9 @@ static void CheckScanAdmission(ScanFamily family) {
 		    [&] {
 			    auto snapshot = catalog->Capture();
 			    return [&, snapshot](const Expression &expression) -> unique_ptr<FilterKernel> {
-				    auto next = fusion ? FilterBinding::Lower(expression) : FilterBinding::LowerScan(expression);
+				    auto next = row      ? FilterBinding::LowerRow(expression)
+				                : fusion ? FilterBinding::Lower(expression)
+				                         : FilterBinding::LowerScan(expression);
 				    if (!next) {
 					    return nullptr;
 				    }
@@ -1121,13 +1146,14 @@ static void CheckScanAdmission(ScanFamily family) {
 				    return make_uniq<ScanProbe>(std::move(lease), rows, failures, stats);
 			    };
 		    },
-		    !fusion);
+		    !fusion && !row);
 		if (fusion) {
 			ProjectionExperiment::EnableFusion(ctx, mode);
 		}
 	};
 	int64_t savings = 0, control = 0;
-	vector<string> ids_to_test = fusion       ? vector<string> {"Q268", "Q269", "control"}
+	vector<string> ids_to_test = row          ? vector<string> {membership ? "Q274" : "Q491", "control"}
+	                             : fusion     ? vector<string> {"Q268", "Q269", "control"}
 	                             : threshold  ? vector<string> {"Q281", "Q73", "control"}
 	                             : date_order ? vector<string> {"Q220", "Q251", "control"}
 	                             : text       ? vector<string> {"Q217", "Q247", "control"}
@@ -1188,7 +1214,9 @@ static void CheckScanAdmission(ScanFamily family) {
 				auto arm = pos ^ reverse ^ (rep % 2);
 				auto begin = Clock::now();
 				if (arm) {
-					if (fusion) {
+					if (row) {
+						KernelCatalog::EnableExperiment(ctx);
+					} else if (fusion) {
 						KernelCatalog::EnableExperiment(ctx);
 						ProjectionExperiment::EnableFusion(ctx, mode);
 					} else {
@@ -1225,6 +1253,12 @@ static void CheckScanAdmission(ScanFamily family) {
 	            (long long)control, (long long)retire, report.retention->ByteSeconds().value());
 }
 
+TEST_CASE("Self evolution YihuDB row set admission", "[.][selfevol]") {
+	CheckScanAdmission(ScanFamily::ROW_SET);
+}
+TEST_CASE("Self evolution YihuDB row comparison admission", "[.][selfevol]") {
+	CheckScanAdmission(ScanFamily::ROW_LESS);
+}
 TEST_CASE("Self evolution YihuDB constant filter admission", "[.][selfevol]") {
 	CheckScanAdmission(ScanFamily::CONSTANT_FILTER);
 }
@@ -1553,7 +1587,8 @@ TEST_CASE("Self evolution packed integer thresholds", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &ctx = *con.context;
-	for (auto op : {ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO}) {
+	for (auto op : {ExpressionType::COMPARE_GREATERTHAN, ExpressionType::COMPARE_LESSTHANOREQUALTO,
+	                ExpressionType::COMPARE_LESSTHAN}) {
 		auto make = [&](int64_t key) {
 			return BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
 			                                         make_uniq<BoundConstantExpression>(Value::BIGINT(key)));

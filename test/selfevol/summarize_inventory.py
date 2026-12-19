@@ -572,7 +572,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
         texts.add(sql)
     print(
         f"complete={len(complete)}/{len(manifest)} tested_complete={len(complete & tested)} hit_twice_complete={len(complete & active)} "
-        f"admitted={len(complete & accepted)} untested={len(complete - tested - previous)} "
+        f"admitted={len(complete & accepted)} without_full_cost={len(complete - tested - previous)} "
         f"tested_without_pass={len((complete & tested) - accepted)}"
     )
     print(
@@ -635,7 +635,8 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
-def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(), report=None, screens=None, profiles=None, scans=None):
+def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(),
+             report=None, screens=None, profiles=None, scans=None, reuse=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -745,6 +746,24 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
         if sql_dir:
             conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens, profiles, scans)
     write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
+    if reuse:
+        # Both windows must show work and a positive gross margin. This is a forecast only.
+        opportunities = []
+        for (name, query), pair in hits.items():
+            if query in unique or query in prior or not all(work for _, work in pair.values()):
+                continue
+            counts = []
+            for label in "ab":
+                r = windows[name, label][query]
+                gross = r["native_us"] - r["candidate_us"]
+                if gross <= 0:
+                    break
+                cost = gross - r["standalone_net_us"] + abs(r["control_delta_us"])
+                counts.append(cost * r["pairs"] // gross + 1)
+            if len(counts) == 2:
+                opportunities.append([name, query, *counts, max(counts)])
+        opportunities.sort(key=lambda r: (r[-1], int(r[1][1:]), r[0]))
+        write(reuse, "family query runs_a runs_b required_runs", opportunities)
     if shared_output:
         write(
             shared_output,
@@ -766,10 +785,10 @@ if __name__ == "__main__":
         no_scan(sys.argv[2], sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))
         sys.exit(0)
     if sys.argv[1:2] == ["--benefits"]:
-        if not 4 <= len(sys.argv) <= 12:
+        if not 4 <= len(sys.argv) <= 13:
             sys.exit(
                 "Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV "
-                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES [SCANS]]]]]]]]"
+                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES [FIXED [REUSE]]]]]]]]]"
             )
         benefits(
             sys.argv[2],
@@ -781,7 +800,8 @@ if __name__ == "__main__":
             Path(sys.argv[8]) if len(sys.argv) >= 9 else None,
             Path(sys.argv[9]) if len(sys.argv) >= 10 else None,
             Path(sys.argv[10]) if len(sys.argv) >= 11 else None,
-            Path(sys.argv[11]) if len(sys.argv) == 12 else None,
+            Path(sys.argv[11]) if len(sys.argv) >= 12 else None,
+            Path(sys.argv[12]) if len(sys.argv) == 13 else None,
         )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:

@@ -164,6 +164,7 @@ public:
 		return n.size() == 4 && IsBigIntPredicate() && n[1].kind == SuboperatorType::LOAD_CONSTANT &&
 		       n[2].kind == SuboperatorType::COMPARE &&
 		       (n[2].operation == ExpressionType::COMPARE_LESSTHANOREQUALTO ||
+		        n[2].operation == ExpressionType::COMPARE_LESSTHAN ||
 		        n[2].operation == ExpressionType::COMPARE_GREATERTHAN);
 	}
 	bool IsDoubleThreshold() const {

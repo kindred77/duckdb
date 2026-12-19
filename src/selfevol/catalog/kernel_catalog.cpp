@@ -838,7 +838,9 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 			auto guard = make_shared_ptr<mutex>();
 			FilterExperiment::ObserveScans(context, [this, guard](const Expression &expr) -> shared_ptr<FilterWork> {
 				auto binding = FilterBinding::LowerScan(expr);
-				if (!binding || !binding->Graph().IsBigIntThreshold()) {
+				// Strict upper bounds have only been evaluated under explicit replay.
+				if (!binding || !binding->Graph().IsBigIntThreshold() ||
+				    binding->Graph().GetRegion().nodes[2].operation == ExpressionType::COMPARE_LESSTHAN) {
 					return nullptr;
 				}
 				lock_guard<mutex> lock(*guard);
