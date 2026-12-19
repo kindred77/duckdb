@@ -1815,10 +1815,15 @@ TEST_CASE("CBO favors repeated aggregate work over the number of UNION branches"
 			REQUIRE(budget.GetConsumedWork() - before <= slice);
 		}
 		REQUIRE(result == SchedulerResult::COMPLETED);
-		REQUIRE(rules.GetCandidateRecords().size() == 2);
+		REQUIRE(rules.GetCandidateRecords().size() == 3);
 		const auto producer = branches[large_first ? 0 : 1];
+		const auto small = branches[large_first ? 1 : 0];
 		for (auto &record : rules.GetCandidateRecords()) {
 			auto &cte = memo.GetChildGroups(record.insertion.expression);
+			if (memo.GetExpressionGroup(record.insertion.expression) != root) {
+				CHECK(cte[0] == memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(small))[0]);
+				continue;
+			}
 			const bool compact = memo.GetOperatorSnapshot(record.insertion.expression)
 			                         .GetOperator()
 			                         .Cast<LogicalMaterializedCTE>()
@@ -2639,6 +2644,165 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 	}
 }
 
+TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consumers", "[cbo][cbo_shared_combination]") {
+	const bool prune = GENERATE(false, true);
+	const auto filtered = GENERATE(0, 1, 3);
+	CAPTURE(prune, filtered);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT i%4 k FROM range(4096) t(i); "
+	                          "CREATE TABLE b AS SELECT i%4 k FROM range(1024) t(i); "
+	                          "CREATE TABLE c AS SELECT i%4 k FROM range(256) t(i)"));
+	const string a = "SELECT k,count(*) FROM a GROUP BY k";
+	const string b = "SELECT k,count(*) FROM b GROUP BY k";
+	const string c = "SELECT k,count(*) FROM c GROUP BY k";
+	const string sep = " UNION ALL ";
+	const auto sql = b + sep + c + sep + a + sep + "SELECT 8::BIGINT,9::BIGINT" + sep + b +
+	                 (filtered ? " HAVING k<2" : "") + sep + a + (filtered == 3 ? " HAVING k<3" : "") + sep + c +
+	                 (filtered == 3 ? " HAVING k=1" : "");
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	idx_t work = 0;
+	for (idx_t slice : {10000, 1, 7}) {
+		CAPTURE(slice);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		const auto branches = memo.GetChildGroups(source);
+		REQUIRE(branches.size() == 7);
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		NativeRulePolicy policy;
+		policy.disabled.insert(OptimizerType::COMMON_SUBEXPRESSIONS);
+		SearchBudget budget(*con.context, 500000);
+		NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+		auto outcome = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 50000 && outcome != SchedulerResult::COMPLETED; i++) {
+			auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			outcome = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+		}
+		REQUIRE(outcome == SchedulerResult::COMPLETED);
+		auto &records = rules.GetCandidateRecords();
+		REQUIRE(records.size() == (filtered == 1 ? 4 : 3));
+		auto group = root;
+		set<TableIndex> ids;
+		vector<GroupId> previous = branches;
+		for (idx_t level = 0; level < 3; level++) {
+			auto members = memo.GetLogicalGroupExpressions(group);
+			REQUIRE(members.size() == (filtered == 1 && !level ? 3 : 2));
+			auto id = members[1];
+			auto &cte = memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalMaterializedCTE>();
+			CHECK(ids.insert(cte.table_index).second);
+			auto &inputs = memo.GetChildGroups(id);
+			const idx_t first[] = {2, 0, 1};
+			const idx_t second[] = {5, 4, 6};
+			const auto branch = branches[first[level]];
+			const auto producer = (level || filtered == 3)
+			                          ? memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branch))[0]
+			                          : branch;
+			CHECK(inputs[0] == producer);
+			auto &body = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(inputs[1]));
+			REQUIRE(body.size() == branches.size());
+			idx_t replaced = 0;
+			for (idx_t i = 0; i < body.size(); i++) {
+				if (body[i] != previous[i]) {
+					CHECK(previous[i] == branches[i]);
+					CHECK((i == first[level] || i == second[level]));
+					replaced++;
+				}
+			}
+			CHECK(replaced == 2);
+			CHECK(body[3] == branches[3]);
+			previous = body;
+			group = inputs[1];
+		}
+		CHECK(memo.GetLogicalGroupExpressions(group).size() == 1);
+		if (work) {
+			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == work);
+			continue;
+		}
+		work = budget.GetConsumedWork(SearchWork::GENERATE);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		auto &costs = engine.GetOptimizationContext(result.best->context).cost_contexts;
+		shared_ptr<const CostContext> combined;
+		bool independent = false;
+		for (auto &cost : costs) {
+			if (!cost->IsExecutable()) {
+				continue;
+			}
+			independent |= cost->expression == source;
+			auto node = cost;
+			idx_t depth = 0;
+			while (node->input.operation == CostOperation::CTE) {
+				depth++;
+				node = node->children[1];
+			}
+			if (depth == 3) {
+				combined = cost;
+			}
+		}
+		CHECK(independent);
+		REQUIRE(combined);
+		CHECK(result.best->cost.total <= combined->cost.total);
+		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *combined, provider, budget, *planner.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+		owner.properties = planner.properties;
+		owner.properties.always_require_rebind = false;
+	}
+	con.Commit();
+	std::multiset<pair<int64_t, int64_t>> expected {{8, 9}};
+	for (int64_t key = 0; key < 4; key++) {
+		for (idx_t copy = 0; copy < 2; copy++) {
+			if (filtered != 3 || !copy || key < 3) {
+				expected.emplace(key, 1024);
+			}
+			if (!filtered || !copy || key < 2) {
+				expected.emplace(key, 256);
+			}
+			if (filtered != 3 || !copy || key == 1) {
+				expected.emplace(key, 64);
+			}
+		}
+	}
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	auto &fixed = owner.physical_plan->Root();
+	idx_t collections = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		REQUIRE(&data.physical_plan->Root() == &fixed);
+		collections++;
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		auto rows = result->Collection().GetRows();
+		std::multiset<pair<int64_t, int64_t>> actual;
+		for (idx_t i = 0; i < result->Collection().Count(); i++) {
+			actual.emplace(rows.GetValue(0, i).GetValue<int64_t>(), rows.GetValue(1, i).GetValue<int64_t>());
+		}
+		CHECK(actual == expected);
+	}
+	config.get_result_collector = nullptr;
+	CHECK(collections == 2);
+}
+
 TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the group",
           "[cbo][cbo_shared_ranking][cbo_shared_consumer_filter]") {
 	DuckDB db(nullptr);
@@ -2680,12 +2844,17 @@ TEST_CASE("CBO ranks aggregate outputs after a later consumer qualifies the grou
 			REQUIRE(budget.GetConsumedWork() - before <= slice);
 		}
 		REQUIRE(outcome == SchedulerResult::COMPLETED);
-		REQUIRE(rules.GetCandidateRecords().size() == 2);
+		REQUIRE(rules.GetCandidateRecords().size() == 4);
+		const auto b_aggregate = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branches[1]))[0];
 		const auto c_aggregate = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(branches[2]))[0];
 		set<idx_t> producers;
 		for (auto &record : rules.GetCandidateRecords()) {
 			auto id = record.insertion.expression;
 			auto &cte = memo.GetChildGroups(id);
+			if (memo.GetExpressionGroup(id) != root) {
+				CHECK((cte[0] == b_aggregate || cte[0] == c_aggregate));
+				continue;
+			}
 			producers.insert(cte[0].index);
 			CHECK(memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalMaterializedCTE>().column_count == 2);
 			auto &body = memo.GetChildGroups(memo.GetOriginalRepresentativeExpressionId(cte[1]));

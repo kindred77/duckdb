@@ -804,6 +804,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		registry.RegisterRule(std::move(rule));
 	}
 
+	const auto branch_rule = RuleId(registry.GetRuleCount());
 	for (auto layout : {SharedAggregateLayout::BRANCH_OUTPUT, SharedAggregateLayout::AGGREGATE_OUTPUT}) {
 		NativeRuleDefinition shared;
 		shared.name = layout == SharedAggregateLayout::BRANCH_OUTPUT ? "common_subplan_aggregate"
@@ -814,8 +815,16 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		shared.root_predicate = [](const LogicalOperator &op) {
 			return op.Cast<LogicalSetOperation>().setop_all;
 		};
-		shared.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-			return !context.memo.GetExpressionOrigin(binding.expression);
+		const auto rule = RuleId(registry.GetRuleCount());
+		shared.legal = [layout, branch_rule, rule](const MemoBinding &binding, NativeRuleContext &context) {
+			auto origin = context.memo.GetExpressionOrigin(binding.expression);
+			if (!origin) {
+				return true;
+			}
+			// Only the aggregate output rule extends a previously shared set operation.
+			return layout == SharedAggregateLayout::AGGREGATE_OUTPUT && origin->intermediate &&
+			       (origin->rule == branch_rule || origin->rule == rule) &&
+			       context.memo.GetChildGroups(binding.expression).size() >= 4;
 		};
 		shared.generate = [layout](const MemoBinding &binding, NativeRuleContext &context,
 		                           NativeCandidateEmitter &emit) {
