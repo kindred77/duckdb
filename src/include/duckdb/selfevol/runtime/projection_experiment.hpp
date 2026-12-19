@@ -33,7 +33,8 @@ enum class ProjectionKind : uint8_t {
 	REGION,
 	QUARTER,
 	DAY_OF_WEEK,
-	PACKED_BANDS
+	PACKED_BANDS,
+	WIDE_PRODUCT
 };
 
 struct ProjectionBinding {
@@ -67,6 +68,7 @@ public:
 	DUCKDB_API static Program Quarter();
 	DUCKDB_API static Program DayOfWeek();
 	DUCKDB_API static Program PackedBands();
+	DUCKDB_API static Program WideProduct();
 	DUCKDB_API static ProjectionKind Classify(const Program &graph);
 	DUCKDB_API static Program Widen();
 	DUCKDB_API static Program DateDifference();
@@ -75,6 +77,8 @@ public:
 	DUCKDB_API static unique_ptr<Expression> ReferenceExpression(ClientContext &context, const Program &graph);
 	DUCKDB_API static unique_ptr<ProjectionBinding> Describe(ClientContext &context,
 	                                                         const vector<unique_ptr<Expression>> &expressions);
+	static unique_ptr<ProjectionBinding> BindResidual(ClientContext &context, const Expression &predicate,
+	                                                  vector<idx_t> &widen);
 	static unique_ptr<ProjectionBinding> Bind(ClientContext &context,
 	                                          const vector<unique_ptr<Expression>> &expressions);
 };

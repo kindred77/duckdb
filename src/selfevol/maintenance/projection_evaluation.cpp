@@ -64,7 +64,28 @@ namespace {
 void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 	const auto count = STANDARD_VECTOR_SIZE;
 	input.Reset();
-	if (input.data[0].GetType() == LogicalType::INTEGER) {
+	if (input.ColumnCount() == 3 && input.data[2].GetType() == LogicalType::HUGEINT) {
+		auto x = FlatVector::Writer<int64_t>(input.data[0], count);
+		auto n = FlatVector::Writer<int64_t>(input.data[1], count);
+		auto total = FlatVector::Writer<hugeint_t>(input.data[2], count);
+		for (idx_t i = 0; i < count; i++) {
+			if (nullable && i % 11 == 0) {
+				x.WriteNull();
+			} else {
+				x.WriteValue(static_cast<int64_t>(i) - 1024);
+			}
+			if (nullable && i % 17 == 0) {
+				n.WriteNull();
+			} else {
+				n.WriteValue(static_cast<int64_t>(i % 97));
+			}
+			if (nullable && i % 19 == 0) {
+				total.WriteNull();
+			} else {
+				total.WriteValue(hugeint_t(static_cast<int64_t>(i * 7 % 4093) - 2000));
+			}
+		}
+	} else if (input.data[0].GetType() == LogicalType::INTEGER) {
 		auto writer = FlatVector::Writer<int32_t>(input.data[0], count);
 		for (idx_t i = 0; i < count; i++) {
 			if (nullable && i % 13 == 0) {
@@ -127,12 +148,15 @@ void MakeProjectionBatch(DataChunk &input, bool nullable, bool indexed) {
 			sel.set_index(i, (i * 31) % (count / 2));
 		}
 		input.data[0].Slice(sel, count);
-		if (input.ColumnCount() == 2) {
+		if (input.ColumnCount() >= 2) {
 			SelectionVector right(count);
 			for (idx_t i = 0; i < count; i++) {
 				right.set_index(i, (i * 17 + 3) % count);
 			}
 			input.data[1].Slice(right, count);
+			if (input.ColumnCount() == 3) {
+				input.data[2].Slice(sel, count);
+			}
 		}
 	}
 }
@@ -176,7 +200,10 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	ExpressionExecutor native(context, *expr);
 	KernelContract contract(hot.graph);
 
-	vector<idx_t> slots = contract.columns.size() == 1 ? vector<idx_t> {0} : vector<idx_t> {0, 1};
+	vector<idx_t> slots;
+	for (idx_t i = 0; i < contract.columns.size(); i++) {
+		slots.push_back(i);
+	}
 	DataChunk input;
 	input.Initialize(context, contract.columns);
 	double fraction = 1;

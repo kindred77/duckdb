@@ -21,6 +21,7 @@ struct RegionKernel {
 	Entry direct = nullptr;
 	Entry scalar = nullptr;
 	Entry mapped = nullptr;
+	Entry checked_boolean = nullptr;
 	vector<uint8_t> months, quarters;
 	explicit RegionKernel(JitOwner &owner, const Program &graph) {
 		RegionRequest request {};
@@ -75,6 +76,9 @@ struct RegionKernel {
 		}
 		CompileKernel<RegionEmitter>(owner, request);
 		entry = reinterpret_cast<Entry>(owner.Lookup("project"));
+		if (RegionEmitter::CheckedComparison(request)) {
+			checked_boolean = reinterpret_cast<Entry>(owner.Lookup("project_indexed"));
+		}
 		if (RegionEmitter::Narrow(request)) {
 			scalar = reinterpret_cast<Entry>(owner.Lookup("project_indexed"));
 		}
@@ -187,11 +191,13 @@ struct RegionKernel {
 		}();
 
 		const void *inputs[3 * Program::MAX_INPUTS];
+		hugeint_t wide_key;
 		int32_t narrow_keys[Program::MAX_INPUTS];
 		double double_keys[Program::MAX_INPUTS];
 		vector<Vector> literals;
 		vector<vector<int64_t>> scratch;
 		bool flat = true;
+		bool all_valid = true;
 		bool Borrow(const Vector &column, const LogicalType &type, idx_t n, idx_t slot, bool literal,
 		            bool validate_only = false) {
 			if (!column.GetBufferRef() || column.GetType() != type || column.size() != n) {
@@ -289,10 +295,11 @@ struct RegionKernel {
 				inputs[3 * slot + 2] = nullptr;
 				return true;
 			}
-			if (bits && type == LogicalType::HUGEINT && column.GetVectorType() == VectorType::FLAT_VECTOR &&
-			    mask.CheckAllValid(n)) {
+			if (bits && (type == LogicalType::HUGEINT || type == LogicalType::BIGINT) &&
+			    source.size() <= STANDARD_VECTOR_SIZE && mask.CheckAllValid(constant ? 1 : source.size())) {
 				bits = nullptr;
 			}
+			all_valid = all_valid && !bits;
 			flat = flat && !bits && (literal || column.GetVectorType() == VectorType::FLAT_VECTOR);
 			inputs[slot * 3] = data;
 			inputs[slot * 3 + 1] = ids;
@@ -342,6 +349,15 @@ struct RegionKernel {
 				if (simple) {
 					return true;
 				}
+			}
+			if (constants.size() == 1 && contract.constants.front() == LogicalType::HUGEINT &&
+			    constants.front().type() == LogicalType::HUGEINT && !constants.front().IsNull()) {
+				auto slot = 3 * contract.columns.size();
+				wide_key = constants.front().GetValueUnsafe<hugeint_t>();
+				inputs[slot] = &wide_key;
+				inputs[slot + 1] = ConstantVector::ZeroSelectionVector()->data();
+				inputs[slot + 2] = nullptr;
+				return true;
 			}
 			literals.reserve(constants.size());
 			for (idx_t i = 0; i < constants.size(); i++) {

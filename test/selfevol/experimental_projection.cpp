@@ -66,12 +66,25 @@ public:
 		}
 		++compiled;
 		compiled_rows += input.size();
+		if (measure && outputs.size() == 1 && outputs[0].get().GetType() == LogicalType::BOOLEAN) {
+			full_blocks += input.size() == STANDARD_VECTOR_SIZE;
+			bool indexed = false;
+			for (auto slot : slots) {
+				indexed |= input.data[slot].GetVectorType() == VectorType::DICTIONARY_VECTOR;
+			}
+			indexed_rows += indexed ? input.size() : 0;
+			idx_t selected = 0;
+			for (auto item : outputs[0].get().Values<bool>()) {
+				selected += item.IsValid() && item.GetValue();
+			}
+			matches += selected;
+		}
 		return true;
 	}
 	shared_ptr<const ProjectionKernel> code;
 	const bool measure;
 	mutable std::atomic<uint64_t> kernel_ns {0};
-	mutable std::atomic<idx_t> full_blocks {0};
+	mutable std::atomic<idx_t> full_blocks {0}, indexed_rows {0}, matches {0};
 	mutable std::atomic<idx_t> blocks {0}, compiled {0}, rows {0}, compiled_rows {0};
 	mutable std::atomic<int> left {-1}, right {-1};
 };
@@ -874,8 +887,9 @@ static ProjectionWork TakeProductTrace(ClientContext &ctx, const Program &graph,
 static void MeasureProjectionReuse(ProjectionKind kind) {
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
+	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
 	const bool bands = kind == ProjectionKind::PACKED_BANDS;
-	const auto family = bands ? "BANDS" : month ? "TRUNC_MONTH" : weekday ? "WEEKDAY" : "QUARTER";
+	const auto family = wide ? "WIDE" : bands ? "BANDS" : month ? "TRUNC_MONTH" : weekday ? "WEEKDAY" : "QUARTER";
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -886,28 +900,34 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = bands     ? ProjectionExperiment::PackedBands()
+	auto graph = wide      ? ProjectionExperiment::WideProduct()
+	             : bands   ? ProjectionExperiment::PackedBands()
 	             : month   ? ProjectionExperiment::Month()
 	             : weekday ? ProjectionExperiment::DayOfWeek()
 	                       : ProjectionExperiment::Quarter();
-	const string id = bands ? "Q597" : month ? "Q545" : weekday ? "Q554" : "Q611";
+	const string id = wide ? "Q645" : bands ? "Q597" : month ? "Q545" : weekday ? "Q554" : "Q611";
 	std::ifstream file(string(root) + "/test/queries_full/" + id + ".sql");
 	REQUIRE(file.good());
 	std::stringstream sql;
 	sql << file.rdbuf();
 	const bool large = weekday && std::getenv("YIHUDB_LARGE_TRAINING");
-	const string rows = large ? "32000000" : "4000000";
+	const string rows = wide ? "12000000" : large ? "32000000" : "4000000";
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE training AS SELECT i%4093 k, DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" +
 	              rows + ") t(i)"));
-	if (!weekday && !month && !bands) {
+	if (wide) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ratios AS SELECT i%5231 x, i%317 n, (i%140009)::HUGEINT h FROM range(" +
+		                          rows + ") t(i)"));
+	}
+	if (!weekday && !month && !bands && !wide) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
 	const string train =
-	    bands ? "SELECT CASE WHEN k<517 THEN 'first_range' WHEN k<1101 THEN 'second_range' WHEN k<3050 THEN 'third' "
-	            "WHEN k<3421 THEN 'fourth' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
+	    wide    ? "SELECT count(*) FILTER(WHERE ok) FROM (SELECT x*n>h*7 ok FROM ratios) q"
+	    : bands ? "SELECT CASE WHEN k<517 THEN 'first_range' WHEN k<1101 THEN 'second_range' WHEN k<3050 THEN 'third' "
+	              "WHEN k<3421 THEN 'fourth' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
 	    : month   ? "SELECT min(date_trunc('month',d)) FROM training"
 	    : weekday ? "SELECT min(dayofweek(d)) FROM training"
 	              : "SELECT min(date_trunc('quarter',d)) FROM training";
@@ -923,7 +943,7 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 			auto begin = Clock::now();
 			if (arm) {
 				if (observe) {
-					ProjectionObservation::Enable(ctx, large ? 16384 : 4096);
+					ProjectionObservation::Enable(ctx, large || wide ? 16384 : 4096);
 				} else {
 					ProjectionExperiment::Enable(ctx, catalog->AcquireProjection(graph));
 				}
@@ -957,8 +977,8 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	auto start = Clock::now();
 	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, 4, limits);
 	auto maintenance = Elapsed(start);
-	if (bands) {
-		std::printf("BANDS_VERSION,%u,%llu,%llu\n", static_cast<unsigned>(report.status),
+	if (bands || wide) {
+		std::printf("%s_VERSION,%u,%llu,%llu\n", family, static_cast<unsigned>(report.status),
 		            (unsigned long long)report.version, (unsigned long long)report.worker_peak_rss);
 		std::fflush(stdout);
 	}
@@ -970,7 +990,14 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	            (unsigned long long)report.reserved_jit_bytes);
 	REQUIRE_FALSE(
 	    catalog->AcquireProjection(month ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Month()));
-	if (!bands && report.status == MaintenanceStatus::UNPROFITABLE) {
+	if (wide) {
+		REQUIRE(report.worker_peak_rss > 0);
+		for (auto &cal : report.diagnostic.calibration) {
+			std::printf("WIDE_LAYOUT,%.0f,%.0f\n", cal.native_ns, cal.fixed_ns);
+		}
+		std::fflush(stdout);
+	}
+	if (!bands && !wide && report.status == MaintenanceStatus::UNPROFITABLE) {
 		REQUIRE(catalog->ReservedJitBytes() == 0);
 		return;
 	}
@@ -986,7 +1013,7 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 		REQUIRE_FALSE(expected->HasError());
 		auto lease = catalog->AcquireProjection(graph);
 		REQUIRE(lease);
-		auto probe = make_shared_ptr<ProjectionProbe>(lease);
+		auto probe = make_shared_ptr<ProjectionProbe>(lease, wide);
 		ProjectionExperiment::Enable(ctx, probe);
 		auto actual = con.Query(query);
 		ProjectionExperiment::Disable(ctx);
@@ -995,13 +1022,18 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 		REQUIRE(probe->compiled_rows == rows);
 		REQUIRE(probe->rows == rows);
 		std::printf("%s_TRACE,%s,%llu\n", family, key.c_str(), (unsigned long long)rows);
+		if (wide) {
+			std::printf("WIDE_WORK,%s,%llu,%llu,%llu,%llu\n", key.c_str(), (unsigned long long)probe->blocks.load(),
+			            (unsigned long long)probe->full_blocks.load(), (unsigned long long)probe->indexed_rows.load(),
+			            (unsigned long long)probe->matches.load());
+		}
 		auto saved = pair(key, query, false, false);
 		return saved + pair(key, query, false, true);
 	};
 	auto main = run(id, sql.str(), 100000000);
 	int64_t drift;
-	if (weekday || month || bands) {
-		const string second = bands ? "Q668" : month ? "Q552" : "Q639";
+	if (weekday || month || bands || wide) {
+		const string second = wide ? "Q646" : bands ? "Q668" : month ? "Q552" : "Q639";
 		std::ifstream holdout(string(root) + "/test/queries_full/" + second + ".sql");
 		REQUIRE(holdout.good());
 		std::stringstream query;
@@ -1017,9 +1049,13 @@ static void MeasureProjectionReuse(ProjectionKind kind) {
 	REQUIRE(catalog->LiveSlots() == 0);
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 	REQUIRE(report.retention->Released());
+	REQUIRE_FALSE(catalog->AcquireProjection(graph));
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB wide product admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::WIDE_PRODUCT);
 }
 TEST_CASE("Self evolution YihuDB packed band admission", "[.][selfevol]") {
 	MeasureProjectionReuse(ProjectionKind::PACKED_BANDS);
@@ -1880,6 +1916,92 @@ TEST_CASE("Self evolution mixed narrow lanes", "[.][selfevol]") {
 		} else {
 			REQUIRE_FALSE(actual->HasError());
 			REQUIRE(expected->Equals(*actual));
+		}
+	}
+}
+
+TEST_CASE("Self evolution wide product comparison", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (root) {
+		SetupYihuDB(con, root);
+	}
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE metrics AS SELECT i, NULLIF(i%99-34,0) x, i%55+1 n, "
+	                          "NULLIF(i%71-27,0)::HUGEINT h FROM range(16387) t(i)"));
+	auto &ctx = *con.context;
+	string training = "SELECT i,x*n>h*3 FROM metrics";
+	ProjectionObservation::Enable(ctx, 64);
+	REQUIRE_NO_FAIL(con.Query(training));
+	auto work = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(work.entries.size() == 1);
+	auto &pattern = work.entries[0].pattern;
+	REQUIRE(pattern.graph);
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("wide_product");
+	auto code = CompileProjection(*pattern.graph, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
+	auto check = [&](const string &id, const string &sql, bool decline = false) {
+		INFO(id);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto probe = make_shared_ptr<ProjectionProbe>(code);
+		ProjectionExperiment::Enable(ctx, probe);
+		auto trial = con.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		INFO((trial->HasError() ? trial->GetError() : ""));
+		REQUIRE_FALSE(trial->HasError());
+		REQUIRE(expected->Equals(*trial));
+		std::printf("WIDE_PRODUCT,%s,%llu,%llu\n", id.c_str(), (unsigned long long)probe->rows.load(),
+		            (unsigned long long)probe->compiled_rows.load());
+		std::fflush(stdout);
+		REQUIRE(probe->rows > 0);
+		if (decline) {
+			REQUIRE(probe->compiled_rows < probe->rows);
+		} else {
+			REQUIRE(probe->compiled_rows == probe->rows);
+		}
+		if (id == "Q645" || id == "Q646") {
+			YihuDBFixedWindow(id).Measure(
+			    con, sql, [&] { ProjectionExperiment::Enable(ctx, code); },
+			    [&] { ProjectionExperiment::Disable(ctx); });
+		}
+	};
+	check("train", training);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rhs AS SELECT i%701 k,n,h FROM metrics WHERE i<2400"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lhs AS SELECT i%701 k,x::INTEGER v FROM metrics"));
+	check("join", "SELECT count(*) FROM lhs a JOIN rhs b ON a.k=b.k AND a.v*b.n>3*b.h");
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO rhs VALUES (2,3,9223372036854775808::HUGEINT)"));
+	check("join_fallback", "SELECT count(*) FROM lhs a JOIN rhs b ON a.k=b.k AND a.v*b.n>3*b.h", true);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO metrics VALUES "
+	                          "(17000,3,2,9223372036854775808::HUGEINT),(17001,7,9,-9223372036854775807::HUGEINT)"));
+	check("outside", training, true);
+	for (string values : {"9223372036854775807,2,1", "1,2,170141183460469231731687303715884105727::HUGEINT"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE overflowing AS SELECT * FROM metrics LIMIT 0"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO overflowing VALUES (1," + values + ")"));
+		string query = "SELECT x*n>h*3 FROM overflowing";
+		auto expected = con.Query(query);
+		REQUIRE(expected->HasError());
+		auto probe = make_shared_ptr<ProjectionProbe>(code);
+		ProjectionExperiment::Enable(ctx, probe);
+		auto trial = con.Query(query);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE(trial->HasError());
+		REQUIRE(expected->GetError() == trial->GetError());
+		REQUIRE(probe->rows == 1);
+		REQUIRE(probe->compiled_rows == 0);
+	}
+	if (root) {
+		for (string id : {"Q645", "Q646"}) {
+			check(id, YihuDBQuery(root, id));
 		}
 	}
 }

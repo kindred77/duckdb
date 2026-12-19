@@ -358,6 +358,18 @@ public:
 		if (!batch.Prepare(contract, input, slots, constants)) {
 			return false;
 		}
+		if (code.checked_boolean && batch.all_valid) {
+			// Stage one byte per row until both products and all narrowing checks have succeeded.
+			bool staged[STANDARD_VECTOR_SIZE];
+			if (!code.checked_boolean(batch.inputs, staged, NumericCast<uint32_t>(n), nullptr, nullptr, nullptr)) {
+				return false;
+			}
+			auto &target = outputs.front().get();
+			std::memcpy(FlatVector::GetDataMutable<bool>(target), staged, n * sizeof(bool));
+			FlatVector::ValidityMutable(target).Reset(n);
+			FlatVector::SetSize(target, n);
+			return true;
+		}
 		if (code.direct && batch.flat) {
 			data_ptr_t targets[Program::MAX_OUTPUTS];
 			for (idx_t i = 0; i < outputs.size(); i++) {

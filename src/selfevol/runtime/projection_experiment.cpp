@@ -23,6 +23,7 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
@@ -580,6 +581,11 @@ struct ProjectionLowering {
 			if (!fn.Equals(*BoundComparisonExpression::Create(op, args[0]->Copy(), args[1]->Copy()))) {
 				return std::nullopt;
 			}
+			if (args[0]->GetReturnType() == LogicalType::HUGEINT && args[1]->GetReturnType() == LogicalType::HUGEINT) {
+				// A value outside the signed 64-bit fast path declines the entire batch.
+				a = builder.Intern({SuboperatorType::HUGEINT_TO_BIGINT, {*a}});
+				b = builder.Intern({SuboperatorType::HUGEINT_TO_BIGINT, {*b}});
+			}
 			if (args[0]->GetReturnType() == LogicalType::FLOAT && args[1]->GetReturnType() == LogicalType::FLOAT) {
 				a = builder.Intern({SuboperatorType::FLOAT_TO_DOUBLE, {*a}});
 				b = builder.Intern({SuboperatorType::FLOAT_TO_DOUBLE, {*b}});
@@ -595,7 +601,8 @@ struct ProjectionLowering {
 		}
 		auto &name = fn.Function().GetName();
 		if ((name != "+" && name != "-" && name != "*" && name != "/") ||
-		    (type != LogicalType::DOUBLE && type.id() != LogicalTypeId::DECIMAL && !IsRegionInteger(type.id()))) {
+		    (type != LogicalType::DOUBLE && type.id() != LogicalTypeId::DECIMAL && !IsRegionInteger(type.id()) &&
+		     !(type == LogicalType::HUGEINT && name == "*"))) {
 			return std::nullopt;
 		}
 		auto decimal = type.id() == LogicalTypeId::DECIMAL;
@@ -622,12 +629,19 @@ struct ProjectionLowering {
 		bool range_proven = (type == LogicalType::TINYINT && proven(int8_t(0))) ||
 		                    (type == LogicalType::SMALLINT && proven(int16_t(0))) ||
 		                    (type == LogicalType::INTEGER && proven(int32_t(0))) ||
-		                    (type == LogicalType::BIGINT && proven(int64_t(0)));
+		                    (type == LogicalType::BIGINT && proven(int64_t(0))) ||
+		                    (type == LogicalType::HUGEINT && proven(hugeint_t(0)));
 		if (!expected || builtin->Function().GetDefinition() != fn.Function().GetDefinition() ||
 		    builtin->GetReturnType() != type ||
 		    (*actual != *expected && !range_proven &&
 		     !(name == "/" && *actual == &ScalarFunction::BinaryFunction<double, double, double, DivideOperator>))) {
 			return std::nullopt;
+		}
+		if (type == LogicalType::HUGEINT) {
+			auto lhs = builder.Intern({SuboperatorType::HUGEINT_TO_BIGINT, {*a}});
+			auto rhs = builder.Intern({SuboperatorType::HUGEINT_TO_BIGINT, {*b}});
+			auto product = builder.Intern({SuboperatorType::MULTIPLY_SIGNED, {lhs, rhs}});
+			return builder.Intern({SuboperatorType::BIGINT_TO_HUGEINT, {product}});
 		}
 		SuboperatorType kind;
 		if (IsRegionInteger(type.id())) {
@@ -717,7 +731,28 @@ Program ProjectionExperiment::PackedBands() {
 	b.Append({SuboperatorType::EMIT_VALUES, {result}});
 	return std::move(b).FinishProjection().value();
 }
+Program ProjectionExperiment::WideProduct() {
+	ProgramBuilder b;
+	auto x = b.LoadColumn(0, LogicalType::BIGINT);
+	auto n = b.LoadColumn(1, LogicalType::BIGINT);
+	auto left = b.Append({SuboperatorType::MULTIPLY_SIGNED, {x, n}});
+	left = b.Append({SuboperatorType::BIGINT_TO_HUGEINT, {left}});
+	auto total = b.LoadColumn(2, LogicalType::HUGEINT);
+	auto scale = b.LoadConstant(0, LogicalType::HUGEINT);
+	total = b.Append({SuboperatorType::HUGEINT_TO_BIGINT, {total}});
+	scale = b.Append({SuboperatorType::HUGEINT_TO_BIGINT, {scale}});
+	auto right = b.Append({SuboperatorType::MULTIPLY_SIGNED, {total, scale}});
+	right = b.Append({SuboperatorType::BIGINT_TO_HUGEINT, {right}});
+	left = b.Append({SuboperatorType::HUGEINT_TO_BIGINT, {left}});
+	right = b.Append({SuboperatorType::HUGEINT_TO_BIGINT, {right}});
+	auto result = b.Append({SuboperatorType::COMPARE, {left, right}, 0, ExpressionType::COMPARE_GREATERTHAN});
+	b.Append({SuboperatorType::EMIT_VALUES, {result}});
+	return std::move(b).FinishProjection().value();
+}
 ProjectionKind ProjectionExperiment::Classify(const Program &graph) {
+	if (graph.GetRegion().column_count == 3 && graph.GetRegion().constant_count == 1 && graph.Matches(WideProduct())) {
+		return ProjectionKind::WIDE_PRODUCT;
+	}
 	if (graph.GetRegion().constant_count == 9 && graph.Matches(PackedBands())) {
 		return ProjectionKind::PACKED_BANDS;
 	}
@@ -756,7 +791,18 @@ unique_ptr<Expression> ProjectionExperiment::ReferenceExpression(ClientContext &
 	vector<unique_ptr<Expression>> args;
 	vector<unique_ptr<Expression>> expressions;
 	auto kind = Classify(graph);
-	if (kind == ProjectionKind::PACKED_BANDS) {
+	if (kind == ProjectionKind::WIDE_PRODUCT) {
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1));
+		auto left = BoundCastExpression::AddCastToType(
+		    context, BindBuiltinScalarExpression(context, "*", std::move(args)), LogicalType::HUGEINT);
+		vector<unique_ptr<Expression>> rhs;
+		rhs.push_back(make_uniq<BoundReferenceExpression>(LogicalType::HUGEINT, 2));
+		rhs.push_back(make_uniq<BoundConstantExpression>(Value::HUGEINT(hugeint_t(5))));
+		auto right = BindBuiltinScalarExpression(context, "*", std::move(rhs));
+		expressions.push_back(
+		    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(left), std::move(right)));
+	} else if (kind == ProjectionKind::PACKED_BANDS) {
 		auto labels = make_uniq<BoundCaseExpression>(LogicalType::VARCHAR);
 		for (int64_t j = 0; j < 4; j++) {
 			auto cmp = BoundComparisonExpression::Create(
@@ -832,14 +878,45 @@ void ProjectionExperiment::Disable(ClientContext &context) {
 	    PROJECTION_KEY, [](ClientContextState &s) { return s.GetStateTag() == &PROJECTION_TAG; });
 }
 
-unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
-                                                         const vector<unique_ptr<Expression>> &expressions) {
+static shared_ptr<const ProjectionKernel> ActiveProjection(ClientContext &context) {
 	shared_ptr<const ProjectionKernel> code;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &PROJECTION_TAG) {
 			code = s.Cast<ProjectionExperimentState>().code;
 		}
 	});
+	return code;
+}
+
+unique_ptr<ProjectionBinding> ProjectionExperiment::BindResidual(ClientContext &context, const Expression &predicate,
+                                                                 vector<idx_t> &widen) {
+	auto code = ActiveProjection(context);
+	if (!code || predicate.GetReturnType() != LogicalType::BOOLEAN ||
+	    Classify(code->Graph()) != ProjectionKind::WIDE_PRODUCT) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    ExpressionIterator::PreorderReplace(predicate.Copy(), [&](const Expression &expr) -> unique_ptr<Expression> {
+		    vector<idx_t> refs;
+		    if (!BindCast(expr, LogicalType::INTEGER, LogicalType::BIGINT, refs)) {
+			    return nullptr;
+		    }
+		    widen.push_back(refs.front());
+		    return make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, refs.front());
+	    }));
+	auto binding = Describe(context, expressions);
+	if (!binding || !binding->region || !code->Graph().Matches(*binding->region) || binding->outputs.size() != 1 ||
+	    binding->masked_string.IsValid()) {
+		return nullptr;
+	}
+	binding->kernel = std::move(code);
+	return binding;
+}
+
+unique_ptr<ProjectionBinding> ProjectionExperiment::Bind(ClientContext &context,
+                                                         const vector<unique_ptr<Expression>> &expressions) {
+	auto code = ActiveProjection(context);
 	if (!code) {
 		return nullptr;
 	}

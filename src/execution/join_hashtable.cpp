@@ -2,6 +2,8 @@
 
 #include "duckdb/execution/join_hashtable.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
 
 #include "duckdb/common/enums/join_type.hpp"
@@ -1986,6 +1988,36 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 }
 
 struct ScanStructure::ChainFilter {
+	unique_ptr<selfevol::ProjectionBinding> residual;
+	vector<idx_t> sources;
+	DataChunk output;
+	std::optional<idx_t> SelectResidual(DataChunk &chunk, idx_t n, SelectionVector &sel) {
+		input.Reset();
+		for (idx_t i = 0; i < sources.size(); i++) {
+			auto &source = chunk.data[sources[i]];
+			auto &target = input.data[i];
+			if (source.GetType() == target.GetType()) {
+				target.Reference(source);
+			} else if (source.GetType() == LogicalType::INTEGER && target.GetType() == LogicalType::BIGINT) {
+				VectorOperations::DefaultCast(source, target, n);
+			} else {
+				return std::nullopt;
+			}
+		}
+		input.CheckCardinality(n);
+		output.Reset();
+		if (!residual->TryExecute(input, output)) {
+			return std::nullopt;
+		}
+		idx_t hits = 0;
+		for (auto item : output.data[0].Values<bool>()) {
+			if (item.IsValid() && item.GetValue()) {
+				sel.set_index(hits++, item.GetIndex());
+			}
+		}
+		return hits;
+	}
+
 	unique_ptr<selfevol::FilterKernel> kernel;
 	DataChunk input;
 	SelectionVector selected {STANDARD_VECTOR_SIZE};
@@ -2047,6 +2079,27 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 
 		// initialize chunks ONCE
 		residual_state->Initialize(Allocator::Get(ht.context), eval_types, initialize_columns);
+		if (ht.join_type == JoinType::INNER && !Settings::Get<DebugEnableCboSetting>(ht.context)) {
+			vector<idx_t> widen;
+			auto binding = selfevol::ProjectionExperiment::BindResidual(ht.context, *ht.residual_predicate, widen);
+			if (binding) {
+				auto state = make_shared_ptr<ChainFilter>();
+				state->sources = binding->slots;
+				vector<LogicalType> types;
+				for (auto &slot : binding->slots) {
+					if (slot >= eval_types.size() || !initialize_columns[slot]) {
+						return;
+					}
+					types.push_back(std::find(widen.begin(), widen.end(), slot) != widen.end() ? LogicalType::BIGINT
+					                                                                           : eval_types[slot]);
+					slot = types.size() - 1;
+				}
+				state->residual = std::move(binding);
+				state->input.Initialize(ht.context, types);
+				state->output.Initialize(ht.context, {LogicalType::BOOLEAN});
+				chain_filter = std::move(state);
+			}
+		}
 	}
 }
 
@@ -2125,7 +2178,7 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 		match_sel.set_index(i, this->sel_vector.get_index(i));
 	}
 
-	if (chain_filter && !no_match_sel && count && count <= STANDARD_VECTOR_SIZE) {
+	if (chain_filter && chain_filter->kernel && !no_match_sel && count && count <= STANDARD_VECTOR_SIZE) {
 		auto &input = chain_filter->input;
 		auto &selected = chain_filter->selected;
 		auto col = ht.non_equality_predicate_columns.front();
@@ -2221,8 +2274,13 @@ idx_t ScanStructure::ApplyResidualPredicate(DataChunk &probe_data, SelectionVect
 	SelectionVector &selected_sel = residual_state->selected_sel;
 	SelectionVector &remaining_sel = residual_state->remaining_sel;
 
-	idx_t new_match_count = residual_executor->SelectExpression(residual_state->eval_chunk, selected_sel, remaining_sel,
-	                                                            nullptr, match_count);
+	std::optional<idx_t> compiled;
+	if (chain_filter && chain_filter->residual && !no_match_sel && match_count <= STANDARD_VECTOR_SIZE) {
+		compiled = chain_filter->SelectResidual(residual_state->eval_chunk, match_count, selected_sel);
+	}
+	idx_t new_match_count = compiled ? *compiled
+	                                 : residual_executor->SelectExpression(residual_state->eval_chunk, selected_sel,
+	                                                                       remaining_sel, nullptr, match_count);
 
 	if (no_match_sel) {
 		idx_t residual_no_match_count = match_count - new_match_count;

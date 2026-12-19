@@ -32,7 +32,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v17";
+	static constexpr const char *FORMAT = "scalar-region-v18";
 	static bool ValidRequest(const Request &r) {
 		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
 			return false;
@@ -195,6 +195,34 @@ struct RegionEmitter : IRModule {
 	LLVMTypeRef wide = LLVMInt64TypeInContext(context);
 	LLVMTypeRef bit = LLVMInt1TypeInContext(context);
 	bool direct = false;
+	bool all_valid = false;
+	static bool CheckedComparison(const Request &r) {
+		if (r.selection || r.outputs != 1 || r.nodes[r.roots[0]].kind != Kind::COMPARE) {
+			return false;
+		}
+		bool product = false;
+		for (idx_t i = 0; i < r.count; i++) {
+			auto &node = r.nodes[i];
+			switch (node.kind) {
+			case Kind::LOAD_COLUMN:
+			case Kind::LOAD_CONSTANT:
+				if (node.bytes != 8 && node.bytes != 16) {
+					return false;
+				}
+				break;
+			case Kind::BIGINT_TO_HUGEINT:
+			case Kind::HUGEINT_TO_BIGINT:
+			case Kind::COMPARE:
+				break;
+			case Kind::MULTIPLY_SIGNED:
+				product = true;
+				break;
+			default:
+				return false;
+			}
+		}
+		return product;
+	}
 	LLVMValueRef fn, row, n;
 	static bool Direct(const Request &r) {
 		for (idx_t i = 0; i < r.count; i++) {
@@ -298,6 +326,13 @@ struct RegionEmitter : IRModule {
 			auto raw = LLVMBuildLoad2(b, type, Index(type, data, offset), "");
 			auto value = node.bytes >= 8 ? raw : LLVMBuildSExt(b, raw, wide, "");
 			if (direct) {
+				return {value, yes};
+			}
+			if (all_valid) {
+				if (node.bytes == 16) {
+					auto upper = LLVMBuildLoad2(b, wide, Index(wide, data, LLVMBuildAdd(b, offset, Number(1), "")), "");
+					Guard(yes, LLVMBuildICmp(b, LLVMIntNE, upper, LLVMBuildAShr(b, raw, Number(63), ""), ""));
+				}
 				return {value, yes};
 			}
 			auto mask = Pointer(base, slot + 2);
@@ -688,6 +723,11 @@ struct RegionEmitter : IRModule {
 	}
 	explicit RegionEmitter(const Request &r) : IRModule("region") {
 		Build(r, false);
+		if (CheckedComparison(r)) {
+			all_valid = true;
+			Build(r, false, true);
+			return;
+		}
 		if (r.selection) {
 			if (Direct(r)) {
 				Build(r, false, true);
@@ -938,6 +978,11 @@ struct RegionEmitter : IRModule {
 				    mapped ? LLVMBuildLoad2(b, word, Index(word, Pointer(LLVMGetParam(fn, 0), 1), row), "") : row;
 				LLVMBuildStore(b, index, Index(word, out, count));
 				updated = LLVMBuildAdd(b, count, LLVMBuildZExt(b, Truth(value), word, ""), "");
+				continue;
+			}
+			if (all_valid) {
+				auto byte = LLVMInt8TypeInContext(context);
+				LLVMBuildStore(b, LLVMBuildTrunc(b, value.value, byte, ""), Index(byte, out, row));
 				continue;
 			}
 			if (r.nodes[r.roots[i]].label) {
