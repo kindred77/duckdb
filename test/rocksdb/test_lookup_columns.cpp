@@ -424,6 +424,20 @@ TEST_CASE("Insert retains destination index keys across private deletes and nati
 	auto &allocator = manager.GetBufferAllocator();
 	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("insert-index-keys"), 1);
 	const auto table = Seed(domain, true);
+	// A cross-tablet batch must still see a pending key in the same statement.
+	for (TabletId source : {TabletId(1), TabletId(2)}) {
+		CAPTURE(source);
+		auto conflict = domain.Begin();
+		conflict->BeginStatement();
+		DataChunk seed, probes;
+		Rows(seed, allocator, {{7, 70}});
+		Rows(probes, allocator, {{5, 50}, {7, 70}, {9, 90}});
+		conflict->Stage(table, source, MutationKind::INSERT, seed, BOTH);
+		REQUIRE_THROWS_MATCHES(
+		    conflict->Stage(table, 3 - source, MutationKind::INSERT, probes, BOTH), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Duplicate storage primary key")));
+		conflict->Rollback();
+	}
 	auto insert = domain.Begin();
 	insert->BeginStatement();
 	DataChunk first, second;
