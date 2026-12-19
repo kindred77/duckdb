@@ -85,8 +85,8 @@ public:
 
 	bool PartialRuns(const Vector &input, const ClusteredAggr &clustered, array_ptr<int64_t> sums) const override {
 		auto view = BigIntInput::TryBorrowProjection(input, input.size());
-		if (operation != BigIntReduction::SUM || !view || input.size() > STANDARD_VECTOR_SIZE ||
-		    clustered.runs().size() != sums.size()) {
+		if ((operation != BigIntReduction::SUM && operation != BigIntReduction::COUNT) || !view ||
+		    input.size() > STANDARD_VECTOR_SIZE || clustered.runs().size() != sums.size()) {
 			return false;
 		}
 		sel_t ids[STANDARD_VECTOR_SIZE];

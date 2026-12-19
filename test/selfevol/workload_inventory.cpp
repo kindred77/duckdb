@@ -94,9 +94,17 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	std::optional<FilterBinding> filter;
 	unique_ptr<ProjectionBinding> projection;
 	vector<FilterBinding> scan;
-	if (op.type == PhysicalOperatorType::TOP_N && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+	if (op.type == PhysicalOperatorType::HASH_JOIN && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
+		auto &join = op.Cast<PhysicalHashJoin>();
+		if (join.join_type == JoinType::INNER && !join.residual_info) {
+			auto expr = FilterExperiment::ChainPredicate(join.conditions);
+			if (expr) {
+				filter = FilterBinding::LowerRow(*expr);
+			}
+		}
+	} else if (op.type == PhysicalOperatorType::TOP_N && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &top = op.Cast<PhysicalTopN>();
-		if (top.limit && (top.limit > 1 || top.offset > 0) && ReadsTable(op)) {
+		if (top.limit && (top.limit > 1 || top.offset > 0 || top.orders.size() > 1) && ReadsTable(op)) {
 			auto expr = FilterExperiment::BoundaryPredicate(top.orders);
 			if (expr) {
 				filter = FilterBinding::LowerRow(*expr);
@@ -137,9 +145,9 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 			auto &count = aggs[0]->Cast<BoundAggregateExpression>();
 			auto &sum = aggs[1]->Cast<BoundAggregateExpression>();
 			auto ops = AggregateExperiment::DescribeMany(context, aggs);
-			if (ops.size() == 2 && ops[0] == BigIntReduction::HOST_COUNT_STAR && ops[1] == BigIntReduction::SUM &&
-			    !count.GetFilter() && !sum.GetFilter() &&
-			    sum.GetChildren()[0]->GetReturnType() == LogicalType::BIGINT &&
+			if (ops.size() == 2 && ops[0] == BigIntReduction::HOST_COUNT_STAR &&
+			    (ops[1] == BigIntReduction::SUM || ops[1] == BigIntReduction::COUNT) && !count.GetFilter() &&
+			    !sum.GetFilter() && sum.GetChildren()[0]->GetReturnType() == LogicalType::BIGINT &&
 			    count.Function().GetStateClusterUpdateCallback() && sum.Function().GetStateClusterUpdateCallback()) {
 				reductions = std::move(ops);
 			}
@@ -299,7 +307,7 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	if (plan_ids) {
 		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
 		if (std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
-			std::printf("AUDIT|TOP_N\nAUDIT|HASH_GROUP_BY\n");
+			std::printf("AUDIT|HASH_JOIN\nAUDIT|TOP_N\nAUDIT|HASH_GROUP_BY\n");
 		}
 		if (std::getenv("YIHUDB_AUDIT_SCAN")) {
 			std::printf("AUDIT|TABLE_SCAN\n");

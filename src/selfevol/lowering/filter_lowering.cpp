@@ -250,7 +250,7 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		if (args[1]->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-			if (scan && (!row || type != LogicalTypeId::DATE)) {
+			if (scan && (!row || (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE))) {
 				return std::nullopt;
 			}
 			auto right = Column(*args[1]);
@@ -324,7 +324,8 @@ std::optional<FilterBinding> FilterBinding::LowerTyped(const Expression &expr, b
 		return std::nullopt;
 	}
 	if (predicate.columns.size() > 1 && predicate.keys.empty() &&
-	    (predicate.types[0] != LogicalTypeId::DATE || predicate.types[1] != LogicalTypeId::DATE)) {
+	    (predicate.types[0] != predicate.types[1] ||
+	     (predicate.types[0] != LogicalTypeId::DATE && predicate.types[0] != LogicalTypeId::DOUBLE))) {
 		return std::nullopt;
 	}
 	predicate.builder.Append({SuboperatorType::EMIT_SELECTION, {*result}});

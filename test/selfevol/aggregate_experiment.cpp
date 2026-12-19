@@ -788,6 +788,56 @@ TEST_CASE("Self evolution typed filtered reductions", "[.][selfevol]") {
 	check("SELECT sum(x) FILTER(WHERE keep),count(x) FILTER(WHERE keep),min(y),max(x) FROM red");
 }
 
+TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (root && std::getenv("YIHUDB_GROUP_COUNTS")) {
+		SetupYihuDB(con, root);
+	}
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	shared_ptr<JitPageBudget> pages;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
+	YihuDBFixedWindow build("count");
+	auto host = CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR);
+	auto code = CompileBigIntAggregate(BigIntReduction::COUNT, pages);
+	if (pages) {
+		build.Built(*pages);
+	}
+	auto check = [&](const string &sql, const string &id) {
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto before = code->accepted.load(), refused = code->fallback.load();
+		auto enable = [&] {
+			AggregateExperiment::EnableMany(*con.context, {host, code});
+		};
+		auto disable = [&] {
+			AggregateExperiment::Disable(*con.context);
+		};
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		std::printf("CLUSTER_COUNT,%s,%llu,%llu\n", id.c_str(), (unsigned long long)(code->accepted - before),
+		            (unsigned long long)(code->fallback - refused));
+		std::fflush(stdout);
+		REQUIRE(code->accepted > before);
+		if (!id.empty()) {
+			YihuDBFixedWindow(id).Measure(con, sql, enable, disable);
+		}
+	};
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cnt AS SELECT 'long group key '||CAST(i%5 AS VARCHAR) k, CASE WHEN i%5=1 "
+	                          "OR i%7=0 THEN NULL ELSE i END v FROM range(20003) t(i)"));
+	check("SELECT k,count(*),count(v) FROM cnt GROUP BY k ORDER BY k", "");
+	if (root && std::getenv("YIHUDB_GROUP_COUNTS")) {
+		check(YihuDBQuery(root, "Q533"), "Q533");
+	}
+}
+
 TEST_CASE("Self evolution clustered sum runs", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -4,6 +4,7 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
+#include "duckdb/planner/joinside.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -69,6 +70,31 @@ FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context
 		}
 	});
 	return binder;
+}
+unique_ptr<Expression> FilterExperiment::ChainPredicate(const vector<JoinCondition> &conditions) {
+	if (conditions.size() < 2) {
+		return nullptr;
+	}
+	for (idx_t i = 0; i < conditions.size(); i++) {
+		auto &cond = conditions[i];
+		if (!cond.IsComparison()) {
+			return nullptr;
+		}
+		auto op = cond.GetComparisonType();
+		if (op == ExpressionType::COMPARE_EQUAL || op == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			continue;
+		}
+		auto &type = cond.GetLHS().GetReturnType();
+		if (i + 1 != conditions.size() || type != cond.GetRHS().GetReturnType() ||
+		    (type != LogicalType::DATE && type != LogicalType::DOUBLE) ||
+		    (op != ExpressionType::COMPARE_GREATERTHAN && op != ExpressionType::COMPARE_LESSTHAN &&
+		     op != ExpressionType::COMPARE_GREATERTHANOREQUALTO && op != ExpressionType::COMPARE_LESSTHANOREQUALTO)) {
+			return nullptr;
+		}
+		return BoundComparisonExpression::Create(op, make_uniq<BoundReferenceExpression>(type, 0),
+		                                         make_uniq<BoundReferenceExpression>(type, 1));
+	}
+	return nullptr;
 }
 unique_ptr<Expression> FilterExperiment::BoundaryPredicate(const vector<BoundOrderByNode> &orders,
                                                            optional_ptr<const DataChunk> bound) {

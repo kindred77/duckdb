@@ -474,7 +474,8 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 			auto &state = s.Cast<AggregateExperimentState>();
 			if (!state.shared && state.codes.size() == 2 &&
 			    state.codes[0]->operation == BigIntReduction::HOST_COUNT_STAR &&
-			    state.codes[1]->operation == BigIntReduction::SUM) {
+			    (state.codes[1]->operation == BigIntReduction::SUM ||
+			     state.codes[1]->operation == BigIntReduction::COUNT)) {
 				kernel = state.codes[1];
 			}
 		}
@@ -489,15 +490,19 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 	}
 	auto &fn = aggregates[1].function;
 	auto &name = fn.GetName();
-	if ((name != "sum" && name != "sum_no_overflow") ||
+	bool counting = kernel->operation == BigIntReduction::COUNT;
+	if ((counting ? name != "count" : (name != "sum" && name != "sum_no_overflow")) ||
 	    !SameCallbacks(aggregates[0].function, *GetBuiltinAggregateFunction(context, "count_star", {})) ||
-	    fn.GetDefinition() != GetBuiltinAggregateFunction(context, "sum", {LogicalType::BIGINT}) ||
+	    fn.GetDefinition() != GetBuiltinAggregateFunction(context, counting ? "count" : "sum", {LogicalType::BIGINT}) ||
 	    !SameCallbacks(fn, *GetBuiltinAggregateFunction(context, name, {LogicalType::BIGINT}))) {
 		return nullptr;
 	}
 	auto result = make_shared_ptr<ClusteredReduction>();
 	result->code = std::move(kernel);
 	result->partial.Initialize(context, {LogicalType::BIGINT});
+	if (counting) {
+		ConstantVector::Reference(result->partial.data[0], Value::BIGINT(1), count_t(1));
+	}
 	return result;
 }
 
@@ -510,6 +515,28 @@ bool ClusteredReduction::Update(RowOperationsState &state, vector<AggregateObjec
 		return false;
 	}
 	// All groups must succeed before modifying any host state.
+	if (code->operation == BigIntReduction::COUNT) {
+		auto runs = clustered.runs();
+		for (idx_t i = 0; i < n; i++) {
+			if (sums[i] < 0 || static_cast<idx_t>(sums[i]) > runs[i].count) {
+				throw InternalException("Invalid clustered count");
+			}
+		}
+		RowOperations::UpdateStates(state, aggregates[0], addresses, payload, 0, clustered);
+		for (idx_t i = 0; i < n; i++) {
+			if (!sums[i]) {
+				continue;
+			}
+			auto count = NumericCast<idx_t>(sums[i]);
+			ClusteredAggr valid;
+			valid.SetSingleRun(runs[i].state + aggregates[0].payload_size, count);
+			partial.data[0].BufferMutable().SetVectorSize(count);
+			partial.CheckCardinality(count);
+			RowOperations::UpdateStates(state, aggregates[1], addresses, partial, 0, valid);
+		}
+		code->accepted += payload.size();
+		return true;
+	}
 	{
 		auto values = FlatVector::Writer<int64_t>(partial.data[0], n);
 		auto groups = FlatVector::Writer<data_ptr_t>(targets, n);

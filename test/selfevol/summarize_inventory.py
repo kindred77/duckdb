@@ -144,7 +144,13 @@ def coverage(plans, directory, output):
     statuses = {}
     with Path(plans).open(encoding="utf-8") as stream:
         for line in stream:
-            if line.rstrip() in ("AUDIT|UNGROUPED_AGGREGATE", "AUDIT|TABLE_SCAN", "AUDIT|TOP_N", "AUDIT|HASH_GROUP_BY"):
+            if line.rstrip() in (
+                "AUDIT|UNGROUPED_AGGREGATE",
+                "AUDIT|TABLE_SCAN",
+                "AUDIT|TOP_N",
+                "AUDIT|HASH_GROUP_BY",
+                "AUDIT|HASH_JOIN",
+            ):
                 operators.append(line.rstrip().split("|")[1])
                 continue
             if not line.startswith("COVER|"):

@@ -735,7 +735,7 @@ TEST_CASE("Self evolution YihuDB mixed predicates", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	for (string id : {"Q38", "Q59", "Q373", "Q416", "Q270", "Q591"}) {
+	for (string id : {"Q38", "Q59", "Q373", "Q416", "Q270", "Q591", "Q570"}) {
 		CheckCompiledPredicate(con, YihuDBQuery(root, id), id != "Q270" && id != "Q591", id, "", id == "Q270");
 	}
 }
@@ -1433,6 +1433,73 @@ TEST_CASE("Self evolution scan selection", "[.][selfevol]") {
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(scanned > 0);
 	}
+}
+
+TEST_CASE("Self evolution chain predicates", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE lhs AS SELECT i,i%431 k,CASE WHEN i%11=0 THEN 'NaN'::DOUBLE WHEN i%5=0 THEN '-0'::DOUBLE ELSE "
+	    "NULLIF(i%37,0)::DOUBLE END d,DATE '2010-01-01'+NULLIF(i%37,0)::INT dt FROM range(8195) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rhs AS SELECT * FROM lhs WHERE i<1533"));
+	for (string col : {"dt", "d"}) {
+		CheckCompiledPredicate(
+		    con, "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a." + col + ">b." + col + " ORDER BY 1,2", true);
+	}
+	// Malformed selections must leave the native matcher with the original row ids.
+	class BadSelection final : public FilterKernel {
+	public:
+		explicit BadSelection(idx_t &calls_p) : calls(calls_p) {
+		}
+		idx_t Id() const override {
+			return 1;
+		}
+		const char *Implementation() const override {
+			return "invalid_chain_selection";
+		}
+		std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override {
+			calls++;
+			if (calls % 2 == 0 && input.size() >= 2) {
+				output.set_index(0, 0);
+				output.set_index(1, 0);
+				return 2;
+			}
+			output.set_index(0, input.size());
+			return 1;
+		}
+
+	private:
+		idx_t &calls;
+	};
+	idx_t calls = 0;
+	string sql = "SELECT a.i,b.i FROM lhs a JOIN rhs b ON a.k=b.k AND a.dt>b.dt ORDER BY 1,2";
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	FilterExperiment::EnableBoundary(*con.context, [&] {
+		return [&](const Expression &) -> unique_ptr<FilterKernel> {
+			return make_uniq<BadSelection>(calls);
+		};
+	});
+	auto actual = con.Query(sql);
+	FilterExperiment::Disable(*con.context);
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(calls > 1);
+	REQUIRE(expected->Equals(*actual));
+}
+
+TEST_CASE("Self evolution YihuDB chain predicates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	CheckCompiledPredicate(con, YihuDBQuery(root, "Q538"), true, "Q538");
+	CheckCompiledPredicate(con, YihuDBQuery(root, "Q648"), true, "Q648");
 }
 
 TEST_CASE("Self evolution aggregate selection", "[.][selfevol]") {

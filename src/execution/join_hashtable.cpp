@@ -1,6 +1,7 @@
 #include <new>
 
 #include "duckdb/execution/join_hashtable.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
 
 #include "duckdb/common/enums/join_type.hpp"
@@ -1984,12 +1985,31 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 	scan.count = count;
 }
 
+struct ScanStructure::ChainFilter {
+	unique_ptr<selfevol::FilterKernel> kernel;
+	DataChunk input;
+	SelectionVector selected {STANDARD_VECTOR_SIZE};
+};
+
 ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state_p)
     : key_state(key_state_p), pointers(LogicalType::POINTER), count(0), sel_vector(STANDARD_VECTOR_SIZE),
       chain_match_sel_vector(STANDARD_VECTOR_SIZE), chain_no_match_sel_vector(STANDARD_VECTOR_SIZE),
       found_match(make_unsafe_uniq_array_uninitialized<bool>(STANDARD_VECTOR_SIZE)), ht(ht_p), finished(false),
       is_null(true), rhs_pointers(LogicalType::POINTER), lhs_sel_vector(STANDARD_VECTOR_SIZE), last_match_count(0),
       last_sel_vector(STANDARD_VECTOR_SIZE), dictionary_gather_state(ht.output_columns.size()) {
+	if (ht.join_type == JoinType::INNER && !ht.residual_predicate && ht.non_equality_predicates.size() == 1) {
+		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context);
+		if (binder) {
+			auto expr = selfevol::FilterExperiment::ChainPredicate(ht.conditions);
+			auto kernel = expr ? binder(*expr) : nullptr;
+			if (kernel) {
+				chain_filter = make_shared_ptr<ChainFilter>();
+				chain_filter->kernel = std::move(kernel);
+				auto &type = ht.condition_types.back();
+				chain_filter->input.Initialize(ht.context, {type, type});
+			}
+		}
+	}
 	if (ht.residual_predicate) {
 		residual_executor = make_uniq<ExpressionExecutor>(ht.context);
 		residual_executor->AddExpression(*ht.residual_predicate);
@@ -2105,6 +2125,33 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 		match_sel.set_index(i, this->sel_vector.get_index(i));
 	}
 
+	if (chain_filter && !no_match_sel && count && count <= STANDARD_VECTOR_SIZE) {
+		auto &input = chain_filter->input;
+		auto &selected = chain_filter->selected;
+		auto col = ht.non_equality_predicate_columns.front();
+		input.Reset();
+		input.data[0].Slice(keys.data[col], sel_vector, count);
+		GatherResult(input.data[1], sel_vector, count, col);
+		FlatVector::SetSize(input.data[1], count_t(count));
+		input.CheckCardinality(count);
+		auto n = chain_filter->kernel->TrySelect(input, selected);
+		if (n && *n <= count) {
+			idx_t j = 0;
+			for (; j < *n; j++) {
+				auto idx = selected.get_index(j);
+				if (idx >= count || (j && idx <= selected.get_index(j - 1))) {
+					break;
+				}
+			}
+			if (j == *n) {
+				for (idx_t k = 0; k < *n; k++) {
+					match_sel.set_index(k, sel_vector.get_index(selected.get_index(k)));
+				}
+				local_probe_matches += *n;
+				return *n;
+			}
+		}
+	}
 	// If there is a matcher for the probing side because of non-equality predicates, use it
 	idx_t result_count;
 	idx_t no_match_count = 0;

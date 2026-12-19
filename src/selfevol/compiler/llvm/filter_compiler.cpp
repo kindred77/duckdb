@@ -135,7 +135,8 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 	if (!binding.ScanKeys().empty() || binding.Graph().IsMultiBigIntPredicate() ||
 	    (module->contract.constants.empty() && !module->indexed_bigint &&
 	     (module->contract.columns.size() == 1 ||
-	      (module->contract.columns.size() == 2 && module->contract.columns[0] == LogicalType::DATE)))) {
+	      (module->contract.columns.size() == 2 && (module->contract.columns[0] == LogicalType::DATE ||
+	                                                module->contract.columns[0] == LogicalType::DOUBLE))))) {
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}

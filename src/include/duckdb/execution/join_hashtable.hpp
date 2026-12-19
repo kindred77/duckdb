@@ -262,6 +262,8 @@ public:
 	private:
 		unique_ptr<ExpressionExecutor> residual_executor;
 		unique_ptr<ResidualPredicateProbeState> residual_state;
+		struct ChainFilter;
+		shared_ptr<ChainFilter> chain_filter;
 
 	public:
 		void AdvancePointers();

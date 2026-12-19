@@ -1894,11 +1894,21 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto &ctx = *con.context;
-	for (string id : {"Q558", "Q654", "Q526", "Q674", "Q645", "Q522", "Q629", "Q642"}) {
+	bool supplemental = std::getenv("YIHUDB_WIDE_SUPPLEMENT") != nullptr;
+	bool reuse = std::getenv("YIHUDB_WIDE_REUSE") != nullptr;
+	shared_ptr<const ProjectionKernel> shared_code;
+	idx_t hits = 0;
+	for (string id : {"Q588", "Q625", "Q709", "Q558", "Q654", "Q526", "Q674", "Q645", "Q522", "Q629", "Q642"}) {
+		if (reuse && id != "Q526" && id != "Q629" && id != "Q642") {
+			continue;
+		}
+		if (supplemental != (id == "Q588" || id == "Q625" || id == "Q709")) {
+			continue;
+		}
 		if (std::getenv("YIHUDB_WIDE_FILTER") && id != "Q558" && id != "Q654") {
 			continue;
 		}
-		if (std::getenv("YIHUDB_FIXED_WINDOW") && id != "Q526") {
+		if (!reuse && std::getenv("YIHUDB_FIXED_WINDOW") && id != "Q526") {
 			continue;
 		}
 		auto sql = YihuDBQuery(root, id);
@@ -1924,16 +1934,23 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 				    node.kind != SuboperatorType::HUGEINT_TO_BIGINT) {
 					continue;
 				}
-				if (node.kind == SuboperatorType::HUGEINT_TO_BIGINT && entry.work.rows > 100000) {
+				if (node.kind == SuboperatorType::HUGEINT_TO_BIGINT && (reuse || entry.work.rows > 100000)) {
 					shared_ptr<JitPageBudget> pages;
 #ifdef SELFEVOL_JITLINK_BUDGET
 					pages = make_shared_ptr<JitPageBudget>(1 << 20);
 #endif
-					YihuDBFixedWindow build(id);
-					auto code = CompileProjection(graph, pages);
-					if (pages) {
-						build.Built(*pages);
+					auto code = shared_code;
+					if (!code) {
+						YihuDBFixedWindow build(id);
+						code = CompileProjection(graph, pages);
+						if (pages) {
+							build.Built(*pages);
+						}
+						if (reuse) {
+							shared_code = code;
+						}
 					}
+					REQUIRE(code->Graph().Matches(graph));
 					ProjectionObservation::Enable(ctx, 500000);
 					ProjectionExperiment::Enable(ctx, code);
 					auto trial = con.Query(sql);
@@ -1955,6 +1972,7 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 						}
 					}
 					REQUIRE(specialized == entry.work.rows);
+					++hits;
 				}
 				std::printf("GROUP_CAST,%s,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n", id.c_str(),
 				            node.kind == SuboperatorType::BIGINT_TO_HUGEINT ? "wide" : "narrow",
@@ -1965,6 +1983,9 @@ TEST_CASE("Self evolution YihuDB grouped cast costs", "[.][selfevol]") {
 			}
 		}
 		std::fflush(stdout);
+	}
+	if (reuse) {
+		REQUIRE(hits == 3);
 	}
 }
 
