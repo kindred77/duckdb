@@ -59,6 +59,11 @@ TEST_CASE("Row target buffer encoding preserves canonical bytes and rejects befo
 TEST_CASE("Original Delta keys reject the physical primary column", "[rocks_original_primary_schema]") {
 	const DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 0, 0};
 	REQUIRE_THROWS(EncodeDeltaKey(key));
+	auto positional = key;
+	positional.has_primary_key = false;
+	const auto encoded = EncodeDeltaKey(positional);
+	REQUIRE(DecodeTableDeltaKey(encoded, false) == positional);
+	REQUIRE_THROWS(DecodeDeltaKey(encoded));
 }
 
 TEST_CASE("Primary keys retain the original untagged bytes and 1024 byte string limit",

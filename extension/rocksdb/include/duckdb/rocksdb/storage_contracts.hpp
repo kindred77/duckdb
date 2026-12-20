@@ -75,6 +75,8 @@ struct DeltaKey {
 	RowGroupId row_group_id;
 	uint32_t column_id;
 	uint64_t row_range;
+	//! Validation context from the schema, not an additional persisted key component.
+	bool has_primary_key = true;
 	bool operator==(const DeltaKey &) const = default;
 };
 
@@ -144,6 +146,7 @@ std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view en
 std::string EncodeDeltaKey(const DeltaKey &value);
 void ValidateDeltaKey(const DeltaKey &value);
 DeltaKey DecodeDeltaKey(std::string_view encoded);
+DeltaKey DecodeTableDeltaKey(std::string_view encoded, bool has_primary_key);
 KeyRange DeltaRange(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t row_range);
 std::string EncodeSnapshot(const SnapshotDescriptor &value);
 SnapshotDescriptor DecodeSnapshot(std::string_view encoded);

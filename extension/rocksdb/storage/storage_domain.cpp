@@ -788,6 +788,7 @@ StorageReadBatch StorageSnapshot::Read(TableId table, TabletId tablet, RowGroupI
 }
 std::optional<RowTarget> StorageSnapshot::Lookup(TableId table, TabletId tablet, std::string_view key) const {
 	const auto definition = Table(table).definition;
+	Require(definition.primary_key_column, "Primary lookup requires a primary key");
 	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
 	        "Unknown storage tablet");
 	return LookupPrimary(*state->core, state->overlay.get(), nullptr, table, tablet, key);
@@ -1721,7 +1722,7 @@ TabletStats StorageSnapshot::GetStats(
 				if (!input(Add(key.size(), value.size(), UINT64_MAX))) {
 					break;
 				}
-				const auto decoded_key = DecodeDeltaKey(key);
+				const auto decoded_key = DecodeTableDeltaKey(key, table.definition.primary_key_column != 0);
 				Require(decoded_key.row_group_id == id, "Stats Delta outside group");
 				const auto envelope = InspectColumnDeltaEnvelope(
 				    decoded_key, value, {head.delta_page_rows, group.row_count, decoded_key.column_id},
@@ -3362,6 +3363,7 @@ std::optional<RowTarget> StorageTransaction::Lookup(TableId table, TabletId tabl
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	Require(!state->core->invalid && !state->core->closed, "Cannot read an invalid or closed storage transaction");
 	const auto definition = Table(table).definition;
+	Require(definition.primary_key_column, "Primary lookup requires a primary key");
 	Require(std::find(definition.tablets.begin(), definition.tablets.end(), tablet) != definition.tablets.end(),
 	        "Unknown storage tablet");
 	return LookupPrimary(*state->core->snapshot, &state->core->finished, nullptr, table, tablet, key);

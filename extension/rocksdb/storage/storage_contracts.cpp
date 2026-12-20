@@ -179,15 +179,17 @@ std::string NamespacePrefix(const KeyNamespace &value, size_t suffix_size) {
 	}
 	return result;
 }
-void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
+void DeltaCoordinates(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range,
+                      bool has_primary_key) {
 	NameSpace(value);
 	Require(value.domain == KeyDomain::DELTA, "not a Delta namespace");
-	Require(column > 0 && column != UINT32_MAX, "Invalid Delta user column ordinal");
+	Require((column || !has_primary_key) && column != UINT32_MAX, "Invalid Delta user column ordinal");
 	Require(row_group > 0 && row_group < UINT32_MAX && range <= UINT32_MAX,
 	        "Original Delta coordinate exceeds uint32 domain");
 }
-std::string DeltaPrefix(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range) {
-	DeltaCoordinates(value, row_group, column, range);
+std::string DeltaPrefix(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t range,
+                        bool has_primary_key) {
+	DeltaCoordinates(value, row_group, column, range, has_primary_key);
 	auto result = NamespacePrefix(value, 12);
 	Put(result, row_group, 4);
 	Put(result, column, 4);
@@ -349,14 +351,18 @@ std::string EncodePrimaryIndexKey(const KeyNamespace &value, std::string_view en
 	return result;
 }
 std::string EncodeDeltaKey(const DeltaKey &value) {
-	return DeltaPrefix(value.name_space, value.row_group_id, value.column_id, value.row_range);
+	return DeltaPrefix(value.name_space, value.row_group_id, value.column_id, value.row_range, value.has_primary_key);
 }
 void ValidateDeltaKey(const DeltaKey &value) {
-	DeltaCoordinates(value.name_space, value.row_group_id, value.column_id, value.row_range);
+	DeltaCoordinates(value.name_space, value.row_group_id, value.column_id, value.row_range, value.has_primary_key);
 }
 DeltaKey DecodeDeltaKey(std::string_view encoded) {
+	return DecodeTableDeltaKey(encoded, true);
+}
+DeltaKey DecodeTableDeltaKey(std::string_view encoded, bool has_primary_key) {
 	Reader input(encoded);
 	DeltaKey value;
+	value.has_primary_key = has_primary_key;
 	value.name_space = DecodeNamespace(input.Take(NAMESPACE_SIZE));
 	value.row_group_id = input.Get(4);
 	value.column_id = uint32_t(input.Get(4));
@@ -366,7 +372,7 @@ DeltaKey DecodeDeltaKey(std::string_view encoded) {
 	return value;
 }
 KeyRange DeltaRange(const KeyNamespace &value, RowGroupId row_group, uint32_t column, uint64_t row_range) {
-	auto prefix = DeltaPrefix(value, row_group, column, row_range);
+	auto prefix = DeltaPrefix(value, row_group, column, row_range, true);
 	return {prefix, Successor(prefix)};
 }
 std::string EncodeSnapshot(const SnapshotDescriptor &value) {

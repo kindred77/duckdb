@@ -1512,6 +1512,37 @@ TEST_CASE("A positional table has a distinct table record and catalog barrier", 
 		auto view = reopened.CaptureSnapshot();
 		REQUIRE(SameTableDefinition(view->Table(table).definition, definition));
 		REQUIRE(view->RowGroups(table, 1).empty());
+		DataChunk input;
+		input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::DOUBLE}, 3);
+		{
+			auto names = FlatVector::Writer<string_t>(input.data[0], 3);
+			auto values = FlatVector::Writer<double>(input.data[1], 3);
+			for (idx_t i = 0; i < 3; ++i) {
+				names.WriteNull();
+				values.WriteValue(42);
+			}
+		}
+		auto insert = reopened.Begin();
+		insert->BeginStatement();
+		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+		REQUIRE(view->RowGroups(table, 1).empty());
+		auto current = reopened.CaptureSnapshot();
+		ScanReadPlan plan;
+		plan.batch_rows = 2;
+		auto cursor = current->OpenColumnScan(table, 1, plan, {}, false);
+		idx_t rows = 0;
+		while (auto batch = cursor->Next()) {
+			for (auto name : batch->data.data[0].Values<string_t>()) {
+				REQUIRE_FALSE(name.IsValid());
+			}
+			for (auto value : batch->data.data[1].Values<double>()) {
+				REQUIRE(value.GetValue() == 42);
+				++rows;
+			}
+		}
+		REQUIRE(rows == 3);
 	}
 }
 

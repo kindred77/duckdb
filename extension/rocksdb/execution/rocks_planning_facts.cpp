@@ -148,7 +148,8 @@ void ValidateLayout(const PlanningTabletFacts &layout, const StorageTableDefinit
 	for (idx_t i = 0; i < layout.delta.size(); ++i) {
 		const auto &chunk = layout.delta[i];
 		Require((!i || LayoutDeltaKey(layout.delta[i - 1]) < LayoutDeltaKey(chunk)) && chunk.group_id &&
-		            chunk.column_ordinal && chunk.column_ordinal < schema.columns.size() && chunk.encoded_bytes >= 32,
+		            (chunk.column_ordinal || !schema.primary_key_column) &&
+		            chunk.column_ordinal < schema.columns.size() && chunk.encoded_bytes >= 32,
 		        "Invalid or unordered archived Delta chunk");
 		if (delta_group != chunk.group_id) {
 			while (base_at < layout.base.size() && layout.base[base_at].group_id < chunk.group_id) {
