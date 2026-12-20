@@ -9904,6 +9904,33 @@ TEST_CASE("CBO grouped MARK state consumes selected build domains and cannot bor
 	auto baseline = selected.best->children[1]->baseline_statistics->CopyStatistics(budget);
 	CHECK(current.relation.columns[0].current_domain.distinct_count == distinct);
 	CHECK(baseline.relation.columns[0].current_domain.distinct_count == 10000);
+	SearchBudget control(*con.context, 10000);
+	auto candidate = provider.GetSeedCandidate(root, required, environment, control);
+	REQUIRE(candidate);
+	REQUIRE(provider.GetParameters(*candidate).implementation == NativePhysicalImplementation::HASH_JOIN);
+	const auto before = control.GetConsumedWork();
+	auto serial = candidate->finalize(*selected.best, control, false);
+	REQUIRE(serial);
+	const auto total = control.GetConsumedWork() - before;
+	auto resumed = ResumeSelectedFinalization(*candidate, *selected.best, control, total, *serial);
+	CHECK(resumed.cost.groups == distinct);
+	CHECK(resumed.cost.extra_cpu_work == serial->cost.extra_cpu_work);
+	CHECK(resumed.cost.group_state_bytes == serial->cost.group_state_bytes);
+	CHECK(resumed.cost.aggregate_memory_bytes == serial->cost.aggregate_memory_bytes);
+	CHECK_FALSE(resumed.cost.can_spill);
+	REQUIRE(total > 2);
+	{
+		SearchBudget::WorkScope stage(control, total - 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(candidate->finalize(*selected.best, control, false));
+		REQUIRE(stage.IsSearchStopped());
+	}
+	auto changed = *selected.best;
+	auto alternate = make_shared_ptr<CostContext>(*changed.children[1]);
+	alternate->statistics = alternate->baseline_statistics;
+	changed.children[1] = std::move(alternate);
+	auto restarted = candidate->finalize(changed, control, false);
+	REQUIRE(restarted);
+	CHECK(restarted->cost.groups == 10000);
 	auto bounded = environment;
 	bounded.resources.memory_limit_bytes = double(BufferManager::GetBufferManager(*con.context).GetBlockAllocSize());
 	CHECK_FALSE(engine.Optimize(root, required, bounded).best);

@@ -385,6 +385,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [过滤性质按成员和槽位恢复](gporca_alignment_a6_memo_property_handle.md#过滤性质按成员和槽位恢复)。依赖、改写安全、蕴含和保证谓词统一读取逻辑成员，核对换序别名、提前命中和阶段工作量。
 
+- [x] [相关 MARK 的分组与状态定价恢复](gporca_alignment_a6_memo_property_handle.md#相关 MARK 的分组与状态定价恢复)。保留固定构建端的分组估计和聚合对象，切换输入时重新推导。
 - [x] [集合运算按固定布局恢复定价](gporca_alignment_a6_memo_property_handle.md#集合运算按固定布局恢复定价)。复用绑定类型确定的窗口描述，按选中孩子刷新行数和输入工作量。
 - [x] [分阶段扫描与普通过滤的定价恢复](gporca_alignment_a6_memo_property_handle.md#分阶段扫描与普通过滤的定价恢复)。统一固定子计划校验和参数注册，复用输入绑定索引。
 - [x] [采样候选与选中输入树的分段恢复](gporca_alignment_a6_memo_property_handle.md#采样候选与选中输入树的分段恢复)。复用布局、注册及固定子计划定价流程，保留实际采样率统计。

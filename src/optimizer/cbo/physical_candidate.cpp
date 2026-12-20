@@ -1765,31 +1765,48 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	struct CorrelatedMarkProgress {
+		Memo::SlotMappingProgress mapping;
+		LogicalAggregate grouping {TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {}};
+		optional<double> groups;
+		vector<unique_ptr<BoundAggregateExpression>> aggregates;
+		vector<AggregateObject> objects;
+		double result_vectors = 0;
+	};
+
 	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
-	                               CostInput &cost) {
+	                               CostInput &cost, unique_ptr<CorrelatedMarkProgress> &progress) {
 		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
 		if (join.join_type != JoinType::MARK || join.mark_types.empty() ||
 		    join.mark_types.size() + 1 != join.conditions.size()) {
 			return true;
 		}
-		auto input = FunctionInputRelation(expression, work, build, 1);
-		LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
-		for (idx_t i = 0; i < join.mark_types.size(); i++) {
-			work.Step();
-			grouping.groups.push_back(join.conditions[i].GetRHS().Copy());
+		if (!progress) {
+			progress = make_uniq<CorrelatedMarkProgress>();
 		}
-		auto groups = RelationStatisticsHelper::ExtractAggregationStats(grouping, input, context);
-		if (!groups) {
-			throw InternalException("Native MARK grouping lost its selected build domains");
+		auto &cursor = *progress;
+		if (!cursor.groups) {
+			auto &keys = cursor.grouping.groups;
+			while (keys.size() < join.mark_types.size()) {
+				work.Step();
+				keys.push_back(join.conditions[keys.size()].GetRHS().Copy());
+			}
+			auto input = FunctionInputRelation(expression, work, build, 1, cursor.mapping);
+			auto groups = RelationStatisticsHelper::ExtractAggregationStats(cursor.grouping, input, context);
+			if (!groups) {
+				throw InternalException("Native MARK grouping lost its selected build domains");
+			}
+			cursor.groups = MinValue(std::numeric_limits<double>::max(), groups->GetCardinalityForCost().GetDouble());
+			cursor.aggregates = BindCorrelatedMarkJoinAggregates(context);
+			work.budget.CheckInterrupt();
+			GetVersion();
 		}
-		cost.groups = MinValue(std::numeric_limits<double>::max(), groups->GetCardinalityForCost().GetDouble());
-		auto aggregates = BindCorrelatedMarkJoinAggregates(context);
-		work.budget.CheckInterrupt();
-		GetVersion();
-		vector<AggregateObject> objects;
-		double result_vectors = 0;
-		for (auto &aggregate : aggregates) {
+		cost.groups = *cursor.groups;
+		auto &objects = cursor.objects;
+		auto &result_vectors = cursor.result_vectors;
+		while (objects.size() < cursor.aggregates.size()) {
 			work.Step();
+			auto &aggregate = cursor.aggregates[objects.size()];
 			objects.emplace_back(*aggregate);
 			result_vectors =
 			    NativeCandidateAdd(result_vectors, double(GetTypeIdSize(aggregate->GetReturnType().InternalType())) *
@@ -5079,6 +5096,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<LimitedDistinctProgress> limited;
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<FilterProgress> filter;
+		unique_ptr<CorrelatedMarkProgress> mark;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -5390,7 +5408,7 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_JOIN &&
-				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost)) {
+				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost, cursor.mark)) {
 					return nullopt;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
