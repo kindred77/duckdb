@@ -976,6 +976,20 @@ struct RegionEmitter : IRModule {
 		LLVMAddIncoming(row, &zero, &start, 1);
 		LLVMAddIncoming(n, &zero, &start, 1);
 		auto hash = load(wide, Index(wide, LLVMGetParam(fn, 1), row));
+		if (narrow) {
+			// Overlap directory reads across independent probes without touching a tail beyond the vector.
+			auto next = LLVMBuildAdd(b, row, Word(32), "");
+			auto ahead = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, next, LLVMGetParam(fn, 7), ""), next, row, "");
+			auto future = load(wide, Index(wide, LLVMGetParam(fn, 1), ahead));
+			auto bucket = LLVMBuildLShr(b, future, LLVMGetParam(fn, 4), "");
+			auto address = Index(wide, directory, LLVMBuildAnd(b, bucket, mask, ""));
+			constexpr char name[] = "llvm.prefetch";
+			auto pointer_type = ptr;
+			auto intrinsic =
+			    LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID(name, sizeof(name) - 1), &pointer_type, 1);
+			LLVMValueRef inputs[] = {address, zero, Word(3), Word(1)};
+			LLVMBuildCall2(b, LLVMGlobalGetValueType(intrinsic), intrinsic, inputs, 4, "");
+		}
 		auto initial = LLVMBuildLShr(b, hash, LLVMGetParam(fn, 4), "");
 		auto lhs = Index(byte, key, LLVMBuildMul(b, row, Word(text ? 16 : narrow ? 4 : 8), ""));
 		LLVMBuildBr(b, probe);
@@ -985,6 +999,14 @@ struct RegionEmitter : IRModule {
 		auto entry = load(wide, Index(wide, directory, LLVMBuildAnd(b, slot, mask, "")));
 		LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, entry, LLVMConstNull(wide), ""), advance, occupied);
 		LLVMPositionBuilderAtEnd(b, occupied);
+		if (narrow) {
+			auto check = block("check_key");
+			auto pointer_mask = LLVMGetParam(fn, 5);
+			auto same = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildOr(b, entry, pointer_mask, ""),
+			                          LLVMBuildOr(b, hash, pointer_mask, ""), "");
+			LLVMBuildCondBr(b, same, check, retry);
+			LLVMPositionBuilderAtEnd(b, check);
+		}
 		auto address = LLVMBuildIntToPtr(b, LLVMBuildAnd(b, entry, LLVMGetParam(fn, 5), ""), ptr, "");
 		auto rhs = Index(byte, address, LLVMGetParam(fn, 6));
 		if (!text) {

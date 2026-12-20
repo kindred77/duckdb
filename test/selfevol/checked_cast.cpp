@@ -2409,6 +2409,21 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 		}
 	}
 }
+TEST_CASE("Self evolution grouped sparse probes", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE events AS SELECT (i%65537*30011-1000000000)::INT k, i v FROM range(131075) t(i)"));
+	for (string threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		CheckCompiledPredicate(con,
+		                       "SELECT count(*), sum(v), sum(peak) FROM events JOIN "
+		                       "(SELECT k,max(v) peak FROM events WHERE v%3<>0 GROUP BY k) g USING(k)",
+		                       true, "", "", false, true);
+	}
+}
+
 TEST_CASE("Self evolution sparse integer heads", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
