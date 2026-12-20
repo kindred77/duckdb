@@ -2041,6 +2041,42 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 }
 
 struct ScanStructure::ChainFilter {
+	shared_ptr<std::atomic<idx_t>> batched_rows;
+
+	// A single remaining probe row can have thousands of equal build rows.
+	void BatchResidual(ScanStructure &scan, DataChunk &probe_data, DataChunk &result) {
+		auto &table = scan.ht;
+		const auto probe = scan.sel_vector.get_index(0);
+		auto ptrs = FlatVector::GetDataMutable<data_ptr_t>(scan.pointers);
+		auto row = ptrs[probe];
+		DataChunk repeated;
+		repeated.InitializeEmpty(probe_data.GetTypes());
+		while (row) {
+			idx_t n = 0;
+			do {
+				ptrs[n] = row;
+				scan.lhs_sel_vector.set_index(n, probe);
+				scan.chain_match_sel_vector.set_index(n, n);
+				n++;
+				row =
+				    table.materialized_dictionary ? table.GetNextPointer<true>(row) : table.GetNextPointer<false>(row);
+			} while (row && n < STANDARD_VECTOR_SIZE);
+			repeated.Slice(probe_data, scan.lhs_sel_vector, n);
+			auto matches = scan.ApplyResidualPredicate(repeated, scan.chain_match_sel_vector, n, nullptr);
+			*batched_rows += n;
+			if (matches) {
+				scan.ProjectProbeColumns(probe_data, scan.lhs_sel_vector, matches, result, false);
+				table.GatherRHS(scan.pointers, scan.chain_match_sel_vector, matches, result,
+				                table.lhs_output_in_probe.size(), scan.dictionary_gather_state);
+				scan.local_probe_matches += matches;
+				break;
+			}
+			table.context.InterruptCheck();
+		}
+		ptrs[probe] = row;
+		scan.count = row ? 1 : 0;
+	}
+
 	// The materialized dictionary is immutable for the lifetime of its scan.
 	std::optional<idx_t> linear_prefix;
 	unique_ptr<selfevol::ProjectionBinding> residual;
@@ -2202,6 +2238,14 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 		// initialize chunks ONCE
 		residual_state->Initialize(Allocator::Get(ht.context), eval_types, initialize_columns);
 		if (ht.join_type == JoinType::INNER && !Settings::Get<DebugEnableCboSetting>(ht.context)) {
+			if (!ht.needs_chain_matcher && !ht.residual_predicate->IsVolatile()) {
+				auto counter = selfevol::FilterExperiment::ResidualBatch(ht.context);
+				if (counter) {
+					chain_filter = make_shared_ptr<ChainFilter>();
+					chain_filter->batched_rows = std::move(counter);
+					return;
+				}
+			}
 			vector<idx_t> widen;
 			auto binding = selfevol::ProjectionExperiment::BindResidual(ht.context, *ht.residual_predicate, widen);
 			if (binding) {
@@ -2753,7 +2797,19 @@ void ScanStructure::NextInnerJoin(DataChunk &keys, DataChunk &probe_data, DataCh
 	while (this->count > 0) {
 		// if we have saved the match result, we need not call ScanInnerJoin again
 		if (last_match_count == 0) {
-			result_count = ScanInnerJoin(keys, probe_data, chain_match_sel_vector);
+			if (chain_filter && chain_filter->batched_rows &&
+			    ht.chains_longer_than_one.load(std::memory_order_relaxed)) {
+				if (count == 1) {
+					if (base_count) {
+						break;
+					}
+					chain_filter->BatchResidual(*this, probe_data, result);
+					return;
+				}
+				result_count = ResolvePredicates(keys, probe_data, chain_match_sel_vector, nullptr);
+			} else {
+				result_count = ScanInnerJoin(keys, probe_data, chain_match_sel_vector);
+			}
 		} else {
 			chain_match_sel_vector.Initialize(last_sel_vector);
 			result_count = last_match_count;

@@ -1805,6 +1805,12 @@ TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
 	check("SELECT (i%4-2)::TINYINT a,(i%5-3)::SMALLINT b,(i%7-4)::INTEGER c,count(*) FROM range(8193) t(i) GROUP BY "
 	      "ALL ORDER BY ALL",
 	      "");
+	check("SELECT CASE WHEN i%29=0 THEN NULL ELSE (((i/10)::BIGINT%13)-6)*512+(i%3) END k,count(*) FROM range(20237) "
+	      "t(i) GROUP BY ALL ORDER BY ALL",
+	      "");
+	check("SELECT DISTINCT CASE WHEN i%13=0 THEN NULL ELSE (((i/10)::BIGINT%17)-8)*512+(i%3) END k FROM range(20237) "
+	      "t(i) ORDER BY k",
+	      "");
 	check("SELECT NULLIF(i%5,0)::BIGINT k,count(*) FROM range(8193) t(i) GROUP BY ALL ORDER BY ALL", "");
 	check("SELECT (i%4)::INTEGER a,NULLIF(i%7,0)::BIGINT b,count(*) FROM range(8193) t(i) GROUP BY ALL ORDER BY ALL",
 	      "");
@@ -1812,6 +1818,10 @@ TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("RESET perfect_ht_threshold"));
 	auto before = code->accepted.load();
 	auto high = "SELECT i,count(*) FROM range(16384) t(i) GROUP BY i ORDER BY i";
+	check("SELECT CASE i%3 WHEN 0 THEN NULL WHEN 1 THEN (-9223372036854775808)::BIGINT ELSE i%2 END a,count(*) FROM "
+	      "range(8192) t(i) GROUP BY ALL ORDER BY ALL",
+	      "");
+	before = code->accepted.load();
 	auto expected = con.Query(high);
 	AggregateExperiment::EnableMany(*con.context, {host, code});
 	auto actual = con.Query(high);
@@ -1821,8 +1831,7 @@ TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
 	REQUIRE(expected->Equals(*actual));
 	REQUIRE(code->accepted.load() == before);
 	for (auto &columns :
-	     vector<string> {"CASE i%3 WHEN 0 THEN NULL WHEN 1 THEN (-9223372036854775808)::BIGINT ELSE i%2 END a",
-	                     "(i%2)::INTEGER a, CASE i%3 WHEN 0 THEN NULL WHEN 1 THEN 4294967296::BIGINT ELSE 0 END b"}) {
+	     vector<string> {"(i%2)::INTEGER a, CASE i%3 WHEN 0 THEN NULL WHEN 1 THEN 4294967296::BIGINT ELSE 0 END b"}) {
 		auto sql = "SELECT " + columns + ",count(*) FROM range(8192) t(i) GROUP BY ALL ORDER BY ALL";
 		auto reference = con.Query(sql);
 		AggregateExperiment::EnableMany(*con.context, {host, code});

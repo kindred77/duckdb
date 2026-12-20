@@ -2756,6 +2756,86 @@ TEST_CASE("Self evolution hash probe output", "[.][selfevol]") {
 		}
 	}
 }
+TEST_CASE("Self evolution residual chain batches", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT IF(i<40000,1,i) k,NULLIF(i%99,3) x FROM range(40020) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE probe AS SELECT i k, i%25 y FROM range(80000) t(i)"));
+	auto rows = make_shared_ptr<std::atomic<idx_t>>(0);
+	for (string kind : {"INNER", "LEFT"}) {
+		for (string predicate : {"p.y+f.x>50", "p.y+f.x>116", "p.y+f.x>=2"}) {
+			auto sql = "SELECT p.k,p.y,f.x FROM probe p " + kind + " JOIN fact f ON p.k=f.k AND " + predicate +
+			           " ORDER BY ALL";
+			INFO(sql);
+			auto native = con.Query(sql);
+			REQUIRE_FALSE(native->HasError());
+			*rows = 0;
+			FilterExperiment::EnableResidualBatch(*con.context, rows);
+			auto actual = con.Query(sql);
+			FilterExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(native->Equals(*actual));
+			REQUIRE((rows->load() > 0) == (kind == "INNER"));
+		}
+	}
+}
+TEST_CASE("Self evolution YihuDB residual batches", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto sql = YihuDBQuery(root, "Q69");
+	REQUIRE_NO_FAIL(con.Query(sql));
+	using Clock = std::chrono::steady_clock;
+	auto us = [](Clock::time_point t) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t).count();
+	};
+	auto start = Clock::now();
+	auto rows = make_shared_ptr<std::atomic<idx_t>>(0);
+	auto prep = us(start);
+	int64_t net = -prep, noise = 0;
+	auto measure = [&](const string &id, const string &query) {
+		for (idx_t j = 0; j < 2; j++) {
+			auto swap = (j == 1) != (std::getenv("YIHUDB_REVERSE") != nullptr);
+			unique_ptr<QueryResult> result[2];
+			int64_t elapsed[2];
+			*rows = 0;
+			for (idx_t k = 0; k < 2; k++) {
+				auto arm = k ^ swap;
+				start = Clock::now();
+				if (arm) {
+					FilterExperiment::EnableResidualBatch(*con.context, rows);
+				}
+				result[arm] = con.Query(query);
+				if (arm) {
+					FilterExperiment::Disable(*con.context);
+				}
+				elapsed[arm] = us(start);
+				REQUIRE_FALSE(result[arm]->HasError());
+			}
+			REQUIRE(result[0]->Equals(*result[1]));
+			REQUIRE((rows->load() > 0) == (id != "control"));
+			(id == "control" ? noise : net) += elapsed[0] - elapsed[1];
+			std::printf("CHAIN_PAIR,%s,%d,%lld,%lld,%llu\n", id.c_str(), int(swap), (long long)elapsed[0],
+			            (long long)elapsed[1], (unsigned long long)rows->load());
+			std::fflush(stdout);
+		}
+	};
+	measure("Q69", sql);
+	measure("control", "SELECT sum(id) FROM test.city");
+	start = Clock::now();
+	REQUIRE(rows.use_count() == 1);
+	rows.reset();
+	auto retire = us(start);
+	std::printf("CHAIN_NET,%lld,%lld,%lld,%lld\n", (long long)(net - retire), (long long)noise, (long long)prep,
+	            (long long)retire);
+}
 TEST_CASE("Self evolution YihuDB single probe", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

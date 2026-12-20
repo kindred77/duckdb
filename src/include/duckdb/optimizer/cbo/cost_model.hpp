@@ -48,7 +48,8 @@ enum class CostOperation : uint8_t {
 	FOLDED_VALUES,
 	RUNTIME_VALUES,
 	UNGROUPED_AGGREGATE,
-	PIECEWISE_MERGE_JOIN
+	PIECEWISE_MERGE_JOIN,
+	IE_JOIN
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };
@@ -223,6 +224,8 @@ struct CostInput {
 	//! Spillable state remains evictable while this operator produces its output.
 	bool can_spill_while_scanning = false;
 	idx_t build_child = 1;
+	//! Comparisons evaluated on pairs returned by the range keys.
+	idx_t range_join_residuals = 0;
 	double groups = 0;
 	//! Dense perfect hash slots, including unoccupied entries.
 	double allocated_groups = 0;
