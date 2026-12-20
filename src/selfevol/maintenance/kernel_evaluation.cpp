@@ -794,6 +794,14 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 				    !std::equal(values.begin(), values.end(), FlatVector::GetData<int64_t>(input.data[0]))) {
 					return nullptr;
 				}
+				SelectionVector selection(values.size());
+				for (idx_t j = 0; j < values.size(); j++) {
+					selection.set_index(j, (j * 31) % (values.size() / 2));
+				}
+				input.Slice(selection, values.size());
+				if (!validate(input)) {
+					return nullptr;
+				}
 				continue;
 			}
 			if (small_set || hot.graph.IsBigIntSet()) {

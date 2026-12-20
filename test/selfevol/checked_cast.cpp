@@ -428,8 +428,8 @@ TEST_CASE("Self evolution checked cast", "[.][selfevol]") {
 		REQUIRE(bound->Graph().IsCheckedCastComparison());
 		auto abi = KernelABI::PublishedFilter(bound->Graph());
 		REQUIRE(abi.has_value());
-		REQUIRE(abi->version == 3);
-		REQUIRE(abi->layout == KernelLayout::FLAT_WITH_VALIDITY);
+		REQUIRE(abi->version == 42);
+		REQUIRE(abi->layout == KernelLayout::BIGINT_FLAT_OR_DICTIONARY);
 #ifdef SELFEVOL_TEST_LLVM
 		CompiledFilter code(*bound);
 		REQUIRE_FALSE(CompiledFilter::Supports(*bound, SetVariant::BITMAP));
@@ -477,14 +477,24 @@ TEST_CASE("Self evolution checked cast", "[.][selfevol]") {
 		encoded.CheckCardinality(2);
 		REQUIRE_FALSE(code.TrySelect(encoded, output, true).has_value());
 		Vector child(LogicalType::BIGINT);
-		child.Append(Value::BIGINT(1));
+		child.Append(Value::BIGINT(-1));
 		child.Append(Value::BIGINT(2));
+		child.Append(Value::BIGINT(INT64_MAX));
 		SelectionVector ids(2);
 		ids.set_index(0, 1);
 		ids.set_index(1, 0);
 		encoded.data[0].Slice(child, ids, 2);
 		encoded.CheckCardinality(2);
-		REQUIRE_FALSE(code.TrySelect(encoded, output, true).has_value());
+		auto count = native.SelectExpression(encoded, expected);
+		for (bool eager : {false, true}) {
+			REQUIRE(code.TrySelect(encoded, output, eager) == count);
+			for (idx_t j = 0; j < count; j++) {
+				REQUIRE(output.get_index(j) == expected.get_index(j));
+			}
+		}
+		ids.set_index(0, 2);
+		encoded.data[0].Slice(child, ids, 2);
+		REQUIRE_FALSE(code.TrySelect(encoded, output, true));
 #endif
 	}
 }
@@ -2538,7 +2548,8 @@ TEST_CASE("Self evolution YihuDB single probe", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto id = std::getenv("YIHUDB_SINGLE_PROBE");
 	string key = id ? id : "Q627";
-	CheckCompiledPredicate(con, YihuDBQuery(root, key), true, key, "", false, true);
+	const bool boundary = !std::getenv("YIHUDB_ROW_PROBE");
+	CheckCompiledPredicate(con, YihuDBQuery(root, key), boundary, key, "", false, true);
 }
 TEST_CASE("Self evolution YihuDB outer probe", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");

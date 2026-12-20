@@ -185,7 +185,7 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 		if (variant != SetVariant::DICTIONARY_LOOKUP) {
 			module->kernels[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "filter_eager" : "filter_short"));
 		}
-		if (binding.IsSmallIntSet() || module->indexed_bigint) {
+		if (binding.IsSmallIntSet() || module->indexed_bigint || module->checked_cast) {
 			module->dictionary[i] = reinterpret_cast<Kernel>(module->Lookup(i ? "dict_eager" : "dict_short"));
 		}
 	}
@@ -592,9 +592,8 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		}
 		if (module->checked_cast || module->indexed_bigint) {
 			auto &vector = input.data[column];
-			auto view = module->checked_cast    ? BigIntInput::TryBorrow(vector, n)
-			            : binding.IsBigIntSet() ? BigIntInput::TryBorrowIndexed(vector, n)
-			                                    : BorrowBigIntPredicate(vector, n);
+			auto view = (module->checked_cast || binding.IsBigIntSet()) ? BigIntInput::TryBorrowIndexed(vector, n)
+			                                                            : BorrowBigIntPredicate(vector, n);
 			constant = vector.GetVectorType() == VectorType::CONSTANT_VECTOR;
 			if (!view) {
 				return std::nullopt;

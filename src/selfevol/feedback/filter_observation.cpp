@@ -147,13 +147,9 @@ bool FilterObservation::Eligible(const DataChunk &input) const {
 		}
 		return true;
 	}
-	if (binding->IsBigIntSet()) {
+	if (binding->IsBigIntSet() || binding->Graph().IsCheckedCastComparison()) {
 		auto col = binding->Columns().front();
 		return col < input.ColumnCount() && BigIntInput::TryBorrowIndexed(input.data[col], input.size()).has_value();
-	}
-	if (binding->Graph().IsCheckedCastComparison()) {
-		auto col = binding->Columns().front();
-		return col < input.ColumnCount() && BigIntInput::TryBorrow(input.data[col], input.size()).has_value();
 	}
 	if (binding->IsSmallIntSet()) {
 		auto col = binding->Columns().front();

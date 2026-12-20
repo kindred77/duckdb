@@ -299,7 +299,7 @@ struct FilterEmitter : IRModule {
 			Emit(program, true);
 		}
 		if (program.shape == Shape::SMALL_SET || program.shape == Shape::BIG_SET ||
-		    program.shape == Shape::BIG_PREDICATE) {
+		    program.shape == Shape::BIG_PREDICATE || program.shape == Shape::CHECKED_CAST) {
 			if (!eager_only) {
 				Emit(program, false, true);
 			}

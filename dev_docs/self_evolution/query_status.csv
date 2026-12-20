@@ -393,7 +393,7 @@ Q397,table,node,ORDER_BY,1,1,admitted,
 Q398,table,node,JOIN_PROBE,1,1,admitted,
 Q399,table,node,JOIN_PROBE,1,1,admitted,
 Q400,table,node,JOIN_PROBE,1,1,admitted,
-Q401,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
+Q401,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
 Q402,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
 Q403,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
 Q404,table,node,JOIN_PROBE,1,1,rejected,cost
