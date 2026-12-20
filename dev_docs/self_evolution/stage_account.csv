@@ -23,7 +23,7 @@ Q21,table,node,1,TABLE_SCAN,0.0.0,7.14,1,1,admitted,,nd4d,,nd4d/footer_byte/1304
 Q22,table,node,1,TABLE_SCAN,0.0,9.1815,1,1,admitted,,nd5d,kd3/a kd3/b,kd3/row/1001/1001/-33769/-28447/-34072/-28462 nd5d/footer_byte/1304520/1304520/83589/77162/83010/75307
 Q23,table,node,1,TABLE_SCAN,0.0.0.0.1.0,13.3851,1,0,rejected,missing_hit,,kgjoin01/a kgjoin01/b,kgjoin01/row/0/0/-406619/-375119/-406963/-378742
 Q24,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,,1,1,rejected,cost,,kd3/a kd3/b,kd3/row/3/3/-26214/-26045/-26517/-26060
-Q25,table,node,1,TOP_N,0.0.0.0.1,275.2651,1,1,rejected,cost,,sort_runs_mid/a sort_runs_mid/b,sort_runs_mid/row/5/5/-22882/-20184/-23398/-21027
+Q25,table,node,1,TOP_N,0.0.0.0.1,275.2651,1,1,admitted,,nk12r,sort_runs_mid/a sort_runs_mid/b,nk12r/row/30000000/30000000/1751105/1725774/1750569/1725732 sort_runs_mid/row/5/5/-22882/-20184/-23398/-21027
 Q26,column_data,metadata,0,,,,0,0,no_entry,no_entry,,,
 Q27,empty,node,1,UNGROUPED_AGGREGATE,0,,0,0,zero_work,no_input,,,
 Q28,empty,node,1,UNGROUPED_AGGREGATE,0,,0,0,zero_work,no_input,,,

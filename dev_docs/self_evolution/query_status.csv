@@ -23,7 +23,7 @@ Q21,table,node,TABLE_SCAN,1,1,admitted,
 Q22,table,node,TABLE_SCAN,1,1,admitted,
 Q23,table,node,TABLE_SCAN,1,0,rejected,missing_hit
 Q24,table,node,JOIN_PROBE,1,1,rejected,cost
-Q25,table,node,TOP_N,1,1,rejected,cost
+Q25,table,node,TOP_N,1,1,admitted,
 Q26,column_data,metadata,,0,0,no_entry,no_entry
 Q27,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q28,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
