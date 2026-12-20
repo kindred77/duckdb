@@ -1,3 +1,4 @@
+#include "cbo_cost_graph.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -71,6 +72,8 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include <chrono>
 #include <cmath>
@@ -5192,6 +5195,17 @@ TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NU
 	con.Rollback();
 }
 
+static NativeRulePolicy WideAggregateFunctionPolicy() {
+	NativeRulePolicy policy;
+	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
+	                   OptimizerType::STATISTICS_PROPAGATION,
+	                   OptimizerType::DISTINCT_AGGREGATE_REWRITE,
+	                   OptimizerType::COMMON_AGGREGATE,
+	                   OptimizerType::UNUSED_COLUMNS,
+	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	return policy;
+}
+
 TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated stage limits",
           "[cbo][cbo_native_rules][cbo_function_resume]") {
 	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
@@ -5210,13 +5224,7 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 	auto version = memo.GetVersion();
 	NativeRuleRegistry registry;
 	RegisterNativeAggregateRules(registry);
-	NativeRulePolicy policy;
-	policy.disabled = {OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN,
-	                   OptimizerType::STATISTICS_PROPAGATION,
-	                   OptimizerType::DISTINCT_AGGREGATE_REWRITE,
-	                   OptimizerType::COMMON_AGGREGATE,
-	                   OptimizerType::UNUSED_COLUMNS,
-	                   OptimizerType::SET_OPERATION_AGGREGATE};
+	auto policy = WideAggregateFunctionPolicy();
 	SearchBudget budget(*con.context, 20000);
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
@@ -5271,6 +5279,72 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 	}
 	REQUIRE(executed > 0);
 	con.Rollback();
+}
+
+TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publications",
+          "[cbo][cbo_avg_graph][cbo_exploration_closure]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_context(v BIGINT); "
+	                          "INSERT INTO aggregate_context VALUES(1),(3),(5)"));
+	const auto sql = WideAggregateContextQuery();
+	auto run = [&](idx_t slice, bool prune) {
+		CAPTURE(slice, prune);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		auto input = BindAggregateContext(con, sql);
+		Optimizer optimizer(*input.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(input.plan));
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		auto policy = WideAggregateFunctionPolicy();
+		SearchBudget budget(*con.context, 300000);
+		NativeRuleSearch search(optimizer, memo, budget, registry, policy);
+		auto status = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 8192 && status != SchedulerResult::COMPLETED; i++) {
+			SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			status = search.Explore(root);
+		}
+		REQUIRE(status == SchedulerResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().size() == 4);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		auto result = engine.Optimize(root, required);
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		auto graph = InspectCostGraph(memo, engine, *result.best);
+		REQUIRE(engine.GetOptimizationContext(result.best->context).cost_contexts.size() >= 2);
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *input.binder);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		owner.properties.always_require_rebind = false;
+		con.Commit();
+		optional_ptr<PhysicalOperator> selected = owner.physical_plan->Root();
+		idx_t calls = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			REQUIRE(&data.physical_plan->Root() == selected.get());
+			calls++;
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto rows = prepared->Execute();
+			CheckWideAggregateContext(*rows);
+		}
+		config.get_result_collector = nullptr;
+		CHECK(calls == 2);
+		return graph;
+	};
+	const auto reference = run(300000, false);
+	CheckCostGraph(run(1, false), reference);
+	CheckCostGraph(run(300000, true), reference);
+	CheckCostGraph(run(1, true), reference);
 }
 
 TEST_CASE("CBO aggregate function contexts stop atomically at local limits and resume with the same query budget",
