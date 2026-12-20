@@ -145,7 +145,7 @@ bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
 	       type == LogicalOperatorType::LOGICAL_DELIM_GET || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
 	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
+	       type == LogicalOperatorType::LOGICAL_INTERSECT ||
 	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
@@ -735,7 +735,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			frame->preserves_order = true;
 		}
 	}
-	const bool owns_outputs = OwnsFragmentOutputs(node->type);
+	// Table functions can also pass through bindings owned by their child.
+	const bool owns_outputs = node->type == LogicalOperatorType::LOGICAL_GET
+	                              ? node->Cast<LogicalGet>().projected_input.empty()
+	                              : OwnsFragmentOutputs(node->type);
 	unordered_map<TableIndex, TableIndex> instance_bindings;
 	optional<vector<ColumnBinding>> local_actual;
 	auto &actual = progress ? progress->actual : local_actual;
@@ -746,9 +749,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		node->ResolveOperatorTypesFromChildren();
 	}
 	// Instance rebinding is exclusive to mandatory extraction, which never suspends.
-	const bool same_outputs =
-	    owns_outputs && instance_bindings.empty() &&
-	    (node->type != LogicalOperatorType::LOGICAL_GET || node->Cast<LogicalGet>().projected_input.empty());
+	const bool same_outputs = owns_outputs && instance_bindings.empty();
 	if (!actual) {
 		actual = same_outputs ? snapshot.GetOutputBindings() : node->GetColumnBindings();
 	}

@@ -55,8 +55,14 @@ GroupId BindSelectedQuery(Connection &con, Memo &memo, const string &sql, shared
 	return memo.InsertLogicalPlan(std::move(planner.plan));
 }
 
-idx_t SelectedPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type) {
+idx_t SelectedPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type, bool include_hidden = false) {
 	idx_t result = op.type == type;
+	if (include_hidden) {
+		for (auto &child : op.GetChildren()) {
+			result += SelectedPhysicalCount(child, type, true);
+		}
+		return result;
+	}
 	for (auto &child : op.children) {
 		result += SelectedPhysicalCount(child, type);
 	}
@@ -94,14 +100,22 @@ TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
 	    con.Query("SET threads=1; SET delim_join_as_cte=false;"
 	              "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(2),(NULL);"
 	              "CREATE TABLE detail(k INTEGER,v INTEGER); INSERT INTO detail VALUES (1,3),(1,4),(NULL,6)"));
+	const string lateral =
+	    "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k) x ON true ORDER BY ALL";
+	const string multi = "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k UNION "
+	                     "ALL SELECT v+1 FROM detail d WHERE d.k=p.k) x ON true ORDER BY ALL";
+	const string table_function = "SELECT p.k,r.i FROM parent p LEFT JOIN LATERAL range(p.k) r(i) ON true ORDER BY ALL";
 	const vector<string> queries {
 	    "SELECT p.k,(SELECT max(d.v) FROM detail d WHERE d.k IS NOT DISTINCT FROM p.k) FROM parent p ORDER BY ALL",
 	    "SELECT p.k, EXISTS(SELECT 1 FROM detail d WHERE d.k=p.k) FROM parent p ORDER BY ALL",
 	    "SELECT p.k,p.k IN (SELECT d.v FROM detail d WHERE d.k=p.k) FROM parent p ORDER BY ALL",
-	    "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k) x ON true ORDER BY ALL",
+	    lateral,
+	    multi,
+	    table_function,
 	    "SELECT p.k,EXISTS(SELECT 1 FROM detail d WHERE d.k=p.k AND EXISTS(SELECT 1 FROM parent z WHERE z.k=d.k)) FROM "
 	    "parent p ORDER BY ALL"};
-	for (auto &sql : queries) {
+	auto run = [&](const string &sql, bool flip) {
+		CAPTURE(flip);
 		CAPTURE(sql);
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 		auto expected = con.Query(sql);
@@ -109,50 +123,63 @@ TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
 		REQUIRE_NO_FAIL(*expected);
 		REQUIRE_NO_FAIL(*replay);
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> fixed;
 		con.BeginTransaction();
 		{
 			Parser parser(*con.context);
 			parser.ParseQuery(sql);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
+			if (flip) {
+				auto &root = *planner.plan;
+				root.ResolveOperatorTypes();
+				auto &join = root.children.at(0)->children.at(0)->Cast<LogicalComparisonJoin>();
+				REQUIRE(join.type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
+				join.children[0]->SetEstimatedCardinality(4);
+				join.children[1]->SetEstimatedCardinality(8192);
+				BuildProbeSideOptimizer rule(*con.context, root);
+				rule.VisitOperator(root);
+				REQUIRE(join.delim_flipped);
+			}
 			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 			CostBasedOptimizer optimizer(*planner.binder, *con.context);
 			auto physical = optimizer.Optimize(std::move(planner.plan));
 			REQUIRE(optimizer.GetInfo().had_incumbent);
-			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::LEFT_DELIM_JOIN) >= 1);
+			REQUIRE(SelectedPhysicalCount(physical->Root(), flip ? PhysicalOperatorType::RIGHT_DELIM_JOIN
+			                                                     : PhysicalOperatorType::LEFT_DELIM_JOIN) >= 1);
+			if (sql == multi) {
+				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::DELIM_SCAN, true) == 2);
+			}
+			if (sql == table_function) {
+				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::INOUT_FUNCTION, true) == 1);
+			}
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = std::move(physical);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			fixed = owner.physical_plan->Root();
 		}
 		con.Commit();
-		auto prepared = con.Prepare(sql);
-		REQUIRE_FALSE(prepared->HasError());
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			auto result = prepared->Execute();
 			REQUIRE_NO_FAIL(*result);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			REQUIRE(&owner.physical_plan->Root() == fixed.get());
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
+	};
+	run(lateral, true);
+	for (auto &sql : queries) {
+		run(sql, false);
 	}
 
 	con.BeginTransaction();
 	{
 		LogicalDelimGet orphan(TableIndex(91), {LogicalType::INTEGER});
 		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, orphan));
-		Parser parser(*con.context);
-		parser.ParseQuery(
-		    "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k) x ON true");
-		Planner planner(*con.context);
-		planner.CreatePlan(std::move(parser.statements[0]));
-		auto &root = *planner.plan;
-		root.ResolveOperatorTypes();
-		auto &join = root.children.at(0)->Cast<LogicalComparisonJoin>();
-		REQUIRE(join.type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
-		join.children[0]->SetEstimatedCardinality(4);
-		join.children[1]->SetEstimatedCardinality(8192);
-		BuildProbeSideOptimizer flip(*con.context, root);
-		flip.VisitOperator(root);
-		REQUIRE(join.delim_flipped);
-		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, root));
-		CostBasedOptimizer optimizer(*planner.binder, *con.context);
-		auto physical = optimizer.Optimize(std::move(planner.plan));
-		CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RIGHT_DELIM_JOIN) == 1);
 	}
 	con.Commit();
 }
