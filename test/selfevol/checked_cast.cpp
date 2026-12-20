@@ -1660,8 +1660,8 @@ TEST_CASE("Self evolution nullable dictionary decoding", "[.][selfevol]") {
 	auto state = make_shared_ptr<ScanDecode>(*con.context, make_shared_ptr<JitPageBudget>(8192), nullptr);
 	state->ObservePages(true);
 	state->published = true;
-	for (string predicate :
-	     {"k IS NULL", "k IS NOT NULL AND i%2=0", "k LIKE '%2'", "k LIKE '%2' OR k IS NULL", "true"}) {
+	for (string predicate : {"k LIKE '%missing%'", "k LIKE '%missing%' OR k IS NULL", "k IS NULL",
+	                         "k IS NOT NULL AND i%2=0", "k LIKE '%2'", "k LIKE '%2' OR k IS NULL", "true"}) {
 		auto sql = "SELECT i,k FROM '" + path + "' WHERE " + predicate + " ORDER BY i";
 		auto native = con.Query(sql);
 		REQUIRE_FALSE(native->HasError());
@@ -1672,6 +1672,7 @@ TEST_CASE("Self evolution nullable dictionary decoding", "[.][selfevol]") {
 		REQUIRE(native->Equals(*actual));
 	}
 	REQUIRE(state->dictionary_rows > 0);
+	REQUIRE(state->skipped_dictionary_pages > 0);
 }
 
 TEST_CASE("Self evolution data page runs", "[.][selfevol]") {
