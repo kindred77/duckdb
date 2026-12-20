@@ -856,12 +856,14 @@ TEST_CASE("CBO client shares grouped inputs under a quantified MARK",
 	const string comparison = GENERATE("IN", "NOT IN", "<> ANY");
 	const auto quota = GENERATE(0, 300000);
 	const bool disabled = quota && GENERATE(false, true);
-	CAPTURE(comparison, quota, disabled);
+	const bool tuple = comparison != "<> ANY" && GENERATE(false, true);
+	CAPTURE(comparison, quota, disabled, tuple);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT nullif(i%4,3) k FROM range(10003) t(i)"));
-	const auto sql = "SELECT k,n,k " + comparison +
-	                 " (SELECT k FROM t GROUP BY k HAVING count(*)=2500 OR k=1) AS matched "
+	const auto sql = string("SELECT k,n,") + (tuple ? "(k,n) " : "k ") + comparison +
+	                 (tuple ? " (SELECT k,count(*)" : " (SELECT k") +
+	                 " FROM t GROUP BY k HAVING count(*)=2500 OR k=1) AS matched "
 	                 "FROM (SELECT k,count(*) n FROM t GROUP BY k) l ORDER BY k NULLS LAST";
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);

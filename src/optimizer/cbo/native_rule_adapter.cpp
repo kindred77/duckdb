@@ -172,7 +172,8 @@ bool MemoPattern::MatchesSharedJoin(const LogicalOperator &op, idx_t child_count
 		case JoinType::ANTI:
 			break;
 		case JoinType::MARK:
-			return join.mark_index.IsValid() && !join.delim_flipped && join.conditions.size() == 1;
+			// Sharing preserves the entire predicate, including every key of a row comparison.
+			return join.mark_index.IsValid() && !join.delim_flipped && !join.conditions.empty();
 		default:
 			return false;
 		}
