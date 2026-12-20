@@ -546,7 +546,7 @@ Q550,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
 Q551,table,node,ORDER_BY,1,1,rejected,cost
 Q552,table,node,ORDER_BY,1,1,admitted,
 Q553,table,node,JOIN_PROBE,1,1,admitted,
-Q554,table,node,ORDER_BY,1,0,historical,
+Q554,table,node,ORDER_BY,1,1,admitted,
 Q555,table,node,ORDER_BY,1,1,rejected,cost
 Q556,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
 Q557,table,node,JOIN_PROBE,1,1,admitted,
@@ -603,7 +603,7 @@ Q607,table,node,ORDER_BY,1,1,rejected,cost
 Q608,table,node,PROJECTION,1,1,rejected,cost
 Q609,table,node,PROJECTION,1,1,rejected,cost
 Q610,table,node,PROJECTION,1,1,rejected,cost
-Q611,table,node,ORDER_BY,1,0,historical,
+Q611,table,node,ORDER_BY,1,1,admitted,
 Q612,table,node,ORDER_BY,1,1,rejected,cost
 Q613,table,node,JOIN_PROBE,1,1,admitted,
 Q614,table,node,ORDER_BY,1,1,rejected,cost
@@ -631,7 +631,7 @@ Q635,table,node,PROJECTION,1,1,rejected,cost
 Q636,table,node,ORDER_BY,1,1,rejected,cost
 Q637,table,node,TABLE_SCAN,1,1,admitted,
 Q638,table,node,PROJECTION,1,1,rejected,cost
-Q639,table,node,PROJECTION,1,0,historical,
+Q639,table,node,PROJECTION,1,1,admitted,
 Q640,table,node,ORDER_BY,1,1,admitted,
 Q641,table,node,PROJECTION,1,1,rejected,cost
 Q642,table,node,JOIN_PROBE,1,1,rejected,cost
