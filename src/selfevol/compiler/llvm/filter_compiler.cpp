@@ -341,12 +341,17 @@ std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &
 	auto n = keys.size();
 	auto size = table.entries.size();
 	bool text = keys.GetType() == LogicalType::VARCHAR;
+	const bool narrow = keys.GetType() == LogicalType::INTEGER;
+	if (!text && (module->contract.columns.empty() || module->contract.columns[0] != keys.GetType())) {
+		return std::nullopt;
+	}
 	if (!module->region || !n || n > STANDARD_VECTOR_SIZE || hashes.size() != n ||
 	    hashes.GetType() != LogicalType::HASH || pointers.GetType() != LogicalType::POINTER ||
 	    pointers.GetVectorType() != VectorType::FLAT_VECTOR || FlatVector::GetCapacity(pointers) < n || !out.data() ||
 	    out.Capacity() < n || size < 2 || (size & (size - 1)) || table.shift >= 64 || table.key_offset > INT32_MAX ||
 	    sizeof(ht_entry_t) != 8 || sizeof(data_ptr_t) != 8 ||
-	    (text ? (sizeof(string_t) != 16 || string_t::INLINE_LENGTH != 12) : keys.GetType() != LogicalType::BIGINT)) {
+	    (text ? (sizeof(string_t) != 16 || string_t::INLINE_LENGTH != 12)
+	          : (!narrow && keys.GetType() != LogicalType::BIGINT))) {
 		return std::nullopt;
 	}
 	int64_t numbers[STANDARD_VECTOR_SIZE];
@@ -367,6 +372,21 @@ std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &
 	auto entry = text ? module->region->text_heads : module->region->number;
 	if (!entry) {
 		return std::nullopt;
+	}
+	if (narrow) {
+		auto data = IntegerInput::TryBorrow(keys, n);
+		if (data && (!data->validity || FlatVector::Validity(keys).CheckAllValid(n)) &&
+		    hashes.GetVectorType() == VectorType::FLAT_VECTOR && FlatVector::Validity(hashes).CheckAllValid(n)) {
+			auto addresses = FlatVector::GetDataMutable<data_ptr_t>(pointers);
+			auto count = entry(data->data, FlatVector::GetData<hash_t>(hashes), table.entries.data(), size - 1,
+			                   table.shift, ht_entry_t::POINTER_MASK, table.key_offset, NumericCast<uint32_t>(n),
+			                   addresses, out.data(), nullptr, 0);
+			if (count > n) {
+				throw InternalException("Invalid integer head count");
+			}
+			FlatVector::SetSize(pointers, n);
+			return count;
+		}
 	}
 	auto run = [&](auto type) -> std::optional<idx_t> {
 		using T = decltype(type);
@@ -410,7 +430,7 @@ std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &
 		}
 		return count;
 	};
-	return text ? run(string_t()) : run(int64_t(0));
+	return text ? run(string_t()) : narrow ? run(int32_t(0)) : run(int64_t(0));
 }
 std::optional<idx_t> CompiledFilter::TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel,
                                               idx_t n, idx_t offset, idx_t column, SelectionVector &out) const {

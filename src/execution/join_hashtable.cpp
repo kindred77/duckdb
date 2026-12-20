@@ -2343,6 +2343,10 @@ bool ScanStructure::CanProbeHeads() const {
 		return false;
 	}
 	auto &type = ht.condition_types[0];
+	if (type == LogicalType::INTEGER) {
+		return ht.join_type == JoinType::INNER && ht.conditions.size() == 1 && !ht.residual_predicate &&
+		       chain_filter->kernel->ProbeIntegerHeads();
+	}
 	return type == LogicalType::BIGINT || type == LogicalType::VARCHAR;
 }
 bool ScanStructure::ProbeHeads(DataChunk &keys, const Vector &hashes) {

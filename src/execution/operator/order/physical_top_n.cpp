@@ -267,11 +267,35 @@ double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, self
 	return gain;
 }
 
+// A strictly monotone batch contributes at most one end of the run to the global top K.
+static void PruneOrderedKeys(TopNHeap &heap, DataChunk &input) {
+	const auto n = input.size();
+	if (heap.orders.size() != 1 || n <= heap.heap_size) {
+		return;
+	}
+	auto col = heap.orders.front().expression->Cast<BoundReferenceExpression>().Index();
+	auto values = input.data[col].Values<int64_t>();
+	if (!values[0].IsValid() || !values[n - 1].IsValid()) {
+		return;
+	}
+	const bool ascending = values[0].GetValue() < values[n - 1].GetValue();
+	auto previous = values[0].GetValue();
+	for (idx_t j = 1; j < n; j++) {
+		auto value = values[j];
+		if (!value.IsValid() || (ascending ? value.GetValue() <= previous : value.GetValue() >= previous)) {
+			return;
+		}
+		previous = value.GetValue();
+	}
+	const bool first = ascending == (heap.orders.front().type == OrderType::ASCENDING);
+	input.Slice(first ? 0 : n - heap.heap_size, heap.heap_size);
+}
+
 // Reuse native boundary pruning and sort encoding. Only surviving rows own payloads.
 static void AddEncoded(TopNHeap &heap, selfevol::BigIntAggregateKernel &code, DataChunk &input,
                        optional_ptr<TopNBoundaryValue> boundary) {
 	std::optional<idx_t> selected;
-	if (boundary && heap.heap.size() == heap.heap_size &&
+	if (heap.orders.size() == 2 && boundary && heap.heap.size() == heap.heap_size &&
 	    heap.orders[0].expression->GetReturnType() == LogicalType::BIGINT &&
 	    heap.orders[1].expression->GetReturnType() == LogicalType::BIGINT) {
 		auto col_x = heap.orders[0].expression->Cast<BoundReferenceExpression>().Index();
@@ -296,6 +320,7 @@ static void AddEncoded(TopNHeap &heap, selfevol::BigIntAggregateKernel &code, Da
 			}
 		}
 	}
+	PruneOrderedKeys(heap, input);
 	heap.sort_chunk.Reset();
 	heap.executor.Execute(input, heap.sort_chunk);
 	if (!selected && boundary && !heap.CheckBoundaryValues(heap.sort_chunk, input, *boundary)) {
@@ -349,7 +374,7 @@ public:
 	    : heap(context, op.types, op.orders, op.not_distinct_from, op.limit, op.offset),
 	      boundary_value(op.orders[0], op.dynamic_filter),
 	      code(selfevol::AggregateExperiment::BindRank(context, op, observe)) {
-		if (code && op.orders.size() == 1) {
+		if (code && op.orders.size() == 1 && op.types.size() == 1) {
 			ranked = make_uniq<RankedKeyState>(heap);
 		}
 	}
@@ -394,7 +419,7 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	auto &sink = input.local_state.Cast<TopNLocalSinkState>();
 	if (gstate.code) {
-		if (orders.size() == 2) {
+		if (!gstate.ranked) {
 			auto rows = chunk.size();
 			AddEncoded(sink.heap, *gstate.code, chunk, gstate.boundary_value);
 			gstate.code->accepted += rows;
@@ -433,7 +458,7 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 	auto &lstate = input.local_state.Cast<TopNLocalSinkState>();
 
 	if (gstate.code) {
-		if (orders.size() == 2) {
+		if (!gstate.ranked) {
 			auto &local = lstate.heap;
 			if (!local.heap.empty()) {
 				SelectionVector sel(local.heap.size());

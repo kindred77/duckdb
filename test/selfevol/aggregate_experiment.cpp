@@ -253,6 +253,11 @@ TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 		code->boundary_rows = 0;
 		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 5", true);
 		REQUIRE(code->boundary_rows > 0);
+		check("SELECT k,id FROM scores ORDER BY id DESC LIMIT 5 OFFSET 3", true);
+		check("SELECT id,repeat('界',20)||id payload FROM scores ORDER BY id ASC LIMIT 7", true);
+		check("SELECT k,id FROM scores ORDER BY id LIMIT 1025", false);
+		check("SELECT id,k FROM scores ORDER BY id*13%500017 DESC LIMIT 8", true);
+		check("SELECT id,k FROM scores ORDER BY CASE WHEN id=0 THEN NULL ELSE id END NULLS FIRST LIMIT 8", true);
 		check("SELECT id,k FROM scores WHERE id%3=1 ORDER BY k DESC,id LIMIT 6 OFFSET 2", true);
 		check("SELECT k,id FROM scores ORDER BY k DESC,id DESC LIMIT 7", true);
 		check("SELECT k,id FROM scores ORDER BY k,id LIMIT 1025", false);

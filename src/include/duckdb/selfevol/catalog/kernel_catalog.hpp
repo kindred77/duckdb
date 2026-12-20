@@ -13,7 +13,15 @@ namespace selfevol {
 
 class BigIntAggregateKernel;
 //! Native queries and explicit replay fixtures own separate windows.
-enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION, FLAT_SCAN, DICTIONARY_SCAN, SMALL_DIRECT };
+enum class MaintenanceSource : uint8_t {
+	OBSERVED,
+	REPLAY,
+	PROJECTION,
+	FLAT_SCAN,
+	DICTIONARY_SCAN,
+	SMALL_DIRECT,
+	INTEGER_HEADS
+};
 
 enum class MaintenanceStatus : uint8_t {
 	BUSY,
@@ -141,6 +149,9 @@ public:
 		return "LLVM";
 	}
 	bool ExpandDirectDomain() const override;
+	bool ProbeIntegerHeads() const override;
+	std::optional<idx_t> TryHeads(const Vector &, const Vector &, const JoinDirectory &, Vector &,
+	                              SelectionVector &) const override;
 	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
 	                               optional_ptr<SelectionVector>, std::optional<array_ptr<bool>> flags = std::nullopt,
 	                               idx_t domain = 0) const override;

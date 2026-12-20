@@ -438,6 +438,9 @@ public:
 	mutable optional_ptr<std::atomic<idx_t>> direct;
 	mutable optional_ptr<std::atomic<idx_t>> heads;
 	bool single_key = false;
+	bool ProbeIntegerHeads() const override {
+		return single_key;
+	}
 	bool chain_only = false;
 	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t minimum,
 	                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> mapping,
@@ -456,8 +459,10 @@ public:
 			return std::nullopt;
 		}
 		auto n = code->TryHeads(keys, hashes, table, pointers, out);
-		if (n && heads) {
-			*heads += keys.size();
+		if (n) {
+			if (heads) {
+				*heads += keys.size();
+			}
 			if ((table.number || single_key) && scanned) {
 				*scanned += keys.size();
 			}
@@ -1576,7 +1581,18 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	bool audit = direct && std::getenv("YIHUDB_AUDIT_JOIN");
 	bool small = direct && std::getenv("YIHUDB_SMALL_JOIN");
 	const bool profile = direct && std::getenv("YIHUDB_JOIN_PROFILE");
-	if (small) {
+	const bool sparse = direct && std::getenv("YIHUDB_HASH_HEADS");
+	REQUIRE_FALSE((sparse && small));
+	if (sparse) {
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE calibration_dimension AS SELECT (i*30000)::INTEGER id,i%83 v FROM range(65000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE calibration_fact AS SELECT "
+		                          "(30000*(hash(i+7)%IF(i%7=0,66000,64)))::INTEGER id FROM range(3000000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE dimension AS SELECT (i*31000)::INTEGER id,(i%97)::INTEGER v FROM range(60000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE fact AS SELECT (31000*(hash(i)%IF(i%5=0,61000,32)))::INTEGER id FROM range(18000000) t(i)"));
+	} else if (small) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE calibration_dimension AS SELECT i::INTEGER id,i%83 v FROM range(1200) t(i)"));
 		REQUIRE_NO_FAIL(
@@ -1722,7 +1738,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 						    if (!graph || !graph->Graph().IsDirectProbe()) {
 							    return nullptr;
 						    }
-						    return make_uniq<FixedFilterProbe>(code->Rebind(std::move(*graph)), refused, &rows);
+						    auto probe = make_uniq<FixedFilterProbe>(code->Rebind(std::move(*graph)), refused, &rows);
+						    probe->single_key = sparse;
+						    return std::move(probe);
 					    };
 				    },
 				    true);
@@ -1736,7 +1754,10 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			return result;
 		};
 	}
-	auto report = catalog->RunMaintenance(ctx, small ? MaintenanceSource::SMALL_DIRECT : MaintenanceSource::REPLAY,
+	auto report = catalog->RunMaintenance(ctx,
+	                                      sparse  ? MaintenanceSource::INTEGER_HEADS
+	                                      : small ? MaintenanceSource::SMALL_DIRECT
+	                                              : MaintenanceSource::REPLAY,
 	                                      training_pairs, limits, calibrate);
 	auto preparation = micros(start);
 	if (direct) {
@@ -1763,6 +1784,17 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		}
 		idx_t Id() const override {
 			return lease->Id();
+		}
+		bool ProbeIntegerHeads() const override {
+			return lease->ProbeIntegerHeads();
+		}
+		std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
+		                              Vector &pointers, SelectionVector &out) const override {
+			auto result = lease->TryHeads(keys, hashes, table, pointers, out);
+			if (result) {
+				rows += keys.size();
+			}
+			return result;
 		}
 		bool ExpandDirectDomain() const override {
 			return lease->ExpandDirectDomain();
@@ -1808,7 +1840,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	int64_t savings = 0;
 	auto holdouts = direct ? StringUtil::Split(requested, ',') : vector<string> {"Q184", "Q417"};
 	unordered_set<string> seen;
-	REQUIRE(holdouts.size() >= (direct && std::getenv("YIHUDB_REUSE_PAIRS") ? 1 : 2));
+	REQUIRE(holdouts.size() >= (direct && (sparse || std::getenv("YIHUDB_REUSE_PAIRS")) ? 1 : 2));
 	const idx_t repeats = YihuDBReusePairs(direct && std::getenv("YIHUDB_SELECTIVE_JOIN") ? 8 : 2);
 	for (auto &id : holdouts) {
 		REQUIRE(id.size() > 1);
@@ -2267,6 +2299,22 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 		}
 	}
 }
+TEST_CASE("Self evolution sparse integer heads", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE sparse AS SELECT (i%99*37000000-1800000000)::INT k,i v FROM range(501) t(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE probes AS SELECT (i%102*37000000-1800000000)::INT k,i id FROM range(4101) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO probes VALUES(NULL,5000),(-2147483648,5001),(2147483647,5002)"));
+	for (string threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		CheckCompiledPredicate(con, "SELECT p.id,s.v FROM probes p JOIN sparse s USING(k) ORDER BY ALL", true, "", "",
+		                       false, true);
+	}
+}
+
 TEST_CASE("Self evolution hash probe output", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

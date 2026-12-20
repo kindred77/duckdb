@@ -23,7 +23,7 @@ Q21,table,node,TABLE_SCAN,1,1,admitted,
 Q22,table,node,TABLE_SCAN,1,1,admitted,
 Q23,table,node,TABLE_SCAN,1,0,rejected,missing_hit
 Q24,table,node,JOIN_PROBE,1,1,rejected,cost
-Q25,table,node,TOP_N,1,1,rejected,cost
+Q25,table,node,TOP_N,1,1,admitted,
 Q26,column_data,metadata,,0,0,no_entry,no_entry
 Q27,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q28,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
@@ -516,7 +516,7 @@ Q520,table,node,JOIN_PROBE,1,1,rejected,cost
 Q521,table,node,JOIN_PROBE,1,1,admitted,
 Q522,table,node,TABLE_SCAN,1,1,admitted,
 Q523,table,node,JOIN_PROBE,1,0,rejected,missing_hit
-Q524,table,node,JOIN_PROBE,1,0,rejected,missing_hit
+Q524,table,node,JOIN_PROBE,1,1,admitted,
 Q525,table,node,JOIN_PROBE,1,1,admitted,
 Q526,table,node,TABLE_SCAN,1,1,admitted,
 Q527,table,node,KEYED_GROUP,1,1,rejected,cost
@@ -587,7 +587,7 @@ Q591,table,node,WINDOW,1,1,admitted,
 Q592,table,node,KEYED_GROUP,1,1,admitted,
 Q593,table,node,JOIN_PROBE,1,1,rejected,cost
 Q594,table,node,JOIN_PROBE,1,1,admitted,
-Q595,table,node,JOIN_PROBE,1,0,rejected,missing_hit
+Q595,table,node,JOIN_PROBE,1,1,rejected,cost
 Q596,table,node,JOIN_PROBE,1,1,rejected,cost
 Q597,table,node,ORDER_BY,1,1,admitted,
 Q598,table,node,PROJECTION,1,1,rejected,cost

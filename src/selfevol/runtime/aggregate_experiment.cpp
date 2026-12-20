@@ -123,7 +123,7 @@ void AggregateExperiment::ObserveRank(ClientContext &context, RankObserver obser
 }
 
 bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
-	if (op.orders.size() == 2) {
+	if (op.orders.size() == 2 || (op.orders.size() == 1 && op.types.size() > 1)) {
 		constexpr auto limit = BigIntAggregateKernel::MAX_ENCODED_KEYS;
 		if (!op.limit || op.limit > limit || op.offset > limit - op.limit) {
 			return false;
@@ -138,7 +138,8 @@ bool AggregateExperiment::CanRank(const PhysicalTopN &op) {
 			}
 			auto col = expr.Cast<BoundReferenceExpression>().Index();
 			auto &type = expr.GetReturnType();
-			if (col >= op.types.size() || col == previous || op.types[col] != type ||
+			if ((op.orders.size() == 1 && type != LogicalType::BIGINT) || col >= op.types.size() || col == previous ||
+			    op.types[col] != type ||
 			    (type != LogicalType::BIGINT && type != LogicalType::SMALLINT && type != LogicalType::INTEGER &&
 			     type != LogicalType::VARCHAR && type != LogicalType::DATE && type != LogicalType::DOUBLE)) {
 				return false;

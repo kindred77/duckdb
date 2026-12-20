@@ -504,6 +504,10 @@ unique_ptr<GlobalSinkState> PhysicalOrder::GetGlobalSinkState(ClientContext &con
 SinkResultType PhysicalOrder::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<OrderLocalSinkState>();
+	// Avoid materializing an ordered payload for a short initial batch.
+	if (gstate.packed && gstate.packed->payload && !gstate.packed->size && chunk.size() < STANDARD_VECTOR_SIZE) {
+		gstate.packed.reset();
+	}
 	if (gstate.packed && gstate.packed->Add(context.client, chunk)) {
 		return SinkResultType::NEED_MORE_INPUT;
 	}

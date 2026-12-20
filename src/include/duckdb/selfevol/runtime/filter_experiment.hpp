@@ -33,6 +33,9 @@ public:
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+	virtual bool ProbeIntegerHeads() const {
+		return false;
+	}
 	virtual bool ExpandDirectDomain() const {
 		return true;
 	}
