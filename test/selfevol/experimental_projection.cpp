@@ -1851,6 +1851,14 @@ TEST_CASE("Self evolution YihuDB projection candidates", "[.][selfevol]") {
 		ProjectionObservation::Disable(ctx);
 		optional_ptr<ObservedProjection> best;
 		for (auto &entry : observed.entries) {
+			if (entry.pattern.graph && std::getenv("YIHUDB_CONDITIONAL_INPUT")) {
+				auto &nodes = entry.pattern.graph->GetRegion().nodes;
+				if (std::none_of(nodes.begin(), nodes.end(), [](const auto &node) {
+					    return node.kind == SuboperatorType::CASE_WHEN || node.kind == SuboperatorType::TEXT_EQUAL;
+				    })) {
+					continue;
+				}
+			}
 			if (entry.pattern.graph && (!best || entry.work.rows > best->work.rows ||
 			                            (entry.work.rows == best->work.rows &&
 			                             entry.pattern.graph->Fingerprint() < best->pattern.graph->Fingerprint()))) {

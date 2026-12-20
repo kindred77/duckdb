@@ -56,7 +56,7 @@ Q542,KEYED_GROUP,retain_native,kic03,retain_native,-77018/-82184,4236/5052,29898
 Q550,UNGROUPED_AGGREGATE,retain_native,lag_batch_Q550,retain_native,-278434/-34961,0/2401,28781/28511,24/31,-131/847,-307239/-65904,execution,np10w550=profitable,admitted
 Q555,ORDER_BY,retain_native,no9d,below_break_even,390/3471,2325/1730,8326/8697,0/0,1/2,-10261/-6956,maintenance_us,,rejected
 Q556,UNGROUPED_AGGREGATE,retain_native,nm24p_Q556,retain_native,10308/-9520,53859/46810,77938/78435,30/21,9/-8,-121519/-134786,execution+maintenance_us,,rejected
-Q558,PROJECTION,retain_native,no5g,retain_native,-59543/-62129,20598/1965,21695/21212,35/28,-395/814,-101871/-85334,execution,np17x=retain_native,rejected
+Q558,PROJECTION,retain_native,no5g,retain_native,-59543/-62129,20598/1965,21695/21212,35/28,-395/814,-101871/-85334,execution,np19c_Q558=retain_native np17x=retain_native,rejected
 Q559,ORDER_BY,retain_native,sort_runs_g0,retain_native,-7257/2986,0/0,29308/29763,62/27,2388/-1522,-36627/-26804,execution+maintenance_us,,rejected
 Q561,ORDER_BY,retain_native,sort_runs_g0,retain_native,-15343/-11496,0/0,29308/29763,62/27,2388/-1522,-44713/-41286,execution,,rejected
 Q562,JOIN_PROBE,below_break_even,no9d,unstable,35787/-29196,2325/1730,8326/8697,0/0,1/2,25136/-39623,execution,np17x=below_break_even,rejected
@@ -106,7 +106,7 @@ Q659,ORDER_BY,below_break_even,no9d,retain_native,-2608/1333,2325/1730,8326/8697
 Q661,ORDER_BY,retain_native,sort_runs_g0,retain_native,2960/-403,0/0,29308/29763,62/27,2388/-1522,-26410/-30193,execution+maintenance_us,,rejected
 Q665,ORDER_BY,retain_native,sort_runs_g16,retain_native,20740/-4853,10972/0,29857/27595,41/76,-560/-148,-20130/-32524,execution+maintenance_us,,rejected
 Q667,KEYED_GROUP,retain_native,kic09,retain_native,-334860/-305796,0/0,28106/30096,27/48,-562/1750,-362993/-335940,execution,,rejected
-Q673,PROJECTION,retain_native,kic09,retain_native,-210383/-225626,0/0,28106/30096,27/48,-562/1750,-238516/-255770,execution,np17x=no_work,rejected
+Q673,PROJECTION,retain_native,kic09,retain_native,-210383/-225626,0/0,28106/30096,27/48,-562/1750,-238516/-255770,execution,np19c_Q673=below_break_even np17x=no_work,rejected
 Q675,JOIN_PROBE,unstable,kic10,unstable,43398/-34275,3629/5075,28648/29854,67/22,1488/-139,11054/-69226,execution,np17x=profitable,admitted
 Q676,JOIN_PROBE,retain_native,kisum01,retain_native,-204935/-209120,0/723,43101/42592,29/33,821/-5866,-248065/-252468,execution,np17d=profitable,admitted
 Q678,UNGROUPED_AGGREGATE,retain_native,kic19,retain_native,-123911/-82955,2674/5149,29491/29815,19/63,2528/2090,-156095/-117982,execution,,rejected
@@ -118,7 +118,7 @@ Q689,ORDER_BY,below_break_even,sort_runs_g0,below_break_even,1445/1002,0/0,29308
 Q690,ORDER_BY,retain_native,sort_runs_g8,retain_native,10111/-20482,3306/5239,28380/28798,54/35,655/-125,-21629/-54554,execution+maintenance_us,np17d=profitable,admitted
 Q691,ORDER_BY,retain_native,sort_runs_g8,retain_native,-7159/9680,3306/5239,28380/28798,54/35,655/-125,-38899/-24392,execution+maintenance_us,,rejected
 Q694,PROJECTION,retain_native,kjone,retain_native,-809048/-822587,0/2445,28703/27985,29/28,2/-512,-837780/-853045,execution,,rejected
-Q696,PROJECTION,retain_native,kjvalid,retain_native,-905106/-781572,10435/87,27309/27302,58/66,222/-179,-942908/-809027,execution,np17x=below_break_even,rejected
+Q696,PROJECTION,retain_native,kjvalid,retain_native,-905106/-781572,10435/87,27309/27302,58/66,222/-179,-942908/-809027,execution,np19c_Q696=retain_native np17x=below_break_even,rejected
 Q699,PROJECTION,retain_native,no9d,retain_native,-1676/-688,2325/1730,8326/8697,0/0,1/2,-12327/-11115,execution,,rejected
 Q700,ORDER_BY,retain_native,no9d,below_break_even,929/380,2325/1730,8326/8697,0/0,1/2,-9722/-10047,maintenance_us,,rejected
 Q701,PROJECTION,retain_native,no9d,retain_native,-8729/-16729,2325/1730,8326/8697,0/0,1/2,-19380/-27156,execution,,rejected
