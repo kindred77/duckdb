@@ -2775,6 +2775,7 @@ TEST_CASE("Self evolution short literal projection", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	for (string sql : {"SELECT 'abcdefg', NULL::VARCHAR, '', '中文', 42::BIGINT", "SELECT 'a', 'z', 'a'",
+	                   "SELECT 1,2,3,4,5,6,7,8,9,10,11,12,13,NULL::DOUBLE,'中文',TIMESTAMP '2020-01-01'",
 	                   "SELECT 'abcdefghijklmno', 'abcdefghijklmnp',NULL::VARCHAR,repeat('x',64)"}) {
 		ProjectionObservation::Enable(ctx, 32);
 		auto native = con.Query(sql);

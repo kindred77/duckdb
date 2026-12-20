@@ -751,17 +751,17 @@ Q755,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q755/a p
 Q756,table,scan,1,TABLE_SCAN,0.0.0,,0,0,screened,cost,,,
 Q757,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q757/a projection_full_Q757/b,projection_full_Q757/row/1/1/-16640/-18651/-16658/-18652
 Q758,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q758/a projection_full_Q758/b,projection_full_Q758/row/1/1/-13865/-16319/-13957/-16390
-Q759,dummy,no_scan,0,,,,0,0,no_entry,no_entry,,,
+Q759,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,nn11m_Q759/a nn11m_Q759/b,nn11m_Q759/row/1/1/-16151/-16289/-16164/-16298
 Q760,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0.0.0,10.7845,1,1,rejected,cost,,nn2d/b nn5d/a nn5d/b sort_runs_mini/a sort_runs_mini/b,nn2d/page_byte/967392/967392/6230/-813/6183/-2531 nn5d/page_byte/1853003/1853003/-12719/-13028/-13334/-13427 sort_runs_mini/row/5/5/-29152/-34211/-30167/-35411
 Q761,table,scan,1,TABLE_SCAN,0.0.0.0.0,10.3337,1,1,admitted,,nd4d,,nd4d/footer_byte/1304520/1304520/77466/61761/76396/61294
 Q762,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q762/a projection_full_Q762/b,projection_full_Q762/row/1/1/-12540/-13403/-12573/-13438
 Q763,table,node,1,TABLE_SCAN,0.0.0.0.0.0,3.5733,1,1,admitted,,nn2d,nm18d/a nm18d/b nn1d/b,nm18d/page_byte/967392/967392/-17646/-32529/-17700/-34039 nn1d/page_byte/967392/967392/836/-2821/615/-2862 nn2d/page_byte/967392/967392/12088/13606/12041/11888
-Q764,dummy,no_scan,0,,,,0,0,no_entry,no_entry,,,
+Q764,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,nn11m_Q764/a nn11m_Q764/b,nn11m_Q764/row/1/1/-18937/-20647/-19023/-20681
 Q765,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q765/a projection_full_Q765/b,projection_full_Q765/row/1/1/-15352/-14949/-15365/-14985
 Q766,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q766/a projection_full_Q766/b,projection_full_Q766/row/1/1/-16081/-18023/-16092/-18041
-Q767,dummy,no_scan,0,,,,0,0,no_entry,no_entry,,,
+Q767,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,nn11m_Q767/a nn11m_Q767/b,nn11m_Q767/row/1/1/-23605/-24238/-23644/-24267
 Q768,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q768/a projection_full_Q768/b,projection_full_Q768/row/1/1/-16089/-18545/-16118/-18559
-Q769,dummy,no_scan,0,,,,0,0,no_entry,no_entry,,,
+Q769,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,nn11m_Q769/a nn11m_Q769/b,nn11m_Q769/row/1/1/-17849/-16930/-17884/-16936
 Q770,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q770/a projection_full_Q770/b,projection_full_Q770/row/1/1/-14564/-14192/-14597/-14232
 Q771,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q771/a projection_full_Q771/b,projection_full_Q771/row/1/1/-14988/-14142/-15000/-14171
 Q772,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q772/a projection_full_Q772/b,projection_full_Q772/row/1/1/-14883/-17321/-14919/-17357
