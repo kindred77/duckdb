@@ -297,12 +297,14 @@ struct PairTiming {
 	}
 };
 struct FilteredCountState {
-	FilteredCountState(ClientContext &context, Expression &expression)
-	    : native(context, expression), dispatch(expression) {
+	FilteredCountState(ClientContext &context, Expression &expression, bool compiled) : native(context, expression) {
+		if (compiled) {
+			dispatch = make_uniq<selfevol::CountDispatch>(expression);
+		}
 	}
 	ExpressionExecutor native;
 	SelectionVector selection {STANDARD_VECTOR_SIZE};
-	selfevol::CountDispatch dispatch;
+	unique_ptr<selfevol::CountDispatch> dispatch;
 };
 class UngroupedAggregateLocalSinkState : public LocalSinkState {
 public:
@@ -312,7 +314,8 @@ public:
 		auto &gstate = gstate_p.Cast<UngroupedAggregateGlobalSinkState>();
 		InitializeDistinctAggregates(op, gstate, context);
 		if (op.scan_count) {
-			filtered_count = make_uniq<FilteredCountState>(context.client, *op.scan_count->expression);
+			filtered_count = make_uniq<FilteredCountState>(context.client, *op.scan_count->expression,
+			                                               op.scan_count->kernel != nullptr);
 		} else {
 			joint = selfevol::ProjectionExperiment::BindCounts(context.client, op.aggregates);
 			if (joint) {
@@ -445,7 +448,8 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	if (sink.filtered_count) {
 		auto &local = *sink.filtered_count;
-		auto hits = local.dispatch.Execute(chunk, local.native, local.selection, *scan_count->kernel);
+		auto hits = local.dispatch ? local.dispatch->Execute(chunk, local.native, local.selection, *scan_count->kernel)
+		                           : local.native.SelectExpression(chunk, local.selection);
 		if (hits > chunk.size()) {
 			throw InternalException("Invalid scan count");
 		}

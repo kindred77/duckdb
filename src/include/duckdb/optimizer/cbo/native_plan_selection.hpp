@@ -12,7 +12,8 @@ using NativeSelectedProgram =
     std::variant<std::monostate, shared_ptr<const TableScanPlan>, shared_ptr<const NativeCTEParameters>,
                  shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
                  shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>,
-                 shared_ptr<const NativeTopNRecipe>, shared_ptr<const NativeTopKeyRecipe>>;
+                 shared_ptr<const NativeTopNRecipe>, shared_ptr<const NativeTopKeyRecipe>,
+                 shared_ptr<const selfevol::FilterChoice>>;
 
 //! Owned physical node with resolved native bindings when extracted with a binder.
 struct NativeSelectedPhysicalNode {

@@ -366,6 +366,38 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 void KernelCatalog::EnableExperiment(ClientContext &context, bool boundary) {
 	EnableFilterExperiment(context, boundary, false);
 }
+void KernelCatalog::EnableCosting(ClientContext &context, double setup_work) {
+	auto catalog = Get(context);
+	FilterExperiment::EnableCosting(context, [catalog, setup_work] {
+		auto snapshot = catalog->Capture();
+		FilterExperiment::Offer offer = [snapshot, setup_work](const Expression &expr) -> std::optional<FilterChoice> {
+			auto binding = FilterBinding::Lower(expr);
+			if (!binding || !binding->IsSmallIntSet()) {
+				return std::nullopt;
+			}
+			auto candidate = snapshot.LookupBinding(*binding);
+			if (!candidate) {
+				return std::nullopt;
+			}
+			auto &evidence = candidate->evidence;
+			if (!evidence.validation_rows || !(evidence.validation_native_ns > 0) ||
+			    !(evidence.validation_fixed_ns > 0)) {
+				return std::nullopt;
+			}
+			return FilterChoice {candidate->version, candidate->abi.version,
+			                     evidence.validation_fixed_ns / evidence.validation_native_ns, setup_work};
+		};
+		FilterExperiment::Binder bind = [snapshot, catalog](const Expression &expr) -> unique_ptr<FilterKernel> {
+			auto binding = FilterBinding::Lower(expr);
+			if (!binding || !binding->IsSmallIntSet()) {
+				return nullptr;
+			}
+			auto candidate = snapshot.LookupBinding(*binding);
+			return candidate ? catalog->Bind(snapshot, *candidate, std::move(*binding)) : nullptr;
+		};
+		return std::make_pair(std::move(offer), std::move(bind));
+	});
+}
 void KernelCatalog::EnableScanExperiment(ClientContext &context) {
 	EnableFilterExperiment(context, false, true);
 }
@@ -579,6 +611,11 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		auto window = ProjectionObservation::Take(context);
 		report.observed_graphs = window.entries.size();
 		if (auto entry = window.HottestNative()) {
+			if (family == MaintenanceFamily::DOUBLE_BANDS &&
+			    ProjectionExperiment::Classify(*entry->pattern.graph) != ProjectionKind::DOUBLE_BANDS) {
+				report.status = MaintenanceStatus::UNSUPPORTED;
+				return report;
+			}
 			projection = HotFilter {*entry->pattern.graph, 0, entry->work};
 			report.forecast.SetWindow(entry->work.executions, entry->work.eligible_ns, reuse_limit);
 			for (idx_t i = 0; i < report.forecast.layouts.size(); i++) {
@@ -828,7 +865,78 @@ AutomaticMaintenance::~AutomaticMaintenance() {
 		catalog->RetireIfCurrent(report);
 	}
 }
+namespace {
+// The same probe contract observes native work and calibrates without publishing a lease.
+class DirectTrial final : public FilterKernel {
+public:
+	DirectTrial(FilterWork &sample, mutex &lock, unique_ptr<CompiledFilter> code_p)
+	    : work(sample), guard(lock), code(std::move(code_p)) {
+	}
+	idx_t Id() const override {
+		return code ? 1 : 0;
+	}
+	const char *Implementation() const override {
+		return "direct_trial";
+	}
+	std::optional<idx_t> TrySelect(const DataChunk &, SelectionVector &) const override {
+		return std::nullopt;
+	}
+	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> table, int32_t lower, Vector &pointers,
+	                               SelectionVector &out, optional_ptr<SelectionVector> mapping,
+	                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
+		if (!code || (!flags ? table.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity()) {
+			return std::nullopt;
+		}
+		auto result = code->TryDirect(keys, table, lower, pointers, out, mapping, flags, domain);
+		if (result) {
+			lock_guard<mutex> lock(guard);
+			work.Add(keys.size(), *result, true, 0);
+		}
+		return result;
+	}
+	void RecordBoundary(idx_t rows, idx_t hits, uint64_t ns) const override {
+		if (!code) {
+			lock_guard<mutex> lock(guard);
+			work.Add(rows, hits, true, ns);
+		}
+	}
+
+private:
+	FilterWork &work;
+	mutex &guard;
+	unique_ptr<CompiledFilter> code;
+};
+
+void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optional_ptr<const CompiledFilter> code,
+                   shared_ptr<KernelCatalog> catalog) {
+	FilterExperiment::EnableBoundary(
+	    context,
+	    [&, code, catalog] {
+		    std::optional<KernelSnapshot> snapshot;
+		    if (catalog) {
+			    snapshot = catalog->Capture();
+		    }
+		    return [&, code, catalog, snapshot](const Expression &expr) -> unique_ptr<FilterKernel> {
+			    auto binding = FilterBinding::LowerRow(expr);
+			    if (!binding || !binding->Graph().IsDirectProbe()) {
+				    return nullptr;
+			    }
+			    if (catalog) {
+				    auto match = snapshot->LookupBinding(*binding);
+				    return match ? catalog->Bind(*snapshot, *match, std::move(*binding)) : nullptr;
+			    }
+			    return make_uniq<DirectTrial>(work, guard, code ? code->Rebind(std::move(*binding)) : nullptr);
+		    };
+	    },
+	    true);
+}
+} // namespace
 void AutomaticMaintenance::Install(ClientContext &context) {
+	if (family == Family::DIRECT_JOIN) {
+		work = {};
+		InstallDirect(context, work, work_lock, nullptr, phase == Phase::TRAIN ? nullptr : catalog);
+		return;
+	}
 	if (phase == Phase::TRAIN) {
 		if (family == Family::FILTER) {
 			FilterObservation::Enable(context);
@@ -857,6 +965,10 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 					    if (!graph.IsVarcharEquality() && !graph.IsContains()) {
 						    return nullptr;
 					    }
+				    } else if (family == Family::DOUBLE_SCAN) {
+					    if (!graph.IsDoubleThreshold()) {
+						    return nullptr;
+					    }
 				    } else if (!graph.IsBigIntThreshold() ||
 				               graph.GetRegion().nodes[2].operation == ExpressionType::COMPARE_LESSTHAN) {
 					    return nullptr;
@@ -878,7 +990,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				    return shared_ptr<FilterWork>(sample, &sample->work);
 			    },
 			    family == Family::TEXT_SCAN);
-		} else if (family == Family::PROJECTION) {
+		} else if (IsProjection()) {
 			ProjectionObservation::Enable(context, limits.projection_timed_blocks);
 		} else {
 			work = {};
@@ -892,18 +1004,21 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 					lock_guard<mutex> guard(work_lock);
 					work.Add(rows, rows, true, ns);
 				};
-				if (family == Family::GROUP_SUM) {
-					AggregateExperiment::ObserveGroups(context, observe, BigIntReduction::SUM);
+				if (family == Family::GROUP_SUM || family == Family::GROUP_COUNT) {
+					AggregateExperiment::ObserveGroups(
+					    context, observe, family == Family::GROUP_SUM ? BigIntReduction::SUM : BigIntReduction::COUNT);
 				} else {
 					AggregateExperiment::ObserveShared(context, observe, family == Family::TEXT_EXTREMA);
 				}
 			}
 		}
+	} else if (family == Family::FILTER && limits.filter_setup_work) {
+		KernelCatalog::EnableCosting(context, *limits.filter_setup_work);
 	} else if (family == Family::FILTER) {
 		KernelCatalog::EnableExperiment(context);
 	} else if (IsScan()) {
 		EnableFilterExperiment(context, false, true, family);
-	} else if (family == Family::PROJECTION) {
+	} else if (IsProjection()) {
 		auto code = catalog->AcquireProjection(report.selected->graph);
 		if (!code) {
 			throw InvalidInputException("Projection version expired");
@@ -914,7 +1029,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 		if (!aggregate) {
 			throw InvalidInputException("Aggregate or rank version expired");
 		}
-		if (family == Family::GROUP_SUM) {
+		if (family == Family::GROUP_SUM || family == Family::GROUP_COUNT) {
 			AggregateExperiment::EnableMany(context,
 			                                {CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR), aggregate});
 		} else if (family == Family::RANK) {
@@ -925,9 +1040,9 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 	}
 }
 void AutomaticMaintenance::Uninstall(ClientContext &context) {
-	if (IsScan()) {
+	if (IsScan() || family == Family::DIRECT_JOIN) {
 		FilterExperiment::Disable(context);
-	} else if (family != Family::FILTER && family != Family::PROJECTION) {
+	} else if (family != Family::FILTER && !IsProjection()) {
 		AggregateExperiment::Disable(context);
 	} else if (phase == Phase::TRAIN) {
 		if (family == Family::FILTER) {
@@ -1021,8 +1136,15 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 			}
 			scans.clear();
 		}
-		if (work.rows) {
-			auto graph = family == Family::RANK ? ProgramBuilder::RankedKeys()
+		if (work.rows && family == Family::DIRECT_JOIN) {
+			auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+			if (!binding) {
+				throw InternalException("Missing direct probe contract");
+			}
+			catalog->Commit(binding->Graph(), 0, work);
+		} else if (work.rows) {
+			auto graph = family == Family::RANK          ? ProgramBuilder::RankedKeys()
+			             : family == Family::GROUP_COUNT ? ProgramBuilder::GroupedCount()
 			             : family == Family::GROUP_SUM
 			                 ? ProgramBuilder::GroupedSum()
 			                 : ProgramBuilder::DictionarySummary(
@@ -1034,10 +1156,10 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		if (window.pairs < train_pairs) {
 			return;
 		}
-		auto source = family == Family::SCAN         ? MaintenanceSource::FLAT_SCAN
-		              : family == Family::FILTER     ? MaintenanceSource::OBSERVED
-		              : family == Family::PROJECTION ? MaintenanceSource::PROJECTION
-		                                             : MaintenanceSource::REPLAY;
+		auto source = family == Family::SCAN     ? MaintenanceSource::FLAT_SCAN
+		              : family == Family::FILTER ? MaintenanceSource::OBSERVED
+		              : IsProjection()           ? MaintenanceSource::PROJECTION
+		                                         : MaintenanceSource::REPLAY;
 		auto budget = limits;
 		if (window.specialized_ns > window.native_ns) {
 			auto cost = window.specialized_ns - window.native_ns;
@@ -1045,7 +1167,29 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		}
 		training = window;
 		auto prepare_start = Clock::now();
-		report = catalog->RunMaintenance(context, source, train_pairs, budget);
+		KernelCatalog::DirectReplay validate;
+		if (family == Family::DIRECT_JOIN) {
+			validate = [&](optional_ptr<const CompiledFilter> code) -> unique_ptr<QueryResult> {
+				if (!code) {
+					return execute();
+				}
+				FilterWork sample;
+				InstallDirect(context, sample, work_lock, code, nullptr);
+				unique_ptr<QueryResult> result;
+				try {
+					result = execute();
+				} catch (...) {
+					FilterExperiment::Disable(context);
+					throw;
+				}
+				FilterExperiment::Disable(context);
+				if (!sample.rows) {
+					return nullptr;
+				}
+				return result;
+			};
+		}
+		report = catalog->RunMaintenance(context, source, train_pairs, budget, validate);
 		preparation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - prepare_start).count();
 		window = {};
 		if (report.status == MaintenanceStatus::PUBLISHED) {

@@ -86,12 +86,28 @@ private:
 };
 //! Temporary opt-in bridge for the ordinary planner. No LLVM dependency.
 struct FilterWork;
+struct FilterChoice {
+	idx_t version;
+	idx_t abi;
+	double relative_cost;
+	double setup_work;
+	DUCKDB_API std::optional<double> Price(double native_work, double rows, bool unknown) const;
+};
+
 class FilterExperiment {
 public:
 	using ScanSampler = std::function<shared_ptr<FilterWork>(const Expression &)>;
 	DUCKDB_API static void ObserveScans(ClientContext &context, ScanSampler sample, bool dictionary = false);
 	using Binder = std::function<unique_ptr<FilterKernel>(const Expression &)>;
 	using Capture = std::function<Binder()>;
+	using Offer = std::function<std::optional<FilterChoice>(const Expression &)>;
+	using PriceCapture = std::function<std::pair<Offer, Binder>()>;
+	DUCKDB_API static void PrepareCBOInputs(ClientContext &context, bool enable);
+	static bool PruneCBOInputs(ClientContext &context);
+	DUCKDB_API static void EnableCosting(ClientContext &context, PriceCapture capture);
+	static Offer Prices(ClientContext &context);
+	static unique_ptr<FilterKernel> BindChosen(ClientContext &context, const Expression &expression,
+	                                           const FilterChoice &choice);
 	DUCKDB_API static void Enable(ClientContext &context, Capture capture, bool scan_only = false);
 	DUCKDB_API static void EnableBoundary(ClientContext &context, Capture capture, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> ChainPredicate(const vector<JoinCondition> &conditions);

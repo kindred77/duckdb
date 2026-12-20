@@ -407,6 +407,27 @@ std::optional<FilterBinding> FilterBinding::LowerFixed(const Expression &expr, F
 		reason = why;
 		return std::nullopt;
 	};
+	// The native optimizer retains short IN lists. Share the exact equality contract.
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+	    expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
+		const auto &args = expr.Cast<BoundOperatorExpression>().GetChildren();
+		if (args.size() < 3 || args.size() > Program::MAX_TERMS ||
+		    args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+		    args.front()->GetReturnType() != LogicalType::SMALLINT) {
+			return reject(FilterRejection::OPERAND);
+		}
+		vector<unique_ptr<Expression>> terms;
+		for (idx_t j = 1; j < args.size(); j++) {
+			if (args[j]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+			    args[j]->GetReturnType() != LogicalType::SMALLINT) {
+				return reject(FilterRejection::OPERAND);
+			}
+			terms.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, args.front()->Copy(),
+			                                                  args[j]->Copy()));
+		}
+		auto expanded = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(terms));
+		return LowerFixed(*expanded, reason);
+	}
 	if (BoundComparisonExpression::IsComparison(expr)) {
 		auto &cmp = expr.Cast<BoundFunctionExpression>();
 		if (cmp.GetChildren().size() != 2) {
@@ -467,6 +488,51 @@ std::optional<FilterBinding> FilterBinding::LowerFixed(const Expression &expr, F
 	}
 	FilterBinding binding;
 	ProgramBuilder builder;
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &term : children) {
+			if (term->GetExpressionType() != ExpressionType::COMPARE_IN) {
+				continue;
+			}
+			auto binding = LowerFixed(*term, reason);
+			if (!binding || !binding->IsSmallIntSet()) {
+				return reject(FilterRejection::OPERAND);
+			}
+			// Every member must imply each remaining comparison, including its exact implementation.
+			for (auto &other : children) {
+				if (other.get() == term.get()) {
+					continue;
+				}
+				auto op = other->GetExpressionType();
+				if ((op != ExpressionType::COMPARE_GREATERTHANOREQUALTO &&
+				     op != ExpressionType::COMPARE_LESSTHANOREQUALTO) ||
+				    !BoundComparisonExpression::IsComparison(*other)) {
+					return reject(FilterRejection::COMPARISON);
+				}
+				auto &cmp = other->Cast<BoundFunctionExpression>();
+				auto &left = BoundComparisonExpression::Left(cmp);
+				auto &right = BoundComparisonExpression::Right(cmp);
+				if (left.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+				    left.GetReturnType() != LogicalType::SMALLINT ||
+				    left.Cast<BoundReferenceExpression>().Index() != binding->columns.front() ||
+				    right.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+				    right.GetReturnType() != LogicalType::SMALLINT ||
+				    !cmp.Equals(*BoundComparisonExpression::Create(op, left.Copy(), right.Copy()))) {
+					return reject(FilterRejection::OPERAND);
+				}
+				auto &value = right.Cast<BoundConstantExpression>().GetValue();
+				if (value.IsNull()) {
+					return reject(FilterRejection::OPERAND);
+				}
+				auto limit = value.GetValue<int16_t>();
+				for (auto key : binding->constants) {
+					if (op == ExpressionType::COMPARE_GREATERTHANOREQUALTO ? key < limit : key > limit) {
+						return reject(FilterRejection::OPERAND);
+					}
+				}
+			}
+			return binding;
+		}
+	}
 	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
 		vector<IUId> args;
 		for (auto &child : children) {

@@ -13,31 +13,40 @@
 namespace duckdb {
 
 static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
-                                         optional_ptr<ClientContext> experiment);
+                                         optional_ptr<ClientContext> experiment,
+                                         optional_ptr<const selfevol::FilterChoice> choice = nullptr);
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 	D_ASSERT(op.children.size() == 1);
 	return BuildFilterImpl(*this, op, CreatePlanRecursive(*op.children[0]), &context);
 }
 
-PhysicalOperator &BuildNativeFilter(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child) {
+PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
+                                    PhysicalOperator &child, optional_ptr<const selfevol::FilterChoice> choice) {
 	// CBO-selected plans must execute exactly their approved implementation.
-	return BuildFilterImpl(generator, op, child, nullptr);
+	return BuildFilterImpl(generator, op, child, choice ? &context : nullptr, choice);
 }
 
 static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
-                                         optional_ptr<ClientContext> experiment) {
+                                         optional_ptr<ClientContext> experiment,
+                                         optional_ptr<const selfevol::FilterChoice> choice) {
 	reference<PhysicalOperator> plan = child;
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
 		if (ExpressionFilter::IsOptionalExpression(*op.expressions[i])) {
 			op.expressions.erase_at(i--);
 		}
 	}
+	if (choice && op.expressions.empty()) {
+		throw InternalException("Selected filter predicate changed");
+	}
 	if (!op.expressions.empty()) {
 		// create a filter if there is anything to filter
 		auto &filter =
 		    generator.Make<PhysicalFilter>(plan.get().GetTypes(), std::move(op.expressions), op.estimated_cardinality);
-		if (experiment) {
+		if (choice) {
+			auto &physical = filter.Cast<PhysicalFilter>();
+			physical.kernel = selfevol::FilterExperiment::BindChosen(*experiment, *physical.expression, *choice);
+		} else if (experiment) {
 			auto &physical = filter.Cast<PhysicalFilter>();
 			physical.kernel = selfevol::FilterExperiment::Bind(*experiment, *physical.expression);
 		}

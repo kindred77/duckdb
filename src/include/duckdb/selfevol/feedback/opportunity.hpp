@@ -45,6 +45,9 @@ struct FilterOpportunity {
 	idx_t entry;
 	FilterAction action = FilterAction::MEASURE;
 	TimingEvidence evidence = TimingEvidence::UNKNOWN;
+	idx_t executions = 0;
+	uint64_t sampled_ns = 0;
+	std::optional<double> ns_per_execution;
 	double timed_fraction = 0;
 	std::optional<double> window_ns;
 	std::optional<NetSavings> savings;

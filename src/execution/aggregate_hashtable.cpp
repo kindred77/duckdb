@@ -736,6 +736,22 @@ optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups
 
 idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter) {
 	adaptivity.AddInput(groups.size());
+	auto native = [&]() -> idx_t {
+		auto result = TryAddCompressedGroups(groups, payload, filter);
+		if (result.IsValid()) {
+			return result.GetIndex();
+		}
+		HashGroups(groups, state, state.hashes);
+		return AddChunk(groups, state.hashes, payload, filter);
+	};
+	if (reduction && reduction->observe && (reduction->star_only || reduction->distinct_keys)) {
+		using Clock = std::chrono::steady_clock;
+		auto begin = Clock::now();
+		auto count = native();
+		reduction->observe(groups.size(),
+		                   std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count());
+		return count;
+	}
 	if (reduction && reduction->star_only && groups.ColumnCount() == 1 &&
 	    groups.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
 		auto result = TryAddCompressedGroups(groups, payload, filter);
@@ -795,15 +811,7 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload,
 	if (hashes) {
 		return AddChunk(groups, *hashes, payload, filter);
 	}
-	// check if we can use an optimized path that utilizes compressed vectors
-	auto result = TryAddCompressedGroups(groups, payload, filter);
-	if (result.IsValid()) {
-		return result.GetIndex();
-	}
-	// otherwise append the raw values
-	HashGroups(groups, state, state.hashes);
-
-	return AddChunk(groups, state.hashes, payload, filter);
+	return native();
 }
 
 bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, const unsafe_vector<idx_t> &filter,

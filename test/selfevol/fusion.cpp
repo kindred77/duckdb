@@ -101,3 +101,49 @@ TEST_CASE("Self evolution YihuDB fusion window", "[.][selfevol]") {
 	REQUIRE(native->Equals(*actual));
 	YihuDBFixedWindow("derived_min").Measure(con, sql, enable, disable);
 }
+
+TEST_CASE("Self evolution YihuDB fused cardinalities", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &ctx = *con.context;
+	using Clock = std::chrono::steady_clock;
+	bool reverse = std::getenv("YIHUDB_REVERSE");
+	for (auto item : vector<pair<string, FusionMode>> {
+	         {"Q274", FusionMode::FUSED}, {"Q274", FusionMode::SCAN_COUNT}, {"Q398", FusionMode::SCAN_COUNT}}) {
+		auto sql = YihuDBQuery(root, item.first);
+		string marker = item.second == FusionMode::FUSED ? "Fused Constant Filter" : "Fused Scan Count";
+		for (idx_t rep = 0; rep < 3; rep++) {
+			unique_ptr<QueryResult> result[2];
+			int64_t us[2];
+			for (idx_t pos = 0; pos < 2; pos++) {
+				auto arm = pos ^ reverse ^ (rep % 2);
+				auto begin = Clock::now();
+				if (arm) {
+					ProjectionExperiment::EnableFusion(ctx, item.second);
+				}
+				if (!rep) {
+					auto plan = con.Query("EXPLAIN " + sql)->ToString();
+					INFO(plan);
+					REQUIRE((plan.find(marker) != string::npos) == bool(arm));
+				}
+				result[arm] = con.Query(sql);
+				if (arm) {
+					ProjectionExperiment::Disable(ctx);
+				}
+				us[arm] = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
+				REQUIRE_FALSE(result[arm]->HasError());
+			}
+			REQUIRE(result[0]->Equals(*result[1]));
+			if (rep) {
+				std::printf("FUSION,%s,%s,%lld,%lld\n", item.first.c_str(), marker.c_str(), (long long)us[0],
+				            (long long)us[1]);
+				std::fflush(stdout);
+			}
+		}
+	}
+}

@@ -36,6 +36,8 @@ FilterOpportunity Assess(const ObservedPattern &entry, idx_t index, const Opport
 	result.entry = index;
 	auto &stats = entry.stats;
 	auto &work = stats.work;
+	result.executions = work.executions;
+	result.sampled_ns = stats.sampled_ns;
 	if (!work.rows || !work.executions || !stats.timed_rows || stats.timed_rows > work.rows || !stats.timed_blocks ||
 	    stats.timed_blocks > work.blocks) {
 		return result;
@@ -47,6 +49,7 @@ FilterOpportunity Assess(const ObservedPattern &entry, idx_t index, const Opport
 	result.evidence = stats.timed_rows == work.rows && stats.timed_blocks == work.blocks ? TimingEvidence::COMPLETE
 	                                                                                     : TimingEvidence::SAMPLED;
 	result.window_ns = double(stats.sampled_ns) / result.timed_fraction;
+	result.ns_per_execution = *result.window_ns / double(work.executions);
 	if (entry.version) {
 		result.action = FilterAction::REVIEW_VERSION;
 	} else if (entry.pattern.opaque || entry.pattern.truncated || !entry.pattern.count) {

@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 #include "parquet_reader.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
@@ -379,6 +380,38 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 		}
 	}
 
+	// Only reuse a plain footer after reading and comparing all bytes from this handle.
+	auto decode =
+	    !footer_encrypted && !encryption_config && footer_len >= 64 && footer_len <= selfevol::ScanDecode::MAX_BYTES
+	        ? selfevol::ScanDecode::Get(context)
+	        : nullptr;
+	auto offset = transport.GetLocation();
+	auto buffered = decode ? transport.GetReadHead(offset, footer_len) : nullptr;
+	if (buffered && buffered->IsMaterialized()) {
+		// The initial trailer read may overlap the full footer prefetch.
+		for (auto &head : transport.GetReadHeads()) {
+			if (head.get() != buffered.get() && head->GetEnd() > offset && head->location < offset + footer_len) {
+				auto begin = MaxValue<idx_t>(offset, head->location);
+				auto end = MinValue<idx_t>(offset + footer_len, head->GetEnd());
+				if (head->IsMaterialized() &&
+				    std::memcmp(head->GetData() + (begin - head->location),
+				                buffered->GetData() + (begin - buffered->location), end - begin) == 0) {
+					continue;
+				}
+				buffered = nullptr;
+				break;
+			}
+		}
+	}
+	const_data_ptr_t original = nullptr;
+	if (buffered && buffered->IsMaterialized() && buffered->location <= offset &&
+	    offset - buffered->location <= buffered->size && footer_len <= buffered->size - (offset - buffered->location)) {
+		original = buffered->GetData() + (offset - buffered->location);
+		auto cached = decode->Lookup(file_handle.GetPath(), file_size, {original, footer_len});
+		if (cached && cached->GetObjectType() == ParquetFileMetadataCache::ObjectType()) {
+			return shared_ptr_cast<ObjectCacheEntry, ParquetFileMetadataCache>(cached);
+		}
+	}
 	// CreateThriftFileProtocol bounded the container size limit by the whole file, since footer_len was not yet
 	// known at that point. The actual footer (crypto metadata and/or file metadata) can only ever occupy footer_len
 	// bytes, which is typically far smaller than the file - tighten the limit now to that true byte budget, so a
@@ -427,9 +460,13 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 
 	// Try to read the GeoParquet metadata (if present)
 	auto geo_metadata = GeoParquetFileMetadata::TryRead(file_metadata, context);
-	return make_shared_ptr<ParquetFileMetadataCache>(std::move(metadata), file_handle, std::move(geo_metadata),
-	                                                 std::move(crypto_metadata), std::move(encryption_key_hash),
-	                                                 footer_len);
+	auto decoded = make_shared_ptr<ParquetFileMetadataCache>(std::move(metadata), file_handle, std::move(geo_metadata),
+	                                                         std::move(crypto_metadata), std::move(encryption_key_hash),
+	                                                         footer_len);
+	if (original && !decoded->geo_metadata && transport.GetLocation() == file_size - 8) {
+		decode->Remember(file_handle.GetPath(), file_size, {original, footer_len}, decoded);
+	}
+	return decoded;
 }
 
 static bool CanUseParquetMetadataStatistics(ClientContext &context,

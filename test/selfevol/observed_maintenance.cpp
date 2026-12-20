@@ -23,7 +23,7 @@ using namespace duckdb;
 using namespace duckdb::selfevol;
 
 static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
-                               vector<std::pair<string, idx_t>> holdouts) {
+                               vector<std::pair<string, idx_t>> holdouts, bool cbo = false, bool mixed = false) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -33,18 +33,27 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	DuckDB db(nullptr);
 	Connection origin(db), peer(db);
 	SetupYihuDB(origin, root);
-	REQUIRE_NO_FAIL(origin.Query("SET threads=1"));
+	const bool direct = family == Cycle::Family::DIRECT_JOIN;
+	REQUIRE_NO_FAIL(origin.Query(direct ? "SET threads=4" : "SET threads=1"));
 	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
 	auto &ctx = *origin.context;
+	const bool projection = family == Cycle::Family::PROJECTION || family == Cycle::Family::DOUBLE_BANDS;
 	auto rank = family == Cycle::Family::RANK;
 	const bool contains = family == Cycle::Family::TEXT_SCAN && training == "Q217";
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
+	if (cbo) {
+		REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=true"));
+		REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=true"));
+		FilterExperiment::PrepareCBOInputs(*origin.context, true);
+		FilterExperiment::PrepareCBOInputs(*peer.context, true);
+		limits.filter_setup_work = STANDARD_VECTOR_SIZE;
+	}
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	limits.max_worker_cpu_ns = 1000000000;
-	if (family == Cycle::Family::PROJECTION) {
+	if (projection) {
 		// Use the large scan timing budget for the hundred-million row training input.
 		limits.projection_timed_blocks = 16384;
 	}
@@ -53,9 +62,12 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	limits.max_resident_bytes = 1 << 20;
 	limits.max_wall_ns = 2000000000;
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
-	const bool predicate =
-	    family == Cycle::Family::TEXT_SCAN || family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
-	const idx_t rounds = family == Cycle::Family::GROUP_SUM ? 12 : 4;
+	const bool predicate = direct || family == Cycle::Family::TEXT_SCAN || family == Cycle::Family::DOUBLE_SCAN ||
+	                       family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
+	const idx_t rounds = direct                                 ? 48
+	                     : family == Cycle::Family::DOUBLE_SCAN ? 8
+	                     : family == Cycle::Family::GROUP_SUM   ? 12
+	                                                            : 4;
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
 	auto train = YihuDBQuery(root, training);
 	auto warm = [&](const string &sql) {
@@ -94,7 +106,12 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->work.executions == rounds);
-	if (contains) {
+	if (family == Cycle::Family::DOUBLE_BANDS) {
+		REQUIRE(ProjectionExperiment::Classify(report.selected->graph) == ProjectionKind::DOUBLE_BANDS);
+	} else if (family == Cycle::Family::DOUBLE_SCAN) {
+		REQUIRE(report.selected->graph.IsDoubleThreshold());
+		REQUIRE(report.selected->work.eligible_rows > 0);
+	} else if (contains) {
 		REQUIRE(report.selected->graph.IsContains());
 		REQUIRE(report.selected->work.eligible_rows > 0);
 		REQUIRE(report.selected->work.eligible_rows <= rounds * 100000000);
@@ -113,7 +130,100 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(catalog->LiveSlots() == 1);
 	auto version = report.version;
 	auto retention = report.retention;
+	if (cbo) {
+		auto sql = YihuDBQuery(root, holdouts.front().first);
+		auto before = catalog->ExecutedRows(report);
+		auto expected = origin.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		REQUIRE(catalog->ExecutedRows(report) == before);
+		KernelCatalog::EnableCosting(ctx, 1e30);
+		auto declined = origin.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(declined->HasError());
+		REQUIRE(expected->Equals(*declined));
+		REQUIRE(catalog->ExecutedRows(report) == before);
+		KernelCatalog::EnableCosting(ctx, *limits.filter_setup_work);
+		auto plan = origin.Query("EXPLAIN " + sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(plan->HasError());
+		std::printf("CBO_PLAN,%s\n", plan->ToString().c_str());
+		std::fflush(stdout);
+		REQUIRE(plan->ToString().find("SelfEvol") != string::npos);
+	}
 	int64_t net = -int64_t(report.limits.observation_ns + cycle->PreparationNs());
+	if (mixed) {
+		REQUIRE(family == Cycle::Family::FILTER);
+		REQUIRE_NO_FAIL(origin.Query("SET threads=4"));
+		auto hot = YihuDBQuery(root, "Q268");
+		auto other = YihuDBQuery(root, "Q269");
+		auto cold = YihuDBQuery(root, "Q274");
+		warm(hot);
+		warm(other);
+		warm(cold);
+		using Results = vector<unique_ptr<QueryResult>>;
+		auto run = [&](Connection &client, const string &sql, idx_t repeats, bool enabled) {
+			Results results;
+			if (enabled) {
+				KernelCatalog::EnableExperiment(*client.context);
+			}
+			for (idx_t j = 0; j < repeats; j++) {
+				results.push_back(client.Query(sql));
+			}
+			results.push_back(client.Query(cold));
+			if (enabled) {
+				FilterExperiment::Disable(*client.context);
+			}
+			return results;
+		};
+		int64_t noise = 0;
+		for (bool control : {false, true}) {
+			for (idx_t rep = 0; rep < 2; rep++) {
+				Results outputs[2][2];
+				int64_t ns[2];
+				for (idx_t pos = 0; pos < 2; pos++) {
+					auto arm = pos ^ rep ^ reverse;
+					auto before = catalog->ExecutedRows(report);
+					auto begin = Clock::now();
+					auto worker =
+					    std::async(std::launch::async, [&] { return run(peer, other, control ? 0 : 2, arm); });
+					outputs[arm][0] = run(origin, hot, control ? 0 : 4, arm);
+					outputs[arm][1] = worker.get();
+					ns[arm] = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+					auto hits = catalog->ExecutedRows(report) - before;
+					std::printf("MIX,%u,%llu,%llu,%lld,%llu\n", unsigned(control), (unsigned long long)rep,
+					            (unsigned long long)arm, (long long)ns[arm], (unsigned long long)hits);
+					std::fflush(stdout);
+					if (arm && !control) {
+						REQUIRE(hits > 400000000);
+						REQUIRE(hits <= 600000000);
+					} else {
+						REQUIRE(hits == 0);
+					}
+				}
+				for (idx_t client = 0; client < 2; client++) {
+					REQUIRE(outputs[0][client].size() == outputs[1][client].size());
+					for (idx_t j = 0; j < outputs[0][client].size(); j++) {
+						auto &left = outputs[0][client][j];
+						auto &right = outputs[1][client][j];
+						REQUIRE_FALSE(left->HasError());
+						REQUIRE_FALSE(right->HasError());
+						REQUIRE(left->Equals(*right));
+					}
+				}
+				(control ? noise : net) += ns[0] - ns[1];
+			}
+		}
+		auto begin = Clock::now();
+		cycle.reset();
+		auto retire = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+		net -= retire;
+		REQUIRE(retention->Released());
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+		std::printf("MIX_NET,%lld,%lld,%lld\n", (long long)net, (long long)noise, (long long)retire);
+		REQUIRE(net > std::abs(noise));
+		return;
+	}
 	auto window = [&](const string &id, idx_t rows) {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
 		if (predicate) {
@@ -122,7 +232,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		} else {
 			auto expected = origin.Query(sql);
 			REQUIRE_FALSE(expected->HasError());
-			if (family == Cycle::Family::PROJECTION) {
+			if (projection) {
 				auto lease = catalog->AcquireProjection(report.selected->graph);
 				REQUIRE(lease);
 				auto before = catalog->ExecutedRows(report);
@@ -137,7 +247,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 				REQUIRE(lease);
 				if (rank) {
 					AggregateExperiment::Enable(*peer.context, lease);
-				} else if (family == Cycle::Family::GROUP_SUM) {
+				} else if (family == Cycle::Family::GROUP_SUM || family == Cycle::Family::GROUP_COUNT) {
 					AggregateExperiment::EnableMany(*peer.context,
 					                                {CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR), lease});
 				} else {
@@ -183,7 +293,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		std::reverse(holdouts.begin(), holdouts.end());
 	}
 	// Repeat balanced scan windows to measure the cost of one publication across six uses per SQL.
-	const idx_t windows = family == Cycle::Family::SCAN ? 3 : 1;
+	const idx_t windows = (family == Cycle::Family::SCAN || family == Cycle::Family::DOUBLE_SCAN) ? 3 : 1;
 	for (idx_t k = 0; k < windows; k++) {
 		for (auto &sample : holdouts) {
 			net += window(sample.first, sample.second);
@@ -197,7 +307,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(retention->Released());
 	REQUIRE(catalog->LiveSlots() == 0);
 	REQUIRE(catalog->ReservedJitBytes() == 0);
-	if (family == Cycle::Family::PROJECTION) {
+	if (projection) {
 		REQUIRE_FALSE(catalog->AcquireProjection(report.selected->graph));
 	} else {
 		REQUIRE_FALSE(catalog->AcquireSummary(version));
@@ -207,6 +317,19 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(net > std::abs(noise));
 }
 
+TEST_CASE("Self evolution YihuDB concurrent membership", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {}, false, true);
+}
+
+TEST_CASE("Self evolution YihuDB automatic direct probes", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::DIRECT_JOIN, "Q302", {{"Q398", 100000000}, {"Q412", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic double threshold", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::DOUBLE_SCAN, "Q173", {{"Q281", 100000000}, {"Q73", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic double bands", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::DOUBLE_BANDS, "Q601", {{"Q684", 100000000}, {"Q704", 10000000}});
+}
 TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::RANK, "Q54", {{"Q236", 100000000}, {"Q318", 56004817}});
 }
@@ -277,8 +400,23 @@ TEST_CASE("Self evolution YihuDB automatic contains", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
 }
+TEST_CASE("Self evolution costed filter guards", "[.][selfevol]") {
+	FilterChoice choice {1, 2, 0.5, 10};
+	REQUIRE(choice.Price(100, 100, false).value() == 60);
+	REQUIRE_FALSE(choice.Price(20, 20, false));
+	REQUIRE_FALSE(choice.Price(100, 100, true));
+	REQUIRE_FALSE(choice.Price(100, 0, false));
+	choice.relative_cost = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE_FALSE(choice.Price(100, 100, false));
+}
+TEST_CASE("Self evolution YihuDB costed membership", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {{"Q268", 100000000}, {"Q269", 100000000}}, true);
+}
 TEST_CASE("Self evolution YihuDB automatic membership", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {{"Q268", 100000000}, {"Q269", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic grouped counts", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::GROUP_COUNT, "Q622", {{"Q589", 100000000}, {"Q592", 101992377}});
 }
 TEST_CASE("Self evolution YihuDB automatic groups", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::GROUP_SUM, "Q510", {{"Q573", 100000000}, {"Q565", 70000071}});
