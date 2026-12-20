@@ -151,10 +151,14 @@ enum class MaintenanceFamily : uint8_t {
 	PROJECTION,
 	RANK,
 	GROUP_SUM,
+	GROUP_COUNT,
 	SUMMARY,
 	TEXT_EXTREMA,
 	SCAN,
 	TEXT_SCAN,
+	DOUBLE_SCAN,
+	DOUBLE_BANDS,
+	DIRECT_JOIN,
 	COUNT
 };
 //! A database owns one independently budgeted resident version per family.
@@ -252,7 +256,10 @@ public:
 
 private:
 	bool IsScan() const {
-		return family == Family::SCAN || family == Family::TEXT_SCAN;
+		return family == Family::SCAN || family == Family::TEXT_SCAN || family == Family::DOUBLE_SCAN;
+	}
+	bool IsProjection() const {
+		return family == Family::PROJECTION || family == Family::DOUBLE_BANDS;
 	}
 	void Install(ClientContext &context);
 	void Uninstall(ClientContext &context);

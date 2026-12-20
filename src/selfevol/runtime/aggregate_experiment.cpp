@@ -645,9 +645,13 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
                                                         const vector<LogicalType> &payload_types) {
 	if (aggregates.size() <= 1 && payload_types.empty()) {
 		shared_ptr<BigIntAggregateKernel> kernel;
+		AggregateExperiment::Observer observe;
 		context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 			if (s.GetStateTag() == &AGGREGATE_TAG) {
 				auto &state = s.Cast<AggregateExperimentState>();
+				if (state.group_operation == BigIntReduction::COUNT) {
+					observe = state.observe_groups;
+				}
 				if (!state.shared && state.codes.size() == 2 &&
 				    state.codes[0]->operation == BigIntReduction::HOST_COUNT_STAR &&
 				    state.codes[1]->operation == BigIntReduction::COUNT) {
@@ -655,10 +659,11 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 				}
 			}
 		});
-		if (!kernel) {
+		if (!kernel && !observe) {
 			return nullptr;
 		}
 		auto result = make_shared_ptr<ClusteredReduction>();
+		result->observe = std::move(observe);
 		if (aggregates.empty()) {
 			result->distinct_keys = true;
 			result->code = std::move(kernel);
@@ -672,6 +677,9 @@ shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
 		}
 		result->star_only = true;
 		result->code = std::move(kernel);
+		if (!result->code) {
+			return result;
+		}
 		result->partial.Initialize(context, {LogicalType::BIGINT});
 		// COUNT(*) uses the total lane of the compiled count kernel. Every row participates.
 		auto writer = FlatVector::Writer<int64_t>(result->partial.data[0], STANDARD_VECTOR_SIZE);
