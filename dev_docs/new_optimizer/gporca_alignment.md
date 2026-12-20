@@ -71,7 +71,7 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 已核对 65 个内置调用点并统一准入注册，范围连接已接[分段归并](gporca_alignment_a5_family_audit.md#范围连接的分段归并)。
 [双范围 IEJoin](gporca_alignment_a5_family_audit.md#双范围-iejoin) 已接入竞争。
 [分块嵌套循环](gporca_alignment_a5_family_audit.md#分块嵌套循环)支持部分比较连接和 ANY，已共用[OR 拆分资格](gporca_alignment_a5_family_audit.md#or-拆分资格与剩余谓词)。
-下一步接入哈希剩余谓词，再核对原生 OR 拆分与共享输入成本，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
+[哈希剩余谓词](gporca_alignment_a5_family_audit.md#等值键与哈希剩余谓词)已接入。下一步核对原生 OR 拆分与共享输入成本，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
 | 顺序 | 优先级 | 工作与退出条件 |
