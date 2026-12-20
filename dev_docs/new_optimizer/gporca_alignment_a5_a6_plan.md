@@ -469,6 +469,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [首批偏移与缓冲前缀](gporca_alignment_a6_cte_admission.md#首批偏移与缓冲前缀)已核对直接、跨分支、分支内及嵌套 OFFSET 的交付量和候选保留。
 
 - [x] [嵌套聚合的直接交付与留出准入](gporca_alignment_a6_cte_admission.md#嵌套聚合的直接交付与留出准入)。修复重复聚合边界上的读者识别，留出仍受回退预留影响。
+- [x] [一次调度和峰值复核](gporca_alignment_a6_cte_admission.md#调度回退与峰值复核)。保留条件预留，未决资源门见下三项，随 #9 回验。
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。
