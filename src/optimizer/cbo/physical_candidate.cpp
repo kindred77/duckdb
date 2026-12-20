@@ -3468,46 +3468,92 @@ struct NativePhysicalCandidateProvider::State {
 		                         work, resume);
 	}
 
-	unique_ptr<LogicalOperator> CopyNativeSampleInput(const CostContext &input, NativeCandidateWork &work, idx_t depth,
-	                                                  idx_t &nodes) {
-		work.Step();
-		if (depth >= 1000 || ++nodes > 100000) {
-			throw InvalidInputException("Native sample cardinality description exceeds its limit");
+	struct SampleLayout {
+		SampleLayout(MemoSlotMapping outputs, MemoSlotMapping inputs)
+		    : outputs(std::move(outputs)), inputs(std::move(inputs)) {
 		}
-		const auto &recipe = Parameters(input);
-		if (input.enforcer) {
-			if (input.children.size() != 1 || !input.children[0] ||
-			    recipe.implementation != NativePhysicalImplementation::ORDER) {
-				throw InternalException("Invalid native sample cardinality enforcer");
+		MemoSlotMapping outputs;
+		MemoSlotMapping inputs;
+	};
+
+	struct SampleInputFrame {
+		explicit SampleInputFrame(const CostContext &input) : input(input) {
+		}
+		reference<const CostContext> input;
+		unique_ptr<LogicalOperator> node;
+	};
+
+	struct SampleCostProgress {
+		vector<SampleInputFrame> stack;
+		idx_t nodes = 0;
+		optional_idx child_rows;
+		optional<NativeSamplePlan> program;
+		OrderSpec order;
+		bool order_complete = false;
+		vector<idx_t> mapping;
+		idx_t mapped = 0;
+		optional<NativeStatisticsView> view;
+		idx_t column = 0;
+	};
+
+	// Native SAMPLE uses the selected tree's EstimateCardinality, independently of cost selectivity.
+	void EstimateSampleInput(const CostContext &root, NativeCandidateWork &work, SampleCostProgress &cursor) {
+		auto &stack = cursor.stack;
+		if (stack.empty()) {
+			stack.emplace_back(root);
+		}
+		while (!stack.empty()) {
+			auto &frame = stack.back();
+			auto &input = frame.input.get();
+			if (!frame.node) {
+				work.Step();
+				if (stack.size() > 1000 || ++cursor.nodes > 100000) {
+					throw InvalidInputException("Native sample cardinality description exceeds its limit");
+				}
+				const auto &recipe = Parameters(input);
+				if (input.enforcer) {
+					if (input.children.size() != 1 || !input.children[0] ||
+					    recipe.implementation != NativePhysicalImplementation::ORDER) {
+						throw InternalException("Invalid native sample cardinality enforcer");
+					}
+					stack.emplace_back(*input.children[0]);
+					continue;
+				}
+				if (input.expression != recipe.expression ||
+				    input.children.size() != memo.GetChildGroups(recipe.expression).size()) {
+					throw InternalException("Native sample cardinality selection has a different expression or arity");
+				}
+				frame.node = memo.GetOperatorSnapshot(recipe.expression).CopyOperatorWithoutChildren();
 			}
-			return CopyNativeSampleInput(*input.children[0], work, depth + 1, nodes);
-		}
-		if (input.expression != recipe.expression ||
-		    input.children.size() != memo.GetChildGroups(recipe.expression).size()) {
-			throw InternalException("Native sample cardinality selection has a different expression or arity");
-		}
-		auto result = memo.GetOperatorSnapshot(recipe.expression).CopyOperatorWithoutChildren();
-		for (auto &child : input.children) {
-			if (!child) {
-				throw InternalException("Native sample cardinality selection has a missing child");
+			if (frame.node->children.size() < input.children.size()) {
+				auto &child = input.children[frame.node->children.size()];
+				if (!child) {
+					throw InternalException("Native sample cardinality selection has a missing child");
+				}
+				stack.emplace_back(*child);
+				continue;
 			}
-			result->children.push_back(CopyNativeSampleInput(*child, work, depth + 1, nodes));
+			auto node = std::move(frame.node);
+			stack.pop_back();
+			// Order enforcers have no logical node in the cardinality description.
+			while (!stack.empty() && stack.back().input.get().enforcer) {
+				stack.pop_back();
+			}
+			if (stack.empty()) {
+				cursor.child_rows = node->EstimateCardinality(context);
+			} else {
+				stack.back().node->children.push_back(std::move(node));
+			}
 		}
-		return result;
 	}
 
 	optional<SearchCandidate> Sample(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                                 const RequiredProperties &required, const SearchEnvironment &environment,
-	                                 NativeCandidateWork &work, bool ordered_streaming = false) {
+	                                 NativeCandidateWork &work, bool ordered_streaming,
+	                                 optional_ptr<CandidateLayout> resume) {
 		if (!required.single_value_partitions.empty()) {
 			return nullopt;
 		}
-		const auto version = GetMemoVersion();
-		auto child = memo.GetChildGroups(expression)[0];
-		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
-		auto properties = NativeCandidateProperties(Columns(canonical, work));
-		auto outputs = Slots(memo.GetExpressionGroup(expression), canonical, work);
-		auto inputs = Slots(child, memo.ResolveGroup(child), work);
 		auto &options = *memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSample>().sample_options;
 		if (ordered_streaming && (options.method != SampleMethod::SYSTEM_SAMPLE || options.is_percentage)) {
 			return nullopt;
@@ -3517,13 +3563,18 @@ struct NativePhysicalCandidateProvider::State {
 		if (pushed && (!sample_pushdown_enabled || options.method != SampleMethod::SYSTEM_SAMPLE)) {
 			return nullopt;
 		}
-		RequiredProperties request;
-		request.columns = Columns(child, work);
+		CandidateLayout scratch;
+		auto &layout = resume ? *resume : scratch;
+		const auto &children = memo.GetChildGroups(expression);
+		PrepareOutputLayout(expression, layout, work);
+		PrepareChildRequests(children, layout, work);
+		auto &request = layout.requests[0];
 		request.sample_scan_input = pushed;
 		if (!reservoir) {
-			for (auto key : required.order.keys) {
+			while (request.order.keys.size() < required.order.keys.size()) {
+				auto key = required.order.keys[request.order.keys.size()];
 				work.Step();
-				auto position = outputs.FindSource(key.slot);
+				auto position = layout.outputs->FindSource(key.slot);
 				if (!position.IsValid()) {
 					return nullopt;
 				}
@@ -3535,19 +3586,16 @@ struct NativePhysicalCandidateProvider::State {
 		SearchCandidate candidate;
 		candidate.physical_operator = EncodeNativePhysicalOperator(implementation, ordered_streaming);
 		candidate.expression = expression;
-		candidate.children = {child};
-		auto estimated = statistics.GetExpressionEstimate(expression).estimated_rows;
-		if (ordered_streaming) {
-			work.Step();
-			BindNativeParameters(
-			    candidate, FreezeCandidateParameters(expression, implementation, {}, estimated, {}, ordered_streaming));
-		} else {
-			BindNativeParameters(candidate, Register(expression, implementation, {}, estimated, work));
-		}
+		candidate.children = children;
+		candidate.cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
+		candidate.cost.inputs = {RepresentativeRelation(children[0])};
+		candidate.cost.topology = environment.topology;
+		auto properties = NativeCandidateProperties(std::move(layout.columns));
 		const bool serial_input =
 		    ordered_streaming || (!pushed && options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage);
-		candidate.child_request = [request, environment, serial_input](idx_t index, const OptimizationContextKey &,
-		                                                               const vector<shared_ptr<const CostContext>> &) {
+		candidate.child_request = [request = std::move(request), environment,
+		                           serial_input](idx_t index, const OptimizationContextKey &,
+		                                         const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
 				throw InternalException("SAMPLE candidate has an invalid child index");
 			}
@@ -3559,164 +3607,168 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			return result;
 		};
-		candidate.derive = [properties](const RequiredProperties &,
-		                                const vector<reference<const DerivedProperties>> &) {
+		candidate.derive = [properties = std::move(properties)](const RequiredProperties &,
+		                                                        const vector<reference<const DerivedProperties>> &) {
 			return properties;
 		};
-		candidate.finalize = [this, expression, version, properties, outputs, inputs, implementation, pushed, request,
-		                      ordered_streaming](const CostContext &cost_context, SearchBudget &budget,
-		                                         bool initial) -> optional<FinalizedCandidate> {
-			const auto &context_key = cost_context.key;
-			const auto &selected = cost_context.children;
-			const auto &environment = context_key.environment;
-			NativeCandidateWork work {budget, initial};
-			try {
-				work.Step();
-				GetVersion();
-				if (version != GetMemoVersion() || selected.size() != 1 || !selected[0]) {
-					throw InternalException("Stale or incomplete SAMPLE candidate");
+		CandidateCompletion completion(std::move(candidate),
+		                               statistics.GetExpressionEstimate(expression).estimated_rows);
+		completion.sample =
+		    make_shared_ptr<const SampleLayout>(std::move(*layout.outputs), std::move(*layout.child_slots));
+		return CompleteCandidate(std::move(completion), implementation, required, environment, work, resume);
+	}
+
+	bool PrepareSampleCost(const NativeCandidateParameters &recipe, const SampleLayout &layout,
+	                       const CostContext &owner, NativeCandidateWork &work, FinalizedCandidate &result,
+	                       SampleCostProgress &cursor) {
+		const auto expression = recipe.expression;
+		const auto implementation = recipe.implementation;
+		const bool pushed = implementation == NativePhysicalImplementation::SAMPLE_SCAN;
+		const auto &context_key = owner.key;
+		const auto &environment = context_key.environment;
+		const auto &selected = owner.children;
+		const auto &outputs = layout.outputs;
+		const auto &inputs = layout.inputs;
+		auto &input = selected[0]->properties;
+		if (pushed && (!input.sample_scan_input ||
+		               Parameters(*selected[0]).implementation != NativePhysicalImplementation::TABLE_SCAN)) {
+			throw InternalException("Native sampling scan selection lost its eligible leaf");
+		}
+		if (!input.native_source_order || !input.native_source_batch_index) {
+			throw InternalException("Native SAMPLE child has unknown source capabilities");
+		}
+		auto &options = *memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSample>().sample_options;
+		if (!cursor.child_rows.IsValid()) {
+			EstimateSampleInput(*selected[0], work, cursor);
+		}
+		if (!cursor.program) {
+			const auto child_rows = cursor.child_rows.GetIndex();
+			work.Step();
+			const bool preserve =
+			    *input.native_source_order == OrderPreservationType::FIXED_ORDER ||
+			    (*input.native_source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
+			auto program = CreateNativeSamplePlan(options, child_rows, preserve,
+			                                      preserve && native_threads > 1 && *input.native_source_batch_index);
+			if (IsAlternateNativePhysicalOperator(recipe.physical_operator)) {
+				if (!preserve) {
+					return false;
 				}
-				auto &input = selected[0]->properties;
-				if (pushed && (!input.sample_scan_input ||
-				               Parameters(*selected[0]).implementation != NativePhysicalImplementation::TABLE_SCAN)) {
-					throw InternalException("Native sampling scan selection lost its eligible leaf");
-				}
-				if (!input.native_source_order || !input.native_source_batch_index) {
-					throw InternalException("Native SAMPLE child has unknown source capabilities");
-				}
-				auto &options =
-				    *memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSample>().sample_options;
-				idx_t described_nodes = 0;
-				auto native_input = CopyNativeSampleInput(*selected[0], work, 0, described_nodes);
-				auto child_rows = native_input->EstimateCardinality(context);
-				work.Step();
-				const bool preserve =
-				    *input.native_source_order == OrderPreservationType::FIXED_ORDER ||
-				    (*input.native_source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
-				auto program = CreateNativeSamplePlan(
-				    options, child_rows, preserve, preserve && native_threads > 1 && *input.native_source_batch_index);
-				if (ordered_streaming) {
-					if (!preserve) {
-						return nullopt;
-					}
-					program.limit_mode = NativeSampleLimitMode::STREAMING_ORDERED;
-				}
-				program.scan_pushdown = pushed;
-				const bool blocking = options.method == SampleMethod::RESERVOIR_SAMPLE;
-				const bool owned = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
-				FinalizedCandidate result;
-				result.properties = properties;
-				SetNativeSourceProperties(
-				    result.properties,
-				    DescribeNativeSourceCapabilities(memo.GetOperatorSnapshot(expression).GetOperator(), implementation,
-				                                     {{*input.native_source_order, *input.native_source_batch_index}},
-				                                     nullptr, work, program),
-				    preserve_insertion_order);
-				result.properties.single_source = owned || input.single_source;
-				result.properties.native_single_source = owned ? optional<bool>(true) : NativeSingleSourceProof(input);
-				if (!blocking) {
-					result.properties.order.scope = input.order.scope;
-					for (auto key : input.order.keys) {
-						work.Step();
-						auto position = inputs.FindSource(key.slot);
-						if (!position.IsValid()) {
-							break;
-						}
-						key.slot = outputs.GetTarget(position.GetIndex());
-						result.properties.order.keys.push_back(std::move(key));
-					}
-				}
-				if (!selected[0]->statistics || !selected[0]->baseline_statistics) {
-					throw InternalException("Native SAMPLE statistics require a complete selected child pair");
-				}
-				vector<idx_t> mapping(outputs.GetColumnCount());
-				for (idx_t i = 0; i < outputs.GetColumnCount(); i++) {
-					work.Step();
-					mapping[outputs.GetTarget(i)] = inputs.GetTarget(i);
-				}
-				const auto &bindings = memo.GetOriginalOutputBindings(context_key.group);
-				optional<double> physical_rate;
-				if (!options.is_percentage && options.method == SampleMethod::SYSTEM_SAMPLE) {
-					physical_rate = MinValue(1.0, program.options->sample_rate);
-				}
-				auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source,
-				                             const shared_ptr<const NativeStatisticsSnapshot> &output) {
-					work.Step();
-					auto view = source->CopyDerivationInput(mapping, bindings, budget);
-					view.grouping_set_rows.clear();
-					auto relation =
-					    RelationStatisticsHelper::ExtractSampleStats(view.relation, bindings, options, physical_rate);
-					if (!relation) {
-						throw InternalException("Native SAMPLE statistics lost the selected child domains");
-					}
-					view.relation = std::move(*relation);
-					view.rows = source->rows.IsValid() ? optional_idx(view.GetEstimatedRows()) : optional_idx();
-					view.source = view.rows.IsValid() ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
-					for (idx_t i = 0; i < view.columns.size(); i++) {
-						work.Step();
-						const auto &domain = view.relation.columns[i].current_domain;
-						view.columns[i].distinct_count = domain.source == DistinctCountSource::CARDINALITY
-						                                     ? optional_idx()
-						                                     : optional_idx(domain.distinct_count.GetIndex());
-					}
-					return make_shared_ptr<const NativeStatisticsSnapshot>(context_key.statistics, context_key.group,
-					                                                       view, budget, output->group_version,
-					                                                       output->dependencies);
-				};
-				PlanStatistics pair;
-				pair.baseline = derive_statistics(selected[0]->baseline_statistics, cost_context.baseline_statistics);
-				pair.current = selected[0]->statistics == selected[0]->baseline_statistics &&
-				                       cost_context.statistics == cost_context.baseline_statistics
-				                   ? pair.baseline
-				                   : derive_statistics(selected[0]->statistics, cost_context.statistics);
-				result.statistics = pair;
-				const auto max_rows = selected[0]->statistics->max_cardinality;
-				auto &cost = result.cost;
-				cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
-				cost.topology = environment.topology;
-				cost.inputs = {CostRelation::FromSingleHostStatistics(*selected[0]->statistics)};
-				cost.inputs[0].has_unknown_rows =
-				    cost.inputs[0].has_unknown_rows || selected[0]->cost.statistics_unknown;
-				cost.output = CostRelation::FromSingleHostStatistics(*pair.current);
-				const auto local_rows = cost.output.local_rows;
-				cost.output.has_unknown_rows = cost.output.has_unknown_rows || selected[0]->cost.statistics_unknown;
-				cost.parallel =
-				    !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
-				                  (pushed && (program.limit_mode == NativeSampleLimitMode::BATCH ||
-				                              program.limit_mode == NativeSampleLimitMode::STREAMING_PARALLEL)));
-				cost.threads = cost.parallel ? MinValue(native_threads, MinValue(environment.resources.max_threads,
-				                                                                 environment.topology.workers_per_host))
-				                             : 1;
-				cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
-				const auto memory = DescribeNativeSampleMemory(
-				    program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes, inputs.GetColumnCount(),
-				    native_threads, max_rows.IsValid() && max_rows.GetIndex() == 0);
-				cost.fixed_memory_bytes = memory.initial_bytes;
-				cost.sample_memory_bytes = memory.peak_bytes;
-				cost.variable_state = true;
-				cost.extra_cpu_work = options.method == SampleMethod::SYSTEM_SAMPLE && options.is_percentage
-				                          ? std::ceil(cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
-				                          : cost.inputs[0].local_rows;
-				if (pushed) {
-					cost.extra_cpu_work = 0;
-				}
-				if (blocking) {
-					cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work,
-					                                         local_rows * (1 + std::log2(MaxValue(2.0, local_rows))));
-				}
-				work.Step();
-				BindNativeParameters(result, FreezeCandidateParameters(
-				                                 expression, implementation, {}, pair.current->GetCardinalityForPlan(),
-				                                 make_shared_ptr<const NativeSampleRecipe>(std::move(program)),
-				                                 ordered_streaming));
-				return result;
-			} catch (const NativeCandidateBudgetExhausted &) {
-				return nullopt;
+				program.limit_mode = NativeSampleLimitMode::STREAMING_ORDERED;
 			}
+			program.scan_pushdown = pushed;
+			cursor.program.emplace(std::move(program));
+		}
+		auto &program = *cursor.program;
+		const bool blocking = options.method == SampleMethod::RESERVOIR_SAMPLE;
+		const bool owned = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
+		SetNativeSourceProperties(
+		    result.properties,
+		    DescribeNativeSourceCapabilities(memo.GetOperatorSnapshot(expression).GetOperator(), implementation,
+		                                     {{*input.native_source_order, *input.native_source_batch_index}}, nullptr,
+		                                     work, program),
+		    preserve_insertion_order);
+		result.properties.single_source = owned || input.single_source;
+		result.properties.native_single_source = owned ? optional<bool>(true) : NativeSingleSourceProof(input);
+		if (!blocking && !cursor.order_complete) {
+			cursor.order.scope = input.order.scope;
+			while (cursor.order.keys.size() < input.order.keys.size()) {
+				work.Step();
+				auto key = input.order.keys[cursor.order.keys.size()];
+				auto position = inputs.FindSource(key.slot);
+				if (!position.IsValid()) {
+					break;
+				}
+				key.slot = outputs.GetTarget(position.GetIndex());
+				cursor.order.keys.push_back(std::move(key));
+			}
+			cursor.order_complete = true;
+		}
+		auto &mapping = cursor.mapping;
+		mapping.resize(outputs.GetColumnCount());
+		for (auto &i = cursor.mapped; i < outputs.GetColumnCount(); i++) {
+			work.Step();
+			mapping[outputs.GetTarget(i)] = inputs.GetTarget(i);
+		}
+		const auto &bindings = memo.GetOriginalOutputBindings(context_key.group);
+		optional<double> physical_rate;
+		if (!options.is_percentage && options.method == SampleMethod::SYSTEM_SAMPLE) {
+			physical_rate = MinValue(1.0, program.options->sample_rate);
+		}
+		auto derive_statistics = [&](const shared_ptr<const NativeStatisticsSnapshot> &source,
+		                             const shared_ptr<const NativeStatisticsSnapshot> &output,
+		                             shared_ptr<const NativeStatisticsSnapshot> &target) {
+			if (target) {
+				return;
+			}
+			if (!cursor.view) {
+				work.Step();
+				auto view = source->CopyDerivationInput(mapping, bindings, work.budget);
+				view.grouping_set_rows.clear();
+				auto relation =
+				    RelationStatisticsHelper::ExtractSampleStats(view.relation, bindings, options, physical_rate);
+				if (!relation) {
+					throw InternalException("Native SAMPLE statistics lost the selected child domains");
+				}
+				view.relation = std::move(*relation);
+				view.rows = source->rows.IsValid() ? optional_idx(view.GetEstimatedRows()) : optional_idx();
+				view.source = view.rows.IsValid() ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
+				cursor.view.emplace(std::move(view));
+			}
+			auto &view = *cursor.view;
+			for (auto &i = cursor.column; i < view.columns.size(); i++) {
+				work.Step();
+				const auto &domain = view.relation.columns[i].current_domain;
+				view.columns[i].distinct_count = domain.source == DistinctCountSource::CARDINALITY
+				                                     ? optional_idx()
+				                                     : optional_idx(domain.distinct_count.GetIndex());
+			}
+			target = make_shared_ptr<const NativeStatisticsSnapshot>(context_key.statistics, context_key.group, view,
+			                                                         work.budget, output->group_version,
+			                                                         output->dependencies);
+			cursor.view.reset();
+			cursor.column = 0;
 		};
-		PrepareStatisticsRequests(candidate, work);
-		candidate.executable = true;
-		return candidate;
+		if (!result.statistics) {
+			result.statistics.emplace();
+		}
+		auto &pair = *result.statistics;
+		derive_statistics(selected[0]->baseline_statistics, owner.baseline_statistics, pair.baseline);
+		if (selected[0]->statistics == selected[0]->baseline_statistics &&
+		    owner.statistics == owner.baseline_statistics) {
+			pair.current = pair.baseline;
+		} else {
+			derive_statistics(selected[0]->statistics, owner.statistics, pair.current);
+		}
+		result.properties.order = std::move(cursor.order);
+		const auto max_rows = selected[0]->statistics->max_cardinality;
+		auto &cost = result.cost;
+		cost.output = CostRelation::FromSingleHostStatistics(*pair.current);
+		const auto local_rows = cost.output.local_rows;
+		cost.output.has_unknown_rows = cost.output.has_unknown_rows || selected[0]->cost.statistics_unknown;
+		cost.parallel = !blocking && ((options.is_percentage && (pushed || !options.repeatable)) ||
+		                              (pushed && (program.limit_mode == NativeSampleLimitMode::BATCH ||
+		                                          program.limit_mode == NativeSampleLimitMode::STREAMING_PARALLEL)));
+		cost.threads = cost.parallel ? MinValue(native_threads, MinValue(environment.resources.max_threads,
+		                                                                 environment.topology.workers_per_host))
+		                             : 1;
+		cost.sample_blocking = blocking || program.limit_mode == NativeSampleLimitMode::BATCH;
+		const auto memory = DescribeNativeSampleMemory(program, cost.inputs[0].local_rows, cost.inputs[0].width_bytes,
+		                                               inputs.GetColumnCount(), native_threads,
+		                                               max_rows.IsValid() && max_rows.GetIndex() == 0);
+		cost.fixed_memory_bytes = memory.initial_bytes;
+		cost.sample_memory_bytes = memory.peak_bytes;
+		cost.variable_state = true;
+		cost.extra_cpu_work = options.method == SampleMethod::SYSTEM_SAMPLE && options.is_percentage
+		                          ? std::ceil(cost.inputs[0].local_rows / double(STANDARD_VECTOR_SIZE))
+		                          : cost.inputs[0].local_rows;
+		if (pushed) {
+			cost.extra_cpu_work = 0;
+		}
+		if (blocking) {
+			cost.extra_cpu_work =
+			    NativeCandidateAdd(cost.extra_cpu_work, local_rows * (1 + std::log2(MaxValue(2.0, local_rows))));
+		}
+		return true;
 	}
 
 	struct CTESafetyFrame {
@@ -4890,6 +4942,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<CTEDeliveryProgress> delivery;
 		unique_ptr<AggregateCostProgress> aggregate;
 		unique_ptr<LimitedDistinctProgress> limited;
+		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -4950,18 +5003,20 @@ struct NativePhysicalCandidateProvider::State {
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
-	                      ProjectionCostInputs &&projection, shared_ptr<const NativeTopKeyMemory> top_key = nullptr) {
+	                      ProjectionCostInputs &&projection, shared_ptr<const NativeTopKeyMemory> top_key = nullptr,
+	                      shared_ptr<const SampleLayout> sample = nullptr) {
 		work.Step();
-		candidate.derive_plan_statistics = true;
+		// SAMPLE derives both snapshots from the selected input and its physical sampling rate.
+		candidate.derive_plan_statistics = !sample;
 		const auto version = GetMemoVersion();
 		auto base = candidate.native_parameters;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
-		                      top_key = std::move(top_key), finalization = shared_ptr<FinalizationProgress>(),
-		                      projection =
-		                          std::move(projection)](const CostContext &owner, SearchBudget &budget,
-		                                                 bool initial) mutable -> optional<FinalizedCandidate> {
+		                      sample = std::move(sample), top_key = std::move(top_key),
+		                      finalization = shared_ptr<FinalizationProgress>(), projection = std::move(projection)](
+		                         const CostContext &owner, SearchBudget &budget,
+		                         bool initial) mutable -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			const bool resumable =
 			    !initial && owner.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
@@ -5113,6 +5168,17 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
 				auto &program = cursor.program;
+				if (sample) {
+					if (!cursor.sample) {
+						cursor.sample = make_uniq<SampleCostProgress>();
+					}
+					if (!PrepareSampleCost(recipe, *sample, owner, work, result, *cursor.sample)) {
+						return nullopt;
+					}
+					program = make_shared_ptr<const NativeSampleRecipe>(std::move(*cursor.sample->program));
+					cursor.ready = true;
+					return finish(recipe);
+				}
 				if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
 					auto limited = recipe.GetProgram<NativeLimitedDistinctPlan>();
 					if (!cursor.limited) {
@@ -5373,7 +5439,7 @@ struct NativePhysicalCandidateProvider::State {
 		RegistrationProgress registration;
 		idx_t estimated_rows;
 		idx_t expression_count = 0;
-		bool materialize_cte = false;
+		shared_ptr<const SampleLayout> sample;
 		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
 	};
@@ -5460,7 +5526,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (implementation == NativePhysicalImplementation::SAMPLE ||
 		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
 			return Sample(expression, implementation, required, environment, work,
-			              implementation_variant.value_or(false));
+			              implementation_variant.value_or(false), resume);
 		}
 		if (required.filter_scan_input && (implementation != NativePhysicalImplementation::TABLE_SCAN ||
 		                                   !op.Cast<LogicalGet>().function.get_staged_filter)) {
@@ -6054,7 +6120,6 @@ struct NativePhysicalCandidateProvider::State {
 		                                              scan_program, table_in_out_program);
 		completion.projection = std::move(projection);
 		completion.expression_count = expression_count;
-		completion.materialize_cte = materialize_cte;
 		completion.top_key = std::move(top_key);
 		return CompleteCandidate(std::move(completion), implementation, required, environment, work, resume);
 	}
@@ -6080,9 +6145,9 @@ struct NativePhysicalCandidateProvider::State {
 		const auto expression = result.expression;
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 		if (!result.native_parameters) {
-			BindNativeParameters(result,
-			                     Register(expression, implementation, {}, cursor.estimated_rows, work,
-			                              std::move(cursor.program), cursor.materialize_cte, cursor.registration));
+			BindNativeParameters(
+			    result, Register(expression, implementation, {}, cursor.estimated_rows, work, std::move(cursor.program),
+			                     IsAlternateNativePhysicalOperator(result.physical_operator), cursor.registration));
 		}
 		if (!cursor.cost_ready) {
 			// Window supplies its own selected-input cost callback.
@@ -6092,7 +6157,7 @@ struct NativePhysicalCandidateProvider::State {
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
 				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
-				                 cursor.top_key);
+				                 cursor.top_key, cursor.sample);
 			}
 			if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
 				FinalizeStagedFilter(result, expression);

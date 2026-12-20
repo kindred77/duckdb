@@ -1035,6 +1035,23 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 	}
 }
 
+TEST_CASE("CBO SAMPLE resumes across wide layouts and selected input trees",
+          "[cbo][cbo_native_physical][cbo_sample_resume]") {
+	const auto prune = GENERATE(false, true);
+	const auto method = GENERATE("10 ROWS (system,42)", "25 PERCENT (bernoulli,42)", "5 ROWS (reservoir,42)");
+	CAPTURE(prune, method);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	CheckSelectedCostResume(con,
+	                        string("SELECT * FROM (SELECT i, i+1 a, i+2 b, i+3 c, i+4 d, i+5 e FROM range(8192) t(i) "
+	                               "WHERE i>10) s USING SAMPLE ") +
+	                            method,
+	                        prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO limited distinct resumes selected input pricing across stage boundaries",
           "[cbo][cbo_native_physical][cbo_limited_resume]") {
 	const auto prune = GENERATE(false, true);
