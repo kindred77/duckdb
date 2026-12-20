@@ -151,7 +151,7 @@ unique_ptr<CompiledFilter> CompiledFilter::Rebind(FilterBinding other) const {
 }
 
 CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVariant variant,
-                               shared_ptr<JitPageBudget> pages)
+                               shared_ptr<JitPageBudget> pages, bool small_direct)
     : module(make_shared_ptr<Module>(binding_p.Graph(), std::move(pages))), binding(std::move(binding_p)) {
 	if ((eager_only && binding.Graph().IsBigIntThreshold()) || !binding.ScanKeys().empty() ||
 	    binding.Graph().IsDirectProbe() || binding.Graph().IsMultiBigIntPredicate() ||
@@ -163,7 +163,7 @@ CompiledFilter::CompiledFilter(FilterBinding binding_p, bool eager_only, SetVari
 		if (variant != SetVariant::LINEAR) {
 			throw InvalidInputException("Invalid predicate variant");
 		}
-		module->region = make_uniq<RegionKernel>(*module, binding.Graph());
+		module->region = make_uniq<RegionKernel>(*module, binding.Graph(), small_direct);
 		return;
 	}
 	if (!module->checked_cast && !module->indexed_bigint &&

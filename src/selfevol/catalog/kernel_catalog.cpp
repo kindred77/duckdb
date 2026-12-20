@@ -601,6 +601,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		expired = ExpireLocked();
 		epoch = generation;
 		report.flat_scan = source == MaintenanceSource::FLAT_SCAN;
+		report.small_direct = source == MaintenanceSource::SMALL_DIRECT;
 		report.dictionary_scan = source == MaintenanceSource::DICTIONARY_SCAN;
 		if (source == MaintenanceSource::REPLAY || source == MaintenanceSource::SMALL_DIRECT ||
 		    source == MaintenanceSource::INTEGER_HEADS || report.flat_scan || report.dictionary_scan) {

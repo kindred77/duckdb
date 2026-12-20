@@ -102,6 +102,7 @@ private:
 struct MaintenanceReport {
 	bool flat_scan = false;
 	bool dictionary_scan = false;
+	bool small_direct = false;
 	MaintenanceLimits limits;
 	std::optional<double> projected_byte_seconds;
 	//! Requested volumes must fit each layout's capped sample.

@@ -36,9 +36,10 @@ struct RegionKernel {
 	Entry checked_boolean = nullptr;
 	Entry residual = nullptr;
 	vector<uint8_t> months, quarters;
-	explicit RegionKernel(JitOwner &owner, const Program &graph) {
+	explicit RegionKernel(JitOwner &owner, const Program &graph, bool small_direct = false) {
 		RegionRequest request {};
 		request.selection = graph.EmitsSelection();
+		request.small_direct = small_direct;
 		auto &region = graph.GetRegion();
 		request.inputs = NumericCast<uint8_t>(region.column_count + region.constant_count);
 		request.count = NumericCast<uint8_t>(graph.Values().size());
@@ -100,12 +101,14 @@ struct RegionKernel {
 			strings = reinterpret_cast<StringEntry>(owner.Lookup("case_string"));
 		}
 		if (RegionEmitter::CanChain(request)) {
-			bitmap_probe = reinterpret_cast<DirectEntry>(owner.Lookup("join_bitmap"));
 			direct_dict = reinterpret_cast<DirectEntry>(owner.Lookup("join_direct_dict"));
 			direct_probe = reinterpret_cast<DirectEntry>(owner.Lookup("join_direct"));
-			number = reinterpret_cast<HeadsEntry>(owner.Lookup("join_number"));
-			text_heads = reinterpret_cast<HeadsEntry>(owner.Lookup("join_text"));
-			chain = reinterpret_cast<ChainEntry>(owner.Lookup("chain_select"));
+			if (!request.small_direct) {
+				bitmap_probe = reinterpret_cast<DirectEntry>(owner.Lookup("join_bitmap"));
+				number = reinterpret_cast<HeadsEntry>(owner.Lookup("join_number"));
+				text_heads = reinterpret_cast<HeadsEntry>(owner.Lookup("join_text"));
+				chain = reinterpret_cast<ChainEntry>(owner.Lookup("chain_select"));
+			}
 		}
 		entry = reinterpret_cast<Entry>(owner.Lookup("project"));
 		if (RegionEmitter::Residual(request)) {

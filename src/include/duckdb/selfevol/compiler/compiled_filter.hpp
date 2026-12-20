@@ -14,7 +14,7 @@ class SetCostModel;
 class CompiledFilter {
 public:
 	explicit CompiledFilter(FilterBinding binding, bool eager_only = false, SetVariant variant = SetVariant::LINEAR,
-	                        shared_ptr<JitPageBudget> pages = nullptr);
+	                        shared_ptr<JitPageBudget> pages = nullptr, bool small_direct = false);
 	static bool Supports(const FilterBinding &binding, SetVariant variant);
 	SetVariant Variant() const;
 	const Program &Graph() const {

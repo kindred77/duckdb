@@ -330,7 +330,7 @@ static unique_ptr<CompiledFilter> EvaluateProbe(const HotFilter &hot, Maintenanc
 		return nullptr;
 	}
 	auto start = std::chrono::steady_clock::now();
-	auto code = make_uniq<CompiledFilter>(*binding, true, SetVariant::LINEAR, pages);
+	auto code = make_uniq<CompiledFilter>(*binding, true, SetVariant::LINEAR, pages, report.small_direct);
 	report.compilation_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
 	constexpr idx_t size = 4096;

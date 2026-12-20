@@ -25,6 +25,7 @@ struct RegionRequest {
 	uint8_t inputs;
 	uint8_t outputs;
 	uint8_t selection = 0;
+	uint8_t small_direct = 0;
 	Node nodes[Program::MAX_TERMS * 3 + 1];
 	uint8_t roots[Program::MAX_OUTPUTS];
 };
@@ -32,9 +33,10 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v26";
+	static constexpr const char *FORMAT = "scalar-region-v27";
 	static bool ValidRequest(const Request &r) {
-		if (r.selection > 1 || (r.selection && r.outputs != 1)) {
+		if (r.small_direct > 1 || (r.small_direct && (!CanChain(r) || r.nodes[0].bytes != 4)) || r.selection > 1 ||
+		    (r.selection && r.outputs != 1)) {
 			return false;
 		}
 		if (!r.count || r.count > sizeof(r.nodes) / sizeof(r.nodes[0]) || !r.inputs || r.inputs > Program::MAX_INPUTS ||
@@ -1047,6 +1049,9 @@ struct RegionEmitter : IRModule {
 	void Chain(const Request &r) {
 		DirectProbe(false);
 		DirectProbe(true);
+		if (r.small_direct) {
+			return;
+		}
 		DirectProbe(false, true);
 		JoinHeads(false, r.nodes[0].bytes == 4);
 		JoinHeads(true);
