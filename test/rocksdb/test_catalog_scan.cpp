@@ -8,6 +8,7 @@
 #include "base_test_file_system.hpp"
 #include "test_crypto_provider.hpp"
 #include "../../extension/rocksdb/execution/rocks_planning_facts.hpp"
+#include "../../extension/rocksdb/execution/rocks_scan_work.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "storage_test_helpers.hpp"
 #include "storage_file_observation.hpp"
@@ -2921,6 +2922,13 @@ TEST_CASE("Native Full scan costs original complete page and fixed Delta work be
 	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
 	function.cardinality(*connection.context, binding.get());
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	// Warm domain-owned synopsis blocks independently of the planning state measured below.
+	{
+		StatsOptions options;
+		options.collect_synopsis = true;
+		StorageSnapshot snapshot(transaction.Storage());
+		REQUIRE(snapshot.GetStats(table, 1, options).synopsis_layout);
+	}
 	const auto baseline = manager.GetUsedMemory();
 	shared_ptr<TableFunctionInfo> facts;
 	auto work = function.get_scan_work(*connection.context, get, facts);
@@ -7567,6 +7575,58 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 			plans->Sync();
 		}
 	}
+}
+
+TEST_CASE("Text range work distinguishes endpoint bytes, columns, projections and evaluation mode",
+          "[rocks_scan_text_work]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks-text-work")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "CREATE TABLE rocks.main.t(a VARCHAR, b VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT 'a','z' FROM range(2048)");
+	connection.BeginTransaction();
+	auto &catalog = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>();
+	auto &transaction = catalog.TransactionFor(*connection.context);
+	const auto schema = *transaction.Storage().CatalogName(0, "main");
+	const auto table = *transaction.Storage().CatalogName(schema, "t");
+	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	auto view = make_shared_ptr<StorageSnapshot>(transaction.Storage());
+	unique_ptr<FunctionData> binding;
+	auto function = entry->GetScanFunction(*connection.context, binding);
+	LogicalGet get(TableIndex(55), BoundTableFunction(function), binding->Copy(),
+	               {LogicalType::VARCHAR, LogicalType::VARCHAR}, {Identifier("a"), Identifier("b")});
+	get.SetColumnIds({ColumnIndex(0), ColumnIndex(1)});
+	shared_ptr<TableFunctionInfo> facts;
+	auto estimate = [&](uint32_t id, const string &lower, PredicateOperator op, bool pruning) {
+		vector<ColumnPredicate> filters {{id, op, Value(lower)}, {id, PredicateOperator::LESS, Value("b")}};
+		auto work = EstimateRocksScanWork(*connection.context, get, facts, entry, view, true, &filters, nullptr,
+		                                  nullptr, std::nullopt, std::nullopt, 1, pruning);
+		REQUIRE(work);
+		return work;
+	};
+	const auto ge = PredicateOperator::GREATER_OR_EQUAL;
+	auto first = estimate(1, "a", ge, true);
+	const auto pages = first->base_gets;
+	REQUIRE(pages > 0);
+	first->base_gets = 0;
+	REQUIRE(estimate(1, "a", ge, true)->base_gets == pages);
+	REQUIRE(estimate(1, "a", ge, true)->storage_predicate_evaluations == 0);
+	REQUIRE(estimate(1, "a", ge, false)->storage_predicate_evaluations > 0);
+	REQUIRE(estimate(1, "a", PredicateOperator::GREATER, false)->base_gets == 0);
+	REQUIRE(estimate(1, "a", ge, false)->base_gets == pages);
+	REQUIRE(estimate(1, string("a\0", 2), ge, false)->base_gets == 0);
+	REQUIRE(estimate(1, "a", ge, false)->base_gets == pages);
+	REQUIRE(estimate(2, "a", ge, false)->base_gets == 0);
+	REQUIRE(estimate(1, "a", ge, false)->base_gets == pages);
+	get.SetColumnIds({ColumnIndex(0)});
+	REQUIRE(estimate(1, "a", ge, false)->base_gets * 2 == pages);
+	transaction.Statement(*connection.context)->StatementEnd(*connection.context, nullptr);
+	connection.Rollback();
 }
 
 TEST_CASE("Keyless SQL preserves duplicate targets and planning archives", "[rocks_position_sql]") {

@@ -9,6 +9,7 @@
 #include "duckdb/rocksdb/column_page_synopsis.hpp"
 
 #include <algorithm>
+#include <array>
 #include <numeric>
 #include <tuple>
 
@@ -54,10 +55,19 @@ struct Layout {
 	bool synopsis_complete = false;
 };
 struct RangeWork {
+	struct TextBound {
+		std::array<char, 16> bytes {};
+		uint32_t length = 0;
+		PredicateOperator operation = PredicateOperator::EQUAL;
+		bool operator==(const TextBound &) const = default;
+	};
 	struct Key {
 		uint64_t projection = 0, early = 0, final = 0;
 		idx_t batch_rows = 0, filter_count = 0;
 		int64_t lower = 0, upper = 0;
+		uint32_t text_column = 0;
+		std::array<TextBound, 2> bounds;
+		bool pruning_only = false;
 		bool operator==(const Key &) const = default;
 	};
 	Key key;
@@ -311,17 +321,42 @@ std::pair<uint32_t, uint64_t> DeltaRangeBounds(const BaseScanPageLayout &page, u
 
 static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const vector<uint32_t> &columns,
                                               const vector<ColumnPredicate> &predicates, idx_t filter_count,
-                                              optional_ptr<const StagedScanWork> staged) {
+                                              optional_ptr<const StagedScanWork> staged, bool pruning_only) {
 	const auto &schema = source.table.definition.columns;
-	if (schema.empty() || schema.size() > 64 || predicates.size() != 2 ||
-	    predicates[0].operation != PredicateOperator::GREATER_OR_EQUAL ||
-	    predicates[1].operation != PredicateOperator::LESS_OR_EQUAL) {
+	if (schema.empty() || schema.size() > 64 || predicates.size() != 2) {
 		return std::nullopt;
 	}
+	RangeWork::Key key;
+	key.pruning_only = pruning_only;
 	for (const auto &predicate : predicates) {
-		if (predicate.column_id != schema.front().column_id || !predicate.value || predicate.value->IsNull() ||
-		    predicate.value->type() != LogicalType::BIGINT || predicate.value->type().HasAlias()) {
+		if (!predicate.value || predicate.value->IsNull() || predicate.value->type().HasAlias() ||
+		    !predicate.column_id || predicate.column_id != predicates.front().column_id) {
 			return std::nullopt;
+		}
+	}
+	if (predicates[0].value->type() == LogicalType::BIGINT && predicates[1].value->type() == LogicalType::BIGINT) {
+		if (!pruning_only || predicates[0].column_id != schema.front().column_id ||
+		    predicates[0].operation != PredicateOperator::GREATER_OR_EQUAL ||
+		    predicates[1].operation != PredicateOperator::LESS_OR_EQUAL) {
+			return std::nullopt;
+		}
+		key.lower = predicates[0].value->GetValue<int64_t>();
+		key.upper = predicates[1].value->GetValue<int64_t>();
+	} else {
+		key.text_column = predicates.front().column_id;
+		for (idx_t i = 0; i < predicates.size(); ++i) {
+			const auto &predicate = predicates[i];
+			if (!predicate.value->type().EqualsIncludingCollation(LogicalType::VARCHAR)) {
+				return std::nullopt;
+			}
+			auto &bound = key.bounds[i];
+			const auto &value = StringValue::Get(*predicate.value);
+			if (value.size() > bound.bytes.size()) {
+				return std::nullopt;
+			}
+			bound.operation = predicate.operation;
+			bound.length = uint32_t(value.size());
+			std::copy(value.begin(), value.end(), bound.bytes.begin());
 		}
 	}
 	auto mask = [](const vector<uint32_t> &input) {
@@ -331,11 +366,8 @@ static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const v
 		}
 		return bits;
 	};
-	RangeWork::Key key;
 	key.projection = mask(columns);
 	key.filter_count = filter_count;
-	key.lower = predicates[0].value->GetValue<int64_t>();
-	key.upper = predicates[1].value->GetValue<int64_t>();
 	if (staged) {
 		key.early = mask(staged->early_columns);
 		key.final = mask(staged->final_columns);
@@ -633,11 +665,11 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 			resolve(staged->final_columns, physical.final_columns);
 		}
 		const auto filter_count = get.table_filters.ColumnFilterCount();
-		// Several alternatives cost the same inclusive PK range on this captured layout.
+		// Alternatives can cost the same predicates on this captured layout.
 		auto &previous = staged ? source->staged_range : source->ordinary_range;
-		const auto key = pruning_only && source->filtering && predicates
-		                     ? RangeKey(*source, columns, *predicates, filter_count, staged ? &physical : nullptr)
-		                     : std::nullopt;
+		const auto key = source->filtering && predicates ? RangeKey(*source, columns, *predicates, filter_count,
+		                                                            staged ? &physical : nullptr, pruning_only)
+		                                                 : std::nullopt;
 		if (key && previous && previous->key == *key) {
 			return make_uniq<TableScanWork>(previous->work);
 		}
