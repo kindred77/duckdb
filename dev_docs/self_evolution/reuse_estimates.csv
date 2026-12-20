@@ -1,12 +1,8 @@
 family,query,runs_a,runs_b,required_runs
 no9d,Q593,3,3,3
 no6d,Q404,5,2,5
-nd9d,Q581,7,3,7
-sort_runs_g24,Q619,7,3,7
 no9d,Q537,10,10,10
 sort_runs_g8,Q516,2,11,11
-nd9d,Q515,14,8,14
-nd9d,Q564,10,19,19
 nc7j,Q593,14,19,19
 nc7j,Q562,28,19,28
 nj5j,Q562,28,36,36

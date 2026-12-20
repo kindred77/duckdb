@@ -383,8 +383,8 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	}
 }
 
-vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, bool filter_source = false,
-                                                           idx_t child_count = 0) {
+vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, idx_t child_count,
+                                                           bool filter_source = false) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
@@ -407,6 +407,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 			}
 			return scans;
 		}
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		return {NativePhysicalImplementation::EXPRESSION_SCAN};
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return {NativePhysicalImplementation::DUMMY_SCAN};
 	case LogicalOperatorType::LOGICAL_FILTER:
@@ -864,15 +866,14 @@ struct NativePhysicalCandidateProvider::State {
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
 	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
-			return {HasDummyValuesInput(expression) && op.Cast<LogicalExpressionGet>().IsFoldable()
-			            ? NativePhysicalImplementation::COLUMN_DATA_SCAN
-			            : NativePhysicalImplementation::EXPRESSION_SCAN};
+		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && HasDummyValuesInput(expression) &&
+		    op.Cast<LogicalExpressionGet>().IsFoldable()) {
+			return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
 		}
 		const auto &children = memo.GetChildGroups(expression);
 		const bool filter_source = op.type == LogicalOperatorType::LOGICAL_FILTER && children.size() == 1 &&
 		                           SupportsStagedFilter(children[0], work);
-		return NativeImplementations(op, filter_source, children.size());
+		return NativeImplementations(op, children.size(), filter_source);
 	}
 
 	shared_ptr<const NativeCandidateParameters>
@@ -4437,6 +4438,7 @@ struct NativePhysicalCandidateProvider::State {
 		reference_set_t<const CostContext> independent_producers;
 		idx_t cte_references = 0;
 		bool exhaustive_reader = false;
+		bool blocking_sort = false;
 		bool started = false;
 	};
 
@@ -4458,7 +4460,8 @@ struct NativePhysicalCandidateProvider::State {
 			const bool waits_for_build = branch.waits_for_build || (!branch.nested_producer && depends);
 			auto prefix = cursor.pending.back().prefix;
 			const auto next = cursor.pending.back().next_child;
-			if (!node.native_parameters || node.enforcer) {
+			if (!node.native_parameters ||
+			    (node.enforcer && node.native_parameters->implementation != NativePhysicalImplementation::ORDER)) {
 				return {};
 			}
 			const auto &parameters = *node.native_parameters;
@@ -4532,6 +4535,14 @@ struct NativePhysicalCandidateProvider::State {
 				mode = Mode::DIRECT;
 				break;
 			}
+			case NativePhysicalImplementation::ORDER:
+				// A blocking sort consumes its entire input and does not accept direct external pushes.
+				if (node.input.operation == CostOperation::SORT) {
+					cursor.blocking_sort = true;
+					mode = Mode::UNRESOLVED;
+					prefix = 0;
+				}
+				break;
 			case NativePhysicalImplementation::STREAMING_LIMIT: {
 				const auto &limit = memo.GetOperatorSnapshot(node.expression).GetOperator().Cast<LogicalLimit>();
 				if (mode != Mode::UNRESOLVED || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
@@ -4594,6 +4605,10 @@ struct NativePhysicalCandidateProvider::State {
 			cursor.pending.push_back({*node.children[0], mode, waits_for_build, prefix});
 		}
 		auto consumers = cursor.consumers;
+		// Multiple readers behind blocking sorts need the complete pipeline dependency graph.
+		if (cursor.blocking_sort && consumers.materialized + consumers.ExchangeConsumerCount() != 1) {
+			return {};
+		}
 		// PhysicalCTE buffers a sole reader even without a stopping limit.
 		if (cursor.exhaustive_reader && consumers.materialized == 1 && !consumers.ExchangeConsumerCount()) {
 			consumers.materialized = 0;
@@ -6800,6 +6815,15 @@ struct NativePhysicalCandidateProvider::State {
 	                             const RequiredProperties &required, const SearchEnvironment &environment,
 	                             SearchBudget &budget);
 };
+
+bool NativePhysicalCandidateProvider::HasImplementation(const LogicalOperator &op) {
+	for (auto implementation : NativeImplementations(op, op.children.size())) {
+		if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
+			return true;
+		}
+	}
+	return false;
+}
 
 NativePhysicalCandidateProvider::NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo,
                                                                  NativeStatisticsProvider &statistics)

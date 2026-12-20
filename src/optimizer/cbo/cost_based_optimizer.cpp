@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -276,43 +277,7 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		} catch (const NotImplementedException &) {
 			return false;
 		}
-		bool supported = IsSingletonOuterJoin(op) ||
-		                 (op.type == LogicalOperatorType::LOGICAL_CTE_REF &&
-		                  NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN,
-		                                                         op.children.size()));
-		for (auto implementation : {NativePhysicalImplementation::TABLE_SCAN,
-		                            NativePhysicalImplementation::DUMMY_SCAN,
-		                            NativePhysicalImplementation::FILTER,
-		                            NativePhysicalImplementation::PROJECTION,
-		                            NativePhysicalImplementation::HASH_JOIN,
-		                            NativePhysicalImplementation::NESTED_LOOP_JOIN,
-		                            NativePhysicalImplementation::HASH_AGGREGATE,
-		                            NativePhysicalImplementation::UNGROUPED_AGGREGATE,
-		                            NativePhysicalImplementation::ORDER,
-		                            NativePhysicalImplementation::STREAMING_LIMIT,
-		                            NativePhysicalImplementation::TOP_N,
-		                            NativePhysicalImplementation::CROSS_PRODUCT,
-		                            NativePhysicalImplementation::EMPTY_RESULT,
-		                            NativePhysicalImplementation::UNNEST,
-		                            NativePhysicalImplementation::EXPRESSION_SCAN,
-		                            NativePhysicalImplementation::UNION_ALL,
-		                            NativePhysicalImplementation::UNION_DISTINCT,
-		                            NativePhysicalImplementation::EXCEPT_ALL,
-		                            NativePhysicalImplementation::EXCEPT_DISTINCT,
-		                            NativePhysicalImplementation::INTERSECT_ALL,
-		                            NativePhysicalImplementation::INTERSECT_DISTINCT,
-		                            NativePhysicalImplementation::WINDOW,
-		                            NativePhysicalImplementation::SAMPLE,
-		                            NativePhysicalImplementation::SAMPLE_SCAN,
-		                            NativePhysicalImplementation::TOP_KEY_FILTER,
-		                            NativePhysicalImplementation::MATERIALIZED_CTE,
-		                            NativePhysicalImplementation::TABLE_IN_OUT}) {
-			if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
-				supported = true;
-				break;
-			}
-		}
-		if (!supported) {
+		if (!IsSingletonOuterJoin(op) && !NativePhysicalCandidateProvider::HasImplementation(op)) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
