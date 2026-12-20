@@ -23,7 +23,7 @@ using namespace duckdb;
 using namespace duckdb::selfevol;
 
 static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
-                               vector<std::pair<string, idx_t>> holdouts, bool cbo = false) {
+                               vector<std::pair<string, idx_t>> holdouts, bool cbo = false, bool mixed = false) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -151,6 +151,79 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		REQUIRE(plan->ToString().find("SelfEvol") != string::npos);
 	}
 	int64_t net = -int64_t(report.limits.observation_ns + cycle->PreparationNs());
+	if (mixed) {
+		REQUIRE(family == Cycle::Family::FILTER);
+		REQUIRE_NO_FAIL(origin.Query("SET threads=4"));
+		auto hot = YihuDBQuery(root, "Q268");
+		auto other = YihuDBQuery(root, "Q269");
+		auto cold = YihuDBQuery(root, "Q274");
+		warm(hot);
+		warm(other);
+		warm(cold);
+		using Results = vector<unique_ptr<QueryResult>>;
+		auto run = [&](Connection &client, const string &sql, idx_t repeats, bool enabled) {
+			Results results;
+			if (enabled) {
+				KernelCatalog::EnableExperiment(*client.context);
+			}
+			for (idx_t j = 0; j < repeats; j++) {
+				results.push_back(client.Query(sql));
+			}
+			results.push_back(client.Query(cold));
+			if (enabled) {
+				FilterExperiment::Disable(*client.context);
+			}
+			return results;
+		};
+		int64_t noise = 0;
+		for (bool control : {false, true}) {
+			for (idx_t rep = 0; rep < 2; rep++) {
+				Results outputs[2][2];
+				int64_t ns[2];
+				for (idx_t pos = 0; pos < 2; pos++) {
+					auto arm = pos ^ rep ^ reverse;
+					auto before = catalog->ExecutedRows(report);
+					auto begin = Clock::now();
+					auto worker =
+					    std::async(std::launch::async, [&] { return run(peer, other, control ? 0 : 2, arm); });
+					outputs[arm][0] = run(origin, hot, control ? 0 : 4, arm);
+					outputs[arm][1] = worker.get();
+					ns[arm] = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+					auto hits = catalog->ExecutedRows(report) - before;
+					std::printf("MIX,%u,%llu,%llu,%lld,%llu\n", unsigned(control), (unsigned long long)rep,
+					            (unsigned long long)arm, (long long)ns[arm], (unsigned long long)hits);
+					std::fflush(stdout);
+					if (arm && !control) {
+						REQUIRE(hits > 400000000);
+						REQUIRE(hits <= 600000000);
+					} else {
+						REQUIRE(hits == 0);
+					}
+				}
+				for (idx_t client = 0; client < 2; client++) {
+					REQUIRE(outputs[0][client].size() == outputs[1][client].size());
+					for (idx_t j = 0; j < outputs[0][client].size(); j++) {
+						auto &left = outputs[0][client][j];
+						auto &right = outputs[1][client][j];
+						REQUIRE_FALSE(left->HasError());
+						REQUIRE_FALSE(right->HasError());
+						REQUIRE(left->Equals(*right));
+					}
+				}
+				(control ? noise : net) += ns[0] - ns[1];
+			}
+		}
+		auto begin = Clock::now();
+		cycle.reset();
+		auto retire = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+		net -= retire;
+		REQUIRE(retention->Released());
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+		std::printf("MIX_NET,%lld,%lld,%lld\n", (long long)net, (long long)noise, (long long)retire);
+		REQUIRE(net > std::abs(noise));
+		return;
+	}
 	auto window = [&](const string &id, idx_t rows) {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
 		if (predicate) {
@@ -242,6 +315,10 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	}
 	std::printf("ORDER_NET,%lld,%lld,%lld\n", (long long)net, (long long)noise, (long long)retire);
 	REQUIRE(net > std::abs(noise));
+}
+
+TEST_CASE("Self evolution YihuDB concurrent membership", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {}, false, true);
 }
 
 TEST_CASE("Self evolution YihuDB automatic direct probes", "[.][selfevol]") {

@@ -1351,3 +1351,22 @@ ng1u4 排名训练换混合载荷，四连接共享同版后两个实测窗口�
 | Q398 | 连接残余计数 | -4141 | 77503 |
 
 峰值 RSS 1494968 KiB。无需新编译发布，波动和反向结果保留，只验融合与实际代价，不增收益准入。nh3u0–8 定向通过，依次为 fixed fusion,constant filter fallback,hash probe output,direct integer probes,dictionary summary fallback,product layout shift,mixed region layouts,dictionary text regions,region fallback。覆盖可空常量及尾块、字符串和整数复合键 LEFT/ANTI、1/4 线程、字典退回和投影布局变化。
+
+## 收益与成本竞争阶段最终验收
+
+410e44e5816 后，Linux Release，ni1.build，原生 CBO 的 FinalizeStagedFilter 仍有既有编译告警。合入远端 SAMPLE 成本变更后 ni1g0 守卫通过，ni1c 双轮实测净省 296.14/259.09 ms。Q268、269 每次均命中一亿行，控制零命中。[CBO 窗口](cbo_windows.csv)以 --automatic-windows 加 build/ng4c build/ni1c 复算。只在实验连接开启，未推广到其他算子。
+
+P2.4：ni1m.freeze，YihuDB concurrent membership，Q267 单线程自动训练四对，发布后两连接共享四线程。主连接 Q268 四次，另一连接 Q269 两次，两边末尾各运行一次不适配的 Q274。每轮两对交错，第二轮反序，完整结果相同。时间包括启动并发任务、安装与解除实验、规划和执行，另扣观察增量、准备及退役。对照仅并发执行两份 Q274。
+
+| 轮 | 原生合计 ms | 候选合计 ms | 全成本净省 ms | 对照差 ms | 两对命中行数 |
+|---|---:|---:|---:|---:|---|
+| 0 | 1401.95 | 1105.45 | 233.02 | 3.45 | 472171180 / 472283641 |
+| 1 | 1367.05 | 1073.81 | 246.59 | -2.96 | 472203260 / 472233841 |
+
+全部原生臂和冷对照均零命中，Q269 可部分回退。主进程峰值 RSS 264316 KiB。按实际重放频率验收，不推断线上请求分布。P2.5：ni1u0–7 分别为 maintenance contention,quarter admission,isolated reuse,isolated link,isolated projection request,JIT page admission,publication review,projection shutdown。同目录单维护槽竞争立即 BUSY，取消后不发布。CPU、RSS、墙钟、驻留各限 1 触发 RESOURCE_LIMIT，另测 byte-seconds、编译页及缓存容量拒绝。退役阻止新租约，已有租约释放后才归还字节，两个混合窗口最终槽位与预留均零。
+
+P2.6：核对 build/ka778/plan.freeze 的全部 778 份原 SQL 与七份 Parquet 摘要。仓库根执行 `python3 -B test/selfevol/stage_audit.py dev_docs/self_evolution ../yihudb/test/queries_full`，复用 --benefits 核对原生与候选、共享费用、工作量、两轮对照、初筛和无扫描证据。再按编号汇总[阶段账单](stage_account.csv)与[热点表](weighted_coverage.csv)。末列每个空格分隔项用斜线依次记录族、单位、两轮工作量、两轮独担净省、两轮净省减绝对对照（时间均 μs）。loss_windows 列出净省为负的族和轮，376 个编号至少一轮有亏损，包括通过其他路线的 121 个编号。热点列是结构候选，缺样时按复用潜力选择。临时副本删除或重复编号、篡改费用、清空通过项命中、丢失反序记录，五例均拒绝。
+
+- 742/778 完整结构。629 实测中 601 双轮命中，374 独担通过（48.07%，372 份文本），227 成本拒绝，28 缺命中。另有四条历史通过，32 初筛、77 零工作、36 无入口。共 778，未分类零。页脚工作单独计量，见扫描准备章节。融合和混合回放未重复入账。
+- 自动维护复算 26 个反序窗口，13 种形态归入 12 族。FILTER 同形批次准备、编译次数与冷启动见首次准备章节，首次单版未降 30%。本阶段验收使用四版批次总成本。
+- P0、P1、P2 均 6/6，未通过 0。定向回归依据各轮冻结输入和留出证据，未执行全库套件或 sanitizer。
