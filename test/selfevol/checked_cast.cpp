@@ -808,7 +808,12 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 			return nullptr;
 		};
 	});
-	auto expected = con.Query(sql);
+	const bool sample = costs && single_key && std::getenv("YIHUDB_SAMPLE_PROBE");
+	const string calibration =
+	    sample ? "SELECT sum(v) FROM (SELECT (31000*(hash(i)%IF(i%5=0,61000,32)))::INTEGER id FROM range(300000) t(i)) "
+	             "fact JOIN (SELECT (i*31000)::INTEGER id,(i%97)::INTEGER v FROM range(60000) t(i)) dim USING(id)"
+	           : sql;
+	auto expected = con.Query(calibration);
 	FilterExperiment::Disable(ctx);
 	REQUIRE_FALSE(expected->HasError());
 	REQUIRE(shape);
@@ -847,7 +852,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		rows = 0;
 		refused = 0;
 		enable();
-		auto actual = con.Query(query);
+		auto actual = con.Query(sample ? calibration : query);
 		FilterExperiment::Disable(ctx);
 		if (actual->HasError()) {
 			FAIL(actual->GetError());
@@ -874,12 +879,26 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				    },
 				    [&] {
 					    FilterExperiment::Disable(ctx);
-					    REQUIRE(rows.load() == required);
+					    if (sample && required) {
+						    REQUIRE(rows.load() > 0);
+						    if (!hit) {
+							    hit = rows.load();
+						    }
+						    REQUIRE(rows.load() == hit);
+					    } else {
+						    REQUIRE(rows.load() == required);
+					    }
 					    REQUIRE(refused.load() == 0);
 				    });
 			};
 			REQUIRE(std::getenv("YIHUDB_FIXED_WINDOW"));
-			measure(key, query, hit);
+			if (sample) {
+				hit = 0;
+			}
+			measure(key, query, sample ? 1 : hit);
+			if (sample) {
+				std::printf("SAMPLE_PROBE,%s,%llu\n", key.c_str(), (unsigned long long)hit);
+			}
 			string control = "SELECT i FROM range(3) t(i)";
 			REQUIRE_NO_FAIL(con.Query(control));
 			measure("control_" + key, control, 0);

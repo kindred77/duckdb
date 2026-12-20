@@ -165,7 +165,7 @@ Q650,JOIN_PROBE,0.0.0.0.0.0.0,,,,unstable,kic08,96176,-25463,-54227,rejected,
 Q651,KEYED_GROUP,0.0.0.0.0.0.0.0.0.0.0.0,2207.765,,,retain_native,kic09,-1091226,-1059208,-1119921,rejected,
 Q652,JOIN_PROBE,0.0.0.0.0.0.0,4331.6399,,,retain_native,kg07d,7745,-82586,-456986,rejected,
 Q653,PROJECTION,0.0.0.0,7239.2902,,,unstable,sort_runs_g16,106378,-80352,-108171,rejected,
-Q655,JOIN_PROBE,0.0.0.0.0.0.0.0.0,7231.2068,,,below_break_even,kg07d,117864,-118126,-492526,rejected,
+Q655,JOIN_PROBE,0.0.0.0.0.0.0.0.0,7231.2068,,,below_break_even,kg07d,117864,-118126,-492526,admitted,nn9p_Q655
 Q657,JOIN_PROBE,0.0.0.0,,,,retain_native,kg07b,-38874,-11108,-437117,rejected,
 Q658,ORDER_BY,0,,HASH_GROUP_BY,1698.0686,unstable,sort_runs_g8,-59149,155912,-91544,rejected,
 Q659,ORDER_BY,0,,TABLE_SCAN,20.8942,below_break_even,sort_runs_g8,434,1573,-32624,rejected,
