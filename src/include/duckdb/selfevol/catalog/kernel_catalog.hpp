@@ -261,6 +261,20 @@ public:
 	AutomaticMaintenance(ClientContext &context, Family family, idx_t train_pairs, MaintenanceLimits limits,
 	                     bool reverse = false);
 	~AutomaticMaintenance();
+	//! Dedicated replay only. Leave room for the compiler process and non-buffer allocations.
+	static idx_t TrainingMemoryLimit(Family family, idx_t available, const MaintenanceLimits &limits) {
+		if (!limits.max_worker_rss) {
+			return available;
+		}
+		switch (family) {
+		case Family::TEXT_ORDER:
+		case Family::WIDE_PAIR:
+		case Family::BYTE_BUCKET:
+			return MinValue(available, *limits.max_worker_rss / 2);
+		default:
+			return available;
+		}
+	}
 	AutomaticMaintenance(const AutomaticMaintenance &) = delete;
 	AutomaticMaintenance &operator=(const AutomaticMaintenance &) = delete;
 	void Submit(const Replay &execute, uint64_t noise_ns = 0);
