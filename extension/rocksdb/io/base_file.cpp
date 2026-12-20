@@ -1103,9 +1103,9 @@ class VerifiedBasePages {
 		bool referenced = false;
 	};
 	static constexpr idx_t SLOT_COUNT = 2048;
-	static constexpr idx_t BASE_WAYS = 4;
-	static_assert(SLOT_COUNT % BASE_WAYS == 0);
 	static constexpr idx_t SYNOPSIS_SLOTS = 1024;
+	static constexpr idx_t WAYS = 4;
+	static_assert(SLOT_COUNT % WAYS == 0 && SYNOPSIS_SLOTS % WAYS == 0);
 	static constexpr idx_t MAX_LENGTH = 16384;
 
 public:
@@ -1149,15 +1149,16 @@ private:
 			return false;
 		}
 		const auto hash = Load<uint32_t>(digest.data());
-		const auto ways = synopsis ? 1 : BASE_WAYS;
-		const auto first = synopsis ? SLOT_COUNT + hash % SYNOPSIS_SLOTS : (hash % SLOT_COUNT) / ways * ways;
+		const auto offset = synopsis ? SLOT_COUNT : 0;
+		const auto slots = synopsis ? SYNOPSIS_SLOTS : SLOT_COUNT;
+		const auto first = offset + (hash % slots) / WAYS * WAYS;
 		// The first slot's lock covers the entire set. Never wait for a concurrent reader.
 		std::unique_lock<std::mutex> guard(entries[first].lock, std::try_to_lock);
 		if (!guard) {
 			return false;
 		}
-		idx_t slot = first + hash % ways;
-		for (idx_t i = first; i < first + ways; ++i) {
+		idx_t slot = first + hash % WAYS;
+		for (idx_t i = first; i < first + WAYS; ++i) {
 			auto &candidate = entries[i];
 			if (candidate.length == length && candidate.digest == digest) {
 				slot = i;
