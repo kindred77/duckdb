@@ -324,8 +324,15 @@ std::optional<idx_t> CompiledFilter::TryDirect(const Vector &keys, array_ptr<con
 		}
 		data = materialized;
 	}
+	// Only the verified one-based prefix can be addressed by subtraction.
+	auto prefix = mapping && domain < directory.size() ? NumericCast<uint32_t>(domain) : 0;
+#ifdef DEBUG
+	for (idx_t i = 0; i < prefix; i++) {
+		D_ASSERT(directory[i] == i + 1);
+	}
+#endif
 	auto result = fn(data, directory.data(), lower, !flags ? directory.size() - 1 : domain, NumericCast<uint32_t>(n),
-	                 target, out.data());
+	                 target, out.data(), prefix);
 	FlatVector::SetSize(pointers, n);
 	return result;
 }

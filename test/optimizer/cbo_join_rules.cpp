@@ -715,10 +715,11 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	     34}};
 	const auto graph_index = GENERATE(0, 1, 2, 3);
 	const auto &graph = graphs.at(graph_index);
-	const auto variant = graph_index == 0 ? GENERATE(0, 1, 2, 3) : 0;
+	const auto variant = graph_index == 0 ? GENERATE(0, 1, 2, 3, 4, 5) : 0;
 	const bool grouped = variant != 0;
-	const bool windowed = variant == 2;
-	const bool shared = variant == 3;
+	const bool bag = variant >= 4;
+	const bool windowed = variant == 2 || bag;
+	const bool shared = variant >= 3;
 	const auto count = graph.tables;
 	string sql = "SELECT * FROM g0 " + graph.joins;
 	if (grouped) {
@@ -728,7 +729,10 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		}
 		sql += " FROM g0 " + graph.joins + " GROUP BY g0.k HAVING g0.k <> 1 ORDER BY n DESC,g0.k LIMIT 2 OFFSET 1";
 	}
-	if (shared) {
+	if (bag) {
+		sql = "WITH q AS MATERIALIZED (" + sql + ") SELECT n FROM q " +
+		      (variant == 4 ? "INTERSECT ALL SELECT n FROM q" : "EXCEPT ALL SELECT n FROM q WHERE k=2");
+	} else if (shared) {
 		sql = "WITH q AS MATERIALIZED (" + sql +
 		      ") SELECT k,n,0 AS src FROM q UNION ALL "
 		      "SELECT k,n,1 AS src FROM q ORDER BY src,k";
@@ -749,7 +753,13 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	REQUIRE(splits.size() == graph.splits);
 	auto rows = con.Query(sql);
 	REQUIRE_NO_FAIL(*rows);
-	if (shared) {
+	if (bag) {
+		// Both retained keys have six matches. The filtered right branch removes one occurrence.
+		REQUIRE(rows->Collection().Count() == (variant == 4 ? 2 : 1));
+		for (idx_t i = 0; i < rows->Collection().Count(); i++) {
+			CHECK(rows->Collection().GetValue(0, i) == Value::BIGINT(6));
+		}
+	} else if (shared) {
 		// Offset skips key 0 (eight matches). Keys 2 and 3 each have two times three matches.
 		REQUIRE(rows->Collection().Count() == 4);
 		for (idx_t i = 0; i < 4; i++) {
@@ -899,8 +909,17 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				return {all, "cte" + to_string(static_cast<idx_t>(plan.input.cte_policy)) + "(" + left.second + "," +
 				                 right.second + ")"};
 			}
+			if (implementation == Impl::EXCEPT_ALL || implementation == Impl::INTERSECT_ALL) {
+				REQUIRE(bag);
+				REQUIRE(implementation == (variant == 4 ? Impl::INTERSECT_ALL : Impl::EXCEPT_ALL));
+				REQUIRE(left.first == 0);
+				REQUIRE(right.first == 0);
+				return {0, string(variant == 4 ? "intersect_all(" : "except_all(") + left.second + "," + right.second +
+				               ")"};
+			}
 			if (implementation == Impl::UNION_ALL) {
 				REQUIRE(shared);
+				REQUIRE_FALSE(bag);
 				REQUIRE(left.first == 0);
 				REQUIRE(right.first == 0);
 				return {0, "union(" + left.second + "," + right.second + ")"};
@@ -910,7 +929,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			(is_hash ? hash : nested).emplace(left.first, right.first);
 			return {left.first | right.first, string(is_hash ? "H(" : "N(") + left.second + "," + right.second + ")"};
 		};
-		idx_t windows = 0;
+		idx_t windows = 0, bags = 0;
 		auto price = [&](const CostContext &plan) {
 			vector<CostEstimate> children;
 			for (auto &child : plan.children) {
@@ -919,6 +938,22 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			const auto recalculated = NativeCostModel().Estimate(plan.input, plan.key.environment.resources, children);
 			const auto &cost = plan.cost;
 			REQUIRE(recalculated.feasible);
+			if (plan.input.operation == CostOperation::INTERSECT_ALL ||
+			    plan.input.operation == CostOperation::EXCEPT_ALL) {
+				bags++;
+				REQUIRE(children.size() == 2);
+				REQUIRE(plan.input.window_inputs.size() == 2);
+				for (idx_t i = 0; i < 2; i++) {
+					const auto &window = plan.input.window_inputs[i];
+					CHECK(window.partitioned);
+					CHECK(window.grouping.width_bytes > 0);
+					CHECK(window.grouping.global_rows ==
+					      plan.children[i]->statistics->GetCardinalityForCost().GetDouble());
+				}
+				auto lower = NativeCostModel().GetLowerBound(plan.input, plan.key.environment.resources, children);
+				CHECK(lower.total <= cost.total);
+				CHECK(lower.peak_memory_bytes <= cost.peak_memory_bytes);
+			}
 			if (plan.input.operation == CostOperation::WINDOW) {
 				windows++;
 				REQUIRE(children.size() == 1);
@@ -1020,6 +1055,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		REQUIRE(tree(*result.best).first == all);
 		prices.best = price(*result.best);
 		CHECK((windows > 0) == windowed);
+		CHECK((bags > 0) == bag);
 		if (shared) {
 			REQUIRE(shared_roots.count(CTEExecutionPolicy::ADAPTIVE));
 			REQUIRE(shared_roots.count(CTEExecutionPolicy::MATERIALIZE));

@@ -592,8 +592,10 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 		idx_t case_conversions = 0;
 		switch (expression.GetExpressionClass()) {
 		case ExpressionClass::BOUND_FUNCTION: {
+			const auto &function = expression.Cast<BoundFunctionExpression>().Function();
+			result.requires_ordered_execution |= function.RequiresOrderedExecution();
 			if (projection) {
-				const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
+				const auto &properties = function.GetProperties();
 				if (!properties.GetGenericProperties().empty() &&
 				    properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
 					const auto type = expression.GetReturnType().InternalType();

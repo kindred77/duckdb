@@ -3584,6 +3584,46 @@ TEST_CASE("CBO rejects unsupported join roots before publishing shared aggregate
 	con.Rollback();
 }
 
+TEST_CASE("CBO shared aggregates preserve uncorrelated MARK truth values",
+          "[cbo][cbo_shared_join_root][cbo_shared_mark_root]") {
+	const bool prune = GENERATE(false, true);
+	const auto mode = GENERATE(0, 1, 2);
+	const bool inequality = GENERATE(false, true);
+	CAPTURE(prune, mode, inequality);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1;CREATE TABLE a(k BIGINT);INSERT INTO a VALUES (1),(1),(2),(NULL),(NULL)"));
+	const string having = mode == 0 ? "count(*)>1" : mode == 1 ? "count(*)>1 AND k IS NOT NULL" : "count(*)>2";
+	const auto sql = string("SELECT k,n,k ") + (inequality ? "<> ANY" : "IN") + " (SELECT k FROM a GROUP BY k HAVING " +
+	                 having + ") AS matched FROM (SELECT k,count(*) n FROM a GROUP BY k) l";
+	using Cell = std::optional<int64_t>;
+	const Cell unmatched = mode == 0 ? Cell() : Cell(0);
+	const Cell matched = mode == 2 ? 0 : 1;
+	const std::multiset<vector<Cell>> expected {{1, 2, inequality ? unmatched : matched},
+	                                            {2, 1, inequality ? matched : unmatched},
+	                                            {Cell(), 2, mode == 2 ? Cell(0) : Cell()}};
+	CheckSharedConsumers(
+	    con, sql, prune, expected, SharedAggregateLayout::AGGREGATE_OUTPUT,
+	    [](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    const auto &before = memo.GetOperatorSnapshot(source);
+		    const auto &after = memo.GetOperatorSnapshot(body);
+		    const auto &join = after.GetOperator().Cast<LogicalComparisonJoin>();
+		    REQUIRE(join.join_type == JoinType::MARK);
+		    CHECK(join.mark_index == before.GetOperator().Cast<LogicalComparisonJoin>().mark_index);
+		    auto correlated = before.CopyOperatorWithoutChildren();
+		    auto &mark = correlated->Cast<LogicalComparisonJoin>();
+		    mark.mark_types.push_back(LogicalType::BIGINT);
+		    CHECK_FALSE(MemoPattern::MatchesSharedJoin(mark, 2));
+		    mark.mark_types.clear();
+		    mark.delim_flipped = true;
+		    CHECK_FALSE(MemoPattern::MatchesSharedJoin(mark, 2));
+		    CHECK(after.GetOutputBindings() == before.GetOutputBindings());
+		    CHECK(after.GetChildOutputBindings() == before.GetChildOutputBindings());
+	    },
+	    true);
+}
+
 TEST_CASE("CBO shared aggregates preserve unmatched and null-safe join rows", "[cbo][cbo_shared_join_root]") {
 	const bool prune = GENERATE(false, true);
 	const bool null_safe = GENERATE(false, true);

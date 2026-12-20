@@ -851,6 +851,28 @@ void CheckAggregateReplay(Connection &con, const string &sql, QueryResult &expec
 }
 } // namespace
 
+TEST_CASE("CBO client shares grouped inputs under a quantified MARK",
+          "[cbo][cbo_client][cbo_shared_aggregate_client][cbo_shared_mark_root]") {
+	const string comparison = GENERATE("IN", "NOT IN", "<> ANY");
+	const auto quota = GENERATE(0, 300000);
+	const bool disabled = quota && GENERATE(false, true);
+	CAPTURE(comparison, quota, disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT nullif(i%4,3) k FROM range(10003) t(i)"));
+	const auto sql = "SELECT k,n,k " + comparison +
+	                 " (SELECT k FROM t GROUP BY k HAVING count(*)=2500 OR k=1) AS matched "
+	                 "FROM (SELECT k,count(*) n FROM t GROUP BY k) l ORDER BY k NULLS LAST";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() == 4);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
+	}
+	CheckAggregateReplay(con, sql, *expected, LogicalOperatorType::LOGICAL_COMPARISON_JOIN, 2, quota && !disabled);
+}
+
 TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {
 	const string join =
 	    GENERATE("JOIN", "CROSS JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "SEMI JOIN", "ANTI JOIN");

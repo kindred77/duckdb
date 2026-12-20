@@ -2041,6 +2041,8 @@ void JoinHashTable::ExpandProbeResults(ScanStructure &scan, DataChunk &keys, Tup
 }
 
 struct ScanStructure::ChainFilter {
+	// The materialized dictionary is immutable for the lifetime of its scan.
+	std::optional<idx_t> linear_prefix;
 	unique_ptr<selfevol::ProjectionBinding> residual;
 	vector<idx_t> sources;
 	DataChunk wide_output;
@@ -2306,8 +2308,19 @@ bool ScanStructure::ProbeDirect(DataChunk &keys) {
 	if (dictionary && !dictionary_selection) {
 		dictionary_selection = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
 	}
-	auto result = chain_filter->kernel->TryDirect(keys.data[0], table.DirectEntries(), table.DirectMinimum(), pointers,
-	                                              sel_vector, dictionary ? dictionary_selection.get() : nullptr);
+	auto entries = table.DirectEntries();
+	if (dictionary && !chain_filter->linear_prefix) {
+		idx_t domain = 0;
+		if (entries.size() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+			while (domain + 1 < entries.size() && entries[domain] == domain + 1) {
+				domain++;
+			}
+		}
+		chain_filter->linear_prefix = domain;
+	}
+	auto result = chain_filter->kernel->TryDirect(keys.data[0], entries, table.DirectMinimum(), pointers, sel_vector,
+	                                              dictionary ? dictionary_selection.get() : nullptr, std::nullopt,
+	                                              dictionary ? *chain_filter->linear_prefix : 0);
 	if (!result) {
 		return false;
 	}
@@ -3898,6 +3911,23 @@ void JoinHashTable::BuildDictionaryArrays(const PhysicalHashJoin &op, idx_t rese
 	const auto collected = FillWithHTOffsets(scan_state, row_pointer_vector);
 	D_ASSERT(collected == build_count);
 	FlatVector::SetSize(row_pointer_vector, collected);
+	// Order a unique direct build by key. Positions up to the first gap need no lookup.
+	if (CanUsePerfectDictionaryLookup() && perfect_hash_table->HasDirectProbe() &&
+	    perfect_hash_table->EntryCount() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+		auto entries = perfect_hash_table->DirectEntries();
+		idx_t occupied = 0;
+		for (auto value : entries) {
+			occupied += value != 0;
+		}
+		if (occupied == build_count && !entries[entries.size() - 1]) {
+			auto writer = FlatVector::Writer<data_ptr_t>(row_pointer_vector, build_count);
+			for (auto value : entries) {
+				if (value) {
+					writer.WriteValue(cast_uint64_to_pointer(value));
+				}
+			}
+		}
+	}
 	const auto row_ptrs = FlatVector::GetData<data_ptr_t>(row_pointer_vector);
 
 	// Partial nested selections can produce chunks without these dictionaries.

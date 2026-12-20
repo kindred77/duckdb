@@ -39,6 +39,8 @@ struct NativeScalarProperties {
 	idx_t fixed_projection_width = 0;
 	bool supported_bindings = true;
 	bool can_push_order = true;
+	//! PhysicalProjection cannot run in parallel when a scalar function requires ordered execution.
+	bool requires_ordered_execution = false;
 	//! Input columns consumed by byte-dependent functions, once per evaluation occurrence.
 	vector<StringScanInput> string_scan_inputs;
 

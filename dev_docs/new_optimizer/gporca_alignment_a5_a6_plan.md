@@ -272,6 +272,10 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [带过滤半连接和反连接的预算归因](gporca_alignment_a6_cte_admission.md#带过滤半连接和反连接的预算归因)。两种剪枝模式均以计划前沿扫描为主。
 - [x] E4 [按可比较计划分组](gporca_alignment_a6_cte_admission.md#按可比较计划分组)，保留顺序和分段恢复。过滤 SEMI、ANTI 在 30 万预算下两种剪枝模式均完成并选中与完整搜索同成本的单扫描共享计划。
 - [x] E4 [嵌套连接的直接聚合输入](gporca_alignment_a6_cte_admission.md#嵌套连接的直接聚合输入)。集合根下保留原连接绑定、独立分支和消费侧过滤，验证分段搜索与固定重放。
+- [x] E4 [分组聚合直接交付与有序投影](gporca_alignment_a6_cte_admission.md#分组聚合直接交付与有序投影)。验证双路直接读取、混合工作表与有序表达式重放。
+- [x] E4 [比较连接两侧的缓冲读者与工作表](gporca_alignment_a6_cte_admission.md#比较连接两侧的缓冲读者与工作表)。统一交叉、哈希和嵌套循环连接的右侧构建依赖，对照实际追加批数。
+- [x] E4 [多路 UNION ALL 的共享读者与保留内存](gporca_alignment_a6_cte_admission.md#多路 UNION ALL 的共享读者与保留内存)。按分支恢复，核对单线程 EOF 保留量、较宽消费树及双线程释放。
+- [x] E4 [非相关 MARK 连接两侧共享聚合](gporca_alignment_a6_cte_admission.md#非相关 MARK 连接两侧共享聚合)。核对 IN、NOT IN、非等值 ANY、空集和 NULL，保留相关状态边界。
 - [x] E4 [按表达式校验共享资格](gporca_alignment_a6_cte_admission.md#按表达式校验共享资格)。验证客户端在原预算下跨嵌套连接选中共享计划及禁用后的独立执行。
 - [ ] E4 继续验证其他小批来源、复杂依赖下的资源峰值及更一般的公共祖先。
 - [ ] E4 依赖第 3 项对应模式的准入与固定构造。先收敛重复聚合子计划，剩余适用域在第 5 项逐项核对。
@@ -329,6 +333,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [四种连接图的闭包与定价](gporca_alignment_a6_late_binding_barrier_resume.md#四种连接图的闭包与定价)。覆盖三表链、四表链、星形、环形的逻辑树、两种物理实现、阶段恢复和固定根回放。
 - [x] [连接上方的聚合与排序闭包](gporca_alignment_a6_late_binding_barrier_resume.md#连接上方的聚合与排序闭包)。比较连续、分段及切换阶段的成本图，逐行回放两种排序根。
 - [x] [聚合上方的双向窗口与排序](gporca_alignment_a6_late_binding_barrier_resume.md#聚合上方的双向窗口与排序)已核对三表链、双向窗口、两种排序根和剪枝开关下的成本图与固定执行。
+- [x] [双向窗口生产者与保留重复行的集合运算](gporca_alignment_a6_late_binding_barrier_resume.md#双向窗口生产者与保留重复行的集合运算)。覆盖两类集合运算的生产者绑定、输入分组、下界和固定执行。
 - [x] [连接聚合的双分支共享](gporca_alignment_a6_late_binding_barrier_resume.md#连接聚合的双分支共享)已核对两路 CTE 读取的生产者与统计快照、分段搜索、剪枝和两种交付策略的固定执行。
 - [x] [Q16 产品候选图与成本重算](gporca_alignment_a6_q16_physical_work_attribution.md#q16-产品候选图与成本重算)。原额度两种模式与宽预算关闭剪枝的 1274 条记录逐条对照，另用确有剪枝的四实现用例核对下界。
 - [x] [固定子成本与剪枝下界的分段恢复](gporca_alignment_a6_q16_physical_work_attribution.md#固定子成本与剪枝下界的分段恢复)核对逐子输入暂停、下界复用及可剪与不可剪候选的定价。
@@ -385,6 +390,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [过滤性质按成员和槽位恢复](gporca_alignment_a6_memo_property_handle.md#过滤性质按成员和槽位恢复)。依赖、改写安全、蕴含和保证谓词统一读取逻辑成员，核对换序别名、提前命中和阶段工作量。
 
+- [x] [相关 MARK 的分组与状态定价恢复](gporca_alignment_a6_memo_property_handle.md#相关 MARK 的分组与状态定价恢复)。保留固定构建端的分组估计和聚合对象，切换输入时重新推导。
 - [x] [集合运算按固定布局恢复定价](gporca_alignment_a6_memo_property_handle.md#集合运算按固定布局恢复定价)。复用绑定类型确定的窗口描述，按选中孩子刷新行数和输入工作量。
 - [x] [分阶段扫描与普通过滤的定价恢复](gporca_alignment_a6_memo_property_handle.md#分阶段扫描与普通过滤的定价恢复)。统一固定子计划校验和参数注册，复用输入绑定索引。
 - [x] [采样候选与选中输入树的分段恢复](gporca_alignment_a6_memo_property_handle.md#采样候选与选中输入树的分段恢复)。复用布局、注册及固定子计划定价流程，保留实际采样率统计。

@@ -776,6 +776,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::UNSUPPORTED;
 			return report;
 		}
+		auto calibration = std::chrono::steady_clock::now();
 		// Larger domains replace native hashing, so price the complete join including directory construction.
 		double worst = 1;
 		for (idx_t rep = 0; rep < 2; rep++) {
@@ -796,6 +797,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.fixed_ns += ns[1];
 			worst = std::min(worst, ns[0] > 0 ? 1 - ns[1] / ns[0] : 0.);
 		}
+		report.calibration_ns =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration)
+		        .count();
 		report.savings_ns = report.forecast.Estimate(worst);
 	}
 	if (candidate->code) {

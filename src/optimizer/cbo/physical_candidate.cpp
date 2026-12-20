@@ -1765,31 +1765,48 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	struct CorrelatedMarkProgress {
+		Memo::SlotMappingProgress mapping;
+		LogicalAggregate grouping {TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {}};
+		optional<double> groups;
+		vector<unique_ptr<BoundAggregateExpression>> aggregates;
+		vector<AggregateObject> objects;
+		double result_vectors = 0;
+	};
+
 	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
-	                               CostInput &cost) {
+	                               CostInput &cost, unique_ptr<CorrelatedMarkProgress> &progress) {
 		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
 		if (join.join_type != JoinType::MARK || join.mark_types.empty() ||
 		    join.mark_types.size() + 1 != join.conditions.size()) {
 			return true;
 		}
-		auto input = FunctionInputRelation(expression, work, build, 1);
-		LogicalAggregate grouping(TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {});
-		for (idx_t i = 0; i < join.mark_types.size(); i++) {
-			work.Step();
-			grouping.groups.push_back(join.conditions[i].GetRHS().Copy());
+		if (!progress) {
+			progress = make_uniq<CorrelatedMarkProgress>();
 		}
-		auto groups = RelationStatisticsHelper::ExtractAggregationStats(grouping, input, context);
-		if (!groups) {
-			throw InternalException("Native MARK grouping lost its selected build domains");
+		auto &cursor = *progress;
+		if (!cursor.groups) {
+			auto &keys = cursor.grouping.groups;
+			while (keys.size() < join.mark_types.size()) {
+				work.Step();
+				keys.push_back(join.conditions[keys.size()].GetRHS().Copy());
+			}
+			auto input = FunctionInputRelation(expression, work, build, 1, cursor.mapping);
+			auto groups = RelationStatisticsHelper::ExtractAggregationStats(cursor.grouping, input, context);
+			if (!groups) {
+				throw InternalException("Native MARK grouping lost its selected build domains");
+			}
+			cursor.groups = MinValue(std::numeric_limits<double>::max(), groups->GetCardinalityForCost().GetDouble());
+			cursor.aggregates = BindCorrelatedMarkJoinAggregates(context);
+			work.budget.CheckInterrupt();
+			GetVersion();
 		}
-		cost.groups = MinValue(std::numeric_limits<double>::max(), groups->GetCardinalityForCost().GetDouble());
-		auto aggregates = BindCorrelatedMarkJoinAggregates(context);
-		work.budget.CheckInterrupt();
-		GetVersion();
-		vector<AggregateObject> objects;
-		double result_vectors = 0;
-		for (auto &aggregate : aggregates) {
+		cost.groups = *cursor.groups;
+		auto &objects = cursor.objects;
+		auto &result_vectors = cursor.result_vectors;
+		while (objects.size() < cursor.aggregates.size()) {
 			work.Step();
+			auto &aggregate = cursor.aggregates[objects.size()];
 			objects.emplace_back(*aggregate);
 			result_vectors =
 			    NativeCandidateAdd(result_vectors, double(GetTypeIdSize(aggregate->GetReturnType().InternalType())) *
@@ -4407,6 +4424,7 @@ struct NativePhysicalCandidateProvider::State {
 			Mode mode;
 			bool waits_for_build;
 			double prefix = 0;
+			idx_t next_child = 0;
 		};
 
 		vector<Branch> pending;
@@ -4431,12 +4449,24 @@ struct NativePhysicalCandidateProvider::State {
 			auto mode = cursor.pending.back().mode;
 			const bool waits_for_build = cursor.pending.back().waits_for_build;
 			auto prefix = cursor.pending.back().prefix;
-			cursor.pending.pop_back();
+			const auto next = cursor.pending.back().next_child;
 			if (!node.native_parameters || node.enforcer) {
 				return {};
 			}
 			const auto &parameters = *node.native_parameters;
-			switch (parameters.implementation) {
+			const auto implementation = parameters.implementation;
+			const bool aggregate = implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
+			                       implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
+			                       implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
+			if (aggregate || (mode == Mode::DIRECT && implementation == NativePhysicalImplementation::PROJECTION)) {
+				// Both explicit projections and the projection extracted below an aggregate must be parallel.
+				const auto &snapshot = memo.GetOperatorSnapshot(node.expression);
+				if (snapshot.GetScalarProperties([&]() { work.Step(); }).requires_ordered_execution) {
+					return {};
+				}
+			}
+			cursor.pending.pop_back();
+			switch (implementation) {
 			case NativePhysicalImplementation::COLUMN_DATA_SCAN: {
 				const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
 				if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -4464,9 +4494,13 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				continue;
 			}
+			case NativePhysicalImplementation::HASH_AGGREGATE:
+			case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 			case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 				const auto &recipe = parameters.AggregateProgram().expressions;
-				if (mode != Mode::UNRESOLVED || !recipe || recipe->IsOrderDependent()) {
+				if (mode != Mode::UNRESOLVED || !recipe ||
+				    (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE &&
+				     recipe->IsOrderDependent())) {
 					return {};
 				}
 				mode = Mode::DIRECT;
@@ -4496,20 +4530,28 @@ struct NativePhysicalCandidateProvider::State {
 				cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
 				continue;
 			case NativePhysicalImplementation::UNION_ALL:
-			case NativePhysicalImplementation::CROSS_PRODUCT: {
+				if (mode != Mode::UNRESOLVED || node.children.size() < 2) {
+					return {};
+				}
+				// Union siblings inherit the same dependency. Keep wide fanouts interruptible.
+				if (next + 2 < node.children.size()) {
+					cursor.pending.push_back({node, mode, waits_for_build, 0, next + 1});
+				} else {
+					cursor.pending.push_back({*node.children[next + 1], mode, waits_for_build});
+				}
+				cursor.pending.push_back({*node.children[next], mode, waits_for_build});
+				continue;
+			case NativePhysicalImplementation::HASH_JOIN:
+			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+			case NativePhysicalImplementation::CROSS_PRODUCT:
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
 				}
-				// A join build starts a new pipeline. The probe waits for it; union siblings inherit the pipeline.
-				const bool cross = parameters.implementation == NativePhysicalImplementation::CROSS_PRODUCT;
-				cursor.pending.push_back({*node.children[1], mode, !cross && waits_for_build});
-				cursor.pending.push_back({*node.children[0], mode, cross || waits_for_build});
+				// The build starts a new pipeline, and the probe waits for it.
+				cursor.pending.push_back({*node.children[1], mode, false});
+				cursor.pending.push_back({*node.children[0], mode, true});
 				continue;
-			}
 			case NativePhysicalImplementation::PROJECTION:
-				if (mode == Mode::DIRECT && node.input.operation != CostOperation::PASS_THROUGH) {
-					return {};
-				}
 				break;
 			case NativePhysicalImplementation::FILTER:
 				if (mode == Mode::BUFFERED) {
@@ -4531,9 +4573,6 @@ struct NativePhysicalCandidateProvider::State {
 		} else {
 			consumers.buffered -= cursor.gated_readers;
 			consumers.materialized += cursor.gated_readers;
-		}
-		if (consumers.materialized && consumers.direct && !consumers.buffered) {
-			return {};
 		}
 		return consumers;
 	}
@@ -5079,6 +5118,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<LimitedDistinctProgress> limited;
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<FilterProgress> filter;
+		unique_ptr<CorrelatedMarkProgress> mark;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -5390,7 +5430,7 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_JOIN &&
-				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost)) {
+				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost, cursor.mark)) {
 					return nullopt;
 				}
 				if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
