@@ -1,3 +1,4 @@
+#include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -7,6 +8,7 @@
 #include "cbo_table_in_out_helpers.hpp"
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
@@ -1033,6 +1035,102 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		CHECK(resumed.records == serial.records);
 		CHECK(resumed.storage == serial.storage);
 	}
+}
+
+struct CandidateStagedScan : TableScanPlan {
+	void Bind(ClientContext &, LogicalOperator &) const override {
+		throw InternalException("Cost-only staged scan");
+	}
+};
+
+TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pricing",
+          "[cbo][cbo_native_physical][cbo_filter_progress]") {
+	const auto staged = GENERATE(false, true);
+	CAPTURE(staged);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE inputs AS SELECT i a,i+1 b,i+2 c FROM range(8192) t(i)"));
+	con.BeginTransaction();
+	using Experiment = selfevol::FilterExperiment;
+	idx_t calls = 0;
+	if (!staged) {
+		Experiment::EnableCosting(*con.context, [&]() {
+			Experiment::Offer offer = [&](const Expression &expr) {
+				calls++;
+				return std::make_optional(selfevol::FilterChoice {1, 2, 0.5, 0});
+			};
+			return std::make_pair(offer, Experiment::Binder());
+		});
+	}
+	auto active = con.Submit("SELECT * FROM range(8192)");
+	REQUIRE_FALSE(active->HasError());
+	auto run = [&](idx_t allowance) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM inputs WHERE c>1 AND a<5000 AND b!=270");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &filter = *planner.plan->children[0];
+		REQUIRE(filter.type == LogicalOperatorType::LOGICAL_FILTER);
+		REQUIRE(filter.expressions.size() >= 3);
+		if (staged) {
+			auto &get = filter.children[0]->Cast<LogicalGet>();
+			get.function.get_staged_filter =
+			    [](ClientContext &, const LogicalGet &, const vector<unique_ptr<Expression>> &terms,
+			       const vector<idx_t> &outputs, shared_ptr<TableFunctionInfo> &) -> shared_ptr<const TableScanPlan> {
+				REQUIRE(terms.size() == 3);
+				REQUIRE(outputs.size() == 3);
+				return make_shared_ptr<CandidateStagedScan>();
+			};
+		}
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 20000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEngine engine(memo, statistics, budget, provider, false);
+		SearchResult result;
+		for (idx_t step = 0; step < 1024; step++) {
+			auto before = budget.GetConsumedWork();
+			result = engine.OptimizeStages(root, required, {{SearchStageId(9), nullopt, allowance}});
+			REQUIRE(budget.GetConsumedWork() - before <= allowance);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
+			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+		}
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		idx_t found = 0;
+		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+				if (!record->native_parameters) {
+					continue;
+				}
+				if (staged && record->input.operation == CostOperation::FILTER_SCAN) {
+					REQUIRE(record->native_parameters->GetProgram<TableScanPlan>());
+					found++;
+				}
+				if (!staged && record->native_parameters->GetProgram<selfevol::FilterChoice>()) {
+					found++;
+				}
+			}
+		}
+		REQUIRE(found > 0);
+		return std::make_tuple(result.best->cost.total, found, budget.GetConsumedWork(SearchWork::GENERATE));
+	};
+	auto serial = run(20000);
+	auto offers = calls;
+	calls = 0;
+	auto resumed = run(2);
+	CHECK(serial == resumed);
+	CHECK(offers == calls);
+	if (!staged) {
+		Experiment::Disable(*con.context);
+	}
+	active.reset();
+	con.Rollback();
 }
 
 TEST_CASE("CBO SAMPLE resumes across wide layouts and selected input trees",
