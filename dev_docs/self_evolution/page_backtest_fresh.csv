@@ -30,3 +30,7 @@ nn12d,Q69,2,-3275531,-2237469,reject
 nn13d,Q588,2,-83441,-2156,reject
 nn13d,Q626,2,-17871,23530,false_reject
 nn13d,Q654,2,0.0,-80306,reject
+no6d,Q85,3,0.0,196343,false_reject
+no6d,Q515,3,-278174,-283877,reject
+no6d,Q564,3,-171788.061,-138561,reject
+no6d,Q536,3,-924351,-229978,reject

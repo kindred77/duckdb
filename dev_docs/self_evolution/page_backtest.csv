@@ -126,3 +126,11 @@ no2d,Q748,7,19011,2440,keep
 no2d,Q754,7,16817.195,12200,keep
 no2d,Q19,7,5905,3882,keep
 no3d,Q516,0,-36800,-3458,reject
+no6d,Q85,7,0.0,196343,false_reject
+no6d,Q404,7,-7060.288,1190,false_reject
+no6d,Q529,7,0.0,-33228,reject
+no6d,Q515,7,-278174,-283877,reject
+no6d,Q564,7,-126067,-138561,reject
+no6d,Q619,7,-130946,-128417,reject
+no6d,Q536,7,-924351,-229978,reject
+no6d,Q69,7,0.0,-17859,reject

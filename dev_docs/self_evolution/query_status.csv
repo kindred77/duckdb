@@ -78,7 +78,7 @@ Q81,table,node,TOP_N,1,1,admitted,
 Q82,table,node,TOP_N,1,1,admitted,
 Q83,table,node,JOIN_PROBE,1,1,admitted,
 Q84,table,node,JOIN_PROBE,1,1,admitted,
-Q85,table,node,JOIN_PROBE,1,1,rejected,cost
+Q85,table,node,JOIN_PROBE,1,1,admitted,
 Q86,table,node,JOIN_PROBE,1,1,admitted,
 Q87,table,node,TABLE_SCAN,1,1,admitted,
 Q88,table,node,TABLE_SCAN,1,1,admitted,
