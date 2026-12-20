@@ -4113,6 +4113,52 @@ TEST_CASE("Delim distinct statistics follow key order and rebind independently",
 	con.Rollback();
 }
 
+TEST_CASE("Nested Delim statistics respect flipped producer boundaries", "[cbo][cbo_statistics][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	auto scan = [](idx_t id) {
+		return make_uniq<LogicalDelimGet>(TableIndex(id), vector<LogicalType> {LogicalType::INTEGER});
+	};
+	auto join = [](unique_ptr<LogicalOperator> producer, unique_ptr<LogicalOperator> consumer, bool flipped) {
+		auto result = make_uniq<LogicalComparisonJoin>(JoinType::INNER, LogicalOperatorType::LOGICAL_DELIM_JOIN);
+		result->delim_flipped = flipped;
+		result->duplicate_eliminated_columns.push_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, producer->GetColumnBindings()[0]));
+		result->children.push_back(std::move(producer));
+		result->children.push_back(std::move(consumer));
+		if (flipped) {
+			std::swap(result->children[0], result->children[1]);
+		}
+		result->conditions.emplace_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, result->children[0]->GetColumnBindings()[0]),
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, result->children[1]->GetColumnBindings()[0]),
+		    ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+		return result;
+	};
+	auto inner = join(scan(101), scan(102), true);
+	auto outer = join(StatisticsScan(make_shared_ptr<idx_t>(0), true), std::move(inner), false);
+	outer->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(outer));
+	auto &inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	auto &nested = memo.GetChildGroups(memo.GetRepresentativeExpressionId(inputs[1]));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto source = provider.GetGroupStatisticsSnapshot(inputs[0]);
+	auto first = provider.GetPlanStatisticsSnapshot(memo.GetRepresentativeExpressionId(nested[1]), nested[1], {}, {},
+	                                                {{TableIndex(101), source}});
+	auto second_id = memo.GetRepresentativeExpressionId(nested[0]);
+	auto second = provider.GetPlanStatisticsSnapshot(second_id, nested[0], {}, {},
+	                                                 {{TableIndex(101), source}, {TableIndex(102), first}});
+	CHECK(second->bindings == memo.GetOriginalOutputBindings(nested[0]));
+	CHECK(second->estimated_rows <= first->estimated_rows);
+	CHECK_THROWS(provider.GetPlanStatisticsSnapshot(second_id, nested[0], {}, {}, {{TableIndex(102), source}}));
+	REQUIRE(provider.GetGroupStatisticsSnapshot(root));
+	con.Rollback();
+}
+
 TEST_CASE("CBO retains raw Delim keys and distinct consumer identities", "[cbo][cbo_statistics][cbo_delim]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -4127,6 +4173,10 @@ TEST_CASE("CBO retains raw Delim keys and distinct consumer identities", "[cbo][
 	vector<GroupId> pending {root};
 	idx_t owners = 0;
 	idx_t scans = 0;
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	GroupId producer;
+	REQUIRE(provider.GetGroupStatisticsSnapshot(root));
 	while (!pending.empty()) {
 		auto group = pending.back();
 		pending.pop_back();
@@ -4141,6 +4191,7 @@ TEST_CASE("CBO retains raw Delim keys and distinct consumer identities", "[cbo][
 			auto &join = node->Cast<LogicalComparisonJoin>();
 			auto &source = snapshot.GetOperator().Cast<LogicalComparisonJoin>();
 			CHECK(join.delim_flipped == source.delim_flipped);
+			producer = children[join.delim_flipped ? 1 : 0];
 			REQUIRE(join.duplicate_eliminated_columns.size() == 1);
 			CHECK(join.duplicate_eliminated_columns[0]->Equals(*source.duplicate_eliminated_columns[0]));
 			CHECK(join.duplicate_eliminated_columns[0].get() != source.duplicate_eliminated_columns[0].get());
@@ -4151,6 +4202,23 @@ TEST_CASE("CBO retains raw Delim keys and distinct consumer identities", "[cbo][
 			REQUIRE(children.empty());
 			CHECK(get.GetColumnBindings() == snapshot.GetOutputBindings());
 			CHECK(get.chunk_types == get.types);
+			REQUIRE(producer.IsValid());
+			auto representative = provider.GetGroupStatisticsSnapshot(group);
+			REQUIRE(representative->bindings == get.GetColumnBindings());
+			auto original = provider.GetGroupStatisticsSnapshot(producer);
+			auto selected = original->CopyStatistics(budget);
+			selected.rows = 0;
+			selected.relation.max_cardinality = 0;
+			selected.relation.CapCurrentDomainsToCardinality();
+			auto empty = provider.CreateSnapshot(producer, selected, budget);
+			auto fixed = provider.GetPlanStatisticsSnapshot(expr, group, {}, {}, {{get.table_index, empty}});
+			CHECK(fixed->max_cardinality == optional_idx(0));
+			CHECK(fixed->estimated_rows == 0);
+			CHECK(fixed->bindings == representative->bindings);
+			CHECK(representative->estimated_rows > 0);
+			CHECK(provider.GetGroupStatisticsSnapshot(group) == representative);
+			CHECK_THROWS(provider.GetPlanStatisticsSnapshot(expr, group, {}));
+			CHECK_THROWS(provider.GetPlanStatisticsSnapshot(expr, group, {}, {}, {{get.table_index, representative}}));
 		}
 	}
 	CHECK(owners == 1);
@@ -4163,6 +4231,7 @@ TEST_CASE("CBO retains raw Delim keys and distinct consumer identities", "[cbo][
 	auto first = scan(10001);
 	auto second = scan(10002);
 	CHECK(first != second);
+	CHECK_THROWS(provider.GetGroupStatisticsSnapshot(first));
 	con.Rollback();
 }
 

@@ -209,7 +209,7 @@ private:
 	friend class NativeRuleSearch;
 	bool AppendAuxiliaryDependencies(const NativeStatisticsDependencies &proof,
 	                                 map<idx_t, GroupPropertyVersion> &dependencies, optional_idx &next);
-	struct CTESource {
+	struct ProducerSource {
 		GroupId group;
 		vector<GroupExpressionId> definitions;
 	};
@@ -220,7 +220,7 @@ private:
 		GroupPropertyVersion root_version;
 		idx_t checked_epoch;
 		vector<NativeStatisticsDependency> auxiliary;
-		vector<pair<GroupExpressionId, CTESource>> consumers;
+		vector<pair<GroupExpressionId, ProducerSource>> consumers;
 		NativeStatisticsDependencies::ValidationProgress validation;
 	};
 	optional<bool> ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch);
@@ -257,7 +257,7 @@ private:
 	idx_t sources_version = DConstants::INVALID_INDEX;
 	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
-	unordered_map<idx_t, CTESource> cte_sources;
+	unordered_map<idx_t, ProducerSource> consumer_sources;
 	idx_t next_dependency_identity = 0;
 	unordered_map<idx_t, DependencyEntry> dependency_cache;
 	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;

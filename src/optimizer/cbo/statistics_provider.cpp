@@ -26,6 +26,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -53,7 +55,7 @@ struct NativeStatisticsProvider::CachedStatistics {
 	optional_idx projection_identity;
 	optional<GroupPropertyVersion> input_version;
 	GroupExpressionId expression;
-	GroupId cte_producer;
+	GroupId producer_group;
 	vector<Dependency> dependencies;
 	vector<NativeStatisticsDependency> definitions;
 	mutable idx_t validated_generation = 0;
@@ -422,19 +424,67 @@ void NativeStatisticsProvider::CaptureSources() {
 		sources.push_back(expression);
 	}
 	auto captured_catalogs = catalogs;
-	unordered_map<idx_t, CTESource> captured_sources;
-	unordered_map<TableIndex, CTESource> producers;
+	unordered_map<idx_t, ProducerSource> captured_sources;
+	unordered_map<TableIndex, ProducerSource> producers;
 	vector<ProducerOwner> captured_owners;
 	vector<pair<GroupExpressionId, TableIndex>> consumers;
+	vector<GroupExpressionId> delim_scans;
+	set<pair<idx_t, idx_t>> delim_owners;
 	for (auto expression : sources) {
 		budget.RecordMandatoryWork();
 		auto &node = memo.GetOperatorSnapshot(expression).GetOperator();
+		if (node.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			delim_scans.push_back(expression);
+		}
+		if (node.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+			const auto &join = node.Cast<LogicalComparisonJoin>();
+			const auto &inputs = memo.GetChildGroups(expression);
+			if (inputs.size() != 2 || join.duplicate_eliminated_columns.empty()) {
+				throw InvalidInputException("Invalid native Delim producer layout");
+			}
+			const auto producer = inputs[join.delim_flipped ? 1 : 0];
+			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
+			                           memo.GetLogicalMembersVersion(memo.ResolveGroup(producer)).group_identity});
+			vector<GroupId> pending {inputs[join.delim_flipped ? 0 : 1]};
+			while (!pending.empty()) {
+				budget.RecordMandatoryWork();
+				const auto group = pending.back();
+				pending.pop_back();
+				auto member = memo.GetOriginalRepresentativeExpressionId(group);
+				if (!delim_owners.emplace(member.index, expression.index).second) {
+					continue;
+				}
+				auto &child = memo.GetOperatorSnapshot(member).GetOperator();
+				auto &children = memo.GetChildGroups(member);
+				if (child.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+					auto &scan = child.Cast<LogicalDelimGet>();
+					if (scan.chunk_types.size() != join.duplicate_eliminated_columns.size()) {
+						throw InvalidInputException("Delim scan does not match the producer key count");
+					}
+					for (idx_t i = 0; i < scan.chunk_types.size(); i++) {
+						budget.RecordMandatoryWork();
+						if (!scan.chunk_types[i].EqualsIncludingCollation(
+						        join.duplicate_eliminated_columns[i]->GetReturnType())) {
+							throw InvalidInputException("Delim scan does not match the producer key type");
+						}
+					}
+					if (!captured_sources.emplace(member.index, ProducerSource {producer, {expression}}).second) {
+						throw InvalidInputException("Ambiguous native Delim scan owner");
+					}
+				} else if (child.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+					// A nested Delim consumer belongs to its own scope. Its producer still sees the outer keys.
+					pending.push_back(children.at(child.Cast<LogicalComparisonJoin>().delim_flipped ? 1 : 0));
+				} else {
+					pending.insert(pending.end(), children.begin(), children.end());
+				}
+			}
+		}
 		if (node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			auto producer = memo.GetChildGroups(expression)[0];
 			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
 			                           memo.GetLogicalMembersVersion(memo.ResolveGroup(producer)).group_identity});
 			auto inserted =
-			    producers.emplace(node.Cast<LogicalMaterializedCTE>().table_index, CTESource {producer, {}});
+			    producers.emplace(node.Cast<LogicalMaterializedCTE>().table_index, ProducerSource {producer, {}});
 			if (!inserted.second && memo.ResolveGroup(inserted.first->second.group) != memo.ResolveGroup(producer)) {
 				throw InvalidInputException("Ambiguous native CTE producer definition");
 			}
@@ -461,6 +511,12 @@ void NativeStatisticsProvider::CaptureSources() {
 		}
 		verify();
 	}
+	for (auto scan : delim_scans) {
+		budget.RecordMandatoryWork();
+		if (!captured_sources.count(scan.index)) {
+			throw InvalidInputException("Native Delim scan has no visible producer");
+		}
+	}
 	for (auto &consumer : consumers) {
 		budget.RecordMandatoryWork();
 		auto found = producers.find(consumer.second);
@@ -471,7 +527,7 @@ void NativeStatisticsProvider::CaptureSources() {
 	}
 	verify();
 	catalogs = std::move(captured_catalogs);
-	cte_sources = std::move(captured_sources);
+	consumer_sources = std::move(captured_sources);
 	producer_owners = std::move(captured_owners);
 	sources_version = registration_version;
 }
@@ -565,9 +621,9 @@ bool NativeStatisticsProvider::IsCurrent(const CachedStatistics &entry, idx_t de
 			return false;
 		}
 	}
-	if (entry.cte_producer.IsValid()) {
-		auto producer = cte_sources.find(entry.expression.index);
-		if (producer == cte_sources.end() || producer->second.group != entry.cte_producer) {
+	if (entry.producer_group.IsValid()) {
+		auto producer = consumer_sources.find(entry.expression.index);
+		if (producer == consumer_sources.end() || producer->second.group != entry.producer_group) {
 			return false;
 		}
 	}
@@ -673,8 +729,8 @@ optional<bool> NativeStatisticsProvider::ValidateDependencyEntry(DependencyEntry
 				return nullopt;
 			}
 			auto &consumer = entry.consumers[progress.next - entry.auxiliary.size()];
-			auto found = cte_sources.find(consumer.first.index);
-			if (found == cte_sources.end() || found->second.group != consumer.second.group ||
+			auto found = consumer_sources.find(consumer.first.index);
+			if (found == consumer_sources.end() || found->second.group != consumer.second.group ||
 			    found->second.definitions != consumer.second.definitions) {
 				progress = {};
 				return false;
@@ -839,12 +895,13 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 				build.pending.push_back({child, GroupExpressionId()});
 			}
 			visit.registered = true;
+			const auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
 			visit.consumer =
-			    memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
+			    type == LogicalOperatorType::LOGICAL_CTE_REF || type == LogicalOperatorType::LOGICAL_DELIM_GET;
 			key.push_back(visit.consumer);
 			if (visit.consumer) {
-				auto found = cte_sources.find(expression.index);
-				if (found == cte_sources.end()) {
+				auto found = consumer_sources.find(expression.index);
+				if (found == consumer_sources.end()) {
 					throw InvalidInputException("Missing native CTE producer definition");
 				}
 				auto producer = found->second.group;
@@ -856,7 +913,7 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 			}
 		}
 		if (visit.consumer) {
-			const auto &definitions = cte_sources.at(visit.expression.index).definitions;
+			const auto &definitions = consumer_sources.at(visit.expression.index).definitions;
 			for (; visit.next_definition < definitions.size(); visit.next_definition++) {
 				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
 					return false;
@@ -981,9 +1038,9 @@ bool NativeStatisticsProvider::AppendAuxiliaryDependencies(const NativeStatistic
 
 GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer) {
 	CheckCurrent();
-	auto found = cte_sources.find(consumer.index);
+	auto found = consumer_sources.find(consumer.index);
 	if (memo.GetOperatorSnapshot(consumer).GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF ||
-	    found == cte_sources.end() || !found->second.group.IsValid()) {
+	    found == consumer_sources.end() || !found->second.group.IsValid()) {
 		throw InvalidInputException("Missing native CTE producer definition");
 	}
 	return found->second.group;
@@ -1286,6 +1343,75 @@ static NativeStatisticsView ValidateCTEStatistics(NativeStatisticsView producer,
 	return producer;
 }
 
+static const vector<ColumnBinding> &ProducerBindings(const NativeOperatorSnapshot &owner,
+                                                     const NativeOperatorSnapshot &consumer) {
+	if (consumer.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		return consumer.GetOutputBindings();
+	}
+	auto &join = owner.GetOperator().Cast<LogicalComparisonJoin>();
+	return owner.GetChildOutputBindings()[join.delim_flipped ? 1 : 0];
+}
+
+static NativeStatisticsView DeriveConsumerStatistics(ClientContext &context, NativeStatisticsView input,
+                                                     const NativeOperatorSnapshot &owner,
+                                                     const NativeOperatorSnapshot &consumer, SearchBudget &budget) {
+	if (consumer.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		return ValidateCTEStatistics(std::move(input), consumer, budget);
+	}
+	auto &join = owner.GetOperator().Cast<LogicalComparisonJoin>();
+	auto &bindings = ProducerBindings(owner, consumer);
+	RelationStatsExtractor extractor(context);
+	auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(join, input.relation, extractor);
+	if (!keys || keys->columns.size() != consumer.GetOutputBindings().size()) {
+		throw InvalidInputException("Cannot derive native Delim key statistics");
+	}
+	NativeStatisticsView result;
+	auto scan = consumer.CopyOperatorWithoutChildren();
+	auto rebound = RelationStatisticsHelper::RebindOutputStats(*keys, *scan);
+	if (!rebound) {
+		throw InvalidInputException("Cannot bind native Delim key statistics");
+	}
+	result.relation = std::move(*rebound);
+	if (input.rows.IsValid()) {
+		result.source = StatisticsSource::NATIVE_ESTIMATE;
+		result.rows = result.relation.cardinality.GetIndex();
+	}
+	BindingPrefixIndex index;
+	auto checkpoint = [&]() {
+		budget.RecordMandatoryWork();
+	};
+	for (idx_t i = 0; i < join.duplicate_eliminated_columns.size(); i++) {
+		checkpoint();
+		auto &key = *join.duplicate_eliminated_columns[i];
+		if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			throw NotImplementedException("Native Delim statistics require bound key columns");
+		}
+		auto slot = index.Find(bindings, key.Cast<BoundColumnRefExpression>().Binding(), checkpoint);
+		if (!slot.IsValid() || !input.columns.at(slot.GetIndex()).type.EqualsIncludingCollation(key.GetReturnType())) {
+			throw InvalidInputException("Delim key has no matching producer column");
+		}
+		auto column = input.columns[slot.GetIndex()];
+		auto &relation_column = result.relation.columns[i];
+		if (column.statistics) {
+			auto metadata = make_shared_ptr<BaseStatistics>(column.statistics->Copy());
+			metadata->ResetAdditiveStatistics();
+			column.statistics = metadata;
+			relation_column.base_stats = metadata;
+			relation_column.value_bounds = metadata;
+			if (metadata->GetStatsType() == StatisticsType::LIST_STATS) {
+				relation_column.list_stats = metadata;
+			}
+		}
+		if (column.distinct_count.IsValid()) {
+			column.distinct_count = MinValue(column.distinct_count.GetIndex(), result.relation.cardinality.GetIndex());
+		}
+		result.width_bytes +=
+		    NativeStatisticsView::EstimateTypeWidth(column.type, result.has_variable_width, checkpoint);
+		result.columns.push_back(std::move(column));
+	}
+	return result;
+}
+
 static MemoSlotMapping ValidatePlanStatisticsChild(const Memo &memo, SearchBudget &budget, StatisticsVersion current,
                                                    GroupId input, const vector<LogicalType> &types,
                                                    const shared_ptr<const NativeStatisticsSnapshot> &child) {
@@ -1391,8 +1517,8 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 	for (auto &cte : ctes) {
 		inherit(cte.statistics, true);
 	}
-	auto producer = cte_sources.find(expression.index);
-	if (producer != cte_sources.end()) {
+	auto producer = consumer_sources.find(expression.index);
+	if (producer != consumer_sources.end()) {
 		add(producer->second.group, memo.GetLogicalPropertiesVersion(producer->second.group));
 		for (auto definition : producer->second.definitions) {
 			auto owner = memo.GetExpressionGroup(definition);
@@ -1406,7 +1532,7 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 			add(dependency.group, dependency.version);
 		}
 	}
-	if (children.empty() && producer == cte_sources.end()) {
+	if (children.empty() && producer == consumer_sources.end()) {
 		vector<reference<const CachedStatistics>> pending {*cache.at(expression.index)};
 		unordered_set<idx_t> seen;
 		while (!pending.empty()) {
@@ -1483,20 +1609,24 @@ NativeStatisticsView NativeStatisticsProvider::GetPlanStatistics(
 		throw InvalidInputException("CBO plan statistics require every selected child");
 	}
 	auto cte_index = IndexCTEStatistics(memo, current, ctes, budget);
-	if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &ref = snapshot.GetOperator().Cast<LogicalCTERef>();
-		auto found = cte_index.find(ref.cte_index);
+	auto &op = snapshot.GetOperator();
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF || op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+		const auto id = op.type == LogicalOperatorType::LOGICAL_CTE_REF ? op.Cast<LogicalCTERef>().cte_index
+		                                                                : op.Cast<LogicalDelimGet>().table_index;
+		auto found = cte_index.find(id);
 		if (found == cte_index.end()) {
-			throw InvalidInputException("Missing native CTE producer statistics");
+			throw InvalidInputException("Missing native CTE or Delim producer statistics");
 		}
-		auto producer = cte_sources.at(expression.index).group;
+		auto producer = consumer_sources.at(expression.index).group;
 		auto &input = ctes[found->second].statistics;
 		if (memo.ResolveGroup(input->group) != memo.ResolveGroup(producer)) {
-			throw InvalidInputException("Native CTE statistics belong to a different producer");
+			throw InvalidInputException("Native CTE or Delim statistics belong to a different producer");
 		}
 		auto mapping = memo.GetSlotMapping(producer, input->group, [&]() { budget.RecordMandatoryWork(); });
-		auto result = ValidateCTEStatistics(input->CopyDerivationInput(mapping, snapshot.GetOutputBindings(), budget),
-		                                    snapshot, budget);
+		auto &owner = memo.GetOperatorSnapshot(consumer_sources.at(expression.index).definitions.front());
+		auto result = DeriveConsumerStatistics(
+		    context, input->CopyDerivationInput(mapping, ProducerBindings(owner, snapshot), budget), owner, snapshot,
+		    budget);
 		CheckCurrent();
 		return result;
 	}
@@ -1910,9 +2040,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	auto entry = BeginStatistics(expression);
 	auto &snapshot = memo.GetOperatorSnapshot(expression);
-	if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto source = cte_sources.find(expression.index);
-		if (source == cte_sources.end() || !source->second.group.IsValid()) {
+	if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF ||
+	    snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+		auto source = consumer_sources.find(expression.index);
+		if (source == consumer_sources.end() || !source->second.group.IsValid()) {
 			throw InvalidInputException("Missing native CTE producer definition");
 		}
 		auto producer = source->second.group;
@@ -1924,12 +2055,13 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		CheckCurrent();
 		auto mapping = memo.GetSlotMapping(producer, memo.GetExpressionGroup(producer_expression),
 		                                   [&]() { budget.RecordMandatoryWork(); });
-		auto result = ValidateCTEStatistics(
-		    NativeStatisticsView::Remap(std::move(input), mapping, snapshot.GetOutputBindings(), budget), snapshot,
-		    budget);
+		auto &owner = memo.GetOperatorSnapshot(source->second.definitions.front());
+		auto result = DeriveConsumerStatistics(
+		    context, NativeStatisticsView::Remap(std::move(input), mapping, ProducerBindings(owner, snapshot), budget),
+		    owner, snapshot, budget);
 		entry->statistics = FreezeSnapshotView(result, budget);
-		entry->cte_producer = producer;
-		for (auto definition : cte_sources.at(expression.index).definitions) {
+		entry->producer_group = producer;
+		for (auto definition : consumer_sources.at(expression.index).definitions) {
 			budget.RecordMandatoryWork();
 			auto owner = memo.GetExpressionGroup(definition);
 			entry->definitions.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
@@ -2263,6 +2395,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				column.statistics = group_metadata[i];
 			} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 			            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			            shape.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
 			            shape.type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
 			            shape.type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
 			            shape.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN) &&
