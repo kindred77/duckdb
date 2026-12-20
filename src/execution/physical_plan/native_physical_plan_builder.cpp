@@ -124,6 +124,10 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 		arity = 2;
 		break;
+	case NativePhysicalImplementation::ASOF_JOIN:
+		expected = LogicalOperatorType::LOGICAL_ASOF_JOIN;
+		arity = 2;
+		break;
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -263,6 +267,37 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			if (!condition || condition->GetReturnType() != LogicalType::BOOLEAN) {
 				return "Native ANY join requires a boolean condition";
 			}
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty() ||
+		    (join.join_type != JoinType::INNER && join.join_type != JoinType::LEFT &&
+		     join.join_type != JoinType::RIGHT && join.join_type != JoinType::OUTER)) {
+			return "Unsupported native sorted ASOF shape";
+		}
+		idx_t ranges = 0;
+		for (auto &condition : join.conditions) {
+			if (!IsColumnJoinCondition(condition) ||
+			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
+				return "Sorted ASOF requires matching column comparisons";
+			}
+			switch (condition.GetComparisonType()) {
+			case ExpressionType::COMPARE_EQUAL:
+			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+				break;
+			case ExpressionType::COMPARE_GREATERTHAN:
+			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			case ExpressionType::COMPARE_LESSTHAN:
+			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+				ranges++;
+				break;
+			default:
+				return "Unsupported sorted ASOF comparison";
+			}
+		}
+		if (ranges != 1) {
+			return "Sorted ASOF requires one range key";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -584,6 +619,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::ASOF_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -896,6 +932,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 			return price(generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition)));
 		}
 		return price(generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right));
+	}
+	case NativePhysicalImplementation::ASOF_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		return price(generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {}));
 	}
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:

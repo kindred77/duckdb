@@ -202,6 +202,8 @@ protected:
 	PhysicalOperator &CreatePlan(LogicalPivot &op);
 
 	PhysicalOperator &PlanAsOfJoin(LogicalComparisonJoin &op);
+	PhysicalOperator &BuildSortedAsOfJoin(LogicalComparisonJoin &op, PhysicalOperator &left, PhysicalOperator &right,
+	                                      vector<column_t> lhs, vector<column_t> rhs);
 	PhysicalOperator &PlanComparisonJoin(LogicalComparisonJoin &op);
 	PhysicalOperator &BuildBlockwiseJoin(LogicalComparisonJoin &op, PhysicalOperator &left, PhysicalOperator &right);
 	PhysicalOperator &BuildBlockwiseJoin(LogicalJoin &op, PhysicalOperator &left, PhysicalOperator &right,

@@ -205,6 +205,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
+		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN &&
+		    (Settings::Get<DebugAsofIejoinSetting>(context) ||
+		     Settings::Get<AsofLoopJoinThresholdSetting>(context) != 0)) {
+			return false;
+		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
 			if (get.bind_data && !get.function.supports_bind_data_copy &&
@@ -468,8 +473,10 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	const auto native_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	const auto default_collation = Settings::Get<DefaultCollationSetting>(context);
 	const auto perfect_hash_threshold = Settings::Get<PerfectHtThresholdSetting>(context);
-	validate_configuration = [this, enabled, debug_disabled, policy, native_memory_limit, native_threads,
-	                          default_collation, perfect_hash_threshold]() {
+	const auto asof_threshold = Settings::Get<AsofLoopJoinThresholdSetting>(context);
+	const auto asof_ie = Settings::Get<DebugAsofIejoinSetting>(context);
+	validate_configuration = [this, asof_threshold, asof_ie, enabled, debug_disabled, policy, native_memory_limit,
+	                          native_threads, default_collation, perfect_hash_threshold]() {
 		if (enabled != Settings::Get<EnableOptimizerSetting>(context) ||
 		    debug_disabled != Settings::Get<DebugDisableOptimizerSetting>(context) ||
 		    policy.disabled != DBConfig::GetConfig(context).GetDisabledOptimizers() ||
@@ -477,7 +484,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		    native_threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
 		    default_collation != Settings::Get<DefaultCollationSetting>(context) ||
 		    perfect_hash_threshold != Settings::Get<PerfectHtThresholdSetting>(context) ||
-		    HasOptimizerCallbacks(context)) {
+		    asof_threshold != Settings::Get<AsofLoopJoinThresholdSetting>(context) ||
+		    asof_ie != Settings::Get<DebugAsofIejoinSetting>(context) || HasOptimizerCallbacks(context)) {
 			throw InternalException("CBO configuration changed during query planning");
 		}
 	};

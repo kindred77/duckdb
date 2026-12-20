@@ -163,6 +163,28 @@ TEST_CASE("CBO positional costs distinguish aligned scans from a blocking right 
 	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), right}));
 }
 
+TEST_CASE("CBO sorted ASOF retains both inputs without IEJoin union orders", "[cbo][cbo_cost_search][cbo_asof]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::ASOF_JOIN;
+	join.inputs = {CostRows(8, 16), CostRows(4, 8)};
+	join.output = CostRows(8);
+	vector<CostEstimate> children(2);
+	children[0].total = 19;
+	children[1].total = 23;
+	auto cost = model.Estimate(join, resources, children);
+	REQUIRE(cost.feasible);
+	CHECK(cost.startup >= 42);
+	CHECK(cost.peak_memory_bytes >= 8 * 16 + 4 * 8);
+	CHECK(model.GetLowerBound(join, resources, children).total <= cost.total);
+	join.operation = CostOperation::IE_JOIN;
+	CHECK(model.Estimate(join, resources, children).cpu_work > cost.cpu_work);
+	join.operation = CostOperation::ASOF_JOIN;
+	join.build_child = 0;
+	CHECK_THROWS(model.Estimate(join, resources, children));
+}
+
 TEST_CASE("CBO IEJoin charges both blocking inputs and the two union orders", "[cbo][cbo_cost_search][cbo_iejoin]") {
 	NativeCostModel model;
 	CostResources resources;

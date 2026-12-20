@@ -233,6 +233,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::EXCEPT_DISTINCT:
 	case NativePhysicalImplementation::INTERSECT_DISTINCT:
 		return {OrderPreservationType::NO_ORDER, false};
+	case NativePhysicalImplementation::ASOF_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::EXCEPT_ALL:
@@ -373,6 +374,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 		return PropagatesBuildSide(op.Cast<LogicalJoin>().join_type) ? NativeSourceKind::MULTIPLE
 		                                                             : NativeSourceKind::PROBE;
+	case NativePhysicalImplementation::ASOF_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::UNION_ALL:
@@ -445,6 +447,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::WINDOW};
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		return {NativePhysicalImplementation::ASOF_JOIN};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		using Impl = NativePhysicalImplementation;
 		vector<Impl> joins;
@@ -4381,6 +4385,7 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_FILTER:
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		case LogicalOperatorType::LOGICAL_WINDOW:
 		case LogicalOperatorType::LOGICAL_UNION:
@@ -5392,7 +5397,8 @@ struct NativePhysicalCandidateProvider::State {
 					DeriveCTEProperties(owner, result.properties, work, *cursor.consumer);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
-				if (implementation == NativePhysicalImplementation::IE_JOIN ||
+				if (implementation == NativePhysicalImplementation::ASOF_JOIN ||
+				    implementation == NativePhysicalImplementation::IE_JOIN ||
 				    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
 				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
@@ -5856,6 +5862,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
 		    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
 		    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
+		    implementation == NativePhysicalImplementation::ASOF_JOIN ||
 		    implementation == NativePhysicalImplementation::IE_JOIN ||
 		    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 			result.child_optimization_order = {1, 0};
@@ -6305,11 +6312,15 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.extra_cpu_work = hash_work.Estimate(result.cost);
 			break;
 		}
+		case NativePhysicalImplementation::ASOF_JOIN:
 		case NativePhysicalImplementation::IE_JOIN:
 		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-			if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
-			    implementation == NativePhysicalImplementation::IE_JOIN) {
+			if (implementation == NativePhysicalImplementation::ASOF_JOIN) {
+				result.cost.operation = CostOperation::ASOF_JOIN;
+				result.cost.can_spill = false;
+			} else if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
+			           implementation == NativePhysicalImplementation::IE_JOIN) {
 				const bool ie = implementation == NativePhysicalImplementation::IE_JOIN;
 				result.cost.operation = ie ? CostOperation::IE_JOIN : CostOperation::PIECEWISE_MERGE_JOIN;
 				result.cost.range_join_residuals = op.Cast<LogicalComparisonJoin>().conditions.size() - (ie ? 2 : 1);
