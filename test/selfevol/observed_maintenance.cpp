@@ -208,32 +208,56 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 			}
 			return results;
 		};
+		const idx_t groups = std::getenv("YIHUDB_SUSTAINED_MIX") ? 2 : 1;
+		const idx_t rounds_mixed = groups == 2 ? 8 : 2;
+		vector<unique_ptr<Connection>> extra;
+		if (groups == 2) {
+			for (idx_t j = 0; j < 2; j++) {
+				auto client = make_uniq<Connection>(db);
+				REQUIRE_NO_FAIL(client->Query("SET debug_enable_cbo=false"));
+				REQUIRE_NO_FAIL(client->Query(j ? other : hot));
+				REQUIRE_NO_FAIL(client->Query(cold));
+				extra.push_back(std::move(client));
+			}
+		}
 		int64_t noise = 0;
 		for (bool control : {false, true}) {
-			for (idx_t rep = 0; rep < 2; rep++) {
-				Results outputs[2][2];
+			for (idx_t rep = 0; rep < rounds_mixed; rep++) {
+				Results outputs[2][4];
 				int64_t ns[2];
 				for (idx_t pos = 0; pos < 2; pos++) {
-					auto arm = pos ^ rep ^ reverse;
+					auto arm = pos ^ (rep % 4 == 1 || rep % 4 == 2) ^ reverse;
 					auto before = catalog->ExecutedRows(report);
 					auto begin = Clock::now();
+					vector<std::future<Results>> workers;
+					for (idx_t j = 0; j < extra.size(); j++) {
+						workers.push_back(std::async(std::launch::async, [&, j, arm] {
+							return run(*extra[j], j ? other : hot, control ? 0 : j ? 2 : 4, arm);
+						}));
+					}
 					auto worker =
 					    std::async(std::launch::async, [&] { return run(peer, other, control ? 0 : 2, arm); });
 					outputs[arm][0] = run(origin, hot, control ? 0 : 4, arm);
 					outputs[arm][1] = worker.get();
+					for (idx_t j = 0; j < workers.size(); j++) {
+						outputs[arm][2 + j] = workers[j].get();
+					}
 					ns[arm] = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
 					auto hits = catalog->ExecutedRows(report) - before;
+					REQUIRE(catalog->LiveSlots() == 1);
+					REQUIRE(catalog->ReservedJitBytes() == report.reserved_jit_bytes);
+					REQUIRE_FALSE(retention->Released());
 					std::printf("MIX,%u,%llu,%llu,%lld,%llu\n", unsigned(control), (unsigned long long)rep,
 					            (unsigned long long)arm, (long long)ns[arm], (unsigned long long)hits);
 					std::fflush(stdout);
 					if (arm && !control) {
-						REQUIRE(hits > 400000000);
-						REQUIRE(hits <= 600000000);
+						REQUIRE(hits > 400000000 * groups);
+						REQUIRE(hits <= 600000000 * groups);
 					} else {
 						REQUIRE(hits == 0);
 					}
 				}
-				for (idx_t client = 0; client < 2; client++) {
+				for (idx_t client = 0; client < 2 * groups; client++) {
 					REQUIRE(outputs[0][client].size() == outputs[1][client].size());
 					for (idx_t j = 0; j < outputs[0][client].size(); j++) {
 						auto &left = outputs[0][client][j];
@@ -1398,10 +1422,36 @@ TEST_CASE("Self evolution isolated reuse", "[.][selfevol]") {
 	compile();
 	REQUIRE(budget->compilations == 3);
 	REQUIRE(budget->image_hits == 3);
+	{
+		JitOwner third(budget);
+		CompileKernel<ProjectionEmitter>(third, SuboperatorType::DATE_DIFFERENCE);
+		REQUIRE(budget->compilations == 4);
+	}
+	{
+		JitOwner retained(budget);
+		CompileKernel<ProjectionEmitter>(retained, SuboperatorType::INTEGER_TO_BIGINT);
+		REQUIRE(budget->image_hits == 4);
+	}
+	compile();
+	REQUIRE(budget->compilations == 5);
+	REQUIRE(budget->reserved == bytes);
 	batch.reset();
 	REQUIRE(budget->reserved == 0);
 	compile();
-	REQUIRE(budget->compilations == 4);
+	REQUIRE(budget->compilations == 6);
+	{
+		auto active = compile();
+		auto address = active->Lookup("project");
+		JitPageReservation pressure(budget);
+		auto spare = budget->limit - budget->reserved.load();
+		REQUIRE(pressure.Reserve(spare));
+		JitOwner denied(budget);
+		REQUIRE_THROWS(CompileKernel<ProjectionEmitter>(denied, SuboperatorType::INTEGER_TO_BIGINT));
+		REQUIRE(budget->reserved == budget->limit);
+		REQUIRE(active->Lookup("project") == address);
+		pressure.Release(spare);
+		compile();
+	}
 	REQUIRE(budget->reserved == 0);
 }
 
