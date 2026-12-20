@@ -366,6 +366,38 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 void KernelCatalog::EnableExperiment(ClientContext &context, bool boundary) {
 	EnableFilterExperiment(context, boundary, false);
 }
+void KernelCatalog::EnableCosting(ClientContext &context, double setup_work) {
+	auto catalog = Get(context);
+	FilterExperiment::EnableCosting(context, [catalog, setup_work] {
+		auto snapshot = catalog->Capture();
+		FilterExperiment::Offer offer = [snapshot, setup_work](const Expression &expr) -> std::optional<FilterChoice> {
+			auto binding = FilterBinding::Lower(expr);
+			if (!binding || !binding->IsSmallIntSet()) {
+				return std::nullopt;
+			}
+			auto candidate = snapshot.LookupBinding(*binding);
+			if (!candidate) {
+				return std::nullopt;
+			}
+			auto &evidence = candidate->evidence;
+			if (!evidence.validation_rows || !(evidence.validation_native_ns > 0) ||
+			    !(evidence.validation_fixed_ns > 0)) {
+				return std::nullopt;
+			}
+			return FilterChoice {candidate->version, candidate->abi.version,
+			                     evidence.validation_fixed_ns / evidence.validation_native_ns, setup_work};
+		};
+		FilterExperiment::Binder bind = [snapshot, catalog](const Expression &expr) -> unique_ptr<FilterKernel> {
+			auto binding = FilterBinding::Lower(expr);
+			if (!binding || !binding->IsSmallIntSet()) {
+				return nullptr;
+			}
+			auto candidate = snapshot.LookupBinding(*binding);
+			return candidate ? catalog->Bind(snapshot, *candidate, std::move(*binding)) : nullptr;
+		};
+		return std::make_pair(std::move(offer), std::move(bind));
+	});
+}
 void KernelCatalog::EnableScanExperiment(ClientContext &context) {
 	EnableFilterExperiment(context, false, true);
 }
@@ -980,6 +1012,8 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				}
 			}
 		}
+	} else if (family == Family::FILTER && limits.filter_setup_work) {
+		KernelCatalog::EnableCosting(context, *limits.filter_setup_work);
 	} else if (family == Family::FILTER) {
 		KernelCatalog::EnableExperiment(context);
 	} else if (IsScan()) {

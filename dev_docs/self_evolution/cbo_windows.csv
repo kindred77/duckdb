@@ -1,0 +1,3 @@
+run,process,training,holdout_a,holdout_b,version,pairs_per_holdout,observation_ns,preparation_ns,retirement_ns,gross_ns,net_ns,control_delta_ns,reserved_bytes,worker_rss_bytes
+ng4c,0,Q267,Q268,Q269,1,2,1933449,32884945,21536,349941572,315101642,-96523,8192,245227520
+ng4c,1,Q267,Q268,Q269,1,2,0,32847729,21676,316057535,283188130,-522685,8192,242393088

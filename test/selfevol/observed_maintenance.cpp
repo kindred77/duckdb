@@ -23,7 +23,7 @@ using namespace duckdb;
 using namespace duckdb::selfevol;
 
 static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
-                               vector<std::pair<string, idx_t>> holdouts) {
+                               vector<std::pair<string, idx_t>> holdouts, bool cbo = false) {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
 		return;
@@ -43,6 +43,13 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
+	if (cbo) {
+		REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=true"));
+		REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=true"));
+		FilterExperiment::PrepareCBOInputs(*origin.context, true);
+		FilterExperiment::PrepareCBOInputs(*peer.context, true);
+		limits.filter_setup_work = STANDARD_VECTOR_SIZE;
+	}
 	limits.lifetime_ns = 120000000000ULL;
 	limits.max_byte_seconds = 120ULL << 20;
 	limits.max_worker_cpu_ns = 1000000000;
@@ -123,6 +130,26 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(catalog->LiveSlots() == 1);
 	auto version = report.version;
 	auto retention = report.retention;
+	if (cbo) {
+		auto sql = YihuDBQuery(root, holdouts.front().first);
+		auto before = catalog->ExecutedRows(report);
+		auto expected = origin.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		REQUIRE(catalog->ExecutedRows(report) == before);
+		KernelCatalog::EnableCosting(ctx, 1e30);
+		auto declined = origin.Query(sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(declined->HasError());
+		REQUIRE(expected->Equals(*declined));
+		REQUIRE(catalog->ExecutedRows(report) == before);
+		KernelCatalog::EnableCosting(ctx, *limits.filter_setup_work);
+		auto plan = origin.Query("EXPLAIN " + sql);
+		FilterExperiment::Disable(ctx);
+		REQUIRE_FALSE(plan->HasError());
+		std::printf("CBO_PLAN,%s\n", plan->ToString().c_str());
+		std::fflush(stdout);
+		REQUIRE(plan->ToString().find("SelfEvol") != string::npos);
+	}
 	int64_t net = -int64_t(report.limits.observation_ns + cycle->PreparationNs());
 	auto window = [&](const string &id, idx_t rows) {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
@@ -295,6 +322,18 @@ TEST_CASE("Self evolution YihuDB automatic contains", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
+}
+TEST_CASE("Self evolution costed filter guards", "[.][selfevol]") {
+	FilterChoice choice {1, 2, 0.5, 10};
+	REQUIRE(choice.Price(100, 100, false).value() == 60);
+	REQUIRE_FALSE(choice.Price(20, 20, false));
+	REQUIRE_FALSE(choice.Price(100, 100, true));
+	REQUIRE_FALSE(choice.Price(100, 0, false));
+	choice.relative_cost = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE_FALSE(choice.Price(100, 100, false));
+}
+TEST_CASE("Self evolution YihuDB costed membership", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {{"Q268", 100000000}, {"Q269", 100000000}}, true);
 }
 TEST_CASE("Self evolution YihuDB automatic membership", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {{"Q268", 100000000}, {"Q269", 100000000}});

@@ -30,6 +30,34 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+TEST_CASE("Self evolution bounded membership proof", "[.][selfevol]") {
+	auto lower = [](idx_t col, int16_t last, bool missing) {
+		vector<unique_ptr<Expression>> args, terms;
+		auto ref = [](idx_t id) {
+			return make_uniq<BoundReferenceExpression>(LogicalType::SMALLINT, id);
+		};
+		auto key = [](int16_t x) {
+			return make_uniq<BoundConstantExpression>(Value::SMALLINT(x));
+		};
+		args.push_back(ref(1));
+		args.push_back(key(1));
+		args.push_back(missing ? make_uniq<BoundConstantExpression>(Value(LogicalType::SMALLINT)) : key(last));
+		terms.push_back(
+		    make_uniq<BoundOperatorExpression>(ExpressionType::COMPARE_IN, LogicalType::BOOLEAN, std::move(args)));
+		terms.push_back(
+		    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, ref(1), key(1)));
+		terms.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, ref(col), key(3)));
+		auto expr = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+		auto binding = FilterBinding::Lower(*expr);
+		return binding && binding->IsSmallIntSet();
+	};
+	REQUIRE(lower(1, 3, false));
+	REQUIRE_FALSE(lower(1, 0, false));
+	REQUIRE_FALSE(lower(1, 4, false));
+	REQUIRE_FALSE(lower(0, 3, false));
+	REQUIRE_FALSE(lower(1, 3, true));
+}
+
 namespace {
 unique_ptr<Expression> CastPredicate(ClientContext &context, ExpressionType op, int32_t threshold,
                                      bool try_cast = false) {
