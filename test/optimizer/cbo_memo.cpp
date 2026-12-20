@@ -5519,6 +5519,11 @@ TEST_CASE("Memo reuses raw binding aliases through representative changes and ca
 	auto retried = memo.InsertEquivalentPlan(target, candidate());
 	REQUIRE(retried);
 	auto selected_child = memo.GetChildGroups(retried->expression)[0];
+	CHECK_FALSE(memo.TryGetOriginalRepresentativeExpressionId(selected_child).IsValid());
+	CHECK_THROWS(memo.GetOriginalRepresentativeExpressionId(selected_child));
+	CHECK_FALSE(memo.IsOriginalSharingInput(selected_child));
+	CHECK(memo.GetOutputLayout(selected_child).GetBinding(0) == ColumnBinding(TableIndex(13), ProjectionIndex(0)));
+	CHECK(memo.GetRepresentativeExpressionId(selected_child) == memo.GetRepresentativeExpressionId(base.group));
 	CHECK(memo.ResolveGroup(selected_child) == memo.ResolveGroup(base.group));
 	CHECK(memo.ResolveGroup(selected_child) != memo.ResolveGroup(unrelated));
 	CHECK(memo.GetOriginalOutputBindings(selected_child) ==
