@@ -1864,7 +1864,8 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
                          const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible,
                          bool page_admitted, optional_ptr<ReadDataCache> prepared,
                          optional_ptr<ScanReadMetrics> scan_metrics, bool base_only, bool defer_targets,
-                         bool require_base_transfer, unique_ptr<FileHandle> opened = nullptr) {
+                         bool require_base_transfer, unique_ptr<FileHandle> opened = nullptr,
+                         optional_ptr<uint64_t> cursor_page_limit = nullptr) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	std::optional<ScanReadTimer> phase;
 	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
@@ -1882,9 +1883,17 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 		BindReadDataCache(*cache, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets);
 	}
 	const auto &options = snapshot.domain->options;
-	const auto policy = [&] {
+	const auto page_limit = [&] {
+		if (cursor_page_limit && *cursor_page_limit) {
+			return *cursor_page_limit;
+		}
 		ScanReadTimer policy_time(scan_metrics, &ScanReadMetrics::read_policy_ns);
-		return cache ? *cache->policy : ReadTabletHead(snapshot, overlay, table.table_id, tablet);
+		const auto limit = cache ? cache->policy->page_max_bytes
+		                         : ReadTabletHead(snapshot, overlay, table.table_id, tablet).page_max_bytes;
+		if (cursor_page_limit) {
+			*cursor_page_limit = limit;
+		}
+		return limit;
 	}();
 	Require(!physical || !include_targets, "Physical maintenance reads cannot request SQL targets");
 	Require(!defer_targets || (include_targets && !physical), "Deferred targets require a logical target read");
@@ -2011,7 +2020,7 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 			if (anchor_only) {
 				projection.push_back({anchor.column_id, anchor.type});
 			}
-			auto base_options = snapshot.domain->BaseOptions(policy.page_max_bytes);
+			auto base_options = snapshot.domain->BaseOptions(page_limit);
 			if (selection || page_admitted) {
 				base_options.max_read_rows = MaxValue<idx_t>(base_options.max_read_rows, cache ? count : slots);
 			}
@@ -2161,8 +2170,7 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 				if (!decoded) {
 					ScanReadTimer decode_time(scan_metrics, &ScanReadMetrics::delta_value_decode_ns);
 					decoded = make_uniq<Vector>(types[column], nullptr);
-					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded,
-					                 policy.page_max_bytes);
+					DecodeColumnPage(page, snapshot.domain->manager.GetBufferAllocator(), *decoded, page_limit);
 					if (scan_metrics) {
 						++scan_metrics->delta_pages_decoded;
 						scan_metrics->delta_rows_decoded += page.row_count;
@@ -2179,8 +2187,7 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 			};
 			auto delta_cache = lookup_delta ? lookup_delta : cache;
 			VisitRange(
-			    snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA,
-			    policy.page_max_bytes, metrics,
+			    snapshot, overlay, table, tablet, row_group, ids[column], range, KeyDomain::DELTA, page_limit, metrics,
 			    [&](const DeltaRecordView &record, optional_ptr<ReadDataCache::State::Delta> retained) {
 				    const bool direct = direct_slots && !retained;
 				    std::array<uint32_t, 256> batch;
@@ -2307,11 +2314,11 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 					    std::span<uint8_t> scratch(reinterpret_cast<uint8_t *>(batch.data()),
 					                               batch.size() * sizeof(uint32_t));
 					    if (indexed) {
-						    ScatterSelectedPageInto(page, allocator, staging.data[column], positions,
-						                            policy.page_max_bytes, scan_metrics, scratch);
+						    ScatterSelectedPageInto(page, allocator, staging.data[column], positions, page_limit,
+						                            scan_metrics, scratch);
 					    } else {
 						    ScatterColumnRangeInto(page, allocator, staging.data[column], first_source, targets,
-						                           policy.page_max_bytes, scan_metrics, scratch);
+						                           page_limit, scan_metrics, scratch);
 					    }
 					    if (scan_metrics) {
 						    ++scan_metrics->delta_pages_decoded;
@@ -2476,10 +2483,11 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               bool physical, std::optional<std::span<const uint32_t>> selection,
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
               optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
-              bool defer_targets, bool require_base_transfer, unique_ptr<FileHandle> opened) {
+              bool defer_targets, bool require_base_transfer, unique_ptr<FileHandle> opened,
+              optional_ptr<uint64_t> cursor_page_limit) {
 	ReadDataImpl(nullptr, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets, output,
 	             metadata, physical, selection, charge_delta, selection_visible, page_admitted, prepared, scan_metrics,
-	             base_only, defer_targets, require_base_transfer, std::move(opened));
+	             base_only, defer_targets, require_base_transfer, std::move(opened), cursor_page_limit);
 }
 
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,

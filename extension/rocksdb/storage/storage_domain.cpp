@@ -2466,7 +2466,8 @@ struct ColumnScanCursor::State {
 		         prepared ? prepared_page->sources.get()
 		         : access ? access->sources.get()
 		                  : nullptr,
-		         Metrics(), false, defer_row_targets && full_page, transfer_base, std::move(opened));
+		         Metrics(), false, defer_row_targets && full_page, transfer_base, std::move(opened),
+		         snapshot.state->overlay || include_targets ? nullptr : &cursor_page_limit);
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -2718,6 +2719,8 @@ struct ColumnScanCursor::State {
 	StorageSnapshot snapshot;
 	TableId table;
 	TabletId tablet;
+	// The cursor never changes its snapshot, table or tablet.
+	uint64_t cursor_page_limit = 0;
 	ReadRequestOptions options;
 	reference<const StorageTableInfo> table_schema;
 	std::shared_ptr<migration::WorkspaceLimit> workspace;

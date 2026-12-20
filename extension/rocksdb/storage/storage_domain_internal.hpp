@@ -1975,7 +1975,8 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               const std::function<void(idx_t, idx_t)> &charge_delta = {}, bool selection_visible = false,
               bool page_admitted = false, optional_ptr<ReadDataCache> cache = nullptr,
               optional_ptr<ScanReadMetrics> scan_metrics = nullptr, bool base_only = false, bool defer_targets = false,
-              bool require_base_transfer = false, unique_ptr<FileHandle> opened = nullptr);
+              bool require_base_transfer = false, unique_ptr<FileHandle> opened = nullptr,
+              optional_ptr<uint64_t> cursor_page_limit = nullptr);
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets);
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,
