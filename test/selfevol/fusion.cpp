@@ -102,6 +102,29 @@ TEST_CASE("Self evolution YihuDB fusion window", "[.][selfevol]") {
 	YihuDBFixedWindow("derived_min").Measure(con, sql, enable, disable);
 }
 
+TEST_CASE("Self evolution nullable join count", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT i k FROM range(10003) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b AS SELECT i k, NULLIF(i%7,0) v FROM range(9001) t(i)"));
+	for (string threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		for (string arg : {"b.k", "b.v", "DISTINCT b.v", "b.v+1"}) {
+			auto query = "SELECT count(" + arg + ") FROM a LEFT JOIN b ON a.k=b.k WHERE b.k IS NULL OR b.v>3";
+			auto expected = con.Query(query);
+			REQUIRE_FALSE(expected->HasError());
+			ProjectionExperiment::EnableFusion(*con.context, FusionMode::SCAN_COUNT);
+			auto plan = con.Query("EXPLAIN " + query)->ToString();
+			auto actual = con.Query(query);
+			ProjectionExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			INFO(plan);
+			REQUIRE((plan.find("Fused Scan Count") != string::npos) == (arg == "b.k" || arg == "b.v"));
+		}
+	}
+}
 TEST_CASE("Self evolution YihuDB fused cardinalities", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -113,8 +136,11 @@ TEST_CASE("Self evolution YihuDB fused cardinalities", "[.][selfevol]") {
 	auto &ctx = *con.context;
 	using Clock = std::chrono::steady_clock;
 	bool reverse = std::getenv("YIHUDB_REVERSE");
-	for (auto item : vector<pair<string, FusionMode>> {
-	         {"Q274", FusionMode::FUSED}, {"Q274", FusionMode::SCAN_COUNT}, {"Q398", FusionMode::SCAN_COUNT}}) {
+	for (auto item : vector<pair<string, FusionMode>> {{"Q274", FusionMode::FUSED},
+	                                                   {"Q274", FusionMode::SCAN_COUNT},
+	                                                   {"Q398", FusionMode::SCAN_COUNT},
+	                                                   {"Q302", FusionMode::SCAN_COUNT},
+	                                                   {"Q01", FusionMode::SCAN_COUNT}}) {
 		auto sql = YihuDBQuery(root, item.first);
 		string marker = item.second == FusionMode::FUSED ? "Fused Constant Filter" : "Fused Scan Count";
 		for (idx_t rep = 0; rep < 3; rep++) {
@@ -129,7 +155,7 @@ TEST_CASE("Self evolution YihuDB fused cardinalities", "[.][selfevol]") {
 				if (!rep) {
 					auto plan = con.Query("EXPLAIN " + sql)->ToString();
 					INFO(plan);
-					REQUIRE((plan.find(marker) != string::npos) == bool(arm));
+					REQUIRE((plan.find(marker) != string::npos) == (arm && item.first != "Q01"));
 				}
 				result[arm] = con.Query(sql);
 				if (arm) {

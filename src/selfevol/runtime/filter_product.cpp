@@ -299,8 +299,39 @@ optional_ptr<PhysicalFilter> ProjectionExperiment::ScanCount(ClientContext &cont
 	if (aggregates.size() != 1 || Fusion(context) != FusionMode::SCAN_COUNT || plan.children.size() != 1) {
 		return nullptr;
 	}
-	const bool projected = plan.type == PhysicalOperatorType::PROJECTION;
-	auto &candidate = projected ? plan.children[0].get() : plan;
+	auto &agg = aggregates.front()->Cast<BoundAggregateExpression>();
+	auto &fn = agg.Function();
+	auto &args = agg.GetChildrenMutable();
+	if (agg.GetFilter() || agg.IsDistinct() || agg.GetOrderBys() || agg.BindInfo() || args.size() > 1 ||
+	    agg.GetReturnType() != LogicalType::BIGINT) {
+		return nullptr;
+	}
+	const bool nullable = !args.empty();
+	idx_t column = 0;
+	reference<PhysicalOperator> current(plan);
+	if (nullable) {
+		if (args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+		    args.front()->GetReturnType() != LogicalType::BIGINT) {
+			return nullptr;
+		}
+		column = args.front()->Cast<BoundReferenceExpression>().Index();
+		// Only eliminate pass-through projections. Keep conversions and their error semantics below the filter.
+		while (current.get().type == PhysicalOperatorType::PROJECTION) {
+			auto &proj = current.get().Cast<PhysicalProjection>();
+			if (proj.children.size() != 1 || column >= proj.select_list.size()) {
+				return nullptr;
+			}
+			for (auto &expr : proj.select_list) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+					return nullptr;
+				}
+			}
+			column = proj.select_list[column]->Cast<BoundReferenceExpression>().Index();
+			current = proj.children[0];
+		}
+	}
+	const bool projected = !nullable && plan.type == PhysicalOperatorType::PROJECTION;
+	auto &candidate = projected ? plan.children[0].get() : current.get();
 	if (candidate.type != PhysicalOperatorType::FILTER || candidate.children.size() != 1) {
 		return nullptr;
 	}
@@ -313,19 +344,17 @@ optional_ptr<PhysicalFilter> ProjectionExperiment::ScanCount(ClientContext &cont
 			return nullptr;
 		}
 	} else {
-		// Keep the join and its output conversions intact. Consume the residual directly in the count sink.
-		if (source.type != PhysicalOperatorType::PROJECTION || source.children.size() != 1 ||
-		    source.children[0].get().type != PhysicalOperatorType::HASH_JOIN || filter.kernel) {
+		const bool converted = source.type == PhysicalOperatorType::PROJECTION && source.children.size() == 1 &&
+		                       source.children[0].get().type == PhysicalOperatorType::HASH_JOIN;
+		if ((!converted && source.type != PhysicalOperatorType::HASH_JOIN) || filter.kernel) {
+			return nullptr;
+		}
+		if (nullable && (column >= source.types.size() || source.types[column] != LogicalType::BIGINT)) {
 			return nullptr;
 		}
 	}
-	auto &agg = aggregates.front()->Cast<BoundAggregateExpression>();
-	auto &fn = agg.Function();
-	if (agg.GetFilter() || agg.IsDistinct() || agg.GetOrderBys() || agg.BindInfo() || !agg.GetChildren().empty() ||
-	    agg.GetReturnType() != LogicalType::BIGINT) {
-		return nullptr;
-	}
-	auto builtin = GetBuiltinAggregateFunction(context, "count_star", {});
+	auto builtin = nullable ? GetBuiltinAggregateFunction(context, "count", {LogicalType::BIGINT})
+	                        : GetBuiltinAggregateFunction(context, "count_star", {});
 	if (fn.GetDefinition() != builtin ||
 	    fn.GetStateClusterUpdateCallback() != builtin->GetStateClusterUpdateCallback() ||
 	    fn.GetStateUpdateCallback() != builtin->GetStateUpdateCallback() ||
@@ -336,6 +365,9 @@ optional_ptr<PhysicalFilter> ProjectionExperiment::ScanCount(ClientContext &cont
 	auto binding = FilterBinding::Lower(*filter.expression);
 	if (projected && (!binding || !(filter.kernel ? binding->IsSmallIntSet() : binding->IsBigIntSet()))) {
 		return nullptr;
+	}
+	if (nullable) {
+		args.front() = args.front()->Cast<BoundReferenceExpression>().WithIndex(column);
 	}
 	return filter;
 }

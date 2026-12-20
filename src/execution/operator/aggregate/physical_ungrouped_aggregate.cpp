@@ -455,7 +455,15 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 		}
 
 		if (hits) {
-			sink.state.Sink(chunk, 0, 0, hits);
+			auto &args = aggregates.front()->Cast<BoundAggregateExpression>().GetChildren();
+			idx_t column = 0;
+			if (!args.empty()) {
+				column = args.front()->Cast<BoundReferenceExpression>().Index();
+				if (hits < chunk.size()) {
+					chunk.Slice(local.selection, hits);
+				}
+			}
+			sink.state.Sink(chunk, column, 0, hits);
 		}
 		return SinkResultType::NEED_MORE_INPUT;
 	}
