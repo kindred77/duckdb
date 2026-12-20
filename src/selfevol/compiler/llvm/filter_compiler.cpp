@@ -337,7 +337,11 @@ std::optional<idx_t> CompiledFilter::TryDirect(const Vector &keys, array_ptr<con
 	return result;
 }
 std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
-                                              Vector &pointers, SelectionVector &out) const {
+                                              Vector &pointers, SelectionVector &out,
+                                              optional_ptr<idx_t> compacted) const {
+	if (compacted) {
+		*compacted = 0;
+	}
 	auto n = keys.size();
 	auto size = table.entries.size();
 	bool text = keys.GetType() == LogicalType::VARCHAR;
@@ -378,9 +382,55 @@ std::optional<idx_t> CompiledFilter::TryHeads(const Vector &keys, const Vector &
 		if (data && (!data->validity || FlatVector::Validity(keys).CheckAllValid(n)) &&
 		    hashes.GetVectorType() == VectorType::FLAT_VECTOR && FlatVector::Validity(hashes).CheckAllValid(n)) {
 			auto addresses = FlatVector::GetDataMutable<data_ptr_t>(pointers);
-			auto count = entry(data->data, FlatVector::GetData<hash_t>(hashes), table.entries.data(), size - 1,
-			                   table.shift, ht_entry_t::POINTER_MASK, table.key_offset, NumericCast<uint32_t>(n),
-			                   addresses, out.data(), nullptr, 0);
+			auto hash = FlatVector::GetData<hash_t>(hashes);
+			// Compact repeated keys locally. Never carry head pointers into the next hash partition.
+			if (n >= 256 && size >= 8192) {
+				constexpr idx_t slots = 256;
+				uint16_t index[slots] {};
+				int32_t compact[slots + 1];
+				hash_t codes[slots + 1];
+				data_ptr_t heads[slots] {};
+				sel_t source[STANDARD_VECTOR_SIZE];
+				idx_t used = 0, j = 0;
+				for (; j < n; j++) {
+					if (j == 32 && used > 24) {
+						break;
+					}
+					auto key = data->data[j];
+					auto &id = index[hash[j] & (slots - 1)];
+					if (!id || compact[id] != key) {
+						if (used == slots) {
+							break;
+						}
+						id = UnsafeNumericCast<uint16_t>(++used);
+						compact[id] = key;
+						codes[id] = hash[j];
+					}
+					source[j] = id - 1;
+				}
+				if (j == n) {
+					if (compacted) {
+						*compacted = n - used;
+					}
+					auto hits = entry(compact + 1, codes + 1, table.entries.data(), size - 1, table.shift,
+					                  ht_entry_t::POINTER_MASK, table.key_offset, NumericCast<uint32_t>(used), heads,
+					                  out.data(), nullptr, 0);
+					if (hits > used) {
+						throw InternalException("Invalid compact probe result");
+					}
+					idx_t count = 0;
+					for (idx_t row = 0; row < n; row++) {
+						auto address = heads[source[row]];
+						addresses[row] = address;
+						out.set_index(count, NumericCast<sel_t>(row));
+						count += address != nullptr;
+					}
+					FlatVector::SetSize(pointers, n);
+					return count;
+				}
+			}
+			auto count = entry(data->data, hash, table.entries.data(), size - 1, table.shift, ht_entry_t::POINTER_MASK,
+			                   table.key_offset, NumericCast<uint32_t>(n), addresses, out.data(), nullptr, 0);
 			if (count > n) {
 				throw InternalException("Invalid integer head count");
 			}

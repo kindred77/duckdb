@@ -15,6 +15,8 @@
 #ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/perfect_hash_join_table.hpp"
+#include "duckdb/execution/ht_entry.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/runtime/scan_decode.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
@@ -1764,7 +1766,16 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	const bool profile = direct && std::getenv("YIHUDB_JOIN_PROFILE");
 	const bool sparse = direct && std::getenv("YIHUDB_HASH_HEADS");
 	REQUIRE_FALSE((sparse && small));
-	if (sparse) {
+	if (sparse && std::getenv("YIHUDB_SKEWED_HEADS")) {
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE calibration_dimension AS SELECT (i*30000)::INTEGER id,i%83 v FROM range(65000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE calibration_fact AS SELECT "
+		                          "(30000*(hash(i+7)%IF(i%41=0,66000,8)))::INTEGER id FROM range(3000000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE dimension AS SELECT (i*31000)::INTEGER id,(i%97)::INTEGER v FROM range(60000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "CREATE TABLE fact AS SELECT (31000*(hash(i)%IF(i%37=0,61000,12)))::INTEGER id FROM range(18000000) t(i)"));
+	} else if (sparse) {
 		REQUIRE_NO_FAIL(con.Query(
 		    "CREATE TABLE calibration_dimension AS SELECT (i*30000)::INTEGER id,i%83 v FROM range(65000) t(i)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE calibration_fact AS SELECT "
@@ -2477,6 +2488,52 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 				auto sql = "SELECT a.id,a.k,b.v FROM items a" + string(join) + table + " b ON a.k=b.k ORDER BY ALL";
 				CheckCompiledPredicate(con, sql, true, "", "", false, true);
 			}
+		}
+	}
+}
+TEST_CASE("Self evolution compact head map", "[.][selfevol]") {
+	auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+	REQUIRE(binding);
+	CompiledFilter code(*binding, true, SetVariant::LINEAR, make_shared_ptr<JitPageBudget>(1 << 20));
+	vector<ht_entry_t> entries(8192);
+	int32_t stored[2] = {7, -19};
+	entries[0] = ht_entry_t(0, data_ptr_cast(&stored[0]));
+	entries[1] = ht_entry_t(0, data_ptr_cast(&stored[1]));
+	JoinDirectory table {{entries.data(), entries.size()}, 51, 0};
+	Vector keys(LogicalType::INTEGER), hashes(LogicalType::HASH), pointers(LogicalType::POINTER);
+	SelectionVector out(STANDARD_VECTOR_SIZE);
+	for (bool collide : {false, true}) {
+		{
+			auto key = FlatVector::Writer<int32_t>(keys, 513);
+			auto hash = FlatVector::Writer<hash_t>(hashes, 513);
+			for (idx_t row = 0; row < 513; row++) {
+				key.WriteValue(row % 3 == 2 ? 12 : stored[row % 3]);
+				hash.WriteValue(collide ? 0 : row % 3);
+			}
+		}
+		idx_t saved = 0;
+		REQUIRE(code.TryHeads(keys, hashes, table, pointers, out, &saved) == 342);
+		REQUIRE(saved == (collide ? 0 : 510));
+		for (idx_t row = 0; row < 342; row++) {
+			auto pos = out.get_index(row);
+			REQUIRE(pos == row + row / 2);
+			REQUIRE(FlatVector::GetData<data_ptr_t>(pointers)[pos] == data_ptr_cast(&stored[row % 2]));
+		}
+	}
+}
+TEST_CASE("Self evolution repeated integer head probes", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dim AS SELECT ((i%16000)*100003-800000000)::INT k,i v FROM range(32000) t(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE fact AS SELECT ((i%29)*100003-800100003)::INT k,i id FROM range(131099) t(i)"));
+	for (string threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
+		for (string kind : {"INNER", "LEFT", "FULL"}) {
+			CheckCompiledPredicate(con, "SELECT id,v FROM fact " + kind + " JOIN dim USING(k) ORDER BY ALL", true, "",
+			                       "", false, true);
 		}
 	}
 }

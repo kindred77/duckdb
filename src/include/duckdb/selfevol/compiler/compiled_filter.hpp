@@ -35,7 +35,8 @@ public:
 	                               optional_ptr<SelectionVector>, std::optional<array_ptr<bool>> flags = std::nullopt,
 	                               idx_t domain = 0) const;
 	std::optional<idx_t> TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
-	                              Vector &pointers, SelectionVector &out) const;
+	                              Vector &pointers, SelectionVector &out,
+	                              optional_ptr<idx_t> compacted = nullptr) const;
 	std::optional<idx_t> TryChain(const Vector &probe, const Vector &pointers, const SelectionVector &sel, idx_t n,
 	                              idx_t offset, idx_t column, SelectionVector &out) const;
 	std::optional<idx_t> TryScan(const Vector &column, const SelectionVector &sel, idx_t count,
