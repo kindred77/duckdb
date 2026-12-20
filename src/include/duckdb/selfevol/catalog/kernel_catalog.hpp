@@ -173,6 +173,7 @@ enum class MaintenanceFamily : uint8_t {
 	DOUBLE_SCAN,
 	DOUBLE_BANDS,
 	DIRECT_JOIN,
+	SMALL_DIRECT_JOIN,
 	COUNT
 };
 //! A database owns one independently budgeted resident version per family.
@@ -246,7 +247,8 @@ public:
 	AutomaticMaintenance(const AutomaticMaintenance &) = delete;
 	AutomaticMaintenance &operator=(const AutomaticMaintenance &) = delete;
 	void Submit(const Replay &execute, uint64_t noise_ns = 0);
-	void SubmitOn(ClientContext &context, const Replay &execute, uint64_t noise_ns = 0);
+	//! A bounded independent calibration replay may be supplied for small directories.
+	void SubmitOn(ClientContext &context, const Replay &execute, uint64_t noise_ns = 0, const Replay &calibrate = {});
 	Phase State() const {
 		return phase;
 	}
@@ -270,6 +272,9 @@ public:
 	}
 
 private:
+	bool IsDirect() const {
+		return family == Family::DIRECT_JOIN || family == Family::SMALL_DIRECT_JOIN;
+	}
 	bool IsScan() const {
 		return family == Family::SCAN || family == Family::TEXT_SCAN || family == Family::DOUBLE_SCAN;
 	}

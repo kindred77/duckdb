@@ -890,8 +890,11 @@ namespace {
 // The same probe contract observes native work and calibrates without publishing a lease.
 class DirectTrial final : public FilterKernel {
 public:
-	DirectTrial(FilterWork &sample, mutex &lock, unique_ptr<CompiledFilter> code_p)
-	    : work(sample), guard(lock), code(std::move(code_p)) {
+	DirectTrial(FilterWork &sample, mutex &lock, unique_ptr<CompiledFilter> code_p, bool small_p)
+	    : work(sample), guard(lock), small(small_p), code(std::move(code_p)) {
+	}
+	bool ExpandDirectDomain() const override {
+		return !small;
 	}
 	idx_t Id() const override {
 		return code ? 1 : 0;
@@ -905,7 +908,8 @@ public:
 	std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> table, int32_t lower, Vector &pointers,
 	                               SelectionVector &out, optional_ptr<SelectionVector> mapping,
 	                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
-		if (!code || (!flags ? table.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity()) {
+		const bool compact = (!flags ? table.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity();
+		if (!code || compact != small || (small && flags)) {
 			return std::nullopt;
 		}
 		auto result = code->TryDirect(keys, table, lower, pointers, out, mapping, flags, domain);
@@ -925,19 +929,20 @@ public:
 private:
 	FilterWork &work;
 	mutex &guard;
+	const bool small;
 	unique_ptr<CompiledFilter> code;
 };
 
 void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optional_ptr<const CompiledFilter> code,
-                   shared_ptr<KernelCatalog> catalog) {
+                   shared_ptr<KernelCatalog> catalog, bool small) {
 	FilterExperiment::EnableBoundary(
 	    context,
-	    [&, code, catalog] {
+	    [&, code, catalog, small] {
 		    std::optional<KernelSnapshot> snapshot;
 		    if (catalog) {
 			    snapshot = catalog->Capture();
 		    }
-		    return [&, code, catalog, snapshot](const Expression &expr) -> unique_ptr<FilterKernel> {
+		    return [&, code, catalog, snapshot, small](const Expression &expr) -> unique_ptr<FilterKernel> {
 			    auto binding = FilterBinding::LowerRow(expr);
 			    if (!binding || !binding->Graph().IsDirectProbe()) {
 				    return nullptr;
@@ -946,16 +951,17 @@ void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optio
 				    auto match = snapshot->LookupBinding(*binding);
 				    return match ? catalog->Bind(*snapshot, *match, std::move(*binding)) : nullptr;
 			    }
-			    return make_uniq<DirectTrial>(work, guard, code ? code->Rebind(std::move(*binding)) : nullptr);
+			    return make_uniq<DirectTrial>(work, guard, code ? code->Rebind(std::move(*binding)) : nullptr, small);
 		    };
 	    },
 	    true);
 }
 } // namespace
 void AutomaticMaintenance::Install(ClientContext &context) {
-	if (family == Family::DIRECT_JOIN) {
+	if (IsDirect()) {
 		work = {};
-		InstallDirect(context, work, work_lock, nullptr, phase == Phase::TRAIN ? nullptr : catalog);
+		InstallDirect(context, work, work_lock, nullptr, phase == Phase::TRAIN ? nullptr : catalog,
+		              family == Family::SMALL_DIRECT_JOIN);
 		return;
 	}
 	if (phase == Phase::TRAIN) {
@@ -1061,7 +1067,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 	}
 }
 void AutomaticMaintenance::Uninstall(ClientContext &context) {
-	if (IsScan() || family == Family::DIRECT_JOIN) {
+	if (IsScan() || IsDirect()) {
 		FilterExperiment::Disable(context);
 	} else if (family != Family::FILTER && !IsProjection()) {
 		AggregateExperiment::Disable(context);
@@ -1087,7 +1093,11 @@ void AutomaticMaintenance::Cool() {
 void AutomaticMaintenance::Submit(const Replay &execute, uint64_t noise_ns) {
 	SubmitOn(origin, execute, noise_ns);
 }
-void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execute, uint64_t noise_ns) {
+void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execute, uint64_t noise_ns,
+                                    const Replay &calibrate) {
+	if (calibrate && family != Family::SMALL_DIRECT_JOIN) {
+		throw InvalidInputException("Independent replay requires small directory");
+	}
 	if (KernelCatalog::Get(context, family) != catalog) {
 		throw InvalidInputException("Foreign automatic maintenance context");
 	}
@@ -1157,7 +1167,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 			}
 			scans.clear();
 		}
-		if (work.rows && family == Family::DIRECT_JOIN) {
+		if (work.rows && IsDirect()) {
 			auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
 			if (!binding) {
 				throw InternalException("Missing direct probe contract");
@@ -1177,10 +1187,11 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		if (window.pairs < train_pairs) {
 			return;
 		}
-		auto source = family == Family::SCAN     ? MaintenanceSource::FLAT_SCAN
-		              : family == Family::FILTER ? MaintenanceSource::OBSERVED
-		              : IsProjection()           ? MaintenanceSource::PROJECTION
-		                                         : MaintenanceSource::REPLAY;
+		auto source = family == Family::SMALL_DIRECT_JOIN ? MaintenanceSource::SMALL_DIRECT
+		              : family == Family::SCAN            ? MaintenanceSource::FLAT_SCAN
+		              : family == Family::FILTER          ? MaintenanceSource::OBSERVED
+		              : IsProjection()                    ? MaintenanceSource::PROJECTION
+		                                                  : MaintenanceSource::REPLAY;
 		auto budget = limits;
 		if (window.specialized_ns > window.native_ns) {
 			auto cost = window.specialized_ns - window.native_ns;
@@ -1189,16 +1200,17 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		training = window;
 		auto prepare_start = Clock::now();
 		KernelCatalog::DirectReplay validate;
-		if (family == Family::DIRECT_JOIN) {
+		if (IsDirect()) {
 			validate = [&](optional_ptr<const CompiledFilter> code) -> unique_ptr<QueryResult> {
+				auto &replay = calibrate ? calibrate : execute;
 				if (!code) {
-					return execute();
+					return replay();
 				}
 				FilterWork sample;
-				InstallDirect(context, sample, work_lock, code, nullptr);
+				InstallDirect(context, sample, work_lock, code, nullptr, family == Family::SMALL_DIRECT_JOIN);
 				unique_ptr<QueryResult> result;
 				try {
-					result = execute();
+					result = replay();
 				} catch (...) {
 					FilterExperiment::Disable(context);
 					throw;

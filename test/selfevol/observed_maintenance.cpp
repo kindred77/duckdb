@@ -33,6 +33,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	DuckDB db(nullptr);
 	Connection origin(db), peer(db);
 	SetupYihuDB(origin, root);
+	const bool small = family == Cycle::Family::SMALL_DIRECT_JOIN;
 	const bool direct = family == Cycle::Family::DIRECT_JOIN;
 	REQUIRE_NO_FAIL(origin.Query(direct ? "SET threads=4" : "SET threads=1"));
 	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
@@ -62,12 +63,19 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	limits.max_resident_bytes = 1 << 20;
 	limits.max_wall_ns = 2000000000;
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
-	const bool predicate = direct || family == Cycle::Family::TEXT_SCAN || family == Cycle::Family::DOUBLE_SCAN ||
-	                       family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
-	const idx_t rounds = direct                                 ? 48
+	const bool predicate = small || direct || family == Cycle::Family::TEXT_SCAN ||
+	                       family == Cycle::Family::DOUBLE_SCAN || family == Cycle::Family::SCAN ||
+	                       family == Cycle::Family::FILTER;
+	const idx_t rounds = small                                  ? 4
+	                     : direct                               ? 48
 	                     : family == Cycle::Family::DOUBLE_SCAN ? 8
 	                     : family == Cycle::Family::GROUP_SUM   ? 12
 	                                                            : 4;
+	if (small) {
+		auto start = Clock::now();
+		REQUIRE_NO_FAIL(origin.Query("CREATE TABLE probe_sample AS SELECT city_id FROM test.cust LIMIT 3000000"));
+		limits.observation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	}
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
 	auto train = YihuDBQuery(root, training);
 	auto warm = [&](const string &sql) {
@@ -79,13 +87,21 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(cycle->Hits() == 0);
 	auto submit = [&](const string &sql, idx_t rep) {
 		auto &client = rep % 2 ? peer : origin;
-		cycle->SubmitOn(*client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(sql); });
+		Cycle::Replay calibration;
+		if (small && cycle->State() == Cycle::Phase::TRAIN) {
+			calibration = [&]() -> unique_ptr<QueryResult> {
+				return client.Query("SELECT count(*),sum(d.id) FROM probe_sample c "
+				                    "JOIN test.city d ON c.city_id=d.id");
+			};
+		}
+		cycle->SubmitOn(
+		    *client.context, [&]() -> unique_ptr<QueryResult> { return client.Query(sql); }, 0, calibration);
 	};
 	for (idx_t k = 0; k < rounds; k++) {
 		submit(train, k);
 	}
 	auto report = cycle->Publication();
-	if (family == Cycle::Family::FILTER) {
+	if (small || family == Cycle::Family::FILTER) {
 		std::printf("FILTER_PREP,%llu,%llu,%llu,%.0f,%.0f\n", (unsigned long long)report.compilation_ns,
 		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns,
 		            report.native_ns, report.fixed_ns);
@@ -302,6 +318,9 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto noise = window("control", 0);
 	auto start = Clock::now();
 	cycle.reset();
+	if (small) {
+		REQUIRE_NO_FAIL(origin.Query("DROP TABLE probe_sample"));
+	}
 	auto retire = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 	net -= retire;
 	REQUIRE(retention->Released());
@@ -321,6 +340,9 @@ TEST_CASE("Self evolution YihuDB concurrent membership", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {}, false, true);
 }
 
+TEST_CASE("Self evolution YihuDB automatic small probes", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::SMALL_DIRECT_JOIN, "Q777", {{"Q656", 300000000}, {"Q524", 300000000}});
+}
 TEST_CASE("Self evolution YihuDB automatic direct probes", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::DIRECT_JOIN, "Q302", {{"Q398", 100000000}, {"Q412", 100000000}});
 }

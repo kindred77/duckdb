@@ -2122,7 +2122,11 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 			if (kernel) {
 				chain_filter = make_shared_ptr<ChainFilter>();
 				chain_filter->kernel = std::move(kernel);
-				if (!chain_filter->kernel->Id()) {
+				if (!chain_filter->kernel->Id() &&
+				    (chain_filter->kernel->ExpandDirectDomain() ||
+				     (ht.perfect_hash_table &&
+				      ht.perfect_hash_table->GetType() == PerfectHashJoinTable::Type::DICTIONARY &&
+				      ht.perfect_hash_table->EntryCount() <= PerfectHashJoinTable::DefaultRowCapacity()))) {
 					observe_direct = [owner = chain_filter](idx_t rows, idx_t hits, uint64_t ns) {
 						owner->kernel->RecordBoundary(rows, hits, ns);
 					};
