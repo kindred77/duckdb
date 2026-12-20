@@ -4432,6 +4432,7 @@ struct NativePhysicalCandidateProvider::State {
 		double prefix_rows = 0;
 		double gated_prefix_rows = 0;
 		idx_t gated_readers = 0;
+		bool exhaustive_reader = false;
 		bool started = false;
 	};
 
@@ -4491,6 +4492,7 @@ struct NativePhysicalCandidateProvider::State {
 					cursor.gated_readers += idx_t(waits_for_build);
 				} else {
 					consumers.materialized++;
+					cursor.exhaustive_reader = !waits_for_build;
 				}
 				continue;
 			}
@@ -4567,6 +4569,12 @@ struct NativePhysicalCandidateProvider::State {
 			cursor.pending.push_back({*node.children[0], mode, waits_for_build, prefix});
 		}
 		auto consumers = cursor.consumers;
+		// PhysicalCTE buffers a sole reader even without a stopping limit.
+		if (cursor.exhaustive_reader && consumers.materialized == 1 && !consumers.ExchangeConsumerCount()) {
+			consumers.materialized = 0;
+			consumers.buffered = 1;
+			cursor.prefix_rows = owner.children[0]->input.output.local_rows;
+		}
 		if (consumers.direct) {
 			// Direct pushes keep the producer live even when buffered readers cannot start yet.
 			cursor.prefix_rows = MaxValue(cursor.prefix_rows, cursor.gated_prefix_rows);

@@ -3308,7 +3308,10 @@ TEST_CASE("CBO CTE string storage accounts for descriptors and out-of-line paylo
 	CHECK(fixed.cost.memory_is_estimate);
 	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
 	REQUIRE(adaptive.cost.deferred_memory);
-	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved);
+	CHECK(adaptive.delivery.buffered == 1);
+	CHECK(adaptive.cost.deferred_memory->retained_bytes == reserved);
+	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes ==
+	      reserved + MaxValue<idx_t>(rows, STANDARD_VECTOR_SIZE) * sizeof(string_t));
 	CHECK(adaptive.cost.GetRequiredPeakMemory() == 0);
 	auto other = adaptive.prepared->Execute();
 	REQUIRE_NO_FAIL(*other);
@@ -3360,7 +3363,9 @@ TEST_CASE("CBO CTE mixed oversized strings reserve dedicated buffers only for lo
 	CHECK(fixed.cost.memory_is_estimate);
 	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
 	REQUIRE(adaptive.cost.deferred_memory);
-	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved);
+	CHECK(adaptive.delivery.buffered == 1);
+	CHECK(adaptive.cost.deferred_memory->retained_bytes == reserved);
+	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved + STANDARD_VECTOR_SIZE * sizeof(string_t));
 	CHECK(adaptive.cost.GetRequiredPeakMemory() == 0);
 	auto other = adaptive.prepared->Execute();
 	REQUIRE_NO_FAIL(*other);
@@ -3413,7 +3418,9 @@ TEST_CASE("CBO CTE heaps follow the observed bytes of mixed length columns",
 	CHECK(fixed.cost.memory_is_estimate);
 	CHECK(fixed.cost.GetRequiredPeakMemory() == reserved);
 	REQUIRE(adaptive.cost.deferred_memory);
-	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved);
+	CHECK(adaptive.delivery.buffered == 1);
+	CHECK(adaptive.cost.deferred_memory->retained_bytes == reserved);
+	CHECK(adaptive.cost.deferred_memory->conditional_peak_bytes == reserved + 2 * rows * sizeof(string_t));
 	CHECK(adaptive.cost.GetRequiredPeakMemory() == 0);
 	auto other = adaptive.prepared->Execute();
 	REQUIRE_NO_FAIL(*other);
@@ -4694,6 +4701,39 @@ TEST_CASE("CBO prices a concurrent CTE producer ahead of a single streaming read
 			CHECK(chunks <= needed + window);
 			CHECK(control->active == 0);
 		}
+	}
+}
+
+TEST_CASE("CBO prices a sole exhaustive CTE reader through the buffered exchange",
+          "[cbo][cbo_plan_selection][cbo_cte_full_reader]") {
+	const auto threads = GENERATE(1, 2);
+	const bool filtered = GENERATE(false, true);
+	CAPTURE(threads, filtered);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) SELECT i FROM q";
+	auto plan = PrepareFixedCTEPlan(con, sql + (filtered ? " WHERE i<5" : ""), 200000, false, false,
+	                                CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == (filtered ? 5 : CTELifecycleSource::ROWS));
+		REQUIRE(cte.exchange);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		CHECK(summary.buffered == 1);
+		CHECK(plan.delivery.buffered == summary.buffered);
+		CHECK(plan.delivery.materialized == summary.materialized);
+		CHECK(plan.delivery_writes == double(CTELifecycleSource::ROWS * sizeof(int64_t)));
+		REQUIRE(plan.cost.deferred_memory);
+		const auto &memory = *plan.cost.deferred_memory;
+		const auto pool = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + idx_t(threads > 1);
+		CHECK(memory.conditional_peak_bytes ==
+		      memory.retained_bytes + double(pool * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		CHECK(cte.working_table->Count() == 0);
+		CHECK(control->active == 0);
 	}
 }
 

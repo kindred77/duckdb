@@ -4271,7 +4271,7 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidate costs",
           "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
 	const auto prune = GENERATE(false, true);
-	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
 	const auto threads = GENERATE(1, 2);
 	CAPTURE(prune, shape, threads);
 	DuckDB db(nullptr);
@@ -4298,7 +4298,9 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	    "SELECT a.i,b.i FROM (SELECT i FROM q LIMIT 1) a JOIN (SELECT i FROM q LIMIT 1 OFFSET 65536) b ON a.i<>b.i",
 	    "SELECT i%4,count(*) FROM q GROUP BY i%4 UNION ALL SELECT i,1::BIGINT FROM q",
 	    "SELECT i%4,count(*) FROM q GROUP BY i%4 UNION ALL SELECT i%4,count(*) FROM (SELECT i+1 i FROM q) p GROUP BY "
-	    "i%4"};
+	    "i%4",
+	    "SELECT i FROM q",
+	    "SELECT i FROM q WHERE i<5"};
 	CheckSelectedCostResume(con, prefix + bodies[shape], prune, {});
 	con.Rollback();
 }
