@@ -54,6 +54,12 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 	LLVMSetModuleDataLayout(module, LLVMCreateTargetDataLayout(machine));
 	// These emitters already supply their own compact loops. Skip the extra loop pipeline.
 	const char *pipeline = "default<O2>";
+	if constexpr (std::is_same_v<EMITTER, FilterEmitter>) {
+		if (request.shape == FilterRequest::Shape::SMALL_SET && request.eager_only &&
+		    request.variant == duckdb::selfevol::SetVariant::LINEAR) {
+			pipeline = "function(mem2reg,simplifycfg,loop-mssa(licm),loop-vectorize)";
+		}
+	}
 	if constexpr (std::is_same_v<EMITTER, AggregateEmitter>) {
 		if (request == AggregateEmitter::Request::TOP_KEYS) {
 			pipeline = "function(instcombine,simplifycfg,early-cse,loop-vectorize)";

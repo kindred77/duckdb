@@ -182,6 +182,12 @@ public:
 	void Retire(bool unsafe);
 	void RetireIfCurrent(const MaintenanceReport &publication);
 	idx_t ExecutedRows(const MaintenanceReport &publication);
+#ifdef SELFEVOL_JITLINK_BUDGET
+	shared_ptr<llvm_backend::ImageCache> BeginCompilationBatch() {
+		lock_guard<mutex> lock(maintenance_guard);
+		return JitPageBudget::BeginBatch(pages);
+	}
+#endif
 	idx_t ReservedJitBytes() const {
 		return pages ? pages->reserved.load() : 0;
 	}

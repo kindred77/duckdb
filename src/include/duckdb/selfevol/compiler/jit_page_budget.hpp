@@ -1,9 +1,14 @@
 #pragma once
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/mutex.hpp"
 #include <atomic>
 
 namespace duckdb {
 namespace selfevol {
+
+namespace llvm_backend {
+struct ImageCache;
+}
 
 //! Host mappings and constant data share a per-instance byte limit.
 struct JitPageBudget {
@@ -16,6 +21,12 @@ struct JitPageBudget {
 	std::atomic<idx_t> last_worker_rss {0};
 	std::atomic<uint64_t> worker_cpu_ns {0};
 	std::atomic<idx_t> reserved {0};
+	std::atomic<idx_t> compilations {0};
+	std::atomic<idx_t> image_hits {0};
+	mutex cache_guard;
+	weak_ptr<llvm_backend::ImageCache> cache;
+	//! The caller owns a bounded batch of preparations, not the executable mappings.
+	static shared_ptr<llvm_backend::ImageCache> BeginBatch(const shared_ptr<JitPageBudget> &budget);
 };
 
 struct JitPageReservation {

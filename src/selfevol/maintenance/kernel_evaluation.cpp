@@ -403,7 +403,10 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
+	auto started = std::chrono::steady_clock::now();
 	auto code = make_uniq<CompiledFilter>(std::move(*binding), true, SetVariant::LINEAR, pages);
+	auto calibration = std::chrono::steady_clock::now();
+	report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
 	ExpressionExecutor native(context, *predicate);
 	SelectionVector reference(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE);
 	report.status = MaintenanceStatus::INVALID;
@@ -921,6 +924,8 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		model->Calibrate(SetVariant::LINEAR, samples[1][0], samples[1][1]);
 		model->CalibrateGeneric(samples[2][0], samples[2][1]);
 	}
+	report.calibration_ns =
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration).count();
 	report.savings_ns = report.forecast.Estimate(min_gain);
 	return code;
 }

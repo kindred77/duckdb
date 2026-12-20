@@ -1267,3 +1267,20 @@ python3 test/selfevol/summarize_inventory.py --automatic-windows build/ky_auto.c
   build/{kf3membership,kf3orderedpayloads,kf3extrema,kf3summary,kf3month,kf3groups,kuf,kwe_,kwc}
 cmp build/ky_auto.csv dev_docs/self_evolution/automatic_windows.csv
 ```
+
+## FILTER 首次准备与批次复用
+
+2026-12-20，880346c539a 后，Linux Release，单线程，4 GB，CBO 关闭。原目录可在同版本重绑定，退役后同形独立发布仍每次启动 LLVM。保留隔离进程、运行时常量绑定、完整差分与重新校准。可选 SELFEVOL_WORKER_LIBRARIES 用同版本 LLVM 19 组件静态链接独立进程，本机以 --start-group/--end-group 包围 llvm19/lib 下 libLLVM*.a，加 z、zstd、tinfo、xml2、dl、pthread、m。组件进程约 46 MiB，避免每次加载整个动态 LLVM。未提供组件仍沿用动态链接。仅 eager SMALL_SET LINEAR 精简优化，保留循环向量化。
+
+build/na_start 热态启动对照 11.93/12.21 → 3.30/3.67 ms。na1p0 旧测试扩展与新 CLI 版本不匹配，作废。以同版测试目标重链，只替换独立编译进程路径。na2ab 双轮各四对，Q267 训练，Q268、Q269 留出，首次准备下降 22.96%/24.82%。na_study 和 na_study2 隔离同一三常量请求，去掉后端优化缩短编译但 na41 的 Q268 两对从 699.43 增至 746.05 ms，拒绝。na3p 精简后首次 32.68 ms，编译 12.85、校准 19.73 ms。独立首次准备仍未稳定降 30%。
+
+显式 BeginCompilationBatch 在同一预算内仅保留一份不可执行映像及完整请求，按格式和请求逐字节比对。仅在原地址空闲时恢复并切换页权限，冲突重链。批次内预留 33016 B，另计执行页，版本退役释放执行页，批次结束总预留为零。nb2u0–4 覆盖不兼容请求、地址冲突、批次关闭、预算拒绝、隔离链接和请求验证。无持久缓存。
+
+nb2ab{轮}{对}{臂}.log、.rss、nb2ab.freeze。Self evolution YihuDB filter preparation，两轮反序各四对，臂 0 为原独立进程，臂 1 组件进程加 YIHUDB_COMPILATION_BATCH=1。每臂每对四次独立发布，每次 Q267 四次真实观测，重新校准 7094272 行，Q268 跨连接完整差分命中一亿行，city 对照零命中，逐次退役。准备合计含批次创建、首次、后三次、所有发布与释放，不计训练 SQL 和留出执行时间。只用于准备验证，不重复计入业务准入。
+
+| 轮 | 原准备合计 ms | 新准备合计 ms | 首次降幅 | 后三次降幅 | 总降幅 | 实际编译次数 |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 | 726.903 | 371.281 | 26.95% | 56.34% | 48.92% | 16 → 4 |
+| 1 | 720.286 | 367.644 | 28.01% | 55.98% | 48.96% | 16 → 4 |
+
+峰值 RSS 229476 KiB。Q268 各轮原生合计 5.609 → 5.675、5.644 → 5.616 秒，专用执行 4.075 → 4.120、4.097 → 4.097 秒。每批扣准备及释放均超对照，收益来自避免重复编译，未宣称单次查询加速。

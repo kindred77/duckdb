@@ -73,6 +73,11 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		submit(train, k);
 	}
 	auto report = cycle->Publication();
+	if (family == Cycle::Family::FILTER) {
+		std::printf("FILTER_PREP,%llu,%llu,%llu,%.0f,%.0f\n", (unsigned long long)report.compilation_ns,
+		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns,
+		            report.native_ns, report.fixed_ns);
+	}
 	std::printf("ORDER_AUTO,%u,%llu,%llu,%llu,%.0f,%llu,%llu,%llu\n", unsigned(report.status),
 	            (unsigned long long)report.version, (unsigned long long)report.limits.observation_ns,
 	            (unsigned long long)cycle->PreparationNs(), report.savings_ns,
@@ -1152,6 +1157,137 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution isolated reuse", "[.][selfevol]") {
+	using namespace duckdb::selfevol::llvm_backend;
+	auto small = make_shared_ptr<JitPageBudget>(4096);
+	REQUIRE_THROWS(JitPageBudget::BeginBatch(small));
+	REQUIRE(small->reserved == 0);
+	auto budget = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto batch = JitPageBudget::BeginBatch(budget);
+	REQUIRE_THROWS(JitPageBudget::BeginBatch(budget));
+	auto bytes = budget->reserved.load();
+	REQUIRE(bytes > 0);
+	auto compile = [&] {
+		auto owner = make_uniq<JitOwner>(budget);
+		CompileKernel<ProjectionEmitter>(*owner, SuboperatorType::MULTIPLY_DOUBLE);
+		REQUIRE(owner->Lookup("project") != 0);
+		return owner;
+	};
+	compile();
+	REQUIRE(budget->reserved == bytes);
+	auto first = compile();
+	REQUIRE(budget->compilations == 1);
+	REQUIRE(budget->image_hits == 1);
+	auto second = compile();
+	REQUIRE(first->Lookup("project") != second->Lookup("project"));
+	REQUIRE(budget->compilations == 2);
+	first.reset();
+	second.reset();
+	{
+		JitOwner other(budget);
+		CompileKernel<ProjectionEmitter>(other, SuboperatorType::MULTIPLY_DOUBLE);
+		REQUIRE(budget->image_hits == 2);
+	}
+	REQUIRE(budget->reserved == bytes);
+	{
+		JitOwner incompatible(budget);
+		CompileKernel<ProjectionEmitter>(incompatible, SuboperatorType::INTEGER_TO_BIGINT);
+		REQUIRE(budget->compilations == 3);
+		REQUIRE(budget->image_hits == 2);
+	}
+	compile();
+	REQUIRE(budget->compilations == 4);
+	batch.reset();
+	REQUIRE(budget->reserved == 0);
+	compile();
+	REQUIRE(budget->compilations == 5);
+	REQUIRE(budget->reserved == 0);
+}
+
+TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db), peer(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	using Clock = std::chrono::steady_clock;
+	auto elapsed = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	};
+	const bool cache = std::getenv("YIHUDB_COMPILATION_BATCH") != nullptr;
+	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto begin = Clock::now();
+	auto batch = cache ? catalog->BeginCompilationBatch() : nullptr;
+	auto setup = elapsed(begin);
+	auto held = catalog->ReservedJitBytes();
+	auto train = YihuDBQuery(root, "Q267");
+	auto hold = YihuDBQuery(root, "Q268");
+	auto control = "SELECT sum(id) FROM test.city";
+	REQUIRE_NO_FAIL(con.Query(train));
+	REQUIRE_NO_FAIL(peer.Query(hold));
+	REQUIRE_NO_FAIL(peer.Query(control));
+	for (idx_t k = 0; k < 4; k++) {
+		FilterObservation::Enable(ctx);
+		for (idx_t j = 0; j < 4; j++) {
+			REQUIRE_NO_FAIL(con.Query(train));
+		}
+		FilterObservation::Disable(ctx);
+		begin = Clock::now();
+		auto report = catalog->RunMaintenance(ctx);
+		auto prep = elapsed(begin);
+		REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+		REQUIRE(report.selected);
+		REQUIRE(report.selected->work.eligible_rows == 400000000);
+		REQUIRE(report.validation_rows > 0);
+		REQUIRE(report.version == 2 * k + 1);
+		for (bool cold : {false, true}) {
+			auto sql = cold ? control : hold;
+			auto before = catalog->ExecutedRows(report);
+			unique_ptr<QueryResult> results[2];
+			int64_t times[2];
+			for (idx_t pos = 0; pos < 2; pos++) {
+				auto arm = pos ^ reverse ^ (k % 2);
+				begin = Clock::now();
+				if (arm) {
+					KernelCatalog::EnableExperiment(*peer.context);
+				}
+				results[arm] = peer.Query(sql);
+				if (arm) {
+					FilterExperiment::Disable(*peer.context);
+				}
+				times[arm] = elapsed(begin);
+				REQUIRE_FALSE(results[arm]->HasError());
+			}
+			REQUIRE(results[0]->Equals(*results[1]));
+			auto hits = catalog->ExecutedRows(report) - before;
+			REQUIRE(hits == (cold ? 0 : 100000000));
+			std::printf("PREP_HOLD,%u,%lld,%lld,%llu\n", unsigned(cold), (long long)times[0], (long long)times[1],
+			            (unsigned long long)hits);
+		}
+		begin = Clock::now();
+		catalog->Retire(false);
+		auto retire = elapsed(begin);
+		REQUIRE(report.retention->Released());
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == held);
+		std::printf("PREP_CYCLE,%llu,%lld,%lld,%llu,%llu,%llu,%llu\n", (unsigned long long)report.version,
+		            (long long)prep, (long long)retire, (unsigned long long)report.compilation_ns,
+		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns,
+		            (unsigned long long)report.validation_rows);
+	}
+	begin = Clock::now();
+	batch.reset();
+	auto release = elapsed(begin);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	std::printf("PREP_BATCH,%lld,%lld,%llu\n", (long long)setup, (long long)release, (unsigned long long)held);
+}
+
 TEST_CASE("Self evolution isolated link", "[.][selfevol]") {
 	using namespace duckdb::selfevol::llvm_backend;
 	const uint32_t page = getpagesize();
