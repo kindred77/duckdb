@@ -95,12 +95,14 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET max_execution_time=10000"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET max_execution_time=10000;"
+	                          "CREATE TABLE increments(step VARCHAR); INSERT INTO increments VALUES ('1')"));
+	const string recurring =
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT n.k+CASE WHEN n.k=2 THEN step::INTEGER ELSE 1 END "
+	    "FROM t n JOIN recurring.t r ON n.k=r.k CROSS JOIN increments WHERE n.k<4) SELECT k FROM t ORDER BY k";
 	const vector<string> queries {
 	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM t WHERE k<4) SELECT k FROM t ORDER BY k",
-	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k FROM t",
-	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT n.k+1 FROM t n JOIN recurring.t r ON n.k=r.k WHERE n.k<4) "
-	    "SELECT k FROM t ORDER BY k"};
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k FROM t", recurring};
 	for (auto &sql : queries) {
 		CAPTURE(sql);
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
@@ -124,7 +126,7 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 			REQUIRE(optimizer.GetInfo().had_incumbent);
 			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE) == 1);
 			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
-			if (sql == queries.back()) {
+			if (sql == recurring) {
 				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) ==
 				        1);
 			}
@@ -137,6 +139,16 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 		}
 		con.Commit();
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			if (sql == recurring) {
+				REQUIRE_NO_FAIL(con.Query("UPDATE increments SET step='bad'"));
+				auto failed = prepared->Execute();
+				REQUIRE(failed->HasError());
+				REQUIRE(failed->GetErrorObject().Type() == ExceptionType::CONVERSION);
+				REQUIRE(&ClientData::Get(*con.context)
+				             .prepared_statements.at(Identifier(prepared->GetName()))
+				             ->physical_plan->Root() == fixed.get());
+				REQUIRE_NO_FAIL(con.Query("UPDATE increments SET step='1'"));
+			}
 			auto result = prepared->Execute();
 			REQUIRE_NO_FAIL(*result);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));

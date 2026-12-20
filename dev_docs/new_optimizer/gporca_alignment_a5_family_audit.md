@@ -188,7 +188,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；该 LIMITED_DISTINCT 纪元为 21 通过/2 个计划失败；[分组统计后续切片](gporca_alignment_a5_group_metadata.md)已使过滤文件完整通过，最新为 22 通过/1 个共享输入计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | [raw Delim/LATERAL](#delim-连接) 已验证 range 透传，继续核对其余 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希、去重扫描和[完整消除候选](#deliminator-规则)。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
-| 递归/特殊共享状态 | [递归 CTE](#递归-cte) 已登记非相关逻辑节点，工作表和累积表分别校验并推导统计，客户端尚未放行。 | 接入成本和固定构造，复用原生工作表与累积表，验证生命周期、失败恢复和相关输入。 |
+| 递归/特殊共享状态 | [递归 CTE](#递归-cte) 已放行非相关普通递归，工作表与累积表共用原生构造，验证同图重放与转换错误恢复。 | 继续核对 USING KEY 状态、成本和固定构造及相关输入。 |
 | 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
 | 规则与后处理 | 当前有九个注册入口；[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
@@ -478,7 +478,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   递归结果与原生连接排序共用种子行数加单轮行数乘 1000 的估算。该系数不作为执行上限。
 - 定向 3 项及含定向相邻回归 167 项通过，零跳过，单任务构建最高采样 75°C。
   USING KEY 两种 UNION 模式下选定种子 7 行、代表种子 1 行互不污染，缺失选定输入时拒绝推导。
-  相关递归和失败恢复仍待验。
+  相关递归仍待验。
 - 普通 UNION ALL 与 UNION 独立计价。迭代子计划的 CPU、读写和溢写工作按原生轮数估计，
   种子完成后可开始输出。两张轮换表按最大单轮与下一轮容量计，引用累积表时另计历史副本，
   UNION 另要求去重哈希表内存。峰值不乘轮数，不承诺可溢写。剪枝下界只收一次各子计划成本，
@@ -490,4 +490,8 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - UNION ALL 递增、UNION 去重终止、工作表与累积表自连接均检查选中算子及扫描类型。
   同一预备物理图连续执行两次，与两次原生查询结果一致。非法作用域和 USING KEY 保留入口拒绝。
   单任务构建最高采样 79°C，三个头文件分别 17、43、19 个依赖对象无过期。定向 8 项、
-  含定向相邻回归 258 项通过，零跳过。尚未验证中途失败后重用、相关递归和带键状态构造。
+  含定向相邻回归 258 项通过，零跳过。相关递归和带键状态构造待验。
+- 复用上述工作表与累积表自连接，在第二轮读取可更新的步长列并触发转换异常。
+  修正数据后原图重放，连续两轮失败与恢复均核对物理根身份，恢复结果与原生一致。
+  原生 RecursiveCTEUnionState 的累积表重置已满足该用例，无需追加执行器清理逻辑。
+  仅修改测试，单任务构建最高采样 73°C，定向 8 项通过，零跳过。
