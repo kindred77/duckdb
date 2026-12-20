@@ -72,7 +72,7 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 [双范围 IEJoin](gporca_alignment_a5_family_audit.md#双范围-iejoin) 已接入竞争。
 [分块嵌套循环](gporca_alignment_a5_family_audit.md#分块嵌套循环)支持部分比较连接和 ANY，已共用[OR 拆分资格](gporca_alignment_a5_family_audit.md#or-拆分资格与剩余谓词)。
 [哈希剩余谓词](gporca_alignment_a5_family_audit.md#等值键与哈希剩余谓词)已接入。[列键 OR 拆分](gporca_alignment_a5_family_audit.md#or-拆分候选与自动准入)已在直接入口竞争，因短查询退化保留原生自动路由，#9 复核。
-[POSITIONAL JOIN](gporca_alignment_a5_family_audit.md#位置连接) 已接直接扫描和右侧物化。[ASOF](gporca_alignment_a5_family_audit.md#asof-连接) 已接统计、排序与 INNER、LEFT 反转循环竞争，额外谓词只走循环，SEMI、ANTI 已核对普通比较连接降级，[Delim](gporca_alignment_a5_family_audit.md#delim-连接) 已接去重统计、哈希连接与作用域内扫描，已核对多扫描、LATERAL range 和翻转重放，下一步核对 Deliminator 规则，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
+[POSITIONAL JOIN](gporca_alignment_a5_family_audit.md#位置连接) 已接直接扫描和右侧物化。[ASOF](gporca_alignment_a5_family_audit.md#asof-连接) 已接统计、排序与 INNER、LEFT 反转循环竞争，额外谓词只走循环，SEMI、ANTI 已核对普通比较连接降级，[Delim](gporca_alignment_a5_family_audit.md#delim-连接) 已接去重统计、哈希连接与作用域内扫描，已核对多扫描、LATERAL range 和翻转重放，[Deliminator](gporca_alignment_a5_family_audit.md#deliminator-规则) 已接完整消除候选，下一步核对递归 CTE 的工作表和累积表作用域，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
 | 顺序 | 优先级 | 工作与退出条件 |

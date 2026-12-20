@@ -891,6 +891,18 @@ bool NativeRuleFragment::CanReuseScan(const LogicalOperator &node, GroupExpressi
 	                        checkpoint);
 }
 
+void NativeRuleFragment::ReleaseEliminatedDelimScans() {
+	CheckCurrent();
+	// Delim scans are local to the removed owner. Every external input must still be captured once.
+	for (auto it = boundaries.begin(); it != boundaries.end();) {
+		if (it->second.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			it = boundaries.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
 optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {
 	CheckCurrent();
 	if (boundaries.empty()) {

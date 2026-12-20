@@ -186,8 +186,8 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | 范围 | 当前源码事实 | 必须完成的后续工作 |
 | --- | --- | --- |
 | DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；该 LIMITED_DISTINCT 纪元为 21 通过/2 个计划失败；[分组统计后续切片](gporca_alignment_a5_group_metadata.md)已使过滤文件完整通过，最新为 22 通过/1 个共享输入计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
-| 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
-| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希与去重扫描。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
+| 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | [raw Delim/LATERAL](#delim-连接) 已验证 range 透传，继续核对其余 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
+| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希、去重扫描和[完整消除候选](#deliminator-规则)。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
 | 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
@@ -445,4 +445,19 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - range 首先因相关列追加后子类型未刷新而被拒绝，刷新后又暴露透传绑定丢失。PushDownGet
   在改写后更新输入类型。规则片段和固定提取对 GET 自有列按实例映射，对透传列按子布局映射。
   非法布局、finalize 和复制保护保留。单任务定向 5 项、相邻回归 140 项通过，零跳过。
-- 下一步核对 Deliminator 规则。尚未覆盖全部表函数、并行执行及相关子查询族。
+- 尚未覆盖全部表函数、并行执行及相关子查询族。
+
+### Deliminator 规则
+
+- 在连接探索中注册 DELIMINATOR，保留原始 Delim 作为成本基线。生产侧匹配普通过滤区域，
+  消费侧额外允许 DELIM_GET，不能穿过嵌套 Delim。只匹配未翻转且有扫描的完整绑定，
+  合法性按节点计费并可恢复，上限 64 个节点。消费侧排除副作用、易变、可能抛错或带参数的表达式。
+- 对原始 FILTER + CROSS_PRODUCT 复用原生条件提取与连接构造，遵守 FILTER_PUSHDOWN 开关。
+  在冻结副本上运行原生 Deliminator，只有转为可实现的普通比较连接且输出绑定、类型保持时才提交。
+  此时释放已消除的内部扫描边界，其他边界仍须各出现一次。部分消除和嵌套改写不在本次证据内。
+- 关闭 CTE 改写后，普通等值、NULL 安全等值和 UNION ALL 双扫描都从一个左 Delim 转为一个普通
+  哈希连接，选定估价低于原始估价，结果与原生一致。可能溢出的投影及禁用过滤下推保留原路径。
+  禁用 Deliminator 的固定计划重放继续覆盖左右、嵌套及相关表函数。没有据此推断墙钟收益。
+- 单任务构建最高采样 79°C。两个头文件各 17、10 个依赖对象均无过期。定向 6 项通过。
+  首轮回归 268 项通过，关闭全部连接规则的零预算用例漏禁新规则。补齐禁用列表后保留原断言，
+  同组含定向 269 项通过，零跳过。下一项为递归 CTE 的工作表、累积表与迭代作用域。

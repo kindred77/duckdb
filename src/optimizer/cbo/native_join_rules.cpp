@@ -1,7 +1,10 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/deliminator.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/query_graph.hpp"
@@ -580,6 +583,103 @@ NativeRuleDefinition CreateNativeJoinRule() {
 	return rule;
 }
 
+static bool PrepareDelimInput(Optimizer &optimizer, unique_ptr<LogicalOperator> &node) {
+	optimizer.context.InterruptCheck();
+	bool safe = !node->HasLocalSideEffects();
+	LogicalOperatorVisitor::EnumerateExpressions(*node, [&](const unique_ptr<Expression> *expr) {
+		safe = safe && !(*expr)->CanThrow() && !(*expr)->IsVolatile() && !(*expr)->HasParameter();
+	});
+	if (!safe || (node->type == LogicalOperatorType::LOGICAL_GET &&
+	              node->Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
+		return false;
+	}
+	for (auto &child : node->children) {
+		if (!PrepareDelimInput(optimizer, child)) {
+			return false;
+		}
+	}
+	if (node->type == LogicalOperatorType::LOGICAL_FILTER &&
+	    node->children[0]->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+		auto &inputs = node->children[0]->children;
+		if (inputs[0]->type != LogicalOperatorType::LOGICAL_DELIM_GET &&
+		    inputs[1]->type != LogicalOperatorType::LOGICAL_DELIM_GET) {
+			return true;
+		}
+		if (node->HasProjectionMap() || optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+			return false;
+		}
+		vector<JoinCondition> conditions;
+		LogicalComparisonJoin::ExtractJoinConditions(optimizer.context, JoinType::INNER, JoinRefType::REGULAR,
+		                                             inputs[0], inputs[1], node->expressions, conditions);
+		if (conditions.empty()) {
+			return false;
+		}
+		node = LogicalComparisonJoin::CreateJoin(JoinType::INNER, JoinRefType::REGULAR, std::move(inputs[0]),
+		                                         std::move(inputs[1]), std::move(conditions));
+		if (node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static NativeRuleDefinition CreateDeliminatorRule() {
+	NativeRuleDefinition rule;
+	rule.name = "eliminate_redundant_delim_scans";
+	rule.option = OptimizerType::DELIMINATOR;
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_DELIM_JOIN,
+	    {MemoPattern::CreateFilterRegionPattern(), MemoPattern::CreateDelimRegionPattern()});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		return !op.Cast<LogicalComparisonJoin>().delim_flipped;
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto check = [pending = vector<reference<const MemoBinding>> {binding}, nodes = idx_t(0),
+		              has_scan = false](NativeRuleContext &ctx) mutable {
+			while (!pending.empty()) {
+				if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				auto &current = pending.back().get();
+				pending.pop_back();
+				has_scan |= ctx.memo.GetOperatorSnapshot(current.expression).GetOperator().type ==
+				            LogicalOperatorType::LOGICAL_DELIM_GET;
+				if (++nodes + pending.size() + current.children.size() > 64) {
+					return false;
+				}
+				for (auto &child : current.children) {
+					pending.push_back(child);
+				}
+			}
+			return has_scan;
+		};
+		const bool legal = check(context);
+		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
+			*context.resume_legal = std::move(check);
+		}
+		return legal;
+	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    auto bindings = plan->GetColumnBindings();
+		    auto types = plan->types;
+		    if (!PrepareDelimInput(optimizer, plan->children[1])) {
+			    return false;
+		    }
+		    Deliminator deliminator(optimizer.context);
+		    plan = deliminator.Optimize(std::move(plan));
+		    optimizer.context.InterruptCheck();
+		    if (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || plan->GetColumnBindings() != bindings) {
+			    return false;
+		    }
+		    plan->ResolveOperatorTypes();
+		    return plan->types == types && NativePhysicalCandidateProvider::HasImplementation(*plan);
+	    },
+	    128, 128);
+	return rule;
+}
+
 void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateNativeJoinRule());
 
@@ -607,6 +707,7 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	    },
 	    64, 64);
 	registry.RegisterRule(std::move(split));
+	registry.RegisterRule(CreateDeliminatorRule());
 }
 
 } // namespace duckdb

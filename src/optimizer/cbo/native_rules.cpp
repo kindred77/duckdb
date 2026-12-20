@@ -429,8 +429,16 @@ struct FrozenFragmentGeneration {
 				fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
 				                                                 context.optimizer.binder, copy, false, maximum_nodes,
 				                                                 maximum_depth);
-				if (!fragment || !rewrite(context.optimizer, fragment->GetPlan())) {
+				if (!fragment) {
 					return;
+				}
+				const auto source = fragment->GetPlan()->type;
+				if (!rewrite(context.optimizer, fragment->GetPlan())) {
+					return;
+				}
+				if (source == LogicalOperatorType::LOGICAL_DELIM_JOIN &&
+				    fragment->GetPlan()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+					fragment->ReleaseEliminatedDelimScans();
 				}
 				mapping = fragment->GetOutputMapping();
 			}

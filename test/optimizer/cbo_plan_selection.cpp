@@ -97,7 +97,7 @@ TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
-	    con.Query("SET threads=1; SET delim_join_as_cte=false;"
+	    con.Query("SET threads=1; SET delim_join_as_cte=false; SET disabled_optimizers='deliminator';"
 	              "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(2),(NULL);"
 	              "CREATE TABLE detail(k INTEGER,v INTEGER); INSERT INTO detail VALUES (1,3),(1,4),(NULL,6)"));
 	const string lateral =
@@ -182,6 +182,55 @@ TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
 		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, orphan));
 	}
 	con.Commit();
+}
+
+TEST_CASE("CBO compares Delim elimination with the original owner", "[cbo][cbo_plan_selection][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET delim_join_as_cte=false;"
+	              "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(2),(NULL);"
+	              "CREATE TABLE detail(k INTEGER,v INTEGER); INSERT INTO detail VALUES (1,3),(1,4),(NULL,6)"));
+	auto check = [&](const string &input, bool eliminate) {
+		CAPTURE(input, eliminate);
+		const auto sql = "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (" + input + ") x ON true ORDER BY ALL";
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			CAPTURE(info.logical_candidates, info.join_candidates, info.incumbent_cost, info.selected_cost);
+			REQUIRE(info.had_incumbent);
+			CHECK((info.selected_join_alternatives > 0) == eliminate);
+			if (eliminate) {
+				CHECK(info.selected_cost < info.incumbent_cost);
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::LEFT_DELIM_JOIN) == 0);
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == 1);
+			} else {
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::LEFT_DELIM_JOIN) == 1);
+			}
+		}
+		con.Commit();
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->Equals(*expected));
+	};
+	const string equality = "SELECT v FROM detail d WHERE d.k=p.k";
+	check(equality, true);
+	check("SELECT v FROM detail d WHERE d.k IS NOT DISTINCT FROM p.k", true);
+	check(equality + " UNION ALL " + equality, true);
+	check("SELECT v+1 AS v FROM detail d WHERE d.k=p.k", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	check(equality, false);
 }
 
 TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selection][cbo_asof]") {

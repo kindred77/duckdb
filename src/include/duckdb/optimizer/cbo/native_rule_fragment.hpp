@@ -68,6 +68,7 @@ public:
 	optional<NativeCandidatePlan> ResumeScanPushdownCapture();
 	//! Resume capture of a fixed tree with frozen inputs or rewritten scans.
 	optional<NativeCandidatePlan> ResumeCandidateCapture();
+	void ReleaseEliminatedDelimScans();
 
 private:
 	static unique_ptr<LogicalOperator> ExtractLogicalPlan(const Memo &memo, const MemoBinding &binding,

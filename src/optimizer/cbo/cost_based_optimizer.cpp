@@ -558,8 +558,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		auto type = memo.GetOperatorSnapshot(record.source).GetOperator().type;
 		info.logical_candidates++;
 		info.aggregate_candidates += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-		info.join_candidates +=
-		    type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN || type == LogicalOperatorType::LOGICAL_ANY_JOIN;
+		info.join_candidates += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		                        type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
+		                        type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
 		alternatives.emplace(record.insertion.expression.index, type);
 	}
 
@@ -606,7 +607,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 			info.selected_aggregate_alternatives +=
 			    found->second == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 			info.selected_join_alternatives += found->second == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-			                                   found->second == LogicalOperatorType::LOGICAL_ANY_JOIN;
+			                                   found->second == LogicalOperatorType::LOGICAL_ANY_JOIN ||
+			                                   found->second == LogicalOperatorType::LOGICAL_DELIM_JOIN;
 		}
 		for (auto &child : node.children) {
 			selected.emplace_back(*child);
