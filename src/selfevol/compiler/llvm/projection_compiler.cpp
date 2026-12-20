@@ -251,11 +251,13 @@ class ScalarProjection final : public CompiledProjection, private JitOwner {
 	KernelContract contract;
 	RegionKernel code;
 	bool contains = false;
+	bool literal_tuple = true;
 
 public:
 	ScalarProjection(Program graph_p, shared_ptr<JitPageBudget> budget)
 	    : JitOwner(std::move(budget)), graph(std::move(graph_p)), contract(graph), code(*this, graph) {
 		for (auto &node : graph.GetRegion().nodes) {
+			literal_tuple &= node.kind == SuboperatorType::LOAD_CONSTANT || node.kind == SuboperatorType::EMIT_VALUES;
 			contains |= node.kind == SuboperatorType::TEXT_CONTAINS;
 		}
 	}
@@ -459,6 +461,7 @@ public:
 			return true;
 		}
 		RegionKernel::Batch batch;
+		batch.literal_tuple = literal_tuple;
 		vector<int8_t> mask;
 		if (contains) {
 			if (!n || n > STANDARD_VECTOR_SIZE || slots.size() != 1 || slots.front() >= input.ColumnCount() ||
@@ -523,6 +526,24 @@ public:
 		for (idx_t i = 0; i < outputs.size(); i++) {
 			auto &target = outputs[i].get();
 			FlatVector::ValidityMutable(target).Reset(n);
+			// Only a pure literal graph may return string dictionary indices.
+			if (literal_tuple && target.GetType() == LogicalType::VARCHAR) {
+				auto writer = FlatVector::Writer<string_t>(target, n);
+				for (idx_t row = 0; row < n; row++) {
+					auto value = scratch + 2 * (i * n + row);
+					if (!value[1]) {
+						writer.WriteNull();
+						continue;
+					}
+					auto slot = NumericCast<idx_t>(value[0]);
+					if (slot >= constants.size() || constants[slot].type() != LogicalType::VARCHAR ||
+					    constants[slot].IsNull()) {
+						throw InternalException("Invalid string literal index");
+					}
+					writer.WriteValue(string_t(StringValue::Get(constants[slot])));
+				}
+				continue;
+			}
 			if (target.GetType() == LogicalType::UHUGEINT) {
 				static_assert(sizeof(uhugeint_t) == 2 * sizeof(int64_t), "Packed key width");
 				std::memcpy(FlatVector::GetDataMutable(target), scratch + 2 * i * n, n * sizeof(uhugeint_t));

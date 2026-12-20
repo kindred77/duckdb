@@ -843,11 +843,14 @@ projection_full_Q422,Q422,8,142400,17800.0,3536,-4956,-53705,-42700,row,1,1,reta
 projection_full_Q224,Q224,8,142294,17786.75,-495,951,-54809,-51934,row,1,1,retain_native
 projection_full_Q680,Q680,8,142281,17785.125,-2757,6225,-46890,-46045,row,1,1,retain_native
 projection_full_Q141,Q141,8,141110,17638.75,2344,3760,-43598,-41943,row,1,1,below_break_even
+nm22m_Q441,Q441,8,140323,17540.375,100,4193,-45853,-40485,row,1,1,below_break_even
+nm22m_Q443,Q443,8,137100,17137.5,2950,915,-46904,-43391,row,1,1,below_break_even
 projection_full_Q138,Q138,8,136532,17066.5,300,380,-47298,-45379,row,1,1,below_break_even
 projection_full_Q265,Q265,8,136495,17061.875,-7588,382,-55123,-44654,row,1,1,retain_native
 kgjoin08,Q739,4,135035,33758.75,6399,-3097,-404405,-356948,row,0,0,no_work
 projection_full_Q136,Q136,8,134155,16769.375,-774,-3254,-51735,-48381,row,1,1,retain_native
 projection_full_Q418,Q418,8,134094,16761.75,1609,-2784,-49911,-46336,row,1,1,retain_native
+nm22m_Q421,Q421,8,133391,16673.875,-73,-2287,-51851,-47523,row,1,1,retain_native
 projection_full_Q145,Q145,8,133252,16656.5,-1917,1527,-49201,-44642,row,1,1,retain_native
 nl10j,Q739,4,132363,33090.75,-710,-6350,-129507,-104738,row,427,427,retain_native
 projection_full_Q257,Q257,8,132263,16532.875,-216,-2978,-51242,-45720,row,1,1,retain_native
@@ -956,10 +959,13 @@ sort_runs_mid,Q459,4,59150,14787.5,257,-6656,-42867,-35857,row,3,3,retain_native
 kbr2,Q439,4,57657,14414.25,1040,724,-31894,-29329,row,370740,370740,below_break_even
 kwtxt,Q223,8,55371,6921.375,-3168,582,-27828,-26147,predicate_input,3600,3600,retain_native
 sort_runs_g0,Q689,4,39218,9804.5,1445,1002,-30313,-30310,row,20,20,below_break_even
+nm22m_Q330,Q330,8,37652,4706.5,601,366,-25541,-24187,row,1,1,below_break_even
 projection_full_Q334,Q334,8,34646,4330.75,-29,796,-22282,-21734,row,1,1,retain_native
+nm22m_Q26,Q26,8,34334,4291.75,-840,94,-28316,-26642,row,1,1,retain_native
 projection_full_Q332,Q332,8,33712,4214.0,227,1284,-22740,-20753,row,1,1,below_break_even
 projection_full_Q275,Q275,8,32721,4090.125,965,650,-20281,-19957,row,1,1,below_break_even
 sort_runs_mini,Q749,4,32641,8160.25,-3011,3296,-37255,-29172,row,9,9,retain_native
+nm22m_Q442,Q442,8,32604,4075.5,56,-505,-22282,-21038,row,1,1,retain_native
 kd1,Q245,4,31781,7945.25,149,185,-36186,-33230,row,116724,116724,below_break_even
 projection_full_Q335,Q335,8,31765,3970.625,101,-202,-23863,-21272,row,1,1,retain_native
 sort_runs_mini,Q18,4,31563,7890.75,3448,2361,-30796,-30107,row,5,5,below_break_even
@@ -1001,6 +1007,7 @@ partition_win,Q746,4,3634,908.5,-76,2,-32221,-30937,row,1000,1000,retain_native
 projection_full_Q762,Q762,8,2899,362.375,145,-348,-13438,-12573,row,1,1,retain_native
 projection_full_Q755,Q755,8,2566,320.75,98,-94,-17790,-17714,row,1,1,retain_native
 projection_full_Q757,Q757,8,2509,313.625,-64,-82,-18652,-16658,row,1,1,retain_native
+nm22m_Q773,Q773,8,2490,311.25,101,-178,-16065,-14257,row,1,1,retain_native
 projection_full_Q772,Q772,8,2272,284.0,87,-224,-17357,-14919,row,1,1,retain_native
 projection_full_Q775,Q775,8,2232,279.0,11,-117,-13492,-12132,row,1,1,retain_native
 projection_full_Q765,Q765,8,2207,275.875,-317,-164,-15365,-14985,row,1,1,retain_native
@@ -1009,3 +1016,4 @@ projection_full_Q771,Q771,8,2118,264.75,-193,-102,-15000,-14171,row,1,1,retain_n
 projection_full_Q768,Q768,8,2090,261.25,156,-61,-18559,-16118,row,1,1,retain_native
 projection_full_Q770,Q770,8,1820,227.5,-21,-117,-14597,-14232,row,1,1,retain_native
 projection_full_Q758,Q758,8,1773,221.625,-49,-303,-16390,-13957,row,1,1,retain_native
+nm22m_Q774,Q774,8,1613,201.625,-45,-177,-13551,-12889,row,1,1,retain_native

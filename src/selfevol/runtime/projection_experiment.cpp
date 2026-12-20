@@ -155,6 +155,7 @@ struct ProjectionLowering {
 	ProjectionBinding &binding;
 	ProgramBuilder builder;
 	idx_t remaining = Program::MAX_TERMS;
+	bool literal_tuple = false;
 
 	static bool SupportedType(const LogicalType &type) {
 		switch (type.id()) {
@@ -266,7 +267,8 @@ struct ProjectionLowering {
 			if (type == LogicalType::UHUGEINT && literal.IsNull()) {
 				return std::nullopt;
 			}
-			if (type == LogicalType::VARCHAR && !literal.IsNull() && StringValue::Get(literal).size() > 7) {
+			if (!literal_tuple && type == LogicalType::VARCHAR && !literal.IsNull() &&
+			    StringValue::Get(literal).size() > 7) {
 				return std::nullopt;
 			}
 			if (IsRegionInteger(type.id()) || type == LogicalType::DATE || type == LogicalType::BOOLEAN ||
@@ -1047,7 +1049,7 @@ vector<unique_ptr<Expression>> ProjectionExperiment::Singleton(const PhysicalCol
 		if (scan.types[j] == LogicalType::VARCHAR) {
 			auto strings = rows.data[id].Values<string_t>();
 			auto entry = strings[0];
-			if (entry.IsValid() && entry.GetValue().GetSize() > 7) {
+			if (entry.IsValid() && entry.GetValue().GetSize() > 64) {
 				return {};
 			}
 		}
@@ -1203,6 +1205,9 @@ unique_ptr<ProjectionBinding> ProjectionExperiment::Describe(ClientContext &cont
 		}
 	}
 	ProjectionLowering lowering {context, *binding, {}};
+	lowering.literal_tuple = std::all_of(expressions.begin(), expressions.end(), [](const auto &expr) {
+		return expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
+	});
 	vector<IUId> values;
 	for (auto pos : binding->outputs) {
 		auto source = expressions[pos].get();

@@ -223,6 +223,7 @@ struct RegionKernel {
 		return true;
 	}
 	struct Batch {
+		bool literal_tuple = false;
 		static constexpr auto identity = [] {
 			std::array<sel_t, STANDARD_VECTOR_SIZE> result {};
 			for (sel_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
@@ -318,6 +319,13 @@ struct RegionKernel {
 						continue;
 					}
 					auto &str = value.GetValue();
+					if (literal && literal_tuple) {
+						if (str.GetSize() > 64) {
+							return false;
+						}
+						encoded[i] = NumericCast<int64_t>(slot);
+						continue;
+					}
 					if (literal && str.GetSize() > 7) {
 						return false;
 					}
