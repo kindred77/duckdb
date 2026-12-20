@@ -1937,8 +1937,18 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 		ScanReadTimer selection_time(scan_metrics, &ScanReadMetrics::read_selection_order_ns);
 		// A complete ordered selection maps each original ordinal directly to its output slot.
 		direct_slots = slots == count && !(cache && cache->index_rows);
-		for (idx_t slot = 0; direct_slots && slot < slots; ++slot) {
-			direct_slots = ordinal_at(slot) == first + slot;
+		if (direct_slots && slots) {
+			const auto rows = *selection;
+			direct_slots = rows.front() == first && rows.back() == first + slots - 1;
+			if (direct_slots) {
+				// Accumulate all differences without a branch per ordinal.
+				uint32_t difference = 0;
+				const auto start = rows.front();
+				for (idx_t slot = 0; slot < slots; ++slot) {
+					difference |= rows[slot] ^ (start + uint32_t(slot));
+				}
+				direct_slots = difference == 0;
+			}
 		}
 		if (!direct_slots) {
 			selected_order.reserve(slots);

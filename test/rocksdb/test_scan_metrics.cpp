@@ -609,6 +609,15 @@ TEST_CASE("Whole Base chunks preserve packed probe order and partial source fall
 		ReadData(snapshot, nullptr, table, 1, group, 0, 4, BOTH, true, output, work, false, selection, {}, false, false,
 		         nullptr, &metrics);
 	};
+	const uint32_t permuted[] = {0, 2, 1, 3};
+	StorageReadBatch reordered;
+	ScanReadMetrics permuted_metrics;
+	read(permuted, reordered, permuted_metrics);
+	REQUIRE(reordered.data.size() == std::size(permuted));
+	for (idx_t slot = 0; slot < std::size(permuted); ++slot) {
+		REQUIRE(reordered.data.GetValue(0, slot).GetValue<int64_t>() == int64_t(permuted[slot] + 1));
+		REQUIRE(reordered.targets[slot].location.ordinal == permuted[slot]);
+	}
 	const uint32_t probes[] = {3, 0, 3};
 	StorageReadBatch retained;
 	ScanReadMetrics first_metrics;
