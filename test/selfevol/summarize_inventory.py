@@ -715,7 +715,7 @@ def review_pages(windows, output):
         print("Forward data page holdouts", Counter(r[-1] for r in rows))
 
 
-def review_windows(ledger, baseline, hot_path, forecast_path, pages=None):
+def review_windows(ledger, baseline, hot_path, forecast_path, pages=None, first_family=None):
     """Backtest both temporal directions. Never infer production traffic from a replay."""
     windows = defaultdict(dict)
     with Path(ledger).open(encoding="utf-8") as stream:
@@ -794,6 +794,20 @@ def review_windows(ledger, baseline, hot_path, forecast_path, pages=None):
         prior_queries = {query for _, query in seen}
         holdouts = {key: pair for key, pair in windows.items() if key[1] not in prior_queries}
         review_pages(holdouts, pages.with_name(pages.stem + "_unseen.csv"))
+        if first_family:
+            fresh = {}
+            excluded = set(prior_queries)
+            started = False
+            for key, pair in windows.items():
+                if pair["a"][7] != "page_byte":
+                    continue
+                started |= key[0] == first_family
+                if started and key[1] not in excluded:
+                    fresh[key] = pair
+                excluded.add(key[1])
+            if not fresh:
+                raise ValueError("Missing independent page windows")
+            review_pages(fresh, pages.with_name(pages.stem + "_fresh.csv"))
     print(Counter(r[-1] for r in hot))
     if checks:
         print("ids", len({r[1] for r in checks}), "forecasts", len(checks), "median_abs_error_us",
@@ -1076,9 +1090,9 @@ def automatic_windows(prefixes, output):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--review-windows"]:
-        if len(sys.argv) not in (6, 7):
-            sys.exit("Usage: summarize_inventory.py --review-windows LEDGER BASELINE HOT_CSV FORECAST_CSV [PAGE_CSV]")
-        review_windows(*map(Path, sys.argv[2:]))
+        if len(sys.argv) not in (6, 7, 8):
+            sys.exit("Usage: summarize_inventory.py --review-windows LEDGER BASELINE HOT_CSV FORECAST_CSV [PAGE_CSV [FIRST_FAMILY]]")
+        review_windows(*map(Path, sys.argv[2:7]), first_family=sys.argv[7] if len(sys.argv) == 8 else None)
         sys.exit(0)
     if sys.argv[1:2] == ["--decode-receipts"]:
         if len(sys.argv) != 5:

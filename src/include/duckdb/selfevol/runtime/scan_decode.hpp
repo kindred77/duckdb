@@ -25,7 +25,8 @@ public:
 	DUCKDB_API shared_ptr<ObjectCacheEntry> Lookup(const string &path, idx_t size, array_ptr<const uint8_t> bytes);
 	DUCKDB_API void Remember(const string &path, idx_t size, array_ptr<const uint8_t> bytes,
 	                         shared_ptr<ObjectCacheEntry> entry);
-	DUCKDB_API void ObservePages();
+	DUCKDB_API void ObservePages(bool extended = false);
+	bool extended_pages = false;
 	std::atomic<idx_t> dictionary_rows {0};
 	bool data_pages = false;
 	std::atomic<bool> published {false};

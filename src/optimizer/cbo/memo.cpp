@@ -264,10 +264,21 @@ GroupExpressionId Memo::GetRepresentativeExpressionId(GroupId group) const {
 }
 
 GroupExpressionId Memo::GetOriginalRepresentativeExpressionId(GroupId group) const {
+	auto id = TryGetOriginalRepresentativeExpressionId(group);
+	if (!id.IsValid()) {
+		throw InternalException("Memo group has no representative");
+	}
+	return id;
+}
+
+GroupExpressionId Memo::TryGetOriginalRepresentativeExpressionId(GroupId group) const {
 	if (!group.IsValid() || group.index >= groups.size()) {
 		throw InternalException("Group ID does not belong to this Memo");
 	}
 	auto id = groups[group.index]->representative;
+	if (!id.IsValid() && groups[group.index]->parent != group) {
+		return id;
+	}
 	if (!id.IsValid() || id.index >= expressions.size() || expressions[id.index]->group != group) {
 		throw InternalException("Memo group has no representative");
 	}
@@ -275,13 +286,12 @@ GroupExpressionId Memo::GetOriginalRepresentativeExpressionId(GroupId group) con
 }
 
 bool Memo::IsOriginalSharingPath(GroupId group) const {
-	GetOriginalRepresentativeExpressionId(group);
-	return groups[group.index]->original_sharing_path;
+	return TryGetOriginalRepresentativeExpressionId(group).IsValid() && groups[group.index]->original_sharing_path;
 }
 
 bool Memo::IsOriginalProjectedAggregate(GroupId group) const {
-	auto id = GetOriginalRepresentativeExpressionId(group);
-	return groups[group.index]->original_aggregate_path &&
+	auto id = TryGetOriginalRepresentativeExpressionId(group);
+	return id.IsValid() && groups[group.index]->original_aggregate_path &&
 	       GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION;
 }
 
@@ -2360,17 +2370,15 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 				if (++visited > maximum_nodes) {
 					throw InvalidInputException("Memo occurrence traversal limit exceeded");
 				}
-				if (edge.before != edge.after) {
+				if (edge.before != edge.after && IsOriginalSharingPath(edge.before)) {
 					auto before = GetOriginalRepresentativeExpressionId(edge.before);
 					auto &op = GetOperatorSnapshot(before).GetOperator();
-					if (IsOriginalSharingPath(edge.before)) {
-						auto after = GetOriginalRepresentativeExpressionId(edge.after);
-						if (!OperatorParametersEqual(op, GetOperatorSnapshot(after).GetOperator())) {
-							throw InvalidInputException("Memo shared aggregate changed ancestor semantics");
-						}
-						push(GetChildGroups(before), GetChildGroups(after), edge.depth + 1);
-						continue;
+					auto after = GetOriginalRepresentativeExpressionId(edge.after);
+					if (!OperatorParametersEqual(op, GetOperatorSnapshot(after).GetOperator())) {
+						throw InvalidInputException("Memo shared aggregate changed ancestor semantics");
 					}
+					push(GetChildGroups(before), GetChildGroups(after), edge.depth + 1);
+					continue;
 				}
 				const auto &original = collect(edge.before, edge.depth).occurrences;
 				if (original.size() > maximum_nodes - covered.size()) {

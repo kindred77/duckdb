@@ -424,7 +424,20 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
   暂停后将节点上限从 64 缩至 1，旧实现沿用原额度，cbo_join_copy_resume 在期望异常处失败。
   现在校验实际节点和深度上限，拒绝两种变化后可按原参数继续。Linux reldebug 单任务构建，136 项通过，
   0 跳过，最高 76°C。覆盖别名归并、布局、Join 闭包、Q16 和相邻接口，未跑全量。
-- [ ] 对齐 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
+- [x] 输出别名与声明成员分离（2026-12-20，验证基线 2e511d31006）。
+  原 cbo_alias_interning 在父投影遇到只保存原始列名的别名组时抛出 Memo group has no representative，90 项中 1 项失败。
+  对照 Memo::InsertGroupExpression、GetOutputLayout、MemoExpressionHandle::Attach 与共享扫描的声明身份要求，
+  复用现有组及代表字段。TryGetOriginalRepresentativeExpressionId 允许仅布局别名没有声明成员，
+  不用归并后的代表假冒原始声明。无效组和损坏的代表仍报错。共享规则不能据此证明原始路径，普通候选保留。
+  取消后重试验证别名列号、规范代表和严格访问拒绝。Linux reldebug 单任务重建，检查 22 个依赖公共头的对象、
+  命令和时间戳。含原失败、共享路径和 Q16 成本图的 131 项通过，0 跳过，最高 81°C。未跑全量。
+- [x] 组事实与固定统计来源复核。MemoExpressionHandle 校验逻辑属性版本和列布局，NativeFilterProperties 读取组布局，
+  原生过滤改写只在可变片段上执行。GetPlanStatisticsSnapshot 复用代表扫描时排除外部人口和分区估计，
+  一元算子复用要求同服务的规范孩子。CostContext 检查阶段、统计版本和坐标后发布 current/baseline，
+  FinalizePlanCost 按选定孩子替换准备阶段的代表输入，投影和聚合再用实际孩子定价。
+  已核对 cbo_rule_statistics_service、cbo_plan_statistics、cbo_cost_statistics、cbo_input_contexts 等，
+  包括基线成功后当前统计失败不得发布半对快照。
+- [ ] 对照剩余规则的局部输入边界，核实 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
 - [ ] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与选中物理参数，减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
 - [ ] 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。
 

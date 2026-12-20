@@ -228,6 +228,8 @@ public:
 	optional<ExpressionOrigin> GetExpressionOrigin(GroupExpressionId expression) const;
 	const PhysicalExpressionDescriptor &GetPhysicalExpression(GroupExpressionId expression) const;
 	GroupExpressionId GetRepresentativeExpressionId(GroupId group) const;
+	//! A raw binding alias has an output layout but no declaring member of its own.
+	GroupExpressionId TryGetOriginalRepresentativeExpressionId(GroupId group) const;
 	//! The frozen member that declared this group's original bindings, even after a merge.
 	//! Check liveness before using it as a rule input.
 	GroupExpressionId GetOriginalRepresentativeExpressionId(GroupId group) const;

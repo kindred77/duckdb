@@ -124,7 +124,8 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 	                   ? reader.Reader().page_decoder.lock()
 	                   : nullptr;
 	idx_t valid_count = 0;
-	if (decoder && decoder->published) {
+	const bool expand = decoder && decoder->published && decoder->extended_pages;
+	if (expand) {
 		const auto level = reader.MaxDefine();
 		for (idx_t j = 0; j < read_count; j++) {
 			valid_count += defines[result_offset + j] == level;
@@ -133,7 +134,7 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 	} else {
 		valid_count = GetValidValues(defines, read_count, result_offset);
 	}
-	if (valid_count == read_count || (decoder && decoder->published && valid_count)) {
+	if (valid_count == read_count || (expand && valid_count)) {
 		dict_decoder->GetBatch<uint32_t>(data_ptr_cast(dictionary_selection_vector.data()),
 		                                 NumericCast<uint32_t>(valid_count));
 		// we do still need to verify the offsets though
@@ -162,7 +163,7 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 				dictionary_selection_vector.set_index(k, null_index);
 			}
 		}
-	} else if (decoder && decoder->published) {
+	} else if (expand) {
 		for (idx_t j = 0; j < read_count; j++) {
 			dictionary_selection_vector.set_index(j, NumericCast<sel_t>(dictionary_size));
 		}

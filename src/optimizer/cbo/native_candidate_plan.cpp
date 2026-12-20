@@ -109,8 +109,8 @@ struct NativeCandidatePlan::SharedScanProgress {
 				return false;
 			}
 			const auto group = memo.GetChildGroups(edge.parent).at(edge.child);
-			auto id = memo.GetOriginalRepresentativeExpressionId(group);
-			if (!memo.IsCurrentLogicalExpression(id, memo.GetLogicalExpressionIdentity(id))) {
+			auto id = memo.TryGetOriginalRepresentativeExpressionId(group);
+			if (!id.IsValid() || !memo.IsCurrentLogicalExpression(id, memo.GetLogicalExpressionIdentity(id))) {
 				return false;
 			}
 			auto handle = MemoExpressionHandle::Attach(memo, group, id, budget, input,
@@ -470,8 +470,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 					}
 					continue;
 				}
-				const auto id = memo.GetOriginalRepresentativeExpressionId(original[pos]);
 				if (memo.IsOriginalSharingPath(original[pos])) {
+					const auto id = memo.GetOriginalRepresentativeExpressionId(original[pos]);
 					stack.push_back({id, memo.GetOriginalRepresentativeExpressionId(replacement[pos]), 0});
 					continue;
 				}
@@ -758,9 +758,8 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 					return false;
 				}
 				if (branch != prior[slot]) {
-					auto id = memo.GetOriginalRepresentativeExpressionId(prior[slot]);
 					if (memo.IsOriginalSharingPath(prior[slot])) {
-						prior_ancestor = id;
+						prior_ancestor = memo.GetOriginalRepresentativeExpressionId(prior[slot]);
 					} else {
 						// Only the consumer itself is opaque. Its ancestors still have other inputs.
 						if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
