@@ -5,8 +5,6 @@
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -55,6 +53,27 @@ bool CheckSharedOutputs(const vector<ColumnBinding> &actual, const vector<Column
 		position++;
 	}
 	return true;
+}
+
+bool CanShareInput(const NativeOperatorSnapshot &snapshot, SearchBudget &budget) {
+	auto checkpoint = [&]() {
+		return budget.TryConsumeWork(SearchWork::GENERATE);
+	};
+	if (!snapshot.IsLocalRewriteSafe(checkpoint)) {
+		return false;
+	}
+	try {
+		const auto &scalar = snapshot.GetScalarProperties([&]() {
+			if (!checkpoint()) {
+				throw NativeCandidateBudgetExhausted();
+			}
+		});
+		return scalar.supported_bindings && scalar.can_push_order && !scalar.has_expression_barrier &&
+		       ClassifyLogicalOperatorLocalRepeatability(snapshot.GetOperator()) ==
+		           LogicalOperatorRepeatability::REPEATABLE;
+	} catch (const NativeCandidateBudgetExhausted &) {
+		return false;
+	}
 }
 
 } // namespace
@@ -114,34 +133,10 @@ struct NativeCandidatePlan::SharedScanProgress {
 				}
 				output++;
 			}
-			auto &snapshot = memo.GetOperatorSnapshot(id);
-			if (!snapshot.IsLocalRewriteSafe(checkpoint)) {
-				return false;
-			}
-			try {
-				auto &scalar = snapshot.GetScalarProperties([&]() {
-					if (!checkpoint()) {
-						throw NativeCandidateBudgetExhausted();
-					}
-				});
-				if (!scalar.supported_bindings || !scalar.can_push_order) {
-					return false;
-				}
-			} catch (const NativeCandidateBudgetExhausted &) {
+			if (!CanShareInput(memo.GetOperatorSnapshot(id), budget)) {
 				return false;
 			}
 			auto &op = handle->GetOperator();
-			if (ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
-				return false;
-			}
-			bool barrier = false;
-			LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
-				barrier |= ExpressionBarrier::Contains(**expr) ||
-				           (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && (*expr)->CanThrow());
-			});
-			if (barrier) {
-				return false;
-			}
 			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				if (op.Cast<LogicalAggregate>().preserve_input_order) {
 					return false;
@@ -689,19 +684,9 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 
-			if (!MemoPattern::MatchesSetOperation(op.type, branches.size())) {
-				const auto &snapshot = memo.GetOperatorSnapshot(source);
-				if (!snapshot.IsLocalRewriteSafe([&]() { return budget.TryConsumeWork(SearchWork::GENERATE); }) ||
-				    ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
-					return false;
-				}
-				bool barrier = false;
-				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
-					barrier |= ExpressionBarrier::Contains(**expr) || (*expr)->CanThrow();
-				});
-				if (barrier) {
-					return false;
-				}
+			if (!MemoPattern::MatchesSetOperation(op.type, branches.size()) &&
+			    !CanShareInput(memo.GetOperatorSnapshot(source), budget)) {
+				return false;
 			}
 			if (!ResolveSource(memo, source, budget, binder, context)) {
 				return false;

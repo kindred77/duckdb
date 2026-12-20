@@ -1423,6 +1423,7 @@ TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
 	auto expected = NativeScalarProperties::Derive(snapshot.GetOperator(), []() {});
 	CHECK(scalar.node_count == expected.node_count);
 	CHECK(scalar.can_push_order == expected.can_push_order);
+	CHECK(scalar.has_expression_barrier == expected.has_expression_barrier);
 	auto deps = snapshot.GetChildStatisticsColumns([]() { FAIL("Lost child dependencies"); });
 	REQUIRE(deps->local.size() == 1);
 	REQUIRE(deps->local[0].size() == 2);
@@ -1575,14 +1576,15 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 }
 
 TEST_CASE("CBO frozen scalar properties retain binding and evaluation constraints", "[cbo][cbo_scalar_properties]") {
-	const idx_t mode = GENERATE(0, 1, 2);
+	const idx_t mode = GENERATE(0, 1, 2, 3, 4);
 	CAPTURE(mode);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE scalar_input(v VARCHAR)"));
 	con.BeginTransaction();
 	Memo memo;
-	const vector<string> expressions {"v", "v::INTEGER", "random()"};
+	const vector<string> expressions {"v", "v::INTEGER", "random()", "__internal_barrier(v)",
+	                                  "length(__internal_barrier(v))"};
 	auto root = BindCandidateQuery(con, memo, "SELECT " + expressions[mode] + " FROM scalar_input");
 	const auto &snapshot = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(root));
 	idx_t visits = 0;
@@ -1594,7 +1596,9 @@ TEST_CASE("CBO frozen scalar properties retain binding and evaluation constraint
 	                    Catch::Contains("Stop deriving scalar properties"));
 	visits = 0;
 	const auto &properties = snapshot.GetScalarProperties([&]() { visits++; });
-	CHECK(properties.node_count == (mode == 1 ? 2 : 1));
+	const vector<idx_t> nodes {1, 2, 1, 2, 3};
+	CHECK(properties.node_count == nodes[mode]);
+	CHECK(properties.has_expression_barrier == (mode >= 3));
 	CHECK(visits == properties.node_count + 1);
 	CHECK(properties.supported_bindings);
 	CHECK(properties.can_push_order == (mode == 0));

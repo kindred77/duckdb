@@ -7,6 +7,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -593,6 +594,7 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 		switch (expression.GetExpressionClass()) {
 		case ExpressionClass::BOUND_FUNCTION: {
 			const auto &function = expression.Cast<BoundFunctionExpression>().Function();
+			result.has_expression_barrier |= ExpressionBarrier::IsBarrier(expression);
 			result.requires_ordered_execution |= function.RequiresOrderedExecution();
 			if (projection) {
 				const auto &properties = function.GetProperties();

@@ -403,6 +403,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [物理候选按需读取输入绑定](gporca_alignment_a6_memo_property_handle.md#物理候选按需读取输入绑定)。复用统计和列生命周期的首槽索引，验证宽输入、重复投影、长短字符串统计和分段恢复。
 
 - [x] [物理候选的按需成员读取](gporca_alignment_a6_memo_property_handle.md#物理候选的按需成员读取)。统一可暂停和必需工作对逻辑成员及跳过的物理实现的计数，保留版本失效与提前命中。
+- [x] [共享连接根的标量性质与分段预算](gporca_alignment_a5_6_expression_sharing.md#共享连接根的标量性质与分段预算)。验证连接条件按根及节点分段恢复，移除重复屏障遍历。
 - [x] [共享聚合的输入布局和标量性质](gporca_alignment_a5_6_expression_sharing.md#共享聚合的输入布局和标量性质)。逐槽核对分支输出，在实际读取表达式根和节点时消耗生成预算。
 - [x] [统计快照与搜索请求的布局校验](gporca_alignment_a6_output_layout.md#统计快照与搜索请求的布局校验)已核对同序和反序归并、排序规则、列统计类型和原始绑定，保留来源诊断。
 - [x] [按槽位恢复组输出布局](gporca_alignment_a6_output_layout.md#按槽位恢复组输出布局)统一孩子及未展开输入的布局读取，核对反序和反序抵消时的工作量与列坐标。

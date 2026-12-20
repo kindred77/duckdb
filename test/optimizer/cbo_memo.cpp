@@ -2062,6 +2062,40 @@ static string SharedAggregateBranch(idx_t key_columns, bool constant) {
 	return branch + " FROM a GROUP BY k";
 }
 
+TEST_CASE("CBO charges shared join root predicates to the scalar walk", "[cbo][cbo_memo][cbo_shared_properties]") {
+	const idx_t allowance = GENERATE(1, 3, 4, 5, 7, 8);
+	CAPTURE(allowance);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k BIGINT)"));
+	con.BeginTransaction();
+	const string branch = "(SELECT k,count(*) n FROM a GROUP BY k)";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM " + branch + " l JOIN " + branch + " r ON l.k=r.k AND l.n=r.n");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children.at(0)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	const auto &snapshot = memo.GetOperatorSnapshot(source);
+	REQUIRE(snapshot.GetOperator().Cast<LogicalComparisonJoin>().conditions.size() == 2);
+	REQUIRE(snapshot.IsLocalRewriteSafe([]() { return true; }));
+	SearchBudget budget(*con.context, allowance);
+	const auto before = planner.binder->GenerateTableIndex();
+	CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,
+	                                                       SharedAggregateLayout::AGGREGATE_OUTPUT));
+	CHECK(budget.IsExhausted());
+	CHECK(planner.binder->GenerateTableIndex().index == before.index + 1);
+	idx_t remaining = 0;
+	const auto &properties = snapshot.GetScalarProperties([&]() { remaining++; });
+	REQUIRE(properties.node_count == 4);
+	CHECK(remaining == 8 - allowance);
+	SearchBudget retry(*con.context, 100000);
+	REQUIRE(NativeCandidatePlan::CreateSharedAggregate(memo, source, retry, *planner.binder,
+	                                                   SharedAggregateLayout::AGGREGATE_OUTPUT));
+	con.Rollback();
+}
+
 TEST_CASE("CBO shared aggregate checks derive only the scalar properties covered by the stage",
           "[cbo][cbo_memo][cbo_shared_properties]") {
 	const idx_t allowance = GENERATE(0, 1, 64, 65, 66, 129, 130);
@@ -3580,6 +3614,7 @@ TEST_CASE("CBO rejects unsupported join roots before publishing shared aggregate
 	check(left + " JOIN a r ON l.k=r.k", false);
 	check(left + " LEFT JOIN a r ON l.k=r.k", false);
 	check(left + " JOIN " + right + " ON l.k+random()=r.k", true);
+	check(left + " JOIN " + right + " ON sign(__internal_barrier(l.k))=sign(r.k)", true);
 	check(left + " JOIN " + right + " ON CAST(l.k AS TINYINT)=r.k", true);
 	con.Rollback();
 }
