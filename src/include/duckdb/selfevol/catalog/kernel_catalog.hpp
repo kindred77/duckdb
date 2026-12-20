@@ -206,9 +206,9 @@ public:
 	idx_t ExecutedRows(const MaintenanceReport &publication);
 	FilterChoice OperatorPrice(const MaintenanceReport &publication, double setup);
 #ifdef SELFEVOL_JITLINK_BUDGET
-	shared_ptr<llvm_backend::ImageCache> BeginCompilationBatch() {
+	shared_ptr<llvm_backend::ImageCache> BeginCompilationBatch(bool incremental = false) {
 		lock_guard<mutex> lock(maintenance_guard);
-		return JitPageBudget::BeginBatch(pages);
+		return JitPageBudget::BeginBatch(pages, incremental);
 	}
 #endif
 	idx_t ReservedJitBytes() const {

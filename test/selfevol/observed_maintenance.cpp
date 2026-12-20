@@ -1,6 +1,7 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "catch.hpp"
+#include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "yihudb_fixture.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
@@ -1381,6 +1382,31 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution contrast lifetime", "[.][selfevol]") {
+	auto budget = make_shared_ptr<JitPageBudget>(1 << 20);
+	REQUIRE_FALSE(budget->ContrastBatch());
+	double gain = 0;
+	{
+		auto plain = JitPageBudget::BeginBatch(budget);
+		REQUIRE_FALSE(budget->ContrastBatch());
+	}
+	{
+		auto batch = JitPageBudget::BeginBatch(budget, true);
+		REQUIRE(budget->ContrastBatch());
+		JitPageBudget::StoreContrast(*batch, 2, 0.25);
+		JitPageBudget::StoreContrast(*batch, 3, -0.5);
+		REQUIRE_FALSE(JitPageBudget::TakeContrast(*batch, 4, gain));
+		REQUIRE(JitPageBudget::TakeContrast(*batch, 2, gain));
+		REQUIRE(gain == 0.25);
+		REQUIRE_FALSE(JitPageBudget::TakeContrast(*batch, 2, gain));
+		REQUIRE(JitPageBudget::TakeContrast(*batch, 3, gain));
+		REQUIRE(gain == -0.5);
+		JitPageBudget::StoreContrast(*batch, 4, 0.5);
+	}
+	REQUIRE(budget->reserved == 0);
+	auto next = JitPageBudget::BeginBatch(budget, true);
+	REQUIRE_FALSE(JitPageBudget::TakeContrast(*next, 4, gain));
+}
 TEST_CASE("Self evolution isolated reuse", "[.][selfevol]") {
 	using namespace duckdb::selfevol::llvm_backend;
 	auto small = make_shared_ptr<JitPageBudget>(4096);
@@ -1474,7 +1500,8 @@ TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
 	const bool cache = std::getenv("YIHUDB_COMPILATION_BATCH") != nullptr;
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
 	auto begin = Clock::now();
-	auto batch = cache ? catalog->BeginCompilationBatch() : nullptr;
+	const bool incremental = std::getenv("YIHUDB_INCREMENTAL_CALIBRATION") != nullptr;
+	auto batch = cache ? catalog->BeginCompilationBatch(incremental) : nullptr;
 	auto setup = elapsed(begin);
 	auto held = catalog->ReservedJitBytes();
 	auto train = YihuDBQuery(root, "Q267");
@@ -1501,6 +1528,11 @@ TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
 		REQUIRE(report.selected->work.eligible_rows == 400000000);
 		REQUIRE(report.validation_rows > 0);
 		REQUIRE(report.version == 2 * k + 1);
+		if (incremental && alternate && cache) {
+			const idx_t contrast = 4 * 4 * 32 * 3 * STANDARD_VECTOR_SIZE;
+			const idx_t model_rows = 2 * 2 * 32 * (2 * SetCostModel::SHORT_ROWS + 3 * STANDARD_VECTOR_SIZE);
+			REQUIRE(report.validation_rows == model_rows + (k >= 2 ? 1 : 2) * contrast);
+		}
 		if (alternate) {
 			REQUIRE((report.worker_cpu_ns == 0) == (cache && k >= 2));
 			REQUIRE((report.worker_peak_rss == 0) == (cache && k >= 2));

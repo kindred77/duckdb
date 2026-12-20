@@ -1,4 +1,5 @@
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
+#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -414,7 +415,16 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 	SelectionVector reference(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE);
 	report.status = MaintenanceStatus::INVALID;
 	double min_gain = 1;
-	auto validate = [&](DataChunk &input) {
+	double contrast_gain = 1;
+	bool reuse_contrast = false;
+#ifdef SELFEVOL_JITLINK_BUDGET
+	// EvaluationPredicate fixes the SMALLINT literals by arity. Only the second seed is independent of workload.
+	auto batch = pages && hot.graph.IsSmallIntSet() ? pages->ContrastBatch() : nullptr;
+	if (batch) {
+		reuse_contrast = JitPageBudget::TakeContrast(*batch, hot.graph.GetRegion().constant_count, contrast_gain);
+	}
+#endif
+	auto validate = [&](DataChunk &input, bool contrast = false) {
 		auto hits = native.SelectExpression(input, reference);
 		if (code->TrySelect(input, result, true) != hits ||
 		    (hot.graph.IsSmallIntSet() && (code->TryCount(input) != hits || code->GenericCount(input) != hits))) {
@@ -424,6 +434,10 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			if (reference.get_index(i) != result.get_index(i)) {
 				return false;
 			}
+		}
+		if (contrast && reuse_contrast) {
+			min_gain = std::min(min_gain, contrast_gain);
+			return true;
 		}
 		constexpr idx_t repeats = 32;
 		auto time = [&](bool fixed, bool cardinality = false) {
@@ -460,6 +474,9 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		}
 		if (both) {
 			std::sort(gains.begin(), gains.end());
+		}
+		if (contrast) {
+			contrast_gain = std::min(contrast_gain, gains[rounds / 2]);
 		}
 		min_gain = std::min(min_gain, gains[rounds / 2]);
 		return true;
@@ -803,7 +820,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 						}
 					}
 					input.CheckCardinality(values.size());
-					if (!validate(input) ||
+					if (!validate(input, small_set && seed == 907) ||
 					    !std::equal(values.begin(), values.end(), FlatVector::GetData<T>(input.data[0]))) {
 						return false;
 					}
@@ -822,7 +839,8 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 						ids.set_index(j, v >= -1 ? idx_t(v + 1) : arity + (j % 2));
 					}
 					input.data[0].Slice(child, ids, values.size());
-					if (input.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR || !validate(input)) {
+					if (input.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR ||
+					    !validate(input, small_set && seed == 907)) {
 						return false;
 					}
 					return true;
@@ -926,6 +944,11 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		model->Calibrate({}, samples[0][0], samples[0][1]);
 		model->Calibrate(SetVariant::LINEAR, samples[1][0], samples[1][1]);
 		model->CalibrateGeneric(samples[2][0], samples[2][1]);
+#ifdef SELFEVOL_JITLINK_BUDGET
+		if (batch && !reuse_contrast) {
+			JitPageBudget::StoreContrast(*batch, hot.graph.GetRegion().constant_count, contrast_gain);
+		}
+#endif
 	}
 	report.calibration_ns =
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration).count();
