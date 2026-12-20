@@ -779,30 +779,13 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto child_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &secure_view = op->Cast<LogicalSecureView>();
-		RelationStats stats;
-		stats.cardinality = secure_view.EstimateCardinality(context);
-		stats.table_name = Identifier(secure_view.view_name);
-		stats.stats_initialized = true;
-		if (secure_view.propagate_statistics) {
-			stats.cardinality = child_stats.cardinality;
-			stats.max_cardinality = child_stats.max_cardinality;
-			stats.row_retention = child_stats.row_retention;
+		auto stats = RelationStatisticsHelper::ExtractOperatorStats(secure_view, context, {child_stats},
+		                                                            secure_view.GetColumnBindings());
+		if (!stats) {
+			throw InternalException("Missing secure view input statistics");
 		}
-		secure_view.SetEstimatedCardinality(stats.GetCardinalityForPlan());
-		RelationColumnStatsLookup child_columns(child_stats);
-		for (auto &binding : secure_view.GetColumnBindings()) {
-			auto child_column = child_columns.Find(binding);
-			auto name = child_column ? child_column->name : Identifier();
-			if (child_column && secure_view.propagate_statistics) {
-				stats.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
-				                           std::move(name), child_column->semi_anti_join_domain_evidence);
-			} else {
-				DistinctCount domain(stats.GetCardinality(), DistinctCountSource::CARDINALITY);
-				stats.columns.emplace_back(binding, domain, std::move(name));
-			}
-		}
-		stats.CapCurrentDomainsToCardinality();
-		return AddRelation(input_op, parent, std::move(stats));
+		secure_view.SetEstimatedCardinality(stats->GetCardinalityForPlan());
+		return AddRelation(input_op, parent, std::move(*stats));
 	}
 	case LogicalOperatorType::LOGICAL_UNNEST: {
 		// optimize children of unnest

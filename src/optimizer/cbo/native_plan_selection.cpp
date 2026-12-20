@@ -362,6 +362,7 @@ private:
 		if (result->local_operator) {
 			auto &logical = *result->local_operator;
 			positional_input = UsesSetInputPositions(logical.type) ||
+			                   logical.type == LogicalOperatorType::LOGICAL_SECURE_VIEW ||
 			                   logical.type == LogicalOperatorType::LOGICAL_WINDOW ||
 			                   recipe.implementation == NativePhysicalImplementation::TABLE_IN_OUT;
 			if (logical.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {

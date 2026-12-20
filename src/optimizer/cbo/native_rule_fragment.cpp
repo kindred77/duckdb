@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -387,6 +388,22 @@ NativeRuleFragment::RebindLocalOperator(LogicalOperator &node, optional_ptr<Bind
 	if (unchanged_inputs && instances.empty()) {
 		return instances;
 	}
+	if (node.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+		// Export expressions refer to the original positional schema. Only the live bindings change.
+		for (auto &binding : node.Cast<LogicalSecureView>().output_bindings) {
+			if (rebound && visited++ < *rebound) {
+				continue;
+			}
+			checkpoint();
+			auto found = replacements.find(binding);
+			if (found != replacements.end()) {
+				binding = found->second;
+			}
+			if (rebound) {
+				(*rebound)++;
+			}
+		}
+	}
 	LogicalOperatorVisitor::EnumerateExpressions(node, [&](optional_ptr<unique_ptr<Expression>> expression) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
@@ -480,6 +497,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_SAMPLE:
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
 	case LogicalOperatorType::LOGICAL_PIVOT:
 	case LogicalOperatorType::LOGICAL_UNNEST:
 	case LogicalOperatorType::LOGICAL_WINDOW:
@@ -637,7 +655,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		}
 		ref.cte_index = producer->second;
 	}
-	const bool restore_input_layout = positional_inputs || node->type == LogicalOperatorType::LOGICAL_WINDOW;
+	const bool restore_input_layout = positional_inputs || type == LogicalOperatorType::LOGICAL_SECURE_VIEW ||
+	                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
 	if (positional_inputs && !node->expressions.empty()) {
 		throw InternalException("Native set operation has unexpected scalar expressions");
 	}

@@ -269,6 +269,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
+	case NativePhysicalImplementation::SECURE_VIEW:
 	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
@@ -374,6 +375,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
+	case NativePhysicalImplementation::SECURE_VIEW:
 	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
@@ -512,6 +514,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::CROSS_PRODUCT};
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 		return {NativePhysicalImplementation::EMPTY_RESULT};
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
+		return {NativePhysicalImplementation::SECURE_VIEW};
 	case LogicalOperatorType::LOGICAL_PIVOT:
 		return {NativePhysicalImplementation::PIVOT};
 	case LogicalOperatorType::LOGICAL_UNNEST:
@@ -4480,6 +4484,7 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		case LogicalOperatorType::LOGICAL_CTE_REF:
 		case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		case LogicalOperatorType::LOGICAL_SECURE_VIEW:
 		case LogicalOperatorType::LOGICAL_PIVOT:
 		case LogicalOperatorType::LOGICAL_CHUNK_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -6483,6 +6488,9 @@ struct NativePhysicalCandidateProvider::State {
 			                      nullptr, std::move(representative_input), layout.projection_cost);
 			break;
 		}
+		case NativePhysicalImplementation::SECURE_VIEW:
+			result.cost.operation = CostOperation::PASS_THROUGH;
+			break;
 		case NativePhysicalImplementation::PIVOT: {
 			const auto &info = op.Cast<LogicalPivot>().bound_pivot;
 			result.cost.operation = CostOperation::PIVOT;
@@ -6803,6 +6811,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::PROJECTION:
 		case NativePhysicalImplementation::STREAMING_LIMIT:
 		case NativePhysicalImplementation::TABLE_IN_OUT:
+		case NativePhysicalImplementation::SECURE_VIEW:
 		case NativePhysicalImplementation::PIVOT:
 		case NativePhysicalImplementation::UNNEST:
 		case NativePhysicalImplementation::EXPRESSION_SCAN:

@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
@@ -125,6 +126,19 @@ static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
 
 void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
+		auto &view = node.Cast<LogicalSecureView>();
+		if (node.children.size() != 1 || !node.children[0] || !node.expressions.empty() ||
+		    view.output_bindings.size() != view.output_expressions.size()) {
+			throw NotImplementedException("Memo requires a complete secure view boundary");
+		}
+		for (auto &expr : view.output_expressions) {
+			if (!expr) {
+				throw NotImplementedException("Missing secure view output expression");
+			}
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_PIVOT: {
 		auto &pivot = node.Cast<LogicalPivot>();
 		auto &info = pivot.bound_pivot;
@@ -521,6 +535,26 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		result = make_uniq<LogicalDelimGet>(source.table_index, source.chunk_types);
 		break;
 	}
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
+		auto &source = node->Cast<LogicalSecureView>();
+		auto view = make_uniq<LogicalSecureView>(source.view_name, nullptr);
+		view->children.clear();
+		view->pushed_filters = source.pushed_filters;
+		view->propagate_statistics = source.propagate_statistics;
+		view->has_source = source.has_source;
+		view->source_name = source.source_name;
+		view->source_types = source.source_types;
+		view->has_at_clause = source.has_at_clause;
+		view->at_unit = source.at_unit;
+		view->at_value = source.at_value;
+		view->output_bindings = source.output_bindings;
+		view->output_expressions = CopyExpressions(source.output_expressions);
+		for (auto &filter : source.source_filters) {
+			view->source_filters.push_back(filter ? filter->Copy() : nullptr);
+		}
+		result = std::move(view);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_PIVOT: {
 		auto &pivot = node->Cast<LogicalPivot>();
 		auto &info = pivot.bound_pivot;
@@ -885,6 +919,10 @@ struct NativeOperatorSnapshot::StatisticsProgress {
 			result->local.resize(child_bindings.size());
 			result->forwarded.resize(bindings.size());
 		}
+		if (node->type == LogicalOperatorType::LOGICAL_SECURE_VIEW &&
+		    !node->Cast<LogicalSecureView>().propagate_statistics) {
+			return;
+		}
 		const bool propagates_functions = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 		                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
 		for (; child < child_bindings.size(); child++) {
@@ -998,8 +1036,9 @@ bool NativeOperatorSnapshot::IsLocalRewriteSafe(const std::function<bool()> &che
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
-	return node->type == LogicalOperatorType::LOGICAL_PIVOT || node->type == LogicalOperatorType::LOGICAL_CHUNK_GET ||
-	       node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
+	return node->type == LogicalOperatorType::LOGICAL_SECURE_VIEW || node->type == LogicalOperatorType::LOGICAL_PIVOT ||
+	       node->type == LogicalOperatorType::LOGICAL_CHUNK_GET || node->type == LogicalOperatorType::LOGICAL_GET ||
+	       node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
 	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||
 	       node->HasSideEffects();
 }

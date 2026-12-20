@@ -1,3 +1,5 @@
+#include "duckdb/execution/operator/helper/physical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/execution/operator/projection/physical_pivot.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -184,6 +186,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::EMPTY_RESULT:
 		expected = LogicalOperatorType::LOGICAL_EMPTY_RESULT;
 		arity = 0;
+		break;
+	case NativePhysicalImplementation::SECURE_VIEW:
+		expected = LogicalOperatorType::LOGICAL_SECURE_VIEW;
 		break;
 	case NativePhysicalImplementation::PIVOT:
 		expected = LogicalOperatorType::LOGICAL_PIVOT;
@@ -779,6 +784,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::ORDER:
+	case NativePhysicalImplementation::SECURE_VIEW:
 	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
@@ -1058,6 +1064,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return price(BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0)));
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
+	case NativePhysicalImplementation::SECURE_VIEW: {
+		auto &view = local.Cast<LogicalSecureView>();
+		return generator.Make<PhysicalSecureView>(child(0), view.view_name, view.pushed_filters,
+		                                          view.estimated_cardinality);
+	}
 	case NativePhysicalImplementation::PIVOT: {
 		auto &input = child(0);
 		return generator.Make<PhysicalPivot>(std::move(local.types), input,

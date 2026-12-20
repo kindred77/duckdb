@@ -101,6 +101,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	RECURSIVE_UNION_ALL,
 	RECURSIVE_UNION,
 	PIVOT,
+	SECURE_VIEW,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

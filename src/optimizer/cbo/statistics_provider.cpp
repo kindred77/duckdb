@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
@@ -2248,7 +2249,16 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	vector<shared_ptr<BaseStatistics>> group_metadata;
 	optional<RelationStats> relation;
 	optional_ptr<TableCatalogEntry> scan_table;
-	if (shape.type == LogicalOperatorType::LOGICAL_GET && !children.empty()) {
+	if (shape.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+		if (!shape.Cast<LogicalSecureView>().propagate_statistics) {
+			// A detached input carrier has no meaningful estimate. Use only the pre-rewrite boundary estimate.
+			known_rows = shape.has_estimated_cardinality;
+			if (!known_rows) {
+				node->SetEstimatedCardinality(1);
+			}
+		}
+		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
+	} else if (shape.type == LogicalOperatorType::LOGICAL_GET && !children.empty()) {
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
 		result.source = known_rows ? StatisticsSource::NATIVE_ESTIMATE : StatisticsSource::UNKNOWN;
 	} else if (shape.type == LogicalOperatorType::LOGICAL_GET) {
@@ -2386,7 +2396,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 					input_binding = ref.Binding();
 				}
 			}
-		} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER ||
+		} else if ((shape.type == LogicalOperatorType::LOGICAL_SECURE_VIEW &&
+		            shape.Cast<LogicalSecureView>().propagate_statistics) ||
+		           shape.type == LogicalOperatorType::LOGICAL_FILTER ||
 		           shape.type == LogicalOperatorType::LOGICAL_ORDER_BY ||
 		           shape.type == LogicalOperatorType::LOGICAL_TOP_N ||
 		           shape.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||

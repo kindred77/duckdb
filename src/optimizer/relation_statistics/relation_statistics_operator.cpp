@@ -641,6 +641,37 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		return ExtractProjectionStats(op.Cast<LogicalProjection>(), child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return ExtractAggregationStats(op.Cast<LogicalAggregate>(), child_stats[0].get(), context);
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
+		if (child_stats.size() != 1) {
+			return {};
+		}
+		auto &secure_view = op.Cast<LogicalSecureView>();
+		const auto &child = child_stats[0].get();
+		RelationStats stats;
+		stats.cardinality = secure_view.EstimateCardinality(context);
+		stats.table_name = Identifier(secure_view.view_name);
+		stats.stats_initialized = true;
+		if (secure_view.propagate_statistics) {
+			stats.cardinality = child.cardinality;
+			stats.max_cardinality = child.max_cardinality;
+			stats.row_retention = child.row_retention;
+		}
+
+		RelationColumnStatsLookup child_columns(child);
+		for (auto &binding : get_bindings()) {
+			auto child_column = child_columns.Find(binding);
+			auto name = child_column && secure_view.propagate_statistics ? child_column->name : Identifier();
+			if (child_column && secure_view.propagate_statistics) {
+				stats.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
+				                           std::move(name), child_column->semi_anti_join_domain_evidence);
+			} else {
+				DistinctCount domain(stats.GetCardinality(), DistinctCountSource::CARDINALITY);
+				stats.columns.emplace_back(binding, domain, std::move(name));
+			}
+		}
+		stats.CapCurrentDomainsToCardinality();
+		return stats;
+	}
 	case LogicalOperatorType::LOGICAL_PIVOT: {
 		if (child_stats.size() != 1) {
 			return {};

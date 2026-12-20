@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -268,6 +270,101 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	}
 	con.Commit();
 	return *fixed;
+}
+
+TEST_CASE("CBO keeps secure view statistics and caller expressions outside hidden rows",
+          "[cbo][cbo_plan_selection][cbo_secure_view]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE private_facts AS SELECT i, CASE WHEN i<3 THEN i::VARCHAR "
+	                          "ELSE 'private_token' END AS s FROM range(100) t(i);"
+	                          "CREATE SECURE VIEW all_ids AS SELECT i FROM private_facts;"
+	                          "CREATE SECURE VIEW public_ids AS SELECT i,s FROM private_facts WHERE i<3;"
+	                          "CREATE SECURE VIEW nested_ids AS SELECT i,s FROM public_ids"));
+	const vector<string> queries {
+	    "SELECT i FROM public_ids WHERE s::INTEGER>0 ORDER BY i", "SELECT stats(i)::VARCHAR FROM all_ids LIMIT 1",
+	    "SELECT stats(i)::VARCHAR FROM public_ids LIMIT 1", "SELECT stats(i)::VARCHAR FROM nested_ids LIMIT 1",
+	    "SELECT count(*) FROM public_ids WHERE i>100000"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::SECURE_VIEW) ==
+		        (sql.find("nested_ids") == string::npos ? 1 : 2));
+		for (idx_t run = 0; run < 2; run++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(run ? *replay : *expected));
+			REQUIRE(&ClientData::Get(*con.context)
+			             .prepared_statements.at(Identifier(prepared->GetName()))
+			             ->physical_plan->Root() == &fixed);
+		}
+	}
+	for (const string prefix : {"EXPLAIN ", "EXPLAIN ANALYZE ", "EXPLAIN (SQL) "}) {
+		CAPTURE(prefix);
+		const string sql = prefix + "SELECT s FROM public_ids WHERE i>100000";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() > 0);
+		auto plan = result->Collection().GetValue(1, 0).ToString();
+		CAPTURE(plan);
+		REQUIRE(plan.find("public_ids") != string::npos);
+		REQUIRE(plan.find("private_facts") == string::npos);
+		REQUIRE(plan.find("private_token") == string::npos);
+		REQUIRE(plan.find("EMPTY_RESULT") == string::npos);
+	}
+}
+
+TEST_CASE("CBO masks filtered view metadata in both representative and selected statistics",
+          "[cbo][cbo_plan_selection][cbo_secure_view]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE base_ids AS SELECT i FROM range(100) t(i);"
+	                          "CREATE SECURE VIEW visible AS SELECT i FROM base_ids;"
+	                          "CREATE SECURE VIEW restricted AS SELECT i FROM base_ids WHERE i<2"));
+	con.BeginTransaction();
+	for (bool visible : {false, true}) {
+		CAPTURE(visible);
+		Parser parser(*con.context);
+		parser.ParseQuery(visible ? "SELECT i FROM visible" : "SELECT i FROM restricted");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		LogicalSecureView::AnalyzeStatistics(*planner.plan);
+		auto &view = planner.plan->children.at(0)->Cast<LogicalSecureView>();
+		REQUIRE(view.propagate_statistics == visible);
+		if (!visible) {
+			view.SetEstimatedCardinality(73);
+		}
+		Memo memo;
+		auto group = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+		auto id = memo.GetRepresentativeExpressionId(group);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		auto child = memo.GetChildGroups(id).at(0);
+		auto input = provider.CreateSnapshot(child, provider.GetGroupStatistics(child), budget);
+		auto dependencies = memo.GetOperatorSnapshot(id).GetChildStatisticsColumns([]() {});
+		REQUIRE(dependencies->forwarded.at(0).empty() == !visible);
+		for (auto &stats : {provider.GetGroupStatistics(group), provider.GetPlanStatistics(id, {input})}) {
+			REQUIRE(stats.GetEstimatedRows() == (visible ? 100 : 73));
+			REQUIRE(bool(stats.columns[0].statistics) == visible);
+			if (!visible) {
+				CHECK_FALSE(stats.columns[0].distinct_count.IsValid());
+				CHECK_FALSE(stats.relation.max_cardinality.IsValid());
+				CHECK_FALSE(stats.relation.columns[0].semi_anti_join_domain_evidence.GetDomainBound().IsValid());
+			}
+		}
+	}
+	con.Rollback();
 }
 
 TEST_CASE("CBO replays both binder strategies for PIVOT", "[cbo][cbo_plan_selection][cbo_pivot]") {
