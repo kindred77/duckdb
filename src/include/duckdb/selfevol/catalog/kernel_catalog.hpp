@@ -174,6 +174,7 @@ enum class MaintenanceFamily : uint8_t {
 	TEXT_EXTREMA,
 	SCAN,
 	TEXT_SCAN,
+	CONTAINS_SCAN,
 	DOUBLE_SCAN,
 	DOUBLE_BANDS,
 	DIRECT_JOIN,
@@ -184,6 +185,10 @@ enum class MaintenanceFamily : uint8_t {
 	ENCODED_TOP,
 	SCALAR_ORDER,
 	PAIR_ORDER,
+	DATE_ORDER,
+	WIDE_PAIR,
+	NARROW_SUFFIX,
+	BYTE_BUCKET,
 	TEXT_ORDER,
 	COUNT
 };
@@ -288,7 +293,8 @@ private:
 		return family == Family::DIRECT_JOIN || family == Family::SMALL_DIRECT_JOIN;
 	}
 	bool IsScan() const {
-		return family == Family::SCAN || family == Family::TEXT_SCAN || family == Family::DOUBLE_SCAN;
+		return family == Family::CONTAINS_SCAN || family == Family::SCAN || family == Family::TEXT_SCAN ||
+		       family == Family::DOUBLE_SCAN;
 	}
 	bool IsProjection() const {
 		return family == Family::PROJECTION || family == Family::DOUBLE_BANDS;

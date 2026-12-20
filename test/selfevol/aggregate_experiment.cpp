@@ -266,6 +266,10 @@ TEST_CASE("Self evolution sort contract isolation", "[.][selfevol]") {
 	using Mode = AggregateExperiment::RankMode;
 	auto kernel = RankKernel();
 	vector<std::pair<Mode, string>> queries {
+	    {Mode::DATE_ORDER, "SELECT DATE '2000-01-01'+(v%90) d,v FROM keys ORDER BY d,v LIMIT 10 OFFSET 210000"},
+	    {Mode::WIDE_PAIR, "SELECT -v AS w,v FROM keys ORDER BY w,v LIMIT 10 OFFSET 210000"},
+	    {Mode::NARROW_SUFFIX, "SELECT k,v FROM keys ORDER BY v,k LIMIT 10 OFFSET 210000"},
+	    {Mode::BYTE_BUCKET, "SELECT nullif(k,1) j,v FROM keys ORDER BY j DESC NULLS FIRST,v LIMIT 10 OFFSET 210000"},
 	    {Mode::SCALAR_ORDER, "SELECT v FROM keys ORDER BY v DESC LIMIT 10 OFFSET 210000"},
 	    {Mode::PAIR_ORDER, "SELECT k,v FROM keys ORDER BY k,v DESC LIMIT 10 OFFSET 210000"},
 	    {Mode::TEXT_ORDER, "SELECT s,v FROM keys ORDER BY s,v DESC LIMIT 10 OFFSET 210000"},
@@ -293,7 +297,8 @@ TEST_CASE("Self evolution rank mode isolation", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	using Mode = AggregateExperiment::RankMode;
 	for (auto mode : {Mode::INLINE_KEYS, Mode::BUFFERED_KEYS, Mode::MERGE_OFFSET, Mode::ENCODED_TOP, Mode::SCALAR_ORDER,
-	                  Mode::PAIR_ORDER, Mode::TEXT_ORDER}) {
+	                  Mode::PAIR_ORDER, Mode::TEXT_ORDER, Mode::BYTE_BUCKET, Mode::WIDE_PAIR, Mode::NARROW_SUFFIX,
+	                  Mode::DATE_ORDER}) {
 		for (idx_t limit : {16, 17}) {
 			auto sql = "SELECT i FROM range(10007) t(i) ORDER BY i DESC LIMIT " + to_string(limit);
 			auto expected = con.Query(sql);

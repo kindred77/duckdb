@@ -195,7 +195,7 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &c
 	return ActiveRank(context, observe, mode);
 }
 shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext &context, RankObserver &observe,
-                                                                  RankMode mode) {
+                                                                  RankMode mode, optional_ptr<RankMode> bound) {
 	if (Settings::Get<DebugEnableCboSetting>(context)) {
 		return nullptr;
 	}
@@ -205,6 +205,9 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext 
 			auto &state = s.Cast<AggregateExperimentState>();
 			if (state.rank_mode != mode && (state.rank_mode != RankMode::ANY || mode == RankMode::MERGE_OFFSET)) {
 				return;
+			}
+			if (bound) {
+				*bound = state.rank_mode;
 			}
 			observe = state.observe_rank;
 			if (state.codes.size() == 1 && state.codes.front()->operation == BigIntReduction::TOP_KEYS) {

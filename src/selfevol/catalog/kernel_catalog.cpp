@@ -989,6 +989,14 @@ static std::optional<AggregateExperiment::RankMode> RankModeFor(MaintenanceFamil
 		return Mode::SCALAR_ORDER;
 	case MaintenanceFamily::PAIR_ORDER:
 		return Mode::PAIR_ORDER;
+	case MaintenanceFamily::DATE_ORDER:
+		return Mode::DATE_ORDER;
+	case MaintenanceFamily::WIDE_PAIR:
+		return Mode::WIDE_PAIR;
+	case MaintenanceFamily::NARROW_SUFFIX:
+		return Mode::NARROW_SUFFIX;
+	case MaintenanceFamily::BYTE_BUCKET:
+		return Mode::BYTE_BUCKET;
 	case MaintenanceFamily::TEXT_ORDER:
 		return Mode::TEXT_ORDER;
 	case MaintenanceFamily::MERGE_OFFSET:
@@ -1028,8 +1036,8 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 					    return nullptr;
 				    }
 				    auto &graph = binding->Graph();
-				    if (family == Family::TEXT_SCAN) {
-					    if (!graph.IsVarcharEquality() && !graph.IsContains()) {
+				    if (family == Family::TEXT_SCAN || family == Family::CONTAINS_SCAN) {
+					    if (family == Family::TEXT_SCAN ? !graph.IsVarcharEquality() : !graph.IsContains()) {
 						    return nullptr;
 					    }
 				    } else if (family == Family::DOUBLE_SCAN) {
@@ -1056,7 +1064,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				    sample->target = *found;
 				    return shared_ptr<FilterWork>(sample, &sample->work);
 			    },
-			    family == Family::TEXT_SCAN);
+			    family == Family::TEXT_SCAN || family == Family::CONTAINS_SCAN);
 		} else if (IsProjection()) {
 			ProjectionObservation::Enable(context, limits.projection_timed_blocks);
 		} else {

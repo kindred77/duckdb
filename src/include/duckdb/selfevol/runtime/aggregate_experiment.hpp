@@ -168,6 +168,10 @@ struct AggregateExperiment {
 		ENCODED_TOP,
 		SCALAR_ORDER,
 		PAIR_ORDER,
+		DATE_ORDER,
+		WIDE_PAIR,
+		NARROW_SUFFIX,
+		BYTE_BUCKET,
 		TEXT_ORDER
 	};
 	enum class RankStage : uint8_t { RUN, MERGE };
@@ -179,7 +183,8 @@ struct AggregateExperiment {
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);
 	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, RankObserver &observe,
-	                                                    RankMode mode = RankMode::ANY);
+	                                                    RankMode mode = RankMode::ANY,
+	                                                    optional_ptr<RankMode> bound = nullptr);
 	static optional_ptr<PhysicalStreamingLimit> OrderedLimit(ExecutionContext &context,
 	                                                         bool allow_ordered_union = false);
 	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count,
