@@ -12,6 +12,7 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
@@ -207,7 +208,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN &&
 		    (Settings::Get<DebugAsofIejoinSetting>(context) ||
-		     Settings::Get<AsofLoopJoinThresholdSetting>(context) != 0)) {
+		     (Settings::Get<AsofLoopJoinThresholdSetting>(context) != 0 &&
+		      SupportsAsOfLoopJoin(op.Cast<LogicalComparisonJoin>())))) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {

@@ -93,6 +93,9 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 	                          "(1,1,5),(1,1,5),(1,3,6),(NULL,2,7),(2,NULL,8)"));
 	for (auto clause : {"ASOF JOIN ab ON k=j AND t>=u", "ASOF LEFT JOIN ab ON k IS NOT DISTINCT FROM j AND t>u",
 	                    "ASOF RIGHT JOIN ab ON k=j AND t<=u", "ASOF FULL JOIN ab ON k=j AND t<u"}) {
+		if (StringUtil::Contains(clause, "RIGHT") || StringUtil::Contains(clause, "FULL")) {
+			REQUIRE_NO_FAIL(con.Query("RESET asof_loop_join_threshold"));
+		}
 		auto sql = string("SELECT payload,v FROM ap ") + clause + " ORDER BY payload,v";
 		CAPTURE(sql);
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
@@ -122,8 +125,8 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
 	}
-	for (auto setting :
-	     {"SET debug_asof_iejoin=true", "SET debug_asof_iejoin=false; SET asof_loop_join_threshold=64"}) {
+	for (auto setting : {"SET asof_loop_join_threshold=0; SET debug_asof_iejoin=true",
+	                     "SET debug_asof_iejoin=false; SET asof_loop_join_threshold=64"}) {
 		REQUIRE_NO_FAIL(con.Query(setting));
 		con.BeginTransaction();
 		{

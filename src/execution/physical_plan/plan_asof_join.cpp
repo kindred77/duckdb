@@ -1,4 +1,5 @@
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
@@ -52,6 +53,23 @@ static bool HasOnlyReferenceChildren(const Expression &aggregate) {
 	return true;
 }
 
+bool SupportsAsOfLoopJoin(const LogicalComparisonJoin &op) {
+	if (!HasInverseJoinType(op.join_type)) {
+		return false;
+	}
+	switch (InverseJoinType(op.join_type)) {
+	case JoinType::SEMI:
+	case JoinType::ANTI:
+	case JoinType::MARK:
+	case JoinType::INNER:
+	case JoinType::RIGHT:
+		return PhysicalNestedLoopJoin::IsSupported(op.conditions, op.join_type);
+	default:
+		// RIGHT and FULL would need a group for each unmatched build row.
+		return false;
+	}
+}
+
 optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalComparisonJoin &op,
                                                                        PhysicalOperator &probe, PhysicalOperator &build,
                                                                        const idx_t join_cardinality) {
@@ -72,6 +90,9 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 	//          |
 	//          P
 
+	if (!SupportsAsOfLoopJoin(op)) {
+		return nullptr;
+	}
 	LogicalComparisonJoin join_op(InverseJoinType(op.join_type));
 
 	// Use the types of the planned children: planning a child can change the types of the logical operator
@@ -159,26 +180,6 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 			//	Unsupported NLJ comparison
 			return nullptr;
 		}
-	}
-
-	//	NLJ does not support some join types
-	switch (join_op.join_type) {
-	case JoinType::SEMI:
-	case JoinType::ANTI:
-	case JoinType::MARK:
-	case JoinType::INNER:
-	case JoinType::RIGHT:
-		// Unfortunately, this does not check all the join types...
-		if (!PhysicalNestedLoopJoin::IsSupported(op.conditions, op.join_type)) {
-			return nullptr;
-		}
-		break;
-	case JoinType::OUTER:
-	case JoinType::LEFT:
-		//	RIGHT ASOF JOINs produce the entire build table and would require grouping on all build rows,
-		//	which defeats the purpose of this optimisation.
-	default:
-		return nullptr;
 	}
 
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(Identifier(arg_min_max)));

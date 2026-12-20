@@ -378,12 +378,16 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   不能修改输入快照。RIGHT、FULL 取较大侧行数作估计，不将该值当上界。
 - Linux reldebug 单任务增量构建最高 78°C。定向 3 项及含定向的相邻回归 89 项通过，零跳过。
   cbo_asof_stats 验证四种输出、空右侧、选定子统计、空值安全等值和范围条件，另跑原生 ASOF SQL。
-- 排序候选限 INNER、LEFT、RIGHT、FULL 的同类型列比较，恰好一个范围键。仅在
-  asof_loop_join_threshold=0 且未强制 IEJoin 时接管。其余设置、任意谓词和不支持的形态留给原生路径。
+- 排序候选限 INNER、LEFT、RIGHT、FULL 的同类型列比较，恰好一个范围键。未强制 IEJoin 且满足以下任一条件时
+  可接管，条件为 asof_loop_join_threshold=0 或已排除反转循环。其余设置、任意谓词和不支持的形态留给原生路径。
   原生和选定计划共用 BuildSortedAsOfJoin，恢复左投影。选定计划固定使用普通排序，
   不在重放时探测物理分区。按右后左的顺序计双侧排序和驻留输入，每行额外估一个行号，
   不计 IEJoin 的两次联合排序。未证明可溢写时保守限制内存。
 - Linux reldebug 单任务构建最高 80°C。定向 3 项、含定向的相邻回归 249 项通过，零跳过。
   cbo_asof 检查成本下界、算子、四个范围方向、重复右键（相同载荷）、NULL、裁列、两次执行和设置回退。
-- 剩余边界为默认阈值、反转循环及源分区能力。先核对循环合法性和绑定依赖，
+- 原生与 CBO 共用 SupportsAsOfLoopJoin，在复制条件与绑定聚合之前检查反转方向和 NLJ 键类型。
+  RIGHT、FULL 在默认阈值下走排序。强制 IEJoin 用阈值零独立验证。增量构建及定向最高 76°C，
+  含定向的客户端与原生 ASOF 回归 63 项通过，零跳过。
+- 剩余边界为 INNER、LEFT 反转循环及源分区能力。循环须冻结 row_number、first 和
+  arg_min_null 或 arg_max_null 的绑定及投影位置，
   不允许排序路径吞掉任意谓词。源分区加速须有可冻结的双侧能力证据。

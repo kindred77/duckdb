@@ -25,7 +25,10 @@ class PhysicalOperator;
 class PhysicalPlan;
 class PhysicalPlanGenerator;
 class NativeTableInOutInputPlan;
+class LogicalComparisonJoin;
 struct ColumnIndex;
+
+bool SupportsAsOfLoopJoin(const LogicalComparisonJoin &op);
 
 void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &logical);
 void ResolveNativePlanColumns(ClientContext &context, LogicalOperator &logical);
