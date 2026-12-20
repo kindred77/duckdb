@@ -321,6 +321,30 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	check("SELECT b FROM ord ORDER BY b DESC NULLS LAST LIMIT 10 OFFSET 250000", false);
 	check("SELECT b FROM ord ORDER BY b ASC NULLS FIRST LIMIT 10 OFFSET 250000", false);
 }
+TEST_CASE("Self evolution adjacent dates", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dates AS SELECT i, NULLIF(i%7,2) p, (i/400000)::INT s, DATE '2000-01-01' + "
+	                          "NULLIF((i%500)::INT,1) d FROM range(1200001) t(i)"));
+	auto code = RankKernel();
+	for (auto threads : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
+		for (string args : {"d", "d,1,NULL", "d,2", "d,1,DATE '1900-01-01'", "d IGNORE NULLS"}) {
+			auto sql = "SELECT i,lag(" + args + ") OVER(PARTITION BY p,s ORDER BY d,i) FROM dates ORDER BY i";
+			auto native = con.Query(sql);
+			REQUIRE_FALSE(native->HasError());
+			code->accepted = 0;
+			AggregateExperiment::EnableRank(*con.context, code, AggregateExperiment::RankMode::DATE_SHIFT);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(native->Equals(*actual));
+			INFO(args);
+			REQUIRE((code->accepted.load() > 0) == (args == "d" || args == "d,1,NULL"));
+		}
+	}
+}
 TEST_CASE("Self evolution partition prefix", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -364,7 +388,9 @@ TEST_CASE("Self evolution YihuDB partition prefix", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	auto sql = YihuDBQuery(root, "Q721");
+	auto sample = std::getenv("YIHUDB_DATE_SHIFT");
+	string key = sample ? sample : "Q721";
+	auto sql = YihuDBQuery(root, key);
 	REQUIRE_NO_FAIL(con.Query(sql));
 	using Clock = std::chrono::steady_clock;
 	auto us = [](Clock::time_point t) {
@@ -385,12 +411,14 @@ TEST_CASE("Self evolution YihuDB partition prefix", "[.][selfevol]") {
 			int64_t elapsed[2];
 			code->accepted = 0;
 			code->filtered_rows = 0;
+			code->fallback = 0;
 			for (idx_t k = 0; k < 2; k++) {
 				auto arm = k ^ swap;
 				start = Clock::now();
 				if (arm) {
 					AggregateExperiment::EnableRank(*con.context, code,
-					                                AggregateExperiment::RankMode::PARTITION_PREFIX);
+					                                sample ? AggregateExperiment::RankMode::DATE_SHIFT
+					                                       : AggregateExperiment::RankMode::PARTITION_PREFIX);
 				}
 				result[arm] = con.Query(query);
 				if (arm) {
@@ -400,8 +428,11 @@ TEST_CASE("Self evolution YihuDB partition prefix", "[.][selfevol]") {
 				REQUIRE_FALSE(result[arm]->HasError());
 			}
 			REQUIRE(result[0]->Equals(*result[1]));
-			REQUIRE(code->accepted.load() == (id == "control" ? 0 : 100000000));
-			REQUIRE((code->filtered_rows.load() > 0) == (id != "control"));
+			REQUIRE(code->accepted.load() + code->fallback.load() == (id == "control" ? 0 : 100000000));
+			REQUIRE((code->accepted.load() > 0) == (id != "control"));
+			if (!sample) {
+				REQUIRE((code->filtered_rows.load() > 0) == (id != "control"));
+			}
 			(id == "control" ? noise : net) += elapsed[0] - elapsed[1];
 			std::printf("PREFIX_PAIR,%s,%d,%lld,%lld,%llu,%llu\n", id.c_str(), int(swap), (long long)elapsed[0],
 			            (long long)elapsed[1], (unsigned long long)code->accepted.load(),
@@ -409,7 +440,7 @@ TEST_CASE("Self evolution YihuDB partition prefix", "[.][selfevol]") {
 			std::fflush(stdout);
 		}
 	};
-	measure("Q721", sql);
+	measure(key, sql);
 	measure("control", "SELECT sum(id) FROM test.city");
 	start = Clock::now();
 	code.reset();

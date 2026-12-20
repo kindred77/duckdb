@@ -5,6 +5,8 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
@@ -221,6 +223,8 @@ public:
 
 	WindowGlobalSinkState(const PhysicalWindow &op, ClientContext &context);
 
+	shared_ptr<selfevol::BigIntAggregateKernel> date_shift;
+	idx_t date_column = 0;
 	//! Parent operator
 	const PhysicalWindow &op;
 	//! Client context
@@ -388,6 +392,38 @@ unique_ptr<WindowExecutor> WindowExecutor::Factory(BoundWindowExpression &wexpr,
 	}
 }
 
+static bool CanShiftDates(const BoundWindowExpression &expr) {
+	auto &args = expr.GetChildren();
+	if (expr.Partitions().size() > 2) {
+		return false;
+	}
+	for (auto &key : expr.Partitions()) {
+		if (key->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+		    (key->GetReturnType() != LogicalType::SMALLINT && key->GetReturnType() != LogicalType::INTEGER &&
+		     key->GetReturnType() != LogicalType::BIGINT)) {
+			return false;
+		}
+	}
+	if (expr.GetExpressionType() != ExpressionType::WINDOW_LAG || expr.IgnoreNulls() || !expr.ArgOrders().empty() ||
+	    expr.Partitions().empty() || expr.Filter() || args.empty() || args.size() > 3 ||
+	    args.front()->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	    args.front()->GetReturnType() != LogicalType::DATE || expr.GetReturnType() != LogicalType::DATE) {
+		return false;
+	}
+	if (args.size() > 1) {
+		if (args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    args[1]->GetReturnType() != LogicalType::BIGINT) {
+			return false;
+		}
+		auto &offset = args[1]->Cast<BoundConstantExpression>().GetValue();
+		if (offset.IsNull() || offset.GetValue<int64_t>() != 1) {
+			return false;
+		}
+	}
+	return args.size() < 3 || (args[2]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	                           args[2]->Cast<BoundConstantExpression>().GetValue().IsNull());
+}
+
 WindowGlobalSinkState::WindowGlobalSinkState(const PhysicalWindow &op, ClientContext &client)
     : op(op), client(client), count(0) {
 	D_ASSERT(op.select_list[op.order_idx]->GetExpressionClass() == ExpressionClass::BOUND_WINDOW);
@@ -400,6 +436,16 @@ WindowGlobalSinkState::WindowGlobalSinkState(const PhysicalWindow &op, ClientCon
 		executors.emplace_back(std::move(wexec));
 	}
 
+	if (executors.size() == 1 && !op.partition_limit.IsValid() && CanShiftDates(executors.front()->wexpr)) {
+		using Experiment = selfevol::AggregateExperiment;
+		Experiment::RankObserver ignored;
+		auto mode = Experiment::RankMode::ANY;
+		auto code = Experiment::ActiveRank(client, ignored, Experiment::RankMode::DATE_SHIFT, mode);
+		if (mode == Experiment::RankMode::DATE_SHIFT && code) {
+			date_shift = std::move(code);
+			date_column = executors.front()->wexpr.GetChildren().front()->Cast<BoundReferenceExpression>().Index();
+		}
+	}
 	sort_strategy = SortStrategy::Factory(client, wexpr.Partitions(), wexpr.OrderBy(), op.children[0].get().GetTypes(),
 	                                      wexpr.PartitionsStats(), op.partition_info, op.estimated_cardinality, false,
 	                                      op.partition_limit);
@@ -924,6 +970,9 @@ protected:
 	ExpressionExecutor eval_exec;
 	DataChunk eval_chunk;
 
+	std::optional<int64_t> previous_keys[2];
+	idx_t next_row = DConstants::INVALID_INDEX;
+	std::optional<date_t> previous_date;
 	//! Early stop evaluation
 	idx_t partition_start = DConstants::INVALID_INDEX;
 	idx_t partition_end = DConstants::INVALID_INDEX;
@@ -982,7 +1031,9 @@ void WindowLocalSourceState::Mask(ExecutionContext &context, InterruptState &int
 	D_ASSERT(task);
 	D_ASSERT(task->stage == WindowGroupStage::MASK);
 
-	window_hash_group->ComputeMasks(task->begin_idx, task->end_idx, boundary_prefixes);
+	if (!gsource.gsink.date_shift) {
+		window_hash_group->ComputeMasks(task->begin_idx, task->end_idx, boundary_prefixes);
+	}
 
 	//	Mark this range as done
 	window_hash_group->masked += (task->end_idx - task->begin_idx);
@@ -1007,6 +1058,11 @@ WindowHashGroup::ExecutorGlobalStates &WindowHashGroup::GetGlobalStates(ClientCo
 void WindowLocalSourceState::Sink(ExecutionContext &context, InterruptState &interrupt) {
 	D_ASSERT(task);
 	D_ASSERT(task->stage == WindowGroupStage::SINK);
+	if (gsource.gsink.date_shift) {
+		window_hash_group->sunk += task->end_idx - task->begin_idx;
+		task->begin_idx = task->end_idx;
+		return;
+	}
 
 	auto &gsink = gsource.gsink;
 	const auto &executors = gsink.executors;
@@ -1074,6 +1130,11 @@ void WindowLocalSourceState::Sink(ExecutionContext &context, InterruptState &int
 void WindowLocalSourceState::Finalize(ExecutionContext &context, InterruptState &interrupt) {
 	D_ASSERT(task);
 	D_ASSERT(task->stage == WindowGroupStage::FINALIZE);
+	if (gsource.gsink.date_shift) {
+		window_hash_group->finalized += task->end_idx - task->begin_idx;
+		task->begin_idx = task->end_idx;
+		return;
+	}
 
 	// First finalize the collection (so the executors can use it)
 	auto &gsink = gsource.gsink;
@@ -1200,6 +1261,7 @@ bool WindowLocalSourceState::TryAssignTask() {
 	// Scanner first, as it may be referencing sort blocks in the hash group
 	scanner.reset();
 
+	next_row = DConstants::INVALID_INDEX;
 	//	Force a recalculation of the partition_start
 	partition_start = DConstants::INVALID_INDEX;
 
@@ -1248,6 +1310,66 @@ void WindowLocalSourceState::ExecuteTask(ExecutionContext &context, DataChunk &r
 
 void WindowLocalSourceState::Evaluate(ExecutionContext &context, const idx_t position, DataChunk &input,
                                       DataChunk &output, InterruptState &interrupt) {
+	auto &state = gsource.gsink;
+	if (state.date_shift && input.size()) {
+		auto &parts = state.executors.front()->wexpr.Partitions();
+		auto read = [](auto entry, auto &slot) {
+			if (entry.IsValid()) {
+				slot = entry.GetValue();
+			} else {
+				slot.reset();
+			}
+		};
+		// Task boundaries need just the last row of the preceding sorted block.
+		auto visit = [](const Vector &key, auto fn) {
+			if (key.GetType() == LogicalType::SMALLINT) {
+				fn(key.Values<int16_t>());
+			} else if (key.GetType() == LogicalType::INTEGER) {
+				fn(key.Values<int32_t>());
+			} else {
+				fn(key.Values<int64_t>());
+			}
+		};
+		if (position != next_row) {
+			previous_date.reset();
+			if (position) {
+				auto prior = window_hash_group->GetScanner(task->begin_idx - 1);
+				if (!prior || !prior->Scan() || !prior->chunk.size() || prior->Scanned() != position) {
+					throw InternalException("Missing previous sorted window block");
+				}
+				auto last = prior->chunk.size() - 1;
+				read(prior->chunk.data[state.date_column].Values<date_t>()[last], previous_date);
+				for (idx_t k = 0; k < parts.size(); k++) {
+					auto column = parts[k]->Cast<BoundReferenceExpression>().Index();
+					visit(prior->chunk.data[column], [&](const auto &keys) { read(keys[last], previous_keys[k]); });
+				}
+			}
+		}
+		next_row = position + input.size();
+		bool changed[STANDARD_VECTOR_SIZE] = {};
+		for (idx_t k = 0; k < parts.size(); k++) {
+			auto column = parts[k]->Cast<BoundReferenceExpression>().Index();
+			auto &last = previous_keys[k];
+			visit(input.data[column], [&](auto &&keys) {
+				for (auto key : keys) {
+					auto old = last;
+					read(key, last);
+					changed[key.GetIndex()] |= old != last;
+				}
+			});
+		}
+		auto writer = FlatVector::Writer<date_t>(output.data[0], input.size());
+		for (auto date : input.data[state.date_column].Values<date_t>()) {
+			if (!previous_date || changed[date.GetIndex()]) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(*previous_date);
+			}
+			read(date, previous_date);
+		}
+		state.date_shift->accepted += input.size();
+		return;
+	}
 	const auto &executors = gsource.gsink.executors;
 	auto &gestates = window_hash_group->gestates;
 	auto &local_states = window_hash_group->thread_states.at(task->thread_idx);
