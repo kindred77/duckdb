@@ -22,7 +22,8 @@ struct RegionKernel {
 	using HeadsEntry = uint32_t (*)(const void *, const hash_t *, const void *, uint64_t, uint64_t, uint64_t, uint64_t,
 	                                uint32_t, data_ptr_t *, sel_t *, const int64_t *, uint64_t);
 	HeadsEntry number = nullptr, text_heads = nullptr;
-	using DirectEntry = uint32_t (*)(const int32_t *, const uint64_t *, int64_t, uint64_t, uint32_t, void *, sel_t *);
+	using DirectEntry = uint32_t (*)(const int32_t *, const uint64_t *, int64_t, uint64_t, uint32_t, void *, sel_t *,
+	                                 uint32_t);
 	DirectEntry direct_probe = nullptr, direct_dict = nullptr, bitmap_probe = nullptr;
 	using StringEntry = void (*)(const bool *, const sel_t *, const validity_t *, const sel_t *, uint32_t, uint32_t,
 	                             void *);

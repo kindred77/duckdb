@@ -648,7 +648,7 @@ Q652,table,node,JOIN_PROBE,1,1,rejected,cost
 Q653,table,node,ORDER_BY,1,1,rejected,cost
 Q654,table,node,UNGROUPED_AGGREGATE,1,0,screened,cost
 Q655,table,node,JOIN_PROBE,1,0,rejected,missing_hit
-Q656,table,node,JOIN_PROBE,1,1,rejected,cost
+Q656,table,node,JOIN_PROBE,1,1,admitted,
 Q657,table,node,JOIN_PROBE,1,1,rejected,cost
 Q658,table,node,ORDER_BY,1,1,rejected,cost
 Q659,table,node,ORDER_BY,1,1,rejected,cost
@@ -772,7 +772,7 @@ Q776,table,node,JOIN_PROBE,1,1,admitted,
 Q777,table,node,JOIN_PROBE,1,1,admitted,
 Q778,table,node,JOIN_PROBE,1,1,admitted,
 Q779,table,node,JOIN_PROBE,1,1,admitted,
-Q780,table,node,JOIN_PROBE,1,1,rejected,cost
+Q780,table,node,JOIN_PROBE,1,1,admitted,
 Q781,table,node,TABLE_SCAN,1,1,admitted,
 Q782,table,node,JOIN_PROBE,1,1,admitted,
 Q783,table,node,TABLE_SCAN,1,1,admitted,

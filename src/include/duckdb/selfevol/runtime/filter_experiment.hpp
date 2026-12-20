@@ -36,6 +36,8 @@ public:
 	virtual bool ExpandDirectDomain() const {
 		return true;
 	}
+	//! With a mapping, domain is the verified prefix length with directory[i] == i + 1. With flags it is the bitmap
+	//! domain.
 	virtual std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &,
 	                                       SelectionVector &, optional_ptr<SelectionVector>,
 	                                       std::optional<array_ptr<bool>> flags = std::nullopt,

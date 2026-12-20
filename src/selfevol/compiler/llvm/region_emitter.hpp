@@ -777,12 +777,12 @@ struct RegionEmitter : IRModule {
 	}
 	// Probe the native open-addressed directory. Each hit owns the full chain for one equality key.
 	void DirectProbe(bool dict, bool bitmap = false) {
-		LLVMTypeRef args[] = {ptr, ptr, wide, wide, word, ptr, ptr};
+		LLVMTypeRef args[] = {ptr, ptr, wide, wide, word, ptr, ptr, word};
 		auto f = LLVMAddFunction(ir,
 		                         bitmap ? "join_bitmap"
 		                         : dict ? "join_direct_dict"
 		                                : "join_direct",
-		                         LLVMFunctionType(word, args, 7, false));
+		                         LLVMFunctionType(word, args, 8, false));
 		auto start = LLVMAppendBasicBlockInContext(context, f, "start");
 		auto rows = LLVMAppendBasicBlockInContext(context, f, "rows");
 		auto done = LLVMAppendBasicBlockInContext(context, f, "done");
@@ -821,6 +821,31 @@ struct RegionEmitter : IRModule {
 				return splat(dict ? LLVMBuildTrunc(b, value, word, "") : value, width);
 			};
 			auto delta = LLVMBuildSub(b, dict ? input : LLVMBuildSExt(b, input, values, ""), offset(2), "");
+			LLVMValueRef seq[lanes];
+			for (uint32_t j = 0; j < lanes; j++) {
+				seq[j] = Word(j);
+			}
+			auto indices = LLVMBuildAdd(b, LLVMConstVector(seq, lanes), splat(base, ids), "");
+			auto advance = packed;
+			auto lookup = packed;
+			LLVMBasicBlockRef linear = nullptr;
+			LLVMValueRef full = nullptr;
+			if (dict) {
+				// A verified prefix can skip both the gather and selection compression.
+				linear = LLVMAppendBasicBlockInContext(context, f, "linear");
+				lookup = LLVMAppendBasicBlockInContext(context, f, "lookup");
+				advance = LLVMAppendBasicBlockInContext(context, f, "advance");
+				auto bound = splat(LLVMGetParam(f, 7), ids);
+				auto mask = LLVMBuildICmp(b, LLVMIntUGE, delta, bound, "");
+				auto bits = LLVMBuildBitCast(b, mask, LLVMIntTypeInContext(context, lanes), "");
+				LLVMBuildCondBr(b, LLVMBuildIsNull(b, bits, ""), linear, lookup);
+				LLVMPositionBuilderAtEnd(b, linear);
+				LLVMSetAlignment(LLVMBuildStore(b, delta, Index(word, LLVMGetParam(f, 5), used)), sizeof(uint32_t));
+				LLVMSetAlignment(LLVMBuildStore(b, indices, Index(word, LLVMGetParam(f, 6), used)), sizeof(uint32_t));
+				full = LLVMBuildAdd(b, used, Word(lanes), "");
+				LLVMBuildBr(b, advance);
+				LLVMPositionBuilderAtEnd(b, lookup);
+			}
 			auto limit = offset(3);
 			auto valid = LLVMBuildICmp(b, LLVMIntULT, delta, limit, "");
 			auto offsets = LLVMBuildSelect(b, valid, delta, limit, "");
@@ -857,19 +882,23 @@ struct RegionEmitter : IRModule {
 			} else {
 				LLVMSetAlignment(LLVMBuildStore(b, pointers, Index(wide, LLVMGetParam(f, 5), base)), sizeof(uint64_t));
 			}
-			LLVMValueRef seq[lanes];
-			for (uint32_t j = 0; j < lanes; j++) {
-				seq[j] = Word(j);
-			}
-			compress(LLVMBuildAdd(b, LLVMConstVector(seq, lanes), splat(base, ids), ""), LLVMGetParam(f, 6));
+			compress(indices, LLVMGetParam(f, 6));
 			auto bits = LLVMIntTypeInContext(context, lanes);
 			auto mask = LLVMBuildBitCast(b, present, bits, "");
 			auto pop = LLVMGetIntrinsicDeclaration(ir, LLVMLookupIntrinsicID("llvm.ctpop", 10), &bits, 1);
 			auto hits = LLVMBuildCall2(b, LLVMGlobalGetValueType(pop), pop, &mask, 1, "");
 			auto total = LLVMBuildAdd(b, used, LLVMBuildZExt(b, hits, word, ""), "");
+			if (dict) {
+				LLVMBuildBr(b, advance);
+				LLVMPositionBuilderAtEnd(b, advance);
+				auto merged = LLVMBuildPhi(b, word, "selected");
+				LLVMAddIncoming(merged, &full, &linear, 1);
+				LLVMAddIncoming(merged, &total, &lookup, 1);
+				total = merged;
+			}
 			auto next = LLVMBuildAdd(b, base, Word(lanes), "");
-			LLVMAddIncoming(used, &total, &packed, 1);
-			LLVMAddIncoming(base, &next, &packed, 1);
+			LLVMAddIncoming(used, &total, &advance, 1);
+			LLVMAddIncoming(base, &next, &advance, 1);
 			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, prefix, ""), packed, end);
 			LLVMPositionBuilderAtEnd(b, end);
 			auto complete = LLVMAppendBasicBlockInContext(context, f, "complete");

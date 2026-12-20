@@ -329,7 +329,10 @@ static unique_ptr<CompiledFilter> EvaluateProbe(const HotFilter &hot, Maintenanc
 	if (!binding || !hot.graph.Matches(binding->Graph())) {
 		return nullptr;
 	}
+	auto start = std::chrono::steady_clock::now();
 	auto code = make_uniq<CompiledFilter>(*binding, true, SetVariant::LINEAR, pages);
+	report.compilation_ns =
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
 	constexpr idx_t size = 4096;
 	constexpr int32_t lower = -173;
 	std::array<uint64_t, size + 1> directory {};

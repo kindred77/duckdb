@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -1574,6 +1575,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	bool direct = requested != nullptr;
 	bool audit = direct && std::getenv("YIHUDB_AUDIT_JOIN");
 	bool small = direct && std::getenv("YIHUDB_SMALL_JOIN");
+	const bool profile = direct && std::getenv("YIHUDB_JOIN_PROFILE");
 	if (small) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE calibration_dimension AS SELECT i::INTEGER id,i%83 v FROM range(1200) t(i)"));
@@ -1642,6 +1644,10 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		for (idx_t pos = 0; pos < 2; pos++) {
 			auto arm = pos ^ reverse ^ swap;
 			FilterWork work;
+			if (profile) {
+				REQUIRE_NO_FAIL(con.Query("SET enable_profiling='no_output'"));
+			}
+			auto cpu = profile ? std::clock() : 0;
 			std::optional<FilterBinding> observed;
 			auto start = Clock::now();
 			if (arm) {
@@ -1678,6 +1684,14 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			}
 			us[arm] = micros(start);
 			REQUIRE_FALSE(results[arm]->HasError());
+			if (profile) {
+				auto cpu_us = 1e6 * (std::clock() - cpu) / CLOCKS_PER_SEC;
+				std::printf("JOIN_PROFILE,%s,%d,%lld,%.0f,%llu,%llu,%llu,%llu\n%s\n", key.c_str(), int(arm),
+				            (long long)us[arm], cpu_us, (unsigned long long)work.blocks, (unsigned long long)work.rows,
+				            (unsigned long long)work.hits, (unsigned long long)work.eligible_ns,
+				            con.GetProfilingInformation(ProfilerPrintFormat::JSON()).c_str());
+				con.DisableProfiling();
+			}
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
 		std::printf("BOUNDARY_PAIR,%s,%d,%lld,%lld\n", key.c_str(), swap != reverse, (long long)us[0],
@@ -1725,6 +1739,10 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto report = catalog->RunMaintenance(ctx, small ? MaintenanceSource::SMALL_DIRECT : MaintenanceSource::REPLAY,
 	                                      training_pairs, limits, calibrate);
 	auto preparation = micros(start);
+	if (direct) {
+		std::printf("JOIN_COST,%llu,%llu,%llu\n", (unsigned long long)report.compilation_ns,
+		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns);
+	}
 	std::printf("BOUNDARY_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)preparation, report.native_ns,
 	            report.fixed_ns, report.savings_ns, (unsigned long long)report.reserved_jit_bytes,
@@ -1740,8 +1758,8 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	class LeaseProbe final : public FilterKernel {
 	public:
-		LeaseProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p)
-		    : lease(std::move(lease_p)), rows(rows_p) {
+		LeaseProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &linear_p)
+		    : lease(std::move(lease_p)), rows(rows_p), linear(linear_p) {
 		}
 		idx_t Id() const override {
 			return lease->Id();
@@ -1753,6 +1771,19 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> dict,
 		                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
 			auto result = lease->TryDirect(keys, entries, low, pointers, out, dict, flags, domain);
+			if (dict && domain && result) {
+				auto input = keys.Values<int32_t>();
+				idx_t full = 0;
+				for (idx_t i = 0; i + 16 <= keys.size(); i += 16) {
+					bool valid = true;
+					for (idx_t j = 0; j < 16; j++) {
+						auto entry = input[i + j];
+						valid &= entry.IsValid() && uint32_t(entry.GetValue()) - uint32_t(low) < domain;
+					}
+					full += valid ? 16 : 0;
+				}
+				linear += full;
+			}
 			if (result) {
 				rows += keys.size();
 			}
@@ -1772,6 +1803,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	private:
 		unique_ptr<KernelLease> lease;
 		std::atomic<idx_t> &rows;
+		std::atomic<idx_t> &linear;
 	};
 	int64_t savings = 0;
 	auto holdouts = direct ? StringUtil::Split(requested, ',') : vector<string> {"Q184", "Q417"};
@@ -1786,7 +1818,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		auto sql = YihuDBQuery(root, id);
 		auto expected = con.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
-		std::atomic<idx_t> binds {0}, rows {0};
+		std::atomic<idx_t> binds {0}, rows {0}, linear {0};
 		FilterExperiment::EnableBoundary(
 		    ctx,
 		    [&] {
@@ -1798,7 +1830,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 				    auto lease = catalog->Acquire(std::move(*binding));
 				    if (lease && lease->Id() == report.version) {
 					    ++binds;
-					    return make_uniq<LeaseProbe>(std::move(lease), rows);
+					    return make_uniq<LeaseProbe>(std::move(lease), rows, linear);
 				    }
 				    return nullptr;
 			    };
@@ -1814,6 +1846,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		} else if (rows.load()) {
 			REQUIRE(binds > 0);
 		}
+		std::printf("LINEAR_ROWS,%s,%llu\n", id.c_str(), (unsigned long long)linear.load());
 		std::printf("BOUNDARY_TRACE,%s,%llu,%llu\n", id.c_str(), (unsigned long long)binds.load(),
 		            (unsigned long long)rows.load());
 		for (idx_t j = 0; j < repeats; j++) {
@@ -2183,7 +2216,38 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 	directory[3] = 0;
 	FlatVector::ValidityMutable(keys).SetInvalid(2);
 	REQUIRE_FALSE(probe());
-	for (auto &table : vector<string> {"labels", "duplicates"}) {
+	uint64_t linear[] = {1, 2, 3, 0};
+	Vector dense(LogicalType::INTEGER);
+	for (idx_t j = 0; j < 31; j++) {
+		dense.Append(Value::INTEGER(INT32_MIN + int32_t(j % 3)));
+	}
+	REQUIRE(filter.TryDirect(dense, {linear, 4}, INT32_MIN, pointers, source, &positions, std::nullopt, 3) == 31);
+	for (idx_t j = 0; j < 31; j++) {
+		REQUIRE(source.get_index(j) == j);
+		REQUIRE(positions.get_index(j) == j % 3);
+	}
+	dense.Append(Value::INTEGER(INT32_MIN + 1));
+	REQUIRE(filter.TryDirect(dense, {linear, 4}, INT32_MIN, pointers, source, &positions, std::nullopt, 3) == 32);
+	REQUIRE(positions.get_index(31) == 1);
+	FlatVector::SetSize(dense, 31);
+	dense.Append(Value::INTEGER(INT32_MAX));
+	REQUIRE(filter.TryDirect(dense, {linear, 4}, INT32_MIN, pointers, source, &positions, std::nullopt, 3) == 31);
+	REQUIRE(positions.get_index(30) == 0);
+	uint64_t holes[] = {1, 0, 2, 0};
+	Vector mixed(LogicalType::INTEGER);
+	for (idx_t j = 0; j < 49; j++) {
+		mixed.Append(Value::INTEGER(j < 16 ? j % 3 : 0));
+	}
+	SelectionVector compact(49), mapped(49);
+	REQUIRE(filter.TryDirect(mixed, {holes, 4}, 0, pointers, compact, &mapped, std::nullopt, 1) == 44);
+	for (idx_t j = 0; j < 44; j++) {
+		auto index = j < 11 ? (j / 2) * 3 + (j % 2) * 2 : j + 5;
+		REQUIRE(compact.get_index(j) == index);
+		REQUIRE(mapped.get_index(j) == (j < 11 ? j % 2 : 0));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE consecutive AS SELECT i::INTEGER k, NULLIF(i%137,0) v FROM "
+	                          "range(-3000,3000) t(i) ORDER BY hash(i)"));
+	for (auto &table : vector<string> {"consecutive", "labels", "duplicates"}) {
 		if (table == "duplicates") {
 			REQUIRE_NO_FAIL(con.Query(
 			    "CREATE TABLE duplicates AS SELECT * FROM labels UNION ALL SELECT * FROM labels WHERE k%11=0"));
