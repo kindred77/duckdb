@@ -737,6 +737,9 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 				throw InternalException("Native folded VALUES requires foldable rows and a dummy input");
 			}
 		}
+		if (logical.type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			NativeOperatorSnapshot::ValidateSupportedOperator(logical);
+		}
 		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			if (!std::holds_alternative<std::monostate>(node.program)) {
 				throw InternalException("Unexpected frozen program on a native CTE consumer");

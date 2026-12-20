@@ -2149,6 +2149,7 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_GET:
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
@@ -2296,7 +2297,8 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 		auto mapped = replacement.find(binding);
 		if (mapped != replacement.end() && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
-		    node->type != LogicalOperatorType::LOGICAL_GET && node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+		    node->type != LogicalOperatorType::LOGICAL_CHUNK_GET && node->type != LogicalOperatorType::LOGICAL_GET &&
+		    node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
 		    node->type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
 		    node->type != LogicalOperatorType::LOGICAL_DELIM_GET && node->type != LogicalOperatorType::LOGICAL_UNION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXCEPT && node->type != LogicalOperatorType::LOGICAL_INTERSECT &&

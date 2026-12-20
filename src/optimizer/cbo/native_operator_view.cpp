@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -123,6 +124,26 @@ static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
 
 void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
+		auto &scan = node.Cast<LogicalColumnDataGet>();
+		if (!node.children.empty() || !node.expressions.empty() || !scan.table_index.IsValid() ||
+		    !scan.collection.is_owned() || scan.chunk_types.empty() ||
+		    scan.collection->Types().size() != scan.chunk_types.size() || scan.column_ids.size() != scan.types.size()) {
+			throw NotImplementedException("Memo column data scan needs an owned collection and a complete layout");
+		}
+		for (idx_t i = 0; i < scan.chunk_types.size(); i++) {
+			if (!scan.chunk_types[i].EqualsIncludingCollation(scan.collection->Types()[i])) {
+				throw NotImplementedException("Memo column data scan has incompatible storage types");
+			}
+		}
+		for (idx_t i = 0; i < scan.column_ids.size(); i++) {
+			auto id = scan.column_ids[i];
+			if (id >= scan.chunk_types.size() || !scan.types[i].EqualsIncludingCollation(scan.chunk_types[id])) {
+				throw NotImplementedException("Memo column data scan has an invalid projection");
+			}
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -272,8 +293,26 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	}
 }
 
+static unique_ptr<LogicalColumnDataGet> CopyColumnDataScan(const LogicalColumnDataGet &source,
+                                                           shared_ptr<ColumnDataCollection> collection) {
+	auto scan = make_uniq<LogicalColumnDataGet>(source.table_index, source.chunk_types,
+	                                            optionally_owned_ptr<ColumnDataCollection>(std::move(collection)));
+	scan->SetColumnIds(source.GetColumnIds());
+	scan->estimated_cardinality = source.estimated_cardinality;
+	scan->has_estimated_cardinality = source.has_estimated_cardinality;
+	return scan;
+}
+
 CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<LogicalOperator> node) {
 	ValidateSupportedOperator(*node);
+	if (node->type == LogicalOperatorType::LOGICAL_CHUNK_GET &&
+	    node->Cast<LogicalColumnDataGet>().collection.get_owned_unique()) {
+		// Retain the original owner through an alias. All extracted scans share storage but have independent scan
+		// states.
+		shared_ptr<LogicalOperator> owner = std::move(node);
+		auto &scan = owner->Cast<LogicalColumnDataGet>();
+		node = CopyColumnDataScan(scan, shared_ptr<ColumnDataCollection>(owner, scan.collection.get()));
+	}
 	if (node->type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = node->Cast<LogicalGet>();
 		get.table_filters = CopyCapturedScanFilters(get.table_filters);
@@ -441,6 +480,10 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		auto &source = node->Cast<LogicalDelimGet>();
 		result = make_uniq<LogicalDelimGet>(source.table_index, source.chunk_types);
 		break;
+	}
+	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
+		auto &scan = node->Cast<LogicalColumnDataGet>();
+		return CopyColumnDataScan(scan, scan.collection.get_owned_shared());
 	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		result = make_uniq<LogicalDummyScan>(node->Cast<LogicalDummyScan>().table_index);
@@ -908,7 +951,8 @@ bool NativeOperatorSnapshot::IsLocalRewriteSafe(const std::function<bool()> &che
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
-	return node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
+	return node->type == LogicalOperatorType::LOGICAL_CHUNK_GET || node->type == LogicalOperatorType::LOGICAL_GET ||
+	       node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
 	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||
 	       node->HasSideEffects();
 }

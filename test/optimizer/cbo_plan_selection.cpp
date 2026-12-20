@@ -1,3 +1,5 @@
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
@@ -91,6 +93,157 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 	}
 }
 } // namespace
+
+TEST_CASE("CBO retains column data through extraction and rescans live shared input",
+          "[cbo][cbo_plan_selection][cbo_chunk_get]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	vector<LogicalType> types {LogicalType::BIGINT, LogicalType::VARCHAR};
+	const vector<column_t> ids {1, 0, 1};
+	auto append = [](ColumnDataCollection &data) {
+		DataChunk chunk;
+		data.InitializeScanChunk(chunk);
+		{
+			auto numbers = FlatVector::Writer<int64_t>(chunk.data[0], STANDARD_VECTOR_SIZE);
+			auto labels = FlatVector::Writer<string_t>(chunk.data[1], STANDARD_VECTOR_SIZE);
+			for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+				numbers.WriteValue(int64_t(data.Count() + row));
+				if (row == 0) {
+					labels.WriteNull();
+				} else {
+					labels.WriteValue(string_t("column data retained across scans"));
+				}
+			}
+		}
+		chunk.SetChildCardinality(STANDARD_VECTOR_SIZE);
+		data.Append(chunk);
+	};
+	for (bool shared : {false, true}) {
+		CAPTURE(shared);
+		auto prepared = con.Prepare("SELECT NULL::VARCHAR AS s,0::BIGINT AS i,NULL::VARCHAR AS t");
+		REQUIRE_FALSE(prepared->HasError());
+		auto &statement = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		shared_ptr<ColumnDataCollection> live;
+		con.BeginTransaction();
+		{
+			auto binder = Binder::CreateBinder(*con.context);
+			auto input = make_uniq<ColumnDataCollection>(*con.context, types);
+			if (shared) {
+				live = std::move(input);
+			} else {
+				append(*input);
+				append(*input);
+			}
+			auto collection = shared ? optionally_owned_ptr<ColumnDataCollection>(live)
+			                         : optionally_owned_ptr<ColumnDataCollection>(std::move(input));
+			auto &storage = *collection;
+			auto scan = make_uniq<LogicalColumnDataGet>(binder->GenerateTableIndex(), types, std::move(collection));
+			scan->SetColumnIds(ids);
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *scan));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(scan));
+			SearchBudget budget(*con.context, 10000);
+			NativeStatisticsProvider provider(*con.context, memo, budget);
+			auto stats = provider.GetGroupStatistics(root);
+			REQUIRE(stats.GetEstimatedRows() == storage.Count());
+			if (shared) {
+				REQUIRE_FALSE(stats.relation.max_cardinality.IsValid());
+			}
+			auto extracted = memo.ExtractLogicalPlan(root, *binder, budget);
+			REQUIRE(extracted->Cast<LogicalColumnDataGet>().collection.get() == &storage);
+			CostBasedOptimizer optimizer(*binder, *con.context);
+			statement.physical_plan = optimizer.Optimize(std::move(extracted));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			auto &physical = statement.physical_plan->Root().Cast<PhysicalColumnDataScan>();
+			REQUIRE(physical.collection.get() == &storage);
+			REQUIRE(physical.column_ids == ids);
+		}
+		con.Commit();
+		auto &fixed = statement.physical_plan->Root();
+		for (idx_t run = 0; run < 2; run++) {
+			if (shared) {
+				append(*live);
+				if (run == 1) {
+					live.reset();
+				}
+			}
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(&statement.physical_plan->Root() == &fixed);
+			const auto rows = (shared ? run + 1 : 2) * STANDARD_VECTOR_SIZE;
+			REQUIRE(result->Collection().Count() == rows);
+			for (auto row : {idx_t(0), rows - 1}) {
+				auto label = row % STANDARD_VECTOR_SIZE ? Value("column data retained across scans")
+				                                        : Value(LogicalType::VARCHAR);
+				REQUIRE(Value::NotDistinctFrom(label, result->Collection().GetValue(0, row)));
+				REQUIRE(result->Collection().GetValue(1, row) == Value::BIGINT(int64_t(row)));
+				REQUIRE(Value::NotDistinctFrom(label, result->Collection().GetValue(2, row)));
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO searches bound DESCRIBE and SHOW collections", "[cbo][cbo_plan_selection][cbo_chunk_get]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (const string sql : {"DESCRIBE SELECT 1 AS i, 'duck' AS s", "SHOW threads"}) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto selected = optimizer.Optimize(std::move(planner.plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(selected->Root(), PhysicalOperatorType::COLUMN_DATA_SCAN) == 1);
+		}
+		con.Commit();
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Equals(*expected));
+	}
+}
+
+TEST_CASE("CBO isolates column data occurrences and rejects unsafe layouts",
+          "[cbo][cbo_plan_selection][cbo_chunk_get]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const vector<LogicalType> types {LogicalType::INTEGER};
+	auto create = [&]() {
+		return make_uniq<LogicalColumnDataGet>(TableIndex(5), types,
+		                                       make_uniq<ColumnDataCollection>(*con.context, types));
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(create());
+	auto second = memo.InsertLogicalPlan(create());
+	REQUIRE(first != second);
+	auto bad = create();
+	ColumnDataCollection storage(*con.context, types);
+	SECTION("borrowed") {
+		bad = make_uniq<LogicalColumnDataGet>(TableIndex(5), types, storage);
+	}
+	SECTION("wrong type") {
+		bad->chunk_types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("wrong projection") {
+		bad->column_ids[0] = 1;
+	}
+	auto version = memo.GetVersion();
+	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *bad));
+	REQUIRE_THROWS(memo.InsertLogicalPlan(std::move(bad)));
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
 
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);

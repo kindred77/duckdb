@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -103,6 +104,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
 		rebind(op.Cast<LogicalDelimGet>().table_index);
 		break;
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
+		rebind(op.Cast<LogicalColumnDataGet>().table_index);
+		break;
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		rebind(op.Cast<LogicalDummyScan>().table_index);
 		break;
@@ -145,8 +149,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || type == LogicalOperatorType::LOGICAL_PROJECTION ||
 	       type == LogicalOperatorType::LOGICAL_EXPRESSION_GET || type == LogicalOperatorType::LOGICAL_DELIM_GET ||
-	       type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || type == LogicalOperatorType::LOGICAL_UNION ||
-	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT ||
+	       type == LogicalOperatorType::LOGICAL_CHUNK_GET || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
+	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	       type == LogicalOperatorType::LOGICAL_INTERSECT ||
 	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
@@ -454,6 +459,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
                                                              const vector<LocalInputLayout> &inputs) {
 	idx_t arity;
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
