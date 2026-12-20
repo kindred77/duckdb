@@ -110,18 +110,20 @@ TEST_CASE("Self evolution nullable join count", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b AS SELECT i k, NULLIF(i%7,0) v FROM range(9001) t(i)"));
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
-		for (string arg : {"b.k", "b.v", "DISTINCT b.v", "b.v+1"}) {
-			auto query = "SELECT count(" + arg + ") FROM a LEFT JOIN b ON a.k=b.k WHERE b.k IS NULL OR b.v>3";
-			auto expected = con.Query(query);
-			REQUIRE_FALSE(expected->HasError());
-			ProjectionExperiment::EnableFusion(*con.context, FusionMode::SCAN_COUNT);
-			auto plan = con.Query("EXPLAIN " + query)->ToString();
-			auto actual = con.Query(query);
-			ProjectionExperiment::Disable(*con.context);
-			REQUIRE_FALSE(actual->HasError());
-			REQUIRE(expected->Equals(*actual));
-			INFO(plan);
-			REQUIRE((plan.find("Fused Scan Count") != string::npos) == (arg == "b.k" || arg == "b.v"));
+		for (string condition : {"b.k IS NULL OR b.v>3", "b.v IS NULL", "b.k IS NULL"}) {
+			for (string arg : {"b.k", "b.v", "DISTINCT b.v", "b.v+1"}) {
+				auto query = "SELECT count(" + arg + ") FROM a LEFT JOIN b ON a.k=b.k WHERE " + condition;
+				auto expected = con.Query(query);
+				REQUIRE_FALSE(expected->HasError());
+				ProjectionExperiment::EnableFusion(*con.context, FusionMode::SCAN_COUNT);
+				auto plan = con.Query("EXPLAIN " + query)->ToString();
+				auto actual = con.Query(query);
+				ProjectionExperiment::Disable(*con.context);
+				REQUIRE_FALSE(actual->HasError());
+				REQUIRE(expected->Equals(*actual));
+				INFO(plan);
+				REQUIRE((plan.find("Fused Scan Count") != string::npos) == (arg == "b.k" || arg == "b.v"));
+			}
 		}
 	}
 }

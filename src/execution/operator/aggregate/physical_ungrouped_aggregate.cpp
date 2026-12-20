@@ -25,6 +25,7 @@
 #include "duckdb/parallel/executor_task.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/execution/operator/aggregate/ungrouped_aggregate_state.hpp"
 
 #include "duckdb/common/atomic.hpp"
@@ -297,6 +298,7 @@ struct PairTiming {
 	}
 };
 struct FilteredCountState {
+	bool null_only = false;
 	FilteredCountState(ClientContext &context, Expression &expression, bool compiled) : native(context, expression) {
 		if (compiled) {
 			dispatch = make_uniq<selfevol::CountDispatch>(expression);
@@ -316,6 +318,15 @@ public:
 		if (op.scan_count) {
 			filtered_count = make_uniq<FilteredCountState>(context.client, *op.scan_count->expression,
 			                                               op.scan_count->kernel != nullptr);
+			auto &expr = *op.scan_count->expression;
+			auto &args = op.aggregates.front()->Cast<BoundAggregateExpression>().GetChildren();
+			if (!filtered_count->dispatch && args.size() == 1 &&
+			    expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+			    expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL) {
+				auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+				// COUNT(x) ignores every row admitted by x IS NULL. The join still runs.
+				filtered_count->null_only = children.size() == 1 && children[0]->Equals(*args[0]);
+			}
 		} else {
 			joint = selfevol::ProjectionExperiment::BindCounts(context.client, op.aggregates);
 			if (joint) {
@@ -451,6 +462,9 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 
 	if (sink.filtered_count) {
 		auto &local = *sink.filtered_count;
+		if (local.null_only) {
+			return SinkResultType::NEED_MORE_INPUT;
+		}
 		auto hits = local.dispatch ? local.dispatch->Execute(chunk, local.native, local.selection, *scan_count->kernel)
 		                           : local.native.SelectExpression(chunk, local.selection);
 		if (hits > chunk.size()) {
