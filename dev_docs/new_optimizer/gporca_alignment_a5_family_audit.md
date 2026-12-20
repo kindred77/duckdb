@@ -187,7 +187,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | --- | --- | --- |
 | DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；该 LIMITED_DISTINCT 纪元为 21 通过/2 个计划失败；[分组统计后续切片](gporca_alignment_a5_group_metadata.md)已使过滤文件完整通过，最新为 22 通过/1 个共享输入计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
-| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)。[OR 自动准入](#or-拆分候选与自动准入)、ASOF、POSITIONAL、非默认 Delim 仍待迁移。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
+| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)、ASOF、非默认 Delim 仍待迁移。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
 | 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
@@ -340,7 +340,7 @@ IEJoinUnion::InitializeTables 和 PhysicalJoin::GetSources 后，复用现有比
   仅在消除可归因退化、验证资源和重放后恢复自动路由。表达式键仍需固定构造支持。
   不继续局部调参或重复采样。
 
-### 下一族 POSITIONAL JOIN
+### 位置连接
 
 Binder 通过 LogicalPositionalJoin::Create 消除空占位输入。保留的二元节点按较长侧行数输出，短侧补 NULL。
 复用 PhysicalPositionalScan::IsSupportedInput 的扫描、并行安全投影和嵌套扫描约束，以及
@@ -349,7 +349,21 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 
 - Memo 已支持无子节点副本和双输入布局。对照 StatisticsPropagator::PropagateStatistics(LogicalPositionalJoin)，
   复用 ProjectChildStats，估计取两侧较大值，两侧均有硬上界时才取较大的上界。副本保留范围并标记可能有 NULL，
-  不改输入快照，不扩大列表元素总数。无物理候选时客户端仍用原生路径。
+  不改输入快照，不扩大列表元素总数。此步只验统计。
 - Linux reldebug 单任务增量构建最高 79°C，公共头 13 个依赖对象均已更新。
   3 项定向及含定向的统计、Memo 回归 66 项通过，0 跳过。cbo_positional_stats 覆盖原始布局、
-  选定子统计中右侧清空、未知上界、范围与列表总量。物理执行及顺序约束待验。
+  选定子统计中右侧清空、未知上界、范围与列表总量。物理路径另验。
+
+- 两种物理模板同场定价。POSITIONAL_SCAN 要求两侧是直接扫描或一层可并行投影，投影下必须是直接扫描。
+  请求、派生属性、上下文相等与哈希共同区分这些形态。复用原生 Get 是否需要补投影的判断，
+  固定构造用 PhysicalPositionalScan::IsSupportedInput 最终校验，禁止临时换算子。
+  可能在扫描上重建过滤器且缺乏直接输入证明时保守使用普通路径。
+- POSITIONAL_JOIN 先请求右侧，复用列集合布局计物化容量、写入和启动成本，左侧结束后源仍可输出右侧尾行。
+  POSITIONAL_SCAN 按每侧活动批次估内存；两者按输出行数计线性工作。内存为估算，未校准嵌套投影的实测峰值。
+- 首轮仅过滤用例计划断言失败，检查到过滤已下推到扫描。补入禁用下推对照，分别要求直接扫描和物化。
+  公共头依赖对象均已更新，单任务增量构建最高 82°C。修订后定向 3 项、相邻回归 260 项通过，均无跳过。
+  cbo_positional 对九个场景逐一检查准入、初始可行方案、物理实现和两次预编译执行的完整有序结果。
+  另在临时副本单线程开启 CBO 跑 test/sql/join/positional 下三份原生测试，3/3 通过，覆盖序列求值顺序、
+  真实全 NULL 行与补空行、嵌套投影及 LIMIT 不多读。单独打开开关不证明每条 SQL 都经过 CBO。
+- #6 下一族核对 ASOF 的不等式方向、等值分区、重复键与 NULL 语义、原生排序和小输入替代方案。
+  先验证 Memo 身份和输出统计，再接入固定构造与成本竞争。不在本轮追加位置连接调参。

@@ -56,6 +56,7 @@
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/set_operation_plan.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/sorting/sort.hpp"
@@ -120,23 +121,6 @@ struct NativeCandidateWork {
 double NativeCandidateAdd(double left, double right) {
 	return MinValue(std::numeric_limits<double>::max(), left + right);
 }
-
-struct HashJoinWork {
-	idx_t comparisons = 0;
-	idx_t residual_nodes = 0;
-
-	double Estimate(const CostInput &input) const {
-		const auto probe = input.inputs[0].local_rows;
-		const auto build = input.inputs[1].local_rows;
-		const auto keys = NativeCandidateAdd(double(comparisons) * probe, double(comparisons) * build);
-		if (!residual_nodes || !build || !probe) {
-			return keys;
-		}
-		// In the absence of pre-filter hit counts, allow one hit per probe or the estimated fanout.
-		const auto pairs = MinValue(probe * build, MaxValue(probe, input.output.local_rows));
-		return NativeCandidateAdd(keys, double(residual_nodes) * pairs);
-	}
-};
 
 double EstimateProjectionExpressionWork(const CostBatchWork &input, double expressions, double vector_expressions) {
 	return NativeCandidateAdd((expressions - vector_expressions) * input.rows, vector_expressions * input.chunks);
@@ -226,6 +210,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 		auto &function = op.Cast<LogicalGet>().function;
 		return {function.order_preservation_type, bool(function.get_partition_data)};
 	}
+	case NativePhysicalImplementation::POSITIONAL_SCAN:
+	case NativePhysicalImplementation::POSITIONAL_JOIN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
@@ -332,6 +318,17 @@ optional<bool> NativeSingleSourceProof(const DerivedProperties &properties) {
 	return properties.single_source ? optional<bool>(true) : nullopt;
 }
 
+PositionalInput PositionalScanCapability(const LogicalGet &get) {
+	// A residual filter above a scan is not a valid positional input.
+	if (get.table_filters.HasFilters() && get.function.supports_pushdown_type) {
+		return PositionalInput::NONE;
+	}
+	if (!get.function.projection_pushdown && NeedsNativeScanProjection(get.GetColumnIds(), get.returned_types.size())) {
+		return PositionalInput::SCAN_OR_PROJECTION;
+	}
+	return PositionalInput::SCAN;
+}
+
 bool IsNativeSampleScanInput(const LogicalOperator &op) {
 	if (op.type != LogicalOperatorType::LOGICAL_GET) {
 		return false;
@@ -381,7 +378,9 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::UNION_ALL:
 	case NativePhysicalImplementation::EXCEPT_ALL:
 	case NativePhysicalImplementation::INTERSECT_ALL:
+	case NativePhysicalImplementation::POSITIONAL_JOIN:
 		return NativeSourceKind::MULTIPLE;
+	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::TABLE_SCAN:
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
@@ -475,6 +474,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::TOP_KEY_FILTER};
 	case LogicalOperatorType::LOGICAL_TOP_N:
 		return {NativePhysicalImplementation::TOP_N};
+	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
+		return {NativePhysicalImplementation::POSITIONAL_SCAN, NativePhysicalImplementation::POSITIONAL_JOIN};
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		return {NativePhysicalImplementation::CROSS_PRODUCT};
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
@@ -515,6 +516,23 @@ NativeCandidateProgram AggregateOrSourceProgram(vector<shared_ptr<const BaseStat
 	return std::monostate();
 }
 } // namespace
+
+struct NativeHashJoinWork {
+	idx_t comparisons = 0;
+	idx_t residual_nodes = 0;
+
+	double Estimate(const CostInput &input) const {
+		const auto probe = input.inputs[0].local_rows;
+		const auto build = input.inputs[1].local_rows;
+		const auto keys = NativeCandidateAdd(double(comparisons) * probe, double(comparisons) * build);
+		if (!residual_nodes || !build || !probe) {
+			return keys;
+		}
+		// In the absence of pre-filter hit counts, allow one hit per probe or the estimated fanout.
+		const auto pairs = MinValue(probe * build, MaxValue(probe, input.output.local_rows));
+		return NativeCandidateAdd(keys, double(residual_nodes) * pairs);
+	}
+};
 
 struct NativePhysicalCandidateProvider::State {
 	ClientContext &context;
@@ -4301,12 +4319,14 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_SAMPLE:
 		case LogicalOperatorType::LOGICAL_UNNEST:
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
 			const idx_t first_child = op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? 1 : 0;
 			auto &first = GetSelectedChildLayout(owner, first_child, work, cursor.depth, cursor.first);
 			const auto first_count = first.GetColumnCount();
 			optional_ptr<const SelectedInputLayout> second;
-			if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+			    op.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN) {
 				second = GetSelectedChildLayout(owner, 1, work, cursor.depth, cursor.second);
 			}
 			for (auto &i = cursor.position; i < positions.size(); i++) {
@@ -4626,6 +4646,7 @@ struct NativePhysicalCandidateProvider::State {
 			case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 			case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+			case NativePhysicalImplementation::POSITIONAL_JOIN:
 			case NativePhysicalImplementation::CROSS_PRODUCT:
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
@@ -5273,7 +5294,7 @@ struct NativePhysicalCandidateProvider::State {
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
 	                      ProjectionCostInputs &&projection, shared_ptr<const NativeTopKeyMemory> top_key = nullptr,
-	                      shared_ptr<const SampleLayout> sample = nullptr, HashJoinWork hash_work = {}) {
+	                      shared_ptr<const SampleLayout> sample = nullptr, NativeHashJoinWork hash_work = {}) {
 		work.Step();
 		// SAMPLE derives both snapshots from the selected input and its physical sampling rate.
 		candidate.derive_plan_statistics = !sample;
@@ -5387,6 +5408,7 @@ struct NativePhysicalCandidateProvider::State {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
+				    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
 				    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
 					if (!cursor.collection) {
 						cursor.collection = make_uniq<ColumnDataProgress>();
@@ -5669,7 +5691,7 @@ struct NativePhysicalCandidateProvider::State {
 		RegistrationProgress registration;
 		idx_t estimated_rows;
 		idx_t expression_count = 0;
-		HashJoinWork hash_work;
+		NativeHashJoinWork hash_work;
 		shared_ptr<const SampleLayout> sample;
 		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
@@ -5745,6 +5767,20 @@ struct NativePhysicalCandidateProvider::State {
 		    !NativePhysicalPlanBuilder::IsSupported(op, implementation, children.size())) {
 			return nullopt;
 		}
+		auto positional = PositionalInput::NONE;
+		if (implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
+			positional = PositionalInput::SCAN;
+		} else if (implementation == NativePhysicalImplementation::TABLE_SCAN &&
+		           required.positional_input != PositionalInput::NONE) {
+			positional = PositionalScanCapability(op.Cast<LogicalGet>());
+		} else if (implementation == NativePhysicalImplementation::PROJECTION && !scalar.requires_ordered_execution &&
+		           required.positional_input == PositionalInput::SCAN_OR_PROJECTION) {
+			positional = PositionalInput::SCAN_OR_PROJECTION;
+		}
+		if (required.positional_input != PositionalInput::NONE && positional != PositionalInput::SCAN &&
+		    positional != required.positional_input) {
+			return nullopt;
+		}
 		if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
 			return LimitedDistinct(expression, required, environment, work, resume);
 		}
@@ -5818,6 +5854,7 @@ struct NativePhysicalCandidateProvider::State {
 			result.child_optimization_order = {0, 1};
 		}
 		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
+		    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
 		    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
 		    implementation == NativePhysicalImplementation::IE_JOIN ||
 		    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
@@ -5828,6 +5865,7 @@ struct NativePhysicalCandidateProvider::State {
 		PrepareOutputLayout(expression, layout, work);
 		auto &output_slots = *layout.outputs;
 		auto properties = NativeCandidateProperties({});
+		properties.positional_input = positional;
 		properties.filter_scan_input = implementation == NativePhysicalImplementation::TABLE_SCAN &&
 		                               bool(op.Cast<LogicalGet>().function.get_staged_filter);
 		properties.sample_scan_input =
@@ -5962,6 +6000,13 @@ struct NativePhysicalCandidateProvider::State {
 		auto projection = resume ? layout.projection : std::move(layout.projection);
 		auto output_to_input = resume ? layout.output_to_input : std::move(layout.output_to_input);
 		auto input_to_output = resume ? layout.input_to_output : std::move(layout.input_to_output);
+		if (implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
+			for (auto &request : child_requests) {
+				request.positional_input = PositionalInput::SCAN_OR_PROJECTION;
+			}
+		} else if (implementation == NativePhysicalImplementation::PROJECTION && positional != PositionalInput::NONE) {
+			child_requests[0].positional_input = PositionalInput::SCAN;
+		}
 		if (staged_filter) {
 			child_requests[0].filter_scan_input = true;
 		}
@@ -6151,7 +6196,7 @@ struct NativePhysicalCandidateProvider::State {
 		             double(expression_count) * (result.cost.inputs.empty() ? result.cost.output.local_rows
 		                                                                    : result.cost.inputs[0].local_rows));
 		shared_ptr<const NativeTopKeyMemory> top_key;
-		HashJoinWork hash_work;
+		NativeHashJoinWork hash_work;
 		switch (implementation) {
 		case NativePhysicalImplementation::UNION_ALL:
 		case NativePhysicalImplementation::UNION_DISTINCT:
@@ -6212,6 +6257,13 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::DUMMY_SCAN:
 		case NativePhysicalImplementation::EMPTY_RESULT:
 			result.cost.operation = CostOperation::SCAN;
+			break;
+		case NativePhysicalImplementation::POSITIONAL_SCAN:
+			result.cost.operation = CostOperation::POSITIONAL_SCAN;
+			break;
+		case NativePhysicalImplementation::POSITIONAL_JOIN:
+			result.cost.operation = CostOperation::POSITIONAL_JOIN;
+			result.cost.variable_state = true;
 			break;
 		case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 			result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(),
@@ -7010,7 +7062,8 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	                          first->cost.cte_policy == CTEExecutionPolicy::ADAPTIVE;
 	const bool needs_alternatives =
 	    first->cost.memory_check_deferred || first_kind == NativePhysicalImplementation::LIMITED_DISTINCT ||
-	    first_kind == NativePhysicalImplementation::SAMPLE_SCAN || first_kind == NativePhysicalImplementation::SAMPLE;
+	    first_kind == NativePhysicalImplementation::SAMPLE_SCAN || first_kind == NativePhysicalImplementation::SAMPLE ||
+	    first_kind == NativePhysicalImplementation::POSITIONAL_SCAN;
 	result.push_back(std::move(*first));
 	if (!needs_alternatives) {
 		return result;

@@ -348,6 +348,7 @@ hash_t HashContextKey(const OptimizationContextKey &key) {
 	hash = MixContextHash(hash, Hash(key.required.single_source));
 	hash = MixContextHash(hash, Hash(key.required.sample_scan_input));
 	hash = MixContextHash(hash, Hash(key.required.filter_scan_input));
+	hash = MixContextHash(hash, Hash(static_cast<uint8_t>(key.required.positional_input)));
 	hash = MixContextHash(hash, Hash(key.required.distinct_limit.IsValid()));
 	if (key.required.distinct_limit.IsValid()) {
 		hash = MixContextHash(hash, Hash(key.required.distinct_limit.GetIndex()));

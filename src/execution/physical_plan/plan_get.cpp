@@ -116,6 +116,18 @@ PhysicalOperator &BuildNativeTableInOut(ClientContext &context, PhysicalPlanGene
 	return table_in_out;
 }
 
+bool NeedsNativeScanProjection(const vector<ColumnIndex> &column_ids, idx_t returned_columns) {
+	if (column_ids.size() != returned_columns) {
+		return true;
+	}
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		if (column_ids[i].GetPrimaryIndex() != i) {
+			return true;
+		}
+	}
+	return false;
+}
+
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	auto column_ids = op.GetColumnIds();
 	if (!op.children.empty()) {
@@ -209,24 +221,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		    op.returned_types, op.function, std::move(op.bind_data), op.returned_types, column_ids, vector<column_t>(),
 		    IdentifiersToStrings(op.names), std::move(table_filters), op.estimated_cardinality,
 		    std::move(op.extra_info), std::move(op.parameters), std::move(op.virtual_columns));
-		// first check if an additional projection is necessary
-		if (column_ids.size() == op.returned_types.size()) {
-			bool projection_necessary = false;
-			for (idx_t i = 0; i < column_ids.size(); i++) {
-				if (column_ids[i].GetPrimaryIndex() != i) {
-					projection_necessary = true;
-					break;
-				}
+		if (!NeedsNativeScanProjection(column_ids, op.returned_types.size())) {
+			if (filter) {
+				filter->children.push_back(table_scan);
+				return *filter;
 			}
-			if (!projection_necessary) {
-				// a projection is not necessary if all columns have been requested in-order
-				// in that case we just return the node
-				if (filter) {
-					filter->children.push_back(table_scan);
-					return *filter;
-				}
-				return table_scan;
-			}
+			return table_scan;
 		}
 		// push a projection on top that does the projection
 		vector<LogicalType> types;
