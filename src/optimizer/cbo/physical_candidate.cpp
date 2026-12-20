@@ -4930,6 +4930,108 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
+	struct StagedFilterProgress {
+		Memo::SlotMappingProgress walk;
+		optional<MemoSlotMapping> parent_slots;
+		optional<MemoSlotMapping> child_slots;
+		InputSlots inputs;
+		unique_ptr<Expression> predicate;
+		vector<reference<unique_ptr<Expression>>> pending;
+		vector<idx_t> final_columns;
+	};
+
+	struct FilterProgress {
+		vector<unique_ptr<Expression>> terms;
+		unique_ptr<StagedFilterProgress> staged;
+	};
+
+	shared_ptr<const TableScanPlan> PrepareStagedFilter(GroupExpressionId expression, const CostContext &child,
+	                                                    NativeCandidateWork &work, FilterProgress &progress) {
+		if (child.enforcer || !child.children.empty()) {
+			return nullptr;
+		}
+		const auto &recipe = Parameters(child);
+		if (recipe.implementation != NativePhysicalImplementation::TABLE_SCAN ||
+		    child.input.operation != CostOperation::SCAN) {
+			return nullptr;
+		}
+		const auto &scan_snapshot = memo.GetOperatorSnapshot(recipe.expression);
+		const auto &get = scan_snapshot.GetOperator().Cast<LogicalGet>();
+		if (!get.function.get_staged_filter || !get.bind_data) {
+			return nullptr;
+		}
+		const auto &parent = memo.GetOperatorSnapshot(expression);
+		const auto &filter = parent.GetOperator().Cast<LogicalFilter>();
+		const auto group = memo.ResolveGroup(child.key.group);
+
+		if (!progress.staged) {
+			progress.staged = make_uniq<StagedFilterProgress>();
+		}
+		auto &cursor = *progress.staged;
+		if (!cursor.parent_slots) {
+			cursor.parent_slots = Slots(memo.GetChildGroups(expression)[0], group, work, cursor.walk);
+		}
+		if (!cursor.child_slots) {
+			cursor.child_slots = Slots(memo.GetExpressionGroup(recipe.expression), group, work, cursor.walk);
+		}
+		const auto &scan_bindings = scan_snapshot.GetOutputBindings();
+		auto scan_column = [&](ColumnBinding binding) -> optional_idx {
+			auto at = cursor.inputs.Find(parent, 0, binding, work);
+			work.Step();
+			if (!at.IsValid()) {
+				return optional_idx();
+			}
+			auto source = cursor.child_slots->FindSource(cursor.parent_slots->GetTarget(at.GetIndex()));
+			if (!source.IsValid()) {
+				return optional_idx();
+			}
+			return scan_bindings[source.GetIndex()].column_index.GetIndex();
+		};
+		auto &terms = progress.terms;
+		while (terms.size() < filter.expressions.size()) {
+			if (!cursor.predicate) {
+				work.Step();
+				cursor.predicate = filter.expressions[terms.size()]->Copy();
+				cursor.pending.emplace_back(cursor.predicate);
+			}
+			while (!cursor.pending.empty()) {
+				auto &node = cursor.pending.back().get();
+				if (node->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					const auto &ref = node->Cast<BoundColumnRefExpression>();
+					if (ref.Depth()) {
+						return nullptr;
+					}
+					auto input = scan_column(ref.Binding());
+					if (!input.IsValid()) {
+						return nullptr;
+					}
+					node = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), input.GetIndex());
+					cursor.pending.pop_back();
+				} else {
+					work.Step();
+					cursor.pending.pop_back();
+					ExpressionIterator::EnumerateChildren(
+					    *node, [&](unique_ptr<Expression> &part) { cursor.pending.emplace_back(part); });
+				}
+			}
+			terms.push_back(std::move(cursor.predicate));
+		}
+		auto &outputs = cursor.final_columns;
+		while (outputs.size() < parent.GetOutputBindings().size()) {
+			auto input = scan_column(parent.GetOutputBindings()[outputs.size()]);
+			if (!input.IsValid()) {
+				return nullptr;
+			}
+			outputs.push_back(input.GetIndex());
+		}
+		auto &facts = get.function.get_scan_work ? scan_work_states[get.function.get_scan_work]
+		                                         : staged_filter_states[get.function.get_staged_filter];
+		work.budget.CheckInterrupt();
+		auto program = get.function.get_staged_filter(context, get, terms, outputs, facts);
+		work.budget.CheckInterrupt();
+		return program;
+	}
+
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -4945,6 +5047,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<AggregateCostProgress> aggregate;
 		unique_ptr<LimitedDistinctProgress> limited;
 		unique_ptr<SampleCostProgress> sample;
+		unique_ptr<FilterProgress> filter;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -5291,6 +5394,20 @@ struct NativePhysicalCandidateProvider::State {
 					                                   recipe.GetProgram<TableScanPlan>(),
 					                                   recipe.GetProgram<NativeTableInOutInputPlan>());
 				}
+				if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
+					if (!cursor.filter) {
+						cursor.filter = make_uniq<FilterProgress>();
+					}
+					auto &child = *owner.children[0];
+					auto staged = PrepareStagedFilter(recipe.expression, child, work, *cursor.filter);
+					if (!staged) {
+						return nullopt;
+					}
+					result.cost.operation = CostOperation::FILTER_SCAN;
+					result.cost.scan_work = staged->work;
+					result.cost.extra_cpu_work = child.input.extra_cpu_work;
+					program = std::move(staged);
+				}
 				// Fixed kernels preserve all filter properties. Only expression work competes.
 				if (implementation == NativePhysicalImplementation::FILTER && result.cost.inputs.size() == 1) {
 					auto offer = selfevol::FilterExperiment::Prices(context);
@@ -5298,10 +5415,13 @@ struct NativePhysicalCandidateProvider::State {
 						const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
 						const auto &filter = snapshot.GetOperator().Cast<LogicalFilter>();
 						if (!filter.expressions.empty() && filter.expressions.size() <= 16) {
-							vector<unique_ptr<Expression>> terms;
-							for (auto &expr : filter.expressions) {
+							if (!cursor.filter) {
+								cursor.filter = make_uniq<FilterProgress>();
+							}
+							auto &terms = cursor.filter->terms;
+							while (terms.size() < filter.expressions.size()) {
 								work.Step();
-								terms.push_back(expr->Copy());
+								terms.push_back(filter.expressions[terms.size()]->Copy());
 							}
 							auto predicate =
 							    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
@@ -5338,101 +5458,6 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					finalization = std::move(saved);
 				}
-				return nullopt;
-			}
-		};
-	}
-
-	void FinalizeStagedFilter(SearchCandidate &candidate, GroupExpressionId expression) {
-		auto finalize = candidate.finalize;
-		candidate.finalize = [this, finalize, expression](const CostContext &owner, SearchBudget &budget,
-		                                                  bool initial) -> optional<FinalizedCandidate> {
-			NativeCandidateWork work {budget, initial};
-			try {
-				if (owner.children.size() != 1 || !owner.children[0] || owner.children[0]->enforcer ||
-				    !owner.children[0]->children.empty()) {
-					return nullopt;
-				}
-				const auto &child = *owner.children[0];
-				const auto &recipe = Parameters(child);
-				if (recipe.implementation != NativePhysicalImplementation::TABLE_SCAN ||
-				    child.input.operation != CostOperation::SCAN) {
-					return nullopt;
-				}
-				const auto &scan_snapshot = memo.GetOperatorSnapshot(recipe.expression);
-				const auto &get = scan_snapshot.GetOperator().Cast<LogicalGet>();
-				if (!get.function.get_staged_filter || !get.bind_data) {
-					return nullopt;
-				}
-				const auto &parent = memo.GetOperatorSnapshot(expression);
-				const auto &filter = parent.GetOperator().Cast<LogicalFilter>();
-				const auto group = memo.ResolveGroup(child.key.group);
-				auto parent_slots = Slots(memo.GetChildGroups(expression)[0], group, work);
-				auto child_slots = Slots(memo.GetExpressionGroup(recipe.expression), group, work);
-				const auto &bindings = parent.GetChildOutputBindings()[0];
-				const auto &scan_bindings = scan_snapshot.GetOutputBindings();
-				vector<unique_ptr<Expression>> predicates;
-				for (const auto &original : filter.expressions) {
-					work.Step();
-					auto predicate = original->Copy();
-					bool valid = true;
-					ExpressionIterator::VisitExpressionClassMutable(
-					    predicate, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &node) {
-						    work.Step();
-						    const auto &ref = node->Cast<BoundColumnRefExpression>();
-						    auto at = std::find(bindings.begin(), bindings.end(), ref.Binding());
-						    if (ref.Depth() || at == bindings.end()) {
-							    valid = false;
-							    return;
-						    }
-						    const auto slot = parent_slots.GetTarget(idx_t(at - bindings.begin()));
-						    auto source = child_slots.FindSource(slot);
-						    if (!source.IsValid()) {
-							    valid = false;
-							    return;
-						    }
-						    const auto input = scan_bindings[source.GetIndex()].column_index.GetIndex();
-						    node = make_uniq<BoundReferenceExpression>(ref.GetReturnType(), input);
-					    });
-					if (!valid) {
-						return nullopt;
-					}
-					predicates.push_back(std::move(predicate));
-				}
-				vector<idx_t> final_columns;
-				for (const auto &binding : parent.GetOutputBindings()) {
-					work.Step();
-					auto at = std::find(bindings.begin(), bindings.end(), binding);
-					if (at == bindings.end()) {
-						return nullopt;
-					}
-					const auto slot = parent_slots.GetTarget(idx_t(at - bindings.begin()));
-					auto source = child_slots.FindSource(slot);
-					if (!source.IsValid()) {
-						return nullopt;
-					}
-					final_columns.push_back(scan_bindings[source.GetIndex()].column_index.GetIndex());
-				}
-				auto &facts = get.function.get_scan_work ? scan_work_states[get.function.get_scan_work]
-				                                         : staged_filter_states[get.function.get_staged_filter];
-				budget.CheckInterrupt();
-				auto program = get.function.get_staged_filter(context, get, predicates, final_columns, facts);
-				budget.CheckInterrupt();
-				if (!program) {
-					return nullopt;
-				}
-				auto result = finalize(owner, budget, initial);
-				if (!result) {
-					return nullopt;
-				}
-				result->cost.operation = CostOperation::FILTER_SCAN;
-				result->cost.scan_work = program->work;
-				result->cost.extra_cpu_work = child.input.extra_cpu_work;
-				BindNativeParameters(*result,
-				                     Register(expression, NativePhysicalImplementation::STAGED_FILTER, {},
-				                              owner.statistics->GetCardinalityForPlan(), work, std::move(program)));
-				return result;
-			} catch (const NativeCandidateBudgetExhausted &) {
 				return nullopt;
 			}
 		};
@@ -6188,9 +6213,6 @@ struct NativePhysicalCandidateProvider::State {
 				                 : double(cursor.expression_count);
 				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
 				                 cursor.top_key, cursor.sample);
-			}
-			if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
-				FinalizeStagedFilter(result, expression);
 			}
 			cursor.cost_ready = true;
 		}
