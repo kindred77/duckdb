@@ -337,7 +337,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [连续退役后恢复原输入](gporca_alignment_a6_binding_history.md#连续退役后恢复原输入)。在两次归并之间实际执行规则，核对恢复原列绑定、列序及排序规则时的历史复用。
 - [x] [双输入交错归并与统计证明](gporca_alignment_a6_binding_history.md#双输入交错归并与统计证明)。按输入边区分统计读取，核对左右顺序、不同归并顺序、过滤性质和单单位恢复。
 - [x] [动态过滤输入与隐式统计来源](gporca_alignment_a6_binding_history.md#动态过滤输入与隐式统计来源)。消费端父组版本不变时，生产者归并仍能重选过滤输入并发布新候选。
-- [ ] 继续核对完整探索闭包与候选成本图；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
+- [x] [按源码核对表复核探索闭包与候选成本图](gporca_alignment_a6_exploration_lifecycle_audit.md#恢复后的闭包复核)；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [x] [按发布顺序独立检查剪枝依据](gporca_alignment_a6_late_binding_barrier_resume.md#按发布顺序独立检查剪枝依据)。手工枚举和 Join 要求实际剪枝，公共成本图逐条核对已剪候选。
 - [x] [宽 AVG 交错发布后的物理成本图](gporca_alignment_a6_late_binding_barrier_resume.md#宽-avg-交错发布后的物理成本图)。单步及连续探索后对照剪枝开关、逐条成本重算与胜者重放。
 - [x] [聚合列统计证明的单步恢复](gporca_alignment_a6_late_binding_barrier_resume.md#聚合列统计证明的单步恢复)。验证宽别名的非空证明、候选和生成工作量。
@@ -353,7 +353,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [固定子成本与剪枝下界的分段恢复](gporca_alignment_a6_q16_physical_work_attribution.md#固定子成本与剪枝下界的分段恢复)核对逐子输入暂停、下界复用及可剪与不可剪候选的定价。
 - [x] [成本计算中的中断与发布](gporca_alignment_a6_q16_physical_work_attribution.md#成本计算中的中断与发布)核对宽输入轮询、取消不发布、阶段超时后只发布一次。
 - [x] [可选子计划的初始定价](gporca_alignment_a6_q16_physical_work_attribution.md#可选子计划的初始定价)核对阶段期限、子上下文可见性和原成本记录的恢复。
-- [ ] 保留已有生命周期 RED→GREEN 切片，按源码核对表复查探索闭包和跨算子覆盖，保留 AVG 第 38 行原门。[原 Q16 300000 预算两种剪枝模式已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
+- [ ] 保留已有生命周期 RED→GREEN 切片和 AVG 第 38 行原门。双候选已核实，#5/#9 继续复核计划选择及原文件。[原 Q16 300000 预算两种剪枝模式已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
