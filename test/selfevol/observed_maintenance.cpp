@@ -436,6 +436,21 @@ TEST_CASE("Self evolution YihuDB automatic double bands", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB automatic encoded top", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::ENCODED_TOP, "Q193", {{"Q196", 100000000}, {"Q415", 100000000}});
 }
+TEST_CASE("Self evolution YihuDB automatic tail heap", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TAIL_HEAP, "Q383", {{"Q384", 56004817}, {"Q385", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic mixed radix", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::MIXED_RADIX, "Q392", {{"Q431", 56004817}, {"Q433", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic ordered bin", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::ORDERED_BIN, "Q424", {{"Q430", 56004817}, {"Q503", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic null slice", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::NULL_SLICE, "Q186", {{"Q198", 100000000}, {"Q200", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic compact prefix", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::COMPACT_PREFIX, "Q343", {{"Q344", 56004817}, {"Q349", 56004817}});
+}
 TEST_CASE("Self evolution YihuDB automatic date lanes", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::DATE_ORDER, "Q290", {{"Q235", 100000000}, {"Q571", 100000000}});
 }
@@ -1082,7 +1097,9 @@ TEST_CASE("Self evolution training memory", "[.][selfevol]") {
 	const idx_t available = 4000000000ULL;
 	REQUIRE(Cycle::TrainingMemoryLimit(Cycle::Family::TEXT_ORDER, available, limits) == available);
 	limits.max_worker_rss = 2ULL << 30;
-	for (auto mode : {Cycle::Family::TEXT_ORDER, Cycle::Family::BYTE_BUCKET, Cycle::Family::WIDE_PAIR}) {
+	for (auto mode : {Cycle::Family::TEXT_ORDER, Cycle::Family::BYTE_BUCKET, Cycle::Family::WIDE_PAIR,
+	                  Cycle::Family::TAIL_HEAP, Cycle::Family::MIXED_RADIX, Cycle::Family::ORDERED_BIN,
+	                  Cycle::Family::NULL_SLICE, Cycle::Family::COMPACT_PREFIX}) {
 		REQUIRE(Cycle::TrainingMemoryLimit(mode, available, limits) == (1ULL << 30));
 		REQUIRE(Cycle::TrainingMemoryLimit(mode, 128ULL << 20, limits) == (128ULL << 20));
 	}

@@ -2727,6 +2727,66 @@ TEST_CASE("Self evolution singleton metadata", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB grouped calendar windows", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db), peer(db);
+	SetupYihuDB(con, root);
+	shared_ptr<const ProjectionKernel> code;
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	for (string key : {"Q609", "Q610"}) {
+		auto &connection = code ? peer : con;
+		REQUIRE_NO_FAIL(connection.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(connection.Query("SET debug_enable_cbo=false"));
+		auto &ctx = *connection.context;
+		auto sql = YihuDBQuery(root, key);
+		ProjectionObservation::Enable(ctx, 500000);
+		auto expected = connection.Query(sql);
+		auto base = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		REQUIRE_FALSE(expected->HasError());
+		idx_t matched = 0;
+		for (auto &entry : base.entries) {
+			if (!entry.pattern.graph) {
+				continue;
+			}
+			auto &graph = *entry.pattern.graph;
+			bool year = false, month = false;
+			for (auto &node : graph.GetRegion().nodes) {
+				year |= node.kind == SuboperatorType::DATE_YEAR;
+				month |= node.kind == SuboperatorType::DATE_MONTH;
+			}
+			if (!year || !month) {
+				continue;
+			}
+			matched += entry.work.rows;
+			if (!code) {
+				code = CompileProjection(graph, pages);
+			}
+			REQUIRE(code->Graph().Matches(graph));
+		}
+		REQUIRE(matched == 100000000);
+		ProjectionObservation::Enable(ctx, 500000);
+		ProjectionExperiment::Enable(ctx, code);
+		auto actual = connection.Query(sql);
+		ProjectionExperiment::Disable(ctx);
+		auto trace = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		idx_t rows = 0;
+		for (auto &hit : trace.entries) {
+			rows += hit.specialized_rows;
+		}
+		std::printf("CALENDAR_ROWS,%s,%llu\n", key.c_str(), (unsigned long long)rows);
+		REQUIRE(rows == matched);
+	}
+	code.reset();
+	REQUIRE(pages->reserved == 0);
+}
 TEST_CASE("Self evolution string literal version reuse", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection origin(db), peer(db);

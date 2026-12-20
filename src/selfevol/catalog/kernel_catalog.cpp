@@ -997,6 +997,16 @@ static std::optional<AggregateExperiment::RankMode> RankModeFor(MaintenanceFamil
 		return Mode::NARROW_SUFFIX;
 	case MaintenanceFamily::BYTE_BUCKET:
 		return Mode::BYTE_BUCKET;
+	case MaintenanceFamily::TAIL_HEAP:
+		return Mode::TAIL_HEAP;
+	case MaintenanceFamily::MIXED_RADIX:
+		return Mode::MIXED_RADIX;
+	case MaintenanceFamily::ORDERED_BIN:
+		return Mode::ORDERED_BIN;
+	case MaintenanceFamily::NULL_SLICE:
+		return Mode::NULL_SLICE;
+	case MaintenanceFamily::COMPACT_PREFIX:
+		return Mode::COMPACT_PREFIX;
 	case MaintenanceFamily::TEXT_ORDER:
 		return Mode::TEXT_ORDER;
 	case MaintenanceFamily::MERGE_OFFSET:

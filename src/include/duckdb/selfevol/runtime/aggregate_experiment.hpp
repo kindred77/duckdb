@@ -175,6 +175,11 @@ struct AggregateExperiment {
 		WIDE_PAIR,
 		NARROW_SUFFIX,
 		BYTE_BUCKET,
+		TAIL_HEAP,
+		MIXED_RADIX,
+		ORDERED_BIN,
+		NULL_SLICE,
+		COMPACT_PREFIX,
 		TEXT_ORDER
 	};
 	enum class RankStage : uint8_t { RUN, MERGE };

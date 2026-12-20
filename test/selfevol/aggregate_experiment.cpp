@@ -21,6 +21,72 @@ static shared_ptr<BigIntAggregateKernel> RankKernel() {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution rank batch preparation", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	vector<string> queries;
+	for (auto key : {"Q36", "Q119", "Q152", "Q156"}) {
+		queries.push_back(YihuDBQuery(root, key));
+		REQUIRE_NO_FAIL(con.Query(queries.back()));
+	}
+	using Clock = std::chrono::steady_clock;
+	auto elapsed = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	};
+	for (idx_t i = 0; i < 4; i++) {
+		bool reuse = (i == 1 || i == 2) != (std::getenv("YIHUDB_REVERSE") != nullptr);
+		auto start = Clock::now();
+		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+		auto batch = reuse ? JitPageBudget::BeginBatch(pages) : nullptr;
+		int64_t observe = 0, compile = 0, validate = 0, retire = 0;
+		idx_t peak = 0;
+		for (auto &sql : queries) {
+			auto mark = Clock::now();
+			FilterWork observed;
+			AggregateExperiment::ObserveRank(*con.context,
+			                                 [&](const FilterWork &sample) { observed.Accumulate(sample); });
+			auto native = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(native->HasError());
+			REQUIRE(observed.eligible_rows > 0);
+			observe += elapsed(mark);
+			mark = Clock::now();
+			auto code = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
+			compile += elapsed(mark);
+			peak = MaxValue<idx_t>(peak, pages->reserved.load());
+			mark = Clock::now();
+			idx_t rows = 0;
+			double baseline = 0, fixed = 0;
+			AggregateExperiment::CalibrateRank(*con.context, *code, rows, baseline, fixed);
+			REQUIRE(rows > 0);
+			AggregateExperiment::Enable(*con.context, code);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(native->Equals(*actual));
+			REQUIRE(code->accepted.load() == observed.eligible_rows);
+			REQUIRE(code->fallback.load() == 0);
+			validate += elapsed(mark);
+			mark = Clock::now();
+			code.reset();
+			retire += elapsed(mark);
+		}
+		batch.reset();
+		REQUIRE(pages->reserved == 0);
+		REQUIRE(pages->compilations == (reuse ? 1 : 4));
+		REQUIRE(pages->image_hits == (reuse ? 3 : 0));
+		std::printf("RANK_BATCH,%d,%lld,%lld,%lld,%lld,%lld,%llu,%llu,%llu\n", int(reuse), (long long)observe,
+		            (long long)compile, (long long)validate, (long long)retire, (long long)elapsed(start),
+		            (unsigned long long)peak, (unsigned long long)pages->worker_cpu_ns.load(),
+		            (unsigned long long)pages->last_worker_rss.load());
+	}
+}
 TEST_CASE("Self evolution rank preparation costs", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -254,6 +320,45 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	check("SELECT a,b FROM ord ORDER BY a DESC NULLS LAST,b LIMIT 10 OFFSET 250000", false);
 	check("SELECT b FROM ord ORDER BY b DESC NULLS LAST LIMIT 10 OFFSET 250000", false);
 	check("SELECT b FROM ord ORDER BY b ASC NULLS FIRST LIMIT 10 OFFSET 250000", false);
+}
+TEST_CASE("Self evolution ordered slice strategies", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='row_group_pruner'"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lanes AS SELECT i::INT v, ((i*173)%230001-100000)::INT w, "
+	                          "((i%256)-128)::TINYINT k FROM range(230001) t(i)"));
+	using Mode = AggregateExperiment::RankMode;
+	auto kernel = RankKernel();
+	auto check = [&](Mode mode, const string &fields, const string &order, bool match = true) {
+		auto sql = "SELECT " + fields + " FROM lanes ORDER BY " + order + " LIMIT 10 OFFSET 229922";
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		kernel->accepted = 0;
+		AggregateExperiment::EnableRank(*con.context, kernel, mode);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(kernel->accepted.load() == (match ? 230001 : 0));
+	};
+	check(Mode::TAIL_HEAP, "w,v", "w,v");
+	check(Mode::TAIL_HEAP, "w,v", "w DESC,v", false);
+	check(Mode::MIXED_RADIX, "w,v", "w DESC,v");
+	check(Mode::MIXED_RADIX, "w,v", "w,v", false);
+	check(Mode::ORDERED_BIN, "k,v", "k,v");
+	check(Mode::ORDERED_BIN, "k,w", "k DESC,w");
+	check(Mode::ORDERED_BIN, "nullif(k,1) j,v", "j NULLS LAST,v", false);
+	check(Mode::NULL_SLICE, "nullif(k,1) j,v", "j NULLS LAST,v");
+	check(Mode::NULL_SLICE, "k,v", "k NULLS LAST,v", false);
+	check(Mode::NULL_SLICE, "nullif(k,1) j,v", "j NULLS FIRST,v", false);
+	check(Mode::COMPACT_PREFIX, "v,nullif(k,88) j", "v,j DESC NULLS FIRST");
+	check(Mode::COMPACT_PREFIX, "k,w", "w,k", false);
+	REQUIRE_NO_FAIL(con.Query("UPDATE lanes SET v=-1 WHERE v=229999"));
+	check(Mode::COMPACT_PREFIX, "v,nullif(k,88) j", "v,j NULLS LAST", false);
 }
 TEST_CASE("Self evolution sort contract isolation", "[.][selfevol]") {
 	DuckDB db(nullptr);
