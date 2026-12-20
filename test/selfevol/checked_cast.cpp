@@ -717,6 +717,9 @@ TEST_CASE("Self evolution scan and dictionary costs", "[.][selfevol]") {
 static void CheckCompiledPredicate(Connection &con, const string &sql, bool boundary, const string &id = "",
                                    const string &reuse = "", bool scan = false, bool single_key = false,
                                    bool chain_only = false) {
+	using Clock = std::chrono::steady_clock;
+	auto start = Clock::now();
+	bool costs = reuse.empty() && single_key && !id.empty() && std::getenv("YIHUDB_PROBE_COSTS");
 	auto &ctx = *con.context;
 	auto install = [&](FilterExperiment::Capture capture) {
 		if (boundary) {
@@ -742,8 +745,9 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 #ifdef SELFEVOL_JITLINK_BUDGET
 	pages = make_shared_ptr<JitPageBudget>(1 << 20);
 #endif
+	auto observed_at = Clock::now();
 	YihuDBFixedWindow build(id);
-	CompiledFilter code(*shape, true, SetVariant::LINEAR, pages);
+	auto code = make_uniq<CompiledFilter>(*shape, true, SetVariant::LINEAR, pages);
 	if (pages && !id.empty()) {
 		build.Built(*pages);
 	}
@@ -755,7 +759,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				if (!next) {
 					return nullptr;
 				}
-				auto bound = code.Rebind(std::move(*next));
+				auto bound = code->Rebind(std::move(*next));
 				if (!bound) {
 					return nullptr;
 				}
@@ -786,7 +790,38 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		std::printf("DIRECT_PAIRS,%s,%llu\n", key.c_str(), (unsigned long long)direct.exchange(0));
 		std::printf("PREDICATE_HITS,%s,%llu,%llu\n", key.c_str(), (unsigned long long)rows.load(),
 		            (unsigned long long)refused.load());
-		if (!key.empty()) {
+		if (costs) {
+			REQUIRE(refused.load() == 0);
+			auto ready = Clock::now();
+			idx_t hit = rows.load();
+			auto measure = [&](const string &tag, const string &statement, idx_t required) {
+				YihuDBFixedWindow(tag).Measure(
+				    con, statement,
+				    [&] {
+					    rows = 0;
+					    enable();
+				    },
+				    [&] {
+					    FilterExperiment::Disable(ctx);
+					    REQUIRE(rows.load() == required);
+					    REQUIRE(refused.load() == 0);
+				    });
+			};
+			REQUIRE(std::getenv("YIHUDB_FIXED_WINDOW"));
+			measure(key, query, hit);
+			string control = "SELECT i FROM range(3) t(i)";
+			REQUIRE_NO_FAIL(con.Query(control));
+			measure("control_" + key, control, 0);
+			auto retire = Clock::now();
+			code.reset();
+			REQUIRE(pages);
+			REQUIRE(pages->reserved == 0);
+			auto ns = [](Clock::time_point a, Clock::time_point b) {
+				return (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count();
+			};
+			std::printf("PROBE_COST,%s,%lld,%lld,%lld,%llu\n", key.c_str(), ns(start, observed_at),
+			            ns(observed_at, ready), ns(retire, Clock::now()), (unsigned long long)hit);
+		} else if (!key.empty()) {
 			if (chain_only) {
 				REQUIRE(chain_rows > 0);
 				REQUIRE(chain_rows == rows.load());
@@ -2383,10 +2418,14 @@ TEST_CASE("Self evolution sparse integer heads", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE probes AS SELECT (i%102*37000000-1800000000)::INT k,i id FROM range(4101) t(i)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO probes VALUES(NULL,5000),(-2147483648,5001),(2147483647,5002)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO sparse VALUES(NULL,9000),(-12345678,9001)"));
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
-		CheckCompiledPredicate(con, "SELECT p.id,s.v FROM probes p JOIN sparse s USING(k) ORDER BY ALL", true, "", "",
-		                       false, true);
+		for (string kind : {"INNER", "LEFT", "RIGHT", "FULL"}) {
+			CheckCompiledPredicate(con,
+			                       "SELECT p.id,s.v FROM probes p " + kind + " JOIN sparse s USING(k) ORDER BY ALL",
+			                       true, "", "", false, true);
+		}
 	}
 }
 

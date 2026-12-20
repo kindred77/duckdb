@@ -53,6 +53,7 @@ projection_full_Q275,Q275,89,127,127
 sort_runs_g8,Q659,150,44,150
 hmbits,Q303,8,155,155
 sort_runs_mid,Q173,16,181,181
+heads_cost_Q748,Q748,201,75,201
 kd2,Q388,221,42,221
 kd3,Q40,18,271,271
 nd9d,Q579,5,301,301
@@ -62,3 +63,4 @@ kd1,Q245,449,394,449
 projection_full_Q498,Q498,487,103,487
 projection_full_Q138,Q138,610,502,610
 gcr10_,Q319,30,721,721
+heads_cost_Q529,Q529,33,996,996
