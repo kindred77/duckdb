@@ -42,3 +42,25 @@
 实施时先用相同注册规则及小空间完整候选集合对照证明覆盖，再比较完整 Q16 图、成本和工作量。原生产300000预算、两种剪枝模式、DISTINCT 第431行及 AVG 第38行原门保持；减少 Job 次数不能替代这些门通过。具体机制仍待实现与 RED→GREEN 证明，本核对不预先宣称任何工作量或时间收益。
 
 后续实施优先级统一见[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)及[Task 8](gporca_alignment_a5_a6_plan.md)。以 GPORCA 长期生产验证的流程为默认基准，已有缓存和检查点只关闭对应局部问题；本项须完成生命周期根因修复及候选闭包证明后才能关闭。
+
+## 恢复后的闭包复核
+
+2026-12-20，源码基线 cc28f5aa79a 加保留的工作区，已撤出多层批次试验。验证在合并后续解码与窗口改动前结束。
+Linux reldebug 单任务重建含 CBO、执行器和测试对象，最高 79°C。仅核对上表及关联产品门，未做完整产品回归。
+
+| 合同 | 当前实现与复核 |
+| --- | --- |
+| 初始、晚到及孩子闭包 | memo_search.cpp 的 ExpressionExplorationJob 和 GroupExplorationJob 都先等待孩子。后者再按 VisitMatchingRules 检查应用历史，版本未变且 CompleteGroup 成功才结束。对照 exploration_jobs、late_binding_resume、exploration_closure。 |
+| Promise、统计与全局依赖 | CompleteExpression 区分全局规则和统计依赖，CompleteGroup 合并成员证明。覆盖 rule_promise、statistics_exploration_completion、statistics_dependency_handles。 |
+| 可达范围、会话与失活 | RequireExploration 按请求组调度，AllExplorationJob 遍历全域。exploration_jobs 核对有根排除与物理插入，retired_expression_job、stage_merge_closure 核对失活与归并。 |
+| 阶段、取消与版本 | MemoSearch::Prepare 校验掩码并在阶段或语义变化时清理。SearchEngine 的 CheckStable 检查中断及两类版本，Synchronize 清旧上下文。对照 stage_binding_history、stage_sequence、stage_retry、search_engine。 |
+
+- 上表标签均加 cbo_ 前缀，另含 lifecycle_audit、application_dependencies、pruning_prices、avg_graph。
+  合计 131 项通过。另跑 cbo_filter_search_progress 和 cbo_a58_avg_sum_cost 两项通过，零跳过。
+  Q16 保留 300000 及两种剪枝模式，成本图和固定重放纳入核对。
+- 使用 original_cbo_config.json 的开发 CBO 原预算，DISTINCT 23 份通过，AVG 原文件在第 38 行失败。
+  相同五行分组查询的无剪枝审计有五条成本记录，原生 AVG+SUM 最低 37.01953125，共享 SUM+COUNT 最低 45.033203125。
+  两种方案均可固定执行。[既有平衡重放](gporca_alignment_a5_avg_sum_cost_audit.md)支持小输入保留 AVG。
+  这项差异没有显示漏候选，不据此强制分解或改断言。失败后的语句本轮未验。
+- 结束本轮生命周期排查。第 38 行及后续计划差异交 #5/#9 继续核对，原门未通过，#1 仍保留该关联未决项。
+  新的漏候选、错误剪枝、恢复不一致或旧门回退可重开对应机制排查。

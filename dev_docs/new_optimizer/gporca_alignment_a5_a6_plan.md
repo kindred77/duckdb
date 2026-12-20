@@ -260,7 +260,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [上层交叉连接的周期输入](gporca_alignment_a6_cte_admission.md#上层交叉连接的周期输入)，核对单批构建端、周期内偏移和末批截短。
 - [x] E4 [多批构建端叠加周期输入](gporca_alignment_a6_cte_admission.md#多批构建端叠加周期输入)。等宽探测尾段逐批重扫构建端，核对偏移和窗口边界。
 - [x] E4 [重复构建尾批的扫描方向](gporca_alignment_a6_cte_admission.md#重复构建尾批的扫描方向)，覆盖构建尾批小于、等于和大于探测批的窗口交付。
-- [ ] E4 验证更多层多批构建端及无序缓存跨周期合并。
+- [ ] E4 核查多层多批构建端及无序缓存跨周期合并对既定验收的影响。先复用现有 CostPipelineLayout、固定 CTE 计划和窗口对照，
+  区分交付量估算误差、实际误选和硬资源错误。记录证据与结论。影响原合同的缺口须补齐，额外精度扩展默认登记候选。
+  高潜力线索可按主清单先限定投入取证，再决定是否扩展。多层推导试验已[撤出并登记恢复条件](gporca_alignment.md#当前阶段与关闭条件)。
 - [x] E4 [嵌套生产者的读者归属与缓冲池](gporca_alignment_a6_cte_admission.md#嵌套生产者的读者归属与缓冲池)，覆盖交换探测与构建端、工作表存活及重复执行。
 - [x] E4 [保留嵌套集合运算上方的过滤](gporca_alignment_a6_cte_admission.md#保留嵌套集合运算上方的过滤)，验证绑定、候选竞争和易变谓词屏障。
 - [x] E4 [跨嵌套去重分组共享聚合](gporca_alignment_a6_cte_admission.md#跨嵌套去重分组共享聚合)，核对分组位置、独立输入和输出重数。
@@ -289,7 +291,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [ ] E5 在 E1–E3 后做受证明的规范化，与第 4 项共用实际工作量，禁止重复扣除聚合、窗口已有复用。
 - [ ] E6–E8 逐项验证算子内临时槽、跨算子计算位置和标量 Memo。按限定验收集决定实现或证据充分的退出，保留不确定项。
 
-### 1. 最高优先：探索生命周期与晚到绑定闭包
+### 1. 探索生命周期与晚到绑定闭包
 
 - [x] [待派发的晚到成员与在途组任务复用](gporca_alignment_a6_late_binding_barrier_resume.md)已分别通过 118、154 项定向验证。固定预算对照仍失败，下面的整体闭包和原预算要求保留。
 
@@ -335,7 +337,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [连续退役后恢复原输入](gporca_alignment_a6_binding_history.md#连续退役后恢复原输入)。在两次归并之间实际执行规则，核对恢复原列绑定、列序及排序规则时的历史复用。
 - [x] [双输入交错归并与统计证明](gporca_alignment_a6_binding_history.md#双输入交错归并与统计证明)。按输入边区分统计读取，核对左右顺序、不同归并顺序、过滤性质和单单位恢复。
 - [x] [动态过滤输入与隐式统计来源](gporca_alignment_a6_binding_history.md#动态过滤输入与隐式统计来源)。消费端父组版本不变时，生产者归并仍能重选过滤输入并发布新候选。
-- [ ] 继续核对完整探索闭包与候选成本图；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
+- [x] [按源码核对表复核探索闭包与候选成本图](gporca_alignment_a6_exploration_lifecycle_audit.md#恢复后的闭包复核)；保留动态 Promise/MEMO_VERSION 重试、有根可达范围、孩子闭包、失活表达式退出、局部停止/取消/恢复及实现/统计版本保护。不能仅删除全局版本检查或改事件名字来通过测试。
 - [x] [按发布顺序独立检查剪枝依据](gporca_alignment_a6_late_binding_barrier_resume.md#按发布顺序独立检查剪枝依据)。手工枚举和 Join 要求实际剪枝，公共成本图逐条核对已剪候选。
 - [x] [宽 AVG 交错发布后的物理成本图](gporca_alignment_a6_late_binding_barrier_resume.md#宽-avg-交错发布后的物理成本图)。单步及连续探索后对照剪枝开关、逐条成本重算与胜者重放。
 - [x] [聚合列统计证明的单步恢复](gporca_alignment_a6_late_binding_barrier_resume.md#聚合列统计证明的单步恢复)。验证宽别名的非空证明、候选和生成工作量。
@@ -351,7 +353,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [固定子成本与剪枝下界的分段恢复](gporca_alignment_a6_q16_physical_work_attribution.md#固定子成本与剪枝下界的分段恢复)核对逐子输入暂停、下界复用及可剪与不可剪候选的定价。
 - [x] [成本计算中的中断与发布](gporca_alignment_a6_q16_physical_work_attribution.md#成本计算中的中断与发布)核对宽输入轮询、取消不发布、阶段超时后只发布一次。
 - [x] [可选子计划的初始定价](gporca_alignment_a6_q16_physical_work_attribution.md#可选子计划的初始定价)核对阶段期限、子上下文可见性和原成本记录的恢复。
-- [ ] 保留已有生命周期 RED→GREEN 切片，按源码核对表复查探索闭包和跨算子覆盖，保留 AVG 第 38 行原门。[原 Q16 300000 预算两种剪枝模式已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
+- [ ] 保留已有生命周期 RED→GREEN 切片和 AVG 第 38 行原门。双候选已核实，#5/#9 继续复核计划选择及原文件。[原 Q16 300000 预算两种剪枝模式已通过](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)。分派缓存、完成检查点的局部收益不代替本项关闭。见[源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)。
 
 ### 2. 最高优先：减轻原生适配层，统一 Memo 表达式/性质读取
 
@@ -415,6 +417,13 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [统计快照与搜索请求的布局校验](gporca_alignment_a6_output_layout.md#统计快照与搜索请求的布局校验)已核对同序和反序归并、排序规则、列统计类型和原始绑定，保留来源诊断。
 - [x] [按槽位恢复组输出布局](gporca_alignment_a6_output_layout.md#按槽位恢复组输出布局)统一孩子及未展开输入的布局读取，核对反序和反序抵消时的工作量与列坐标。
 - [x] [过滤性质共享组输出布局](gporca_alignment_a6_output_layout.md#过滤性质共享组输出布局)已验证重复请求、换序和暂停恢复，区分借用布局有效期与组性质有效期。
+- [x] Join 绑定片段的统一准备与恢复上限（2026-12-20，基线 e69a491f22d）。
+  核对 NativeJoinEnumeration、NativeRuleFragment、MemoExpressionHandle 与现有 cbo_fragments 对照。
+  Join 枚举的原生图需要可变片段和跨暂停存活的输入，沿用 ResumeBindingCopy，删除按 emit.CanResumeBatch 分开的直接复制分支。
+  CanResumeBatch 仅决定生成器能否保存进度。直接 CopyBinding 仍用于独立的测试对照。
+  暂停后将节点上限从 64 缩至 1，旧实现沿用原额度，cbo_join_copy_resume 在期望异常处失败。
+  现在校验实际节点和深度上限，拒绝两种变化后可按原参数继续。Linux reldebug 单任务构建，136 项通过，
+  0 跳过，最高 76°C。覆盖别名归并、布局、Join 闭包、Q16 和相邻接口，未跑全量。
 - [ ] 对齐 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
 - [ ] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与选中物理参数，减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
 - [ ] 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。

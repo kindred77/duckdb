@@ -808,7 +808,12 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 			return nullptr;
 		};
 	});
-	auto expected = con.Query(sql);
+	const bool sample = costs && single_key && std::getenv("YIHUDB_SAMPLE_PROBE");
+	const string calibration =
+	    sample ? "SELECT sum(v) FROM (SELECT (31000*(hash(i)%IF(i%5=0,61000,32)))::INTEGER id FROM range(300000) t(i)) "
+	             "fact JOIN (SELECT (i*31000)::INTEGER id,(i%97)::INTEGER v FROM range(60000) t(i)) dim USING(id)"
+	           : sql;
+	auto expected = con.Query(calibration);
 	FilterExperiment::Disable(ctx);
 	REQUIRE_FALSE(expected->HasError());
 	REQUIRE(shape);
@@ -847,7 +852,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 		rows = 0;
 		refused = 0;
 		enable();
-		auto actual = con.Query(query);
+		auto actual = con.Query(sample ? calibration : query);
 		FilterExperiment::Disable(ctx);
 		if (actual->HasError()) {
 			FAIL(actual->GetError());
@@ -874,12 +879,26 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
 				    },
 				    [&] {
 					    FilterExperiment::Disable(ctx);
-					    REQUIRE(rows.load() == required);
+					    if (sample && required) {
+						    REQUIRE(rows.load() > 0);
+						    if (!hit) {
+							    hit = rows.load();
+						    }
+						    REQUIRE(rows.load() == hit);
+					    } else {
+						    REQUIRE(rows.load() == required);
+					    }
 					    REQUIRE(refused.load() == 0);
 				    });
 			};
 			REQUIRE(std::getenv("YIHUDB_FIXED_WINDOW"));
-			measure(key, query, hit);
+			if (sample) {
+				hit = 0;
+			}
+			measure(key, query, sample ? 1 : hit);
+			if (sample) {
+				std::printf("SAMPLE_PROBE,%s,%llu\n", key.c_str(), (unsigned long long)hit);
+			}
 			string control = "SELECT i FROM range(3) t(i)";
 			REQUIRE_NO_FAIL(con.Query(control));
 			measure("control_" + key, control, 0);
@@ -1630,6 +1649,31 @@ TEST_CASE("Self evolution YihuDB native footer cache", "[.][selfevol]") {
 	std::printf("CACHE_COST,%lld,%lld,%lld,%llu\n", (long long)setup, (long long)compile, (long long)retire,
 	            (unsigned long long)reserved);
 }
+TEST_CASE("Self evolution nullable dictionary decoding", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto path = TestCreatePath("nullable_dictionary.parquet");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i,CASE WHEN i%5=0 THEN NULL ELSE repeat('key',5)||(i%3)::VARCHAR END k "
+	                          "FROM range(30007) t(i)) TO '" +
+	                          path + "' (FORMAT PARQUET,COMPRESSION SNAPPY)"));
+	auto state = make_shared_ptr<ScanDecode>(*con.context, make_shared_ptr<JitPageBudget>(8192), nullptr);
+	state->ObservePages();
+	state->published = true;
+	for (string predicate :
+	     {"k IS NULL", "k IS NOT NULL AND i%2=0", "k LIKE '%2'", "k LIKE '%2' OR k IS NULL", "true"}) {
+		auto sql = "SELECT i,k FROM '" + path + "' WHERE " + predicate + " ORDER BY i";
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		ScanDecode::Enable(*con.context, state);
+		auto actual = con.Query(sql);
+		ScanDecode::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+	}
+	REQUIRE(state->dictionary_rows > 0);
+}
+
 TEST_CASE("Self evolution data page runs", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1654,6 +1698,23 @@ TEST_CASE("Self evolution data page runs", "[.][selfevol]") {
 	data.pop_back();
 	REQUIRE_FALSE(run());
 	REQUIRE(state.hits == 1);
+	for (uint8_t width : {6, 7, 8, 9, 15, 16, 17, 31, 32}) {
+		const auto size = 25 * width;
+		data = {uint8_t(128 | (size & 127)), uint8_t(size >> 7), uint8_t((width - 1) << 2)};
+		for (uint8_t j = 0; j < width; j++) {
+			data.push_back(j);
+		}
+		for (idx_t j = 0; j < 24; j++) {
+			data.insert(data.end(), {uint8_t(((width - 1) << 2) | 2), width, 0});
+		}
+		output.resize(size);
+		REQUIRE(run());
+		for (idx_t j = 0; j < output.size(); j++) {
+			REQUIRE(output[j] == j % width);
+		}
+		data[data.size() - 2] = 0;
+		REQUIRE_FALSE(run());
+	}
 }
 
 TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
@@ -1680,6 +1741,10 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 	bool data_pages = std::getenv("YIHUDB_DATA_PAGES") != nullptr;
 	if (data_pages) {
 		check = "SELECT sum(id) FROM test.prod";
+		if (auto sample = std::getenv("YIHUDB_PAGE_TRAIN")) {
+			train = YihuDBQuery(root, sample);
+			check = "SELECT sum(id) FROM test.prod WHERE id BETWEEN 245761 AND 491520";
+		}
 	}
 	REQUIRE_NO_FAIL(con.Query(train));
 	if (data_pages) {
@@ -1698,6 +1763,7 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 		int64_t cost[2];
 		bool swap = reverse ^ (j % 4 == 1 || j % 4 == 2);
 		auto before = state->matched_bytes.load();
+		auto dict_before = state->dictionary_rows.load();
 		for (idx_t pos = 0; pos < 2; pos++) {
 			auto arm = pos ^ swap;
 			auto begin = Clock::now();
@@ -1713,6 +1779,11 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
 		auto work = state->matched_bytes.load() - before;
+		if (state->dictionary_rows.load() != dict_before) {
+			REQUIRE(key != "control");
+			std::printf("DICT_ROWS,%s,%llu\n", key.c_str(),
+			            (unsigned long long)(state->dictionary_rows.load() - dict_before));
+		}
 		std::printf("DECODE_PAIR,%s,%d,%lld,%lld,%llu\n", key.c_str(), int(swap), (long long)cost[0],
 		            (long long)cost[1], (unsigned long long)work);
 		std::fflush(stdout);

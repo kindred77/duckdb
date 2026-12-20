@@ -26,7 +26,7 @@ public:
 			if (!state) {
 				state = make_shared_ptr<NativeJoinEnumeration>(context);
 			}
-			if (!state->prepared && !state->Prepare(binding, context.optimizer.binder, emit.CanResumeBatch())) {
+			if (!state->prepared && !state->Prepare(binding, context.optimizer.binder)) {
 				return;
 			}
 			state->Enumerate(emit);
@@ -40,25 +40,18 @@ public:
 	}
 
 private:
-	bool Prepare(const MemoBinding &binding, Binder &binder, bool resumable) {
+	bool Prepare(const MemoBinding &binding, Binder &binder) {
 		if (!fragment) {
 			source = binding.expression;
-			if (resumable) {
-				if (!copy_progress) {
-					copy_progress = make_uniq<NativeRuleFragment::CopyProgress>();
-				}
-				fragment =
-				    NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, binder, *copy_progress, false, 64, 64);
-				if (!fragment && budget.IsExhausted()) {
-					throw NativeJoinBudgetExhausted();
-				}
-				copy_progress.reset();
-			} else {
-				auto copy = NativeRuleFragment::CopyBinding(memo, binding, budget, binder);
-				if (copy) {
-					fragment = make_uniq<NativeRuleFragment>(std::move(*copy));
-				}
+			if (!copy_progress) {
+				copy_progress = make_uniq<NativeRuleFragment::CopyProgress>();
 			}
+			fragment =
+			    NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, binder, *copy_progress, false, 64, 64);
+			if (!fragment && budget.IsExhausted()) {
+				throw NativeJoinBudgetExhausted();
+			}
+			copy_progress.reset();
 			if (!fragment || fragment->GetPlan()->HasSideEffects() || fragment->GetPlan()->HasVolatileExpressions()) {
 				return false;
 			}

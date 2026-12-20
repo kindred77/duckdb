@@ -1,4 +1,5 @@
 #include "decoder/dictionary_decoder.hpp"
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -119,9 +120,20 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 	if (!dictionary) {
 		throw std::runtime_error("Parquet file is likely corrupted, missing dictionary");
 	}
-	idx_t valid_count = GetValidValues(defines, read_count, result_offset);
-	if (valid_count == read_count) {
-		// all values are valid - we can directly decompress the offsets into the selection vector
+	auto decoder = defines && can_have_nulls && read_count && read_count <= STANDARD_VECTOR_SIZE
+	                   ? reader.Reader().page_decoder.lock()
+	                   : nullptr;
+	idx_t valid_count = 0;
+	if (decoder && decoder->published) {
+		const auto level = reader.MaxDefine();
+		for (idx_t j = 0; j < read_count; j++) {
+			valid_count += defines[result_offset + j] == level;
+		}
+		decoder->dictionary_rows += read_count;
+	} else {
+		valid_count = GetValidValues(defines, read_count, result_offset);
+	}
+	if (valid_count == read_count || (decoder && decoder->published && valid_count)) {
 		dict_decoder->GetBatch<uint32_t>(data_ptr_cast(dictionary_selection_vector.data()),
 		                                 NumericCast<uint32_t>(valid_count));
 		// we do still need to verify the offsets though
@@ -131,6 +143,28 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 		}
 		if (max_index >= dictionary_size) {
 			throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
+		}
+
+		if (valid_count < read_count) {
+			// Validate the compact stream once, then expand without branching on each null.
+			const auto level = reader.MaxDefine();
+			const auto null_index = NumericCast<sel_t>(dictionary_size);
+			auto pos = valid_count;
+			idx_t j = read_count;
+			while (pos) {
+				--j;
+				const bool valid = defines[result_offset + j] == level;
+				auto id = dictionary_selection_vector.get_index(pos - 1);
+				dictionary_selection_vector.set_index(j, valid ? id : null_index);
+				pos -= valid;
+			}
+			for (idx_t k = 0; k < j; k++) {
+				dictionary_selection_vector.set_index(k, null_index);
+			}
+		}
+	} else if (decoder && decoder->published) {
+		for (idx_t j = 0; j < read_count; j++) {
+			dictionary_selection_vector.set_index(j, NumericCast<sel_t>(dictionary_size));
 		}
 	} else if (valid_count > 0) {
 		// for the valid entries - decode the offsets

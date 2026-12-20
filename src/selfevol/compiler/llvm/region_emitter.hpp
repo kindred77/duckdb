@@ -33,7 +33,7 @@ struct RegionRequest {
 struct RegionEmitter : IRModule {
 	using Request = RegionRequest;
 	using Kind = SuboperatorType;
-	static constexpr const char *FORMAT = "scalar-region-v27";
+	static constexpr const char *FORMAT = "scalar-region-v28";
 	static bool ValidRequest(const Request &r) {
 		if (r.small_direct > 1 || (r.small_direct && (!CanChain(r) || r.nodes[0].bytes != 4)) || r.selection > 1 ||
 		    (r.selection && r.outputs != 1)) {
