@@ -655,6 +655,73 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
+def review_windows(ledger, baseline, hot_path, forecast_path):
+    """Backtest both temporal directions. Never infer production traffic from a replay."""
+    windows = defaultdict(dict)
+    with Path(ledger).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            key = row["family"], row["query"]
+            label = row["window"]
+            if label not in ("a", "b") or label in windows[key]:
+                raise ValueError(("Invalid window", key, label))
+            n, native, fixed, net, noise, hits = (
+                int(row[k]) for k in ("pairs", "native_us", "candidate_us", "standalone_net_us", "control_delta_us", "hit_work")
+            )
+            gross = native - fixed
+            charge = gross - net
+            if n < 2 or n % 2 or min(native, fixed, hits, charge) < 0 or charge != sum(
+                int(row[k]) for k in ("observation_us", "maintenance_us", "retirement_us")
+            ):
+                raise ValueError(("Invalid charge", key))
+            margin = net - abs(noise)
+            runs = (charge + abs(noise)) * n // gross + 1 if gross > 0 and hits else None
+            windows[key][label] = (n, native, gross, margin, runs, hits, charge + abs(noise))
+    hot = []
+    for (family, query), pair in windows.items():
+        if set(pair) != {"a", "b"}:
+            raise ValueError(("Missing reverse receipt", family, query))
+        a, b = pair["a"], pair["b"]
+        count, native = a[0] + b[0], a[1] + b[1]
+        low, high = sorted((a[3], b[3]))
+        if not min(a[5], b[5]):
+            action = "no_work"
+        elif low > 0:
+            action = "profitable"
+        elif high > 0:
+            action = "unstable"
+        elif a[4] and b[4]:
+            action = "below_break_even"
+        else:
+            action = "retain_native"
+        hot.append([family, query, count, native, round(native / count, 3), a[2], b[2], low, high, action])
+    hot.sort(key=lambda r: (-r[3], r[1], r[0]))
+    write(hot_path, "family query replay_count native_us mean_native_us gross_a_us gross_b_us low_margin_us high_margin_us action", hot)
+    checks = []
+    seen = set()
+    with Path(baseline).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            key = row["family"], row["query"]
+            if key in seen or key not in windows:
+                raise ValueError(("Invalid baseline", key))
+            seen.add(key)
+            pair = windows[key]
+            runs = [pair[k][4] for k in "ab"]
+            if not all(runs) or runs + [max(runs)] != [int(row[k]) for k in ("runs_a", "runs_b", "required_runs")]:
+                raise ValueError(("Break-even drift", key))
+            for origin, target in ("ab", "ba"):
+                a, b = pair[origin], pair[target]
+                scaled = a[2] * b[0] - a[6] * a[0]
+                predicted = scaled / a[0]
+                checks.append([*key, origin, target, a[0], b[0], a[4], b[4], a[4] - b[4],
+                               round(predicted, 3), b[3], round(predicted - b[3], 3), int((scaled > 0) == (b[3] > 0))])
+    write(forecast_path, "family query source target observed_pairs target_pairs predicted_runs target_implied_runs runs_error predicted_margin_us observed_margin_us error_us sign_correct", checks)
+    print(Counter(r[-1] for r in hot))
+    if checks:
+        print("ids", len({r[1] for r in checks}), "forecasts", len(checks), "median_abs_error_us",
+              median(abs(r[-2]) for r in checks), "median_abs_runs", median(abs(r[8]) for r in checks),
+              "sign_correct", sum(r[-1] for r in checks))
+
+
 def decode_receipts(name, logs):
     """Rebuild two opposite complete SQL windows from byte equality receipts."""
     result = []
@@ -919,6 +986,11 @@ def automatic_windows(prefixes, output):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--review-windows"]:
+        if len(sys.argv) != 6:
+            sys.exit("Usage: summarize_inventory.py --review-windows LEDGER BASELINE HOT_CSV FORECAST_CSV")
+        review_windows(*map(Path, sys.argv[2:]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--decode-receipts"]:
         if len(sys.argv) != 5:
             sys.exit("Usage: summarize_inventory.py --decode-receipts NAME LOG_A LOG_B")
