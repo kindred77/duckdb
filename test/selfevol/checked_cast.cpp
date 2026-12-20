@@ -1658,7 +1658,7 @@ TEST_CASE("Self evolution nullable dictionary decoding", "[.][selfevol]") {
 	                          "FROM range(30007) t(i)) TO '" +
 	                          path + "' (FORMAT PARQUET,COMPRESSION SNAPPY)"));
 	auto state = make_shared_ptr<ScanDecode>(*con.context, make_shared_ptr<JitPageBudget>(8192), nullptr);
-	state->ObservePages();
+	state->ObservePages(true);
 	state->published = true;
 	for (string predicate :
 	     {"k IS NULL", "k IS NOT NULL AND i%2=0", "k LIKE '%2'", "k LIKE '%2' OR k IS NULL", "true"}) {
@@ -1678,7 +1678,7 @@ TEST_CASE("Self evolution data page runs", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	ScanDecode state(*con.context, make_shared_ptr<JitPageBudget>(8192), nullptr);
-	state.ObservePages();
+	state.ObservePages(true);
 	vector<uint8_t> data {136, 1, 28, 1, 2, 3, 4, 5, 6, 7, 8};
 	for (uint8_t j = 0; j < 16; j++) {
 		data.insert(data.end(), {0, j, 13, 8});
@@ -1743,7 +1743,9 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 		check = "SELECT sum(id) FROM test.prod";
 		if (auto sample = std::getenv("YIHUDB_PAGE_TRAIN")) {
 			train = YihuDBQuery(root, sample);
-			check = "SELECT sum(id) FROM test.prod WHERE id BETWEEN 245761 AND 491520";
+			if (!std::getenv("YIHUDB_FULL_PAGE_CHECK")) {
+				check = "SELECT sum(id) FROM test.prod WHERE id BETWEEN 245761 AND 491520";
+			}
 		}
 	}
 	REQUIRE_NO_FAIL(con.Query(train));
@@ -1754,7 +1756,7 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 	auto pages = make_shared_ptr<JitPageBudget>(64ULL << 20);
 	auto state = make_shared_ptr<ScanDecode>(ctx, pages, nullptr);
 	if (data_pages) {
-		state->ObservePages();
+		state->ObservePages(std::getenv("YIHUDB_EXTENDED_PAGES") != nullptr);
 		std::printf("DECODE_UNIT,page_byte\n");
 	}
 	auto setup = elapsed(start);

@@ -22,10 +22,11 @@ unique_ptr<ByteEquality> ByteEquality::Builtin() {
 	return make_uniq<BuiltinEquality>();
 }
 
-void ScanDecode::ObservePages() {
+void ScanDecode::ObservePages(bool extended) {
 	if (data_pages || code || !entries.empty() || !reservation.Reserve(sizeof(ScanDecode))) {
 		throw InvalidInputException("Unable to reserve page decoder");
 	}
+	extended_pages = extended;
 	data_pages = true;
 }
 
@@ -106,7 +107,7 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 				return false;
 			}
 			// Copy fixed-width spans only when the whole source precedes the destination.
-			if (distance >= len && len >= 4 && len <= 32) {
+			if (extended_pages && distance >= len && len >= 4 && len <= 32) {
 				auto copy = [&](idx_t width) {
 					memcpy(output + out, output + out - distance, width);
 					memcpy(output + out + len - width, output + out - distance + len - width, width);
