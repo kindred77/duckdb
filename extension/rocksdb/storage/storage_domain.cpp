@@ -2193,12 +2193,20 @@ struct ColumnScanCursor::State {
 					}
 				}
 			}
+			const bool null_test = !predicate.value || binding.non_null_match;
+			const bool select_null = !binding.non_null_match && predicate.operation == PredicateOperator::IS_NULL;
+			SelectionVector validated;
+			idx_t retained = 0;
 			if (binding.validate_source && column.GetType().id() == LogicalTypeId::VARCHAR) {
 				ScanReadTimer text_time(Metrics(), &ScanReadMetrics::predicate_utf8_ns);
 				auto values = column.Values<string_t>();
+				if (null_test && !select_null && values.CanHaveNull()) {
+					validated.Initialize(remaining);
+				}
 				for (idx_t row = 0; row < remaining; ++row) {
 					Check();
-					auto value = values[selected.get_index(row)];
+					const auto source_row = selected.get_index(row);
+					auto value = values[source_row];
 					if (value.IsValid()) {
 						if (auto *m = Metrics()) {
 							++m->predicate_source_utf8_checks;
@@ -2206,6 +2214,9 @@ struct ColumnScanCursor::State {
 						const auto text = value.GetValue();
 						Require(Utf8Proc::IsValid(text.GetData(), text.GetSize()),
 						        "Scan predicate column has invalid UTF8 text");
+						if (validated.IsSet()) {
+							validated.set_index(retained++, source_row);
+						}
 					}
 				}
 			}
@@ -2216,8 +2227,14 @@ struct ColumnScanCursor::State {
 					m->predicate_evaluations += remaining;
 				}
 			}
-			const bool null_test = !predicate.value || binding.non_null_match;
-			const bool select_null = !binding.non_null_match && predicate.operation == PredicateOperator::IS_NULL;
+			if (validated.IsSet()) {
+				selected.Initialize(validated);
+				remaining = retained;
+				if (!remaining) {
+					break;
+				}
+				continue;
+			}
 			if (null_test && column.Validity().CannotHaveNull()) {
 				if (select_null) {
 					remaining = 0;

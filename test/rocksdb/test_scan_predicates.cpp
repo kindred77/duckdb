@@ -1610,6 +1610,20 @@ TEST_CASE("Repeated predicate columns validate one immutable source batch once",
 	plan.predicates[1].operation = PredicateOperator::IS_NULL;
 	auto empty = snapshot->OpenColumnScan(table, 1, plan);
 	REQUIRE_FALSE(empty->Next());
+	plan.predicates = {{1, PredicateOperator::GREATER, Value::BIGINT(1)},
+	                   {2, PredicateOperator::IS_NOT_NULL, std::nullopt}};
+	auto text = snapshot->OpenColumnScan(table, 1, plan);
+	auto tail = text->Next();
+	REQUIRE(tail);
+	REQUIRE(tail->data.size() == 2);
+	REQUIRE(tail->data.GetValue(0, 0) == Value::BIGINT(3));
+	REQUIRE(tail->data.GetValue(0, 1) == Value::BIGINT(4));
+	REQUIRE_FALSE(text->Next());
+	REQUIRE(text->metrics()->predicate_source_utf8_checks == 2);
+	plan.predicates[0] = {1, PredicateOperator::EQUAL, Value::BIGINT(2)};
+	auto only_null = snapshot->OpenColumnScan(table, 1, plan);
+	REQUIRE_FALSE(only_null->Next());
+	REQUIRE(only_null->metrics()->predicate_source_utf8_checks == 0);
 }
 
 TEST_CASE("Predicate identity representations compare native first-kernel cost", "[.][rocks_predicate_identity_cost]") {
