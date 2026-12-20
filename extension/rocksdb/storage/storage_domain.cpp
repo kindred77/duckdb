@@ -1710,6 +1710,7 @@ TabletStats StorageSnapshot::GetStats(
 			delta_reads.iterate_upper_bound = &delta_upper;
 			std::unique_ptr<rocksdb::Iterator> deltas(domain.NewIterator(delta_reads));
 			deltas->SeekToFirst();
+			const bool empty_native = !deltas->Valid();
 			auto staged_delta = overlay.deltas.lower_bound(delta_bounds.lower);
 			auto delta_valid = [&]() {
 				return staged_delta != overlay.deltas.end() && staged_delta->first < delta_bounds.upper;
@@ -1740,6 +1741,9 @@ TabletStats StorageSnapshot::GetStats(
 				}
 			}
 			CheckRead(deltas->status());
+			if (empty_native) {
+				core.RememberEmptyDeltaGroup(coordinate);
+			}
 		}
 		if (!incomplete && limits.collect_synopsis) {
 			// Adjacent pages can alternate fixed-width values and strings. Keep one bounded buffer for each.

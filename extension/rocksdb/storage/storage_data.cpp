@@ -584,6 +584,11 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 			cache->deltas.emplace(encoded_key, make_uniq<ReadDataCache::State::Delta>());
 		}
 	};
+	if (domain == KeyDomain::DELTA && (!overlay || (overlay->deltas.empty() && overlay->compactions.empty())) &&
+	    snapshot.HasEmptyDeltaGroup({table.table_id, tablet, row_group.row_group_id})) {
+		missing();
+		return;
+	}
 	auto consume = [&](std::string_view bytes) {
 		if (before_decode) {
 			before_decode(bytes.size());
