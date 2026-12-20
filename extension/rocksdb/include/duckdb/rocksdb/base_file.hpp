@@ -33,6 +33,9 @@ struct BaseFileLayout {
 	idx_t first_row = 0;
 };
 
+class VerifiedBasePages;
+std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager);
+
 struct BaseFileOptions {
 	idx_t page_rows = STANDARD_VECTOR_SIZE;
 	idx_t max_page_bytes = 4 * 1024 * 1024;
@@ -41,6 +44,7 @@ struct BaseFileOptions {
 	idx_t max_file_bytes = idx_t(INT64_MAX);
 	bool compress_pages = true;
 	std::shared_ptr<rocksdb::RateLimiter> rate_limiter;
+	std::shared_ptr<VerifiedBasePages> verified_pages;
 	// Runs after the exclusive file header is synced, before any user payload is written.
 	std::function<std::shared_ptr<const void>(const BaseFileRef &, std::string_view)> register_creation;
 };

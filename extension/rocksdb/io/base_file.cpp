@@ -3,6 +3,8 @@
 #include "duckdb/rocksdb/base_codec.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "../storage/storage_reservation.hpp"
@@ -1088,6 +1090,93 @@ struct BaseSegmentLayout {
 	BaseReadMetrics metrics;
 };
 
+class VerifiedBasePages {
+	struct Entry {
+		std::mutex lock;
+		Hash digest {};
+		idx_t length = 0;
+		shared_ptr<BlockHandle> block;
+		idx_t capacity = 0;
+		bool referenced = false;
+	};
+	static constexpr idx_t SLOT_COUNT = 2048;
+	static constexpr idx_t MAX_LENGTH = 16384;
+
+public:
+	explicit VerifiedBasePages(BufferManager &manager) : metadata(manager, 0) {
+	}
+	bool Matches(const Hash &digest, const_data_ptr_t data, idx_t length) {
+		return Access(digest, data, length, false);
+	}
+	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length) {
+		Access(digest, data, length, true);
+	}
+
+private:
+	bool Access(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish) {
+		if (length > MAX_LENGTH || length < 1024) {
+			return false;
+		}
+		auto &manager = metadata.manager;
+		std::call_once(initialize, [&] {
+			constexpr auto bytes = sizeof(*this) + SLOT_COUNT * (sizeof(Entry) + sizeof(BlockHandle) + 128);
+			if (bytes <= manager.GetMaxMemory() / 64 && metadata.TryGrow(bytes)) {
+				entries = make_unsafe_uniq_array<Entry>(SLOT_COUNT);
+			}
+		});
+		if (!entries) {
+			return false;
+		}
+		auto &entry = entries[Load<uint32_t>(digest.data()) % SLOT_COUNT];
+		std::unique_lock<std::mutex> guard(entry.lock, std::try_to_lock);
+		if (!guard) {
+			return false;
+		}
+		const bool resident = entry.block && entry.block->GetMemory().GetState() == BlockState::BLOCK_LOADED;
+		try {
+			if (publish) {
+				// Give resident pages a second chance when sequential scans collide in the same slot.
+				if (resident && entry.referenced) {
+					entry.referenced = false;
+					return false;
+				}
+				// No buffer escapes the slot lock. Reuse its allocation if it survived eviction.
+				BufferHandle buffer;
+				if (resident && entry.capacity >= length) {
+					buffer = manager.Pin(entry.block);
+				}
+				if (!buffer.IsValid()) {
+					buffer = manager.Allocate(MemoryTag::EXTENSION, length, true);
+					entry.capacity = length;
+					entry.block = buffer.GetBlockHandle();
+				}
+				memcpy(buffer.GetDataMutable(), data, length);
+				entry.digest = digest;
+				entry.length = length;
+				entry.referenced = true;
+			} else if (resident && entry.length == length && entry.digest == digest) {
+				auto buffer = manager.Pin(entry.block);
+				if (buffer.IsValid() && memcmp(buffer.Ptr(), data, length) == 0) {
+					entry.referenced = true;
+					return true;
+				}
+			}
+		} catch (const OutOfMemoryException &) {
+			return false;
+		}
+		return false;
+	}
+
+private:
+	StorageReservation metadata;
+	std::once_flag initialize;
+	unsafe_unique_array<Entry> entries;
+};
+
+std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager) {
+	return std::make_shared<VerifiedBasePages>(manager);
+}
+
 struct BaseSegmentReader::State {
 	explicit State(std::shared_ptr<const BaseSegmentLayout> prepared, bool include_layout_work = false,
 	               idx_t read_rows = 0)
@@ -1097,6 +1186,8 @@ struct BaseSegmentReader::State {
 	      hash_provider(GetHashProvider(manager)), max_read_rows(read_rows ? read_rows : options.max_read_rows),
 	      budget(manager, READER_STATE_BYTES), metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
 		budget.Take(sizeof(*this) + HASH_PROVIDER_CONTROL_BYTES);
+		auto &config = DBConfig::GetConfig(manager.GetDatabase());
+		reuse = !config.encryption_util && !Settings::Get<ForceMbedtlsUnsafeSetting>(config);
 	}
 	static std::shared_ptr<const BaseSegmentLayout> CheckLayout(std::shared_ptr<const BaseSegmentLayout> layout) {
 		Require(bool(layout), "Base reader requires an authenticated layout");
@@ -1135,9 +1226,15 @@ struct BaseSegmentReader::State {
 		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
-			Hash digest;
-			hash_provider->HashBuffer(CryptoHashFunction::SHA256, payload.get(), page.stored_length, digest.data());
-			Require(digest == page.digest, "Base page checksum mismatch");
+			auto cache = reuse ? options.verified_pages.get() : nullptr;
+			if (!cache || !cache->Matches(page.digest, payload.get(), page.stored_length)) {
+				Hash digest;
+				hash_provider->HashBuffer(CryptoHashFunction::SHA256, payload.get(), page.stored_length, digest.data());
+				Require(digest == page.digest, "Base page checksum mismatch");
+				if (cache) {
+					cache->Remember(page.digest, payload.get(), page.stored_length);
+				}
+			}
 		}
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
@@ -1180,6 +1277,7 @@ struct BaseSegmentReader::State {
 	const BaseFileOptions &options;
 	const vector<vector<Page>> &columns;
 	shared_ptr<EncryptionUtil> hash_provider;
+	bool reuse = false;
 	idx_t max_read_rows;
 	MetadataBudget budget;
 	BaseReadMetrics metrics;

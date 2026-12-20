@@ -711,6 +711,62 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 	REQUIRE(output.size() == 0);
 }
 
+TEST_CASE("Verified Base pages still detect on-disk changes across readers and eviction", "[rocks_verified_pages]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("verified-base-pages");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.compress_pages = false;
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1024);
+	{
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], 1024);
+		for (int64_t i = 0; i < 1024; ++i) {
+			writer.WriteValue(i);
+		}
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::BIGINT}}, options);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	const auto path = fs.JoinPath(root, prepared.Reference().relative_locator);
+	idx_t offset;
+	{
+		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+		const auto footer = ReadLE(fs, *file, prepared.Reference().file_size - 32, 8);
+		const auto directory = ReadLE(fs, *file, footer + 16 + 24, 8);
+		offset = ReadLE(fs, *file, directory + 32, 8);
+	}
+	const auto baseline = manager.GetUsedMemory();
+	options.verified_pages = CreateVerifiedBasePages(manager);
+	auto read = [&]() {
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 1024}, {{1, LogicalType::BIGINT}},
+		                         options);
+		DataChunk output;
+		reader.ReadRange(0, 1024, output);
+		return output.GetValue(0, 1023).GetValue<int64_t>();
+	};
+	REQUIRE(read() == 1023);
+	REQUIRE(read() == 1023);
+	const auto used = manager.GetUsedMemory();
+	REQUIRE(used > baseline + 8192);
+	SECTION("resident") {
+	}
+	SECTION("evicted") {
+		const auto limit = manager.GetMaxMemory();
+		manager.SetMemoryLimit(used - 4096);
+		manager.SetMemoryLimit(limit);
+		REQUIRE(manager.GetUsedMemory() < used);
+	}
+	FlipByte(fs, path, offset + 512);
+	REQUIRE_THROWS_WITH(read(), Catch::Contains("Base page checksum mismatch"));
+	FlipByte(fs, path, offset + 512);
+	REQUIRE(read() == 1023);
+	options.verified_pages.reset();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Base projection skips other column payloads and failed late columns preserve the previous batch",
           "[rocks_base]") {
 	DuckDB db(nullptr);
