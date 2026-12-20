@@ -201,7 +201,7 @@ void JoinHashTable::FinishInitWithLayout(shared_ptr<TupleDataLayout> published_l
 			if (binder) {
 				auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
 				if (kernel && kernel->Id()) {
-					perfect_hash_candidate->EnableDirectProbe();
+					perfect_hash_candidate->EnableDirectProbe(kernel->ExpandDirectDomain());
 				}
 			}
 		}
@@ -1777,7 +1777,16 @@ void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleD
 			return;
 		}
 	}
-	if (TryProbePerfectHashTable(scan_structure, keys)) {
+	if (perfect_hash_table && scan_structure.observe_direct &&
+	    perfect_hash_table->GetType() == PerfectHashJoinTable::Type::DICTIONARY) {
+		auto start = std::chrono::steady_clock::now();
+		if (TryProbePerfectHashTable(scan_structure, keys)) {
+			auto elapsed = std::chrono::steady_clock::now() - start;
+			scan_structure.observe_direct(keys.size(), scan_structure.count,
+			                              std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+			return;
+		}
+	} else if (TryProbePerfectHashTable(scan_structure, keys)) {
 		return;
 	}
 

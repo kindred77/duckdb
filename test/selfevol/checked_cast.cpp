@@ -14,6 +14,7 @@
 #include "test_helpers.hpp"
 #ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "yihudb_fixture.hpp"
@@ -1366,7 +1367,16 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto requested = std::getenv("YIHUDB_JOIN_HOLDOUT");
 	bool direct = requested != nullptr;
 	bool audit = direct && std::getenv("YIHUDB_AUDIT_JOIN");
-	if (direct) {
+	bool small = direct && std::getenv("YIHUDB_SMALL_JOIN");
+	if (small) {
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE calibration_dimension AS SELECT i::INTEGER id,i%83 v FROM range(1200) t(i)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE calibration_fact AS SELECT (hash(i+7)%1200)::INTEGER id FROM range(6000000) t(i)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE dimension AS SELECT i::INTEGER id,(i%97)::INTEGER v FROM range(900) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT (hash(i)%900)::INTEGER id FROM range(300000000) t(i)"));
+	} else if (direct) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE calibration_dimension AS SELECT i::INTEGER id,i%83 v FROM range(1250000) t(i)"));
 		REQUIRE_NO_FAIL(con.Query(
@@ -1506,7 +1516,8 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 			return result;
 		};
 	}
-	auto report = catalog->RunMaintenance(ctx, MaintenanceSource::REPLAY, training_pairs, limits, calibrate);
+	auto report = catalog->RunMaintenance(ctx, small ? MaintenanceSource::SMALL_DIRECT : MaintenanceSource::REPLAY,
+	                                      training_pairs, limits, calibrate);
 	auto preparation = micros(start);
 	std::printf("BOUNDARY_PREP,%u,%llu,%lld,%lld,%.0f,%.0f,%.0f,%llu,%llu\n", static_cast<uint32_t>(report.status),
 	            (unsigned long long)report.version, (long long)delta, (long long)preparation, report.native_ns,
@@ -1528,6 +1539,9 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		}
 		idx_t Id() const override {
 			return lease->Id();
+		}
+		bool ExpandDirectDomain() const override {
+			return lease->ExpandDirectDomain();
 		}
 		std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> entries, int32_t low,
 		                               Vector &pointers, SelectionVector &out, optional_ptr<SelectionVector> dict,
@@ -1942,6 +1956,22 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 		REQUIRE(flags[j] == (j == 1 || j == 3));
 	}
 	REQUIRE_FALSE(filter.TryDirect(keys, {bits, 1}, -2, pointers, out, nullptr, array_ptr<bool>(flags, 6), 64));
+	// Exercise packed dictionary lookup across signed boundaries and the miss slot.
+	Vector batch(LogicalType::INTEGER);
+	SelectionVector source(32), positions(32);
+	for (int32_t j = 0; j < 32; j++) {
+		batch.Append(Value::INTEGER(j % 4 == 0 ? INT32_MAX : j % 4 == 1 ? INT32_MIN : INT32_MIN + j % 4 - 1));
+	}
+	REQUIRE(filter.TryDirect(batch, {directory, 4}, INT32_MIN, pointers, source, &positions) == 16);
+	for (idx_t j = 0; j < 16; j++) {
+		REQUIRE(source.get_index(j) == 2 * j + 1);
+		REQUIRE(positions.get_index(j) == 1 - j % 2);
+	}
+	REQUIRE_FALSE(filter.TryDirect(batch, {directory, 4}, INT32_MAX, pointers, source, &positions));
+	FlatVector::SetSize(batch, 31);
+	REQUIRE(filter.TryDirect(batch, {directory, 4}, INT32_MIN, pointers, source, &positions) == 15);
+	REQUIRE(source.get_index(14) == 29);
+	REQUIRE(positions.get_index(14) == 1);
 	directory[3] = 1;
 	REQUIRE_FALSE(probe());
 	directory[3] = 0;
@@ -1998,7 +2028,9 @@ TEST_CASE("Self evolution YihuDB single probe", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	CheckCompiledPredicate(con, YihuDBQuery(root, "Q627"), true, "Q627", "", false, true);
+	auto id = std::getenv("YIHUDB_SINGLE_PROBE");
+	string key = id ? id : "Q627";
+	CheckCompiledPredicate(con, YihuDBQuery(root, key), true, key, "", false, true);
 }
 TEST_CASE("Self evolution YihuDB outer probe", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
@@ -2018,6 +2050,105 @@ TEST_CASE("Self evolution YihuDB outer probe", "[.][selfevol]") {
 	REQUIRE(native->Equals(*preserved));
 	CheckCompiledPredicate(con, sql, true, "Q307");
 }
+TEST_CASE("Self evolution YihuDB integer probe layouts", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto requested = std::getenv("YIHUDB_PROBE_LAYOUTS");
+	if (!root || !requested) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	struct Counts {
+		std::atomic<idx_t> bound {0}, small {0}, large {0}, bitmap {0}, refused {0}, regular {0};
+	};
+	class Audit final : public FilterKernel {
+	public:
+		Audit(Counts &counts_p, const CompiledFilter &code_p, bool active_p)
+		    : counts(counts_p), code(code_p), active(active_p) {
+		}
+		idx_t Id() const override {
+			return active ? 1 : 0;
+		}
+		const char *Implementation() const override {
+			return "probe_layout";
+		}
+		std::optional<idx_t> TrySelect(const DataChunk &, SelectionVector &) const override {
+			return std::nullopt;
+		}
+		void RecordBoundary(idx_t n, idx_t, uint64_t) const override {
+			counts.regular += n;
+		}
+		std::optional<idx_t> TryDirect(const Vector &keys, array_ptr<const uint64_t> entries, int32_t lower,
+		                               Vector &ptrs, SelectionVector &out, optional_ptr<SelectionVector> mapping,
+		                               std::optional<array_ptr<bool>> flags, idx_t domain) const override {
+			auto result = code.TryDirect(keys, entries, lower, ptrs, out, mapping, flags, domain);
+			if (!result) {
+				counts.refused += keys.size();
+			} else if (flags) {
+				counts.bitmap += keys.size();
+			} else if (entries.size() <= PerfectHashJoinTable::DefaultRowCapacity()) {
+				counts.small += keys.size();
+			} else {
+				counts.large += keys.size();
+			}
+			return result;
+		}
+
+	private:
+		Counts &counts;
+		const CompiledFilter &code;
+		bool active;
+	};
+	auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+	REQUIRE(binding);
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	{
+		CompiledFilter code(*binding, true, SetVariant::LINEAR, pages);
+		for (auto &id : StringUtil::Split(requested, ',')) {
+			auto sql = YihuDBQuery(root, id);
+
+			Counts counts;
+			for (bool active : {false, true}) {
+				auto enable = [&] {
+					FilterExperiment::EnableBoundary(
+					    ctx,
+					    [&] {
+						    return [&](const Expression &expr) -> unique_ptr<FilterKernel> {
+							    auto b = FilterBinding::LowerRow(expr);
+							    if (!b || !code.Graph().Matches(b->Graph())) {
+								    return nullptr;
+							    }
+							    ++counts.bound;
+							    return make_uniq<Audit>(counts, code, active);
+						    };
+					    },
+					    true);
+				};
+				auto native = con.Query(sql);
+				REQUIRE_FALSE(native->HasError());
+				enable();
+				auto actual = con.Query(sql);
+				FilterExperiment::Disable(ctx);
+				REQUIRE_FALSE(actual->HasError());
+				REQUIRE(native->Equals(*actual));
+
+				if (active && (counts.small || counts.large || counts.bitmap) && !counts.refused) {
+					YihuDBFixedWindow(id).Measure(con, sql, enable, [&] { FilterExperiment::Disable(ctx); });
+				}
+			}
+			std::printf("JOIN_LAYOUT,%s,%llu,%llu,%llu,%llu,%llu,%llu\n", id.c_str(),
+			            (unsigned long long)counts.bound.load(), (unsigned long long)counts.regular.load(),
+			            (unsigned long long)counts.small.load(), (unsigned long long)counts.large.load(),
+			            (unsigned long long)counts.bitmap.load(), (unsigned long long)counts.refused.load());
+			std::fflush(stdout);
+		}
+	}
+	REQUIRE(pages->reserved == 0);
+}
+
 TEST_CASE("Self evolution YihuDB chain admission", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {

@@ -381,7 +381,7 @@ private:
 
 private:
 	idx_t GetMaxBytes() const {
-		return IsBitmap() ? MAX_BITMAP_BYTES : direct_probe ? 256ULL * 1024 * 1024 : MAX_BYTES;
+		return IsBitmap() ? MAX_BITMAP_BYTES : expand_direct ? 256ULL * 1024 * 1024 : MAX_BYTES;
 	}
 
 	static constexpr idx_t MAX_BITMAP_BYTES = 64ULL * 1024ULL * 1024ULL;

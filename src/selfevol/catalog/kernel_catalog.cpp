@@ -406,6 +406,10 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 	return Bind(snapshot, *candidate, std::move(binding));
 }
 
+bool KernelLease::ExpandDirectDomain() const {
+	return !owner->descriptor->small_direct;
+}
+
 std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
                                             Vector &pointers, SelectionVector &out,
                                             optional_ptr<SelectionVector> mapping, std::optional<array_ptr<bool>> flags,
@@ -413,7 +417,8 @@ std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const 
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined direct probe");
 	}
-	if ((!flags ? directory.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity()) {
+	auto small = (!flags ? directory.size() : domain) <= PerfectHashJoinTable::DefaultRowCapacity();
+	if (small != owner->descriptor->small_direct || (small && flags)) {
 		return std::nullopt;
 	}
 	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping, flags, domain), keys.size());
@@ -552,7 +557,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		epoch = generation;
 		report.flat_scan = source == MaintenanceSource::FLAT_SCAN;
 		report.dictionary_scan = source == MaintenanceSource::DICTIONARY_SCAN;
-		if (source == MaintenanceSource::REPLAY || report.flat_scan || report.dictionary_scan) {
+		if (source == MaintenanceSource::REPLAY || source == MaintenanceSource::SMALL_DIRECT || report.flat_scan ||
+		    report.dictionary_scan) {
 			frozen = std::move(profile);
 			profile = WorkloadProfile();
 		}
@@ -588,7 +594,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		return report;
 	}
-	if ((report.flat_scan && !hot->graph.IsBigIntThreshold()) ||
+	if ((source == MaintenanceSource::SMALL_DIRECT && !hot->graph.IsDirectProbe()) ||
+	    (report.flat_scan && !hot->graph.IsBigIntThreshold()) ||
 	    (report.dictionary_scan && !hot->graph.IsIndexedComparison())) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return report;
@@ -609,7 +616,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
-		if (ready && ready->descriptor->dictionary_scan == report.dictionary_scan &&
+		if (ready && ready->descriptor->small_direct == (source == MaintenanceSource::SMALL_DIRECT) &&
+		    ready->descriptor->dictionary_scan == report.dictionary_scan &&
 		    ready->descriptor->graph.Matches(hot->graph) &&
 		    (!hot->graph.IsBigIntThreshold() ||
 		     report.flat_scan == (ready->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID))) {
@@ -762,6 +770,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
 		auto descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
 		descriptor->dictionary_scan = report.dictionary_scan;
+		descriptor->small_direct = source == MaintenanceSource::SMALL_DIRECT;
 		candidate->descriptor = std::move(descriptor);
 	}
 	report.reserved_jit_bytes = ReservedJitBytes();
