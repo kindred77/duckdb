@@ -83,6 +83,57 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 }
 } // namespace
 
+TEST_CASE("CBO compares native disjunctive branches with the unsplit join",
+          "[cbo][cbo_plan_selection][cbo_disjunctive]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true;"
+	                          "CREATE TABLE l AS SELECT i::INTEGER AS i,(i+1)::INTEGER AS j FROM range(4096) t(i);"
+	                          "CREATE TABLE r AS SELECT * FROM l"));
+	const string sql = "SELECT count(*) FROM l LEFT JOIN r ON l.i=r.i OR l.j=r.j";
+	for (bool disabled : {false, true}) {
+		CAPTURE(disabled);
+		if (disabled) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='disjunctive_join_rewriter'"));
+		}
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan) == disabled);
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			CAPTURE(info.optional_work, info.logical_candidates, info.incumbent_cost, info.selected_cost);
+			CHECK(info.had_incumbent);
+			CHECK((info.join_candidates > 0) == !disabled);
+			CHECK((info.selected_join_alternatives > 0) == !disabled);
+			CHECK((info.selected_cost < info.incumbent_cost) == !disabled);
+			CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::CTE) == (disabled ? 0 : 2));
+			CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::CTE_SCAN) == (disabled ? 0 : 7));
+			CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == (disabled ? 0 : 4));
+			CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::BLOCKWISE_NL_JOIN) ==
+			      (disabled ? 1 : 0));
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = std::move(physical);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+		}
+		con.Commit();
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(result, 0, {4096}));
+		}
+	}
+}
+
 TEST_CASE("CBO binds blockwise and hash residual predicates against both full inputs",
           "[cbo][cbo_plan_selection][cbo_blockwise]") {
 	DuckDB db(nullptr);
@@ -95,7 +146,7 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 	con.BeginTransaction();
 	{
 		Parser parser(*con.context);
-		parser.ParseQuery("SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k OR a.j=b.v");
+		parser.ParseQuery("SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k OR least(a.i,a.j)=b.v");
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));

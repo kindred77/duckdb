@@ -539,13 +539,17 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 	DuckDB db(nullptr);
 	Connection con(db);
 	JoinRuleTables(con);
-	bool disabled = false;
+	bool all_disabled = false;
 	string sql = "SELECT * FROM cbo_ja a LEFT JOIN cbo_jb b ON a.k=b.k";
 	SECTION("outer join boundary") {
 	}
 	SECTION("join ordering disabled") {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order'"));
-		disabled = true;
+		sql = JOIN_SQL;
+	}
+	SECTION("all join exploration disabled") {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,disjunctive_join_rewriter'"));
+		all_disabled = true;
 		sql = JOIN_SQL;
 	}
 	con.BeginTransaction();
@@ -556,7 +560,7 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 	auto root = memo.InsertLogicalPlan(std::move(input));
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
-	SearchBudget budget(*con.context, disabled ? 0 : 1000);
+	SearchBudget budget(*con.context, all_disabled ? 0 : 1000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);

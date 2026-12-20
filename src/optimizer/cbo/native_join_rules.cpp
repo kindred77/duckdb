@@ -1,6 +1,8 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
+#include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/query_graph.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -580,6 +582,31 @@ NativeRuleDefinition CreateNativeJoinRule() {
 
 void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateNativeJoinRule());
+
+	NativeRuleDefinition split;
+	split.name = "disjunctive_join_to_shared_branches";
+	split.option = OptimizerType::DISJUNCTIVE_JOIN_REWRITER;
+	split.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	split.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_ANY_JOIN, {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+	split.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalAnyJoin>().condition->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
+	};
+	split.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	split.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    if (DisjunctiveJoinRewriter::Classify(*plan) != DisjunctiveJoinRewriter::SplitKind::COLUMN_KEYS) {
+			    return false;
+		    }
+		    DisjunctiveJoinRewriter rewriter(optimizer.binder);
+		    plan = rewriter.Optimize(std::move(plan));
+		    optimizer.context.InterruptCheck();
+		    return plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+	    },
+	    64, 64);
+	registry.RegisterRule(std::move(split));
 }
 
 } // namespace duckdb

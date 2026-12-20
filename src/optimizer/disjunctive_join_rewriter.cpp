@@ -105,9 +105,18 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::OptimizeInternal(unique_ptr
 	return epilogue;
 }
 
-bool DisjunctiveJoinRewriter::CanRewrite(const LogicalOperator &join) {
+DisjunctiveJoinRewriter::SplitKind DisjunctiveJoinRewriter::Classify(const LogicalOperator &join) {
 	vector<Branch> branches;
-	return CollectBranches(join, branches);
+	if (!CollectBranches(join, branches)) {
+		return SplitKind::NONE;
+	}
+	for (auto &branch : branches) {
+		if (branch.left_expr.get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    branch.right_expr.get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return SplitKind::EXPRESSION_KEYS;
+		}
+	}
+	return SplitKind::COLUMN_KEYS;
 }
 
 bool DisjunctiveJoinRewriter::CollectBranches(const LogicalOperator &join, vector<Branch> &out_branches) {
