@@ -210,7 +210,9 @@ public:
 private:
 	friend class SortedRunMergerGlobalState;
 	shared_ptr<selfevol::BigIntAggregateKernel> rank;
-	idx_t skip = 0, take = 0;
+	static constexpr idx_t RANK_WIDTH = MinValue<idx_t>(256, selfevol::BigIntAggregateKernel::MAX_ENCODED_KEYS);
+	idx_t skip = 0, take = 0, remaining = 0;
+	bool resume_rank = false;
 	//! Computed run boundaries
 	unsafe_vector<SortedRunPartitionBoundary> run_boundaries;
 
@@ -321,7 +323,8 @@ public:
 			auto code = Experiment::ActiveRuns(context, Experiment::RankStage::MERGE);
 			auto limit = code ? Experiment::OrderedLimit(*execution, true) : nullptr;
 			if (limit && !limit->parallel && limit->limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
-			    limit->limit_val.GetConstantValue() <= 32 &&
+			    (limit->limit_val.GetConstantValue() <= 32 ||
+			     (!merger.external && limit->limit_val.GetConstantValue() <= (1U << 20))) &&
 			    limit->offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
 			    limit->offset_val.GetConstantValue() >= merger.partition_size) {
 				if (Experiment::Seek(*limit, lstate.skip, lstate.take, merger.total_count)) {
@@ -337,6 +340,9 @@ public:
 					lstate.partition_idx = 0;
 					lstate.task = SortedRunMergerTask::MERGE_PARTITION;
 					total_scanned = merger.total_count - lstate.take;
+					auto width = MinValue<idx_t>(lstate.RANK_WIDTH, merger.partition_size);
+					lstate.remaining = lstate.take - MinValue(width, lstate.take);
+					lstate.take -= lstate.remaining;
 					progress_scanned = lstate.skip;
 					return true;
 				}
@@ -519,6 +525,15 @@ SourceResultType SortedRunMergerLocalState::ExecuteTask(SortedRunMergerGlobalSta
 			//	fetch_add returns the _previous_ value!
 			const auto scan_count_before_adding = gstate.total_scanned.fetch_add(merged_partition_count);
 			const auto scan_count_after_adding = scan_count_before_adding + merged_partition_count;
+			if (rank && remaining) {
+				gstate.context.FastInterruptCheck();
+				skip += take;
+				take = MinValue(remaining, take);
+				remaining -= take;
+				resume_rank = true;
+				task = SortedRunMergerTask::MERGE_PARTITION;
+				break;
+			}
 			partition_idx = optional_idx::Invalid();
 			task = SortedRunMergerTask::FINISHED;
 			if (scan_count_after_adding == gstate.merger.total_count) {
@@ -776,11 +791,17 @@ void SortedRunMergerLocalState::TemplatedMergePartition(SortedRunMergerGlobalSta
 	using BLOCK_ITERATOR = block_iterator_t<STATE, SORT_KEY>;
 
 	if (rank) {
-		// Search the lower boundary first so equal keys cannot select overlapping ranges.
-		for (idx_t i = 0; i < gstate.num_runs; i++) {
-			run_boundaries[i] = {0, gstate.merger.sorted_runs[i]->Count()};
+		// Resume at the previous upper boundary so ties cannot duplicate or skip records.
+		if (resume_rank) {
+			for (auto &boundary : run_boundaries) {
+				boundary.begin = boundary.end;
+			}
+		} else {
+			for (idx_t i = 0; i < gstate.num_runs; i++) {
+				run_boundaries[i] = {0, gstate.merger.sorted_runs[i]->Count()};
+			}
+			TemplatedComputePartitionBoundaries<STATE, SORT_KEY_TYPE>(gstate, 0, states);
 		}
-		TemplatedComputePartitionBoundaries<STATE, SORT_KEY_TYPE>(gstate, 0, states);
 		const auto lower = run_boundaries;
 		for (idx_t i = 0; i < gstate.num_runs; i++) {
 			run_boundaries[i].end = gstate.merger.sorted_runs[i]->Count();
@@ -820,9 +841,9 @@ void SortedRunMergerLocalState::TemplatedMergePartition(SortedRunMergerGlobalSta
 		if (merged_partition_count != take) {
 			throw InternalException("Incomplete merge rank window");
 		}
-		SORT_KEY scratch[32], original[32];
-		string_t keys[32];
-		sel_t order[32];
+		SORT_KEY scratch[RANK_WIDTH], original[RANK_WIDTH];
+		string_t keys[RANK_WIDTH];
+		sel_t order[RANK_WIDTH];
 		for (idx_t j = 0; j < take; j++) {
 			scratch[j] = original[j] = merged_partition_keys[j];
 			scratch[j].Deconstruct(keys[j]);
@@ -1285,7 +1306,8 @@ SourceResultType SortedRunMerger::GetData(ExecutionContext &context, DataChunk &
 		if (gstate.observe_merge) {
 			auto limit = selfevol::AggregateExperiment::OrderedLimit(context, true);
 			if (limit && !limit->parallel && limit->limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
-			    limit->limit_val.GetConstantValue() <= 32 &&
+			    (limit->limit_val.GetConstantValue() <= 32 ||
+			     (!external && limit->limit_val.GetConstantValue() <= (1U << 20))) &&
 			    limit->offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
 			    limit->offset_val.GetConstantValue() >= partition_size) {
 				selfevol::FilterWork sample;

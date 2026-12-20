@@ -102,6 +102,9 @@ TEST_CASE("Self evolution merge rank window", "[.][selfevol]") {
 	check("SELECT i,k FROM ranks ORDER BY k,i DESC LIMIT 32 OFFSET 599998", 3);
 	check("SELECT i FROM ranks ORDER BY i LIMIT 1 OFFSET 600001", 0);
 	check("SELECT i FROM ranks ORDER BY i LIMIT 100 OFFSET 500000", 0);
+	check("SELECT i,k,v FROM ranks ORDER BY k,i LIMIT 777 OFFSET 540000", 777);
+	check("SELECT k FROM ranks ORDER BY k LIMIT 1000000 OFFSET 590000", 10001);
+	check("SELECT i FROM ranks ORDER BY i LIMIT 1048577 OFFSET 500000", 0);
 	check("SELECT k FROM ranks ORDER BY k NULLS FIRST LIMIT 17 OFFSET 500000", 17);
 	string branches =
 	    "SELECT * FROM ((SELECT i FROM ranks ORDER BY i DESC) UNION ALL (SELECT i FROM ranks ORDER BY i)) u ";

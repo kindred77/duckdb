@@ -421,7 +421,7 @@ Q425,table,node,TABLE_SCAN,1,1,admitted,
 Q426,table,node,TABLE_SCAN,1,1,admitted,
 Q427,table,node,ORDER_BY,1,1,admitted,
 Q428,table,node,TABLE_SCAN,1,1,admitted,
-Q429,table,node,TABLE_SCAN,1,1,rejected,cost
+Q429,table,node,TABLE_SCAN,1,1,admitted,
 Q430,table,node,TABLE_SCAN,1,1,admitted,
 Q431,table,node,TABLE_SCAN,1,1,admitted,
 Q432,table,node,TABLE_SCAN,1,1,admitted,

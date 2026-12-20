@@ -45,7 +45,8 @@ bool selfevol::AggregateExperiment::Seek(PhysicalStreamingLimit &op, idx_t &offs
 		return false;
 	}
 	auto skip = op.offset_val.GetConstantValue(), take = op.limit_val.GetConstantValue();
-	if (!take || take > 1 << 18 || skip > NumericLimits<idx_t>::Maximum() - take) {
+	if (!take || take > (branch_rows.IsValid() ? 1U << 20 : 1U << 18) ||
+	    skip > NumericLimits<idx_t>::Maximum() - take) {
 		return false;
 	}
 	auto &state = op.op_state->Cast<StreamingLimitGlobalState>();
