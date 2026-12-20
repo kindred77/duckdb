@@ -179,7 +179,8 @@ optional_ptr<PhysicalStreamingLimit> selfevol::AggregateExperiment::OrderedLimit
 class PackedOrder {
 public:
 	static unique_ptr<PackedOrder> Bind(const PhysicalOrder &op, ClientContext &context,
-	                                    selfevol::AggregateExperiment::RankObserver &observe) {
+	                                    selfevol::AggregateExperiment::RankObserver &observe,
+	                                    std::optional<idx_t> &byte_column, bool &bucket) {
 		if (op.is_index_sort || op.orders.empty() || op.types.empty() || op.types.size() > 3 ||
 		    op.children.size() != 1 || op.children[0].get().types != op.types ||
 		    TaskScheduler::GetScheduler(context).NumberOfThreads() != 1) {
@@ -238,11 +239,25 @@ public:
 		}
 		using Mode = selfevol::AggregateExperiment::RankMode;
 		const bool scalar = op.types.size() == 1 && op.types[0] == LogicalType::INTEGER;
-		const auto mode = std::find(op.types.begin(), op.types.end(), LogicalType::VARCHAR) != op.types.end()
-		                      ? Mode::TEXT_ORDER
-		                  : scalar ? Mode::SCALAR_ORDER
-		                           : Mode::PAIR_ORDER;
-		auto code = selfevol::AggregateExperiment::ActiveRank(context, observe, mode);
+		const auto leading = op.types[columns[0]];
+		const auto trailing = op.types[columns[1]];
+		auto mode = scalar                                                                ? Mode::SCALAR_ORDER
+		            : leading == LogicalType::VARCHAR || trailing == LogicalType::VARCHAR ? Mode::TEXT_ORDER
+		            : leading == LogicalType::DATE || trailing == LogicalType::DATE       ? Mode::DATE_ORDER
+		            : leading == LogicalType::INTEGER
+		                ? (trailing == LogicalType::TINYINT ? Mode::NARROW_SUFFIX : Mode::WIDE_PAIR)
+		                : Mode::PAIR_ORDER;
+		Mode bound = Mode::ANY;
+		auto code = selfevol::AggregateExperiment::ActiveRank(context, observe, mode, bound);
+		if (mode == Mode::PAIR_ORDER && op.types.size() == 2) {
+			if (!code && !observe) {
+				code = selfevol::AggregateExperiment::ActiveRank(context, observe, Mode::BYTE_BUCKET, bound);
+			}
+			if (bound != Mode::ANY) {
+				byte_column = columns[0];
+				bucket = bound == Mode::BYTE_BUCKET;
+			}
+		}
 		if (!code) {
 			return nullptr;
 		}
@@ -265,7 +280,9 @@ public:
 		result->first = columns[0];
 		result->mask = mask;
 		result->capacity = cap;
+		result->grow = mode == Mode::DATE_ORDER;
 		result->scalar = scalar;
+		result->bucket = bucket;
 		return result;
 	}
 	// Midpoints preserve byte order without renumbering buffered keys. Exhaustion triggers native replay.
@@ -337,9 +354,20 @@ public:
 		if (input.size() > capacity - size) {
 			return false;
 		}
-		if (!size) {
+		if (size + input.size() > allocated) {
+			// Several ordered date partitions may coexist before any one of them is read.
+			auto target =
+			    grow
+			        ? MinValue(capacity, MaxValue<idx_t>(size + input.size(), MaxValue<idx_t>(1U << 20, allocated * 2)))
+			        : capacity;
+			auto width = scalar ? sizeof(uint32_t) : sizeof(uint64_t);
 			try {
-				data = BufferAllocator::Get(ctx).Allocate(capacity * (scalar ? sizeof(uint32_t) : sizeof(uint64_t)));
+				auto next = BufferAllocator::Get(ctx).Allocate(target * width);
+				if (size) {
+					memcpy(next.get(), data.get(), size * width);
+				}
+				data = std::move(next);
+				allocated = target;
 			} catch (OutOfMemoryException &) {
 				return false;
 			}
@@ -467,6 +495,8 @@ public:
 		idx_t take = size;
 		if (auto limit = selfevol::AggregateExperiment::OrderedLimit(context)) {
 			selfevol::AggregateExperiment::Seek(*limit, position, take);
+		} else if (auto branch = selfevol::AggregateExperiment::OrderedLimit(context, true)) {
+			selfevol::AggregateExperiment::Seek(*branch, position, take, size);
 		}
 		code->filtered_rows += MinValue(position, size);
 		position = MinValue(position, size);
@@ -477,8 +507,49 @@ public:
 		if (scalar) {
 			Select(context, ScalarKeys());
 		} else {
-			Select(context, Keys());
+			if (!bucket || !SelectBucket(context)) {
+				Select(context, Keys());
+			}
 		}
+	}
+	// If the requested slice lies in a single leading-byte bin, only order its suffixes.
+	bool SelectBucket(ExecutionContext &context) {
+		idx_t counts[258] = {};
+		auto bin = [](uint64_t key) -> idx_t {
+			const auto hi = uint32_t(key >> 32);
+			if (hi == 0) {
+				return 0;
+			}
+			if (hi == UINT32_MAX) {
+				return 257;
+			}
+			return 1 + ((hi & 255U) ^ 128U);
+		};
+		auto keys = Keys();
+		for (idx_t j = 0; j < size; j++) {
+			counts[bin(keys[j])]++;
+		}
+		context.client.InterruptCheck();
+		idx_t base = 0;
+		for (idx_t k = 0; k < 258; k++) {
+			auto next = base + counts[k];
+			if (position >= base && end <= next) {
+				auto first_key = std::partition(keys, keys + size, [&](uint64_t x) { return bin(x) < k; });
+				context.client.InterruptCheck();
+				auto out = std::partition(first_key, keys + size, [&](uint64_t x) { return bin(x) == k; });
+				D_ASSERT(first_key == keys + base && out == keys + next);
+				if (position > base) {
+					std::nth_element(keys + base, keys + position, out);
+				}
+				if (end < next) {
+					std::nth_element(keys + position, keys + end, out);
+				}
+				std::sort(keys + position, keys + end);
+				return true;
+			}
+			base = next;
+		}
+		return false;
 	}
 	template <class Iter>
 	void Select(ExecutionContext &context, Iter begin) {
@@ -503,7 +574,10 @@ public:
 	int32_t null_key[2];
 	map<string, int32_t> labels;
 	map<int32_t, string> strings;
+	bool grow = false;
+	idx_t allocated = 0;
 	bool scalar = false;
+	bool bucket = false;
 	idx_t first = 0, capacity = 0, size = 0, position = 0, end = 0;
 	uint64_t mask = 0;
 };
@@ -512,13 +586,16 @@ class OrderGlobalSinkState : public GlobalSinkState {
 public:
 	OrderGlobalSinkState(const PhysicalOrder &op, ClientContext &context)
 	    : sort(context, op.orders, op.children[0].get().types, op.projections, op.is_index_sort),
-	      state(sort.GetGlobalSinkState(context)), packed(PackedOrder::Bind(op, context, observe)) {
+	      state(sort.GetGlobalSinkState(context)),
+	      packed(PackedOrder::Bind(op, context, observe, byte_column, bucket)) {
 	}
 
 public:
 	Sort sort;
 	unique_ptr<GlobalSinkState> state;
 	selfevol::AggregateExperiment::RankObserver observe;
+	std::optional<idx_t> byte_column;
+	bool bucket = false;
 	unique_ptr<PackedOrder> packed;
 	idx_t MaxThreads(idx_t source_max_threads) override {
 		return packed ? 1 : source_max_threads;
@@ -562,6 +639,22 @@ unique_ptr<GlobalSinkState> PhysicalOrder::GetGlobalSinkState(ClientContext &con
 SinkResultType PhysicalOrder::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<OrderLocalSinkState>();
+	// Choose the nullable byte domain once, before buffering or observing the first batch.
+	if (gstate.byte_column && chunk.size()) {
+		auto validity = chunk.data[*gstate.byte_column].Validity();
+		bool nullable = false;
+		for (idx_t j = 0; j < chunk.size(); j++) {
+			if (!validity.IsValid(j)) {
+				nullable = true;
+				break;
+			}
+		}
+		if (gstate.bucket != nullable) {
+			gstate.packed.reset();
+			gstate.observe = {};
+		}
+		gstate.byte_column.reset();
+	}
 	// Avoid materializing an ordered payload for a short initial batch.
 	if (gstate.packed && gstate.packed->payload && !gstate.packed->size && chunk.size() < STANDARD_VECTOR_SIZE) {
 		gstate.packed.reset();

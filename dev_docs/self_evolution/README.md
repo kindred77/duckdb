@@ -68,7 +68,7 @@
 
 ## 当前判断
 
-**[数据页与计算区域扩展](implementation_plan.md#数据页与计算区域扩展)** 基线 dd3ea96a138，P0、P1 共 17 项在研，排除 CBO、P2。
+**[数据页与计算区域扩展](implementation_plan.md#数据页与计算区域扩展)** 基线 dd3ea96a138，P0、P1 共 17 项在研，排除 CBO、P2。[自动维护](automatic_windows.csv)已达 25 族。
 
 **[计算收益与自适应复用](implementation_plan.md#计算收益与自适应复用)** 本阶段 P0、P1 共 14 项已核验，排除 CBO 和 P2。[自动维护](automatic_windows.csv)达到 20 族，字符串排序用 1 GB 训练、4 GB 留出。代表族全准备成本降 40.91%/35.46%。[数据页回测](page_backtest.csv)47 条误发布 1 条，误拒绝 0 条。
 

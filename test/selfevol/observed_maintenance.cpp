@@ -42,7 +42,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto &ctx = *origin.context;
 	const bool projection = family == Cycle::Family::PROJECTION || family == Cycle::Family::DOUBLE_BANDS;
 	auto rank = family == Cycle::Family::RANK;
-	const bool contains = family == Cycle::Family::TEXT_SCAN && training == "Q217";
+	const bool contains = family == Cycle::Family::CONTAINS_SCAN;
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
@@ -76,7 +76,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	limits.max_resident_bytes = 1 << 20;
 	limits.max_wall_ns = 2000000000;
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
-	const bool predicate = small || direct || family == Cycle::Family::TEXT_SCAN ||
+	const bool predicate = contains || small || direct || family == Cycle::Family::TEXT_SCAN ||
 	                       family == Cycle::Family::DOUBLE_SCAN || family == Cycle::Family::SCAN ||
 	                       family == Cycle::Family::FILTER;
 	const idx_t rounds = small                                  ? 4
@@ -378,7 +378,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		std::reverse(holdouts.begin(), holdouts.end());
 	}
 	// Repeat balanced scan windows to measure the cost of one publication across six uses per SQL.
-	const idx_t windows = (family == Cycle::Family::SCAN || family == Cycle::Family::DOUBLE_SCAN) ? 3 : 1;
+	const idx_t windows = (contains || family == Cycle::Family::SCAN || family == Cycle::Family::DOUBLE_SCAN) ? 3 : 1;
 	for (idx_t k = 0; k < windows; k++) {
 		for (auto &sample : holdouts) {
 			net += window(sample.first, sample.second);
@@ -426,6 +426,18 @@ TEST_CASE("Self evolution YihuDB automatic double bands", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic encoded top", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::ENCODED_TOP, "Q193", {{"Q196", 100000000}, {"Q415", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic date lanes", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::DATE_ORDER, "Q290", {{"Q235", 100000000}, {"Q571", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic integer lanes", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::WIDE_PAIR, "Q380", {{"Q381", 56004817}, {"Q382", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic narrow suffix", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::NARROW_SUFFIX, "Q299", {{"Q345", 56004817}, {"Q347", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic byte buckets", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::BYTE_BUCKET, "Q194", {{"Q185", 100000000}, {"Q195", 100000000}});
 }
 TEST_CASE("Self evolution YihuDB automatic scalar order", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::SCALAR_ORDER, "Q351", {{"Q361", 56004817}, {"Q372", 56004817}});
@@ -495,9 +507,10 @@ TEST_CASE("Self evolution text scan observation isolation", "[.][selfevol]") {
 	    con.Query("COPY (SELECT (i%7)::VARCHAR k,i v FROM range(200000) r(i)) TO '" + file + "' (FORMAT PARQUET)"));
 	auto &ctx = *con.context;
 	auto family = MaintenanceFamily::TEXT_SCAN;
+	REQUIRE(KernelCatalog::Get(ctx, family) != KernelCatalog::Get(ctx, MaintenanceFamily::CONTAINS_SCAN));
 	auto catalog = KernelCatalog::Get(ctx, family);
 	AutomaticMaintenance cycle(ctx, family, 2, MaintenanceLimits {});
-	for (string condition : {"k<'2'", "v>9"}) {
+	for (string condition : {"k<'2'", "contains(k, '2')"}) {
 		cycle.Submit([&]() -> unique_ptr<QueryResult> {
 			return con.Query("SELECT count(*) FROM read_parquet('" + file + "') WHERE " + condition);
 		});
@@ -510,7 +523,7 @@ TEST_CASE("Self evolution text scan observation isolation", "[.][selfevol]") {
 }
 
 TEST_CASE("Self evolution YihuDB automatic contains", "[.][selfevol]") {
-	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q217", {{"Q247", 100000000}, {"Q251", 100000000}});
+	CheckBusinessCycle(MaintenanceFamily::CONTAINS_SCAN, "Q217", {{"Q247", 100000000}, {"Q251", 100000000}});
 }
 TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
