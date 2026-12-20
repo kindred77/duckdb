@@ -2,6 +2,7 @@
 #include "storage_file_observation.hpp"
 #include "../../extension/rocksdb/storage/storage_domain_internal.hpp"
 #include "../../extension/rocksdb/storage/reclaim_policy.h"
+#include "../../extension/rocksdb/io/verified_synopsis.hpp"
 #include "test_exception_matcher.hpp"
 #include "rocksdb/bounded_compaction.h"
 #include "rocksdb/utilities/stackable_db.h"
@@ -58,6 +59,27 @@ struct SynopsisCacheObserver final : rocksdb::StackableDB {
 	idx_t released = 0;
 };
 } // namespace
+
+TEST_CASE("Packed synopsis verification checks each payload and releases all blocks", "[rocks_synopsis_pressure]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	{
+		auto cache = CreateVerifiedBasePages(manager);
+		for (idx_t i = 0; i < 8193; ++i) {
+			auto bytes = std::to_string(i);
+			bytes.resize(i % 2 ? 96 : 480, 'x');
+			auto digest = synopsis::Digest(bytes);
+			REQUIRE(synopsis::VerifyPayload(*cache, bytes, digest));
+			REQUIRE(synopsis::VerifyPayload(*cache, bytes, digest));
+			bytes.back() ^= 1;
+			REQUIRE_FALSE(synopsis::VerifyPayload(*cache, bytes, digest));
+			bytes.pop_back();
+			REQUIRE_FALSE(synopsis::VerifyPayload(*cache, bytes, digest));
+		}
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
 
 TEST_CASE("Synopsis verification releases its blocks and falls back under pressure", "[rocks_synopsis_pressure]") {
 	DuckDB db(nullptr);

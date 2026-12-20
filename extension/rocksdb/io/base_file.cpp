@@ -1093,6 +1093,8 @@ struct BaseSegmentLayout {
 	BaseReadMetrics metrics;
 };
 
+static constexpr idx_t MAX_VERIFIED_SYNOPSIS_BYTES = 480;
+
 class VerifiedBasePages {
 	struct Entry {
 		std::mutex lock;
@@ -1105,7 +1107,7 @@ class VerifiedBasePages {
 	static constexpr idx_t SLOT_COUNT = 2048;
 	static constexpr idx_t SYNOPSIS_SLOTS = 1024;
 	static constexpr idx_t WAYS = 4;
-	static_assert(SLOT_COUNT % WAYS == 0 && SYNOPSIS_SLOTS % WAYS == 0);
+	static_assert(SLOT_COUNT % WAYS == 0);
 	static constexpr idx_t MAX_LENGTH = 16384;
 
 public:
@@ -1132,6 +1134,54 @@ public:
 	}
 
 private:
+	static bool AccessSynopsis(BufferManager &manager, Entry &entry, const Hash &digest, const_data_ptr_t data,
+	                           idx_t length, bool publish) {
+		constexpr idx_t stride = sizeof(uint16_t) + sizeof(Hash) + MAX_VERIFIED_SYNOPSIS_BYTES;
+		std::unique_lock<std::mutex> guard(entry.lock, std::try_to_lock);
+		if (!guard || length > MAX_VERIFIED_SYNOPSIS_BYTES) {
+			return false;
+		}
+		auto &count = entry.length;
+		try {
+			BufferHandle buffer;
+			if (entry.block && entry.block->GetMemory().GetState() == BlockState::BLOCK_LOADED) {
+				buffer = manager.Pin(entry.block);
+			}
+			if (!buffer.IsValid()) {
+				if (!publish) {
+					return false;
+				}
+				buffer = manager.Allocate(MemoryTag::EXTENSION, length, true);
+				count = 0;
+				entry.block = buffer.GetBlockHandle();
+			}
+			// Use only complete records within the existing allocation. The pin never escapes this lock.
+			const auto capacity = MinValue<idx_t>(8, buffer.GetFileBuffer().Size() / stride);
+			if (!capacity || count > capacity) {
+				return false;
+			}
+			for (idx_t i = 0; i < count; ++i) {
+				const auto record = buffer.Ptr() + i * stride;
+				if (Load<uint16_t>(record) == length &&
+				    memcmp(record + sizeof(uint16_t), digest.data(), digest.size()) == 0 &&
+				    memcmp(record + sizeof(uint16_t) + digest.size(), data, length) == 0) {
+					return true;
+				}
+			}
+			if (publish) {
+				const auto slot = count < capacity ? count : Load<uint32_t>(digest.data() + 4) % capacity;
+				auto record = buffer.GetDataMutable() + slot * stride;
+				Store<uint16_t>(uint16_t(length), record);
+				memcpy(record + sizeof(uint16_t), digest.data(), digest.size());
+				memcpy(record + sizeof(uint16_t) + digest.size(), data, length);
+				count = MaxValue<idx_t>(count, slot + 1);
+			}
+		} catch (const OutOfMemoryException &) {
+			return false;
+		}
+		return false;
+	}
+
 	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish) {
 		auto &manager = metadata.manager;
 		std::call_once(initialize, [&] {
@@ -1149,9 +1199,10 @@ private:
 			return false;
 		}
 		const auto hash = Load<uint32_t>(digest.data());
-		const auto offset = synopsis ? SLOT_COUNT : 0;
-		const auto slots = synopsis ? SYNOPSIS_SLOTS : SLOT_COUNT;
-		const auto first = offset + (hash % slots) / WAYS * WAYS;
+		if (synopsis) {
+			return AccessSynopsis(manager, entries[SLOT_COUNT + hash % SYNOPSIS_SLOTS], digest, data, length, publish);
+		}
+		const auto first = (hash % SLOT_COUNT) / WAYS * WAYS;
 		// The first slot's lock covers the entire set. Never wait for a concurrent reader.
 		std::unique_lock<std::mutex> guard(entries[first].lock, std::try_to_lock);
 		if (!guard) {
@@ -1217,7 +1268,7 @@ std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manage
 
 bool synopsis::VerifyPayload(VerifiedBasePages &cache, std::string_view payload,
                              const std::array<uint8_t, 32> &expected) {
-	if (payload.size() < 96 || payload.size() > 480) {
+	if (payload.size() < 96 || payload.size() > MAX_VERIFIED_SYNOPSIS_BYTES) {
 		return synopsis::Digest(payload) == expected;
 	}
 	return cache.VerifySynopsis(expected, payload);
