@@ -64,15 +64,24 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
 		CardinalityValue source_cardinality = 0;
 		bool null_extended = false;
+		bool repeatable_asof_match = false;
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 			if (children[child_idx].get().GetColumnStats(binding)) {
 				source_cardinality = children[child_idx].get().cardinality;
+				repeatable_asof_match = op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN && child_idx == 1;
 				null_extended = child_idx < null_extended_children.size() && null_extended_children[child_idx];
 				break;
 			}
 		}
 		// base stats do not account for NULLs added by an outer join
-		if (!null_extended) {
+		if (repeatable_asof_match && source->base_stats) {
+			auto stats = make_shared_ptr<BaseStatistics>(source->base_stats->Copy());
+			stats->ResetAdditiveStatistics();
+			if (null_extended) {
+				stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+			}
+			result.columns.back().base_stats = std::move(stats);
+		} else if (!null_extended) {
 			result.columns.back().base_stats = source->base_stats;
 		} else if (op.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && source->base_stats) {
 			// Padding only adds NULLs. Preserve the input range without changing the child snapshot.
@@ -81,7 +90,7 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 			result.columns.back().base_stats = std::move(padded);
 		}
 		if (source->list_stats) {
-			if (null_extended) {
+			if (null_extended && !repeatable_asof_match) {
 				// null-extended join sides grow through rows that hold no lists: keep the source total
 				result.columns.back().list_stats = source->list_stats;
 			} else {
@@ -352,6 +361,31 @@ static optional<RelationStats> ExtractJoinStats(LogicalJoin &join,
 	auto cardinality = JoinCardinality(join, child_stats[0], child_stats[1]);
 	auto maximum = RelationStatisticsHelper::JoinCardinalityBound(join.join_type, child_stats[0].get().max_cardinality,
 	                                                              child_stats[1].get().max_cardinality);
+	if (join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+		// Each probe picks at most one match. RIGHT and FULL may also emit unmatched build rows.
+		const auto &left = child_stats[0].get();
+		const auto &right = child_stats[1].get();
+		switch (join.join_type) {
+		case JoinType::INNER:
+			cardinality = right.IsEmpty() ? CardinalityValue(0) : left.GetCardinality();
+			maximum = right.IsEmpty() ? optional_idx(0) : left.max_cardinality;
+			break;
+		case JoinType::LEFT:
+			cardinality = left.GetCardinality();
+			maximum = left.max_cardinality;
+			break;
+		case JoinType::RIGHT:
+		case JoinType::OUTER:
+			maximum = RelationStatisticsHelper::AddCardinalityBounds(left.max_cardinality, right.max_cardinality);
+			if (join.join_type == JoinType::RIGHT && right.IsEmpty()) {
+				cardinality = 0;
+				maximum = 0;
+			}
+			break;
+		default:
+			break;
+		}
+	}
 	if (join.join_type != JoinType::MARK) {
 		// join sides that can be null-extended must not scale their list element counts
 		vector<bool> null_extended_children(2, false);
@@ -646,6 +680,7 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		return ExtractLimitStats(op.Cast<LogicalLimit>(), child_stats[0].get());
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_stats.size() != 2) {
 			return {};

@@ -4063,6 +4063,66 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	con.Rollback();
 }
 
+TEST_CASE("CBO ASOF snapshots retain the inequality and bound one match per probe",
+          "[cbo][cbo_statistics][cbo_asof_stats]") {
+	const auto type = GENERATE(JoinType::INNER, JoinType::LEFT, JoinType::RIGHT, JoinType::OUTER);
+	CAPTURE(type);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probes(k INTEGER, t INTEGER NOT NULL);"
+	                          "INSERT INTO probes VALUES (1,2),(1,3),(NULL,4);"
+	                          "CREATE TABLE prices(k INTEGER, t INTEGER NOT NULL);"
+	                          "INSERT INTO prices VALUES (1,1),(NULL,2),(1,5),(2,6)"));
+	con.BeginTransaction();
+	auto plan = BindStatisticsQuery(con, "SELECT * FROM probes a ASOF JOIN prices b "
+	                                     "ON a.k IS NOT DISTINCT FROM b.k AND a.t>=b.t");
+	REQUIRE(plan->children.size() == 1);
+	auto input = std::move(plan->children[0]);
+	REQUIRE(input->type == LogicalOperatorType::LOGICAL_ASOF_JOIN);
+	input->Cast<LogicalComparisonJoin>().join_type = type;
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	auto copy = snapshot.CopyOperatorWithoutChildren();
+	REQUIRE(copy->type == LogicalOperatorType::LOGICAL_ASOF_JOIN);
+	auto &join = copy->Cast<LogicalComparisonJoin>();
+	CHECK(join.join_type == type);
+	REQUIRE(join.conditions.size() == 2);
+	CHECK(join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	CHECK(join.conditions[1].GetComparisonType() == ExpressionType::COMPARE_GREATERTHANOREQUALTO);
+	CHECK_FALSE(MemoPattern::CreateJoinRegionPattern().CanMatchRoot(memo, expression));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto &groups = memo.GetChildGroups(expression);
+	auto left = provider.GetGroupStatisticsSnapshot(groups[0])->CopyStatistics(budget);
+	auto right = provider.GetGroupStatisticsSnapshot(groups[1])->CopyStatistics(budget);
+	const bool emit_right = type == JoinType::RIGHT || type == JoinType::OUTER;
+	left.relation.max_cardinality = 3;
+	auto lhs = provider.CreateSnapshot(groups[0], left, budget);
+	for (auto rows : {idx_t(4), idx_t(0)}) {
+		CAPTURE(rows);
+		RelationStatisticsHelper::ApplyCardinality(right.relation, rows);
+		right.rows = rows;
+		right.relation.max_cardinality = rows;
+		auto rhs = provider.CreateSnapshot(groups[1], right, budget);
+		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {lhs, rhs});
+		const bool empty = !rows && (type == JoinType::INNER || type == JoinType::RIGHT);
+		CHECK(result->estimated_rows == (empty ? 0 : emit_right && rows ? 4 : 3));
+		CHECK(result->max_cardinality == optional_idx(empty ? 0 : emit_right ? 3 + rows : 3));
+		if (rows) {
+			auto &columns = result->GetColumns();
+			REQUIRE(columns.size() == 4);
+			CHECK((!columns[1].statistics || columns[1].statistics->CanHaveNull()) == emit_right);
+			REQUIRE(columns[3].statistics);
+			CHECK(columns[3].statistics->CanHaveNull() == (type == JoinType::LEFT || type == JoinType::OUTER));
+			CHECK_FALSE(rhs->GetColumns()[1].statistics->CanHaveNull());
+		}
+	}
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO positional joins preserve ranges and pad either input without duplicating lists",
           "[cbo][cbo_statistics][cbo_positional_stats]") {
 	DuckDB db(nullptr);

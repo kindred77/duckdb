@@ -209,6 +209,7 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 			throw NotImplementedException("Memo ANY join requires a bound condition");
 		}
 		return;
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (node.Cast<LogicalComparisonJoin>().filter_pushdown) {
 			throw NotImplementedException("Memo cannot capture join filter construction state");
@@ -275,6 +276,7 @@ NativeOperatorSnapshot::CaptureColumnLifetimeOperator(unique_ptr<LogicalOperator
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_types.size() != 2) {
 			throw InternalException("Column lifetime candidate requires two join inputs");
@@ -481,9 +483,10 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		result = std::move(join);
 		break;
 	}
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &source = node->Cast<LogicalComparisonJoin>();
-		auto join = make_uniq<LogicalComparisonJoin>(source.join_type);
+		auto join = make_uniq<LogicalComparisonJoin>(source.join_type, source.type);
 		join->mark_index = source.mark_index;
 		join->left_projection_map = source.left_projection_map;
 		join->right_projection_map = source.right_projection_map;

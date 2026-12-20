@@ -580,12 +580,6 @@ static optional<RelationStats> CombineNonReorderableStats(LogicalOperator &op, c
 	for (auto &stats : child_stats) {
 		result.cardinality = MaxValue(result.cardinality, stats.cardinality);
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN && child_stats.size() == 2) {
-		auto &join = op.Cast<LogicalComparisonJoin>();
-		result.cardinality = join.join_type == JoinType::RIGHT || join.join_type == JoinType::OUTER
-		                         ? child_stats[1].cardinality
-		                         : child_stats[0].cardinality;
-	}
 
 	auto bindings = op.GetColumnBindings();
 	RelationColumnStatsLookup lookup;

@@ -2263,6 +2263,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				column.statistics = group_metadata[i];
 			} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 			            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			            shape.type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
 			            shape.type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
 			            shape.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN) &&
 			           relation_column.base_stats &&
