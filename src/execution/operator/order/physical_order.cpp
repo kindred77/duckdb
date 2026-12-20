@@ -178,6 +178,7 @@ optional_ptr<PhysicalStreamingLimit> selfevol::AggregateExperiment::OrderedLimit
 // Both ordered fields are the entire row. No row identity or payload is lost by packing.
 class PackedOrder {
 public:
+	using Mode = selfevol::AggregateExperiment::RankMode;
 	static unique_ptr<PackedOrder> Bind(const PhysicalOrder &op, ClientContext &context,
 	                                    selfevol::AggregateExperiment::RankObserver &observe,
 	                                    std::optional<idx_t> &byte_column, bool &bucket) {
@@ -237,7 +238,6 @@ public:
 		if (op.orders.size() == 2 && columns[0] == columns[1]) {
 			return nullptr;
 		}
-		using Mode = selfevol::AggregateExperiment::RankMode;
 		const bool scalar = op.types.size() == 1 && op.types[0] == LogicalType::INTEGER;
 		const auto leading = op.types[columns[0]];
 		const auto trailing = op.types[columns[1]];
@@ -249,13 +249,29 @@ public:
 		                : Mode::PAIR_ORDER;
 		Mode bound = Mode::ANY;
 		auto code = selfevol::AggregateExperiment::ActiveRank(context, observe, mode, bound);
+		// Independent leases can select narrower strategies for the same physical key layout.
+		if (!code && !observe && op.types.size() == 2) {
+			auto bind = [&](Mode candidate) {
+				code = selfevol::AggregateExperiment::ActiveRank(context, observe, candidate, bound);
+			};
+			if (mode == Mode::WIDE_PAIR) {
+				bind(op.orders[0].type == op.orders[1].type ? Mode::TAIL_HEAP : Mode::MIXED_RADIX);
+			} else if (mode == Mode::NARROW_SUFFIX) {
+				bind(Mode::COMPACT_PREFIX);
+			} else if (mode == Mode::PAIR_ORDER && op.orders[1].type == OrderType::ASCENDING) {
+				bind(Mode::ORDERED_BIN);
+				if (!code && !observe && op.orders[0].null_order == OrderByNullType::NULLS_LAST) {
+					bind(Mode::NULL_SLICE);
+				}
+			}
+		}
 		if (mode == Mode::PAIR_ORDER && op.types.size() == 2) {
 			if (!code && !observe) {
 				code = selfevol::AggregateExperiment::ActiveRank(context, observe, Mode::BYTE_BUCKET, bound);
 			}
 			if (bound != Mode::ANY) {
 				byte_column = columns[0];
-				bucket = bound == Mode::BYTE_BUCKET;
+				bucket = bound == Mode::BYTE_BUCKET || bound == Mode::NULL_SLICE;
 			}
 		}
 		if (!code) {
@@ -283,6 +299,7 @@ public:
 		result->grow = mode == Mode::DATE_ORDER;
 		result->scalar = scalar;
 		result->bucket = bucket;
+		result->strategy = bound;
 		return result;
 	}
 	// Midpoints preserve byte order without renumbering buffered keys. Exhaustion triggers native replay.
@@ -360,7 +377,7 @@ public:
 			    grow
 			        ? MinValue(capacity, MaxValue<idx_t>(size + input.size(), MaxValue<idx_t>(1U << 20, allocated * 2)))
 			        : capacity;
-			auto width = scalar ? sizeof(uint32_t) : sizeof(uint64_t);
+			auto width = scalar ? sizeof(uint32_t) : strategy == Mode::COMPACT_PREFIX ? 6U : sizeof(uint64_t);
 			try {
 				auto next = BufferAllocator::Get(ctx).Allocate(target * width);
 				if (size) {
@@ -381,6 +398,32 @@ public:
 			// A single key needs just the high word. Keep only that word through selection and replay.
 			for (idx_t j = 0; j < input.size(); j++) {
 				ScalarKeys()[size + j] = uint32_t(packed[j] >> 32);
+			}
+			size += input.size();
+			return true;
+		}
+		if (strategy == Mode::COMPACT_PREFIX) {
+			if (input.size() > STANDARD_VECTOR_SIZE) {
+				return false;
+			}
+			uint64_t packed[STANDARD_VECTOR_SIZE];
+			auto &key = input.data[first];
+			auto &suffix = input.data[1 - first];
+			if (!code->Pack(key, suffix, mask, {packed, input.size()})) {
+				if (!Expand(suffix, 1 - first) || !code->Pack(key, *expanded, mask, {packed, input.size()})) {
+					return false;
+				}
+			}
+			auto previous = size ? CompactKey(size - 1) : 0;
+			for (idx_t j = 0; j < input.size(); j++) {
+				if (packed[j] < previous) {
+					return false;
+				}
+				previous = packed[j];
+				auto ptr = data.get() + 6 * (size + j);
+				Store<uint32_t>(uint32_t(previous >> 32), ptr);
+				auto low = uint32_t(previous);
+				Store<uint16_t>(low == 0 ? 0 : low == UINT32_MAX ? 257 : 1 + ((low & 255) ^ 128), ptr + 4);
 			}
 			size += input.size();
 			return true;
@@ -439,6 +482,13 @@ public:
 		size += input.size();
 		return true;
 	}
+	// Store the full integer prefix and one of 258 suffix codes, including both NULL sentinels.
+	uint64_t CompactKey(idx_t index) {
+		auto ptr = data.get() + 6 * index;
+		auto bin = Load<uint16_t>(ptr + 4);
+		uint32_t low = bin == 0 ? 0 : bin == 257 ? UINT32_MAX : 0x80000000U + uint32_t(int32_t(bin) - 129);
+		return (uint64_t(Load<uint32_t>(ptr)) << 32) | low;
+	}
 	uint32_t *ScalarKeys() {
 		return reinterpret_cast<uint32_t *>(data.get());
 	}
@@ -451,7 +501,9 @@ public:
 		auto shift = index == first ? 32 : 0;
 		for (idx_t j = 0; j < n; j++) {
 			auto bits =
-			    scalar ? ScalarKeys()[pos + j] ^ uint32_t(mask >> 32) : uint32_t((Keys()[pos + j] ^ mask) >> shift);
+			    scalar ? ScalarKeys()[pos + j] ^ uint32_t(mask >> 32)
+			           : uint32_t(((strategy == Mode::COMPACT_PREFIX ? CompactKey(pos + j) : Keys()[pos + j]) ^ mask) >>
+			                      shift);
 			int32_t value;
 			memcpy(&value, &bits, sizeof(value));
 			if ((sizeof(T) == 1 || std::is_same<T, date_t>::value) && value == null_key[index]) {
@@ -501,20 +553,58 @@ public:
 		code->filtered_rows += MinValue(position, size);
 		position = MinValue(position, size);
 		end = position + MinValue(size - position, take);
-		if (payload || position == end) {
+		if (payload || position == end || strategy == Mode::COMPACT_PREFIX) {
 			return;
 		}
 		if (scalar) {
 			Select(context, ScalarKeys());
 		} else {
-			if (!bucket || !SelectBucket(context)) {
+			if (strategy == Mode::TAIL_HEAP && size - position <= STANDARD_VECTOR_SIZE) {
+				auto tail = std::make_reverse_iterator(Keys() + size);
+				std::partial_sort(tail, tail + (size - position), tail + size, std::greater<uint64_t>());
+				return;
+			}
+			if (strategy == Mode::MIXED_RADIX && SelectRadix(context)) {
+				return;
+			}
+			if (strategy == Mode::NULL_SLICE && SelectNulls(context)) {
+				return;
+			}
+			if ((!bucket && strategy != Mode::ORDERED_BIN) || !SelectBucket(context)) {
 				Select(context, Keys());
 			}
 		}
 	}
+	bool SelectNulls(ExecutionContext &context) {
+		auto keys = Keys();
+		auto stop = keys + size;
+		auto first_null = std::partition(keys, stop, [](uint64_t x) { return uint32_t(x >> 32) != UINT32_MAX; });
+		context.client.InterruptCheck();
+		if (first_null > keys + position) {
+			return false;
+		}
+		std::nth_element(first_null, keys + position, stop);
+		std::partial_sort(keys + position, keys + end, stop);
+		return true;
+	}
+	bool SelectRadix(ExecutionContext &context) {
+		auto keys = Keys();
+		uint64_t varied = 0;
+		for (idx_t j = 1; j < size; j++) {
+			varied |= keys[j] ^ keys[0];
+		}
+		context.client.InterruptCheck();
+		if (!varied) {
+			return true;
+		}
+		idx_t shift = 0;
+		while ((varied >> shift) > 255) {
+			shift++;
+		}
+		return SelectBin(context, [shift](uint64_t x) { return (x >> shift) & 255; });
+	}
 	// If the requested slice lies in a single leading-byte bin, only order its suffixes.
 	bool SelectBucket(ExecutionContext &context) {
-		idx_t counts[258] = {};
 		auto bin = [](uint64_t key) -> idx_t {
 			const auto hi = uint32_t(key >> 32);
 			if (hi == 0) {
@@ -525,6 +615,11 @@ public:
 			}
 			return 1 + ((hi & 255U) ^ 128U);
 		};
+		return SelectBin(context, bin);
+	}
+	template <class BIN>
+	bool SelectBin(ExecutionContext &context, BIN bin) {
+		idx_t counts[258] = {};
 		auto keys = Keys();
 		for (idx_t j = 0; j < size; j++) {
 			counts[bin(keys[j])]++;
@@ -534,6 +629,22 @@ public:
 		for (idx_t k = 0; k < 258; k++) {
 			auto next = base + counts[k];
 			if (position >= base && end <= next) {
+				if (strategy == Mode::ORDERED_BIN) {
+					// Preserve input order for a monotone secondary key.
+					idx_t count = 0;
+					for (idx_t i = 0; i < size; i++) {
+						if (bin(keys[i]) == k) {
+							std::swap(keys[count++], keys[i]);
+						}
+					}
+					D_ASSERT(count == counts[k]);
+					context.client.InterruptCheck();
+					if (!std::is_sorted(keys, keys + count)) {
+						std::sort(keys, keys + count);
+					}
+					std::rotate(keys, keys + count, keys + next);
+					return true;
+				}
 				auto first_key = std::partition(keys, keys + size, [&](uint64_t x) { return bin(x) < k; });
 				context.client.InterruptCheck();
 				auto out = std::partition(first_key, keys + size, [&](uint64_t x) { return bin(x) == k; });
@@ -574,6 +685,7 @@ public:
 	int32_t null_key[2];
 	map<string, int32_t> labels;
 	map<int32_t, string> strings;
+	Mode strategy = Mode::ANY;
 	bool grow = false;
 	idx_t allocated = 0;
 	bool scalar = false;

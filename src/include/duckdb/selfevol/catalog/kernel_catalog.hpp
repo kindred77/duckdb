@@ -189,6 +189,11 @@ enum class MaintenanceFamily : uint8_t {
 	WIDE_PAIR,
 	NARROW_SUFFIX,
 	BYTE_BUCKET,
+	TAIL_HEAP,
+	MIXED_RADIX,
+	ORDERED_BIN,
+	NULL_SLICE,
+	COMPACT_PREFIX,
 	TEXT_ORDER,
 	COUNT
 };
@@ -268,6 +273,11 @@ public:
 		}
 		switch (family) {
 		case Family::TEXT_ORDER:
+		case Family::TAIL_HEAP:
+		case Family::MIXED_RADIX:
+		case Family::ORDERED_BIN:
+		case Family::NULL_SLICE:
+		case Family::COMPACT_PREFIX:
 		case Family::WIDE_PAIR:
 		case Family::BYTE_BUCKET:
 			return MinValue(available, *limits.max_worker_rss / 2);

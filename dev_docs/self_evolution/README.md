@@ -68,7 +68,7 @@
 
 ## 当前判断
 
-**[计算融合与维护扩展](implementation_plan.md#计算融合与维护扩展)** 基线 a97281e10e9，19 项在研，目标正收益 530、去页脚 405、自动维护 30 族，排除 CBO、P2。
+**[计算融合与维护扩展](implementation_plan.md#计算融合与维护扩展)** 基线 a97281e10e9，19 项已核验，正收益 535、去页脚 409、[自动维护](automatic_windows.csv) 30 族，[排序全准备成本](rank_preparation.csv)降低 32.13% 和 31.52%，排除 CBO、P2。
 
 **[数据页与计算区域扩展](implementation_plan.md#数据页与计算区域扩展)** 基线 dd3ea96a138，P0、P1 共 17 项已核验，排除 CBO、P2。[自动维护](automatic_windows.csv)达到 25 族。[同窗口准备全费](page_preparation.csv)降低 80.65%/80.67%。[31 条独立回测](page_backtest_fresh.csv)误发布 2 条、误拒绝 4 条，未调整准入门槛。
 
