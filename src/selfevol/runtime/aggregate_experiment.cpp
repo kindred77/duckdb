@@ -34,6 +34,7 @@ public:
 	bool shared = false, text = false;
 	AggregateExperiment::Observer observe;
 	AggregateExperiment::RankObserver observe_rank;
+	AggregateExperiment::RankMode rank_mode = AggregateExperiment::RankMode::ANY;
 	shared_ptr<BigIntAggregateKernel> runs;
 	AggregateExperiment::RankStage stage = AggregateExperiment::RankStage::RUN;
 	AggregateExperiment::Observer observe_groups;
@@ -119,8 +120,24 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRuns(ClientContext 
 	}
 	return code;
 }
-void AggregateExperiment::ObserveRank(ClientContext &context, RankObserver observe) {
+void AggregateExperiment::EnableRank(ClientContext &context, shared_ptr<BigIntAggregateKernel> code, RankMode mode) {
+	if (mode == RankMode::MERGE_OFFSET) {
+		EnableRuns(context, std::move(code), RankStage::MERGE);
+		return;
+	}
+	if (!code || code->operation != BigIntReduction::TOP_KEYS) {
+		throw InvalidInputException("Expected rank kernel");
+	}
 	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->rank_mode = mode;
+	state->codes.push_back(std::move(code));
+	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
+		throw InvalidInputException("Duplicate rank experiment");
+	}
+}
+void AggregateExperiment::ObserveRank(ClientContext &context, RankObserver observe, RankMode mode) {
+	auto state = make_shared_ptr<AggregateExperimentState>();
+	state->rank_mode = mode;
 	state->observe_rank = std::move(observe);
 	if (!state->observe_rank || context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
 		throw InvalidInputException("Missing or duplicate Top-N observation");
@@ -170,9 +187,15 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &c
 	if (!CanRank(op)) {
 		return nullptr;
 	}
-	return ActiveRank(context, observe);
+	auto mode = RankMode::ANY;
+	if (op.types.size() == 1 && op.orders.size() == 1) {
+		mode = op.limit + op.offset > BigIntAggregateKernel::MAX_TOP_KEYS ? RankMode::BUFFERED_KEYS
+		                                                                  : RankMode::INLINE_KEYS;
+	}
+	return ActiveRank(context, observe, mode);
 }
-shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext &context, RankObserver &observe) {
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext &context, RankObserver &observe,
+                                                                  RankMode mode) {
 	if (Settings::Get<DebugEnableCboSetting>(context)) {
 		return nullptr;
 	}
@@ -180,6 +203,9 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRank(ClientContext 
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &AGGREGATE_TAG) {
 			auto &state = s.Cast<AggregateExperimentState>();
+			if (state.rank_mode != mode && (state.rank_mode != RankMode::ANY || mode == RankMode::MERGE_OFFSET)) {
+				return;
+			}
 			observe = state.observe_rank;
 			if (state.codes.size() == 1 && state.codes.front()->operation == BigIntReduction::TOP_KEYS) {
 				code = state.codes.front();

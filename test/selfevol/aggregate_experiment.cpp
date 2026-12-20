@@ -250,6 +250,28 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET b=NULL WHERE c=299000"));
 	check("SELECT a,b FROM ord ORDER BY a DESC NULLS LAST,b LIMIT 10 OFFSET 250000", false);
 }
+TEST_CASE("Self evolution rank mode isolation", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	using Mode = AggregateExperiment::RankMode;
+	for (auto mode : {Mode::INLINE_KEYS, Mode::BUFFERED_KEYS, Mode::MERGE_OFFSET}) {
+		for (idx_t limit : {16, 17}) {
+			auto sql = "SELECT i FROM range(10007) t(i) ORDER BY i DESC LIMIT " + to_string(limit);
+			auto expected = con.Query(sql);
+			auto kernel = RankKernel();
+			AggregateExperiment::EnableRank(*con.context, kernel, mode);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			const auto wanted = limit == 16 ? Mode::INLINE_KEYS : Mode::BUFFERED_KEYS;
+			REQUIRE(kernel->accepted.load() == (mode == wanted ? 10007 : 0));
+		}
+	}
+}
+
 TEST_CASE("Self evolution ranked keys", "[selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

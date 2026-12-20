@@ -175,6 +175,9 @@ enum class MaintenanceFamily : uint8_t {
 	DOUBLE_BANDS,
 	DIRECT_JOIN,
 	SMALL_DIRECT_JOIN,
+	INLINE_KEYS,
+	BUFFERED_KEYS,
+	MERGE_OFFSET,
 	COUNT
 };
 //! A database owns one independently budgeted resident version per family.

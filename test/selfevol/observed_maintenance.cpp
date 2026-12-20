@@ -41,6 +41,11 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto &ctx = *origin.context;
 	const bool projection = family == Cycle::Family::PROJECTION || family == Cycle::Family::DOUBLE_BANDS;
 	auto rank = family == Cycle::Family::RANK;
+	using Mode = AggregateExperiment::RankMode;
+	const auto mode = family == Cycle::Family::INLINE_KEYS     ? Mode::INLINE_KEYS
+	                  : family == Cycle::Family::BUFFERED_KEYS ? Mode::BUFFERED_KEYS
+	                  : family == Cycle::Family::MERGE_OFFSET  ? Mode::MERGE_OFFSET
+	                                                           : Mode::ANY;
 	const bool contains = family == Cycle::Family::TEXT_SCAN && training == "Q217";
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
@@ -284,7 +289,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	}
 	auto window = [&](const string &id, idx_t rows) {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
-		if (predicate || price_operators) {
+		if (predicate || price_operators || mode != Mode::ANY) {
 			// SubmitOn installs the family-specific scan lease on both connections.
 			warm(sql);
 		} else {
@@ -396,6 +401,15 @@ TEST_CASE("Self evolution YihuDB automatic double threshold", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic double bands", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::DOUBLE_BANDS, "Q601", {{"Q684", 100000000}, {"Q704", 10000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic inline keys", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::INLINE_KEYS, "Q37", {{"Q182", 24183857}, {"Q88", 99499999}});
+}
+TEST_CASE("Self evolution YihuDB automatic buffered keys", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::BUFFERED_KEYS, "Q450", {{"Q446", 100000000}, {"Q448", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic merge offsets", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::MERGE_OFFSET, "Q290", {{"Q567", 5}, {"Q202", 5}});
 }
 TEST_CASE("Self evolution YihuDB automatic ordered payloads", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::RANK, "Q54", {{"Q236", 100000000}, {"Q318", 56004817}});

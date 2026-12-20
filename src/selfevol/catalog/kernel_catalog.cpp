@@ -969,6 +969,21 @@ void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optio
 	    true);
 }
 } // namespace
+static std::optional<AggregateExperiment::RankMode> RankModeFor(MaintenanceFamily family) {
+	using Mode = AggregateExperiment::RankMode;
+	switch (family) {
+	case MaintenanceFamily::RANK:
+		return Mode::ANY;
+	case MaintenanceFamily::INLINE_KEYS:
+		return Mode::INLINE_KEYS;
+	case MaintenanceFamily::BUFFERED_KEYS:
+		return Mode::BUFFERED_KEYS;
+	case MaintenanceFamily::MERGE_OFFSET:
+		return Mode::MERGE_OFFSET;
+	default:
+		return std::nullopt;
+	}
+}
 void AutomaticMaintenance::Install(ClientContext &context) {
 	if (IsDirect()) {
 		work = {};
@@ -1033,11 +1048,14 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 			ProjectionObservation::Enable(context, limits.projection_timed_blocks);
 		} else {
 			work = {};
-			if (family == Family::RANK) {
-				AggregateExperiment::ObserveRank(context, [this](const FilterWork &local) {
-					lock_guard<mutex> guard(work_lock);
-					work.Accumulate(local);
-				});
+			if (RankModeFor(family).has_value()) {
+				AggregateExperiment::ObserveRank(
+				    context,
+				    [this](const FilterWork &local) {
+					    lock_guard<mutex> guard(work_lock);
+					    work.Accumulate(local);
+				    },
+				    *RankModeFor(family));
 			} else {
 				auto observe = [this](idx_t rows, uint64_t ns) {
 					lock_guard<mutex> guard(work_lock);
@@ -1071,8 +1089,8 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 		if (family == Family::GROUP_SUM || family == Family::GROUP_COUNT) {
 			AggregateExperiment::EnableMany(context,
 			                                {CompileBigIntAggregate(BigIntReduction::HOST_COUNT_STAR), aggregate});
-		} else if (family == Family::RANK) {
-			AggregateExperiment::Enable(context, aggregate);
+		} else if (RankModeFor(family).has_value()) {
+			AggregateExperiment::EnableRank(context, aggregate, *RankModeFor(family));
 		} else {
 			AggregateExperiment::EnableShared(context, aggregate);
 		}
@@ -1203,7 +1221,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 			}
 			catalog->Commit(binding->Graph(), 0, work);
 		} else if (work.rows) {
-			auto graph = family == Family::RANK          ? ProgramBuilder::RankedKeys()
+			auto graph = RankModeFor(family).has_value() ? ProgramBuilder::RankedKeys()
 			             : family == Family::GROUP_COUNT ? ProgramBuilder::GroupedCount()
 			             : family == Family::GROUP_SUM
 			                 ? ProgramBuilder::GroupedSum()

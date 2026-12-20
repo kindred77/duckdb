@@ -15,12 +15,14 @@
 #include "duckdb/parallel/parallel_destroy_task.hpp"
 
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "vergesort.h"
 #include "pdqsort.h"
 
 #include <algorithm>
 #include <new>
+#include <chrono>
 #include <type_traits>
 
 namespace duckdb {
@@ -235,6 +237,7 @@ private:
 //===--------------------------------------------------------------------===//
 class SortedRunMergerGlobalState : public GlobalSourceState {
 public:
+	selfevol::AggregateExperiment::RankObserver observe_merge;
 	explicit SortedRunMergerGlobalState(ClientContext &context_p, const SortedRunMerger &merger_p)
 	    : context(context_p), merger(merger_p), num_runs(merger.sorted_runs.size()),
 	      num_partitions(merger.PartitionCount()), iterator_state_type(GetBlockIteratorStateType(merger.external)),
@@ -242,6 +245,10 @@ public:
 	      progress_scanned(0), destroy_key_partition_idx(0), gathered_partition_idx(0) {
 		if (merger.external) {
 			boundary_readers.reserve(TaskScheduler::GetScheduler(context).NumberOfThreads());
+		}
+		if (!merger.is_index_sort && num_partitions > 1) {
+			using Experiment = selfevol::AggregateExperiment;
+			Experiment::ActiveRank(context, observe_merge, Experiment::RankMode::MERGE_OFFSET);
 		}
 		// Initialize partitions
 		partitions.resize(num_partitions);
@@ -1264,6 +1271,8 @@ SourceResultType SortedRunMerger::GetData(ExecutionContext &context, DataChunk &
 	auto &gstate = input.global_state.Cast<SortedRunMergerGlobalState>();
 	auto &lstate = input.local_state.Cast<SortedRunMergerLocalState>();
 
+	using Clock = std::chrono::steady_clock;
+	auto start = gstate.observe_merge ? Clock::now() : Clock::time_point();
 	while (chunk.size() == 0) {
 		if (!lstate.TaskFinished() || gstate.AssignTask(lstate, context)) {
 			lstate.ExecuteTask(gstate, &chunk);
@@ -1273,6 +1282,18 @@ SourceResultType SortedRunMerger::GetData(ExecutionContext &context, DataChunk &
 	}
 
 	if (chunk.size() != 0) {
+		if (gstate.observe_merge) {
+			auto limit = selfevol::AggregateExperiment::OrderedLimit(context, true);
+			if (limit && !limit->parallel && limit->limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+			    limit->limit_val.GetConstantValue() <= 32 &&
+			    limit->offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+			    limit->offset_val.GetConstantValue() >= partition_size) {
+				selfevol::FilterWork sample;
+				sample.Add(chunk.size(), chunk.size(), true,
+				           std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+				gstate.observe_merge(sample);
+			}
+		}
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
 
