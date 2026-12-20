@@ -131,6 +131,35 @@ TEST_CASE("CBO runtime VALUES prices batches without materializing rows",
 	CHECK(model.GetLowerBound(values, resources).total <= cost.total);
 }
 
+TEST_CASE("CBO IEJoin charges both blocking inputs and the two union orders", "[cbo][cbo_cost_search][cbo_iejoin]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::IE_JOIN;
+	join.inputs = {CostRows(8, 16), CostRows(4, 8)};
+	join.output = CostRows(3);
+	auto left = CostEstimate();
+	left.total = 19;
+	auto right = CostEstimate();
+	right.total = 23;
+	auto cost = model.Estimate(join, resources, {left, right});
+	REQUIRE(cost.feasible);
+	CHECK(cost.build_rows == 4);
+	CHECK(cost.probe_rows == 8);
+	CHECK(cost.startup >= left.total + right.total);
+	CHECK(cost.startup < cost.total);
+	CHECK(cost.memory_is_estimate);
+	CHECK(cost.peak_memory_bytes >= 8 * 16 + 4 * 8 + 12 * 4 * sizeof(int64_t));
+	join.range_join_residuals = 1;
+	auto extra = model.Estimate(join, resources, {left, right});
+	CHECK(extra.cpu_work == Approx(cost.cpu_work + 8));
+	CHECK(model.GetLowerBound(join, resources, {left, right}).total <= extra.total);
+	resources.memory_limit_bytes = 128;
+	CHECK_FALSE(model.Estimate(join, resources, {left, right}).feasible);
+	join.build_child = 0;
+	CHECK_THROWS(model.Estimate(join, resources, {left, right}));
+}
+
 TEST_CASE("CBO piecewise merge prices a global build and bounded probe batches", "[cbo][cbo_cost_search][cbo_pwmj]") {
 	NativeCostModel model;
 	CostResources resources;

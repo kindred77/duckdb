@@ -89,6 +89,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	EXPRESSION_SCAN,
 	LOOKUP_TABLE_SCAN,
 	PIECEWISE_MERGE_JOIN,
+	IE_JOIN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

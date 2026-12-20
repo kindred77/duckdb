@@ -2137,9 +2137,21 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction",
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cp_left(k INTEGER); CREATE TABLE cp_right(k INTEGER)"));
 	con.BeginTransaction();
-	for (auto comparison : {string("="), string("<"), string("<>")}) {
+	struct JoinCase {
+		string condition;
+		bool hash;
+		bool merge;
+		bool ie;
+	};
+	const vector<JoinCase> cases {{"a.k = b.k", true, false, false},
+	                              {"a.k < b.k", false, true, false},
+	                              {"a.k <> b.k", false, false, false},
+	                              {"a.k <= b.k AND a.k >= b.k", false, true, true},
+	                              {"a.k <= b.k AND a.k >= b.k AND a.k = b.k", true, false, true}};
+	for (auto &entry : cases) {
+		CAPTURE(entry.condition);
 		Memo memo;
-		BindCandidateQuery(con, memo, "SELECT * FROM cp_left a JOIN cp_right b ON a.k" + comparison + "b.k");
+		BindCandidateQuery(con, memo, "SELECT * FROM cp_left a JOIN cp_right b ON " + entry.condition);
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
@@ -2148,15 +2160,17 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction",
 		required.columns = provider.GetOutputColumns(group, budget);
 		auto candidates = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(candidates.complete);
-		REQUIRE(candidates.candidates.size() == (comparison == "<>" ? 1 : 2));
+		REQUIRE(candidates.candidates.size() == 1 + idx_t(entry.hash) + idx_t(entry.merge) + idx_t(entry.ie));
 		bool hash = false;
 		bool merge = false;
+		bool ie = false;
 		bool nested = false;
 		for (auto &candidate : candidates.candidates) {
 			REQUIRE(candidate.executable);
 			const auto &recipe = provider.GetParameters(candidate);
 			hash = hash || recipe.implementation == NativePhysicalImplementation::HASH_JOIN;
 			merge = merge || recipe.implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN;
+			ie = ie || recipe.implementation == NativePhysicalImplementation::IE_JOIN;
 			nested = nested || recipe.implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN;
 			REQUIRE(recipe.expression == candidate.expression);
 			REQUIRE(candidate.children.size() == 2);
@@ -2176,8 +2190,9 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction",
 				REQUIRE(request.required.order.keys.empty());
 			}
 		}
-		REQUIRE(hash == (comparison == "="));
-		REQUIRE(merge == (comparison == "<"));
+		REQUIRE(hash == entry.hash);
+		REQUIRE(ie == entry.ie);
+		REQUIRE(merge == entry.merge);
 		REQUIRE(nested);
 	}
 	con.Rollback();

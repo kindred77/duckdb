@@ -18,6 +18,7 @@
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/execution/operator/join/physical_iejoin.hpp"
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
@@ -116,6 +117,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_PROJECTION;
 		break;
 	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 		expected = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
@@ -247,9 +249,10 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			if (!IsColumnJoinCondition(condition)) {
 				return "Native physical join recipe requires column comparisons";
 			}
-			if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN &&
+			if ((implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
+			     implementation == NativePhysicalImplementation::IE_JOIN) &&
 			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-				return "Native piecewise merge join requires matching key types";
+				return "Native range join requires matching key types";
 			}
 		}
 		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
@@ -287,6 +290,13 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		idx_t range_count = 0;
 		if (implementation == NativePhysicalImplementation::HASH_JOIN && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
+		}
+		if (implementation == NativePhysicalImplementation::IE_JOIN) {
+			join.HasEquality(range_count);
+			if (range_count < 2 || join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_SEMI ||
+			    join.join_type == JoinType::RIGHT_ANTI) {
+				return "Native IEJoin requires two range keys and a supported join type";
+			}
 		}
 		if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 			if (join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_ANTI ||
@@ -545,6 +555,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
 	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
@@ -833,6 +844,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeCrossProduct(generator, local.Cast<LogicalCrossProduct>(), left, right);
 	}
 	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
 		auto &left = child(0);
@@ -908,6 +920,14 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGener
 		                                        join.left_projection_map, join.right_projection_map,
 		                                        std::move(join.mark_types), join.estimated_cardinality,
 		                                        std::move(join.filter_pushdown));
+	}
+	if (implementation == NativePhysicalImplementation::IE_JOIN) {
+		if (!generator.recursive_cte_tables.empty()) {
+			throw InternalException("Selected IEJoin cannot run inside a recursive CTE");
+		}
+		return generator.Make<PhysicalIEJoin>(generator.context, join, left, right, std::move(join.conditions),
+		                                      join.join_type, join.estimated_cardinality,
+		                                      std::move(join.filter_pushdown));
 	}
 	if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 		return generator.BuildPiecewiseMergeJoin(join, left, right);

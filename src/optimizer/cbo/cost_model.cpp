@@ -184,6 +184,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::CTE:
 	case CostOperation::HASH_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN:
+	case CostOperation::IE_JOIN:
 	case CostOperation::PIECEWISE_MERGE_JOIN:
 		return 2;
 	case CostOperation::SAMPLE_SCAN:
@@ -585,8 +586,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			throw InvalidInputException("CBO bag Window description does not match its input");
 		}
 	}
-	if (input.operation == CostOperation::PIECEWISE_MERGE_JOIN && input.build_child != 1) {
-		throw InvalidInputException("Piecewise merge join sorts the right input");
+	const bool range_join =
+	    input.operation == CostOperation::PIECEWISE_MERGE_JOIN || input.operation == CostOperation::IE_JOIN;
+	if (range_join && input.build_child != 1) {
+		throw InvalidInputException("Native range join builds the right input first");
+	}
+	if (input.range_join_residuals && !range_join) {
+		throw InvalidInputException("Range residuals require a native range join");
 	}
 	if ((input.operation == CostOperation::HASH_JOIN || input.operation == CostOperation::NESTED_LOOP_JOIN) &&
 	    input.build_child >= 2) {
@@ -876,6 +882,33 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		break;
 	}
+	case CostOperation::IE_JOIN: {
+		const auto &right = input.inputs[1];
+		const auto &left = input.inputs[0];
+		result.build_rows = right.local_rows;
+		result.probe_rows = left.local_rows;
+		const auto rows = AddCost(left.local_rows, right.local_rows);
+		const auto sort_work = [](double n) {
+			return MultiplyCost(n, std::log2(MaxValue(2.0, n)));
+		};
+		// Both inputs sort before the two union orders and their row-id and permutation columns are built.
+		auto sorts = AddCost(sort_work(left.local_rows), sort_work(right.local_rows));
+		sorts = AddCost(sorts, MultiplyCost(2, sort_work(rows)));
+		startup_cpu = AddCost(cpu, AddCost(sorts, MultiplyCost(2, rows)));
+		cpu = AddCost(startup_cpu, AddCost(rows, input.output.local_rows));
+		auto inputs =
+		    AddCost(MultiplyCost(left.local_rows, left.width_bytes), MultiplyCost(right.local_rows, right.width_bytes));
+		// Count the BIGINT payload in each union order and each extracted column. Key packing remains estimated.
+		auto indices = MultiplyCost(rows, 4 * double(sizeof(int64_t)));
+		write_bytes = AddCost(inputs, indices);
+		read_bytes = AddCost(read_bytes, write_bytes);
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		memory = AddCost(memory, AddCost(write_bytes, std::ceil(rows / 8)));
+		variable_memory = true;
+		memory_rows_unknown = left.has_unknown_rows || right.has_unknown_rows;
+		child_startup = result.child_cost;
+		break;
+	}
 	case CostOperation::PIECEWISE_MERGE_JOIN: {
 		const auto &build = input.inputs[1];
 		const auto &probe = input.inputs[0];
@@ -1123,6 +1156,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	default:
 		throw InternalException("Unknown CBO cost operation");
 	}
+	if (!lower_bound && input.range_join_residuals) {
+		// Without a joint distribution, assume symmetric independent range keys for residual work only.
+		const auto pairs = MultiplyCost(input.inputs[0].local_rows, input.inputs[1].local_rows);
+		const auto fraction = input.operation == CostOperation::IE_JOIN ? 0.25 : 0.5;
+		cpu = AddCost(cpu, MultiplyCost(MultiplyCost(pairs, fraction), double(input.range_join_residuals)));
+	}
 	for (auto &window : input.window_inputs) {
 		poll.Step();
 		if (!window.partitioned) {
@@ -1181,6 +1220,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		case CostOperation::HASH_AGGREGATE:
 		case CostOperation::PERFECT_HASH_AGGREGATE:
 		case CostOperation::PARTITIONED_AGGREGATE:
+		case CostOperation::IE_JOIN:
 		case CostOperation::SORT:
 		case CostOperation::TOP_N:
 			conditional.output_pipeline_bytes = conditional.retained_bytes;

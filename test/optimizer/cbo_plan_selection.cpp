@@ -82,19 +82,24 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 }
 } // namespace
 
-TEST_CASE("CBO prices and constructs both range join algorithms", "[cbo][cbo_plan_selection][cbo_pwmj]") {
+TEST_CASE("CBO prices and constructs single and double range joins",
+          "[cbo][cbo_plan_selection][cbo_pwmj][cbo_iejoin]") {
+	const bool dual = GENERATE(false, true);
+	CAPTURE(dual);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE pm_small AS SELECT i AS k FROM range(2) t(i); "
-	                          "CREATE TABLE pm_large AS SELECT i AS k FROM range(256) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE pm_small AS SELECT i AS k,i+2 AS e FROM range(2) t(i); "
+	                          "CREATE TABLE pm_large AS SELECT i AS k,i+2 AS e FROM range(256) t(i)"));
 	con.BeginTransaction();
 	for (bool large : {false, true}) {
 		const string table = large ? "pm_large" : "pm_small";
 		for (bool pruning : {false, true}) {
 			Memo memo;
 			shared_ptr<Binder> binder;
-			auto root = BindSelectedQuery(
-			    con, memo, "SELECT a.k,b.k FROM " + table + " a JOIN " + table + " b ON a.k < b.k", binder);
+			auto root = BindSelectedQuery(con, memo,
+			                              "SELECT a.k,b.k FROM " + table + " a JOIN " + table + " b ON " +
+			                                  (dual ? "a.k < b.e AND a.e > b.k" : "a.k < b.k"),
+			                              binder);
 			SearchBudget budget(*con.context, 300000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
 			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
@@ -105,7 +110,7 @@ TEST_CASE("CBO prices and constructs both range join algorithms", "[cbo][cbo_pla
 			REQUIRE(result.best);
 			const auto &join = SelectedJoin(memo, *result.best);
 			using Impl = NativePhysicalImplementation;
-			auto expected = large ? Impl::PIECEWISE_MERGE_JOIN : Impl::NESTED_LOOP_JOIN;
+			auto expected = large ? (dual ? Impl::IE_JOIN : Impl::PIECEWISE_MERGE_JOIN) : Impl::NESTED_LOOP_JOIN;
 			CHECK(provider.GetParameters(join).implementation == expected);
 			if (!pruning) {
 				unordered_set<Impl> priced;
@@ -118,23 +123,37 @@ TEST_CASE("CBO prices and constructs both range join algorithms", "[cbo][cbo_pla
 				CHECK(priced.count(Impl::NESTED_LOOP_JOIN) == 1);
 				CHECK(priced.count(Impl::PIECEWISE_MERGE_JOIN) == 1);
 				CHECK(priced.count(Impl::HASH_JOIN) == 0);
+				CHECK(priced.count(Impl::IE_JOIN) == idx_t(dual));
 			}
 			auto selected =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
 			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
-			auto type = large ? PhysicalOperatorType::PIECEWISE_MERGE_JOIN : PhysicalOperatorType::NESTED_LOOP_JOIN;
+			auto type = large ? (dual ? PhysicalOperatorType::IE_JOIN : PhysicalOperatorType::PIECEWISE_MERGE_JOIN)
+			                  : PhysicalOperatorType::NESTED_LOOP_JOIN;
+			CHECK((physical->Root().GetSources().size() == 1) == result.best->properties.single_source);
 			CHECK(SelectedPhysicalCount(physical->Root(), type) == 1);
 		}
 	}
 	con.Rollback();
 }
 
-TEST_CASE("CBO range joins execute nullable inputs with a fixed merge plan", "[cbo][cbo_client][cbo_pwmj]") {
+TEST_CASE("CBO range joins execute nullable inputs with a fixed range plan",
+          "[cbo][cbo_client][cbo_pwmj][cbo_iejoin]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET nested_loop_join_threshold=100000; CREATE TABLE pm AS SELECT "
 	                          "NULLIF(i%16,0) AS k, i AS id FROM range(128) t(i)"));
-	for (auto condition : {"a.k < b.k", "a.k <= b.k", "a.k > b.k", "a.k >= b.k", "a.k < b.k AND a.id > b.id"}) {
+	using Op = PhysicalOperatorType;
+	const vector<pair<string, Op>> cases {{"a.k < b.k", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"a.k <= b.k", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"a.k > b.k", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"a.k >= b.k", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"a.k < b.k AND a.id <> b.id", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"a.k < b.k AND a.id > b.id", Op::IE_JOIN},
+	                                      {"a.k >= b.k AND a.id <= b.id", Op::IE_JOIN}};
+	for (auto &entry : cases) {
+		const auto &condition = entry.first;
+		const auto algorithm = entry.second;
 		for (auto kind : {"INNER", "LEFT", "FULL OUTER"}) {
 			const string sql =
 			    string("SELECT a.id AS l,b.id AS r FROM pm a ") + kind + " JOIN pm b ON " + condition + " ORDER BY l,r";
@@ -151,8 +170,7 @@ TEST_CASE("CBO range joins execute nullable inputs with a fixed merge plan", "[c
 			idx_t calls = 0;
 			config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 				calls++;
-				CHECK(SelectedPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PIECEWISE_MERGE_JOIN) ==
-				      1);
+				CHECK(SelectedPhysicalCount(data.physical_plan->Root(), algorithm) == 1);
 				return PhysicalResultCollector::GetResultCollector(context, data);
 			};
 			for (idx_t repeat = 0; repeat < 2; repeat++) {

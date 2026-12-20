@@ -251,3 +251,28 @@ PhysicalPlanGenerator::BuildPiecewiseMergeJoin 恢复裁剪布局。固定构造
   旧候选清单只允许一个小于候选。改为核对算法、数量和子顺序，加入纯不等反例，定向复验 5/5。
   三份头的 Ninja 依赖分别为成本 20、固定构造 17、计划生成 43，均有编译命令且对象已更新。
   含 8 线程的 right_semi_range_join.test 未运行。未关闭比较连接全族或 A6。
+
+## 双范围 IEJoin
+
+以 a45daea3d49 为基线。两个 4096 行区间表按起点小于对侧终点、终点大于对侧起点连接，
+原 CBO 选分段归并，仅首键参与归并。对照 PlanComparisonJoin、PhysicalIEJoin::BuildPipelines、
+IEJoinUnion::InitializeTables 和 PhysicalJoin::GetSources 后，复用现有比较连接快照、列绑定、
+原生 PhysicalIEJoin 和选定子统计。入口与搜索共享注册，固定构造不再按行数选择算法。
+
+- 至少两个范围比较，键对类型一致。允许其他比较作尾谓词，等值键仍可参与哈希竞争。
+  拒绝 SINGLE、RIGHT_SEMI、RIGHT_ANTI 以及带相关标记元数据的 MARK。递归图尚未接入，
+  构造时也拒绝递归表作用域。按原生 GetSources 保留多来源属性，无顺序和批次索引保证。
+- 右侧先优化，两边都阻塞。计入两侧排序、合并后两次排序、行号与置换列、位图及输出。
+  使用估计内存并保留资源拒绝，不授予溢写额度。缺联合分布时，按独立对称范围键估算剩余比较工作，
+  单键为输入对数的 1/2，双键为 1/4。该项不参与剪枝下界，不改变输出统计。
+  相关键、重复值和稀疏区间可能偏离假设。实际键布局、并行峰值与排名收益留给 A6，未测耗时。
+- 两种剪枝下，双方各 2 行时选嵌套循环，256 行时单范围选分段归并、双范围选 IEJoin。
+  无剪枝核对各合法候选确实参与定价。7 种条件配 INNER、LEFT、FULL OUTER，各固定执行两次，
+  42 次核对实际算子与有序结果。单独验证内存拒绝、下界、构建方向、等值混合与纯不等反例。
+- 补充对照用单线程、原生 nested_loop_join_threshold=100000，两侧同表
+  `SELECT i k,i+2 e,NULLIF(i%7,0) g FROM range(4096) t(i)`。INNER、LEFT、RIGHT、FULL OUTER、
+  SEMI、ANTI 分别测试 `a.k<b.e AND a.e>b.k`，再分别附加 g 不等或相等。投影两侧 k
+  （半连接与反连接只取左侧）并 ORDER BY ALL，开关 CBO 的 18 对 CSV 逐行相同，基础内连接 12286 行。
+  单独读取文本 EXPLAIN，12 份 IE_JOIN、6 份带等值键的 HASH_JOIN。
+- Linux reldebug 单任务构建，最高 81°C。成本与固定构造头各 20、17 个依赖对象均已更新。
+  5 项定向通过，包含定向在内的相邻回归 228 项通过、0 跳过。MARK、递归和完整产品门未据此关闭。
