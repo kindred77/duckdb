@@ -33,6 +33,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 
@@ -138,6 +139,43 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		return;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &cte = node.Cast<LogicalRecursiveCTE>();
+		if (node.children.size() != 2 || !cte.table_index.IsValid() || !cte.column_count ||
+		    cte.internal_types.size() != cte.column_count || cte.correlated_columns.size() != 0 ||
+		    (cte.key_targets.empty() ? !cte.payload_aggregates.empty()
+		                             : cte.key_targets.size() + cte.payload_aggregates.size() != cte.column_count)) {
+			throw NotImplementedException("Memo requires a complete uncorrelated recursive CTE layout");
+		}
+		unordered_set<ProjectionIndex> keys;
+		for (auto &key : cte.key_targets) {
+			if (!key || key->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				throw NotImplementedException("Memo recursive CTE requires bound keys");
+			}
+			auto &ref = key->Cast<BoundColumnRefExpression>();
+			auto index = ref.Binding().column_index;
+			if (ref.Depth() || ref.Binding().table_index != cte.table_index || !index.IsValid() ||
+			    index.GetIndex() >= cte.column_count || !keys.insert(index).second ||
+			    !ref.GetReturnType().EqualsIncludingCollation(cte.internal_types[index.GetIndex()])) {
+				throw NotImplementedException("Invalid recursive CTE key binding");
+			}
+		}
+		for (auto &payload : cte.payload_aggregates) {
+			if (!payload || payload->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+				throw NotImplementedException("Memo recursive CTE requires bound payload aggregates");
+			}
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    *payload, [&](const BoundColumnRefExpression &ref) {
+				    auto index = ref.Binding().column_index;
+				    if (ref.Depth() || ref.Binding().table_index != cte.table_index || !index.IsValid() ||
+				        index.GetIndex() >= cte.column_count ||
+				        !ref.GetReturnType().EqualsIncludingCollation(cte.internal_types[index.GetIndex()])) {
+					    throw NotImplementedException("Invalid recursive CTE payload binding");
+				    }
+			    });
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		if (node.children.size() != 2) {
 			throw NotImplementedException("Memo CTE requires a producer and query child");
@@ -150,9 +188,8 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 		return;
 	case LogicalOperatorType::LOGICAL_CTE_REF: {
 		auto &ref = node.Cast<LogicalCTERef>();
-		if (!node.children.empty() || ref.is_recurring || ref.chunk_types.empty() ||
-		    ref.correlated_columns > ref.chunk_types.size()) {
-			throw NotImplementedException("Memo CTE requires a non-recurring consumer with a valid layout");
+		if (!node.children.empty() || ref.chunk_types.empty() || ref.correlated_columns > ref.chunk_types.size()) {
+			throw NotImplementedException("Memo CTE requires a consumer with a valid layout");
 		}
 		return;
 	}
@@ -356,6 +393,18 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		setop->comparison_types = source.comparison_types;
 		setop->correlated_column_count = source.correlated_column_count;
 		result = std::move(setop);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &source = node->Cast<LogicalRecursiveCTE>();
+		auto cte =
+		    make_uniq<LogicalRecursiveCTE>(source.ctename, source.table_index, source.column_count, source.union_all,
+		                                   CopyExpressions(source.key_targets), nullptr, nullptr);
+		cte->children.clear();
+		cte->ref_recurring = source.ref_recurring;
+		cte->internal_types = source.internal_types;
+		cte->payload_aggregates = CopyExpressions(source.payload_aggregates);
+		result = std::move(cte);
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {

@@ -24,6 +24,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -372,15 +373,77 @@ const vector<ColumnBinding> &Memo::GetCachedOutputBindings(GroupId group) const 
 	return entry.cached_bindings;
 }
 
-void Memo::ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const {
-	CheckDepthLimit(depth);
-	NativeOperatorSnapshot::ValidateSupportedOperator(node);
-	for (auto &child : node.children) {
-		if (!child) {
-			throw InternalException("Null child in Memo input");
-		}
-		ValidateLogicalPlan(*child, depth + 1);
+static bool SameRecursiveTypes(const vector<LogicalType> &left, const vector<LogicalType> &right) {
+	if (left.size() != right.size()) {
+		return false;
 	}
+	for (idx_t i = 0; i < left.size(); i++) {
+		if (!left[i].EqualsIncludingCollation(right[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void Memo::PrepareLogicalPlan(LogicalOperator &root) const {
+	struct Scope {
+		bool visible = false;
+		bool recurring = false;
+		vector<reference<const LogicalCTERef>> inputs;
+	};
+	unordered_map<TableIndex, Scope> scopes;
+	auto prepare = [&](auto &visit, LogicalOperator &node, idx_t depth) -> void {
+		CheckDepthLimit(depth);
+		NativeOperatorSnapshot::ValidateSupportedOperator(node);
+		optional_ptr<LogicalRecursiveCTE> owner;
+		if (node.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			owner = node.Cast<LogicalRecursiveCTE>();
+			if (!scopes.emplace(owner->table_index, Scope {}).second) {
+				throw NotImplementedException("Duplicate recursive CTE owner");
+			}
+		} else if (node.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = node.Cast<LogicalCTERef>();
+			auto scope = scopes.find(ref.cte_index);
+			if (scope != scopes.end()) {
+				if (!scope->second.visible || ref.correlated_columns) {
+					throw NotImplementedException("Recursive CTE reference outside its step");
+				}
+				scope->second.inputs.emplace_back(ref);
+				scope->second.recurring |= ref.is_recurring;
+			} else if (ref.is_recurring) {
+				throw NotImplementedException("Recurring reference without a recursive CTE owner");
+			}
+		}
+		for (idx_t i = 0; i < node.children.size(); i++) {
+			if (!node.children[i]) {
+				throw InternalException("Null child in Memo input");
+			}
+			if (owner && i == 1) {
+				scopes.at(owner->table_index).visible = true;
+			}
+			visit(visit, *node.children[i], depth + 1);
+			if (owner && !SameRecursiveTypes(node.children[i]->types, owner->internal_types)) {
+				throw NotImplementedException("Recursive CTE input layout differs from its internal types");
+			}
+		}
+		node.ResolveOperatorTypesFromChildren();
+		if (owner) {
+			auto &scope = scopes.at(owner->table_index);
+			scope.visible = false;
+			if (scope.inputs.empty() || scope.recurring != owner->ref_recurring) {
+				throw NotImplementedException("Recursive CTE input scope does not match its declaration");
+			}
+			for (auto &input : scope.inputs) {
+				auto &ref = input.get();
+				const bool accumulated = ref.is_recurring || (!owner->key_targets.empty() && !owner->union_all);
+				if (!SameRecursiveTypes(ref.chunk_types, accumulated ? owner->types : owner->internal_types)) {
+					throw NotImplementedException("Recursive CTE reference has an incompatible state layout");
+				}
+			}
+			scope.inputs.clear();
+		}
+	};
+	prepare(prepare, root, 0);
 }
 
 MemoSearchRegistry::MemoSearchRegistry(Memo &memo, optional_ptr<SearchBudget> budget) : memo(memo), budget(budget) {
@@ -689,8 +752,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	if (!plan) {
 		throw InternalException("Null Memo input");
 	}
-	ValidateLogicalPlan(*plan, 0);
-	plan->ResolveOperatorTypes();
+	PrepareLogicalPlan(*plan);
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
@@ -1596,6 +1658,13 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		}
 	}
 	switch (left.type) {
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &a = left.Cast<LogicalRecursiveCTE>();
+		auto &b = right.Cast<LogicalRecursiveCTE>();
+		return a.table_index == b.table_index && a.ctename == b.ctename && a.column_count == b.column_count &&
+		       a.union_all == b.union_all && a.ref_recurring == b.ref_recurring &&
+		       a.key_targets.size() == b.key_targets.size() && SameRecursiveTypes(a.internal_types, b.internal_types);
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
 		auto &a = left.Cast<LogicalMaterializedCTE>();
 		auto &b = right.Cast<LogicalMaterializedCTE>();
@@ -1892,6 +1961,18 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 			hash = CombineHash(hash, values.expressions.size());
 			break;
 		}
+		case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+			auto &cte = normalized->Cast<LogicalRecursiveCTE>();
+			hash = CombineHash(hash, cte.table_index.index);
+			hash = CombineHash(hash, cte.union_all);
+			hash = CombineHash(hash, cte.ref_recurring);
+			hash = CombineHash(hash, cte.key_targets.size());
+			for (auto &type : cte.internal_types) {
+				step();
+				hash = CombineHash(hash, type.Hash());
+			}
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
 			auto &cte = normalized->Cast<LogicalMaterializedCTE>();
 			hash = CombineHash(hash, cte.table_index.index);
@@ -1904,6 +1985,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 			hash = CombineHash(hash, ref.table_index.index);
 			hash = CombineHash(hash, ref.cte_index.index);
 			hash = CombineHash(hash, ref.correlated_columns);
+			hash = CombineHash(hash, ref.is_recurring);
 			break;
 		}
 		case LogicalOperatorType::LOGICAL_WINDOW: {
@@ -2061,6 +2143,7 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	case LogicalOperatorType::LOGICAL_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
@@ -2206,6 +2289,7 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 		if (mapped != replacement.end() && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
 		    node->type != LogicalOperatorType::LOGICAL_GET && node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+		    node->type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
 		    node->type != LogicalOperatorType::LOGICAL_DELIM_GET && node->type != LogicalOperatorType::LOGICAL_UNION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXCEPT && node->type != LogicalOperatorType::LOGICAL_INTERSECT &&
 		    node->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {

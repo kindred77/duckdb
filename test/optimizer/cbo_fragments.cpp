@@ -1,6 +1,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
@@ -110,6 +112,117 @@ void CheckUnaryCopy(const Memo &memo, const MemoBinding &binding, SearchBudget &
 }
 
 } // namespace
+
+TEST_CASE("CBO recursive CTE extraction preserves working and recurring table identities",
+          "[cbo][cbo_fragments][cbo_recursive_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET max_execution_time=10000"));
+	const vector<string> queries {
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM t WHERE k<4) SELECT k AS col0 FROM t ORDER BY k",
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k AS col0 FROM t",
+	    "WITH RECURSIVE t(k,s) USING KEY (k, sum(s)) AS (SELECT 0,1::BIGINT UNION "
+	    "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT k AS col0,s AS col1 FROM t",
+	    "WITH RECURSIVE t(k,s) USING KEY (k, sum(s)) AS (SELECT 0,1::BIGINT UNION ALL "
+	    "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT k AS col0,s AS col1 FROM t"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		auto representative = memo.CopyRepresentativePlan(root);
+		SearchBudget budget(*con.context, 0);
+		auto selected = NativeRuleFragment::ExtractLogicalPlan(memo, root, {}, budget, *planner.binder);
+		auto find_owner = [](LogicalOperator &plan) -> LogicalRecursiveCTE & {
+			reference<LogicalOperator> node(plan);
+			while (node.get().type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+				REQUIRE((node.get().children.size() == 1 ||
+				         node.get().type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE));
+				node = *node.get().children[0];
+			}
+			return node.get().Cast<LogicalRecursiveCTE>();
+		};
+		auto &original = find_owner(*representative);
+		auto &cte = find_owner(*selected);
+		CHECK(cte.table_index != original.table_index);
+		CHECK(cte.union_all == original.union_all);
+		CHECK(cte.internal_types == original.internal_types);
+		CHECK(cte.types == original.types);
+		CHECK(cte.ref_recurring == original.ref_recurring);
+		idx_t working = 0;
+		idx_t recurring = 0;
+		vector<reference<LogicalOperator>> pending {*cte.children[1]};
+		while (!pending.empty()) {
+			auto &node = pending.back().get();
+			pending.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				auto &ref = node.Cast<LogicalCTERef>();
+				CHECK(ref.cte_index == cte.table_index);
+				CHECK(ref.table_index != cte.table_index);
+				if (ref.is_recurring) {
+					recurring++;
+					CHECK(ref.chunk_types == cte.types);
+				} else {
+					working++;
+					CHECK(ref.chunk_types == (cte.union_all ? cte.internal_types : cte.types));
+				}
+			}
+			for (auto &child : node.children) {
+				pending.emplace_back(*child);
+			}
+		}
+		CHECK(working == 1);
+		CHECK(recurring == (cte.ref_recurring ? 1 : 0));
+		if (cte.ref_recurring) {
+			REQUIRE(cte.key_targets.size() == 1);
+			CHECK(cte.key_targets[0]->Cast<BoundColumnRefExpression>().Binding().table_index == cte.table_index);
+			CHECK(cte.internal_types[1] == LogicalType::BIGINT);
+			CHECK(cte.types[1] == LogicalType::HUGEINT);
+		}
+		CHECK(budget.GetConsumedWork() == 0);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->Equals(*expected));
+		con.Rollback();
+	}
+}
+
+TEST_CASE("CBO rejects malformed recursive scopes before inserting Memo groups",
+          "[cbo][cbo_fragments][cbo_recursive_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM t WHERE k<4) SELECT k FROM t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &cte = planner.plan->children.at(0)->Cast<LogicalRecursiveCTE>();
+	auto &ref = cte.children[1]->children.at(0)->children.at(0)->Cast<LogicalCTERef>();
+	SECTION("self reference in seed") {
+		std::swap(cte.children[0], cte.children[1]);
+	}
+	SECTION("wrong working type") {
+		ref.chunk_types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("undeclared recurring reference") {
+		ref.is_recurring = true;
+	}
+	SECTION("missing producer") {
+		ref.cte_index = planner.binder->GenerateTableIndex();
+	}
+	Memo memo;
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS_MATCHES(memo.InsertLogicalPlan(std::move(planner.plan)), std::exception,
+	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("CTE")));
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
 
 TEST_CASE("CBO owned fragments copy only explicit bindings and reuse leaf groups", "[cbo][cbo_fragments]") {
 	DuckDB db(nullptr);

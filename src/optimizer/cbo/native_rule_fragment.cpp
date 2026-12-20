@@ -5,6 +5,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
@@ -142,10 +143,10 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 }
 
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
-	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
-	       type == LogicalOperatorType::LOGICAL_DELIM_GET || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
-	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	       type == LogicalOperatorType::LOGICAL_INTERSECT ||
+	return type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || type == LogicalOperatorType::LOGICAL_PROJECTION ||
+	       type == LogicalOperatorType::LOGICAL_EXPRESSION_GET || type == LogicalOperatorType::LOGICAL_DELIM_GET ||
+	       type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || type == LogicalOperatorType::LOGICAL_UNION ||
+	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT ||
 	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
@@ -481,6 +482,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -582,7 +584,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		throw InternalException("Native fragment binding has incompatible arity");
 	}
 	const auto type = snapshot.GetOperator().type;
-	const bool positional_inputs = type == LogicalOperatorType::LOGICAL_UNION ||
+	const bool recursive = type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+	const bool positional_inputs = recursive || type == LogicalOperatorType::LOGICAL_UNION ||
 	                               type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	                               type == LogicalOperatorType::LOGICAL_INTERSECT;
 	unique_ptr<LogicalOperator> local_node;
@@ -608,11 +611,13 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
 	}
 	TableIndex original_cte;
-	if (mandatory && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		auto &cte = node->Cast<LogicalMaterializedCTE>();
+	if (mandatory && (recursive || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)) {
+		auto &cte = node->Cast<LogicalCTE>();
 		original_cte = cte.table_index;
 		cte.table_index = binder.GenerateTableIndex();
-		cte.filter_dependency.reset();
+		if (!recursive) {
+			node->Cast<LogicalMaterializedCTE>().filter_dependency.reset();
+		}
 	} else if (mandatory && node->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = node->Cast<LogicalCTERef>();
 		auto producer = cte_instances.find(ref.cte_index);
@@ -640,7 +645,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw InternalException("Native fragment child group does not match its expression");
 		}
 		if (original_cte.IsValid() && i == 1) {
-			auto inserted = cte_instances.emplace(original_cte, node->Cast<LogicalMaterializedCTE>().table_index);
+			auto inserted = cte_instances.emplace(original_cte, node->Cast<LogicalCTE>().table_index);
 			if (!inserted.second) {
 				throw InternalException("Native fragment has ambiguous CTE producer identity");
 			}
@@ -743,9 +748,19 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	optional<vector<ColumnBinding>> local_actual;
 	auto &actual = progress ? progress->actual : local_actual;
 	if (!actual) {
+		if (recursive && original_cte.IsValid()) {
+			// Keys and payload expressions bind to the recursive output, not either positional input.
+			auto &cte = node->Cast<LogicalRecursiveCTE>();
+			for (auto column : ProjectionIndex::GetIndexes(cte.column_count)) {
+				add_replacement(ColumnBinding(original_cte, column), ColumnBinding(cte.table_index, column));
+			}
+		}
 		instance_bindings = RebindLocalOperator(
 		    *node, mandatory ? optional_ptr<Binder>(binder) : nullptr, replacements, unchanged_inputs,
 		    [&]() { ConsumeWork(); }, progress ? &progress->rebound : nullptr);
+		if (recursive && original_cte.IsValid()) {
+			instance_bindings.emplace(original_cte, node->Cast<LogicalRecursiveCTE>().table_index);
+		}
 		node->ResolveOperatorTypesFromChildren();
 	}
 	// Instance rebinding is exclusive to mandatory extraction, which never suspends.
