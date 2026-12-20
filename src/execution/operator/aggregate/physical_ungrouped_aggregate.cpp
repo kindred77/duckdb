@@ -299,6 +299,8 @@ struct PairTiming {
 };
 struct FilteredCountState {
 	bool null_only = false;
+	std::optional<idx_t> validity_column;
+	bool count_valid = false;
 	FilteredCountState(ClientContext &context, Expression &expression, bool compiled) : native(context, expression) {
 		if (compiled) {
 			dispatch = make_uniq<selfevol::CountDispatch>(expression);
@@ -320,6 +322,16 @@ public:
 			                                               op.scan_count->kernel != nullptr);
 			auto &expr = *op.scan_count->expression;
 			auto &args = op.aggregates.front()->Cast<BoundAggregateExpression>().GetChildren();
+			if (!filtered_count->dispatch && args.empty() &&
+			    expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
+			    (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL ||
+			     expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL)) {
+				auto &children = expr.Cast<BoundOperatorExpression>().GetChildren();
+				if (children.size() == 1 && children.front()->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+					filtered_count->validity_column = children.front()->Cast<BoundReferenceExpression>().Index();
+					filtered_count->count_valid = expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL;
+				}
+			}
 			if (!filtered_count->dispatch && args.size() == 1 &&
 			    expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
 			    expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL) {
@@ -464,6 +476,17 @@ SinkResultType PhysicalUngroupedAggregate::Sink(ExecutionContext &context, DataC
 		auto &local = *sink.filtered_count;
 		if (local.null_only) {
 			return SinkResultType::NEED_MORE_INPUT;
+		}
+		if (local.validity_column) {
+			auto &column = chunk.data[*local.validity_column];
+			if (column.GetVectorType() == VectorType::FLAT_VECTOR) {
+				auto valid = FlatVector::Validity(column).CountValid(chunk.size());
+				auto count = local.count_valid ? valid : chunk.size() - valid;
+				if (count) {
+					sink.state.Sink(chunk, 0, 0, count);
+				}
+				return SinkResultType::NEED_MORE_INPUT;
+			}
 		}
 		auto hits = local.dispatch ? local.dispatch->Execute(chunk, local.native, local.selection, *scan_count->kernel)
 		                           : local.native.SelectExpression(chunk, local.selection);

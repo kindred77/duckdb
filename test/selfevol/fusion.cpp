@@ -110,8 +110,8 @@ TEST_CASE("Self evolution nullable join count", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b AS SELECT i k, NULLIF(i%7,0) v FROM range(9001) t(i)"));
 	for (string threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + threads));
-		for (string condition : {"b.k IS NULL OR b.v>3", "b.v IS NULL", "b.k IS NULL"}) {
-			for (string arg : {"b.k", "b.v", "DISTINCT b.v", "b.v+1"}) {
+		for (string condition : {"b.k IS NULL OR b.v>3", "b.v IS NULL", "b.k IS NULL", "b.v IS NOT NULL"}) {
+			for (string arg : {"*", "b.k", "b.v", "DISTINCT b.v", "b.v+1"}) {
 				auto query = "SELECT count(" + arg + ") FROM a LEFT JOIN b ON a.k=b.k WHERE " + condition;
 				auto expected = con.Query(query);
 				REQUIRE_FALSE(expected->HasError());
@@ -122,7 +122,9 @@ TEST_CASE("Self evolution nullable join count", "[.][selfevol]") {
 				REQUIRE_FALSE(actual->HasError());
 				REQUIRE(expected->Equals(*actual));
 				INFO(plan);
-				REQUIRE((plan.find("Fused Scan Count") != string::npos) == (arg == "b.k" || arg == "b.v"));
+				REQUIRE((plan.find("Fused Scan Count") != string::npos) ==
+				        ((arg == "*" || arg == "b.k" || arg == "b.v") && condition != "b.v IS NOT NULL" &&
+				         !(arg == "*" && condition == "b.k IS NULL")));
 			}
 		}
 	}
@@ -142,6 +144,7 @@ TEST_CASE("Self evolution YihuDB fused cardinalities", "[.][selfevol]") {
 	                                                   {"Q274", FusionMode::SCAN_COUNT},
 	                                                   {"Q398", FusionMode::SCAN_COUNT},
 	                                                   {"Q302", FusionMode::SCAN_COUNT},
+	                                                   {"Q305", FusionMode::SCAN_COUNT},
 	                                                   {"Q01", FusionMode::SCAN_COUNT}}) {
 		auto sql = YihuDBQuery(root, item.first);
 		string marker = item.second == FusionMode::FUSED ? "Fused Constant Filter" : "Fused Scan Count";
