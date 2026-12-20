@@ -535,7 +535,7 @@ Q539,table,node,TABLE_SCAN,1,1,rejected,cost
 Q540,table,node,TABLE_SCAN,1,1,rejected,cost
 Q541,table,node,TABLE_SCAN,1,1,admitted,
 Q542,table,node,KEYED_GROUP,1,1,rejected,cost
-Q543,table,node,WINDOW,1,1,rejected,cost
+Q543,table,node,WINDOW,1,1,admitted,
 Q544,table,node,TABLE_SCAN,1,1,admitted,
 Q545,table,node,ORDER_BY,1,1,admitted,
 Q546,table,node,TABLE_SCAN,1,1,admitted,
@@ -574,7 +574,7 @@ Q578,table,node,ORDER_BY,1,1,rejected,cost
 Q579,table,node,PROJECTION,1,1,rejected,cost
 Q580,table,node,PROJECTION,1,1,rejected,cost
 Q581,table,node,PROJECTION,1,1,rejected,cost
-Q582,table,node,WINDOW,1,1,rejected,cost
+Q582,table,node,WINDOW,1,1,admitted,
 Q583,table,node,KEYED_GROUP,1,1,admitted,
 Q584,table,node,WINDOW,1,1,rejected,cost
 Q585,table,node,WINDOW,1,1,rejected,cost

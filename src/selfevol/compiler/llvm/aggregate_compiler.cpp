@@ -151,10 +151,18 @@ public:
 		if (!fn || (fn == tile && (!argument || ends.size() != n))) {
 			return false;
 		}
+		// Reduce invalid bounds across the batch before entering the generated kernel.
+		idx_t invalid = 0;
 		for (idx_t j = 0; j < n; j++) {
-			if (starts[j] > first + j || (fn == tile && (ends[j] <= first + j || ends[j] > idx_t(INT64_MAX)))) {
-				return false;
+			invalid |= idx_t(starts[j] > first + j);
+		}
+		if (fn == tile) {
+			for (idx_t j = 0; j < n; j++) {
+				invalid |= idx_t(ends[j] <= first + j || ends[j] > idx_t(INT64_MAX));
 			}
+		}
+		if (invalid) {
+			return false;
 		}
 		fn(first, starts.data(), ends.empty() ? nullptr : ends.data(), argument, out.data(), NumericCast<uint32_t>(n));
 		return true;
