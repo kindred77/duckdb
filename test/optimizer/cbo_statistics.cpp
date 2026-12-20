@@ -18,6 +18,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -4060,6 +4061,59 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(7));
 	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
 	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO retains raw Delim keys and distinct consumer identities", "[cbo][cbo_statistics][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET delim_join_as_cte=false;"
+	                          "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(NULL);"
+	                          "CREATE TABLE detail(k INTEGER, v INTEGER); INSERT INTO detail VALUES (1,4),(NULL,6)"));
+	con.BeginTransaction();
+	auto plan = BindStatisticsQuery(
+	    con, "SELECT p.k,(SELECT max(d.v) FROM detail d WHERE d.k IS NOT DISTINCT FROM p.k) FROM parent p");
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	vector<GroupId> pending {root};
+	idx_t owners = 0;
+	idx_t scans = 0;
+	while (!pending.empty()) {
+		auto group = pending.back();
+		pending.pop_back();
+		auto expr = memo.GetRepresentativeExpressionId(group);
+		auto &snapshot = memo.GetOperatorSnapshot(expr);
+		auto &children = memo.GetChildGroups(expr);
+		pending.insert(pending.end(), children.begin(), children.end());
+		auto node = snapshot.CopyOperatorWithoutChildren();
+		if (node->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+			owners++;
+			REQUIRE(children.size() == 2);
+			auto &join = node->Cast<LogicalComparisonJoin>();
+			auto &source = snapshot.GetOperator().Cast<LogicalComparisonJoin>();
+			CHECK(join.delim_flipped == source.delim_flipped);
+			REQUIRE(join.duplicate_eliminated_columns.size() == 1);
+			CHECK(join.duplicate_eliminated_columns[0]->Equals(*source.duplicate_eliminated_columns[0]));
+			CHECK(join.duplicate_eliminated_columns[0].get() != source.duplicate_eliminated_columns[0].get());
+			CHECK_FALSE(MemoPattern::CreateJoinRegionPattern().CanMatchRoot(memo, expr));
+		} else if (node->type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			scans++;
+			auto &get = node->Cast<LogicalDelimGet>();
+			REQUIRE(children.empty());
+			CHECK(get.GetColumnBindings() == snapshot.GetOutputBindings());
+			CHECK(get.chunk_types == get.types);
+		}
+	}
+	CHECK(owners == 1);
+	CHECK(scans >= 1);
+	auto scan = [&](idx_t id) {
+		auto node = make_uniq<LogicalDelimGet>(TableIndex(id), vector<LogicalType> {LogicalType::INTEGER});
+		node->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto first = scan(10001);
+	auto second = scan(10002);
+	CHECK(first != second);
 	con.Rollback();
 }
 

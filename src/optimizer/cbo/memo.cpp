@@ -24,6 +24,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -1649,6 +1650,9 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		auto &b = right.Cast<LogicalExpressionGet>();
 		return a.table_index == b.table_index && a.expressions.size() == b.expressions.size();
 	}
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		return left.Cast<LogicalDelimGet>().table_index == right.Cast<LogicalDelimGet>().table_index &&
+		       left.Cast<LogicalDelimGet>().chunk_types == right.Cast<LogicalDelimGet>().chunk_types;
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return left.Cast<LogicalDummyScan>().table_index == right.Cast<LogicalDummyScan>().table_index;
 	case LogicalOperatorType::LOGICAL_UNNEST:
@@ -1709,11 +1713,13 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		return a.join_type == b.join_type && a.mark_index == b.mark_index &&
 		       a.left_projection_map == b.left_projection_map && a.right_projection_map == b.right_projection_map;
 	}
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &a = left.Cast<LogicalComparisonJoin>();
 		auto &b = right.Cast<LogicalComparisonJoin>();
 		if (a.join_type != b.join_type || a.mark_index != b.mark_index || a.mark_types != b.mark_types ||
+		    a.duplicate_eliminated_columns.size() != b.duplicate_eliminated_columns.size() ||
 		    a.delim_flipped != b.delim_flipped || a.left_projection_map != b.left_projection_map ||
 		    a.right_projection_map != b.right_projection_map || a.conditions.size() != b.conditions.size()) {
 			return false;
@@ -1870,6 +1876,15 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 			hash = CombineHash(hash, normalized->Cast<LogicalUnnest>().unnest_index.index);
 		}
 		switch (normalized->type) {
+		case LogicalOperatorType::LOGICAL_DELIM_GET:
+			hash = CombineHash(hash, normalized->Cast<LogicalDelimGet>().table_index.index);
+			break;
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+			auto &join = normalized->Cast<LogicalComparisonJoin>();
+			hash = CombineHash(hash, join.delim_flipped);
+			hash = CombineHash(hash, join.duplicate_eliminated_columns.size());
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
 			auto &values = normalized->Cast<LogicalExpressionGet>();
 			hash = CombineHash(hash, values.table_index.index);
@@ -2044,6 +2059,7 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
@@ -2189,8 +2205,8 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 		if (mapped != replacement.end() && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
 		    node->type != LogicalOperatorType::LOGICAL_GET && node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
-		    node->type != LogicalOperatorType::LOGICAL_UNION && node->type != LogicalOperatorType::LOGICAL_EXCEPT &&
-		    node->type != LogicalOperatorType::LOGICAL_INTERSECT &&
+		    node->type != LogicalOperatorType::LOGICAL_DELIM_GET && node->type != LogicalOperatorType::LOGICAL_UNION &&
+		    node->type != LogicalOperatorType::LOGICAL_EXCEPT && node->type != LogicalOperatorType::LOGICAL_INTERSECT &&
 		    node->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			binding = mapped->second;
 		}

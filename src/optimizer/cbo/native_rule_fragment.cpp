@@ -13,6 +13,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -98,6 +99,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	case LogicalOperatorType::LOGICAL_GET:
 		rebind(op.Cast<LogicalGet>().table_index);
 		break;
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		rebind(op.Cast<LogicalDelimGet>().table_index);
+		break;
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		rebind(op.Cast<LogicalDummyScan>().table_index);
 		break;
@@ -119,6 +123,7 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 		rebind(op.Cast<LogicalSetOperation>().table_index);
 		break;
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK) {
@@ -138,10 +143,10 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
-	       type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || type == LogicalOperatorType::LOGICAL_UNION ||
-	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT ||
-	       type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-	       type == LogicalOperatorType::LOGICAL_CTE_REF;
+	       type == LogicalOperatorType::LOGICAL_DELIM_GET || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
+	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	       type == LogicalOperatorType::LOGICAL_INTERSECT || type == LogicalOperatorType::LOGICAL_GET ||
+	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
 } // namespace
@@ -448,6 +453,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
                                                              const vector<LocalInputLayout> &inputs) {
 	idx_t arity;
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 	case LogicalOperatorType::LOGICAL_CTE_REF:
@@ -470,6 +476,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 		arity = 1;
 		break;
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
@@ -589,6 +596,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
 		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
+		               node->type != LogicalOperatorType::LOGICAL_DELIM_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_ASOF_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
 		               node->type != LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && !positional_inputs))) {

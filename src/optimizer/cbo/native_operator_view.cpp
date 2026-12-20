@@ -24,6 +24,7 @@
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -142,6 +143,11 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 			throw NotImplementedException("Memo CTE requires a producer and query child");
 		}
 		return;
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		if (!node.children.empty() || node.Cast<LogicalDelimGet>().chunk_types.empty()) {
+			throw NotImplementedException("Memo Delim scan requires a nonempty leaf layout");
+		}
+		return;
 	case LogicalOperatorType::LOGICAL_CTE_REF: {
 		auto &ref = node.Cast<LogicalCTERef>();
 		if (!node.children.empty() || ref.is_recurring || ref.chunk_types.empty() ||
@@ -209,6 +215,7 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 			throw NotImplementedException("Memo ANY join requires a bound condition");
 		}
 		return;
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (node.Cast<LogicalComparisonJoin>().filter_pushdown) {
@@ -276,6 +283,7 @@ NativeOperatorSnapshot::CaptureColumnLifetimeOperator(unique_ptr<LogicalOperator
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_types.size() != 2) {
@@ -369,6 +377,11 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		                                    source.bound_columns, source.is_recurring);
 		ref->correlated_columns = source.correlated_columns;
 		result = std::move(ref);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_DELIM_GET: {
+		auto &source = node->Cast<LogicalDelimGet>();
+		result = make_uniq<LogicalDelimGet>(source.table_index, source.chunk_types);
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -483,6 +496,7 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		result = std::move(join);
 		break;
 	}
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &source = node->Cast<LogicalComparisonJoin>();

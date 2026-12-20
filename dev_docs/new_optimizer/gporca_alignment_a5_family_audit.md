@@ -410,3 +410,15 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - 本轮从无 ASOF 候选推进到两种物理实现竞争。尚未覆盖强制 IEJoin、一般表达式键及源分区加速，
   交全域覆盖复核，未据此关闭 A5。下一族 Delim 同时阻塞相关子查询和 LATERAL 表函数，
   优先核对生产者作用域、重复键及 NULL、扫描身份和左右翻转，避免将相关扫描当作独立表。
+
+### Delim 连接
+
+- FlattenDependentJoins::DecorrelateIndependent 在 delim_join_as_cte 打开时先走 DelimJoinCTERewriter。
+  本项针对关闭改写时的原始计划，不能通过重新开启改写来验收。
+- Memo 共用比较连接快照和原生表达式遍历，保留 LOGICAL_DELIM_JOIN、去重键、翻转方向和标记。
+  LOGICAL_DELIM_GET 独立持有表索引及类型，片段提取按新实例重绑定。禁止把 Delim 根当普通内连接区域。
+- Linux reldebug 单任务构建最高 76°C。定向 2 项和含定向的相邻回归 170 项通过，零跳过。
+  cbo_delim 以关闭改写的相关标量聚合验证键深拷贝、消费者输出及不同扫描身份。
+- 当前仅有逻辑快照。下一步复用 RelationManager 的去重聚合统计及 RebindOutputStats，
+  将每个扫描关联到可见的生产者，核对翻转、嵌套、重复键与 NULL。随后接选定子统计、资源定价、
+  固定物理构造和相关查询对照。未接通前原始 Delim 不进入自动规划。
