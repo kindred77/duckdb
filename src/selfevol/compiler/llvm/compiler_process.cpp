@@ -72,6 +72,48 @@ void RunCompiler(const PrivateFile &input, const PrivateFile &output, JitPageBud
 }
 } // namespace
 
+// One non-executable image per explicit batch. Link fixups are specific to the original address.
+struct ImageCache {
+	explicit ImageCache(shared_ptr<JitPageBudget> budget) : charge(std::move(budget)) {
+		if (!charge.Reserve(sizeof(ImageCache))) {
+			throw OutOfMemoryException("JIT cache budget exhausted");
+		}
+	}
+	~ImageCache() {
+		charge.Release(sizeof(ImageCache));
+	}
+	JitPageReservation charge;
+	LinkTarget location {};
+	LinkedImage header;
+	idx_t key_size = 0;
+	char format[64] {};
+	char bytes[32 * 1024];
+};
+
+} // namespace llvm_backend
+
+shared_ptr<llvm_backend::ImageCache> JitPageBudget::BeginBatch(const shared_ptr<JitPageBudget> &budget) {
+	lock_guard<mutex> lock(budget->cache_guard);
+	if (budget->cache.lock()) {
+		throw InvalidInputException("Overlapping compilation batches");
+	}
+	auto batch = make_shared_ptr<llvm_backend::ImageCache>(budget);
+	budget->cache = batch;
+	return batch;
+}
+
+namespace llvm_backend {
+
+static void ProtectImage(void *base, const LinkedImage &header) {
+	auto data = static_cast<char *>(base);
+	__builtin___clear_cache(data, data + header.executable);
+	if ((header.size > header.executable &&
+	     mprotect(data + header.executable, header.size - header.executable, PROT_READ)) ||
+	    mprotect(base, header.executable, PROT_READ | PROT_EXEC)) {
+		throw IOException("Cannot finalize isolated kernel image");
+	}
+}
+
 void JitOwner::ReleaseImage() noexcept {
 	if (mapping.capacity && munmap(reinterpret_cast<void *>(mapping.address), mapping.capacity)) {
 		// Keep the charge if the OS could not release this mapping.
@@ -90,6 +132,33 @@ void JitOwner::InstallIsolated(const void *request, idx_t size, const char *form
 	}
 	// Reserve before spawning. JITLink fixes up for this address, never for a worker pointer.
 	const idx_t page = getpagesize();
+	unique_lock<mutex> lock(budget.cache_guard);
+	auto cache = budget.cache.lock();
+	if (!cache) {
+		lock.unlock();
+	} else if (cache->key_size == size && std::strcmp(format, cache->format) == 0 &&
+	           std::memcmp(request, cache->bytes, size) == 0 && cache->header.Valid(cache->location.capacity, page)) {
+		auto target = reinterpret_cast<void *>(cache->location.address);
+		auto bytes = cache->header.size;
+		if (!pages.Reserve(bytes)) {
+			throw OutOfMemoryException("JIT page budget exhausted");
+		}
+		// Never replace another mapping. A busy address requires a fresh link.
+		auto mapped = mmap(target, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (mapped == target) {
+			mapping = cache->location;
+			std::memcpy(mapped, cache->bytes + size, bytes);
+			ProtectImage(mapped, cache->header);
+			image = cache->header;
+			budget.image_hits++;
+			return;
+		}
+		if (mapped != MAP_FAILED && munmap(mapped, bytes)) {
+			mapping = {reinterpret_cast<uintptr_t>(mapped), bytes};
+			throw IOException("Cannot release unused JIT mapping");
+		}
+		pages.Release(bytes);
+	}
 	auto available = MinValue<idx_t>(budget.limit - budget.reserved.load(), LinkTarget::LIMIT);
 	auto capacity = available - available % page;
 	if (!capacity || !pages.Reserve(capacity)) {
@@ -105,6 +174,7 @@ void JitOwner::InstallIsolated(const void *request, idx_t size, const char *form
 	    write(input.fd, request, size) != ssize_t(size)) {
 		throw IOException("Cannot transfer bounded compiler request");
 	}
+	budget.compilations++;
 	RunCompiler(input, output, budget, format);
 	struct stat info {};
 	LinkedImage header;
@@ -124,11 +194,14 @@ void JitOwner::InstallIsolated(const void *request, idx_t size, const char *form
 	    pread(output.fd, base, header.size, sizeof(header)) != header.size) {
 		throw IOException("Cannot load isolated kernel image");
 	}
-	__builtin___clear_cache(data, data + header.executable);
-	if ((header.size > header.executable &&
-	     mprotect(data + header.executable, header.size - header.executable, PROT_READ)) ||
-	    mprotect(base, header.executable, PROT_READ | PROT_EXEC)) {
-		throw IOException("Cannot finalize isolated kernel image");
+	ProtectImage(base, header);
+	if (cache && size + header.size <= sizeof(cache->bytes) && std::strlen(format) < sizeof(cache->format)) {
+		std::memcpy(cache->format, format, std::strlen(format) + 1);
+		std::memcpy(cache->bytes, request, size);
+		std::memcpy(cache->bytes + size, base, header.size);
+		cache->key_size = size;
+		cache->location = mapping;
+		cache->header = header;
 	}
 	image = header;
 }

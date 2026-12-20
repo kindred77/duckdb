@@ -1,6 +1,7 @@
 """Summarize YihuDB inventory logs. Input is one complete plan run and one or more sampled runs."""
 
 import csv
+import hashlib
 import re
 import sys
 from collections import Counter, defaultdict
@@ -376,6 +377,136 @@ def opportunities(plans, directory, output, samples):
     print(Counter(r[1] for r in ranked))
 
 
+def fixed_screens(logs, output):
+    """Reduce two opposite-order processes per batch, including unsuccessful operator binding."""
+    result = []
+    seen = set()
+    kinds = {}
+    graphs_seen = {}
+    markers = {"SCAN_WORK": "TABLE_SCAN", "FILTER_WORK": "FILTER", "REDUCTION_WORK": "UNGROUPED_AGGREGATE",
+               "PROJECTION_WORK": "PROJECTION"}
+    if not logs or len(logs) % 2:
+        raise ValueError("Expected pairs of fixed logs")
+    for index, log in enumerate(logs):
+        reverse = index % 2
+        work = defaultdict(list)
+        times = defaultdict(list)
+        builds = {}
+        finished = False
+        with Path(log).open(encoding="utf-8") as stream:
+            for row in csv.reader(stream):
+                if row == ["state_database", "test_count"]:
+                    finished = True
+                if not row or (row[0] not in markers and row[0] not in ("PROJECT_GRAPH", "FIXED_BUILD", "FIXED_TIME")):
+                    continue
+                tag, q, *values = row
+                values = list(map(int, values))
+                if tag == "PROJECT_GRAPH":
+                    if (q, reverse) in graphs_seen:
+                        raise ValueError(("Duplicate projection graph", q))
+                    graphs_seen[q, reverse], = values
+                elif tag in markers:
+                    if kinds.setdefault(q, markers[tag]) != markers[tag]:
+                        raise ValueError(("Mixed operators", q))
+                    work[q].append(values)
+                elif tag == "FIXED_TIME":
+                    times[q].append(values)
+                else:
+                    if q in builds or len(values) != 3 or min(values) <= 0:
+                        raise ValueError(("Invalid build", q))
+                    builds[q] = values[0]
+        if not finished or not work or (times.keys() | builds.keys()) - work.keys():
+            raise ValueError(("Incomplete fixed window", log))
+        if not reverse:
+            if seen.intersection(work):
+                raise ValueError(("Repeated fixed batch", log))
+            batch = set(work)
+            seen.update(batch)
+        elif set(work) != batch:
+            raise ValueError(("Mismatched fixed batch", log))
+        for q, traces in work.items():
+            graphs, binds, rows, fallback = traces[0]
+            if kinds[q] == "PROJECTION" and ((q, reverse) not in graphs_seen or
+                    graphs_seen[q, reverse] != graphs_seen.get((q, 0))):
+                raise ValueError(("Different projection graphs", q))
+            if len(traces) != (5 if rows else 1) or len(times[q]) != 2 * (len(traces) - 1):
+                raise ValueError(("Missing fixed execution", q))
+            if bool(graphs) != (q in builds) or any(min(t) < 0 or t[0] != graphs for t in traces):
+                raise ValueError(("Invalid fixed counters", q))
+            if any(n and not (g and b) for g, b, n, _ in traces):
+                raise ValueError(("Unbound fixed work", q))
+            native = fixed = 0
+            for i, (pair, pos, arm, us) in enumerate(times[q]):
+                if pair != i // 2 or pos != i % 2 or arm != (reverse ^ pos ^ (pair in (1, 2))) or us <= 0:
+                    raise ValueError(("Invalid fixed order", q))
+                if arm:
+                    fixed += us
+                else:
+                    native += us
+            result.append([q, "ab"[reverse], kinds[q], graphs_seen.get((q, reverse), 0), graphs, min(t[1] for t in traces), min(t[2] for t in traces),
+                           max(t[2] for t in traces), sum(t[3] for t in traces), len(traces) - 1, native, fixed,
+                           builds.get(q, 0)])
+    write(output, "query window operator fingerprint graphs min_binds min_rows max_rows fallback pairs native_us fixed_us build_us", result)
+
+
+def screening_gap(work, windows):
+    """Account for binding, gross margins and the build before requesting a full-cost window."""
+    if not work:
+        return "no_input"
+    if work <= 2:
+        return "tiny_input"
+    if any(native <= fixed for native, fixed, _ in windows):
+        return "cost"
+    if any(native - fixed <= build for native, fixed, build in windows):
+        return "build_cost"
+    return "review_screen"
+
+
+def read_fixed_screens(path, plans):
+    index = {p["query"]: p for p in plans}
+    windows = defaultdict(dict)
+    with Path(path).open(encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            q, label = row.pop("query"), row.pop("window")
+            op = row.pop("operator", "TABLE_SCAN")
+            if q not in index or label in windows[q]:
+                raise ValueError(("Unexpected screen", q, label))
+            if op == "TABLE_SCAN":
+                if not int(index[q]["scan_nodes"]):
+                    raise ValueError(("Missing scan", q))
+            elif op not in ("FILTER", "PROJECTION", "UNGROUPED_AGGREGATE") or op != index[q]["operator"].replace("LITERAL_PROJECT", "PROJECTION"):
+                raise ValueError(("Unexpected operator", q, op))
+            v = {k: int(x) for k, x in row.items()}
+            if min(v.values()) < 0 or v["min_rows"] > v["max_rows"] or bool(v["graphs"]) != bool(v["build_us"]):
+                raise ValueError(("Invalid fixed work", q))
+            if v["pairs"] != (4 if v["max_rows"] else 0) or (v["min_rows"] and not v["min_binds"]):
+                raise ValueError(("Invalid fixed pairs", q))
+            if any(bool(v[k]) != bool(v["pairs"]) for k in ("native_us", "fixed_us")):
+                raise ValueError(("Invalid fixed costs", q))
+            if (v["max_rows"] or v["min_binds"]) and not v["graphs"]:
+                raise ValueError(("Missing fixed binding", q))
+            if (op == "PROJECTION") != bool(v.get("fingerprint", 0)):
+                raise ValueError(("Invalid projection fingerprint", q))
+            v["operator"] = op
+            windows[q][label] = v
+    result = {}
+    for q, pair in windows.items():
+        if pair.keys() != {"a", "b"}:
+            raise ValueError(("Missing fixed window", q))
+        if len({(v["operator"], v.get("fingerprint")) for v in pair.values()}) != 1:
+            raise ValueError(("Unpaired operator", q))
+        if not all(v["min_rows"] for v in pair.values()):
+            result[q] = "missing_hit"
+        elif any(v["fallback"] for v in pair.values()):
+            result[q] = "fallback"
+        else:
+            result[q] = screening_gap(
+                max(v["max_rows"] for v in pair.values()),
+                [(v["native_us"], v["fixed_us"], v["build_us"]) for v in pair.values()],
+            )
+    return result
+
+
 def no_scan(plans, sample, directory, output):
     nodes, shapes, *_ = coverage(plans, directory)
     compiled = set()
@@ -433,7 +564,7 @@ def read_no_scan(path, plans):
     return result
 
 
-def conversion(plans, tested, active, positive, sql_dir, prior, report=None, screens=None, profiles=None):
+def conversion(plans, tested, active, positive, sql_dir, prior, report=None, screens=None, profiles=None, scans=None):
     """Compare plan eligibility with paired runs. Historical IDs carry no new timing evidence."""
     manifest = {p.stem: p for p in Path(sql_dir).glob("*.sql")}
     scopes = {r["query"]: r["scope"] for r in plans}
@@ -456,7 +587,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
         texts.add(sql)
     print(
         f"complete={len(complete)}/{len(manifest)} tested_complete={len(complete & tested)} hit_twice_complete={len(complete & active)} "
-        f"admitted={len(complete & accepted)} untested={len(complete - tested - previous)} "
+        f"admitted={len(complete & accepted)} without_full_cost={len(complete - tested - previous)} "
         f"tested_without_pass={len((complete & tested) - accepted)}"
     )
     print(
@@ -467,6 +598,7 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
 
     if not report:
         return
+    fixed_results = read_fixed_screens(scans, plans) if scans else {}
     audited = read_no_scan(profiles, plans) if profiles else {}
     seen = set()
     screened = {}
@@ -481,14 +613,19 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
                 rows = int(row["rows"])
                 if rows < 0:
                     raise ValueError(("Invalid work", q))
+                costs = []
                 for label in ("a", "b"):
                     native, fixed, build = (int(row[f"{key}_{label}_us"]) for key in ("native", "fixed", "build"))
                     if build <= 0 or min(native, fixed) < 0 or bool(native) != bool(rows) or bool(fixed) != bool(rows):
                         raise ValueError(("Invalid screening costs", q))
+                    costs.append((native, fixed, build))
                 if q in audited and (audited[q] != "tiny_input" or not rows):
                     raise ValueError(("Contradictory screen", q))
-                if rows or q not in screened:
-                    screened[q] = "screened" if rows else "zero_work"
+                # Retain the most promising measured alternative across multiple candidate graphs.
+                priority = ("no_input", "tiny_input", "cost", "build_cost", "review_screen")
+                gap = screening_gap(rows, costs)
+                if q not in screened or priority.index(gap) > priority.index(screened[q]):
+                    screened[q] = gap
     result = []
     for plan in sorted(plans, key=lambda r: int(r["query"][1:])):
         q = plan["query"]
@@ -499,9 +636,11 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
             status, gap = "historical", ""
         elif q in tested:
             status, gap = "rejected", "cost" if q in active else "missing_hit"
+        elif q in fixed_results:
+            status, gap = "screened", fixed_results[q]
         elif q in screened:
-            status = screened[q]
-            gap = "no_input" if status == "zero_work" else "review_screen"
+            gap = screened[q]
+            status = "zero_work" if gap == "no_input" else "screened"
         elif q in audited:
             status = audited[q]
             gap = "no_input" if status == "zero_work" else status
@@ -516,7 +655,8 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
-def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(), report=None, screens=None, profiles=None):
+def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(),
+             report=None, screens=None, profiles=None, scans=None, reuse=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
     windows = defaultdict(dict)
     hits = defaultdict(dict)
@@ -624,8 +764,26 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
             f"positive={len(unique)} ({len(unique)/len(tested):.2%})"
         )
         if sql_dir:
-            conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens, profiles)
+            conversion(plans, tested, active, set(unique), sql_dir, prior, report, screens, profiles, scans)
     write(output, "family query positive executions native_us standalone_net_us break_even_runs", results)
+    if reuse:
+        # Both windows must show work and a positive gross margin. This is a forecast only.
+        opportunities = []
+        for (name, query), pair in hits.items():
+            if query in unique or query in prior or not all(work for _, work in pair.values()):
+                continue
+            counts = []
+            for label in "ab":
+                r = windows[name, label][query]
+                gross = r["native_us"] - r["candidate_us"]
+                if gross <= 0:
+                    break
+                cost = gross - r["standalone_net_us"] + abs(r["control_delta_us"])
+                counts.append(cost * r["pairs"] // gross + 1)
+            if len(counts) == 2:
+                opportunities.append([name, query, *counts, max(counts)])
+        opportunities.sort(key=lambda r: (r[-1], int(r[1][1:]), r[0]))
+        write(reuse, "family query runs_a runs_b required_runs", opportunities)
     if shared_output:
         write(
             shared_output,
@@ -635,17 +793,96 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
     print(f"queries={len(unique)} native_us={native} net_us={net} weighted={net/native if native else 0:.4%}")
 
 
+def automatic_windows(prefixes, output):
+    """Reconcile CheckBusinessCycle logs with the ordered training and holdout SQL in each freeze."""
+    result = []
+    seen = set()
+    for prefix in prefixes:
+        name = Path(prefix).name
+        inputs = []
+        texts = set()
+        for line in Path(prefix + ".freeze").read_text().splitlines():
+            digest, filename = line.split(maxsplit=1)
+            path = Path(filename)
+            if path.parent.name != "queries_full" or path.suffix != ".sql":
+                continue
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest or not data.strip():
+                raise ValueError(("Invalid SQL input", path))
+            inputs.append(path.stem)
+            texts.add(data.strip())
+        if len(inputs) != 3 or len(texts) != 3 or len(set(inputs)) != 3 or name in seen:
+            raise ValueError(("Expected one training SQL and two distinct holdouts", prefix))
+        seen.add(name)
+        previous_pairs = None
+        for process in (0, 1):
+            log = f"{prefix}{process}.log"
+            events = defaultdict(list)
+            with Path(log).open(encoding="utf-8") as stream:
+                for row in csv.reader(stream):
+                    if row:
+                        events[row[0]].append(row[1:])
+            if events["state_database"] != [["test_count"]]:
+                raise ValueError(("Incomplete test", log))
+            (publication,) = events["ORDER_AUTO"]
+            status, version, obs, prep, saving, validated, reserved, rss = map(int, publication)
+            (work,) = events["TRAIN_WORK"]
+            (cost,) = events["ORDER_NET"]
+            net, noise, retire = map(int, cost)
+            if (status != 7 or min(version, saving, validated, reserved, rss) <= 0
+                    or min(obs, prep, retire) < 0 or reserved > 2**20 or rss > 2**31
+                    or len(work) != 4 or min(map(int, work)) <= 0):
+                raise ValueError(("Invalid publication", log))
+            windows = events["ORDER_WINDOW"]
+            pairs = len(windows) - 1
+            order = inputs[1:][::1 - 2 * process] * (pairs // 2) + ["control"]
+            if pairs < 2 or [w[0] for w in windows] != order:
+                raise ValueError(("Invalid holdout order", log))
+            if previous_pairs is not None and pairs != previous_pairs:
+                raise ValueError(("Unbalanced holdouts", prefix))
+            previous_pairs = pairs
+            hits = events["BUSINESS_HITS"]
+            if [q for q, _ in hits] != [q for q in order for _ in range(2)]:
+                raise ValueError(("Missing paired hits", log))
+            deltas = []
+            for index, (query, rows, native, candidate, review) in enumerate(windows):
+                control = query == "control"
+                if review != ("3" if control else "2") or min(int(native), int(candidate)) <= 0:
+                    raise ValueError(("Invalid review", log, query))
+                for _, hit in hits[2 * index:2 * index + 2]:
+                    valid = int(hit) == int(rows) == 0 if control else 0 < int(hit) <= int(rows)
+                    if not valid:
+                        raise ValueError(("Incorrect hit count", log, query))
+                deltas.append(int(native) - int(candidate))
+            gross = sum(deltas[:-1])
+            if noise != deltas[-1] or net != gross - obs - prep - retire or net <= abs(noise):
+                raise ValueError(("Invalid automatic net", log))
+            result.append([name, process, *inputs, version, pairs, obs, prep, retire, gross, net, noise, reserved, rss])
+    write(output, "run process training holdout_a holdout_b version pairs_per_holdout observation_ns "
+          "preparation_ns retirement_ns gross_ns net_ns control_delta_ns reserved_bytes worker_rss_bytes", result)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--automatic-windows"]:
+        if len(sys.argv) < 4:
+            sys.exit("Usage: summarize_inventory.py --automatic-windows OUTPUT_CSV PREFIX [PREFIX ...]")
+        automatic_windows(sys.argv[3:], Path(sys.argv[2]))
+        sys.exit(0)
+    if sys.argv[1:2] in (["--scan-screens"], ["--fixed-screens"]):
+        if len(sys.argv) < 5:
+            sys.exit("Usage: summarize_inventory.py --scan-screens OUTPUT_CSV LOG_A LOG_B [LOG_A LOG_B ...]")
+        fixed_screens(sys.argv[3:], Path(sys.argv[2]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--no-scan"]:
         if len(sys.argv) != 6:
             sys.exit("Usage: summarize_inventory.py --no-scan PLAN_LOG SAMPLE_LOG SQL_DIR OUTPUT_CSV")
         no_scan(sys.argv[2], sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))
         sys.exit(0)
     if sys.argv[1:2] == ["--benefits"]:
-        if not 4 <= len(sys.argv) <= 11:
+        if not 4 <= len(sys.argv) <= 13:
             sys.exit(
                 "Usage: summarize_inventory.py --benefits LEDGER OUTPUT_CSV "
-                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES]]]]]]]"
+                "[OPPORTUNITIES [SHARED_CSV [SQL_DIR [PRIOR_IDS [REPORT [SCREENS [PROFILES [FIXED [REUSE]]]]]]]]]"
             )
         benefits(
             sys.argv[2],
@@ -656,7 +893,9 @@ if __name__ == "__main__":
             sys.argv[7].split(",") if len(sys.argv) >= 8 else (),
             Path(sys.argv[8]) if len(sys.argv) >= 9 else None,
             Path(sys.argv[9]) if len(sys.argv) >= 10 else None,
-            Path(sys.argv[10]) if len(sys.argv) == 11 else None,
+            Path(sys.argv[10]) if len(sys.argv) >= 11 else None,
+            Path(sys.argv[11]) if len(sys.argv) >= 12 else None,
+            Path(sys.argv[12]) if len(sys.argv) == 13 else None,
         )
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:

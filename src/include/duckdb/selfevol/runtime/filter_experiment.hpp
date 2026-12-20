@@ -86,7 +86,7 @@ struct FilterWork;
 class FilterExperiment {
 public:
 	using ScanSampler = std::function<shared_ptr<FilterWork>(const Expression &)>;
-	DUCKDB_API static void ObserveScans(ClientContext &context, ScanSampler sample);
+	DUCKDB_API static void ObserveScans(ClientContext &context, ScanSampler sample, bool dictionary = false);
 	using Binder = std::function<unique_ptr<FilterKernel>(const Expression &)>;
 	using Capture = std::function<Binder()>;
 	DUCKDB_API static void Enable(ClientContext &context, Capture capture, bool scan_only = false);

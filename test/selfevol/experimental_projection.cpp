@@ -1076,6 +1076,7 @@ struct ProjectionHoldout {
 	idx_t second_rows;
 };
 static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout targets = {}, idx_t bounds = 4) {
+	const bool product = kind == ProjectionKind::PRODUCT;
 	const bool weekday = kind == ProjectionKind::DAY_OF_WEEK;
 	const bool month = kind == ProjectionKind::MONTH;
 	const bool wide = kind == ProjectionKind::WIDE_PRODUCT;
@@ -1084,7 +1085,8 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	const bool floating = kind == ProjectionKind::DOUBLE_BANDS;
 	const bool date = kind == ProjectionKind::DATE_BANDS;
 	const bool bands = date || floating || kind == ProjectionKind::PACKED_BANDS;
-	const auto family = paired     ? "PAIRED_BANDS"
+	const auto family = product    ? "MULTIPLY"
+	                    : paired   ? "PAIRED_BANDS"
 	                    : text     ? "TEXT_EQUAL"
 	                    : date     ? "DATE_BANDS"
 	                    : floating ? "FLOAT_BANDS"
@@ -1105,13 +1107,14 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	}
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = paired  ? ProjectionExperiment::PairedBands()
-	             : text  ? ProjectionExperiment::TextEqual()
-	             : wide  ? ProjectionExperiment::WideProduct()
-	             : bands ? ProjectionExperiment::PackedBands(date       ? LogicalTypeId::DATE
-	                                                         : floating ? LogicalTypeId::DOUBLE
-	                                                                    : LogicalTypeId::BIGINT,
-	                                                         (floating || date) ? 3 : bounds)
+	auto graph = product  ? ProjectionExperiment::Product()
+	             : paired ? ProjectionExperiment::PairedBands()
+	             : text   ? ProjectionExperiment::TextEqual()
+	             : wide   ? ProjectionExperiment::WideProduct()
+	             : bands  ? ProjectionExperiment::PackedBands(date       ? LogicalTypeId::DATE
+	                                                          : floating ? LogicalTypeId::DOUBLE
+	                                                                     : LogicalTypeId::BIGINT,
+                                                             (floating || date) ? 3 : bounds)
 	             : month   ? ProjectionExperiment::Month()
 	             : weekday ? ProjectionExperiment::DayOfWeek()
 	                       : ProjectionExperiment::Quarter();
@@ -1126,10 +1129,11 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	REQUIRE(file.good());
 	std::stringstream sql;
 	sql << file.rdbuf();
-	const bool large = weekday && std::getenv("YIHUDB_LARGE_TRAINING");
+	const bool large = product || (weekday && std::getenv("YIHUDB_LARGE_TRAINING"));
 	const string rows = wide ? "12000000" : large ? "32000000" : "4000000";
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE training AS SELECT " + string(floating ? "(i%4093)::DOUBLE" : "i%4093") +
-	                          " k, DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" + rows + ") t(i)"));
+	                          string(product ? " k, (i%101)::DOUBLE b," : " k,") +
+	                          " DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(" + rows + ") t(i)"));
 	if (wide) {
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ratios AS SELECT i%5231 x, i%317 n, (i%140009)::HUGEINT h FROM range(" +
 		                          rows + ") t(i)"));
@@ -1146,15 +1150,17 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 		REQUIRE_NO_FAIL(con.Query(
 		    "CREATE TABLE pair_train AS SELECT (i%887)::INTEGER x,((i*511)%4000)::DOUBLE y FROM range(6000000) r(i)"));
 	}
-	if (!weekday && !month && !bands && !wide && !text && !paired) {
+	if (!product && !weekday && !month && !bands && !wide && !text && !paired) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE sample_dates AS SELECT row_number() OVER () i, CASE WHEN "
 		              "hash(click_date)%7=0 THEN NULL ELSE click_date END d FROM test.clicks LIMIT 4000000"));
 	}
 	const string train =
-	    paired ? "SELECT CASE WHEN x=4 THEN 'a' WHEN x<=27 THEN 'bb' WHEN x<=340 THEN 'ccc' ELSE 'outside' END a,CASE "
-	             "WHEN y<0.5 THEN 'earliest' WHEN y<28.4 THEN 'normal' WHEN y<721.5 THEN 'priority' ELSE 'end' END "
-	             "b,count(*) FROM pair_train GROUP BY 1,2 ORDER BY 1,2"
+	    product ? "SELECT sum(k*b) FROM training"
+	    : paired
+	        ? "SELECT CASE WHEN x=4 THEN 'a' WHEN x<=27 THEN 'bb' WHEN x<=340 THEN 'ccc' ELSE 'outside' END a,CASE "
+	          "WHEN y<0.5 THEN 'earliest' WHEN y<28.4 THEN 'normal' WHEN y<721.5 THEN 'priority' ELSE 'end' END "
+	          "b,count(*) FROM pair_train GROUP BY 1,2 ORDER BY 1,2"
 	    : text ? "SELECT count(distinct CASE WHEN k='blue' THEN v END) FROM text_train"
 	    : date ? "SELECT CASE WHEN d<DATE '1972-02-01' THEN 'first_range' WHEN d<DATE '1983-01-01' THEN 'second_range' "
 	             "WHEN d<DATE '1997-01-01' THEN 'third' ELSE 'tail' END g,count(*) FROM training GROUP BY g ORDER BY g"
@@ -1281,14 +1287,14 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 			            (unsigned long long)probe->matches.load());
 		}
 		int64_t saved = 0;
-		for (idx_t j = 0; j < 2 * repetitions; j++) {
+		for (idx_t j = 0; j < (product ? 4 : 2) * repetitions; j++) {
 			saved += pair(key, query, false, j % 4 == 1 || j % 4 == 2);
 		}
 		return saved;
 	};
 	auto main = run(id, sql.str(), targets.first_rows ? targets.first_rows : floating ? 10000000 : 100000000);
 	int64_t drift;
-	if (paired) {
+	if (paired || product) {
 		drift = 0;
 	} else if (weekday || month || bands || wide || text) {
 		const string second = !targets.second.empty() ? targets.second
@@ -1319,6 +1325,9 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	auto net = main + drift - maintenance - retire + MinValue<int64_t>(0, delta);
 	std::printf("%s_NET,%lld,%lld,%lld,%lld,%.3f,%lld\n", family, (long long)main, (long long)drift,
 	            (long long)baseline, (long long)retire, report.retention->ByteSeconds().value(), (long long)net);
+}
+TEST_CASE("Self evolution YihuDB product admission", "[.][selfevol]") {
+	MeasureProjectionReuse(ProjectionKind::PRODUCT, {"Q78", 100000000, "", 0});
 }
 TEST_CASE("Self evolution paired band reference", "[.][selfevol]") {
 	DuckDB db(nullptr);
@@ -1818,6 +1827,63 @@ static void CheckPackedGroups(Connection &con, const vector<std::pair<string, st
 		}
 	}
 }
+TEST_CASE("Self evolution YihuDB projection candidates", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_PROJECT_IDS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto &ctx = *con.context;
+	for (auto &id : StringUtil::Split(ids, ',')) {
+		INFO(id);
+		auto sql = YihuDBQuery(root, id);
+		ProjectionObservation::Enable(ctx, 4096);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto observed = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		optional_ptr<ObservedProjection> best;
+		for (auto &entry : observed.entries) {
+			if (entry.pattern.graph && (!best || entry.work.rows > best->work.rows ||
+			                            (entry.work.rows == best->work.rows &&
+			                             entry.pattern.graph->Fingerprint() < best->pattern.graph->Fingerprint()))) {
+				best = entry;
+			}
+		}
+		REQUIRE(best);
+		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+		YihuDBFixedWindow window(id);
+		auto probe = make_shared_ptr<ProjectionProbe>(CompileProjection(*best->pattern.graph, pages));
+		window.Built(*pages);
+		std::printf("PROJECT_GRAPH,%s,%llu\n", id.c_str(), (unsigned long long)probe->Graph().Fingerprint());
+		auto enable = [&] {
+			probe->compiled_rows = probe->rows = probe->blocks = 0;
+			ProjectionExperiment::Enable(ctx, probe);
+		};
+		auto disable = [&] {
+			ProjectionExperiment::Disable(ctx);
+			std::printf("PROJECTION_WORK,%s,1,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)probe->blocks.load(),
+			            (unsigned long long)probe->compiled_rows.load(),
+			            (unsigned long long)(probe->rows.load() - probe->compiled_rows.load()));
+		};
+		enable();
+		auto actual = con.Query(sql);
+		disable();
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		if (probe->compiled_rows.load()) {
+			window.Measure(con, sql, enable, disable);
+		}
+		probe.reset();
+		REQUIRE(pages->reserved == 0);
+		std::fflush(stdout);
+	}
+}
+
 TEST_CASE("Self evolution YihuDB small projections", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	auto ids = std::getenv("YIHUDB_SMALL_PROJECT_IDS");

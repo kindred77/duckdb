@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/list.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 
@@ -149,13 +151,17 @@ struct OptimizationContext {
 	shared_ptr<const CostContext> best;
 	vector<shared_ptr<const CostContext>> cost_contexts;
 	shared_ptr<const CostContext> seed_plan;
-	vector<shared_ptr<const CostContext>> frontier;
+	using Frontier = list<shared_ptr<const CostContext>>;
+	Frontier frontier;
 	vector<GroupExpressionId> enforcers;
 	bool seeded = false;
 
 private:
 	friend class SearchEngine;
 	unique_ptr<SearchCandidate> prepared_seed;
+	//! Keep insertion order for parents and stable positions for dominance checks.
+	using PeerGroup = vector<Frontier::iterator>;
+	unordered_map<hash_t, vector<PeerGroup>> frontier_index;
 };
 
 struct ChildOptimizationRequest {

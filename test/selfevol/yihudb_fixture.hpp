@@ -26,6 +26,20 @@ inline string YihuDBQuery(const string &root, const string &key) {
 	return buf.str();
 }
 
+inline idx_t YihuDBReusePairs(idx_t default_pairs) {
+	auto value = std::getenv("YIHUDB_REUSE_PAIRS");
+	if (!value) {
+		return default_pairs;
+	}
+	string option(value);
+	for (idx_t pairs : {8U, 12U, 16U, 20U, 40U}) {
+		if (option == std::to_string(pairs) && pairs >= default_pairs) {
+			return pairs;
+		}
+	}
+	throw InvalidInputException("Unsupported YihuDB reuse window");
+}
+
 class YihuDBFixedWindow {
 	using Clock = std::chrono::steady_clock;
 
@@ -43,14 +57,14 @@ public:
 	}
 	// The caller warms both arms and removes observation before entering the window.
 	template <class ENABLE, class DISABLE>
-	void Measure(Connection &con, const string &sql, ENABLE enable, DISABLE disable) const {
+	void Measure(Connection &con, const string &sql, ENABLE enable, DISABLE disable, idx_t pairs = 4) const {
 		if (!enabled) {
 			return;
 		}
-		for (idx_t pair = 0; pair < 4; pair++) {
+		for (idx_t pair = 0; pair < pairs; pair++) {
 			unique_ptr<QueryResult> result[2];
 			for (idx_t pos = 0; pos < 2; pos++) {
-				auto fixed = pos ^ (pair == 1 || pair == 2) ^ (std::getenv("YIHUDB_REVERSE") != nullptr);
+				auto fixed = pos ^ (pair % 4 == 1 || pair % 4 == 2) ^ (std::getenv("YIHUDB_REVERSE") != nullptr);
 				auto begin = Clock::now();
 				if (fixed) {
 					enable();

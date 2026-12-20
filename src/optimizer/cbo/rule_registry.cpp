@@ -669,16 +669,15 @@ bool NativeRuleSearch::BuildApplicationKey(const ApplicationCheckpoint &checkpoi
 	return true;
 }
 
-bool NativeRuleSearch::RuleMatchesRoot(GroupExpressionId expression, RuleId rule_id) const {
-	auto &rule = registry.rules[rule_id.index];
-	auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
-	return (rule.root_types.empty() || rule.root_types.count(type)) &&
-	       rule.pattern.CanMatchRoot(type, memo.GetChildGroups(expression).size());
+bool NativeRuleSearch::RuleMatchesShape(LogicalOperatorType type, idx_t child_count, RuleId rule_id) const {
+	const auto &rule = registry.rules[rule_id.index];
+	return (rule.root_types.empty() || rule.root_types.count(type)) && rule.pattern.CanMatchRoot(type, child_count);
 }
 
 bool NativeRuleSearch::RootEligible(GroupExpressionId expression, RuleId rule_id) const {
-	auto predicate = registry.rules[rule_id.index].root_predicate;
-	return !predicate || predicate(memo.GetOperatorSnapshot(expression).GetOperator());
+	const auto &rule = registry.rules[rule_id.index];
+	return rule.pattern.CanMatchRoot(memo, expression) &&
+	       (!rule.root_predicate || rule.root_predicate(memo.GetOperatorSnapshot(expression).GetOperator()));
 }
 
 bool NativeRuleSearch::HasGlobalExplorationDependency(RuleId rule_id) const {
@@ -862,7 +861,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (policy) {
 		context.policy = *policy;
 	}
-	if (!RuleMatchesRoot(expression, rule_id) || !RootEligible(expression, rule_id)) {
+	if (!RuleMatchesShape(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                      memo.GetChildGroups(expression).size(), rule_id) ||
+	    !RootEligible(expression, rule_id)) {
 		budget.CheckInterrupt();
 		return NativeRuleResult::COMPLETED;
 	}

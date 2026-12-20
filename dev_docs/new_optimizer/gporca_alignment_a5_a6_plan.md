@@ -214,6 +214,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 按[实施方案与停止条件](gporca_alignment_a5_6_expression_sharing.md)执行。使用现有规则开关、Memo 身份、预算、选中参数和原生构造。原生库存 38、41 的局部实现、定价、校准与清理均在 A5 完成。
 
+- [x] E2 [分组聚合复用过滤槽](gporca_alignment_a5_6_expression_sharing.md#分组聚合复用过滤槽)，核对分组键、参数与重复过滤的实际调用及二次应用。
+- [x] E2 [聚合参数按物理槽识别重复计算](gporca_alignment_a5_6_expression_sharing.md#聚合参数按物理槽识别重复计算)，区分普通参数、DISTINCT 与独立的嵌套计算。
+- [x] E2 [按排序聚合的实际投影复用输入](gporca_alignment_a5_6_expression_sharing.md#按排序聚合的实际投影复用输入)，验证不同排序方向、过滤与分组集合的重复输入。
 - [ ] E1–E3 先复用第 2 项的稳定绑定和第 4 项的标量计价。验证同域安全、投影与聚合嵌套 CSE 的调用次数、临时列、原始和共享双候选的实际执行。
 - [x] [共享聚合按成员恢复查重](gporca_alignment_a5_6_expression_sharing.md#共享聚合按成员恢复查重)，预算中断后从当前成员继续，查到相同来源和布局即停止。
 - [x] [共享聚合恢复归并前的分支列序](gporca_alignment_a5_6_expression_sharing.md#共享聚合恢复归并前的分支列序)。二元 UNION ALL 的分支顶层投影经归并后，整支和紧凑布局均按原始列序构造。
@@ -250,7 +253,26 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [沿集合子边跨层共享聚合](gporca_alignment_a5_6_expression_sharing.md#沿集合子边跨层共享聚合)，覆盖二元集合根、独立输入保留和发布限额。
 - [x] E4 [多输入集合的共同祖先与候选排名](gporca_alignment_a5_6_expression_sharing.md#多输入集合的共同祖先与候选排名)，先判定成员分属不同根输入，再比较结构和估算收益。
 - [x] E4 [继续共享已改写集合中的剩余聚合](gporca_alignment_a5_6_expression_sharing.md#继续共享已改写集合中的剩余聚合)，已替换的消费者保持原组。
-- [ ] E4 验证集合之间的投影绑定、输出换序及易变表达式屏障。
+- [x] E4 [集合之间的投影与列绑定](gporca_alignment_a5_6_expression_sharing.md#集合之间的投影与列绑定)，核对多层投影、列宽变化、组别名与易变及可能抛错的反例。
+- [x] E4 [交叉连接构建端的整批和短尾批](gporca_alignment_a6_cte_admission.md#交叉连接构建端的整批和短尾批)，核对缓存开关条件和窗口末行及下一行。
+- [x] E4 [重复短探测批的缓冲窗口](gporca_alignment_a6_cte_admission.md#重复短探测批的缓冲窗口)，连续短探测批与多批构建端交替时，按周期计算前缀。
+- [x] E4 [上层交叉连接的周期输入](gporca_alignment_a6_cte_admission.md#上层交叉连接的周期输入)，核对单批构建端、周期内偏移和末批截短。
+- [x] E4 [多批构建端叠加周期输入](gporca_alignment_a6_cte_admission.md#多批构建端叠加周期输入)。等宽探测尾段逐批重扫构建端，核对偏移和窗口边界。
+- [ ] E4 验证额外短尾宽度、更多层多批构建端及无序缓存跨周期合并。
+- [x] E4 [嵌套生产者的读者归属与缓冲池](gporca_alignment_a6_cte_admission.md#嵌套生产者的读者归属与缓冲池)，覆盖交换探测与构建端、工作表存活及重复执行。
+- [x] E4 [保留嵌套集合运算上方的过滤](gporca_alignment_a6_cte_admission.md#保留嵌套集合运算上方的过滤)，验证绑定、候选竞争和易变谓词屏障。
+- [x] E4 [跨嵌套去重分组共享聚合](gporca_alignment_a6_cte_admission.md#跨嵌套去重分组共享聚合)，核对分组位置、独立输入和输出重数。
+- [x] E4 [保留集合上方的分组聚合](gporca_alignment_a6_cte_admission.md#保留集合上方的分组聚合)，验证跨层共享、顺序依赖和易变过滤拒绝。
+- [x] E4 [穿过连接定位集合输入](gporca_alignment_a6_cte_admission.md#穿过连接定位集合输入)，验证比较连接和交叉连接两侧的嵌套集合路径。
+- [x] E4 [在双侧集合输入的连接根发布共享候选](gporca_alignment_a6_cte_admission.md#在双侧集合输入的连接根发布共享候选)，核对调度前排除、绑定和固定树重放。
+- [x] E4 [保留连接直接输入的投影绑定](gporca_alignment_a6_cte_admission.md#保留连接直接输入的投影绑定)，验证直接与集合两类输入的四种组合。
+- [x] E4 [客户端选中连接共享聚合](gporca_alignment_a6_cte_admission.md#客户端选中连接共享聚合)，验证直接执行与预编译重放。
+- [x] E4 [连接两侧独立过滤与投影链](gporca_alignment_a6_cte_admission.md#连接两侧独立过滤与投影链)，验证不同谓词、重排和重复输出列。
+- [x] E4 [外连接及半连接和反连接共享聚合](gporca_alignment_a6_cte_admission.md#外连接及半连接和反连接共享聚合)，验证普通与空值安全比较、剪枝和客户端。
+- [x] E4 [带过滤半连接和反连接的预算归因](gporca_alignment_a6_cte_admission.md#带过滤半连接和反连接的预算归因)。两种剪枝模式均以计划前沿扫描为主。
+- [x] E4 [按可比较计划分组](gporca_alignment_a6_cte_admission.md#按可比较计划分组)，保留顺序和分段恢复。过滤 SEMI、ANTI 在 30 万预算下两种剪枝模式均完成并选中与完整搜索同成本的单扫描共享计划。
+- [x] E4 [嵌套连接的直接聚合输入](gporca_alignment_a6_cte_admission.md#嵌套连接的直接聚合输入)。集合根下保留原连接绑定、独立分支和消费侧过滤，验证分段搜索与固定重放。
+- [x] E4 [按表达式校验共享资格](gporca_alignment_a6_cte_admission.md#按表达式校验共享资格)。验证客户端在原预算下跨嵌套连接选中共享计划及禁用后的独立执行。
 - [ ] E4 继续验证其他小批来源、复杂依赖下的资源峰值及更一般的公共祖先。
 - [ ] E4 依赖第 3 项对应模式的准入与固定构造。先收敛重复聚合子计划，剩余适用域在第 5 项逐项核对。
 - [ ] E5 在 E1–E3 后做受证明的规范化，与第 4 项共用实际工作量，禁止重复扣除聚合、窗口已有复用。
@@ -362,6 +384,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [规则检查点与统计服务共用槽位预算](gporca_alignment_a6_statistics_dependency_handles.md#规则检查点与统计服务共用槽位预算)。原序按路径收费，反序恢复合成及签名登记，连续读取和失败匹配对照通过。
 
 - [x] [过滤性质按成员和槽位恢复](gporca_alignment_a6_memo_property_handle.md#过滤性质按成员和槽位恢复)。依赖、改写安全、蕴含和保证谓词统一读取逻辑成员，核对换序别名、提前命中和阶段工作量。
+
+- [x] [物理候选按需读取输入绑定](gporca_alignment_a6_memo_property_handle.md#物理候选按需读取输入绑定)。复用统计和列生命周期的首槽索引，验证宽输入、重复投影、长短字符串统计和分段恢复。
 
 - [x] [物理候选的按需成员读取](gporca_alignment_a6_memo_property_handle.md#物理候选的按需成员读取)。统一可暂停和必需工作对逻辑成员及跳过的物理实现的计数，保留版本失效与提前命中。
 - [x] [共享聚合的输入布局和标量性质](gporca_alignment_a5_6_expression_sharing.md#共享聚合的输入布局和标量性质)。逐槽核对分支输出，在实际读取表达式根和节点时消耗生成预算。

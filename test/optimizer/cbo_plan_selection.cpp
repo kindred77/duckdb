@@ -3797,6 +3797,146 @@ TEST_CASE("CBO prices cached tails only on cross product pipelines that drain th
 	}
 }
 
+TEST_CASE("CBO accounts for the packed build tail in a buffered cross product",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
+	const auto full = GENERATE(1, 2);
+	const bool small = GENERATE(false, true);
+	const bool limited = GENERATE(false, true);
+	const idx_t left = full == 1 ? 63 : 31;
+	const idx_t tail = small ? 60 : 512;
+	const idx_t right = full * STANDARD_VECTOR_SIZE + tail;
+	const idx_t full_chunks = full * left;
+	const auto window = 2 * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	const auto width =
+	    small && !limited ? STANDARD_VECTOR_SIZE / MaxValue(left, tail) * MaxValue(left, tail) : MaxValue(left, tail);
+	const auto tail_chunks = (left * tail + width - 1) / width;
+	const auto boundary = full_chunks * STANDARD_VECTOR_SIZE + MinValue(left * tail, (window - full_chunks) * width);
+	CAPTURE(full, small, limited, boundary);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=true"));
+	const string input = limited ? "(SELECT i FROM range(100) t(i) LIMIT " + to_string(left) + ") l"
+	                             : "range(" + to_string(left) + ") l(i)";
+	const auto sql = "WITH q AS MATERIALIZED (SELECT i FROM " + input + ", range(" + to_string(right) +
+	                 ") r(j)) "
+	                 "SELECT i FROM q LIMIT 1 OFFSET ";
+	for (const auto offset : {boundary - 1, boundary}) {
+		if (offset == left * right) {
+			continue;
+		}
+		CAPTURE(offset);
+		auto plan =
+		    PrepareFixedCTEPlan(con, sql + to_string(offset), 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		const auto position = offset - full_chunks * STANDARD_VECTOR_SIZE;
+		const auto expected = left < tail ? position / tail : position % left;
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(expected));
+		REQUIRE(cte.exchange);
+		const auto chunks = MinValue(full_chunks + tail_chunks,
+		                             window + (offset == boundary ? PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS : 0));
+		const auto rows = full_chunks * STANDARD_VECTOR_SIZE + MinValue(left * tail, (chunks - full_chunks) * width);
+		CHECK(cte.exchange->AppendedChunkCount() == chunks);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	}
+}
+
+TEST_CASE("CBO prices repeating packed build batches across buffered windows",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
+	const bool sliced = GENERATE(false, true);
+	const idx_t copies = GENERATE(1, 3);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=false"));
+	const idx_t width = 19;
+	const idx_t tail = STANDARD_VECTOR_SIZE / 4;
+	const idx_t right = STANDARD_VECTOR_SIZE + tail;
+	const idx_t skip = sliced ? width * right + width * STANDARD_VECTOR_SIZE + 17 : 0;
+	auto product = "SELECT i FROM (SELECT i FROM range(19) l(i),range(4) r(j)) p,range(" + to_string(right) + ") b(k)";
+	const idx_t trim = sliced && copies > 1 ? 13 : 0;
+	if (sliced) {
+		product += " LIMIT " + to_string(4 * width * right - skip - trim) + " OFFSET " + to_string(skip);
+	}
+	if (copies > 1) {
+		product = "SELECT i FROM (" + product + ") q0,range(" + to_string(copies) + ") s(x)";
+	}
+	vector<pair<idx_t, idx_t>> chunks;
+	idx_t skipped = skip;
+	for (idx_t repeat = 0; repeat < 4; repeat++) {
+		for (idx_t batch : {idx_t(STANDARD_VECTOR_SIZE), tail}) {
+			for (idx_t value = 0; value < width; value++) {
+				const auto removed = MinValue(skipped, batch);
+				skipped -= removed;
+				if (batch > removed) {
+					const auto clipped = repeat == 3 && batch == tail && value + 1 == width ? trim : 0;
+					for (idx_t copy = 0; copy < copies; copy++) {
+						chunks.emplace_back(batch - removed - clipped, value);
+					}
+				}
+			}
+		}
+	}
+	idx_t rows = 0;
+	for (idx_t start = 0; start < chunks.size(); start += PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) {
+		CAPTURE(sliced, copies, start, rows);
+		const auto sql = "WITH q AS MATERIALIZED (" + product + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(rows);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(chunks[start].second));
+		REQUIRE(cte.exchange);
+		const auto end = MinValue<idx_t>(chunks.size(), start + PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS);
+		for (idx_t i = start; i < end; i++) {
+			rows += chunks[i].first;
+		}
+		CHECK(cte.exchange->AppendedChunkCount() == end);
+		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
+	}
+}
+
+TEST_CASE("CBO retains packed build tails inside repeating cross product batches",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache][cbo_cte_packed_cycle]") {
+	const bool sliced = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=false"));
+	const idx_t full = STANDARD_VECTOR_SIZE;
+	const idx_t inner = full + 3;
+	const idx_t outer = full + 5;
+	const idx_t window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	// Two probe chunks of two rows each produce two full chunks followed by two three-row chunks.
+	string product = "SELECT i FROM (SELECT i FROM (SELECT i FROM range(2) l(i),range(2) r(j)) p,range(" +
+	                 to_string(inner) + ") b(k)) q0,range(" + to_string(outer) + ") s(x)";
+	const auto prefix = 2 * outer;
+	const auto skip = sliced ? (prefix + 3) * full + 1 : 0;
+	const auto offset = sliced ? 0 : (prefix / window) * window * full;
+	if (sliced) {
+		product += " LIMIT " + to_string(window * full) + " OFFSET " + to_string(skip);
+	}
+	// Each three-row probe emits three full chunks and three chunks of five rows.
+	const auto chunks = offset / full + window;
+	const auto rows = (chunks - 6) * full + 6 * 5 - idx_t(sliced);
+	for (auto boundary : {rows - 1, rows}) {
+		const auto sql =
+		    "WITH q AS MATERIALIZED (" + product + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(boundary);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		REQUIRE(cte.exchange);
+		CAPTURE(sliced, chunks, rows, boundary, plan.delivery_writes);
+		const auto extra = boundary == rows ? window : 0;
+		const auto delivered = sliced && extra ? window * full : rows + extra * full;
+		CHECK(cte.exchange->AppendedChunkCount() == chunks + (sliced && extra ? 6 : extra));
+		CHECK(plan.delivery_writes == double(delivered * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO keeps the early stop policy local to each streamed UNION ALL branch",
           "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
 	const bool first = GENERATE(false, true);
@@ -4104,6 +4244,71 @@ TEST_CASE("CBO cross product build memory follows the retained column collection
 	}
 	cross.sink_state.reset();
 	CHECK(column_memory() == baseline);
+}
+
+TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan_selection][cbo_cte_phases]") {
+	const auto threads = GENERATE(1, 2);
+	const bool reverse = GENERATE(false, true);
+	CAPTURE(threads, reverse);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	auto memory = [&] {
+		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	};
+	const auto baseline = memory();
+	const string sql = "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), "
+	                   "b AS MATERIALIZED (SELECT i FROM a) SELECT l.i,r.i,s.i FROM ";
+	const string left = "(SELECT i FROM a LIMIT 1) l";
+	const string right = "(SELECT i FROM b LIMIT 1 OFFSET 65536) r";
+	const string tail = " CROSS JOIN (SELECT i FROM b LIMIT 1 OFFSET 131072) s";
+	auto plan =
+	    PrepareFixedCTEPlan(con, sql + (reverse ? right : left) + " CROSS JOIN " + (reverse ? left : right) + tail,
+	                        200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &outer = plan.root->Cast<PhysicalCTE>();
+	auto &inner = outer.children[1].get().Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(65536));
+		CHECK(result->Collection().GetValue(2, 0) == Value::BIGINT(131072));
+		result.reset();
+		REQUIRE(outer.exchange);
+		const auto summary = outer.exchange->GetConsumerSummary();
+		CAPTURE(run, summary.direct, summary.buffered, summary.materialized, bool(inner.exchange), memory(), baseline);
+		CHECK(summary.buffered == plan.delivery.buffered);
+		CHECK(summary.materialized == plan.delivery.materialized);
+		CHECK(summary.direct == plan.delivery.direct);
+		REQUIRE(outer.working_table);
+		REQUIRE(inner.working_table);
+		CHECK(outer.working_table->Count() == CTELifecycleSource::ROWS);
+		REQUIRE(inner.exchange);
+		const auto readers = inner.exchange->GetConsumerSummary();
+		CAPTURE(readers.buffered, readers.materialized);
+		CHECK(summary.buffered == idx_t(reverse));
+		// The other exchange's long prefix must not extend the outer reader's first window.
+		const auto copied =
+		    reverse ? (PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + idx_t(threads > 1)) * STANDARD_VECTOR_SIZE : 0;
+		CHECK(plan.delivery_writes == double((CTELifecycleSource::ROWS + copied) * sizeof(int64_t)));
+		CHECK(readers.buffered == 2 - idx_t(reverse));
+		CHECK(inner.working_table->Count() == (reverse ? CTELifecycleSource::ROWS : 0));
+		const auto reserved =
+		    outer.working_table->AllocationSize() / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+		CHECK(memory() == baseline + (1 + idx_t(reverse)) * reserved + 2 * buffers.GetBlockAllocSize());
+		REQUIRE(plan.cost.deferred_memory);
+		CHECK(plan.cost.deferred_memory->retained_bytes == double(2 * reserved));
+		const auto chunks = (1 + idx_t(reverse)) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + (threads == 1 ? 0 : 2);
+		CHECK(plan.cost.deferred_memory->conditional_peak_bytes ==
+		      double(2 * reserved + chunks * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		CHECK(plan.cost.GetRequiredPeakMemory() == double(2 * buffers.GetBlockAllocSize()));
+		CHECK(control->active == 0);
+	}
+	plan.prepared.reset();
+	CHECK(memory() == baseline);
 }
 
 TEST_CASE("CBO tracks independent and gated CTE readers through nested cross products",

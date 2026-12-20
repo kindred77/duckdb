@@ -160,7 +160,6 @@ public:
 	const vector<NativeRuleTrigger> &GetRuleTriggers() const;
 
 	vector<bool> GetEnabledExplorationRules() const;
-	bool RuleMatchesRoot(GroupExpressionId expression, RuleId rule) const;
 	NativeRuleResult ApplyRule(GroupExpressionId expression, RuleId rule);
 	void ValidateSession(const Memo &memo, const SearchBudget &budget) const;
 	MemoSearch &GetMemoSearch();
@@ -168,6 +167,8 @@ public:
 private:
 	friend class MemoSearch;
 	friend struct NativeRuleContext;
+	//! Only type and arity are shared across entries in the dispatch cache.
+	bool RuleMatchesShape(LogicalOperatorType type, idx_t child_count, RuleId rule) const;
 	bool RootEligible(GroupExpressionId expression, RuleId rule) const;
 	NativeStatisticsProvider &GetStatistics();
 	struct GroupDependency {

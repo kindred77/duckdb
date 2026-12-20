@@ -231,6 +231,13 @@ public:
 	//! The frozen member that declared this group's original bindings, even after a merge.
 	//! Check liveness before using it as a rule input.
 	GroupExpressionId GetOriginalRepresentativeExpressionId(GroupId group) const;
+	//! A path to a set operation or a join with a projected aggregate input.
+	bool IsOriginalSharingPath(GroupId group) const;
+	//! A projection over an aggregate with only filters and projections in between.
+	bool IsOriginalProjectedAggregate(GroupId group) const;
+	bool IsOriginalSharingInput(GroupId group) const {
+		return IsOriginalSharingPath(group) || IsOriginalProjectedAggregate(group);
+	}
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
@@ -294,6 +301,8 @@ private:
 		unordered_map<idx_t, SearchState> search_states;
 		vector<idx_t> parent_slots;
 		bool parent_slots_identity = true;
+		bool original_sharing_path = false;
+		bool original_aggregate_path = false;
 		vector<ColumnBinding> original_bindings;
 		vector<LogicalType> types;
 		idx_t logical_identity = 0;

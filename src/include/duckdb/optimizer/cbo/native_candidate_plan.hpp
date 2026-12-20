@@ -105,7 +105,7 @@ private:
 		vector<Layer> layers;
 		bool retained_projection = false;
 	};
-	static optional<SharedProjection> ResolveSharedProjection(const Memo &memo, GroupId branch,
+	static optional<SharedProjection> ResolveSharedProjection(const Memo &memo, GroupId branch, bool preserve_output,
 	                                                          const std::function<bool()> &checkpoint);
 	struct SharedAggregateCertificate {
 		reference<const Memo> memo;

@@ -969,19 +969,34 @@ struct NativePhysicalCandidateProvider::State {
 		return parameters;
 	}
 
-	optional_idx InputSlot(const column_binding_map_t<idx_t> &inputs, const Expression &key,
-	                       NativeCandidateWork &work) const {
-		work.Step();
-		if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    key.Cast<BoundColumnRefExpression>().Depth()) {
-			return optional_idx();
+	// Each preparation cursor owns one frozen child layout. Charge the caller only after lookup can finish.
+	struct InputSlots {
+		BindingPrefixIndex index;
+
+		optional_idx Find(const NativeOperatorSnapshot &snapshot, idx_t child, ColumnBinding binding,
+		                  NativeCandidateWork &work) {
+			return index.Find(snapshot.GetChildOutputBindings().at(child), binding, [&]() { work.Step(); });
 		}
-		auto entry = inputs.find(key.Cast<BoundColumnRefExpression>().Binding());
-		if (entry == inputs.end()) {
-			throw InternalException("Native physical order key lost its input binding");
+
+		idx_t Require(const NativeOperatorSnapshot &snapshot, idx_t child, ColumnBinding binding,
+		              NativeCandidateWork &work) {
+			auto slot = Find(snapshot, child, binding, work);
+			work.Step();
+			if (!slot.IsValid()) {
+				throw InternalException("Native physical candidate lost its input binding");
+			}
+			return slot.GetIndex();
 		}
-		return entry->second;
-	}
+
+		optional_idx Resolve(const NativeOperatorSnapshot &snapshot, const Expression &key, NativeCandidateWork &work) {
+			if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			    key.Cast<BoundColumnRefExpression>().Depth()) {
+				work.Step();
+				return {};
+			}
+			return Require(snapshot, 0, key.Cast<BoundColumnRefExpression>().Binding(), work);
+		}
+	};
 
 	struct SortCostProgress {
 		vector<ColumnBinding> bindings;
@@ -2146,8 +2161,7 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t nodes = 0;
 		idx_t vector_expressions = 0;
 		column_binding_map_t<idx_t> string_scans;
-		column_binding_map_t<idx_t> input_slots;
-		idx_t input = 0;
+		InputSlots input_slots;
 		idx_t scan = 0;
 		vector<idx_t> scan_slots;
 		StringScanProgress scans;
@@ -2225,24 +2239,20 @@ struct NativePhysicalCandidateProvider::State {
 		D_ASSERT(cursor.nodes + state_expressions <= scalar.node_count);
 		const auto scalar_expressions = scalar.node_count - cursor.nodes - state_expressions;
 		D_ASSERT(cursor.vector_expressions <= scalar_expressions);
-		const auto &input_bindings = memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[0];
 		const auto result =
 		    EstimateProjectionExpressionWork(input, double(scalar_expressions), double(cursor.vector_expressions));
 		if (scalar.string_scan_inputs.empty()) {
 			return result;
 		}
-		for (auto &slot = cursor.input; slot < input_bindings.size(); slot++) {
-			work.Step();
-			cursor.input_slots.emplace(input_bindings[slot], slot);
-		}
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		for (auto &i = cursor.scan; i < scalar.string_scan_inputs.size(); i++) {
-			work.Step();
 			const auto &binding = scalar.string_scan_inputs[i].binding;
 			auto shared = cursor.string_scans.find(binding);
 			if (shared != cursor.string_scans.end() && shared->second) {
+				work.Step();
 				shared->second--;
 			} else {
-				cursor.scan_slots.push_back(cursor.input_slots.at(binding));
+				cursor.scan_slots.push_back(cursor.input_slots.Require(snapshot, 0, binding, work));
 			}
 		}
 		if (cursor.scan_slots.empty()) {
@@ -4285,6 +4295,7 @@ struct NativePhysicalCandidateProvider::State {
 			reference<const CostContext> node;
 			Mode mode;
 			bool waits_for_build;
+			double prefix = 0;
 		};
 
 		vector<Branch> pending;
@@ -4308,6 +4319,7 @@ struct NativePhysicalCandidateProvider::State {
 			const auto &node = cursor.pending.back().node.get();
 			auto mode = cursor.pending.back().mode;
 			const bool waits_for_build = cursor.pending.back().waits_for_build;
+			auto prefix = cursor.pending.back().prefix;
 			cursor.pending.pop_back();
 			if (!node.native_parameters || node.enforcer) {
 				return {};
@@ -4320,7 +4332,11 @@ struct NativePhysicalCandidateProvider::State {
 					return {};
 				}
 				const auto binding = CTEBinding(node);
-				if (!binding || binding->cte != cte || binding->producer != owner.children[0] ||
+				if (binding && binding->cte != cte) {
+					// A sibling exchange owns this reader and its LIMIT prefix.
+					continue;
+				}
+				if (!binding || binding->producer != owner.children[0] ||
 				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
 					return {};
 				}
@@ -4328,6 +4344,8 @@ struct NativePhysicalCandidateProvider::State {
 				if (mode == Mode::DIRECT) {
 					consumers.direct++;
 				} else if (mode == Mode::BUFFERED) {
+					auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
+					longest = MaxValue(longest, prefix);
 					consumers.buffered++;
 					cursor.gated_readers += idx_t(waits_for_build);
 				} else {
@@ -4354,12 +4372,18 @@ struct NativePhysicalCandidateProvider::State {
 				const auto offset = limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE
 				                        ? double(limit.offset_val.GetConstantValue())
 				                        : 0;
-				const auto prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
-				auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
-				longest = MaxValue(longest, prefix);
+				prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
 				mode = Mode::BUFFERED;
 				break;
 			}
+			case NativePhysicalImplementation::MATERIALIZED_CTE:
+				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
+					return {};
+				}
+				// The nested producer starts its own pipeline. Only its body inherits the parent build dependency.
+				cursor.pending.push_back({*node.children[1], mode, waits_for_build});
+				cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
+				continue;
 			case NativePhysicalImplementation::UNION_ALL:
 			case NativePhysicalImplementation::CROSS_PRODUCT: {
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
@@ -4387,7 +4411,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (node.children.size() != 1) {
 				return {};
 			}
-			cursor.pending.push_back({*node.children[0], mode, waits_for_build});
+			cursor.pending.push_back({*node.children[0], mode, waits_for_build, prefix});
 		}
 		auto consumers = cursor.consumers;
 		if (consumers.direct) {
@@ -4397,7 +4421,7 @@ struct NativePhysicalCandidateProvider::State {
 			consumers.buffered -= cursor.gated_readers;
 			consumers.materialized += cursor.gated_readers;
 		}
-		if (consumers.materialized && !consumers.buffered) {
+		if (consumers.materialized && consumers.direct && !consumers.buffered) {
 			return {};
 		}
 		return consumers;
@@ -4643,17 +4667,38 @@ struct NativePhysicalCandidateProvider::State {
 		const auto first = offset ? MinValue(rows, double(batch) - offset) : 0;
 		const auto tail = std::fmod(rows - first, double(batch));
 		const auto complete = rows - first - tail;
-		if (right >= double(batch) || std::floor(rows) != rows || std::floor(right) != right) {
-			layout.Append(MinValue(rows * right, limit - layout.Rows()),
-			              CrossProductBatch(rows, batch, offset, right, cache), 0, continuation, may_stop_early);
-			return;
-		}
-		auto append = [&](double count, double width) {
+		auto emit = [&](double count, idx_t width) {
 			if (count > 0 && layout.Rows() < limit) {
-				layout.Append(MinValue(count * right, limit - layout.Rows()),
-				              CrossProductBatch(width, batch, 0, right, cache), 0, continuation, may_stop_early);
+				layout.Append(MinValue(count, limit - layout.Rows()), width, 0, continuation, may_stop_early);
 				continuation = true;
 			}
+		};
+		const bool packed = right > STANDARD_VECTOR_SIZE;
+		if (std::floor(rows) != rows || std::floor(right) != right || (!packed && right >= double(batch))) {
+			emit(rows * right, packed ? STANDARD_VECTOR_SIZE : CrossProductBatch(rows, batch, offset, right, cache));
+			return;
+		}
+		const auto remainder = packed ? std::fmod(right, double(STANDARD_VECTOR_SIZE)) : right;
+		auto append = [&](double count, double width) {
+			if (count <= 0 || layout.Rows() >= limit) {
+				return;
+			}
+			if (packed) {
+				if (width == STANDARD_VECTOR_SIZE || !remainder) {
+					emit(count * right, STANDARD_VECTOR_SIZE);
+					return;
+				}
+				if (count > width) {
+					// Each short probe chunk starts a fresh scan of the same packed build input.
+					const auto size = CrossProductBatch(width, batch, 0, remainder, cache);
+					layout.Append(MinValue(count * right, limit - layout.Rows()), size, 0, continuation, may_stop_early,
+					              {width * (right - remainder), width * remainder});
+					continuation = true;
+					return;
+				}
+				emit(count * (right - remainder), STANDARD_VECTOR_SIZE);
+			}
+			emit(count * remainder, CrossProductBatch(width, batch, 0, remainder, cache));
 		};
 		append(first, first);
 		append(complete, double(batch));
@@ -4671,6 +4716,82 @@ struct NativePhysicalCandidateProvider::State {
 		double rows;
 		bool cache;
 	};
+
+	static void AppendCrossProductRun(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
+	                                  CostPipelineLayout::Cycle cycle, CrossProductInput build, double limit,
+	                                  bool continuation, bool may_stop_early) {
+		auto append = [&](double count, idx_t width, double skip) {
+			if (count > 0 && layout.Rows() < limit) {
+				AppendCrossProductBatches(layout, count, width, skip, build.rows, limit, continuation, build.cache,
+				                          may_stop_early);
+				continuation = true;
+			}
+		};
+		if (!cycle.full_rows) {
+			append(rows, batch, offset);
+			return;
+		}
+		const auto right = build.rows;
+		const auto probe = MinValue(cycle.tail_rows, double(batch));
+		const bool uniform = std::fmod(cycle.tail_rows, probe) == 0;
+		const bool cache = build.cache && !may_stop_early;
+		auto complete = [&](double count, double prefix, double repetitions) {
+			if (!count || layout.Rows() >= limit) {
+				return;
+			}
+			const auto rows_out = MinValue(count * right, limit - layout.Rows());
+			if (right <= STANDARD_VECTOR_SIZE && std::floor(right) == right && (right >= probe || uniform)) {
+				const auto width = CrossProductBatch(probe, batch, 0, right, cache);
+				layout.Append(rows_out, width, 0, continuation, may_stop_early,
+				              {cycle.full_rows * right, cycle.tail_rows * right, prefix * right, repetitions});
+			} else if (right > STANDARD_VECTOR_SIZE && std::floor(right) == right && uniform && repetitions == 1) {
+				const auto remainder = std::fmod(right, double(STANDARD_VECTOR_SIZE));
+				if (!remainder || probe == STANDARD_VECTOR_SIZE) {
+					layout.Append(rows_out, STANDARD_VECTOR_SIZE, 0, continuation, may_stop_early);
+				} else {
+					// Each short probe restarts the packed build after the full-width prefix.
+					const auto width = CrossProductBatch(probe, batch, 0, remainder, cache);
+					layout.Append(rows_out, width, 0, continuation, may_stop_early,
+					              {probe * (right - remainder), probe * remainder, (prefix + cycle.full_rows) * right,
+					               cycle.tail_rows / probe});
+				}
+			} else {
+				// More nesting or unequal probe tails require additional widths within each scan.
+				append(count, STANDARD_VECTOR_SIZE, 0);
+				return;
+			}
+			continuation = true;
+		};
+		// Only boundary scans can have shortened chunks. Keep the intervening scans compressed.
+		auto scan = [&](double start, double count) {
+			const auto full = MinValue(count, MaxValue(0.0, cycle.full_rows - start));
+			append(full, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
+			const auto tail_offset = MaxValue(0.0, start - cycle.full_rows);
+			append(count - full, batch, std::fmod(tail_offset, double(batch)));
+		};
+		auto slice = [&](double start, double count) {
+			const auto prefix = MinValue(count, MaxValue(0.0, cycle.prefix_rows - start));
+			append(prefix, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
+			count -= prefix;
+			const auto in_scan = std::fmod(MaxValue(0.0, start - cycle.prefix_rows), cycle.ScanRows());
+			if (in_scan) {
+				const auto first = MinValue(count, cycle.ScanRows() - in_scan);
+				scan(in_scan, first);
+				count -= first;
+			}
+			const auto tail = std::fmod(count, cycle.ScanRows());
+			complete(count - tail, 0, 1);
+			scan(0, tail);
+		};
+		if (offset) {
+			const auto first = MinValue(rows, cycle.Rows() - offset);
+			slice(offset, first);
+			rows -= first;
+		}
+		const auto tail = std::fmod(rows, cycle.Rows());
+		complete(rows - tail, cycle.prefix_rows, cycle.repetitions);
+		slice(0, tail);
+	}
 
 	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
 	                             unique_ptr<PipelineProgress> &progress, optional<CrossProductInput> cross = nullopt,
@@ -4695,6 +4816,7 @@ struct NativePhysicalCandidateProvider::State {
 				work.Step();
 				auto rows = input.local_rows;
 				auto batch = input.batch_rows;
+				CostPipelineLayout::Cycle cycle {};
 				double first_offset = 0;
 				bool continuation = false;
 				bool may_stop_early = cost.operation == CostOperation::LIMIT;
@@ -4702,22 +4824,23 @@ struct NativePhysicalCandidateProvider::State {
 					const auto &entries = pipelines->Runs();
 					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
 					batch = entries[j].batch_rows;
+					cycle = entries[j].cycle;
 					first_offset = entries[j].first_offset;
 					continuation = entries[j].first_run != j;
 					may_stop_early |= entries[j].may_stop_early;
 				}
 				if (cross) {
-					AppendCrossProductBatches(layout, rows, batch, first_offset, cross->rows, cost.output.local_rows,
-					                          continuation, cross->cache, may_stop_early);
+					AppendCrossProductRun(layout, rows, batch, first_offset, cycle, *cross, cost.output.local_rows,
+					                      continuation, may_stop_early);
 					continue;
 				}
 				const auto skipped = MinValue(cursor.skip, rows);
 				cursor.skip -= skipped;
 				if (skipped > 0) {
-					first_offset = std::fmod(first_offset + skipped, double(batch));
+					first_offset = std::fmod(first_offset + skipped, cycle.full_rows ? cycle.Rows() : double(batch));
 				}
 				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset,
-				              continuation, may_stop_early);
+				              continuation, may_stop_early, cycle);
 			}
 			cursor.run = 0;
 		}
@@ -4757,8 +4880,7 @@ struct NativePhysicalCandidateProvider::State {
 	                         FinalizationProgress &cursor) {
 		const auto &left = cost.inputs[0];
 		const auto &right = cost.inputs[1];
-		if (left.has_unknown_rows || right.has_unknown_rows || left.local_rows <= 0 || right.local_rows <= 0 ||
-		    right.local_rows > STANDARD_VECTOR_SIZE) {
+		if (left.has_unknown_rows || right.has_unknown_rows || left.local_rows <= 0 || right.local_rows <= 0) {
 			return;
 		}
 		if (native_threads != 1) {
@@ -4771,8 +4893,9 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const bool uneven =
 		    left.local_rows > double(left.batch_rows) && std::fmod(left.local_rows, double(left.batch_rows)) != 0;
+		const auto build_tail = std::fmod(right.local_rows, double(STANDARD_VECTOR_SIZE));
 		const bool small =
-		    right.local_rows <= CachingPhysicalOperator::CACHE_THRESHOLD &&
+		    build_tail > 0 && build_tail <= CachingPhysicalOperator::CACHE_THRESHOLD &&
 		    (left.pipelines || uneven ||
 		     MinValue(left.local_rows, double(left.batch_rows)) <= CachingPhysicalOperator::CACHE_THRESHOLD);
 		if (small && cache_operators && cursor.cache_supported) {
@@ -4787,7 +4910,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		const bool cache = cache_operators && cursor.cache_supported;
-		if (left.pipelines || uneven) {
+		if (left.pipelines || uneven || right.local_rows > STANDARD_VECTOR_SIZE) {
 			PreparePipelines(cost, 0, work, cursor.pipelines, CrossProductInput {right.local_rows, cache});
 		} else {
 			cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows, cache);
@@ -4920,7 +5043,7 @@ struct NativePhysicalCandidateProvider::State {
 					// Pipeline::CanStopSourceEarly disables caching along the streaming path.
 					if (implementation == NativePhysicalImplementation::STREAMING_LIMIT && input.uncached_pipelines) {
 						input.pipelines = std::move(input.uncached_pipelines);
-						if (input.pipelines->Runs().size() == 1) {
+						if (input.pipelines->Runs().size() == 1 && !input.pipelines->Runs().front().cycle.full_rows) {
 							input.batch_rows = input.pipelines->Runs().front().batch_rows;
 						}
 					}
@@ -5235,8 +5358,7 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t partition = 0;
 		vector<RequiredProperties> requests;
 		idx_t child = 0;
-		column_binding_map_t<idx_t> inputs;
-		idx_t input = 0;
+		InputSlots inputs;
 		ProjectionCostInputs projection;
 		ProjectionCostProgress projection_cost;
 		vector<optional_idx> output_to_input;
@@ -5418,13 +5540,6 @@ struct NativePhysicalCandidateProvider::State {
 		const bool ordered = implementation == NativePhysicalImplementation::ORDER ||
 		                     implementation == NativePhysicalImplementation::TOP_N;
 		auto &input_slots = layout.inputs;
-		if ((transparent || ordered || partitioned) && (children.size() == 1 || cte)) {
-			const auto &inputs = snapshot.GetChildOutputBindings()[source_child];
-			for (auto &i = layout.input; i < inputs.size(); i++) {
-				work.Step();
-				input_slots.emplace(inputs[i], i);
-			}
-		}
 		auto &child_slots = layout.child_slots;
 		if ((transparent || ordered) && (children.size() == 1 || cte)) {
 			const auto &outputs = snapshot.GetOutputBindings();
@@ -5437,8 +5552,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (is_projection) {
 				while (layout.projection.scans.size() < scalar.string_scan_inputs.size()) {
 					const auto &scan = scalar.string_scan_inputs[layout.projection.scans.size()];
-					work.Step();
-					const auto slot = input_slots.at(scan.binding);
+					const auto slot = input_slots.Require(snapshot, source_child, scan.binding, work);
 					layout.projection.scans.push_back(slot);
 					if (scan.materializes) {
 						layout.projection.materializations.push_back(slot);
@@ -5453,13 +5567,10 @@ struct NativePhysicalCandidateProvider::State {
 				optional_idx raw;
 				if (is_projection) {
 					const auto &item = *op.expressions[i];
-					raw = InputSlot(input_slots, item, work);
+					raw = input_slots.Resolve(snapshot, item, work);
 					layout.projection.AddExpression(item);
 				} else {
-					auto input = input_slots.find(outputs[i]);
-					if (input != input_slots.end()) {
-						raw = input->second;
-					}
+					raw = input_slots.Find(snapshot, source_child, outputs[i], work);
 				}
 				layout.output_paid = false;
 				if (!raw.IsValid()) {
@@ -5493,7 +5604,7 @@ struct NativePhysicalCandidateProvider::State {
 			const auto &groups = op.Cast<LogicalAggregate>().groups;
 			auto &keys = layout.requests[0].single_value_partitions;
 			while (keys.size() < groups.size()) {
-				auto slot = InputSlot(input_slots, *groups[keys.size()], work);
+				auto slot = input_slots.Resolve(snapshot, *groups[keys.size()], work);
 				if (!slot.IsValid()) {
 					return nullopt;
 				}
@@ -5555,7 +5666,7 @@ struct NativePhysicalCandidateProvider::State {
 						}
 					}
 				} else {
-					auto slot = InputSlot(input_slots, *key.expression, work);
+					auto slot = input_slots.Resolve(snapshot, *key.expression, work);
 					if (slot.IsValid() && slot.GetIndex() < input_to_output.size()) {
 						output = input_to_output[child_slots->GetTarget(slot.GetIndex())];
 					}

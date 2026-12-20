@@ -274,6 +274,17 @@ GroupExpressionId Memo::GetOriginalRepresentativeExpressionId(GroupId group) con
 	return id;
 }
 
+bool Memo::IsOriginalSharingPath(GroupId group) const {
+	GetOriginalRepresentativeExpressionId(group);
+	return groups[group.index]->original_sharing_path;
+}
+
+bool Memo::IsOriginalProjectedAggregate(GroupId group) const {
+	auto id = GetOriginalRepresentativeExpressionId(group);
+	return groups[group.index]->original_aggregate_path &&
+	       GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION;
+}
+
 const vector<ColumnBinding> &Memo::GetOriginalOutputBindings(GroupId group) const {
 	ResolveGroup(group);
 	return groups[group.index]->original_bindings;
@@ -791,11 +802,14 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		const auto body_index = candidate.expressions.size() - 2;
 		auto &body = candidate.expressions[body_index];
 		auto &cte = root.snapshot->GetOperator().Cast<LogicalMaterializedCTE>();
-		auto &setop = body.snapshot->GetOperator().Cast<LogicalSetOperation>();
+		const auto &source = GetOperatorSnapshot(shared->source);
+		const bool set_root = MemoPattern::MatchesSetOperation(source.GetOperator().type, branches.size());
 		if (members.size() < 2 || mappings.size() != members.size() || !mappings[0].empty() ||
 		    root.children.size() != 2 || root.children[1].expression != CandidateExpressionId(body_index) ||
-		    body.children.size() != branches.size() || !setop.setop_all || setop.correlated_column_count ||
-		    !OperatorParametersEqual(setop, GetOperatorSnapshot(shared->source).GetOperator()) ||
+		    body.children.size() != branches.size() || !MemoPattern::MatchesSharedRoot(*this, shared->source) ||
+		    !OperatorParametersEqual(body.snapshot->GetOperator(), source.GetOperator()) ||
+		    (!set_root && (source.GetChildOutputBindings() != body.snapshot->GetChildOutputBindings() ||
+		                   source.GetOutputBindings() != body.snapshot->GetOutputBindings())) ||
 		    cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS) {
 			throw InvalidInputException("Shared aggregate has an incompatible producer or consumer plan");
 		}
@@ -804,13 +818,13 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		idx_t member = 0;
 		idx_t next = 0;
 		idx_t ordinal = 0;
-		struct SetFrame {
+		struct SharingFrame {
 			GroupExpressionId original;
 			idx_t replacement;
 			idx_t slot;
 			idx_t first_member;
 		};
-		vector<SetFrame> stack {{shared->source, body_index, 0, 0}};
+		vector<SharingFrame> stack {{shared->source, body_index, 0, 0}};
 		while (!stack.empty()) {
 			if (check_interrupt) {
 				check_interrupt();
@@ -819,7 +833,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			const auto &inputs = GetChildGroups(frame.original);
 			if (frame.slot == inputs.size()) {
 				if (frame.replacement != next++ || frame.first_member == member) {
-					throw InvalidInputException("Shared aggregate changed a set operation path");
+					throw InvalidInputException("Shared aggregate changed an ancestor path");
 				}
 				stack.pop_back();
 				continue;
@@ -827,20 +841,29 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			auto slot_index = frame.slot++;
 			auto branch = inputs[slot_index];
 			const auto &input = candidate.expressions[frame.replacement].children[slot_index];
-			if (input.expression.IsValid()) {
-				auto id = GetOriginalRepresentativeExpressionId(branch);
-				const auto &op = GetOperatorSnapshot(id).GetOperator();
-				if (MemoPattern::MatchesSetOperation(op.type, GetChildGroups(id).size())) {
-					auto &nested = candidate.expressions.at(input.expression.index);
-					auto &set = op.Cast<LogicalSetOperation>();
-					if (input.expression.index >= frame.replacement || !set.setop_all || set.correlated_column_count ||
-					    nested.children.size() != GetChildGroups(id).size() ||
-					    !OperatorParametersEqual(op, nested.snapshot->GetOperator())) {
-						throw InvalidInputException("Shared aggregate changed a nested set operation");
-					}
-					stack.push_back({id, input.expression.index, 0, member});
-					continue;
+			if (input.expression.IsValid() && IsOriginalSharingPath(branch)) {
+				const auto id = GetOriginalRepresentativeExpressionId(branch);
+				const auto &snapshot = GetOperatorSnapshot(id);
+				const auto &op = snapshot.GetOperator();
+				auto &nested = candidate.expressions.at(input.expression.index);
+				if (input.expression.index >= frame.replacement ||
+				    nested.children.size() != GetChildGroups(id).size() ||
+				    !OperatorParametersEqual(op, nested.snapshot->GetOperator())) {
+					throw InvalidInputException("Shared aggregate changed a nested ancestor");
 				}
+				if (!MemoPattern::MatchesSetOperation(op.type, nested.children.size())) {
+					if (snapshot.GetChildOutputBindings() != nested.snapshot->GetChildOutputBindings() ||
+					    snapshot.GetOutputBindings() != nested.snapshot->GetOutputBindings()) {
+						throw InvalidInputException("Shared aggregate changed an ancestor binding");
+					}
+				} else {
+					const auto &set = op.Cast<LogicalSetOperation>();
+					if (!set.setop_all || set.correlated_column_count) {
+						throw InvalidInputException("Shared aggregate crossed an unsupported set operation");
+					}
+				}
+				stack.push_back({id, input.expression.index, 0, member});
+				continue;
 			}
 			auto i = ordinal++;
 			if (member == members.size() || members[member] != i) {
@@ -852,7 +875,16 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			if (!member) {
 				aggregate_output = root.children[0].group != branch;
 			}
-			const auto &branch_types = GetOperatorSnapshot(frame.original).GetChildOutputTypes()[slot_index];
+			const auto &parent = GetOperatorSnapshot(frame.original);
+			const auto &branch_types = parent.GetChildOutputTypes()[slot_index];
+			const bool preserve_output = !MemoPattern::MatchesSetOperation(parent.GetOperator().type, inputs.size());
+			if (preserve_output &&
+			    (!aggregate_output || !MemoPattern::MatchesSharedJoin(parent.GetOperator(), inputs.size()) ||
+			     !IsOriginalProjectedAggregate(branch))) {
+				throw InvalidInputException("Shared join input requires a retained projection");
+			}
+			const auto width =
+			    preserve_output ? branch_types.size() : parent.GetOperator().Cast<LogicalSetOperation>().column_count;
 			const auto &slots = mappings[member++];
 			if (!slots.empty() && slots.size() != cte.column_count) {
 				throw InvalidInputException("Shared aggregate has an incompatible consumer width");
@@ -869,18 +901,19 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			const bool projected = aggregate_output || !slots.empty();
 			if (ref.cte_index != cte.table_index || ref.is_recurring || ref.correlated_columns ||
 			    ref.types != root.snapshot->GetChildOutputTypes()[0] || ref.types.size() != cte.column_count ||
-			    branch_types.size() != setop.column_count || !references.insert(ref.table_index).second) {
+			    branch_types.size() != width || !references.insert(ref.table_index).second) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer mapping");
 			}
 			optional<NativeCandidatePlan::SharedProjection> original;
 			if (aggregate_output) {
-				original = NativeCandidatePlan::ResolveSharedProjection(*this, branch, [&]() {
+				original = NativeCandidatePlan::ResolveSharedProjection(*this, branch, preserve_output, [&]() {
 					if (check_interrupt) {
 						check_interrupt();
 					}
 					return true;
 				});
-				if (!original || (!original->retained_projection && original->slots.size() != setop.column_count) ||
+				if (!original || (preserve_output && !original->retained_projection) ||
+				    (!original->retained_projection && original->slots.size() != width) ||
 				    GetOriginalOutputBindings(original->producer).size() != cte.column_count) {
 					throw InvalidInputException("Shared aggregate lost its source projection");
 				}
@@ -927,7 +960,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			auto &op = projection.snapshot->GetOperator().Cast<LogicalProjection>();
 			if (projection.children.size() != 1 ||
 			    projection.children[0].expression != CandidateExpressionId(input_index) ||
-			    op.expressions.size() != setop.column_count) {
+			    op.expressions.size() != width) {
 				throw InvalidInputException("Shared aggregate has an invalid consumer projection");
 			}
 			for (idx_t col = 0; col < op.expressions.size(); col++) {
@@ -1333,6 +1366,19 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	group->logical_members_version = group->logical_identity;
 	group->parent = GroupId(groups.size());
 	group->representative = GroupExpressionId(expressions.size());
+	const auto type = expression->snapshot->GetOperator().type;
+	// Classify the original input once so join dispatch need not walk either projection chain.
+	const bool layer = type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER;
+	group->original_aggregate_path = type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	                                 (layer && expression->children.size() == 1 &&
+	                                  groups.at(expression->children[0].index)->original_aggregate_path);
+	// This is a structural path. The sharing rule checks each aggregate before descending.
+	group->original_sharing_path =
+	    MemoPattern::MatchesSetOperation(type, expression->children.size()) ||
+	    (MemoPattern::MatchesSharedJoin(expression->snapshot->GetOperator(), expression->children.size()) &&
+	     (IsOriginalSharingInput(expression->children[0]) || IsOriginalSharingInput(expression->children[1]))) ||
+	    ((type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || layer) && expression->children.size() == 1 &&
+	     IsOriginalSharingPath(expression->children[0]));
 	group->expressions.push_back(group->representative);
 	group->original_bindings = expression->snapshot->GetOutputBindings();
 	group->types = expression->snapshot->GetOperator().types;
@@ -2317,10 +2363,10 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 				if (edge.before != edge.after) {
 					auto before = GetOriginalRepresentativeExpressionId(edge.before);
 					auto &op = GetOperatorSnapshot(before).GetOperator();
-					if (MemoPattern::MatchesSetOperation(op.type, GetChildGroups(before).size())) {
+					if (IsOriginalSharingPath(edge.before)) {
 						auto after = GetOriginalRepresentativeExpressionId(edge.after);
 						if (!OperatorParametersEqual(op, GetOperatorSnapshot(after).GetOperator())) {
-							throw InvalidInputException("Memo shared aggregate changed set operation semantics");
+							throw InvalidInputException("Memo shared aggregate changed ancestor semantics");
 						}
 						push(GetChildGroups(before), GetChildGroups(after), edge.depth + 1);
 						continue;

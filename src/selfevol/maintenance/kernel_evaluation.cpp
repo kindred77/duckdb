@@ -60,6 +60,7 @@ bool HasValidationCorpus(const Program &graph) {
 // Rebuild a tree with synthetic parameters. Never retain literals from the observed query.
 unique_ptr<Expression> ComparisonTree(const Program &graph) {
 	auto &nodes = graph.GetRegion().nodes;
+	const auto type = LogicalType(nodes[0].source_type);
 	vector<unique_ptr<Expression>> expressions(nodes.size());
 	for (idx_t i = 1; i + 1 < nodes.size(); i++) {
 		auto &node = nodes[i];
@@ -67,9 +68,16 @@ unique_ptr<Expression> ComparisonTree(const Program &graph) {
 		case SuboperatorType::LOAD_COLUMN:
 			break;
 		case SuboperatorType::LOAD_CONSTANT:
-			expressions[i] = make_uniq<BoundConstantExpression>(
-			    graph.IsDateRange() ? Value::DATE(date_t(node.slot ? 1 : -1))
-			                        : Value::BIGINT(graph.IsOrderedPair() ? 0 : int64_t(node.slot) - 1));
+			if (type == LogicalType::DATE) {
+				expressions[i] = make_uniq<BoundConstantExpression>(Value::DATE(date_t(node.slot ? 1 : -1)));
+			} else if (type == LogicalType::SMALLINT) {
+				expressions[i] = make_uniq<BoundConstantExpression>(Value::SMALLINT(node.slot ? 3 : 2));
+			} else if (type == LogicalType::VARCHAR) {
+				expressions[i] = make_uniq<BoundConstantExpression>(Value("middle"));
+			} else {
+				expressions[i] = make_uniq<BoundConstantExpression>(
+				    Value::BIGINT(graph.IsOrderedPair() ? 0 : int64_t(node.slot) - 1));
+			}
 			break;
 		case SuboperatorType::COMPARE: {
 			auto &key = expressions[node.inputs[1].index];
@@ -77,9 +85,7 @@ unique_ptr<Expression> ComparisonTree(const Program &graph) {
 				return nullptr;
 			}
 			expressions[i] = BoundComparisonExpression::Create(
-			    node.operation,
-			    make_uniq<BoundReferenceExpression>(graph.IsDateRange() ? LogicalType::DATE : LogicalType::BIGINT,
-			                                        nodes[node.inputs[0].index].slot),
+			    node.operation, make_uniq<BoundReferenceExpression>(type, nodes[node.inputs[0].index].slot),
 			    std::move(key));
 			break;
 		}
@@ -87,10 +93,17 @@ unique_ptr<Expression> ComparisonTree(const Program &graph) {
 		case SuboperatorType::IS_NOT_NULL: {
 			auto op = node.kind == SuboperatorType::IS_NULL ? ExpressionType::OPERATOR_IS_NULL
 			                                                : ExpressionType::OPERATOR_IS_NOT_NULL;
-			expressions[i] = make_uniq<BoundOperatorExpression>(
-			    op, LogicalType::BOOLEAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0));
+			expressions[i] = make_uniq<BoundOperatorExpression>(op, LogicalType::BOOLEAN,
+			                                                    make_uniq<BoundReferenceExpression>(type, 0));
 			break;
 		}
+		case SuboperatorType::BOOLEAN_NOT:
+			if (!expressions[node.inputs[0].index]) {
+				return nullptr;
+			}
+			expressions[i] = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN,
+			                                                    std::move(expressions[node.inputs[0].index]));
+			break;
 		case SuboperatorType::CONJUNCTION: {
 			vector<unique_ptr<Expression>> terms;
 			for (auto id : node.inputs) {
@@ -125,7 +138,7 @@ unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program
 	if (graph.IsContains()) {
 		return FilterBinding::ContainsPredicate("needle");
 	}
-	if (graph.IsBigIntPredicate() || graph.IsOrderedPair() || graph.IsDateRange()) {
+	if (graph.IsBigIntPredicate() || graph.IsOrderedPair() || graph.IsDateRange() || graph.IsIndexedComparison()) {
 		return ComparisonTree(graph);
 	}
 	if (graph.IsCheckedCastComparison()) {
@@ -166,8 +179,8 @@ const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceRepo
 			continue;
 		}
 		const auto selectivity = double(work.hits) / work.rows;
-		if ((!HasValidationCorpus(entry.graph) && !entry.graph.IsGroupedReduction() && !entry.graph.IsRankedKeys() &&
-		     !entry.graph.IsDictionarySummary()) ||
+		if ((!HasValidationCorpus(entry.graph) && !(report.dictionary_scan && entry.graph.IsIndexedComparison()) &&
+		     !entry.graph.IsGroupedReduction() && !entry.graph.IsRankedKeys() && !entry.graph.IsDictionarySummary()) ||
 		    (entry.graph.IsInt32Conjunction() && (selectivity < 0.08 || selectivity > 0.11))) {
 			++report.rejected_graphs;
 			continue;
@@ -371,7 +384,7 @@ static unique_ptr<CompiledFilter> EvaluateProbe(const HotFilter &hot, Maintenanc
 }
 unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilter &hot, MaintenanceReport &report,
                                           const shared_ptr<JitPageBudget> &pages, unique_ptr<SetCostModel> &model) {
-	if (!HasValidationCorpus(hot.graph)) {
+	if (!HasValidationCorpus(hot.graph) && !(report.dictionary_scan && hot.graph.IsIndexedComparison())) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
@@ -383,14 +396,17 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
-	auto binding = (hot.graph.IsDictionaryPredicate() || hot.graph.IsDoubleThreshold())
+	auto binding = (report.dictionary_scan || hot.graph.IsDictionaryPredicate() || hot.graph.IsDoubleThreshold())
 	                   ? FilterBinding::LowerScan(*predicate)
 	                   : FilterBinding::Lower(*predicate);
 	if (!binding || !binding->Graph().Matches(hot.graph)) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return nullptr;
 	}
+	auto started = std::chrono::steady_clock::now();
 	auto code = make_uniq<CompiledFilter>(std::move(*binding), true, SetVariant::LINEAR, pages);
+	auto calibration = std::chrono::steady_clock::now();
+	report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
 	ExpressionExecutor native(context, *predicate);
 	SelectionVector reference(STANDARD_VECTOR_SIZE), result(STANDARD_VECTOR_SIZE);
 	report.status = MaintenanceStatus::INVALID;
@@ -445,7 +461,7 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		min_gain = std::min(min_gain, gains[rounds / 2]);
 		return true;
 	};
-	if (hot.graph.IsDictionaryPredicate()) {
+	if (report.dictionary_scan || hot.graph.IsDictionaryPredicate()) {
 		// This replay measures indexed selection only. Validate the compiled dictionary predicate separately.
 		if (!SparseSelection::Available()) {
 			report.status = MaintenanceStatus::UNSUPPORTED;
@@ -455,7 +471,41 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		for (auto seed : {42, 907}) {
 			std::mt19937 rng(seed);
 			DataChunk input;
-			if ((hot.graph.IsContains() || hot.graph.IsVarcharEquality())) {
+			auto type = hot.graph.GetRegion().nodes[0].source_type;
+			if (type == LogicalTypeId::SMALLINT) {
+				input.Initialize(context, {LogicalType::SMALLINT});
+				auto writer = FlatVector::Writer<int16_t>(input.data[0], n);
+				for (idx_t j = 0; j < n; j++) {
+					if (j % 19 == 0) {
+						writer.WriteNull();
+					} else {
+						auto inclusive =
+						    hot.graph.GetRegion().nodes[2].operation == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+						writer.WriteValue(j <= 3 ? 4 : inclusive ? 1 : 2);
+					}
+				}
+			} else if (type == LogicalTypeId::BIGINT) {
+				input.Initialize(context, {LogicalType::BIGINT});
+				auto writer = FlatVector::Writer<int64_t>(input.data[0], n);
+				for (idx_t j = 0; j < n; j++) {
+					if (j % 19 == 0) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(int64_t(j) - 65);
+					}
+				}
+			} else if (type == LogicalTypeId::VARCHAR && report.dictionary_scan) {
+				input.Initialize(context, {LogicalType::VARCHAR});
+				auto writer = FlatVector::Writer<string_t>(input.data[0], n);
+				auto null_check = hot.graph.GetRegion().nodes[1].kind == SuboperatorType::IS_NOT_NULL;
+				for (idx_t j = 0; j < n; j++) {
+					if (j % 19 == 0 || (null_check && j > 3)) {
+						writer.WriteNull();
+					} else {
+						writer.WriteValue(j <= 3 ? string_t("first") : string_t("other"));
+					}
+				}
+			} else if (hot.graph.IsContains() || hot.graph.IsVarcharEquality()) {
 				input.Initialize(context, {LogicalType::VARCHAR});
 				auto writer = FlatVector::Writer<string_t>(input.data[0], n);
 				for (idx_t j = 0; j < n; j++) {
@@ -478,8 +528,12 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 			}
 			input.CheckCardinality(n);
 			auto hits = native.SelectExpression(input, reference);
-			if (hits != ((hot.graph.IsContains() || hot.graph.IsVarcharEquality()) ? 1 : 3) ||
-			    code->TrySelect(input, result, true) != hits) {
+			const idx_t expected = type == LogicalTypeId::BIGINT ? 2
+			                       : (hot.graph.IsContains() || hot.graph.IsVarcharEquality() ||
+			                          (type == LogicalTypeId::DATE && report.dictionary_scan))
+			                           ? 1
+			                           : 3;
+			if (hits != expected || hits > SparseSelection::CAPACITY || code->TrySelect(input, result, true) != hits) {
 				return nullptr;
 			}
 			SparseSelection sparse;
@@ -870,6 +924,8 @@ unique_ptr<CompiledFilter> EvaluateFilter(ClientContext &context, const HotFilte
 		model->Calibrate(SetVariant::LINEAR, samples[1][0], samples[1][1]);
 		model->CalibrateGeneric(samples[2][0], samples[2][1]);
 	}
+	report.calibration_ns =
+	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration).count();
 	report.savings_ns = report.forecast.Estimate(min_gain);
 	return code;
 }

@@ -1136,6 +1136,90 @@ TEST_CASE("CBO selected sort enforcer costs resume through registration",
 	con.Rollback();
 }
 
+TEST_CASE("CBO candidate preparation indexes only the binding prefix read by a projection",
+          "[cbo][cbo_native_physical][cbo_cost_input_prefix]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const idx_t width = 64;
+	auto prepare = [&](idx_t slot, idx_t allowance) {
+		CAPTURE(slot, allowance);
+		Memo memo;
+		auto bindings = LogicalOperator::GenerateColumnBindings(TableIndex(1), width);
+		vector<unique_ptr<Expression>> columns;
+		for (idx_t i = 0; i < 2; i++) {
+			columns.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[slot]));
+		}
+		auto projection = make_uniq<LogicalProjection>(TableIndex(2), std::move(columns));
+		projection->children.push_back(
+		    make_uniq<LogicalEmptyResult>(vector<LogicalType>(width, LogicalType::INTEGER), std::move(bindings)));
+		projection->ResolveOperatorTypes();
+		const auto root = memo.InsertLogicalPlan(std::move(projection));
+		const auto source = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		auto templates = provider.GetImplementationTemplates(source, budget);
+		REQUIRE(templates.complete);
+		REQUIRE(templates.expressions.size() == 1);
+		auto &entry = templates.expressions.front();
+		auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+		REQUIRE(physical);
+		OptimizationContextKey key;
+		key.group = root;
+		key.required.columns = provider.GetOutputColumns(root, budget);
+		key.required.order.keys = {{1, OrderType::ASCENDING, OrderByNullType::NULLS_FIRST, ""}};
+		const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
+		auto candidate = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
+		auto request = candidate.child_request(0, key, {});
+		REQUIRE(request.required.columns.size() == width);
+		REQUIRE(request.required.order.keys.size() == 1);
+		CHECK(request.required.order.keys.front().slot == slot);
+		return budget.GetConsumedWork(SearchWork::GENERATE) - before;
+	};
+	const auto first = prepare(0, 10000);
+	const auto last = prepare(width - 1, 10000);
+	CHECK(first + width - 1 == last);
+	for (idx_t allowance : {1, 7}) {
+		CHECK(prepare(0, allowance) == first);
+		CHECK(prepare(width - 1, allowance) == last);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO aggregate string scans retain input slots across pricing stops",
+          "[cbo][cbo_native_physical][cbo_cost_input_prefix]") {
+	const auto prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); "
+	                          "INSERT INTO strings VALUES ('AbC', repeat('ä',40)),('xyz',NULL)"));
+	con.BeginTransaction();
+	auto price = [&](const string &column) {
+		optional<double> cpu;
+		const auto sql =
+		    "SELECT count(lower(" + column + ")),min(lower(" + column + ")) FROM (SELECT a,b FROM strings) t";
+		CheckSelectedCostResume(con, sql, prune, {}, 0, [&](const CostInput &input) {
+			if (cpu) {
+				CHECK(*cpu == input.extra_cpu_work);
+			}
+			cpu = input.extra_cpu_work;
+		});
+		REQUIRE(cpu);
+		return *cpu;
+	};
+	// Both aggregates consume the same conversion, so each row pays for one scan of the chosen column.
+	const auto short_input = price("a");
+	const auto long_input = price("b");
+	CHECK(long_input - short_input == 2.0 * (80 - 3) / sizeof(uint64_t));
+	CheckSelectedCostResume(con, "SELECT count(lower(b)),min(lower(b)),max(upper(a)) FROM strings", prune, {});
+	CheckSelectedCostResume(con,
+	                        "SELECT lower(a),count(upper(b)) FILTER (WHERE lower(a)='xyz') FROM strings "
+	                        "GROUP BY lower(a)",
+	                        prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO selected string projection costs resume through the entire search",
           "[cbo][cbo_native_physical][cbo_string_finalize]") {
 	const auto prune = GENERATE(false, true);
@@ -4031,12 +4115,23 @@ TEST_CASE("CBO small cross product batches survive staged CTE costing",
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	con.BeginTransaction();
-	const auto shape = GENERATE(0, 1, 2, 3);
+	const auto shape = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
 	const string cross = "SELECT a.i+b.j AS k FROM range(67) a(i),range(512) b(j)";
-	const vector<string> sources {cross, cross + " LIMIT 32769 OFFSET 512", cross + " UNION ALL " + cross,
-	                              "SELECT i AS k FROM range(19) t(i) UNION ALL " + cross + " UNION ALL " + cross +
-	                                  " LIMIT 60000 OFFSET 19"};
-	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + sources[shape] + ") SELECT k FROM q LIMIT 1 OFFSET 16384",
+	const vector<string> sources {
+	    cross,
+	    cross + " LIMIT 32769 OFFSET 512",
+	    cross + " UNION ALL " + cross,
+	    "SELECT i AS k FROM range(19) t(i) UNION ALL " + cross + " UNION ALL " + cross + " LIMIT 60000 OFFSET 19",
+	    "SELECT i AS k FROM range(63) l(i),range(2108) r(j)",
+	    "SELECT i AS k FROM (SELECT i FROM range(100) t(i) LIMIT 31) l,range(4608) r(j)",
+	    "SELECT i AS k FROM (SELECT i FROM range(19) l(i),range(4) r(j) LIMIT 76) p,range(2560) b(k)",
+	    "SELECT i AS k FROM (SELECT i FROM (SELECT i FROM range(19) l(i),range(4) r(j) LIMIT 76) p,"
+	    "range(2560) b(k) LIMIT 106978 OFFSET 87569) q0,range(3) s(x)",
+	    "SELECT i AS k FROM (SELECT i FROM (SELECT i FROM range(2) l(i),range(2) r(j)) p,"
+	    "range(2051) b(k)) q0,range(2053) s(x) LIMIT 65536 OFFSET 8415233"};
+	CheckSelectedCostResume(con,
+	                        "WITH q AS MATERIALIZED (" + sources[shape] + ") SELECT k FROM q LIMIT 1 OFFSET " +
+	                            to_string(shape < 4 || shape == 8 ? 16384 : 129024),
 	                        prune, {});
 	con.Rollback();
 }

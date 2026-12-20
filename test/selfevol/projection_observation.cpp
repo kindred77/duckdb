@@ -14,6 +14,28 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+TEST_CASE("Self evolution projection with pass through columns", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide AS SELECT i a, i+1 b, i+2 c, i+3 d, i+4 e, i+5 f, i+6 g, i+7 h, "
+	                          "i+8 j, i::DOUBLE k FROM range(4097) t(i)"));
+	auto &ctx = *con.context;
+	ProjectionObservation::Enable(ctx, 8);
+	for (idx_t i = 0; i < 2; i++) {
+		REQUIRE_NO_FAIL(con.Query("SELECT a,b,c,d,e,f,g,h,j,a*k FROM wide"));
+	}
+	auto observed = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(observed.entries.size() == 1);
+	auto &entry = observed.entries.front();
+	REQUIRE(entry.pattern.truncated);
+	REQUIRE(entry.pattern.graph);
+	REQUIRE(entry.work.eligible_rows == 8194);
+	REQUIRE_FALSE(observed.HottestNative());
+}
+
 TEST_CASE("Self evolution calibrated projection ranking", "[.][selfevol]") {
 	ProjectionWindow window;
 	ProjectionWork work;

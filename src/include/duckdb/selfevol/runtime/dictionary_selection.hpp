@@ -16,6 +16,9 @@ struct SparseSelection {
 	DUCKDB_API static bool Available();
 	DUCKDB_API idx_t Select(const SelectionVector &values, SelectionVector &result, idx_t count) const;
 };
+struct FilterWork;
+DUCKDB_API unique_ptr<TableFilterCache> ObserveScanCache(ExpressionFilterExecutor &executor, Vector &values,
+                                                         idx_t count, shared_ptr<FilterWork> work);
 unique_ptr<TableFilterCache> CreateScanCache(ExpressionFilterExecutor &executor, Vector &values, idx_t count);
 
 } // namespace selfevol

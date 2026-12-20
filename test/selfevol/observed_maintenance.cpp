@@ -5,6 +5,7 @@
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
+#include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "test_helpers.hpp"
 #include <cstdio>
 #ifdef SELFEVOL_JITLINK_BUDGET
@@ -36,6 +37,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
 	auto &ctx = *origin.context;
 	auto rank = family == Cycle::Family::RANK;
+	const bool contains = family == Cycle::Family::TEXT_SCAN && training == "Q217";
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
@@ -51,7 +53,8 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	limits.max_resident_bytes = 1 << 20;
 	limits.max_wall_ns = 2000000000;
 	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
-	const bool predicate = family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
+	const bool predicate =
+	    family == Cycle::Family::TEXT_SCAN || family == Cycle::Family::SCAN || family == Cycle::Family::FILTER;
 	const idx_t rounds = family == Cycle::Family::GROUP_SUM ? 12 : 4;
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
 	auto train = YihuDBQuery(root, training);
@@ -70,6 +73,11 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		submit(train, k);
 	}
 	auto report = cycle->Publication();
+	if (family == Cycle::Family::FILTER) {
+		std::printf("FILTER_PREP,%llu,%llu,%llu,%.0f,%.0f\n", (unsigned long long)report.compilation_ns,
+		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns,
+		            report.native_ns, report.fixed_ns);
+	}
 	std::printf("ORDER_AUTO,%u,%llu,%llu,%llu,%.0f,%llu,%llu,%llu\n", unsigned(report.status),
 	            (unsigned long long)report.version, (unsigned long long)report.limits.observation_ns,
 	            (unsigned long long)cycle->PreparationNs(), report.savings_ns,
@@ -86,7 +94,15 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->work.executions == rounds);
-	if (family == Cycle::Family::SCAN) {
+	if (contains) {
+		REQUIRE(report.selected->graph.IsContains());
+		REQUIRE(report.selected->work.eligible_rows > 0);
+		REQUIRE(report.selected->work.eligible_rows <= rounds * 100000000);
+	} else if (family == Cycle::Family::TEXT_SCAN) {
+		REQUIRE(report.selected->graph.IsVarcharEquality());
+		// Q493 prunes 325 row groups whose minimum status is PENDING.
+		REQUIRE(report.selected->work.eligible_rows == rounds * 60088320);
+	} else if (family == Cycle::Family::SCAN) {
 		REQUIRE(report.selected->work.eligible_rows == rounds * 100000000);
 	} else if (rank) {
 		REQUIRE(report.selected->work.eligible_rows == rounds * 30000000);
@@ -145,7 +161,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 			auto hits = cycle->Hits() - before;
 			std::printf("BUSINESS_HITS,%s,%llu\n", id.c_str(), (unsigned long long)hits);
 			std::fflush(stdout);
-			if (family == Cycle::Family::FILTER && id == "Q269") {
+			if ((family == Cycle::Family::FILTER && id == "Q269") || (contains && rows)) {
 				REQUIRE(hits > 0);
 				REQUIRE(hits <= rows);
 			} else {
@@ -205,6 +221,61 @@ TEST_CASE("Self evolution YihuDB automatic month", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::SCAN, "Q451", {{"Q227", 100000000}, {"Q260", 100000000}});
+}
+TEST_CASE("Self evolution observed generic dictionary", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto path = TestCreatePath("observed_strings.parquet");
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT concat('color-',i%7) k FROM range(200000) r(i)) TO '" + path + "' (FORMAT PARQUET)"));
+	auto sql = "SELECT count(*) FROM read_parquet('" + path + "') WHERE contains(k, 'or-4')";
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto work = make_shared_ptr<FilterWork>();
+	FilterExperiment::ObserveScans(
+	    *con.context, [work](const Expression &) { return work; }, true);
+	auto result = con.Query(sql);
+	FilterExperiment::Disable(*con.context);
+	REQUIRE_FALSE(result->HasError());
+	REQUIRE(expected->Equals(*result));
+	if (SparseSelection::Available()) {
+		REQUIRE(work->eligible_rows == 200000);
+		REQUIRE(work->hits == 28571);
+		REQUIRE(work->eligible_ns > 0);
+	}
+}
+
+TEST_CASE("Self evolution text scan observation isolation", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto file = TestCreatePath("isolated_scan.parquet");
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT (i%7)::VARCHAR k,i v FROM range(200000) r(i)) TO '" + file + "' (FORMAT PARQUET)"));
+	auto &ctx = *con.context;
+	auto family = MaintenanceFamily::TEXT_SCAN;
+	auto catalog = KernelCatalog::Get(ctx, family);
+	AutomaticMaintenance cycle(ctx, family, 2, MaintenanceLimits {});
+	for (string condition : {"k<'2'", "v>9"}) {
+		cycle.Submit([&]() -> unique_ptr<QueryResult> {
+			return con.Query("SELECT count(*) FROM read_parquet('" + file + "') WHERE " + condition);
+		});
+	}
+	REQUIRE(cycle.Publication().status == MaintenanceStatus::COLD);
+	REQUIRE_FALSE(cycle.Publication().selected);
+	REQUIRE(cycle.Hits() == 0);
+	REQUIRE(catalog->LiveSlots() == 0);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+}
+
+TEST_CASE("Self evolution YihuDB automatic contains", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q217", {{"Q247", 100000000}, {"Q251", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
 }
 TEST_CASE("Self evolution YihuDB automatic membership", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {{"Q268", 100000000}, {"Q269", 100000000}});
@@ -1086,6 +1157,137 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution isolated reuse", "[.][selfevol]") {
+	using namespace duckdb::selfevol::llvm_backend;
+	auto small = make_shared_ptr<JitPageBudget>(4096);
+	REQUIRE_THROWS(JitPageBudget::BeginBatch(small));
+	REQUIRE(small->reserved == 0);
+	auto budget = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto batch = JitPageBudget::BeginBatch(budget);
+	REQUIRE_THROWS(JitPageBudget::BeginBatch(budget));
+	auto bytes = budget->reserved.load();
+	REQUIRE(bytes > 0);
+	auto compile = [&] {
+		auto owner = make_uniq<JitOwner>(budget);
+		CompileKernel<ProjectionEmitter>(*owner, SuboperatorType::MULTIPLY_DOUBLE);
+		REQUIRE(owner->Lookup("project") != 0);
+		return owner;
+	};
+	compile();
+	REQUIRE(budget->reserved == bytes);
+	auto first = compile();
+	REQUIRE(budget->compilations == 1);
+	REQUIRE(budget->image_hits == 1);
+	auto second = compile();
+	REQUIRE(first->Lookup("project") != second->Lookup("project"));
+	REQUIRE(budget->compilations == 2);
+	first.reset();
+	second.reset();
+	{
+		JitOwner other(budget);
+		CompileKernel<ProjectionEmitter>(other, SuboperatorType::MULTIPLY_DOUBLE);
+		REQUIRE(budget->image_hits == 2);
+	}
+	REQUIRE(budget->reserved == bytes);
+	{
+		JitOwner incompatible(budget);
+		CompileKernel<ProjectionEmitter>(incompatible, SuboperatorType::INTEGER_TO_BIGINT);
+		REQUIRE(budget->compilations == 3);
+		REQUIRE(budget->image_hits == 2);
+	}
+	compile();
+	REQUIRE(budget->compilations == 4);
+	batch.reset();
+	REQUIRE(budget->reserved == 0);
+	compile();
+	REQUIRE(budget->compilations == 5);
+	REQUIRE(budget->reserved == 0);
+}
+
+TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db), peer(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
+	auto &ctx = *con.context;
+	auto catalog = KernelCatalog::Get(ctx);
+	using Clock = std::chrono::steady_clock;
+	auto elapsed = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	};
+	const bool cache = std::getenv("YIHUDB_COMPILATION_BATCH") != nullptr;
+	const bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto begin = Clock::now();
+	auto batch = cache ? catalog->BeginCompilationBatch() : nullptr;
+	auto setup = elapsed(begin);
+	auto held = catalog->ReservedJitBytes();
+	auto train = YihuDBQuery(root, "Q267");
+	auto hold = YihuDBQuery(root, "Q268");
+	auto control = "SELECT sum(id) FROM test.city";
+	REQUIRE_NO_FAIL(con.Query(train));
+	REQUIRE_NO_FAIL(peer.Query(hold));
+	REQUIRE_NO_FAIL(peer.Query(control));
+	for (idx_t k = 0; k < 4; k++) {
+		FilterObservation::Enable(ctx);
+		for (idx_t j = 0; j < 4; j++) {
+			REQUIRE_NO_FAIL(con.Query(train));
+		}
+		FilterObservation::Disable(ctx);
+		begin = Clock::now();
+		auto report = catalog->RunMaintenance(ctx);
+		auto prep = elapsed(begin);
+		REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
+		REQUIRE(report.selected);
+		REQUIRE(report.selected->work.eligible_rows == 400000000);
+		REQUIRE(report.validation_rows > 0);
+		REQUIRE(report.version == 2 * k + 1);
+		for (bool cold : {false, true}) {
+			auto sql = cold ? control : hold;
+			auto before = catalog->ExecutedRows(report);
+			unique_ptr<QueryResult> results[2];
+			int64_t times[2];
+			for (idx_t pos = 0; pos < 2; pos++) {
+				auto arm = pos ^ reverse ^ (k % 2);
+				begin = Clock::now();
+				if (arm) {
+					KernelCatalog::EnableExperiment(*peer.context);
+				}
+				results[arm] = peer.Query(sql);
+				if (arm) {
+					FilterExperiment::Disable(*peer.context);
+				}
+				times[arm] = elapsed(begin);
+				REQUIRE_FALSE(results[arm]->HasError());
+			}
+			REQUIRE(results[0]->Equals(*results[1]));
+			auto hits = catalog->ExecutedRows(report) - before;
+			REQUIRE(hits == (cold ? 0 : 100000000));
+			std::printf("PREP_HOLD,%u,%lld,%lld,%llu\n", unsigned(cold), (long long)times[0], (long long)times[1],
+			            (unsigned long long)hits);
+		}
+		begin = Clock::now();
+		catalog->Retire(false);
+		auto retire = elapsed(begin);
+		REQUIRE(report.retention->Released());
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == held);
+		std::printf("PREP_CYCLE,%llu,%lld,%lld,%llu,%llu,%llu,%llu\n", (unsigned long long)report.version,
+		            (long long)prep, (long long)retire, (unsigned long long)report.compilation_ns,
+		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns,
+		            (unsigned long long)report.validation_rows);
+	}
+	begin = Clock::now();
+	batch.reset();
+	auto release = elapsed(begin);
+	REQUIRE(catalog->ReservedJitBytes() == 0);
+	std::printf("PREP_BATCH,%lld,%lld,%llu\n", (long long)setup, (long long)release, (unsigned long long)held);
+}
+
 TEST_CASE("Self evolution isolated link", "[.][selfevol]") {
 	using namespace duckdb::selfevol::llvm_backend;
 	const uint32_t page = getpagesize();

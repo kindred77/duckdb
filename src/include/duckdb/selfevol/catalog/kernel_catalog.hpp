@@ -13,7 +13,7 @@ namespace selfevol {
 
 class BigIntAggregateKernel;
 //! Native queries and explicit replay fixtures own separate windows.
-enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION, FLAT_SCAN };
+enum class MaintenanceSource : uint8_t { OBSERVED, REPLAY, PROJECTION, FLAT_SCAN, DICTIONARY_SCAN };
 
 enum class MaintenanceStatus : uint8_t {
 	BUSY,
@@ -91,6 +91,7 @@ private:
 
 struct MaintenanceReport {
 	bool flat_scan = false;
+	bool dictionary_scan = false;
 	MaintenanceLimits limits;
 	std::optional<double> projected_byte_seconds;
 	//! Requested volumes must fit each layout's capped sample.
@@ -144,7 +145,17 @@ public:
 	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
 };
 
-enum class MaintenanceFamily : uint8_t { FILTER, PROJECTION, RANK, GROUP_SUM, SUMMARY, TEXT_EXTREMA, SCAN, COUNT };
+enum class MaintenanceFamily : uint8_t {
+	FILTER,
+	PROJECTION,
+	RANK,
+	GROUP_SUM,
+	SUMMARY,
+	TEXT_EXTREMA,
+	SCAN,
+	TEXT_SCAN,
+	COUNT
+};
 //! A database owns one independently budgeted resident version per family.
 class KernelCatalog final {
 public:
@@ -171,6 +182,12 @@ public:
 	void Retire(bool unsafe);
 	void RetireIfCurrent(const MaintenanceReport &publication);
 	idx_t ExecutedRows(const MaintenanceReport &publication);
+#ifdef SELFEVOL_JITLINK_BUDGET
+	shared_ptr<llvm_backend::ImageCache> BeginCompilationBatch() {
+		lock_guard<mutex> lock(maintenance_guard);
+		return JitPageBudget::BeginBatch(pages);
+	}
+#endif
 	idx_t ReservedJitBytes() const {
 		return pages ? pages->reserved.load() : 0;
 	}
@@ -233,6 +250,9 @@ public:
 	}
 
 private:
+	bool IsScan() const {
+		return family == Family::SCAN || family == Family::TEXT_SCAN;
+	}
 	void Install(ClientContext &context);
 	void Uninstall(ClientContext &context);
 	void Cool();

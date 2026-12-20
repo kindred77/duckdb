@@ -53,12 +53,14 @@ TEST_CASE("Self evolution partition indexes", "[.][selfevol]") {
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE win AS SELECT i,CASE WHEN i<8200 THEN 0 ELSE i%211 END p,DATE "
-	                          "'2005-01-01'+NULLIF(i%73,11)::INT d FROM range(9011) t(i)"));
+	                          "'2005-01-01'+NULLIF(i%73,11)::INT d, CASE WHEN i%17<>0 THEN repeat('a',21)||i::VARCHAR "
+	                          "END s FROM range(9011) t(i)"));
 	auto code = RankKernel();
 	for (auto threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
-		for (string fn : {"row_number()", "ntile(10)", "ntile(10000)", "lag(d)", "lag(d,2049,DATE '2020-01-01')",
-		                  "lag(i,0)", "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
+		for (string fn :
+		     {"row_number()", "ntile(10)", "ntile(10000)", "lag(d)", "lag(d,2049,DATE '2020-01-01')", "lag(i,0)",
+		      "lag(s,9,'missing')", "lag(s,2560)", "lag(d,3)", "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
 			auto sql = "SELECT i," + fn + " OVER(PARTITION BY p ORDER BY i) FROM win ORDER BY i";
 			INFO(sql);
 			auto expected = con.Query(sql);
@@ -757,6 +759,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
 	bool counting = grouped && std::getenv("YIHUDB_GROUP_COUNT");
+	const bool runs = rank && std::getenv("YIHUDB_SORT_RUNS");
 	const bool audit_groups = grouped && std::getenv("YIHUDB_AUDIT_GROUPS");
 	idx_t traced_rows = 0, traced_fallback = 0;
 	auto graph = counting  ? ProgramBuilder::GroupedCount()
@@ -806,6 +809,8 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 		REQUIRE(code);
 		if (grouped) {
 			AggregateExperiment::EnableMany(ctx, {host, code});
+		} else if (runs) {
+			AggregateExperiment::EnableRuns(ctx, std::move(code));
 		} else if (rank) {
 			AggregateExperiment::Enable(ctx, std::move(code));
 		} else {
@@ -857,6 +862,10 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			REQUIRE_FALSE(results[arm]->HasError());
 		}
 		REQUIRE(results[0]->Equals(*results[1]));
+		if ((rank || (!grouped && !text)) && !observe) {
+			REQUIRE((executions > 0) == (key != "control"));
+			REQUIRE(fallbacks == 0);
+		}
 		if (audit_groups && !observe) {
 			std::printf("GROUP_EXEC,%s,%llu,%llu\n", key.c_str(), (unsigned long long)executions,
 			            (unsigned long long)fallbacks);
@@ -888,7 +897,8 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	REQUIRE(report.validation_rows > 0);
 	version = report.version;
 	REQUIRE_FALSE(catalog->AcquireSummary(version + 1));
-	if ((counting && std::getenv("YIHUDB_PARALLEL_GROUPS")) || (rank && std::getenv("YIHUDB_PARALLEL_RANK"))) {
+	if ((!text && !rank && !grouped && std::getenv("YIHUDB_PARALLEL_SUMMARY")) ||
+	    (counting && std::getenv("YIHUDB_PARALLEL_GROUPS")) || (rank && std::getenv("YIHUDB_PARALLEL_RANK"))) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	}
 	int64_t savings = 0, control = 0;
@@ -901,7 +911,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 	idx_t repeat = rank || audit_groups ? 2 : 4;
 	if (auto keys = std::getenv("YIHUDB_REDUCTION_HOLDOUT")) {
 		ids = StringUtil::Split(keys, ',');
-		REQUIRE(ids.size() >= (counting || rank ? 1 : 2));
+		REQUIRE(ids.size() >= (counting || rank || (!text && !grouped) ? 1 : 2));
 		unordered_set<string> seen;
 		for (auto &id : ids) {
 			REQUIRE(id.size() > 1);
@@ -914,6 +924,7 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 			repeat = 8;
 		}
 	}
+	repeat = YihuDBReusePairs(repeat);
 	for (auto &id : ids) {
 		auto sql = id == "control" ? (rank ? string("SELECT sum(k) FROM rank_train")
 		                                   : string("SELECT min(discount) FROM test.orders"))

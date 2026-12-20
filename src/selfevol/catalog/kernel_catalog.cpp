@@ -331,17 +331,22 @@ static void EnableFilterExperiment(ClientContext &context, bool boundary, bool s
 			    expr.GetExpressionType() != ExpressionType::BOUND_FUNCTION &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_LESSTHANOREQUALTO &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_LESSTHAN &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_NOTEQUAL &&
+			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHANOREQUALTO &&
+			    expr.GetExpressionType() != ExpressionType::OPERATOR_NOT &&
+			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL &&
 			    expr.GetExpressionType() != ExpressionType::COMPARE_GREATERTHAN) {
 				return nullptr;
 			}
 			auto binding = scan ? FilterBinding::LowerScan(expr) : FilterBinding::Lower(expr);
 			if (!binding || (boundary && !binding->Graph().IsOrderedPair()) ||
 			    (scan && !binding->Graph().IsDictionaryPredicate() && !binding->Graph().IsDoubleThreshold() &&
-			     !binding->Graph().IsBigIntThreshold())) {
+			     !binding->Graph().IsBigIntThreshold() && !binding->Graph().IsIndexedComparison())) {
 				return nullptr;
 			}
 			auto candidate = snapshot.LookupBinding(*binding);
-			if (!candidate) {
+			if (!candidate || (binding->Graph().IsIndexedComparison() && candidate->dictionary_scan != scan)) {
 				return nullptr;
 			}
 			auto lease = catalog->Bind(snapshot, *candidate, std::move(*binding));
@@ -546,7 +551,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		expired = ExpireLocked();
 		epoch = generation;
 		report.flat_scan = source == MaintenanceSource::FLAT_SCAN;
-		if (source == MaintenanceSource::REPLAY || report.flat_scan) {
+		report.dictionary_scan = source == MaintenanceSource::DICTIONARY_SCAN;
+		if (source == MaintenanceSource::REPLAY || report.flat_scan || report.dictionary_scan) {
 			frozen = std::move(profile);
 			profile = WorkloadProfile();
 		}
@@ -582,7 +588,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		}
 		return report;
 	}
-	if (report.flat_scan && !hot->graph.IsBigIntThreshold()) {
+	if ((report.flat_scan && !hot->graph.IsBigIntThreshold()) ||
+	    (report.dictionary_scan && !hot->graph.IsIndexedComparison())) {
 		report.status = MaintenanceStatus::UNSUPPORTED;
 		return report;
 	}
@@ -602,7 +609,8 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			report.status = MaintenanceStatus::CANCELLED;
 			return report;
 		}
-		if (ready && ready->descriptor->graph.Matches(hot->graph) &&
+		if (ready && ready->descriptor->dictionary_scan == report.dictionary_scan &&
+		    ready->descriptor->graph.Matches(hot->graph) &&
 		    (!hot->graph.IsBigIntThreshold() ||
 		     report.flat_scan == (ready->descriptor->abi.layout == KernelLayout::FLAT_ALL_VALID))) {
 			report.status = MaintenanceStatus::REUSED;
@@ -752,8 +760,9 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 			return report;
 		}
 		KernelEvidence evidence {hot->work, report.validation_rows, report.native_ns, report.fixed_ns};
-		candidate->descriptor =
-		    make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
+		auto descriptor = make_shared_ptr<KernelCandidate>(KernelCandidate {hot->graph, epoch + 1, evidence, *abi});
+		descriptor->dictionary_scan = report.dictionary_scan;
+		candidate->descriptor = std::move(descriptor);
 	}
 	report.reserved_jit_bytes = ReservedJitBytes();
 	if (limits.lifetime_ns && report.reserved_jit_bytes) {
@@ -814,7 +823,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 	if (phase == Phase::TRAIN) {
 		if (family == Family::FILTER) {
 			FilterObservation::Enable(context);
-		} else if (family == Family::SCAN) {
+		} else if (IsScan()) {
 			scans.clear();
 			// Keep one accumulator per graph. Merge each executor once, including late Parquet row groups.
 			struct ScanSample {
@@ -827,27 +836,39 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 				}
 			};
 			auto guard = make_shared_ptr<mutex>();
-			FilterExperiment::ObserveScans(context, [this, guard](const Expression &expr) -> shared_ptr<FilterWork> {
-				auto binding = FilterBinding::LowerScan(expr);
-				if (!binding || !binding->Graph().IsBigIntThreshold()) {
-					return nullptr;
-				}
-				lock_guard<mutex> lock(*guard);
-				auto found = std::find_if(scans.begin(), scans.end(), [&](const shared_ptr<HotFilter> &entry) {
-					return entry->graph.Matches(binding->Graph());
-				});
-				if (found == scans.end()) {
-					if (scans.size() >= 64) {
-						return nullptr;
-					}
-					scans.push_back(make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}}));
-					found = scans.end() - 1;
-				}
-				auto sample = make_shared_ptr<ScanSample>();
-				sample->guard = guard;
-				sample->target = *found;
-				return shared_ptr<FilterWork>(sample, &sample->work);
-			});
+			FilterExperiment::ObserveScans(
+			    context,
+			    [this, guard](const Expression &expr) -> shared_ptr<FilterWork> {
+				    auto binding = FilterBinding::LowerScan(expr);
+				    if (!binding) {
+					    return nullptr;
+				    }
+				    auto &graph = binding->Graph();
+				    if (family == Family::TEXT_SCAN) {
+					    if (!graph.IsVarcharEquality() && !graph.IsContains()) {
+						    return nullptr;
+					    }
+				    } else if (!graph.IsBigIntThreshold() ||
+				               graph.GetRegion().nodes[2].operation == ExpressionType::COMPARE_LESSTHAN) {
+					    return nullptr;
+				    }
+				    lock_guard<mutex> lock(*guard);
+				    auto found = std::find_if(scans.begin(), scans.end(), [&](const shared_ptr<HotFilter> &entry) {
+					    return entry->graph.Matches(binding->Graph());
+				    });
+				    if (found == scans.end()) {
+					    if (scans.size() >= 64) {
+						    return nullptr;
+					    }
+					    scans.push_back(make_shared_ptr<HotFilter>(HotFilter {binding->Graph(), 0, {}}));
+					    found = scans.end() - 1;
+				    }
+				    auto sample = make_shared_ptr<ScanSample>();
+				    sample->guard = guard;
+				    sample->target = *found;
+				    return shared_ptr<FilterWork>(sample, &sample->work);
+			    },
+			    family == Family::TEXT_SCAN);
 		} else if (family == Family::PROJECTION) {
 			ProjectionObservation::Enable(context, limits.projection_timed_blocks);
 		} else {
@@ -871,7 +892,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 		}
 	} else if (family == Family::FILTER) {
 		KernelCatalog::EnableExperiment(context);
-	} else if (family == Family::SCAN) {
+	} else if (IsScan()) {
 		EnableFilterExperiment(context, false, true, family);
 	} else if (family == Family::PROJECTION) {
 		auto code = catalog->AcquireProjection(report.selected->graph);
@@ -895,7 +916,7 @@ void AutomaticMaintenance::Install(ClientContext &context) {
 	}
 }
 void AutomaticMaintenance::Uninstall(ClientContext &context) {
-	if (family == Family::SCAN) {
+	if (IsScan()) {
 		FilterExperiment::Disable(context);
 	} else if (family != Family::FILTER && family != Family::PROJECTION) {
 		AggregateExperiment::Disable(context);
@@ -981,7 +1002,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 	window.noise_ns = MaxValue<uint64_t>(window.noise_ns, noise_ns);
 	if (phase == Phase::TRAIN) {
 		auto merge_start = Clock::now();
-		if (family == Family::SCAN) {
+		if (IsScan()) {
 			WorkloadProfile local;
 			for (auto &entry : scans) {
 				local.Merge(entry->graph, 0, entry->work);

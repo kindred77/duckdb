@@ -565,8 +565,8 @@ public:
 	                           const vector<LogicalType> &types, map<vector<idx_t>, idx_t> &occurrences,
 	                           const CommonSubExpressionAnalysis &analysis, const std::function<void()> &checkpoint)
 	    : index(state.index), input_types(types), occurrences(occurrences), class_slots(state.class_slots),
-	      filter_sources(analysis.inline_filter_sources), rewritten(state.rewritten), input_slots(analysis.input_slots),
-	      passthrough(state.passthrough), expressions(state.expressions) {
+	      slot_sources(analysis.aggregate_slot_sources), groups(state.groups), rewritten(state.rewritten),
+	      input_slots(analysis.input_slots), passthrough(state.passthrough), expressions(state.expressions) {
 		if (input_slots.size() == bindings.size()) {
 			return;
 		}
@@ -595,15 +595,27 @@ public:
 	}
 
 private:
-	void RewriteExpression(unique_ptr<Expression> &expression) {
-		auto source = filter_sources.find(path);
-		if (source != filter_sources.end()) {
-			// Inline filters only occur on ungrouped aggregates, so the first path index is the aggregate slot.
-			const auto &filter = rewritten.at(source->second.front())->Cast<BoundAggregateExpression>().GetFilter();
-			if (!filter) {
-				throw InternalException("Missing rewritten source for a shared aggregate filter");
+	void RewriteExpression(unique_ptr<Expression> &expression, optional_ptr<const Expression> parent = nullptr) {
+		auto source = slot_sources.find(path);
+		if (source != slot_sources.end()) {
+			// Analysis numbers grouping keys before aggregate expressions.
+			const auto &origin = source->second;
+			const auto &aggregate =
+			    (origin.front() == path.front() ? *parent : *rewritten.at(origin.front() - groups.size()))
+			        .Cast<BoundAggregateExpression>();
+			// ExpressionIterator visits arguments, the optional filter, then order keys.
+			const auto arguments = aggregate.GetChildren().size();
+			if (origin.back() < arguments) {
+				expression = aggregate.GetChildren()[origin.back()]->Copy();
+			} else if (origin.back() == arguments && aggregate.GetFilter()) {
+				expression = aggregate.GetFilter()->Copy();
+			} else {
+				const auto order = origin.back() - arguments - idx_t(bool(aggregate.GetFilter()));
+				if (!aggregate.GetOrderBys() || order >= aggregate.GetOrderBys()->orders.size()) {
+					throw InternalException("Missing rewritten source for a shared aggregate slot");
+				}
+				expression = aggregate.GetOrderBys()->orders[order].expression->Copy();
 			}
-			expression = filter->Copy();
 			return;
 		}
 		RewriteValue(expression);
@@ -640,7 +652,7 @@ private:
 		idx_t child_index = 0;
 		ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
 			path.push_back(child_index++);
-			RewriteExpression(child);
+			RewriteExpression(child, *expression);
 			path.pop_back();
 		});
 	}
@@ -649,7 +661,8 @@ private:
 	const vector<LogicalType> &input_types;
 	map<vector<idx_t>, idx_t> &occurrences;
 	vector<ProjectionIndex> &class_slots;
-	const map<vector<idx_t>, vector<idx_t>> &filter_sources;
+	const map<vector<idx_t>, vector<idx_t>> &slot_sources;
+	const vector<unique_ptr<Expression>> &groups;
 	const vector<unique_ptr<Expression>> &rewritten;
 	const column_binding_map_t<idx_t> &input_slots;
 	column_binding_map_t<ProjectionIndex> &passthrough;
@@ -811,17 +824,14 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		                                                             : "common_subplan_aggregate_inputs";
 		shared.option = OptimizerType::COMMON_SUBPLAN;
 		shared.dependency = NativeRuleDependency::BINDING_REGION;
-		shared.pattern = MemoPattern::CreateSetOperationPattern();
-		shared.root_predicate = [](const LogicalOperator &op) {
-			return op.Cast<LogicalSetOperation>().setop_all;
-		};
+		shared.pattern = MemoPattern::CreateSharedAggregatePattern();
 		const auto rule = RuleId(registry.GetRuleCount());
 		shared.legal = [layout, branch_rule, rule](const MemoBinding &binding, NativeRuleContext &context) {
 			auto origin = context.memo.GetExpressionOrigin(binding.expression);
 			if (!origin) {
 				return true;
 			}
-			// Only the aggregate output rule extends a previously shared set operation.
+			// Only the aggregate output rule extends a previously shared plan.
 			if (layout != SharedAggregateLayout::AGGREGATE_OUTPUT || !origin->intermediate ||
 			    (origin->rule != branch_rule && origin->rule != rule)) {
 				return false;
@@ -832,9 +842,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 			}
 			// A nested input can contain both an earlier consumer and an unmatched aggregate.
 			for (auto input : inputs) {
-				auto id = context.memo.GetOriginalRepresentativeExpressionId(input);
-				if (MemoPattern::MatchesSetOperation(context.memo.GetOperatorSnapshot(id).GetOperator().type,
-				                                     context.memo.GetChildGroups(id).size())) {
+				if (context.memo.IsOriginalSharingPath(input)) {
 					return true;
 				}
 			}

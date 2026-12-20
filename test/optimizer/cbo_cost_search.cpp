@@ -1195,6 +1195,104 @@ TEST_CASE("CBO counts fills across unequal batch widths until the next pipeline"
 	}
 }
 
+TEST_CASE("CBO prices a sliced repeating pipeline without expanding its batches", "[cbo][cbo_cte_mixed_cache]") {
+	const idx_t full = 2 * STANDARD_VECTOR_SIZE;
+	const idx_t tail = 17;
+	const idx_t period = full + tail;
+	for (idx_t skip : vector<idx_t> {0, 1, STANDARD_VECTOR_SIZE, full - 1, full, full + 7, period - 1}) {
+		CostPipelineLayout compact;
+		CostPipelineLayout expanded;
+		compact.Append(9, 3);
+		expanded.Append(9, 3);
+		const auto rows = 4 * period - skip - 3;
+		compact.Append(rows, 7, skip, true, false, {double(full), double(tail)});
+		auto remaining = rows;
+		auto offset = skip;
+		for (idx_t repeat = 0; repeat < 4; repeat++) {
+			for (idx_t size : vector<idx_t> {STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE, 7, 7, 3}) {
+				auto removed = MinValue(offset, size);
+				offset -= removed;
+				auto take = MinValue(remaining, size - removed);
+				expanded.Append(take, size, 0, true);
+				remaining -= take;
+			}
+		}
+		compact.Append(21, 5, 0, true);
+		expanded.Append(21, 5, 0, true);
+		compact.Append(6, 3);
+		expanded.Append(6, 3);
+		CHECK(compact.Chunks() == expanded.Chunks());
+		for (auto &entry : expanded.Runs()) {
+			for (auto fill : {1, 2, 5, 8, 32}) {
+				for (auto prefix : {entry.end_rows, entry.end_rows + 1}) {
+					CAPTURE(skip, prefix, fill);
+					auto actual = compact.Prefix(prefix, fill);
+					auto expected = expanded.Prefix(prefix, fill);
+					CHECK(actual.chunks == expected.chunks);
+					CHECK(actual.rows == expected.rows);
+				}
+			}
+		}
+	}
+	CostPipelineLayout large;
+	large.Append(1000000000.0 * period, 7, 0, false, false, {double(full), double(tail)});
+	CHECK(large.Runs().size() == 1);
+	CHECK(large.Chunks() == 5000000000.0);
+	CHECK(large.Prefix(large.Rows() - 3, 1).rows == large.Rows() - 3);
+	REQUIRE_THROWS(large.Append(1, 7, 0, false, false, {1, 7}));
+	REQUIRE_THROWS(large.Append(1, 7, period, false, false, {double(full), double(tail)}));
+}
+
+TEST_CASE("CBO matches repeated packed scans against individual chunks",
+          "[cbo][cbo_cte_mixed_cache][cbo_cte_packed_cycle]") {
+	const idx_t full = STANDARD_VECTOR_SIZE;
+	const idx_t scan = full + 17;
+	const idx_t period = full + 3 * scan;
+	const CostPipelineLayout::Cycle cycle {double(full), 17, double(full), 3};
+	vector<idx_t> sizes {full};
+	for (idx_t i = 0; i < 3; i++) {
+		sizes.insert(sizes.end(), {full, 7, 7, 3});
+	}
+	for (auto skip : vector<idx_t> {0, 1, full - 1, full, 2 * full, 2 * full + 8, full + scan - 1, full + scan,
+	                                2 * full + scan + 15, period - 1}) {
+		auto rows = 4 * period - skip - 2;
+		CostPipelineLayout compact;
+		CostPipelineLayout expanded;
+		compact.Append(rows, 7, skip, false, false, cycle);
+		auto offset = skip;
+		for (idx_t iteration = 0; iteration < 4; iteration++) {
+			for (auto size : sizes) {
+				auto removed = MinValue(offset, size);
+				offset -= removed;
+				auto take = MinValue(rows, size - removed);
+				expanded.Append(take, size, 0, true);
+				rows -= take;
+			}
+		}
+		REQUIRE(rows == 0);
+		REQUIRE(compact.Chunks() == expanded.Chunks());
+		for (auto &entry : expanded.Runs()) {
+			for (auto fill : {1, 3, 4, 13, 32}) {
+				for (auto prefix : {entry.end_rows, entry.end_rows + 1}) {
+					CAPTURE(skip, prefix, fill);
+					auto actual = compact.Prefix(prefix, fill);
+					auto expected = expanded.Prefix(prefix, fill);
+					CHECK(actual.rows == expected.rows);
+					CHECK(actual.chunks == expected.chunks);
+				}
+			}
+		}
+	}
+	CostPipelineLayout large;
+	large.Append(1000000000.0 * period, 7, 0, false, false, cycle);
+	CHECK(large.Runs().size() == 1);
+	CHECK(large.Chunks() == 13000000000.0);
+	CHECK(large.Prefix(large.Rows() - 3, 1).rows == large.Rows() - 3);
+	REQUIRE_THROWS(large.Append(1, 7, 0, false, false, {double(full), 17, 1, 3}));
+	REQUIRE_THROWS(large.Append(1, 7, 0, false, false, {double(full), 17, 0, 0.5}));
+	REQUIRE_THROWS(large.Append(1, 7, 0, false, false, {0, 0, double(full), 1}));
+}
+
 TEST_CASE("CBO distinguishes early stopping batches even when their widths match", "[cbo][cbo_cte_mixed_cache]") {
 	auto make_input = [](bool limited) {
 		auto layout = make_shared_ptr<CostPipelineLayout>();

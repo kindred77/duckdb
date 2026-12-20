@@ -181,7 +181,8 @@ unique_ptr<ProjectionObservation> ProjectionObservation::Create(ClientContext &c
 ProjectionObservation::ProjectionObservation(shared_ptr<PendingProjections> pending, ClientContext &context,
                                              const vector<unique_ptr<Expression>> &expressions)
     : pending(std::move(pending)) {
-	if (expressions.size() <= ProjectionPattern::MAX_OUTPUTS) {
+	// Describe limits computed outputs separately from pass-through columns.
+	if (expressions.size() <= Program::MAX_INPUTS) {
 		binding = ProjectionExperiment::Describe(context, expressions);
 	}
 	if (binding) {
