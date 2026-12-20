@@ -15,6 +15,7 @@
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -1366,6 +1367,68 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 	check(std::move(independent_plan));
 	check(std::move(shared_plan));
 	con.Rollback();
+}
+
+TEST_CASE("CBO resumes TopN legality through projected order inputs", "[cbo][cbo_topn_legal_resume]") {
+	const string last = GENERATE("v", "random()", "CAST(v AS TINYINT)", "__internal_barrier(v)");
+	CAPTURE(last);
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	const auto sql = "SELECT * FROM (SELECT k,v,k,v,k,v,k,v," + last +
+	                 " AS x FROM (SELECT k,v FROM native_fact ORDER BY k DESC) q) p LIMIT 2 OFFSET 1";
+	auto run = [&](idx_t allowance) {
+		CAPTURE(allowance);
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		NativeRuleRegistry registry;
+		RegisterNativeTopNRules(registry);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto &jobs = search.GetMemoSearch();
+		jobs.Prepare(0, jobs.SelectExplorationRules(vector<RuleId> {RuleId(0)}));
+		SearchScheduler scheduler(budget);
+		jobs.ScheduleExploration(scheduler, root);
+		const auto revision = memo.GetRevision();
+		auto result = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 2048 && result != SchedulerResult::COMPLETED; i++) {
+			SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			result = scheduler.ExecuteTasks();
+			if (search.GetCandidateRecords().empty()) {
+				CHECK(memo.GetRevision() == revision);
+			}
+		}
+		REQUIRE(result == SchedulerResult::COMPLETED);
+		REQUIRE(search.GetCandidateRecords().size() == idx_t(last == "v"));
+		const auto work = budget.GetConsumedWork(SearchWork::GENERATE);
+		string plan;
+		if (last == "v") {
+			auto &record = search.GetCandidateRecords().front();
+			auto tree = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+			plan = tree->ToString();
+			reference<const LogicalOperator> node(*tree);
+			while (node.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				node = *node.get().children.at(0);
+			}
+			REQUIRE(node.get().type == LogicalOperatorType::LOGICAL_TOP_N);
+			auto &topn = node.get().Cast<LogicalTopN>();
+			CHECK(topn.limit == 2);
+			CHECK(topn.offset == 1);
+			REQUIRE(topn.orders.size() == 1);
+			CHECK(topn.orders.front().type == OrderType::DESCENDING);
+		}
+		con.Rollback();
+		return make_pair(work, plan);
+	};
+	auto expected = run(100000);
+	CHECK(run(1) == expected);
+	CHECK(run(7) == expected);
 }
 
 TEST_CASE("CBO frozen rewrites finish fragment copy and capture across short scheduler slices",

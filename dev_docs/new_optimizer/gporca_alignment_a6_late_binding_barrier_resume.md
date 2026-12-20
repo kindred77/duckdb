@@ -2744,3 +2744,11 @@ INTERSECT ALL 保留两个 6，EXCEPT ALL 的右侧仅取键 2，结果剩一个
 - 5bc670db548 上 Linux reldebug 单任务构建，定向 18 项通过，零跳过，最高 69°C。
   含集合运算、晚到绑定、窗口、CTE 和 Q16 成本图。单线程显式共享，未验自动提取、
   多线程峰值和全量回归。
+
+### TopN 投影链的合法性恢复
+
+2026-12-20，P0 #1 联动 #2、#6。a7863e534a9 上 limit_order_to_top_n 每轮重走投影和表达式，易变函数、可抛错转换与显式屏障三种输入均在 2048 轮单单位调度后仍未完成。此前 12、16 单位的片段测试未覆盖合法性阶段无法前进的情况。
+
+- 复用 NativeRuleContext::resume_legal 保存当前绑定与是否已进入节点，标量派生交给 NativeOperatorSnapshot，读取顺序下推和表达式屏障性质。移除逐表达式重复检查。LIMIT 加 OFFSET 的溢出判断提前到遍历前。
+- [cbo_topn_legal_resume] 对比连续、1 和 7 单位调度，四种输入的生成工作量与候选计划一致。普通投影仅产生一个降序 TopN，LIMIT 2、OFFSET 1。三种危险投影无候选，未发布时 Memo 修订保持不变。
+- Linux reldebug 单任务构建，[cbo_topn]、[cbo_frozen_rewrite_resume] 及相邻回归 343 项通过，0 跳过，最高 75°C。未跑全量。

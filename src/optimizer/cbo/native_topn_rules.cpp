@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -24,29 +25,47 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
 			return false;
 		}
-		reference<const MemoBinding> current(binding.children[0]);
-		while (true) {
-			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return false;
-			}
-			auto &op = context.memo.GetOperatorSnapshot(current.get().expression).GetOperator();
-			if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY) {
-				if (op.Cast<LogicalOrder>().orders.empty()) {
-					return false;
-				}
-				break;
-			}
-			for (auto &expression : op.expressions) {
-				if (!context.budget.TryConsumeWork(SearchWork::GENERATE) || expression->IsVolatile() ||
-				    expression->CanThrow()) {
-					return false;
-				}
-			}
-			current = current.get().children[0];
-		}
 		auto offset =
 		    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
-		return limit.limit_val.GetConstantValue() <= std::numeric_limits<idx_t>::max() - offset;
+		if (limit.limit_val.GetConstantValue() > std::numeric_limits<idx_t>::max() - offset) {
+			return false;
+		}
+		// The binding lives until dispatch completes. The snapshot owns the partially derived scalar properties.
+		auto check = [next = optional_ptr<const MemoBinding>(binding.children[0]),
+		              entered = false](NativeRuleContext &ctx) mutable {
+			while (next) {
+				if (!entered && !ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				entered = true;
+				const auto &snapshot = ctx.memo.GetOperatorSnapshot(next->expression);
+				const auto &op = snapshot.GetOperator();
+				if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+					next = nullptr;
+					return !op.Cast<LogicalOrder>().orders.empty();
+				}
+				try {
+					const auto &scalar = snapshot.GetScalarProperties([&]() {
+						if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
+							throw NativeCandidateBudgetExhausted();
+						}
+					});
+					if (!scalar.can_push_order || scalar.has_expression_barrier) {
+						return false;
+					}
+				} catch (const NativeCandidateBudgetExhausted &) {
+					return false;
+				}
+				next = next->children[0];
+				entered = false;
+			}
+			return true;
+		};
+		const bool legal = check(context);
+		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
+			*context.resume_legal = std::move(check);
+		}
+		return legal;
 	};
 	rule.generate = CreateFrozenFragmentGenerator(
 	    [](Optimizer &, unique_ptr<LogicalOperator> &plan) {
