@@ -272,6 +272,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [带过滤半连接和反连接的预算归因](gporca_alignment_a6_cte_admission.md#带过滤半连接和反连接的预算归因)。两种剪枝模式均以计划前沿扫描为主。
 - [x] E4 [按可比较计划分组](gporca_alignment_a6_cte_admission.md#按可比较计划分组)，保留顺序和分段恢复。过滤 SEMI、ANTI 在 30 万预算下两种剪枝模式均完成并选中与完整搜索同成本的单扫描共享计划。
 - [x] E4 [嵌套连接的直接聚合输入](gporca_alignment_a6_cte_admission.md#嵌套连接的直接聚合输入)。集合根下保留原连接绑定、独立分支和消费侧过滤，验证分段搜索与固定重放。
+- [x] E4 [多路 UNION ALL 的共享读者与保留内存](gporca_alignment_a6_cte_admission.md#多路 UNION ALL 的共享读者与保留内存)。按分支恢复，核对单线程 EOF 保留量、较宽消费树及双线程释放。
 - [x] E4 [非相关 MARK 连接两侧共享聚合](gporca_alignment_a6_cte_admission.md#非相关 MARK 连接两侧共享聚合)。核对 IN、NOT IN、非等值 ANY、空集和 NULL，保留相关状态边界。
 - [x] E4 [按表达式校验共享资格](gporca_alignment_a6_cte_admission.md#按表达式校验共享资格)。验证客户端在原预算下跨嵌套连接选中共享计划及禁用后的独立执行。
 - [ ] E4 继续验证其他小批来源、复杂依赖下的资源峰值及更一般的公共祖先。

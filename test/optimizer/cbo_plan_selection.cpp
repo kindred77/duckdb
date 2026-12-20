@@ -4604,6 +4604,68 @@ TEST_CASE("CBO retains exchange cost for an order-dependent CTE aggregate",
 	CHECK(control->emitted == CTELifecycleSource::ROWS);
 }
 
+TEST_CASE("CBO prices all adaptive readers of a multi-input UNION ALL",
+          "[cbo][cbo_plan_selection][cbo_cte_union_readers]") {
+	const auto count = GENERATE(idx_t(3), idx_t(5));
+	const auto exhaustive = GENERATE(false, true);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(count, exhaustive, threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	auto column_bytes = [&]() {
+		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
+	};
+	const auto baseline = column_bytes();
+	string sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) ";
+	const auto buffered = count - idx_t(exhaustive);
+	for (idx_t i = 0; i < count; i++) {
+		if (i) {
+			sql += " UNION ALL ";
+		}
+		sql += i < buffered ? "(SELECT i FROM q LIMIT 1 OFFSET " + to_string(i * STANDARD_VECTOR_SIZE) + ")"
+		                    : "SELECT i FROM q";
+	}
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	const auto rows = CTELifecycleSource::ROWS;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == buffered + (exhaustive ? rows : 0));
+		for (idx_t i = 0; i < buffered; i++) {
+			CHECK(result->Collection().GetValue(0, i) == Value::BIGINT(i * STANDARD_VECTOR_SIZE));
+		}
+		if (exhaustive) {
+			CHECK(result->Collection().GetValue(0, buffered) == Value::BIGINT(0));
+			CHECK(result->Collection().GetValue(0, buffered + rows - 1) == Value::BIGINT(rows - 1));
+		}
+		REQUIRE(cte.exchange);
+		const auto actual = cte.exchange->GetConsumerSummary();
+		CHECK(actual.buffered == buffered);
+		CHECK(actual.materialized == idx_t(exhaustive));
+		CHECK(actual.buffered == plan.delivery.buffered);
+		CHECK(actual.materialized == plan.delivery.materialized);
+		CHECK(control->active == 0);
+		REQUIRE(plan.cost.deferred_memory);
+		const auto &memory = *plan.cost.deferred_memory;
+		if (threads == 1 && run == 0) {
+			CHECK(memory.retained_bytes == double(control->columns_at_eof.load() - baseline));
+		}
+		const auto pool = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + (threads == 1 ? 0 : buffered);
+		CHECK(memory.conditional_peak_bytes ==
+		      memory.retained_bytes + double(pool * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == (exhaustive ? rows : 0));
+	}
+	plan.prepared.reset();
+	CHECK(column_bytes() == baseline);
+	// One pool and one shared spool, plus a working table for an exhaustive reader.
+	CHECK(plan.delivery_writes == double((2 + idx_t(exhaustive)) * rows * sizeof(int64_t)));
+}
+
 TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid delivery",
           "[cbo][cbo_plan_selection][cbo_cte_stop]") {
 	const auto shape = GENERATE(0, 1, 2);

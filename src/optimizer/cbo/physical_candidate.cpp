@@ -4424,6 +4424,7 @@ struct NativePhysicalCandidateProvider::State {
 			Mode mode;
 			bool waits_for_build;
 			double prefix = 0;
+			idx_t next_child = 0;
 		};
 
 		vector<Branch> pending;
@@ -4448,6 +4449,7 @@ struct NativePhysicalCandidateProvider::State {
 			auto mode = cursor.pending.back().mode;
 			const bool waits_for_build = cursor.pending.back().waits_for_build;
 			auto prefix = cursor.pending.back().prefix;
+			const auto next = cursor.pending.back().next_child;
 			cursor.pending.pop_back();
 			if (!node.native_parameters || node.enforcer) {
 				return {};
@@ -4513,16 +4515,25 @@ struct NativePhysicalCandidateProvider::State {
 				cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
 				continue;
 			case NativePhysicalImplementation::UNION_ALL:
-			case NativePhysicalImplementation::CROSS_PRODUCT: {
+				if (mode != Mode::UNRESOLVED || node.children.size() < 2) {
+					return {};
+				}
+				// Union siblings inherit the same dependency. Keep wide fanouts interruptible.
+				if (next + 2 < node.children.size()) {
+					cursor.pending.push_back({node, mode, waits_for_build, 0, next + 1});
+				} else {
+					cursor.pending.push_back({*node.children[next + 1], mode, waits_for_build});
+				}
+				cursor.pending.push_back({*node.children[next], mode, waits_for_build});
+				continue;
+			case NativePhysicalImplementation::CROSS_PRODUCT:
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
 				}
-				// A join build starts a new pipeline. The probe waits for it; union siblings inherit the pipeline.
-				const bool cross = parameters.implementation == NativePhysicalImplementation::CROSS_PRODUCT;
-				cursor.pending.push_back({*node.children[1], mode, !cross && waits_for_build});
-				cursor.pending.push_back({*node.children[0], mode, cross || waits_for_build});
+				// The build starts a new pipeline, and the probe waits for it.
+				cursor.pending.push_back({*node.children[1], mode, false});
+				cursor.pending.push_back({*node.children[0], mode, true});
 				continue;
-			}
 			case NativePhysicalImplementation::PROJECTION:
 				if (mode == Mode::DIRECT && node.input.operation != CostOperation::PASS_THROUGH) {
 					return {};
