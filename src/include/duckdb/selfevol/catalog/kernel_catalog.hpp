@@ -37,6 +37,8 @@ struct MaintenanceLimits {
 	std::optional<idx_t> max_worker_rss;
 	std::optional<idx_t> max_resident_bytes;
 	idx_t projection_timed_blocks = 1024;
+	//! In native expression work units. Absent outside the explicit CBO experiment.
+	std::optional<double> filter_setup_work;
 };
 
 enum class ReviewStatus : uint8_t { STALE, INVALID, KEPT, WATCH, RETIRED, QUARANTINED };
@@ -151,10 +153,14 @@ enum class MaintenanceFamily : uint8_t {
 	PROJECTION,
 	RANK,
 	GROUP_SUM,
+	GROUP_COUNT,
 	SUMMARY,
 	TEXT_EXTREMA,
 	SCAN,
 	TEXT_SCAN,
+	DOUBLE_SCAN,
+	DOUBLE_BANDS,
+	DIRECT_JOIN,
 	COUNT
 };
 //! A database owns one independently budgeted resident version per family.
@@ -164,6 +170,7 @@ public:
 	}
 	static shared_ptr<KernelCatalog> Get(ClientContext &context, MaintenanceFamily family = MaintenanceFamily::FILTER);
 	static void EnableExperiment(ClientContext &context, bool boundary = false);
+	static void EnableCosting(ClientContext &context, double setup_work);
 	static void EnableScanExperiment(ClientContext &context);
 	void Commit(const Program &graph, idx_t version, const FilterWork &work);
 	KernelSnapshot Capture();
@@ -252,7 +259,10 @@ public:
 
 private:
 	bool IsScan() const {
-		return family == Family::SCAN || family == Family::TEXT_SCAN;
+		return family == Family::SCAN || family == Family::TEXT_SCAN || family == Family::DOUBLE_SCAN;
+	}
+	bool IsProjection() const {
+		return family == Family::PROJECTION || family == Family::DOUBLE_BANDS;
 	}
 	void Install(ClientContext &context);
 	void Uninstall(ClientContext &context);

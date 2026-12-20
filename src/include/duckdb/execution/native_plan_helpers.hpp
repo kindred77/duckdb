@@ -16,6 +16,9 @@
 #include <functional>
 
 namespace duckdb {
+namespace selfevol {
+struct FilterChoice;
+}
 class ClientContext;
 class LogicalOperator;
 class PhysicalOperator;
@@ -33,7 +36,9 @@ unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<Phy
 
 PhysicalOperator &BuildNativeProjection(PhysicalPlanGenerator &generator, LogicalProjection &op,
                                         PhysicalOperator &child);
-PhysicalOperator &BuildNativeFilter(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child);
+PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
+                                    PhysicalOperator &child,
+                                    optional_ptr<const selfevol::FilterChoice> choice = nullptr);
 PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrder &op, PhysicalOperator &child);
 PhysicalOperator &BuildNativeUnnest(PhysicalPlanGenerator &generator, LogicalUnnest &op, PhysicalOperator &child);
 PhysicalOperator &BuildNativeCrossProduct(PhysicalPlanGenerator &generator, LogicalCrossProduct &op,

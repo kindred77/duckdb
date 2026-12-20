@@ -1,4 +1,5 @@
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include <cmath>
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
@@ -37,12 +38,21 @@ public:
 		return &EXPERIMENT_TAG;
 	}
 	void QueryBegin(ClientContext &) override {
-		binder = capture();
+		if (prices) {
+			auto snapshot = prices();
+			offer = std::move(snapshot.first);
+			binder = std::move(snapshot.second);
+		} else {
+			binder = capture();
+		}
 	}
 	void QueryEnd(ClientContext &, optional_ptr<ErrorData>) override {
 		binder = nullptr;
+		offer = nullptr;
 	}
 	FilterExperiment::Capture capture;
+	FilterExperiment::PriceCapture prices;
+	FilterExperiment::Offer offer;
 	FilterExperiment::ScanSampler sample;
 	bool dictionary = false;
 	FilterExperiment::Binder binder;
@@ -52,6 +62,83 @@ public:
 };
 } // namespace
 
+namespace {
+const char PRUNING_TAG = 0;
+constexpr const char *PRUNING_KEY = "selfevol.cbo_input.v1";
+class PruningScope final : public ClientContextState {
+public:
+	const void *GetStateTag() const override {
+		return &PRUNING_TAG;
+	}
+};
+} // namespace
+void FilterExperiment::PrepareCBOInputs(ClientContext &context, bool enable) {
+	auto &states = context.GetContext().GetRegisteredState();
+	if (enable) {
+		auto scope = make_shared_ptr<PruningScope>();
+		if (states.GetOrInsert(PRUNING_KEY, scope) != scope) {
+			throw InvalidInputException("Duplicate input preparation");
+		}
+	} else {
+		states.RemoveIf(PRUNING_KEY, [](ClientContextState &state) { return state.GetStateTag() == &PRUNING_TAG; });
+	}
+}
+bool FilterExperiment::PruneCBOInputs(ClientContext &context) {
+	bool enabled = false;
+	context.GetContext().GetRegisteredState().ForEachState(
+	    [&](ClientContextState &state) { enabled |= state.GetStateTag() == &PRUNING_TAG; });
+	return enabled;
+}
+
+std::optional<double> FilterChoice::Price(double native_work, double rows, bool unknown) const {
+	if (unknown || !version || !abi || !(rows > 0) || !std::isfinite(rows) || !(native_work > 0) ||
+	    !std::isfinite(native_work) || !(relative_cost > 0) || !(setup_work >= 0)) {
+		return std::nullopt;
+	}
+	auto estimate = native_work * relative_cost + setup_work;
+	if (!(estimate < native_work)) {
+		return std::nullopt;
+	}
+	return estimate;
+}
+void FilterExperiment::EnableCosting(ClientContext &context, PriceCapture capture) {
+	auto state = make_shared_ptr<FilterExperimentState>(Capture(), false);
+	state->prices = std::move(capture);
+	if (!state->prices || context.GetContext().GetRegisteredState().GetOrInsert(EXPERIMENT_KEY, state) != state) {
+		throw InvalidInputException("Missing or duplicate costed filter experiment");
+	}
+}
+FilterExperiment::Offer FilterExperiment::Prices(ClientContext &context) {
+	Offer result;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &EXPERIMENT_TAG) {
+			result = s.Cast<FilterExperimentState>().offer;
+		}
+	});
+	return result;
+}
+unique_ptr<FilterKernel> FilterExperiment::BindChosen(ClientContext &context, const Expression &expr,
+                                                      const FilterChoice &choice) {
+	unique_ptr<FilterKernel> result;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() != &EXPERIMENT_TAG) {
+			return;
+		}
+		auto &state = s.Cast<FilterExperimentState>();
+		if (!state.offer || !state.binder) {
+			return;
+		}
+		auto active = state.offer(expr);
+		if (active && active->version == choice.version && active->abi == choice.abi &&
+		    active->relative_cost == choice.relative_cost && active->setup_work == choice.setup_work) {
+			result = state.binder(expr);
+		}
+	});
+	if (!result || result->Id() != choice.version) {
+		throw InvalidInputException("Selected filter version is unavailable");
+	}
+	return result;
+}
 void FilterExperiment::Enable(ClientContext &context, Capture capture, bool scan_only) {
 	auto &states = context.GetContext().GetRegisteredState();
 	auto state =
@@ -241,7 +328,7 @@ static unique_ptr<FilterKernel> BindKernel(ClientContext &context, const Express
 					}
 				}
 			}
-			if (binder && !s.Cast<FilterExperimentState>().boundary &&
+			if (binder && !s.Cast<FilterExperimentState>().prices && !s.Cast<FilterExperimentState>().boundary &&
 			    s.Cast<FilterExperimentState>().scan_only == scan) {
 				result = binder(expression);
 			}

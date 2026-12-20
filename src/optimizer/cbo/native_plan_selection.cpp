@@ -120,6 +120,11 @@ private:
 
 NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &parameters) {
 	switch (parameters.implementation) {
+	case NativePhysicalImplementation::FILTER:
+		if (auto choice = parameters.GetProgram<selfevol::FilterChoice>()) {
+			return choice;
+		}
+		return std::monostate();
 	case NativePhysicalImplementation::TABLE_SCAN:
 		return parameters.GetProgram<TableScanPlan>();
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:

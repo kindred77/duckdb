@@ -46,6 +46,12 @@ TEST_CASE("Self evolution opportunity ranking", "[.][selfevol]") {
 	REQUIRE(hot[0].window_ns.value() == 2800);
 	REQUIRE(hot[0].action == FilterAction::EXTEND_LOWERING);
 	REQUIRE(hot[1].window_ns.value() == 2000);
+	REQUIRE(hot[1].executions == 2);
+	REQUIRE(hot[1].ns_per_execution.value() == 1000);
+	REQUIRE(hot[0].sampled_ns == 1400);
+	REQUIRE(hot[0].executions == 1);
+	REQUIRE(hot[0].ns_per_execution.value() == 2800);
+	REQUIRE_FALSE(hot.back().ns_per_execution);
 	REQUIRE(hot[1].action == FilterAction::BENCHMARK);
 	REQUIRE(hot[3].action == FilterAction::REFINE_PATTERN);
 	REQUIRE(hot[4].action == FilterAction::CHECK_LAYOUT);

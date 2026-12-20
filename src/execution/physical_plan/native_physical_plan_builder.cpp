@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
@@ -534,6 +535,12 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
 	case NativePhysicalImplementation::FILTER:
+		if (node.implementation == NativePhysicalImplementation::FILTER &&
+		    std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(node.program)) {
+			SelectedProgram<selfevol::FilterChoice>(node, "Missing selected filter program");
+			break;
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::UNNEST:
@@ -788,7 +795,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::EMPTY_RESULT:
 		return generator.CreatePlan(local.Cast<LogicalEmptyResult>());
 	case NativePhysicalImplementation::FILTER:
-		return BuildNativeFilter(generator, local.Cast<LogicalFilter>(), child(0));
+		if (auto chosen = std::get_if<shared_ptr<const selfevol::FilterChoice>>(&node.program)) {
+			return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0),
+			                         chosen->get());
+		}
+		return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0));
 	case NativePhysicalImplementation::PROJECTION:
 		return BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0));
 	case NativePhysicalImplementation::ORDER:

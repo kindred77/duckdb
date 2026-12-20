@@ -1,3 +1,5 @@
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
@@ -5288,6 +5290,34 @@ struct NativePhysicalCandidateProvider::State {
 					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
 					                                   recipe.GetProgram<TableScanPlan>(),
 					                                   recipe.GetProgram<NativeTableInOutInputPlan>());
+				}
+				// Fixed kernels preserve all filter properties. Only expression work competes.
+				if (implementation == NativePhysicalImplementation::FILTER && result.cost.inputs.size() == 1) {
+					auto offer = selfevol::FilterExperiment::Prices(context);
+					if (offer) {
+						const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
+						const auto &filter = snapshot.GetOperator().Cast<LogicalFilter>();
+						if (!filter.expressions.empty() && filter.expressions.size() <= 16) {
+							vector<unique_ptr<Expression>> terms;
+							for (auto &expr : filter.expressions) {
+								work.Step();
+								terms.push_back(expr->Copy());
+							}
+							auto predicate =
+							    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+							auto bindings = snapshot.GetChildOutputBindings()[0];
+							ColumnBindingResolver resolver(std::move(bindings), snapshot.GetChildOutputTypes()[0]);
+							resolver.VisitExpression(&predicate);
+							if (auto choice = offer(*predicate)) {
+								const auto &input = result.cost.inputs[0];
+								if (auto price = choice->Price(result.cost.extra_cpu_work, input.local_rows,
+								                               input.has_unknown_rows)) {
+									result.cost.extra_cpu_work = *price;
+									program = make_shared_ptr<const selfevol::FilterChoice>(*choice);
+								}
+							}
+						}
+					}
 				}
 				// Registration may suspend after the parameter program has taken ownership of the expressions.
 				cursor.ready = true;
