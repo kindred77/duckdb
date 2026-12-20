@@ -80,7 +80,7 @@ public:
 	unique_ptr<Expression> row_number;
 };
 
-static shared_ptr<NativeAsOfLoopPlan> PrepareAsOfLoop(ClientContext &context, const LogicalComparisonJoin &op,
+static shared_ptr<NativeAsOfLoopPlan> TryBindAsOfLoop(ClientContext &context, const LogicalComparisonJoin &op,
                                                       idx_t probe_width) {
 	if (!SupportsAsOfLoopJoin(op)) {
 		return nullptr;
@@ -192,6 +192,17 @@ static shared_ptr<NativeAsOfLoopPlan> PrepareAsOfLoop(ClientContext &context, co
 	pk->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
 	pk->SetAlias("row_number");
 	plan->row_number = std::move(pk);
+	return plan;
+}
+
+static shared_ptr<NativeAsOfLoopPlan> PrepareAsOfLoop(ClientContext &context, const LogicalComparisonJoin &op,
+                                                      idx_t probe_width) {
+	auto plan = TryBindAsOfLoop(context, op, probe_width);
+	if (!plan && op.HasArbitraryConditions()) {
+		//	PhysicalAsOfJoin only evaluates the comparisons
+		throw NotImplementedException("Unsupported ASOF JOIN: the join predicate cannot be evaluated together "
+		                              "with these join conditions");
+	}
 	return plan;
 }
 
@@ -473,11 +484,6 @@ PhysicalOperator &PhysicalPlanGenerator::PlanAsOfJoin(LogicalComparisonJoin &op)
 			auto result = PlanAsOfLoopJoin(op, left, right, join_cardinality);
 			if (result) {
 				return *result;
-			}
-			if (has_predicate) {
-				//	PhysicalAsOfJoin only evaluates the comparisons
-				throw NotImplementedException("Unsupported ASOF JOIN: the join predicate cannot be evaluated together "
-				                              "with these join conditions");
 			}
 		}
 

@@ -150,9 +150,11 @@ TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates
 		idx_t threshold;
 		PhysicalOperatorType expected;
 	};
-	const vector<LoopCase> cases {{"ASOF JOIN ab ON t>=u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
-	                              {"ASOF LEFT JOIN ab ON k=j AND t<u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
-	                              {"ASOF JOIN ab ON t>=u", 4, PhysicalOperatorType::ASOF_JOIN}};
+	const vector<LoopCase> cases {
+	    {"ASOF JOIN ab ON t>=u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	    {"ASOF LEFT JOIN ab ON k=j AND t<u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	    {"ASOF JOIN ab ON t>=u", 4, PhysicalOperatorType::ASOF_JOIN},
+	    {"ASOF LEFT JOIN ab ON t>=u AND (k=j OR v=5)", 0, PhysicalOperatorType::NESTED_LOOP_JOIN}};
 	for (auto &entry : cases) {
 		REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=" + to_string(entry.threshold)));
 		auto sql = string("SELECT payload,v FROM ap ") + entry.clause + " ORDER BY payload,v";
@@ -192,6 +194,11 @@ TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates
 	auto output = con.Query("SELECT payload,v FROM ap ASOF JOIN ab ON t>=u ORDER BY payload,v");
 	REQUIRE_NO_FAIL(*output);
 	REQUIRE(CHECK_COLUMN(output, 1, {Value::BIGINT(5), Value(), Value(), Value::BIGINT(7)}));
+	REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=0"));
+	auto filtered =
+	    con.Query("SELECT payload,v FROM ap ASOF LEFT JOIN ab ON t>=u AND (k<>j OR v=5) ORDER BY payload,v");
+	REQUIRE_NO_FAIL(*filtered);
+	REQUIRE(CHECK_COLUMN(filtered, 1, {Value::BIGINT(5), Value::BIGINT(5), Value::BIGINT(5), Value()}));
 }
 
 TEST_CASE("CBO fixes positional scans and buffered joins before execution",

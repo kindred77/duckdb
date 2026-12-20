@@ -450,6 +450,9 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		if (op.Cast<LogicalComparisonJoin>().HasArbitraryConditions()) {
+			return {NativePhysicalImplementation::ASOF_LOOP_JOIN};
+		}
 		return {NativePhysicalImplementation::ASOF_JOIN, NativePhysicalImplementation::ASOF_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		using Impl = NativePhysicalImplementation;
@@ -5414,8 +5417,11 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
 					const auto &probe = result.cost.inputs[0];
-					if (probe.has_unknown_rows ||
-					    probe.global_rows >= double(Settings::Get<AsofLoopJoinThresholdSetting>(context))) {
+					const auto &join =
+					    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalComparisonJoin>();
+					if (!join.HasArbitraryConditions() &&
+					    (probe.has_unknown_rows ||
+					     probe.global_rows >= double(Settings::Get<AsofLoopJoinThresholdSetting>(context)))) {
 						return nullopt;
 					}
 				}
@@ -6341,7 +6347,8 @@ struct NativePhysicalCandidateProvider::State {
 			break;
 		}
 		case NativePhysicalImplementation::ASOF_LOOP_JOIN:
-			if (!Settings::Get<AsofLoopJoinThresholdSetting>(context)) {
+			if (!op.Cast<LogicalComparisonJoin>().HasArbitraryConditions() &&
+			    !Settings::Get<AsofLoopJoinThresholdSetting>(context)) {
 				return nullopt;
 			}
 			result.cost.operation = CostOperation::ASOF_LOOP_JOIN;
@@ -6517,7 +6524,8 @@ struct NativePhysicalCandidateProvider::State {
 			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
 				auto units = (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-				              op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) &&
+				              (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN &&
+				               !op.Cast<LogicalComparisonJoin>().HasArbitraryConditions())) &&
 				                     implementation != NativePhysicalImplementation::BLOCKWISE_NL_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);

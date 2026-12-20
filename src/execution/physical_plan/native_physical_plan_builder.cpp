@@ -282,6 +282,10 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		}
 		idx_t ranges = 0;
 		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison() && implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN &&
+			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
+				continue;
+			}
 			if (!IsColumnJoinCondition(condition) ||
 			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
 				return "ASOF requires matching column comparisons";

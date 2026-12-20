@@ -187,7 +187,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | --- | --- | --- |
 | DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；该 LIMITED_DISTINCT 纪元为 21 通过/2 个计划失败；[分组统计后续切片](gporca_alignment_a5_group_metadata.md)已使过滤文件完整通过，最新为 22 通过/1 个共享输入计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
-| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)、[ASOF 物理路径](#asof-连接)、非默认 Delim 仍待迁移。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
+| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，非默认 Delim 仍待迁移。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
 | 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
@@ -378,7 +378,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   不能修改输入快照。RIGHT、FULL 取较大侧行数作估计，不将该值当上界。
 - Linux reldebug 单任务增量构建最高 78°C。定向 3 项及含定向的相邻回归 89 项通过，零跳过。
   cbo_asof_stats 验证四种输出、空右侧、选定子统计、空值安全等值和范围条件，另跑原生 ASOF SQL。
-- 排序候选限 INNER、LEFT、RIGHT、FULL 的同类型列比较，恰好一个范围键。强制 IEJoin、任意谓词和
+- 排序候选限 INNER、LEFT、RIGHT、FULL 的同类型列比较，恰好一个范围键。强制 IEJoin 和
   不支持的形态仍走原生路径。排序候选与符合条件的反转循环同场竞争。
   原生和选定计划共用 BuildSortedAsOfJoin，恢复左投影。选定计划固定使用普通排序，
   不在重放时探测物理分区。按右后左的顺序计双侧排序和驻留输入，每行额外估一个行号，
@@ -389,7 +389,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   RIGHT、FULL 在默认阈值下走排序。强制 IEJoin 用阈值零独立验证。增量构建及定向最高 76°C，
   含定向的客户端与原生 ASOF 回归 63 项通过，零跳过。
 - 在现有候选注册、子计划定价和选定参数传递流程中加入 INNER、LEFT 反转循环。
-  仅当选定左输入估计已知且严格小于 asof_loop_join_threshold 时参与竞争。
+  无额外谓词时仅当选定左输入估计已知且严格小于 asof_loop_join_threshold 时参与竞争。
   原生 PlanAsOfLoopJoin 的函数绑定和执行构造拆为两段，两条入口共用。现有单算子聚合参数不能同时描述
   流式行号、反向 NLJ 和 first、arg_min_null 或 arg_max_null，因此增加查询内绑定对象。
   重放前校验范围方向、键类型和输出布局，按重绑定后的左右投影恢复引用，不再查目录或重选算法。
@@ -399,4 +399,8 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - Linux reldebug 单任务构建最高 79°C。定向 5 项、含定向的回归 251 项和另 11 个原生 ASOF SQL
   通过，零跳过。4 行左表在阈值 4 选排序、64 选循环，核对行号、NLJ、哈希聚合、重复行、
   最近值为 NULL、两个方向、两次执行和内存拒绝。五个改动头文件的已登记依赖无过期对象。
-- 下一步核对额外谓词。原生排序忽略该谓词，绑定失败不得退回排序。强制 IEJoin 设置仍由原生解释。
+- INNER、LEFT 的布尔剩余谓词必须在选最近行前执行，只注册支持该条件的反转循环，
+  不受循环阈值约束。重放复用左右换位和谓词列重映射，绑定失败与原生共用报错，
+  不允许改选排序。强制 IEJoin 设置仍由原生解释。单任务构建最高 78°C，
+  定向 5 项、含定向的相邻回归 130 项通过，零跳过。阈值为零时检查循环算子及过滤改变最近行的结果。
+- 剩余核对 SEMI、ANTI、MARK 的排序与原生比较连接降级边界，随后推进 Delim。
