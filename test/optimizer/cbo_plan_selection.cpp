@@ -98,10 +98,15 @@ TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='disjunctive_join_rewriter'"));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	}
 	con.Commit();
 	using Type = LogicalOperatorType;
 	const vector<pair<string, Type>> cases {
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k OR a.j<b.v ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
+	    {"SELECT a.i FROM bl a SEMI JOIN br b ON a.i=b.k OR a.j=b.v+1 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
 	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON abs(a.i-b.k)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
 	    {"SELECT a.j,b.k FROM bl a FULL JOIN br b ON abs(a.j-b.v)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
 	    {"SELECT a.i FROM bl a SEMI JOIN br b ON abs(a.i-b.k)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},

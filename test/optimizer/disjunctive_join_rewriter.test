@@ -2,28 +2,38 @@
 # description: Tests for DisjunctiveJoinRewriter optimizer
 # group: [optimizer]
 
-require tpch
+statement ok
+CREATE TABLE orders (
+    o_orderkey BIGINT,
+    o_custkey BIGINT,
+    o_orderstatus VARCHAR NOT NULL,
+    o_totalprice DECIMAL(15,2),
+    o_orderdate DATE NOT NULL,
+    o_orderpriority VARCHAR NOT NULL,
+    o_clerk VARCHAR NOT NULL,
+    o_shippriority INTEGER NOT NULL,
+    o_comment VARCHAR NOT NULL
+);
 
 statement ok
-CALL dbgen(sf=0);
-
-statement ok
-ALTER TABLE orders ALTER o_orderkey DROP NOT NULL;
-
-statement ok
-ALTER TABLE orders ALTER o_custkey DROP NOT NULL;
-
-statement ok
-ALTER TABLE orders ALTER o_totalprice DROP NOT NULL;
-
-statement ok
-ALTER TABLE lineitem ALTER l_orderkey DROP NOT NULL;
-
-statement ok
-ALTER TABLE lineitem ALTER l_partkey DROP NOT NULL;
-
-statement ok
-ALTER TABLE lineitem ALTER l_extendedprice DROP NOT NULL;
+CREATE TABLE lineitem (
+    l_orderkey BIGINT,
+    l_partkey BIGINT,
+    l_suppkey BIGINT NOT NULL,
+    l_linenumber BIGINT NOT NULL,
+    l_quantity DECIMAL(15,2) NOT NULL,
+    l_extendedprice DECIMAL(15,2),
+    l_discount DECIMAL(15,2) NOT NULL,
+    l_tax DECIMAL(15,2) NOT NULL,
+    l_returnflag VARCHAR NOT NULL,
+    l_linestatus VARCHAR NOT NULL,
+    l_shipdate DATE NOT NULL,
+    l_commitdate DATE NOT NULL,
+    l_receiptdate DATE NOT NULL,
+    l_shipinstruct VARCHAR NOT NULL,
+    l_shipmode VARCHAR NOT NULL,
+    l_comment VARCHAR NOT NULL
+);
 
 statement ok
 INSERT INTO orders VALUES
