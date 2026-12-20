@@ -42,6 +42,40 @@ inline vector<double> CostGraphPrice(const CostEstimate &cost) {
 	return price;
 }
 
+// Search the publication history independently of the frontier index and its current survivors.
+inline double CheckPruningWitness(const OptimizationContext &context, const CostContext &record,
+                                  const CostEstimate &full) {
+	const auto &bound = record.cost;
+	REQUIRE(record.pruned);
+	REQUIRE(record.input.operation != CostOperation::CTE);
+	REQUIRE_FALSE(bound.memory_check_deferred);
+	REQUIRE_FALSE(bound.reclaimable_memory_bytes);
+	REQUIRE(bound.total <= full.total);
+	REQUIRE(bound.peak_memory_bytes <= full.peak_memory_bytes);
+	auto same = [](const auto &a, const auto &b) {
+		return a == b || (a && b && *a == *b);
+	};
+	for (const auto &prior : context.cost_contexts) {
+		if (prior.get() == &record) {
+			break;
+		}
+		const auto &cost = prior->cost;
+		if (prior->IsExecutable() && cost.total < bound.total && cost.peak_memory_bytes <= bound.peak_memory_bytes &&
+		    !cost.memory_check_deferred && !cost.reclaimable_memory_bytes &&
+		    (!cost.memory_is_estimate || bound.memory_is_estimate) &&
+		    prior->input.output.SameBatching(record.input.output) &&
+		    GetFinalizeSource(prior->input.operation) == GetFinalizeSource(record.input.operation) &&
+		    prior->properties == record.properties && same(prior->statistics, record.statistics) &&
+		    same(prior->baseline_statistics, record.baseline_statistics)) {
+			REQUIRE(prior->context == record.context);
+			REQUIRE(prior->key == record.key);
+			return cost.total;
+		}
+	}
+	FAIL("Pruned candidate has no earlier executable witness");
+	return 0;
+}
+
 inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine &engine, const CostContext &winner) {
 	CandidateCostGraph graph;
 	graph.winner = winner.id;
@@ -64,6 +98,7 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 		}
 	}
 	NativeCostModel model;
+	idx_t skipped = 0;
 	set<idx_t> published, referenced {winner.id.index};
 	for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 		CAPTURE(i);
@@ -114,6 +149,10 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 			auto price = model.Estimate(record.input, resources, children);
 			auto stored = record.pruned ? model.GetLowerBound(record.input, resources, children) : price;
 			REQUIRE(CostGraphPrice(record.cost) == CostGraphPrice(stored));
+			if (record.pruned) {
+				CheckPruningWitness(context, record, price);
+				skipped++;
+			}
 			REQUIRE(record.cost.feasible == stored.feasible);
 			REQUIRE(record.cost.rejection == stored.rejection);
 			REQUIRE(record.cost.total <= price.total);
@@ -126,6 +165,7 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 			graph.prices.push_back(CostGraphPrice(price));
 		}
 	}
+	REQUIRE(skipped == engine.GetPrunedCandidateCount());
 	for (auto id : referenced) {
 		REQUIRE(published.count(id) == 1);
 	}

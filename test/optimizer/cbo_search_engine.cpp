@@ -1,3 +1,4 @@
+#include "cbo_cost_graph.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
@@ -382,19 +383,7 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 			CHECK(record->cost.total == lower.total);
 			CHECK(lower.total <= full.total);
 			CHECK(lower.peak_memory_bytes <= full.peak_memory_bytes);
-			bool dominated = false;
-			for (const auto &prior : context.cost_contexts) {
-				if (prior == record) {
-					break;
-				}
-				if (prior->IsExecutable() && prior->cost.total < lower.total &&
-				    prior->cost.peak_memory_bytes <= lower.peak_memory_bytes &&
-				    prior->properties == record->properties) {
-					dominated = true;
-					break;
-				}
-			}
-			CHECK(dominated);
+			CheckPruningWitness(context, *record, full);
 		}
 		CHECK(skipped == engine.GetPrunedCandidateCount());
 		if (pruning) {

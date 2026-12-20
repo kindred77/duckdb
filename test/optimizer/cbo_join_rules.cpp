@@ -1,3 +1,4 @@
+#include "cbo_cost_graph.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
@@ -1015,25 +1016,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 						CHECK(bound.child_cost == full.child_cost);
 						CHECK(bound.total == local.total + full.child_cost);
 					}
-					bool dominated = false;
-					for (auto &other : context.cost_contexts) {
-						if (other == record) {
-							break;
-						}
-						if (other->IsExecutable() && other->cost.total < bound.total &&
-						    other->cost.peak_memory_bytes <= bound.peak_memory_bytes &&
-						    !other->cost.memory_check_deferred && !other->cost.reclaimable_memory_bytes &&
-						    (!other->cost.memory_is_estimate || bound.memory_is_estimate) &&
-						    other->input.output.SameBatching(record->input.output) &&
-						    GetFinalizeSource(other->input.operation) == GetFinalizeSource(record->input.operation) &&
-						    other->properties == record->properties && *other->statistics == *record->statistics &&
-						    *other->baseline_statistics == *record->baseline_statistics) {
-							dominated = true;
-							tightened += other->cost.total >= local.total;
-							break;
-						}
-					}
-					REQUIRE(dominated);
+					tightened += CheckPruningWitness(context, *record, full) >= local.total;
 				} else {
 					REQUIRE(record->IsExecutable());
 					if (shared && record->input.operation == CostOperation::CTE) {
