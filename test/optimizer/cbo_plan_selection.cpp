@@ -272,6 +272,38 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	return *fixed;
 }
 
+TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	auto path = TestCreatePath("cbo_selected_copy.csv");
+	TestDeleteFile(path);
+	auto file = Value(path).ToSQLString();
+	auto sql =
+	    "COPY (SELECT i, i*2 AS n FROM range(8) t(i) WHERE i%2=1 ORDER BY i DESC) TO " + file + " (FORMAT CSV, HEADER)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::COPY_TO_FILE);
+	REQUIRE(fixed.children.size() == 1);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {4}));
+	auto data = con.Query("SELECT * FROM read_csv(" + file + ", header=true)");
+	REQUIRE_NO_FAIL(*data);
+	REQUIRE(CHECK_COLUMN(*data, 0, {7, 5, 3, 1}));
+	REQUIRE(CHECK_COLUMN(*data, 1, {14, 10, 6, 2}));
+	TestDeleteFile(path);
+
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("COPY (SELECT 1 AS i,2 AS n) TO " + file + " (FORMAT CSV, PARTITION_BY(i))");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	con.Commit();
+}
+
 TEST_CASE("CBO keeps secure view statistics and caller expressions outside hidden rows",
           "[cbo][cbo_plan_selection][cbo_secure_view]") {
 	DuckDB db(nullptr);

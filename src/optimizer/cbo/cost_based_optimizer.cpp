@@ -335,6 +335,11 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		}
 		return CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
 	}
+	if (plan.type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+		return NativePhysicalPlanBuilder::IsSupported(plan, NativePhysicalImplementation::COPY_TO_FILE,
+		                                              plan.children.size()) &&
+		       CanOptimizePlan(context, *plan.children[0], depth + 1, admission);
+	}
 	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		return plan.children.size() == 1 && CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
 	}
@@ -396,7 +401,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
-	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE) {
+	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE &&
+	    type != LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		return SelectPlan(std::move(plan), inspect);
 	}
 	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect);
@@ -431,6 +437,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 			return selected;
 		}
 		implementation = NativePhysicalImplementation::EXPLAIN;
+	} else if (type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+		plan->SetEstimatedCardinality(1);
+		implementation = NativePhysicalImplementation::COPY_TO_FILE;
 	}
 	auto wrapper = MakePhysicalStatementNode(std::move(plan), implementation, stage, cost);
 	wrapper->children.push_back(std::move(selected.root));

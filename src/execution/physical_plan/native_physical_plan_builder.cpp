@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/helper/physical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/execution/operator/projection/physical_pivot.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -202,6 +203,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
 		break;
+	case NativePhysicalImplementation::COPY_TO_FILE:
+		expected = LogicalOperatorType::LOGICAL_COPY_TO_FILE;
+		break;
 	case NativePhysicalImplementation::PREPARE:
 		expected = LogicalOperatorType::LOGICAL_PREPARE;
 		break;
@@ -232,6 +236,14 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
+	}
+	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+		auto &copy = op.Cast<LogicalCopyToFile>();
+		if (copy.partition_output || !copy.partition_columns.empty() || !copy.order_columns.empty() ||
+		    copy.partition_path_expression || copy.function.copy_to_propagate_statistics || copy.per_thread_output ||
+		    copy.rotate || copy.file_size_bytes.IsValid()) {
+			return "Native COPY requires a single file without partition or writer statistics";
+		}
 	}
 	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
 		auto &get = op.Cast<LogicalGet>();
@@ -820,6 +832,21 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		}
 		break;
 	}
+	case NativePhysicalImplementation::COPY_TO_FILE: {
+		auto &copy = logical.Cast<LogicalCopyToFile>();
+		const auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != copy.expected_types.size() ||
+		    copy.names.size() != types.size()) {
+			throw InternalException("Invalid selected COPY input layout");
+		}
+		for (idx_t i = 0; i < types.size(); i++) {
+			context.InterruptCheck();
+			if (!types[i].EqualsIncludingCollation(copy.expected_types[i])) {
+				throw InternalException("Selected COPY input changed column type");
+			}
+		}
+		break;
+	}
 	case NativePhysicalImplementation::PREPARE: {
 		if (!std::holds_alternative<std::monostate>(node.program)) {
 			throw InternalException("Unexpected frozen program on PREPARE");
@@ -1035,6 +1062,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeExplain(generator.context, generator, explain, child(0), node.explain_single_plan,
 		                          std::move(explain.logical_plan_opt));
 	}
+	case NativePhysicalImplementation::COPY_TO_FILE:
+		return generator.CreatePlan(local.Cast<LogicalCopyToFile>(), child(0));
 	case NativePhysicalImplementation::PREPARE: {
 		auto &prepare = local.Cast<LogicalPrepare>();
 		auto &parameters = prepare.prepared->properties;
