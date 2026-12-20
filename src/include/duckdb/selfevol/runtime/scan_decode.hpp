@@ -10,6 +10,7 @@ class ByteEquality {
 public:
 	virtual ~ByteEquality() = default;
 	virtual bool Equal(array_ptr<const uint8_t> left, array_ptr<const uint8_t> right) const = 0;
+	DUCKDB_API static unique_ptr<ByteEquality> Builtin();
 	static unique_ptr<ByteEquality> Compile(shared_ptr<JitPageBudget> budget);
 };
 

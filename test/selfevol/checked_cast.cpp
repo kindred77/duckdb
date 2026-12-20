@@ -1482,64 +1482,66 @@ TEST_CASE("Self evolution scan decode contracts", "[.][selfevol]") {
 	auto &ctx = *con.context;
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	auto pages = make_shared_ptr<JitPageBudget>(16 << 20);
-	auto kernel = ByteEquality::Compile(pages);
-	vector<uint8_t> a(4098, 63), b = a;
-	for (idx_t n : {64U, 65U, 127U, 128U, 129U, 4097U}) {
-		array_ptr<const uint8_t> left(a.data() + 1, n), right(b.data() + 1, n);
-		REQUIRE(kernel->Equal(left, right));
-		REQUIRE_FALSE(kernel->Equal(left, {b.data(), n - 1}));
-		for (idx_t j = 1; j <= n; j++) {
-			b[j] ^= 1;
-			REQUIRE_FALSE(kernel->Equal(left, right));
-			b[j] ^= 1;
+	for (bool builtin : {false, true}) {
+		auto kernel = builtin ? ByteEquality::Builtin() : ByteEquality::Compile(pages);
+		vector<uint8_t> a(4098, 63), b = a;
+		for (idx_t n : {64U, 65U, 127U, 128U, 129U, 4097U}) {
+			array_ptr<const uint8_t> left(a.data() + 1, n), right(b.data() + 1, n);
+			REQUIRE(kernel->Equal(left, right));
+			REQUIRE_FALSE(kernel->Equal(left, {b.data(), n - 1}));
+			for (idx_t j = 1; j <= n; j++) {
+				b[j] ^= 1;
+				REQUIRE_FALSE(kernel->Equal(left, right));
+				b[j] ^= 1;
+			}
 		}
+		REQUIRE_FALSE(kernel->Equal({a.data(), 63}, {b.data(), 63}));
+		auto path = TestCreatePath("scan_decode.parquet");
+		auto write = [&](int32_t value) {
+			REQUIRE_NO_FAIL(con.Query("COPY (SELECT i+" + std::to_string(value) + " k FROM range(12000) t(i)) TO '" +
+			                          path + "' (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)"));
+		};
+		write(100);
+		auto sql = "SELECT sum(k) FROM read_parquet('" + path + "') WHERE k<200";
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		auto state = make_shared_ptr<ScanDecode>(ctx, pages, nullptr);
+		REQUIRE_THROWS(ScanDecode::Enable(*other.context, state));
+		ScanDecode::Enable(ctx, state);
+		REQUIRE_NO_FAIL(con.Query(sql));
+		std::printf("DECODE_STATS,%llu,%llu,%llu\n", (unsigned long long)state->stored.load(),
+		            (unsigned long long)state->misses.load(), (unsigned long long)pages->reserved.load());
+		REQUIRE(state->stored == 1);
+		REQUIRE(state->hits == 0);
+		ScanDecode::Disable(ctx);
+		state->Install(std::move(kernel));
+		ScanDecode::Enable(ctx, state);
+		auto actual = con.Query(sql);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(state->hits > 0);
+		REQUIRE_FALSE(ScanDecode::Get(*other.context));
+		auto hits = state->hits.load();
+		write(300);
+		auto replaced = con.Query(sql);
+		REQUIRE_FALSE(replaced->HasError());
+		REQUIRE(state->hits == hits);
+		ScanDecode::Disable(ctx);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		REQUIRE(native->Equals(*replaced));
+		state.reset();
+		REQUIRE(pages->reserved == 0);
+		auto tiny = make_shared_ptr<JitPageBudget>(1);
+		state = make_shared_ptr<ScanDecode>(ctx, tiny, nullptr);
+		ScanDecode::Enable(ctx, state);
+		REQUIRE_NO_FAIL(con.Query(sql));
+		ScanDecode::Disable(ctx);
+		REQUIRE(state->stored == 0);
+		REQUIRE(tiny->reserved == 0);
+		REQUIRE_THROWS(state->Install(ByteEquality::Compile(pages)));
+		REQUIRE(pages->reserved == 0);
 	}
-	REQUIRE_FALSE(kernel->Equal({a.data(), 63}, {b.data(), 63}));
-	auto path = TestCreatePath("scan_decode.parquet");
-	auto write = [&](int32_t value) {
-		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i+" + std::to_string(value) + " k FROM range(12000) t(i)) TO '" + path +
-		                          "' (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)"));
-	};
-	write(100);
-	auto sql = "SELECT sum(k) FROM read_parquet('" + path + "') WHERE k<200";
-	auto expected = con.Query(sql);
-	REQUIRE_FALSE(expected->HasError());
-	auto state = make_shared_ptr<ScanDecode>(ctx, pages, nullptr);
-	REQUIRE_THROWS(ScanDecode::Enable(*other.context, state));
-	ScanDecode::Enable(ctx, state);
-	REQUIRE_NO_FAIL(con.Query(sql));
-	std::printf("DECODE_STATS,%llu,%llu,%llu\n", (unsigned long long)state->stored.load(),
-	            (unsigned long long)state->misses.load(), (unsigned long long)pages->reserved.load());
-	REQUIRE(state->stored == 1);
-	REQUIRE(state->hits == 0);
-	ScanDecode::Disable(ctx);
-	state->Install(std::move(kernel));
-	ScanDecode::Enable(ctx, state);
-	auto actual = con.Query(sql);
-	REQUIRE_FALSE(actual->HasError());
-	REQUIRE(expected->Equals(*actual));
-	REQUIRE(state->hits > 0);
-	REQUIRE_FALSE(ScanDecode::Get(*other.context));
-	auto hits = state->hits.load();
-	write(300);
-	auto replaced = con.Query(sql);
-	REQUIRE_FALSE(replaced->HasError());
-	REQUIRE(state->hits == hits);
-	ScanDecode::Disable(ctx);
-	auto native = con.Query(sql);
-	REQUIRE_FALSE(native->HasError());
-	REQUIRE(native->Equals(*replaced));
-	state.reset();
-	REQUIRE(pages->reserved == 0);
-	auto tiny = make_shared_ptr<JitPageBudget>(1);
-	state = make_shared_ptr<ScanDecode>(ctx, tiny, nullptr);
-	ScanDecode::Enable(ctx, state);
-	REQUIRE_NO_FAIL(con.Query(sql));
-	ScanDecode::Disable(ctx);
-	REQUIRE(state->stored == 0);
-	REQUIRE(tiny->reserved == 0);
-	REQUIRE_THROWS(state->Install(ByteEquality::Compile(pages)));
-	REQUIRE(pages->reserved == 0);
 }
 TEST_CASE("Self evolution YihuDB native footer cache", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
@@ -1683,7 +1685,7 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 	            (unsigned long long)state->misses.load(), (unsigned long long)pages->reserved.load());
 	REQUIRE(state->stored == 1);
 	start = Clock::now();
-	state->Install(ByteEquality::Compile(pages));
+	state->Install(std::getenv("YIHUDB_BUILTIN_EQUALITY") ? ByteEquality::Builtin() : ByteEquality::Compile(pages));
 	int64_t worst = INT64_MAX;
 	for (idx_t j = 0; j < 2; j++) {
 		worst = MinValue<int64_t>(worst, pair("validation", check, j));

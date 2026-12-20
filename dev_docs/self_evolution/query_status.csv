@@ -114,12 +114,12 @@ Q118,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q119,table,node,TOP_KEYS,1,1,rejected,cost
 Q120,table,node,TOP_KEYS,1,1,rejected,cost
 Q121,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
-Q122,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
-Q123,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
+Q122,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
+Q123,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
 Q124,table,node,TABLE_SCAN,1,1,rejected,cost
 Q125,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q126,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
-Q127,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
+Q127,table,node,UNGROUPED_AGGREGATE,1,1,admitted,
 Q128,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q129,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q130,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
@@ -268,7 +268,7 @@ Q272,table,node,TABLE_SCAN,1,1,admitted,
 Q273,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q274,table,node,FILTER,1,1,admitted,
 Q275,column_data,node,COLUMN_DATA_SCAN,1,1,rejected,cost
-Q276,table,node,TABLE_SCAN,1,1,rejected,cost
+Q276,table,node,TABLE_SCAN,1,1,admitted,
 Q277,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q278,empty,node,UNGROUPED_AGGREGATE,1,0,zero_work,no_input
 Q279,table,node,FILTER,1,1,admitted,
@@ -323,7 +323,7 @@ Q327,table,node,JOIN_PROBE,1,1,admitted,
 Q328,table,node,JOIN_PROBE,1,1,admitted,
 Q329,table,node,JOIN_PROBE,1,1,admitted,
 Q330,column_data,metadata,,0,0,no_entry,no_entry
-Q331,table,node,TABLE_SCAN,1,1,rejected,cost
+Q331,table,node,TABLE_SCAN,1,1,admitted,
 Q332,column_data,node,COLUMN_DATA_SCAN,1,1,rejected,cost
 Q333,table,node,ORDER_BY,1,1,rejected,cost
 Q334,column_data,node,COLUMN_DATA_SCAN,1,1,rejected,cost
@@ -497,7 +497,7 @@ Q501,table,node,TABLE_SCAN,1,1,admitted,
 Q502,table,node,TABLE_SCAN,1,1,admitted,
 Q503,table,node,TABLE_SCAN,1,1,admitted,
 Q504,table,scan,TABLE_SCAN,1,1,admitted,
-Q505,table,scan,TABLE_SCAN,1,1,rejected,cost
+Q505,table,scan,TABLE_SCAN,1,1,admitted,
 Q506,table,scan,TABLE_SCAN,1,1,admitted,
 Q507,table,node,TABLE_SCAN,1,1,admitted,
 Q508,table,node,UNGROUPED_AGGREGATE,1,1,admitted,

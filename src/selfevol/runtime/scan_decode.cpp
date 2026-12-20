@@ -2,6 +2,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include <cstring>
 
 namespace duckdb {
 namespace selfevol {
@@ -9,6 +10,17 @@ namespace {
 constexpr const char *DECODE_KEY = "selfevol.scan_decode.v1";
 const char DECODE_TAG = 0;
 } // namespace
+
+unique_ptr<ByteEquality> ByteEquality::Builtin() {
+	class BuiltinEquality final : public ByteEquality {
+	public:
+		bool Equal(array_ptr<const uint8_t> lhs, array_ptr<const uint8_t> rhs) const override {
+			return lhs.size() >= 64 && lhs.size() <= ScanDecode::MAX_BYTES && lhs.size() == rhs.size() && lhs.data() &&
+			       rhs.data() && std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
+		}
+	};
+	return make_uniq<BuiltinEquality>();
+}
 
 struct ScanDecode::Entry {
 	string path;
