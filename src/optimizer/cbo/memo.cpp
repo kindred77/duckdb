@@ -1703,6 +1703,12 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		return LimitParametersEqual(a.limit_val, b.limit_val) && LimitParametersEqual(a.offset_val, b.offset_val) &&
 		       a.unpruned_offset == b.unpruned_offset;
 	}
+	case LogicalOperatorType::LOGICAL_ANY_JOIN: {
+		auto &a = left.Cast<LogicalJoin>();
+		auto &b = right.Cast<LogicalJoin>();
+		return a.join_type == b.join_type && a.mark_index == b.mark_index &&
+		       a.left_projection_map == b.left_projection_map && a.right_projection_map == b.right_projection_map;
+	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &a = left.Cast<LogicalComparisonJoin>();
 		auto &b = right.Cast<LogicalComparisonJoin>();

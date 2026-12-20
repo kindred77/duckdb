@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
@@ -115,6 +116,11 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		break;
 	case NativePhysicalImplementation::PROJECTION:
 		expected = LogicalOperatorType::LOGICAL_PROJECTION;
+		break;
+	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
+		expected = op.type == LogicalOperatorType::LOGICAL_ANY_JOIN ? LogicalOperatorType::LOGICAL_ANY_JOIN
+		                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+		arity = 2;
 		break;
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
@@ -237,6 +243,19 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		auto &topn = op.Cast<LogicalTopN>();
 		if (topn.orders.empty() || topn.limit > std::numeric_limits<idx_t>::max() - topn.offset) {
 			return "Native physical TopN recipe requires sort keys and a non-overflowing heap size";
+		}
+	}
+	if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
+		const auto type = op.Cast<LogicalJoin>().join_type;
+		if (type == JoinType::INVALID || type == JoinType::MARK || type == JoinType::SINGLE ||
+		    type == JoinType::RIGHT_SEMI || type == JoinType::RIGHT_ANTI) {
+			return "Unsupported native blockwise join type";
+		}
+		if (expected == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			const auto &condition = op.Cast<LogicalAnyJoin>().condition;
+			if (!condition || condition->GetReturnType() != LogicalType::BOOLEAN) {
+				return "Native ANY join requires a boolean condition";
+			}
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -557,6 +576,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
@@ -842,6 +862,15 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &left = child(0);
 		auto &right = child(1);
 		return BuildNativeCrossProduct(generator, local.Cast<LogicalCrossProduct>(), left, right);
+	}
+	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		if (local.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			auto &join = local.Cast<LogicalAnyJoin>();
+			return price(generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition)));
+		}
+		return price(generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right));
 	}
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:

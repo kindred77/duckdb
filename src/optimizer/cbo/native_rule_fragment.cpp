@@ -468,6 +468,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
 		arity = 1;
 		break;
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
@@ -584,6 +585,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		}
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
 		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		               node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT && !positional_inputs))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}

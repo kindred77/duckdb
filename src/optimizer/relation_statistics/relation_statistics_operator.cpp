@@ -90,8 +90,7 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 	return result;
 }
 
-static CardinalityValue JoinCardinality(LogicalComparisonJoin &join, const RelationStats &left,
-                                        const RelationStats &right) {
+static CardinalityValue JoinCardinality(LogicalJoin &join, const RelationStats &left, const RelationStats &right) {
 	switch (join.join_type) {
 	case JoinType::RIGHT_ANTI:
 	case JoinType::RIGHT_SEMI:
@@ -320,9 +319,9 @@ static optional<RelationStats> ExtractUnnestStats(LogicalOperator &op, const Rel
 	return result;
 }
 
-static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin &join,
-                                                          const vector<reference<const RelationStats>> &child_stats,
-                                                          const vector<ColumnBinding> &bindings) {
+static optional<RelationStats> ExtractJoinStats(LogicalJoin &join,
+                                                const vector<reference<const RelationStats>> &child_stats,
+                                                const vector<ColumnBinding> &bindings) {
 	if (join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
 	    join.join_type == JoinType::RIGHT_SEMI || join.join_type == JoinType::RIGHT_ANTI) {
 		auto preserve_right = join.join_type == JoinType::RIGHT_SEMI || join.join_type == JoinType::RIGHT_ANTI;
@@ -331,7 +330,17 @@ static optional<RelationStats> ExtractComparisonJoinStats(LogicalComparisonJoin 
 		if (!result) {
 			return {};
 		}
-		RelationStatisticsHelper::ApplySemiAntiJoinStats(join, child_stats[0], child_stats[1], *result);
+		if (join.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			const auto &rhs = child_stats[preserve_right ? 0 : 1].get();
+			auto rows = RelationStatisticsHelper::EstimateSemiAntiJoinFallbackCardinality(
+			    preserved.GetCardinality(), rhs.GetCardinality(), join.join_type);
+			result->row_retention = preserved.row_retention;
+			result->max_cardinality = preserved.max_cardinality;
+			RelationStatisticsHelper::ApplyCardinality(*result, rows);
+		} else {
+			RelationStatisticsHelper::ApplySemiAntiJoinStats(join.Cast<LogicalComparisonJoin>(), child_stats[0],
+			                                                 child_stats[1], *result);
+		}
 		result->Verify(bindings);
 		return result;
 	}
@@ -631,11 +640,12 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		}
 		return ExtractLimitStats(op.Cast<LogicalLimit>(), child_stats[0].get());
 	}
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_stats.size() != 2) {
 			return {};
 		}
-		return ExtractComparisonJoinStats(op.Cast<LogicalComparisonJoin>(), child_stats, get_bindings());
+		return ExtractJoinStats(op.Cast<LogicalJoin>(), child_stats, get_bindings());
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		if (child_stats.size() != 2) {
 			return {};

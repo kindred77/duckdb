@@ -287,14 +287,24 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 		return RestorePrunedJoinProjection(op, join, std::move(pruned));
 	}
 
+	return BuildBlockwiseJoin(op, left, right);
+}
+
+PhysicalOperator &PhysicalPlanGenerator::BuildBlockwiseJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
+                                                            PhysicalOperator &right) {
+	// Only comparison keys are bound against separate inputs.
 	for (auto &cond : op.conditions) {
 		if (cond.IsComparison()) {
 			RewriteJoinCondition(cond.RightReference(), left.types.size());
 		}
 	}
+	return BuildBlockwiseJoin(op, left, right, JoinCondition::CreateExpression(std::move(op.conditions)));
+}
+
+PhysicalOperator &PhysicalPlanGenerator::BuildBlockwiseJoin(LogicalJoin &op, PhysicalOperator &left,
+                                                            PhysicalOperator &right, unique_ptr<Expression> condition) {
 	auto pruned = ExtractPrunedJoinProjection(op, left, right, true, true);
 	D_ASSERT(op.left_projection_map.empty());
-	auto condition = JoinCondition::CreateExpression(std::move(op.conditions));
 	auto &join =
 	    Make<PhysicalBlockwiseNLJoin>(op, left, right, std::move(condition), op.join_type, op.estimated_cardinality);
 	return RestorePrunedJoinProjection(op, join, std::move(pruned));

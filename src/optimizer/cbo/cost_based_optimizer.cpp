@@ -7,6 +7,7 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -259,6 +260,13 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 		auto &op = entry.op.get();
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			// Preserve native disjunctive join rewrites until their alternatives participate in search.
+			auto &condition = op.Cast<LogicalAnyJoin>().condition;
+			if (condition && condition->GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
+				return false;
+			}
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();

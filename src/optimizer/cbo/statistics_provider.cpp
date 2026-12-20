@@ -2213,8 +2213,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		           shape.type == LogicalOperatorType::LOGICAL_LIMIT ||
 		           shape.type == LogicalOperatorType::LOGICAL_SAMPLE ||
 		           shape.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
-		           (shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		            node->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER)) {
+		           ((shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		             shape.type == LogicalOperatorType::LOGICAL_ANY_JOIN) &&
+		            node->Cast<LogicalJoin>().join_type == JoinType::INNER)) {
 			input_binding = result.relation.columns[i].binding;
 		}
 		bool inherited = false;
@@ -2261,7 +2262,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			} else if (i < group_metadata.size()) {
 				column.statistics = group_metadata[i];
 			} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
-			            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
+			            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			            shape.type == LogicalOperatorType::LOGICAL_ANY_JOIN) &&
 			           relation_column.base_stats &&
 			           relation_column.base_stats->GetType().EqualsIncludingCollation(column.type)) {
 				column.statistics = make_shared_ptr<BaseStatistics>(relation_column.base_stats->Copy());

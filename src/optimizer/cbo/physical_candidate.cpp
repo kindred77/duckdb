@@ -236,8 +236,9 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::INTERSECT_ALL:
 		return {OrderPreservationType::NO_ORDER, false};
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-		if (PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type)) {
+		if (PropagatesBuildSide(op.Cast<LogicalJoin>().join_type)) {
 			return {OrderPreservationType::NO_ORDER, false};
 		}
 		return {inherited_order(), children[0].supports_batch_index};
@@ -354,9 +355,10 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return NativeSourceKind::PROBE;
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-		return PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type) ? NativeSourceKind::MULTIPLE
-		                                                                       : NativeSourceKind::PROBE;
+		return PropagatesBuildSide(op.Cast<LogicalJoin>().join_type) ? NativeSourceKind::MULTIPLE
+		                                                             : NativeSourceKind::PROBE;
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::UNION_ALL:
@@ -425,6 +427,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::SAMPLE_SCAN, NativePhysicalImplementation::SAMPLE};
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		return {NativePhysicalImplementation::WINDOW};
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		using Impl = NativePhysicalImplementation;
 		vector<Impl> joins;
@@ -436,6 +440,11 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		if (op.Cast<LogicalComparisonJoin>().conditions.size() >= 2 &&
 		    NativePhysicalPlanBuilder::IsSupported(op, Impl::IE_JOIN, child_count)) {
 			joins.push_back(Impl::IE_JOIN);
+		}
+		if (!NativePhysicalPlanBuilder::IsSupported(op, Impl::NESTED_LOOP_JOIN, child_count) &&
+		    !NativePhysicalPlanBuilder::IsSupported(op, Impl::HASH_JOIN, child_count) &&
+		    NativePhysicalPlanBuilder::IsSupported(op, Impl::BLOCKWISE_NL_JOIN, child_count)) {
+			joins.push_back(Impl::BLOCKWISE_NL_JOIN);
 		}
 		return joins;
 	}
@@ -4334,6 +4343,7 @@ struct NativePhysicalCandidateProvider::State {
 		// Extraction rebinds projection maps and restores positional Window/SetOp inputs.
 		case LogicalOperatorType::LOGICAL_FILTER:
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		case LogicalOperatorType::LOGICAL_WINDOW:
 		case LogicalOperatorType::LOGICAL_UNION:
@@ -4597,6 +4607,7 @@ struct NativePhysicalCandidateProvider::State {
 				continue;
 			case NativePhysicalImplementation::HASH_JOIN:
 			case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+			case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 			case NativePhysicalImplementation::CROSS_PRODUCT:
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
@@ -5349,9 +5360,15 @@ struct NativePhysicalCandidateProvider::State {
 				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
+				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
+					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
+				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
+				}
+				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
+				    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
 					if (!cursor.collection) {
 						cursor.collection = make_uniq<ColumnDataProgress>();
 					}
@@ -5781,6 +5798,7 @@ struct NativePhysicalCandidateProvider::State {
 			result.child_optimization_order = {0, 1};
 		}
 		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
+		    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
 		    implementation == NativePhysicalImplementation::IE_JOIN ||
 		    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 			result.child_optimization_order = {1, 0};
@@ -6174,6 +6192,10 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::EMPTY_RESULT:
 			result.cost.operation = CostOperation::SCAN;
 			break;
+		case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
+			result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(),
+			                                      result.cost.extra_cpu_work * result.cost.inputs[1].local_rows);
+			DUCKDB_EXPLICIT_FALLTHROUGH;
 		case NativePhysicalImplementation::CROSS_PRODUCT:
 			result.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 			result.cost.variable_state = true;
@@ -6360,7 +6382,8 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cursor.cost_ready) {
 			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
-				auto units = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN
+				auto units = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+				                     implementation != NativePhysicalImplementation::BLOCKWISE_NL_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
 				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
@@ -6453,8 +6476,9 @@ struct NativePhysicalCandidateProvider::State {
 			routing = SourceRequestRouting::PROBE;
 			break;
 		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+		case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-			if (!PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type)) {
+			if (!PropagatesBuildSide(op.Cast<LogicalJoin>().join_type)) {
 				routing = SourceRequestRouting::PROBE;
 			}
 			break;
