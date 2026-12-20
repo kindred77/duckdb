@@ -437,9 +437,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
   FinalizePlanCost 按选定孩子替换准备阶段的代表输入，投影和聚合再用实际孩子定价。
   已核对 cbo_rule_statistics_service、cbo_plan_statistics、cbo_cost_statistics、cbo_input_contexts 等，
   包括基线成功后当前统计失败不得发布半对快照。
-- [ ] 对照剩余规则的局部输入边界，核实 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
-- [ ] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与选中物理参数，减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
-- [ ] 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。
+- [x] [局部准备与全区域列生命周期对照](gporca_alignment_a6_column_locality.md#局部准备与全区域列生命周期对照)。核实 `CBinding`/`PatternLeaf`、`CExpressionHandle` 和逻辑性质/统计派生的职责：局部算子消费组引用、输出布局、统计及求值性质，清楚区分 group 事实与固定 CostContext 的 current/baseline。
+- [x] 改造过滤、列生命周期及函数/成本准备的原生接口，复用 DuckDB 算法与选中物理参数，减少每绑定复制片段、重建 Binder/Optimizer/StatisticsPropagator 和重新捕获的工作。明确真正需复制的可变节点与 opaque 输入边界，不复制第二套 SQL 语义。
+- [ ] 随 #6/#8 在完整候选域下对照原生准备与 Memo 局部变换闭包，覆盖别名/布局/collation、NULL 扩展、volatile/副作用、求值身份、预算和异常恢复；移除已被替代的往返适配及构建引用。现有只读片段缓存、依赖 DAG、恒等映射跳过仅证明对应切片，不能关闭本项。
 
 ### 3. 高优先：CTE/共享输入模式贯穿定价、准入与构造
 

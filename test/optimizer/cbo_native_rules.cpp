@@ -11148,6 +11148,71 @@ TEST_CASE("CBO local rewrite safety retains a parameter barrier on repeated read
 	CHECK(visits == 2);
 }
 
+TEST_CASE("Local column lifetime closure covers full native projection maps on every binding",
+          "[cbo][cbo_lifetime_closure]") {
+	const auto sql =
+	    GENERATE("SELECT k FROM lifetime_l WHERE v>0", "SELECT count(*) FROM lifetime_l WHERE v>0",
+	             "SELECT q.k FROM (SELECT v,k FROM lifetime_l WHERE v>0) q WHERE q.v<7",
+	             "SELECT l.k,r.v FROM lifetime_l l LEFT JOIN lifetime_r r ON l.v=r.k WHERE l.k>0",
+	             "SELECT l.v FROM lifetime_l l SEMI JOIN lifetime_r r ON l.k=r.k",
+	             "SELECT l.v,r.k FROM lifetime_l l JOIN lifetime_r r ON l.k=r.k WHERE r.v>0",
+	             "SELECT sum(l.v) FROM lifetime_l l JOIN lifetime_r r ON l.k=r.k",
+	             "SELECT k FROM (SELECT k,v FROM lifetime_l UNION ALL SELECT k,v FROM lifetime_r) q WHERE v>0",
+	             "SELECT s COLLATE NOCASE FROM lifetime_l WHERE v>0");
+	INFO(sql);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lifetime_l(k INTEGER, v INTEGER, s VARCHAR); "
+	                          "CREATE TABLE lifetime_r(k INTEGER, v INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 1000000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch local(optimizer, memo, budget, registry);
+	REQUIRE(local.Explore(root) == SchedulerResult::COMPLETED);
+	const auto version = memo.GetVersion();
+	const auto members = memo.GetExpressionCount();
+
+	// Expand through projections, aggregates and sets that the production rule treats as opaque.
+	idx_t checked = 0;
+	NativeRuleRegistry oracle;
+	NativeRuleDefinition full;
+	full.name = "test_full_native_column_lifetime";
+	full.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	full.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	full.pattern = MemoPattern::CreateFilterRegionPattern();
+	full.root_types = {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY};
+	full.generate = [&](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto fragment =
+		    NativeRuleFragment::CopyBinding(context.memo, binding, context.budget, context.optimizer.binder);
+		REQUIRE(fragment);
+		auto &plan = *fragment->GetPlan();
+		ColumnLifetimeAnalyzer analyzer(context.optimizer, plan, true, true);
+		analyzer.VisitOperator(plan);
+		plan.ResolveOperatorTypes();
+		auto candidate = fragment->CreateCandidatePlan();
+		REQUIRE(candidate);
+		checked++;
+		emit.EmitPlanCandidate(std::move(*candidate), fragment->GetOutputMapping());
+	};
+	oracle.RegisterRule(std::move(full));
+	NativeRuleSearch reference(optimizer, memo, budget, oracle);
+	REQUIRE(reference.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE(checked > 0);
+	CHECK(memo.GetExpressionCount() == members);
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
+
 TEST_CASE("Local filter closure retains the native full region transformations on small candidate spaces",
           "[cbo][cbo_filter_locality]") {
 	const auto sql =

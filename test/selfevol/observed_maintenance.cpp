@@ -4,6 +4,7 @@
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "yihudb_fixture.hpp"
 #include "duckdb/common/types/date.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/runtime/dictionary_selection.hpp"
@@ -34,7 +35,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	DuckDB db(nullptr);
 	Connection origin(db), peer(db);
 	SetupYihuDB(origin, root);
-	const bool constrained = std::getenv("YIHUDB_LIMIT_TRAINING") != nullptr;
+
 	const bool small = family == Cycle::Family::SMALL_DIRECT_JOIN;
 	const bool direct = family == Cycle::Family::DIRECT_JOIN;
 	REQUIRE_NO_FAIL(origin.Query(direct ? "SET threads=4" : "SET threads=1"));
@@ -89,9 +90,16 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		REQUIRE_NO_FAIL(origin.Query("CREATE TABLE probe_sample AS SELECT city_id FROM test.cust LIMIT 3000000"));
 		limits.observation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 	}
+	const auto original_memory = BufferManager::GetBufferManager(ctx).GetMaxMemory();
+	auto training_memory = Cycle::TrainingMemoryLimit(family, original_memory, limits);
+	if (std::getenv("YIHUDB_LIMIT_TRAINING")) {
+		training_memory = MinValue<idx_t>(training_memory, 1000000000);
+	}
+	const bool constrained = training_memory < original_memory;
 	if (constrained) {
 		auto start = Clock::now();
-		REQUIRE_NO_FAIL(origin.Query("SET memory_limit='1GB'"));
+		REQUIRE_NO_FAIL(origin.Query("SET memory_limit='" + to_string(training_memory) + "B'"));
+		REQUIRE(BufferManager::GetBufferManager(ctx).GetMaxMemory() == training_memory);
 		limits.observation_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 	}
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
@@ -121,7 +129,8 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto report = cycle->Publication();
 	if (constrained) {
 		auto start = Clock::now();
-		REQUIRE_NO_FAIL(origin.Query("SET memory_limit='4GB'"));
+		REQUIRE_NO_FAIL(origin.Query("SET memory_limit='" + to_string(original_memory) + "B'"));
+		REQUIRE(BufferManager::GetBufferManager(ctx).GetMaxMemory() == original_memory);
 		report.limits.observation_ns +=
 		    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 	}
@@ -1067,6 +1076,18 @@ TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
 }
 
 #ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution training memory", "[.][selfevol]") {
+	using Cycle = AutomaticMaintenance;
+	MaintenanceLimits limits;
+	const idx_t available = 4000000000ULL;
+	REQUIRE(Cycle::TrainingMemoryLimit(Cycle::Family::TEXT_ORDER, available, limits) == available);
+	limits.max_worker_rss = 2ULL << 30;
+	for (auto mode : {Cycle::Family::TEXT_ORDER, Cycle::Family::BYTE_BUCKET, Cycle::Family::WIDE_PAIR}) {
+		REQUIRE(Cycle::TrainingMemoryLimit(mode, available, limits) == (1ULL << 30));
+		REQUIRE(Cycle::TrainingMemoryLimit(mode, 128ULL << 20, limits) == (128ULL << 20));
+	}
+	REQUIRE(Cycle::TrainingMemoryLimit(Cycle::Family::SCAN, available, limits) == available);
+}
 TEST_CASE("Self evolution quarter admission", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
