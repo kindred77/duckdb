@@ -1698,6 +1698,35 @@ TEST_CASE("Self evolution data page runs", "[.][selfevol]") {
 	data.pop_back();
 	REQUIRE_FALSE(run());
 	REQUIRE(state.hits == 1);
+	for (auto distance : {8U, 24U, 264U, 520U}) {
+		data = {128, 8, 28, 1, 2, 3, 4, 5, 6, 7, 8};
+		output.resize(1024);
+		for (idx_t j = 1; j < 128; j++) {
+			auto step = MinValue<idx_t>(distance, j * 8);
+			switch (j % 4) {
+			case 0:
+				data.insert(data.end(), {0, uint8_t(j), uint8_t(13 | ((step >> 8) << 5)), uint8_t(step)});
+				break;
+			case 1:
+				data.insert(data.end(), {0, uint8_t(j), 26, uint8_t(step), uint8_t(step >> 8)});
+				break;
+			case 2:
+				data.insert(data.end(), {4, uint8_t(j), 42, uint8_t(9 | ((step >> 8) << 5)), uint8_t(step)});
+				break;
+			default:
+				data.insert(data.end(), {30, uint8_t(step), uint8_t(step >> 8)});
+				break;
+			}
+		}
+		REQUIRE(run());
+		for (idx_t j = 1; j < 128; j++) {
+			auto step = MinValue<idx_t>(distance, j * 8);
+			for (idx_t k = 0; k < 8; k++) {
+				auto expected = k == 0 && j % 4 != 3 ? j : k == 1 && j % 4 == 2 ? 42 : output[j * 8 + k - step];
+				REQUIRE(output[j * 8 + k] == expected);
+			}
+		}
+	}
 	for (uint8_t width : {6, 7, 8, 9, 15, 16, 17, 31, 32}) {
 		const auto size = 25 * width;
 		data = {uint8_t(128 | (size & 127)), uint8_t(size >> 7), uint8_t((width - 1) << 2)};
