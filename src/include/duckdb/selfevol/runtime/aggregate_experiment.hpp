@@ -160,7 +160,16 @@ struct AggregateExperiment {
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe,
 	                                     std::optional<BigIntReduction> operation = {});
-	enum class RankMode : uint8_t { ANY, INLINE_KEYS, BUFFERED_KEYS, MERGE_OFFSET };
+	enum class RankMode : uint8_t {
+		ANY,
+		INLINE_KEYS,
+		BUFFERED_KEYS,
+		MERGE_OFFSET,
+		ENCODED_TOP,
+		SCALAR_ORDER,
+		PAIR_ORDER,
+		TEXT_ORDER
+	};
 	enum class RankStage : uint8_t { RUN, MERGE };
 	DUCKDB_API static void EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code,
 	                                  RankStage stage = RankStage::RUN);

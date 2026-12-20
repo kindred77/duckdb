@@ -2726,6 +2726,48 @@ TEST_CASE("Self evolution singleton metadata", "[.][selfevol]") {
 	check("SELECT * FROM items WHERE false", 0);
 }
 
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution string literal version reuse", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection origin(db), peer(db);
+	REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
+	auto &ctx = *origin.context;
+	ProjectionObservation::Enable(ctx, 8);
+	REQUIRE_NO_FAIL(origin.Query("SELECT 'abcdefg-long-original-1','abcdefg-long-original-2',1::BIGINT"));
+	auto observed = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(observed.entries.size() == 1);
+	REQUIRE(observed.entries.front().pattern.graph);
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto run = [&](Connection &con, const string &sql, idx_t expected) {
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		auto probe =
+		    make_shared_ptr<ProjectionProbe>(CompileProjection(*observed.entries.front().pattern.graph, pages));
+		ProjectionExperiment::Enable(*con.context, probe);
+		auto actual = con.Query(sql);
+		ProjectionExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(probe->compiled_rows.load() == expected);
+		probe.reset();
+		REQUIRE(native->Equals(*actual));
+	};
+	auto batch = JitPageBudget::BeginBatch(pages);
+	run(peer, "SELECT 'abcdefg-long-peer-2', 'abcdefg-long-peer-1', 55::BIGINT", 1);
+	run(origin, "SELECT repeat('b',64),NULL::VARCHAR,-19::BIGINT", 1);
+	run(peer, "SELECT 'abcdefg-long-peer-2',repeat('a',65),1::BIGINT", 0);
+	run(origin, "SELECT 'one','two',1::INTEGER", 0);
+	REQUIRE(pages->compilations == 1);
+	REQUIRE(pages->image_hits == 3);
+	batch.reset();
+	REQUIRE(pages->reserved == 0);
+	run(peer, "SELECT repeat('b',36),'changed',999::BIGINT", 1);
+	REQUIRE(pages->compilations == 2);
+	REQUIRE(pages->reserved == 0);
+}
+#endif
+
 TEST_CASE("Self evolution short literal projection", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -983,6 +983,14 @@ static std::optional<AggregateExperiment::RankMode> RankModeFor(MaintenanceFamil
 		return Mode::INLINE_KEYS;
 	case MaintenanceFamily::BUFFERED_KEYS:
 		return Mode::BUFFERED_KEYS;
+	case MaintenanceFamily::ENCODED_TOP:
+		return Mode::ENCODED_TOP;
+	case MaintenanceFamily::SCALAR_ORDER:
+		return Mode::SCALAR_ORDER;
+	case MaintenanceFamily::PAIR_ORDER:
+		return Mode::PAIR_ORDER;
+	case MaintenanceFamily::TEXT_ORDER:
+		return Mode::TEXT_ORDER;
 	case MaintenanceFamily::MERGE_OFFSET:
 		return Mode::MERGE_OFFSET;
 	default:

@@ -236,13 +236,19 @@ public:
 		if (op.orders.size() == 2 && columns[0] == columns[1]) {
 			return nullptr;
 		}
-		selfevol::AggregateExperiment::RankObserver observer;
-		auto code = selfevol::AggregateExperiment::ActiveRank(context, observer);
+		using Mode = selfevol::AggregateExperiment::RankMode;
+		const bool scalar = op.types.size() == 1 && op.types[0] == LogicalType::INTEGER;
+		const auto mode = std::find(op.types.begin(), op.types.end(), LogicalType::VARCHAR) != op.types.end()
+		                      ? Mode::TEXT_ORDER
+		                  : scalar ? Mode::SCALAR_ORDER
+		                           : Mode::PAIR_ORDER;
+		auto code = selfevol::AggregateExperiment::ActiveRank(context, observe, mode);
 		if (!code) {
 			return nullptr;
 		}
 		auto &manager = BufferManager::GetBufferManager(context);
-		auto cap = MinValue<idx_t>(1ULL << 30, manager.GetMaxMemory() / 4) / sizeof(uint64_t);
+		auto cap =
+		    MinValue<idx_t>(1ULL << 30, manager.GetMaxMemory() / 4) / (scalar ? sizeof(uint32_t) : sizeof(uint64_t));
 		if (cap < STANDARD_VECTOR_SIZE || manager.GetUsedMemory() > manager.GetMaxMemory() / 2) {
 			return nullptr;
 		}
@@ -259,6 +265,7 @@ public:
 		result->first = columns[0];
 		result->mask = mask;
 		result->capacity = cap;
+		result->scalar = scalar;
 		return result;
 	}
 	// Midpoints preserve byte order without renumbering buffered keys. Exhaustion triggers native replay.
@@ -332,10 +339,23 @@ public:
 		}
 		if (!size) {
 			try {
-				data = BufferAllocator::Get(ctx).Allocate(capacity * sizeof(uint64_t));
+				data = BufferAllocator::Get(ctx).Allocate(capacity * (scalar ? sizeof(uint32_t) : sizeof(uint64_t)));
 			} catch (OutOfMemoryException &) {
 				return false;
 			}
+		}
+		if (scalar) {
+			uint64_t packed[STANDARD_VECTOR_SIZE];
+			if (input.size() > STANDARD_VECTOR_SIZE ||
+			    !code->Pack(input.data[0], input.data[0], mask, {packed, input.size()})) {
+				return false;
+			}
+			// A single key needs just the high word. Keep only that word through selection and replay.
+			for (idx_t j = 0; j < input.size(); j++) {
+				ScalarKeys()[size + j] = uint32_t(packed[j] >> 32);
+			}
+			size += input.size();
+			return true;
 		}
 		array_ptr<uint64_t> output(Keys() + size, input.size());
 		if (input.ColumnCount() == 1) {
@@ -391,6 +411,9 @@ public:
 		size += input.size();
 		return true;
 	}
+	uint32_t *ScalarKeys() {
+		return reinterpret_cast<uint32_t *>(data.get());
+	}
 	uint64_t *Keys() {
 		return reinterpret_cast<uint64_t *>(data.get());
 	}
@@ -399,7 +422,8 @@ public:
 		auto writer = FlatVector::Writer<T>(column, n);
 		auto shift = index == first ? 32 : 0;
 		for (idx_t j = 0; j < n; j++) {
-			auto bits = uint32_t((Keys()[pos + j] ^ mask) >> shift);
+			auto bits =
+			    scalar ? ScalarKeys()[pos + j] ^ uint32_t(mask >> 32) : uint32_t((Keys()[pos + j] ^ mask) >> shift);
 			int32_t value;
 			memcpy(&value, &bits, sizeof(value));
 			if ((sizeof(T) == 1 || std::is_same<T, date_t>::value) && value == null_key[index]) {
@@ -450,7 +474,15 @@ public:
 		if (payload || position == end) {
 			return;
 		}
-		auto begin = Keys(), stop = begin + size;
+		if (scalar) {
+			Select(context, ScalarKeys());
+		} else {
+			Select(context, Keys());
+		}
+	}
+	template <class Iter>
+	void Select(ExecutionContext &context, Iter begin) {
+		auto stop = begin + size;
 		if (std::is_sorted(begin, stop)) {
 			return;
 		}
@@ -471,6 +503,7 @@ public:
 	int32_t null_key[2];
 	map<string, int32_t> labels;
 	map<int32_t, string> strings;
+	bool scalar = false;
 	idx_t first = 0, capacity = 0, size = 0, position = 0, end = 0;
 	uint64_t mask = 0;
 };
@@ -557,7 +590,9 @@ SinkResultType PhysicalOrder::Sink(ExecutionContext &context, DataChunk &chunk, 
 	}
 	OperatorSinkInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
 	if (gstate.observe && lstate.eligible) {
-		lstate.eligible = lstate.CheckOrder(orders.front(), chunk);
+		if (types.size() != orders.size() || orders.size() > 2) {
+			lstate.eligible = lstate.CheckOrder(orders.front(), chunk);
+		}
 		if (lstate.eligible) {
 			using Clock = std::chrono::steady_clock;
 			auto rows = chunk.size();

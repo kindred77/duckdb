@@ -681,7 +681,41 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
-def review_windows(ledger, baseline, hot_path, forecast_path):
+def guard_gain(predicted, peers, work, executions, cost, observations):
+    """Independent corroboration may veto but never promote a losing prediction."""
+    if not peers or not work:
+        return min(predicted, 0.0)
+    peer = median(peers) * work * executions - cost
+    guarded = min(predicted, (predicted * observations + peer) / (observations + 1))
+    return guarded if peer > 0 else min(guarded, 0.0)
+
+
+def review_pages(windows, output):
+    """Freeze a decision from process A before scoring the independent process B."""
+    rows = []
+    for (family, query), pair in windows.items():
+        source = pair["a"]
+        if source[7] != "page_byte":
+            continue
+        n, _, gain, _, _, work, fee, unit = source
+        peers = [p["a"][2] / (p["a"][0] * p["a"][5])
+                 for (other, sql), p in windows.items()
+                 if other == family and sql != query and p["a"][7] == unit and p["a"][5]]
+        prediction = guard_gain(gain - fee, peers, work, n, fee, n)
+        publish = prediction > 0 and work > 0
+        target = pair["b"]
+        if target[0] != n or target[7] != unit:
+            raise ValueError(("Inconsistent page window", family, query))
+        actual = target[3] > 0 and target[5] > 0
+        label = "keep" if publish and actual else "reject" if not publish and not actual else (
+            "false_publish" if publish else "false_reject")
+        rows.append([family, query, len(peers), round(prediction, 3), target[3], label])
+    if rows:
+        write(output, "family query peers predicted_us observed_us decision", rows)
+        print("Forward data page holdouts", Counter(r[-1] for r in rows))
+
+
+def review_windows(ledger, baseline, hot_path, forecast_path, pages=None):
     """Backtest both temporal directions. Never infer production traffic from a replay."""
     windows = defaultdict(dict)
     with Path(ledger).open(encoding="utf-8") as stream:
@@ -749,19 +783,17 @@ def review_windows(ledger, baseline, hot_path, forecast_path):
                     if w[7] == a[7] and w[5]
                 ]
                 capped = min(predicted, median(peers) * a[5] * b[0] - a[6]) if peers else predicted
-                # One source-side peer vote, with independent corroboration required for automatic admission.
-                # Missing or losing peers can veto a gain, never turn a loss into a gain.
-                guarded = min(predicted, 0.0)
-                if peers:
-                    peer = median(peers) * a[5] * b[0] - a[6]
-                    guarded = min(predicted, (predicted * a[0] + peer) / (a[0] + 1))
-                    if peer <= 0:
-                        guarded = min(guarded, 0.0)
+                guarded = guard_gain(predicted, peers, a[5], b[0], a[6], a[0])
                 checks.append([*key, origin, target, a[0], b[0], a[4], b[4], a[4] - b[4],
                                round(predicted, 3), b[3], round(predicted - b[3], 3), int((scaled > 0) == (b[3] > 0)),
                                len(peers), round(capped, 3), round(capped - b[3], 3), int((capped > 0) == (b[3] > 0)),
                                round(guarded, 3), round(guarded - b[3], 3), int((guarded > 0) == (b[3] > 0))])
     write(forecast_path, "family query source target observed_pairs target_pairs predicted_runs target_implied_runs runs_error predicted_margin_us observed_margin_us error_us sign_correct peers capped_margin_us capped_error_us capped_sign_correct guarded_margin_us guarded_error_us guarded_sign_correct", checks)
+    if pages:
+        review_pages(windows, pages)
+        prior_queries = {query for _, query in seen}
+        holdouts = {key: pair for key, pair in windows.items() if key[1] not in prior_queries}
+        review_pages(holdouts, pages.with_name(pages.stem + "_unseen.csv"))
     print(Counter(r[-1] for r in hot))
     if checks:
         print("ids", len({r[1] for r in checks}), "forecasts", len(checks), "median_abs_error_us",
@@ -1044,8 +1076,8 @@ def automatic_windows(prefixes, output):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--review-windows"]:
-        if len(sys.argv) != 6:
-            sys.exit("Usage: summarize_inventory.py --review-windows LEDGER BASELINE HOT_CSV FORECAST_CSV")
+        if len(sys.argv) not in (6, 7):
+            sys.exit("Usage: summarize_inventory.py --review-windows LEDGER BASELINE HOT_CSV FORECAST_CSV [PAGE_CSV]")
         review_windows(*map(Path, sys.argv[2:]))
         sys.exit(0)
     if sys.argv[1:2] == ["--decode-receipts"]:

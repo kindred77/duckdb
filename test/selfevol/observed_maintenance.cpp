@@ -34,6 +34,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	DuckDB db(nullptr);
 	Connection origin(db), peer(db);
 	SetupYihuDB(origin, root);
+	const bool constrained = std::getenv("YIHUDB_LIMIT_TRAINING") != nullptr;
 	const bool small = family == Cycle::Family::SMALL_DIRECT_JOIN;
 	const bool direct = family == Cycle::Family::DIRECT_JOIN;
 	REQUIRE_NO_FAIL(origin.Query(direct ? "SET threads=4" : "SET threads=1"));
@@ -41,11 +42,6 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto &ctx = *origin.context;
 	const bool projection = family == Cycle::Family::PROJECTION || family == Cycle::Family::DOUBLE_BANDS;
 	auto rank = family == Cycle::Family::RANK;
-	using Mode = AggregateExperiment::RankMode;
-	const auto mode = family == Cycle::Family::INLINE_KEYS     ? Mode::INLINE_KEYS
-	                  : family == Cycle::Family::BUFFERED_KEYS ? Mode::BUFFERED_KEYS
-	                  : family == Cycle::Family::MERGE_OFFSET  ? Mode::MERGE_OFFSET
-	                                                           : Mode::ANY;
 	const bool contains = family == Cycle::Family::TEXT_SCAN && training == "Q217";
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
@@ -93,6 +89,11 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		REQUIRE_NO_FAIL(origin.Query("CREATE TABLE probe_sample AS SELECT city_id FROM test.cust LIMIT 3000000"));
 		limits.observation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 	}
+	if (constrained) {
+		auto start = Clock::now();
+		REQUIRE_NO_FAIL(origin.Query("SET memory_limit='1GB'"));
+		limits.observation_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	}
 	auto cycle = make_uniq<Cycle>(ctx, family, rounds, limits, reverse);
 	auto train = YihuDBQuery(root, training);
 	auto warm = [&](const string &sql) {
@@ -118,6 +119,12 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		submit(train, k);
 	}
 	auto report = cycle->Publication();
+	if (constrained) {
+		auto start = Clock::now();
+		REQUIRE_NO_FAIL(origin.Query("SET memory_limit='4GB'"));
+		report.limits.observation_ns +=
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	}
 	if (small || family == Cycle::Family::FILTER) {
 		std::printf("FILTER_PREP,%llu,%llu,%llu,%.0f,%.0f\n", (unsigned long long)report.compilation_ns,
 		            (unsigned long long)report.calibration_ns, (unsigned long long)report.worker_cpu_ns,
@@ -304,7 +311,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	}
 	auto window = [&](const string &id, idx_t rows) {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
-		if (predicate || price_operators || mode != Mode::ANY) {
+		if (predicate || price_operators || (!rank && report.selected->graph.IsRankedKeys())) {
 			// SubmitOn installs the family-specific scan lease on both connections.
 			warm(sql);
 		} else {
@@ -416,6 +423,18 @@ TEST_CASE("Self evolution YihuDB automatic double threshold", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic double bands", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::DOUBLE_BANDS, "Q601", {{"Q684", 100000000}, {"Q704", 10000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic encoded top", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::ENCODED_TOP, "Q193", {{"Q196", 100000000}, {"Q415", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic scalar order", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::SCALAR_ORDER, "Q351", {{"Q361", 56004817}, {"Q372", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic pair order", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::PAIR_ORDER, "Q284", {{"Q204", 56004817}, {"Q286", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic text order", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::TEXT_ORDER, "Q287", {{"Q289", 56004817}, {"Q316", 100000000}});
 }
 TEST_CASE("Self evolution YihuDB automatic inline keys", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::INLINE_KEYS, "Q37", {{"Q182", 24183857}, {"Q88", 99499999}});

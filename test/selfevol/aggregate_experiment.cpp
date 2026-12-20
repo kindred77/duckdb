@@ -252,14 +252,48 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	      false);
 	REQUIRE_NO_FAIL(con.Query("UPDATE ord SET b=NULL WHERE c=299000"));
 	check("SELECT a,b FROM ord ORDER BY a DESC NULLS LAST,b LIMIT 10 OFFSET 250000", false);
+	check("SELECT b FROM ord ORDER BY b DESC NULLS LAST LIMIT 10 OFFSET 250000", false);
+	check("SELECT b FROM ord ORDER BY b ASC NULLS FIRST LIMIT 10 OFFSET 250000", false);
 }
+TEST_CASE("Self evolution sort contract isolation", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys AS SELECT (i%11)::TINYINT k,((i*173)%230001-100000)::INT "
+	                          "v,repeat('界',6)||(i%3)::VARCHAR s FROM range(230001) t(i)"));
+	using Mode = AggregateExperiment::RankMode;
+	auto kernel = RankKernel();
+	vector<std::pair<Mode, string>> queries {
+	    {Mode::SCALAR_ORDER, "SELECT v FROM keys ORDER BY v DESC LIMIT 10 OFFSET 210000"},
+	    {Mode::PAIR_ORDER, "SELECT k,v FROM keys ORDER BY k,v DESC LIMIT 10 OFFSET 210000"},
+	    {Mode::TEXT_ORDER, "SELECT s,v FROM keys ORDER BY s,v DESC LIMIT 10 OFFSET 210000"},
+	    {Mode::ENCODED_TOP, "SELECT i,i%17 AS j FROM range(230001) t(i) ORDER BY j,i DESC LIMIT 3"}};
+	for (auto &q : queries) {
+		for (auto &mode : queries) {
+			CAPTURE(q.second);
+			CAPTURE(int(mode.first));
+			kernel->accepted = 0;
+			AggregateExperiment::EnableRank(*con.context, kernel, mode.first);
+			auto actual = con.Query(q.second);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			auto native = con.Query(q.second);
+			REQUIRE(native->Equals(*actual));
+			REQUIRE(kernel->accepted.load() == (mode.first == q.first ? 230001 : 0));
+		}
+	}
+}
+
 TEST_CASE("Self evolution rank mode isolation", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	using Mode = AggregateExperiment::RankMode;
-	for (auto mode : {Mode::INLINE_KEYS, Mode::BUFFERED_KEYS, Mode::MERGE_OFFSET}) {
+	for (auto mode : {Mode::INLINE_KEYS, Mode::BUFFERED_KEYS, Mode::MERGE_OFFSET, Mode::ENCODED_TOP, Mode::SCALAR_ORDER,
+	                  Mode::PAIR_ORDER, Mode::TEXT_ORDER}) {
 		for (idx_t limit : {16, 17}) {
 			auto sql = "SELECT i FROM range(10007) t(i) ORDER BY i DESC LIMIT " + to_string(limit);
 			auto expected = con.Query(sql);

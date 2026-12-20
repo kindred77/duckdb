@@ -187,7 +187,7 @@ shared_ptr<BigIntAggregateKernel> AggregateExperiment::BindRank(ClientContext &c
 	if (!CanRank(op)) {
 		return nullptr;
 	}
-	auto mode = RankMode::ANY;
+	auto mode = RankMode::ENCODED_TOP;
 	if (op.types.size() == 1 && op.orders.size() == 1) {
 		mode = op.limit + op.offset > BigIntAggregateKernel::MAX_TOP_KEYS ? RankMode::BUFFERED_KEYS
 		                                                                  : RankMode::INLINE_KEYS;

@@ -181,6 +181,10 @@ enum class MaintenanceFamily : uint8_t {
 	INLINE_KEYS,
 	BUFFERED_KEYS,
 	MERGE_OFFSET,
+	ENCODED_TOP,
+	SCALAR_ORDER,
+	PAIR_ORDER,
+	TEXT_ORDER,
 	COUNT
 };
 //! A database owns one independently budgeted resident version per family.
