@@ -180,6 +180,7 @@ struct AggregateExperiment {
 		ORDERED_BIN,
 		NULL_SLICE,
 		COMPACT_PREFIX,
+		PARTITION_PREFIX,
 		TEXT_ORDER
 	};
 	enum class RankStage : uint8_t { RUN, MERGE };
