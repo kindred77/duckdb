@@ -31,6 +31,65 @@
 using namespace duckdb;
 using namespace duckdb::selfevol;
 
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution parameterized membership versions", "[.][selfevol]") {
+	auto lower = [](idx_t col, vector<int16_t> keys) {
+		vector<unique_ptr<Expression>> args;
+		args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::SMALLINT, col));
+		for (auto key : keys) {
+			args.push_back(make_uniq<BoundConstantExpression>(Value::SMALLINT(key)));
+		}
+		BoundOperatorExpression expr(ExpressionType::COMPARE_IN, LogicalType::BOOLEAN, std::move(args));
+		auto binding = FilterBinding::Lower(expr);
+		REQUIRE(binding);
+		return std::move(*binding);
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto result = con.Query("SELECT a::SMALLINT,b::SMALLINT FROM (VALUES (1,4),(NULL,9),(3,NULL),(7,2)) t(a,b)");
+	auto nullable = result->Fetch();
+	auto flat = con.Query("SELECT a::SMALLINT,b::SMALLINT FROM (VALUES (1,4),(5,9),(3,0),(7,2)) t(a,b)");
+	auto input = flat->Fetch();
+	auto check = [&](CompiledFilter &kernel, sel_t first, sel_t second) {
+		SelectionVector rows(STANDARD_VECTOR_SIZE);
+		REQUIRE_FALSE(kernel.TrySelect(*nullable, rows, true));
+		auto hits = kernel.TrySelect(*input, rows, true);
+		REQUIRE(hits);
+		REQUIRE(*hits == 2);
+		REQUIRE(rows.get_index(0) == first);
+		REQUIRE(rows.get_index(1) == second);
+	};
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto batch = JitPageBudget::BeginBatch(pages);
+	auto compile = [&](idx_t column, vector<int16_t> keys) {
+		return make_uniq<CompiledFilter>(lower(column, std::move(keys)), true, SetVariant::LINEAR, pages);
+	};
+	{
+		auto original = compile(0, {1, 3, 8});
+		auto other = original->Rebind(lower(1, {9, 2, 6}));
+		REQUIRE(other);
+		REQUIRE_FALSE(original->Rebind(lower(0, {1, 3, 8, 9})));
+		check(*original, 0, 2);
+		check(*other, 1, 3);
+		original.reset();
+		check(*other, 1, 3);
+	}
+	{
+		auto replacement = compile(1, {2, 6, 9});
+		check(*replacement, 1, 3);
+		REQUIRE(pages->compilations == 1);
+		REQUIRE(pages->image_hits == 1);
+	}
+	compile(0, {1, 3, 8, 9});
+	REQUIRE(pages->compilations == 2);
+	batch.reset();
+	REQUIRE(pages->reserved == 0);
+	compile(0, {1, 3, 8});
+	REQUIRE(pages->compilations == 3);
+	REQUIRE(pages->reserved == 0);
+}
+#endif
+
 TEST_CASE("Self evolution bounded membership proof", "[.][selfevol]") {
 	auto lower = [](idx_t col, int16_t last, bool missing) {
 		vector<unique_ptr<Expression>> args, terms;
