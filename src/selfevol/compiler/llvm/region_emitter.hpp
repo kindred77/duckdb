@@ -951,7 +951,7 @@ struct RegionEmitter : IRModule {
 		LLVMPositionBuilderAtEnd(b, done);
 		LLVMBuildRet(b, updated);
 	}
-	void JoinHeads(bool text) {
+	void JoinHeads(bool text, bool narrow = false) {
 		auto byte = LLVMInt8TypeInContext(context);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, wide, wide, wide, wide, word, ptr, ptr, ptr, wide};
 		auto fn = LLVMAddFunction(ir, text ? "join_text" : "join_number", LLVMFunctionType(word, args, 12, false));
@@ -975,7 +975,7 @@ struct RegionEmitter : IRModule {
 		LLVMAddIncoming(n, &zero, &start, 1);
 		auto hash = load(wide, Index(wide, LLVMGetParam(fn, 1), row));
 		auto initial = LLVMBuildLShr(b, hash, LLVMGetParam(fn, 4), "");
-		auto lhs = Index(byte, key, LLVMBuildMul(b, row, Word(text ? 16 : 8), ""));
+		auto lhs = Index(byte, key, LLVMBuildMul(b, row, Word(text ? 16 : narrow ? 4 : 8), ""));
 		LLVMBuildBr(b, probe);
 		LLVMPositionBuilderAtEnd(b, probe);
 		auto slot = LLVMBuildPhi(b, wide, "slot");
@@ -986,7 +986,8 @@ struct RegionEmitter : IRModule {
 		auto address = LLVMBuildIntToPtr(b, LLVMBuildAnd(b, entry, LLVMGetParam(fn, 5), ""), ptr, "");
 		auto rhs = Index(byte, address, LLVMGetParam(fn, 6));
 		if (!text) {
-			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, load(wide, lhs), load(wide, rhs), ""), hit, retry);
+			auto type = narrow ? word : wide;
+			LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, load(type, lhs), load(type, rhs), ""), hit, retry);
 		} else {
 			auto check_number = block("check_number"), compare_text = block("compare_text");
 			auto extra = LLVMGetParam(fn, 10);
@@ -1047,7 +1048,7 @@ struct RegionEmitter : IRModule {
 		DirectProbe(false);
 		DirectProbe(true);
 		DirectProbe(false, true);
-		JoinHeads(false);
+		JoinHeads(false, r.nodes[0].bytes == 4);
 		JoinHeads(true);
 		LLVMTypeRef args[] = {ptr, ptr, ptr, word, word, word, ptr, ptr, ptr};
 		auto fn = LLVMAddFunction(ir, "chain_select", LLVMFunctionType(word, args, 9, false));
