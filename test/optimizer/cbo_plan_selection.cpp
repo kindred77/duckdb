@@ -100,9 +100,23 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 	const string recurring =
 	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT n.k+CASE WHEN n.k=2 THEN step::INTEGER ELSE 1 END "
 	    "FROM t n JOIN recurring.t r ON n.k=r.k CROSS JOIN increments WHERE n.k<4) SELECT k FROM t ORDER BY k";
+	const string keyed_fault =
+	    "WITH RECURSIVE t(k,s) USING KEY (k,sum(s)) AS (SELECT 0,1::BIGINT UNION "
+	    "SELECT n.k,CASE WHEN r.s=2 THEN step::BIGINT ELSE 1 END FROM t n JOIN recurring.t r USING(k) "
+	    "CROSS JOIN increments WHERE r.s<4) SELECT * FROM t";
 	const vector<string> queries {
 	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM t WHERE k<4) SELECT k FROM t ORDER BY k",
-	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k FROM t", recurring};
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k FROM t",
+	    recurring,
+	    "WITH RECURSIVE t(k,s) USING KEY (k, sum(s)) AS (SELECT 0,1::BIGINT UNION "
+	    "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT * FROM t",
+	    "WITH RECURSIVE t(k,s) USING KEY (k, sum(s)) AS (SELECT 0,1::BIGINT UNION ALL "
+	    "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT * FROM t",
+	    "WITH RECURSIVE t(k) USING KEY(k) AS (SELECT 1 UNION SELECT k+1 FROM t WHERE k<4) SELECT * FROM t ORDER BY k",
+	    keyed_fault,
+	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
+	    "SELECT upper(n.label) COLLATE nocase,n.id,r.v-1 FROM t n JOIN recurring.t r ON r.id=n.id WHERE n.v>0) "
+	    "SELECT * FROM t ORDER BY ALL"};
 	for (auto &sql : queries) {
 		CAPTURE(sql);
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
@@ -126,7 +140,7 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 			REQUIRE(optimizer.GetInfo().had_incumbent);
 			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE) == 1);
 			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
-			if (sql == recurring) {
+			if (sql.find("recurring.t") != string::npos) {
 				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) ==
 				        1);
 			}
@@ -139,7 +153,7 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 		}
 		con.Commit();
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
-			if (sql == recurring) {
+			if (sql == recurring || sql == keyed_fault) {
 				REQUIRE_NO_FAIL(con.Query("UPDATE increments SET step='bad'"));
 				auto failed = prepared->Execute();
 				REQUIRE(failed->HasError());
@@ -156,6 +170,22 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
 	}
+}
+
+TEST_CASE("CBO checks collated comparison join capability inside recursion",
+          "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(
+	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
+	    "SELECT upper(n.label),n.id,r.v-1 FROM t n JOIN recurring.t r ON r.label=n.label WHERE n.v>0) SELECT * FROM t "
+	    "ORDER BY ALL");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	con.Rollback();
 }
 
 TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",

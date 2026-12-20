@@ -1193,7 +1193,7 @@ TEST_CASE("CBO client CTE parameters and catalog changes use current bindings",
 	CHECK(admission->admitted > 0);
 }
 
-TEST_CASE("CBO client CTE capability checks reject invalid scopes and keyed recursion",
+TEST_CASE("CBO client CTE capability checks reject invalid scopes and admit keyed recursion",
           "[cbo][cbo_client][cbo_a54_cte_client]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1256,7 +1256,7 @@ TEST_CASE("CBO client CTE capability checks reject invalid scopes and keyed recu
 		    "WITH RECURSIVE q(k) USING KEY(k) AS (SELECT 1 UNION SELECT k+1 FROM q WHERE k<3) SELECT sum(k) FROM q");
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
-		CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+		CHECK(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
 	}
 	con.Rollback();
 }

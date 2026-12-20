@@ -218,6 +218,40 @@ TEST_CASE("Recursive union repeats step work while rotating two frontier buffers
 	CHECK_THROWS(model.Estimate(input, resources, children));
 }
 
+TEST_CASE("Keyed recursion prices state once and drains after convergence",
+          "[cbo][cbo_cost_search][cbo_recursive_cte]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::RECURSIVE_UNION_ALL;
+	input.recursive_using_key = true;
+	input.inputs = {CostRows(5), CostRows(3)};
+	input.output = CostRows(3005, 16);
+	vector<CostEstimate> children(2);
+	children[1].total = 7;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+	input.aggregate_memory_bytes = 4096;
+	const auto raw = model.Estimate(input, resources, children);
+	REQUIRE(raw.feasible);
+	CHECK(raw.startup == raw.total);
+	CHECK(raw.child_cost == 7000);
+	CHECK(raw.peak_memory_bytes == 4096 + 8 * 8);
+	input.ref_recurring = true;
+	CHECK(model.Estimate(input, resources, children).peak_memory_bytes == raw.peak_memory_bytes);
+	input.operation = CostOperation::RECURSIVE_UNION;
+	const auto delta = model.Estimate(input, resources, children);
+	REQUIRE(delta.feasible);
+	CHECK(delta.startup == delta.total);
+	CHECK(delta.peak_memory_bytes == 4096 + 8 * 16);
+	CHECK(delta.write_bytes == 3005 * 16);
+	CHECK(delta.cpu_work > raw.cpu_work);
+	CHECK(model.GetLowerBound(input, resources, children).total <= delta.total);
+	resources.memory_limit_bytes = delta.peak_memory_bytes - 1;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
 TEST_CASE("Only left Delim materializes the probe in addition to the hash build", "[cbo][cbo_cost_search][cbo_delim]") {
 	NativeCostModel model;
 	CostResources resources;

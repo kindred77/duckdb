@@ -10,6 +10,7 @@
 #include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/window_plan.hpp"
@@ -230,8 +231,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 		auto &cte = op.Cast<LogicalRecursiveCTE>();
-		if (!cte.key_targets.empty() || !cte.payload_aggregates.empty() || cte.correlated_columns.size() ||
-		    cte.internal_types.size() != cte.column_count ||
+		if ((cte.key_targets.empty() ? !cte.payload_aggregates.empty()
+		                             : cte.key_targets.size() + cte.payload_aggregates.size() != cte.column_count) ||
+		    cte.correlated_columns.size() || cte.internal_types.size() != cte.column_count ||
 		    cte.union_all != (implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL)) {
 			return "Unsupported native recursive CTE layout or mode";
 		}
@@ -520,15 +522,16 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 				throw InvalidInputException("Invalid or duplicate native CTE producer");
 			}
 			if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+				NativeOperatorSnapshot::ValidateSupportedOperator(op);
 				auto &rec = op.Cast<LogicalRecursiveCTE>();
 				if (rec.types.size() != rec.column_count || rec.children[1]->types.size() != rec.column_count) {
 					throw InvalidInputException("Invalid recursive CTE column count");
 				}
 				for (idx_t i = 0; i < rec.column_count; i++) {
 					context.InterruptCheck();
-					if (!rec.types[i].EqualsIncludingCollation(rec.internal_types[i]) ||
-					    !rec.types[i].EqualsIncludingCollation(rec.children[0]->types[i]) ||
-					    !rec.types[i].EqualsIncludingCollation(rec.children[1]->types[i])) {
+					if ((rec.key_targets.empty() && !rec.types[i].EqualsIncludingCollation(rec.internal_types[i])) ||
+					    !rec.internal_types[i].EqualsIncludingCollation(rec.children[0]->types[i]) ||
+					    !rec.internal_types[i].EqualsIncludingCollation(rec.children[1]->types[i])) {
 						throw InvalidInputException("Invalid recursive CTE column type");
 					}
 				}
@@ -555,7 +558,9 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
 				throw InvalidInputException("Invalid recurring CTE reference");
 			}
-			auto &types = producer.children[0]->types;
+			const auto &types = producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE
+			                        ? producer.Cast<LogicalRecursiveCTE>().ReferenceTypes(consumer.is_recurring)
+			                        : producer.children[0]->types;
 			if (consumer.chunk_types.size() != types.size()) {
 				throw InvalidInputException("Native CTE consumer changes its producer layout");
 			}

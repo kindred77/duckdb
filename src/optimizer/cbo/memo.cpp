@@ -435,8 +435,7 @@ void Memo::PrepareLogicalPlan(LogicalOperator &root) const {
 			}
 			for (auto &input : scope.inputs) {
 				auto &ref = input.get();
-				const bool accumulated = ref.is_recurring || (!owner->key_targets.empty() && !owner->union_all);
-				if (!SameRecursiveTypes(ref.chunk_types, accumulated ? owner->types : owner->internal_types)) {
+				if (!SameRecursiveTypes(ref.chunk_types, owner->ReferenceTypes(ref.is_recurring))) {
 					throw NotImplementedException("Recursive CTE reference has an incompatible state layout");
 				}
 			}

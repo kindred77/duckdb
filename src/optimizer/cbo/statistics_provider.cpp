@@ -1384,8 +1384,7 @@ static NativeStatisticsView DeriveConsumerStatistics(ClientContext &context, Nat
 	if (owner.GetOperator().type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 		auto &cte = owner.GetOperator().Cast<LogicalRecursiveCTE>();
 		auto &ref = consumer.GetOperator().Cast<LogicalCTERef>();
-		const bool accumulated = ref.is_recurring || (!cte.key_targets.empty() && !cte.union_all);
-		const auto &types = accumulated ? cte.types : cte.internal_types;
+		const auto &types = cte.ReferenceTypes(ref.is_recurring);
 		if (input.columns.size() != types.size() || (ref.is_recurring && !cte.ref_recurring)) {
 			throw InvalidInputException("Invalid recursive CTE statistics scope");
 		}

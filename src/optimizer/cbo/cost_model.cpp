@@ -420,11 +420,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	ValidateCostNumber(resources.memory_limit_bytes);
 	const bool recursive =
 	    input.operation == CostOperation::RECURSIVE_UNION || input.operation == CostOperation::RECURSIVE_UNION_ALL;
-	if (input.ref_recurring && !recursive) {
+	if ((input.ref_recurring || input.recursive_using_key) && !recursive) {
 		throw InvalidInputException("Recurring storage requires a recursive union");
 	}
 	if (recursive && (input.can_spill || input.topology.hosts != 1 ||
-	                  (input.operation == CostOperation::RECURSIVE_UNION && !input.aggregate_memory_bytes))) {
+	                  ((input.operation == CostOperation::RECURSIVE_UNION || input.recursive_using_key) &&
+	                   !input.aggregate_memory_bytes))) {
 		throw InvalidInputException("Recursive union requires local nonspillable state and a priced distinct table");
 	}
 	ValidateCostNumber(input.groups);
@@ -435,7 +436,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(*input.aggregate_memory_bytes);
 		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::UNGROUPED_AGGREGATE &&
 		    input.operation != CostOperation::LIMITED_DISTINCT && input.operation != CostOperation::HASH_JOIN &&
-		    input.operation != CostOperation::RECURSIVE_UNION) {
+		    input.operation != CostOperation::RECURSIVE_UNION && !input.recursive_using_key) {
 			throw InvalidInputException("Native aggregate memory requires a hash aggregate or hash join cost");
 		}
 		if (input.operation == CostOperation::HASH_JOIN &&
@@ -1165,7 +1166,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto &seed = input.inputs[0];
 		const auto &step = input.inputs[1];
 		const auto width = input.output.width_bytes;
-		if (seed.width_bytes != width || step.width_bytes != width) {
+		if (seed.width_bytes != step.width_bytes || (!input.recursive_using_key && seed.width_bytes != width)) {
 			throw InvalidInputException("Recursive union requires matching input and output widths");
 		}
 		// A lower bound charges each child once and makes no assumption about convergence.
@@ -1185,6 +1186,20 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		repeat(result.spill_bytes, repeated.spill_bytes);
 
 		const auto rows = AddCost(seed.local_rows, MultiplyCost(iterations, step.local_rows));
+		if (input.recursive_using_key) {
+			// The hash table is also the recurring scan source. Only the iteration frontiers are materialized.
+			const bool delta = input.operation == CostOperation::RECURSIVE_UNION;
+			const auto frontier_width = delta ? width : seed.width_bytes;
+			cpu = AddCost(cpu, MultiplyCost(rows, delta ? 3.0 : 2.0));
+			read_bytes = MultiplyCost(rows, seed.width_bytes);
+			write_bytes = MultiplyCost(rows, frontier_width);
+			memory = AddCost(memory, *input.aggregate_memory_bytes);
+			memory = AddCost(memory, ColumnDataBytes(MaxValue(seed.local_rows, step.local_rows), frontier_width,
+			                                         input.column_data_block, poll));
+			memory = AddCost(memory, ColumnDataBytes(step.local_rows, frontier_width, input.column_data_block, poll));
+			result.memory_is_estimate = true;
+			break;
+		}
 		const auto copies = input.ref_recurring ? 2.0 : 1.0;
 		const auto work = input.operation == CostOperation::RECURSIVE_UNION ? 2.0 : 1.0;
 		cpu = AddCost(cpu, MultiplyCost(rows, work + copies - 1));
@@ -1401,8 +1416,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	const double bytes_per_unit = 4096;
 	auto byte_cost = AddCost(read_bytes, write_bytes) / bytes_per_unit;
 	result.total = AddCost(result.child_cost, AddCost(cpu / double(input.threads), byte_cost));
-	if (input.operation == CostOperation::SORT || input.operation == CostOperation::TOP_N ||
-	    input.operation == CostOperation::MATERIALIZE ||
+	if (input.recursive_using_key || input.operation == CostOperation::SORT ||
+	    input.operation == CostOperation::TOP_N || input.operation == CostOperation::MATERIALIZE ||
 	    ((input.operation == CostOperation::SAMPLE || input.operation == CostOperation::SAMPLE_SCAN) &&
 	     input.sample_blocking)) {
 		result.startup = result.total;

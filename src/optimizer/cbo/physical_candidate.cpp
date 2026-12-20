@@ -424,9 +424,6 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		auto &rec = op.Cast<LogicalRecursiveCTE>();
-		if (!rec.key_targets.empty()) {
-			return {};
-		}
 		return {rec.union_all ? NativePhysicalImplementation::RECURSIVE_UNION_ALL
 		                      : NativePhysicalImplementation::RECURSIVE_UNION};
 	}
@@ -4814,7 +4811,11 @@ struct NativePhysicalCandidateProvider::State {
 
 	void PrepareColumnDataLayout(GroupExpressionId expression, idx_t child_index, const CostContext &producer,
 	                             NativeCandidateWork &work, ColumnDataProgress &cursor) {
-		const auto &types = memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[child_index];
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		const auto &op = snapshot.GetOperator();
+		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		const auto &types = recursive ? op.Cast<LogicalRecursiveCTE>().ReferenceTypes(false)
+		                              : snapshot.GetChildOutputTypes()[child_index];
 		if (types.empty()) {
 			return;
 		}
@@ -4863,7 +4864,8 @@ struct NativePhysicalCandidateProvider::State {
 				block.vector_bytes.push_back(bytes);
 				cursor.descriptor = true;
 			}
-			if (type != PhysicalType::VARCHAR) {
+			// A later frontier can contain values outside the first step's string statistics.
+			if (type != PhysicalType::VARCHAR || recursive) {
 				continue;
 			}
 			if (!columns) {
@@ -5516,11 +5518,36 @@ struct NativePhysicalCandidateProvider::State {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
 				const bool cache_delim = result.cost.delim_producer.IsValid() && !result.cost.delim_producer.GetIndex();
-				if (implementation == NativePhysicalImplementation::RECURSIVE_UNION) {
-					auto types = memo.GetOperatorSnapshot(owner.expression).GetChildOutputTypes()[0];
+				if (implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
+				    result.cost.recursive_using_key) {
+					auto &rec = memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalRecursiveCTE>();
+					vector<LogicalType> types;
+					vector<AggregateObject> aggregates;
+					vector<unique_ptr<Expression>> representatives;
+					if (result.cost.recursive_using_key) {
+						for (auto &payload : rec.payload_aggregates) {
+							work.budget.CheckInterrupt();
+							aggregates.emplace_back(payload->Cast<BoundAggregateExpression>());
+						}
+						for (auto &key : rec.key_targets) {
+							work.budget.CheckInterrupt();
+							unique_ptr<Expression> normalizer;
+							auto index = key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+							auto representative =
+							    PrepareRecursiveKey(context, key->GetReturnType(), types.size(), index, normalizer);
+							types.push_back(normalizer->GetReturnType());
+							if (representative) {
+								aggregates.emplace_back(representative->Cast<BoundAggregateExpression>());
+								representatives.push_back(std::move(representative));
+							}
+						}
+					} else {
+						types = rec.internal_types;
+					}
 					types.push_back(LogicalType::HASH);
 					TupleDataLayout layout;
-					layout.Initialize(std::move(types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+					layout.Initialize(std::move(types), std::move(aggregates),
+					                  TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 					auto memory =
 					    GroupedJoinMemory(layout, result.cost.output.local_rows, result.cost.output.width_bytes, 0);
 					if (!memory) {
@@ -6363,7 +6390,8 @@ struct NativePhysicalCandidateProvider::State {
 			                                                                 : CostOperation::RECURSIVE_UNION;
 			result.cost.cte_policy = cte_policy;
 			result.cost.ref_recurring = op.Cast<LogicalRecursiveCTE>().ref_recurring;
-			if (implementation == NativePhysicalImplementation::RECURSIVE_UNION) {
+			result.cost.recursive_using_key = !op.Cast<LogicalRecursiveCTE>().key_targets.empty();
+			if (implementation == NativePhysicalImplementation::RECURSIVE_UNION || result.cost.recursive_using_key) {
 				result.cost.aggregate_memory_bytes = 0;
 			}
 			break;

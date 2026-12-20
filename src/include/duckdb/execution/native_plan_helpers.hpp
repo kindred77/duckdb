@@ -20,6 +20,7 @@ namespace selfevol {
 struct FilterChoice;
 }
 class ClientContext;
+class Expression;
 class LogicalOperator;
 class PhysicalOperator;
 class PhysicalPlan;
@@ -30,6 +31,9 @@ struct ColumnIndex;
 
 PhysicalOperator &BuildDelimJoin(ClientContext &context, PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
                                  PhysicalOperator &plan, idx_t delim_index);
+
+unique_ptr<Expression> PrepareRecursiveKey(ClientContext &context, const LogicalType &type, idx_t key, idx_t column,
+                                           unique_ptr<Expression> &normalizer);
 
 class NativeAsOfLoopPlan;
 shared_ptr<const NativeAsOfLoopPlan> BindAsOfLoopPlan(ClientContext &context, const LogicalComparisonJoin &op,

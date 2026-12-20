@@ -250,7 +250,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			if (consumer.chunk_types.size() != producer.column_count) {
 				return false;
 			}
-			auto &types = producer.children[0]->types;
+			const auto &types = producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE
+			                        ? producer.Cast<LogicalRecursiveCTE>().ReferenceTypes(consumer.is_recurring)
+			                        : producer.children[0]->types;
 			for (idx_t i = 0; i < types.size(); i++) {
 				context.InterruptCheck();
 				if (!types[i].EqualsIncludingCollation(consumer.chunk_types[i])) {

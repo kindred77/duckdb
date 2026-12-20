@@ -577,6 +577,13 @@ private:
 		auto checkpoint = [&]() {
 			budget.RecordMandatoryWork();
 		};
+		if (logical.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			auto &rec = logical.Cast<LogicalRecursiveCTE>();
+			for (auto column : ProjectionIndex::GetIndexes(rec.column_count)) {
+				checkpoint();
+				replacements.emplace(ColumnBinding(rec.table_index, column), ColumnBinding(cte_instance, column));
+			}
+		}
 		auto instances =
 		    NativeRuleFragment::RebindLocalOperator(logical, binder, replacements, inputs.empty(), checkpoint);
 		if (logical.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {

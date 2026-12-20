@@ -249,7 +249,9 @@ struct CostInput {
 	//! One result projection per source, independent of the number of integer finalizers.
 	CostFinalizeSource finalize_source = CostFinalizeSource::NONE;
 	bool sample_blocking = false;
-	//! A recurring reference retains every previous frontier in a separate collection.
+	//! Keyed recursion drains its hash state only after convergence.
+	bool recursive_using_key = false;
+	//! Only unkeyed recurring scans retain previous frontiers in a separate collection.
 	bool ref_recurring = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;

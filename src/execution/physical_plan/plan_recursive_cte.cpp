@@ -3,6 +3,7 @@
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -19,39 +20,50 @@
 
 namespace duckdb {
 
-PhysicalOperator &PhysicalPlanGenerator::BuildRecursiveUnion(LogicalRecursiveCTE &op,
-                                                             const std::function<PhysicalOperator &(idx_t)> &child) {
-	D_ASSERT(op.key_targets.empty());
-	auto working_table = make_shared_ptr<ColumnDataCollection>(context, op.internal_types);
-	working_table->EnableSharedListChildren();
-	recursive_cte_tables[op.table_index] = working_table;
-	auto &left = child(0);
-	auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
-	recurring_cte_tables[op.table_index] = recurring_table;
-	planning_recursive_cte_depth++;
-	auto &right = child(1);
-	planning_recursive_cte_depth--;
-	auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
-	                                       op.union_all ? RecursiveCTEMode::UNION_ALL : RecursiveCTEMode::UNION, left,
-	                                       right, op.estimated_cardinality);
-	auto &cast_cte = cte.Cast<PhysicalRecursiveCTE>();
-	cast_cte.ref_recurring = op.ref_recurring;
-	cast_cte.recurring_table = recurring_table;
-	cast_cte.distinct_types = op.types;
-	cast_cte.working_table = working_table;
-	cast_cte.non_repeatable_operators = non_repeatable_operators;
-	return cte;
+unique_ptr<Expression> PrepareRecursiveKey(ClientContext &context, const LogicalType &type, idx_t key, idx_t column,
+                                           unique_ptr<Expression> &normalizer) {
+	normalizer = make_uniq<BoundReferenceExpression>(type, key);
+	if (!ExpressionBinder::PushCollation(context, normalizer, type)) {
+		return nullptr;
+	}
+	FunctionBinder function_binder(context);
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq<BoundReferenceExpression>(type, column));
+	return function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, FirstFun::Name, {type}),
+	                                             std::move(children));
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	D_ASSERT(op.children.size() == 2);
+	return BuildRecursiveUnion(
+	    op, [&](idx_t index) -> PhysicalOperator & { return CreatePlanRecursive(*op.children[index]); });
+}
+
+PhysicalOperator &PhysicalPlanGenerator::BuildRecursiveUnion(LogicalRecursiveCTE &op,
+                                                             const std::function<PhysicalOperator &(idx_t)> &child) {
+	auto working_table = make_shared_ptr<ColumnDataCollection>(context, op.ReferenceTypes(false));
 	if (op.key_targets.empty()) {
-		return BuildRecursiveUnion(
-		    op, [&](idx_t index) -> PhysicalOperator & { return CreatePlanRecursive(*op.children[index]); });
+		working_table->EnableSharedListChildren();
 	}
-	auto working_table = make_shared_ptr<ColumnDataCollection>(context, op.union_all ? op.internal_types : op.types);
 	recursive_cte_tables[op.table_index] = working_table;
-	auto &left = CreatePlanRecursive(*op.children[0]);
+	auto &left = child(0);
+	auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
+	recurring_cte_tables[op.table_index] = recurring_table;
+	if (op.key_targets.empty()) {
+		planning_recursive_cte_depth++;
+		auto &right = child(1);
+		planning_recursive_cte_depth--;
+		auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
+		                                       op.union_all ? RecursiveCTEMode::UNION_ALL : RecursiveCTEMode::UNION,
+		                                       left, right, op.estimated_cardinality);
+		auto &cast_cte = cte.Cast<PhysicalRecursiveCTE>();
+		cast_cte.ref_recurring = op.ref_recurring;
+		cast_cte.recurring_table = recurring_table;
+		cast_cte.distinct_types = op.types;
+		cast_cte.working_table = working_table;
+		cast_cte.non_repeatable_operators = non_repeatable_operators;
+		return cte;
+	}
 
 	vector<LogicalType> distinct_types, payload_types;
 	vector<idx_t> distinct_idx, payload_idx;
@@ -95,11 +107,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	vector<bool> key_requires_normalization;
 	vector<idx_t> key_representative_indices(distinct_types.size(), DConstants::INVALID_INDEX);
 	bool has_key_normalizers = false;
-	FunctionBinder function_binder(context);
 	for (idx_t key_idx = 0; key_idx < distinct_types.size(); key_idx++) {
-		unique_ptr<Expression> normalizer = make_uniq<BoundReferenceExpression>(distinct_types[key_idx], key_idx);
-		const auto requires_normalization =
-		    ExpressionBinder::PushCollation(context, normalizer, distinct_types[key_idx]);
+		unique_ptr<Expression> normalizer;
+		auto representative =
+		    PrepareRecursiveKey(context, distinct_types[key_idx], key_idx, distinct_idx[key_idx], normalizer);
+		const bool requires_normalization = bool(representative);
 		has_key_normalizers = has_key_normalizers || requires_normalization;
 		key_requires_normalization.push_back(requires_normalization);
 		hash_key_types.push_back(normalizer->GetReturnType());
@@ -108,10 +120,6 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 			continue;
 		}
 
-		vector<unique_ptr<Expression>> children;
-		children.push_back(make_uniq<BoundReferenceExpression>(distinct_types[key_idx], distinct_idx[key_idx]));
-		auto representative = function_binder.BindAggregateFunction(
-		    GetBuiltinAggregateFunction(context, FirstFun::Name, {distinct_types[key_idx]}), std::move(children));
 		key_representative_indices[key_idx] = payload_aggregates.size();
 		aggregate_types.push_back(representative->GetReturnType());
 		payload_aggregates.push_back(std::move(representative));
@@ -145,9 +153,6 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 		}
 	}
 
-	// If the key variant has been used, a recurring table will be created.
-	auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
-	recurring_cte_tables[op.table_index] = recurring_table;
 	{
 		auto &planning_info = recursive_cte_planning[op.table_index];
 		planning_info.using_key = true;
@@ -159,7 +164,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	}
 
 	planning_recursive_cte_depth++;
-	auto &right = CreatePlanRecursive(*op.children[1]);
+	auto &right = child(1);
 	planning_recursive_cte_depth--;
 	auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
 	                                       op.union_all ? RecursiveCTEMode::KEY_UNION_ALL : RecursiveCTEMode::KEY_UNION,
