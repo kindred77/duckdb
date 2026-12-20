@@ -9067,6 +9067,22 @@ TEST_CASE("Native aggregate recipes retain selected column metadata at equal car
 	con.Rollback();
 }
 
+TEST_CASE("CBO set operations resume window layout and selected child work",
+          "[cbo][cbo_native_physical][cbo_setop_resume]") {
+	const auto prune = GENERATE(false, true);
+	const auto op = GENERATE(string("EXCEPT ALL"), string("INTERSECT ALL"), string("UNION"), string("UNION ALL"));
+	CAPTURE(prune, op);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	CheckSelectedCostResume(con,
+	                        "SELECT i%5 v, (i%3)::VARCHAR k FROM range(31) t(i) " + op +
+	                            " SELECT j%5, (j%3)::VARCHAR FROM range(23) t(j)",
+	                        prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("Native set operation costs consume selected fractional inputs", "[cbo][cbo_a5_setop_cost]") {
 	const auto operation = GENERATE(string("UNION ALL"), string("UNION"), string("EXCEPT ALL"), string("EXCEPT"),
 	                                string("INTERSECT ALL"), string("INTERSECT"));
