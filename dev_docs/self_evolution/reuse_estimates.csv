@@ -1,4 +1,6 @@
 family,query,runs_a,runs_b,required_runs
+nc7j,Q656,4,2,4
+nc7j,Q780,4,2,4
 kbr2,Q297,5,2,5
 sort_runs_mid,Q25,6,5,6
 sort_runs_g24,Q619,7,3,7
@@ -7,7 +9,9 @@ sort_runs_g8,Q516,2,11,11
 kbr1,Q211,13,10,13
 kic03,Q540,13,8,13
 kwgt2,Q539,17,7,17
+nc7j,Q593,14,19,19
 sort_runs_mini,Q18,20,28,28
+nc7j,Q562,28,19,28
 kd0,Q96,17,30,30
 kd3,Q24,16,32,32
 kbr1,Q152,28,32,32

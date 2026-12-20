@@ -278,6 +278,9 @@ std::optional<idx_t> CompiledFilter::TryDirect(const Vector &keys, array_ptr<con
 	    out.Capacity() < n) {
 		return std::nullopt;
 	}
+	if (mapping && (directory.size() - 1 > INT32_MAX || int64_t(lower) + int64_t(directory.size() - 2) > INT32_MAX)) {
+		return std::nullopt;
+	}
 	auto fn = flags     ? module->region->bitmap_probe
 	          : mapping ? module->region->direct_dict
 	                    : module->region->direct_probe;
@@ -293,7 +296,7 @@ std::optional<idx_t> CompiledFilter::TryDirect(const Vector &keys, array_ptr<con
 		return std::nullopt;
 	}
 	auto data = view->data;
-	if (view->indices || view->validity) {
+	if (view->indices || (view->validity && !FlatVector::Validity(keys).CheckAllValid(n))) {
 		for (auto value : keys.Values<int32_t>()) {
 			if (!value.IsValid()) {
 				return std::nullopt;

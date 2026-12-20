@@ -33,6 +33,9 @@ public:
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
+	virtual bool ExpandDirectDomain() const {
+		return true;
+	}
 	virtual std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &,
 	                                       SelectionVector &, optional_ptr<SelectionVector>,
 	                                       std::optional<array_ptr<bool>> flags = std::nullopt,

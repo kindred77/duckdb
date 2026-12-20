@@ -63,7 +63,8 @@ public:
 	static constexpr idx_t DefaultRowCapacity() {
 		return MAX_BYTES / sizeof(uint64_t);
 	}
-	void EnableDirectProbe() {
+	void EnableDirectProbe(bool expand) {
+		expand_direct = expand;
 		direct_probe = true;
 	}
 	bool HasDirectProbe() const {
@@ -101,6 +102,7 @@ protected:
 	}
 
 	bool direct_probe = false;
+	bool expand_direct = false;
 	int32_t direct_minimum = 0;
 	idx_t direct_domain = 0;
 	static constexpr idx_t MAX_BYTES = 8ULL * 1024 * 1024;
