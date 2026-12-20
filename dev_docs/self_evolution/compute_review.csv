@@ -128,7 +128,7 @@ Q579,PROJECTION,0.0.0.0.0.0.0.0.0.0.0,,,,below_break_even,nd9d,37976,593,-88595,
 Q580,PROJECTION,0.0.0.0.0.1.0.0,,,,retain_native,sort_runs_g24,-9957,-33763,-76767,rejected,
 Q581,PROJECTION,0.0.1.0.0.0.0.0.0,,,,below_break_even,nd9d,26769,61097,-57468,rejected,
 Q584,WINDOW,0.0.0.0.0.0.0.0.0.0.0.0,19973.1754,WINDOW,17344.0616,unstable,date_rank_Q584,-147177,278169,-167326,rejected,
-Q585,WINDOW,0.0.0.0.0.0.0.0.0,19306.721,WINDOW,17645.2294,unstable,lag_batch_Q585,-104126,37408,-135825,rejected,
+Q585,WINDOW,0.0.0.0.0.0.0.0.0,19306.721,WINDOW,17645.2294,unstable,lag_batch_Q585,-104126,37408,-135825,rejected,nn10w
 Q587,PROJECTION,0.0.0.0.0,,,,retain_native,kic16,-23813,-50374,-79173,rejected,
 Q593,JOIN_PROBE,0.0.0.0.0.0.0,,,,below_break_even,nj5j,-1736,22929,-152979,rejected,
 Q595,JOIN_PROBE,0.0,,,,retain_native,nk2j,4841,-4060,-160244,rejected,
@@ -197,7 +197,7 @@ Q713,KEYED_GROUP,0.1.1.0.0,2442.6776,,,retain_native,kjvalid,-1457721,-1415790,-
 Q714,KEYED_GROUP,0.1.0.0.1.0.0,1988.0846,,,retain_native,kjempty,-862969,-854669,-893540,rejected,
 Q718,JOIN_PROBE,0.0.0.0.0.0,,,,retain_native,nl10k,-12048,-24135,-138749,rejected,
 Q721,WINDOW,0.0.0.0.0,31939.5835,WINDOW,30753.4774,unstable,date_rank_Q721,-103309,284921,-124915,rejected,
-Q722,WINDOW,0.0.0.0.0.0.0.0.0,19284.4152,WINDOW,17364.3115,unstable,date_rank_Q722,414875,-139523,-162403,rejected,
+Q722,WINDOW,0.0.0.0.0.0.0.0.0,19284.4152,WINDOW,17364.3115,unstable,date_rank_Q722,414875,-139523,-162403,admitted,nn10w
 Q723,ORDER_BY,0.0,,WINDOW,10292.9675,retain_native,lag_batch_Q723,-521463,-42179,-562295,rejected,
 Q725,TABLE_SCAN,0.0.0.0.0,1285.9445,,,retain_native,rank_tail,-11615,25376,-49440,rejected,
 Q728,LITERAL_PROJECT,0.0.0.0.0.0.0.0.0.0,,,,retain_native,kic11,-1053,887,-43349,rejected,

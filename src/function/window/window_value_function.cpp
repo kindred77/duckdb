@@ -1,6 +1,4 @@
 #include "duckdb/common/bignum.hpp"
-#include "duckdb/common/vector/vector_iterator.hpp"
-#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -843,25 +841,21 @@ void WindowLeadLagExecutor::GetData(ExecutionContext &context, DataChunk &eval_c
 		if (argument >= 0 &&
 		    glstate.rank->Window(ExpressionType::WINDOW_LAG, row_idx, {partition_begin, count}, {partition_begin, 0},
 		                         NumericCast<idx_t>(argument), {positions, count})) {
-			if (!has_default && result.GetType() == LogicalType::DATE) {
-				// Fixed offsets advance through the source chunk even across partition boundaries.
-				auto writer = FlatVector::Writer<date_t>(result, count);
+			if (!has_default && TypeIsConstantSize(result.GetType().InternalType())) {
+				// Copy one contiguous source span per chunk, then mask cells crossing partition boundaries.
 				for (idx_t j = 0; j < count;) {
 					if (positions[j] < 0) {
-						writer.WriteNull();
-						++j;
+						FlatVector::SetNull(result, j++, true);
 						continue;
 					}
 					auto start = NumericCast<idx_t>(positions[j]);
 					auto offset = cursor.Seek(start);
-					auto values = cursor.chunk.data[0].Values<date_t>();
 					auto width = MinValue(count - j, cursor.chunk.size() - offset);
-					for (idx_t k = 0; k < width; k++) {
+					VectorOperations::Copy(cursor.chunk.data[0], result, offset + width, offset, j);
+					for (idx_t k = 1; k < width; k++) {
 						D_ASSERT(positions[j + k] < 0 || NumericCast<idx_t>(positions[j + k]) == start + k);
-						if (positions[j + k] < 0 || !values[offset + k].IsValid()) {
-							writer.WriteNull();
-						} else {
-							writer.WriteValue(values[offset + k].GetValue());
+						if (positions[j + k] < 0) {
+							FlatVector::SetNull(result, j + k, true);
 						}
 					}
 					j += width;
