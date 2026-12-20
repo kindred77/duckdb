@@ -44,6 +44,10 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
+	const bool price_operators = std::getenv("YIHUDB_PRICE_OPERATORS") != nullptr;
+	if (price_operators) {
+		limits.operator_setup_work = STANDARD_VECTOR_SIZE;
+	}
 	if (cbo) {
 		REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=true"));
 		REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=true"));
@@ -146,6 +150,19 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(catalog->LiveSlots() == 1);
 	auto version = report.version;
 	auto retention = report.retention;
+	if (price_operators) {
+		REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=true"));
+		REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=true"));
+		FilterExperiment::PrepareCBOInputs(*origin.context, true, true);
+		FilterExperiment::PrepareCBOInputs(*peer.context, true, true);
+		auto price = catalog->OperatorPrice(report, *limits.operator_setup_work);
+		REQUIRE(price.Price(100000000, 100000000, false));
+		REQUIRE_FALSE(price.Price(100000000, 100000000, true));
+		price.setup_work = 1e30;
+		REQUIRE_FALSE(price.Price(100000000, 100000000, false));
+		std::printf("OPERATOR_PRICE,%u,%.6f\n", unsigned(family), price.relative_cost);
+		std::fflush(stdout);
+	}
 	if (cbo) {
 		auto sql = YihuDBQuery(root, holdouts.front().first);
 		auto before = catalog->ExecutedRows(report);
@@ -242,7 +259,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	}
 	auto window = [&](const string &id, idx_t rows) {
 		auto sql = rows ? YihuDBQuery(root, id) : "SELECT sum(id) FROM test.city";
-		if (predicate) {
+		if (predicate || price_operators) {
 			// SubmitOn installs the family-specific scan lease on both connections.
 			warm(sql);
 		} else {
@@ -340,6 +357,9 @@ TEST_CASE("Self evolution YihuDB concurrent membership", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::FILTER, "Q267", {}, false, true);
 }
 
+TEST_CASE("Self evolution YihuDB costed small probes", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::SMALL_DIRECT_JOIN, "Q777", {{"Q656", 300000000}, {"Q780", 300000000}});
+}
 TEST_CASE("Self evolution YihuDB automatic small probes", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::SMALL_DIRECT_JOIN, "Q777", {{"Q656", 300000000}, {"Q524", 300000000}});
 }
@@ -421,6 +441,26 @@ TEST_CASE("Self evolution YihuDB automatic contains", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB automatic text scan", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::TEXT_SCAN, "Q493", {{"Q500", 2769}, {"Q509", 9768}});
+}
+TEST_CASE("Self evolution YihuDB priced input plans", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_PRICED_PLANS");
+	if (!root || !ids) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	FilterExperiment::PrepareCBOInputs(*con.context, true, true);
+	for (auto &id : StringUtil::Split(ids, ',')) {
+		REQUIRE(id.size() > 1);
+		REQUIRE(id.find_first_not_of("0123456789", 1) == string::npos);
+		REQUIRE(id.front() == 'Q');
+		auto result = con.Query("EXPLAIN " + YihuDBQuery(root, id));
+		std::printf("PRICE_PLAN,%s,%u,%s\n", id.c_str(), unsigned(result->HasError()), result->ToString().c_str());
+	}
 }
 TEST_CASE("Self evolution costed filter guards", "[.][selfevol]") {
 	FilterChoice choice {1, 2, 0.5, 10};

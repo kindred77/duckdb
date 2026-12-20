@@ -1,5 +1,11 @@
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include <cmath>
+#include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
@@ -67,15 +73,17 @@ const char PRUNING_TAG = 0;
 constexpr const char *PRUNING_KEY = "selfevol.cbo_input.v1";
 class PruningScope final : public ClientContextState {
 public:
+	bool normalize = false;
 	const void *GetStateTag() const override {
 		return &PRUNING_TAG;
 	}
 };
 } // namespace
-void FilterExperiment::PrepareCBOInputs(ClientContext &context, bool enable) {
+void FilterExperiment::PrepareCBOInputs(ClientContext &context, bool enable, bool normalize) {
 	auto &states = context.GetContext().GetRegisteredState();
 	if (enable) {
 		auto scope = make_shared_ptr<PruningScope>();
+		scope->normalize = normalize;
 		if (states.GetOrInsert(PRUNING_KEY, scope) != scope) {
 			throw InvalidInputException("Duplicate input preparation");
 		}
@@ -83,10 +91,11 @@ void FilterExperiment::PrepareCBOInputs(ClientContext &context, bool enable) {
 		states.RemoveIf(PRUNING_KEY, [](ClientContextState &state) { return state.GetStateTag() == &PRUNING_TAG; });
 	}
 }
-bool FilterExperiment::PruneCBOInputs(ClientContext &context) {
+bool FilterExperiment::PruneCBOInputs(ClientContext &context, bool normalize) {
 	bool enabled = false;
-	context.GetContext().GetRegisteredState().ForEachState(
-	    [&](ClientContextState &state) { enabled |= state.GetStateTag() == &PRUNING_TAG; });
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
+		enabled |= state.GetStateTag() == &PRUNING_TAG && (!normalize || state.Cast<PruningScope>().normalize);
+	});
 	return enabled;
 }
 
@@ -164,12 +173,89 @@ void FilterExperiment::EnableBoundary(ClientContext &context, Capture capture, b
 		throw InvalidInputException("Filter experiment key already in use");
 	}
 }
-FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context, bool single_key) {
+namespace {
+constexpr const char *OPERATOR_KEY = "selfevol.operator.prices";
+const char OPERATOR_TAG = 0;
+class OperatorPrices final : public ClientContextState {
+public:
+	OperatorPrices(FilterExperiment::Target target_p, FilterChoice price_p) : target(target_p), price(price_p) {
+	}
+	const void *GetStateTag() const override {
+		return &OPERATOR_TAG;
+	}
+	void QueryEnd(ClientContext &, optional_ptr<ErrorData>) override {
+		selected.clear();
+	}
+	const FilterExperiment::Target target;
+	const FilterChoice price;
+	reference_set_t<const PhysicalOperator> selected;
+};
+} // namespace
+void FilterExperiment::EnableOperatorPricing(ClientContext &context, Target target, FilterChoice price) {
+	auto state = make_shared_ptr<OperatorPrices>(target, price);
+	if (context.GetContext().GetRegisteredState().GetOrInsert(OPERATOR_KEY, state) != state) {
+		throw InvalidInputException("Duplicate operator pricing");
+	}
+}
+void FilterExperiment::DisableOperatorPricing(ClientContext &context) {
+	context.GetContext().GetRegisteredState().RemoveIf(
+	    OPERATOR_KEY, [](ClientContextState &s) { return s.GetStateTag() == &OPERATOR_TAG; });
+}
+void FilterExperiment::PriceOperator(ClientContext &context, const PhysicalOperator &op, std::optional<double> rows) {
+	optional_ptr<OperatorPrices> prices;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &OPERATOR_TAG) {
+			prices = s.Cast<OperatorPrices>();
+		}
+	});
+	// One unit per input row. Only the replaceable local work competes.
+	if (!prices || !prices->price.Price(rows.value_or(0), rows.value_or(0), !rows)) {
+		return;
+	}
+	switch (prices->target) {
+	case Target::JOIN: {
+		if (op.type != PhysicalOperatorType::HASH_JOIN) {
+			return;
+		}
+		auto &join = op.Cast<PhysicalHashJoin>();
+		if (join.residual_info || join.conditions.size() != 1 || !join.conditions.front().IsComparison() ||
+		    join.conditions.front().GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+		    join.conditions.front().GetLHS().GetReturnType() != LogicalType::INTEGER) {
+			return;
+		}
+		break;
+	}
+	case Target::PROJECTION:
+		if (op.type != PhysicalOperatorType::PROJECTION ||
+		    !ProjectionExperiment::Bind(context, op.Cast<PhysicalProjection>().select_list)) {
+			return;
+		}
+		break;
+	case Target::SUMMARY:
+		if (op.type != PhysicalOperatorType::UNGROUPED_AGGREGATE ||
+		    !AggregateExperiment::Bind(context, op.Cast<PhysicalUngroupedAggregate>().aggregates)) {
+			return;
+		}
+		break;
+	}
+	prices->selected.insert(op);
+}
+bool FilterExperiment::Allowed(ClientContext &context, const PhysicalOperator &op, bool required) {
+	bool allowed = !required;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+		if (s.GetStateTag() == &OPERATOR_TAG) {
+			allowed = s.Cast<OperatorPrices>().selected.count(op) != 0;
+		}
+	});
+	return allowed;
+}
+FilterExperiment::Binder FilterExperiment::BoundaryBinder(ClientContext &context, bool single_key,
+                                                          optional_ptr<const PhysicalOperator> op) {
+	const bool allow = !Settings::Get<DebugEnableCboSetting>(context) || (op && Allowed(context, *op, true));
 	Binder binder;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 		if (s.GetStateTag() == &EXPERIMENT_TAG && s.Cast<FilterExperimentState>().boundary &&
-		    s.Cast<FilterExperimentState>().single_key == single_key &&
-		    !Settings::Get<DebugEnableCboSetting>(context)) {
+		    s.Cast<FilterExperimentState>().single_key == single_key && allow) {
 			binder = s.Cast<FilterExperimentState>().binder;
 		}
 	});

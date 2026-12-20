@@ -47,6 +47,7 @@ struct MaintenanceLimits {
 	idx_t projection_timed_blocks = 1024;
 	//! In native expression work units. Absent outside the explicit CBO experiment.
 	std::optional<double> filter_setup_work;
+	std::optional<double> operator_setup_work;
 };
 
 enum class ReviewStatus : uint8_t { STALE, INVALID, KEPT, WATCH, RETIRED, QUARANTINED };
@@ -203,6 +204,7 @@ public:
 	void Retire(bool unsafe);
 	void RetireIfCurrent(const MaintenanceReport &publication);
 	idx_t ExecutedRows(const MaintenanceReport &publication);
+	FilterChoice OperatorPrice(const MaintenanceReport &publication, double setup);
 #ifdef SELFEVOL_JITLINK_BUDGET
 	shared_ptr<llvm_backend::ImageCache> BeginCompilationBatch() {
 		lock_guard<mutex> lock(maintenance_guard);

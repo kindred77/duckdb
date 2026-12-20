@@ -329,6 +329,7 @@ private:
 		result->source_stage = plan.key.stage.index;
 		result->source_cost_context = plan.id.index;
 		result->estimated_cardinality = recipe.estimated_cardinality;
+		result->known_rows = plan.statistics->rows;
 		result->selected_cost = plan.cost.total;
 		result->enforcer = plan.enforcer;
 		result->single_source = plan.properties.single_source;

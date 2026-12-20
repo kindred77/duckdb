@@ -1,5 +1,7 @@
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_rule_callback.hpp"
@@ -110,10 +112,21 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = simplifier.Optimize(std::move(plan));
 	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
+	const bool normalize = selfevol::FilterExperiment::PruneCBOInputs(optimizer.context, true);
+	if (normalize && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER)) {
+		budget.RecordMandatoryWork();
+		AggregateFunctionRewriter rewriter(optimizer);
+		rewriter.Optimize(plan);
+	}
 	if (selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
 		RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
 		unused.VisitOperator(plan);
+	}
+	if (normalize && !plan->CTEContainsDML() && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+		budget.RecordMandatoryWork();
+		StatisticsPropagator propagator(optimizer, plan);
+		propagator.PropagateStatistics(plan);
 	}
 	budget.CheckInterrupt();
 	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {

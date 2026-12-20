@@ -3,6 +3,7 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include <chrono>
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -82,7 +83,11 @@ OperatorResultType PhysicalProjection::Execute(ExecutionContext &context, DataCh
 }
 
 unique_ptr<OperatorState> PhysicalProjection::GetOperatorState(ExecutionContext &context) const {
-	return make_uniq<ProjectionState>(context, select_list);
+	auto result = make_uniq<ProjectionState>(context, select_list);
+	if (result->projection && !selfevol::FilterExperiment::Allowed(context.client, *this)) {
+		result->projection.reset();
+	}
+	return std::move(result);
 }
 
 bool PhysicalProjection::ParallelOperator() const {

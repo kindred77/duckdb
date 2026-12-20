@@ -38,6 +38,7 @@ struct NativeSelectedPhysicalNode {
 	idx_t source_stage;
 	idx_t source_cost_context;
 	idx_t estimated_cardinality;
+	optional_idx known_rows;
 	double selected_cost;
 	bool enforcer;
 };

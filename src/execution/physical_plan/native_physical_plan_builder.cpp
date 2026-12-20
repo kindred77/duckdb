@@ -712,6 +712,12 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	auto child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreateSelectedPlan(generator, *node.children[slot]);
 	};
+	auto price = [&](PhysicalOperator &op) -> PhysicalOperator & {
+		auto rows = node.children.front()->known_rows;
+		selfevol::FilterExperiment::PriceOperator(
+		    generator.context, op, rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+		return op;
+	};
 	switch (node.implementation) {
 	case NativePhysicalImplementation::WINDOW: {
 		const auto &program = std::get<shared_ptr<const NativeWindowRecipe>>(node.program);
@@ -801,7 +807,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		}
 		return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0));
 	case NativePhysicalImplementation::PROJECTION:
-		return BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0));
+		return price(BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0)));
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
 	case NativePhysicalImplementation::UNNEST:
@@ -815,13 +821,23 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
-		return BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), node.implementation, left, right);
+		return price(
+		    BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), node.implementation, left, right));
 	}
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
-	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
-		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, child(0));
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
+		auto &source = child(0);
+		auto &aggregate =
+		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, source);
+		// Aggregate lowering can introduce its own input projection outside the selected child.
+		if (aggregate.children.size() == 1 && &aggregate.children[0].get() != &source &&
+		    aggregate.children[0].get().type == PhysicalOperatorType::PROJECTION) {
+			price(aggregate.children[0]);
+		}
+		return price(aggregate);
+	}
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
 		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, child(0),
 		                              std::get<shared_ptr<const NativeLimitedDistinctPlan>>(node.program));

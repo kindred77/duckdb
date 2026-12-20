@@ -323,6 +323,9 @@ public:
 				return;
 			}
 			experiment = selfevol::AggregateExperiment::Bind(context.client, op.aggregates);
+			if (experiment && !selfevol::FilterExperiment::Allowed(context.client, op)) {
+				experiment.reset();
+			}
 			if (experiment && experiment->parts.size() == 3) {
 				auto &parts = experiment->parts;
 				using Reduction = selfevol::BigIntReduction;

@@ -520,6 +520,18 @@ void KernelCatalog::Retire(bool unsafe) {
 	old = RetireLocked(unsafe);
 }
 
+FilterChoice KernelCatalog::OperatorPrice(const MaintenanceReport &publication, double setup) {
+	lock_guard<mutex> lock(guard);
+	if (!ready || ready->unsafe.load() || !publication.retention || ready->slot->retention != publication.retention ||
+	    ready->descriptor->version != publication.version) {
+		throw InvalidInputException("Stale operator price");
+	}
+	auto &candidate = *ready->descriptor;
+	auto &evidence = candidate.evidence;
+	auto relative =
+	    evidence.validation_native_ns > 0 ? evidence.validation_fixed_ns / evidence.validation_native_ns : 0;
+	return {candidate.version, candidate.abi.version, relative, setup};
+}
 idx_t KernelCatalog::ExecutedRows(const MaintenanceReport &publication) {
 	lock_guard<mutex> lock(guard);
 	if (!ready || !publication.retention || ready->slot->retention != publication.retention) {
@@ -1129,13 +1141,30 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		if (arm) {
 			Install(context);
 		}
+		bool priced = false;
 		try {
+			if (arm && phase == Phase::VERIFY && limits.operator_setup_work) {
+				using Target = FilterExperiment::Target;
+				if (!IsDirect() && !IsProjection() && family != Family::SUMMARY) {
+					throw InvalidInputException("Unsupported operator pricing");
+				}
+				auto target = IsDirect() ? Target::JOIN : IsProjection() ? Target::PROJECTION : Target::SUMMARY;
+				FilterExperiment::EnableOperatorPricing(context, target,
+				                                        catalog->OperatorPrice(report, *limits.operator_setup_work));
+				priced = true;
+			}
 			results[arm] = execute();
 		} catch (...) {
+			if (priced) {
+				FilterExperiment::DisableOperatorPricing(context);
+			}
 			if (arm) {
 				Uninstall(context);
 			}
 			throw;
+		}
+		if (priced) {
+			FilterExperiment::DisableOperatorPricing(context);
 		}
 		if (arm) {
 			Uninstall(context);

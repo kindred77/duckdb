@@ -197,7 +197,7 @@ void JoinHashTable::FinishInitWithLayout(shared_ptr<TupleDataLayout> published_l
 		     join_type == JoinType::OUTER || join_type == JoinType::SEMI || join_type == JoinType::ANTI) &&
 		    equality_types[0] == LogicalType::INTEGER && !null_values_are_equal[0] && !residual_predicate &&
 		    conditions.size() == 1) {
-			auto binder = selfevol::FilterExperiment::BoundaryBinder(context, true);
+			auto binder = selfevol::FilterExperiment::BoundaryBinder(context, true, op);
 			if (binder) {
 				auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
 				if (kernel && kernel->Id()) {
@@ -2116,7 +2116,7 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 	                 ((ht.condition_types[0] == LogicalType::BIGINT && ht.condition_types[1] == LogicalType::VARCHAR) ||
 	                  (ht.condition_types[1] == LogicalType::BIGINT && ht.condition_types[0] == LogicalType::VARCHAR));
 	if (direct) {
-		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, true);
+		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, true, ht.op);
 		if (binder) {
 			auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
 			if (kernel) {
