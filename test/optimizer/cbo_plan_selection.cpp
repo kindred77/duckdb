@@ -83,7 +83,8 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 }
 } // namespace
 
-TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_plan_selection][cbo_blockwise]") {
+TEST_CASE("CBO binds blockwise and hash residual predicates against both full inputs",
+          "[cbo][cbo_plan_selection][cbo_blockwise]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -104,7 +105,18 @@ TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_
 	}
 	con.Commit();
 	using Type = LogicalOperatorType;
-	const vector<pair<string, Type>> cases {
+	struct JoinCase {
+		string sql;
+		Type logical;
+		bool hash = false;
+	};
+	const vector<JoinCase> cases {
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k AND (a.j<>b.v OR a.j IS NULL OR b.v IS NULL) ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true},
+	    {"SELECT a.i,b.v FROM bl a FULL JOIN br b ON a.i IS NOT DISTINCT FROM b.k AND abs(a.j-b.v)<2 ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true},
+	    {"SELECT a.j FROM bl a ANTI JOIN br b ON a.i=b.k AND abs(a.j-b.v)<2 ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true},
 	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k OR a.j<b.v ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
 	    {"SELECT a.i FROM bl a SEMI JOIN br b ON a.i=b.k OR a.j=b.v+1 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
 	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON abs(a.i-b.k)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
@@ -114,8 +126,10 @@ TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_
 	    {"SELECT a.i FROM bl a SEMI JOIN br b ON a.i<b.k AND a.j<>b.v ORDER BY ALL", Type::LOGICAL_COMPARISON_JOIN},
 	    {"SELECT a.j FROM bl a ANTI JOIN br b ON a.i>b.k AND a.j<>b.v ORDER BY ALL", Type::LOGICAL_COMPARISON_JOIN}};
 	for (auto &entry : cases) {
-		auto &sql = entry.first;
+		auto &sql = entry.sql;
 		CAPTURE(sql);
+		const auto physical_type =
+		    entry.hash ? PhysicalOperatorType::HASH_JOIN : PhysicalOperatorType::BLOCKWISE_NL_JOIN;
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 		auto expected = con.Query(sql);
 		auto replay = con.Query(sql);
@@ -145,17 +159,25 @@ TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_
 			}
 			REQUIRE(join->children.size() == 2);
 			auto &snapshot = memo.GetOperatorSnapshot(join->expression);
-			CHECK(snapshot.GetOperator().type == entry.second);
-			CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN);
+			CHECK(snapshot.GetOperator().type == entry.logical);
 			CHECK(join->input.build_child == 1);
-			CHECK(join->input.column_data_block.has_value());
-			CHECK(join->input.extra_cpu_work == 5 * 4 * double(snapshot.GetScalarProperties([]() {}).node_count));
+			const auto nodes = double(snapshot.GetScalarProperties([]() {}).node_count);
+			if (entry.hash) {
+				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::HASH_JOIN);
+				REQUIRE(nodes > 2);
+				CHECK(join->input.extra_cpu_work ==
+				      9 + (nodes - 2) * MinValue(20.0, MaxValue(5.0, join->input.output.local_rows)));
+			} else {
+				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN);
+				CHECK(join->input.column_data_block.has_value());
+				CHECK(join->input.extra_cpu_work == 5 * 4 * nodes);
+			}
 			CHECK(join->properties.order.keys.empty());
 			for (idx_t repeat = 0; repeat < 2; repeat++) {
 				auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget,
 				                                                     *planner.binder);
 				auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
-				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::BLOCKWISE_NL_JOIN) == 1);
+				CHECK(SelectedPhysicalCount(physical->Root(), physical_type) == 1);
 			}
 		}
 		con.Commit();
@@ -165,7 +187,7 @@ TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_
 		auto &config = ClientConfig::GetConfig(*con.context);
 		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 			calls++;
-			CHECK(SelectedPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::BLOCKWISE_NL_JOIN) == 1);
+			CHECK(SelectedPhysicalCount(data.physical_plan->Root(), physical_type) == 1);
 			return PhysicalResultCollector::GetResultCollector(context, data);
 		};
 		for (idx_t repeat = 0; repeat < 2; repeat++) {

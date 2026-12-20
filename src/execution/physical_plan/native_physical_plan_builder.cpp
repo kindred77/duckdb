@@ -265,6 +265,10 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			return "Native physical recipe requires an ordinary comparison join without delim state";
 		}
 		for (auto &condition : join.conditions) {
+			if (implementation == NativePhysicalImplementation::HASH_JOIN && join.join_type != JoinType::MARK &&
+			    !condition.IsComparison() && condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
+				continue;
+			}
 			if (!IsColumnJoinCondition(condition)) {
 				return "Native physical join recipe requires column comparisons";
 			}
