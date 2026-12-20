@@ -16,6 +16,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "yihudb_fixture.hpp"
 #include <chrono>
@@ -1346,6 +1347,183 @@ TEST_CASE("Self evolution YihuDB contains by date", "[.][selfevol]") {
 }
 TEST_CASE("Self evolution YihuDB double admission", "[.][selfevol]") {
 	CheckScanAdmission(ScanFamily::DOUBLE);
+}
+TEST_CASE("Self evolution scan decode contracts", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db), other(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto pages = make_shared_ptr<JitPageBudget>(16 << 20);
+	auto kernel = ByteEquality::Compile(pages);
+	vector<uint8_t> a(4098, 63), b = a;
+	for (idx_t n : {64U, 65U, 127U, 128U, 129U, 4097U}) {
+		array_ptr<const uint8_t> left(a.data() + 1, n), right(b.data() + 1, n);
+		REQUIRE(kernel->Equal(left, right));
+		REQUIRE_FALSE(kernel->Equal(left, {b.data(), n - 1}));
+		for (idx_t j = 1; j <= n; j++) {
+			b[j] ^= 1;
+			REQUIRE_FALSE(kernel->Equal(left, right));
+			b[j] ^= 1;
+		}
+	}
+	REQUIRE_FALSE(kernel->Equal({a.data(), 63}, {b.data(), 63}));
+	auto path = TestCreatePath("scan_decode.parquet");
+	auto write = [&](int32_t value) {
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT i+" + std::to_string(value) + " k FROM range(12000) t(i)) TO '" + path +
+		                          "' (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)"));
+	};
+	write(100);
+	auto sql = "SELECT sum(k) FROM read_parquet('" + path + "') WHERE k<200";
+	auto expected = con.Query(sql);
+	REQUIRE_FALSE(expected->HasError());
+	auto state = make_shared_ptr<ScanDecode>(ctx, pages, nullptr);
+	REQUIRE_THROWS(ScanDecode::Enable(*other.context, state));
+	ScanDecode::Enable(ctx, state);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	std::printf("DECODE_STATS,%llu,%llu,%llu\n", (unsigned long long)state->stored.load(),
+	            (unsigned long long)state->misses.load(), (unsigned long long)pages->reserved.load());
+	REQUIRE(state->stored == 1);
+	REQUIRE(state->hits == 0);
+	ScanDecode::Disable(ctx);
+	state->Install(std::move(kernel));
+	ScanDecode::Enable(ctx, state);
+	auto actual = con.Query(sql);
+	REQUIRE_FALSE(actual->HasError());
+	REQUIRE(expected->Equals(*actual));
+	REQUIRE(state->hits > 0);
+	REQUIRE_FALSE(ScanDecode::Get(*other.context));
+	auto hits = state->hits.load();
+	write(300);
+	auto replaced = con.Query(sql);
+	REQUIRE_FALSE(replaced->HasError());
+	REQUIRE(state->hits == hits);
+	ScanDecode::Disable(ctx);
+	auto native = con.Query(sql);
+	REQUIRE_FALSE(native->HasError());
+	REQUIRE(native->Equals(*replaced));
+	state.reset();
+	REQUIRE(pages->reserved == 0);
+	auto tiny = make_shared_ptr<JitPageBudget>(1);
+	state = make_shared_ptr<ScanDecode>(ctx, tiny, nullptr);
+	ScanDecode::Enable(ctx, state);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	ScanDecode::Disable(ctx);
+	REQUIRE(state->stored == 0);
+	REQUIRE(tiny->reserved == 0);
+	REQUIRE_THROWS(state->Install(ByteEquality::Compile(pages)));
+	REQUIRE(pages->reserved == 0);
+}
+TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto requested = std::getenv("YIHUDB_DECODE");
+	if (!root || !requested) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	auto &ctx = *con.context;
+	bool reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	using Clock = std::chrono::steady_clock;
+	auto elapsed = [](Clock::time_point begin) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
+	};
+	if (std::getenv("YIHUDB_SERIAL_DECODE")) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	}
+	const bool customer = std::getenv("YIHUDB_CUSTOMER_DECODE") != nullptr;
+	auto train = YihuDBQuery(root, customer ? "Q01" : "Q05");
+	auto check = YihuDBQuery(root, customer ? "Q18" : "Q17");
+	REQUIRE_NO_FAIL(con.Query(train));
+	auto start = Clock::now();
+	auto pages = make_shared_ptr<JitPageBudget>(64ULL << 20);
+	auto state = make_shared_ptr<ScanDecode>(ctx, pages, nullptr);
+	auto setup = elapsed(start);
+	auto pair = [&](const string &key, const string &sql, idx_t j) {
+		unique_ptr<QueryResult> results[2];
+		int64_t cost[2];
+		bool swap = reverse ^ (j % 4 == 1 || j % 4 == 2);
+		auto before = state->matched_bytes.load();
+		for (idx_t pos = 0; pos < 2; pos++) {
+			auto arm = pos ^ swap;
+			auto begin = Clock::now();
+			if (arm) {
+				ScanDecode::Enable(ctx, state);
+			}
+			results[arm] = con.Query(sql);
+			if (arm) {
+				ScanDecode::Disable(ctx);
+			}
+			cost[arm] = elapsed(begin);
+			REQUIRE_FALSE(results[arm]->HasError());
+		}
+		REQUIRE(results[0]->Equals(*results[1]));
+		auto work = state->matched_bytes.load() - before;
+		std::printf("DECODE_PAIR,%s,%d,%lld,%lld,%llu\n", key.c_str(), int(swap), (long long)cost[0],
+		            (long long)cost[1], (unsigned long long)work);
+		std::fflush(stdout);
+		if (key == "training" || key == "control") {
+			REQUIRE(work == 0);
+		} else if (key == "validation") {
+			REQUIRE(work > 0);
+		}
+		return cost[0] - cost[1];
+	};
+	int64_t delta = 0;
+	const idx_t trials = YihuDBReusePairs(8);
+	for (idx_t j = 0; j < trials; j++) {
+		delta += pair("training", train, j);
+	}
+	auto observation = setup + MaxValue<int64_t>(0, -delta);
+	REQUIRE(state->hits == 0);
+	std::printf("DECODE_STATS,%llu,%llu,%llu\n", (unsigned long long)state->stored.load(),
+	            (unsigned long long)state->misses.load(), (unsigned long long)pages->reserved.load());
+	REQUIRE(state->stored == 1);
+	start = Clock::now();
+	state->Install(ByteEquality::Compile(pages));
+	int64_t worst = INT64_MAX;
+	for (idx_t j = 0; j < 2; j++) {
+		worst = MinValue<int64_t>(worst, pair("validation", check, j));
+	}
+	auto maintenance = elapsed(start);
+	auto estimate = worst * int64_t(trials);
+	auto publish = estimate > observation + maintenance;
+	std::printf("DECODE_PREP,%d,%lld,%lld,%lld,%llu,%llu\n", int(publish), (long long)observation,
+	            (long long)maintenance, (long long)estimate, (unsigned long long)pages->reserved.load(),
+	            (unsigned long long)pages->last_worker_rss.load());
+	int64_t gross = 0, control = 0;
+	if (publish) {
+		auto repeats = std::getenv("YIHUDB_BRIEF_DECODE") ? 2 : YihuDBReusePairs(8);
+		unordered_set<string> seen;
+		for (auto &id : StringUtil::Split(requested, ',')) {
+			REQUIRE(id.size() > 1);
+			REQUIRE(id.front() == 'Q');
+			REQUIRE(id.find_first_not_of("0123456789", 1) == string::npos);
+			REQUIRE(seen.insert(id).second);
+			auto sql = YihuDBQuery(root, id);
+			REQUIRE(sql != train);
+			REQUIRE(sql != check);
+			std::printf("DECODE_QUERY,%s\n", id.c_str());
+			std::fflush(stdout);
+			for (idx_t j = 0; j < repeats; j++) {
+				gross += pair(id, sql, j);
+			}
+		}
+		string cold = "SELECT sum(i) FROM range(1000000) t(i)";
+		REQUIRE_NO_FAIL(con.Query(cold));
+		for (idx_t j = 0; j < repeats; j++) {
+			control += pair("control", cold, j);
+		}
+	}
+	auto held = pages->reserved.load();
+	auto duration = elapsed(start);
+	start = Clock::now();
+	state.reset();
+	auto retire = elapsed(start);
+	REQUIRE(pages->reserved == 0);
+	REQUIRE_FALSE(ScanDecode::Get(ctx));
+	std::printf("DECODE_NET,%lld,%lld,%lld,%llu,%lld\n", (long long)(gross - observation - maintenance - retire),
+	            (long long)control, (long long)retire, (unsigned long long)held, (long long)duration);
 }
 TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");

@@ -655,6 +655,62 @@ def conversion(plans, tested, active, positive, sql_dir, prior, report=None, scr
     print(Counter(r[-2] for r in result))
 
 
+def decode_receipts(name, logs):
+    """Rebuild two opposite complete SQL windows from byte equality receipts."""
+    result = []
+    queries = None
+    for order, path in enumerate(logs):
+        with Path(path).open(encoding="utf-8") as stream:
+            records = list(csv.reader(stream))
+        if ["state_database", "test_count"] not in records:
+            raise ValueError("Incomplete decode experiment")
+        pairs = defaultdict(list)
+        for r in records:
+            if r and r[0] == "DECODE_PAIR":
+                pairs[r[1]].append(tuple(map(int, r[2:])))
+        (prep,) = [r for r in records if r and r[0] == "DECODE_PREP"]
+        published, observation, maintenance, forecast, reserved, rss = map(int, prep[1:])
+        (net,) = [r for r in records if r and r[0] == "DECODE_NET"]
+        balance, noise, retirement, held, duration = map(int, net[1:])
+        if published != 1 or forecast <= observation + maintenance or reserved <= 0 or held != reserved:
+            raise ValueError("Invalid publication")
+        gross = 0
+        ids = set(pairs) - {"training", "validation", "control"}
+        if not ids or (queries is not None and ids != queries):
+            raise ValueError("Unpaired decode queries")
+        queries = ids
+        if len(pairs["training"]) not in (8,12,16,20,40) or len(pairs["validation"]) != 2 or len(pairs["control"]) < 2:
+            raise ValueError("Invalid calibration")
+        for q, samples in pairs.items():
+            n = len(samples)
+            if n < 2 or n % 2 or any(
+                arm != (order ^ int(i % 4 in (1, 2))) or min(a, b, work) < 0
+                for i, (arm, a, b, work) in enumerate(samples)
+            ):
+                raise ValueError(("Invalid decode pair", q))
+            native = sum(r[1] for r in samples)
+            fixed = sum(r[2] for r in samples)
+            work = min(r[3] for r in samples)
+            if q in {"training", "control"}:
+                if any(r[3] for r in samples) or (q == "control" and native - fixed != noise):
+                    raise ValueError("Unexpected training or control work")
+                if q == "training" and observation < max(0, fixed - native):
+                    raise ValueError("Undercharged observation")
+            elif q == "validation":
+                if not work or forecast != len(pairs["training"]) * min(r[1] - r[2] for r in samples) or maintenance < native + fixed:
+                    raise ValueError("Invalid prediction or charge")
+            else:
+                if not re.fullmatch(r"Q[0-9]+", q) or n != len(pairs["control"]) or not work:
+                    raise ValueError(("Missing decode work", q))
+                gross += native - fixed
+                standalone = native - fixed - observation - maintenance - retirement
+                result.append([name, "ab"[order], q, n, native, fixed, observation, maintenance, retirement,
+                               standalone, balance, noise, "footer_byte", work])
+        if gross - observation - maintenance - retirement != balance:
+            raise ValueError("Invalid decode net")
+    return result
+
+
 def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, prior=(),
              report=None, screens=None, profiles=None, scans=None, reuse=None):
     """Verify shared costs before computing conservative per-query break-even estimates."""
@@ -669,7 +725,7 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
             if "work_unit" in row:
                 unit = row.pop("work_unit")
                 work = int(row.pop("hit_work"))
-                if work < 0 or unit not in {"row", "predicate_input"}:
+                if work < 0 or unit not in {"row", "predicate_input", "footer_byte"}:
                     raise ValueError(("Invalid workload receipt", name, query))
                 hits[name, query][label] = (unit, work)
             window[query] = {k: int(v) for k, v in row.items()}
@@ -863,6 +919,11 @@ def automatic_windows(prefixes, output):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--decode-receipts"]:
+        if len(sys.argv) != 5:
+            sys.exit("Usage: summarize_inventory.py --decode-receipts NAME LOG_A LOG_B")
+        csv.writer(sys.stdout, lineterminator="\n").writerows(decode_receipts(sys.argv[2], sys.argv[3:]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--automatic-windows"]:
         if len(sys.argv) < 4:
             sys.exit("Usage: summarize_inventory.py --automatic-windows OUTPUT_CSV PREFIX [PREFIX ...]")

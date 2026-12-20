@@ -11,10 +11,29 @@
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "filter_emitter.hpp"
+#include "byte_equality_emitter.hpp"
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 #include "region_kernel.hpp"
 
 namespace duckdb {
 namespace selfevol {
+unique_ptr<ByteEquality> ByteEquality::Compile(shared_ptr<JitPageBudget> budget) {
+	class CompiledEquality final : public ByteEquality, private llvm_backend::JitOwner {
+		using Entry = uint32_t (*)(const_data_ptr_t, const_data_ptr_t, uint32_t);
+		Entry equal;
+
+	public:
+		explicit CompiledEquality(shared_ptr<JitPageBudget> pages_p) : JitOwner(std::move(pages_p)) {
+			llvm_backend::CompileKernel<llvm_backend::ByteEqualityEmitter>(*this, 64);
+			equal = reinterpret_cast<Entry>(Lookup("scan_equal"));
+		}
+		bool Equal(array_ptr<const uint8_t> left, array_ptr<const uint8_t> right) const override {
+			return left.size() >= 64 && left.size() <= ScanDecode::MAX_BYTES && left.size() == right.size() &&
+			       left.data() && right.data() && equal(left.data(), right.data(), NumericCast<uint32_t>(left.size()));
+		}
+	};
+	return make_uniq<CompiledEquality>(std::move(budget));
+}
 namespace {
 using Kernel = uint32_t (*)(const void *const *, const void *, uint32_t, uint32_t *);
 

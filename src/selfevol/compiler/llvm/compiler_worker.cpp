@@ -1,5 +1,6 @@
 // Linux test-bundle helper. Input and output are private anonymous files.
 #include "aggregate_emitter.hpp"
+#include "byte_equality_emitter.hpp"
 #include "linked_image.hpp"
 #include "filter_emitter.hpp"
 #include "projection_emitter.hpp"
@@ -89,7 +90,7 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 
 int main(int argc, char **argv) {
 	alarm(15);
-	if (argc != 4 || std::strcmp(argv[3], "linked-v16") != 0 || !Limit(RLIMIT_CORE, 0) ||
+	if (argc != 4 || std::strcmp(argv[3], "linked-v17") != 0 || !Limit(RLIMIT_CORE, 0) ||
 	    !Limit(RLIMIT_FSIZE, max_bytes + sizeof(LinkedImage))) {
 		return 1;
 	}
@@ -106,6 +107,9 @@ int main(int argc, char **argv) {
 	    destination.address % getpagesize() || !destination.capacity || destination.capacity > max_bytes ||
 	    destination.capacity % getpagesize() || destination.address > UINT64_MAX - destination.capacity) {
 		return 3;
+	}
+	if (std::strcmp(argv[2], ByteEqualityEmitter::FORMAT) == 0) {
+		return CompileRequest<ByteEqualityEmitter>(info, destination);
 	}
 	if (std::strcmp(argv[2], RegionEmitter::FORMAT) == 0) {
 		return CompileRequest<RegionEmitter>(info, destination);
