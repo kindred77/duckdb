@@ -2500,6 +2500,10 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 	};
 	const auto column_count = ids.size();
 	bound(1, 65536);
+	if (include_targets && !table.definition.primary_key_column) {
+		// Match the retained target allowance even when DELETE projects no user columns.
+		bound(selected, ROW_TARGET_FIXED_BYTES + POSITION_PROOF_BYTES * 4);
+	}
 	if (column_count) {
 		bound(page->row_count + selected, column_count * 256);
 	} else {
@@ -3707,7 +3711,6 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 		transaction.reservation->used = fold_reserved;
 		transaction.reservation->Resize(fold_reserved);
 	}
-	Require(table.definition.primary_key_column, "Positional row rewrites are not enabled");
 	auto rewrite_head = transaction.Head(table_id, tablet, true);
 	const auto saved_active = std::find(sources.begin(), sources.end(), rewrite_head.active_group_id) != sources.end()
 	                              ? 0
@@ -3782,41 +3785,46 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 				WorkspaceLease workspace(transaction, *bytes_needed);
 				DataChunk physical;
 				read_page(first, count, columns, physical);
-				transaction.Charge(Add(1024, count * 512ULL, transaction.Budget()));
-				PrimaryKeyBytes(physical.data[0], transaction.Budget(), transaction.Budget());
-				auto index_keys = CollectValidatedPrimaryKeys(physical.data[0]);
-				// Each validated primary key belongs to the same source tablet.
-				const auto prefix = EncodeNamespace({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet});
-				for (auto &key : index_keys) {
-					key = prefix + key;
-				}
-				const auto locations = LookupBatchLocations(snapshot, physical.data[0], index_keys);
 				auto visible = deleted.SelectVisible(first, count);
 				Require(visible.ok(), "Invalid rewrite bitmap selection");
-				WorkspaceLease slot_memory(transaction, visible.value().size() * sizeof(RewriteSlot));
+				const auto slot_count = table.definition.primary_key_column ? visible.value().size() : 0;
+				WorkspaceLease slot_memory(transaction, slot_count * sizeof(RewriteSlot));
 				vector<RewriteSlot> slots;
-				slots.reserve(visible.value().size());
-				auto &primary = transaction.pending.primary;
-				// Only suggest appending for batches starting beyond the current maximum.
-				const bool append_hint = primary.empty() || primary.rbegin()->first < index_keys.front();
-				idx_t next_visible = 0;
-				for (idx_t row = 0; row < index_keys.size(); ++row) {
-					bool points_here = false;
-					if (locations[row]) {
-						points_here = locations[row]->group_id == source && locations[row]->row_ordinal == first + row;
+				if (table.definition.primary_key_column) {
+					transaction.Charge(Add(1024, count * 512ULL, transaction.Budget()));
+					PrimaryKeyBytes(physical.data[0], transaction.Budget(), transaction.Budget());
+					auto index_keys = CollectValidatedPrimaryKeys(physical.data[0]);
+					// Each validated primary key belongs to the same source tablet.
+					const auto prefix = EncodeNamespace({KeyDomain::PRIMARY_KEY, domain.catalog, table_id, tablet});
+					for (auto &key : index_keys) {
+						key = prefix + key;
 					}
-					const bool alive = next_visible < visible.value().size() && visible.value()[next_visible] == row;
-					next_visible += alive;
-					if (alive) {
-						Require(points_here, "Visible row and PK index disagree during rewrite");
-					}
-					if (points_here) {
-						auto slot =
-						    append_hint
-						        ? primary.insert_or_assign(primary.end(), std::move(index_keys[row]), std::nullopt)
-						        : primary.insert_or_assign(std::move(index_keys[row]), std::nullopt).first;
+					const auto locations = LookupBatchLocations(snapshot, physical.data[0], index_keys);
+					slots.reserve(visible.value().size());
+					auto &primary = transaction.pending.primary;
+					// Only suggest appending for batches starting beyond the current maximum.
+					const bool append_hint = primary.empty() || primary.rbegin()->first < index_keys.front();
+					idx_t next_visible = 0;
+					for (idx_t row = 0; row < index_keys.size(); ++row) {
+						bool points_here = false;
+						if (locations[row]) {
+							points_here =
+							    locations[row]->group_id == source && locations[row]->row_ordinal == first + row;
+						}
+						const bool alive =
+						    next_visible < visible.value().size() && visible.value()[next_visible] == row;
+						next_visible += alive;
 						if (alive) {
-							slots.push_back(slot);
+							Require(points_here, "Visible row and PK index disagree during rewrite");
+						}
+						if (points_here) {
+							auto slot =
+							    append_hint
+							        ? primary.insert_or_assign(primary.end(), std::move(index_keys[row]), std::nullopt)
+							        : primary.insert_or_assign(std::move(index_keys[row]), std::nullopt).first;
+							if (alive) {
+								slots.push_back(slot);
+							}
 						}
 					}
 				}
@@ -3861,7 +3869,9 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 					const auto active = SelectAppendGroup(transaction, table_id, tablet, length, bytes);
 					StageGroupData(transaction, table_id, tablet, active, MutationKind::INSERT, batch, columns, {},
 					               policy, nullptr, sizes, bytes, {}, {}, append_rewrite,
-					               std::span<const RewriteSlot>(slots).subspan(offset, length));
+					               table.definition.primary_key_column
+					                   ? std::span<const RewriteSlot>(slots).subspan(offset, length)
+					                   : std::span<const RewriteSlot>());
 					output_rows += length;
 					offset += length;
 				}

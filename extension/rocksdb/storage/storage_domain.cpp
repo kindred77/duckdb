@@ -2783,7 +2783,9 @@ ColumnScanTaskPreparation ColumnScanCursor::PrepareFullPageTask() {
 		const auto table = s.snapshot.Table(s.table);
 		const auto &options = s.snapshot.state->core->domain->options;
 		const auto width = ReadMetadataBytesPerRow(options, table.definition, s.output_columns, s.include_targets);
-		const auto key_bytes = table.definition.columns.front().type == LogicalType::BIGINT ? 8ULL : 1024ULL;
+		const auto key_bytes = !table.definition.primary_key_column                           ? POSITION_PROOF_BYTES
+		                       : table.definition.columns.front().type == LogicalType::BIGINT ? 8ULL
+		                                                                                      : 1024ULL;
 		const auto row_width = s.include_targets ? width + sizeof(string) + key_bytes : width;
 		const auto capacity = MinValue<idx_t>(s.batch_rows, options.max_metadata_bytes / row_width);
 		if (!capacity) {

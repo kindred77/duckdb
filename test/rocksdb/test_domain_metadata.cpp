@@ -1461,6 +1461,76 @@ TEST_CASE("Base policy records preserve inheritance and reject invalid values an
 	}
 }
 
+static void PreparePositionCatalog(FileSystem &fs, BufferManager &manager, const string &root) {
+	{
+		StorageDomain empty(fs, manager, root, 1, {});
+	}
+	auto file = fs.OpenFile(fs.JoinPath(root, "catalog.identity"), FileFlags::FILE_FLAGS_WRITE);
+	char version = 26;
+	fs.Write(*file, &version, 1, 5);
+	file->Sync();
+}
+
+TEST_CASE("Position rewrites keep shared files until the last group and reader retire", "[rocks_position_format]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("position-shared");
+	PreparePositionCatalog(fs, manager, root);
+	StorageOptions options;
+	options.rowgroup_max_rows = 1;
+	StorageDomain domain(fs, manager, root, 1, options);
+	TableId table;
+	{
+		auto create = domain.Begin();
+		create->BeginStatement();
+		auto definition = Definition();
+		definition.primary_key_column = 0;
+		table = create->CreateTable(definition);
+		create->FinishStatement();
+		REQUIRE(Commit(*create).state == CommitState::COMMITTED);
+	}
+	for (idx_t i = 0; i < 2; ++i) {
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		DataChunk data;
+		Rows(data, manager.GetBufferAllocator(), {{7, 42}});
+		insert->Stage(table, 1, MutationKind::INSERT, data, BOTH);
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	FlushBase(domain, table);
+	auto old = domain.CaptureSnapshot();
+	const auto groups = old->RowGroups(table, 1);
+	REQUIRE(groups.size() == 2);
+	const auto shared = old->BaseFiles(table, 1, groups.front()).at(0).relative_locator;
+	REQUIRE(old->BaseFiles(table, 1, groups.back()).at(0).relative_locator == shared);
+	const auto path = fs.JoinPath(root, shared);
+	for (auto group : groups) {
+		{
+			auto rewrite = domain.Begin();
+			rewrite->BeginStatement();
+			REQUIRE(rewrite->StageCompaction(table, 1, group, {CompactionMode::kRewriteRows}).output_rows == 1);
+			rewrite->FinishStatement();
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+		}
+		domain.Reclaim();
+		REQUIRE(fs.FileExists(path));
+		REQUIRE(old->Read(table, 1, group, 0, 1, BOTH).data.size() == 1);
+		auto current = domain.CaptureSnapshot();
+		const auto active = current->RowGroups(table, 1);
+		REQUIRE(active.size() == 2);
+		REQUIRE(std::find(active.begin(), active.end(), group) == active.end());
+		for (auto id : active) {
+			auto data = current->Read(table, 1, id, 0, 1, BOTH);
+			REQUIRE(data.data.data[0].Values<int64_t>()[0].GetValue() == 7);
+		}
+	}
+	old.reset();
+	domain.Reclaim();
+	REQUIRE_FALSE(fs.FileExists(path));
+}
+
 TEST_CASE("A positional table has a distinct table record and catalog barrier", "[rocks_position_format]") {
 	using namespace domain_detail;
 	const StorageTableDefinition definition {
@@ -1493,12 +1563,7 @@ TEST_CASE("A positional table has a distinct table record and catalog barrier", 
 			transaction->Rollback();
 		}
 		// Prepare an isolated empty fixture without upgrading an existing user catalog.
-		{
-			auto file = fs.OpenFile(fs.JoinPath(root, "catalog.identity"), FileFlags::FILE_FLAGS_WRITE);
-			char version = 26;
-			fs.Write(*file, &version, 1, 5);
-			file->Sync();
-		}
+		PreparePositionCatalog(fs, manager, root);
 		TableId table;
 		{
 			StorageDomain domain(fs, manager, root, 1, {});
@@ -1508,80 +1573,150 @@ TEST_CASE("A positional table has a distinct table record and catalog barrier", 
 			transaction->FinishStatement();
 			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
 		}
-		StorageDomain reopened(fs, manager, root, 1, {});
-		auto view = reopened.CaptureSnapshot();
-		REQUIRE(SameTableDefinition(view->Table(table).definition, definition));
-		REQUIRE(view->RowGroups(table, 1).empty());
-		DataChunk input;
-		input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::DOUBLE}, 3);
 		{
-			auto names = FlatVector::Writer<string_t>(input.data[0], 3);
-			auto values = FlatVector::Writer<double>(input.data[1], 3);
-			for (idx_t i = 0; i < 3; ++i) {
-				names.WriteNull();
-				values.WriteValue(42);
+			StorageDomain reopened(fs, manager, root, 1, {});
+			auto view = reopened.CaptureSnapshot();
+			REQUIRE(SameTableDefinition(view->Table(table).definition, definition));
+			REQUIRE(view->RowGroups(table, 1).empty());
+			DataChunk input;
+			input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR, LogicalType::DOUBLE}, 3);
+			{
+				auto names = FlatVector::Writer<string_t>(input.data[0], 3);
+				auto values = FlatVector::Writer<double>(input.data[1], 3);
+				for (idx_t i = 0; i < 3; ++i) {
+					names.WriteNull();
+					values.WriteValue(42);
+				}
 			}
-		}
-		auto insert = reopened.Begin();
-		insert->BeginStatement();
-		insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
-		insert->FinishStatement();
-		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
-		REQUIRE(view->RowGroups(table, 1).empty());
-		auto current = reopened.CaptureSnapshot();
-		ScanReadPlan plan;
-		plan.batch_rows = 2;
-		auto cursor = current->OpenColumnScan(table, 1, plan, {}, true);
-		idx_t rows = 0;
-		while (auto batch = cursor->Next()) {
-			REQUIRE(batch->TargetCount() == batch->data.size());
-			for (idx_t i = 0; i < batch->TargetCount(); ++i) {
-				const auto encoded = batch->EncodeTarget(i);
-				REQUIRE(encoded.size() == POSITION_TARGET_BYTES);
-				REQUIRE(batch->EncodedTargetSize(i) == encoded.size());
-				const auto target = DecodeRowTarget(encoded);
-				REQUIRE(target.identity.encoded_primary_key.empty());
-				REQUIRE(target.position_proof.size() == POSITION_PROOF_BYTES);
-				REQUIRE(target.location.ordinal == rows + i);
+			auto insert = reopened.Begin();
+			insert->BeginStatement();
+			insert->Stage(table, 1, MutationKind::INSERT, input, BOTH);
+			insert->FinishStatement();
+			REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+			REQUIRE(view->RowGroups(table, 1).empty());
+			auto current = reopened.CaptureSnapshot();
+			ScanReadPlan plan;
+			plan.batch_rows = 2;
+			auto cursor = current->OpenColumnScan(table, 1, plan, {}, true);
+			idx_t rows = 0;
+			while (auto batch = cursor->Next()) {
+				REQUIRE(batch->TargetCount() == batch->data.size());
+				for (idx_t i = 0; i < batch->TargetCount(); ++i) {
+					const auto encoded = batch->EncodeTarget(i);
+					REQUIRE(encoded.size() == POSITION_TARGET_BYTES);
+					REQUIRE(batch->EncodedTargetSize(i) == encoded.size());
+					const auto target = DecodeRowTarget(encoded);
+					REQUIRE(target.identity.encoded_primary_key.empty());
+					REQUIRE(target.position_proof.size() == POSITION_PROOF_BYTES);
+					REQUIRE(target.location.ordinal == rows + i);
+				}
+				for (auto name : batch->data.data[0].Values<string_t>()) {
+					REQUIRE_FALSE(name.IsValid());
+				}
+				for (auto value : batch->data.data[1].Values<double>()) {
+					REQUIRE(value.GetValue() == 42);
+					++rows;
+				}
 			}
-			for (auto name : batch->data.data[0].Values<string_t>()) {
-				REQUIRE_FALSE(name.IsValid());
+			REQUIRE(rows == 3);
+			DataChunk empty;
+			const auto group = current->RowGroups(table, 1).at(0);
+			for (uint32_t mode = 0; mode < 4; ++mode) {
+				auto change = reopened.Begin();
+				change->BeginStatement();
+				auto batch = change->Read(table, 1, group, 0, 3, BOTH, true);
+				auto target = batch.targets.at(0);
+				if (mode == 0) {
+					target = current->Read(table, 1, group, 0, 1, BOTH, true).targets.at(0);
+				} else if (mode == 1) {
+					target.location.ordinal = 1;
+				} else if (mode == 2) {
+					target.position_proof.clear();
+				} else {
+					change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+					change->FinishStatement();
+					change->BeginStatement();
+				}
+				REQUIRE_THROWS(change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1}));
+				change->Rollback();
 			}
-			for (auto value : batch->data.data[1].Values<double>()) {
-				REQUIRE(value.GetValue() == 42);
-				++rows;
-			}
-		}
-		REQUIRE(rows == 3);
-		DataChunk empty;
-		const auto group = current->RowGroups(table, 1).at(0);
-		for (uint32_t mode = 0; mode < 4; ++mode) {
+			auto remove = reopened.Begin();
+			remove->BeginStatement();
+			auto targets = remove->Read(table, 1, group, 0, 3, BOTH, true);
+			remove->Stage(table, 1, MutationKind::DELETE, empty, {}, {&targets.targets.at(1), 1});
+			remove->FinishStatement();
+			REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+			REQUIRE(current->Read(table, 1, group, 0, 3, BOTH).data.size() == 3);
+			REQUIRE(reopened.CaptureSnapshot()->Read(table, 1, group, 0, 3, BOTH).data.size() == 2);
+			FlushBase(reopened, table);
 			auto change = reopened.Begin();
 			change->BeginStatement();
-			auto batch = change->Read(table, 1, group, 0, 3, BOTH, true);
-			auto target = batch.targets.at(0);
-			if (mode == 0) {
-				target = current->Read(table, 1, group, 0, 1, BOTH, true).targets.at(0);
-			} else if (mode == 1) {
-				target.location.ordinal = 1;
-			} else if (mode == 2) {
-				target.position_proof.clear();
-			} else {
-				change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
-				change->FinishStatement();
-				change->BeginStatement();
+			auto live = change->Read(table, 1, group, 0, 3, BOTH, true);
+			REQUIRE(live.targets.size() == 2);
+			DataChunk names;
+			names.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR}, 2);
+			{
+				auto writer = FlatVector::Writer<string_t>(names.data[0], 2);
+				writer.WriteValue(string_t("same"));
+				writer.WriteValue(string_t("same"));
 			}
-			REQUIRE_THROWS(change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1}));
-			change->Rollback();
+			const std::array<uint32_t, 1> first_column {1};
+			change->Stage(table, 1, MutationKind::UPDATE, names, first_column, live.targets);
+			change->FinishStatement();
+			REQUIRE(Commit(*change).state == CommitState::COMMITTED);
+			auto before = reopened.CaptureSnapshot();
+			for (const bool cancel : {true, false}) {
+				auto rejected = reopened.Begin();
+				rejected->BeginStatement();
+				CompactionOptions options;
+				options.mode = CompactionMode::kRewriteRows;
+				std::stop_source stop;
+				if (cancel) {
+					stop.request_stop();
+					options.stop_token = stop.get_token();
+				} else {
+					options.max_workspace_bytes = 1;
+				}
+				REQUIRE_THROWS(rejected->StageCompaction(table, 1, group, options));
+				rejected->Rollback();
+				REQUIRE(reopened.CaptureSnapshot()->RowGroups(table, 1) == before->RowGroups(table, 1));
+			}
+			auto stale = reopened.Begin();
+			stale->BeginStatement();
+			auto doomed = stale->Read(table, 1, group, 0, 3, BOTH, true);
+			stale->Stage(table, 1, MutationKind::DELETE, empty, {}, doomed.targets);
+			stale->FinishStatement();
+			auto pending = stale->PrepareCommit();
+			auto rewrite = reopened.Begin();
+			rewrite->BeginStatement();
+			CompactionOptions compact;
+			compact.mode = CompactionMode::kRewriteRows;
+			REQUIRE(rewrite->StageCompaction(table, 1, group, compact).row_rewrites == 1);
+			rewrite->FinishStatement();
+			REQUIRE(Commit(*rewrite).state == CommitState::COMMITTED);
+			REQUIRE(stale->Commit(*pending).state == CommitState::REJECTED);
+			stale->Rollback();
+			auto after = reopened.CaptureSnapshot();
+			const auto groups = after->RowGroups(table, 1);
+			REQUIRE(groups.size() == 1);
+			REQUIRE(groups.front() != group);
+			auto rewritten = after->Read(table, 1, groups.front(), 0, 2, BOTH);
+			REQUIRE(rewritten.metrics.delta_records == 0);
+			REQUIRE(rewritten.data.size() == 2);
+			for (auto value : rewritten.data.data[0].Values<string_t>()) {
+				REQUIRE(value.GetValue().GetString() == "same");
+			}
+			auto historical = before->Read(table, 1, group, 0, 3, BOTH);
+			REQUIRE(historical.metrics.delta_records > 0);
+			REQUIRE(historical.data.size() == 2);
+			REQUIRE(current->Read(table, 1, group, 0, 3, BOTH).data.size() == 3);
 		}
-		auto remove = reopened.Begin();
-		remove->BeginStatement();
-		auto targets = remove->Read(table, 1, group, 0, 3, BOTH, true);
-		remove->Stage(table, 1, MutationKind::DELETE, empty, {}, {&targets.targets.at(1), 1});
-		remove->FinishStatement();
-		REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
-		REQUIRE(current->Read(table, 1, group, 0, 3, BOTH).data.size() == 3);
-		REQUIRE(reopened.CaptureSnapshot()->Read(table, 1, group, 0, 3, BOTH).data.size() == 2);
+		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+		const auto range = TableDomainRange(KeyDomain::PRIMARY_KEY, 1, table);
+		unique_ptr<rocksdb::Iterator> entries(core->db->NewIterator(rocksdb::ReadOptions {}));
+		entries->Seek(range.lower);
+		REQUIRE(entries->status().ok());
+		REQUIRE((!entries->Valid() || entries->key().ToStringView() >= range.upper));
 	}
 }
 
