@@ -941,6 +941,29 @@ static bool PackBigInt(const Vector &key, array_ptr<uint64_t> tokens, idx_t shif
 }
 
 // A dictionary index identifies one value within a batch. Flat keys require a collision check.
+// Cache only the most recent representative per bucket. Collisions remain separate native rows.
+template <class T>
+static idx_t CompactIntegerCounts(const Vector &input, sel_t *representatives, GroupScratch &scratch) {
+	constexpr idx_t buckets = 512;
+	sel_t index[buckets] = {};
+	sel_t missing = 0;
+	auto values = input.Values<T>();
+	idx_t count = 0;
+	scratch.slots.resize(input.size());
+	for (auto entry : values) {
+		auto &slot = entry.IsValid() ? index[uint64_t(entry.GetValue()) & (buckets - 1)] : missing;
+		if (slot && (!entry.IsValid() || values[representatives[slot - 1]].GetValue() == entry.GetValue())) {
+			scratch.slots[slot - 1]++;
+			continue;
+		}
+		representatives[count] = entry.GetIndex();
+		scratch.slots[count] = 1;
+		scratch.active[count] = count;
+		slot = ++count;
+	}
+	return count;
+}
+
 bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, DataChunk &payload,
                                      optional_ptr<Vector> hashes) {
 	auto n = keys.size();
@@ -952,6 +975,32 @@ bool ClusteredReduction::PrepareKeys(Allocator &allocator, DataChunk &keys, Data
 	if (skip_compaction) {
 		skip_compaction--;
 		return false;
+	}
+	if ((star_only || distinct_keys) && !hashes && keys.ColumnCount() == 1 && n >= 128 && n <= 4095 &&
+	    (keys.data[0].GetType() == LogicalType::BIGINT || keys.data[0].GetType() == LogicalType::INTEGER)) {
+		sel_t reps[STANDARD_VECTOR_SIZE];
+		auto &key = keys.data[0];
+		auto count = key.GetType() == LogicalType::BIGINT ? CompactIntegerCounts<int64_t>(key, reps, scratch)
+		                                                  : CompactIntegerCounts<int32_t>(key, reps, scratch);
+		if (count * 4 > n * 3) {
+			std::fill(scratch.slots.begin(), scratch.slots.end(), 0);
+			scratch.used = 0;
+			skip_compaction = 31;
+			return false;
+		}
+		if (!compact.ColumnCount()) {
+			compact.Initialize(allocator, keys.GetTypes());
+		} else {
+			compact.Reset();
+		}
+		SelectionVector selection(reps, n);
+		keys.Copy(compact, selection, count);
+		scratch.used = count;
+		if (distinct_keys) {
+			std::fill(scratch.slots.begin(), scratch.slots.end(), 0);
+			scratch.used = 0;
+		}
+		return true;
 	}
 	// For paired SUM keys, reuse resolved native slots instead of building a second batch-local hash table.
 	if (keys.ColumnCount() == 2 && code->operation == BigIntReduction::SUM) {
