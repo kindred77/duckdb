@@ -27,6 +27,7 @@ public:
 	                         shared_ptr<ObjectCacheEntry> entry);
 	DUCKDB_API void ObservePages(bool extended = false);
 	bool extended_pages = false;
+	std::atomic<idx_t> skipped_dictionary_pages {0};
 	std::atomic<idx_t> dictionary_rows {0};
 	bool data_pages = false;
 	std::atomic<bool> published {false};

@@ -487,7 +487,9 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 	auto &v2_header = page_hdr.data_page_header_v2;
 	auto page_encoding = is_v1 ? v1_header.encoding : v2_header.encoding;
 
-	if (page_encoding == Encoding::PLAIN_DICTIONARY || page_encoding == Encoding::RLE_DICTIONARY) {
+	const bool dictionary_page =
+	    page_encoding == Encoding::PLAIN_DICTIONARY || page_encoding == Encoding::RLE_DICTIONARY;
+	if (dictionary_page) {
 		if (!dictionary_decoder.HasFilteredOutAllValues()) {
 			return false;
 		}
@@ -523,6 +525,12 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 		// skip forward
 		auto &trans = reinterpret_cast<ThriftFileTransport &>(*protocol->getTransport());
 		trans.Skip(GetOnDiskPageSize(page_hdr));
+		if (dictionary_page) {
+			auto decoder = Reader().page_decoder.lock();
+			if (decoder && decoder->published) {
+				++decoder->skipped_dictionary_pages;
+			}
+		}
 		page_rows_available = is_v1 ? v1_header.num_values : v2_header.num_values;
 	}
 
