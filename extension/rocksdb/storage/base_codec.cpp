@@ -173,6 +173,14 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 		}
 	}
 	bool owns_payload = false;
+	if constexpr (!MERGE && std::is_same_v<WRITER, VectorWriter<string_t>>) {
+		// Copy a dense string payload into the result heap before the input pin is released.
+		if (!decoded && count && payload_size / count > string_t::INLINE_LENGTH * 2 && payload_size <= UINT32_MAX) {
+			const auto copy = writer.GetHeap().AddBlobToHeap(reinterpret_cast<const char *>(payload), payload_size);
+			payload = const_data_ptr_cast(copy.GetData());
+			owns_payload = true;
+		}
+	}
 	idx_t output = 0;
 	idx_t previous = 0;
 	for (idx_t i = 0; i < count; ++i) {

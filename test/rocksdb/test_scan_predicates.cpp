@@ -1757,6 +1757,42 @@ TEST_CASE("Compressed strings retain decoded ownership without a second payload 
 	}
 }
 
+TEST_CASE("Plain string pages own dense payloads and reject invalid interior offsets", "[rocks_plain_strings]") {
+	constexpr idx_t count = 128;
+	constexpr idx_t limit = 65536;
+	auto &allocator = Allocator::DefaultAllocator();
+	Vector input(LogicalType::VARCHAR);
+	string text(96, 'q');
+	text[45] = '\0';
+	{
+		auto writer = FlatVector::Writer<string_t>(input, count);
+		for (idx_t row = 0; row < count; ++row) {
+			if (row % 4 == 0) {
+				writer.WriteNull();
+			} else {
+				writer.WriteValue(row % 4 == 1 ? string_t("short") : string_t(text));
+			}
+		}
+	}
+	auto page = EncodeColumnPage(input, 0, count, allocator, limit, false);
+	REQUIRE(page.compression == 0);
+	DataChunk result;
+	result.Initialize(allocator, {LogicalType::VARCHAR}, count * 2);
+	DecodeColumnPageInto(page.View(), allocator, result, {}, limit);
+	AppendColumnPageInto(page.View(), allocator, result, {}, limit);
+	auto offsets = page.bytes.get() + count / 8;
+	DataChunk invalid;
+	offsets[4] = 1;
+	REQUIRE_THROWS(DecodeColumnPageInto(page.View(), allocator, invalid, {}, limit));
+	offsets[4] = 0;
+	memset(offsets + 8, 255, 4);
+	REQUIRE_THROWS(DecodeColumnPageInto(page.View(), allocator, invalid, {}, limit));
+	memset(page.bytes.get(), 0, page.byte_count);
+	for (idx_t row = 0; row < count * 2; ++row) {
+		REQUIRE(Value::NotDistinctFrom(input.GetValue(row % count), result.GetValue(0, row)));
+	}
+}
+
 TEST_CASE("String decode does not retain a different transient allocator", "[rocks_chunk_owned_allocator]") {
 	constexpr idx_t count = 256;
 	constexpr idx_t limit = 1024 * 1024;
