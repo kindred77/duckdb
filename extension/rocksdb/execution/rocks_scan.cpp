@@ -1835,11 +1835,30 @@ static void SplitDominantGroup(ClientContext &context, RocksScanGlobalState &glo
 	if (pages < 2 || largest < MIN_SPLIT_ROWS || largest < 2 * (total - largest)) {
 		return;
 	}
-	// Claim both halves before the smaller tail group.
+	// Let idle workers claim another range when pruning leaves uneven amounts of work.
+	idx_t parts = 2;
+	const auto &predicates = global.pending->predicates;
+	if (largest >= 4 * MIN_SPLIT_ROWS && pages >= 4 && !predicates.empty()) {
+		const auto primary = global.pending->storage->Table(table).definition.primary_key_column;
+		const bool range_filter = std::any_of(predicates.begin(), predicates.end(), [&](const ColumnPredicate &p) {
+			return p.column_id != primary &&
+			       (p.operation == PredicateOperator::GREATER || p.operation == PredicateOperator::GREATER_OR_EQUAL ||
+			        p.operation == PredicateOperator::LESS || p.operation == PredicateOperator::LESS_OR_EQUAL);
+		});
+		const auto capacity = global.tasks.size() + 3;
+		if (range_filter &&
+		    (capacity <= global.tasks.capacity() ||
+		     global.task_memory->TryGrow((global.tasks.capacity() + capacity) * sizeof(RocksScanGlobalState::Task)))) {
+			global.tasks.reserve(capacity);
+			parts = 4;
+		}
+	}
 	std::swap(global.tasks.front(), global.tasks[index]);
-	auto second = global.tasks.front();
-	second.first_page = global.tasks.front().past_last_page = uint32_t(pages / 2);
-	global.tasks.insert(global.tasks.begin() + 1, second);
+	auto task = global.tasks.front();
+	for (idx_t i = 1; i < parts; ++i) {
+		task.first_page = global.tasks[i - 1].past_last_page = uint32_t(pages * i / parts);
+		global.tasks.insert(global.tasks.begin() + i, task);
+	}
 }
 
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
@@ -1889,6 +1908,7 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	}
 	if (try_split) {
 		try {
+			threads = MinValue<idx_t>(threads, global->tasks.size() + 1);
 			SplitDominantGroup(context, *global, table);
 		} catch (const std::bad_alloc &) {
 			context.InterruptCheck();

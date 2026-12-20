@@ -5805,6 +5805,32 @@ static void CheckUnorderedWorkers(bool split) {
 	reader.Rollback();
 }
 
+TEST_CASE("Parallel keyless range scan preserves every row across uneven page ranges", "[rocks_scan_rg_workers]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection,
+	        "ATTACH " + SQLString::ToString(TestCreatePath("rocks_range_workers")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "SET threads=4");
+	Execute(connection, "CREATE TABLE rocks.main.t(i BIGINT)");
+	for (idx_t start = 0; start < 262147; start += 8192) {
+		Execute(connection, "INSERT INTO rocks.main.t SELECT i FROM range(" + std::to_string(start) + "," +
+		                        std::to_string(MinValue<idx_t>(start + 8192, 262147)) + ") t(i)");
+	}
+	Execute(connection, "UPDATE rocks.main.t SET i=262147 WHERE i=0");
+	Execute(connection, "DELETE FROM rocks.main.t WHERE i=131072");
+	auto result = RunQuery(
+	    connection, "SELECT count(*), count(DISTINCT i), min(i), max(i) FROM rocks.main.t WHERE i>=65000 AND i<262148");
+	auto &rows = result->Collection();
+	REQUIRE(rows.GetValue(0, 0).GetValue<int64_t>() == 197147);
+	REQUIRE(rows.GetValue(1, 0).GetValue<int64_t>() == 197147);
+	REQUIRE(rows.GetValue(2, 0).GetValue<int64_t>() == 65000);
+	REQUIRE(rows.GetValue(3, 0).GetValue<int64_t>() == 262147);
+}
+
 TEST_CASE("Rocks unordered source workers share one snapshot across groups and page ranges",
           "[rocks_scan_rg_workers]") {
 	SECTION("Complete groups") {
