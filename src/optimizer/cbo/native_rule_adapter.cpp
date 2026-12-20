@@ -158,6 +158,8 @@ bool MemoPattern::MatchesSharedJoin(const LogicalOperator &op, idx_t child_count
 		case JoinType::SEMI:
 		case JoinType::ANTI:
 			break;
+		case JoinType::MARK:
+			return join.mark_index.IsValid() && !join.delim_flipped && join.conditions.size() == 1;
 		default:
 			return false;
 		}
