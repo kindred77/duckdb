@@ -51,7 +51,8 @@ enum class CostOperation : uint8_t {
 	PIECEWISE_MERGE_JOIN,
 	IE_JOIN,
 	POSITIONAL_SCAN,
-	POSITIONAL_JOIN
+	POSITIONAL_JOIN,
+	ASOF_JOIN
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };
