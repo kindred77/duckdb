@@ -4425,6 +4425,7 @@ struct NativePhysicalCandidateProvider::State {
 			bool waits_for_build;
 			double prefix = 0;
 			idx_t next_child = 0;
+			optional_idx readers_before_build = optional_idx();
 		};
 
 		vector<Branch> pending;
@@ -4432,6 +4433,7 @@ struct NativePhysicalCandidateProvider::State {
 		double prefix_rows = 0;
 		double gated_prefix_rows = 0;
 		idx_t gated_readers = 0;
+		idx_t cte_references = 0;
 		bool exhaustive_reader = false;
 		bool started = false;
 	};
@@ -4448,7 +4450,9 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			const auto &node = cursor.pending.back().node.get();
 			auto mode = cursor.pending.back().mode;
-			const bool waits_for_build = cursor.pending.back().waits_for_build;
+			const auto before = cursor.pending.back().readers_before_build;
+			const bool waits_for_build = cursor.pending.back().waits_for_build ||
+			                             (before.IsValid() && cursor.cte_references != before.GetIndex());
 			auto prefix = cursor.pending.back().prefix;
 			const auto next = cursor.pending.back().next_child;
 			if (!node.native_parameters || node.enforcer) {
@@ -4468,11 +4472,21 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			cursor.pending.pop_back();
 			switch (implementation) {
+			case NativePhysicalImplementation::TABLE_SCAN:
+			case NativePhysicalImplementation::STAGED_TABLE_SCAN:
+			case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
+			case NativePhysicalImplementation::DUMMY_SCAN:
+				if (!node.children.empty()) {
+					return {};
+				}
+				continue;
 			case NativePhysicalImplementation::COLUMN_DATA_SCAN: {
 				const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
 				if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
 					return {};
 				}
+				// Another exchange can wait on this producer even though it owns its own delivery costs.
+				cursor.cte_references++;
 				const auto binding = CTEBinding(node);
 				if (binding && binding->cte != cte) {
 					// A sibling exchange owns this reader and its LIMIT prefix.
@@ -4549,9 +4563,9 @@ struct NativePhysicalCandidateProvider::State {
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
 				}
-				// The build starts a new pipeline, and the probe waits for it.
+				// Visit the build first to distinguish independent inputs from possible exchange dependencies.
+				cursor.pending.push_back({*node.children[0], mode, waits_for_build, 0, 0, cursor.cte_references});
 				cursor.pending.push_back({*node.children[1], mode, false});
-				cursor.pending.push_back({*node.children[0], mode, true});
 				continue;
 			case NativePhysicalImplementation::PROJECTION:
 				break;

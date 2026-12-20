@@ -4396,6 +4396,51 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 	CHECK(memory() == baseline);
 }
 
+TEST_CASE("CBO separates independent builds from CTE reader dependencies",
+          "[cbo][cbo_plan_selection][cbo_cte_independent]") {
+	const auto threads = GENERATE(1, 2);
+	const auto shape = GENERATE(0, 1, 2);
+	CAPTURE(threads, shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	const string source = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) ";
+	const string reader = "(SELECT i FROM q LIMIT 1)";
+	const string build = "range(1) t(j)";
+	const vector<string> bodies {"SELECT i,j FROM " + reader + " a CROSS JOIN " + build,
+	                             "SELECT i,j FROM " + build + " CROSS JOIN " + reader + " a",
+	                             "SELECT a.i,b.i FROM " + reader + " a CROSS JOIN (" + reader + " b CROSS JOIN " +
+	                                 build + ")"};
+	auto plan = PrepareFixedCTEPlan(con, source + bodies[shape], 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	const auto rows = CTELifecycleSource::ROWS;
+	const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(0));
+		REQUIRE(cte.exchange);
+		const auto actual = cte.exchange->GetConsumerSummary();
+		CHECK(actual.buffered == 1);
+		CHECK(actual.materialized == idx_t(shape == 2));
+		CHECK(plan.delivery.buffered == actual.buffered);
+		CHECK(plan.delivery.materialized == actual.materialized);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == (shape == 2 ? rows : 0));
+		const auto capacity = window + idx_t(threads > 1);
+		REQUIRE(plan.cost.deferred_memory);
+		const auto &memory = *plan.cost.deferred_memory;
+		CHECK(memory.conditional_peak_bytes ==
+		      memory.retained_bytes + double(capacity * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		CHECK(plan.delivery_writes ==
+		      double((capacity * STANDARD_VECTOR_SIZE + (shape == 2 ? rows : 0)) * sizeof(int64_t)));
+		CHECK(control->active == 0);
+	}
+}
+
 TEST_CASE("CBO tracks independent and gated CTE readers through nested cross products",
           "[cbo][cbo_plan_selection][cbo_cte_gated]") {
 	const bool nested_build = GENERATE(false, true);
