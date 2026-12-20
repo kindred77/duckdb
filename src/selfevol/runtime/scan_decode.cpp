@@ -74,6 +74,37 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 				continue;
 			}
 		}
+		// One literal and its back-reference form a complete word. Read only preceding words.
+		if (extended_pages && out >= 8 && dst.size() - out >= 8 && src.size() - in >= 5) {
+			auto word = Load<uint32_t>(input + in);
+			auto pair = word & 0x001f00ffU;
+			idx_t distance = 0, used = 0;
+			uint64_t mask = 0;
+			if (pair == 0x000d0000U) {
+				distance = (word >> 24) | ((word >> 13) & 0x700U);
+				used = 4;
+				mask = 255;
+			} else if ((word & 0x00ff00ffU) == 0x001a0000U) {
+				distance = Load<uint16_t>(input + in + 3);
+				used = 5;
+				mask = 255;
+			} else if ((word & 0x1f0000ffU) == 0x09000004U) {
+				distance = input[in + 4] | ((word >> 21) & 0x700U);
+				used = 5;
+				mask = 65535;
+			} else if ((word & 255U) == 30) {
+				distance = (word >> 8) & 65535;
+				used = 3;
+			}
+			if (distance >= 8 && distance <= out) {
+				auto prev = Load<uint64_t>(output + out - distance);
+				Store<uint64_t>((prev & ~mask) | ((word >> 8) & mask), output + out);
+				in += used;
+				out += 8;
+				decoded += 8;
+				continue;
+			}
+		}
 		if (in > 512 && !decoded) {
 			return false;
 		}

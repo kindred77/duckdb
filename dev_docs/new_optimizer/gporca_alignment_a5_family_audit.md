@@ -17,6 +17,22 @@
 
 状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
 
+## 内置调用点与扩展入口复核
+
+以 7f4111bb018 为基线，在 src/optimizer/optimizer.cpp 的 RunBuiltInOptimizers 函数内，
+按出现顺序提取 RunOptimizer 的 OptimizerType 参数，保留重复位置，与 [S5 矩阵](acceptance/s5_coverage_matrix.md)
+最后一表逐项相等，共 65 项。历史 38/41 分别对应当前 43 COMMON_SUBEXPRESSIONS、46 COMMON_SUBPLAN。
+这只核对库存，候选语义和成本证据仍随 #6、#3、#5 逐项验收。
+
+函数外另有三个位置。Planner 在语句阶段调用 OptimizeStatement，有远程目录且优化开启时才尝试
+REMOTE_PUSHDOWN，仍受单项开关控制，未做远端运行验证。Optimizer::Optimize 在内置流程前后各执行一次扩展循环。
+CostBasedOptimizer::ShouldOptimize 经 CanOptimizeStatement 检查 HasOptimizerCallbacks，
+任一回调存在时由原生入口处理，防止在搜索中重复执行外部逻辑。
+
+复用 cbo_client.cpp 的入口测试，分别仅注册前置或后置回调。两个分支都要求启用 CBO 的连接上
+回调恰好一次且最终有一个 HASH_JOIN。Linux reldebug 单任务增量构建，[cbo_client] 30 项通过，
+0 跳过，单 worker、最多两线程，最高 61°C。未覆盖多个扩展间的顺序和远程目录行为。
+
 ## 库存纪元及解释
 
 以下数量绑定上文库存纪元，后续切片不回写历史库存，也不能据此推断当前完整覆盖。原生分派在该纪元有 68 个 case、55 个 `plan_*.cpp`。该纪元 `NativeImplementations` 有 20 类直接工厂、28 种直接实现，`NativePhysicalImplementation` 共 30 项，另两项为 EXPLAIN/PREPARE 语句包装。产品搜索调用九个规则注册入口；九不是规则数，更不是原生所有顶层优化器和表达式规则都已迁入的证据。

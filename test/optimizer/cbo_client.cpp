@@ -665,9 +665,15 @@ TEST_CASE("CBO client chooses the native extension path before entering search",
 	auto info = make_shared_ptr<ClientOptimizerHookInfo>();
 	OptimizerExtension extension;
 	extension.optimizer_info = info;
-	extension.optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &) {
+	auto hook = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &) {
 		static_cast<ClientOptimizerHookInfo &>(*input.info).calls++;
 	};
+	SECTION("before built-in optimization") {
+		extension.pre_optimize_function = hook;
+	}
+	SECTION("after built-in optimization") {
+		extension.optimize_function = hook;
+	}
 	OptimizerExtension::Register(DBConfig::GetConfig(*con.context), std::move(extension));
 	idx_t hash = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);

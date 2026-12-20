@@ -3,26 +3,26 @@ Q01,table,node,1,TABLE_SCAN,0.0.0.0,3.9016,1,1,admitted,,nn2d,nn1d/b sort_runs_m
 Q02,empty,node,1,UNGROUPED_AGGREGATE,0,,0,0,zero_work,no_input,,,
 Q03,table,node,1,TABLE_SCAN,0.0.0,8.1291,1,1,admitted,,nd4d,,nd4d/footer_byte/1304520/1304520/88501/71299/87431/70832
 Q04,table,node,1,UNGROUPED_AGGREGATE,0,,1,1,admitted,,nd4d,,nd4d/footer_byte/1304520/1304520/79968/74833/78898/74366
-Q05,table,node,1,TABLE_SCAN,0.0,9.4248,1,1,rejected,cost,,kd3/a kd3/b nn2d/a nn5d/a nn5d/b,kd3/row/1001/1001/-29695/-28513/-29998/-28528 nn2d/page_byte/967488/967488/-9448/30221/-9495/28503 nn5d/page_byte/1853272/1853272/-273/-11879/-888/-12278
+Q05,table,node,1,TABLE_SCAN,0.0,9.4248,1,1,admitted,,no2d,kd3/a kd3/b nn2d/a nn5d/a nn5d/b,kd3/row/1001/1001/-29695/-28513/-29998/-28528 nn2d/page_byte/967488/967488/-9448/30221/-9495/28503 nn5d/page_byte/1853272/1853272/-273/-11879/-888/-12278 no2d/page_byte/1963222/1963222/16067/15822/15953/14069
 Q06,table,node,1,UNGROUPED_AGGREGATE,0,,1,1,admitted,,dictionary_replay_Q06,,dictionary_replay_Q06/predicate_input/735/735/44259/44050/38244/35562
 Q07,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0,,1,1,admitted,,nm21d,kd3/a kd3/b,kd3/row/3/3/-2162/-48191/-2465/-48206 nm21d/page_byte/1023997216/1023997216/1178639/1164061/1178603/1164038
 Q08,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,,1,1,rejected,cost,,kgjoin01/a kgjoin01/b nl10j/a nl10j/b,kgjoin01/row/0/0/-433028/-378517/-433372/-382140 nl10j/row/3794/3794/-154075/-113893/-155841/-115533
 Q09,table,node,1,PROJECTION,0.0.0.0.0,,1,1,admitted,,nd7d,,nd7d/footer_byte/1304520/1304520/96522/83536/96478/83010
 Q10,empty_side,node,1,TABLE_SCAN,0.0.0.0.0,,1,1,admitted,,nd5d,sort_runs_mini/a sort_runs_mini/b,nd5d/footer_byte/1304520/1304520/81638/111406/81059/109551 sort_runs_mini/row/10/10/-30901/-31640/-31916/-32840
 Q11,table,node,1,PROJECTION,0.0.0.0.0,,1,1,rejected,cost,,kgjoin01/a kgjoin01/b nl10j/a nl10j/b,kgjoin01/row/0/0/-406468/-377739/-406812/-381362 nl10j/row/13/13/-101865/-124011/-103631/-125651
-Q12,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0.0,,1,1,rejected,cost,,kd3/a kd3/b,kd3/row/14/14/-28592/-27693/-28895/-27708
+Q12,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0.0,,1,1,admitted,,no2d,kd3/a kd3/b,kd3/row/14/14/-28592/-27693/-28895/-27708 no2d/page_byte/2948777/2948777/62368/31393/62254/29640
 Q13,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,,1,1,admitted,,nm20d,kgjoin01/a kgjoin01/b nl10j/a nl10j/b,kgjoin01/row/0/0/-382637/-375794/-382981/-379417 nl10j/row/3794/3794/-109438/-119058/-111204/-120698 nm20d/page_byte/85182688/85182688/57182/64210/57146/64180
 Q14,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0,,1,1,admitted,,nm20d,kgjoin01/a kgjoin01/b nl10j/a nl10j/b,kgjoin01/row/0/0/-413372/-399674/-413716/-403297 nl10j/row/3794/3794/-140675/-132671/-142441/-134311 nm20d/page_byte/85182688/85182688/62226/68698/62190/68668
 Q15,table,node,1,UNGROUPED_AGGREGATE,0,,1,1,rejected,cost,,kgjoin01/a kgjoin01/b nl10j/a nl10j/b,kgjoin01/row/0/0/-414646/-380197/-414990/-383820 nl10j/row/441/441/-105082/-119602/-106848/-121242
 Q16,table,node,1,TOP_KEYS,0,9.9414,1,1,admitted,,nn1d,kbr1/a kbr1/b nm17d/a nm17d/b,kbr1/row/122880/122880/-31607/-29080/-34506/-29432 nm17d/page_byte/3869600/3869472/-21681/-17482/-22255/-17523 nn1d/page_byte/967392/967392/580/1184/359/1143
 Q17,table,node,1,TABLE_SCAN,0.0.0.0.0,9.8483,1,1,admitted,,nn2d,nn5d/a nn5d/b sort_runs_mini/a sort_runs_mini/b,nn2d/page_byte/967552/967552/7302/19158/7255/17440 nn5d/page_byte/1859067/1859067/-13723/-6869/-14338/-7268 sort_runs_mini/row/6/6/-32304/-30687/-33319/-31887
 Q18,table,node,1,TABLE_SCAN,0.0.0.0,5.6981,1,1,admitted,,nn2d,nn1d/b sort_runs_mini/a sort_runs_mini/b,nn1d/page_byte/967392/967392/4395/-2303/4174/-2344 nn2d/page_byte/967392/967392/12749/2282/12702/564 sort_runs_mini/row/5/5/-29781/-28907/-30796/-30107
-Q19,table,node,1,TABLE_SCAN,0.0.0.0,3.7979,1,1,rejected,cost,,nn1d/b nn2d/a nn5d/a sort_runs_mini/a sort_runs_mini/b,nn1d/page_byte/967392/967392/986/-8656/765/-8697 nn2d/page_byte/967392/967392/-148/7428/-195/5710 nn5d/page_byte/980635/980635/-4753/668/-5368/269 sort_runs_mini/row/5/5/-29863/-32190/-30878/-33390
+Q19,table,node,1,TABLE_SCAN,0.0.0.0,3.7979,1,1,admitted,,no2d,nn1d/b nn2d/a nn5d/a sort_runs_mini/a sort_runs_mini/b,nn1d/page_byte/967392/967392/986/-8656/765/-8697 nn2d/page_byte/967392/967392/-148/7428/-195/5710 nn5d/page_byte/980635/980635/-4753/668/-5368/269 no2d/page_byte/981724/981724/6019/5635/5905/3882 sort_runs_mini/row/5/5/-29863/-32190/-30878/-33390
 Q20,table,node,1,TABLE_SCAN,0.0.0,7.0617,1,1,admitted,,nd4d,,nd4d/footer_byte/1304520/1304520/77594/59869/76524/59402
 Q21,table,node,1,TABLE_SCAN,0.0.0,7.14,1,1,admitted,,nd4d,,nd4d/footer_byte/1304520/1304520/93369/87328/92299/86861
 Q22,table,node,1,TABLE_SCAN,0.0,9.1815,1,1,admitted,,nd5d,kd3/a kd3/b,kd3/row/1001/1001/-33769/-28447/-34072/-28462 nd5d/footer_byte/1304520/1304520/83589/77162/83010/75307
-Q23,table,node,1,TABLE_SCAN,0.0.0.0.1.0,13.3851,1,1,rejected,cost,,kgjoin01/a kgjoin01/b nl10j/a nl10j/b nm20d/a nm20d/b,kgjoin01/row/0/0/-406619/-375119/-406963/-378742 nl10j/row/48/48/-104564/-118204/-106330/-119844 nm20d/page_byte/1935616/1935616/-40265/-34542/-40301/-34572
-Q24,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,,1,1,rejected,cost,,kd3/a kd3/b,kd3/row/3/3/-26214/-26045/-26517/-26060
+Q23,table,node,1,TABLE_SCAN,0.0.0.0.1.0,13.3851,1,1,admitted,,no2d,kgjoin01/a kgjoin01/b nl10j/a nl10j/b nm20d/a nm20d/b,kgjoin01/row/0/0/-406619/-375119/-406963/-378742 nl10j/row/48/48/-104564/-118204/-106330/-119844 nm20d/page_byte/1935616/1935616/-40265/-34542/-40301/-34572 no2d/page_byte/2948777/2948777/25372/35236/25258/33483
+Q24,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,,1,1,admitted,,no2d,kd3/a kd3/b,kd3/row/3/3/-26214/-26045/-26517/-26060 no2d/page_byte/1967310/1967310/46518/14542/46404/12789
 Q25,table,node,1,TOP_N,0.0.0.0.1,275.2651,1,1,admitted,,nk12r,sort_runs_mid/a sort_runs_mid/b,nk12r/row/30000000/30000000/1751105/1725774/1750569/1725732 sort_runs_mid/row/5/5/-22882/-20184/-23398/-21027
 Q26,column_data,node,1,COLUMN_DATA_SCAN,0.0,,1,1,rejected,cost,,nm22m_Q26/a nm22m_Q26/b,nm22m_Q26/row/1/1/-28310/-26623/-28316/-26642
 Q27,empty,node,1,UNGROUPED_AGGREGATE,0,,0,0,zero_work,no_input,,,
@@ -508,7 +508,7 @@ Q512,table,node,1,TABLE_SCAN,0.0.0.0,,1,1,admitted,,nn1d,nm18d/a nm18d/b,nm18d/p
 Q513,table,node,1,PROJECTION,0,,1,1,rejected,cost,,sort_runs_g32/a sort_runs_g32/b,sort_runs_g32/row/75/75/-32677/-82155/-32903/-84524
 Q514,table,node,1,KEYED_GROUP,0.0.0,658.3689,1,1,rejected,cost,,kic02/a kic02/b kiguard/a kiguard/b kipack/a kipack/b,kic02/row/100000000/100000000/-553252/-512383/-559600/-515015 kiguard/row/100000000/100000000/-481146/-478715/-481246/-485846 kipack/row/100000000/100000000/-68730/-104455/-70652/-107374
 Q515,table,node,1,PROJECTION,0.0.0.0.0,,1,1,rejected,cost,,nd9d/a nd9d/b,nd9d/footer_byte/1304520/1304520/-72188/-64820/-72189/-64856
-Q516,table,node,1,TABLE_SCAN,0.0.0.0.14.0.0,,1,1,rejected,cost,,sort_runs_g8/b,sort_runs_g8/row/372/372/28214/-27240/27559/-27365
+Q516,table,node,1,TABLE_SCAN,0.0.0.0.14.0.0,,1,1,rejected,cost,,no3d/a no3d/b sort_runs_g8/b,no3d/page_byte/0/0/-36785/-3438/-36800/-3458 sort_runs_g8/row/372/372/28214/-27240/27559/-27365
 Q517,table,node,1,PROJECTION,0.0.0.0.0.0.0.0,,1,1,admitted,,kipack kiverify,kic02/a kic02/b kiguard/a kiguard/b,kic02/row/300000000/300000000/-1866419/-1936365/-1872767/-1938997 kiguard/row/300000000/300000000/-1564912/-1577001/-1565012/-1584132 kipack/row/300000000/300000000/720844/635249/718922/632330 kiverify/row/300000000/300000000/827291/722154/827177/718482
 Q518,table,node,1,PROJECTION,0,,1,1,rejected,cost,,sort_runs_g32/a sort_runs_g32/b,sort_runs_g32/row/6/6/-40852/-24732/-41078/-27101
 Q519,table,node,1,ORDER_BY,0.0,,1,1,rejected,cost,,kic01/a kic01/b,kic01/row/2000600/2000600/-96128/-89841/-96727/-91009
@@ -740,19 +740,19 @@ Q744,table,node,1,TABLE_SCAN,0.0.0.0.0,4.0897,1,1,admitted,,nn2d,nn1d/a sort_run
 Q745,empty,node,1,UNGROUPED_AGGREGATE,0,,0,0,zero_work,no_input,,,
 Q746,table,node,1,ORDER_BY,0.0,,1,1,rejected,cost,,partition_win/a partition_win/b,partition_win/row/1000/1000/-28125/-30033/-30937/-32221
 Q747,table,node,1,TABLE_SCAN,0.0.0.0,6.779,1,1,admitted,,nd5d,sort_runs_mini/a sort_runs_mini/b,nd5d/footer_byte/1304520/1304520/79800/69076/79221/67221 sort_runs_mini/row/10/10/-30967/-33132/-31982/-34332
-Q748,table,node,1,TABLE_SCAN,0.0.0.0.0,128.933,1,1,rejected,cost,,heads_cost_Q748/a heads_cost_Q748/b kic11/a kic11/b nn2d/b nn5d/a nn5d/b,heads_cost_Q748/row/378/378/-288564/-282739/-288567/-282763 kic11/row/0/0/-74564/-26704/-75391/-28142 nn2d/page_byte/967392/967392/28261/-12772/28214/-14490 nn5d/page_byte/3061119/3061119/-41617/-7574/-42232/-7973
+Q748,table,node,1,TABLE_SCAN,0.0.0.0.0,128.933,1,1,admitted,,no2d,heads_cost_Q748/a heads_cost_Q748/b kic11/a kic11/b nn2d/b nn5d/a nn5d/b,heads_cost_Q748/row/378/378/-288564/-282739/-288567/-282763 kic11/row/0/0/-74564/-26704/-75391/-28142 nn2d/page_byte/967392/967392/28261/-12772/28214/-14490 nn5d/page_byte/3061119/3061119/-41617/-7574/-42232/-7973 no2d/page_byte/3062208/3062208/19125/4193/19011/2440
 Q749,table,node,1,TABLE_SCAN,0.0.0.0.0,,1,1,admitted,,nn2d,sort_runs_mini/a sort_runs_mini/b,nn2d/page_byte/967392/967392/18606/21869/18559/20151 sort_runs_mini/row/9/9/-36240/-27972/-37255/-29172
 Q750,table,node,1,KEYED_GROUP,0.0.0.0.1.0.1.0,,1,1,admitted,,nd5d,kic11/a kic11/b,kic11/row/1000/1000/-41100/-29790/-41927/-31228 nd5d/footer_byte/1304520/1304520/86196/59909/85617/58054
 Q751,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0.0,7.7864,1,1,admitted,,nd5d,sort_runs_mini/a sort_runs_mini/b,nd5d/footer_byte/1304520/1304520/79545/66435/78966/64580 sort_runs_mini/row/5/5/-33636/-32427/-34651/-33627
 Q752,table,node,1,LITERAL_PROJECT,0.0,,1,1,admitted,,nn2d,nm18d/a nm18d/b nm23m_Q752/a nm23m_Q752/b,nm18d/page_byte/967392/967392/-17574/-32763/-17628/-34273 nm23m_Q752/row/1/1/-18529/-20899/-18541/-20915 nn2d/page_byte/967392/967392/13459/14041/13412/12323
 Q753,table,node,1,TABLE_SCAN,0.0.0.0.0,2.8156,1,1,admitted,,nn2d,nm18d/a nm18d/b nn1d/a nn1d/b sort_runs_mini/a sort_runs_mini/b,nm18d/page_byte/967392/967392/-18066/-33166/-18120/-34676 nn1d/page_byte/967392/967392/-18/-1407/-239/-1448 nn2d/page_byte/967392/967392/13170/10929/13123/9211 sort_runs_mini/row/20/20/-32734/-31628/-33749/-32828
-Q754,table,node,1,TABLE_SCAN,0.0.0.0,,1,1,rejected,cost,,nm18d/a nm18d/b nn1d/a nn1d/b,nm18d/page_byte/967392/967392/-18593/-30860/-18647/-32370 nn1d/page_byte/967392/967392/-743/-2326/-964/-2367
+Q754,table,node,1,TABLE_SCAN,0.0.0.0,,1,1,admitted,,no2d,nm18d/a nm18d/b nn1d/a nn1d/b,nm18d/page_byte/967392/967392/-18593/-30860/-18647/-32370 nn1d/page_byte/967392/967392/-743/-2326/-964/-2367 no2d/page_byte/981724/981724/17204/13953/17090/12200
 Q755,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q755/a projection_full_Q755/b,projection_full_Q755/row/1/1/-17711/-17774/-17714/-17790
 Q756,table,scan,1,TABLE_SCAN,0.0.0,,1,1,rejected,cost,,nn12d/a nn12d/b,nn12d/page_byte/20204/20204/-9455/-13057/-9514/-13067
 Q757,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q757/a projection_full_Q757/b,projection_full_Q757/row/1/1/-16640/-18651/-16658/-18652
 Q758,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q758/a projection_full_Q758/b,projection_full_Q758/row/1/1/-13865/-16319/-13957/-16390
 Q759,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,nn11m_Q759/a nn11m_Q759/b,nn11m_Q759/row/1/1/-16151/-16289/-16164/-16298
-Q760,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0.0.0,10.7845,1,1,rejected,cost,,nn2d/b nn5d/a nn5d/b sort_runs_mini/a sort_runs_mini/b,nn2d/page_byte/967392/967392/6230/-813/6183/-2531 nn5d/page_byte/1853003/1853003/-12719/-13028/-13334/-13427 sort_runs_mini/row/5/5/-29152/-34211/-30167/-35411
+Q760,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0.0.0,10.7845,1,1,admitted,,no2d,nn2d/b nn5d/a nn5d/b sort_runs_mini/a sort_runs_mini/b,nn2d/page_byte/967392/967392/6230/-813/6183/-2531 nn5d/page_byte/1853003/1853003/-12719/-13028/-13334/-13427 no2d/page_byte/1963173/1963173/21264/7732/21150/5979 sort_runs_mini/row/5/5/-29152/-34211/-30167/-35411
 Q761,table,scan,1,TABLE_SCAN,0.0.0.0.0,10.3337,1,1,admitted,,nd4d,,nd4d/footer_byte/1304520/1304520/77466/61761/76396/61294
 Q762,dummy,node,1,LITERAL_PROJECT,0,,1,1,rejected,cost,,projection_full_Q762/a projection_full_Q762/b,projection_full_Q762/row/1/1/-12540/-13403/-12573/-13438
 Q763,table,node,1,TABLE_SCAN,0.0.0.0.0.0,3.5733,1,1,admitted,,nn2d,nm18d/a nm18d/b nn1d/b,nm18d/page_byte/967392/967392/-17646/-32529/-17700/-34039 nn1d/page_byte/967392/967392/836/-2821/615/-2862 nn2d/page_byte/967392/967392/12088/13606/12041/11888
