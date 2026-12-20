@@ -790,7 +790,7 @@ static void CheckCompiledPredicate(Connection &con, const string &sql, bool boun
                                    bool chain_only = false) {
 	using Clock = std::chrono::steady_clock;
 	auto start = Clock::now();
-	bool costs = reuse.empty() && single_key && !id.empty() && std::getenv("YIHUDB_PROBE_COSTS");
+	bool costs = reuse.empty() && boundary && !id.empty() && std::getenv("YIHUDB_PROBE_COSTS");
 	auto &ctx = *con.context;
 	auto install = [&](FilterExperiment::Capture capture) {
 		if (boundary) {
