@@ -729,7 +729,7 @@ struct DomainCore {
 			Require(configured.ok(), "Native environment is frozen");
 		}
 		const auto marker = fs.JoinPath(this->root, "catalog.identity");
-		string identity("YHC1\0\31", 6);
+		string identity("YHC1\0\32", 6);
 		UInt(identity, catalog);
 		const bool existed = fs.DirectoryExists(this->root);
 		bool fresh = false;
@@ -738,14 +738,15 @@ struct DomainCore {
 			Require(file->GetFileSize() == int64_t(identity.size()), "Unknown storage catalog identity format");
 			string bytes(identity.size(), '\0');
 			file->Read(bytes.data(), bytes.size(), 0);
-			if (bytes != identity) {
-				identity[5] = 26;
+			positional_tables = bytes == identity;
+			if (!positional_tables) {
+				identity[5] = 25;
 				Require(bytes == identity, "Unknown or mismatched storage catalog identity");
-				positional_tables = true;
 			}
 			Require(fs.DirectoryExists(fs.JoinPath(this->root, "delta")), "Storage catalog Delta directory is missing");
 		} else {
 			Require(!options.read_only, "Read-only Rocks storage cannot initialize a missing catalog");
+			positional_tables = true;
 			if (existed) {
 				bool empty = true;
 				Require(fs.ListFiles(this->root, [&](const string &, bool) { empty = false; }) && empty,

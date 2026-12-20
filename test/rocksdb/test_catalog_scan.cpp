@@ -7569,6 +7569,46 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 	}
 }
 
+TEST_CASE("Keyless SQL preserves duplicate targets and planning archives", "[rocks_position_sql]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB host(nullptr, &config);
+	Connection connection(host);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	Execute(connection, "ATTACH " + SQLString::ToString(TestCreatePath("position-sql")) + " AS rocks (TYPE rocksdb)");
+	Execute(connection, "SET debug_enable_cbo=true");
+	Execute(connection, "CREATE TABLE rocks.main.t(v BIGINT NOT NULL, x VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.t SELECT i%2,NULL FROM range(4097) t(i)");
+	Execute(connection, "UPDATE rocks.main.t SET v=2 WHERE v=0");
+	auto verify = [&] {
+		auto result = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE v=2 AND x IS NULL");
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 2049);
+	};
+	PlanningFactsArchive archive;
+	{
+		PlanningFactsScope capture(*connection.context, PlanningFactsMode::Capture);
+		verify();
+		REQUIRE(capture.Complete());
+		archive = capture.Export();
+		REQUIRE(archive.Records().size() == 1);
+		REQUIRE(archive.Records()[0].table.definition.primary_key_column == 0);
+	}
+	{
+		PlanningFactsScope replay(*connection.context, PlanningFactsMode::Archive);
+		replay.LoadArchive(archive);
+		verify();
+		REQUIRE(replay.ArchiveHits() > 0);
+		REQUIRE(replay.LiveObservations() == 0);
+	}
+	Execute(connection, "BEGIN");
+	Execute(connection, "DELETE FROM rocks.main.t");
+	auto empty = RunQuery(connection, "SELECT count(*) FROM rocks.main.t");
+	REQUIRE(empty->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	Execute(connection, "ROLLBACK");
+	verify();
+}
+
 TEST_CASE("Planning facts capture and archive feed real SQL statistics without live observations",
           "[rocks_planning_facts_sql]") {
 	DBConfig config;

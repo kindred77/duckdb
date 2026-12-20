@@ -1461,12 +1461,12 @@ TEST_CASE("Base policy records preserve inheritance and reject invalid values an
 	}
 }
 
-static void PreparePositionCatalog(FileSystem &fs, BufferManager &manager, const string &root) {
+static void PrepareKeyedOnlyCatalog(FileSystem &fs, BufferManager &manager, const string &root) {
 	{
 		StorageDomain empty(fs, manager, root, 1, {});
 	}
 	auto file = fs.OpenFile(fs.JoinPath(root, "catalog.identity"), FileFlags::FILE_FLAGS_WRITE);
-	char version = 26;
+	char version = 25;
 	fs.Write(*file, &version, 1, 5);
 	file->Sync();
 }
@@ -1476,7 +1476,6 @@ TEST_CASE("Position rewrites keep shared files until the last group and reader r
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	const auto root = TestCreatePath("position-shared");
-	PreparePositionCatalog(fs, manager, root);
 	StorageOptions options;
 	options.rowgroup_max_rows = 1;
 	StorageDomain domain(fs, manager, root, 1, options);
@@ -1556,14 +1555,14 @@ TEST_CASE("A positional table has a distinct table record and catalog barrier", 
 		auto &manager = BufferManager::GetBufferManager(*db.instance);
 		const auto root = TestCreatePath("position-format");
 		{
-			StorageDomain legacy(fs, manager, root, 1, {});
+			const auto legacy_root = TestCreatePath("position-legacy");
+			PrepareKeyedOnlyCatalog(fs, manager, legacy_root);
+			StorageDomain legacy(fs, manager, legacy_root, 1, {});
 			auto transaction = legacy.Begin();
 			transaction->BeginStatement();
 			REQUIRE_THROWS(transaction->CreateTable(definition));
 			transaction->Rollback();
 		}
-		// Prepare an isolated empty fixture without upgrading an existing user catalog.
-		PreparePositionCatalog(fs, manager, root);
 		TableId table;
 		{
 			StorageDomain domain(fs, manager, root, 1, {});
