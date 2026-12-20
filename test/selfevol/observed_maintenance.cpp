@@ -1356,11 +1356,12 @@ TEST_CASE("Self evolution isolated reuse", "[.][selfevol]") {
 		REQUIRE(budget->image_hits == 2);
 	}
 	compile();
-	REQUIRE(budget->compilations == 4);
+	REQUIRE(budget->compilations == 3);
+	REQUIRE(budget->image_hits == 3);
 	batch.reset();
 	REQUIRE(budget->reserved == 0);
 	compile();
-	REQUIRE(budget->compilations == 5);
+	REQUIRE(budget->compilations == 4);
 	REQUIRE(budget->reserved == 0);
 }
 
@@ -1388,11 +1389,15 @@ TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
 	auto held = catalog->ReservedJitBytes();
 	auto train = YihuDBQuery(root, "Q267");
 	auto hold = YihuDBQuery(root, "Q268");
+	const bool alternate = std::getenv("YIHUDB_ALTERNATE_TRAINING") != nullptr;
 	auto control = "SELECT sum(id) FROM test.city";
 	REQUIRE_NO_FAIL(con.Query(train));
 	REQUIRE_NO_FAIL(peer.Query(hold));
 	REQUIRE_NO_FAIL(peer.Query(control));
 	for (idx_t k = 0; k < 4; k++) {
+		if (alternate && k) {
+			std::swap(train, hold);
+		}
 		FilterObservation::Enable(ctx);
 		for (idx_t j = 0; j < 4; j++) {
 			REQUIRE_NO_FAIL(con.Query(train));
@@ -1406,8 +1411,24 @@ TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
 		REQUIRE(report.selected->work.eligible_rows == 400000000);
 		REQUIRE(report.validation_rows > 0);
 		REQUIRE(report.version == 2 * k + 1);
+		if (alternate) {
+			REQUIRE((report.worker_cpu_ns == 0) == (cache && k >= 2));
+			REQUIRE((report.worker_peak_rss == 0) == (cache && k >= 2));
+		}
+		const bool smaller = alternate && k % 2;
+		if (smaller) {
+			auto before = catalog->ExecutedRows(report);
+			auto expected = peer.Query(hold);
+			KernelCatalog::EnableExperiment(*peer.context);
+			auto actual = peer.Query(hold);
+			FilterExperiment::Disable(*peer.context);
+			REQUIRE_FALSE(expected->HasError());
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			REQUIRE(catalog->ExecutedRows(report) == before);
+		}
 		for (bool cold : {false, true}) {
-			auto sql = cold ? control : hold;
+			auto sql = cold ? control : smaller ? YihuDBQuery(root, "Q269") : hold;
 			auto before = catalog->ExecutedRows(report);
 			unique_ptr<QueryResult> results[2];
 			int64_t times[2];
@@ -1426,7 +1447,12 @@ TEST_CASE("Self evolution YihuDB filter preparation", "[.][selfevol]") {
 			}
 			REQUIRE(results[0]->Equals(*results[1]));
 			auto hits = catalog->ExecutedRows(report) - before;
-			REQUIRE(hits == (cold ? 0 : 100000000));
+			if (smaller && !cold) {
+				REQUIRE(hits > 0);
+				REQUIRE(hits <= 100000000);
+			} else {
+				REQUIRE(hits == (cold ? 0 : 100000000));
+			}
 			std::printf("PREP_HOLD,%u,%lld,%lld,%llu\n", unsigned(cold), (long long)times[0], (long long)times[1],
 			            (unsigned long long)hits);
 		}

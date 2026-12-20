@@ -675,12 +675,14 @@ def review_windows(ledger, baseline, hot_path, forecast_path):
                 raise ValueError(("Invalid charge", key))
             margin = net - abs(noise)
             runs = (charge + abs(noise)) * n // gross + 1 if gross > 0 and hits else None
-            windows[key][label] = (n, native, gross, margin, runs, hits, charge + abs(noise))
+            windows[key][label] = (n, native, gross, margin, runs, hits, charge + abs(noise), row["work_unit"])
     hot = []
     for (family, query), pair in windows.items():
         if set(pair) != {"a", "b"}:
             raise ValueError(("Missing reverse receipt", family, query))
         a, b = pair["a"], pair["b"]
+        if a[7] != b[7]:
+            raise ValueError(("Different work units", family, query))
         count, native = a[0] + b[0], a[1] + b[1]
         low, high = sorted((a[3], b[3]))
         if not min(a[5], b[5]):
@@ -693,9 +695,9 @@ def review_windows(ledger, baseline, hot_path, forecast_path):
             action = "below_break_even"
         else:
             action = "retain_native"
-        hot.append([family, query, count, native, round(native / count, 3), a[2], b[2], low, high, action])
+        hot.append([family, query, count, native, round(native / count, 3), a[2], b[2], low, high, a[7], min(a[5], b[5]), max(a[5], b[5]), action])
     hot.sort(key=lambda r: (-r[3], r[1], r[0]))
-    write(hot_path, "family query replay_count native_us mean_native_us gross_a_us gross_b_us low_margin_us high_margin_us action", hot)
+    write(hot_path, "family query replay_count native_us mean_native_us gross_a_us gross_b_us low_margin_us high_margin_us work_unit min_work max_work action", hot)
     checks = []
     seen = set()
     with Path(baseline).open(encoding="utf-8") as stream:
@@ -712,14 +714,26 @@ def review_windows(ledger, baseline, hot_path, forecast_path):
                 a, b = pair[origin], pair[target]
                 scaled = a[2] * b[0] - a[6] * a[0]
                 predicted = scaled / a[0]
+                # Use only the source window. Peers can cap an optimistic gain but cannot promote a loss.
+                peers = [
+                    w[2] / (w[0] * w[5])
+                    for (family, query), observations in windows.items()
+                    if family == key[0] and query != key[1]
+                    for w in (observations[origin],)
+                    if w[7] == a[7] and w[5]
+                ]
+                capped = min(predicted, median(peers) * a[5] * b[0] - a[6]) if peers else predicted
                 checks.append([*key, origin, target, a[0], b[0], a[4], b[4], a[4] - b[4],
-                               round(predicted, 3), b[3], round(predicted - b[3], 3), int((scaled > 0) == (b[3] > 0))])
-    write(forecast_path, "family query source target observed_pairs target_pairs predicted_runs target_implied_runs runs_error predicted_margin_us observed_margin_us error_us sign_correct", checks)
+                               round(predicted, 3), b[3], round(predicted - b[3], 3), int((scaled > 0) == (b[3] > 0)),
+                               len(peers), round(capped, 3), round(capped - b[3], 3), int((capped > 0) == (b[3] > 0))])
+    write(forecast_path, "family query source target observed_pairs target_pairs predicted_runs target_implied_runs runs_error predicted_margin_us observed_margin_us error_us sign_correct peers capped_margin_us capped_error_us capped_sign_correct", checks)
     print(Counter(r[-1] for r in hot))
     if checks:
         print("ids", len({r[1] for r in checks}), "forecasts", len(checks), "median_abs_error_us",
-              median(abs(r[-2]) for r in checks), "median_abs_runs", median(abs(r[8]) for r in checks),
-              "sign_correct", sum(r[-1] for r in checks))
+              median(abs(r[11]) for r in checks), "median_abs_runs", median(abs(r[8]) for r in checks),
+              "sign_correct", sum(r[12] for r in checks), "peers_available", sum(bool(r[13]) for r in checks),
+              "capped_median_abs_error_us", median(abs(r[-2]) for r in checks),
+              "capped_sign_correct", sum(r[-1] for r in checks))
 
 
 def decode_receipts(name, logs):

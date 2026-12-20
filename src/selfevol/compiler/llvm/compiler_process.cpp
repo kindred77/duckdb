@@ -1,4 +1,5 @@
 #include "llvm_module.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -72,7 +73,13 @@ void RunCompiler(const PrivateFile &input, const PrivateFile &output, JitPageBud
 }
 } // namespace
 
-// One non-executable image per explicit batch. Link fixups are specific to the original address.
+// Keep two small images or one large image. Link fixups are specific to the original address.
+struct CachedImage {
+	LinkTarget location {};
+	LinkedImage header;
+	idx_t key_size = 0;
+	char format[64] {};
+};
 struct ImageCache {
 	explicit ImageCache(shared_ptr<JitPageBudget> budget) : charge(std::move(budget)) {
 		if (!charge.Reserve(sizeof(ImageCache))) {
@@ -83,11 +90,45 @@ struct ImageCache {
 		charge.Release(sizeof(ImageCache));
 	}
 	JitPageReservation charge;
-	LinkTarget location {};
-	LinkedImage header;
-	idx_t key_size = 0;
-	char format[64] {};
-	char bytes[32 * 1024];
+	static constexpr idx_t HALF = 16 * 1024;
+	CachedImage slots[2];
+	char bytes[2 * HALF];
+	idx_t victim = 0;
+
+	optional_idx Find(const char *format, const void *request, idx_t size) const {
+		for (idx_t i = 0; i < 2; i++) {
+			auto &slot = slots[i];
+			if (slot.key_size && slot.key_size == size && std::strcmp(format, slot.format) == 0 &&
+			    std::memcmp(request, bytes + i * HALF, size) == 0) {
+				return i;
+			}
+		}
+		return optional_idx();
+	}
+	void Remember(const char *format, const void *request, idx_t size, LinkTarget location, const LinkedImage &header,
+	              const void *base) {
+		if (size > sizeof(bytes) || header.size > sizeof(bytes) - size ||
+		    std::strlen(format) >= sizeof(slots[0].format)) {
+			return;
+		}
+		auto match = Find(format, request, size);
+		auto index = match.IsValid() ? match.GetIndex() : victim;
+		if (size + header.size > HALF) {
+			index = 0;
+			slots[1].key_size = 0;
+			victim = 0;
+		} else {
+			victim = 1 - index;
+		}
+		auto &slot = slots[index];
+		auto data = bytes + index * HALF;
+		std::memcpy(slot.format, format, std::strlen(format) + 1);
+		std::memcpy(data, request, size);
+		std::memcpy(data + size, base, header.size);
+		slot.key_size = size;
+		slot.location = location;
+		slot.header = header;
+	}
 };
 
 } // namespace llvm_backend
@@ -134,22 +175,27 @@ void JitOwner::InstallIsolated(const void *request, idx_t size, const char *form
 	const idx_t page = getpagesize();
 	unique_lock<mutex> lock(budget.cache_guard);
 	auto cache = budget.cache.lock();
+	auto match = cache ? cache->Find(format, request, size) : optional_idx();
 	if (!cache) {
 		lock.unlock();
-	} else if (cache->key_size == size && std::strcmp(format, cache->format) == 0 &&
-	           std::memcmp(request, cache->bytes, size) == 0 && cache->header.Valid(cache->location.capacity, page)) {
-		auto target = reinterpret_cast<void *>(cache->location.address);
-		auto bytes = cache->header.size;
+	} else if (match.IsValid()) {
+		auto index = match.GetIndex();
+		auto &slot = cache->slots[index];
+		if (!slot.header.Valid(slot.location.capacity, page)) {
+			throw InternalException("Invalid cached kernel");
+		}
+		auto target = reinterpret_cast<void *>(slot.location.address);
+		auto bytes = slot.header.size;
 		if (!pages.Reserve(bytes)) {
 			throw OutOfMemoryException("JIT page budget exhausted");
 		}
 		// Never replace another mapping. A busy address requires a fresh link.
 		auto mapped = mmap(target, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (mapped == target) {
-			mapping = cache->location;
-			std::memcpy(mapped, cache->bytes + size, bytes);
-			ProtectImage(mapped, cache->header);
-			image = cache->header;
+			mapping = slot.location;
+			std::memcpy(mapped, cache->bytes + index * ImageCache::HALF + size, bytes);
+			ProtectImage(mapped, slot.header);
+			image = slot.header;
 			budget.image_hits++;
 			return;
 		}
@@ -195,13 +241,8 @@ void JitOwner::InstallIsolated(const void *request, idx_t size, const char *form
 		throw IOException("Cannot load isolated kernel image");
 	}
 	ProtectImage(base, header);
-	if (cache && size + header.size <= sizeof(cache->bytes) && std::strlen(format) < sizeof(cache->format)) {
-		std::memcpy(cache->format, format, std::strlen(format) + 1);
-		std::memcpy(cache->bytes, request, size);
-		std::memcpy(cache->bytes + size, base, header.size);
-		cache->key_size = size;
-		cache->location = mapping;
-		cache->header = header;
+	if (cache) {
+		cache->Remember(format, request, size, mapping, header, base);
 	}
 	image = header;
 }
