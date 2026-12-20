@@ -1005,6 +1005,12 @@ static std::optional<AggregateExperiment::RankMode> RankModeFor(MaintenanceFamil
 		return Mode::ORDERED_BIN;
 	case MaintenanceFamily::NULL_SLICE:
 		return Mode::NULL_SLICE;
+	case MaintenanceFamily::MONOTONE_SLICE:
+		return Mode::MONOTONE_SLICE;
+	case MaintenanceFamily::DATE_EDGE:
+		return Mode::DATE_EDGE;
+	case MaintenanceFamily::REVERSE_BIN:
+		return Mode::REVERSE_BIN;
 	case MaintenanceFamily::COMPACT_PREFIX:
 		return Mode::COMPACT_PREFIX;
 	case MaintenanceFamily::TEXT_ORDER:

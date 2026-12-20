@@ -436,6 +436,15 @@ TEST_CASE("Self evolution YihuDB automatic double bands", "[.][selfevol]") {
 TEST_CASE("Self evolution YihuDB automatic encoded top", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::ENCODED_TOP, "Q193", {{"Q196", 100000000}, {"Q415", 100000000}});
 }
+TEST_CASE("Self evolution YihuDB automatic monotone slice", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::MONOTONE_SLICE, "Q351", {{"Q361", 56004817}, {"Q372", 56004817}});
+}
+TEST_CASE("Self evolution YihuDB automatic date edge", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::DATE_EDGE, "Q290", {{"Q235", 100000000}, {"Q571", 100000000}});
+}
+TEST_CASE("Self evolution YihuDB automatic reverse bin", "[.][selfevol]") {
+	CheckBusinessCycle(MaintenanceFamily::REVERSE_BIN, "Q194", {{"Q195", 100000000}, {"Q238", 100000000}});
+}
 TEST_CASE("Self evolution YihuDB automatic tail heap", "[.][selfevol]") {
 	CheckBusinessCycle(MaintenanceFamily::TAIL_HEAP, "Q383", {{"Q384", 56004817}, {"Q385", 56004817}});
 }
@@ -1099,7 +1108,7 @@ TEST_CASE("Self evolution training memory", "[.][selfevol]") {
 	limits.max_worker_rss = 2ULL << 30;
 	for (auto mode : {Cycle::Family::TEXT_ORDER, Cycle::Family::BYTE_BUCKET, Cycle::Family::WIDE_PAIR,
 	                  Cycle::Family::TAIL_HEAP, Cycle::Family::MIXED_RADIX, Cycle::Family::ORDERED_BIN,
-	                  Cycle::Family::NULL_SLICE, Cycle::Family::COMPACT_PREFIX}) {
+	                  Cycle::Family::NULL_SLICE, Cycle::Family::COMPACT_PREFIX, Cycle::Family::REVERSE_BIN}) {
 		REQUIRE(Cycle::TrainingMemoryLimit(mode, available, limits) == (1ULL << 30));
 		REQUIRE(Cycle::TrainingMemoryLimit(mode, 128ULL << 20, limits) == (128ULL << 20));
 	}

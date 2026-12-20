@@ -194,6 +194,9 @@ enum class MaintenanceFamily : uint8_t {
 	ORDERED_BIN,
 	NULL_SLICE,
 	COMPACT_PREFIX,
+	MONOTONE_SLICE,
+	DATE_EDGE,
+	REVERSE_BIN,
 	TEXT_ORDER,
 	COUNT
 };
@@ -279,6 +282,7 @@ public:
 		case Family::NULL_SLICE:
 		case Family::COMPACT_PREFIX:
 		case Family::WIDE_PAIR:
+		case Family::REVERSE_BIN:
 		case Family::BYTE_BUCKET:
 			return MinValue(available, *limits.max_worker_rss / 2);
 		default:

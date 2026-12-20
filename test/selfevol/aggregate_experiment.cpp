@@ -474,6 +474,16 @@ TEST_CASE("Self evolution ordered slice strategies", "[.][selfevol]") {
 		REQUIRE(expected->Equals(*actual));
 		REQUIRE(kernel->accepted.load() == (match ? 230001 : 0));
 	};
+	check(Mode::MONOTONE_SLICE, "v", "v DESC");
+	check(Mode::MONOTONE_SLICE, "w", "w DESC");
+	check(Mode::MONOTONE_SLICE, "k,v", "k,v", false);
+	check(Mode::DATE_EDGE, "DATE '2000-01-01' + (v%64) d,v", "d,v");
+	check(Mode::DATE_EDGE, "DATE '2000-01-01' + v d,v", "d DESC,v DESC");
+	check(Mode::DATE_EDGE, "k,v", "k,v", false);
+	check(Mode::REVERSE_BIN, "k,v", "k DESC,v DESC", false);
+	check(Mode::REVERSE_BIN, "nullif(k,1) j,v", "j DESC NULLS LAST,v DESC");
+	check(Mode::REVERSE_BIN, "nullif(k,1) j,w", "j NULLS LAST,w DESC");
+	check(Mode::REVERSE_BIN, "k,v", "k DESC,v", false);
 	check(Mode::TAIL_HEAP, "w,v", "w,v");
 	check(Mode::TAIL_HEAP, "w,v", "w DESC,v", false);
 	check(Mode::MIXED_RADIX, "w,v", "w DESC,v");
@@ -532,7 +542,7 @@ TEST_CASE("Self evolution rank mode isolation", "[.][selfevol]") {
 	using Mode = AggregateExperiment::RankMode;
 	for (auto mode : {Mode::INLINE_KEYS, Mode::BUFFERED_KEYS, Mode::MERGE_OFFSET, Mode::ENCODED_TOP, Mode::SCALAR_ORDER,
 	                  Mode::PAIR_ORDER, Mode::TEXT_ORDER, Mode::BYTE_BUCKET, Mode::WIDE_PAIR, Mode::NARROW_SUFFIX,
-	                  Mode::DATE_ORDER}) {
+	                  Mode::DATE_ORDER, Mode::MONOTONE_SLICE, Mode::DATE_EDGE, Mode::REVERSE_BIN}) {
 		for (idx_t limit : {16, 17}) {
 			auto sql = "SELECT i FROM range(10007) t(i) ORDER BY i DESC LIMIT " + to_string(limit);
 			auto expected = con.Query(sql);

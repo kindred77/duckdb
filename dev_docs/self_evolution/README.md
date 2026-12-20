@@ -68,7 +68,7 @@
 
 ## 当前判断
 
-**[窗口计算与受控维护](implementation_plan.md#窗口计算与受控维护)** 基线 c54070447ce，P0、P1 共 19 项在研，目标正收益 560、去页脚 435、自动维护 35 族。排除 CBO、P2。
+**[窗口计算与受控维护](implementation_plan.md#窗口计算与受控维护)** 基线 c54070447ce，P0、P1 共 19 项已核验。正收益 562、去页脚 436，[编译目录](automatic_windows.csv) 33 族加[受控页解码](adaptive_pages.csv) 2 族，共 35 族。[页脚全准备费](footer_preparation.csv)降低 44.03%/39.95%。[160 条基线拒绝复核](window_review.csv)中 27 条转正。排除 CBO、P2。
 
 **[计算融合与维护扩展](implementation_plan.md#计算融合与维护扩展)** 基线 a97281e10e9，19 项已核验，正收益 535、去页脚 409、[自动维护](automatic_windows.csv) 30 族，[排序全准备成本](rank_preparation.csv)降低 32.13% 和 31.52%，排除 CBO、P2。
 
