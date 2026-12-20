@@ -968,7 +968,8 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		if (check_aggregate) {
 			auto selected = result.best;
-			while (!selected->input.aggregate_state_work) {
+			while (!selected->input.aggregate_state_work &&
+			       selected->input.operation != CostOperation::LIMITED_DISTINCT) {
 				REQUIRE(selected->children.size() == 1);
 				selected = selected->children[0];
 			}
@@ -1032,6 +1033,22 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		CHECK(resumed.records == serial.records);
 		CHECK(resumed.storage == serial.storage);
 	}
+}
+
+TEST_CASE("CBO limited distinct resumes selected input pricing across stage boundaries",
+          "[cbo][cbo_native_physical][cbo_limited_resume]") {
+	const auto prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	CheckSelectedCostResume(con, "SELECT DISTINCT i%100 v FROM range(1000000) t(i) LIMIT 10", prune, {}, 0,
+	                        [](const CostInput &input) {
+		                        REQUIRE(input.operation == CostOperation::LIMITED_DISTINCT);
+		                        CHECK(input.consumed_rows == STANDARD_VECTOR_SIZE);
+		                        REQUIRE(input.aggregate_memory_bytes);
+	                        });
+	con.Commit();
 }
 
 TEST_CASE("CBO hash state costing resumes across distinct replays and grouping sets",
@@ -10100,6 +10117,35 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	CHECK(separate->statistics->current->estimated_rows == 1);
 	CHECK(separate->statistics->baseline->estimated_rows == baseline.estimated_rows);
 	CHECK(separate->statistics->baseline->estimated_rows > 1);
+	const auto before = control.GetConsumedWork();
+	auto serial = candidate->finalize(cost_owner, control, false);
+	REQUIRE(serial);
+	const auto total = control.GetConsumedWork() - before;
+	REQUIRE(total > 1);
+	auto resumed = ResumeSelectedFinalization(*candidate, cost_owner, control, total, *serial);
+	REQUIRE(resumed.statistics);
+	CHECK(resumed.statistics->current->estimated_rows == 1);
+	CHECK(resumed.statistics->baseline->estimated_rows == baseline.estimated_rows);
+	CHECK(resumed.cost.extra_cpu_work == separate->cost.extra_cpu_work);
+	CHECK(resumed.cost.aggregate_memory_bytes == separate->cost.aggregate_memory_bytes);
+	CHECK(resumed.cost.consumed_rows == separate->cost.consumed_rows);
+	REQUIRE(resumed.native_parameters);
+	CHECK(resumed.native_parameters->estimated_cardinality == 1);
+	{
+		SearchBudget::WorkScope stage(control, total - 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(candidate->finalize(cost_owner, control, false));
+		REQUIRE(stage.IsSearchStopped());
+	}
+	cost_owner.statistics = cost_owner.baseline_statistics;
+	auto restarted = candidate->finalize(cost_owner, control, false);
+	REQUIRE(restarted);
+	REQUIRE(restarted->statistics);
+	CHECK(restarted->statistics->current == restarted->statistics->baseline);
+	CHECK(restarted->statistics->current->estimated_rows == baseline.estimated_rows);
+	auto incomplete = make_shared_ptr<CostContext>(child);
+	incomplete->baseline_statistics.reset();
+	cost_owner.children[0] = std::move(incomplete);
+	REQUIRE_THROWS_WITH(candidate->finalize(cost_owner, control, false), Catch::Contains("selected child pair"));
 	NativeCostModel model;
 	CostResources resources;
 	auto price = model.Estimate(limited->input, resources, {child.cost});

@@ -385,6 +385,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [过滤性质按成员和槽位恢复](gporca_alignment_a6_memo_property_handle.md#过滤性质按成员和槽位恢复)。依赖、改写安全、蕴含和保证谓词统一读取逻辑成员，核对换序别名、提前命中和阶段工作量。
 
+- [x] [受限去重的候选和定价恢复](gporca_alignment_a6_memo_property_handle.md#受限去重的候选和定价恢复)。复用公共候选完成流程和固定子计划统计校验，覆盖中断恢复和失效。
 - [x] [物理候选按需读取输入绑定](gporca_alignment_a6_memo_property_handle.md#物理候选按需读取输入绑定)。复用统计和列生命周期的首槽索引，验证宽输入、重复投影、长短字符串统计和分段恢复。
 
 - [x] [物理候选的按需成员读取](gporca_alignment_a6_memo_property_handle.md#物理候选的按需成员读取)。统一可暂停和必需工作对逻辑成员及跳过的物理实现的计数，保留版本失效与提前命中。

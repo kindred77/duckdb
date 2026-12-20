@@ -2265,15 +2265,38 @@ struct NativePhysicalCandidateProvider::State {
 		                          StringScanWork(*child_columns, input.rows, cursor.scan_slots, work, cursor.scans));
 	}
 
-	struct AggregateCostProgress {
+	struct AggregateInputProgress {
 		unique_ptr<FunctionMetadataProgress> metadata;
 		optional<NativeStatisticsColumns> columns;
 		unique_ptr<LogicalOperator> prepared;
-		idx_t sorted = 0;
-		bool order_dependent = false;
 		NativeScalarWalk scalar;
 		AggregateProjectionProgress projection;
 		unique_ptr<PerfectHashProgress> perfect;
+	};
+
+	LogicalAggregate &PrepareAggregateInput(GroupExpressionId expression,
+	                                        optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
+	                                        AggregateInputProgress &cursor, bool resumable,
+	                                        shared_ptr<const NativeStatisticsSnapshot> representative = nullptr) {
+		auto &child_columns = cursor.columns;
+		if (!cursor.prepared) {
+			if (representative && !child_columns) {
+				D_ASSERT(!selected_input);
+				child_columns.emplace(std::move(representative));
+			}
+			if (resumable && !cursor.metadata) {
+				cursor.metadata = make_uniq<FunctionMetadataProgress>();
+			}
+			cursor.prepared =
+			    PrepareFunctionMetadata(expression, work, selected_input, child_columns, cursor.metadata.get());
+			cursor.metadata.reset();
+		}
+		return cursor.prepared->Cast<LogicalAggregate>();
+	}
+
+	struct AggregateCostProgress : AggregateInputProgress {
+		idx_t sorted = 0;
+		bool order_dependent = false;
 		unique_ptr<AggregateHashProgress> hash;
 		idx_t first_set = 0;
 		optional<double> first_groups;
@@ -2311,19 +2334,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto &cursor = resume ? *resume : *scratch;
 		auto &child_columns = cursor.columns;
-		if (!cursor.prepared) {
-			if (representative && !child_columns) {
-				D_ASSERT(!selected_input);
-				child_columns.emplace(std::move(representative));
-			}
-			if (resume && !cursor.metadata) {
-				cursor.metadata = make_uniq<FunctionMetadataProgress>();
-			}
-			cursor.prepared =
-			    PrepareFunctionMetadata(expression, work, selected_input, child_columns, cursor.metadata.get());
-			cursor.metadata.reset();
-		}
-		auto &aggregate = cursor.prepared->Cast<LogicalAggregate>();
+		auto &aggregate =
+		    PrepareAggregateInput(expression, selected_input, work, cursor, bool(resume), std::move(representative));
 		for (auto &i = cursor.sorted; i < aggregate.expressions.size(); i++) {
 			work.Step();
 			auto &bound = aggregate.expressions[i]->Cast<BoundAggregateExpression>();
@@ -3026,8 +3038,11 @@ struct NativePhysicalCandidateProvider::State {
 		result.output = current;
 		state.complete = true;
 	}
+	struct CandidateLayout;
+
 	optional<SearchCandidate> LimitedDistinct(GroupExpressionId expression, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, NativeCandidateWork &work) {
+	                                          const SearchEnvironment &environment, NativeCandidateWork &work,
+	                                          optional_ptr<CandidateLayout> resume) {
 		if (!required.distinct_limit.IsValid() || !required.order.keys.empty() ||
 		    required.distinct_limit.GetIndex() > NativeLimitedDistinctPlan::MAXIMUM_LIMIT) {
 			return nullopt;
@@ -3042,8 +3057,11 @@ struct NativePhysicalCandidateProvider::State {
 		auto program = make_shared_ptr<const NativeLimitedDistinctPlan>(limit);
 		program->Validate(logical);
 		auto child = memo.GetChildGroups(expression)[0];
-		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
-		auto properties = NativeCandidateProperties(Columns(canonical, work));
+		CandidateLayout scratch;
+		auto &layout = resume ? *resume : scratch;
+		PrepareOutputLayout(expression, layout, work);
+		PrepareChildRequests(memo.GetChildGroups(expression), layout, work);
+		auto properties = NativeCandidateProperties(std::move(layout.columns));
 		properties.distinct_limit = optional_idx(limit);
 		properties.single_source = true;
 		properties.native_single_source = true;
@@ -3052,10 +3070,9 @@ struct NativePhysicalCandidateProvider::State {
 		result.expression = expression;
 		result.children = {child};
 		result.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::LIMITED_DISTINCT);
-		RequiredProperties input;
-		input.columns = Columns(child, work);
-		result.child_request = [input](idx_t index, const OptimizationContextKey &,
-		                               const vector<shared_ptr<const CostContext>> &) {
+		auto input = std::move(layout.requests[0]);
+		result.child_request = [input = std::move(input)](idx_t index, const OptimizationContextKey &,
+		                                                  const vector<shared_ptr<const CostContext>> &) {
 			if (index) {
 				throw InternalException("Limited distinct requires one complete input");
 			}
@@ -3067,136 +3084,146 @@ struct NativePhysicalCandidateProvider::State {
 		result.cost.operation = CostOperation::LIMITED_DISTINCT;
 		result.cost.inputs = {RepresentativeRelation(child)};
 		result.cost.topology = environment.topology;
-		BindNativeParameters(
-		    result, Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {}, 0, work, program));
-		result.derive_plan_statistics = true;
-		const auto version = GetMemoVersion();
-		result.finalize = [this, expression, program, properties, version,
-		                   environment](const CostContext &owner, SearchBudget &budget,
-		                                bool initial) -> optional<FinalizedCandidate> {
-			NativeCandidateWork work {budget, initial};
-			work.Step();
-			GetVersion();
-			if (version != GetMemoVersion() || !owner.statistics || !owner.baseline_statistics ||
-			    owner.children.size() != 1 || !owner.children[0] || !owner.children[0]->statistics) {
-				throw InternalException("Limited distinct requires the selected statistics pair");
+		CandidateCompletion completion(std::move(result), 0);
+		completion.program = std::move(program);
+		return CompleteCandidate(std::move(completion), NativePhysicalImplementation::LIMITED_DISTINCT, required,
+		                         environment, work, resume);
+	}
+
+	struct LimitedDistinctProgress : AggregateInputProgress {
+		bool checked = false;
+		optional<NativeStatisticsView> view;
+		idx_t column = 0;
+		vector<LogicalType> types;
+		double vectors = 0;
+	};
+
+	bool PrepareLimitedDistinctCost(GroupExpressionId expression, const NativeLimitedDistinctPlan &program,
+	                                const CostContext &owner, NativeCandidateWork &work, FinalizedCandidate &result,
+	                                LimitedDistinctProgress &cursor) {
+		auto &cost = result.cost;
+		auto &aggregate = PrepareAggregateInput(expression, owner.children[0].get(), work, cursor, true);
+		if (!cursor.checked) {
+			program.Validate(aggregate);
+			if (!cursor.perfect) {
+				cursor.perfect = make_uniq<PerfectHashProgress>();
 			}
-			optional<NativeStatisticsColumns> input_columns;
-			auto node = PrepareFunctionMetadata(expression, work, owner.children[0].get(), input_columns);
-			auto &aggregate = node->Cast<LogicalAggregate>();
-			program->Validate(aggregate);
 			CostInput dense;
-			dense.inputs = {SelectedInputRelation(*owner.children[0])};
-			dense.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
-			PerfectHashProgress perfect;
-			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, input_columns,
-			                                perfect) &&
-			    dense.allocated_groups <= double(program->limit)) {
-				return nullopt;
+			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, cursor.columns,
+			                                *cursor.perfect) &&
+			    dense.allocated_groups <= double(program.limit)) {
+				return false;
 			}
-			FinalizedCandidate result;
-			result.properties = properties;
-			auto &cost = result.cost;
-			cost.operation = CostOperation::LIMITED_DISTINCT;
-			cost.topology = environment.topology;
-			cost.inputs = std::move(dense.inputs);
-			const double local_bound = program->limit ? double(program->limit) + STANDARD_VECTOR_SIZE - 1 : 0;
-			const double global_bound = local_bound * double(native_threads);
-			auto refine = [&](const shared_ptr<const NativeStatisticsSnapshot> &source) {
-				auto view = source->CopyDerivationInput(budget);
+			cursor.perfect.reset();
+			cursor.checked = true;
+		}
+		const double local_bound = program.limit ? double(program.limit) + STANDARD_VECTOR_SIZE - 1 : 0;
+		const double global_bound = local_bound * double(native_threads);
+		if (!result.statistics) {
+			result.statistics.emplace();
+		}
+		auto &pair = *result.statistics;
+		auto refine = [&](const shared_ptr<const NativeStatisticsSnapshot> &source,
+		                  shared_ptr<const NativeStatisticsSnapshot> &target) {
+			if (target) {
+				return;
+			}
+			if (!cursor.view) {
+				cursor.view.emplace(source->CopyDerivationInput(work.budget));
+				auto &view = *cursor.view;
 				RelationStatisticsHelper::ApplyCardinality(
 				    view.relation, MinValue(view.relation.cardinality, CardinalityValue(global_bound)));
 				if (view.rows.IsValid()) {
 					view.rows = optional_idx(view.relation.cardinality.GetIndex());
 				}
-				for (idx_t i = 0; i < view.columns.size(); i++) {
-					work.Step();
-					if (view.columns[i].distinct_count.IsValid()) {
-						view.columns[i].distinct_count = optional_idx(
-						    MinValue(view.columns[i].distinct_count.GetIndex(), view.relation.cardinality.GetIndex()));
-					}
-				}
-				return make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, budget,
-				                                                       source->group_version, source->dependencies);
-			};
-			auto current = refine(owner.statistics);
-			auto baseline = owner.statistics == owner.baseline_statistics ? current : refine(owner.baseline_statistics);
-			result.statistics = PlanStatistics {std::move(current), std::move(baseline)};
-			cost.output = CostRelation::FromSingleHostStatistics(*result.statistics->current);
-			const auto groups = owner.statistics->GetCardinalityForCost().GetDouble();
-			const auto rows = cost.inputs[0].local_rows;
-			auto rows_to_limit = rows;
-			if (!dense.output.has_unknown_rows && double(program->limit) < groups) {
-				// Invert the uniform occupancy estimate, then account for whole input batches per driver.
-				rows_to_limit = -groups * std::log1p(-double(program->limit) / groups);
 			}
-			const auto &input = cost.inputs[0];
-			CostBatchWork consumed {0, 0};
-			if (program->limit && input.pipelines) {
-				consumed = input.pipelines->Prefix(rows_to_limit, 1);
-			} else if (program->limit) {
-				const auto batch_rows = double(input.batch_rows);
-				consumed.rows =
-				    MinValue(rows, std::ceil(rows_to_limit / batch_rows) * batch_rows * double(native_threads));
-				consumed.chunks = std::ceil(consumed.rows / batch_rows);
-			}
-			cost.consumed_rows = consumed.rows;
-			const auto scalar = NativeScalarProperties::Derive(aggregate, [&]() { work.Step(); });
-			if (!scalar.supported_bindings) {
-				return nullopt;
-			}
-			AggregateProjectionProgress projection;
-			const auto projection_work =
-			    AggregateProjectionWork(expression, aggregate, scalar, true, consumed, owner.children[0].get(),
-			                            input_columns, work, projection);
-			cost.extra_cpu_work =
-			    NativeCandidateAdd(projection_work, double(aggregate.groups.size()) * cost.consumed_rows);
-			cost.groups = cost.output.local_rows;
-			vector<LogicalType> types;
-			double vectors = 0;
-			for (auto &group : aggregate.groups) {
+			auto &view = *cursor.view;
+			for (auto &i = cursor.column; i < view.columns.size(); i++) {
 				work.Step();
-				types.push_back(group->GetReturnType());
-				vectors += double(GetTypeIdSize(group->GetReturnType().InternalType())) * STANDARD_VECTOR_SIZE +
-				           ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+				if (view.columns[i].distinct_count.IsValid()) {
+					view.columns[i].distinct_count = optional_idx(
+					    MinValue(view.columns[i].distinct_count.GetIndex(), view.relation.cardinality.GetIndex()));
+				}
 			}
-			types.push_back(LogicalType::HASH);
-			TupleDataLayout layout;
-			layout.Initialize(std::move(types), vector<AggregateObject> {},
-			                  TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-			auto &buffers = BufferManager::GetBufferManager(context);
-			const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
-			if (!rows_per_block) {
-				return nullopt;
-			}
-			auto memory = [&](double count) {
-				auto rows = NativeCandidateEstimatedRows(count);
-				auto initial_capacity = GroupedAggregateHashTable::InitialCapacity();
-				auto capacity = rows <= GroupedAggregateHashTable::ResizeThreshold(initial_capacity)
-				                    ? initial_capacity
-				                    : GroupedAggregateHashTable::GetCapacityForCount(rows);
-				return NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t),
-				                          std::ceil(count / double(rows_per_block)) * buffers.GetBlockAllocSize());
-			};
-			cost.group_state_bytes = double(layout.GetRowWidth());
-			cost.aggregate_memory_bytes =
-			    NativeCandidateAdd(memory(global_bound), double(native_threads) * memory(local_bound));
-			cost.aggregate_memory_bytes =
-			    NativeCandidateAdd(*cost.aggregate_memory_bytes, vectors * double(native_threads + 1));
-			cost.memory_check_deferred = !layout.AllConstant();
-			cost.variable_state = !layout.AllConstant();
-			cost.can_spill = false;
-			cost.can_spill_while_scanning = false;
-			BindNativeParameters(result, Register(expression, NativePhysicalImplementation::LIMITED_DISTINCT, {},
-			                                      result.statistics->current->GetCardinalityForPlan(), work, program));
-			return result;
+			target = make_shared_ptr<const NativeStatisticsSnapshot>(source->version, source->group, view, work.budget,
+			                                                         source->group_version, source->dependencies);
+			cursor.view.reset();
+			cursor.column = 0;
 		};
-		PrepareStatisticsRequests(result, work);
-		result.executable = true;
-		return result;
-	}
+		refine(owner.statistics, pair.current);
+		if (owner.statistics == owner.baseline_statistics) {
+			pair.baseline = pair.current;
+		} else {
+			refine(owner.baseline_statistics, pair.baseline);
+		}
+		cost.output = CostRelation::FromSingleHostStatistics(*pair.current);
+		const auto groups = owner.statistics->GetCardinalityForCost().GetDouble();
+		const auto rows = cost.inputs[0].local_rows;
+		auto rows_to_limit = rows;
+		if (!CostRelation::FromSingleHostStatistics(*owner.statistics).has_unknown_rows &&
+		    double(program.limit) < groups) {
+			// Invert the uniform occupancy estimate, then account for whole input batches per driver.
+			rows_to_limit = -groups * std::log1p(-double(program.limit) / groups);
+		}
+		const auto &input = cost.inputs[0];
+		CostBatchWork consumed {0, 0};
+		if (program.limit && input.pipelines) {
+			consumed = input.pipelines->Prefix(rows_to_limit, 1);
+		} else if (program.limit) {
+			const auto batch_rows = double(input.batch_rows);
+			consumed.rows = MinValue(rows, std::ceil(rows_to_limit / batch_rows) * batch_rows * double(native_threads));
+			consumed.chunks = std::ceil(consumed.rows / batch_rows);
+		}
+		cost.consumed_rows = consumed.rows;
+		cursor.scalar.Run(
+		    aggregate, [&]() { work.Step(); }, nullptr);
+		const auto &scalar = cursor.scalar.result;
+		if (!scalar.supported_bindings) {
+			return false;
+		}
 
-	struct CandidateLayout;
+		const auto projection_work =
+		    AggregateProjectionWork(expression, aggregate, scalar, true, consumed, owner.children[0].get(),
+		                            cursor.columns, work, cursor.projection);
+		cost.extra_cpu_work = NativeCandidateAdd(projection_work, double(aggregate.groups.size()) * cost.consumed_rows);
+		cost.groups = cost.output.local_rows;
+		auto &types = cursor.types;
+		auto &vectors = cursor.vectors;
+		while (types.size() < aggregate.groups.size()) {
+			auto &group = aggregate.groups[types.size()];
+			work.Step();
+			types.push_back(group->GetReturnType());
+			vectors += double(GetTypeIdSize(group->GetReturnType().InternalType())) * STANDARD_VECTOR_SIZE +
+			           ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+		}
+		types.push_back(LogicalType::HASH);
+		TupleDataLayout layout;
+		layout.Initialize(std::move(types), vector<AggregateObject> {}, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		auto &buffers = BufferManager::GetBufferManager(context);
+		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
+		if (!rows_per_block) {
+			return false;
+		}
+		auto memory = [&](double count) {
+			auto rows = NativeCandidateEstimatedRows(count);
+			auto initial_capacity = GroupedAggregateHashTable::InitialCapacity();
+			auto capacity = rows <= GroupedAggregateHashTable::ResizeThreshold(initial_capacity)
+			                    ? initial_capacity
+			                    : GroupedAggregateHashTable::GetCapacityForCount(rows);
+			return NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t),
+			                          std::ceil(count / double(rows_per_block)) * buffers.GetBlockAllocSize());
+		};
+		cost.group_state_bytes = double(layout.GetRowWidth());
+		cost.aggregate_memory_bytes =
+		    NativeCandidateAdd(memory(global_bound), double(native_threads) * memory(local_bound));
+		cost.aggregate_memory_bytes =
+		    NativeCandidateAdd(*cost.aggregate_memory_bytes, vectors * double(native_threads + 1));
+		cost.memory_check_deferred = !layout.AllConstant();
+		cost.variable_state = !layout.AllConstant();
+		cost.can_spill = false;
+		cost.can_spill_while_scanning = false;
+		return true;
+	}
 
 	void PrepareOutputLayout(GroupExpressionId expression, CandidateLayout &layout, NativeCandidateWork &work) {
 		auto canonical = memo.ResolveGroup(memo.GetExpressionGroup(expression));
@@ -4862,6 +4889,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<ColumnDataProgress> collection;
 		unique_ptr<CTEDeliveryProgress> delivery;
 		unique_ptr<AggregateCostProgress> aggregate;
+		unique_ptr<LimitedDistinctProgress> limited;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -4949,10 +4977,11 @@ struct NativePhysicalCandidateProvider::State {
 			auto finish = [&](const NativeCandidateParameters &recipe) {
 				auto &result = cursor.result;
 				auto &program = cursor.program;
-				BindNativeParameters(
-				    result, Register(recipe.expression, implementation, recipe.enforced_order,
-				                     owner.statistics->GetCardinalityForPlan(), work, std::move(program),
-				                     IsAlternateNativePhysicalOperator(recipe.physical_operator), cursor.registration));
+				const auto &estimate = result.statistics ? result.statistics->current : owner.statistics;
+				BindNativeParameters(result, Register(recipe.expression, implementation, recipe.enforced_order,
+				                                      estimate->GetCardinalityForPlan(), work, std::move(program),
+				                                      IsAlternateNativePhysicalOperator(recipe.physical_operator),
+				                                      cursor.registration));
 				if (cursor.collection) {
 					result.cost.column_data_block = std::move(cursor.collection->block);
 				}
@@ -5084,6 +5113,19 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				const auto &recipe = ValidateParameters(base, base->id);
 				auto &program = cursor.program;
+				if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
+					auto limited = recipe.GetProgram<NativeLimitedDistinctPlan>();
+					if (!cursor.limited) {
+						cursor.limited = make_uniq<LimitedDistinctProgress>();
+					}
+					if (!PrepareLimitedDistinctCost(recipe.expression, *limited, owner, work, result,
+					                                *cursor.limited)) {
+						return nullopt;
+					}
+					program = std::move(limited);
+					cursor.ready = true;
+					return finish(recipe);
+				}
 				const auto enforced = std::get_if<vector<BoundOrderByNode>>(&recipe.program);
 				if (enforced) {
 					if (recipe.estimated_cardinality == owner.statistics->GetCardinalityForPlan()) {
@@ -5406,7 +5448,7 @@ struct NativePhysicalCandidateProvider::State {
 			return nullopt;
 		}
 		if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
-			return LimitedDistinct(expression, required, environment, work);
+			return LimitedDistinct(expression, required, environment, work, resume);
 		}
 		if (implementation == NativePhysicalImplementation::WINDOW) {
 			return Window(expression, required, environment, work, resume);
