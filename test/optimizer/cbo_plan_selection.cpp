@@ -4418,6 +4418,59 @@ TEST_CASE("CBO prices only the available build reader of a serial buffered CTE c
 	CHECK(plan.delivery_writes == double((copied + CTELifecycleSource::ROWS) * sizeof(int64_t)));
 }
 
+TEST_CASE("CBO prices available CTE readers on both sides of a comparison join",
+          "[cbo][cbo_plan_selection][cbo_cte_join_readers]") {
+	const bool equality = GENERATE(false, true);
+	const auto threads = GENERATE(1, 2);
+	const bool late = GENERATE(false, true);
+	CAPTURE(equality, threads, late);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * STANDARD_VECTOR_SIZE;
+	const auto right = late ? window : 0;
+	const auto left = equality ? right : window - right;
+	const idx_t count = equality ? 4096 : 1;
+	auto branch = [&](idx_t offset) {
+		return "(SELECT i FROM q LIMIT " + to_string(count) + " OFFSET " + to_string(offset) + ")";
+	};
+	const auto sql = "WITH q AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()) SELECT a.i,b.i FROM " +
+	                 branch(left) + " a JOIN " + branch(right) + " b ON a.i" + (equality ? "=" : "<>") + "b.i";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(SelectedPhysicalCount(cte, equality ? PhysicalOperatorType::HASH_JOIN
+	                                            : PhysicalOperatorType::NESTED_LOOP_JOIN) == 1);
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == count);
+		vector<bool> seen(count, false);
+		for (idx_t i = 0; i < count; i++) {
+			auto a = result->Collection().GetValue(0, i).GetValue<int64_t>();
+			auto b = result->Collection().GetValue(1, i).GetValue<int64_t>();
+			REQUIRE(a >= int64_t(left));
+			const auto pos = idx_t(a) - left;
+			REQUIRE(pos < count);
+			REQUIRE_FALSE(seen[pos]);
+			seen[pos] = true;
+			REQUIRE(b == int64_t(right + pos));
+		}
+		REQUIRE(cte.exchange);
+		const auto actual = cte.exchange->GetConsumerSummary();
+		CHECK(actual.materialized == 1);
+		CHECK(actual.buffered == 1);
+		CHECK(plan.delivery.materialized == actual.materialized);
+		CHECK(plan.delivery.buffered == actual.buffered);
+		CHECK(control->emitted == CTELifecycleSource::ROWS);
+		if (threads == 1) {
+			const auto copied = cte.exchange->AppendedChunkCount() * STANDARD_VECTOR_SIZE;
+			CHECK(copied == window + right);
+			CHECK(plan.delivery_writes == double((copied + CTELifecycleSource::ROWS) * sizeof(int64_t)));
+		}
+	}
+}
+
 TEST_CASE("CBO prices parallel CTE fanout with streaming limits",
           "[cbo][cbo_plan_selection][cbo_cte_parallel_delivery]") {
 	const auto rows = GENERATE(idx_t(8192), idx_t(368640));

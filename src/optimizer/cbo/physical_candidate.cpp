@@ -4526,6 +4526,8 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				cursor.pending.push_back({*node.children[next], mode, waits_for_build});
 				continue;
+			case NativePhysicalImplementation::HASH_JOIN:
+			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 			case NativePhysicalImplementation::CROSS_PRODUCT:
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
 					return {};
