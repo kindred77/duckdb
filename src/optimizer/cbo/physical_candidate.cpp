@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
@@ -268,6 +269,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
+	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 		return children[0];
@@ -372,6 +374,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
+	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
@@ -509,6 +512,8 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::CROSS_PRODUCT};
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 		return {NativePhysicalImplementation::EMPTY_RESULT};
+	case LogicalOperatorType::LOGICAL_PIVOT:
+		return {NativePhysicalImplementation::PIVOT};
 	case LogicalOperatorType::LOGICAL_UNNEST:
 		return {NativePhysicalImplementation::UNNEST};
 	case LogicalOperatorType::LOGICAL_UNION:
@@ -4475,6 +4480,7 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		case LogicalOperatorType::LOGICAL_CTE_REF:
 		case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		case LogicalOperatorType::LOGICAL_PIVOT:
 		case LogicalOperatorType::LOGICAL_CHUNK_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
@@ -6477,6 +6483,27 @@ struct NativePhysicalCandidateProvider::State {
 			                      nullptr, std::move(representative_input), layout.projection_cost);
 			break;
 		}
+		case NativePhysicalImplementation::PIVOT: {
+			const auto &info = op.Cast<LogicalPivot>().bound_pivot;
+			result.cost.operation = CostOperation::PIVOT;
+			result.cost.pivot_columns = info.pivot_values.size();
+			const auto workers = MinValue(
+			    native_threads, MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
+			auto checkpoint = [&]() {
+				work.budget.CheckInterrupt();
+			};
+			double bytes = 0;
+			for (idx_t i = 0; i < info.pivot_values.size(); i++) {
+				checkpoint();
+				const auto &type = info.types[info.group_count + i];
+				auto width = NativeStatisticsView::EstimateTypeWidth(type, result.cost.variable_state, checkpoint);
+				bytes = NativeCandidateAdd(bytes, double(info.pivot_values[i].size() + sizeof(idx_t) + sizeof(string)) +
+				                                      double(workers) * (width * double(STANDARD_VECTOR_SIZE) +
+				                                                         double(ValidityMask::STANDARD_MASK_SIZE)));
+			}
+			result.cost.fixed_memory_bytes = bytes;
+			break;
+		}
 		case NativePhysicalImplementation::UNNEST:
 			result.cost.operation = CostOperation::UNNEST;
 			break;
@@ -6776,6 +6803,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::PROJECTION:
 		case NativePhysicalImplementation::STREAMING_LIMIT:
 		case NativePhysicalImplementation::TABLE_IN_OUT:
+		case NativePhysicalImplementation::PIVOT:
 		case NativePhysicalImplementation::UNNEST:
 		case NativePhysicalImplementation::EXPRESSION_SCAN:
 			routing = SourceRequestRouting::PASS;

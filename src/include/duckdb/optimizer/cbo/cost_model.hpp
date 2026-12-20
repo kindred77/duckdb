@@ -55,7 +55,8 @@ enum class CostOperation : uint8_t {
 	ASOF_JOIN,
 	ASOF_LOOP_JOIN,
 	RECURSIVE_UNION_ALL,
-	RECURSIVE_UNION
+	RECURSIVE_UNION,
+	PIVOT
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };
@@ -253,6 +254,8 @@ struct CostInput {
 	bool recursive_using_key = false;
 	//! Only unkeyed recurring scans retain previous frontiers in a separate collection.
 	bool ref_recurring = false;
+	//! Output cells initialized per PIVOT input row, excluding forwarded grouping columns.
+	idx_t pivot_columns = 0;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;
 	double sort_payload_bytes = 0;

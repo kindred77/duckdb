@@ -189,7 +189,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | [raw Delim/LATERAL](#delim-连接) 已验证 range 透传，继续核对其余 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希、去重扫描和[完整消除候选](#deliminator-规则)。 | 补齐表达式连接键（含排序规则归一化），对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | [递归 CTE](#递归-cte) 已接普通、带键及去相关后的 LATERAL 递归，验证同图重放、转换错误恢复和分区隔离。 | 本批收口。表达式连接键归 Join，资源全域证据随 #8。 |
-| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
+| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
 | 规则与后处理 | 当前有九个注册入口；[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
 | 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | [已完成旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)，纯属性检查保留，真实 native enforcer 替代模拟器；继续核对其余旧接口与构建引用。 |
@@ -527,3 +527,17 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   重排重复列、两批数据、规划后追加、释放最后一个外部持有者及同图重放。逻辑提取、物理构造均检查
   集合未复制。拒绝借用、类型错误及越界列，Memo 版本不变。单任务最高采样 76°C，初次定向 2 项、
   加入公共入口后的相邻回归 263 项通过，零跳过，覆盖原有 EXPLAIN 和所有权证明用例。
+
+### 透视表
+
+- 核对 bind_pivot.cpp。保留 Binder 按 pivot_filter_threshold 在过滤聚合和两阶段列表聚合间的选择。
+  列表路径以原生 BoundPivotInfo 保存分组数、值标签、类型和空值聚合定义，按独立发生登记。
+  逻辑与固定提取恢复输入位置和输出表标识。固定构造只消费已选子计划，复用 PhysicalPivot 的
+  标签映射、空聚合终结和向量执行。Binder 原有相关子查询限制不变。
+- 统计继承输入行数、上界和分组列域。展开列不继承输入列表的值域。单机按输出格数估算处理工作，
+  计标签和每工作线程一批展开列向量，沿用子计划源属性。哈希分配、变长值和实际列表长度未精确计量，
+  精确内存模式拒绝估算。未验证多机。
+- 阈值 0 与 100 均检查实际 PIVOT 节点数，准备后切换阈值，同图执行两次逐列对照原生过滤聚合。
+  覆盖重复键、缺失标签、NULL 分组、SUM 与 COUNT 交替、聚合 FILTER。错位标签、错误分组与
+  解析后类型不符的标签列表均在 Memo 写入前拒绝。定向 2 项，补入负例及原生 SQL 后回归 315 项通过，
+  零跳过。单任务最高采样 79°C，头文件依赖对象 17、15、20 个均无过期。

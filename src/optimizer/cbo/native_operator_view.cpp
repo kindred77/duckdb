@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
@@ -124,6 +125,45 @@ static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
 
 void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_PIVOT: {
+		auto &pivot = node.Cast<LogicalPivot>();
+		auto &info = pivot.bound_pivot;
+		auto groups = info.group_count;
+		auto count = info.aggregates.size();
+		if (node.children.size() != 1 || !node.children[0] || !node.expressions.empty() ||
+		    !pivot.pivot_index.IsValid() || !count || groups > info.types.size() ||
+		    info.pivot_values.size() != info.types.size() - groups || info.pivot_values.size() % count) {
+			throw NotImplementedException("Invalid Memo PIVOT layout");
+		}
+		auto &input = node.children[0]->types;
+		if (!input.empty()) {
+			if (input.size() != groups + count + 1 || input.back().id() != LogicalTypeId::LIST ||
+			    ListType::GetChildType(input.back()).id() != LogicalTypeId::VARCHAR) {
+				throw NotImplementedException("Memo PIVOT requires a final list of labels");
+			}
+			for (idx_t i = 0; i < groups; i++) {
+				if (!info.types[i].EqualsIncludingCollation(input[i])) {
+					throw NotImplementedException("Invalid Memo PIVOT group");
+				}
+			}
+		}
+		for (idx_t i = 0; i < count; i++) {
+			auto &agg = info.aggregates[i];
+			if (!agg || agg->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE ||
+			    (!input.empty() &&
+			     (input[groups + i].id() != LogicalTypeId::LIST ||
+			      !ListType::GetChildType(input[groups + i]).EqualsIncludingCollation(agg->GetReturnType())))) {
+				throw NotImplementedException("Invalid Memo PIVOT aggregate list");
+			}
+		}
+		for (idx_t i = 0; i < info.pivot_values.size(); i++) {
+			if (info.pivot_values[i] != info.pivot_values[i - i % count] ||
+			    !info.types[groups + i].EqualsIncludingCollation(info.aggregates[i % count]->GetReturnType())) {
+				throw NotImplementedException("Invalid Memo PIVOT output layout");
+			}
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
 		auto &scan = node.Cast<LogicalColumnDataGet>();
 		if (!node.children.empty() || !node.expressions.empty() || !scan.table_index.IsValid() ||
@@ -479,6 +519,13 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 	case LogicalOperatorType::LOGICAL_DELIM_GET: {
 		auto &source = node->Cast<LogicalDelimGet>();
 		result = make_uniq<LogicalDelimGet>(source.table_index, source.chunk_types);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_PIVOT: {
+		auto &pivot = node->Cast<LogicalPivot>();
+		auto &info = pivot.bound_pivot;
+		BoundPivotInfo copy {info.group_count, info.types, info.pivot_values, CopyExpressions(info.aggregates)};
+		result = make_uniq<LogicalPivot>(pivot.pivot_index, std::move(copy));
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
@@ -951,8 +998,8 @@ bool NativeOperatorSnapshot::IsLocalRewriteSafe(const std::function<bool()> &che
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
-	return node->type == LogicalOperatorType::LOGICAL_CHUNK_GET || node->type == LogicalOperatorType::LOGICAL_GET ||
-	       node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
+	return node->type == LogicalOperatorType::LOGICAL_PIVOT || node->type == LogicalOperatorType::LOGICAL_CHUNK_GET ||
+	       node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
 	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||
 	       node->HasSideEffects();
 }

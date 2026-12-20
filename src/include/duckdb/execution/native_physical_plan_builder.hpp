@@ -100,6 +100,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	DELIM_SCAN,
 	RECURSIVE_UNION_ALL,
 	RECURSIVE_UNION,
+	PIVOT,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

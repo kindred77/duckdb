@@ -181,8 +181,9 @@ NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &param
 }
 
 bool UsesSetInputPositions(LogicalOperatorType type) {
-	return type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || type == LogicalOperatorType::LOGICAL_UNION ||
-	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT;
+	return type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+	       type == LogicalOperatorType::LOGICAL_INTERSECT;
 }
 
 void InstallAggregateProgram(LogicalOperator &logical, const NativeCandidateParameters &recipe,

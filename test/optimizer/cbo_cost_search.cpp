@@ -218,6 +218,28 @@ TEST_CASE("Recursive union repeats step work while rotating two frontier buffers
 	CHECK_THROWS(model.Estimate(input, resources, children));
 }
 
+TEST_CASE("PIVOT prices output cells and retains batch memory", "[cbo][cbo_cost_search][cbo_pivot]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::PIVOT;
+	input.pivot_columns = 6;
+	input.inputs = {CostRows(10, 40)};
+	input.output = CostRows(10, 56);
+	input.fixed_memory_bytes = 4096;
+	vector<CostEstimate> children(1);
+	const auto cost = model.Estimate(input, resources, children);
+	REQUIRE(cost.feasible);
+	CHECK(cost.cpu_work == 70);
+	CHECK(cost.write_bytes == 560);
+	CHECK(cost.peak_memory_bytes == 4096);
+	CHECK(model.GetLowerBound(input, resources, children).total <= cost.total);
+	resources.memory_limit_bytes = 4095;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
 TEST_CASE("Keyed recursion prices state once and drains after convergence",
           "[cbo][cbo_cost_search][cbo_recursive_cte]") {
 	NativeCostModel model;

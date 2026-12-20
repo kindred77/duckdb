@@ -1,3 +1,5 @@
+#include "duckdb/execution/operator/projection/physical_pivot.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
@@ -182,6 +184,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::EMPTY_RESULT:
 		expected = LogicalOperatorType::LOGICAL_EMPTY_RESULT;
 		arity = 0;
+		break;
+	case NativePhysicalImplementation::PIVOT:
+		expected = LogicalOperatorType::LOGICAL_PIVOT;
 		break;
 	case NativePhysicalImplementation::UNNEST:
 		expected = LogicalOperatorType::LOGICAL_UNNEST;
@@ -650,6 +655,9 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	if (auto rejection = NativeImplementationRejection(logical, node.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
+	if (logical.type == LogicalOperatorType::LOGICAL_PIVOT) {
+		NativeOperatorSnapshot::ValidateSupportedOperator(logical);
+	}
 	switch (node.implementation) {
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 		if (logical.children.size() != 2 || !logical.children[0]) {
@@ -771,6 +779,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::ORDER:
+	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::POSITIONAL_JOIN:
@@ -1049,6 +1058,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return price(BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0)));
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
+	case NativePhysicalImplementation::PIVOT: {
+		auto &input = child(0);
+		return generator.Make<PhysicalPivot>(std::move(local.types), input,
+		                                     std::move(local.Cast<LogicalPivot>().bound_pivot));
+	}
 	case NativePhysicalImplementation::UNNEST:
 		return BuildNativeUnnest(generator, local.Cast<LogicalUnnest>(), child(0));
 	case NativePhysicalImplementation::POSITIONAL_SCAN:

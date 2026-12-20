@@ -24,6 +24,7 @@ public:
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_PIVOT;
 
 public:
+	LogicalPivot(TableIndex pivot_idx, BoundPivotInfo info);
 	LogicalPivot(TableIndex pivot_idx, unique_ptr<LogicalOperator> plan, BoundPivotInfo info);
 
 	TableIndex pivot_index;

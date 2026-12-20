@@ -426,6 +426,13 @@ void Memo::PrepareLogicalPlan(LogicalOperator &root) const {
 				throw NotImplementedException("Recursive CTE input layout differs from its internal types");
 			}
 		}
+		if (node.type == LogicalOperatorType::LOGICAL_PIVOT) {
+			// The child layout may have been unresolved at admission.
+			NativeOperatorSnapshot::ValidateSupportedOperator(node);
+			if (node.children[0]->types.empty()) {
+				throw NotImplementedException("Missing PIVOT input lists");
+			}
+		}
 		node.ResolveOperatorTypesFromChildren();
 		if (owner) {
 			auto &scope = scopes.at(owner->table_index);
@@ -2149,6 +2156,7 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_GET:
+	case LogicalOperatorType::LOGICAL_PIVOT:
 	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
@@ -2297,8 +2305,8 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 		auto mapped = replacement.find(binding);
 		if (mapped != replacement.end() && node->type != LogicalOperatorType::LOGICAL_PROJECTION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
-		    node->type != LogicalOperatorType::LOGICAL_CHUNK_GET && node->type != LogicalOperatorType::LOGICAL_GET &&
-		    node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+		    node->type != LogicalOperatorType::LOGICAL_PIVOT && node->type != LogicalOperatorType::LOGICAL_CHUNK_GET &&
+		    node->type != LogicalOperatorType::LOGICAL_GET && node->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
 		    node->type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
 		    node->type != LogicalOperatorType::LOGICAL_DELIM_GET && node->type != LogicalOperatorType::LOGICAL_UNION &&
 		    node->type != LogicalOperatorType::LOGICAL_EXCEPT && node->type != LogicalOperatorType::LOGICAL_INTERSECT &&

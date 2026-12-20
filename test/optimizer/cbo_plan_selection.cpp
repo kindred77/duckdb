@@ -1,3 +1,5 @@
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
@@ -245,6 +247,109 @@ TEST_CASE("CBO isolates column data occurrences and rejects unsafe layouts",
 	con.Rollback();
 }
 
+static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql) {
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared.GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	return *fixed;
+}
+
+TEST_CASE("CBO replays both binder strategies for PIVOT", "[cbo][cbo_plan_selection][cbo_pivot]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE pv(k INTEGER,y VARCHAR,v INTEGER);"
+	              "INSERT INTO pv VALUES (1,'p',1),(1,'p',12),(1,'q',NULL),(2,'p',20),(3,'other',1),(NULL,'q',3)"));
+	const vector<string> queries {
+	    "SELECT * FROM (PIVOT pv ON y IN ('q','p','z') USING sum(v) AS total,count(v) AS cnt GROUP BY k) ORDER BY ALL",
+	    "SELECT * FROM (PIVOT pv ON y IN ('p','q') USING sum(v) FILTER (WHERE v>1) GROUP BY k) ORDER BY ALL"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false; SET pivot_filter_threshold=100"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		for (auto threshold : {0, 100}) {
+			CAPTURE(threshold);
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET pivot_filter_threshold=" + to_string(threshold)));
+			auto prepared = con.Prepare(sql);
+			REQUIRE_FALSE(prepared->HasError());
+			auto &fixed = InstallFixedQuery(con, *prepared, sql);
+			REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::PIVOT) == (threshold == 0 ? 1 : 0));
+			REQUIRE_NO_FAIL(con.Query("SET pivot_filter_threshold=" + to_string(100 - threshold)));
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto result = prepared->Execute();
+				REQUIRE_NO_FAIL(*result);
+				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+				REQUIRE(&owner.physical_plan->Root() == &fixed);
+				REQUIRE(result->GetNames() == expected->GetNames());
+				REQUIRE(result->GetTypes() == expected->GetTypes());
+				REQUIRE(result->Collection().Count() == expected->Collection().Count());
+				for (idx_t row = 0; row < result->Collection().Count(); row++) {
+					for (idx_t col = 0; col < result->GetTypes().size(); col++) {
+						REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+						                               expected->Collection().GetValue(col, row)));
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO rejects malformed PIVOT groups and lists before Memo insertion",
+          "[cbo][cbo_plan_selection][cbo_pivot]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET pivot_filter_threshold=0; CREATE TABLE pv(k INTEGER,y VARCHAR,v INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM (PIVOT pv ON y IN ('q','p') USING sum(v) AS total,count(v) AS cnt GROUP BY k)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	optional_ptr<LogicalOperator> node = *planner.plan;
+	while (node->type != LogicalOperatorType::LOGICAL_PIVOT) {
+		REQUIRE(node->children.size() == 1);
+		node = *node->children[0];
+	}
+	auto &info = node->Cast<LogicalPivot>().bound_pivot;
+	REQUIRE(info.pivot_values.size() == 4);
+	SECTION("misaligned labels") {
+		info.pivot_values[1] = "other";
+	}
+	SECTION("incompatible group") {
+		info.types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("unresolved input with wrong list type") {
+		auto &child = *node->children[0];
+		REQUIRE(child.type == LogicalOperatorType::LOGICAL_PROJECTION);
+		child.expressions.back() = make_uniq<BoundConstantExpression>(Value::INTEGER(1));
+		child.types.clear();
+	}
+	Memo memo;
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS_MATCHES(memo.InsertLogicalPlan(std::move(planner.plan)), std::exception,
+	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("PIVOT")));
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
+
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -287,31 +392,12 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
-		optional_ptr<PhysicalOperator> fixed;
-		con.BeginTransaction();
-		{
-			Parser parser(*con.context);
-			parser.ParseQuery(sql);
-			Planner planner(*con.context);
-			planner.CreatePlan(std::move(parser.statements[0]));
-			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
-			CostBasedOptimizer optimizer(*planner.binder, *con.context);
-			auto physical = optimizer.Optimize(std::move(planner.plan));
-			REQUIRE(optimizer.GetInfo().had_incumbent);
-			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE) == 1);
-			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
-			if (sql.find("recurring.t") != string::npos) {
-				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) ==
-				        1);
-			}
-			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-			owner.physical_plan = std::move(physical);
-			owner.names = planner.names;
-			owner.types = planner.types;
-			owner.properties = planner.properties;
-			fixed = owner.physical_plan->Root();
+		optional_ptr<PhysicalOperator> fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_CTE) == 1);
+		REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
+		if (sql.find("recurring.t") != string::npos) {
+			REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) == 1);
 		}
-		con.Commit();
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			if (sql == recurring || sql == keyed_fault) {
 				REQUIRE_NO_FAIL(con.Query("UPDATE increments SET step='bad'"));

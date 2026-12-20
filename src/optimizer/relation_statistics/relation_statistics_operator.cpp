@@ -641,6 +641,37 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		return ExtractProjectionStats(op.Cast<LogicalProjection>(), child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return ExtractAggregationStats(op.Cast<LogicalAggregate>(), child_stats[0].get(), context);
+	case LogicalOperatorType::LOGICAL_PIVOT: {
+		if (child_stats.size() != 1) {
+			return {};
+		}
+		const auto &input = child_stats[0].get();
+		auto groups = op.Cast<LogicalPivot>().bound_pivot.group_count;
+		const auto &bindings = get_bindings();
+		if (groups > bindings.size() || groups > input.columns.size()) {
+			return {};
+		}
+		RelationStats result;
+		result.cardinality = input.cardinality;
+		result.max_cardinality = input.max_cardinality;
+		result.row_retention = input.row_retention;
+		result.table_name = Identifier(op.GetName());
+		result.stats_initialized = true;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			context.InterruptCheck();
+			if (i < groups) {
+				auto &source = input.columns[i];
+				result.columns.emplace_back(bindings[i], source.total_domain, source.current_domain, source.name,
+				                            source.semi_anti_join_domain_evidence);
+			} else {
+				result.columns.emplace_back(bindings[i],
+				                            DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
+				                            Identifier("pivot"));
+			}
+		}
+		result.Verify(bindings);
+		return result;
+	}
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		return ExtractWindowStats(op.Cast<LogicalWindow>(), child_stats[0].get());
 	case LogicalOperatorType::LOGICAL_FILTER: {

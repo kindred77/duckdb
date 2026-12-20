@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -89,6 +90,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 		index = found->second;
 	};
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PIVOT:
+		rebind(op.Cast<LogicalPivot>().pivot_index);
+		break;
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		rebind(op.Cast<LogicalProjection>().table_index);
 		break;
@@ -147,11 +151,11 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 }
 
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
-	return type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || type == LogicalOperatorType::LOGICAL_PROJECTION ||
-	       type == LogicalOperatorType::LOGICAL_EXPRESSION_GET || type == LogicalOperatorType::LOGICAL_DELIM_GET ||
-	       type == LogicalOperatorType::LOGICAL_CHUNK_GET || type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
-	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	       type == LogicalOperatorType::LOGICAL_INTERSECT ||
+	return type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+	       type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
+	       type == LogicalOperatorType::LOGICAL_DELIM_GET || type == LogicalOperatorType::LOGICAL_CHUNK_GET ||
+	       type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || type == LogicalOperatorType::LOGICAL_UNION ||
+	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT ||
 	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
@@ -476,6 +480,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_SAMPLE:
+	case LogicalOperatorType::LOGICAL_PIVOT:
 	case LogicalOperatorType::LOGICAL_UNNEST:
 	case LogicalOperatorType::LOGICAL_WINDOW:
 	case LogicalOperatorType::LOGICAL_TOP_N:
@@ -591,9 +596,9 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	const auto type = snapshot.GetOperator().type;
 	const bool recursive = type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
-	const bool positional_inputs = recursive || type == LogicalOperatorType::LOGICAL_UNION ||
-	                               type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	                               type == LogicalOperatorType::LOGICAL_INTERSECT;
+	const bool positional_inputs =
+	    recursive || type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_UNION ||
+	    type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT;
 	unique_ptr<LogicalOperator> local_node;
 	auto &node = frame ? frame->node : local_node;
 	if (!node) {

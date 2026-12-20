@@ -210,6 +210,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::TOP_N:
 	case CostOperation::TOP_KEY_FILTER:
 	case CostOperation::TABLE_IN_OUT:
+	case CostOperation::PIVOT:
 	case CostOperation::UNNEST:
 	case CostOperation::FOLDED_VALUES:
 	case CostOperation::RUNTIME_VALUES:
@@ -526,6 +527,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	if (input.operation == CostOperation::FILTER_SCAN && !input.scan_work) {
 		throw InvalidInputException("Fused scan filter requires complete source work");
+	}
+	if (input.pivot_columns && input.operation != CostOperation::PIVOT) {
+		throw InvalidInputException("Pivot column count requires a PIVOT operation");
 	}
 	ValidateCostNumber(input.fixed_memory_bytes);
 	ValidateCostNumber(input.extra_cpu_work);
@@ -887,6 +891,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		cpu = AddCost(cpu, input.inputs[0].Batches().chunks);
 		break;
 	case CostOperation::TABLE_IN_OUT:
+	case CostOperation::PIVOT:
+		// One label lookup per list entry is estimated from the requested output cells.
+		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, 1 + double(input.pivot_columns)));
+		write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
+		variable_memory = true;
+		break;
 	case CostOperation::UNNEST:
 		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
 		break;
