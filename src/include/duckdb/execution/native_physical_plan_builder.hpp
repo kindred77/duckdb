@@ -24,6 +24,7 @@ class PhysicalPlan;
 class PhysicalPlanGenerator;
 class NativeWindowRecipe;
 class NativeSampleRecipe;
+class NativeAsOfLoopPlan;
 class NativeTopNRecipe;
 class NativeTopKeyRecipe;
 class TableScanPlan;
@@ -94,6 +95,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	POSITIONAL_SCAN,
 	POSITIONAL_JOIN,
 	ASOF_JOIN,
+	ASOF_LOOP_JOIN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

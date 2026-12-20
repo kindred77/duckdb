@@ -124,6 +124,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 		arity = 2;
 		break;
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::ASOF_JOIN:
 		expected = LogicalOperatorType::LOGICAL_ASOF_JOIN;
 		arity = 2;
@@ -274,13 +275,16 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty() ||
 		    (join.join_type != JoinType::INNER && join.join_type != JoinType::LEFT &&
 		     join.join_type != JoinType::RIGHT && join.join_type != JoinType::OUTER)) {
-			return "Unsupported native sorted ASOF shape";
+			return "Unsupported native ASOF shape";
+		}
+		if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN && !SupportsAsOfLoopJoin(join)) {
+			return "Unsupported inverse ASOF loop";
 		}
 		idx_t ranges = 0;
 		for (auto &condition : join.conditions) {
 			if (!IsColumnJoinCondition(condition) ||
 			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-				return "Sorted ASOF requires matching column comparisons";
+				return "ASOF requires matching column comparisons";
 			}
 			switch (condition.GetComparisonType()) {
 			case ExpressionType::COMPARE_EQUAL:
@@ -293,11 +297,11 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 				ranges++;
 				break;
 			default:
-				return "Unsupported sorted ASOF comparison";
+				return "Unsupported ASOF comparison";
 			}
 		}
 		if (ranges != 1) {
-			return "Sorted ASOF requires one range key";
+			return "ASOF requires one range key";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -530,6 +534,13 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		throw NotImplementedException("%s", rejection);
 	}
 	switch (node.implementation) {
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
+		if (logical.children.size() != 2 || !logical.children[0]) {
+			throw InternalException("Missing ASOF probe input");
+		}
+		ValidateAsOfLoopPlan(SelectedProgram<NativeAsOfLoopPlan>(node, "Missing ASOF loop plan"),
+		                     logical.Cast<LogicalComparisonJoin>(), logical.children[0]->types.size());
+		break;
 	case NativePhysicalImplementation::WINDOW:
 		ValidateWindowInput(SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program"), logical);
 		break;
@@ -932,6 +943,13 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 			return price(generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition)));
 		}
 		return price(generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right));
+	}
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		auto &plan = std::get<shared_ptr<const NativeAsOfLoopPlan>>(node.program);
+		return price(
+		    BuildAsOfLoopPlan(generator.context, generator, *plan, local.Cast<LogicalComparisonJoin>(), left, right));
 	}
 	case NativePhysicalImplementation::ASOF_JOIN: {
 		auto &left = child(0);

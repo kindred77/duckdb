@@ -28,6 +28,14 @@ class NativeTableInOutInputPlan;
 class LogicalComparisonJoin;
 struct ColumnIndex;
 
+class NativeAsOfLoopPlan;
+shared_ptr<const NativeAsOfLoopPlan> BindAsOfLoopPlan(ClientContext &context, const LogicalComparisonJoin &op,
+                                                      idx_t probe_width, double &state_bytes);
+void ValidateAsOfLoopPlan(const NativeAsOfLoopPlan &plan, const LogicalComparisonJoin &op, idx_t probe_width);
+PhysicalOperator &BuildAsOfLoopPlan(ClientContext &context, PhysicalPlanGenerator &generator,
+                                    const NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op, PhysicalOperator &probe,
+                                    PhysicalOperator &build);
+
 bool SupportsAsOfLoopJoin(const LogicalComparisonJoin &op);
 
 void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &logical);

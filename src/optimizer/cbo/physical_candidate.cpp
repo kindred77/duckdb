@@ -227,6 +227,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::TOP_N:
 		return {OrderPreservationType::FIXED_ORDER, true};
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNION_DISTINCT:
@@ -392,6 +393,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::TOP_N:
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
@@ -448,7 +450,7 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		return {NativePhysicalImplementation::ASOF_JOIN};
+		return {NativePhysicalImplementation::ASOF_JOIN, NativePhysicalImplementation::ASOF_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		using Impl = NativePhysicalImplementation;
 		vector<Impl> joins;
@@ -5334,6 +5336,13 @@ struct NativePhysicalCandidateProvider::State {
 				                                      cursor.registration));
 				if (cursor.collection) {
 					result.cost.column_data_block = std::move(cursor.collection->block);
+					if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN &&
+					    result.cost.column_data_block && !result.cost.column_data_block->vector_bytes.empty()) {
+						// The inverse loop appends a BIGINT row number to the materialized left input.
+						result.cost.column_data_block->vector_bytes.push_back(
+						    ColumnDataCollectionSegment::GetDataSize(sizeof(int64_t)) +
+						    ValidityMask::STANDARD_MASK_SIZE);
+					}
 				}
 				return std::move(result);
 			};
@@ -5403,7 +5412,15 @@ struct NativePhysicalCandidateProvider::State {
 				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
-				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
+				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
+					const auto &probe = result.cost.inputs[0];
+					if (probe.has_unknown_rows ||
+					    probe.global_rows >= double(Settings::Get<AsofLoopJoinThresholdSetting>(context))) {
+						return nullopt;
+					}
+				}
+				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
+				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
 					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
 				}
 				result.cost.extra_cpu_work =
@@ -5415,6 +5432,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
 				    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
+				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN ||
 				    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
 					if (!cursor.collection) {
 						cursor.collection = make_uniq<ColumnDataProgress>();
@@ -5596,6 +5614,16 @@ struct NativePhysicalCandidateProvider::State {
 					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
 					                                   recipe.GetProgram<TableScanPlan>(),
 					                                   recipe.GetProgram<NativeTableInOutInputPlan>());
+				}
+				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
+					const auto &snapshot = memo.GetOperatorSnapshot(recipe.expression);
+					auto bound =
+					    BindAsOfLoopPlan(context, snapshot.GetOperator().Cast<LogicalComparisonJoin>(),
+					                     snapshot.GetChildOutputTypes()[0].size(), result.cost.group_state_bytes);
+					if (!bound) {
+						return nullopt;
+					}
+					program = std::move(bound);
 				}
 				if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
 					if (!cursor.filter) {
@@ -6312,6 +6340,15 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.extra_cpu_work = hash_work.Estimate(result.cost);
 			break;
 		}
+		case NativePhysicalImplementation::ASOF_LOOP_JOIN:
+			if (!Settings::Get<AsofLoopJoinThresholdSetting>(context)) {
+				return nullopt;
+			}
+			result.cost.operation = CostOperation::ASOF_LOOP_JOIN;
+			result.cost.build_child = 0;
+			result.cost.variable_state = true;
+			result.cost.can_spill = false;
+			break;
 		case NativePhysicalImplementation::ASOF_JOIN:
 		case NativePhysicalImplementation::IE_JOIN:
 		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -6479,7 +6516,8 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cursor.cost_ready) {
 			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
-				auto units = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+				auto units = (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+				              op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) &&
 				                     implementation != NativePhysicalImplementation::BLOCKWISE_NL_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);

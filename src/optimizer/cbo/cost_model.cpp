@@ -186,6 +186,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::POSITIONAL_SCAN:
 	case CostOperation::POSITIONAL_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN:
+	case CostOperation::ASOF_LOOP_JOIN:
 	case CostOperation::ASOF_JOIN:
 	case CostOperation::IE_JOIN:
 	case CostOperation::PIECEWISE_MERGE_JOIN:
@@ -452,7 +453,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	if (input.column_data_block) {
 		const auto &block = *input.column_data_block;
 		if ((input.operation != CostOperation::CTE && input.operation != CostOperation::NESTED_LOOP_JOIN &&
-		     input.operation != CostOperation::POSITIONAL_JOIN) ||
+		     input.operation != CostOperation::POSITIONAL_JOIN && input.operation != CostOperation::ASOF_LOOP_JOIN) ||
 		    !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO column data block layout");
 		}
@@ -889,6 +890,34 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		break;
 	}
+	case CostOperation::ASOF_LOOP_JOIN: {
+		if (input.build_child != 0) {
+			throw InvalidInputException("Inverse ASOF loop materializes the numbered left input");
+		}
+		const auto &build = input.inputs[0];
+		const auto &probe = input.inputs[1];
+		result.build_rows = build.local_rows;
+		result.probe_rows = probe.local_rows;
+		result.groups = input.output.local_rows;
+		result.group_state_bytes = input.group_state_bytes;
+		const auto pairs = MultiplyCost(build.local_rows, probe.local_rows);
+		const auto matches = MaxValue(result.groups, MultiplyCost(0.5, pairs));
+		const auto numbered = AddCost(build.width_bytes, sizeof(int64_t));
+		const auto payload = MultiplyCost(build.local_rows, numbered);
+		const auto states = MultiplyCost(result.groups, AddCost(input.group_state_bytes, 2 * sizeof(int64_t)));
+		auto buffered = ColumnDataBytes(build.local_rows, numbered, input.column_data_block, poll);
+		memory = AddCost(memory, AddCost(buffered, states));
+		variable_memory = true;
+		memory_rows_unknown = build.has_unknown_rows || input.output.has_unknown_rows;
+		// The inverse loop streams matches into a blocking hash aggregate.
+		startup_cpu = AddCost(cpu, AddCost(build.local_rows, MultiplyCost(2, matches)));
+		cpu = AddCost(startup_cpu, result.groups);
+		write_bytes = AddCost(payload, states);
+		read_bytes = AddCost(read_bytes, MultiplyCost(payload, probe.local_rows));
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		child_startup = result.child_cost;
+		break;
+	}
 	case CostOperation::ASOF_JOIN:
 	case CostOperation::IE_JOIN: {
 		const auto &right = input.inputs[1];
@@ -1255,6 +1284,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		case CostOperation::HASH_AGGREGATE:
 		case CostOperation::PERFECT_HASH_AGGREGATE:
 		case CostOperation::PARTITIONED_AGGREGATE:
+		case CostOperation::ASOF_LOOP_JOIN:
 		case CostOperation::ASOF_JOIN:
 		case CostOperation::IE_JOIN:
 		case CostOperation::SORT:

@@ -163,6 +163,27 @@ TEST_CASE("CBO positional costs distinguish aligned scans from a blocking right 
 	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), right}));
 }
 
+TEST_CASE("Inverse ASOF prices the numbered build and per-probe state", "[cbo][cbo_cost_search][cbo_asof]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::ASOF_LOOP_JOIN;
+	join.inputs = {CostRows(3, 16), CostRows(2048, 8)};
+	join.output = CostRows(3);
+	join.group_state_bytes = 48;
+	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), CostEstimate()}));
+	join.build_child = 0;
+	auto cost = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.build_rows == 3);
+	CHECK(cost.probe_rows == 2048);
+	CHECK(cost.groups == 3);
+	CHECK(cost.peak_memory_bytes >= 3 * (16 + 8 + 48));
+	CHECK(model.GetLowerBound(join, resources, {CostEstimate(), CostEstimate()}).total <= cost.total);
+	resources.memory_limit_bytes = 64;
+	CHECK_FALSE(model.Estimate(join, resources, {CostEstimate(), CostEstimate()}).feasible);
+}
+
 TEST_CASE("CBO sorted ASOF retains both inputs without IEJoin union orders", "[cbo][cbo_cost_search][cbo_asof]") {
 	NativeCostModel model;
 	CostResources resources;

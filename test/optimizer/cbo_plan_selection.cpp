@@ -125,19 +125,73 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
 	}
-	for (auto setting : {"SET asof_loop_join_threshold=0; SET debug_asof_iejoin=true",
-	                     "SET debug_asof_iejoin=false; SET asof_loop_join_threshold=64"}) {
-		REQUIRE_NO_FAIL(con.Query(setting));
+	REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=0; SET debug_asof_iejoin=true"));
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM ap ASOF JOIN ab ON t>=u");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
+	con.Commit();
+}
+
+TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates",
+          "[cbo][cbo_plan_selection][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET asof_loop_join_threshold=64;"
+	                          "CREATE TABLE ap AS SELECT i AS t, i%2 AS k, i+1 AS payload FROM range(3) a(i);"
+	                          "CREATE TABLE ab AS SELECT i AS u, i%2 AS j, i+5 AS v FROM range(8192) a(i)"));
+	REQUIRE_NO_FAIL(con.Query("UPDATE ab SET v=NULL WHERE u=1; INSERT INTO ap VALUES (1,1,2)"));
+	struct LoopCase {
+		string clause;
+		idx_t threshold;
+		PhysicalOperatorType expected;
+	};
+	const vector<LoopCase> cases {{"ASOF JOIN ab ON t>=u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	                              {"ASOF LEFT JOIN ab ON k=j AND t<u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	                              {"ASOF JOIN ab ON t>=u", 4, PhysicalOperatorType::ASOF_JOIN}};
+	for (auto &entry : cases) {
+		REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=" + to_string(entry.threshold)));
+		auto sql = string("SELECT payload,v FROM ap ") + entry.clause + " ORDER BY payload,v";
+		CAPTURE(sql, entry.threshold);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 		con.BeginTransaction();
 		{
 			Parser parser(*con.context);
-			parser.ParseQuery("SELECT * FROM ap ASOF JOIN ab ON t>=u");
+			parser.ParseQuery(sql);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
-			CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			CHECK(optimizer.GetInfo().had_incumbent);
+			CHECK(SelectedPhysicalCount(physical->Root(), entry.expected) == 1);
+			if (entry.expected == PhysicalOperatorType::NESTED_LOOP_JOIN) {
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::STREAMING_WINDOW) == 1);
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == 1);
+			}
 		}
 		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
 	}
+	REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=64"));
+	auto output = con.Query("SELECT payload,v FROM ap ASOF JOIN ab ON t>=u ORDER BY payload,v");
+	REQUIRE_NO_FAIL(*output);
+	REQUIRE(CHECK_COLUMN(output, 1, {Value::BIGINT(5), Value(), Value(), Value::BIGINT(7)}));
 }
 
 TEST_CASE("CBO fixes positional scans and buffered joins before execution",

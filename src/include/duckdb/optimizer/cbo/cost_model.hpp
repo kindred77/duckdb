@@ -52,7 +52,8 @@ enum class CostOperation : uint8_t {
 	IE_JOIN,
 	POSITIONAL_SCAN,
 	POSITIONAL_JOIN,
-	ASOF_JOIN
+	ASOF_JOIN,
+	ASOF_LOOP_JOIN
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };

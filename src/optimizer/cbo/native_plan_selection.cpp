@@ -138,6 +138,13 @@ NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &param
 	}
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
 		return parameters.GetProgram<NativeCTEParameters>();
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
+		auto program = parameters.GetProgram<NativeAsOfLoopPlan>();
+		if (!program) {
+			throw InternalException("Selected ASOF loop has no bound aggregates");
+		}
+		return program;
+	}
 	case NativePhysicalImplementation::WINDOW: {
 		auto program = parameters.GetProgram<NativeWindowRecipe>();
 		if (!program) {
