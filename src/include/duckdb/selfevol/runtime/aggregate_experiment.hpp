@@ -101,6 +101,9 @@ struct KeyExperiment {
 };
 
 struct ClusteredReduction {
+	vector<idx_t> count_filters;
+	bool TryFilteredCounts(const Vector &addresses, const DataChunk &payload, const unsafe_vector<idx_t> &filter,
+	                       idx_t count);
 	std::function<void(idx_t, uint64_t)> observe;
 	bool filtered = false;
 	bool star_only = false;

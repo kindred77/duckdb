@@ -1,3 +1,4 @@
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/execution/operator/order/physical_top_n.hpp"
@@ -675,9 +676,82 @@ std::optional<idx_t> AggregatePartial::Store(int64_t value) {
 	}
 	return count;
 }
+// Validate the full batch before updating any group. NULL predicates contribute zero.
+bool ClusteredReduction::TryFilteredCounts(const Vector &addresses, const DataChunk &payload,
+                                           const unsafe_vector<idx_t> &filter, idx_t count) {
+	if (!code || count_filters.empty() || count_filters.size() != filter.size() || !count ||
+	    count > STANDARD_VECTOR_SIZE || addresses.size() < count || payload.size() != count) {
+		return false;
+	}
+	uint8_t masks[STANDARD_VECTOR_SIZE] = {};
+	for (idx_t k = 0; k < filter.size(); k++) {
+		auto col = count_filters[k];
+		if (filter[k] != k || col >= payload.ColumnCount() || payload.data[col].GetType() != LogicalType::BOOLEAN ||
+		    payload.data[col].size() != count) {
+			return false;
+		}
+		auto values = payload.data[col].Values<bool>();
+		if (values.CanHaveNull()) {
+			for (idx_t j = 0; j < count; j++) {
+				masks[j] |= uint8_t((values[j].IsValid() && values[j].GetValue()) << k);
+			}
+		} else {
+			for (idx_t j = 0; j < count; j++) {
+				masks[j] |= uint8_t(values[j].GetValue() << k);
+			}
+		}
+	}
+	auto addr = addresses.Values<uintptr_t>();
+	for (idx_t j = 0; j < count; j++) {
+		auto bits = uint32_t(masks[j]);
+		while (bits) {
+			auto k = CountZeros<uint64_t>::Trailing(bits);
+			auto slot = reinterpret_cast<data_ptr_t>(addr[j].GetValue()) + k * sizeof(uint64_t);
+			Store<uint64_t>(Load<uint64_t>(slot) + 1, slot);
+			bits &= bits - 1;
+		}
+	}
+	code->accepted += count;
+	code->filtered_rows += count;
+	return true;
+}
 shared_ptr<ClusteredReduction> ClusteredReduction::Bind(ClientContext &context,
                                                         const vector<AggregateObject> &aggregates,
                                                         const vector<LogicalType> &payload_types) {
+	if (aggregates.size() >= 2 && aggregates.size() <= 4 && !payload_types.empty() &&
+	    payload_types[0] == LogicalType::BOOLEAN) {
+		shared_ptr<BigIntAggregateKernel> kernel;
+		context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
+			if (s.GetStateTag() != &AGGREGATE_TAG) {
+				return;
+			}
+			auto &state = s.Cast<AggregateExperimentState>();
+			if (!state.shared && state.codes.size() == 2 &&
+			    state.codes[0]->operation == BigIntReduction::HOST_COUNT_STAR &&
+			    state.codes[1]->operation == BigIntReduction::COUNT) {
+				kernel = state.codes[1];
+			}
+		});
+		if (!kernel) {
+			return nullptr;
+		}
+		auto result = make_shared_ptr<ClusteredReduction>();
+		for (auto &agg : aggregates) {
+			if (agg.child_count || agg.IsDistinct() || agg.GetFunctionData() || agg.payload_size != sizeof(int64_t) ||
+			    !agg.filter || agg.filter->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    !SameCallbacks(agg.function, *GetBuiltinAggregateFunction(context, "count_star", {}))) {
+				return nullptr;
+			}
+			auto slot = agg.filter->Cast<BoundReferenceExpression>().Index();
+			if (slot >= payload_types.size() || payload_types[slot] != LogicalType::BOOLEAN) {
+				return nullptr;
+			}
+			result->count_filters.push_back(slot);
+		}
+		result->filtered = true;
+		result->code = std::move(kernel);
+		return result;
+	}
 	if (aggregates.size() <= 1 && payload_types.empty()) {
 		shared_ptr<BigIntAggregateKernel> kernel;
 		AggregateExperiment::Observer observe;

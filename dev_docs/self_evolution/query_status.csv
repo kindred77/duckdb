@@ -645,7 +645,7 @@ Q649,table,node,JOIN_PROBE,1,1,admitted,
 Q650,table,node,JOIN_PROBE,1,1,rejected,cost
 Q651,table,node,KEYED_GROUP,1,1,rejected,cost
 Q652,table,node,JOIN_PROBE,1,1,rejected,cost
-Q653,table,node,PROJECTION,1,1,rejected,cost
+Q653,table,node,PROJECTION,1,1,admitted,
 Q654,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
 Q655,table,node,JOIN_PROBE,1,1,admitted,
 Q656,table,node,JOIN_PROBE,1,1,admitted,
