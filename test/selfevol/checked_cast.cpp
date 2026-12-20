@@ -1680,6 +1680,10 @@ TEST_CASE("Self evolution YihuDB scan decode admission", "[.][selfevol]") {
 	bool data_pages = std::getenv("YIHUDB_DATA_PAGES") != nullptr;
 	if (data_pages) {
 		check = "SELECT sum(id) FROM test.prod";
+		if (auto sample = std::getenv("YIHUDB_PAGE_TRAIN")) {
+			train = YihuDBQuery(root, sample);
+			check = "SELECT sum(id) FROM test.prod WHERE id BETWEEN 245761 AND 491520";
+		}
 	}
 	REQUIRE_NO_FAIL(con.Query(train));
 	if (data_pages) {
