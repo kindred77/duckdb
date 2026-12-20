@@ -83,6 +83,67 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 }
 } // namespace
 
+TEST_CASE("CBO fixes positional scans and buffered joins before execution",
+          "[cbo][cbo_plan_selection][cbo_positional]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pl AS SELECT i FROM range(4097) t(i);"
+	                          "CREATE TABLE pr AS SELECT j FROM range(2051) t(j);"
+	                          "CREATE TABLE pe(k BIGINT)"));
+	using Op = PhysicalOperatorType;
+	struct PositionalCase {
+		string sql;
+		Op expected;
+		bool disable_pushdown = false;
+	};
+	const vector<PositionalCase> cases {
+	    {"SELECT * FROM pl POSITIONAL JOIN pr", Op::POSITIONAL_SCAN},
+	    {"SELECT * FROM pe POSITIONAL JOIN pr", Op::POSITIONAL_SCAN},
+	    {"SELECT * FROM pl POSITIONAL JOIN pe", Op::POSITIONAL_SCAN},
+	    {"SELECT * FROM pl POSITIONAL JOIN pr POSITIONAL JOIN pe", Op::POSITIONAL_SCAN},
+	    {"SELECT * FROM pl POSITIONAL JOIN (SELECT j,42 AS c FROM pr) t", Op::POSITIONAL_SCAN},
+	    {"SELECT * FROM (SELECT * FROM pl ORDER BY i DESC) t POSITIONAL JOIN pr", Op::POSITIONAL_JOIN},
+	    {"SELECT * FROM pe POSITIONAL JOIN (SELECT * FROM pr ORDER BY j DESC) t", Op::POSITIONAL_JOIN},
+	    {"SELECT * FROM pl POSITIONAL JOIN (SELECT * FROM pr WHERE j%2=1) t", Op::POSITIONAL_SCAN},
+	    {"SELECT * FROM pl POSITIONAL JOIN (SELECT * FROM pr WHERE j%2=1) t", Op::POSITIONAL_JOIN, true}};
+	for (auto &entry : cases) {
+		auto &sql = entry.sql;
+		CAPTURE(sql, entry.disable_pushdown);
+		if (entry.disable_pushdown) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+		}
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			CHECK(optimizer.GetInfo().had_incumbent);
+			CHECK(SelectedPhysicalCount(physical->Root(), entry.expected) == 1);
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
+		if (entry.disable_pushdown) {
+			REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+		}
+	}
+}
+
 TEST_CASE("CBO compares native disjunctive branches with the unsplit join",
           "[cbo][cbo_plan_selection][cbo_disjunctive]") {
 	DuckDB db(nullptr);

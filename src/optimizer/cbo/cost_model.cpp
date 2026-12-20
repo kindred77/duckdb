@@ -183,6 +183,8 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 		return 0;
 	case CostOperation::CTE:
 	case CostOperation::HASH_JOIN:
+	case CostOperation::POSITIONAL_SCAN:
+	case CostOperation::POSITIONAL_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN:
 	case CostOperation::IE_JOIN:
 	case CostOperation::PIECEWISE_MERGE_JOIN:
@@ -448,7 +450,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	if (input.column_data_block) {
 		const auto &block = *input.column_data_block;
-		if ((input.operation != CostOperation::CTE && input.operation != CostOperation::NESTED_LOOP_JOIN) ||
+		if ((input.operation != CostOperation::CTE && input.operation != CostOperation::NESTED_LOOP_JOIN &&
+		     input.operation != CostOperation::POSITIONAL_JOIN) ||
 		    !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO column data block layout");
 		}
@@ -588,6 +591,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	const bool range_join =
 	    input.operation == CostOperation::PIECEWISE_MERGE_JOIN || input.operation == CostOperation::IE_JOIN;
+	if (input.operation == CostOperation::POSITIONAL_JOIN && input.build_child != 1) {
+		throw InvalidInputException("Native positional join materializes the right input");
+	}
 	if (range_join && input.build_child != 1) {
 		throw InvalidInputException("Native range join builds the right input first");
 	}
@@ -931,6 +937,30 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		memory = AddCost(memory, AddCost(build_bytes, MultiplyCost(active, probe.width_bytes)));
 		memory_rows_unknown = build.has_unknown_rows || probe.has_unknown_rows;
 		variable_memory = variable_memory || build.has_variable_width || probe.has_variable_width;
+		if (!children.empty()) {
+			child_startup = AddCost(child_startup, children[1].total - children[1].startup);
+		}
+		break;
+	}
+	case CostOperation::POSITIONAL_SCAN:
+	case CostOperation::POSITIONAL_JOIN: {
+		const auto &left = input.inputs[0];
+		const auto &right = input.inputs[1];
+		cpu = AddCost(cpu, input.output.local_rows);
+		variable_memory = variable_memory || left.has_variable_width || right.has_variable_width;
+		if (input.operation == CostOperation::POSITIONAL_SCAN) {
+			// One active chunk per input. Child scan work is already priced.
+			memory = AddCost(memory, MultiplyCost(STANDARD_VECTOR_SIZE, AddCost(left.width_bytes, right.width_bytes)));
+			break;
+		}
+		result.probe_rows = left.local_rows;
+		result.build_rows = right.local_rows;
+		startup_cpu = right.local_rows;
+		startup_bytes = MultiplyCost(right.local_rows, right.width_bytes);
+		cpu = AddCost(cpu, startup_cpu);
+		write_bytes = AddCost(write_bytes, startup_bytes);
+		memory = AddCost(memory, ColumnDataBytes(right.local_rows, right.width_bytes, input.column_data_block, poll));
+		memory_rows_unknown = right.has_unknown_rows;
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[1].total - children[1].startup);
 		}

@@ -17,6 +17,9 @@ struct LocalTopology {
 	bool operator==(const LocalTopology &other) const;
 };
 
+//! Positional scans accept a direct source or one parallel-safe projection over a direct source.
+enum class PositionalInput : uint8_t { NONE, SCAN_OR_PROJECTION, SCAN };
+
 enum class PropertyScope : uint8_t { LOCAL, GLOBAL };
 enum class PartitionScope : uint8_t { HOST, WORKER };
 enum class DistributionType : uint8_t { ANY, SINGLE, HASH, REPLICATED };
@@ -81,6 +84,7 @@ struct PlanProperties {
 	bool sample_scan_input = false;
 	//! A direct ordinary native source that can own a complete staged Filter.
 	bool filter_scan_input = false;
+	PositionalInput positional_input = PositionalInput::NONE;
 	//! Required permits early group termination; derived identifies a partial distinct result.
 	optional_idx distinct_limit;
 	//! A distinct stop request may pass through one output projection.

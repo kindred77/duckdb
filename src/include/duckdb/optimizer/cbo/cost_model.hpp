@@ -49,7 +49,9 @@ enum class CostOperation : uint8_t {
 	RUNTIME_VALUES,
 	UNGROUPED_AGGREGATE,
 	PIECEWISE_MERGE_JOIN,
-	IE_JOIN
+	IE_JOIN,
+	POSITIONAL_SCAN,
+	POSITIONAL_JOIN
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };

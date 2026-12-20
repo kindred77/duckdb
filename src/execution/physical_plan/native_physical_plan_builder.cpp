@@ -19,6 +19,8 @@
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/execution/operator/join/physical_positional_join.hpp"
+#include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
 #include "duckdb/execution/operator/join/physical_iejoin.hpp"
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -151,6 +153,11 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		break;
 	case NativePhysicalImplementation::TOP_N:
 		expected = LogicalOperatorType::LOGICAL_TOP_N;
+		break;
+	case NativePhysicalImplementation::POSITIONAL_SCAN:
+	case NativePhysicalImplementation::POSITIONAL_JOIN:
+		expected = LogicalOperatorType::LOGICAL_POSITIONAL_JOIN;
+		arity = 2;
 		break;
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		expected = LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
@@ -594,6 +601,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::UNNEST:
+	case NativePhysicalImplementation::POSITIONAL_SCAN:
+	case NativePhysicalImplementation::POSITIONAL_JOIN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 		if (!std::holds_alternative<std::monostate>(node.program)) {
@@ -862,6 +871,18 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
 	case NativePhysicalImplementation::UNNEST:
 		return BuildNativeUnnest(generator, local.Cast<LogicalUnnest>(), child(0));
+	case NativePhysicalImplementation::POSITIONAL_SCAN:
+	case NativePhysicalImplementation::POSITIONAL_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		if (node.implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
+			if (!PhysicalPositionalScan::IsSupportedInput(left) || !PhysicalPositionalScan::IsSupportedInput(right)) {
+				throw InternalException("Selected positional scan lost its direct inputs");
+			}
+			return generator.Make<PhysicalPositionalScan>(local.types, left, right);
+		}
+		return generator.Make<PhysicalPositionalJoin>(local.types, left, right, local.estimated_cardinality);
+	}
 	case NativePhysicalImplementation::CROSS_PRODUCT: {
 		auto &left = child(0);
 		auto &right = child(1);

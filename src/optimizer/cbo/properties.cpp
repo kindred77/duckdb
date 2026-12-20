@@ -124,7 +124,7 @@ bool PlanProperties::operator==(const PlanProperties &other) const {
 	return columns == other.columns && order == other.order && distribution == other.distribution &&
 	       rewindability == other.rewindability && single_source == other.single_source &&
 	       sample_scan_input == other.sample_scan_input && filter_scan_input == other.filter_scan_input &&
-	       distinct_limit == other.distinct_limit &&
+	       positional_input == other.positional_input && distinct_limit == other.distinct_limit &&
 	       allow_distinct_limit_projection == other.allow_distinct_limit_projection &&
 	       source_batch_index == other.source_batch_index && preserve_source_order == other.preserve_source_order &&
 	       native_source_order == other.native_source_order &&
@@ -199,6 +199,8 @@ bool DerivedProperties::Satisfies(const RequiredProperties &required, const Loca
 	return (!distinct_limit.IsValid() ||
 	        (required.distinct_limit.IsValid() && distinct_limit.GetIndex() >= required.distinct_limit.GetIndex())) &&
 	       (!required.sample_scan_input || sample_scan_input) && (!required.filter_scan_input || filter_scan_input) &&
+	       (required.positional_input == PositionalInput::NONE || positional_input == PositionalInput::SCAN ||
+	        positional_input == required.positional_input) &&
 	       (!required.single_source || single_source) && (!required.source_batch_index || source_batch_index) &&
 	       (!required.preserve_source_order || preserve_source_order) &&
 	       (!required.native_source_order || native_source_order == required.native_source_order) &&

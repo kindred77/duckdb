@@ -131,6 +131,38 @@ TEST_CASE("CBO runtime VALUES prices batches without materializing rows",
 	CHECK(model.GetLowerBound(values, resources).total <= cost.total);
 }
 
+TEST_CASE("CBO positional costs distinguish aligned scans from a blocking right build",
+          "[cbo][cbo_cost_search][cbo_positional]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	const auto rows = double(STANDARD_VECTOR_SIZE) * 8;
+	join.inputs = {CostRows(3, 8), CostRows(rows, 8)};
+	join.output = CostRows(rows, 16);
+	join.operation = CostOperation::POSITIONAL_SCAN;
+	CostEstimate right;
+	right.total = 12;
+	auto scan = model.Estimate(join, resources, {CostEstimate(), right});
+	REQUIRE(scan.feasible);
+	CHECK(scan.cpu_work == rows);
+	CHECK(scan.write_bytes == 0);
+	CHECK(scan.peak_memory_bytes == STANDARD_VECTOR_SIZE * 16);
+	join.operation = CostOperation::POSITIONAL_JOIN;
+	auto buffered = model.Estimate(join, resources, {CostEstimate(), right});
+	REQUIRE(buffered.feasible);
+	CHECK(buffered.build_rows == rows);
+	CHECK(buffered.probe_rows == 3);
+	CHECK(buffered.cpu_work == 2 * rows);
+	CHECK(buffered.write_bytes == rows * 8);
+	CHECK(buffered.startup >= right.total);
+	CHECK(buffered.total > scan.total);
+	CHECK(model.GetLowerBound(join, resources, {CostEstimate(), right}).total <= buffered.total);
+	resources.memory_limit_bytes = STANDARD_VECTOR_SIZE * 16;
+	CHECK_FALSE(model.Estimate(join, resources, {CostEstimate(), right}).feasible);
+	join.build_child = 0;
+	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), right}));
+}
+
 TEST_CASE("CBO IEJoin charges both blocking inputs and the two union orders", "[cbo][cbo_cost_search][cbo_iejoin]") {
 	NativeCostModel model;
 	CostResources resources;

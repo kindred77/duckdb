@@ -91,6 +91,8 @@ enum class NativePhysicalImplementation : uint8_t {
 	PIECEWISE_MERGE_JOIN,
 	IE_JOIN,
 	BLOCKWISE_NL_JOIN,
+	POSITIONAL_SCAN,
+	POSITIONAL_JOIN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

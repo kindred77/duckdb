@@ -46,6 +46,7 @@ PhysicalOperator &BuildNativeCrossProduct(PhysicalPlanGenerator &generator, Logi
 PhysicalOperator &BuildNativeSetOperation(ClientContext &context, PhysicalPlanGenerator &generator,
                                           LogicalSetOperation &op,
                                           const ArenaLinkedList<reference<PhysicalOperator>> &children);
+bool NeedsNativeScanProjection(const vector<ColumnIndex> &column_ids, idx_t returned_columns);
 PhysicalOperator &BuildNativeTableInOut(ClientContext &context, PhysicalPlanGenerator &generator, LogicalGet &op,
                                         PhysicalOperator &input, vector<ColumnIndex> column_ids,
                                         optional_ptr<const NativeTableInOutInputPlan> input_plan);
