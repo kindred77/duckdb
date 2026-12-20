@@ -389,7 +389,7 @@ Q393,table,node,1,TABLE_SCAN,0.0.0.0.0.0,1620.5077,1,1,admitted,,hbasc,,hbasc/ro
 Q394,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr07_,,gcr07_/row/56004817/56004817/5106785/5018629/5104481/5018486
 Q395,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr07_,,gcr07_/row/56004817/56004817/5033247/4706074/5030943/4705931
 Q396,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr08_,,gcr08_/row/56004817/56004817/5905397/5740042/5905164/5739925
-Q397,table,node,1,PROJECTION,0.0.0.0.0,,1,1,admitted,,gcr08_,,gcr08_/row/99999938/99999938/10714489/10970306/10714256/10970189
+Q397,table,node,1,ORDER_BY,0.0.0.0,7761.5474,1,1,admitted,,gcr08_,,gcr08_/row/99999938/99999938/10714489/10970306/10714256/10970189
 Q398,table,node,1,JOIN_PROBE,0.0.0.0,3954.6624,1,1,admitted,,hkrnull,,hkrnull/row/100000000/100000000/812335/675105/810658/672926
 Q399,table,node,1,JOIN_PROBE,0.0.0.0,4145.7541,1,1,admitted,,hkrnull,,hkrnull/row/100000000/100000000/848248/763761/846571/761582
 Q400,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0.0.0.0,,1,1,admitted,,hkrtype,,hkrtype/row/100000000/100000000/875468/828211/874721/825010
@@ -419,7 +419,7 @@ Q423,table,node,1,PROJECTION,0.0.0.0.0.0,1185.9797,1,1,rejected,cost,,nd8d/a nd8
 Q424,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,1628.8003,1,1,admitted,,hbtype,,hbtype/row/56004817/56004817/1849842/1943209/1847114/1940784
 Q425,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr08_,,gcr08_/row/56004817/56004817/6253385/6337333/6253152/6337216
 Q426,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr08_,,gcr08_/row/56004817/56004817/6496447/6271298/6496214/6271181
-Q427,table,node,1,PROJECTION,0.0.0.0.0,,1,1,admitted,,gcr09_,,gcr09_/row/99915245/99915245/10369850/10078344/10367727/10077233
+Q427,table,node,1,ORDER_BY,0.0.0.0,7597.9795,1,1,admitted,,gcr09_,,gcr09_/row/99915245/99915245/10369850/10078344/10367727/10077233
 Q428,table,node,1,TABLE_SCAN,0.0.0.0.0.0,3324.8406,1,1,rejected,cost,,deep_sort_Q428/a deep_sort_Q428/b,deep_sort_Q428/row/56004817/56004817/-2788506/-2698961/-2788626/-2704244
 Q429,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,3026.5051,1,1,rejected,cost,,deep_sort_Q429/a deep_sort_Q429/b,deep_sort_Q429/row/56004817/56004817/-2342807/-2374562/-2346051/-2375372
 Q430,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,1790.9344,1,1,admitted,,hbtype,,hbtype/row/56004817/56004817/2442719/2454294/2439991/2451869
@@ -428,7 +428,7 @@ Q432,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr09_,,gcr09_/row/560
 Q433,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr09_,,gcr09_/row/56004817/56004817/5963300/6112105/5961177/6110994
 Q434,table,node,1,ORDER_BY,0.0.0.0,3424.1092,1,1,rejected,cost,,deep_sort_Q434/a deep_sort_Q434/b,deep_sort_Q434/row/56004817/56004817/-2657170/-2838098/-2657497/-2838230
 Q435,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0,,1,1,admitted,,gcr10_,,gcr10_/row/56004817/56004817/5983187/5939568/5982474/5939485
-Q436,table,node,1,PROJECTION,0.0.0.0.0,,1,1,admitted,,gcr10_,,gcr10_/row/99915245/99915245/10252663/10645353/10251950/10645270
+Q436,table,node,1,ORDER_BY,0.0.0.0,7850.3961,1,1,admitted,,gcr10_,,gcr10_/row/99915245/99915245/10252663/10645353/10251950/10645270
 Q437,table,node,1,TOP_KEYS,0,,1,1,admitted,,kbr2,,kbr2/row/20567446/20567446/44979/42052/44946/40345
 Q438,table,node,1,TOP_KEYS,0,,1,1,rejected,cost,,kbr2/a kbr2/b,kbr2/row/4913895/4913895/-33054/-33235/-33087/-34942
 Q439,table,node,1,TOP_KEYS,0,,1,1,rejected,cost,,kbr2/a kbr2/b,kbr2/row/370740/370740/-31861/-27622/-31894/-29329
@@ -528,7 +528,7 @@ Q532,table,node,1,JOIN_PROBE,0.0.0.0.0.0,,1,1,admitted,,kgjoin04,,kgjoin04/row/1
 Q533,table,node,1,KEYED_GROUP,0.0,2122.8928,1,1,rejected,cost,,gfcount/a gfcount/b,gfcount/row/107995468/107995468/-881336/-816599/-881824/-819210
 Q534,table,node,1,JOIN_PROBE,0.0.0.0,561.977,1,1,admitted,,ktj3,kgjoin04/a kgjoin04/b,kgjoin04/row/10000000/10000000/-278360/-309446/-279999/-309655 ktj3/row/10000000/10000000/181581/221798/173886/221371
 Q535,table,node,1,HASH_GROUP_BY,0.0.0.0.0.1.0.0,143.9663,1,1,rejected,cost,,sort_runs_mid/a sort_runs_mid/b,sort_runs_mid/row/10/10/-37701/-37345/-38217/-38188
-Q536,table,node,1,UNGROUPED_AGGREGATE,0,,1,1,rejected,cost,,gbview/a gbview/b hcview/a,gbview/predicate_input/0/0/-37843/-967092/-42875/-972110 hcview/predicate_input/1794/1794/-395931/262876/-399329/262312
+Q536,table,node,1,TABLE_SCAN,0.0.0,7154.1702,1,1,rejected,cost,,gbview/a gbview/b hcview/a,gbview/predicate_input/0/0/-37843/-967092/-42875/-972110 hcview/predicate_input/1794/1794/-395931/262876/-399329/262312
 Q537,table,node,1,TABLE_SCAN,0.0.0.0.0,39.1909,1,0,rejected,missing_hit,,kgjoin04/a kgjoin04/b,kgjoin04/row/0/0/-360798/-374401/-362437/-374610
 Q538,table,node,1,JOIN_PROBE,0.0,45.2465,0,0,screened,build_cost,,,
 Q539,table,node,1,TABLE_SCAN,0.0.0.0.0.0.0.0.0.0,1034.0594,1,1,rejected,cost,,hjcnt/a hjcnt/b hkdict/a hkdict/b kwgt2/a kwle/a kwle/b kxi/a,hjcnt/row/100000000/100000000/-939678/-905179/-942938/-907869 hkdict/row/100000000/100000000/-189388/-224980/-194329/-225233 kwgt2/predicate_input/122880/122880/-15418/3317/-27096/-2775 kwle/predicate_input/122880/122880/-19580/-24888/-26592/-63254 kxi/predicate_input/122880/122880/-10372/61487/-41148/43022
@@ -558,7 +558,7 @@ Q562,table,node,1,JOIN_PROBE,0.0.0.0.0,,1,1,rejected,cost,,kgjoin05/a kgjoin05/b
 Q563,table,node,1,KEYED_GROUP,0.0.1.0.0.0.0.0,1529.3761,1,1,rejected,cost,,kic04/a kic04/b,kic04/row/60294016/60294016/-2109402/-2162582/-2109781/-2164596
 Q564,table,node,1,UNGROUPED_AGGREGATE,0,2037.0833,1,1,rejected,cost,,nd9d/a nd9d/b,nd9d/footer_byte/1304520/1304520/-66074/-79319/-66075/-79355
 Q565,table,node,1,ORDER_BY,0.0,,1,1,admitted,,kebill,,kebill/row/70000071/70000071/120041/115080/118627/112361
-Q566,table,node,1,ORDER_BY,0.0.0,,1,1,rejected,cost,,deep_sort_Q566/a deep_sort_Q566/b,deep_sort_Q566/row/300000000/300000000/-11969916/-12125866/-11972185/-12127691
+Q566,table,node,1,ORDER_BY,0.0.0,28072.2351,1,1,rejected,cost,,deep_sort_Q566/a deep_sort_Q566/b,deep_sort_Q566/row/300000000/300000000/-11969916/-12125866/-11972185/-12127691
 Q567,table,node,1,PROJECTION,0.0.0.0,,1,1,rejected,cost,,deep_sort_Q567/a deep_sort_Q567/b,deep_sort_Q567/row/30000000/30000000/-1048399/-1263613/-1049589/-1264088
 Q568,table,node,1,PROJECTION,0.0,,1,1,rejected,cost,,sort_runs_g32/a sort_runs_g32/b,sort_runs_g32/row/2000000/2000000/-316694/-332900/-316920/-335269
 Q569,table,node,1,TABLE_SCAN,0.0.0.0,,0,0,screened,cost,,,
@@ -611,7 +611,7 @@ Q615,table,node,1,KEYED_GROUP,0.0.0.0,2399.3284,1,0,rejected,missing_hit,,kic06/
 Q616,table,node,1,TABLE_SCAN,0.0.0.1.0.0.0.0.0.0.0.0.0,1156.7211,1,1,admitted,,kve4,kgjoin06/a kgjoin06/b kic06/a kic06/b,kgjoin06/row/0/0/-393501/-374404/-396659/-377459 kic06/row/0/0/-48865/-27956/-50169/-30717 kve4/predicate_input/4211/4250/13971/13605/5551/7984
 Q617,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0,7041.187,1,1,admitted,,kve1,kgjoin06/a kgjoin06/b kic06/b,kgjoin06/row/0/0/-717762/-173573/-720920/-176628 kic06/row/261/261/567555/-417198/566251/-419959 kve1/predicate_input/19536/19536/1274431/999385/1264036/998353
 Q618,table,node,1,PROJECTION,0.0,,1,1,rejected,cost,,nd9d/a nd9d/b,nd9d/footer_byte/1304520/1304520/-53327/-67956/-53328/-67992
-Q619,table,node,1,PROJECTION,0,,1,1,rejected,cost,,sort_runs_g24/a sort_runs_g24/b,sort_runs_g24/row/6/6/-21723/-12167/-25051/-13701
+Q619,table,node,1,HASH_GROUP_BY,0.0.0.0.0,1921.6491,1,1,rejected,cost,,sort_runs_g24/a sort_runs_g24/b,sort_runs_g24/row/6/6/-21723/-12167/-25051/-13701
 Q620,table,node,1,PROJECTION,0.0,,0,0,screened,tiny_input,,,
 Q621,table,node,1,KEYED_GROUP,0.0.0.0.0.0.0.0.0.0.1.0.0,1905.5179,1,1,rejected,cost,,kgjoin06/a kgjoin06/b kic06/b,kgjoin06/row/0/0/-399930/-402335/-403088/-405390 kic06/row/10000000/10000000/5603/-62364/4299/-65125
 Q622,table,node,1,PROJECTION,0.0.0.0.0.0,2443.4015,1,1,admitted,,kic06 kiverify,,kic06/row/107931904/107931904/181221/149213/179917/146452 kiverify/row/107931904/107931904/84214/59351/84100/55679
@@ -638,16 +638,16 @@ Q642,table,node,1,JOIN_PROBE,0.0.0.0,,1,0,rejected,missing_hit,,kgjoin06/a kgjoi
 Q643,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,1213.6802,1,1,admitted,,date_bands,,date_bands/row/16405330/16405330/92548/77755/91963/74279
 Q644,table,node,1,JOIN_PROBE,0.0.0.0,3645.481,1,1,admitted,,hkpred,,hkpred/row/98502324/98502324/538935/591065/537032/590316
 Q645,table,node,1,JOIN_PROBE,0.0.0.0.0.0,,1,1,admitted,,wide_layout wide_product wide_selection,,wide_layout/row/100000000/100000000/293543/328118/280141/317172 wide_product/row/100000000/100000000/245200/274906/242912/270831 wide_selection/row/100000000/100000000/272412/285326/270295/276666
-Q646,table,node,1,TOP_KEYS,0,,1,1,admitted,,wide_layout wide_product,wide_selection/a wide_selection/b,wide_layout/row/300000000/300000000/834217/919112/820815/908166 wide_product/row/300000000/300000000/886492/895928/884204/891853 wide_selection/row/300000000/300000000/-569553/-750118/-571670/-758778
+Q646,table,node,1,KEYED_GROUP,0.0.0,7841.8867,1,1,admitted,,wide_layout wide_product,wide_selection/a wide_selection/b,wide_layout/row/300000000/300000000/834217/919112/820815/908166 wide_product/row/300000000/300000000/886492/895928/884204/891853 wide_selection/row/300000000/300000000/-569553/-750118/-571670/-758778
 Q647,table,node,1,ORDER_BY,0.0,,1,1,rejected,cost,,kisum01/a kisum01/b kve4/a kve4/b,kisum01/row/0/0/-45906/-46610/-46727/-52476 kve4/predicate_input/18/23/-32721/-24657/-41141/-30278
 Q648,table,node,1,JOIN_PROBE,0.0,9526.627,0,0,screened,cost,,,
 Q649,table,node,1,JOIN_PROBE,0.0.0.0.0.0,929.7872,1,1,admitted,,ktj4b,kgjoin06/a kgjoin06/b,kgjoin06/row/8002312/8002312/-330020/-81991/-333178/-85046 ktj4b/row/8002312/8002312/833498/806457/833198/804937
 Q650,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,,1,1,rejected,cost,,kg07d/a kg07d/b kic08/b,kg07d/row/0/0/-337965/-420354/-340301/-429258 kic08/row/3094/3094/46022/-54134/45854/-54227
 Q651,table,node,1,KEYED_GROUP,0.0.0.0.0.0.0.0.0.0.0.0,2207.765,1,1,rejected,cost,,kic09/a kic09/b,kic09/row/100029821/100029821/-1119359/-1089352/-1119921/-1091102
 Q652,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0,4331.6399,1,1,rejected,cost,,kg07d/a kg07d/b kic09/a kic09/b,kg07d/row/0/0/-385793/-448082/-388129/-456986 kic09/row/200017533/200017533/-1713924/-1644975/-1714486/-1646725
-Q653,table,node,1,ORDER_BY,0,,1,1,rejected,cost,,sort_runs_g16/b,sort_runs_g16/row/60/60/65508/-108023/64948/-108171
+Q653,table,node,1,PROJECTION,0.0.0.0,7239.2902,1,1,rejected,cost,,sort_runs_g16/b,sort_runs_g16/row/60/60/65508/-108023/64948/-108171
 Q654,table,node,1,UNGROUPED_AGGREGATE,0,,0,0,screened,cost,,,
-Q655,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0.0,,1,0,rejected,missing_hit,,kg07d/a kg07d/b,kg07d/row/0/0/-275674/-483622/-278010/-492526
+Q655,table,node,1,JOIN_PROBE,0.0.0.0.0.0.0.0.0,7231.2068,1,0,rejected,missing_hit,,kg07d/a kg07d/b,kg07d/row/0/0/-275674/-483622/-278010/-492526
 Q656,table,node,1,JOIN_PROBE,0.0.0.0.0,,1,1,admitted,,nj5j,kg07b/a kg07b/b nc7j/a,kg07b/row/0/0/-422147/-370318/-423705/-372518 nc7j/row/300000000/300000000/-63873/60048/-67032/58255 nj5j/row/300000000/300000000/138149/62716/133810/58946
 Q657,table,node,1,JOIN_PROBE,0.0.0.0,,1,1,rejected,cost,,kg07b/a kg07b/b kic09/a kic09/b kismall/a kismall/b,kg07b/row/0/0/-435559/-393280/-437117/-395480 kic09/row/298890658/298890658/-4859522/-4915880/-4860084/-4917630 kismall/row/298890658/298890658/-456233/-435008/-462042/-437535
 Q658,table,node,1,ORDER_BY,0,,1,1,rejected,cost,,sort_runs_g8/a,sort_runs_g8/row/20/20/-90889/121840/-91544/121715

@@ -202,7 +202,7 @@ def coverage(plans, directory, output=None):
             print(op, stage, len(keys), len({q for q, _ in keys}))
 
 
-def opportunities(plans, directory, output, samples):
+def opportunities(plans, directory, output, samples, prior=None):
     """Rank measured nodes by worker time and unmeasured nodes by structural reuse."""
     nodes, shapes, counts, _, keys = coverage(plans, directory)
     times = defaultdict(list)
@@ -365,6 +365,27 @@ def opportunities(plans, directory, output, samples):
             if emitted
             else [""] * 4
         )
+    if prior:
+        with Path(prior).open(encoding="utf-8") as stream:
+            old = list(csv.reader(stream))[1:]
+        by_id = {r[0]: r for r in old}
+        if len(by_id) != len(old) or set(by_id) != set(counts):
+            raise ValueError("Mismatched previous workload")
+        added = []
+        for j, row in enumerate(ranked):
+            original = by_id[row[0]]
+            if len(row) != len(original) or any(str(row[i]) != original[i] for i in (1, 6, 7, 14, 15, 16, 17)):
+                raise ValueError(("Changed structural coverage", row[0]))
+            if row[18] == "":
+                ranked[j] = original
+            elif original[18] != "":
+                raise ValueError(("Duplicate profiling sample", row[0]))
+            else:
+                added.append(row[0])
+        if not added:
+            raise ValueError("No new samples")
+        print("added samples", sorted(added))
+        ranked.sort(key=lambda r: (-float(r[5] or 0), -int(r[4] or 0), int(r[0][1:])))
     print(Counter(r[7] for r in ranked))
     print(Counter((r[7], r[1]) for r in ranked))
     write(
@@ -1044,6 +1065,11 @@ if __name__ == "__main__":
             Path(sys.argv[11]) if len(sys.argv) >= 12 else None,
             Path(sys.argv[12]) if len(sys.argv) == 13 else None,
         )
+        sys.exit(0)
+    if sys.argv[1:2] == ["--supplement-opportunities"]:
+        if len(sys.argv) < 7:
+            sys.exit("Usage: summarize_inventory.py --supplement-opportunities PLAN SQL_DIR PRIOR OUTPUT SAMPLE...")
+        opportunities(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[5]), sys.argv[6:], prior=sys.argv[4])
         sys.exit(0)
     if sys.argv[1:2] == ["--opportunities"]:
         if len(sys.argv) < 5:
