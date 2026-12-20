@@ -900,6 +900,17 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
                                       bool fill_cache, optional_ptr<DataChunk> scratch,
                                       std::span<uint8_t> scratch_bytes, optional_ptr<rocksdb::Iterator> pages) {
 	const auto key = SynopsisKey(snapshot.domain->catalog, table, tablet, group, ordinal, page);
+	return ReadSynopsisByKey(snapshot, overlay, pending, column, key, group, ordinal, page, rows, metrics, input_bytes,
+	                         fill_cache, scratch, scratch_bytes, pages);
+}
+
+synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const MetadataChanges *overlay,
+                                           const MetadataChanges *pending, const StorageColumn &column,
+                                           const string &key, RowGroupId group, uint32_t ordinal, uint32_t page,
+                                           uint32_t rows, optional_ptr<ScanReadMetrics> metrics,
+                                           optional_ptr<uint64_t> input_bytes, bool fill_cache,
+                                           optional_ptr<DataChunk> scratch, std::span<uint8_t> scratch_bytes,
+                                           optional_ptr<rocksdb::Iterator> pages) {
 	if (metrics) {
 		++metrics->synopsis_gets;
 	}

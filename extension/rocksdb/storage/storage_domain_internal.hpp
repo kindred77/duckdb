@@ -84,14 +84,17 @@ inline constexpr uint64_t DIRECT_INSERT_BASE_BYTES = 128ULL << 20;
 inline string Key(KeyDomain domain, CatalogId catalog, TableId table = 0, TabletId tablet = 0) {
 	return EncodeNamespace({domain, catalog, table, tablet});
 }
+inline void AppendSynopsisSuffix(string &key, uint32_t column, uint32_t page) {
+	UInt(key, column, 4);
+	UInt(key, page, 4);
+}
 inline string SynopsisKey(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group, uint32_t column,
                           uint32_t page) {
 	Require(group > 0 && group < UINT32_MAX, "Invalid synopsis group identity");
 	auto result = Key(KeyDomain::TABLET_METADATA, catalog, table, tablet);
 	result.push_back('Z');
 	UInt(result, group, 4);
-	UInt(result, column, 4);
-	UInt(result, page, 4);
+	AppendSynopsisSuffix(result, column, page);
 	return result;
 }
 inline KeyRange SynopsisGroupRange(CatalogId catalog, TableId table, TabletId tablet, RowGroupId group) {
@@ -1974,6 +1977,13 @@ struct ReadDataCache {
 	unique_ptr<State> state;
 };
 
+synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const MetadataChanges *overlay,
+                                           const MetadataChanges *pending, const StorageColumn &column,
+                                           const string &key, RowGroupId group, uint32_t ordinal, uint32_t page,
+                                           uint32_t rows, optional_ptr<ScanReadMetrics> metrics,
+                                           optional_ptr<uint64_t> input_bytes, bool fill_cache,
+                                           optional_ptr<DataChunk> scratch, std::span<uint8_t> scratch_bytes,
+                                           optional_ptr<rocksdb::Iterator> pages);
 synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
                                       const MetadataChanges *pending, const StorageColumn &column, TableId table,
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,

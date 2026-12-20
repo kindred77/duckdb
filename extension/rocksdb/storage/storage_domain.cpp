@@ -1753,6 +1753,8 @@ TabletStats StorageSnapshot::GetStats(
 			const auto reuse = synopsis::DecodeScratchEnabled();
 			// Page keys are consecutive within a column. Bound extra leases independently of schema width.
 			const auto range_keys = SynopsisGroupRange(domain.catalog, table_id, tablet, id);
+			Require(id > 0 && id < UINT32_MAX, "Invalid synopsis group identity");
+			auto synopsis_key = range_keys.lower;
 			rocksdb::Slice range_lower(range_keys.lower), range_upper(range_keys.upper);
 			auto page_reads = core.Reads();
 			page_reads.iterate_lower_bound = &range_lower;
@@ -1778,9 +1780,11 @@ TabletStats StorageSnapshot::GetStats(
 					pages = stream.get();
 				}
 				uint64_t bytes = 0;
+				synopsis_key.resize(range_keys.lower.size());
+				AppendSynopsisSuffix(synopsis_key, ordinal, page);
 				auto summary =
-				    ReadSynopsis(core, state->overlay.get(), nullptr, column, table_id, tablet, id, ordinal, page, rows,
-				                 nullptr, &bytes, true, reuse ? &endpoints : nullptr, validity, pages);
+				    ReadSynopsisByKey(core, state->overlay.get(), nullptr, column, synopsis_key, id, ordinal, page,
+				                      rows, nullptr, &bytes, true, reuse ? &endpoints : nullptr, validity, pages);
 				if (!input(bytes)) {
 					return;
 				}
