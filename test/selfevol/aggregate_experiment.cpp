@@ -76,6 +76,31 @@ TEST_CASE("Self evolution partition indexes", "[.][selfevol]") {
 		}
 	}
 }
+TEST_CASE("Self evolution shared prefix sort", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto code = RankKernel();
+	for (auto prefix : {7, 10, 16, 25}) {
+		for (bool outlier : {false, true}) {
+			auto sql = "SELECT (CASE WHEN i=" + to_string(outlier ? 77 : -1) + " THEN '!' ELSE repeat('x'," +
+			           to_string(prefix) +
+			           ") END) || (hash(i)%50000)::VARCHAR s, i FROM range(200003) t(i) ORDER BY s, i DESC";
+			INFO(sql);
+			auto expected = con.Query(sql);
+			REQUIRE_FALSE(expected->HasError());
+			code->accepted = 0;
+			AggregateExperiment::EnableRuns(*con.context, code);
+			auto actual = con.Query(sql);
+			AggregateExperiment::Disable(*con.context);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(expected->Equals(*actual));
+			REQUIRE(code->accepted.load() == (outlier ? 0 : 32));
+		}
+	}
+}
+
 TEST_CASE("Self evolution binary sort payloads", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

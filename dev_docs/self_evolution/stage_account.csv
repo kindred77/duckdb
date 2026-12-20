@@ -541,7 +541,7 @@ Q545,table,node,1,ORDER_BY,0.0,,1,1,admitted,,trunc_month,,trunc_month/row/10000
 Q546,table,node,1,TABLE_SCAN,0.0.0.0.0.14.0.0,,1,1,admitted,,kidict,kic04/a kic04/b,kic04/row/300000000/300000000/-2826239/-2611145/-2826618/-2613159 kidict/row/300000000/300000000/1210135/1133693/1208955/1132727
 Q547,table,node,1,ORDER_BY,0.0,,1,1,rejected,cost,,partition_win/a partition_win/b,partition_win/row/435/435/-15679/-80963/-18491/-83151
 Q548,table,node,1,WINDOW,0.0.0.0.0,1651.5112,1,1,admitted,,rank_tail_eight,rank_tail/a,rank_tail/row/15656981/15656981/-16032/148821/-20154/147800 rank_tail_eight/row/15656981/15656981/7657/199006/7145/197137
-Q549,table,node,1,WINDOW,0.0.0.0.0.0,64253.1674,1,1,rejected,cost,,kic12/a kic12/b,kic12/row/100000000/100000000/-10303/-52684/-15577/-54688
+Q549,table,node,1,WINDOW,0.0.0.0.0.0,64253.1674,1,1,admitted,,shared_prefix_rank,kic12/a kic12/b,kic12/row/100000000/100000000/-10303/-52684/-15577/-54688 shared_prefix_rank/row/530/115289/699964/2519780/697630/2519694
 Q550,table,node,1,UNGROUPED_AGGREGATE,0,,1,1,rejected,cost,,lag_batch_Q550/a lag_batch_Q550/b partition_w1/a partition_w1/b,lag_batch_Q550/row/100000000/100000000/-307239/-65904/-307370/-66751 partition_w1/row/100000000/100000000/-926331/-717383/-926340/-719232
 Q551,table,node,1,ORDER_BY,0.0,,1,1,rejected,cost,,sort_runs_g16/a sort_runs_g16/b,sort_runs_g16/row/13/13/-49400/-32206/-49960/-32354
 Q552,table,node,1,ORDER_BY,0.0,,1,1,admitted,,trunc_month,,trunc_month/row/100000000/100000000/2946775/2916775/2946338/2916689

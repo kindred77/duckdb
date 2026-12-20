@@ -541,7 +541,7 @@ Q545,table,node,ORDER_BY,1,1,admitted,
 Q546,table,node,TABLE_SCAN,1,1,admitted,
 Q547,table,node,ORDER_BY,1,1,rejected,cost
 Q548,table,node,WINDOW,1,1,admitted,
-Q549,table,node,WINDOW,1,1,rejected,cost
+Q549,table,node,WINDOW,1,1,admitted,
 Q550,table,node,UNGROUPED_AGGREGATE,1,1,rejected,cost
 Q551,table,node,ORDER_BY,1,1,rejected,cost
 Q552,table,node,ORDER_BY,1,1,admitted,

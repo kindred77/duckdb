@@ -360,6 +360,66 @@ static void SortTiedBucket(ClientContext &context, const ITERATOR &begin, const 
 	}
 }
 
+// Rank a sample to select a suffix, then verify the skipped prefix before changing any keys.
+template <class SORT_KEY, class ITERATOR>
+static bool SortSharedPrefix(ClientContext &context, const ITERATOR &begin, const ITERATOR &end,
+                             const SkaExtractKey<SORT_KEY> &extract, const BufferedMergePolicy<SORT_KEY> &merge,
+                             selfevol::BigIntAggregateKernel &code) {
+	constexpr idx_t samples = 32;
+	const auto count = NumericCast<idx_t>(end - begin);
+	SORT_KEY scratch[samples];
+	string_t keys[samples];
+	sel_t order[samples];
+	for (idx_t i = 0; i < samples; i++) {
+		scratch[i] = *(begin + i * (count - 1) / (samples - 1));
+		scratch[i].Deconstruct(keys[i]);
+	}
+	if (code.RankEncoded({keys, samples}, {keys, 0}, {order, samples}) != samples) {
+		throw InternalException("Incomplete prefix sample");
+	}
+	const auto &low = keys[order[0]];
+	const auto &high = keys[order[samples - 1]];
+	idx_t offset = 0;
+	while (offset < SORT_KEY::INLINE_LENGTH && low.GetData()[offset] == high.GetData()[offset]) {
+		offset++;
+	}
+	if (offset < sizeof(uint64_t)) {
+		return false;
+	}
+	const auto shift = (offset - sizeof(uint64_t)) * 8;
+	const auto first = *begin;
+	const auto mask = shift ? ~uint64_t(0) << (64 - shift) : 0;
+	idx_t scanned = 0;
+	for (auto it = begin; it != end; ++it) {
+		if (++scanned % STANDARD_VECTOR_SIZE == 0) {
+			context.FastInterruptCheck();
+		}
+		if (it->part0 != first.part0 || ((it->part1 ^ first.part1) & mask)) {
+			return false;
+		}
+	}
+	SortKeyPrefixScope<ITERATOR> scope(begin, end);
+	uint64_t varying = 0;
+	scanned = 0;
+	for (auto it = begin; it != end; ++it) {
+		if (++scanned % STANDARD_VECTOR_SIZE == 0) {
+			context.FastInterruptCheck();
+		}
+		auto word = it->part1;
+		if (shift) {
+			const auto tail = BSwapIfLE(Load<uint64_t>(it->GetSuffixData()));
+			word = shift == 64 ? tail : (word << shift) | (tail >> (64 - shift));
+		}
+		scope.Set(*it, word);
+		varying |= word ^ begin->part0;
+	}
+	SkaExtractSuffixKey<SORT_KEY> suffix(extract, varying);
+	duckdb_ska_sort::ska_sort(begin, end, suffix, merge);
+	context.FastInterruptCheck();
+	code.accepted += samples;
+	return true;
+}
+
 template <SortKeyType SORT_KEY_TYPE>
 static void TemplatedSort(ClientContext &context, TupleDataCollection &key_data, const bool is_index_sort) {
 	const auto &layout = key_data.GetLayout();
@@ -388,6 +448,14 @@ static void TemplatedSort(ClientContext &context, TupleDataCollection &key_data,
 	// Rank short runs of complete binary keys. Only permute the original records, including payload pointers.
 	if (!is_index_sort) {
 		auto code = selfevol::AggregateExperiment::ActiveRuns(context);
+		if constexpr (SORT_KEY_TYPE == SortKeyType::NO_PAYLOAD_VARIABLE_32) {
+			if (code && key_data.Count() >= 128 * 1024) {
+				if (SortSharedPrefix(context, begin, end, ska_extract_key, merge, *code)) {
+					return;
+				}
+				code.reset();
+			}
+		}
 		if (code && key_data.Count()) {
 			constexpr idx_t width = MinValue<idx_t>(32, selfevol::BigIntAggregateKernel::MAX_ENCODED_KEYS);
 			const auto count = key_data.Count();
