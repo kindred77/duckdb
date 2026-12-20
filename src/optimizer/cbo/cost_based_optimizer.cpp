@@ -175,65 +175,9 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 	}
 }
 
-bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth) {
-	context.InterruptCheck();
-	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
-		return false;
-	}
-	if (plan.type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepare = plan.Cast<LogicalPrepare>();
-		if (plan.children.size() != 1 || !prepare.prepared->properties.bound_all_parameters ||
-		    prepare.prepared->properties.always_require_rebind ||
-		    (!prepare.prepared->properties.read_databases.empty() && Optimizer::ContainsDataSource(plan))) {
-			return false;
-		}
-		return CanOptimizeStatement(context, *plan.children[0], depth + 1);
-	}
-	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
-		return plan.children.size() == 1 && CanOptimizeStatement(context, *plan.children[0], depth + 1);
-	}
-	return CostBasedOptimizer::CanOptimize(context, plan, depth);
-}
+enum class Admission : uint8_t { CLIENT, DIRECT };
 
-unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
-                                                                 NativePhysicalImplementation implementation,
-                                                                 idx_t stage, double selected_cost) {
-	auto wrapper = make_uniq<NativeSelectedPhysicalNode>();
-	wrapper->implementation = implementation;
-	wrapper->source_stage = stage;
-	wrapper->source_cost_context = DConstants::INVALID_INDEX;
-	wrapper->selected_cost = selected_cost;
-	wrapper->enforcer = false;
-	wrapper->single_source = implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN;
-	logical->children.clear();
-	logical->ResolveOperatorTypesFromChildren();
-	wrapper->output_types = logical->types;
-	wrapper->output_bindings = logical->GetColumnBindings();
-	wrapper->bound_outputs = wrapper->output_bindings;
-	if (wrapper->output_types.size() != wrapper->output_bindings.size()) {
-		throw InternalException("Native statement changed its output layout");
-	}
-	for (idx_t slot = 0; slot < wrapper->output_types.size(); slot++) {
-		wrapper->output_positions.push_back(slot);
-	}
-	wrapper->estimated_cardinality = logical->estimated_cardinality;
-	wrapper->local_operator = std::move(logical);
-	return wrapper;
-}
-
-double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
-	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-}
-} // namespace
-
-CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context)
-    : CostBasedOptimizer(binder, context, CostBasedOptimizerOptions()) {
-}
-CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context, CostBasedOptimizerOptions options)
-    : binder(binder), context(context), options(std::move(options)) {
-}
-
-bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth) {
+bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission) {
 	context.InterruptCheck();
 	if (HasOptimizerCallbacks(context)) {
 		return false;
@@ -331,10 +275,14 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 			ExpressionIterator::EnumerateChildren(
 			    expression, [&](const Expression &child) { scalar.emplace_back(child, current.second + 1); });
 		}
-		// Preserve native split plans until they compete with blockwise joins in the Memo.
-		if (op.type == LogicalOperatorType::LOGICAL_ANY_JOIN && DisjunctiveJoinRewriter::CanRewrite(op) &&
-		    !DBConfig::GetConfig(context).GetDisabledOptimizers().count(OptimizerType::DISJUNCTIVE_JOIN_REWRITER)) {
-			return false;
+		if (op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			auto split = DisjunctiveJoinRewriter::Classify(op);
+			// Keep automatic routing on the native rewrite while split search regresses short queries.
+			if (split != DisjunctiveJoinRewriter::SplitKind::NONE &&
+			    (admission == Admission::CLIENT || split == DisjunctiveJoinRewriter::SplitKind::EXPRESSION_KEYS) &&
+			    !DBConfig::GetConfig(context).GetDisabledOptimizers().count(OptimizerType::DISJUNCTIVE_JOIN_REWRITER)) {
+				return false;
+			}
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			auto &cte = op.Cast<LogicalMaterializedCTE>();
@@ -355,15 +303,78 @@ bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperat
 	return true;
 }
 
+bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {
+	context.InterruptCheck();
+	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
+		return false;
+	}
+	if (plan.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		auto &prepare = plan.Cast<LogicalPrepare>();
+		if (plan.children.size() != 1 || !prepare.prepared->properties.bound_all_parameters ||
+		    prepare.prepared->properties.always_require_rebind ||
+		    (!prepare.prepared->properties.read_databases.empty() && Optimizer::ContainsDataSource(plan))) {
+			return false;
+		}
+		return CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
+	}
+	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
+		return plan.children.size() == 1 && CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
+	}
+	return CanOptimizePlan(context, plan, depth, admission);
+}
+
+unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
+                                                                 NativePhysicalImplementation implementation,
+                                                                 idx_t stage, double selected_cost) {
+	auto wrapper = make_uniq<NativeSelectedPhysicalNode>();
+	wrapper->implementation = implementation;
+	wrapper->source_stage = stage;
+	wrapper->source_cost_context = DConstants::INVALID_INDEX;
+	wrapper->selected_cost = selected_cost;
+	wrapper->enforcer = false;
+	wrapper->single_source = implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN;
+	logical->children.clear();
+	logical->ResolveOperatorTypesFromChildren();
+	wrapper->output_types = logical->types;
+	wrapper->output_bindings = logical->GetColumnBindings();
+	wrapper->bound_outputs = wrapper->output_bindings;
+	if (wrapper->output_types.size() != wrapper->output_bindings.size()) {
+		throw InternalException("Native statement changed its output layout");
+	}
+	for (idx_t slot = 0; slot < wrapper->output_types.size(); slot++) {
+		wrapper->output_positions.push_back(slot);
+	}
+	wrapper->estimated_cardinality = logical->estimated_cardinality;
+	wrapper->local_operator = std::move(logical);
+	return wrapper;
+}
+
+double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+} // namespace
+
+CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context)
+    : CostBasedOptimizer(binder, context, CostBasedOptimizerOptions()) {
+}
+CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context, CostBasedOptimizerOptions options)
+    : binder(binder), context(context), options(std::move(options)) {
+}
+
+bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth) {
+	return CanOptimizePlan(context, plan, initial_depth, Admission::DIRECT);
+}
+
 bool CostBasedOptimizer::ShouldOptimize(ClientContext &context, const LogicalOperator &plan) {
 	return Settings::Get<DebugEnableCboSetting>(context) && Settings::Get<EnableOptimizerSetting>(context) &&
-	       !Settings::Get<DebugDisableOptimizerSetting>(context) && CanOptimizeStatement(context, plan, 0);
+	       !Settings::Get<DebugDisableOptimizerSetting>(context) &&
+	       CanOptimizeStatement(context, plan, 0, Admission::CLIENT);
 }
 
 NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
                                                             const SearchInspection &inspect) {
 	CheckCurrent();
-	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth)) {
+	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth, Admission::DIRECT)) {
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
@@ -538,7 +549,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		auto type = memo.GetOperatorSnapshot(record.source).GetOperator().type;
 		info.logical_candidates++;
 		info.aggregate_candidates += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-		info.join_candidates += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+		info.join_candidates +=
+		    type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN || type == LogicalOperatorType::LOGICAL_ANY_JOIN;
 		alternatives.emplace(record.insertion.expression.index, type);
 	}
 
@@ -584,7 +596,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		if (!node.enforcer && found != alternatives.end()) {
 			info.selected_aggregate_alternatives +=
 			    found->second == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-			info.selected_join_alternatives += found->second == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+			info.selected_join_alternatives += found->second == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			                                   found->second == LogicalOperatorType::LOGICAL_ANY_JOIN;
 		}
 		for (auto &child : node.children) {
 			selected.emplace_back(*child);

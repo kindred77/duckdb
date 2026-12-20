@@ -20,7 +20,8 @@ public:
 
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
-	static bool CanRewrite(const LogicalOperator &join);
+	enum class SplitKind : uint8_t { NONE, COLUMN_KEYS, EXPRESSION_KEYS };
+	static SplitKind Classify(const LogicalOperator &join);
 
 private:
 	// Branches borrow the condition until the replacement plan has been built.
