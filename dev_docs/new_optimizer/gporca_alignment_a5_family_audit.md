@@ -346,3 +346,10 @@ Binder 通过 LogicalPositionalJoin::Create 消除空占位输入。保留的二
 复用 PhysicalPositionalScan::IsSupportedInput 的扫描、并行安全投影和嵌套扫描约束，以及
 PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、布局、补 NULL 统计和真实子计划能力，
 再固定扫描与物化两条路径。以空侧、不等长、跨批次、嵌套和投影在补空前求值为边界，逐行比较并检查重放和资源。
+
+- Memo 已支持无子节点副本和双输入布局。对照 StatisticsPropagator::PropagateStatistics(LogicalPositionalJoin)，
+  复用 ProjectChildStats，估计取两侧较大值，两侧均有硬上界时才取较大的上界。副本保留范围并标记可能有 NULL，
+  不改输入快照，不扩大列表元素总数。无物理候选时客户端仍用原生路径。
+- Linux reldebug 单任务增量构建最高 79°C，公共头 13 个依赖对象均已更新。
+  3 项定向及含定向的统计、Memo 回归 66 项通过，0 跳过。cbo_positional_stats 覆盖原始布局、
+  选定子统计中右侧清空、未知上界、范围与列表总量。物理执行及顺序约束待验。

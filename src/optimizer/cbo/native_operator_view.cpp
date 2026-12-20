@@ -27,6 +27,7 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_positional_join.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -131,6 +132,7 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
@@ -406,6 +408,9 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		result = make_uniq<LogicalFilter>();
 		result->Cast<LogicalFilter>().projection_map = node->Cast<LogicalFilter>().projection_map;
 		result->Cast<LogicalFilter>().project_none = node->Cast<LogicalFilter>().project_none;
+		break;
+	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
+		result = make_uniq<LogicalPositionalJoin>();
 		break;
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		result = make_uniq<LogicalCrossProduct>(nullptr, nullptr);

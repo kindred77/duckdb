@@ -74,6 +74,11 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 		// base stats do not account for NULLs added by an outer join
 		if (!null_extended) {
 			result.columns.back().base_stats = source->base_stats;
+		} else if (op.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && source->base_stats) {
+			// Padding only adds NULLs. Preserve the input range without changing the child snapshot.
+			auto padded = make_shared_ptr<BaseStatistics>(source->base_stats->Copy());
+			padded->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+			result.columns.back().base_stats = std::move(padded);
 		}
 		if (source->list_stats) {
 			if (null_extended) {
@@ -646,6 +651,19 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 			return {};
 		}
 		return ExtractJoinStats(op.Cast<LogicalJoin>(), child_stats, get_bindings());
+	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN: {
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		auto &left = child_stats[0].get();
+		auto &right = child_stats[1].get();
+		optional_idx maximum;
+		if (left.max_cardinality.IsValid() && right.max_cardinality.IsValid()) {
+			maximum = MaxValue(left.max_cardinality.GetIndex(), right.max_cardinality.GetIndex());
+		}
+		return ProjectChildStats(op, child_stats, get_bindings(),
+		                         MaxValue(left.GetCardinality(), right.GetCardinality()), maximum, {true, true});
+	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		if (child_stats.size() != 2) {
 			return {};

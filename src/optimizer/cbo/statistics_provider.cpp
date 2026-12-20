@@ -2263,7 +2263,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				column.statistics = group_metadata[i];
 			} else if ((own_scan_column || shape.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 			            shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-			            shape.type == LogicalOperatorType::LOGICAL_ANY_JOIN) &&
+			            shape.type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
+			            shape.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN) &&
 			           relation_column.base_stats &&
 			           relation_column.base_stats->GetType().EqualsIncludingCollation(column.type)) {
 				column.statistics = make_shared_ptr<BaseStatistics>(relation_column.base_stats->Copy());
