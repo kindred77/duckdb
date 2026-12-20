@@ -802,6 +802,13 @@ TEST_CASE("Committed Base scans reuse original directory proofs across logical p
 	REQUIRE(cursor->metrics()->base_cells_reused == 4);
 	REQUIRE(cursor->metrics()->base_cells_scattered == 0);
 	const auto initial_entries = cursor->metrics()->base_directory_entries_examined;
+	CAPTURE(cursor->metrics()->read_data_ns);
+	CAPTURE(cursor->metrics()->base_payload_read_ns);
+	CAPTURE(cursor->metrics()->base_payload_file_read_ns);
+	CAPTURE(cursor->metrics()->base_payload_auth_ns);
+	CAPTURE(cursor->metrics()->base_decode_ns);
+	CAPTURE(cursor->metrics()->base_copy_ns);
+	CAPTURE(cursor->metrics()->base_scatter_ns);
 	for (auto duration :
 	     {cursor->metrics()->read_data_ns, cursor->metrics()->base_payload_read_ns,
 	      cursor->metrics()->base_payload_file_read_ns, cursor->metrics()->base_payload_auth_ns,
@@ -899,6 +906,9 @@ TEST_CASE("Original Base proofs preserve directory schema and private overlay va
 	SECTION("a proof hit still authenticates payload") {
 		mode = 4;
 	}
+	SECTION("all directory fields participate in the proof") {
+		mode = 5;
+	}
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -949,6 +959,22 @@ TEST_CASE("Original Base proofs preserve directory schema and private overlay va
 	REQUIRE(initial.base_directory_validations == 2);
 	REQUIRE(output.data.GetValue(0, 0).GetValue<int64_t>() == 1);
 	REQUIRE(output.data.GetValue(1, 1).IsNull());
+	if (mode == 5) {
+		REQUIRE(group.pages.size() == 2);
+		ScanReadMetrics exact;
+		REQUIRE(snapshot.MatchesOriginalDirectoryInput(table, 1, group, &exact));
+		REQUIRE(exact.base_directory_proof_entries_compared == group.pages.size());
+		for (auto field :
+		     {&StoragePageEntry::column_id, &StoragePageEntry::page_ordinal, &StoragePageEntry::first_row_ordinal,
+		      &StoragePageEntry::row_count, &StoragePageEntry::page_bytes}) {
+			auto changed = group;
+			++(changed.pages.back().*field);
+			ScanReadMetrics mismatch;
+			REQUIRE_FALSE(snapshot.MatchesOriginalDirectoryInput(table, 1, changed, &mismatch));
+			REQUIRE(mismatch.base_directory_proof_entries_compared == group.pages.size());
+		}
+		return;
+	}
 	if (mode == 4) {
 		const auto sources = snapshot.Bases({table_id, 1, 1});
 		REQUIRE(sources.size() == 1);

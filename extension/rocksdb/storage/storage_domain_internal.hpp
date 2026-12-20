@@ -26,6 +26,7 @@
 #include <atomic>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -1351,6 +1352,16 @@ struct SnapshotCore {
 		    source.sealed != group.sealed || source.bytes != group.bytes ||
 		    source.page_set_count != group.page_set_count || source.pages.size() != group.pages.size()) {
 			return false;
+		}
+		// The common equal case compares the complete fixed-width directory in one pass.
+		if constexpr (std::has_unique_object_representations_v<StoragePageEntry>) {
+			if (!source.pages.empty() && std::memcmp(source.pages.data(), group.pages.data(),
+			                                         source.pages.size() * sizeof(StoragePageEntry)) == 0) {
+				if (metrics) {
+					metrics->base_directory_proof_entries_compared += source.pages.size();
+				}
+				return true;
+			}
 		}
 		for (idx_t page = 0; page < source.pages.size(); ++page) {
 			if (metrics) {
