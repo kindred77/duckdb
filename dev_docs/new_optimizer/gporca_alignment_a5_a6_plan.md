@@ -259,7 +259,8 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [重复短探测批的缓冲窗口](gporca_alignment_a6_cte_admission.md#重复短探测批的缓冲窗口)，连续短探测批与多批构建端交替时，按周期计算前缀。
 - [x] E4 [上层交叉连接的周期输入](gporca_alignment_a6_cte_admission.md#上层交叉连接的周期输入)，核对单批构建端、周期内偏移和末批截短。
 - [x] E4 [多批构建端叠加周期输入](gporca_alignment_a6_cte_admission.md#多批构建端叠加周期输入)。等宽探测尾段逐批重扫构建端，核对偏移和窗口边界。
-- [ ] E4 验证额外短尾宽度、更多层多批构建端及无序缓存跨周期合并。
+- [x] E4 [重复构建尾批的扫描方向](gporca_alignment_a6_cte_admission.md#重复构建尾批的扫描方向)，覆盖构建尾批小于、等于和大于探测批的窗口交付。
+- [ ] E4 验证更多层多批构建端及无序缓存跨周期合并。
 - [x] E4 [嵌套生产者的读者归属与缓冲池](gporca_alignment_a6_cte_admission.md#嵌套生产者的读者归属与缓冲池)，覆盖交换探测与构建端、工作表存活及重复执行。
 - [x] E4 [保留嵌套集合运算上方的过滤](gporca_alignment_a6_cte_admission.md#保留嵌套集合运算上方的过滤)，验证绑定、候选竞争和易变谓词屏障。
 - [x] E4 [跨嵌套去重分组共享聚合](gporca_alignment_a6_cte_admission.md#跨嵌套去重分组共享聚合)，核对分组位置、独立输入和输出重数。

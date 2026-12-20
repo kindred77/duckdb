@@ -3936,9 +3936,10 @@ TEST_CASE("CBO prices repeating packed build batches across buffered windows",
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=false"));
 	const idx_t width = 19;
-	const idx_t tail = STANDARD_VECTOR_SIZE / 4;
-	const idx_t right = STANDARD_VECTOR_SIZE + tail;
-	const idx_t skip = sliced ? width * right + width * STANDARD_VECTOR_SIZE + 17 : 0;
+	const idx_t tail = GENERATE(7, 19, 20, STANDARD_VECTOR_SIZE / 4);
+	const idx_t full_batches = tail == 7 ? 2 : 1;
+	const idx_t right = full_batches * STANDARD_VECTOR_SIZE + tail;
+	const idx_t skip = sliced ? width * right + width * (right - tail) + 17 : 0;
 	auto product = "SELECT i FROM (SELECT i FROM range(19) l(i),range(4) r(j)) p,range(" + to_string(right) + ") b(k)";
 	const idx_t trim = sliced && copies > 1 ? 13 : 0;
 	if (sliced) {
@@ -3950,22 +3951,29 @@ TEST_CASE("CBO prices repeating packed build batches across buffered windows",
 	vector<pair<idx_t, idx_t>> chunks;
 	idx_t skipped = skip;
 	for (idx_t repeat = 0; repeat < 4; repeat++) {
-		for (idx_t batch : {idx_t(STANDARD_VECTOR_SIZE), tail}) {
-			for (idx_t value = 0; value < width; value++) {
+		for (idx_t block = 0; block <= full_batches; block++) {
+			const auto build = block == full_batches ? tail : idx_t(STANDARD_VECTOR_SIZE);
+			const auto batch = MaxValue(width, build);
+			// The executor repeats the larger side. On ties the probe column stays flat.
+			for (idx_t row = 0; row < MinValue(width, build); row++) {
 				const auto removed = MinValue(skipped, batch);
 				skipped -= removed;
 				if (batch > removed) {
-					const auto clipped = repeat == 3 && batch == tail && value + 1 == width ? trim : 0;
-					for (idx_t copy = 0; copy < copies; copy++) {
-						chunks.emplace_back(batch - removed - clipped, value);
+					const auto clipped =
+					    repeat == 3 && block == full_batches && row + 1 == MinValue(width, build) ? trim : 0;
+					const auto probe = batch - removed - clipped;
+					for (idx_t copy = 0; copy < MinValue<idx_t>(copies, probe); copy++) {
+						const auto first = removed + (probe < copies ? copy : 0);
+						chunks.emplace_back(MaxValue<idx_t>(probe, copies), width < build ? row : first);
 					}
 				}
 			}
 		}
 	}
+	REQUIRE(skipped == 0);
 	idx_t rows = 0;
 	for (idx_t start = 0; start < chunks.size(); start += PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS) {
-		CAPTURE(sliced, copies, start, rows);
+		CAPTURE(sliced, copies, tail, start, rows);
 		const auto sql = "WITH q AS MATERIALIZED (" + product + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(rows);
 		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 		auto &cte = plan.root->Cast<PhysicalCTE>();
@@ -3981,6 +3989,7 @@ TEST_CASE("CBO prices repeating packed build batches across buffered windows",
 		CHECK(cte.exchange->AppendedChunkCount() == end);
 		CHECK(plan.delivery_writes == double(rows * sizeof(int64_t)));
 	}
+	CHECK(rows == copies * (4 * width * right - skip - trim));
 }
 
 TEST_CASE("CBO retains packed build tails inside repeating cross product batches",
