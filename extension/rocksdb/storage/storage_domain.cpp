@@ -2126,7 +2126,10 @@ struct ColumnScanCursor::State {
 			if (!MayRead(nullptr)) {
 				if (auto *m = Metrics()) {
 					++m->groups_skipped;
-					m->rows_pruned += group->row_count;
+					const auto end = range.past_last_page_ordinal < group->page_set_count
+					                     ? migration::codec::FindGroupPage(*group, 0, range.past_last_page_ordinal)
+					                     : nullptr;
+					m->rows_pruned += (end ? end->first_row_ordinal : group->row_count) - first;
 				}
 				first = group->row_count;
 				continue;

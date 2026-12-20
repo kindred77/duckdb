@@ -5714,7 +5714,7 @@ static void AttachWithTwoRowsPerGroup(DuckDB &db, Connection &writer, const stri
 	Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
 }
 
-TEST_CASE("Rocks unordered source workers share one snapshot and claim complete groups", "[rocks_scan_rg_workers]") {
+static void CheckUnorderedWorkers(bool split) {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
@@ -5722,10 +5722,22 @@ TEST_CASE("Rocks unordered source workers share one snapshot and claim complete 
 	Execute(writer,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
 	Execute(reader, "SET threads=4");
-	AttachWithTwoRowsPerGroup(db, writer, "rocks_workers");
-	Execute(writer, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
-	Execute(writer, "INSERT INTO rocks.main.t VALUES (3,30),(4,40)");
-	Execute(writer, "INSERT INTO rocks.main.t VALUES (5,50),(6,60)");
+	if (split) {
+		Execute(writer,
+		        "ATTACH " + SQLString::ToString(TestCreatePath("rocks_split_workers")) + " AS rocks (TYPE rocksdb)");
+		Execute(writer, "CREATE TABLE rocks.main.t(id BIGINT PRIMARY KEY, value BIGINT)");
+		for (idx_t start = 1; start < 65540; start += 8192) {
+			Execute(writer, "INSERT INTO rocks.main.t SELECT i, i*10 FROM range(" + std::to_string(start) + "," +
+			                    std::to_string(MinValue<idx_t>(start + 8192, 65540)) + ") t(i)");
+		}
+		Execute(writer, "UPDATE rocks.main.t SET value=77 WHERE id=32769");
+		Execute(writer, "DELETE FROM rocks.main.t WHERE id=32768");
+	} else {
+		AttachWithTwoRowsPerGroup(db, writer, "rocks_workers");
+		Execute(writer, "INSERT INTO rocks.main.t VALUES (1,10),(2,20)");
+		Execute(writer, "INSERT INTO rocks.main.t VALUES (3,30),(4,40)");
+		Execute(writer, "INSERT INTO rocks.main.t VALUES (5,50),(6,60)");
+	}
 	Execute(writer, "UPDATE rocks.main.t SET value=33 WHERE id=3");
 	Execute(writer, "DELETE FROM rocks.main.t WHERE id=4");
 	reader.BeginTransaction();
@@ -5736,7 +5748,7 @@ TEST_CASE("Rocks unordered source workers share one snapshot and claim complete 
 	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), *storage.CatalogName(schema, "t"));
 	unique_ptr<FunctionData> bind;
 	auto function = entry->GetScanFunction(*reader.context, bind, ScanReadMode::Full);
-	REQUIRE(catalog.Domain()->CaptureSnapshot()->RowGroups(entry->oid, 1).size() == 3);
+	REQUIRE(catalog.Domain()->CaptureSnapshot()->RowGroups(entry->oid, 1).size() == (split ? 1 : 3));
 	TableFunctionInitInput init(bind.get(), vector<column_t> {0, 1}, vector<idx_t> {}, nullptr);
 	auto global = function.init_global(*reader.context, init);
 	REQUIRE(global->MaxThreads() >= 2);
@@ -5751,11 +5763,15 @@ TEST_CASE("Rocks unordered source workers share one snapshot and claim complete 
 	output.Initialize(BufferManager::GetBufferManager(*db.instance).GetBufferAllocator(),
 	                  {LogicalType::BIGINT, LogicalType::BIGINT});
 	std::map<int64_t, int64_t> rows;
+	idx_t second_rows = 0;
 	for (;;) {
 		bool progress = false;
 		for (auto local : {first.get(), second.get()}) {
 			TableFunctionInput input(bind.get(), local, global.get());
 			function.function(*reader.context, input, output);
+			if (local == second.get()) {
+				second_rows += output.size();
+			}
 			for (idx_t row = 0; row < output.size(); ++row) {
 				progress = true;
 				REQUIRE(rows.emplace(output.GetValue(0, row).GetValue<int64_t>(),
@@ -5767,10 +5783,28 @@ TEST_CASE("Rocks unordered source workers share one snapshot and claim complete 
 			break;
 		}
 	}
-	const std::map<int64_t, int64_t> expected {{1, 10}, {2, 20}, {3, 33}, {5, 50}, {6, 60}};
+	std::map<int64_t, int64_t> expected {{1, 10}, {2, 20}, {3, 33}, {5, 50}, {6, 60}};
+	if (split) {
+		REQUIRE(second_rows > 0);
+		for (int64_t id = 7; id <= 65539; ++id) {
+			if (id != 32768) {
+				expected.emplace(id, id == 32769 ? 77 : id * 10);
+			}
+		}
+	}
 	REQUIRE(rows == expected);
 	transaction.Statement(*reader.context)->StatementEnd(*reader.context, nullptr);
 	reader.Rollback();
+}
+
+TEST_CASE("Rocks unordered source workers share one snapshot across groups and page ranges",
+          "[rocks_scan_rg_workers]") {
+	SECTION("Complete groups") {
+		CheckUnorderedWorkers(false);
+	}
+	SECTION("Adjacent page ranges within one group") {
+		CheckUnorderedWorkers(true);
+	}
 }
 
 TEST_CASE("SQL reports the original maintenance fence and rejected appends remain unpublished",

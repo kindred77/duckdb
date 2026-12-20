@@ -1316,6 +1316,8 @@ struct RocksScanGlobalState final : public GlobalTableFunctionState {
 	struct Task {
 		TabletId tablet;
 		uint32_t group;
+		uint32_t first_page = 0;
+		uint32_t past_last_page = UINT32_MAX;
 	};
 	unique_ptr<StorageReservation> task_memory;
 	vector<Task> tasks;
@@ -1805,6 +1807,41 @@ unique_ptr<RocksScanState> PrepareScan(ClientContext &context, TableFunctionInit
 	return state;
 }
 
+static constexpr idx_t MIN_SPLIT_ROWS = 65536;
+
+static void SplitDominantGroup(ClientContext &context, RocksScanGlobalState &global, TableId table) {
+	if (global.tasks.empty() || global.tasks.size() > 2) {
+		return;
+	}
+	idx_t largest = 0, total = 0, pages = 0, index = 0;
+	for (idx_t i = 0; i < global.tasks.size(); ++i) {
+		context.InterruptCheck();
+		const auto &task = global.tasks[i];
+		StatsOptions limits;
+		limits.after_group_id = task.group - 1;
+		limits.through_group_id = task.group;
+		limits.max_groups = 1;
+		const auto stats = global.pending->storage->GetStats(table, task.tablet, limits);
+		if (stats.has_more || stats.group_count != 1) {
+			return;
+		}
+		total += stats.row_count;
+		if (stats.row_count > largest) {
+			index = i;
+			largest = stats.row_count;
+			pages = stats.page_count;
+		}
+	}
+	if (pages < 2 || largest < MIN_SPLIT_ROWS || largest < 2 * (total - largest)) {
+		return;
+	}
+	// Claim both halves before the smaller tail group.
+	std::swap(global.tasks.front(), global.tasks[index]);
+	auto second = global.tasks.front();
+	second.first_page = global.tasks.front().past_last_page = uint32_t(pages / 2);
+	global.tasks.insert(global.tasks.begin() + 1, second);
+}
+
 unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, TableFunctionInitInput &input) {
 	auto global = make_uniq<RocksScanGlobalState>(PrepareScan(context, input));
 	auto &state = *global->pending;
@@ -1818,8 +1855,11 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	idx_t upper = 0;
 	idx_t page_bytes = 0;
 	idx_t group_rows = 0;
+	bool try_split = false;
 	for (auto tablet : state.tablets) {
 		auto head = state.storage->TabletHead(table, tablet);
+		// Multiple tablets already provide independent work without extra directory reads.
+		try_split = state.tablets.size() == 1 && head.next_row_id >= MIN_SPLIT_ROWS;
 		upper += head.next_group_id - 1;
 		page_bytes = MaxValue<idx_t>(page_bytes, head.page_max_bytes);
 		group_rows = MaxValue<idx_t>(group_rows, head.group_max_rows);
@@ -1831,12 +1871,13 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 	const auto budget = ReadRequestOptions().max_workspace_bytes;
 	const auto per_worker = group_rows * 64 + options.max_metadata_bytes + page_bytes * (state.columns.size() + 2);
 	threads = MinValue<idx_t>(threads, budget / MaxValue<idx_t>(per_worker, 1));
-	if (upper < 2 || threads < 2) {
+	if (!upper || (upper < 2 && !try_split) || threads < 2) {
 		return std::move(global);
 	}
+	const auto capacity = upper + idx_t(try_split);
 	global->task_memory = make_uniq<StorageReservation>(BufferManager::GetBufferManager(*context.db),
-	                                                    upper * sizeof(RocksScanGlobalState::Task));
-	global->tasks.reserve(upper);
+	                                                    capacity * sizeof(RocksScanGlobalState::Task));
+	global->tasks.reserve(capacity);
 	for (auto tablet : state.tablets) {
 		context.InterruptCheck();
 		for (auto group : state.storage->RowGroups(table, tablet)) {
@@ -1844,6 +1885,15 @@ unique_ptr<GlobalTableFunctionState> InitializeScan(ClientContext &context, Tabl
 				throw InvalidInputException("Invalid Rocks scan rowgroup directory");
 			}
 			global->tasks.push_back({tablet, uint32_t(group)});
+		}
+	}
+	if (try_split) {
+		try {
+			SplitDominantGroup(context, *global, table);
+		} catch (const std::bad_alloc &) {
+			context.InterruptCheck();
+		} catch (const OutOfMemoryException &) {
+			context.InterruptCheck();
 		}
 	}
 	if (global->tasks.size() > 1) {
@@ -2099,6 +2149,8 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 				tablet = task.tablet;
 				range.after_group_id = task.group - 1;
 				range.through_group_id = task.group;
+				range.first_page_ordinal = task.first_page;
+				range.past_last_page_ordinal = task.past_last_page;
 			} else {
 				tablet = state.tablets[state.tablet];
 			}
