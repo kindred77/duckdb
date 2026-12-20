@@ -3497,6 +3497,84 @@ static void CheckCTEFanout(PhysicalCTE &cte, const CTELifecycleSource::Control &
 	}
 }
 
+TEST_CASE("CBO prices grouped CTE inputs alongside direct and materialized consumers",
+          "[cbo][cbo_plan_selection][cbo_cte_grouped_readers]") {
+	const auto shape = GENERATE(0, 1, 2);
+	const auto threads = GENERATE(1, 2);
+	CAPTURE(shape, threads);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads) +
+	                          "; CREATE TABLE t AS SELECT (i%4)::INTEGER k FROM range(8192) t(i)"));
+	const string body = "WITH q AS MATERIALIZED (SELECT k FROM t) ";
+	const string first = "SELECT k,count(*) FROM q GROUP BY k";
+	const string second = shape == 0   ? "SELECT k%4,count(*) FROM q GROUP BY k%4"
+	                      : shape == 1 ? "SELECT k,1::BIGINT FROM q"
+	                                   : "SELECT k,count(*) FROM (SELECT k+1 k FROM q) p GROUP BY k";
+	auto plan = PrepareFixedCTEPlan(con, body + first + " UNION ALL " + second, 200000, false, false,
+	                                CTEExecutionPolicy::ADAPTIVE);
+	const auto hash = SelectedPhysicalCount(*plan.root, PhysicalOperatorType::HASH_GROUP_BY);
+	const auto perfect = SelectedPhysicalCount(*plan.root, PhysicalOperatorType::PERFECT_HASH_GROUP_BY);
+	CAPTURE(hash, perfect);
+	REQUIRE(hash + perfect == idx_t(shape == 1 ? 1 : 2));
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == idx_t(shape == 1 ? 8196 : 8));
+		vector<idx_t> counts(5, 0);
+		for (idx_t i = 0; i < result->Collection().Count(); i++) {
+			const auto k = result->Collection().GetValue(0, i).GetValue<int32_t>();
+			REQUIRE(k >= 0);
+			REQUIRE(k < 5);
+			counts[k]++;
+			REQUIRE(result->Collection().GetValue(1, i) == Value::BIGINT(shape == 1 && i >= 4 ? 1 : 2048));
+		}
+		for (idx_t k = 0; k < 5; k++) {
+			CHECK(counts[k] == idx_t(k < 4) + (shape == 1 ? 2048 * idx_t(k < 4) : idx_t(shape == 2 ? k > 0 : k < 4)));
+		}
+		REQUIRE(cte.exchange);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		CHECK(summary.direct == idx_t(shape == 1 ? 1 : 2));
+		CHECK(summary.materialized == idx_t(shape == 1));
+		CHECK(plan.delivery.direct == summary.direct);
+		CHECK(plan.delivery.materialized == summary.materialized);
+		CHECK(plan.delivery_writes == double((shape == 1 ? 8192 : 0) * sizeof(int32_t)));
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == idx_t(shape == 1 ? 8192 : 0));
+	}
+}
+
+TEST_CASE("CBO excludes ordered group projections from direct CTE delivery",
+          "[cbo][cbo_plan_selection][cbo_cte_grouped_readers]") {
+	const bool extracted = GENERATE(false, true);
+	CAPTURE(extracted);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; CREATE SEQUENCE delivery_seq"));
+	const string key = "(nextval('delivery_seq')%4)::INTEGER";
+	const auto grouped = extracted ? "SELECT count(*) FROM q GROUP BY " + key
+	                               : "SELECT count(*) FROM (SELECT " + key + " AS k FROM q) p GROUP BY k";
+	const auto sql =
+	    "WITH q AS MATERIALIZED (SELECT i FROM range(8192) t(i)) " + grouped + " UNION ALL SELECT i FROM q";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	REQUIRE(plan.delivery.direct == 0);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 8196);
+		for (idx_t i = 0; i < 4; i++) {
+			CHECK(result->Collection().GetValue(0, i) == Value::BIGINT(2048));
+		}
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->GetConsumerSummary().direct == 0);
+		auto sequence = con.Query("SELECT currval('delivery_seq')");
+		REQUIRE_NO_FAIL(*sequence);
+		CHECK(sequence->Collection().GetValue(0, 0) == Value::BIGINT(8192 * (run + 1)));
+	}
+}
+
 TEST_CASE("CBO direct CTE consumers share producer chunks with independent filters and buffered prefixes",
           "[cbo][cbo_plan_selection][cbo_cte_direct]") {
 	const bool buffered = GENERATE(false, true);

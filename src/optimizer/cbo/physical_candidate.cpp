@@ -4450,12 +4450,23 @@ struct NativePhysicalCandidateProvider::State {
 			const bool waits_for_build = cursor.pending.back().waits_for_build;
 			auto prefix = cursor.pending.back().prefix;
 			const auto next = cursor.pending.back().next_child;
-			cursor.pending.pop_back();
 			if (!node.native_parameters || node.enforcer) {
 				return {};
 			}
 			const auto &parameters = *node.native_parameters;
-			switch (parameters.implementation) {
+			const auto implementation = parameters.implementation;
+			const bool aggregate = implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
+			                       implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
+			                       implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
+			if (aggregate || (mode == Mode::DIRECT && implementation == NativePhysicalImplementation::PROJECTION)) {
+				// Both explicit projections and the projection extracted below an aggregate must be parallel.
+				const auto &snapshot = memo.GetOperatorSnapshot(node.expression);
+				if (snapshot.GetScalarProperties([&]() { work.Step(); }).requires_ordered_execution) {
+					return {};
+				}
+			}
+			cursor.pending.pop_back();
+			switch (implementation) {
 			case NativePhysicalImplementation::COLUMN_DATA_SCAN: {
 				const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
 				if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -4483,9 +4494,13 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				continue;
 			}
+			case NativePhysicalImplementation::HASH_AGGREGATE:
+			case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 			case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 				const auto &recipe = parameters.AggregateProgram().expressions;
-				if (mode != Mode::UNRESOLVED || !recipe || recipe->IsOrderDependent()) {
+				if (mode != Mode::UNRESOLVED || !recipe ||
+				    (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE &&
+				     recipe->IsOrderDependent())) {
 					return {};
 				}
 				mode = Mode::DIRECT;
@@ -4537,9 +4552,6 @@ struct NativePhysicalCandidateProvider::State {
 				cursor.pending.push_back({*node.children[0], mode, true});
 				continue;
 			case NativePhysicalImplementation::PROJECTION:
-				if (mode == Mode::DIRECT && node.input.operation != CostOperation::PASS_THROUGH) {
-					return {};
-				}
 				break;
 			case NativePhysicalImplementation::FILTER:
 				if (mode == Mode::BUFFERED) {
@@ -4561,9 +4573,6 @@ struct NativePhysicalCandidateProvider::State {
 		} else {
 			consumers.buffered -= cursor.gated_readers;
 			consumers.materialized += cursor.gated_readers;
-		}
-		if (consumers.materialized && consumers.direct && !consumers.buffered) {
-			return {};
 		}
 		return consumers;
 	}
