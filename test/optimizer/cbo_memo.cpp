@@ -3867,6 +3867,60 @@ TEST_CASE("CBO shares a projected aggregate across a set and nested preserving j
 	                     });
 }
 
+TEST_CASE("CBO preserves distinct set joins above a shared aggregate", "[cbo][cbo_shared_distinct_sets]") {
+	const bool prune = GENERATE(false, true);
+	const bool intersect = GENERATE(false, true);
+	const bool first = GENERATE(false, true);
+	const bool left = GENERATE(false, true);
+	CAPTURE(left, prune, intersect, first);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a(k BIGINT); INSERT INTO a VALUES (1),(1),(2),(NULL); "
+	                          "CREATE TABLE b(k BIGINT,n BIGINT); INSERT INTO b VALUES "
+	                          "(1,2),(1,2),(NULL,1),(NULL,1),(2,3),(2,3),(NULL,2),(NULL,2)"));
+	const string branch = "SELECT k,count(*) FROM a GROUP BY k";
+	const string other = "SELECT k,n FROM b";
+	const auto nested =
+	    "(" + (left ? branch : other) + (intersect ? " INTERSECT " : " EXCEPT ") + (left ? other : branch) + ")";
+	const auto sql = first ? nested + " UNION ALL " + branch : branch + " UNION ALL " + nested;
+	using Cell = std::optional<int64_t>;
+	std::multiset<vector<Cell>> expected {{1, 2}, {2, 1}, {Cell(), 1}};
+	if (intersect) {
+		expected.insert({{1, 2}, {Cell(), 1}});
+	} else if (left) {
+		expected.insert({2, 1});
+	} else {
+		expected.insert({{2, 3}, {Cell(), 2}});
+	}
+	CheckSharedConsumers(
+	    con, sql, prune, expected, SharedAggregateLayout::AGGREGATE_OUTPUT,
+	    [&](const Memo &memo, GroupExpressionId source, GroupExpressionId shared) {
+		    auto body = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(shared)[1]);
+		    auto original = memo.GetChildGroups(source).at(idx_t(!first));
+		    auto replacement = memo.GetChildGroups(body).at(idx_t(!first));
+		    for (;;) {
+			    auto before = memo.GetOriginalRepresentativeExpressionId(original);
+			    auto after = memo.GetOriginalRepresentativeExpressionId(replacement);
+			    const auto &op = memo.GetOperatorSnapshot(after).GetOperator();
+			    REQUIRE(op.type == memo.GetOperatorSnapshot(before).GetOperator().type);
+			    CHECK(memo.GetOriginalOutputBindings(original) == memo.GetOriginalOutputBindings(replacement));
+			    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				    auto &join = op.Cast<LogicalComparisonJoin>();
+				    REQUIRE(join.join_type == (intersect ? JoinType::SEMI : JoinType::ANTI));
+				    REQUIRE(join.conditions.size() == 2);
+				    for (auto &condition : join.conditions) {
+					    CHECK(condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+				    }
+				    break;
+			    }
+			    REQUIRE(memo.GetChildGroups(before).size() == 1);
+			    REQUIRE(memo.GetChildGroups(after).size() == 1);
+			    original = memo.GetChildGroups(before)[0];
+			    replacement = memo.GetChildGroups(after)[0];
+		    }
+	    });
+}
+
 TEST_CASE("CBO preserves grouping above nested UNION during aggregate sharing", "[cbo][cbo_shared_union_distinct]") {
 	const bool prune = GENERATE(false, true);
 	const bool first = GENERATE(false, true);

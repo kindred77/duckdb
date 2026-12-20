@@ -958,6 +958,33 @@ TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_c
 	    cross ? LogicalOperatorType::LOGICAL_CROSS_PRODUCT : LogicalOperatorType::LOGICAL_COMPARISON_JOIN, 2, shared);
 }
 
+TEST_CASE("CBO client shares aggregate inputs through distinct set joins",
+          "[cbo][cbo_client][cbo_shared_aggregate_client][cbo_shared_distinct_sets]") {
+	const auto quota = GENERATE(0, 300000);
+	const bool disabled = quota && GENERATE(false, true);
+	const bool intersect = GENERATE(false, true);
+	const bool left = GENERATE(false, true);
+	CAPTURE(left, quota, disabled, intersect);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT nullif(i%4,3) k FROM range(10003) t(i); "
+	                          "CREATE TABLE b(k BIGINT,n BIGINT); INSERT INTO b VALUES "
+	                          "(0,2501),(0,2501),(NULL,2500),(NULL,2500),(1,1),(1,1),(NULL,1),(NULL,1)"));
+	const string branch = "SELECT k,count(*) FROM a GROUP BY k";
+	const string other = "SELECT k,n FROM b";
+	const auto nested =
+	    "(" + (left ? branch : other) + (intersect ? " INTERSECT " : " EXCEPT ") + (left ? other : branch) + ")";
+	const auto sql = branch + " UNION ALL " + nested + " ORDER BY 1 NULLS LAST,2";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() == 6);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
+	}
+	CheckAggregateReplay(con, sql, *expected, LogicalOperatorType::LOGICAL_UNION, 3, quota && !disabled);
+}
+
 TEST_CASE("CBO client shares an aggregate through a nested join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {
 	const auto quota = GENERATE(0, 300000);
 	const bool disabled = quota && GENERATE(false, true);
