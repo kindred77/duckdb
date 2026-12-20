@@ -237,6 +237,8 @@ struct CostInput {
 	double group_state_bytes = 0;
 	//! Native aggregate peak, including row blocks and hash slots; also used for internal MARK groups.
 	optional<double> aggregate_memory_bytes;
+	//! A left Delim producer also caches its rows for the probe pipeline.
+	optional_idx delim_producer;
 	optional<CostAggregateStateWork> aggregate_state_work;
 	optional<double> sample_memory_bytes;
 	optional<double> top_key_memory_bytes;

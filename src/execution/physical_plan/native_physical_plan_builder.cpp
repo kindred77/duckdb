@@ -1,4 +1,5 @@
 #include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
@@ -122,6 +123,14 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 		expected = op.type == LogicalOperatorType::LOGICAL_ANY_JOIN ? LogicalOperatorType::LOGICAL_ANY_JOIN
 		                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+		arity = 2;
+		break;
+	case NativePhysicalImplementation::DELIM_SCAN:
+		expected = LogicalOperatorType::LOGICAL_DELIM_GET;
+		arity = 0;
+		break;
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
+		expected = LogicalOperatorType::LOGICAL_DELIM_JOIN;
 		arity = 2;
 		break;
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
@@ -308,15 +317,23 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			return "ASOF requires one range key";
 		}
 	}
-	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	    expected == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+		const bool delim = implementation == NativePhysicalImplementation::DELIM_HASH_JOIN;
+		const bool hash = delim || implementation == NativePhysicalImplementation::HASH_JOIN;
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		if (join.join_type == JoinType::INVALID || join.conditions.empty() ||
-		    !join.duplicate_eliminated_columns.empty()) {
-			return "Native physical recipe requires an ordinary comparison join without delim state";
+		    delim == join.duplicate_eliminated_columns.empty()) {
+			return "Native comparison join has missing conditions or inconsistent Delim state";
+		}
+		for (auto &key : join.duplicate_eliminated_columns) {
+			if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return "Native Delim requires bound producer columns";
+			}
 		}
 		for (auto &condition : join.conditions) {
-			if (implementation == NativePhysicalImplementation::HASH_JOIN && join.join_type != JoinType::MARK &&
-			    !condition.IsComparison() && condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
+			if (hash && join.join_type != JoinType::MARK && !condition.IsComparison() &&
+			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
 			if (!IsColumnJoinCondition(condition)) {
@@ -329,8 +346,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			}
 		}
 		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
-			if (implementation != NativePhysicalImplementation::HASH_JOIN ||
-			    join.mark_types.size() > join.conditions.size() ||
+			if (!hash || join.mark_types.size() > join.conditions.size() ||
 			    join.conditions.size() - join.mark_types.size() > 1) {
 				return "Native MARK metadata requires hash keys with at most one quantified comparison";
 			}
@@ -361,7 +377,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			}
 		}
 		idx_t range_count = 0;
-		if (implementation == NativePhysicalImplementation::HASH_JOIN && !join.HasEquality(range_count)) {
+		if (hash && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
 		}
 		if (implementation == NativePhysicalImplementation::IE_JOIN) {
@@ -418,6 +434,60 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 bool NativePhysicalPlanBuilder::IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation,
                                             idx_t child_count) {
 	return NativeImplementationRejection(op, implementation, child_count) == nullptr;
+}
+
+bool NativePhysicalPlanBuilder::HasValidDelimScopes(ClientContext &context, const LogicalOperator &root) {
+	struct Scope {
+		reference<const LogicalComparisonJoin> owner;
+		idx_t scans;
+	};
+	vector<Scope> scopes;
+	vector<pair<reference<const LogicalOperator>, optional_idx>> pending {{root, {}}};
+	unordered_set<TableIndex> indexes;
+	while (!pending.empty()) {
+		context.InterruptCheck();
+		auto entry = pending.back();
+		pending.pop_back();
+		auto &op = entry.first.get();
+		if (op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+			auto &join = op.Cast<LogicalComparisonJoin>();
+			if (op.children.size() != 2 || join.duplicate_eliminated_columns.empty()) {
+				return false;
+			}
+			const idx_t producer = join.delim_flipped ? 1 : 0;
+			pending.emplace_back(*op.children[producer], entry.second);
+			pending.emplace_back(*op.children[1 - producer], optional_idx(scopes.size()));
+			scopes.push_back({join, 0});
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			auto &scan = op.Cast<LogicalDelimGet>();
+			if (!entry.second.IsValid() || !scan.table_index.IsValid() || !indexes.insert(scan.table_index).second) {
+				return false;
+			}
+			auto &scope = scopes[entry.second.GetIndex()];
+			auto &keys = scope.owner.get().duplicate_eliminated_columns;
+			if (keys.size() != scan.chunk_types.size()) {
+				return false;
+			}
+			for (idx_t i = 0; i < keys.size(); i++) {
+				context.InterruptCheck();
+				if (!keys[i]->GetReturnType().EqualsIncludingCollation(scan.chunk_types[i])) {
+					return false;
+				}
+			}
+			scope.scans++;
+		}
+		for (auto &child : op.children) {
+			pending.emplace_back(*child, entry.second);
+		}
+	}
+	for (auto &scope : scopes) {
+		if (!scope.scans) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &logical) {
@@ -527,6 +597,7 @@ struct SelectedPreflight {
 	vector<pair<reference<const TableScanPlan>, reference<LogicalOperator>>> staged_sources;
 	bool has_top_key = false;
 	bool has_cte = false;
+	bool has_delim = false;
 	vector<reference<LogicalOperator>> prepared_inputs;
 };
 
@@ -634,6 +705,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::DELIM_SCAN:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
 	case NativePhysicalImplementation::ASOF_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
@@ -730,6 +803,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	if (logical.children.size() != node.children.size()) {
 		throw InternalException("Selected physical layout changed during preflight");
 	}
+	preflight.has_delim |= logical.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
+	                       logical.type == LogicalOperatorType::LOGICAL_DELIM_GET;
 	bool has_side_effects = logical.HasLocalSideEffects();
 	for (idx_t slot = 0; slot < node.children.size(); slot++) {
 		optional_idx child_permission;
@@ -759,6 +834,9 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 	    [&](NativeSelectedPhysicalNode &root, LogicalOperator &logical) {
 		    SelectedPreflight preflight;
 		    PreflightSelectedNode(context, root, logical, preflight);
+		    if (preflight.has_delim && !NativePhysicalPlanBuilder::HasValidDelimScopes(context, logical)) {
+			    throw InvalidInputException("Selected Delim scan is outside its producer scope");
+		    }
 		    if (preflight.has_cte) {
 			    ValidateNativeCTEScopes(context, logical);
 		    }
@@ -947,6 +1025,15 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 			return price(generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition)));
 		}
 		return price(generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right));
+	}
+	case NativePhysicalImplementation::DELIM_SCAN:
+		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
+	case NativePhysicalImplementation::DELIM_HASH_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		auto &join = local.Cast<LogicalComparisonJoin>();
+		auto &hash = BuildSelectedJoin(generator, join, NativePhysicalImplementation::HASH_JOIN, left, right);
+		return price(BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index));
 	}
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
 		auto &left = child(0);

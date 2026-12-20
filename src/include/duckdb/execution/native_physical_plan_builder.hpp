@@ -96,11 +96,14 @@ enum class NativePhysicalImplementation : uint8_t {
 	POSITIONAL_JOIN,
 	ASOF_JOIN,
 	ASOF_LOOP_JOIN,
+	DELIM_HASH_JOIN,
+	DELIM_SCAN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
 class NativePhysicalPlanBuilder {
 public:
+	static bool HasValidDelimScopes(ClientContext &context, const LogicalOperator &root);
 	static bool IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation, idx_t child_count);
 	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<NativeSelectedPhysicalNode> selected,
 	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);

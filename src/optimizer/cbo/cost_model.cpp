@@ -450,10 +450,16 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    (input.operation != CostOperation::CTE || input.cte_policy != CTEExecutionPolicy::ADAPTIVE)) {
 		throw InvalidInputException("Consumer delivery requires an adaptive CTE cost");
 	}
+	if (input.delim_producer.IsValid() && (input.operation != CostOperation::HASH_JOIN ||
+	                                       input.delim_producer.GetIndex() > 1 || input.build_child != 1)) {
+		throw InvalidInputException("Invalid Delim hash join producer");
+	}
+	const bool cache_delim = input.delim_producer.IsValid() && !input.delim_producer.GetIndex();
 	if (input.column_data_block) {
 		const auto &block = *input.column_data_block;
-		if ((input.operation != CostOperation::CTE && input.operation != CostOperation::NESTED_LOOP_JOIN &&
-		     input.operation != CostOperation::POSITIONAL_JOIN && input.operation != CostOperation::ASOF_LOOP_JOIN) ||
+		if ((!cache_delim && input.operation != CostOperation::CTE &&
+		     input.operation != CostOperation::NESTED_LOOP_JOIN && input.operation != CostOperation::POSITIONAL_JOIN &&
+		     input.operation != CostOperation::ASOF_LOOP_JOIN) ||
 		    !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO column data block layout");
 		}
@@ -1015,15 +1021,30 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		startup_cpu = build.local_rows;
 		startup_bytes = MultiplyCost(build.local_rows, build.width_bytes);
-		memory = AddCost(memory, ColumnDataBytes(build.local_rows, build.width_bytes, input.column_data_block, poll));
+		if (cache_delim) {
+			const auto cached = MultiplyCost(probe.local_rows, probe.width_bytes);
+			memory =
+			    AddCost(memory, ColumnDataBytes(probe.local_rows, probe.width_bytes, input.column_data_block, poll));
+			memory = AddCost(memory, MultiplyCost(build.local_rows, build.width_bytes));
+			write_bytes = AddCost(write_bytes, cached);
+			read_bytes = AddCost(read_bytes, cached);
+			startup_bytes = AddCost(startup_bytes, cached);
+			startup_cpu = AddCost(startup_cpu, probe.local_rows);
+			cpu = AddCost(cpu, probe.local_rows);
+		} else {
+			memory =
+			    AddCost(memory, ColumnDataBytes(build.local_rows, build.width_bytes, input.column_data_block, poll));
+		}
 		if (input.operation == CostOperation::HASH_JOIN && input.aggregate_memory_bytes) {
 			memory = AddCost(memory, *input.aggregate_memory_bytes);
 			result.groups = input.groups;
 			result.group_state_bytes = input.group_state_bytes;
 		}
 		variable_memory = variable_memory || build.has_variable_width || build.has_unknown_rows;
-		memory_rows_unknown = build.has_unknown_rows;
-		if (!children.empty()) {
+		memory_rows_unknown = build.has_unknown_rows || (cache_delim && probe.has_unknown_rows);
+		if (cache_delim) {
+			child_startup = result.child_cost;
+		} else if (!children.empty()) {
 			child_startup =
 			    AddCost(child_startup, children[input.build_child].total - children[input.build_child].startup);
 		}

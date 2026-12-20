@@ -195,6 +195,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	vector<CapabilityNode> pending {{plan, initial_depth, {}}};
 	vector<pair<reference<const LogicalMaterializedCTE>, optional_idx>> cte_scopes;
 	unordered_set<TableIndex> cte_producers;
+	bool has_delim = false;
 	idx_t nodes = 0;
 	idx_t expressions = 0;
 	while (!pending.empty()) {
@@ -205,6 +206,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
+		has_delim |=
+		    op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN || op.type == LogicalOperatorType::LOGICAL_DELIM_GET;
 		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN && Settings::Get<DebugAsofIejoinSetting>(context)) {
 			return false;
 		}
@@ -303,7 +306,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			}
 		}
 	}
-	return true;
+	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
 }
 
 bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {

@@ -28,6 +28,9 @@ class NativeTableInOutInputPlan;
 class LogicalComparisonJoin;
 struct ColumnIndex;
 
+PhysicalOperator &BuildDelimJoin(ClientContext &context, PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
+                                 PhysicalOperator &plan, idx_t delim_index);
+
 class NativeAsOfLoopPlan;
 shared_ptr<const NativeAsOfLoopPlan> BindAsOfLoopPlan(ClientContext &context, const LogicalComparisonJoin &op,
                                                       idx_t probe_width, double &state_bytes);

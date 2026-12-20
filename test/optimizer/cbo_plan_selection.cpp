@@ -10,6 +10,8 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
+#include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -83,6 +85,77 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 	}
 }
 } // namespace
+
+TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
+          "[cbo][cbo_plan_selection][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET delim_join_as_cte=false;"
+	              "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(2),(NULL);"
+	              "CREATE TABLE detail(k INTEGER,v INTEGER); INSERT INTO detail VALUES (1,3),(1,4),(NULL,6)"));
+	const vector<string> queries {
+	    "SELECT p.k,(SELECT max(d.v) FROM detail d WHERE d.k IS NOT DISTINCT FROM p.k) FROM parent p ORDER BY ALL",
+	    "SELECT p.k, EXISTS(SELECT 1 FROM detail d WHERE d.k=p.k) FROM parent p ORDER BY ALL",
+	    "SELECT p.k,p.k IN (SELECT d.v FROM detail d WHERE d.k=p.k) FROM parent p ORDER BY ALL",
+	    "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k) x ON true ORDER BY ALL",
+	    "SELECT p.k,EXISTS(SELECT 1 FROM detail d WHERE d.k=p.k AND EXISTS(SELECT 1 FROM parent z WHERE z.k=d.k)) FROM "
+	    "parent p ORDER BY ALL"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::LEFT_DELIM_JOIN) >= 1);
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
+	}
+
+	con.BeginTransaction();
+	{
+		LogicalDelimGet orphan(TableIndex(91), {LogicalType::INTEGER});
+		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, orphan));
+		Parser parser(*con.context);
+		parser.ParseQuery(
+		    "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k) x ON true");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &root = *planner.plan;
+		root.ResolveOperatorTypes();
+		auto &join = root.children.at(0)->Cast<LogicalComparisonJoin>();
+		REQUIRE(join.type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
+		join.children[0]->SetEstimatedCardinality(4);
+		join.children[1]->SetEstimatedCardinality(8192);
+		BuildProbeSideOptimizer flip(*con.context, root);
+		flip.VisitOperator(root);
+		REQUIRE(join.delim_flipped);
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, root));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RIGHT_DELIM_JOIN) == 1);
+	}
+	con.Commit();
+}
 
 TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selection][cbo_asof]") {
 	DuckDB db(nullptr);

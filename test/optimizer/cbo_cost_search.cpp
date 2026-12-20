@@ -163,6 +163,31 @@ TEST_CASE("CBO positional costs distinguish aligned scans from a blocking right 
 	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), right}));
 }
 
+TEST_CASE("Only left Delim materializes the probe in addition to the hash build", "[cbo][cbo_cost_search][cbo_delim]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::HASH_JOIN;
+	join.inputs = {CostRows(4096, 32), CostRows(16, 16)};
+	join.output = CostRows(4096);
+	join.fixed_memory_bytes = 1024;
+	vector<CostEstimate> children(2);
+	children[0].total = 11;
+	children[1].total = 13;
+	join.delim_producer = 1;
+	auto right = model.Estimate(join, resources, children);
+	REQUIRE(right.feasible);
+	join.delim_producer = 0;
+	auto left = model.Estimate(join, resources, children);
+	REQUIRE(left.feasible);
+	CHECK(left.peak_memory_bytes >= right.peak_memory_bytes + 4096 * 32);
+	CHECK(left.write_bytes >= right.write_bytes + 4096 * 32);
+	CHECK(left.startup >= 24);
+	CHECK(model.GetLowerBound(join, resources, children).total <= left.total);
+	join.delim_producer = 2;
+	CHECK_THROWS(model.Estimate(join, resources, children));
+}
+
 TEST_CASE("Inverse ASOF prices the numbered build and per-probe state", "[cbo][cbo_cost_search][cbo_asof]") {
 	NativeCostModel model;
 	CostResources resources;

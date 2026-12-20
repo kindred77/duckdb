@@ -72,6 +72,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -212,6 +213,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	}
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::POSITIONAL_JOIN:
+	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
@@ -227,6 +229,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::TOP_N:
 		return {OrderPreservationType::FIXED_ORDER, true};
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
@@ -387,12 +390,14 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::TABLE_SCAN:
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
+	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::TOP_N:
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
@@ -449,6 +454,10 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::WINDOW};
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		return {NativePhysicalImplementation::DELIM_HASH_JOIN};
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		return {NativePhysicalImplementation::DELIM_SCAN};
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 		if (op.Cast<LogicalComparisonJoin>().HasArbitraryConditions()) {
 			return {NativePhysicalImplementation::ASOF_LOOP_JOIN};
@@ -1844,6 +1853,64 @@ struct NativePhysicalCandidateProvider::State {
 		double result_vectors = 0;
 	};
 
+	optional<double> GroupedJoinMemory(const TupleDataLayout &layout, double groups, double width,
+	                                   double result_vectors) {
+		auto &buffers = BufferManager::GetBufferManager(context);
+		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
+		if (!rows_per_block) {
+			return nullopt;
+		}
+		double state_memory = std::numeric_limits<double>::max();
+		if (groups < double(uint64_t(1) << 62)) {
+			const auto count = NativeCandidateEstimatedRows(groups);
+			const auto initial = GroupedAggregateHashTable::InitialCapacity();
+			const auto capacity = count <= GroupedAggregateHashTable::ResizeThreshold(initial)
+			                          ? initial
+			                          : GroupedAggregateHashTable::GetCapacityForCount(count);
+			const auto blocks = std::ceil(double(count) / double(rows_per_block));
+			state_memory =
+			    NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t), blocks * double(buffers.GetBlockAllocSize()));
+			state_memory = NativeCandidateAdd(state_memory, result_vectors);
+			if (!layout.AllConstant()) {
+				state_memory = NativeCandidateAdd(state_memory, groups * width);
+			}
+		}
+		const auto states = double(TaskScheduler::GetScheduler(context).NumberOfThreads()) + 1;
+		return NativeCandidateAdd(0, state_memory * states);
+	}
+
+	bool PrepareDelimCost(GroupExpressionId expression, const CostContext &producer, NativeCandidateWork &work,
+	                      CostInput &cost, Memo::SlotMappingProgress &mapping) {
+		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
+		const auto side = cost.delim_producer.GetIndex();
+		auto input = FunctionInputRelation(expression, work, producer, side, mapping);
+		RelationStatsExtractor extractor(context);
+		auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(join, input, extractor);
+		if (!keys) {
+			return false;
+		}
+		vector<LogicalType> types;
+		for (auto &key : join.duplicate_eliminated_columns) {
+			work.budget.CheckInterrupt();
+			types.push_back(key->GetReturnType());
+		}
+		types.push_back(LogicalType::HASH);
+		TupleDataLayout layout;
+		layout.Initialize(std::move(types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		const auto groups = keys->GetCardinalityForCost().GetDouble();
+		auto memory = GroupedJoinMemory(layout, groups, cost.inputs[side].width_bytes, 0);
+		if (!memory) {
+			return false;
+		}
+		cost.fixed_memory_bytes = *memory;
+		cost.extra_cpu_work = NativeCandidateAdd(
+		    cost.extra_cpu_work, NativeCandidateAdd(groups, double(join.duplicate_eliminated_columns.size()) *
+		                                                        cost.inputs[side].local_rows));
+		cost.can_spill = false;
+		cost.can_spill_while_scanning = false;
+		return true;
+	}
+
 	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
 	                               CostInput &cost, unique_ptr<CorrelatedMarkProgress> &progress) {
 		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
@@ -1890,28 +1957,11 @@ struct NativePhysicalCandidateProvider::State {
 		work.budget.CheckInterrupt();
 		GetVersion();
 		cost.group_state_bytes = double(layout.GetRowWidth());
-		auto &buffers = BufferManager::GetBufferManager(context);
-		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
-		if (!rows_per_block) {
+		auto memory = GroupedJoinMemory(layout, cost.groups, cost.inputs[1].width_bytes, result_vectors);
+		if (!memory) {
 			return false;
 		}
-		double state_memory = std::numeric_limits<double>::max();
-		if (cost.groups < double(uint64_t(1) << 62)) {
-			const auto count = NativeCandidateEstimatedRows(cost.groups);
-			const auto initial = GroupedAggregateHashTable::InitialCapacity();
-			const auto capacity = count <= GroupedAggregateHashTable::ResizeThreshold(initial)
-			                          ? initial
-			                          : GroupedAggregateHashTable::GetCapacityForCount(count);
-			const auto blocks = std::ceil(double(count) / double(rows_per_block));
-			state_memory =
-			    NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t), blocks * double(buffers.GetBlockAllocSize()));
-			state_memory = NativeCandidateAdd(state_memory, result_vectors);
-			if (!layout.AllConstant()) {
-				state_memory = NativeCandidateAdd(state_memory, cost.groups * cost.inputs[1].width_bytes);
-			}
-		}
-		const auto states = double(TaskScheduler::GetScheduler(context).NumberOfThreads()) + 1;
-		cost.aggregate_memory_bytes = NativeCandidateAdd(0, state_memory * states);
+		cost.aggregate_memory_bytes = *memory;
 		cost.variable_state = true;
 		cost.can_spill = false;
 		cost.can_spill_while_scanning = false;
@@ -4390,6 +4440,8 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_FILTER:
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_GET:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		case LogicalOperatorType::LOGICAL_WINDOW:
@@ -5243,6 +5295,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<FilterProgress> filter;
 		unique_ptr<CorrelatedMarkProgress> mark;
+		Memo::SlotMappingProgress delim_mapping;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -5430,20 +5483,22 @@ struct NativePhysicalCandidateProvider::State {
 					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
 				}
 				result.cost.extra_cpu_work =
-				    implementation == NativePhysicalImplementation::HASH_JOIN
+				    (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN ||
+				     implementation == NativePhysicalImplementation::HASH_JOIN)
 				        ? hash_work.Estimate(result.cost)
 				        : MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
-				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
+				const bool cache_delim = result.cost.delim_producer.IsValid() && !result.cost.delim_producer.GetIndex();
+				if (cache_delim || implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
 				    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
 				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN ||
 				    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
 					if (!cursor.collection) {
 						cursor.collection = make_uniq<ColumnDataProgress>();
 					}
-					const auto build = result.cost.build_child;
+					const auto build = cache_delim ? 0 : result.cost.build_child;
 					PrepareColumnDataLayout(owner.expression, build, *owner.children[build], work, *cursor.collection);
 				}
 				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
@@ -5584,7 +5639,13 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
-				if (implementation == NativePhysicalImplementation::HASH_JOIN &&
+				if (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN &&
+				    !PrepareDelimCost(recipe.expression, *owner.children[result.cost.delim_producer.GetIndex()], work,
+				                      result.cost, cursor.delim_mapping)) {
+					return nullopt;
+				}
+				if ((implementation == NativePhysicalImplementation::HASH_JOIN ||
+				     implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) &&
 				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost, cursor.mark)) {
 					return nullopt;
 				}
@@ -5890,8 +5951,14 @@ struct NativePhysicalCandidateProvider::State {
 		result.physical_operator = EncodeNativePhysicalOperator(implementation, materialize_cte);
 		result.expression = expression;
 		result.children = children;
+		vector<TableIndex> delim_scans;
 		if (cte) {
 			result.child_optimization_order = {0, 1};
+		} else if (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) {
+			const idx_t producer = op.Cast<LogicalComparisonJoin>().delim_flipped ? 1 : 0;
+			result.child_optimization_order = {producer, 1 - producer};
+			result.cost.delim_producer = producer;
+			delim_scans = statistics.GetDelimScans(expression);
 		}
 		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
 		    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
@@ -6295,6 +6362,7 @@ struct NativePhysicalCandidateProvider::State {
 				break;
 			}
 			DUCKDB_EXPLICIT_FALLTHROUGH;
+		case NativePhysicalImplementation::DELIM_SCAN:
 		case NativePhysicalImplementation::DUMMY_SCAN:
 		case NativePhysicalImplementation::EMPTY_RESULT:
 			result.cost.operation = CostOperation::SCAN;
@@ -6331,6 +6399,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::UNNEST:
 			result.cost.operation = CostOperation::UNNEST;
 			break;
+		case NativePhysicalImplementation::DELIM_HASH_JOIN:
 		case NativePhysicalImplementation::HASH_JOIN: {
 			const auto &join = op.Cast<LogicalComparisonJoin>();
 			for (const auto &condition : join.conditions) {
@@ -6339,7 +6408,8 @@ struct NativePhysicalCandidateProvider::State {
 			if (hash_work.comparisons != join.conditions.size()) {
 				// Each column comparison contributes two bound references to the scalar snapshot.
 				D_ASSERT(expression_count >= 2 * hash_work.comparisons);
-				hash_work.residual_nodes = expression_count - 2 * hash_work.comparisons;
+				hash_work.residual_nodes =
+				    expression_count - 2 * hash_work.comparisons - join.duplicate_eliminated_columns.size();
 			}
 			result.cost.operation = CostOperation::HASH_JOIN;
 			result.cost.variable_state = true;
@@ -6450,7 +6520,8 @@ struct NativePhysicalCandidateProvider::State {
 			throw InternalException("Unregistered native physical cost operation");
 		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
-		                        source_child, cte_id, cte_policy,
+		                        source_child, cte_id, cte_policy, delim_scans = std::move(delim_scans),
+		                        delim_producer = result.cost.delim_producer,
 		                        push_order](idx_t index, const OptimizationContextKey &context_key,
 		                                    const vector<shared_ptr<const CostContext>> &previous) {
 			const auto &required = context_key.required;
@@ -6470,6 +6541,19 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 			ChildOptimizationRequest result(std::move(request));
+			if (delim_producer.IsValid() && index != delim_producer.GetIndex()) {
+				auto &producer = previous.at(delim_producer.GetIndex());
+				if (!producer || !producer->statistics || !producer->baseline_statistics) {
+					throw InternalException("Delim consumer needs selected producer statistics");
+				}
+				auto inputs = context_key.inputs;
+				// PrepareStatisticsRequests maps join output slots onto the consumer child.
+				inputs.relational = {};
+				for (auto scan : delim_scans) {
+					inputs.cte_statistics.push_back({scan, producer->statistics, producer->baseline_statistics});
+				}
+				result.inputs = std::move(inputs);
+			}
 			if (cte_id.IsValid() && index == 1) {
 				if (previous.size() != 2 || !previous[0] || !previous[0]->statistics ||
 				    !previous[0]->baseline_statistics) {
@@ -7035,7 +7119,8 @@ idx_t NativePhysicalCandidateProvider::GetVersion() const {
 OptimizationLevel NativePhysicalCandidateProvider::GetOptimizationLevel(GroupExpressionId expression,
                                                                         PhysicalOperatorId implementation) const {
 	auto kind = DecodeNativePhysicalOperator(implementation);
-	if (kind == NativePhysicalImplementation::HASH_JOIN || kind == NativePhysicalImplementation::HASH_AGGREGATE ||
+	if (kind == NativePhysicalImplementation::DELIM_HASH_JOIN || kind == NativePhysicalImplementation::HASH_JOIN ||
+	    kind == NativePhysicalImplementation::HASH_AGGREGATE ||
 	    kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 		return OptimizationLevel::HIGH;
 	}

@@ -190,6 +190,7 @@ public:
 	shared_ptr<const NativeStatisticsSnapshot> CreateSnapshot(GroupId group, const NativeStatisticsView &view,
 	                                                          SearchBudget &snapshot_budget);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
+	const vector<TableIndex> &GetDelimScans(GroupExpressionId owner);
 	NativeStatisticsView GetGroupStatistics(GroupId group);
 	NativeStatisticsColumns GetGroupColumns(GroupId group);
 	RelationStats CopyGroupRelation(GroupId group);
@@ -258,6 +259,7 @@ private:
 	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
 	unordered_map<idx_t, ProducerSource> consumer_sources;
+	unordered_map<idx_t, vector<TableIndex>> delim_consumers;
 	idx_t next_dependency_identity = 0;
 	unordered_map<idx_t, DependencyEntry> dependency_cache;
 	unordered_map<idx_t, unique_ptr<DependencyBuild>> dependency_builds;

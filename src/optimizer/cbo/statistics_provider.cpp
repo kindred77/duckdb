@@ -429,6 +429,7 @@ void NativeStatisticsProvider::CaptureSources() {
 	vector<ProducerOwner> captured_owners;
 	vector<pair<GroupExpressionId, TableIndex>> consumers;
 	vector<GroupExpressionId> delim_scans;
+	unordered_map<idx_t, vector<TableIndex>> captured_delim;
 	set<pair<idx_t, idx_t>> delim_owners;
 	for (auto expression : sources) {
 		budget.RecordMandatoryWork();
@@ -468,6 +469,7 @@ void NativeStatisticsProvider::CaptureSources() {
 							throw InvalidInputException("Delim scan does not match the producer key type");
 						}
 					}
+					captured_delim[expression.index].push_back(scan.table_index);
 					if (!captured_sources.emplace(member.index, ProducerSource {producer, {expression}}).second) {
 						throw InvalidInputException("Ambiguous native Delim scan owner");
 					}
@@ -528,6 +530,7 @@ void NativeStatisticsProvider::CaptureSources() {
 	verify();
 	catalogs = std::move(captured_catalogs);
 	consumer_sources = std::move(captured_sources);
+	delim_consumers = std::move(captured_delim);
 	producer_owners = std::move(captured_owners);
 	sources_version = registration_version;
 }
@@ -1034,6 +1037,15 @@ bool NativeStatisticsProvider::AppendAuxiliaryDependencies(const NativeStatistic
 		dependencies.emplace(group.index, memo.GetLogicalPropertiesVersion(group));
 	}
 	return true;
+}
+
+const vector<TableIndex> &NativeStatisticsProvider::GetDelimScans(GroupExpressionId owner) {
+	CheckCurrent();
+	auto found = delim_consumers.find(owner.index);
+	if (found == delim_consumers.end()) {
+		throw InvalidInputException("Delim join has no visible key scan");
+	}
+	return found->second;
 }
 
 GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer) {
