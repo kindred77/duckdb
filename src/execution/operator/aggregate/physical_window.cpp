@@ -2,6 +2,10 @@
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
 
 #include "duckdb/common/once_flag.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/map.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
@@ -257,9 +261,30 @@ public:
 
 	WindowLocalSinkState(ExecutionContext &context, const WindowGlobalSinkState &gstate)
 	    : local_group(gstate.sort_strategy->GetLocalSinkState(context)) {
+		BindPrefix(context.client, gstate.op);
 	}
 
 	LocalStatePtr local_group;
+	map<int64_t, vector<int64_t>> prefix;
+	optional_idx score_column;
+	idx_t top_count = 0;
+	shared_ptr<selfevol::BigIntAggregateKernel> prefix_code;
+	void BindPrefix(ClientContext &context, const PhysicalWindow &op) {
+		prefix.clear();
+		score_column = optional_idx();
+		if (op.prefix_groups) {
+			auto &orders = op.select_list.front()->Cast<BoundWindowExpression>().OrderBy();
+			if (op.partition_limit.IsValid() && op.partition_limit.GetIndex() > 0 &&
+			    op.partition_limit.GetIndex() <= 32 && !orders.empty() && orders[0].type == OrderType::DESCENDING &&
+			    orders[0].expression->GetReturnType() == LogicalType::BIGINT) {
+				score_column = orders[0].expression->Cast<BoundReferenceExpression>().Index();
+				top_count = op.partition_limit.GetIndex();
+			}
+			using Experiment = selfevol::AggregateExperiment;
+			Experiment::RankObserver observe;
+			prefix_code = Experiment::ActiveRank(context, observe, Experiment::RankMode::PARTITION_PREFIX);
+		}
+	}
 
 	bool SupportsReuse() const override {
 		return true;
@@ -268,6 +293,7 @@ public:
 	void Reset(ExecutionContext &context, GlobalSinkState &gstate_p) override {
 		auto &gstate = gstate_p.Cast<WindowGlobalSinkState>();
 		local_group = gstate.sort_strategy->GetLocalSinkState(context);
+		BindPrefix(context.client, gstate.op);
 	}
 };
 
@@ -408,10 +434,72 @@ SinkNextBatchType PhysicalWindow::NextBatch(ExecutionContext &context, OperatorS
 SinkResultType PhysicalWindow::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &sink) const {
 	auto &gstate = sink.global_state.Cast<WindowGlobalSinkState>();
 	auto &lstate = sink.local_state.Cast<WindowLocalSinkState>();
+	OperatorSinkInput target {*gstate.strategy_sink, *lstate.local_group, sink.interrupt_state};
+	if (lstate.prefix_code) {
+		// Every retained group contributes at least one row. Local boundaries are conservative across workers.
+		auto &prefix = lstate.prefix;
+		auto limit = gstate.op.prefix_groups;
+		SelectionVector sel(chunk.size());
+		idx_t count = 0;
+		auto select = [&](auto score) {
+			for (auto v : chunk.data[gstate.op.prefix_column].Values<int64_t>()) {
+				if (prefix.size() == limit && (!v.IsValid() || v.GetValue() > prefix.rbegin()->first)) {
+					continue;
+				}
+				if (v.IsValid()) {
+					auto &heap = prefix[v.GetValue()];
+					if (prefix.size() > limit) {
+						prefix.erase(std::prev(prefix.end()));
+					}
+					auto value = score(v.GetIndex());
+					if (value) {
+						// Strict comparison leaves ties, NULL placement and the remaining order keys to the window.
+						if (heap.size() == lstate.top_count) {
+							if (*value < heap.front()) {
+								continue;
+							}
+							if (*value == heap.front()) {
+								sel.set_index(count++, v.GetIndex());
+								continue;
+							}
+							std::pop_heap(heap.begin(), heap.end(), std::greater<int64_t>());
+							heap.pop_back();
+						}
+						heap.push_back(*value);
+						std::push_heap(heap.begin(), heap.end(), std::greater<int64_t>());
+					}
+				}
+				sel.set_index(count++, v.GetIndex());
+			}
+		};
+		if (lstate.score_column.IsValid()) {
+			auto scores = chunk.data[lstate.score_column.GetIndex()].Values<int64_t>();
+			select([&](idx_t row) -> std::optional<int64_t> {
+				auto entry = scores[row];
+				if (entry.IsValid()) {
+					return entry.GetValue();
+				}
+				return std::nullopt;
+			});
+		} else {
+			select([](idx_t) { return std::optional<int64_t>(); });
+		}
+		lstate.prefix_code->accepted += chunk.size();
+		lstate.prefix_code->filtered_rows += chunk.size() - count;
+		if (!count) {
+			return SinkResultType::NEED_MORE_INPUT;
+		}
+		if (count < chunk.size()) {
+			DataChunk selected;
+			selected.InitializeEmpty(chunk.GetTypes());
+			selected.Slice(chunk, sel, count);
+			gstate.count += count;
+			return gstate.sort_strategy->Sink(context, selected, target);
+		}
+	}
 	gstate.count += chunk.size();
 
-	OperatorSinkInput hsink {*gstate.strategy_sink, *lstate.local_group, sink.interrupt_state};
-	return gstate.sort_strategy->Sink(context, chunk, hsink);
+	return gstate.sort_strategy->Sink(context, chunk, target);
 }
 
 //===--------------------------------------------------------------------===//

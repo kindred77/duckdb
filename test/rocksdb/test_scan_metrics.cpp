@@ -651,6 +651,30 @@ TEST_CASE("Whole and fragmented Base values preserve cumulative Delta and frozen
 	change->Stage(table, 1, MutationKind::UPDATE, values, VALUE_ONLY, targets);
 	change->FinishStatement();
 	StorageSnapshot frozen(*change);
+	StatsOptions limits;
+	limits.collect_delta_layout = true;
+	REQUIRE(frozen.GetStats(table, 1, limits).delta_layout);
+	REQUIRE(old->GetStats(table, 1, limits).delta_layout);
+	auto check_scan = [&](StorageSnapshot &snapshot, std::optional<int64_t> expected) {
+		ScanReadPlan plan;
+		plan.output_columns = {2};
+		for (bool collect : {false, true}) {
+			plan.collect_metrics = collect;
+			auto cursor = snapshot.OpenColumnScan(table, 1, plan);
+			auto batch = cursor->Next();
+			REQUIRE(batch);
+			auto value = batch->data.GetValue(0, 0);
+			REQUIRE(value.IsNull() == !expected);
+			if (expected) {
+				REQUIRE(value.GetValue<int64_t>() == *expected);
+			}
+			if (collect) {
+				REQUIRE((cursor->metrics()->delta_gets > 0) == (&snapshot != old.get()));
+			}
+		}
+	};
+	check_scan(*old, 10);
+	check_scan(frozen, std::nullopt);
 	change->BeginStatement();
 	DataChunk replacement, empty;
 	replacement.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
@@ -684,6 +708,10 @@ TEST_CASE("Whole and fragmented Base values preserve cumulative Delta and frozen
 	verify(*change);
 	REQUIRE(Commit(*change).state == CommitState::COMMITTED);
 	verify(*domain.CaptureSnapshot());
+	auto current = domain.CaptureSnapshot();
+	REQUIRE(current->GetStats(table, 1, limits).delta_layout);
+	check_scan(*current, 111);
+	check_scan(*old, 10);
 	auto previous_statement = frozen.Read(table, 1, 1, 0, 4, BOTH);
 	REQUIRE(previous_statement.data.size() == 4);
 	REQUIRE(previous_statement.data.GetValue(1, 0).IsNull());

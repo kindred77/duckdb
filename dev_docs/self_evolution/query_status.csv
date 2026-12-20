@@ -713,7 +713,7 @@ Q717,table,node,ORDER_BY,1,1,admitted,
 Q718,table,node,JOIN_PROBE,1,1,rejected,cost
 Q719,table,node,TABLE_SCAN,1,1,admitted,
 Q720,table,node,TABLE_SCAN,1,1,admitted,
-Q721,table,node,WINDOW,1,1,rejected,cost
+Q721,table,node,WINDOW,1,1,admitted,
 Q722,table,node,WINDOW,1,1,admitted,
 Q723,table,node,ORDER_BY,1,1,rejected,cost
 Q724,table,node,WINDOW,1,1,admitted,
