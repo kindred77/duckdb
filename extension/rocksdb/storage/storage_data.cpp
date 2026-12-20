@@ -651,6 +651,7 @@ struct MutationColumns {
 
 MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
                                         std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
+	Require(table.definition.primary_key_column != 0, "Positional table mutations are not enabled");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
 	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),

@@ -206,10 +206,9 @@ inline BaseStorageOverrides DecodeBaseOverrides(Reader &reader) {
 inline void ValidateDefinition(const StorageTableDefinition &definition) {
 	ValidateBaseStorageOverrides(definition.base_storage);
 	Require(!definition.columns.empty() && !definition.tablets.empty(), "Storage table requires columns and tablets");
-	Require(definition.columns.front().column_id == definition.primary_key_column,
+	Require(!definition.primary_key_column || definition.columns.front().column_id == definition.primary_key_column,
 	        "Original physical schema requires the primary key in column zero");
 	std::set<uint32_t> columns;
-	bool primary = false;
 	for (const auto &column : definition.columns) {
 		StoragePhysicalType(column.type);
 		Require(column.column_id > 0 && column.column_id != UINT32_MAX && columns.insert(column.column_id).second,
@@ -217,10 +216,8 @@ inline void ValidateDefinition(const StorageTableDefinition &definition) {
 		if (column.column_id == definition.primary_key_column) {
 			Require(!column.nullable && (column.type == LogicalType::BIGINT || column.type == LogicalType::VARCHAR),
 			        "Storage primary key must be non-NULL BIGINT or VARCHAR");
-			primary = true;
 		}
 	}
-	Require(primary, "Storage table requires an explicit primary key");
 	std::set<TabletId> tablets;
 	for (auto tablet : definition.tablets) {
 		Require(tablet > 0 && tablet != UINT64_MAX && tablets.insert(tablet).second, "Invalid or duplicate tablet ID");
@@ -249,7 +246,7 @@ inline bool SameTableDefinition(const StorageTableDefinition &left, const Storag
 }
 inline string EncodeTable(const StorageTableInfo &table) {
 	ValidateDefinition(table.definition);
-	string output("YHT1\0\2", 6);
+	string output(table.definition.primary_key_column ? "YHT1\0\2" : "YHT1\0\3", 6);
 	UInt(output, table.table_id);
 	UInt(output, table.schema_version);
 	UInt(output, table.write_version);
@@ -274,9 +271,14 @@ inline idx_t TableMetadataCost(idx_t record_bytes, idx_t columns, idx_t tablets,
 	           Add(512 + sizeof(BaseStorageOverrides) * 3, Add(columns * column_cost, tablets * 32, limit), limit),
 	           limit);
 }
+inline bool ReadTableHeader(Reader &reader, std::string_view bytes) {
+	const bool positional = bytes.starts_with(std::string_view("YHT1\0\3", 6));
+	reader.ReadHeader("YHT1", positional ? 3 : 2);
+	return positional;
+}
 inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
 	Reader header(bytes);
-	header.ReadHeader("YHT1", 2);
+	ReadTableHeader(header, bytes);
 	header.Get(8);
 	header.Get(8);
 	header.Get(8);
@@ -288,12 +290,13 @@ inline idx_t TableMetadataCost(std::string_view bytes, idx_t limit) {
 }
 inline StorageTableInfo DecodeTable(std::string_view bytes) {
 	Reader reader(bytes);
-	reader.ReadHeader("YHT1", 2);
+	const bool positional = ReadTableHeader(reader, bytes);
 	StorageTableInfo result;
 	result.table_id = reader.Get(8);
 	result.schema_version = reader.Get(8);
 	result.write_version = reader.Get(8);
 	result.definition.primary_key_column = uint32_t(reader.Get(4));
+	Require(positional == (result.definition.primary_key_column == 0), "Table format and primary key disagree");
 	const auto columns = reader.Get(4);
 	const auto tablets = reader.Get(4);
 	Require(columns <= bytes.size() / 6 && tablets <= bytes.size() / 8, "Invalid storage schema counts");
@@ -691,6 +694,13 @@ inline string EncodeOperationReceipt(const OperationReceipt &receipt) {
 
 struct DomainCore {
 	std::atomic<bool> delta_pressure {false};
+	bool positional_tables = false;
+
+	StorageTableInfo DecodeCatalogTable(std::string_view bytes) const {
+		auto table = DecodeTable(bytes);
+		Require(positional_tables || table.definition.primary_key_column, "Positional table in a keyed catalog");
+		return table;
+	}
 
 	BaseStoragePolicy BaseStorageDefaults() const {
 		const auto policy = options.base_storage_source ? options.base_storage_source() : options.base_storage;
@@ -728,7 +738,11 @@ struct DomainCore {
 			Require(file->GetFileSize() == int64_t(identity.size()), "Unknown storage catalog identity format");
 			string bytes(identity.size(), '\0');
 			file->Read(bytes.data(), bytes.size(), 0);
-			Require(bytes == identity, "Unknown or mismatched storage catalog identity");
+			if (bytes != identity) {
+				identity[5] = 26;
+				Require(bytes == identity, "Unknown or mismatched storage catalog identity");
+				positional_tables = true;
+			}
 			Require(fs.DirectoryExists(fs.JoinPath(this->root, "delta")), "Storage catalog Delta directory is missing");
 		} else {
 			Require(!options.read_only, "Read-only Rocks storage cannot initialize a missing catalog");
@@ -870,7 +884,7 @@ struct DomainCore {
 		}
 		Reservation metadata(manager, TableMetadataCost(*bytes, options.max_metadata_bytes));
 		const auto policy =
-		    ResolveBaseStoragePolicy(BaseStorageDefaults(), DecodeTable(*bytes).definition.base_storage);
+		    ResolveBaseStoragePolicy(BaseStorageDefaults(), DecodeCatalogTable(*bytes).definition.base_storage);
 		const auto stalled = BaseFileCreationMustWait(table, tablet, policy.max_files);
 		const auto soft = (policy.max_files / 100) * 80 + ((policy.max_files % 100) * 80 + 99) / 100;
 		return stalled || (policy.max_files && CurrentBaseFileCount(table, tablet) >= soft);
@@ -1409,7 +1423,7 @@ struct SnapshotCore {
 		const auto charged = TableMetadataCost(bytes, metadata.bytes);
 		TakeMetadata(charged);
 		try {
-			auto table = DecodeTable(bytes);
+			auto table = domain->DecodeCatalogTable(bytes);
 			Require(table.table_id == id && table.write_version <= descriptor.commit_version &&
 			            table.schema_version <= descriptor.schema_version,
 			        "Storage table is inconsistent with the snapshot");

@@ -1461,6 +1461,60 @@ TEST_CASE("Base policy records preserve inheritance and reject invalid values an
 	}
 }
 
+TEST_CASE("A positional table has a distinct table record and catalog barrier", "[rocks_position_format]") {
+	using namespace domain_detail;
+	const StorageTableDefinition definition {
+	    {{1, LogicalType::VARCHAR, true}, {2, LogicalType::DOUBLE, false}}, 0, {1}};
+	SECTION("A zero key is only valid in the positional record") {
+		const auto bytes = EncodeTable({1, 1, 1, definition});
+		REQUIRE(bytes.substr(0, 6) == string("YHT1\0\3", 6));
+		REQUIRE(SameTableDefinition(DecodeTable(bytes).definition, definition));
+		auto legacy = bytes;
+		legacy[5] = 2;
+		REQUIRE_THROWS(DecodeTable(legacy));
+		auto keyed = EncodeTable({1, 1, 1, {{{1, LogicalType::BIGINT, false}}, 1, {1}}});
+		keyed[5] = 3;
+		REQUIRE_THROWS(DecodeTable(keyed));
+		REQUIRE_THROWS(DecodeTable(bytes + 'x'));
+		for (idx_t length = 0; length < bytes.size(); ++length) {
+			REQUIRE_THROWS(DecodeTable(std::string_view(bytes).substr(0, length)));
+		}
+	}
+	SECTION("Only a new catalog format can publish the definition") {
+		DuckDB db(nullptr);
+		auto &fs = FileSystem::GetFileSystem(*db.instance);
+		auto &manager = BufferManager::GetBufferManager(*db.instance);
+		const auto root = TestCreatePath("position-format");
+		{
+			StorageDomain legacy(fs, manager, root, 1, {});
+			auto transaction = legacy.Begin();
+			transaction->BeginStatement();
+			REQUIRE_THROWS(transaction->CreateTable(definition));
+			transaction->Rollback();
+		}
+		// Prepare an isolated empty fixture without upgrading an existing user catalog.
+		{
+			auto file = fs.OpenFile(fs.JoinPath(root, "catalog.identity"), FileFlags::FILE_FLAGS_WRITE);
+			char version = 26;
+			fs.Write(*file, &version, 1, 5);
+			file->Sync();
+		}
+		TableId table;
+		{
+			StorageDomain domain(fs, manager, root, 1, {});
+			auto transaction = domain.Begin();
+			transaction->BeginStatement();
+			table = transaction->CreateTable(definition);
+			transaction->FinishStatement();
+			REQUIRE(Commit(*transaction).state == CommitState::COMMITTED);
+		}
+		StorageDomain reopened(fs, manager, root, 1, {});
+		auto view = reopened.CaptureSnapshot();
+		REQUIRE(SameTableDefinition(view->Table(table).definition, definition));
+		REQUIRE(view->RowGroups(table, 1).empty());
+	}
+}
+
 TEST_CASE("Storage rejects the previous catalog format before opening the native database", "[rocks_catalog_format]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);

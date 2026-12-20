@@ -136,7 +136,7 @@ StorageTableDefinition Definition(CreateTableInfo &info, StorageReservation &scr
 		}
 	}
 	if (!result.primary_key_column) {
-		throw InvalidInputException("Rocks table requires an explicit single-column primary key");
+		return result;
 	}
 	const auto primary = result.columns.begin() + (result.primary_key_column - 1);
 	std::rotate(result.columns.begin(), primary, primary + 1);
@@ -571,6 +571,9 @@ unique_ptr<BaseStatistics> RocksTableEntry::GetStatistics(ClientContext &, colum
 TableStorageInfo RocksTableEntry::GetStorageInfo(ClientContext &context) {
 	const auto table = Owner().TransactionFor(context).ReadView(context)->Table(oid);
 	TableStorageInfo result;
+	if (!table.definition.primary_key_column) {
+		return result;
+	}
 	IndexInfo primary;
 	primary.is_unique = true;
 	primary.is_primary = true;

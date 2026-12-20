@@ -13,7 +13,7 @@ inline void CheckRetiredBaseReferences(SnapshotCore &snapshot, const RetiredBase
 	const auto bytes = domain.Get(snapshot.Reads(), Key(KeyDomain::TABLE_METADATA, domain.catalog, table_id));
 	if (bytes) {
 		TableMetadataCost(*bytes, domain.options.max_metadata_bytes / 4);
-		const auto table = DecodeTable(*bytes);
+		const auto table = domain.DecodeCatalogTable(*bytes);
 		Require(table.table_id == table_id && table.write_version >= retired.version,
 		        "Retired Base table identity or version mismatch");
 		Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), retired.tablet) !=

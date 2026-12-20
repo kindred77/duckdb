@@ -3115,6 +3115,8 @@ TableId StorageTransaction::CreateTable(const StorageTableDefinition &definition
 		core.Charge(
 		    Add(metadata_cost, definition.tablets.size() * 512, core.snapshot->domain->options.max_transaction_bytes));
 		ValidateDefinition(definition);
+		Require(definition.primary_key_column || core.snapshot->domain->positional_tables,
+		        "Rocks table requires an explicit single-column primary key");
 		ResolveBaseStoragePolicy(core.snapshot->domain->BaseStorageDefaults(), definition.base_storage);
 		const auto id = core.snapshot->domain->Allocate(false);
 		StorageTableInfo table {id, NextVersion(core.snapshot->descriptor.schema_version), 0, definition};
@@ -3942,12 +3944,12 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				if (!latest) {
 					return reject("maintenance table was dropped");
 				}
-				const auto current_table = DecodeTable(*latest);
+				const auto current_table = domain.DecodeCatalogTable(*latest);
 				if (current_table.schema_version != original.schema_version ||
 				    !SameTableDefinition(current_table.definition, original.definition)) {
 					return reject("maintenance table definition changed");
 				}
-			} else if (!latest || DecodeTable(*latest).write_version != entry.version) {
+			} else if (!latest || domain.DecodeCatalogTable(*latest).write_version != entry.version) {
 				return reject("table write version changed");
 			}
 		}
