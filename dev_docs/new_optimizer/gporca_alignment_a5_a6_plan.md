@@ -329,6 +329,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [四种连接图的闭包与定价](gporca_alignment_a6_late_binding_barrier_resume.md#四种连接图的闭包与定价)。覆盖三表链、四表链、星形、环形的逻辑树、两种物理实现、阶段恢复和固定根回放。
 - [x] [连接上方的聚合与排序闭包](gporca_alignment_a6_late_binding_barrier_resume.md#连接上方的聚合与排序闭包)。比较连续、分段及切换阶段的成本图，逐行回放两种排序根。
 - [x] [聚合上方的双向窗口与排序](gporca_alignment_a6_late_binding_barrier_resume.md#聚合上方的双向窗口与排序)已核对三表链、双向窗口、两种排序根和剪枝开关下的成本图与固定执行。
+- [x] [双向窗口生产者与保留重复行的集合运算](gporca_alignment_a6_late_binding_barrier_resume.md#双向窗口生产者与保留重复行的集合运算)。覆盖两类集合运算的生产者绑定、输入分组、下界和固定执行。
 - [x] [连接聚合的双分支共享](gporca_alignment_a6_late_binding_barrier_resume.md#连接聚合的双分支共享)已核对两路 CTE 读取的生产者与统计快照、分段搜索、剪枝和两种交付策略的固定执行。
 - [x] [Q16 产品候选图与成本重算](gporca_alignment_a6_q16_physical_work_attribution.md#q16-产品候选图与成本重算)。原额度两种模式与宽预算关闭剪枝的 1274 条记录逐条对照，另用确有剪枝的四实现用例核对下界。
 - [x] [固定子成本与剪枝下界的分段恢复](gporca_alignment_a6_q16_physical_work_attribution.md#固定子成本与剪枝下界的分段恢复)核对逐子输入暂停、下界复用及可剪与不可剪候选的定价。
