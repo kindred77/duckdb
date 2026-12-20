@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/common/exception.hpp"
 
 #include <algorithm>
@@ -181,6 +182,8 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 		return 2;
 	case CostOperation::SCAN:
 		return 0;
+	case CostOperation::RECURSIVE_UNION:
+	case CostOperation::RECURSIVE_UNION_ALL:
 	case CostOperation::CTE:
 	case CostOperation::HASH_JOIN:
 	case CostOperation::POSITIONAL_SCAN:
@@ -415,6 +418,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	input.topology.Validate();
 	ValidateRelation(input.output, input.topology);
 	ValidateCostNumber(resources.memory_limit_bytes);
+	const bool recursive =
+	    input.operation == CostOperation::RECURSIVE_UNION || input.operation == CostOperation::RECURSIVE_UNION_ALL;
+	if (input.ref_recurring && !recursive) {
+		throw InvalidInputException("Recurring storage requires a recursive union");
+	}
+	if (recursive && (input.can_spill || input.topology.hosts != 1 ||
+	                  (input.operation == CostOperation::RECURSIVE_UNION && !input.aggregate_memory_bytes))) {
+		throw InvalidInputException("Recursive union requires local nonspillable state and a priced distinct table");
+	}
 	ValidateCostNumber(input.groups);
 	ValidateCostNumber(input.allocated_groups);
 	ValidateCostNumber(input.retained_rows);
@@ -422,7 +434,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	if (input.aggregate_memory_bytes) {
 		ValidateCostNumber(*input.aggregate_memory_bytes);
 		if (input.operation != CostOperation::HASH_AGGREGATE && input.operation != CostOperation::UNGROUPED_AGGREGATE &&
-		    input.operation != CostOperation::LIMITED_DISTINCT && input.operation != CostOperation::HASH_JOIN) {
+		    input.operation != CostOperation::LIMITED_DISTINCT && input.operation != CostOperation::HASH_JOIN &&
+		    input.operation != CostOperation::RECURSIVE_UNION) {
 			throw InvalidInputException("Native aggregate memory requires a hash aggregate or hash join cost");
 		}
 		if (input.operation == CostOperation::HASH_JOIN &&
@@ -457,7 +470,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	const bool cache_delim = input.delim_producer.IsValid() && !input.delim_producer.GetIndex();
 	if (input.column_data_block) {
 		const auto &block = *input.column_data_block;
-		if ((!cache_delim && input.operation != CostOperation::CTE &&
+		if ((!cache_delim && !recursive && input.operation != CostOperation::CTE &&
 		     input.operation != CostOperation::NESTED_LOOP_JOIN && input.operation != CostOperation::POSITIONAL_JOIN &&
 		     input.operation != CostOperation::ASOF_LOOP_JOIN) ||
 		    !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
@@ -1147,6 +1160,55 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
 		}
 		break;
+	case CostOperation::RECURSIVE_UNION:
+	case CostOperation::RECURSIVE_UNION_ALL: {
+		const auto &seed = input.inputs[0];
+		const auto &step = input.inputs[1];
+		const auto width = input.output.width_bytes;
+		if (seed.width_bytes != width || step.width_bytes != width) {
+			throw InvalidInputException("Recursive union requires matching input and output widths");
+		}
+		// A lower bound charges each child once and makes no assumption about convergence.
+		read_bytes = 0;
+		if (lower_bound) {
+			break;
+		}
+		const auto iterations = double(RECURSIVE_CTE_ESTIMATED_ITERATIONS);
+		const auto &repeated = children[1];
+		auto repeat = [&](double &total, double work) {
+			total = AddCost(total, MultiplyCost(iterations - 1, work));
+		};
+		repeat(result.child_cost, repeated.total);
+		repeat(result.cpu_work, repeated.cpu_work);
+		repeat(result.read_bytes, repeated.read_bytes);
+		repeat(result.write_bytes, repeated.write_bytes);
+		repeat(result.spill_bytes, repeated.spill_bytes);
+
+		const auto rows = AddCost(seed.local_rows, MultiplyCost(iterations, step.local_rows));
+		const auto copies = input.ref_recurring ? 2.0 : 1.0;
+		const auto work = input.operation == CostOperation::RECURSIVE_UNION ? 2.0 : 1.0;
+		cpu = AddCost(cpu, MultiplyCost(rows, work + copies - 1));
+		read_bytes = write_bytes = MultiplyCost(MultiplyCost(rows, width), copies);
+		// The seed sink completes before the first output scan. The step starts after that scan.
+		child_startup = children[0].total;
+		startup_cpu = MultiplyCost(seed.local_rows, work);
+		startup_bytes = MultiplyCost(seed.local_rows, width);
+
+		// The working and intermediate collections alternate. Only recurring scans keep the history.
+		auto collection = [&](double count) {
+			return ColumnDataBytes(count, width, input.column_data_block, poll);
+		};
+		memory = AddCost(memory, collection(MaxValue(seed.local_rows, step.local_rows)));
+		memory = AddCost(memory, collection(step.local_rows));
+		if (input.ref_recurring) {
+			memory = AddCost(memory, collection(rows));
+		}
+		if (input.aggregate_memory_bytes) {
+			memory = AddCost(memory, *input.aggregate_memory_bytes);
+		}
+		result.memory_is_estimate = true;
+		break;
+	}
 	case CostOperation::CTE: {
 		read_bytes = 0;
 		if (lower_bound && adaptive_cte) {
@@ -1308,6 +1370,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		case CostOperation::ASOF_LOOP_JOIN:
 		case CostOperation::ASOF_JOIN:
 		case CostOperation::IE_JOIN:
+		case CostOperation::RECURSIVE_UNION:
+		case CostOperation::RECURSIVE_UNION_ALL:
 		case CostOperation::SORT:
 		case CostOperation::TOP_N:
 			conditional.output_pipeline_bytes = conditional.retained_bytes;

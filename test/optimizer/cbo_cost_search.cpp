@@ -163,6 +163,61 @@ TEST_CASE("CBO positional costs distinguish aligned scans from a blocking right 
 	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), right}));
 }
 
+TEST_CASE("Recursive union repeats step work while rotating two frontier buffers",
+          "[cbo][cbo_cost_search][cbo_recursive_cte]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::RECURSIVE_UNION_ALL;
+	input.inputs = {CostRows(5), CostRows(3)};
+	input.output = CostRows(3005);
+	vector<CostEstimate> children(2);
+	children[0].total = 10;
+	children[0].cpu_work = 4;
+	children[0].peak_memory_bytes = 100;
+	children[1].total = 20;
+	children[1].startup = 17;
+	children[1].cpu_work = 9;
+	children[1].read_bytes = 16;
+	children[1].write_bytes = 24;
+	children[1].spill_bytes = 32;
+	children[1].peak_memory_bytes = 200;
+	const auto plain = model.Estimate(input, resources, children);
+	REQUIRE(plain.feasible);
+	CHECK(plain.child_cost == 10 + 1000 * 20);
+	CHECK(plain.cpu_work == 4 + 1000 * 9 + 3005);
+	CHECK(plain.read_bytes == 1000 * 16 + 3005 * 8);
+	CHECK(plain.write_bytes == 1000 * 24 + 3005 * 8);
+	CHECK(plain.spill_bytes == 1000 * 32);
+	CHECK(plain.peak_memory_bytes == 300 + (5 + 3) * 8);
+	CHECK(plain.memory_is_estimate);
+	CHECK(plain.startup == 10 + 5 + 40.0 / 4096);
+	CHECK(model.GetLowerBound(input, resources, children).total <= plain.total);
+	input.ref_recurring = true;
+	const auto history = model.Estimate(input, resources, children);
+	REQUIRE(history.feasible);
+	CHECK(history.peak_memory_bytes == plain.peak_memory_bytes + 3005 * 8);
+	CHECK(history.write_bytes == plain.write_bytes + 3005 * 8);
+	CHECK(history.startup == plain.startup);
+	input.operation = CostOperation::RECURSIVE_UNION;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+	input.aggregate_memory_bytes = 4096;
+	const auto distinct = model.Estimate(input, resources, children);
+	REQUIRE(distinct.feasible);
+	CHECK(distinct.peak_memory_bytes == history.peak_memory_bytes + 4096);
+	CHECK(distinct.cpu_work == history.cpu_work + 3005);
+	CHECK(model.GetLowerBound(input, resources, children).total <= distinct.total);
+	resources.memory_limit_bytes = distinct.peak_memory_bytes - 1;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
+	input.can_spill = true;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+	input.can_spill = false;
+	input.inputs[1].width_bytes = 16;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+}
+
 TEST_CASE("Only left Delim materializes the probe in addition to the hash build", "[cbo][cbo_cost_search][cbo_delim]") {
 	NativeCostModel model;
 	CostResources resources;

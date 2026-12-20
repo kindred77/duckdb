@@ -53,7 +53,9 @@ enum class CostOperation : uint8_t {
 	POSITIONAL_SCAN,
 	POSITIONAL_JOIN,
 	ASOF_JOIN,
-	ASOF_LOOP_JOIN
+	ASOF_LOOP_JOIN,
+	RECURSIVE_UNION_ALL,
+	RECURSIVE_UNION
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };
@@ -247,6 +249,8 @@ struct CostInput {
 	//! One result projection per source, independent of the number of integer finalizers.
 	CostFinalizeSource finalize_source = CostFinalizeSource::NONE;
 	bool sample_blocking = false;
+	//! A recurring reference retains every previous frontier in a separate collection.
+	bool ref_recurring = false;
 	//! Native packed sort layouts; zero key width uses the relation-width estimate.
 	double sort_key_bytes = 0;
 	double sort_payload_bytes = 0;
