@@ -1698,6 +1698,20 @@ TEST_CASE("Self evolution data page runs", "[.][selfevol]") {
 	data.pop_back();
 	REQUIRE_FALSE(run());
 	REQUIRE(state.hits == 1);
+	data = {128, 4, 244, 255, 0};
+	data.resize(261, 57);
+	data.insert(data.end(), {244, 255, 0});
+	data.resize(520, 42);
+	output.resize(512);
+	REQUIRE(run());
+	for (idx_t k = 0; k < 512; k++) {
+		REQUIRE(output[k] == (k < 256 ? 57 : 42));
+	}
+	data.pop_back();
+	REQUIRE_FALSE(run());
+	data.resize(520, 42);
+	data[261] = 245;
+	REQUIRE_FALSE(run());
 	for (auto distance : {8U, 24U, 264U, 520U}) {
 		data = {128, 8, 28, 1, 2, 3, 4, 5, 6, 7, 8};
 		output.resize(1024);

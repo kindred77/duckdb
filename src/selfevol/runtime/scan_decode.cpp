@@ -34,7 +34,7 @@ void ScanDecode::ObservePages(bool extended) {
 bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst) {
 	const uint16_t endian = 1;
 	if (*const_data_ptr_cast(&endian) != 1 || src.size() < 64 || src.size() > MAX_BYTES || dst.size() > MAX_BYTES ||
-	    dst.size() < src.size() + src.size() / 2) {
+	    (!extended_pages && dst.size() < src.size() + src.size() / 2)) {
 		return false;
 	}
 	if (!published) {
@@ -55,6 +55,54 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 	}
 	auto input = src.data();
 	auto output = dst.data();
+	// Incompressible blocks are often stored as a sequence of long literals.
+	if (dst.size() < src.size() + src.size() / 2) {
+		if (src.size() <= dst.size() || dst.size() < 256) {
+			return false;
+		}
+		while (in < src.size()) {
+			auto tag = input[in++];
+			if ((tag & 3) != 0) {
+				return false;
+			}
+			idx_t len = (tag >> 2) + 1;
+			if (len > 60) {
+				auto width = len - 60;
+				if (width > 2 || width > src.size() - in) {
+					return false;
+				}
+				len = 1 + (width == 1 ? idx_t(input[in]) : idx_t(Load<uint16_t>(input + in)));
+				in += width;
+			}
+			if (len > dst.size() - out || len > src.size() - in) {
+				return false;
+			}
+			memcpy(output + out, input + in, len);
+			in += len;
+			out += len;
+		}
+		if (out != dst.size()) {
+			return false;
+		}
+		++hits;
+		matched_bytes += out;
+		return true;
+	}
+	// Select the word decoder only on streams with repeated literal/copy tags.
+	bool words = extended_pages;
+	if (words && src.size() > 512) {
+		idx_t fixed = 0, variable = 0;
+		for (idx_t pos = in; pos < 256; pos++) {
+			auto tag = Load<uint32_t>(input + pos);
+			fixed += (tag & 0xffff00ffU) == 0x080d0000U;
+			variable += (tag & 0x001f00ffU) == 0x000d0000U || (tag & 0x00ff00ffU) == 0x001a0000U ||
+			            (tag & 0x1f0000ffU) == 0x09000004U;
+		}
+		if (variable < 8) {
+			return false;
+		}
+		words = fixed * 4 < variable * 3;
+	}
 	while (in < src.size()) {
 		// Four one-byte literals interleaved with seven-byte copies at distance eight.
 		if (out >= 8 && src.size() - in >= 16 && dst.size() - out >= 32) {
@@ -75,7 +123,7 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 			}
 		}
 		// One literal and its back-reference form a complete word. Read only preceding words.
-		if (extended_pages && out >= 8 && dst.size() - out >= 8 && src.size() - in >= 5) {
+		if (words && out >= 8 && dst.size() - out >= 8 && src.size() - in >= 5) {
 			auto word = Load<uint32_t>(input + in);
 			auto pair = word & 0x001f00ffU;
 			idx_t distance = 0, used = 0;
@@ -138,7 +186,7 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 				return false;
 			}
 			// Copy fixed-width spans only when the whole source precedes the destination.
-			if (extended_pages && distance >= len && len >= 4 && len <= 32) {
+			if (words && distance >= len && len >= 4 && len <= 32) {
 				auto copy = [&](idx_t width) {
 					memcpy(output + out, output + out - distance, width);
 					memcpy(output + out + len - width, output + out - distance + len - width, width);
