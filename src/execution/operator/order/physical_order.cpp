@@ -250,11 +250,18 @@ public:
 		Mode bound = Mode::ANY;
 		auto code = selfevol::AggregateExperiment::ActiveRank(context, observe, mode, bound);
 		// Independent leases can select narrower strategies for the same physical key layout.
+		if (!code && !observe && scalar) {
+			code = selfevol::AggregateExperiment::ActiveRank(context, observe, Mode::MONOTONE_SLICE, bound);
+		}
 		if (!code && !observe && op.types.size() == 2) {
 			auto bind = [&](Mode candidate) {
 				code = selfevol::AggregateExperiment::ActiveRank(context, observe, candidate, bound);
 			};
-			if (mode == Mode::WIDE_PAIR) {
+			if (mode == Mode::DATE_ORDER && leading == LogicalType::DATE) {
+				bind(Mode::DATE_EDGE);
+			} else if (mode == Mode::PAIR_ORDER && op.orders[1].type == OrderType::DESCENDING) {
+				bind(Mode::REVERSE_BIN);
+			} else if (mode == Mode::WIDE_PAIR) {
 				bind(op.orders[0].type == op.orders[1].type ? Mode::TAIL_HEAP : Mode::MIXED_RADIX);
 			} else if (mode == Mode::NARROW_SUFFIX) {
 				bind(Mode::COMPACT_PREFIX);
@@ -271,7 +278,7 @@ public:
 			}
 			if (bound != Mode::ANY) {
 				byte_column = columns[0];
-				bucket = bound == Mode::BYTE_BUCKET || bound == Mode::NULL_SLICE;
+				bucket = bound == Mode::BYTE_BUCKET || bound == Mode::NULL_SLICE || bound == Mode::REVERSE_BIN;
 			}
 		}
 		if (!code) {
@@ -557,8 +564,26 @@ public:
 			return;
 		}
 		if (scalar) {
-			Select(context, ScalarKeys());
+			auto keys = ScalarKeys();
+			if (strategy == Mode::MONOTONE_SLICE && std::is_sorted(keys, keys + size, std::greater<uint32_t>())) {
+				// Swap only the mirrored pairs intersecting the requested interval.
+				for (idx_t i = position; i < end; i++) {
+					auto other = size - i - 1;
+					if (other >= position && other < i) {
+						continue;
+					}
+					std::swap(keys[i], keys[other]);
+				}
+				return;
+			}
+			Select(context, keys);
 		} else {
+			if (strategy == Mode::DATE_EDGE && SelectDateEdge(context)) {
+				return;
+			}
+			if (strategy == Mode::REVERSE_BIN && SelectReverseBin(context)) {
+				return;
+			}
 			if (strategy == Mode::TAIL_HEAP && size - position <= STANDARD_VECTOR_SIZE) {
 				auto tail = std::make_reverse_iterator(Keys() + size);
 				std::partial_sort(tail, tail + (size - position), tail + size, std::greater<uint64_t>());
@@ -574,6 +599,59 @@ public:
 				Select(context, Keys());
 			}
 		}
+	}
+	// A late offset can lie entirely in the last date, including a final NULL partition.
+	bool SelectDateEdge(ExecutionContext &context) {
+		auto keys = Keys();
+		uint32_t last = 0;
+		for (idx_t i = 0; i < size; i++) {
+			last = MaxValue(last, uint32_t(keys[i] >> 32));
+		}
+		context.client.InterruptCheck();
+		auto stop = keys + size;
+		auto begin = std::partition(keys, stop, [last](uint64_t key) { return uint32_t(key >> 32) != last; });
+		if (begin > keys + position) {
+			return false;
+		}
+		context.client.InterruptCheck();
+		auto tail = std::make_reverse_iterator(stop);
+		std::partial_sort(tail, tail + (size - position), std::make_reverse_iterator(begin), std::greater<uint64_t>());
+		return true;
+	}
+	// Retain a small descending suffix of the largest leading key in input order.
+	bool SelectReverseBin(ExecutionContext &context) {
+		if (size - position > STANDARD_VECTOR_SIZE) {
+			return false;
+		}
+		uint64_t suffix[STANDARD_VECTOR_SIZE];
+		auto keys = Keys();
+		idx_t count = 0;
+		uint32_t high = 0, previous = UINT32_MAX;
+		bool sorted = true;
+		for (idx_t i = 0; i < size; i++) {
+			auto key = keys[i];
+			auto prefix = uint32_t(key >> 32);
+			if (prefix < high) {
+				continue;
+			}
+			if (prefix > high) {
+				high = prefix;
+				count = 0;
+				previous = UINT32_MAX;
+				sorted = true;
+			}
+			sorted = sorted && uint32_t(key) <= previous;
+			previous = uint32_t(key);
+			if (count < size - position) {
+				suffix[count++] = key;
+			}
+		}
+		context.client.InterruptCheck();
+		if (!sorted || count < size - position) {
+			return false;
+		}
+		std::reverse_copy(suffix, suffix + count, keys + position);
+		return true;
 	}
 	bool SelectNulls(ExecutionContext &context) {
 		auto keys = Keys();
