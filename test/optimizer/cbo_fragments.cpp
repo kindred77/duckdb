@@ -345,6 +345,18 @@ TEST_CASE("CBO resumable join copies isolate child aliases and retain cumulative
 		CHECK(actual.conditions[0].GetLHS().Equals(expected.conditions[0].GetLHS()));
 		CHECK(actual.conditions[0].GetRHS().Equals(expected.conditions[0].GetRHS()));
 	}
+	NativeRuleFragment::CopyProgress paused;
+	{
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE_FALSE(NativeRuleFragment::ResumeBindingCopy(memo, bindings[0], budget, *binder, paused, false, 64, 64));
+	}
+	auto resume = [&](idx_t nodes, idx_t depth) {
+		return NativeRuleFragment::ResumeBindingCopy(memo, bindings[0], budget, *binder, paused, false, nodes, depth);
+	};
+	REQUIRE_THROWS_WITH(resume(1, 64), Catch::Contains("changed search context"));
+	REQUIRE_THROWS_WITH(resume(64, 1), Catch::Contains("changed search context"));
+	REQUIRE(resume(64, 64));
+
 	NativeRuleFragment::CopyProgress limited;
 	auto copy = [&]() {
 		for (idx_t i = 0; i < 100; i++) {

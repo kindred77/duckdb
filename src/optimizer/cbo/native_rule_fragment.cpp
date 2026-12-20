@@ -188,14 +188,14 @@ NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &bindi
                                       Binder &binder, CopyProgress &progress, bool preserve_partition_estimates,
                                       optional_idx maximum_nodes, optional_idx maximum_depth, bool rewrite_scans,
                                       const CopyNodeObserver &observe_copy) {
+	const auto nodes = maximum_nodes.IsValid() ? maximum_nodes.GetIndex() : memo.GetMaximumNodes();
+	const auto depth = maximum_depth.IsValid() ? maximum_depth.GetIndex() : memo.GetMaximumDepth();
 	auto &fragment = progress.fragment;
 	if (!fragment) {
 		if (!binding.expression.IsValid()) {
 			throw NotImplementedException("Cannot copy an opaque group as a native rule fragment root");
 		}
-		NativeRuleFragment result(memo, budget, binder,
-		                          maximum_nodes.IsValid() ? maximum_nodes.GetIndex() : memo.GetMaximumNodes(),
-		                          maximum_depth.IsValid() ? maximum_depth.GetIndex() : memo.GetMaximumDepth());
+		NativeRuleFragment result(memo, budget, binder, nodes, depth);
 		result.root_partition_estimate = memo.GetPartitionEstimate(binding.expression);
 		result.rewrite_scans = rewrite_scans;
 		result.preserve_partition_estimates = preserve_partition_estimates;
@@ -203,6 +203,7 @@ NativeRuleFragment::ResumeBindingCopy(const Memo &memo, const MemoBinding &bindi
 	}
 	fragment->CheckCurrent();
 	if (&fragment->memo != &memo || &fragment->budget != &budget || &fragment->binder != &binder ||
+	    fragment->maximum_nodes != nodes || fragment->maximum_depth != depth ||
 	    fragment->rewrite_scans != rewrite_scans ||
 	    fragment->preserve_partition_estimates != preserve_partition_estimates) {
 		throw InternalException("Resumable fragment copy changed search context");
