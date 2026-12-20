@@ -25,6 +25,10 @@ public:
 	DUCKDB_API shared_ptr<ObjectCacheEntry> Lookup(const string &path, idx_t size, array_ptr<const uint8_t> bytes);
 	DUCKDB_API void Remember(const string &path, idx_t size, array_ptr<const uint8_t> bytes,
 	                         shared_ptr<ObjectCacheEntry> entry);
+	DUCKDB_API void ObservePages();
+	bool data_pages = false;
+	std::atomic<bool> published {false};
+	DUCKDB_API bool TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst);
 	const void *GetStateTag() const override;
 	static constexpr idx_t MAX_BYTES = 4 << 20;
 	std::atomic<idx_t> hits {0}, matched_bytes {0}, misses {0}, stored {0};

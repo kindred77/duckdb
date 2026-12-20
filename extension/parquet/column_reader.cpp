@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 #include "column_reader.hpp"
 
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -870,6 +871,10 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 				    "Failed to read file \"%s\": Snappy decompression failure: Uncompressed data size mismatch",
 				    Reader().GetFileName());
 			}
+		}
+		auto decoder = Reader().page_decoder.lock();
+		if (decoder && decoder->TrySnappy({src, src_size}, {dst, dst_size})) {
+			break;
 		}
 		auto res = duckdb_snappy::RawUncompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst));
 		if (!res) {

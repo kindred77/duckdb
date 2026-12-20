@@ -380,8 +380,12 @@ struct ParquetReaderProjectionExpression {
 	static ParquetReaderProjectionExpression Deserialize(Deserializer &deserializer);
 };
 
+namespace selfevol {
+class ScanDecode;
+}
 class ParquetReader : public BaseFileReader {
 public:
+	weak_ptr<selfevol::ScanDecode> page_decoder;
 	//! Virtual column identifier for the "file_row_group_number" column (the file-relative row group index of each row)
 	static constexpr column_t COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER = UINT64_C(9223372036854775820);
 

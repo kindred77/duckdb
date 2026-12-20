@@ -22,6 +22,107 @@ unique_ptr<ByteEquality> ByteEquality::Builtin() {
 	return make_uniq<BuiltinEquality>();
 }
 
+void ScanDecode::ObservePages() {
+	if (data_pages || code || !entries.empty() || !reservation.Reserve(sizeof(ScanDecode))) {
+		throw InvalidInputException("Unable to reserve page decoder");
+	}
+	data_pages = true;
+}
+
+// The caller has already checked the uncompressed length. On refusal the baseline rewrites the entire buffer.
+bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst) {
+	const uint16_t endian = 1;
+	if (*const_data_ptr_cast(&endian) != 1 || src.size() < 64 || src.size() > MAX_BYTES || dst.size() > MAX_BYTES ||
+	    dst.size() < src.size() + src.size() / 2) {
+		return false;
+	}
+	if (!published) {
+		++misses;
+		return false;
+	}
+	idx_t in = 0, out = 0, runs = 0;
+	uint64_t size = 0;
+	while (in < 5) {
+		auto byte = src[in++];
+		size |= uint64_t(byte & 127) << (7 * (in - 1));
+		if (byte < 128) {
+			break;
+		}
+	}
+	if (src[in - 1] >= 128 || size != dst.size()) {
+		return false;
+	}
+	auto input = src.data();
+	auto output = dst.data();
+	while (in < src.size()) {
+		// Four one-byte literals interleaved with seven-byte copies at distance eight.
+		if (out >= 8 && src.size() - in >= 16 && dst.size() - out >= 32) {
+			auto a = Load<uint64_t>(input + in);
+			auto b = Load<uint64_t>(input + in + 8);
+			constexpr uint64_t mask = 0xffff00ffffff00ffULL;
+			constexpr uint64_t tags = 0x080d0000080d0000ULL;
+			if ((a & mask) == tags && (b & mask) == tags) {
+				auto tail = Load<uint64_t>(output + out - 8) & ~uint64_t(255);
+				Store<uint64_t>(tail | ((a >> 8) & 255), output + out);
+				Store<uint64_t>(tail | ((a >> 40) & 255), output + out + 8);
+				Store<uint64_t>(tail | ((b >> 8) & 255), output + out + 16);
+				Store<uint64_t>(tail | ((b >> 40) & 255), output + out + 24);
+				in += 16;
+				out += 32;
+				runs++;
+				continue;
+			}
+		}
+		if (in > 512 && !runs) {
+			return false;
+		}
+		auto tag = input[in++];
+		idx_t len = (tag >> 2) + 1;
+		switch (tag & 3) {
+		case 0:
+			if (len > 60 || len > src.size() - in || len > dst.size() - out) {
+				return false;
+			}
+			memcpy(output + out, input + in, len);
+			in += len;
+			break;
+		case 1:
+		case 2: {
+			idx_t distance;
+			if ((tag & 3) == 1) {
+				if (in == src.size()) {
+					return false;
+				}
+				len = 4 + ((tag >> 2) & 7);
+				distance = ((tag & 224) << 3) + input[in++];
+			} else {
+				if (src.size() - in < 2) {
+					return false;
+				}
+				distance = input[in] + (input[in + 1] << 8);
+				in += 2;
+			}
+			if (!distance || distance > out || len > dst.size() - out) {
+				return false;
+			}
+			for (idx_t j = 0; j < len; j++) {
+				output[out + j] = output[out + j - distance];
+			}
+			break;
+		}
+		default:
+			return false;
+		}
+		out += len;
+	}
+	if (out != dst.size() || !runs) {
+		return false;
+	}
+	++hits;
+	matched_bytes += runs * 32;
+	return true;
+}
+
 struct ScanDecode::Entry {
 	string path;
 	idx_t size;

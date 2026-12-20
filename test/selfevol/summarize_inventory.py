@@ -774,7 +774,8 @@ def review_windows(ledger, baseline, hot_path, forecast_path):
 
 
 def decode_receipts(name, logs):
-    """Rebuild two opposite complete SQL windows from byte equality receipts."""
+    """Rebuild two opposite complete SQL windows from scan decode receipts."""
+    unit = None
     result = []
     queries = None
     for order, path in enumerate(logs):
@@ -782,6 +783,11 @@ def decode_receipts(name, logs):
             records = list(csv.reader(stream))
         if ["state_database", "test_count"] not in records:
             raise ValueError("Incomplete decode experiment")
+        markers = [r for r in records if r and r[0] == "DECODE_UNIT"]
+        current = "page_byte" if markers == [["DECODE_UNIT", "page_byte"]] else "footer_byte"
+        if (markers and current != "page_byte") or unit not in (None, current):
+            raise ValueError("Invalid or inconsistent decode unit")
+        unit = current
         pairs = defaultdict(list)
         for r in records:
             if r and r[0] == "DECODE_PAIR":
@@ -818,12 +824,12 @@ def decode_receipts(name, logs):
                 if not work or forecast != len(pairs["training"]) * min(r[1] - r[2] for r in samples) or maintenance < native + fixed:
                     raise ValueError("Invalid prediction or charge")
             else:
-                if not re.fullmatch(r"Q[0-9]+", q) or n != len(pairs["control"]) or not work:
+                if not re.fullmatch(r"Q[0-9]+", q) or n != len(pairs["control"]) or (unit == "footer_byte" and not work):
                     raise ValueError(("Missing decode work", q))
                 gross += native - fixed
                 standalone = native - fixed - observation - maintenance - retirement
                 result.append([name, "ab"[order], q, n, native, fixed, observation, maintenance, retirement,
-                               standalone, balance, noise, "footer_byte", work])
+                               standalone, balance, noise, unit, work])
         if gross - observation - maintenance - retirement != balance:
             raise ValueError("Invalid decode net")
     return result
@@ -843,7 +849,7 @@ def benefits(ledger, output, workloads=None, shared_output=None, sql_dir=None, p
             if "work_unit" in row:
                 unit = row.pop("work_unit")
                 work = int(row.pop("hit_work"))
-                if work < 0 or unit not in {"row", "predicate_input", "footer_byte"}:
+                if work < 0 or unit not in {"row", "predicate_input", "footer_byte", "page_byte"}:
                     raise ValueError(("Invalid workload receipt", name, query))
                 hits[name, query][label] = (unit, work)
             window[query] = {k: int(v) for k, v in row.items()}

@@ -386,6 +386,9 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 	        ? selfevol::ScanDecode::Get(context)
 	        : nullptr;
 	auto offset = transport.GetLocation();
+	if (decode && decode->data_pages) {
+		decode.reset();
+	}
 	auto buffered = decode ? transport.GetReadHead(offset, footer_len) : nullptr;
 	if (buffered && buffered->IsMaterialized()) {
 		// The initial trailer read may overlap the full footer prefetch.
@@ -1568,6 +1571,10 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
     : BaseFileReader(std::move(file_p)), fs(CachingFileSystem::Get(context_p)),
       allocator(BufferAllocator::Get(context_p)), buffer_manager(BufferManager::GetBufferManager(context_p)),
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
+	auto decoder = selfevol::ScanDecode::Get(context_p);
+	if (decoder && decoder->data_pages) {
+		page_decoder = decoder;
+	}
 	auto flags = FileFlags::FILE_FLAGS_READ;
 	flags.SetRequestSizing(RequestSizing::BY_READER);
 	file_handle = fs.OpenFile(context_p, file, flags);
