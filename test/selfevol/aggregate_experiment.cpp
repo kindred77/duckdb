@@ -76,6 +76,40 @@ TEST_CASE("Self evolution partition indexes", "[.][selfevol]") {
 		}
 	}
 }
+TEST_CASE("Self evolution merge rank window", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ranks AS SELECT i, NULLIF(hash(i)%23,0) k, repeat('z',24)||i::VARCHAR v "
+	                          "FROM range(600001) t(i)"));
+	auto code = RankKernel();
+	auto check = [&](string sql, idx_t hits) {
+		INFO(sql);
+		auto expected = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		code->accepted = 0;
+		AggregateExperiment::EnableRuns(*con.context, code, AggregateExperiment::RankStage::MERGE);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(code->accepted.load() == hits);
+	};
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='48MB'"));
+	check("SELECT i,k,v FROM ranks ORDER BY k DESC NULLS FIRST,i LIMIT 13 OFFSET 540000", 13);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	check("SELECT i,k FROM ranks ORDER BY k,i DESC LIMIT 32 OFFSET 599998", 3);
+	check("SELECT i FROM ranks ORDER BY i LIMIT 1 OFFSET 600001", 0);
+	check("SELECT i FROM ranks ORDER BY i LIMIT 100 OFFSET 500000", 0);
+	check("SELECT k FROM ranks ORDER BY k NULLS FIRST LIMIT 17 OFFSET 500000", 17);
+	string branches =
+	    "SELECT * FROM ((SELECT i FROM ranks ORDER BY i DESC) UNION ALL (SELECT i FROM ranks ORDER BY i)) u ";
+	check(branches + "LIMIT 9 OFFSET 599997", 0);
+	check(branches + "LIMIT 12 OFFSET 1100000", 0);
+	check(branches + "LIMIT 5 OFFSET 1200002", 0);
+}
+
 TEST_CASE("Self evolution shared prefix sort", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -839,6 +873,8 @@ static void MeasureSummary(bool text, bool rank = false, bool grouped = false) {
 		REQUIRE(code);
 		if (grouped) {
 			AggregateExperiment::EnableMany(ctx, {host, code});
+		} else if (rank && std::getenv("YIHUDB_MERGE_RANK")) {
+			AggregateExperiment::EnableRuns(ctx, std::move(code), AggregateExperiment::RankStage::MERGE);
 		} else if (runs) {
 			AggregateExperiment::EnableRuns(ctx, std::move(code));
 		} else if (rank) {

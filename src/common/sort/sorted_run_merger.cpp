@@ -14,6 +14,8 @@
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/parallel/parallel_destroy_task.hpp"
 
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "vergesort.h"
 #include "pdqsort.h"
 
@@ -204,6 +206,9 @@ public:
 	optional_idx partition_idx;
 
 private:
+	friend class SortedRunMergerGlobalState;
+	shared_ptr<selfevol::BigIntAggregateKernel> rank;
+	idx_t skip = 0, take = 0;
 	//! Computed run boundaries
 	unsafe_vector<SortedRunPartitionBoundary> run_boundaries;
 
@@ -297,12 +302,38 @@ public:
 	}
 
 public:
-	bool AssignTask(SortedRunMergerLocalState &lstate) {
+	bool AssignTask(SortedRunMergerLocalState &lstate, optional_ptr<ExecutionContext> execution = nullptr) {
 		D_ASSERT(!lstate.partition_idx.IsValid());
 		D_ASSERT(lstate.task == SortedRunMergerTask::FINISHED);
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		if (next_partition_idx == num_partitions) {
 			return false; // Nothing left to do
+		}
+		if (!next_partition_idx && execution && !merger.is_index_sort && num_partitions > 1) {
+			using Experiment = selfevol::AggregateExperiment;
+			auto code = Experiment::ActiveRuns(context, Experiment::RankStage::MERGE);
+			auto limit = code ? Experiment::OrderedLimit(*execution, true) : nullptr;
+			if (limit && !limit->parallel && limit->limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+			    limit->limit_val.GetConstantValue() <= 32 &&
+			    limit->offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+			    limit->offset_val.GetConstantValue() >= merger.partition_size) {
+				if (Experiment::Seek(*limit, lstate.skip, lstate.take, merger.total_count)) {
+					next_partition_idx = num_partitions;
+					code->filtered_rows += lstate.skip;
+					if (lstate.skip >= merger.total_count) {
+						total_scanned = merger.total_count;
+						progress_scanned = merger.total_count;
+						return false;
+					}
+					lstate.take = MinValue(lstate.take, merger.total_count - lstate.skip);
+					lstate.rank = std::move(code);
+					lstate.partition_idx = 0;
+					lstate.task = SortedRunMergerTask::MERGE_PARTITION;
+					total_scanned = merger.total_count - lstate.take;
+					progress_scanned = lstate.skip;
+					return true;
+				}
+			}
 		}
 		lstate.partition_idx = next_partition_idx++;
 		lstate.task = SortedRunMergerTask::COMPUTE_BOUNDARIES;
@@ -606,16 +637,15 @@ void SortedRunMergerLocalState::TemplatedComputePartitionBoundaries(SortedRunMer
 
 	D_ASSERT(run_boundaries.size() == gstate.num_runs);
 
-	// Check if last partition: boundary is always end of each sorted run
-	if (p_idx == gstate.num_partitions - 1) {
+	// The two rank searches use absolute row positions instead of partition numbers.
+	idx_t total_remaining =
+	    rank ? (p_idx.GetIndex() ? skip + take : skip) : gstate.merger.PartitionRowCount(p_idx.GetIndex() + 1);
+	if (total_remaining == gstate.merger.total_count) {
 		for (idx_t run_idx = 0; run_idx < gstate.num_runs; run_idx++) {
-			run_boundaries[run_idx].begin = gstate.merger.sorted_runs[run_idx]->Count();
+			run_boundaries[run_idx].begin = run_boundaries[run_idx].end = gstate.merger.sorted_runs[run_idx]->Count();
 		}
 		return;
 	}
-
-	// Initialize "total_remaining", i.e., how much we still need to update the boundaries until we're done
-	idx_t total_remaining = gstate.merger.PartitionRowCount(p_idx.GetIndex() + 1);
 
 	// Initialize iterators, and track of which runs are actively being used in the computation, i.e., not yet fixed
 	unsafe_vector<BLOCK_ITERATOR> run_iterators;
@@ -738,6 +768,21 @@ void SortedRunMergerLocalState::TemplatedMergePartition(SortedRunMergerGlobalSta
 	using SORT_KEY = SortKey<SORT_KEY_TYPE>;
 	using BLOCK_ITERATOR = block_iterator_t<STATE, SORT_KEY>;
 
+	if (rank) {
+		// Search the lower boundary first so equal keys cannot select overlapping ranges.
+		for (idx_t i = 0; i < gstate.num_runs; i++) {
+			run_boundaries[i] = {0, gstate.merger.sorted_runs[i]->Count()};
+		}
+		TemplatedComputePartitionBoundaries<STATE, SORT_KEY_TYPE>(gstate, 0, states);
+		const auto lower = run_boundaries;
+		for (idx_t i = 0; i < gstate.num_runs; i++) {
+			run_boundaries[i].end = gstate.merger.sorted_runs[i]->Count();
+		}
+		TemplatedComputePartitionBoundaries<STATE, SORT_KEY_TYPE>(gstate, 1, states);
+		for (idx_t i = 0; i < gstate.num_runs; i++) {
+			run_boundaries[i].begin = lower[i].begin;
+		}
+	}
 	if (!merged_partition.IsSet()) {
 		merged_partition =
 		    BufferAllocator::Get(gstate.context).Allocate(gstate.merger.partition_size * sizeof(SORT_KEY));
@@ -764,6 +809,26 @@ void SortedRunMergerLocalState::TemplatedMergePartition(SortedRunMergerGlobalSta
 		}
 	}
 
+	if (rank) {
+		if (merged_partition_count != take) {
+			throw InternalException("Incomplete merge rank window");
+		}
+		SORT_KEY scratch[32], original[32];
+		string_t keys[32];
+		sel_t order[32];
+		for (idx_t j = 0; j < take; j++) {
+			scratch[j] = original[j] = merged_partition_keys[j];
+			scratch[j].Deconstruct(keys[j]);
+		}
+		if (rank->RankEncoded({keys, take}, {keys, 0}, {order, take}) != take) {
+			throw InternalException("Incomplete merge permutation");
+		}
+		for (idx_t j = 0; j < take; j++) {
+			merged_partition_keys[j] = original[order[j]];
+		}
+		rank->accepted += take;
+		return;
+	}
 	if constexpr (std::is_same<STATE, ExternalBlockIteratorState>::value) {
 		gstate.DestroyPinnedData(partition_idx.GetIndex());
 	}
@@ -1194,12 +1259,13 @@ unique_ptr<GlobalSourceState> SortedRunMerger::GetGlobalSourceState(ClientContex
 	return make_uniq<SortedRunMergerGlobalState>(context, *this);
 }
 
-SourceResultType SortedRunMerger::GetData(ExecutionContext &, DataChunk &chunk, OperatorSourceInput &input) const {
+SourceResultType SortedRunMerger::GetData(ExecutionContext &context, DataChunk &chunk,
+                                          OperatorSourceInput &input) const {
 	auto &gstate = input.global_state.Cast<SortedRunMergerGlobalState>();
 	auto &lstate = input.local_state.Cast<SortedRunMergerLocalState>();
 
 	while (chunk.size() == 0) {
-		if (!lstate.TaskFinished() || gstate.AssignTask(lstate)) {
+		if (!lstate.TaskFinished() || gstate.AssignTask(lstate, context)) {
 			lstate.ExecuteTask(gstate, &chunk);
 		} else {
 			break;

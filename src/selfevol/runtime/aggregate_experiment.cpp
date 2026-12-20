@@ -35,6 +35,7 @@ public:
 	AggregateExperiment::Observer observe;
 	AggregateExperiment::RankObserver observe_rank;
 	shared_ptr<BigIntAggregateKernel> runs;
+	AggregateExperiment::RankStage stage = AggregateExperiment::RankStage::RUN;
 	AggregateExperiment::Observer observe_groups;
 	std::optional<BigIntReduction> group_operation;
 };
@@ -93,22 +94,26 @@ void AggregateExperiment::ObserveGroups(ClientContext &context, Observer observe
 		throw InvalidInputException("Missing or duplicate grouped observation");
 	}
 }
-void AggregateExperiment::EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code) {
+void AggregateExperiment::EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code, RankStage stage) {
 	if (!code || code->operation != BigIntReduction::TOP_KEYS) {
 		throw InvalidInputException("Expected encoded rank kernel");
 	}
 	auto state = make_shared_ptr<AggregateExperimentState>();
 	state->runs = std::move(code);
+	state->stage = stage;
 	if (context.GetContext().GetRegisteredState().GetOrInsert(AGGREGATE_KEY, state) != state) {
 		throw InvalidInputException("Duplicate aggregate experiment");
 	}
 }
-shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRuns(ClientContext &context) {
+shared_ptr<BigIntAggregateKernel> AggregateExperiment::ActiveRuns(ClientContext &context, RankStage stage) {
 	shared_ptr<BigIntAggregateKernel> code;
 	if (!Settings::Get<DebugEnableCboSetting>(context)) {
 		context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
 			if (s.GetStateTag() == &AGGREGATE_TAG) {
-				code = s.Cast<AggregateExperimentState>().runs;
+				auto &state = s.Cast<AggregateExperimentState>();
+				if (state.stage == stage) {
+					code = state.runs;
+				}
 			}
 		});
 	}

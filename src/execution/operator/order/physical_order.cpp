@@ -6,6 +6,7 @@
 #include "duckdb/common/map.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
+#include "duckdb/execution/operator/set/physical_union.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -116,6 +117,63 @@ private:
 	const idx_t budget;
 	uint64_t last = 0;
 };
+
+// Only cardinality-preserving, non-throwing widening projections may be skipped.
+optional_ptr<PhysicalStreamingLimit> selfevol::AggregateExperiment::OrderedLimit(ExecutionContext &context,
+                                                                                 bool allow_ordered_union) {
+	if (!context.pipeline) {
+		return nullptr;
+	}
+	auto ops = context.pipeline->GetOperators();
+	if (ops.empty() || ops[0].get().type != PhysicalOperatorType::ORDER_BY) {
+		return nullptr;
+	}
+	for (idx_t i = 1; i < ops.size(); i++) {
+		auto &op = ops[i].get();
+		if (op.children.size() != 1) {
+			return nullptr;
+		}
+		auto &child_op = op.children[0].get();
+		if (&child_op != &ops[i - 1].get()) {
+			if (!allow_ordered_union || i != 1 || child_op.type != PhysicalOperatorType::UNION ||
+			    child_op.Cast<PhysicalUnion>().allow_out_of_order) {
+				return nullptr;
+			}
+			bool found = false;
+			for (auto &branch : child_op.children) {
+				found |= &branch.get() == &ops[0].get();
+			}
+			if (!found) {
+				return nullptr;
+			}
+		}
+		if (op.type == PhysicalOperatorType::STREAMING_LIMIT) {
+			return op.Cast<PhysicalStreamingLimit>();
+		}
+		if (op.type != PhysicalOperatorType::PROJECTION) {
+			return nullptr;
+		}
+		for (auto &expr : op.Cast<PhysicalProjection>().select_list) {
+			if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				continue;
+			}
+			if (!BoundCastExpression::IsCast(*expr)) {
+				return nullptr;
+			}
+			auto &child = BoundCastExpression::Child(expr->Cast<BoundFunctionExpression>());
+			auto &src = child.GetReturnType();
+			auto &dst = expr->GetReturnType();
+			bool widening =
+			    (src == LogicalType::TINYINT && (dst == LogicalType::BIGINT || dst == LogicalType::SMALLINT)) ||
+			    (src == LogicalType::INTEGER && dst == LogicalType::BIGINT) ||
+			    (src == LogicalType::UTINYINT && dst == LogicalType::UBIGINT);
+			if (child.GetExpressionClass() != ExpressionClass::BOUND_REF || !widening) {
+				return nullptr;
+			}
+		}
+	}
+	return nullptr;
+}
 
 // Both ordered fields are the entire row. No row identity or payload is lost by packing.
 class PackedOrder {
@@ -381,44 +439,11 @@ public:
 		}
 		output.CheckCardinality(n);
 	}
-	// Only cardinality-preserving, non-throwing widening projections may be skipped.
-	void Window(ExecutionContext &context, idx_t &offset, idx_t &count) {
-		if (!context.pipeline) {
-			return;
-		}
-		auto ops = context.pipeline->GetOperators();
-		for (idx_t i = 1; i < ops.size(); i++) {
-			auto &op = ops[i].get();
-			if (op.children.size() != 1 || &op.children[0].get() != &ops[i - 1].get()) {
-				return;
-			}
-			if (op.type == PhysicalOperatorType::STREAMING_LIMIT) {
-				selfevol::AggregateExperiment::Seek(op.Cast<PhysicalStreamingLimit>(), offset, count);
-				return;
-			}
-			if (op.type != PhysicalOperatorType::PROJECTION) {
-				return;
-			}
-			for (auto &expr : op.Cast<PhysicalProjection>().select_list) {
-				if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-					continue;
-				}
-				if (!BoundCastExpression::IsCast(*expr) ||
-				    (expr->GetReturnType() != LogicalType::BIGINT && expr->GetReturnType() != LogicalType::SMALLINT)) {
-					return;
-				}
-				auto &child = BoundCastExpression::Child(expr->Cast<BoundFunctionExpression>());
-				if (child.GetExpressionClass() != ExpressionClass::BOUND_REF ||
-				    (child.GetReturnType() != LogicalType::TINYINT &&
-				     (child.GetReturnType() != LogicalType::INTEGER || expr->GetReturnType() != LogicalType::BIGINT))) {
-					return;
-				}
-			}
-		}
-	}
 	void Order(ExecutionContext &context) {
 		idx_t take = size;
-		Window(context, position, take);
+		if (auto limit = selfevol::AggregateExperiment::OrderedLimit(context)) {
+			selfevol::AggregateExperiment::Seek(*limit, position, take);
+		}
 		code->filtered_rows += MinValue(position, size);
 		position = MinValue(position, size);
 		end = position + MinValue(size - position, take);

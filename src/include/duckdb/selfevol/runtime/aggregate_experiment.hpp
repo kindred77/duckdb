@@ -8,6 +8,7 @@
 namespace duckdb {
 class Expression;
 class PhysicalTopN;
+class ExecutionContext;
 class PhysicalStreamingLimit;
 struct AggregateFilterData;
 struct AggregateObject;
@@ -159,13 +160,18 @@ struct AggregateExperiment {
 	bool Prepare(DataChunk &chunk, AggregateFilterDataSet &filters);
 	DUCKDB_API static void ObserveGroups(ClientContext &context, Observer observe,
 	                                     std::optional<BigIntReduction> operation = {});
-	DUCKDB_API static void EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code);
-	static shared_ptr<BigIntAggregateKernel> ActiveRuns(ClientContext &context);
+	enum class RankStage : uint8_t { RUN, MERGE };
+	DUCKDB_API static void EnableRuns(ClientContext &context, shared_ptr<BigIntAggregateKernel> code,
+	                                  RankStage stage = RankStage::RUN);
+	static shared_ptr<BigIntAggregateKernel> ActiveRuns(ClientContext &context, RankStage stage = RankStage::RUN);
 	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe);
 	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
 	                                       double &native_ns, double &fixed_ns);
 	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, RankObserver &observe);
-	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count);
+	static optional_ptr<PhysicalStreamingLimit> OrderedLimit(ExecutionContext &context,
+	                                                         bool allow_ordered_union = false);
+	static bool Seek(PhysicalStreamingLimit &limit, idx_t &offset, idx_t &count,
+	                 optional_idx branch_rows = optional_idx::Invalid());
 	DUCKDB_API static bool CanRank(const PhysicalTopN &op);
 	static shared_ptr<BigIntAggregateKernel> BindRank(ClientContext &context, const PhysicalTopN &op,
 	                                                  RankObserver &observe);

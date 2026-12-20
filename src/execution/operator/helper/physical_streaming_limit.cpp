@@ -37,8 +37,9 @@ public:
 	optional_idx offset;
 };
 
-// A single sorted source may discharge the exact constant offset before emitting the first chunk.
-bool selfevol::AggregateExperiment::Seek(PhysicalStreamingLimit &op, idx_t &offset, idx_t &count) {
+// Ordered sources may discharge only the offset covered by their own rows.
+bool selfevol::AggregateExperiment::Seek(PhysicalStreamingLimit &op, idx_t &offset, idx_t &count,
+                                         optional_idx branch_rows) {
 	if (!op.op_state || op.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
 	    op.offset_val.Type() != LimitNodeType::CONSTANT_VALUE) {
 		return false;
@@ -49,7 +50,22 @@ bool selfevol::AggregateExperiment::Seek(PhysicalStreamingLimit &op, idx_t &offs
 	}
 	auto &state = op.op_state->Cast<StreamingLimitGlobalState>();
 	idx_t initial = 0;
-	if (!state.current_offset.compare_exchange_strong(initial, skip)) {
+	if (branch_rows.IsValid()) {
+		if (op.parallel) {
+			return false;
+		}
+		initial = state.current_offset.load();
+		if (initial >= skip + take) {
+			return false;
+		}
+		if (initial > skip) {
+			take -= initial - skip;
+			skip = 0;
+		} else {
+			skip = MinValue(skip - initial, branch_rows.GetIndex());
+		}
+	}
+	if (!state.current_offset.compare_exchange_strong(initial, initial + skip)) {
 		return false;
 	}
 	offset = skip;
