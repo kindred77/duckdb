@@ -187,7 +187,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | --- | --- | --- |
 | DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；该 LIMITED_DISTINCT 纪元为 21 通过/2 个计划失败；[分组统计后续切片](gporca_alignment_a5_group_metadata.md)已使过滤文件完整通过，最新为 22 通过/1 个共享输入计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
-| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)和[双范围 IEJoin](#双范围-iejoin)；仍缺 Blockwise NL，snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
+| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)和[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)。ANY 顶层 OR、ASOF、POSITIONAL、非默认 Delim 仍待迁移。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
 | 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
@@ -279,6 +279,20 @@ IEJoinUnion::InitializeTables 和 PhysicalJoin::GetSources 后，复用现有比
 - cd7a4090702 集成远端哈希连接剩余谓词改动后重新构建，32 项定向回归通过、0 跳过。
   18 对跨批次结果再次一致，文本计划仍为 12 个 IEJoin 和 6 个哈希连接。该证据限于此提交。
 
-下一项复用 PhysicalBlockwiseNLJoin 的右侧列集合与原生投影恢复，区分比较连接和 LogicalAnyJoin 的条件绑定。
-先验证 Memo 身份、左右列偏移、NULL 与裁剪列，再核对两侧统计、成对求值和固定重放。
-内核不支持 MARK、SINGLE、RIGHT_SEMI 和 RIGHT_ANTI，须在候选检查阶段拒绝，其他合法实现继续竞争。
+### 分块嵌套循环
+
+- 核对原生 plan_any_join、plan_comparison_join 和 PhysicalBlockwiseNLJoin。两条入口与固定构造共用投影恢复。
+  比较键的右列按完整左输入宽度偏移，ANY 谓词已在两侧列上绑定，不能二次偏移。
+  Memo 保存条件、连接类型和投影映射。比较连接仅在已支持的键域内且哈希和普通 NL 均不合法时补此实现。
+  MARK、SINGLE、RIGHT_SEMI、RIGHT_ANTI 不进入该内核。
+- 复用 RelationStatisticsHelper 的外连接补 NULL 和半连接、反连接无键估算。先请求右侧，用已有列集合布局计物化，
+  按两侧行数乘积和表达式节点数估算求值工作。未校准提前结束的节省。
+- 发现顶层 OR 会绕过 DisjunctiveJoinRewriter。单线程两侧各 4096 行，键为 i 和 i+1，
+  LEFT JOIN 两个等值条件取 OR，单次 EXPLAIN ANALYZE 原生四个哈希连接 4.6 ms，直接分块 45.2 ms。
+  该样例仅定位风险。当前语句准入保守保留所有顶层 OR 给原生路径，包括不能拆分的 OR。
+- #6 下一步复用原生拆分资格和分支构造，核对重叠匹配、NULL、重复行、外连接未匹配行和共享输入代价。
+  仅当拆分与原谓词能同场定价、固定重放且上述样例无退化时撤销准入限制。依赖共享定价的缺口归 #4 跟踪。
+- Linux reldebug 单任务增量构建，最高 78°C，两个变更头的 17 和 43 个依赖对象均已更新。
+  相邻回归 227 项通过、0 跳过。cbo_blockwise 对六条含 NULL、重复行的 SQL 分别核对两次固定构造、
+  两次预编译执行与原生有序结果，另验顶层 OR 不进入 CBO。4096 行样例复查开关两侧均为四个哈希连接，
+  计数均为 4096。未单独验证 ANY 手工裁剪映射，未关闭 S5 全域门。

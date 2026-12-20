@@ -27,6 +27,7 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -201,6 +202,11 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 		});
 		return;
 	}
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		if (!node.Cast<LogicalAnyJoin>().condition) {
+			throw NotImplementedException("Memo ANY join requires a bound condition");
+		}
+		return;
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (node.Cast<LogicalComparisonJoin>().filter_pushdown) {
 			throw NotImplementedException("Memo cannot capture join filter construction state");
@@ -266,12 +272,13 @@ NativeOperatorSnapshot::CaptureColumnLifetimeOperator(unique_ptr<LogicalOperator
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_types.size() != 2) {
 			throw InternalException("Column lifetime candidate requires two join inputs");
 		}
-		if (node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			node->types = node->Cast<LogicalComparisonJoin>().GetOutputTypes(child_types[0], child_types[1]);
+		if (node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			node->types = node->Cast<LogicalJoin>().GetOutputTypes(child_types[0], child_types[1]);
 		} else {
 			node->types = child_types[0];
 			node->types.insert(node->types.end(), child_types[1].begin(), child_types[1].end());
@@ -457,6 +464,16 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		auto limit = make_uniq<LogicalLimit>(CopyLimitNode(source.limit_val), CopyLimitNode(source.offset_val));
 		limit->unpruned_offset = source.unpruned_offset;
 		result = std::move(limit);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_ANY_JOIN: {
+		auto &source = node->Cast<LogicalAnyJoin>();
+		auto join = make_uniq<LogicalAnyJoin>(source.join_type);
+		join->condition = source.condition->Copy();
+		join->mark_index = source.mark_index;
+		join->left_projection_map = source.left_projection_map;
+		join->right_projection_map = source.right_projection_map;
+		result = std::move(join);
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {

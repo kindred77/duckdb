@@ -8,6 +8,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -81,6 +82,96 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 	}
 }
 } // namespace
+
+TEST_CASE("CBO binds blockwise predicates against both full inputs", "[cbo][cbo_plan_selection][cbo_blockwise]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE bl(i INTEGER, j INTEGER); CREATE TABLE br(k INTEGER, v INTEGER); "
+	              "INSERT INTO bl VALUES (1,10),(1,10),(2,NULL),(NULL,12),(7,40); "
+	              "INSERT INTO br VALUES (1,11),(2,10),(4,NULL),(NULL,12)"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k OR a.j=b.v");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
+	con.Commit();
+	using Type = LogicalOperatorType;
+	const vector<pair<string, Type>> cases {
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON abs(a.i-b.k)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
+	    {"SELECT a.j,b.k FROM bl a FULL JOIN br b ON abs(a.j-b.v)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
+	    {"SELECT a.i FROM bl a SEMI JOIN br b ON abs(a.i-b.k)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
+	    {"SELECT a.j FROM bl a ANTI JOIN br b ON abs(a.i-b.k)<2 ORDER BY ALL", Type::LOGICAL_ANY_JOIN},
+	    {"SELECT a.i FROM bl a SEMI JOIN br b ON a.i<b.k AND a.j<>b.v ORDER BY ALL", Type::LOGICAL_COMPARISON_JOIN},
+	    {"SELECT a.j FROM bl a ANTI JOIN br b ON a.i>b.k AND a.j<>b.v ORDER BY ALL", Type::LOGICAL_COMPARISON_JOIN}};
+	for (auto &entry : cases) {
+		auto &sql = entry.first;
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, 300000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			auto join = result.best;
+			while (join->children.size() == 1) {
+				join = join->children[0];
+			}
+			REQUIRE(join->children.size() == 2);
+			auto &snapshot = memo.GetOperatorSnapshot(join->expression);
+			CHECK(snapshot.GetOperator().type == entry.second);
+			CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN);
+			CHECK(join->input.build_child == 1);
+			CHECK(join->input.column_data_block.has_value());
+			CHECK(join->input.extra_cpu_work == 5 * 4 * double(snapshot.GetScalarProperties([]() {}).node_count));
+			CHECK(join->properties.order.keys.empty());
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget,
+				                                                     *planner.binder);
+				auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::BLOCKWISE_NL_JOIN) == 1);
+			}
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		idx_t calls = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			calls++;
+			CHECK(SelectedPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::BLOCKWISE_NL_JOIN) == 1);
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
+		config.get_result_collector = nullptr;
+		CHECK(calls == 2);
+	}
+}
 
 TEST_CASE("CBO prices and constructs single and double range joins",
           "[cbo][cbo_plan_selection][cbo_pwmj][cbo_iejoin]") {
