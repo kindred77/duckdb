@@ -20,10 +20,13 @@ public:
 
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
+	static bool CanRewrite(const LogicalOperator &join);
+
 private:
+	// Branches borrow the condition until the replacement plan has been built.
 	struct Branch {
-		unique_ptr<Expression> left_expr;
-		unique_ptr<Expression> right_expr;
+		reference<const Expression> left_expr;
+		reference<const Expression> right_expr;
 		ExpressionType comparison_type;
 	};
 
@@ -39,10 +42,9 @@ private:
 
 	unique_ptr<LogicalOperator> OptimizeInternal(unique_ptr<LogicalOperator> op, BindingReplacementGraph &replacements);
 
-	bool ShouldRewrite(const LogicalOperator &join, const unordered_set<TableIndex> &left_tables,
-	                   const unordered_set<TableIndex> &right_tables, vector<Branch> &out_branches) const;
-	bool FlattenOR(const Expression &expr, const unordered_set<TableIndex> &left_tables,
-	               const unordered_set<TableIndex> &right_tables, vector<Branch> &out) const;
+	static bool CollectBranches(const LogicalOperator &join, vector<Branch> &out_branches);
+	static bool FlattenOR(const Expression &expr, const unordered_set<TableIndex> &left_tables,
+	                      const unordered_set<TableIndex> &right_tables, vector<Branch> &out);
 
 	// Main builders for each join type
 	unique_ptr<LogicalOperator> BuildInnerJoin(const CTEInfo &left_cte, const CTEInfo &right_cte,

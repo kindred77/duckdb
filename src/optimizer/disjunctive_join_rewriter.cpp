@@ -45,16 +45,8 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::OptimizeInternal(unique_ptr
 	}
 	auto &join = op->Cast<LogicalAnyJoin>();
 
-	unordered_set<TableIndex> left_tables, right_tables;
-	for (auto &b : join.children[0]->GetColumnBindings()) {
-		left_tables.insert(b.table_index);
-	}
-	for (auto &b : join.children[1]->GetColumnBindings()) {
-		right_tables.insert(b.table_index);
-	}
-
 	vector<Branch> branches;
-	if (!ShouldRewrite(join, left_tables, right_tables, branches)) {
+	if (!CollectBranches(join, branches)) {
 		return op;
 	}
 
@@ -113,9 +105,15 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::OptimizeInternal(unique_ptr
 	return epilogue;
 }
 
-bool DisjunctiveJoinRewriter::ShouldRewrite(const LogicalOperator &join, const unordered_set<TableIndex> &left_tables,
-                                            const unordered_set<TableIndex> &right_tables,
-                                            vector<Branch> &out_branches) const {
+bool DisjunctiveJoinRewriter::CanRewrite(const LogicalOperator &join) {
+	vector<Branch> branches;
+	return CollectBranches(join, branches);
+}
+
+bool DisjunctiveJoinRewriter::CollectBranches(const LogicalOperator &join, vector<Branch> &out_branches) {
+	if (join.type != LogicalOperatorType::LOGICAL_ANY_JOIN || join.children.size() != 2) {
+		return false;
+	}
 	auto &any_join = join.Cast<LogicalAnyJoin>();
 	switch (any_join.join_type) {
 	case JoinType::INNER:
@@ -142,6 +140,14 @@ bool DisjunctiveJoinRewriter::ShouldRewrite(const LogicalOperator &join, const u
 		return false;
 	}
 
+	unordered_set<TableIndex> left_tables, right_tables;
+	for (auto &b : join.children[0]->GetColumnBindings()) {
+		left_tables.insert(b.table_index);
+	}
+	for (auto &b : join.children[1]->GetColumnBindings()) {
+		right_tables.insert(b.table_index);
+	}
+
 	if (!FlattenOR(expr, left_tables, right_tables, out_branches)) {
 		return false;
 	}
@@ -150,7 +156,7 @@ bool DisjunctiveJoinRewriter::ShouldRewrite(const LogicalOperator &join, const u
 }
 
 bool DisjunctiveJoinRewriter::FlattenOR(const Expression &expr, const unordered_set<TableIndex> &left_tables,
-                                        const unordered_set<TableIndex> &right_tables, vector<Branch> &out) const {
+                                        const unordered_set<TableIndex> &right_tables, vector<Branch> &out) {
 	// Bound the quadratic exclusion expansion and the cost of optimizing the generated plan.
 	static constexpr idx_t MAX_BRANCH_COUNT = 16;
 	if (out.size() >= MAX_BRANCH_COUNT) {
@@ -184,16 +190,11 @@ bool DisjunctiveJoinRewriter::FlattenOR(const Expression &expr, const unordered_
 		return false;
 	}
 
-	Branch b;
 	if (l_side == JoinSide::LEFT) {
-		b.left_expr = left.Copy();
-		b.right_expr = right.Copy();
+		out.push_back({left, right, expr.GetExpressionType()});
 	} else {
-		b.left_expr = right.Copy();
-		b.right_expr = left.Copy();
+		out.push_back({right, left, expr.GetExpressionType()});
 	}
-	b.comparison_type = expr.GetExpressionType();
-	out.push_back(std::move(b));
 	return true;
 }
 
@@ -407,8 +408,8 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::NormalizeOutput(
 
 JoinCondition DisjunctiveJoinRewriter::CreateJoinCondition(const Branch &branch, ColumnBindingReplacer &left_replacer,
                                                            ColumnBindingReplacer &right_replacer) {
-	auto left_expr = branch.left_expr->Copy();
-	auto right_expr = branch.right_expr->Copy();
+	auto left_expr = branch.left_expr.get().Copy();
+	auto right_expr = branch.right_expr.get().Copy();
 	left_replacer.VisitExpression(&left_expr);
 	right_replacer.VisitExpression(&right_expr);
 	return JoinCondition(std::move(left_expr), std::move(right_expr), branch.comparison_type);
@@ -463,11 +464,7 @@ vector<unique_ptr<Expression>> DisjunctiveJoinRewriter::CreateNullExprs(const ve
 vector<DisjunctiveJoinRewriter::Branch> DisjunctiveJoinRewriter::SwapBranches(const vector<Branch> &branches) {
 	vector<Branch> swapped;
 	for (auto &branch : branches) {
-		Branch b;
-		b.left_expr = branch.right_expr->Copy();
-		b.right_expr = branch.left_expr->Copy();
-		b.comparison_type = branch.comparison_type;
-		swapped.push_back(std::move(b));
+		swapped.push_back({branch.right_expr, branch.left_expr, branch.comparison_type});
 	}
 	return swapped;
 }
