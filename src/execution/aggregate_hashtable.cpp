@@ -65,7 +65,8 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 	state.owner = this;
 	state.initialized = true;
 	clustered_state.all_clustered = AllAggregatesClustered(aggregate_objects_p);
-	if (aggregate_objects_p.size() == 2 || (aggregate_objects_p.size() <= 1 && payload_types.empty())) {
+	if ((aggregate_objects_p.size() >= 2 && aggregate_objects_p.size() <= 4) ||
+	    (aggregate_objects_p.size() <= 1 && payload_types.empty())) {
 		reduction = selfevol::ClusteredReduction::Bind(context, aggregate_objects_p, payload_types);
 	}
 	clustered_state.n_clustered = CountAggregatesClustered(aggregate_objects_p);
@@ -827,8 +828,8 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 		if (capacity >= ClusteredAggr::MAX_GID_COUNT) {
 			return false;
 		}
-		if (reduction && reduction->code && filter.size() == 2 && filter[0] == 0 && filter[1] == 1 &&
-		    payload.size() == count && this->count <= 256 &&
+		if (reduction && reduction->code && reduction->count_filters.empty() && filter.size() == 2 && filter[0] == 0 &&
+		    filter[1] == 1 && payload.size() == count && this->count <= 256 &&
 		    reduction->Scatter(
 		        state.row_state, layout_ptr->GetAggregates(), payload, capacity, nullptr,
 		        FlatVector::GetData<uint64_t>(state.ht_offsets),
@@ -877,6 +878,10 @@ bool GroupedAggregateHashTable::UpdateAggregatesClustered(DataChunk &payload, co
 
 void GroupedAggregateHashTable::UpdateAggregates(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
                                                  bool ht_offsets_valid) {
+	if (reduction && !reduction->count_filters.empty() &&
+	    reduction->TryFilteredCounts(state.addresses, payload, filter, count)) {
+		return;
+	}
 	// evaluate every aggregate filter once for this chunk
 	filter_set.ApplyFilters(payload, filter);
 	using Clock = std::chrono::steady_clock;

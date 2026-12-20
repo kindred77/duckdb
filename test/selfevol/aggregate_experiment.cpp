@@ -1548,6 +1548,10 @@ TEST_CASE("Self evolution clustered counts", "[.][selfevol]") {
 	};
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cnt AS SELECT 'long group key '||CAST(i%5 AS VARCHAR) k, CASE WHEN i%5=1 "
 	                          "OR i%7=0 THEN NULL ELSE i END v FROM range(20003) t(i)"));
+	check("SELECT k,count(*) FILTER (WHERE v>15000),count(*) FILTER (WHERE v%2=0) FROM cnt GROUP BY k ORDER BY k", "");
+	check("SELECT k,sum(CASE WHEN v%3=0 THEN 1 ELSE 0 END),sum(CASE WHEN v%3=1 THEN 1 ELSE 0 END),sum(CASE WHEN v%3=2 "
+	      "THEN 1 ELSE 0 END),sum(CASE WHEN v IS NULL THEN 1 ELSE 0 END) FROM cnt GROUP BY k ORDER BY k",
+	      "");
 	check("SELECT k,count(*),count(v) FROM cnt GROUP BY k ORDER BY k", "");
 	check("SELECT k,count(*) FROM cnt GROUP BY k ORDER BY k", "");
 	check("SELECT DISTINCT v::INTEGER i,DATE '2020-01-01'+(v%70)::INT d FROM cnt ORDER BY ALL", "");
