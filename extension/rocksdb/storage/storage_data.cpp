@@ -544,8 +544,11 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	                                        [&](const StorageColumn &value) { return value.column_id == column; });
 	Require(schema_column != table.definition.columns.end(), "Unknown Delta column");
 	const auto ordinal = uint32_t(schema_column - table.definition.columns.begin());
-	const DeltaKey key {
-	    {domain, snapshot.domain->catalog, table.table_id, tablet}, row_group.row_group_id, ordinal, range};
+	const DeltaKey key {{domain, snapshot.domain->catalog, table.table_id, tablet},
+	                    row_group.row_group_id,
+	                    ordinal,
+	                    range,
+	                    table.definition.primary_key_column != 0};
 	const auto encoded_key = EncodeDeltaKey(key);
 	if (cache) {
 		const auto found = cache->deltas.find(encoded_key);
@@ -651,7 +654,8 @@ struct MutationColumns {
 
 MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
                                         std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
-	Require(table.definition.primary_key_column != 0, "Positional table mutations are not enabled");
+	Require(table.definition.primary_key_column || kind == MutationKind::INSERT,
+	        "Positional updates and deletes are not enabled");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
 	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),
@@ -1203,7 +1207,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 	}
 	auto &primary = transaction.pending.primary;
 	bool append_hint = false;
-	if (kind == MutationKind::INSERT) {
+	if (kind == MutationKind::INSERT && table.definition.primary_key_column) {
 		Require(primary_index < columns.size(), "INSERT omitted its primary key");
 		Reservation planning(domain.manager, PrimaryLookupBytes(count, primary_bytes, limit));
 		std::unordered_set<string> unique;
@@ -1254,7 +1258,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		}
 		Require(rewrite_slots.empty() ? keys.size() == count : reused, "Missing destination tablet for primary keys");
 		append_hint = ordered && !keys.empty() && (primary.empty() || primary.rbegin()->first < keys.front());
-	} else {
+	} else if (kind != MutationKind::INSERT) {
 		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
 		Require(kind != MutationKind::DELETE || delete_keys.size() == count, "Missing resolved delete keys");
 	}
@@ -1281,7 +1285,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				        "Primary key changes require delete and insert");
 			}
 		}
-		if (kind != MutationKind::UPDATE) {
+		if (kind != MutationKind::UPDATE && table.definition.primary_key_column) {
 			Require(location.row_group_id > 0 && location.row_group_id < UINT32_MAX && location.ordinal < UINT32_MAX,
 			        "Original primary location capacity exceeded");
 			using Location = migration::codec::RowLocation;
@@ -1448,7 +1452,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet},
 			              row_group.row_group_id,
 			              column_ordinal,
-			              entry.first};
+			              entry.first,
+			              table.definition.primary_key_column != 0};
 			auto private_key = EncodeDeltaKey(key);
 			auto selected = Vector::Ref(input.data[column]);
 			if (!identity) {
@@ -1949,10 +1954,11 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 					projected_columns.push_back(column);
 				}
 			}
-			const bool primary_only = ids.empty() && std::binary_search(entry.columns.begin(), entry.columns.end(),
-			                                                            table.definition.primary_key_column);
-			if (primary_only) {
-				projection.push_back({table.definition.primary_key_column, table.definition.columns.front().type});
+			const auto &anchor = table.definition.columns.front();
+			const bool anchor_only =
+			    ids.empty() && std::binary_search(entry.columns.begin(), entry.columns.end(), anchor.column_id);
+			if (anchor_only) {
+				projection.push_back({anchor.column_id, anchor.type});
 			}
 			auto base_options = snapshot.domain->BaseOptions(policy.page_max_bytes);
 			if (selection || page_admitted) {
@@ -1988,12 +1994,11 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 					CheckBasePageDirectory(reader, row_group, table.definition, entry, ids[column], committed_bases,
 					                       private_bases, scan_metrics);
 				}
-				if (primary_only) {
-					CheckBasePageDirectory(reader, row_group, table.definition, entry,
-					                       table.definition.primary_key_column, committed_bases, private_bases,
-					                       scan_metrics);
+				if (anchor_only) {
+					CheckBasePageDirectory(reader, row_group, table.definition, entry, anchor.column_id,
+					                       committed_bases, private_bases, scan_metrics);
 				}
-				if (!overlay && (!projected_columns.empty() || primary_only)) {
+				if (!overlay && (!projected_columns.empty() || anchor_only)) {
 					reader.RememberOriginalDirectoryProof(table, row_group, scan_metrics);
 				}
 			}
@@ -2490,6 +2495,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		}
 	};
 	stop();
+	Require(table.definition.primary_key_column, "Primary lookup requires a primary key");
 	Require(input_keys.size() <= UINT32_MAX && input_keys.GetType() == table.definition.columns.front().type,
 	        "Lookup keys do not match the primary schema");
 	Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
@@ -3271,7 +3277,8 @@ struct CompactionInput {
 				        compact.max_workspace_bytes);
 				Add(fixed_workspace, validation_bytes, compact.max_workspace_bytes);
 				Reservation delta_metadata(domain.manager, validation_bytes);
-				const auto key = DecodeDeltaKey(iterator->key().ToStringView());
+				const auto key =
+				    DecodeTableDeltaKey(iterator->key().ToStringView(), table.definition.primary_key_column != 0);
 				Require(key.column_id < touched.size(), "Unknown compaction Delta column");
 				DecodeDeltaRecord(key, iterator->value().ToStringView(),
 				                  {policy.delta_page_rows, original.row_count, key.column_id}, policy.page_max_bytes);
@@ -3312,7 +3319,11 @@ struct CompactionInput {
 			for (idx_t range = first / original.delta_rows_per_range;
 			     count && range <= (first + count - 1) / original.delta_rows_per_range; ++range) {
 				CheckStop();
-				const DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet}, source, physical, range};
+				const DeltaKey key {{KeyDomain::DELTA, domain.catalog, table_id, tablet},
+				                    source,
+				                    physical,
+				                    range,
+				                    table.definition.primary_key_column != 0};
 				rocksdb::PinnableSlice value;
 				const auto status =
 				    domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(), EncodeDeltaKey(key), &value);
@@ -3641,6 +3652,7 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 		transaction.reservation->used = fold_reserved;
 		transaction.reservation->Resize(fold_reserved);
 	}
+	Require(table.definition.primary_key_column, "Positional row rewrites are not enabled");
 	auto rewrite_head = transaction.Head(table_id, tablet, true);
 	const auto saved_active = std::find(sources.begin(), sources.end(), rewrite_head.active_group_id) != sources.end()
 	                              ? 0

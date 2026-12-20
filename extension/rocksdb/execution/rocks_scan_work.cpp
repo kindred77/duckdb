@@ -473,7 +473,7 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 					const auto &value = page(begin + column * count + ordinal);
 					work->base_gets += reads;
 					work->base_bytes += reads * value.encoded_bytes;
-					if (!column) {
+					if (!column && source.table.definition.primary_key_column) {
 						continue;
 					}
 					const auto [first, last] = DeltaRangeBounds(value, layout.stats.base_layout->delta_page_rows);
