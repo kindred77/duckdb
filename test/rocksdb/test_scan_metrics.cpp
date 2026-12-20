@@ -106,6 +106,56 @@ TEST_CASE("Original scan metrics count work once across page slices and staged c
 	CheckMetrics(domain, table, staged);
 }
 
+TEST_CASE("Unplanned long scans distinguish an empty Delta range from a late update", "[rocks_scan_metrics]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.delta_rows_per_range = 8;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("delta-range-probe"), 1,
+	                     options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	for (int64_t i = 1; i <= 40; ++i) {
+		DataChunk rows;
+		Rows(rows, manager.GetBufferAllocator(), {{i, i}});
+		insert->Stage(table, 1, MutationKind::INSERT, rows, BOTH);
+	}
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto old = domain.CaptureSnapshot();
+	auto check = [&](StorageSnapshot &view, int64_t last) {
+		ScanReadPlan plan;
+		plan.output_columns = {2};
+		plan.collect_metrics = true;
+		auto cursor = view.OpenColumnScan(table, 1, plan);
+		int64_t seen = 0;
+		while (auto batch = cursor->Next()) {
+			for (const auto value : batch->data.data[0].Values<int64_t>()) {
+				++seen;
+				REQUIRE(value.GetValue() == (seen == 40 ? last : seen));
+			}
+		}
+		REQUIRE(seen == 40);
+		REQUIRE(cursor->metrics()->pages_considered == 40);
+		REQUIRE((cursor->metrics()->delta_gets == 0) == (last == 40));
+	};
+	check(*old, 40);
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(40)));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(99);
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	StorageSnapshot local(*update);
+	check(local, 99);
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	check(*old, 40);
+	check(*domain.CaptureSnapshot(), 99);
+}
+
 TEST_CASE("Scan metrics retain actual failed Delta work without publishing output", "[rocks_scan_metrics_failure]") {
 	using namespace domain_detail;
 	bool staged = false;

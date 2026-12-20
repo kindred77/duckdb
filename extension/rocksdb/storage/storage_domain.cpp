@@ -2094,6 +2094,38 @@ struct ColumnScanCursor::State {
 		}
 		return true;
 	}
+	void ProbeDeltaRange() const {
+		// A single seek can replace repeated missing Gets on long unpruned scans.
+		if (include_targets || snapshot.state->overlay || read_columns.empty() ||
+		    MinValue<idx_t>(group->page_set_count, range.past_last_page_ordinal) < idx_t(next_page) + 32 ||
+		    std::find(page_probe_needed.begin(), page_probe_needed.end(), uint8_t(1)) != page_probe_needed.end()) {
+			return;
+		}
+		auto &core = *snapshot.state->core;
+		const RowGroupCoordinate key {table, tablet, group->row_group_id};
+		if (core.HasEmptyDeltaGroup(key)) {
+			return;
+		}
+		Check();
+		const auto bounds = DeltaGroupRange(core.domain->catalog, table, tablet, group->row_group_id);
+		rocksdb::Slice lower(bounds.lower), upper(bounds.upper);
+		auto reads = core.Reads();
+		reads.iterate_lower_bound = &lower;
+		reads.iterate_upper_bound = &upper;
+		reads.fill_cache = false;
+		auto deltas = core.domain->NewIterator(reads);
+		if (deltas->status().ok()) {
+			deltas->SeekToFirst();
+		}
+		const auto status = deltas->status();
+		if (status.IsBusy() || status.IsMemoryLimit()) {
+			return;
+		}
+		CheckRead(status);
+		if (!deltas->Valid()) {
+			core.RememberEmptyDeltaGroup(key);
+		}
+	}
 	bool Advance(unique_ptr<FileHandle> &opened) {
 		if (done) {
 			return false;
@@ -2141,6 +2173,7 @@ struct ColumnScanCursor::State {
 				continue;
 			}
 			auto &core = *snapshot.state->core;
+			ProbeDeltaRange();
 			group_metadata = make_uniq<Reservation>(core.domain->manager, core.domain->options.max_metadata_bytes);
 			deleted.emplace(ReadDeleted(core, snapshot.state->overlay.get(), table, tablet, *group, *group_metadata,
 			                            true, nullptr, [&](idx_t bytes) {
