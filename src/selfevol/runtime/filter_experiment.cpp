@@ -56,6 +56,7 @@ public:
 		binder = nullptr;
 		offer = nullptr;
 	}
+	shared_ptr<std::atomic<idx_t>> residual_batch;
 	FilterExperiment::Capture capture;
 	FilterExperiment::PriceCapture prices;
 	FilterExperiment::Offer offer;
@@ -165,6 +166,24 @@ void FilterExperiment::ObserveScans(ClientContext &context, ScanSampler sample, 
 		throw InvalidInputException("Missing or duplicate scan observer");
 	}
 }
+void FilterExperiment::EnableResidualBatch(ClientContext &context, shared_ptr<std::atomic<idx_t>> rows) {
+	auto state = make_shared_ptr<FilterExperimentState>([] { return Binder(); }, false, true, true);
+	state->residual_batch = std::move(rows);
+	if (!state->residual_batch ||
+	    context.GetContext().GetRegisteredState().GetOrInsert(EXPERIMENT_KEY, state) != state) {
+		throw InvalidInputException("Missing counter or occupied residual filter slot");
+	}
+}
+shared_ptr<std::atomic<idx_t>> FilterExperiment::ResidualBatch(ClientContext &context) {
+	shared_ptr<std::atomic<idx_t>> rows;
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
+		if (state.GetStateTag() == &EXPERIMENT_TAG) {
+			rows = state.Cast<FilterExperimentState>().residual_batch;
+		}
+	});
+	return rows;
+}
+
 void FilterExperiment::EnableBoundary(ClientContext &context, Capture capture, bool single_key) {
 	auto state = context.GetContext().GetRegisteredState().GetOrInsert(
 	    EXPERIMENT_KEY, make_shared_ptr<FilterExperimentState>(std::move(capture), false, true, single_key));

@@ -62,7 +62,7 @@ Q65,table,node,LITERAL_PROJECT,1,1,admitted,
 Q66,table,node,LITERAL_PROJECT,1,1,admitted,
 Q67,table,node,LITERAL_PROJECT,1,1,admitted,
 Q68,table,node,TABLE_SCAN,1,1,admitted,
-Q69,table,node,TABLE_SCAN,1,1,rejected,cost
+Q69,table,node,TABLE_SCAN,1,1,admitted,
 Q70,table,node,TABLE_SCAN,1,1,admitted,
 Q71,table,node,JOIN_PROBE,1,1,admitted,
 Q72,empty_side,node,UNGROUPED_AGGREGATE,1,1,admitted,
