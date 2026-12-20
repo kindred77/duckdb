@@ -4331,6 +4331,44 @@ TEST_CASE("CBO cross product build memory follows the retained column collection
 	CHECK(column_memory() == baseline);
 }
 
+TEST_CASE("CBO keeps a buffered probe live across an independent CTE build",
+          "[cbo][cbo_plan_selection][cbo_cte_siblings]") {
+	const auto threads = GENERATE(1, 2);
+	const bool chained = GENERATE(false, true);
+	CAPTURE(threads, chained);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	const string sql = "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), "
+	                   "b AS MATERIALIZED (SELECT j FROM range(8192) t(j))";
+	const string tail =
+	    chained ? ", c AS MATERIALIZED (SELECT j FROM b) SELECT l.i,r.j FROM " : " SELECT l.i,r.j FROM ";
+	auto plan = PrepareFixedCTEPlan(con,
+	                                sql + tail + "(SELECT i FROM a LIMIT 1) l CROSS JOIN (SELECT j FROM " +
+	                                    (chained ? "c" : "b") + " LIMIT 1 OFFSET 2048) r",
+	                                200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &outer = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(2048));
+		REQUIRE(outer.exchange);
+		const auto actual = outer.exchange->GetConsumerSummary();
+		CHECK(actual.buffered == 1);
+		CHECK(actual.materialized == 0);
+		CHECK(plan.delivery.buffered == actual.buffered);
+		CHECK(plan.delivery.materialized == actual.materialized);
+		REQUIRE(outer.working_table);
+		CHECK(outer.working_table->Count() == 0);
+		const auto capacity = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + idx_t(threads > 1);
+		CHECK(plan.delivery_writes == double(capacity * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		CHECK(control->active == 0);
+	}
+}
+
 TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan_selection][cbo_cte_phases]") {
 	const auto threads = GENERATE(1, 2);
 	const bool reverse = GENERATE(false, true);

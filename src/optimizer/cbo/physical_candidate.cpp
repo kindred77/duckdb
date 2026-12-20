@@ -4425,7 +4425,8 @@ struct NativePhysicalCandidateProvider::State {
 			bool waits_for_build;
 			double prefix = 0;
 			idx_t next_child = 0;
-			optional_idx readers_before_build = optional_idx();
+			optional_idx references_before = optional_idx();
+			optional_ptr<const CostContext> nested_producer = nullptr;
 		};
 
 		vector<Branch> pending;
@@ -4433,6 +4434,7 @@ struct NativePhysicalCandidateProvider::State {
 		double prefix_rows = 0;
 		double gated_prefix_rows = 0;
 		idx_t gated_readers = 0;
+		reference_set_t<const CostContext> independent_producers;
 		idx_t cte_references = 0;
 		bool exhaustive_reader = false;
 		bool started = false;
@@ -4450,9 +4452,10 @@ struct NativePhysicalCandidateProvider::State {
 			work.Step();
 			const auto &node = cursor.pending.back().node.get();
 			auto mode = cursor.pending.back().mode;
-			const auto before = cursor.pending.back().readers_before_build;
-			const bool waits_for_build = cursor.pending.back().waits_for_build ||
-			                             (before.IsValid() && cursor.cte_references != before.GetIndex());
+			const auto &branch = cursor.pending.back();
+			const bool depends =
+			    branch.references_before.IsValid() && cursor.cte_references != branch.references_before.GetIndex();
+			const bool waits_for_build = branch.waits_for_build || (!branch.nested_producer && depends);
 			auto prefix = cursor.pending.back().prefix;
 			const auto next = cursor.pending.back().next_child;
 			if (!node.native_parameters || node.enforcer) {
@@ -4470,6 +4473,10 @@ struct NativePhysicalCandidateProvider::State {
 					return {};
 				}
 			}
+			// A nested body follows its producer. Publish independence only after the whole producer was visited.
+			if (branch.nested_producer && !depends) {
+				cursor.independent_producers.insert(*branch.nested_producer);
+			}
 			cursor.pending.pop_back();
 			switch (implementation) {
 			case NativePhysicalImplementation::TABLE_SCAN:
@@ -4485,13 +4492,15 @@ struct NativePhysicalCandidateProvider::State {
 				if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
 					return {};
 				}
-				// Another exchange can wait on this producer even though it owns its own delivery costs.
-				cursor.cte_references++;
 				const auto binding = CTEBinding(node);
 				if (binding && binding->cte != cte) {
-					// A sibling exchange owns this reader and its LIMIT prefix.
+					// Only a dependency propagates across exchanges. The sibling owns its reader and prefix.
+					if (!cursor.independent_producers.count(*binding->producer)) {
+						cursor.cte_references++;
+					}
 					continue;
 				}
+				cursor.cte_references++;
 				if (!binding || binding->producer != owner.children[0] ||
 				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
 					return {};
@@ -4542,7 +4551,8 @@ struct NativePhysicalCandidateProvider::State {
 					return {};
 				}
 				// The nested producer starts its own pipeline. Only its body inherits the parent build dependency.
-				cursor.pending.push_back({*node.children[1], mode, waits_for_build});
+				cursor.pending.push_back(
+				    {*node.children[1], mode, waits_for_build, 0, 0, cursor.cte_references, *node.children[0]});
 				cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
 				continue;
 			case NativePhysicalImplementation::UNION_ALL:

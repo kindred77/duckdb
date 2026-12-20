@@ -4309,6 +4309,26 @@ TEST_CASE("CBO buffered and mixed CTE plans resume without changing the candidat
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes independent and dependent CTE producer chains",
+          "[cbo][cbo_native_physical][cbo_cte_buffered_resume]") {
+	const bool prune = GENERATE(false, true);
+	const bool dependent = GENERATE(false, true);
+	CAPTURE(prune, dependent);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	const string source = dependent ? "a" : "range(8192) t(i)";
+	const string sql = "WITH a AS MATERIALIZED (SELECT i FROM range(131072) t(i)), "
+	                   "b AS MATERIALIZED (SELECT i FROM " +
+	                   source +
+	                   "), c AS MATERIALIZED (SELECT i FROM b) "
+	                   "SELECT l.i,r.i FROM (SELECT i FROM a LIMIT 1) l CROSS JOIN "
+	                   "(SELECT i FROM c LIMIT 1 OFFSET 2048) r";
+	CheckSelectedCostResume(con, sql, prune, {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes cross product delivery across unequal batches and UNION ALL inputs",
           "[cbo][cbo_native_physical][cbo_cte_nested_cross][cbo_cte_uneven_batches]") {
 	const auto prune = GENERATE(false, true);
