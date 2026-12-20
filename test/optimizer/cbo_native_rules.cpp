@@ -259,9 +259,15 @@ TEST_CASE("CBO common expression generation resumes after occurrence selection",
 	con.Rollback();
 }
 
+struct CSEGenerationTrace {
+	idx_t work = 0;
+	vector<string> plans;
+};
+
 static unique_ptr<LogicalOperator> GenerateDenseCSE(Planner &planner, ClientContext &context, Optimizer &optimizer,
                                                     NativeRuleRegistry &registry, bool sliced, idx_t slice,
-                                                    idx_t max_stages, idx_t max_work) {
+                                                    idx_t max_stages, idx_t max_work,
+                                                    optional_ptr<CSEGenerationTrace> trace = nullptr) {
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(planner.plan->Copy(context));
 	auto source = memo.GetRepresentativeExpressionId(root);
@@ -283,10 +289,74 @@ static unique_ptr<LogicalOperator> GenerateDenseCSE(Planner &planner, ClientCont
 		auto aggregate = planner.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 		REQUIRE(search.ApplyRule(source, RuleId(aggregate ? 1 : 0)) == NativeRuleResult::COMPLETED);
 	}
-	REQUIRE(search.GetCandidateRecords().size() == 1);
+	if (trace) {
+		trace->work = budget.GetConsumedWork(SearchWork::GENERATE);
+		for (const auto &record : search.GetCandidateRecords()) {
+			trace->plans.push_back(
+			    memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget)->ToString());
+		}
+	} else {
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+	}
+	REQUIRE_FALSE(search.GetCandidateRecords().empty());
 	auto &candidate = search.GetCandidateRecords()[0];
 	REQUIRE(candidate.source == source);
 	return memo.ExtractLogicalPlan(candidate.insertion.expression, *planner.binder, budget);
+}
+
+TEST_CASE("CBO resumes CSE analysis and occurrence selection at each work unit",
+          "[cbo][cbo_native_rules][cbo_cse_single_step]") {
+	const auto shape = GENERATE(0, 1, 2);
+	CAPTURE(shape);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const vector<string> expressions {"sign(sign(i)), sign(sign(i)), sign(i), sign(i)",
+	                                  "sign(i), CASE WHEN i>0 THEN sign(i) ELSE 0 END, sign(i)",
+	                                  "sum(sign(i)) FILTER (WHERE i>0), max(sign(i)) FILTER (WHERE i>0)"};
+	CSEGenerationTrace expected;
+	for (idx_t slice : {100000, 1, 2, 3, 7}) {
+		CAPTURE(slice);
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT " + expressions[shape] + " FROM range(-2,3) t(i)");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		if (shape == 2) {
+			auto aggregate = std::move(planner.plan->children.at(0));
+			planner.plan = std::move(aggregate);
+			REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		}
+		Optimizer optimizer(*planner.binder, *con.context);
+		NativeRuleRegistry registry;
+		RegisterNativeCommonSubExpressionRules(registry);
+		CSEGenerationTrace actual;
+		auto plan = GenerateDenseCSE(planner, *con.context, optimizer, registry, true, slice, 2048, 100000, actual);
+		REQUIRE(actual.plans.size() == (shape == 0 ? 2 : 1));
+		REQUIRE(plan->children.at(0)->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		if (expected.plans.empty()) {
+			expected = actual;
+		}
+		CHECK(actual.work == expected.work);
+		CHECK(actual.plans == expected.plans);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		if (shape == 2) {
+			REQUIRE(rows.Count() == 1);
+			CHECK(rows.GetValue(0, 0) == Value::HUGEINT(2));
+			CHECK(rows.GetValue(1, 0) == Value::TINYINT(1));
+		} else {
+			REQUIRE(rows.Count() == 5);
+			REQUIRE(rows.ColumnCount() == (shape ? 3 : 4));
+			for (idx_t row = 0; row < rows.Count(); row++) {
+				for (idx_t col = 0; col < rows.ColumnCount(); col++) {
+					const auto value = row > 2 ? 1 : (row == 2 || (shape && col == 1) ? 0 : -1);
+					CHECK(rows.GetValue(col, row) == Value::TINYINT(value));
+				}
+			}
+		}
+	}
+	con.Rollback();
 }
 
 TEST_CASE("Dense projection CSE resumes counting and disjoint occurrence selection",

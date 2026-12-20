@@ -485,6 +485,7 @@ struct CommonOccurrenceSelection {
 	idx_t position = 0;
 	optional_idx first;
 	bool shared = false;
+	bool selecting = false;
 	bool complete = false;
 	map<vector<idx_t>, idx_t> selected;
 
@@ -516,9 +517,11 @@ struct CommonOccurrenceSelection {
 				const auto &nodes = expressions[index].occurrences;
 				const auto &conditional = expressions[index].conditional_occurrences;
 				for (; position < nodes.size(); position++) {
-					checkpoint();
+					if (!selecting) {
+						checkpoint();
+					}
 					const auto path = analysis.paths.GetPath(nodes[position]);
-					if (Covered(path)) {
+					if (!selecting && Covered(path)) {
 						if (position == 0 && nodes.size() == 2) {
 							break;
 						}
@@ -531,11 +534,14 @@ struct CommonOccurrenceSelection {
 						}
 						continue;
 					}
+					// Keep the current occurrence paid while either path insertion is suspended.
+					selecting = true;
 					if (!shared) {
 						select_path(analysis.paths.GetPath(nodes[first.GetIndex()]), index);
 						shared = true;
 					}
 					select_path(path, index);
+					selecting = false;
 				}
 				position = 0;
 				first = optional_idx();

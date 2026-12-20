@@ -114,6 +114,7 @@ struct CSEOperatorCounts {
 	optional<hash_t> pending_hash;
 	idx_t collision = 0;
 	idx_t collected = 0;
+	bool collecting = false;
 	vector<CommonSubExpression> expressions;
 
 	//! The current native operation starts only after its measured work has been charged.
@@ -637,7 +638,9 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
                                                                             idx_t maximum_depth,
                                                                             const std::function<void()> &checkpoint,
                                                                             optional_ptr<InputProgress> progress) {
-	checkpoint();
+	if (!progress || !progress->counts) {
+		checkpoint();
+	}
 	CommonSubExpressionAnalysis result;
 	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
 	    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -686,16 +689,20 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	}
 	// First unconditional occurrences are already in visitor order.
 	for (; counts.collected < counts.paths.size(); counts.collected++) {
-		checkpoint();
 		auto &paths = counts.paths[counts.collected];
-		if (paths.repeated.empty()) {
-			continue;
+		if (!counts.collecting) {
+			checkpoint();
+			if (paths.repeated.empty()) {
+				continue;
+			}
+			counts.collecting = true;
 		}
 		for (; prefix.next < input_bindings.size(); prefix.next++) {
 			checkpoint();
 			prefix.slots.emplace(input_bindings[prefix.next], prefix.next);
 		}
 		counts.Charge(paths.lookup_work + paths.nodes, checkpoint);
+		counts.collecting = false;
 		const auto &expr = counts.Resolve(op, counts.collected);
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
