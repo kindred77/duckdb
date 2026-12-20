@@ -858,6 +858,11 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		if (epoch != generation) {
 			report.status = MaintenanceStatus::CANCELLED;
 		} else if (candidate->descriptor) {
+			if (limits.peer_ns_per_row) {
+				report.savings_ns =
+				    report.forecast.GuardSavings(report.savings_ns, *limits.peer_ns_per_row, hot->work.eligible_rows,
+				                                 double(report.elapsed_ns) + double(limits.observation_ns));
+			}
 			if ((limits.max_worker_cpu_ns && report.worker_cpu_ns > *limits.max_worker_cpu_ns) ||
 			    (limits.max_wall_ns && report.elapsed_ns > *limits.max_wall_ns) ||
 			    (limits.max_worker_rss && report.worker_peak_rss > *limits.max_worker_rss) ||

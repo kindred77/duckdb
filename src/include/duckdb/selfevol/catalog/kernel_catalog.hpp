@@ -45,6 +45,8 @@ struct MaintenanceLimits {
 	std::optional<idx_t> max_worker_rss;
 	std::optional<idx_t> max_resident_bytes;
 	idx_t projection_timed_blocks = 1024;
+	//! Optional source-window median for independent queries of the same family, in ns per eligible row.
+	std::optional<double> peer_ns_per_row;
 	//! In native expression work units. Absent outside the explicit CBO experiment.
 	std::optional<double> filter_setup_work;
 	std::optional<double> operator_setup_work;
@@ -66,6 +68,7 @@ struct ReuseForecast {
 	void SetWindow(idx_t executions, uint64_t eligible_ns, std::optional<idx_t> limit);
 	double MaximumSavings() const;
 	double Estimate(double fraction);
+	double GuardSavings(double gross_ns, double peer_ns_per_row, idx_t eligible_rows, double cost_ns);
 	std::optional<idx_t> RequiredReuses(uint64_t cost_ns) const;
 
 	struct Sample {

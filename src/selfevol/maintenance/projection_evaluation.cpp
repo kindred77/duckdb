@@ -3,6 +3,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include <chrono>
+#include <cmath>
 
 namespace duckdb {
 namespace selfevol {
@@ -75,6 +76,26 @@ double ReuseForecast::MaximumSavings() const {
 double ReuseForecast::Estimate(double fraction) {
 	saved_per_query_ns = native_per_query_ns * fraction;
 	return saved_per_query_ns * double(reuses);
+}
+
+double ReuseForecast::GuardSavings(double gross_ns, double peer_ns_per_row, idx_t eligible_rows, double cost_ns) {
+	// Weight a peer median as one extra observation. Independent evidence can veto but never promote.
+	if (!observed_executions || !reuses || !eligible_rows || !std::isfinite(peer_ns_per_row) ||
+	    !std::isfinite(gross_ns) || !std::isfinite(cost_ns)) {
+		saved_per_query_ns = 0;
+		return 0;
+	}
+	const auto peer = peer_ns_per_row * double(eligible_rows) * double(reuses) / double(observed_executions);
+	if (!std::isfinite(peer)) {
+		saved_per_query_ns = 0;
+		return 0;
+	}
+	auto guarded = MinValue<double>(gross_ns, gross_ns + (peer - gross_ns) / (double(observed_executions) + 1));
+	if (peer <= cost_ns) {
+		guarded = MinValue<double>(guarded, cost_ns);
+	}
+	saved_per_query_ns = guarded / double(reuses);
+	return guarded;
 }
 
 std::optional<idx_t> ReuseForecast::RequiredReuses(uint64_t cost_ns) const {

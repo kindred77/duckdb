@@ -749,17 +749,28 @@ def review_windows(ledger, baseline, hot_path, forecast_path):
                     if w[7] == a[7] and w[5]
                 ]
                 capped = min(predicted, median(peers) * a[5] * b[0] - a[6]) if peers else predicted
+                # One source-side peer vote, with independent corroboration required for automatic admission.
+                # Missing or losing peers can veto a gain, never turn a loss into a gain.
+                guarded = min(predicted, 0.0)
+                if peers:
+                    peer = median(peers) * a[5] * b[0] - a[6]
+                    guarded = min(predicted, (predicted * a[0] + peer) / (a[0] + 1))
+                    if peer <= 0:
+                        guarded = min(guarded, 0.0)
                 checks.append([*key, origin, target, a[0], b[0], a[4], b[4], a[4] - b[4],
                                round(predicted, 3), b[3], round(predicted - b[3], 3), int((scaled > 0) == (b[3] > 0)),
-                               len(peers), round(capped, 3), round(capped - b[3], 3), int((capped > 0) == (b[3] > 0))])
-    write(forecast_path, "family query source target observed_pairs target_pairs predicted_runs target_implied_runs runs_error predicted_margin_us observed_margin_us error_us sign_correct peers capped_margin_us capped_error_us capped_sign_correct", checks)
+                               len(peers), round(capped, 3), round(capped - b[3], 3), int((capped > 0) == (b[3] > 0)),
+                               round(guarded, 3), round(guarded - b[3], 3), int((guarded > 0) == (b[3] > 0))])
+    write(forecast_path, "family query source target observed_pairs target_pairs predicted_runs target_implied_runs runs_error predicted_margin_us observed_margin_us error_us sign_correct peers capped_margin_us capped_error_us capped_sign_correct guarded_margin_us guarded_error_us guarded_sign_correct", checks)
     print(Counter(r[-1] for r in hot))
     if checks:
         print("ids", len({r[1] for r in checks}), "forecasts", len(checks), "median_abs_error_us",
               median(abs(r[11]) for r in checks), "median_abs_runs", median(abs(r[8]) for r in checks),
               "sign_correct", sum(r[12] for r in checks), "peers_available", sum(bool(r[13]) for r in checks),
-              "capped_median_abs_error_us", median(abs(r[-2]) for r in checks),
-              "capped_sign_correct", sum(r[-1] for r in checks))
+              "capped_median_abs_error_us", median(abs(r[15]) for r in checks),
+              "capped_sign_correct", sum(r[16] for r in checks),
+              "guarded_median_abs_error_us", median(abs(r[-2]) for r in checks),
+              "guarded_sign_correct", sum(r[-1] for r in checks))
 
 
 def decode_receipts(name, logs):

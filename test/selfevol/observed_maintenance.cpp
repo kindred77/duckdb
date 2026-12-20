@@ -50,6 +50,13 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	auto catalog = KernelCatalog::Get(ctx, family);
 	REQUIRE(catalog == KernelCatalog::Get(*peer.context, family));
 	MaintenanceLimits limits;
+	const auto peer_forecast = std::getenv("YIHUDB_PEER_FORECAST");
+	const bool missing_peer =
+	    family == Cycle::Family::INLINE_KEYS && peer_forecast && string(peer_forecast) == "missing";
+	if (family == Cycle::Family::INLINE_KEYS && peer_forecast) {
+		// Independent historical inline-key window, two executions over one million rows each.
+		limits.peer_ns_per_row = missing_peer ? 0.0 : (115720.0 - 64406.0) * 1000 / 2000000;
+	}
 	const bool price_operators = std::getenv("YIHUDB_PRICE_OPERATORS") != nullptr;
 	if (price_operators) {
 		limits.operator_setup_work = STANDARD_VECTOR_SIZE;
@@ -128,6 +135,14 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 		            (unsigned long long)report.selected->work.eligible_rows,
 		            (unsigned long long)report.selected->work.eligible_ns);
 		std::fflush(stdout);
+	}
+	if (missing_peer) {
+		REQUIRE(report.status == MaintenanceStatus::UNPROFITABLE);
+		REQUIRE(report.validation_rows > 0);
+		REQUIRE(report.version == 0);
+		REQUIRE(catalog->LiveSlots() == 0);
+		REQUIRE(catalog->ReservedJitBytes() == 0);
+		return;
 	}
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	REQUIRE(report.selected);
@@ -977,6 +992,18 @@ TEST_CASE("Self evolution projection forecast", "[.][selfevol]") {
 	REQUIRE(forecast.reuses == 4);
 	REQUIRE(forecast.Estimate(-0.25) == -250);
 	REQUIRE_FALSE(forecast.RequiredReuses(1));
+}
+
+TEST_CASE("Self evolution independent peer forecast", "[.][selfevol]") {
+	ReuseForecast forecast;
+	forecast.SetWindow(2, 1000, 2);
+	REQUIRE(forecast.GuardSavings(300, 3, 40, 100) == 240);
+	REQUIRE(forecast.RequiredReuses(240).value() == 3);
+	REQUIRE(forecast.GuardSavings(300, 2, 40, 100) == 100);
+	REQUIRE(forecast.GuardSavings(90, 10, 40, 100) == 90);
+	REQUIRE(forecast.GuardSavings(300, 0, 40, 100) <= 100);
+	REQUIRE(forecast.GuardSavings(300, 10, 0, 100) == 0);
+	REQUIRE(forecast.GuardSavings(300, std::numeric_limits<double>::quiet_NaN(), 40, 100) == 0);
 }
 
 TEST_CASE("Self evolution projection layout forecast", "[.][selfevol]") {
