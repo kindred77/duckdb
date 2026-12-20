@@ -2088,7 +2088,7 @@ struct ColumnScanCursor::State {
 		}
 		return true;
 	}
-	bool Advance() {
+	bool Advance(unique_ptr<FileHandle> &opened) {
 		if (done) {
 			return false;
 		}
@@ -2104,7 +2104,9 @@ struct ColumnScanCursor::State {
 				done = true;
 				return false;
 			}
-			group = snapshot.RowGroup(table, tablet, *id);
+			opened.reset();
+			group = snapshot.state->overlay ? snapshot.RowGroup(table, tablet, *id)
+			                                : snapshot.state->core->RowGroup(table, tablet, *id, &opened);
 			if (auto *m = Metrics()) {
 				++m->groups_considered;
 			}
@@ -2306,7 +2308,8 @@ struct ColumnScanCursor::State {
 
 	StorageReadBatch Read(const StorageRowGroupInfo &source, idx_t begin, idx_t count, const vector<uint32_t> &columns,
 	                      bool targets, std::optional<std::span<const uint32_t>> selection = std::nullopt,
-	                      bool full_page = false, CursorCharge *page_charge = nullptr) {
+	                      bool full_page = false, CursorCharge *page_charge = nullptr,
+	                      unique_ptr<FileHandle> opened = nullptr) {
 		Check();
 		auto &core = *snapshot.state->core;
 		const auto &schema = table_schema.get();
@@ -2404,7 +2407,7 @@ struct ColumnScanCursor::State {
 		         prepared ? prepared_page->sources.get()
 		         : access ? access->sources.get()
 		                  : nullptr,
-		         Metrics(), false, defer_row_targets && full_page, transfer_base);
+		         Metrics(), false, defer_row_targets && full_page, transfer_base, std::move(opened));
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -2467,6 +2470,7 @@ struct ColumnScanCursor::State {
 	std::optional<StorageReadBatch> Step(const vector<uint32_t> &columns, bool targets,
 	                                     optional_ptr<vector<uint32_t>> ordinals, bool prepare_only = false) {
 		std::optional<PageSynopses> skipped;
+		unique_ptr<FileHandle> opened;
 		for (;;) {
 			Check();
 			if (page && page->offset == page->batch.data.size()) {
@@ -2480,7 +2484,7 @@ struct ColumnScanCursor::State {
 				if (group && first == group->row_count) {
 					skipped.reset();
 				}
-				if (!Advance()) {
+				if (!Advance(opened)) {
 					return std::nullopt;
 				}
 				const auto entry = migration::codec::FindGroupPage(*group, 0, next_page);
@@ -2552,8 +2556,8 @@ struct ColumnScanCursor::State {
 				const std::span<const uint32_t> selected = read_columns.empty() && !targets
 				                                               ? std::span<const uint32_t> {}
 				                                               : std::span<const uint32_t>(loaded->ordinals);
-				loaded->batch =
-				    Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true, &loaded->charge);
+				loaded->batch = Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true,
+				                     &loaded->charge, std::move(opened));
 				prepared_page.reset();
 				if (read_columns.empty() && !targets) {
 					loaded->batch.data.SetChildCardinality(loaded->ordinals.size());

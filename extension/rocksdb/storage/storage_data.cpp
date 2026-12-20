@@ -29,7 +29,8 @@ idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableD
 class StorageBaseReader {
 public:
 	StorageBaseReader(const SnapshotCore &snapshot, TabletId tablet, const BaseEntry &entry,
-	                  vector<BaseColumnSpec> projection, BaseFileOptions options)
+	                  vector<BaseColumnSpec> projection, BaseFileOptions options,
+	                  unique_ptr<FileHandle> opened = nullptr)
 	    : snapshot(snapshot), tablet(tablet), entry(entry), projection(std::move(projection)),
 	      options(std::move(options)) {
 		Require(entry.pending || !entry.pending_data, "External Base cannot own private pending pages");
@@ -42,9 +43,9 @@ public:
 			if (layout) {
 				file = make_uniq<BaseSegmentReader>(std::move(layout), this->options.max_read_rows);
 			} else {
-				file =
-				    make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager, snapshot.domain->root,
-				                                 entry.reference, entry.scope, this->projection, this->options);
+				file = make_uniq<BaseSegmentReader>(snapshot.domain->fs, snapshot.domain->manager,
+				                                    snapshot.domain->root, entry.reference, entry.scope,
+				                                    this->projection, this->options, std::move(opened));
 				if (committed) {
 					snapshot.RememberBaseLayout(tablet, entry.reference, entry.scope, this->projection, this->options,
 					                            file->Layout(), file->LayoutMemoryBytes());
@@ -1804,7 +1805,7 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
                          const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible,
                          bool page_admitted, optional_ptr<ReadDataCache> prepared,
                          optional_ptr<ScanReadMetrics> scan_metrics, bool base_only, bool defer_targets,
-                         bool require_base_transfer) {
+                         bool require_base_transfer, unique_ptr<FileHandle> opened = nullptr) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	std::optional<ScanReadTimer> phase;
 	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
@@ -1960,7 +1961,8 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 				auto &cached = cache->bases[entry.Object()];
 				validate = !cached;
 				if (!cached) {
-					cached = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options);
+					cached = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options,
+					                                      std::move(opened));
 					// Full-page preflight is consumed once; selected-row readers reuse immutable decoded pages.
 					if (cache->index_rows) {
 						cached->RetainDecodedPages(cache->owner);
@@ -1968,7 +1970,8 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 				}
 				source = cached.get();
 			} else {
-				transient = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options);
+				transient = make_uniq<StorageBaseReader>(snapshot, tablet, entry, std::move(projection), base_options,
+				                                         std::move(opened));
 				source = transient.get();
 			}
 			auto &reader = *source;
@@ -2404,10 +2407,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               bool physical, std::optional<std::span<const uint32_t>> selection,
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
               optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
-              bool defer_targets, bool require_base_transfer) {
+              bool defer_targets, bool require_base_transfer, unique_ptr<FileHandle> opened) {
 	ReadDataImpl(nullptr, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets, output,
 	             metadata, physical, selection, charge_delta, selection_visible, page_admitted, prepared, scan_metrics,
-	             base_only, defer_targets, require_base_transfer);
+	             base_only, defer_targets, require_base_transfer, std::move(opened));
 }
 
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,

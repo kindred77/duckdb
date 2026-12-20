@@ -1420,7 +1420,8 @@ struct SnapshotCore {
 			throw;
 		}
 	}
-	StorageRowGroupInfo RowGroup(TableId table_id, TabletId tablet, RowGroupId row_group_id) const {
+	StorageRowGroupInfo RowGroup(TableId table_id, TabletId tablet, RowGroupId row_group_id,
+	                             optional_ptr<unique_ptr<FileHandle>> opened = nullptr) const {
 		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
 		const auto table = Table(table_id);
 		Require(std::find(table.definition.tablets.begin(), table.definition.tablets.end(), tablet) !=
@@ -1473,6 +1474,9 @@ struct SnapshotCore {
 					                                FileFlags::FILE_FLAGS_READ);
 					Require(file->GetFileSize() == entry.reference.file_size,
 					        "Committed Base file is missing or truncated");
+					if (opened && entries.size() == 1) {
+						*opened = std::move(file);
+					}
 					std::lock_guard<std::mutex> pins_guard(domain->pins_gate);
 					auto &pin = domain->pins[entry.reference.object_id];
 					entry.pin = pin.lock();
@@ -1943,7 +1947,7 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               const std::function<void(idx_t, idx_t)> &charge_delta = {}, bool selection_visible = false,
               bool page_admitted = false, optional_ptr<ReadDataCache> cache = nullptr,
               optional_ptr<ScanReadMetrics> scan_metrics = nullptr, bool base_only = false, bool defer_targets = false,
-              bool require_base_transfer = false);
+              bool require_base_transfer = false, unique_ptr<FileHandle> opened = nullptr);
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets);
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,

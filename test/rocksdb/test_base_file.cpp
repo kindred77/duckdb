@@ -119,6 +119,17 @@ TEST_CASE("Base scope input footprints exclude other groups and projections with
 	auto single_file = single.Finish();
 	BaseSegmentReader full(fs, manager, root, single_file.Reference(), {1, 4}, columns, options);
 	REQUIRE(full.EncodedScopeBytes() == single_file.Reference().file_size);
+
+	const auto path = fs.JoinPath(root, single_file.Reference().relative_locator);
+	auto opened = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+	fs.MoveFile(path, path + ".moved");
+	BaseSegmentReader handed(fs, manager, root, single_file.Reference(), {1, 4}, columns, options, std::move(opened));
+	REQUIRE(handed.EncodedScopeBytes() == full.EncodedScopeBytes());
+	fs.MoveFile(path + ".moved", path);
+	auto other_file = fs.OpenFile(fs.JoinPath(root, prepared.Reference().relative_locator), FileFlags::FILE_FLAGS_READ);
+	BaseSegmentReader fallback(fs, manager, root, single_file.Reference(), {1, 4}, columns, options,
+	                           std::move(other_file));
+	REQUIRE(fallback.EncodedScopeBytes() == full.EncodedScopeBytes());
 }
 
 TEST_CASE("Base logical page lengths normalize physical pagination without decoding", "[rocks_base_directory_proof]") {

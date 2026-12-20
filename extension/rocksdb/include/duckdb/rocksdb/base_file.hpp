@@ -135,7 +135,8 @@ private:
 class BaseSegmentReader {
 public:
 	BaseSegmentReader(FileSystem &fs, BufferManager &manager, string catalog_root, BaseFileRef reference,
-	                  BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options = {});
+	                  BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options = {},
+	                  unique_ptr<FileHandle> opened = nullptr);
 	BaseSegmentReader(std::shared_ptr<const BaseFileMetadata> metadata, BaseReadScope scope,
 	                  vector<BaseColumnSpec> projection);
 	~BaseSegmentReader();

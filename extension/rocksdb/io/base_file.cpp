@@ -631,12 +631,14 @@ struct BaseFileMetadata {
 	};
 
 	BaseFileMetadata(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
-	                 BaseFileOptions options, uint64_t max_input_bytes = UINT64_MAX)
+	                 BaseFileOptions options, uint64_t max_input_bytes = UINT64_MAX,
+	                 unique_ptr<FileHandle> opened = nullptr)
 	    : fs(fs), manager(manager), reference(std::move(reference)), options(CheckOptions(options)),
 	      budget(manager, this->options.max_metadata_bytes), max_input_bytes(max_input_bytes) {
 		budget.Take(sizeof(*this) + 128);
 		ValidateBaseFileRef(this->reference);
-		file = fs.OpenFile(fs.JoinPath(root, this->reference.relative_locator), FileFlags::FILE_FLAGS_READ);
+		const auto path = fs.JoinPath(root, this->reference.relative_locator);
+		file = opened && opened->GetPath() == path ? std::move(opened) : fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
 		const auto file_size = fs.GetFileSize(*file);
 		Require(file_size >= 0 && idx_t(file_size) == this->reference.file_size, "Base file length mismatch");
 		auto header_bytes = ReadMetadata(0, 64);
@@ -1286,12 +1288,13 @@ struct BaseSegmentReader::State {
 };
 
 BaseSegmentReader::BaseSegmentReader(FileSystem &fs, BufferManager &manager, string root, BaseFileRef reference,
-                                     BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options)
-    : state(make_uniq<State>(
-          std::make_shared<BaseSegmentLayout>(
-              std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference), options), scope,
-              std::move(projection), true),
-          true)) {
+                                     BaseReadScope scope, vector<BaseColumnSpec> projection, BaseFileOptions options,
+                                     unique_ptr<FileHandle> opened)
+    : state(make_uniq<State>(std::make_shared<BaseSegmentLayout>(
+                                 std::make_shared<BaseFileMetadata>(fs, manager, std::move(root), std::move(reference),
+                                                                    options, UINT64_MAX, std::move(opened)),
+                                 scope, std::move(projection), true),
+                             true)) {
 }
 BaseSegmentReader::BaseSegmentReader(std::shared_ptr<const BaseFileMetadata> metadata, BaseReadScope scope,
                                      vector<BaseColumnSpec> projection)
