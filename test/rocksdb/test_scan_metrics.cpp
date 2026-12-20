@@ -1319,6 +1319,14 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 		middle->columns = columns;
 	}
 	const auto original = cached.front().scope;
+	auto exact = snapshot.Bases(coordinate, nullptr, original);
+	REQUIRE(exact.size() == 1);
+	REQUIRE(exact.front().Object() == cached.front().Object());
+	const auto second_scope = cached[1].scope;
+	cached[1].scope = original;
+	REQUIRE(snapshot.Bases(coordinate, nullptr, original).size() == 2);
+	cached[1].scope = second_scope;
+	REQUIRE(snapshot.Bases(coordinate, nullptr, second_scope, {&cached[1], 1}).size() == 1);
 	// A wide source must retain far-edge superseders for its whole-directory validation.
 	cached.front().scope.row_count = group.row_count;
 	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}).size() == 16);

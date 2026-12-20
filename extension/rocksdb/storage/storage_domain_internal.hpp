@@ -1582,15 +1582,23 @@ struct SnapshotCore {
 			       begin < Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1);
 		};
 		auto covered_first = first, covered_end = end;
+		optional_ptr<const BaseEntry> match;
+		idx_t matches = 0;
 		// Whole-source directory checks need superseding entries beyond the requested rows.
 		for (const auto sources : {std::span<const BaseEntry>(entries), private_bases}) {
 			for (const auto &entry : sources) {
 				if (overlaps(entry, first, end)) {
+					match = &entry;
+					++matches;
 					covered_first = MinValue(covered_first, entry.scope.first_row);
 					covered_end =
 					    MaxValue(covered_end, Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1));
 				}
 			}
+		}
+		// An unchanged interval makes the first pass exhaustive for a single committed source.
+		if (private_bases.empty() && matches == 1 && covered_first == first && covered_end == end) {
+			return vector<BaseEntry>(1, *match);
 		}
 		auto needed = [&](const BaseEntry &entry) {
 			return overlaps(entry, covered_first, covered_end);
