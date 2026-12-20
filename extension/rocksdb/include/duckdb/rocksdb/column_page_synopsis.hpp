@@ -29,7 +29,7 @@ bool EveryPageMayMatch(const StorageColumn &column, const ColumnSynopsis &summar
 string Encode(const StorageColumn &column, const ColumnSynopsis &summary, Allocator &allocator);
 ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint32_t group, uint32_t ordinal,
                       uint32_t page, uint32_t rows, Allocator &allocator, optional_ptr<DataChunk> scratch = nullptr,
-                      std::span<uint8_t> scratch_bytes = {});
+                      std::span<uint8_t> scratch_bytes = {}, optional_ptr<VerifiedBasePages> verified = nullptr);
 bool DecodeScratchEnabled();
 bool GroupPageProofEnabled();
 bool FilterProofEnabled();

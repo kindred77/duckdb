@@ -1,4 +1,5 @@
 #include "duckdb/rocksdb/column_page_synopsis.hpp"
+#include "../io/verified_synopsis.hpp"
 #include "duckdb/rocksdb/column_page_codec.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
@@ -133,13 +134,13 @@ bool NonNullMatch(const ColumnSynopsis &s, const ColumnPredicate &p) {
 	return s.coverage == Coverage::SUPPORTED && s.rows && s.has_non_null && EndpointMatches(*s.minimum, p) &&
 	       EndpointMatches(*s.maximum, p);
 }
+} // namespace
 std::array<uint8_t, 32> Digest(std::string_view bytes) {
 	std::array<uint8_t, 32> result;
 	duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(bytes.data(), bytes.size(),
 	                                                  reinterpret_cast<char *>(result.data()));
 	return result;
 }
-} // namespace
 bool DecodeScratchEnabled() {
 	static const bool enabled = [] {
 		const auto *value = std::getenv("YIHUDB_ROCKS_SYNOPSIS_DECODE_SCRATCH");
@@ -349,7 +350,7 @@ string Encode(const StorageColumn &column, const ColumnSynopsis &s, Allocator &a
 }
 ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint32_t group, uint32_t ordinal,
                       uint32_t page, uint32_t rows, Allocator &allocator, optional_ptr<DataChunk> scratch,
-                      std::span<uint8_t> scratch_bytes) {
+                      std::span<uint8_t> scratch_bytes, optional_ptr<VerifiedBasePages> verified) {
 	Require(bytes.size() >= 128 && bytes.size() <= MAX_ENCODED_BYTES, "Invalid synopsis length");
 	const auto *in = bytes.data();
 	Require(GetLE32(in) == MAGIC &&
@@ -360,8 +361,11 @@ ColumnSynopsis Decode(const StorageColumn &column, std::string_view bytes, uint3
 	            !(uint8_t(in[28]) & ~3u) && !(uint8_t(in[29]) & ~3u) && !(uint8_t(in[30]) & ~1u) &&
 	            (page == GROUP_PAGE || !in[30]) && !in[31],
 	        "Invalid synopsis envelope identity");
-	auto digest = Digest(bytes.substr(0, bytes.size() - 32));
-	Require(std::memcmp(digest.data(), in + bytes.size() - 32, 32) == 0, "Invalid synopsis checksum");
+	std::array<uint8_t, 32> expected;
+	const auto payload = bytes.substr(0, bytes.size() - expected.size());
+	memcpy(expected.data(), in + payload.size(), expected.size());
+	Require(verified ? VerifyPayload(*verified, payload, expected) : Digest(payload) == expected,
+	        "Invalid synopsis checksum");
 	ColumnSynopsis s {group, ordinal, page, rows, Coverage(in[6]), bool(in[28] & 1), bool(in[28] & 2)};
 	s.every_page_has_null = bool(in[29] & 1);
 	s.every_page_has_non_null = bool(in[29] & 2);

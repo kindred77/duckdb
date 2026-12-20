@@ -943,7 +943,8 @@ synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const Metada
 		metrics->synopsis_bytes += bytes.size();
 	}
 	auto result = synopsis::Decode(column, bytes, uint32_t(group), ordinal, page, rows,
-	                               snapshot.domain->manager.GetBufferAllocator(), scratch, scratch_bytes);
+	                               snapshot.domain->manager.GetBufferAllocator(), scratch, scratch_bytes,
+	                               owned ? nullptr : snapshot.domain->options.base.verified_pages.get());
 	if (metrics) {
 		++metrics->synopsis_decodes;
 	}

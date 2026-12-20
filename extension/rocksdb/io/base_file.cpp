@@ -8,6 +8,7 @@
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "../storage/storage_reservation.hpp"
+#include "verified_synopsis.hpp"
 #include "rocksdb/rate_limiter.h"
 
 #include <algorithm>
@@ -1102,34 +1103,51 @@ class VerifiedBasePages {
 		bool referenced = false;
 	};
 	static constexpr idx_t SLOT_COUNT = 2048;
+	static constexpr idx_t SYNOPSIS_SLOTS = 1024;
 	static constexpr idx_t MAX_LENGTH = 16384;
 
 public:
 	explicit VerifiedBasePages(BufferManager &manager) : metadata(manager, 0) {
 	}
 	bool Matches(const Hash &digest, const_data_ptr_t data, idx_t length) {
-		return Access(digest, data, length, false);
+		return length >= 1024 && length <= MAX_LENGTH && AccessSlot(digest, data, length, false);
 	}
 	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length) {
-		Access(digest, data, length, true);
+		if (length >= 1024 && length <= MAX_LENGTH) {
+			AccessSlot(digest, data, length, true);
+		}
+	}
+	bool VerifySynopsis(const Hash &expected, std::string_view payload) {
+		const auto data = const_data_ptr_cast(payload.data());
+		if (AccessSlot(expected, data, payload.size(), false)) {
+			return true;
+		}
+		if (synopsis::Digest(payload) != expected) {
+			return false;
+		}
+		AccessSlot(expected, data, payload.size(), true);
+		return true;
 	}
 
 private:
-	bool Access(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish) {
-		if (length > MAX_LENGTH || length < 1024) {
-			return false;
-		}
+	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish) {
 		auto &manager = metadata.manager;
 		std::call_once(initialize, [&] {
-			constexpr auto bytes = sizeof(*this) + SLOT_COUNT * (sizeof(Entry) + sizeof(BlockHandle) + 128);
+			constexpr auto per_slot = sizeof(Entry) + sizeof(BlockHandle) + 128;
+			constexpr auto bytes = sizeof(*this) + SLOT_COUNT * per_slot;
 			if (bytes <= manager.GetMaxMemory() / 64 && metadata.TryGrow(bytes)) {
-				entries = make_unsafe_uniq_array<Entry>(SLOT_COUNT);
+				constexpr auto combined = bytes + SYNOPSIS_SLOTS * per_slot;
+				synopses = combined <= manager.GetMaxMemory() / 64 && metadata.TryGrow(combined);
+				entries = make_unsafe_uniq_array<Entry>(SLOT_COUNT + (synopses ? SYNOPSIS_SLOTS : 0));
 			}
 		});
-		if (!entries) {
+		// Small synopses must never displace verified Base data during planning.
+		const bool synopsis = length < 1024;
+		if (!entries || (synopsis && !synopses)) {
 			return false;
 		}
-		auto &entry = entries[Load<uint32_t>(digest.data()) % SLOT_COUNT];
+		const auto hash = Load<uint32_t>(digest.data());
+		auto &entry = entries[synopsis ? SLOT_COUNT + hash % SYNOPSIS_SLOTS : hash % SLOT_COUNT];
 		std::unique_lock<std::mutex> guard(entry.lock, std::try_to_lock);
 		if (!guard) {
 			return false;
@@ -1172,11 +1190,20 @@ private:
 private:
 	StorageReservation metadata;
 	std::once_flag initialize;
+	bool synopses = false;
 	unsafe_unique_array<Entry> entries;
 };
 
 std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager) {
 	return std::make_shared<VerifiedBasePages>(manager);
+}
+
+bool synopsis::VerifyPayload(VerifiedBasePages &cache, std::string_view payload,
+                             const std::array<uint8_t, 32> &expected) {
+	if (payload.size() < 96 || payload.size() > 480) {
+		return synopsis::Digest(payload) == expected;
+	}
+	return cache.VerifySynopsis(expected, payload);
 }
 
 struct BaseSegmentReader::State {

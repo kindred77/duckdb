@@ -59,6 +59,43 @@ struct SynopsisCacheObserver final : rocksdb::StackableDB {
 };
 } // namespace
 
+TEST_CASE("Synopsis verification releases its blocks and falls back under pressure", "[rocks_synopsis_pressure]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const StorageColumn column {1, LogicalType::BIGINT, false};
+	synopsis::ColumnSynopsis summary {1, 0, synopsis::GROUP_PAGE, 1, synopsis::Coverage::SUPPORTED, false, true};
+	summary.minimum = summary.maximum = Value::BIGINT(17);
+	auto bytes = synopsis::Encode(column, summary, manager.GetBufferAllocator());
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = manager.GetMaxMemory();
+	{
+		auto cache = CreateVerifiedBasePages(manager);
+		auto read = [&] {
+			return synopsis::Decode(column, bytes, 1, 0, synopsis::GROUP_PAGE, 1, manager.GetBufferAllocator(), nullptr,
+			                        {}, cache.get());
+		};
+		SECTION("evicted") {
+			REQUIRE(read().minimum == summary.minimum);
+			const auto used = manager.GetUsedMemory();
+			REQUIRE(used > baseline);
+			manager.SetMemoryLimit(used - 1);
+			manager.SetMemoryLimit(limit);
+			REQUIRE(manager.GetUsedMemory() < used);
+		}
+		SECTION("no metadata admission") {
+			manager.SetMemoryLimit(baseline + 1024 * 1024);
+			REQUIRE(read().minimum == summary.minimum);
+			manager.SetMemoryLimit(limit);
+			REQUIRE(manager.GetUsedMemory() == baseline);
+		}
+		bytes.back() ^= 1;
+		REQUIRE_THROWS(read());
+		bytes.back() ^= 1;
+		REQUIRE(read().maximum == summary.maximum);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundaries",
           "[rocks_synopsis_cache_capacity]") {
 	uint32_t fault = 0;
@@ -79,6 +116,9 @@ TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundar
 	SECTION("invalid checksum releases the pin") {
 		fault = 5;
 	}
+	SECTION("warm synopsis verification still checks current payload and checksum") {
+		fault = 6;
+	}
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto core = make_shared_ptr<domain_detail::DomainCore>(FileSystem::GetFileSystem(*db.instance), manager,
@@ -93,6 +133,34 @@ TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundar
 	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, bytes).ok());
 	domain_detail::SnapshotCore snapshot(core);
 	auto snapshot_bytes = std::move(bytes);
+	if (fault == 6) {
+		auto cache = core->options.base.verified_pages.get();
+		auto decode = [&](const string &record) {
+			return synopsis::Decode(column, record, 1, 0, synopsis::GROUP_PAGE, 1, manager.GetBufferAllocator(),
+			                        nullptr, {}, cache);
+		};
+		REQUIRE(snapshot_bytes.size() <= 512);
+		REQUIRE(decode(snapshot_bytes).minimum == original);
+		REQUIRE(decode(snapshot_bytes).maximum == original);
+		auto damaged = snapshot_bytes;
+		damaged[damaged.size() - 33] ^= 1;
+		REQUIRE_THROWS(decode(damaged));
+		damaged = snapshot_bytes;
+		damaged.back() ^= 1;
+		REQUIRE_THROWS(decode(damaged));
+		REQUIRE(decode(snapshot_bytes).minimum == original);
+		domain_detail::SnapshotCore next(core);
+		summary.minimum = summary.maximum = Value(string(100, 'b'));
+		const auto updated = synopsis::Encode(column, summary, manager.GetBufferAllocator());
+		REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, updated).ok());
+		domain_detail::SnapshotCore latest(core);
+		auto read = [&](const domain_detail::SnapshotCore &view) {
+			return domain_detail::ReadSynopsis(view, nullptr, nullptr, column, 1, 1, 1, 0, synopsis::GROUP_PAGE, 1);
+		};
+		REQUIRE(read(latest).maximum == summary.maximum);
+		REQUIRE(read(next).minimum == original);
+		return;
+	}
 	summary.minimum = summary.maximum = fault >= 4 ? Value(string(100, 'b')) : Value::BIGINT(29);
 	bytes = synopsis::Encode(column, summary, manager.GetBufferAllocator());
 	REQUIRE(core->db->Put(rocksdb::WriteOptions {}, key, bytes).ok());
