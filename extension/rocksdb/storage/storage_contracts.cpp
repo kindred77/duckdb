@@ -267,6 +267,11 @@ std::string EncodeRowLocation(const RowLocation &value) {
 }
 std::string EncodeRowTarget(const RowTarget &value) {
 	const auto &identity = value.identity;
+	if (!value.position_proof.empty()) {
+		std::string result(POSITION_TARGET_BYTES, '\0');
+		EncodeRowTargetInto(value, result);
+		return result;
+	}
 	const auto size =
 	    RowTargetSize(identity.catalog_id, identity.table_id, identity.encoded_primary_key, value.location);
 	std::string result;
@@ -283,11 +288,38 @@ void EncodeRowTargetInto(CatalogId catalog, TableId table, std::string_view key,
 	output.End();
 }
 void EncodeRowTargetInto(const RowTarget &target, std::span<char> destination) {
+	if (!target.position_proof.empty()) {
+		Id(target.identity.catalog_id);
+		Id(target.identity.table_id);
+		ValidateRowLocation(target.location);
+		Require(target.identity.encoded_primary_key.empty() && target.position_proof.size() == POSITION_PROOF_BYTES,
+		        "invalid position proof");
+		Require(destination.size() >= POSITION_TARGET_BYTES, "position exceeds destination buffer");
+		TargetBuffer output(destination.first(POSITION_TARGET_BYTES));
+		Header(output, "YPS1");
+		output.Put(target.identity.catalog_id, 8);
+		output.Put(target.identity.table_id, 8);
+		AppendRowLocation(output, target.location);
+		output.Append(target.position_proof);
+		output.End();
+		return;
+	}
 	EncodeRowTargetInto(target.identity.catalog_id, target.identity.table_id, target.identity.encoded_primary_key,
 	                    target.location, destination);
 }
 RowTarget DecodeRowTarget(std::string_view encoded) {
 	Reader input(encoded);
+	if (encoded.starts_with("YPS1")) {
+		input.ReadHeader("YPS1", STORAGE_FORMAT_VERSION);
+		const auto catalog = input.Get(8);
+		const auto table = input.Get(8);
+		Id(catalog);
+		Id(table);
+		const auto location = DecodeRowLocation(input.Take(30));
+		const auto proof = input.Take(POSITION_PROOF_BYTES);
+		input.End();
+		return {{catalog, table, {}}, location, std::string(proof)};
+	}
 	input.ReadHeader("YHP1", STORAGE_FORMAT_VERSION);
 	const auto identity = input.Take(size_t(input.Get(4)));
 	const auto location = input.Take(30);

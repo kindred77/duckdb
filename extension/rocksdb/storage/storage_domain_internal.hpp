@@ -1178,6 +1178,9 @@ struct TabletMaintenanceGuard {
 using RowGroupCoordinate = std::tuple<TableId, TabletId, RowGroupId>;
 
 struct SnapshotCore {
+	string PositionProof(TableId table, const RowLocation &location) const;
+	mutable std::once_flag position_init;
+	mutable std::array<char, POSITION_PROOF_BYTES> position_secret {};
 	explicit SnapshotCore(shared_ptr<DomainCore> domain)
 	    : domain(std::move(domain)), metadata(this->domain->manager, this->domain->options.max_metadata_bytes) {
 		std::lock_guard<std::mutex> guard(this->domain->gate);

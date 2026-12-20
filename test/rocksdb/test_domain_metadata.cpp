@@ -1531,9 +1531,19 @@ TEST_CASE("A positional table has a distinct table record and catalog barrier", 
 		auto current = reopened.CaptureSnapshot();
 		ScanReadPlan plan;
 		plan.batch_rows = 2;
-		auto cursor = current->OpenColumnScan(table, 1, plan, {}, false);
+		auto cursor = current->OpenColumnScan(table, 1, plan, {}, true);
 		idx_t rows = 0;
 		while (auto batch = cursor->Next()) {
+			REQUIRE(batch->TargetCount() == batch->data.size());
+			for (idx_t i = 0; i < batch->TargetCount(); ++i) {
+				const auto encoded = batch->EncodeTarget(i);
+				REQUIRE(encoded.size() == POSITION_TARGET_BYTES);
+				REQUIRE(batch->EncodedTargetSize(i) == encoded.size());
+				const auto target = DecodeRowTarget(encoded);
+				REQUIRE(target.identity.encoded_primary_key.empty());
+				REQUIRE(target.position_proof.size() == POSITION_PROOF_BYTES);
+				REQUIRE(target.location.ordinal == rows + i);
+			}
 			for (auto name : batch->data.data[0].Values<string_t>()) {
 				REQUIRE_FALSE(name.IsValid());
 			}
@@ -1543,6 +1553,35 @@ TEST_CASE("A positional table has a distinct table record and catalog barrier", 
 			}
 		}
 		REQUIRE(rows == 3);
+		DataChunk empty;
+		const auto group = current->RowGroups(table, 1).at(0);
+		for (uint32_t mode = 0; mode < 4; ++mode) {
+			auto change = reopened.Begin();
+			change->BeginStatement();
+			auto batch = change->Read(table, 1, group, 0, 3, BOTH, true);
+			auto target = batch.targets.at(0);
+			if (mode == 0) {
+				target = current->Read(table, 1, group, 0, 1, BOTH, true).targets.at(0);
+			} else if (mode == 1) {
+				target.location.ordinal = 1;
+			} else if (mode == 2) {
+				target.position_proof.clear();
+			} else {
+				change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+				change->FinishStatement();
+				change->BeginStatement();
+			}
+			REQUIRE_THROWS(change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1}));
+			change->Rollback();
+		}
+		auto remove = reopened.Begin();
+		remove->BeginStatement();
+		auto targets = remove->Read(table, 1, group, 0, 3, BOTH, true);
+		remove->Stage(table, 1, MutationKind::DELETE, empty, {}, {&targets.targets.at(1), 1});
+		remove->FinishStatement();
+		REQUIRE(Commit(*remove).state == CommitState::COMMITTED);
+		REQUIRE(current->Read(table, 1, group, 0, 3, BOTH).data.size() == 3);
+		REQUIRE(reopened.CaptureSnapshot()->Read(table, 1, group, 0, 3, BOTH).data.size() == 2);
 	}
 }
 

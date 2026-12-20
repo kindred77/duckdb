@@ -30,12 +30,19 @@ struct WriteGlobalState final : GlobalSinkState {
 		if (transaction.IsReadOnly()) {
 			transaction.SetReadWrite();
 		}
-		if (kind != MutationKind::INSERT) {
+		if (kind == MutationKind::INSERT && !table.HasPrimaryKey()) {
+			const auto definition = statement->storage->Table(table.oid).definition;
+			if (definition.primary_key_column || definition.tablets.size() != 1) {
+				throw InvalidInputException("Inserting without a primary key requires an explicit tablet");
+			}
+			insert_tablet = definition.tablets.front();
+		} else if (kind != MutationKind::INSERT) {
 			targets = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::BLOB});
 		}
 	}
 	shared_ptr<RocksStatementState> statement;
 	unique_ptr<RowIdDeduplicator> targets;
+	TabletId insert_tablet = 1;
 	idx_t count = 0;
 };
 
@@ -98,7 +105,7 @@ public:
 		auto &storage = *global.statement->storage;
 		context.client.InterruptCheck();
 		if (kind == MutationKind::INSERT) {
-			storage.Stage(table->oid, 1, kind, chunk, columns);
+			storage.Stage(table->oid, global.insert_tablet, kind, chunk, columns);
 			global.count += chunk.size();
 			return SinkResultType::NEED_MORE_INPUT;
 		}

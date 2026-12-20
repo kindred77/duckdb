@@ -180,7 +180,8 @@ idx_t StorageReadBatch::TargetCount() const {
 idx_t StorageReadBatch::EncodedTargetSize(idx_t row) const {
 	Require(row < TargetCount(), "Row target is outside its captured batch");
 	if (!deferred_targets) {
-		return ROW_TARGET_FIXED_BYTES + targets[row].identity.encoded_primary_key.size();
+		return targets[row].position_proof.empty() ? ROW_TARGET_FIXED_BYTES + targets[row].PayloadBytes()
+		                                           : POSITION_TARGET_BYTES;
 	}
 	const auto &primary = deferred_targets->primary;
 	const auto bytes = primary.GetType() == LogicalType::BIGINT ? EncodedPrimaryKeySize(int64_t(0))
@@ -261,7 +262,7 @@ void StorageReadBatch::EncodeTargetsInto(BufferManager &manager, Vector &column,
 		}
 	};
 	if (!deferred_targets) {
-		encode([&](idx_t row) { return ROW_TARGET_FIXED_BYTES + targets[row].identity.encoded_primary_key.size(); },
+		encode([&](idx_t row) { return EncodedTargetSize(row); },
 		       [&](idx_t row, std::span<char> destination) { EncodeRowTargetInto(targets[row], destination); });
 		return;
 	}
@@ -303,7 +304,7 @@ idx_t StorageReadBatch::TargetPrefixBytes(idx_t offset, idx_t &count, idx_t over
 		return bytes;
 	};
 	if (!deferred_targets) {
-		return prefix([&](idx_t row) { return targets[row].identity.encoded_primary_key.size(); });
+		return prefix([&](idx_t row) { return targets[row].PayloadBytes(); });
 	}
 	if (deferred_targets->primary.GetType() == LogicalType::BIGINT) {
 		const auto width = Add(overhead, EncodedPrimaryKeySize(int64_t(0)), limit);
@@ -2420,8 +2421,7 @@ struct ColumnScanCursor::State {
 			keep = Add(keep, payload * 4, options.max_workspace_bytes);
 		}
 		for (const auto &target : result.targets) {
-			keep = Add(keep, ROW_TARGET_FIXED_BYTES + target.identity.encoded_primary_key.size() * 4,
-			           options.max_workspace_bytes);
+			keep = Add(keep, ROW_TARGET_FIXED_BYTES + target.PayloadBytes() * 4, options.max_workspace_bytes);
 		}
 		if (result.deferred_targets) {
 			const auto &deferred = *result.deferred_targets;

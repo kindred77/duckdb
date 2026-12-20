@@ -56,6 +56,22 @@ TEST_CASE("Row target buffer encoding preserves canonical bytes and rejects befo
 	}
 }
 
+TEST_CASE("Positional row targets are distinct from empty primary keys", "[rocks_contracts]") {
+	RowTarget target {{1, 2, {}}, {3, 4, 5}, std::string(POSITION_PROOF_BYTES, 'x')};
+	const auto encoded = EncodeRowTarget(target);
+	REQUIRE(DecodeRowTarget(encoded) == target);
+	for (uint32_t i = 0; i < encoded.size(); ++i) {
+		REQUIRE_THROWS(DecodeRowTarget(std::string_view(encoded).substr(0, i)));
+	}
+	REQUIRE_THROWS(DecodeRowTarget(encoded + 'x'));
+	target.identity.encoded_primary_key = "x";
+	REQUIRE_THROWS(EncodeRowTarget(target));
+	target.identity.encoded_primary_key.clear();
+	target.position_proof.clear();
+	REQUIRE(DecodeRowTarget(EncodeRowTarget(target)) == target);
+	REQUIRE(EncodeRowTarget(target) != encoded);
+}
+
 TEST_CASE("Original Delta keys reject the physical primary column", "[rocks_original_primary_schema]") {
 	const DeltaKey key {{KeyDomain::DELTA, 1, 2, 3}, 1, 0, 0};
 	REQUIRE_THROWS(EncodeDeltaKey(key));

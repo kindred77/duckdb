@@ -65,9 +65,15 @@ struct RowLocation {
 struct RowTarget {
 	RowIdentity identity;
 	RowLocation location;
+	std::string position_proof {};
+	uint64_t PayloadBytes() const {
+		return identity.encoded_primary_key.size() + position_proof.size();
+	}
 	bool operator==(const RowTarget &) const = default;
 };
 
+constexpr uint32_t POSITION_PROOF_BYTES = 32;
+constexpr uint32_t POSITION_TARGET_BYTES = 6 + 16 + 30 + POSITION_PROOF_BYTES;
 constexpr uint32_t ROW_TARGET_FIXED_BYTES = 6 + 4 + 26 + 30;
 
 struct DeltaKey {

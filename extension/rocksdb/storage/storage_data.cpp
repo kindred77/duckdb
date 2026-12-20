@@ -1,4 +1,6 @@
 #include "storage_domain_internal.hpp"
+#include "mbedtls_wrapper.hpp"
+#include <random>
 #include "duckdb/rocksdb/column_page_codec.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/profiler.hpp"
@@ -14,10 +16,24 @@
 namespace duckdb {
 namespace rocks_storage {
 namespace domain_detail {
+string SnapshotCore::PositionProof(TableId table, const RowLocation &location) const {
+	std::call_once(position_init, [&] {
+		std::random_device source;
+		for (auto &byte : position_secret) {
+			byte = char(source() & 255);
+		}
+	});
+	const auto message = EncodeRowIdentity({domain->catalog, table, {}}) + EncodeRowLocation(location);
+	string proof(POSITION_PROOF_BYTES, '\0');
+	duckdb_mbedtls::MbedTlsWrapper::Hmac256(position_secret.data(), position_secret.size(), message.data(),
+	                                        message.size(), proof.data());
+	return proof;
+}
 idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableDefinition &table,
                               std::span<const uint32_t> columns, bool include_targets) {
 	idx_t column_count = columns.size();
-	if (include_targets && std::find(columns.begin(), columns.end(), table.primary_key_column) == columns.end()) {
+	if (include_targets && table.primary_key_column &&
+	    std::find(columns.begin(), columns.end(), table.primary_key_column) == columns.end()) {
 		++column_count;
 	}
 	const idx_t overhead = include_targets ? 256 : 128;
@@ -654,8 +670,6 @@ struct MutationColumns {
 
 MutationColumns ValidateMutationColumns(const StorageTableInfo &table, MutationKind kind, const DataChunk &input,
                                         std::span<const uint32_t> columns, std::span<const RowTarget> targets) {
-	Require(table.definition.primary_key_column || kind == MutationKind::INSERT,
-	        "Positional updates and deletes are not enabled");
 	const auto count = kind == MutationKind::DELETE ? targets.size() : input.size();
 	Require(count <= UINT32_MAX && columns.size() == input.ColumnCount(), "Invalid storage mutation batch shape");
 	Require(kind != MutationKind::DELETE || (columns.empty() && input.ColumnCount() == 0),
@@ -1260,7 +1274,24 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		append_hint = ordered && !keys.empty() && (primary.empty() || primary.rbegin()->first < keys.front());
 	} else if (kind != MutationKind::INSERT) {
 		Require(encoded_targets.size() == count, "Mutation batch is missing its validated targets");
-		Require(kind != MutationKind::DELETE || delete_keys.size() == count, "Missing resolved delete keys");
+		Require(!table.definition.primary_key_column || kind != MutationKind::DELETE || delete_keys.size() == count,
+		        "Missing resolved delete keys");
+		if (!table.definition.primary_key_column) {
+			Reservation bitmap_metadata(domain.manager, domain.options.max_metadata_bytes);
+			auto deleted = ReadDeleted(*transaction.snapshot, &transaction.finished, table_id, tablet, row_group,
+			                           bitmap_metadata, true, &transaction.pending);
+			vector<uint32_t> ordinals;
+			ordinals.reserve(count);
+			for (const auto &target : targets) {
+				Require(target.location.ordinal < row_group.row_count && target.location.ordinal < UINT32_MAX,
+				        "Position outside row group");
+				ordinals.push_back(uint32_t(target.location.ordinal));
+			}
+			const auto visible = deleted.ProbeVisible(ordinals);
+			Require(visible.ok() &&
+			            std::all_of(visible.value().begin(), visible.value().end(), [](bool live) { return live; }),
+			        "Position is no longer visible");
+		}
 	}
 	struct Group {
 		vector<DeltaPosition> positions;
@@ -1679,7 +1710,19 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 	unique_ptr<Reservation> lookup_metadata;
 	vector<string> encoded_targets;
 	vector<string> delete_keys;
-	if (kind != MutationKind::INSERT) {
+	if (kind != MutationKind::INSERT && !definition.primary_key_column) {
+		const auto width = sizeof(string) + POSITION_TARGET_BYTES;
+		Require(count <= transaction.Budget() / width, "Position targets exceed transaction budget");
+		lookup_metadata = make_uniq<Reservation>(domain.manager, count * width);
+		encoded_targets.reserve(count);
+		for (const auto &target : targets) {
+			Require(target.identity.catalog_id == domain.catalog && target.identity.table_id == table &&
+			            target.location.tablet_id == tablet && target.identity.encoded_primary_key.empty() &&
+			            target.position_proof == transaction.snapshot->PositionProof(table, target.location),
+			        "Position does not belong to the transaction snapshot");
+			encoded_targets.push_back(EncodeRowTarget(target));
+		}
+	} else if (kind != MutationKind::INSERT) {
 		const auto limit = transaction.Budget();
 		const auto key_limit = domain.options.max_metadata_bytes - ROW_TARGET_FIXED_BYTES;
 		idx_t key_bytes = 0, primary_bytes = 0;
@@ -1687,6 +1730,7 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 			primary_bytes = PrimaryKeyBytes(input.data[validated.primary_index], limit, key_limit);
 		}
 		for (const auto &target : targets) {
+			Require(target.position_proof.empty(), "Primary mutations require primary targets");
 			Require(target.identity.encoded_primary_key.size() <= key_limit,
 			        "Primary target exceeds the metadata read budget");
 			key_bytes = Add(key_bytes, target.identity.encoded_primary_key.size(), limit);
@@ -1744,8 +1788,8 @@ void StageData(TransactionCore &transaction, TableId table, TabletId tablet, Mut
 		               policy, &validated, page_sizes, page_bytes,
 		               kind == MutationKind::INSERT ? std::span<string>()
 		                                            : std::span<string>(encoded_targets).subspan(offset, length),
-		               kind == MutationKind::DELETE ? std::span<string>(delete_keys).subspan(offset, length)
-		                                            : std::span<string>());
+		               !delete_keys.empty() ? std::span<string>(delete_keys).subspan(offset, length)
+		                                    : std::span<string>());
 		offset += length;
 	}
 	stage_profile.Mark(2);
@@ -1851,7 +1895,8 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 	vector<uint32_t> ids(columns.begin(), columns.end());
 	std::set<uint32_t> unique(ids.begin(), ids.end());
 	Require(unique.size() == ids.size(), "Storage projection must contain distinct columns");
-	if (include_targets && unique.insert(table.definition.primary_key_column).second) {
+	if (include_targets && table.definition.primary_key_column &&
+	    unique.insert(table.definition.primary_key_column).second) {
 		ids.push_back(table.definition.primary_key_column);
 	}
 	vector<LogicalType> types;
@@ -2323,7 +2368,16 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 			}
 		}
 	}
-	if (include_targets) {
+	if (include_targets && !table.definition.primary_key_column) {
+		metadata.Take(selected * (sizeof(string) + POSITION_PROOF_BYTES));
+		output.targets.reserve(output.targets.size() + selected);
+		for (idx_t index = 0; index < selected; ++index) {
+			const RowLocation location {tablet, row_group.row_group_id, ordinal_at(active.get_index(index))};
+			output.targets.push_back({{snapshot.domain->catalog, table.table_id, {}},
+			                          location,
+			                          snapshot.PositionProof(table.table_id, location)});
+		}
+	} else if (include_targets) {
 		ScanReadTimer target_time(scan_metrics, &ScanReadMetrics::read_targets_ns);
 		const auto pk_index = std::find(ids.begin(), ids.end(), table.definition.primary_key_column) - ids.begin();
 		auto primary = Vector::Ref(staging.data[pk_index]);
@@ -2430,7 +2484,8 @@ idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGrou
 	const auto page = migration::codec::FindGroupPrimaryPage(group, uint32_t(first));
 	Require(page, "Read has no original primary page");
 	vector<uint32_t> ids(columns.begin(), columns.end());
-	if (include_targets && std::find(ids.begin(), ids.end(), table.definition.primary_key_column) == ids.end()) {
+	if (include_targets && table.definition.primary_key_column &&
+	    std::find(ids.begin(), ids.end(), table.definition.primary_key_column) == ids.end()) {
 		ids.push_back(table.definition.primary_key_column);
 	}
 	idx_t work = 0;
@@ -3940,7 +3995,10 @@ CompactionStats StageCompactionData(TransactionCore &transaction, TableId table,
 idx_t StorageReadRowCapacity(const StorageOptions &options, const StorageTableDefinition &table,
                              std::span<const uint32_t> columns, bool include_targets) {
 	auto bytes_per_row = domain_detail::ReadMetadataBytesPerRow(options, table, columns, include_targets);
-	if (include_targets) {
+	if (include_targets && !table.primary_key_column) {
+		bytes_per_row =
+		    domain_detail::Add(bytes_per_row, sizeof(string) + POSITION_PROOF_BYTES, options.max_metadata_bytes);
+	} else if (include_targets) {
 		const auto primary = std::find_if(table.columns.begin(), table.columns.end(), [&](const StorageColumn &column) {
 			return column.column_id == table.primary_key_column;
 		});
