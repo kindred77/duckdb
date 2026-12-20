@@ -752,7 +752,8 @@ vector<std::optional<PrimaryLocation>>
 ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const MetadataChanges *pending,
             TableId table, TabletId tablet, std::span<const std::string_view> keys,
             const std::function<void(const StorageRowGroupInfo &)> &on_group = {},
-            optional_ptr<vector<string>> index_keys = nullptr, optional_ptr<const Vector> insert_keys = nullptr) {
+            optional_ptr<vector<string>> index_keys = nullptr, optional_ptr<const Vector> insert_keys = nullptr,
+            optional_ptr<unique_ptr<FileHandle>> opened = nullptr) {
 	vector<std::optional<PrimaryLocation>> locations;
 	if (index_keys) {
 		index_keys->resize(keys.size());
@@ -825,7 +826,9 @@ ResolveRows(const SnapshotCore &snapshot, const MetadataChanges *finished, const
 	}
 	Reservation bitmap_metadata(snapshot.domain->manager, snapshot.domain->options.max_metadata_bytes);
 	for (const auto &entry : probes_by_group) {
-		const auto group = PrimaryGroup(snapshot, finished, pending, table, tablet, entry.first);
+		const auto group = opened && !finished && !pending && probes_by_group.size() == 1
+		                       ? snapshot.RowGroup(table, tablet, entry.first, opened)
+		                       : PrimaryGroup(snapshot, finished, pending, table, tablet, entry.first);
 		if (on_group) {
 			on_group(group);
 		}
@@ -2537,7 +2540,9 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 		retained.Resize(Add(retained.bytes, charge, limit));
 		groups.emplace(group.row_group_id, group);
 	};
-	const auto locations = ResolveRows(snapshot, overlay, nullptr, table.table_id, tablet, views, retain_group);
+	unique_ptr<FileHandle> opened;
+	const auto locations =
+	    ResolveRows(snapshot, overlay, nullptr, table.table_id, tablet, views, retain_group, nullptr, nullptr, &opened);
 	stop();
 	using PageId = std::pair<RowGroupId, uint32_t>;
 	std::map<PageId, vector<std::pair<uint32_t, idx_t>>> pages;
@@ -2641,7 +2646,7 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 			ReadDataImpl(lookup ? lookup->state.get() : nullptr, snapshot, overlay, table, tablet, group,
 			             page->first_row_ordinal, page->row_count, columns, false, batch, page_charge, false,
 			             std::span<const uint32_t>(selected), delta_charge, true, false, nullptr, nullptr, false, false,
-			             false);
+			             false, std::move(opened));
 			Require(batch.data.size() == selected.size(), "Lookup visibility changed inside the captured view");
 		}
 		const auto header = Add(fixed_header, (selected.size() + 1) * columns.size() * 256, limit);
