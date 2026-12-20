@@ -152,6 +152,9 @@ public:
 	string GetName() const override {
 		return "FUSED_CONSTANT_FILTER";
 	}
+	bool ParallelOperator() const override {
+		return !kernel;
+	}
 	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override {
 		return make_uniq<ConstantFilterState>(context.client, *predicate);
 	}
@@ -162,7 +165,7 @@ public:
 		if (local.last_rows && input.size() <= STANDARD_VECTOR_SIZE) {
 			selected = local.last_hits * input.size() / local.last_rows;
 		}
-		auto result = kernel->TryCount(input, selected);
+		auto result = kernel ? kernel->TryCount(input, selected) : std::nullopt;
 		auto count = result ? *result : local.native.SelectExpression(input, local.scratch);
 		if (count > input.size() || count > chunk.GetCapacity()) {
 			throw InternalException("Invalid constant projection cardinality");
@@ -293,16 +296,28 @@ private:
 
 optional_ptr<PhysicalFilter> ProjectionExperiment::ScanCount(ClientContext &context, PhysicalOperator &plan,
                                                              const vector<unique_ptr<Expression>> &aggregates) {
-	if (plan.type != PhysicalOperatorType::PROJECTION || plan.children.size() != 1 || aggregates.size() != 1 ||
-	    plan.children[0].get().type != PhysicalOperatorType::FILTER || Fusion(context) != FusionMode::SCAN_COUNT) {
+	if (aggregates.size() != 1 || Fusion(context) != FusionMode::SCAN_COUNT || plan.children.size() != 1) {
 		return nullptr;
 	}
-	auto &projection = plan.Cast<PhysicalProjection>();
-	auto &filter = plan.children[0].get().Cast<PhysicalFilter>();
-	if (!filter.kernel || filter.children.size() != 1 ||
-	    filter.children[0].get().type != PhysicalOperatorType::TABLE_SCAN || projection.select_list.size() != 1 ||
-	    projection.select_list.front()->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+	const bool projected = plan.type == PhysicalOperatorType::PROJECTION;
+	auto &candidate = projected ? plan.children[0].get() : plan;
+	if (candidate.type != PhysicalOperatorType::FILTER || candidate.children.size() != 1) {
 		return nullptr;
+	}
+	auto &filter = candidate.Cast<PhysicalFilter>();
+	auto &source = filter.children[0].get();
+	if (projected) {
+		auto &exprs = plan.Cast<PhysicalProjection>().select_list;
+		if (source.type != PhysicalOperatorType::TABLE_SCAN || exprs.size() != 1 ||
+		    exprs.front()->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return nullptr;
+		}
+	} else {
+		// Keep the join and its output conversions intact. Consume the residual directly in the count sink.
+		if (source.type != PhysicalOperatorType::PROJECTION || source.children.size() != 1 ||
+		    source.children[0].get().type != PhysicalOperatorType::HASH_JOIN || filter.kernel) {
+			return nullptr;
+		}
 	}
 	auto &agg = aggregates.front()->Cast<BoundAggregateExpression>();
 	auto &fn = agg.Function();
@@ -319,7 +334,7 @@ optional_ptr<PhysicalFilter> ProjectionExperiment::ScanCount(ClientContext &cont
 		return nullptr;
 	}
 	auto binding = FilterBinding::Lower(*filter.expression);
-	if (!binding || !binding->IsSmallIntSet()) {
+	if (projected && (!binding || !(filter.kernel ? binding->IsSmallIntSet() : binding->IsBigIntSet()))) {
 		return nullptr;
 	}
 	return filter;
@@ -329,10 +344,11 @@ optional_ptr<PhysicalOperator> ProjectionExperiment::TryFuse(ClientContext &cont
 	if (child.type == PhysicalOperatorType::FILTER) {
 		auto mode = ProjectionExperiment::Fusion(context);
 		auto &filter = child.Cast<PhysicalFilter>();
-		if (mode == FusionMode::FUSED && filter.kernel && op.expressions.size() == 1 &&
+		if (mode == FusionMode::FUSED && op.expressions.size() == 1 &&
 		    op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			auto predicate = FilterBinding::Lower(*filter.expression);
-			if (predicate && predicate->IsSmallIntSet()) {
+			if ((filter.kernel && predicate && predicate->IsSmallIntSet()) ||
+			    (!filter.kernel && predicate && predicate->IsBigIntSet())) {
 				auto &result = generator.Make<ConstantFilter>(op, filter);
 				result.children.push_back(filter.children[0]);
 				return result;

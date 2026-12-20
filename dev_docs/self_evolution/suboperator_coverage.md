@@ -1337,3 +1337,17 @@ ng1u4 排名训练换混合载荷，四连接共享同版后两个实测窗口�
 候选的属性、输出和基础过滤成本相同，故在 NativePhysicalCandidateProvider 终结 FILTER 时局部竞争 extra_cpu_work。固定版按同规模校准耗时比乘原生表达式工作量，加一次 STANDARD_VECTOR_SIZE 单位启动工作（实验假设，非实测时间）。只接受严格更低成本。未知输入行数走原生，ng4u0 在定价函数直接覆盖未知标记、空输入、平价和非数值。ng4c 两轮实际验证关闭及 1e30 高成本不执行，正常成本 EXPLAIN 出现 experimental LLVM v1，物理计划按查询快照核对版本、ABI 和价格再取租约。程序只保存值，不保存函数或进程指针。缺版构建拒绝，布局不适配保留原生批回退。未接入持久跨进程重放或默认发布。
 
 [ng4c 双轮回执](cbo_windows.csv)：Q267 训练四对、Q268 和 Q269 各两对，跨连接四次均命中一亿行，控制零命中，退役后零槽零预留。独立进程反序共享全成本净省 315.10 / 283.19 ms，对照 −0.097 / −0.523 ms。命令入口为 YihuDB costed membership。重算用 --automatic-windows 加 build/ng4c。不另计新的收益编号。
+
+## 原生热点与三类融合
+
+7e72533547d 后运行 `python3 -B test/selfevol/stage_audit.py dev_docs/self_evolution ../yihudb/test/queries_full`。按 [opportunities](opportunities.csv) 逐路径中位 worker ms，measure 要求两次原生运行均有全部节点且表达式相同，节点按 query/path 唯一，完整节点、扫描、部分、其余互斥。[加权表](weighted_coverage.csv) 356 个编号 2722/5840 路径有样本，422 缺样、0 个实测零耗时。504251.0222/766179.5773 = 65.81%，把扫描谓词所在整节点全算作可覆盖时上界 78.14%。双轮命中编号子集为 68.53%，统一通过子集 60.41%。all、paired 是独立视图，不能和分组加总。只量化实测热点所在结构，不能据此认定整节点已被替换，不外推缺样或把页脚准备计作行计算。
+
+显式融合扩展原生 BIGINT 集合常量输出、过滤直入 count_star、HASH_JOIN 经原有转换后把残余过滤并入 count_star。保留外连接补 NULL、转换以及原生选择语义，不省略哈希连接本身。nh1 列表接口构建错误已修。nh2f 发现常量路径默认串行（Q274 约 218 对 78 ms），仅无共享内核路径放开并行。nh3f.freeze，4 线程 4GB，两个反序进程分别先核验 EXPLAIN 并预热，后各两对，含实验开关和规划，逐次全量比较。每轮原生减实验的两对合计：
+
+| 原 SQL | 路径 | A μs | B μs |
+|---|---|---:|---:|
+| Q274 | 过滤常量投影 | 696 | 47 |
+| Q274 | 过滤计数 | 9101 | 791 |
+| Q398 | 连接残余计数 | -4141 | 77503 |
+
+峰值 RSS 1494968 KiB。无需新编译发布，波动和反向结果保留，只验融合与实际代价，不增收益准入。nh3u0–8 定向通过，依次为 fixed fusion,constant filter fallback,hash probe output,direct integer probes,dictionary summary fallback,product layout shift,mixed region layouts,dictionary text regions,region fallback。覆盖可空常量及尾块、字符串和整数复合键 LEFT/ANTI、1/4 线程、字典退回和投影布局变化。
