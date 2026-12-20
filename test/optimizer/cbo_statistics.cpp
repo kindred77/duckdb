@@ -31,6 +31,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -4061,6 +4062,83 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	CHECK(outer_current->estimated_rows == 100);
 	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(7));
 	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("Recursive CTE estimates separate iteration types and discard seed constraints",
+          "[cbo][cbo_statistics][cbo_recursive_cte]") {
+	const bool all = GENERATE(false, true);
+	CAPTURE(all);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("WITH RECURSIVE t(k,s) USING KEY (k,sum(s)) AS (SELECT 0,1::BIGINT UNION " +
+	                  string(all ? "ALL " : "") +
+	                  "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT k,s FROM t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto owner = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+	auto expression = memo.GetRepresentativeExpressionId(owner);
+	auto &cte = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalRecursiveCTE>();
+	auto &inputs = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto seed = provider.GetGroupStatistics(inputs[0]);
+	REQUIRE(seed.columns[0].statistics);
+	seed.relation.unique_keys = {{0}};
+	seed.relation.max_cardinality = 7;
+	RelationStatisticsHelper::ApplyCardinality(seed.relation, 7);
+	seed.rows = 7;
+	auto selected = provider.CreateSnapshot(inputs[0], seed, budget);
+	auto check = [&](const NativeStatisticsView &view) {
+		CHECK_FALSE(view.relation.max_cardinality.IsValid());
+		CHECK(view.relation.unique_keys.empty());
+		REQUIRE(view.columns.size() == 2);
+		for (idx_t i = 0; i < view.columns.size(); i++) {
+			CHECK_FALSE(view.columns[i].statistics);
+			CHECK_FALSE(view.columns[i].distinct_count.IsValid());
+			CHECK_FALSE(view.relation.columns[i].base_stats);
+			CHECK_FALSE(view.relation.columns[i].value_bounds);
+			CHECK(view.relation.columns[i].current_domain.source == DistinctCountSource::CARDINALITY);
+		}
+	};
+	idx_t scans = 0;
+	for (auto source : memo.GetStatisticsSources()) {
+		auto &op = memo.GetOperatorSnapshot(source).GetOperator();
+		if (op.type != LogicalOperatorType::LOGICAL_CTE_REF || op.Cast<LogicalCTERef>().cte_index != cte.table_index) {
+			continue;
+		}
+		scans++;
+		auto &ref = op.Cast<LogicalCTERef>();
+		CHECK(provider.GetCTEProducerGroup(source) == inputs[0]);
+		auto baseline = provider.GetExpressionStatistics(source);
+		check(baseline);
+		CHECK(baseline.GetEstimatedRows() == 1);
+		auto current = provider.GetPlanStatistics(source, {}, {}, {{cte.table_index, selected}});
+		check(current);
+		CHECK(current.GetEstimatedRows() == 7);
+		CHECK(current.columns[1].type == (ref.is_recurring || !all ? LogicalType::HUGEINT : LogicalType::BIGINT));
+		CHECK(current.width_bytes == baseline.width_bytes);
+		CHECK(current.relation.columns[0].binding.table_index == ref.table_index);
+		CHECK_THROWS(provider.GetPlanStatistics(source, {}));
+		CHECK(provider.GetExpressionStatistics(source).GetEstimatedRows() == 1);
+	}
+	CHECK(scans == 2);
+	auto step = provider.GetGroupStatisticsSnapshot(inputs[1]);
+	auto result = provider.GetPlanStatistics(expression, {selected, step});
+	check(result);
+	CHECK(result.GetEstimatedRows() == (7 + step->cardinality * 1000).GetIndex());
+	CHECK(result.columns[1].type == LogicalType::HUGEINT);
+	CHECK(result.relation.columns[1].binding.table_index == cte.table_index);
+	auto representative = provider.GetGroupStatistics(owner);
+	check(representative);
+	CHECK(representative.GetEstimatedRows() == (1 + step->cardinality * 1000).GetIndex());
+	REQUIRE(provider.GetGroupStatisticsSnapshot(root));
 	CHECK(budget.GetConsumedWork() == 0);
 	con.Rollback();
 }

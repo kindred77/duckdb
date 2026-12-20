@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
 #include "duckdb/common/operator/add.hpp"
@@ -658,6 +659,23 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return child_stats.size() == 1 ? ProjectOutputStats(child_stats[0].get(), get_bindings())
 		                               : optional<RelationStats>();
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		auto &seed = child_stats[0].get();
+		auto &step = child_stats[1].get();
+		auto rows = EstimateRecursiveCTECardinality(seed.cardinality, step.cardinality);
+		auto result = RecursiveReferenceStats(step, rows);
+		const auto &bindings = get_bindings();
+		if (result.columns.size() != bindings.size()) {
+			return {};
+		}
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			result.columns[i].binding = bindings[i];
+		}
+		return result;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return child_stats.size() == 2 ? ProjectOutputStats(child_stats[1].get(), get_bindings())
 		                               : optional<RelationStats>();

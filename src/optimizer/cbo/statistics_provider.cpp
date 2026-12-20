@@ -29,6 +29,7 @@
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -481,13 +482,17 @@ void NativeStatisticsProvider::CaptureSources() {
 				}
 			}
 		}
-		if (node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		if (node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    node.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			// Recursive references depend on the seed. Depending on the step would introduce a cycle.
 			auto producer = memo.GetChildGroups(expression)[0];
 			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
 			                           memo.GetLogicalMembersVersion(memo.ResolveGroup(producer)).group_identity});
-			auto inserted =
-			    producers.emplace(node.Cast<LogicalMaterializedCTE>().table_index, ProducerSource {producer, {}});
-			if (!inserted.second && memo.ResolveGroup(inserted.first->second.group) != memo.ResolveGroup(producer)) {
+			auto inserted = producers.emplace(node.Cast<LogicalCTE>().table_index, ProducerSource {producer, {}});
+			if (!inserted.second &&
+			    (memo.ResolveGroup(inserted.first->second.group) != memo.ResolveGroup(producer) ||
+			     memo.GetOperatorSnapshot(inserted.first->second.definitions.front()).GetOperator().type !=
+			         node.type)) {
 				throw InvalidInputException("Ambiguous native CTE producer definition");
 			}
 			inserted.first->second.definitions.push_back(expression);
@@ -1367,6 +1372,31 @@ static const vector<ColumnBinding> &ProducerBindings(const NativeOperatorSnapsho
 static NativeStatisticsView DeriveConsumerStatistics(ClientContext &context, NativeStatisticsView input,
                                                      const NativeOperatorSnapshot &owner,
                                                      const NativeOperatorSnapshot &consumer, SearchBudget &budget) {
+	if (owner.GetOperator().type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+		auto &cte = owner.GetOperator().Cast<LogicalRecursiveCTE>();
+		auto &ref = consumer.GetOperator().Cast<LogicalCTERef>();
+		const bool accumulated = ref.is_recurring || (!cte.key_targets.empty() && !cte.union_all);
+		const auto &types = accumulated ? cte.types : cte.internal_types;
+		if (input.columns.size() != types.size() || (ref.is_recurring && !cte.ref_recurring)) {
+			throw InvalidInputException("Invalid recursive CTE statistics scope");
+		}
+		NativeStatisticsView result;
+		result.relation = RelationStatisticsHelper::RecursiveReferenceStats(input.relation, input.relation.cardinality);
+		if (input.rows.IsValid()) {
+			result.rows = result.relation.cardinality.GetIndex();
+			result.source = StatisticsSource::NATIVE_ESTIMATE;
+		}
+		for (idx_t i = 0; i < types.size(); i++) {
+			budget.RecordMandatoryWork();
+			if (!input.columns[i].type.EqualsIncludingCollation(cte.internal_types[i])) {
+				throw InvalidInputException("Recursive CTE statistics have an incompatible seed type");
+			}
+			result.columns.push_back({types[i], {}, nullptr});
+			result.width_bytes += NativeStatisticsView::EstimateTypeWidth(types[i], result.has_variable_width,
+			                                                              [&]() { budget.RecordMandatoryWork(); });
+		}
+		return ValidateCTEStatistics(std::move(result), consumer, budget);
+	}
 	if (consumer.GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		return ValidateCTEStatistics(std::move(input), consumer, budget);
 	}

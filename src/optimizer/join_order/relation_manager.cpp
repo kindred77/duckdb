@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
+#include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -921,10 +922,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		CardinalityValue cte_cardinality;
 
 		if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			// we cannot really estimate the cardinality of a recursive CTE
-			// because we don't know how many times it will be executed
-			// we just assume it will be executed 1000 times
-			cte_cardinality = child_1_card + child_2_card * 1000;
+			cte_cardinality = EstimateRecursiveCTECardinality(child_1_card, child_2_card);
 		} else if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			// for a materialized CTE, we just take the cardinality of the right children
 			cte_cardinality = child_2_card;

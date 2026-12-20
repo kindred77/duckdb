@@ -1254,7 +1254,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 static bool IsStatisticsSource(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_DELIM_JOIN || type == LogicalOperatorType::LOGICAL_DELIM_GET ||
 	       type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
-	       type == LogicalOperatorType::LOGICAL_CTE_REF;
+	       type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
 MemoInsertion Memo::InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash) {
