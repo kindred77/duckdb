@@ -4063,6 +4063,66 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	con.Rollback();
 }
 
+TEST_CASE("CBO positional joins preserve ranges and pad either input without duplicating lists",
+          "[cbo][cbo_statistics][cbo_positional_stats]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pl(i INTEGER NOT NULL, a INTEGER[]);"
+	                          "INSERT INTO pl VALUES (1,[1,2]),(3,[3]);"
+	                          "CREATE TABLE pr(j INTEGER NOT NULL); INSERT INTO pr VALUES (4),(8),(9)"));
+	con.BeginTransaction();
+	auto plan = BindStatisticsQuery(con, "SELECT * FROM pl POSITIONAL JOIN pr");
+	REQUIRE(plan->children.size() == 1);
+	auto input = std::move(plan->children[0]);
+	REQUIRE(input->type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN);
+	auto bindings = input->GetColumnBindings();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto &snapshot = memo.GetOperatorSnapshot(expression);
+	CHECK(snapshot.GetOutputBindings() == bindings);
+	auto detached = snapshot.CopyOperatorWithoutChildren();
+	REQUIRE(detached->children.empty());
+	CHECK(detached->type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN);
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto &groups = memo.GetChildGroups(expression);
+	auto left = provider.GetGroupStatisticsSnapshot(groups[0]);
+	auto right = provider.GetGroupStatisticsSnapshot(groups[1]);
+	auto output = provider.GetGroupStatisticsSnapshot(root);
+	REQUIRE(output->estimated_rows == 3);
+	REQUIRE(output->GetColumns().size() == 3);
+	for (idx_t i : {idx_t(0), idx_t(2)}) {
+		auto &source = (i ? right : left)->GetColumns()[0].statistics;
+		auto &padded = output->GetColumns()[i].statistics;
+		REQUIRE(source);
+		REQUIRE(padded);
+		CHECK_FALSE(source->CanHaveNull());
+		CHECK(padded->CanHaveNull());
+		CHECK(NumericStats::Min(*source) == NumericStats::Min(*padded));
+		CHECK(NumericStats::Max(*source) == NumericStats::Max(*padded));
+	}
+	auto view = output->CopyStatistics(budget);
+	auto list = view.relation.columns[1].list_stats;
+	REQUIRE(list);
+	CHECK(ListStats::TotalListLength(*list) == optional_idx(3));
+	for (bool bounded : {false, true}) {
+		auto lhs = left->CopyStatistics(budget);
+		auto rhs = right->CopyStatistics(budget);
+		lhs.relation.max_cardinality = 5;
+		rhs.relation.max_cardinality = bounded ? optional_idx(4) : optional_idx();
+		RelationStatisticsHelper::ApplyCardinality(rhs.relation, 0);
+		rhs.rows = 0;
+		auto selected = provider.GetPlanStatisticsSnapshot(
+		    expression, root,
+		    {provider.CreateSnapshot(groups[0], lhs, budget), provider.CreateSnapshot(groups[1], rhs, budget)});
+		CHECK(selected->estimated_rows == 2);
+		CHECK(selected->max_cardinality == (bounded ? optional_idx(5) : optional_idx()));
+	}
+	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
 TEST_CASE("CBO comparison join sidecars consume native output null extension and range facts",
           "[cbo][cbo_statistics][cbo_join_output_metadata]") {
 	const auto type =
