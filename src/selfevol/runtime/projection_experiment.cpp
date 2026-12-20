@@ -1,5 +1,6 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/operator/add.hpp"
@@ -1013,6 +1014,47 @@ static shared_ptr<const ProjectionKernel> ActiveProjection(ClientContext &contex
 		}
 	});
 	return code;
+}
+
+bool ProjectionExperiment::Active(ClientContext &context) {
+	return ActiveProjection(context) != nullptr;
+}
+
+vector<unique_ptr<Expression>> ProjectionExperiment::Singleton(const PhysicalColumnDataScan &scan) {
+	if (scan.type != PhysicalOperatorType::COLUMN_DATA_SCAN || !scan.collection || scan.collection->Count() != 1 ||
+	    scan.types.empty() || scan.types.size() > Program::MAX_OUTPUTS || scan.column_ids.size() != scan.types.size() ||
+	    scan.collection->Types().size() > Program::MAX_OUTPUTS || scan.collection->ChunkCount() != 1) {
+		return {};
+	}
+	for (auto &type : scan.collection->Types()) {
+		if (!ProjectionLowering::SupportedType(type) || type == LogicalType::HUGEINT || type == LogicalType::UHUGEINT) {
+			return {};
+		}
+	}
+	vector<unique_ptr<Expression>> result;
+	ColumnDataScanState state;
+	scan.collection->InitializeScan(state, ColumnDataScanProperties::ALLOW_ZERO_COPY);
+	DataChunk rows;
+	scan.collection->InitializeScanChunk(rows);
+	if (!scan.collection->Scan(state, rows) || rows.size() != 1) {
+		return {};
+	}
+	for (idx_t j = 0; j < scan.types.size(); j++) {
+		auto id = scan.column_ids[j];
+		if (id >= scan.collection->Types().size() || scan.collection->Types()[id] != scan.types[j]) {
+			return {};
+		}
+		if (scan.types[j] == LogicalType::VARCHAR) {
+			auto strings = rows.data[id].Values<string_t>();
+			auto entry = strings[0];
+			if (entry.IsValid() && entry.GetValue().GetSize() > 7) {
+				return {};
+			}
+		}
+		auto value = rows.GetValue(id, 0);
+		result.push_back(make_uniq<BoundConstantExpression>(std::move(value)));
+	}
+	return result;
 }
 
 unique_ptr<ProjectionBinding> ProjectionExperiment::BindCounts(ClientContext &context,

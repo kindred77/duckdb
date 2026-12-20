@@ -67,6 +67,7 @@ public:
 	DUCKDB_API static void Enable(ClientContext &context, idx_t timed_blocks);
 	DUCKDB_API static void Disable(ClientContext &context);
 	DUCKDB_API static ProjectionWindow Take(ClientContext &context);
+	static bool Enabled(ClientContext &context);
 	static unique_ptr<ProjectionObservation> Create(ClientContext &context,
 	                                                const vector<unique_ptr<Expression>> &expressions);
 	ProjectionRefusal Check(const DataChunk &input) const;

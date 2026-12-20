@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "yihudb_fixture.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -187,6 +188,11 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		                                              : FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
 		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
+	} else if (op.type == PhysicalOperatorType::COLUMN_DATA_SCAN) {
+		auto literals = ProjectionExperiment::Singleton(op.Cast<PhysicalColumnDataScan>());
+		if (!literals.empty()) {
+			projection = ProjectionExperiment::Describe(context, literals);
+		}
 	} else if (op.type == PhysicalOperatorType::HASH_GROUP_BY && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &aggs = op.Cast<PhysicalHashAggregate>().grouped_aggregate_data.aggregates;
 		auto &agg = op.Cast<PhysicalHashAggregate>();
@@ -264,7 +270,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	if (filter && filter->Graph().IsDirectProbe() && op.type == PhysicalOperatorType::HASH_JOIN) {
 		std::printf("HEADS|%scompiled\n", prefix.c_str());
 	}
-	if (projection && projection->slots.empty()) {
+	if (op.type == PhysicalOperatorType::PROJECTION && projection && projection->slots.empty()) {
 		std::printf("LITERALS|%scompiled\n", prefix.c_str());
 	}
 	if (op.type == PhysicalOperatorType::HASH_GROUP_BY && reductions.size() == 2) {
@@ -464,7 +470,7 @@ TEST_CASE("Self evolution YihuDB inventory", "[.][selfevol]") {
 	auto plan_ids = std::getenv("YIHUDB_INVENTORY_PLAN_IDS");
 	REQUIRE_FALSE((ids && plan_ids));
 	if (plan_ids) {
-		std::printf("AUDIT|UNGROUPED_AGGREGATE\n");
+		std::printf("AUDIT|UNGROUPED_AGGREGATE\nAUDIT|COLUMN_DATA_SCAN\n");
 		if (std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 			std::printf("AUDIT|HASH_JOIN\nAUDIT|TOP_N\nAUDIT|HASH_GROUP_BY\nAUDIT|ORDER_BY\nAUDIT|WINDOW\n");
 		}

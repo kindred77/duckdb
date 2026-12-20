@@ -1841,6 +1841,9 @@ TEST_CASE("Self evolution YihuDB projection candidates", "[.][selfevol]") {
 	for (auto &id : StringUtil::Split(ids, ',')) {
 		INFO(id);
 		auto sql = YihuDBQuery(root, id);
+		using Clock = std::chrono::steady_clock;
+		const bool costs = std::getenv("YIHUDB_PROJECT_COSTS") != nullptr;
+		auto start = Clock::now();
 		ProjectionObservation::Enable(ctx, 4096);
 		auto expected = con.Query(sql);
 		REQUIRE_FALSE(expected->HasError());
@@ -1855,6 +1858,7 @@ TEST_CASE("Self evolution YihuDB projection candidates", "[.][selfevol]") {
 			}
 		}
 		REQUIRE(best);
+		auto observed_at = Clock::now();
 		auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
 		YihuDBFixedWindow window(id);
 		auto probe = make_shared_ptr<ProjectionProbe>(CompileProjection(*best->pattern.graph, pages));
@@ -1875,11 +1879,29 @@ TEST_CASE("Self evolution YihuDB projection candidates", "[.][selfevol]") {
 		disable();
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
-		if (probe->compiled_rows.load()) {
+		auto prepared_at = Clock::now();
+		auto hits = probe->compiled_rows.load();
+		if (hits) {
 			window.Measure(con, sql, enable, disable);
+			if (costs) {
+				REQUIRE(std::getenv("YIHUDB_FIXED_WINDOW"));
+				string control = "SELECT i FROM range(3) t(i)";
+				REQUIRE_NO_FAIL(con.Query(control));
+				YihuDBFixedWindow("control_" + id).Measure(con, control, enable, disable);
+				REQUIRE(probe->compiled_rows.load() == 0);
+			}
 		}
+		auto retiring_at = Clock::now();
 		probe.reset();
 		REQUIRE(pages->reserved == 0);
+		if (costs) {
+			auto elapsed = [](Clock::time_point before, Clock::time_point after) {
+				return (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(after - before).count();
+			};
+			std::printf("PROJECT_COST,%s,%lld,%lld,%lld,%llu\n", id.c_str(), elapsed(start, observed_at),
+			            elapsed(observed_at, prepared_at), elapsed(retiring_at, Clock::now()),
+			            (unsigned long long)hits);
+		}
 		std::fflush(stdout);
 	}
 }
@@ -2668,6 +2690,40 @@ TEST_CASE("Self evolution compressed values", "[.][selfevol]") {
 			REQUIRE(restored.GetValue(1) == last);
 		}
 	}
+}
+
+TEST_CASE("Self evolution singleton metadata", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE items AS SELECT i FROM range(2500) t(i)"));
+	string sql = "SELECT count(*) FROM items";
+	ProjectionObservation::Enable(ctx, 32);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	auto observed = ProjectionObservation::Take(ctx);
+	ProjectionObservation::Disable(ctx);
+	REQUIRE(observed.entries.size() == 1);
+	REQUIRE(observed.entries[0].pattern.graph);
+	auto probe = make_shared_ptr<ProjectionProbe>(CompileProjection(*observed.entries[0].pattern.graph));
+	auto check = [&](const string &query, idx_t hits) {
+		INFO(query);
+		auto expected = con.Query(query);
+		REQUIRE_FALSE(expected->HasError());
+		probe->compiled_rows = 0;
+		ProjectionExperiment::Enable(ctx, probe);
+		auto actual = con.Query(query);
+		ProjectionExperiment::Disable(ctx);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		REQUIRE(probe->compiled_rows.load() == hits);
+	};
+	check(sql, 1);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO items VALUES(5000)"));
+	check(sql, 1);
+	check("SELECT * FROM (VALUES (1::BIGINT),(2::BIGINT)) t(i)", 0);
+	check("SELECT * FROM (VALUES ('long string')) t(i)", 0);
+	check("SELECT * FROM items WHERE false", 0);
 }
 
 TEST_CASE("Self evolution short literal projection", "[.][selfevol]") {

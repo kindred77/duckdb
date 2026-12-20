@@ -166,14 +166,21 @@ ProjectionWindow ProjectionObservation::Take(ClientContext &context) {
 	store->window = ProjectionWindow();
 	return result;
 }
-unique_ptr<ProjectionObservation> ProjectionObservation::Create(ClientContext &context,
-                                                                const vector<unique_ptr<Expression>> &expressions) {
+static shared_ptr<PendingProjections> PendingWindow(ClientContext &context) {
 	shared_ptr<PendingProjections> pending;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		if (state.GetStateTag() == &TAG) {
 			pending = state.Cast<ProjectionQuery>().pending;
 		}
 	});
+	return pending;
+}
+bool ProjectionObservation::Enabled(ClientContext &context) {
+	return PendingWindow(context) != nullptr;
+}
+unique_ptr<ProjectionObservation> ProjectionObservation::Create(ClientContext &context,
+                                                                const vector<unique_ptr<Expression>> &expressions) {
+	auto pending = PendingWindow(context);
 	return pending
 	           ? unique_ptr<ProjectionObservation>(new ProjectionObservation(std::move(pending), context, expressions))
 	           : nullptr;

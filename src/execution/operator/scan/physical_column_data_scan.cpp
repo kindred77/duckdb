@@ -1,5 +1,10 @@
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 
+#include "duckdb/selfevol/feedback/projection_observation.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/planner/expression.hpp"
+#include <chrono>
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 
@@ -177,8 +182,38 @@ SourceResultType PhysicalColumnDataScan::GetDataInternal(ExecutionContext &conte
 		auto &chunk_data = collection->GetSegments()[entry.segment_index]->chunk_data[entry.chunk_index];
 		chunk.SetChildCardinality(chunk_data.count);
 	} else {
-		collection->ScanAtIndex(gstate.global_scan_state, lstate.local_scan_state, chunk, entry.chunk_index,
-		                        entry.segment_index, entry.row_index);
+		auto native = [&] {
+			collection->ScanAtIndex(gstate.global_scan_state, lstate.local_scan_state, chunk, entry.chunk_index,
+			                        entry.segment_index, entry.row_index);
+		};
+		using namespace selfevol;
+		if (type == PhysicalOperatorType::COLUMN_DATA_SCAN && collection->Count() == 1 &&
+		    !Settings::Get<DebugEnableCboSetting>(context.client) &&
+		    (ProjectionExperiment::Active(context.client) || ProjectionObservation::Enabled(context.client))) {
+			auto literals = ProjectionExperiment::Singleton(*this);
+			if (!literals.empty()) {
+				auto projection = ProjectionExperiment::Bind(context.client, literals);
+				auto observation = ProjectionObservation::Create(context.client, literals);
+				DataChunk single;
+				single.SetChildCardinality(1);
+				auto timed = observation && observation->ShouldTime();
+				using Clock = std::chrono::steady_clock;
+				auto start = timed ? Clock::now() : Clock::time_point();
+				bool hit = projection && FilterExperiment::Allowed(context.client, *this) &&
+				           projection->TryExecute(single, chunk);
+				if (!hit) {
+					native();
+				}
+				if (observation) {
+					auto elapsed =
+					    timed ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0;
+					observation->Record(single, observation->Check(single), hit, elapsed, timed);
+					observation->Finalize();
+				}
+				return SourceResultType::HAVE_MORE_OUTPUT;
+			}
+		}
+		native();
 	}
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }

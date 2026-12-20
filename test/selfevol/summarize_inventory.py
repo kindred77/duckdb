@@ -148,6 +148,7 @@ def coverage(plans, directory, output=None):
             if line.rstrip() in (
                 "AUDIT|UNGROUPED_AGGREGATE",
                 "AUDIT|TABLE_SCAN",
+                "AUDIT|COLUMN_DATA_SCAN",
                 "AUDIT|ORDER_BY",
                 "AUDIT|WINDOW",
                 "AUDIT|TOP_N",
@@ -264,7 +265,7 @@ def opportunities(plans, directory, output, samples, prior=None):
         peers[signature].add(q)
         compiled[q].append((path, signature))
     ranked = []
-    complete = {"LITERAL_PROJECT", "ORDER_BY", "WINDOW", "FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
+    complete = {"COLUMN_DATA_SCAN", "LITERAL_PROJECT", "ORDER_BY", "WINDOW", "FILTER", "PROJECTION", "UNGROUPED_AGGREGATE", "TOP_KEYS", "KEYED_GROUP", "JOIN_PROBE"}
     plan_paths = defaultdict(list)
     for query, path in nodes:
         plan_paths[query].append(path)
@@ -572,8 +573,12 @@ def read_no_scan(path, plans):
                 raise ValueError(("Disconnected profile", q))
             child = node + ".0"
             if op in sources:
-                if child in tree or sources[op] != plan["source"] or compiled or returned != int(op != "EMPTY_RESULT"):
+                if child in tree or sources[op] != plan["source"] or returned != int(op != "EMPTY_RESULT"):
                     raise ValueError(("Unexpected source", q))
+                if compiled:
+                    if op != "COLUMN_DATA_SCAN":
+                        raise ValueError(("Unsupported compiled source", q))
+                    work += returned
             elif child not in tree:
                 raise ValueError(("Missing input", q))
             elif compiled:

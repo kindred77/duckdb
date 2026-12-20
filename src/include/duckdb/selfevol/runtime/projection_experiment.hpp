@@ -10,6 +10,7 @@ struct SelectionVector;
 class Expression;
 class PhysicalOperator;
 class PhysicalFilter;
+class PhysicalColumnDataScan;
 class PhysicalPlanGenerator;
 class LogicalProjection;
 namespace selfevol {
@@ -70,6 +71,8 @@ enum class FusionMode : uint8_t { OFF, SPLIT, FUSED, SCAN_COUNT };
 
 class ProjectionExperiment {
 public:
+	static bool Active(ClientContext &context);
+	DUCKDB_API static vector<unique_ptr<Expression>> Singleton(const PhysicalColumnDataScan &scan);
 	DUCKDB_API static void EnableFusion(ClientContext &context, FusionMode mode);
 	static optional_ptr<PhysicalOperator> TryFuse(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                              LogicalProjection &op, PhysicalOperator &child);
