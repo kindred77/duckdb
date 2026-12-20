@@ -9,6 +9,8 @@
 #include "lz4.hpp"
 #include "string_offsets.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstring>
 #include <limits>
@@ -601,7 +603,17 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		throw InvalidInputException("Invalid plain storage column page length");
 	}
 	auto validity = data;
-	if (page.null_bitmap) {
+	// A byte-aligned all-zero NULL bitmap normalizes to a shared immutable validity mask.
+	static constexpr auto all_valid_bytes = [] {
+		std::array<uint8_t, STANDARD_VECTOR_SIZE / 8> bytes {};
+		bytes.fill(0xff);
+		return bytes;
+	}();
+	if (page.null_bitmap && codec.native_width && !page.compression && page.row_count && page.row_count % 8 == 0 &&
+	    page.row_count <= STANDARD_VECTOR_SIZE &&
+	    std::all_of(data, data + page.row_count / 8, [](uint8_t byte) { return byte == 0; })) {
+		validity = all_valid_bytes.data();
+	} else if (page.null_bitmap) {
 		if (page.compression ||
 		    (page.row_count % 8 && (data[ValidityBytes(page.row_count) - 1] >> (page.row_count % 8)))) {
 			throw InvalidInputException("Invalid original column page NULL bitmap");

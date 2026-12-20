@@ -399,6 +399,24 @@ TEST_CASE("Storage integer writes preserve unaligned guards and every field bit"
 	REQUIRE(bytes == before);
 }
 
+TEST_CASE("Original fixed pages validate every byte of an aligned NULL bitmap", "[rocks_original_column_page]") {
+	DuckDB db(nullptr);
+	auto &allocator = BufferAllocator::Get(*db.instance);
+	constexpr uint32_t count = 128;
+	Vector input(Value::BIGINT(17), count_t(count));
+	auto plain = EncodeColumnPage(input, 0, count, allocator, RECORD_LIMIT, false);
+	string bytes(64 + plain.decoded_length, '\0');
+	WriteOriginalColumnPage({bytes.data(), bytes.size()}, 7, 3, 0, plain);
+	auto page = ReadOriginalColumnPage(bytes, 7, 3, 0, count, RECORD_LIMIT);
+	Vector result(LogicalType::BIGINT);
+	DecodeColumnPage(page, allocator, result, RECORD_LIMIT);
+	REQUIRE(result.Values<int64_t>()[count - 1].GetValue() == 17);
+	page.null_count = 1;
+	REQUIRE_THROWS(DecodeColumnPage(page, allocator, result, RECORD_LIMIT));
+	bytes[64 + count / 8 - 1] = char(0x80);
+	REQUIRE_THROWS(DecodeColumnPage(page, allocator, result, RECORD_LIMIT));
+}
+
 TEST_CASE("Original string pages reject descending interior offsets with intact endpoints",
           "[rocks_original_column_page]") {
 	DuckDB db(nullptr);
