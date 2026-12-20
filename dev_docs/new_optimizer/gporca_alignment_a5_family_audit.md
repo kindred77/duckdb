@@ -403,4 +403,10 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   不受循环阈值约束。重放复用左右换位和谓词列重映射，绑定失败与原生共用报错，
   不允许改选排序。强制 IEJoin 设置仍由原生解释。单任务构建最高 78°C，
   定向 5 项、含定向的相邻回归 130 项通过，零跳过。阈值为零时检查循环算子及过滤改变最近行的结果。
-- 剩余核对 SEMI、ANTI、MARK 的排序与原生比较连接降级边界，随后推进 Delim。
+- plan_joinref 在检查有向范围条件后将 SEMI、ANTI 绑定为普通比较连接，沿用现有候选。
+  cbo_asof 核对绑定类型、准入及真实执行，重复右键不放大左行，NULL 探测行仅由 ANTI 保留。
+  原生 AsOfProbeBuffer::ResolveSimpleJoin 只构造 SEMI、ANTI 结果，合成 ASOF MARK 在两个候选入口都拒绝。
+  单任务构建最高 70°C，含统计定向 6 项通过，零跳过。
+- 本轮从无 ASOF 候选推进到两种物理实现竞争。尚未覆盖强制 IEJoin、一般表达式键及源分区加速，
+  交全域覆盖复核，未据此关闭 A5。下一族 Delim 同时阻塞相关子查询和 LATERAL 表函数，
+  优先核对生产者作用域、重复键及 NULL、扫描身份和左右翻转，避免将相关扫描当作独立表。

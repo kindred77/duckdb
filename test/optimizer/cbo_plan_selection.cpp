@@ -9,6 +9,7 @@
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -199,6 +200,58 @@ TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates
 	    con.Query("SELECT payload,v FROM ap ASOF LEFT JOIN ab ON t>=u AND (k<>j OR v=5) ORDER BY payload,v");
 	REQUIRE_NO_FAIL(*filtered);
 	REQUIRE(CHECK_COLUMN(filtered, 1, {Value::BIGINT(5), Value::BIGINT(5), Value::BIGINT(5), Value()}));
+}
+
+TEST_CASE("ASOF existence joins bind as ordinary comparisons and reject synthetic ASOF marks",
+          "[cbo][cbo_plan_selection][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET debug_enable_cbo=true;"
+	              "CREATE TABLE probes(t INTEGER, k INTEGER); INSERT INTO probes VALUES(1,1),(2,1),(NULL,1),(3,2);"
+	              "CREATE TABLE quotes(u INTEGER, j INTEGER); INSERT INTO quotes VALUES(2,1),(2,1),(NULL,2)"));
+	for (auto type : {JoinType::SEMI, JoinType::ANTI}) {
+		const auto semi = type == JoinType::SEMI;
+		auto sql = string("SELECT t FROM probes ASOF ") + (semi ? "SEMI" : "ANTI") + " JOIN quotes ON k=j AND t>=u";
+		CAPTURE(sql);
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(planner.plan->children.size() == 1);
+			auto &join = *planner.plan->children[0];
+			REQUIRE(join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+			CHECK(join.Cast<LogicalComparisonJoin>().join_type == type);
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::ASOF_JOIN) == 0);
+		}
+		con.Commit();
+		auto result = con.Query(sql + " ORDER BY t NULLS LAST");
+		REQUIRE_NO_FAIL(*result);
+		if (semi) {
+			CHECK(CHECK_COLUMN(result, 0, {2}));
+		} else {
+			CHECK(CHECK_COLUMN(result, 0, {Value::INTEGER(1), Value::INTEGER(3), Value()}));
+		}
+	}
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM probes ASOF JOIN quotes ON t>=u");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &join = planner.plan->children.at(0)->Cast<LogicalComparisonJoin>();
+		REQUIRE(join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN);
+		REQUIRE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::ASOF_JOIN, 2));
+		join.join_type = JoinType::MARK;
+		CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::ASOF_JOIN, 2));
+		CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::ASOF_LOOP_JOIN, 2));
+	}
+	con.Commit();
 }
 
 TEST_CASE("CBO fixes positional scans and buffered joins before execution",
