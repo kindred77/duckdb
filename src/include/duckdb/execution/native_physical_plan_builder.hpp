@@ -88,6 +88,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	LIMITED_DISTINCT,
 	EXPRESSION_SCAN,
 	LOOKUP_TABLE_SCAN,
+	PIECEWISE_MERGE_JOIN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

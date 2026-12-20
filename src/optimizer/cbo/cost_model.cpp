@@ -184,6 +184,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::CTE:
 	case CostOperation::HASH_JOIN:
 	case CostOperation::NESTED_LOOP_JOIN:
+	case CostOperation::PIECEWISE_MERGE_JOIN:
 		return 2;
 	case CostOperation::SAMPLE_SCAN:
 	case CostOperation::SAMPLE:
@@ -584,6 +585,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			throw InvalidInputException("CBO bag Window description does not match its input");
 		}
 	}
+	if (input.operation == CostOperation::PIECEWISE_MERGE_JOIN && input.build_child != 1) {
+		throw InvalidInputException("Piecewise merge join sorts the right input");
+	}
 	if ((input.operation == CostOperation::HASH_JOIN || input.operation == CostOperation::NESTED_LOOP_JOIN) &&
 	    input.build_child >= 2) {
 		throw InvalidInputException("CBO join cost has an invalid build child");
@@ -869,6 +873,33 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		cpu = AddCost(cpu, rows);
 		if (rows > 0) {
 			startup_cpu = MultiplyCost(cpu, MinValue(rows, double(STANDARD_VECTOR_SIZE)) / rows);
+		}
+		break;
+	}
+	case CostOperation::PIECEWISE_MERGE_JOIN: {
+		const auto &build = input.inputs[1];
+		const auto &probe = input.inputs[0];
+		result.build_rows = build.local_rows;
+		result.probe_rows = probe.local_rows;
+		// The right sort is global. Each worker sorts one left chunk before walking the right runs.
+		const auto batch = MinValue(double(STANDARD_VECTOR_SIZE), probe.local_rows);
+		const auto chunks = std::ceil(probe.local_rows / double(STANDARD_VECTOR_SIZE));
+		const auto build_bytes = MultiplyCost(build.local_rows, build.width_bytes);
+		const auto probe_bytes = MultiplyCost(probe.local_rows, probe.width_bytes);
+		const auto build_sort = MultiplyCost(build.local_rows, std::log2(MaxValue(2.0, build.local_rows)));
+		const auto probe_sort = MultiplyCost(probe.local_rows, std::log2(MaxValue(2.0, batch)));
+		const auto merge = AddCost(MultiplyCost(chunks, build.local_rows), probe.local_rows);
+		cpu = AddCost(cpu, AddCost(AddCost(build_sort, probe_sort), AddCost(merge, input.output.local_rows)));
+		write_bytes = AddCost(build_bytes, probe_bytes);
+		read_bytes = AddCost(read_bytes, AddCost(MultiplyCost(chunks, build_bytes), probe_bytes));
+		startup_cpu = AddCost(build_sort, MultiplyCost(batch, std::log2(MaxValue(2.0, batch))));
+		startup_bytes = AddCost(build_bytes, MultiplyCost(batch, probe.width_bytes));
+		const auto active = MinValue(probe.local_rows, MultiplyCost(batch, double(input.threads)));
+		memory = AddCost(memory, AddCost(build_bytes, MultiplyCost(active, probe.width_bytes)));
+		memory_rows_unknown = build.has_unknown_rows || probe.has_unknown_rows;
+		variable_memory = variable_memory || build.has_variable_width || probe.has_variable_width;
+		if (!children.empty()) {
+			child_startup = AddCost(child_startup, children[1].total - children[1].startup);
 		}
 		break;
 	}

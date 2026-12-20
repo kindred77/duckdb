@@ -187,7 +187,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | --- | --- | --- |
 | DISTINCT / DISTINCT ON | [入口切片已验证](gporca_alignment_a5_distinct_entry.md)：公共 SQL 原已由 Binder lowering 为聚合；缺少 LOGICAL_DISTINCT 工厂不证明公共 SQL 不支持。有效旧逻辑输入现复用同一原生准备。 | [基础聚合函数/多阶段 DISTINCT 候选已接入](gporca_alignment_a5_aggregate_alternatives.md)，并以 Memo 前原生暂存保留 volatile 输入求值身份；聚合切片纪元额外 DISTINCT CBO SQL 门为 21 通过/2 个计划断言失败；[表函数切片](gporca_alignment_a5_table_in_out.md)因 range 实际准入暴露 LIMITED_DISTINCT 候选缺口，当前为 20 通过/3 个计划门失败。[选定排序/非空上下文已验证](gporca_alignment_a5_aggregate_contexts.md)，原冗余排序文件完整通过；[LIMITED_DISTINCT 后续切片](gporca_alignment_a5_limited_distinct.md)已接通上下文许可、选定统计/成本与固定执行，原文件 CBO/默认原生均完整通过；该 LIMITED_DISTINCT 纪元为 21 通过/2 个计划失败；[分组统计后续切片](gporca_alignment_a5_group_metadata.md)已使过滤文件完整通过，最新为 22 通过/1 个共享输入计划失败。继续完整函数/类型/策略、聚合状态共享与统计准备及兼容分派，保留剩余计划门。 |
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | 完成 raw Delim/LATERAL owner、完整 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
-| Join 的其余实现 | 工厂只有普通 comparison Join 的 HASH/NESTED_LOOP；snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
+| Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP 和[分段归并](#范围连接的分段归并)；仍缺 IEJoin、Blockwise NL，snapshot 未接 ASOF、ANY、POSITIONAL、非默认 Delim 等节点。 | 对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | snapshot 的 CTE_REF 只接非 recurring consumer，递归节点未登记。 | 复用原生 working/recurring 与迭代 owner，明确身份、列布局、依赖和生命周期，保留完整结果与失败恢复门。 |
 | 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。原始 CHUNK_GET、PIVOT、SECURE_VIEW、DML/COPY/DDL/扩展节点仍需逐项核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
@@ -231,3 +231,23 @@ A6 仍须框架穷举/剪枝对照、完整默认与配置/产品语义、资源
 消费者排序实际为缓冲，生产者排序后批次有序结果接收器实际为直接交付。搜索时最终接收器未锁定，
 两边按缓冲估价，实际直接交付的收益仍未计入。Linux reldebug 单任务构建，客户端、优化器、
 计划选择、嵌套与门控 CTE 共 141 项通过，0 跳过，最高 76°C。#4 的资源边界继续保留。
+
+## 范围连接的分段归并
+
+56427c51419 上，256 行自连接的单列小于条件在 CBO 中只能走嵌套循环。
+按原生 PlanComparisonJoin、PhysicalRangeJoin 和 PhysicalPiecewiseMergeJoin 核对条件、投影与来源。
+注册表增加 PIECEWISE_MERGE_JOIN，复用已有比较连接快照和固定子统计，原生与 CBO 共用
+PhysicalPlanGenerator::BuildPiecewiseMergeJoin 恢复裁剪布局。固定构造不重新套原生行数阈值。
+
+- 两侧同类型列、至少一个范围比较、无等值键。拒绝 SINGLE、RIGHT_ANTI，半连接、反连接和 MARK 等
+  依原生内核限制保留单条件，相关 MARK 不进入。哈希等值、纯不等和范围三组候选分别检查。
+- 先优化右侧全局排序输入，再优化左侧探测输入。按所选子行数估右侧排序、逐批左侧排序、
+  每批扫描右侧及输出工作。内存估右侧和活跃探测批次，按估算值处理，不假设可溢写。
+  尚未校准键打包、变长分配、实际批长、多谓词剩余比较及并行峰值，成本变化不代表耗时收益。
+- 2 行与 256 行输入在开关剪枝时分别选嵌套循环与分段归并。无剪枝核对两个候选均实际定价。
+  原生对照提高 nested_loop_join_threshold，四种范围方向和双条件配 INNER、LEFT、FULL OUTER，
+  含 NULL 和重复键，15 组各执行两次，核对选中算法和逐行有序结果。另测跨向量成本与错误构建方向。
+- Linux reldebug 单任务、单 worker，最高 80°C。三项新增测试通过。相邻 221 项中 220 通过，
+  旧候选清单只允许一个小于候选。改为核对算法、数量和子顺序，加入纯不等反例，定向复验 5/5。
+  三份头的 Ninja 依赖分别为成本 20、固定构造 17、计划生成 43，均有编译命令且对象已更新。
+  含 8 线程的 right_semi_range_join.test 未运行。未关闭比较连接全族或 A6。
