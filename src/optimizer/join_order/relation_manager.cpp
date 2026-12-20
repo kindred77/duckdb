@@ -971,32 +971,23 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 		auto &delim_join = op->Cast<LogicalComparisonJoin>();
 
-		// optimize LHS (duplicate-eliminated) child
-		RelationStats lhs_stats;
-		auto lhs_optimizer = optimizer.CreateChildOptimizer();
-		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
-
-		// create dummy aggregation for the duplicate elimination
-		auto dummy_aggr = make_uniq<LogicalAggregate>(TableIndex(DConstants::INVALID_INDEX - 1), TableIndex(),
-		                                              vector<unique_ptr<Expression>>());
-		dummy_aggr->grouping_sets.emplace_back();
-		for (auto &delim_col : delim_join.duplicate_eliminated_columns) {
-			dummy_aggr->grouping_sets.back().insert(ProjectionIndex(dummy_aggr->groups.size()));
-			dummy_aggr->groups.push_back(delim_col->Copy());
-		}
+		const idx_t producer = delim_join.delim_flipped ? 1 : 0;
+		const auto consumer = 1 - producer;
+		RelationStats children[2];
+		auto producer_optimizer = optimizer.CreateChildOptimizer();
+		OptimizeChild(producer_optimizer, *op, producer, &children[producer]);
 		RelationStatsExtractor extractor(context, optimizer.GetSourceStats());
-		auto lhs_delim_stats = RelationStatisticsHelper::ExtractAggregationStats(*dummy_aggr, lhs_stats, extractor);
-		if (!lhs_delim_stats) {
+		auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(delim_join, children[producer], extractor);
+		if (!keys) {
 			stats_complete = false;
 			return false;
 		}
+		auto consumer_optimizer = optimizer.CreateChildOptimizer();
+		consumer_optimizer.AddDelimScanStats(*keys);
+		OptimizeChild(consumer_optimizer, *op, consumer, &children[consumer]);
 
-		// optimize the other child, which will now have access to the stats
-		RelationStats rhs_stats;
-		auto rhs_optimizer = optimizer.CreateChildOptimizer();
-		rhs_optimizer.AddDelimScanStats(*lhs_delim_stats);
-		OptimizeChild(rhs_optimizer, *op, 1, &rhs_stats);
-
+		auto &lhs_stats = children[0];
+		auto &rhs_stats = children[1];
 		RelationStats dj_stats;
 		switch (delim_join.join_type) {
 		case JoinType::LEFT:

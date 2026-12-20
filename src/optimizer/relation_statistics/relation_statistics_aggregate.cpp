@@ -379,4 +379,20 @@ optional<RelationStats> RelationStatisticsHelper::ExtractAggregationStats(Logica
 	return ExtractAggregationStatsInternal(aggregate, child_stats, extractor, nullptr, {});
 }
 
+optional<RelationStats> RelationStatisticsHelper::ExtractDelimKeyStats(const LogicalComparisonJoin &join,
+                                                                       const RelationStats &producer,
+                                                                       RelationStatsExtractor &extractor) {
+	if (join.type != LogicalOperatorType::LOGICAL_DELIM_JOIN || join.duplicate_eliminated_columns.empty() ||
+	    !producer.stats_initialized) {
+		return {};
+	}
+	// The temporary group bindings are replaced by each consumer's scan bindings.
+	LogicalAggregate distinct(TableIndex(DConstants::INVALID_INDEX - 1), TableIndex(),
+	                          vector<unique_ptr<Expression>>());
+	for (auto &key : join.duplicate_eliminated_columns) {
+		distinct.groups.push_back(key->Copy());
+	}
+	return ExtractAggregationStats(distinct, producer, extractor);
+}
+
 } // namespace duckdb

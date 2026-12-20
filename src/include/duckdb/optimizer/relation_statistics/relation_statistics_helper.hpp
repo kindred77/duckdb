@@ -104,6 +104,9 @@ public:
 	static optional<RelationStats> ExtractAggregationStats(LogicalAggregate &aggregate,
 	                                                       const RelationStats &child_stats,
 	                                                       RelationStatsExtractor &extractor);
+	static optional<RelationStats> ExtractDelimKeyStats(const LogicalComparisonJoin &join,
+	                                                    const RelationStats &producer,
+	                                                    RelationStatsExtractor &extractor);
 	static optional<RelationStats> ExtractWindowStats(LogicalWindow &window, const RelationStats &child_stats);
 	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
 	                                                  optional_idx filtered_cardinality = optional_idx());

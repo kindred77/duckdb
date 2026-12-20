@@ -419,6 +419,11 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   LOGICAL_DELIM_GET 独立持有表索引及类型，片段提取按新实例重绑定。禁止把 Delim 根当普通内连接区域。
 - Linux reldebug 单任务构建最高 76°C。定向 2 项和含定向的相邻回归 170 项通过，零跳过。
   cbo_delim 以关闭改写的相关标量聚合验证键深拷贝、消费者输出及不同扫描身份。
-- 当前仅有逻辑快照。下一步复用 RelationManager 的去重聚合统计及 RebindOutputStats，
-  将每个扫描关联到可见的生产者，核对翻转、嵌套、重复键与 NULL。随后接选定子统计、资源定价、
+- 将 RelationManager 内的临时去重聚合提取为 RelationStatisticsHelper::ExtractDelimKeyStats，
+  沿用原生聚合的单分组集估算。先按 delim_flipped 选生产侧，推导键域，再独立重绑定到每个扫描。
+  保留输入行数上界，拒绝缺失去重键和未初始化统计。多列键按声明顺序，不能把各列单独视作唯一键。
+- 单任务构建最高 79°C。定向 3 项和含定向的 85 项相邻回归通过，零跳过，含原生相关连接和
+  LATERAL SQL。11 个登记依赖无过期对象。覆盖含 NULL 的重复键输入、反序键、双扫描绑定、
+  错误列数及空输入，未单独验证翻转后的完整物理图。
+- 下一步将 CBO 内每个扫描关联到可见的生产者，核对嵌套和翻转，接选定子统计、资源定价、
   固定物理构造和相关查询对照。未接通前原始 Delim 不进入自动规划。

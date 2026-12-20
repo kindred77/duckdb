@@ -12,6 +12,7 @@
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/sampling_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -4061,6 +4062,54 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	CHECK(outer_current->GetColumns()[0].distinct_count == optional_idx(7));
 	CHECK(outer_baseline->GetColumns()[0].distinct_count == optional_idx(20));
 	CHECK(budget.GetConsumedWork() == 0);
+	con.Rollback();
+}
+
+TEST_CASE("Delim distinct statistics follow key order and rebind independently", "[cbo][cbo_statistics][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE parent(k INTEGER, v INTEGER);"
+	                          "INSERT INTO parent VALUES (1,NULL),(1,NULL),(1,2),(2,3),(2,4)"));
+	con.BeginTransaction();
+	auto plan = BindStatisticsQuery(con, "SELECT k,v FROM parent");
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto source = provider.GetGroupStatisticsSnapshot(root)->CopyStatistics(budget);
+	auto &producer = source.relation;
+	producer.max_cardinality = 5;
+	REQUIRE(producer.columns.size() == 2);
+	LogicalComparisonJoin join(JoinType::SINGLE, LogicalOperatorType::LOGICAL_DELIM_JOIN);
+	RelationStatsExtractor extractor(*con.context);
+	REQUIRE_FALSE(RelationStatisticsHelper::ExtractDelimKeyStats(join, producer, extractor));
+	for (auto slot : {1, 0}) {
+		join.duplicate_eliminated_columns.push_back(
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, producer.columns[slot].binding));
+	}
+	auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(join, producer, extractor);
+	REQUIRE(keys);
+	REQUIRE(keys->columns.size() == 2);
+	CHECK(keys->max_cardinality == optional_idx(5));
+	CHECK(keys->GetCardinalityForPlan() <= 5);
+	for (idx_t slot = 0; slot < 2; slot++) {
+		CHECK(keys->columns[slot].total_domain.distinct_count ==
+		      producer.columns[1 - slot].total_domain.distinct_count);
+	}
+	for (auto id : {10001, 10002}) {
+		LogicalDelimGet scan(TableIndex(id), {LogicalType::INTEGER, LogicalType::INTEGER});
+		auto consumer = RelationStatisticsHelper::RebindOutputStats(*keys, scan);
+		REQUIRE(consumer);
+		CHECK(consumer->MatchesBindings(scan.GetColumnBindings()));
+		CHECK_FALSE(keys->MatchesBindings(scan.GetColumnBindings()));
+	}
+	LogicalDelimGet wrong(TableIndex(10003), {LogicalType::INTEGER});
+	CHECK_FALSE(RelationStatisticsHelper::RebindOutputStats(*keys, wrong));
+	producer.max_cardinality = 0;
+	producer.CapCurrentDomainsToCardinality();
+	auto empty = RelationStatisticsHelper::ExtractDelimKeyStats(join, producer, extractor);
+	REQUIRE(empty);
+	CHECK(empty->IsEmpty());
 	con.Rollback();
 }
 
