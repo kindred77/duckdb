@@ -82,6 +82,90 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 }
 } // namespace
 
+TEST_CASE("CBO prices and constructs both range join algorithms", "[cbo][cbo_plan_selection][cbo_pwmj]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE pm_small AS SELECT i AS k FROM range(2) t(i); "
+	                          "CREATE TABLE pm_large AS SELECT i AS k FROM range(256) t(i)"));
+	con.BeginTransaction();
+	for (bool large : {false, true}) {
+		const string table = large ? "pm_large" : "pm_small";
+		for (bool pruning : {false, true}) {
+			Memo memo;
+			shared_ptr<Binder> binder;
+			auto root = BindSelectedQuery(
+			    con, memo, "SELECT a.k,b.k FROM " + table + " a JOIN " + table + " b ON a.k < b.k", binder);
+			SearchBudget budget(*con.context, 300000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			const auto &join = SelectedJoin(memo, *result.best);
+			using Impl = NativePhysicalImplementation;
+			auto expected = large ? Impl::PIECEWISE_MERGE_JOIN : Impl::NESTED_LOOP_JOIN;
+			CHECK(provider.GetParameters(join).implementation == expected);
+			if (!pruning) {
+				unordered_set<Impl> priced;
+				for (auto &record : engine.GetOptimizationContext(join.context).cost_contexts) {
+					if (record->IsExecutable() && !record->enforcer) {
+						priced.insert(provider.GetParameters(*record).implementation);
+						CHECK(record->cost.total >= join.cost.total);
+					}
+				}
+				CHECK(priced.count(Impl::NESTED_LOOP_JOIN) == 1);
+				CHECK(priced.count(Impl::PIECEWISE_MERGE_JOIN) == 1);
+				CHECK(priced.count(Impl::HASH_JOIN) == 0);
+			}
+			auto selected =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+			auto type = large ? PhysicalOperatorType::PIECEWISE_MERGE_JOIN : PhysicalOperatorType::NESTED_LOOP_JOIN;
+			CHECK(SelectedPhysicalCount(physical->Root(), type) == 1);
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO range joins execute nullable inputs with a fixed merge plan", "[cbo][cbo_client][cbo_pwmj]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET nested_loop_join_threshold=100000; CREATE TABLE pm AS SELECT "
+	                          "NULLIF(i%16,0) AS k, i AS id FROM range(128) t(i)"));
+	for (auto condition : {"a.k < b.k", "a.k <= b.k", "a.k > b.k", "a.k >= b.k", "a.k < b.k AND a.id > b.id"}) {
+		for (auto kind : {"INNER", "LEFT", "FULL OUTER"}) {
+			const string sql =
+			    string("SELECT a.id AS l,b.id AS r FROM pm a ") + kind + " JOIN pm b ON " + condition + " ORDER BY l,r";
+			CAPTURE(sql);
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+			auto expected = con.Query(sql);
+			auto replay = con.Query(sql);
+			REQUIRE_NO_FAIL(*expected);
+			REQUIRE_NO_FAIL(*replay);
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+			auto prepared = con.Prepare(sql);
+			REQUIRE(!prepared->HasError());
+			auto &config = ClientConfig::GetConfig(*con.context);
+			idx_t calls = 0;
+			config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+				calls++;
+				CHECK(SelectedPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PIECEWISE_MERGE_JOIN) ==
+				      1);
+				return PhysicalResultCollector::GetResultCollector(context, data);
+			};
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto result = prepared->Execute();
+				REQUIRE_NO_FAIL(*result);
+				REQUIRE(result->Equals(repeat ? *replay : *expected));
+			}
+			config.get_result_collector = nullptr;
+			CHECK(calls == 2);
+		}
+	}
+}
+
 TEST_CASE("CBO full native selection constructs the actual searched join winner", "[cbo][cbo_plan_selection]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -174,6 +174,14 @@ CreateRecursiveKeyProbeNormalizers(ClientContext &context, const PhysicalRecursi
 	return normalizers;
 }
 
+PhysicalOperator &PhysicalPlanGenerator::BuildPiecewiseMergeJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
+                                                                 PhysicalOperator &right) {
+	auto pruned = ExtractPrunedJoinProjection(op, left, right, true, true);
+	auto &join = Make<PhysicalPiecewiseMergeJoin>(context, op, left, right, std::move(op.conditions), op.join_type,
+	                                              op.estimated_cardinality, std::move(op.filter_pushdown));
+	return RestorePrunedJoinProjection(op, join, std::move(pruned));
+}
+
 PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoin &op) {
 	// now visit the children
 	D_ASSERT(op.children.size() == 2);
@@ -268,11 +276,7 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 		                            op.estimated_cardinality, std::move(op.filter_pushdown));
 	}
 	if (can_merge) {
-		// range join: use piecewise merge join, which emits full child layouts
-		auto pruned = ExtractPrunedJoinProjection(op, left, right, true, true);
-		auto &join = Make<PhysicalPiecewiseMergeJoin>(context, op, left, right, std::move(op.conditions), op.join_type,
-		                                              op.estimated_cardinality, std::move(op.filter_pushdown));
-		return RestorePrunedJoinProjection(op, join, std::move(pruned));
+		return BuildPiecewiseMergeJoin(op, left, right);
 	}
 	if (PhysicalNestedLoopJoin::IsSupported(op.conditions, op.join_type)) {
 		// inequality join: use nested loop, which only applies the left map of a MARK join

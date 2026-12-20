@@ -203,6 +203,8 @@ protected:
 
 	PhysicalOperator &PlanAsOfJoin(LogicalComparisonJoin &op);
 	PhysicalOperator &PlanComparisonJoin(LogicalComparisonJoin &op);
+	PhysicalOperator &BuildPiecewiseMergeJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
+	                                          PhysicalOperator &right);
 	//! Pruning projection maps lifted off a join whose physical operator emits full input widths
 	struct PrunedJoinProjection {
 		bool active = false;

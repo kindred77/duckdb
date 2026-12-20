@@ -234,6 +234,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::EXCEPT_ALL:
 	case NativePhysicalImplementation::INTERSECT_ALL:
 		return {OrderPreservationType::NO_ORDER, false};
+	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 		if (PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type)) {
 			return {OrderPreservationType::NO_ORDER, false};
@@ -351,6 +352,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return NativeSourceKind::PROBE;
+	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 		return PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type) ? NativeSourceKind::MULTIPLE
 		                                                                       : NativeSourceKind::PROBE;
@@ -422,6 +424,10 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		return {NativePhysicalImplementation::WINDOW};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		if (NativePhysicalPlanBuilder::IsSupported(op, NativePhysicalImplementation::PIECEWISE_MERGE_JOIN,
+		                                           child_count)) {
+			return {NativePhysicalImplementation::NESTED_LOOP_JOIN, NativePhysicalImplementation::PIECEWISE_MERGE_JOIN};
+		}
 		return {NativePhysicalImplementation::HASH_JOIN, NativePhysicalImplementation::NESTED_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return {NativePhysicalImplementation::LIMITED_DISTINCT, NativePhysicalImplementation::HASH_AGGREGATE,
@@ -4580,6 +4586,7 @@ struct NativePhysicalCandidateProvider::State {
 				cursor.pending.push_back({*node.children[next], mode, waits_for_build});
 				continue;
 			case NativePhysicalImplementation::HASH_JOIN:
+			case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 			case NativePhysicalImplementation::CROSS_PRODUCT:
 				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
@@ -5327,7 +5334,8 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
 				if (implementation == NativePhysicalImplementation::HASH_JOIN ||
-				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN ||
+				    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
 				result.cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * units);
@@ -5761,7 +5769,8 @@ struct NativePhysicalCandidateProvider::State {
 		if (cte) {
 			result.child_optimization_order = {0, 1};
 		}
-		if (implementation == NativePhysicalImplementation::HASH_JOIN) {
+		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
+		    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 			result.child_optimization_order = {1, 0};
 		}
 		CandidateLayout scratch;
@@ -6175,10 +6184,16 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.operation = CostOperation::UNNEST;
 			break;
 		case NativePhysicalImplementation::HASH_JOIN:
+		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-			result.cost.operation = implementation == NativePhysicalImplementation::HASH_JOIN
-			                            ? CostOperation::HASH_JOIN
-			                            : CostOperation::NESTED_LOOP_JOIN;
+			if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
+				result.cost.operation = CostOperation::PIECEWISE_MERGE_JOIN;
+				result.cost.can_spill = false;
+			} else {
+				result.cost.operation = implementation == NativePhysicalImplementation::HASH_JOIN
+				                            ? CostOperation::HASH_JOIN
+				                            : CostOperation::NESTED_LOOP_JOIN;
+			}
 			result.cost.variable_state = true;
 			result.cost.extra_cpu_work = NativeCandidateAdd(
 			    double(op.Cast<LogicalComparisonJoin>().conditions.size()) * result.cost.inputs[0].local_rows,
@@ -6330,7 +6345,8 @@ struct NativePhysicalCandidateProvider::State {
 			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
 				auto units = implementation == NativePhysicalImplementation::HASH_JOIN ||
-				                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN
+				                     implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN ||
+				                     implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
 				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
@@ -6422,6 +6438,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::CROSS_PRODUCT:
 			routing = SourceRequestRouting::PROBE;
 			break;
+		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 			if (!PropagatesBuildSide(op.Cast<LogicalComparisonJoin>().join_type)) {
 				routing = SourceRequestRouting::PROBE;

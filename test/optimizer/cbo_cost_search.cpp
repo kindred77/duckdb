@@ -131,6 +131,27 @@ TEST_CASE("CBO runtime VALUES prices batches without materializing rows",
 	CHECK(model.GetLowerBound(values, resources).total <= cost.total);
 }
 
+TEST_CASE("CBO piecewise merge prices a global build and bounded probe batches", "[cbo][cbo_cost_search][cbo_pwmj]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::PIECEWISE_MERGE_JOIN;
+	join.output = CostRows(8);
+	const auto rows = double(STANDARD_VECTOR_SIZE) + 1;
+	join.inputs = {CostRows(rows, 8), CostRows(4, 16)};
+	auto cost = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.build_rows == 4);
+	CHECK(cost.probe_rows == rows);
+	CHECK(cost.peak_memory_bytes == 64 + 8 * double(STANDARD_VECTOR_SIZE));
+	CHECK(cost.write_bytes == 64 + rows * 8);
+	CHECK(cost.read_bytes == 3 * 64 + rows * 16);
+	CHECK(cost.startup < cost.total);
+	CHECK(model.GetLowerBound(join, resources).total <= cost.total);
+	join.build_child = 0;
+	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), CostEstimate()}));
+}
+
 TEST_CASE("CBO hash cost retains fixed build direction and group state", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;

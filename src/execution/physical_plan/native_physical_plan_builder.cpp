@@ -116,6 +116,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_PROJECTION;
 		break;
 	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 		expected = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 		arity = 2;
@@ -246,6 +247,10 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			if (!IsColumnJoinCondition(condition)) {
 				return "Native physical join recipe requires column comparisons";
 			}
+			if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN &&
+			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
+				return "Native piecewise merge join requires matching key types";
+			}
 		}
 		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
 			if (implementation != NativePhysicalImplementation::HASH_JOIN ||
@@ -282,6 +287,15 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		idx_t range_count = 0;
 		if (implementation == NativePhysicalImplementation::HASH_JOIN && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
+		}
+		if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
+			if (join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_ANTI ||
+			    join.HasEquality(range_count) || !range_count ||
+			    (join.conditions.size() > 1 &&
+			     (join.join_type == JoinType::MARK || join.join_type == JoinType::SEMI ||
+			      join.join_type == JoinType::ANTI || join.join_type == JoinType::RIGHT_SEMI))) {
+				return "Unsupported native piecewise merge join";
+			}
 		}
 		if (implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 			if (join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
@@ -531,6 +545,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
 	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
@@ -818,6 +833,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeCrossProduct(generator, local.Cast<LogicalCrossProduct>(), left, right);
 	}
 	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
@@ -892,6 +908,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGener
 		                                        join.left_projection_map, join.right_projection_map,
 		                                        std::move(join.mark_types), join.estimated_cardinality,
 		                                        std::move(join.filter_pushdown));
+	}
+	if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
+		return generator.BuildPiecewiseMergeJoin(join, left, right);
 	}
 	auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, join.join_type != JoinType::MARK, true);
 	auto &result = generator.Make<PhysicalNestedLoopJoin>(generator.context, join, left, right,
