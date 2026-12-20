@@ -26,6 +26,20 @@ public:
 	DUCKDB_API void Remember(const string &path, idx_t size, array_ptr<const uint8_t> bytes,
 	                         shared_ptr<ObjectCacheEntry> entry);
 	DUCKDB_API void ObservePages(bool extended = false);
+	enum class Stream : uint8_t { MANUAL, FIXED_WORD, VARIABLE_WORD };
+	using NativeDecode = bool (*)(array_ptr<const uint8_t>, array_ptr<uint8_t>);
+	DUCKDB_API static shared_ptr<ScanDecode> Start(ClientContext &context, shared_ptr<JitPageBudget> budget,
+	                                               Stream stream);
+	//! Move a detached live version between quiescent connections of one database.
+	DUCKDB_API void Transfer(ClientContext &destination);
+	DUCKDB_API bool AdaptivePage(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst, NativeDecode native);
+	void QueryBegin(ClientContext &) override;
+	void QueryEnd(ClientContext &, optional_ptr<ErrorData> error) override;
+	bool Adaptive() const {
+		return stream != Stream::MANUAL;
+	}
+	std::atomic<idx_t> version {0}, retired {0}, samples {0};
+
 	bool extended_pages = false;
 	std::atomic<idx_t> skipped_dictionary_pages {0};
 	std::atomic<idx_t> dictionary_rows {0};
@@ -38,6 +52,11 @@ public:
 
 private:
 	struct Entry;
+	bool Decode(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst, idx_t &work);
+	Stream stream = Stream::MANUAL;
+	idx_t idle = 0, rounds = 0, previous = 0;
+	std::atomic<idx_t> attempts {0}, wins {0}, native_ns {0}, candidate_ns {0};
+	std::atomic<bool> active {false}, invalid {false};
 	weak_ptr<ClientContext> owner;
 	JitPageReservation reservation;
 	unique_ptr<ByteEquality> code;

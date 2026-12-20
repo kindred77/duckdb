@@ -3918,3 +3918,219 @@ TEST_CASE("Self evolution YihuDB string ranges", "[.][selfevol]") {
 	}
 }
 #endif
+
+TEST_CASE("Self evolution YihuDB footer preparation", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection first(db), second(db);
+	SetupYihuDB(first, root);
+	REQUIRE_NO_FAIL(first.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(second.Query("SET debug_enable_cbo=false"));
+	vector<string> queries;
+	for (auto key : {"Q01", "Q752", "Q18", "Q19"}) {
+		queries.push_back(YihuDBQuery(root, key));
+		REQUIRE_NO_FAIL(first.Query(queries.back()));
+	}
+	using Clock = std::chrono::steady_clock;
+	auto ns = [](Clock::time_point start) {
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+	};
+	for (idx_t i = 0; i < 4; ++i) {
+		bool reuse = (i == 1 || i == 2) != (std::getenv("YIHUDB_REVERSE") != nullptr);
+		auto start = Clock::now();
+		auto pages = make_shared_ptr<JitPageBudget>(32 << 20);
+		auto batch = reuse ? JitPageBudget::BeginBatch(pages) : nullptr;
+		int64_t observe = 0, compile = 0, validate = 0, retire = 0;
+		idx_t peak = 0;
+		for (idx_t j = 0; j < queries.size(); ++j) {
+			auto &con = (j % 2) ? second : first;
+			auto &ctx = *con.context;
+			auto mark = Clock::now();
+			auto state = make_shared_ptr<ScanDecode>(ctx, pages, nullptr);
+			ScanDecode::Enable(ctx, state);
+			auto native = con.Query(queries[j]);
+			REQUIRE_FALSE(native->HasError());
+			REQUIRE(state->stored == 1);
+			REQUIRE(state->hits == 0);
+			observe += ns(mark);
+			mark = Clock::now();
+			state->Install(ByteEquality::Compile(pages));
+			compile += ns(mark);
+			peak = MaxValue<idx_t>(peak, pages->reserved.load());
+			mark = Clock::now();
+			auto actual = con.Query(queries[j]);
+			REQUIRE_FALSE(actual->HasError());
+			REQUIRE(native->Equals(*actual));
+			REQUIRE(state->hits > 0);
+			validate += ns(mark);
+			mark = Clock::now();
+			ScanDecode::Disable(ctx);
+			state.reset();
+			retire += ns(mark);
+		}
+		batch.reset();
+		REQUIRE(pages->reserved == 0);
+		REQUIRE(pages->compilations == (reuse ? 1 : 4));
+		REQUIRE(pages->image_hits == (reuse ? 3 : 0));
+		std::printf("FOOTER_BATCH,%d,%lld,%lld,%lld,%lld,%lld,%llu,%llu,%llu\n", int(reuse), (long long)observe,
+		            (long long)compile, (long long)validate, (long long)retire, (long long)ns(start),
+		            (unsigned long long)peak, (unsigned long long)pages->worker_cpu_ns.load(),
+		            (unsigned long long)pages->last_worker_rss.load());
+	}
+}
+
+TEST_CASE("Self evolution YihuDB adaptive pages", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	auto ids = std::getenv("YIHUDB_ADAPTIVE");
+	if (!root || !ids) {
+		return;
+	}
+	auto keys = StringUtil::Split(ids, ',');
+	REQUIRE(keys.size() == 3);
+	DuckDB db(nullptr);
+	Connection con(db), reference(db), peer(db);
+	REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=false"));
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(reference.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	using Clock = std::chrono::steady_clock;
+	auto ns = [](Clock::time_point begin) {
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+	};
+	auto fixed = std::getenv("YIHUDB_FIXED_WORD") != nullptr;
+	auto reverse = std::getenv("YIHUDB_REVERSE") != nullptr;
+	auto kind = fixed ? ScanDecode::Stream::FIXED_WORD : ScanDecode::Stream::VARIABLE_WORD;
+	vector<string> queries;
+	for (auto &key : keys) {
+		auto sql = YihuDBQuery(root, key);
+		REQUIRE(std::find(queries.begin(), queries.end(), sql) == queries.end());
+		queries.push_back(sql);
+		REQUIRE_NO_FAIL(reference.Query(sql));
+	}
+	auto begin = Clock::now();
+	auto budget = make_shared_ptr<JitPageBudget>(8 << 20);
+	auto state = ScanDecode::Start(*con.context, budget, kind);
+	auto prep = ns(begin);
+	REQUIRE_THROWS(ScanDecode::Enable(*reference.context, state));
+	REQUIRE_FALSE(ScanDecode::Get(*reference.context));
+	auto pair = [&](idx_t i, idx_t j) {
+		auto before = state->matched_bytes.load();
+		auto sql = i == 3 ? "SELECT count(*) FROM range(4096)" : queries[i];
+		unique_ptr<QueryResult> result[2];
+		int64_t cost[2];
+		bool swap = reverse ^ (j % 2 != 0);
+		for (idx_t pos = 0; pos < 2; ++pos) {
+			auto arm = pos ^ swap;
+			auto start = Clock::now();
+			result[arm] = (arm ? (i ? peer : con) : reference).Query(sql);
+			cost[arm] = ns(start);
+			REQUIRE_FALSE(result[arm]->HasError());
+		}
+		REQUIRE(result[0]->Equals(*result[1]));
+		auto bytes = state->matched_bytes.load() - before;
+		std::printf("ADAPT,%s,%d,%lld,%lld,%llu,%llu,%llu,%llu\n", i == 3 ? "control" : keys[i].c_str(), int(swap),
+		            (long long)cost[0], (long long)cost[1], (unsigned long long)bytes,
+		            (unsigned long long)state->version.load(), (unsigned long long)state->samples.load(),
+		            (unsigned long long)budget->reserved.load());
+		std::fflush(stdout);
+		REQUIRE((bytes > 0) == (i == 1 || i == 2));
+		return cost[0] - cost[1];
+	};
+	auto observation = MaxValue<int64_t>(0, -pair(0, 0));
+	REQUIRE(state->version == 1);
+	begin = Clock::now();
+	REQUIRE_THROWS(state->Transfer(*peer.context));
+	ScanDecode::Disable(*con.context);
+	state->Transfer(*peer.context);
+	ScanDecode::Enable(*peer.context, state);
+	prep += ns(begin);
+	int64_t gross = 0, control = 0;
+	for (idx_t i = 1; i <= 2; i++) {
+		for (idx_t j = 0; j < 2; j++) {
+			gross += pair(i, j);
+		}
+	}
+	REQUIRE(state->retired == 0);
+	for (idx_t j = 0; j < 2; j++) {
+		control += pair(3, j);
+	}
+	REQUIRE(state->retired == 1);
+	REQUIRE(state->version == 1);
+	auto reserved = budget->reserved.load();
+	begin = Clock::now();
+	ScanDecode::Disable(*peer.context);
+	state.reset();
+	auto release = ns(begin);
+	REQUIRE(budget->reserved == 0);
+	REQUIRE_FALSE(ScanDecode::Get(*peer.context));
+	std::printf("ADAPT_NET,%lld,%lld,%lld,%lld,%lld,%lld,%llu\n", (long long)observation, (long long)prep,
+	            (long long)release, (long long)gross, (long long)(gross - observation - prep - release),
+	            (long long)control, (unsigned long long)reserved);
+}
+
+TEST_CASE("Self evolution bounded page maintenance", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection a(db), b(db);
+	using Stream = ScanDecode::Stream;
+	auto pages = make_shared_ptr<JitPageBudget>(2 * sizeof(ScanDecode));
+	auto left = ScanDecode::Start(*a.context, pages, Stream::FIXED_WORD);
+	auto right = ScanDecode::Start(*b.context, pages, Stream::VARIABLE_WORD);
+	REQUIRE(pages->reserved == pages->limit);
+	REQUIRE_THROWS(ScanDecode::Start(*b.context, pages, Stream::FIXED_WORD));
+	REQUIRE_THROWS(ScanDecode::Start(*a.context, pages, Stream::MANUAL));
+	vector<uint8_t> compressed(1024, 0), result(65536, 0);
+	auto unexpected = [](array_ptr<const uint8_t>, array_ptr<uint8_t>) -> bool {
+		throw InternalException("Unexpected native call with exhausted page budget");
+	};
+	REQUIRE_FALSE(
+	    left->AdaptivePage({compressed.data(), compressed.size()}, {result.data(), result.size()}, unexpected));
+	REQUIRE(left->samples == 0);
+	REQUIRE(right->samples == 0);
+	REQUIRE(pages->reserved == pages->limit);
+	ScanDecode::Disable(*a.context);
+	left.reset();
+	REQUIRE(pages->reserved == sizeof(ScanDecode));
+	ScanDecode::Disable(*b.context);
+	right.reset();
+	REQUIRE(pages->reserved == 0);
+}
+
+TEST_CASE("Self evolution YihuDB page drift", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db), base(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(base.Query("SET debug_enable_cbo=false"));
+	auto budget = make_shared_ptr<JitPageBudget>(8 << 20);
+	auto state = ScanDecode::Start(*con.context, budget, ScanDecode::Stream::FIXED_WORD);
+	auto query = [&](const string &sql) {
+		auto hits = state->hits.load();
+		auto expected = base.Query(sql);
+		auto actual = con.Query(sql);
+		REQUIRE_FALSE(expected->HasError());
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(expected->Equals(*actual));
+		return state->hits.load() - hits;
+	};
+	auto train = YihuDBQuery(root, "Q540");
+	for (idx_t i = 1; i <= 2; i++) {
+		REQUIRE(query(train) == 0);
+		REQUIRE(state->version == i);
+		REQUIRE(query(YihuDBQuery(root, "Q539")) > 0);
+		REQUIRE(query("SELECT count(*) FROM test.orders WHERE id<0") == 0);
+		REQUIRE(state->retired == i - 1);
+		REQUIRE(query("SELECT count(*) FROM test.city") == 0);
+		REQUIRE(state->retired == i);
+		REQUIRE(budget->reserved == sizeof(ScanDecode));
+	}
+	ScanDecode::Disable(*con.context);
+	state.reset();
+	REQUIRE(budget->reserved == 0);
+}

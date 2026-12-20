@@ -881,7 +881,10 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 			}
 		}
 		auto decoder = Reader().page_decoder.lock();
-		if (decoder && decoder->TrySnappy({src, src_size}, {dst, dst_size})) {
+		auto native=[](array_ptr<const uint8_t> input,array_ptr<uint8_t> output){
+ return duckdb_snappy::RawUncompress(const_char_ptr_cast(input.data()),input.size(),char_ptr_cast(output.data()));
+ };
+ if (decoder && (decoder->Adaptive()?decoder->AdaptivePage({src,src_size},{dst,dst_size},native):decoder->TrySnappy({src, src_size}, {dst, dst_size}))) {
 			break;
 		}
 		auto res = duckdb_snappy::RawUncompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst));

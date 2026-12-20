@@ -3,6 +3,7 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include <cstring>
+#include <chrono>
 
 namespace duckdb {
 namespace selfevol {
@@ -32,13 +33,129 @@ void ScanDecode::ObservePages(bool extended) {
 
 // The caller has already checked the uncompressed length. On refusal the baseline rewrites the entire buffer.
 bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst) {
+	if (!published) {
+		++misses;
+		return false;
+	}
+	idx_t work = 0;
+	if (!Decode(src, dst, work)) {
+		return false;
+	}
+	++hits;
+	matched_bytes += work;
+	return true;
+}
+
+shared_ptr<ScanDecode> ScanDecode::Start(ClientContext &context, shared_ptr<JitPageBudget> budget, Stream kind) {
+	if (kind != Stream::FIXED_WORD && kind != Stream::VARIABLE_WORD) {
+		throw InvalidInputException("Unknown page stream");
+	}
+	auto state = make_shared_ptr<ScanDecode>(context, std::move(budget), nullptr);
+	state->ObservePages(true);
+	state->stream = kind;
+	Enable(context, state);
+	return state;
+}
+
+void ScanDecode::Transfer(ClientContext &destination) {
+	lock_guard<mutex> lock(guard);
+	auto source = owner.lock();
+	if (!source || !active || source->db != destination.db || Get(*source) || Get(destination)) {
+		throw InvalidInputException("Page transfer requires a detached version and the same database");
+	}
+	owner = destination.shared_from_this();
+}
+
+void ScanDecode::QueryBegin(ClientContext &) {
+	if (!Adaptive()) {
+		return;
+	}
+	attempts = 0;
+	previous = hits.load();
+	invalid = false;
+	rounds = 0;
+	wins = 0;
+	native_ns = 0;
+	candidate_ns = 0;
+}
+void ScanDecode::QueryEnd(ClientContext &, optional_ptr<ErrorData> error) {
+	if (!Adaptive()) {
+		return;
+	}
+	if (active) {
+		idle = hits == previous ? idle + 1 : 0;
+		if (error || invalid || idle >= 2 || (rounds >= 4 && candidate_ns >= native_ns)) {
+			active = false;
+			++retired;
+			idle = 0;
+		}
+	} else if (!error && !invalid && rounds >= 4 && wins * 4 >= rounds * 3 && candidate_ns * 10 < native_ns * 9) {
+		active = true;
+		++version;
+	}
+}
+
+bool ScanDecode::AdaptivePage(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst, NativeDecode native) {
+	if (!Adaptive() || !native || src.size() <= 512 || dst.size() < 65536 || dst.size() > MAX_BYTES ||
+	    dst.size() < src.size() + src.size() / 2 || invalid) {
+		return false;
+	}
+	const auto attempt = attempts++;
+	// Recheck occasional live pages against native to detect a change in distribution.
+	if (active && (attempt % 128) != 0) {
+		idx_t work = 0;
+		if (!Decode(src, dst, work)) {
+			return false;
+		}
+		++hits;
+		matched_bytes += work;
+		return true;
+	}
+	if (!active && attempt >= 64) {
+		return false;
+	}
+	lock_guard<mutex> lock(guard);
+	if (rounds >= 8 || !reservation.Reserve(dst.size())) {
+		return false;
+	}
+	struct Release {
+		JitPageReservation &reservation;
+		idx_t bytes;
+		~Release() {
+			reservation.Release(bytes);
+		}
+	} release {reservation, dst.size()};
+	vector<uint8_t> scratch(dst.size());
+	using Clock = std::chrono::steady_clock;
+	idx_t work = 0;
+	auto begin = Clock::now();
+	if (!Decode(src, {scratch.data(), dst.size()}, work)) {
+		return false;
+	}
+	auto mid = Clock::now();
+	if (!native(src, dst)) {
+		invalid = true;
+		return false;
+	}
+	auto end = Clock::now();
+	if (memcmp(scratch.data(), dst.data(), dst.size()) != 0) {
+		invalid = true;
+		return true;
+	}
+	auto a = std::chrono::duration_cast<std::chrono::nanoseconds>(mid - begin).count();
+	auto b = std::chrono::duration_cast<std::chrono::nanoseconds>(end - mid).count();
+	native_ns += b;
+	candidate_ns += a;
+	wins += a < b;
+	++samples;
+	++rounds;
+	return true;
+}
+
+bool ScanDecode::Decode(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst, idx_t &work) {
 	const uint16_t endian = 1;
 	if (*const_data_ptr_cast(&endian) != 1 || src.size() < 64 || src.size() > MAX_BYTES || dst.size() > MAX_BYTES ||
 	    (!extended_pages && dst.size() < src.size() + src.size() / 2)) {
-		return false;
-	}
-	if (!published) {
-		++misses;
 		return false;
 	}
 	idx_t in = 0, out = 0, decoded = 0;
@@ -84,8 +201,7 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 		if (out != dst.size()) {
 			return false;
 		}
-		++hits;
-		matched_bytes += out;
+		work = out;
 		return true;
 	}
 	// Select the word decoder only on streams with repeated literal/copy tags.
@@ -102,6 +218,9 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 			return false;
 		}
 		words = fixed * 4 < variable * 3;
+		if (Adaptive() && words != (stream == Stream::VARIABLE_WORD)) {
+			return false;
+		}
 	}
 	while (in < src.size()) {
 		// Four one-byte literals interleaved with seven-byte copies at distance eight.
@@ -228,8 +347,7 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 	if (out != dst.size() || !decoded) {
 		return false;
 	}
-	++hits;
-	matched_bytes += decoded;
+	work = decoded;
 	return true;
 }
 
