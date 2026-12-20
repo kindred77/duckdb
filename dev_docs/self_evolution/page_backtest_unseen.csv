@@ -85,3 +85,14 @@ nn2d,Q741,27,55707.244,11126,keep
 nn2d,Q760,27,6183,-2531,false_publish
 nn2d,Q748,27,27819.537,-14490,false_publish
 nn2d,Q672,27,495016,532026,keep
+nn5d,Q256,8,-16618,-11961,reject
+nn5d,Q262,8,-17566,-14554,reject
+nn5d,Q250,8,0.0,6429,false_reject
+nn5d,Q215,8,0.0,235118,false_reject
+nn5d,Q240,8,-20468,-9868,reject
+nn5d,Q05,8,-1663.003,-12278,reject
+nn5d,Q19,8,-5822.054,269,false_reject
+nn5d,Q748,8,-42232,-7973,reject
+nn5d,Q760,8,-13334,-13427,reject
+nn7d,Q256,1,-6727,-10170,reject
+nn7d,Q262,1,-4801.353,-20907,reject

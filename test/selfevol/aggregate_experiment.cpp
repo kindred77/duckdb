@@ -59,8 +59,8 @@ TEST_CASE("Self evolution partition indexes", "[.][selfevol]") {
 	for (auto threads : {"1", "4"}) {
 		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(threads)));
 		for (string fn : {"row_number()", "ntile(10)", "ntile(10000)", "lag(d)", "lag(d,2049,DATE '2020-01-01')",
-		                  "lag(i,0)", "lag(s,9,'missing')", "lag(s,2560)", "lag(d,3)", "lag(d,0)", "lag(d,2051)",
-		                  "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
+		                  "lag(i,0)", "lag(i,3)", "lag(nullif(i%11,1)::DOUBLE,7)", "lag(s,9,'missing')", "lag(s,2560)",
+		                  "lag(d,3)", "lag(d,0)", "lag(d,2051)", "lag(d,-1)", "lag(d IGNORE NULLS)", "ntile(i+1)"}) {
 			auto sql = "SELECT i," + fn + " OVER(PARTITION BY p ORDER BY i) FROM win ORDER BY i";
 			INFO(sql);
 			auto expected = con.Query(sql);

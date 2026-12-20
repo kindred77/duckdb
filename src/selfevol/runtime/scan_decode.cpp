@@ -40,7 +40,7 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 		++misses;
 		return false;
 	}
-	idx_t in = 0, out = 0, runs = 0;
+	idx_t in = 0, out = 0, decoded = 0;
 	uint64_t size = 0;
 	while (in < 5) {
 		auto byte = src[in++];
@@ -69,11 +69,11 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 				Store<uint64_t>(tail | ((b >> 40) & 255), output + out + 24);
 				in += 16;
 				out += 32;
-				runs++;
+				decoded += 32;
 				continue;
 			}
 		}
-		if (in > 512 && !runs) {
+		if (in > 512 && !decoded) {
 			return false;
 		}
 		auto tag = input[in++];
@@ -105,8 +105,24 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 			if (!distance || distance > out || len > dst.size() - out) {
 				return false;
 			}
-			for (idx_t j = 0; j < len; j++) {
-				output[out + j] = output[out + j - distance];
+			// Copy fixed-width spans only when the whole source precedes the destination.
+			if (distance >= len && len >= 4 && len <= 32) {
+				auto copy = [&](idx_t width) {
+					memcpy(output + out, output + out - distance, width);
+					memcpy(output + out + len - width, output + out - distance + len - width, width);
+				};
+				if (len >= 16) {
+					copy(16);
+				} else if (len >= 8) {
+					copy(8);
+				} else {
+					copy(4);
+				}
+				decoded += len;
+			} else {
+				for (idx_t j = 0; j < len; j++) {
+					output[out + j] = output[out + j - distance];
+				}
 			}
 			break;
 		}
@@ -115,11 +131,11 @@ bool ScanDecode::TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst)
 		}
 		out += len;
 	}
-	if (out != dst.size() || !runs) {
+	if (out != dst.size() || !decoded) {
 		return false;
 	}
 	++hits;
-	matched_bytes += runs * 32;
+	matched_bytes += decoded;
 	return true;
 }
 
