@@ -2752,3 +2752,11 @@ INTERSECT ALL 保留两个 6，EXCEPT ALL 的右侧仅取键 2，结果剩一个
 - 复用 NativeRuleContext::resume_legal 保存当前绑定与是否已进入节点，标量派生交给 NativeOperatorSnapshot，读取顺序下推和表达式屏障性质。移除逐表达式重复检查。LIMIT 加 OFFSET 的溢出判断提前到遍历前。
 - [cbo_topn_legal_resume] 对比连续、1 和 7 单位调度，四种输入的生成工作量与候选计划一致。普通投影仅产生一个降序 TopN，LIMIT 2、OFFSET 1。三种危险投影无候选，未发布时 Memo 修订保持不变。
 - Linux reldebug 单任务构建，[cbo_topn]、[cbo_frozen_rewrite_resume] 及相邻回归 343 项通过，0 跳过，最高 75°C。未跑全量。
+
+### 压缩物化规则的合法性恢复
+
+2026-12-20，P0 #1 联动 #2、#6。1edee6b2d02 上，排序、分组聚合与比较连接的压缩规则都在 8192 轮单单位调度后未完成。每次重试重复消耗绑定入口预算，无法推进快照检查及后续分派。
+
+- 复用 NativeRuleContext::resume_legal 和快照 IsLocalRewriteSafe 的表达式位置。首次进入仍计费，恢复时只读取同一绑定的快照，继续沿用注册表的失效和清理逻辑。
+- [cbo_compression_resume] 在 49 列排序、129 个分组集、双侧 49 列连接上核对连续和 1、7、64 单位调度。每轮不超预算，未发布前原组保留一个逻辑表达式，完成后仅一个候选。生成工作和计划文本与连续调度一致，输出类型与原计划相同。原直接应用规则的计划对照保留。
+- Linux reldebug 单任务构建，含分组集与易变输入边界的相邻回归 346 项通过，0 跳过，最高 74°C。未跑全量。

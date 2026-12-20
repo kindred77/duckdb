@@ -12,8 +12,16 @@ bool CompressionBindingIsLegal(const MemoBinding &binding, NativeRuleContext &co
 	if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
 		return false;
 	}
-	auto &snapshot = context.memo.GetOperatorSnapshot(binding.expression);
-	return snapshot.IsLocalRewriteSafe([&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); });
+	// The snapshot resumes at the next unchecked root. Charge binding entry only once.
+	auto check = [expression = binding.expression](NativeRuleContext &ctx) {
+		const auto &snapshot = ctx.memo.GetOperatorSnapshot(expression);
+		return snapshot.IsLocalRewriteSafe([&]() { return ctx.budget.TryConsumeWork(SearchWork::GENERATE); });
+	};
+	const bool legal = check(context);
+	if (context.resume_legal && (legal || context.budget.IsExhausted())) {
+		*context.resume_legal = std::move(check);
+	}
+	return legal;
 }
 
 struct CompressionGeneration {

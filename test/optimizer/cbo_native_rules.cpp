@@ -9778,6 +9778,7 @@ TEST_CASE("CBO resumes compression across order, grouping sets and both join inp
 		sql = "SELECT * FROM compress_input l JOIN compress_input r ON l.k=r.k";
 	}
 	auto generate = [&](idx_t slice) {
+		CAPTURE(slice);
 		Parser parser(*con.context);
 		parser.ParseQuery(sql);
 		Planner planner(*con.context);
@@ -9802,7 +9803,7 @@ TEST_CASE("CBO resumes compression across order, grouping sets and both join inp
 		if (slice) {
 			auto status = SchedulerResult::BUDGET_EXHAUSTED;
 			idx_t stages = 0;
-			for (; stages < 512 && status != SchedulerResult::COMPLETED; stages++) {
+			for (; stages < (slice < 64 ? 8192 : 512) && status != SchedulerResult::COMPLETED; stages++) {
 				auto before = budget.GetConsumedWork();
 				SearchBudget::WorkScope limit(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 				status = search.Explore(root);
@@ -9812,7 +9813,11 @@ TEST_CASE("CBO resumes compression across order, grouping sets and both join inp
 				}
 			}
 			REQUIRE(status == SchedulerResult::COMPLETED);
-			REQUIRE(stages > 1);
+			if (slice <= 64) {
+				REQUIRE(stages > 1);
+			} else {
+				REQUIRE(stages == 1);
+			}
 		} else {
 			REQUIRE(search.ApplyRule(source, RuleId(rule)) == NativeRuleResult::COMPLETED);
 		}
@@ -9821,10 +9826,14 @@ TEST_CASE("CBO resumes compression across order, grouping sets and both join inp
 		REQUIRE(record.source == source);
 		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
 		REQUIRE(plan->types == planner.plan->types);
-		return plan->ToString();
+		return make_pair(plan->ToString(), budget.GetConsumedWork(SearchWork::GENERATE));
 	};
 	const auto full = generate(0);
-	CHECK(generate(64) == full);
+	const auto continuous = generate(100000);
+	CHECK(continuous.first == full.first);
+	CHECK(generate(64) == continuous);
+	CHECK(generate(1) == continuous);
+	CHECK(generate(7) == continuous);
 	con.Rollback();
 }
 
