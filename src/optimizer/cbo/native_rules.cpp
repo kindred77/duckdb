@@ -202,6 +202,7 @@ struct AggregateStatisticsGeneration {
 
 	vector<ColumnBinding> bindings;
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+	unique_ptr<BaseStatistics> pending_column;
 	idx_t column = 0;
 	idx_t expression = 0;
 	StatisticsPropagator::ExpressionProgress progress;
@@ -217,14 +218,16 @@ struct AggregateStatisticsGeneration {
 		NotNullExpressionAnalyzer nonnull(context.optimizer.context, plan,
 		                                  AggregateInputProof(context, fragment, checkpoint, proof));
 		for (; column < bindings.size(); column++) {
-			checkpoint();
-			auto stats = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
+			if (!pending_column) {
+				checkpoint();
+				pending_column = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
+			}
 			BoundColumnRefExpression ref(input.types[column], bindings[column]);
 			if (nonnull.IsNotNull(input, ref)) {
-				stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+				pending_column->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 			}
 
-			columns.emplace(bindings[column], std::move(stats));
+			columns.emplace(bindings[column], std::move(pending_column));
 		}
 		StatisticsPropagator propagator(context.optimizer.context, checkpoint);
 		for (; expression < plan.expressions.size(); expression++) {

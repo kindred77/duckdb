@@ -5103,7 +5103,7 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 
 TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NULL groups",
           "[cbo][cbo_native_rules][cbo_distinct_resume]") {
-	const idx_t slice = GENERATE(63, 64, 65);
+	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
 	const bool grouped = GENERATE(false, true);
 	CAPTURE(slice, grouped);
 	DuckDB db(nullptr);
@@ -5138,7 +5138,7 @@ TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NU
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stages = 0;
-	while (status != SchedulerResult::COMPLETED && stages < 128) {
+	while (status != SchedulerResult::COMPLETED && stages < (slice < 63 ? 8192 : 128)) {
 		const auto before = budget.GetConsumedWork();
 		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		status = search.Explore(root);
@@ -5194,7 +5194,7 @@ TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NU
 
 TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated stage limits",
           "[cbo][cbo_native_rules][cbo_function_resume]") {
-	const idx_t slice = GENERATE(63, 64, 65);
+	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
 	CAPTURE(slice);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -5221,7 +5221,7 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stages = 0;
-	while (status != SchedulerResult::COMPLETED && stages < 128) {
+	while (status != SchedulerResult::COMPLETED && stages < (slice < 63 ? 8192 : 128)) {
 		const auto before = budget.GetConsumedWork();
 		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		status = search.Explore(root);
@@ -5241,14 +5241,21 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 	SearchBudget full(*con.context, 20000);
 	NativeRuleSearch control(optimizer, serial, full, registry, policy);
 	REQUIRE(control.Explore(serial_root) == SchedulerResult::COMPLETED);
-	auto records = [](const NativeRuleSearch &run) {
-		vector<pair<idx_t, idx_t>> result;
-		for (auto &record : run.GetCandidateRecords()) {
-			result.emplace_back(record.source.index, record.insertion.expression.index);
+	auto records = [&](const NativeRuleSearch &run) {
+		vector<vector<idx_t>> result;
+		for (const auto &record : run.GetCandidateRecords()) {
+			result.push_back({record.source.index, record.rule.index, record.insertion.group.index,
+			                  record.insertion.expression.index});
+		}
+		// Single-step dispatch interleaves sources. Keep each source's publication order and all duplicates.
+		if (slice == 1) {
+			std::stable_sort(result.begin(), result.end(),
+			                 [](const vector<idx_t> &a, const vector<idx_t> &b) { return a.front() < b.front(); });
 		}
 		return result;
 	};
 	REQUIRE(records(search) == records(control));
+	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == full.GetConsumedWork(SearchWork::GENERATE));
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	idx_t executed = 0;
 	for (auto &record : search.GetCandidateRecords()) {
@@ -6850,7 +6857,7 @@ TEST_CASE("Local statistics resume at every recursive checkpoint in native order
 
 TEST_CASE("Aggregate statistics resume late column proofs through wide materialized CTE aliases",
           "[cbo][cbo_native_rules][cbo_stats_resume]") {
-	const idx_t slice = GENERATE(63, 64, 65);
+	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
 	CAPTURE(slice);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -6868,13 +6875,17 @@ TEST_CASE("Aggregate statistics resume late column proofs through wide materiali
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
 	Optimizer optimizer(*planner.binder, *con.context);
+	auto insert = [&](Memo &target) {
+		auto cte = target.InsertLogicalPlan(planner.plan->Copy(*con.context));
+		auto group = target.GetChildGroups(target.GetRepresentativeExpressionId(cte)).at(1);
+		while (target.GetOperatorSnapshot(target.GetRepresentativeExpressionId(group)).GetOperator().type ==
+		       LogicalOperatorType::LOGICAL_PROJECTION) {
+			group = target.GetChildGroups(target.GetRepresentativeExpressionId(group)).at(0);
+		}
+		return group;
+	};
 	Memo memo;
-	auto cte = memo.InsertLogicalPlan(std::move(planner.plan));
-	auto root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(cte)).at(1);
-	while (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(root)).GetOperator().type ==
-	       LogicalOperatorType::LOGICAL_PROJECTION) {
-		root = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
-	}
+	auto root = insert(memo);
 	auto original = memo.GetRepresentativeExpressionId(root);
 	auto version = memo.GetVersion();
 	NativeRuleRegistry registry;
@@ -6890,7 +6901,7 @@ TEST_CASE("Aggregate statistics resume late column proofs through wide materiali
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stages = 0;
-	while (status != SchedulerResult::COMPLETED && stages < 128) {
+	while (status != SchedulerResult::COMPLETED && stages < (slice < 63 ? 8192 : 128)) {
 		const auto before = budget.GetConsumedWork();
 		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		status = search.Explore(root);
@@ -6909,12 +6920,19 @@ TEST_CASE("Aggregate statistics resume late column proofs through wide materiali
 	REQUIRE(CommonAggregateCalls(node, "count_star") == 1);
 	REQUIRE(CommonAggregateCalls(node, "count") == 1);
 	REQUIRE(node.expressions.at(1)->Equals(*memo.GetOperatorSnapshot(original).GetOperator().expressions.at(1)));
+	Memo serial;
+	auto serial_root = insert(serial);
+	SearchBudget full(*con.context, 20000);
+	NativeRuleSearch control(optimizer, serial, full, registry, policy);
+	REQUIRE(control.Explore(serial_root) == SchedulerResult::COMPLETED);
+	REQUIRE(control.GetCandidateRecords().size() == 1);
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == full.GetConsumedWork(SearchWork::GENERATE));
 	con.Rollback();
 }
 
 TEST_CASE("Aggregate statistics resume across filtered calls without publishing partial results",
           "[cbo][cbo_native_rules][cbo_stats_resume]") {
-	const idx_t slice = GENERATE(63, 64, 65);
+	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
 	const idx_t shape = GENERATE(0, 1, 2, 3, 4, 5);
 	CAPTURE(slice, shape);
 	DuckDB db(nullptr);
@@ -6974,7 +6992,7 @@ TEST_CASE("Aggregate statistics resume across filtered calls without publishing 
 	NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 	auto status = SchedulerResult::BUDGET_EXHAUSTED;
 	idx_t stages = 0;
-	while (status != SchedulerResult::COMPLETED && stages < 128) {
+	while (status != SchedulerResult::COMPLETED && stages < (slice < 63 ? 8192 : 128)) {
 		const auto before = budget.GetConsumedWork();
 		SearchBudget::WorkScope stop(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		status = search.Explore(root);
