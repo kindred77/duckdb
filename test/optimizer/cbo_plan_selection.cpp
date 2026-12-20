@@ -3552,6 +3552,38 @@ TEST_CASE("CBO prices grouped CTE inputs alongside direct and materialized consu
 	}
 }
 
+TEST_CASE("CBO prices the nearest aggregate sink for nested CTE consumers",
+          "[cbo][cbo_plan_selection][cbo_cte_grouped_readers][cbo_cte_nested_sinks]") {
+	const auto threads = GENERATE(1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads) +
+	                          "; CREATE TABLE t AS SELECT CASE WHEN i%5=0 THEN NULL ELSE i%257 END x,"
+	                          "i%509 y FROM range(65536) t(i)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT x,y FROM t) "
+	                   "SELECT a.n,b.n FROM (SELECT count(x) n FROM (SELECT x FROM q GROUP BY x) dx) a,"
+	                   "(SELECT count(y) n FROM (SELECT y FROM q GROUP BY y) dy) b";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(plan.cost.memory_check_deferred);
+	REQUIRE(plan.cost.peak_memory_bytes > plan.cost.GetRequiredPeakMemory());
+	for (idx_t run = 0; run < 2; run++) {
+		CAPTURE(threads, run);
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(257));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(509));
+		REQUIRE(cte.exchange);
+		const auto summary = cte.exchange->GetConsumerSummary();
+		REQUIRE(summary.direct == 2);
+		CHECK(plan.delivery.direct == summary.direct);
+		CHECK(plan.delivery_writes == 0);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == 0);
+	}
+}
+
 TEST_CASE("CBO excludes ordered group projections from direct CTE delivery",
           "[cbo][cbo_plan_selection][cbo_cte_grouped_readers]") {
 	const bool extracted = GENERATE(false, true);
