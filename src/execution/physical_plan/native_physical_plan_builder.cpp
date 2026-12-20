@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
@@ -203,6 +204,11 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			arity = 0;
 		}
 		break;
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+		expected = LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		arity = 2;
+		break;
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
 		expected = LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		arity = 2;
@@ -222,11 +228,18 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			return "Native table-in-out requires an input callback and a supported finalize layout";
 		}
 	}
+	if (expected == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+		auto &cte = op.Cast<LogicalRecursiveCTE>();
+		if (!cte.key_targets.empty() || !cte.payload_aggregates.empty() || cte.correlated_columns.size() ||
+		    cte.internal_types.size() != cte.column_count ||
+		    cte.union_all != (implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL)) {
+			return "Unsupported native recursive CTE layout or mode";
+		}
+	}
 	if (expected == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &reference = op.Cast<LogicalCTERef>();
-		if (reference.is_recurring || reference.chunk_types.empty() ||
-		    reference.correlated_columns > reference.chunk_types.size()) {
-			return "Native CTE scan requires a non-recurring materialized reference with a valid layout";
+		if (reference.chunk_types.empty() || reference.correlated_columns > reference.chunk_types.size()) {
+			return "Native CTE scan requires a reference with a valid layout";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_UNION || expected == LogicalOperatorType::LOGICAL_EXCEPT ||
@@ -491,7 +504,7 @@ bool NativePhysicalPlanBuilder::HasValidDelimScopes(ClientContext &context, cons
 }
 
 static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &logical) {
-	vector<pair<reference<LogicalMaterializedCTE>, optional_idx>> scopes;
+	vector<pair<reference<LogicalCTE>, optional_idx>> scopes;
 	vector<pair<reference<LogicalOperator>, optional_idx>> pending {{logical, optional_idx()}};
 	unordered_set<TableIndex> producers;
 	while (!pending.empty()) {
@@ -499,11 +512,26 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 		auto entry = pending.back();
 		pending.pop_back();
 		auto &op = entry.first.get();
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			auto &cte = op.Cast<LogicalMaterializedCTE>();
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			auto &cte = op.Cast<LogicalCTE>();
 			if (!cte.table_index.IsValid() || !producers.insert(cte.table_index).second ||
 			    cte.column_count != cte.children[0]->types.size()) {
 				throw InvalidInputException("Invalid or duplicate native CTE producer");
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+				auto &rec = op.Cast<LogicalRecursiveCTE>();
+				if (rec.types.size() != rec.column_count || rec.children[1]->types.size() != rec.column_count) {
+					throw InvalidInputException("Invalid recursive CTE column count");
+				}
+				for (idx_t i = 0; i < rec.column_count; i++) {
+					context.InterruptCheck();
+					if (!rec.types[i].EqualsIncludingCollation(rec.internal_types[i]) ||
+					    !rec.types[i].EqualsIncludingCollation(rec.children[0]->types[i]) ||
+					    !rec.types[i].EqualsIncludingCollation(rec.children[1]->types[i])) {
+						throw InvalidInputException("Invalid recursive CTE column type");
+					}
+				}
 			}
 			auto scope = scopes.size();
 			scopes.emplace_back(cte, entry.second);
@@ -522,7 +550,12 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 			if (!scope.IsValid()) {
 				throw InvalidInputException("Native CTE consumer has no visible producer");
 			}
-			auto &types = scopes[scope.GetIndex()].first.get().children[0]->types;
+			auto &producer = scopes[scope.GetIndex()].first.get();
+			if (consumer.is_recurring && (producer.type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
+				throw InvalidInputException("Invalid recurring CTE reference");
+			}
+			auto &types = producer.children[0]->types;
 			if (consumer.chunk_types.size() != types.size()) {
 				throw InvalidInputException("Native CTE consumer changes its producer layout");
 			}
@@ -705,6 +738,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
 	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DELIM_HASH_JOIN:
 	case NativePhysicalImplementation::ASOF_JOIN:
@@ -950,12 +985,16 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		}
 		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = local.Cast<LogicalCTERef>();
-			if (!generator.materialized_ctes.count(ref.cte_index)) {
-				throw InternalException("Selected native CTE consumer lost its materialized producer");
+			if (!generator.materialized_ctes.count(ref.cte_index) &&
+			    !generator.recursive_cte_tables.count(ref.cte_index)) {
+				throw InternalException("Selected native CTE consumer lost its producer");
 			}
 			return generator.CreatePlan(ref);
 		}
 		return generator.CreatePlan(local.Cast<LogicalColumnDataGet>());
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+		return generator.BuildRecursiveUnion(local.Cast<LogicalRecursiveCTE>(), child);
 	case NativePhysicalImplementation::MATERIALIZED_CTE: {
 		const auto &program = *std::get<shared_ptr<const NativeCTEParameters>>(node.program);
 		auto &result = BuildNativeMaterializedCTE(generator.context, generator, local.Cast<LogicalMaterializedCTE>(),

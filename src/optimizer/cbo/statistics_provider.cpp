@@ -425,6 +425,7 @@ void NativeStatisticsProvider::CaptureSources() {
 		sources.push_back(expression);
 	}
 	auto captured_catalogs = catalogs;
+	bool recursive = false;
 	unordered_map<idx_t, ProducerSource> captured_sources;
 	unordered_map<TableIndex, ProducerSource> producers;
 	vector<ProducerOwner> captured_owners;
@@ -484,6 +485,7 @@ void NativeStatisticsProvider::CaptureSources() {
 		}
 		if (node.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 		    node.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			recursive |= node.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 			// Recursive references depend on the seed. Depending on the step would introduce a cycle.
 			auto producer = memo.GetChildGroups(expression)[0];
 			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
@@ -534,6 +536,7 @@ void NativeStatisticsProvider::CaptureSources() {
 	}
 	verify();
 	catalogs = std::move(captured_catalogs);
+	has_recursive_cte = recursive;
 	consumer_sources = std::move(captured_sources);
 	delim_consumers = std::move(captured_delim);
 	producer_owners = std::move(captured_owners);
@@ -1051,6 +1054,12 @@ const vector<TableIndex> &NativeStatisticsProvider::GetDelimScans(GroupExpressio
 		throw InvalidInputException("Delim join has no visible key scan");
 	}
 	return found->second;
+}
+
+bool NativeStatisticsProvider::IsRecursiveCTEReference(GroupExpressionId consumer) {
+	CheckCurrent();
+	auto owner = consumer_sources.at(consumer.index).definitions.front();
+	return memo.GetOperatorSnapshot(owner).GetOperator().type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 }
 
 GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer) {

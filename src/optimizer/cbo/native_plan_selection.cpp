@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/execution/top_n_plan.hpp"
@@ -180,8 +181,8 @@ NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &param
 }
 
 bool UsesSetInputPositions(LogicalOperatorType type) {
-	return type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	       type == LogicalOperatorType::LOGICAL_INTERSECT;
+	return type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || type == LogicalOperatorType::LOGICAL_UNION ||
+	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT;
 }
 
 void InstallAggregateProgram(LogicalOperator &logical, const NativeCandidateParameters &recipe,
@@ -375,6 +376,9 @@ private:
 				cte_instance = binder ? binder->GenerateTableIndex() : cte_id;
 				cte.table_index = cte_instance;
 				cte.filter_dependency.reset();
+			} else if (logical.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+				cte_id = logical.Cast<LogicalRecursiveCTE>().table_index;
+				cte_instance = binder ? binder->GenerateTableIndex() : cte_id;
 			} else if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				BindSelectedCTEReference(plan, logical.Cast<LogicalCTERef>());
 			} else if (logical.type == LogicalOperatorType::LOGICAL_LIMIT) {
@@ -440,7 +444,7 @@ private:
 			if (plan.enforcer) {
 				BindSelectedOrder(*result, plan.key.group, raw_group, recipe.enforced_order);
 			} else {
-				BindSelectedLayout(*result, plan.expression, raw_group, recipe, *binder);
+				BindSelectedLayout(*result, plan.expression, raw_group, recipe, *binder, cte_instance);
 			}
 			CheckOutputLayout(*result);
 		}
@@ -535,7 +539,7 @@ private:
 	}
 
 	void BindSelectedLayout(NativeSelectedPhysicalNode &node, GroupExpressionId expression, GroupId raw_group,
-	                        const NativeCandidateParameters &recipe, Binder &binder) {
+	                        const NativeCandidateParameters &recipe, Binder &binder, TableIndex cte_instance) {
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		auto &logical = *node.local_operator;
 		const bool set_positions = UsesSetInputPositions(logical.type);
@@ -573,8 +577,13 @@ private:
 		auto checkpoint = [&]() {
 			budget.RecordMandatoryWork();
 		};
-		const auto instances =
+		auto instances =
 		    NativeRuleFragment::RebindLocalOperator(logical, binder, replacements, inputs.empty(), checkpoint);
+		if (logical.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			auto &rec = logical.Cast<LogicalRecursiveCTE>();
+			instances.emplace(rec.table_index, cte_instance);
+			rec.table_index = cte_instance;
+		}
 		InstallAggregateProgram(logical, recipe, replacements, budget);
 		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(logical, inputs);
 		const auto positions = NativeRuleFragment::ResolveOutputPositions(

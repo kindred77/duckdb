@@ -92,6 +92,60 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 }
 } // namespace
 
+TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET max_execution_time=10000"));
+	const vector<string> queries {
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM t WHERE k<4) SELECT k FROM t ORDER BY k",
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k FROM t",
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT n.k+1 FROM t n JOIN recurring.t r ON n.k=r.k WHERE n.k<4) "
+	    "SELECT k FROM t ORDER BY k"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> fixed;
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE) == 1);
+			REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
+			if (sql == queries.back()) {
+				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) ==
+				        1);
+			}
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = std::move(physical);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			fixed = owner.physical_plan->Root();
+		}
+		con.Commit();
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			REQUIRE(&owner.physical_plan->Root() == fixed.get());
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
+	}
+}
+
 TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
           "[cbo][cbo_plan_selection][cbo_delim]") {
 	DuckDB db(nullptr);

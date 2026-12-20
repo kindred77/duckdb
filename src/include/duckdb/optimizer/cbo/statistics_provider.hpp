@@ -189,6 +189,11 @@ public:
 	void ValidateSession(const ClientContext &context, const Memo &memo, const SearchBudget &budget) const;
 	shared_ptr<const NativeStatisticsSnapshot> CreateSnapshot(GroupId group, const NativeStatisticsView &view,
 	                                                          SearchBudget &snapshot_budget);
+	bool HasRecursiveCTE() {
+		CheckCurrent();
+		return has_recursive_cte;
+	}
+	bool IsRecursiveCTEReference(GroupExpressionId consumer);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
 	const vector<TableIndex> &GetDelimScans(GroupExpressionId owner);
 	NativeStatisticsView GetGroupStatistics(GroupId group);
@@ -258,6 +263,7 @@ private:
 	idx_t sources_version = DConstants::INVALID_INDEX;
 	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
+	bool has_recursive_cte = false;
 	unordered_map<idx_t, ProducerSource> consumer_sources;
 	unordered_map<idx_t, vector<TableIndex>> delim_consumers;
 	idx_t next_dependency_identity = 0;

@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
@@ -213,6 +214,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	}
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::POSITIONAL_JOIN:
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
 	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
@@ -390,6 +393,8 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::TABLE_SCAN:
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
 	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
@@ -417,6 +422,14 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, idx_t child_count,
                                                            bool filter_source = false) {
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &rec = op.Cast<LogicalRecursiveCTE>();
+		if (!rec.key_targets.empty()) {
+			return {};
+		}
+		return {rec.union_all ? NativePhysicalImplementation::RECURSIVE_UNION_ALL
+		                      : NativePhysicalImplementation::RECURSIVE_UNION};
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CTE_REF:
@@ -951,7 +964,13 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &children = memo.GetChildGroups(expression);
 		const bool filter_source = op.type == LogicalOperatorType::LOGICAL_FILTER && children.size() == 1 &&
 		                           SupportsStagedFilter(children[0], work);
-		return NativeImplementations(op, children.size(), filter_source);
+		auto implementations = NativeImplementations(op, children.size(), filter_source);
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
+			implementations.erase(
+			    std::remove(implementations.begin(), implementations.end(), NativePhysicalImplementation::IE_JOIN),
+			    implementations.end());
+		}
+		return implementations;
 	}
 
 	shared_ptr<const NativeCandidateParameters>
@@ -4269,6 +4288,11 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cte) {
 			return;
 		}
+		if (statistics.IsRecursiveCTEReference(consumer.expression)) {
+			SetNativeSourceProperties(properties, {OrderPreservationType::INSERTION_ORDER, false},
+			                          preserve_insertion_order);
+			return;
+		}
 		auto &producer = *cte->producer;
 		auto sources = NativeChildSourceCapabilities({producer.properties});
 		if (!sources) {
@@ -4440,6 +4464,7 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_FILTER:
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 		case LogicalOperatorType::LOGICAL_DELIM_GET:
 		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
@@ -5491,7 +5516,21 @@ struct NativePhysicalCandidateProvider::State {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
 				const bool cache_delim = result.cost.delim_producer.IsValid() && !result.cost.delim_producer.GetIndex();
-				if (cache_delim || implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
+				if (implementation == NativePhysicalImplementation::RECURSIVE_UNION) {
+					auto types = memo.GetOperatorSnapshot(owner.expression).GetChildOutputTypes()[0];
+					types.push_back(LogicalType::HASH);
+					TupleDataLayout layout;
+					layout.Initialize(std::move(types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+					auto memory =
+					    GroupedJoinMemory(layout, result.cost.output.local_rows, result.cost.output.width_bytes, 0);
+					if (!memory) {
+						return nullopt;
+					}
+					result.cost.aggregate_memory_bytes = *memory;
+				}
+				if (cache_delim || implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
+				    implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL ||
+				    implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
 				    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
 				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN ||
 				    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
@@ -5934,14 +5973,16 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto source_kind = NativeSources(op, implementation);
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
+		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		const bool materialize_cte = cte && implementation_variant.value_or(environment.resources.require_known_memory);
 		if (cte && !materialize_cte && environment.resources.require_known_memory) {
 			return nullopt;
 		}
-		const auto cte_policy = materialize_cte ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
+		const auto cte_policy =
+		    (materialize_cte || recursive) ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
 		const bool cte_scan = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 		const idx_t source_child = cte ? 1 : 0;
-		const auto cte_id = cte ? op.Cast<LogicalMaterializedCTE>().table_index : TableIndex();
+		const auto cte_id = (cte || recursive) ? op.Cast<LogicalCTE>().table_index : TableIndex();
 		if (required.single_source && source_kind == NativeSourceKind::MULTIPLE) {
 			return nullopt;
 		}
@@ -5952,7 +5993,7 @@ struct NativePhysicalCandidateProvider::State {
 		result.expression = expression;
 		result.children = children;
 		vector<TableIndex> delim_scans;
-		if (cte) {
+		if (cte || recursive) {
 			result.child_optimization_order = {0, 1};
 		} else if (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) {
 			const idx_t producer = op.Cast<LogicalComparisonJoin>().delim_flipped ? 1 : 0;
@@ -6316,6 +6357,16 @@ struct NativePhysicalCandidateProvider::State {
 			                        layout.setop);
 			break;
 		}
+		case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+		case NativePhysicalImplementation::RECURSIVE_UNION:
+			result.cost.operation = op.Cast<LogicalRecursiveCTE>().union_all ? CostOperation::RECURSIVE_UNION_ALL
+			                                                                 : CostOperation::RECURSIVE_UNION;
+			result.cost.cte_policy = cte_policy;
+			result.cost.ref_recurring = op.Cast<LogicalRecursiveCTE>().ref_recurring;
+			if (implementation == NativePhysicalImplementation::RECURSIVE_UNION) {
+				result.cost.aggregate_memory_bytes = 0;
+			}
+			break;
 		case NativePhysicalImplementation::MATERIALIZED_CTE:
 			result.cost.operation = CostOperation::CTE;
 			result.cost.cte_policy = cte_policy;
@@ -6520,7 +6571,7 @@ struct NativePhysicalCandidateProvider::State {
 			throw InternalException("Unregistered native physical cost operation");
 		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
-		                        source_child, cte_id, cte_policy, delim_scans = std::move(delim_scans),
+		                        source_child, cte_id, cte_policy, recursive, delim_scans = std::move(delim_scans),
 		                        delim_producer = result.cost.delim_producer,
 		                        push_order](idx_t index, const OptimizationContextKey &context_key,
 		                                    const vector<shared_ptr<const CostContext>> &previous) {
@@ -6560,6 +6611,9 @@ struct NativePhysicalCandidateProvider::State {
 					throw InternalException("Native CTE query requires its selected producer statistics pair");
 				}
 				auto inputs = context_key.inputs;
+				if (recursive) {
+					inputs.relational = {};
+				}
 				inputs.cte_statistics.push_back({cte_id, previous[0]->statistics, previous[0]->baseline_statistics});
 				inputs.cte_plans.push_back({cte_id, previous[0], cte_policy});
 				result.inputs = std::move(inputs);
@@ -7425,6 +7479,9 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 			auto cte = state->CTEBinding(selected);
 			if (!cte) {
 				throw InvalidInputException("Native CTE source capabilities require a selected producer");
+			}
+			if (state->statistics.IsRecursiveCTEReference(recipe.expression)) {
+				return {OrderPreservationType::INSERTION_ORDER, false};
 			}
 			return state->CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy);
 		}

@@ -197,6 +197,8 @@ protected:
 	PhysicalOperator &CreatePlan(LogicalVacuum &op);
 	PhysicalOperator &CreatePlan(LogicalUnnest &op);
 	PhysicalOperator &CreatePlan(LogicalRecursiveCTE &op);
+	PhysicalOperator &BuildRecursiveUnion(LogicalRecursiveCTE &op,
+	                                      const std::function<PhysicalOperator &(idx_t)> &child);
 	PhysicalOperator &CreatePlan(LogicalMaterializedCTE &op);
 	PhysicalOperator &CreatePlan(LogicalCTERef &op);
 	PhysicalOperator &CreatePlan(LogicalPivot &op);

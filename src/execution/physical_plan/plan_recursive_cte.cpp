@@ -19,40 +19,39 @@
 
 namespace duckdb {
 
+PhysicalOperator &PhysicalPlanGenerator::BuildRecursiveUnion(LogicalRecursiveCTE &op,
+                                                             const std::function<PhysicalOperator &(idx_t)> &child) {
+	D_ASSERT(op.key_targets.empty());
+	auto working_table = make_shared_ptr<ColumnDataCollection>(context, op.internal_types);
+	working_table->EnableSharedListChildren();
+	recursive_cte_tables[op.table_index] = working_table;
+	auto &left = child(0);
+	auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
+	recurring_cte_tables[op.table_index] = recurring_table;
+	planning_recursive_cte_depth++;
+	auto &right = child(1);
+	planning_recursive_cte_depth--;
+	auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
+	                                       op.union_all ? RecursiveCTEMode::UNION_ALL : RecursiveCTEMode::UNION, left,
+	                                       right, op.estimated_cardinality);
+	auto &cast_cte = cte.Cast<PhysicalRecursiveCTE>();
+	cast_cte.ref_recurring = op.ref_recurring;
+	cast_cte.recurring_table = recurring_table;
+	cast_cte.distinct_types = op.types;
+	cast_cte.working_table = working_table;
+	cast_cte.non_repeatable_operators = non_repeatable_operators;
+	return cte;
+}
+
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalRecursiveCTE &op) {
 	D_ASSERT(op.children.size() == 2);
-
-	// Create the working_table that the PhysicalRecursiveCTE will use for evaluation.
-	const auto &working_types = !op.key_targets.empty() && !op.union_all ? op.types : op.internal_types;
-	auto working_table = make_shared_ptr<ColumnDataCollection>(context, working_types);
 	if (op.key_targets.empty()) {
-		// rows carried or grown across iterations reference their large list children instead of copying them
-		working_table->EnableSharedListChildren();
+		return BuildRecursiveUnion(
+		    op, [&](idx_t index) -> PhysicalOperator & { return CreatePlanRecursive(*op.children[index]); });
 	}
-
-	// Add the ColumnDataCollection to the context of this PhysicalPlanGenerator
+	auto working_table = make_shared_ptr<ColumnDataCollection>(context, op.union_all ? op.internal_types : op.types);
 	recursive_cte_tables[op.table_index] = working_table;
-
 	auto &left = CreatePlanRecursive(*op.children[0]);
-
-	// If the logical operator has no key targets, then we create a normal recursive CTE operator.
-	if (op.key_targets.empty()) {
-		auto recurring_table = make_shared_ptr<ColumnDataCollection>(context, op.types);
-		recurring_cte_tables[op.table_index] = recurring_table;
-		planning_recursive_cte_depth++;
-		auto &right = CreatePlanRecursive(*op.children[1]);
-		planning_recursive_cte_depth--;
-		auto &cte = Make<PhysicalRecursiveCTE>(op.ctename, op.table_index, op.types,
-		                                       op.union_all ? RecursiveCTEMode::UNION_ALL : RecursiveCTEMode::UNION,
-		                                       left, right, op.estimated_cardinality);
-		auto &cast_cte = cte.Cast<PhysicalRecursiveCTE>();
-		cast_cte.ref_recurring = op.ref_recurring;
-		cast_cte.recurring_table = recurring_table;
-		cast_cte.distinct_types = op.types;
-		cast_cte.working_table = working_table;
-		cast_cte.non_repeatable_operators = non_repeatable_operators;
-		return cte;
-	}
 
 	vector<LogicalType> distinct_types, payload_types;
 	vector<idx_t> distinct_idx, payload_idx;

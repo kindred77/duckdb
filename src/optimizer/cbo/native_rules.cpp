@@ -153,7 +153,8 @@ bool ProveAggregateColumn(NativeRuleContext &context, NativeRuleFragment &fragme
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = op.Cast<LogicalCTERef>();
-			if (ref.is_recurring || ref.correlated_columns) {
+			if (ref.is_recurring || ref.correlated_columns ||
+			    context.GetStatistics().IsRecursiveCTEReference(expression)) {
 				return false;
 			}
 			cursor.Advance(context.GetStatistics().GetCTEProducerGroup(expression), slot);

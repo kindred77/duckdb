@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
@@ -193,7 +194,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		optional_idx cte_scope;
 	};
 	vector<CapabilityNode> pending {{plan, initial_depth, {}}};
-	vector<pair<reference<const LogicalMaterializedCTE>, optional_idx>> cte_scopes;
+	vector<pair<reference<const LogicalCTE>, optional_idx>> cte_scopes;
 	unordered_set<TableIndex> cte_producers;
 	bool has_delim = false;
 	idx_t nodes = 0;
@@ -242,6 +243,10 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return false;
 			}
 			auto &producer = cte_scopes[scope.GetIndex()].first.get();
+			if (consumer.is_recurring && (producer.type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
+				return false;
+			}
 			if (consumer.chunk_types.size() != producer.column_count) {
 				return false;
 			}
@@ -290,8 +295,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return false;
 			}
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			auto &cte = op.Cast<LogicalMaterializedCTE>();
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			auto &cte = op.Cast<LogicalCTE>();
 			if (!cte.table_index.IsValid() || !cte.column_count || !cte_producers.insert(cte.table_index).second ||
 			    (!cte.children[0]->types.empty() && cte.column_count != cte.children[0]->types.size())) {
 				return false;

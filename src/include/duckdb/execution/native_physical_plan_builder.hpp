@@ -98,6 +98,8 @@ enum class NativePhysicalImplementation : uint8_t {
 	ASOF_LOOP_JOIN,
 	DELIM_HASH_JOIN,
 	DELIM_SCAN,
+	RECURSIVE_UNION_ALL,
+	RECURSIVE_UNION,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
