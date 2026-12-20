@@ -46,6 +46,9 @@ public:
 	OperatorPartitionInfo partition_info;
 	//! The partition size limit (if any)
 	optional_idx partition_limit;
+	//! An outer Top-N needs only the first few distinct partition keys.
+	idx_t prefix_groups = 0;
+	idx_t prefix_column = 0;
 	//! DISTINCT FROM comparison of the partition keys
 	unique_ptr<Expression> partition_distinct_from;
 	//! DISTINCT FROM comparison of the order keys of every window expression, by the end of its order key prefix

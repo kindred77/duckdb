@@ -321,6 +321,104 @@ TEST_CASE("Self evolution packed rank windows", "[.][selfevol]") {
 	check("SELECT b FROM ord ORDER BY b DESC NULLS LAST LIMIT 10 OFFSET 250000", false);
 	check("SELECT b FROM ord ORDER BY b ASC NULLS FIRST LIMIT 10 OFFSET 250000", false);
 }
+TEST_CASE("Self evolution partition prefix", "[.][selfevol]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE keys AS SELECT i,i%101 x, NULLIF((i*137)%901,1) k FROM range(300000) t(i)"));
+	auto code = RankKernel();
+	auto check = [&](const string &filter, const string &sort, bool match) {
+		auto sql = "SELECT k,i,rn FROM (SELECT k,i,row_number() OVER(PARTITION BY k ORDER BY x DESC,i DESC) rn "
+		           "FROM keys) t WHERE " +
+		           filter + " ORDER BY " + sort + " LIMIT 20 OFFSET 2";
+		INFO(sql);
+		auto native = con.Query(sql);
+		REQUIRE_FALSE(native->HasError());
+		code->accepted = 0;
+		code->filtered_rows = 0;
+		AggregateExperiment::EnableRank(*con.context, code, AggregateExperiment::RankMode::PARTITION_PREFIX);
+		auto actual = con.Query(sql);
+		AggregateExperiment::Disable(*con.context);
+		REQUIRE_FALSE(actual->HasError());
+		REQUIRE(native->Equals(*actual));
+		REQUIRE((code->filtered_rows.load() > 0) == match);
+	};
+	for (auto n : {"1", "4"}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + string(n)));
+		check("rn < 4", "k NULLS LAST,rn", true);
+		check("rn <= 1", "k NULLS LAST,rn", true);
+		check("rn < 4", "k NULLS FIRST,rn", false);
+		check("rn < 4", "k DESC,rn", false);
+		check("i < 50", "k,rn", false);
+		check("rn > 4", "k,rn", false);
+	}
+}
+#ifdef SELFEVOL_JITLINK_BUDGET
+TEST_CASE("Self evolution YihuDB partition prefix", "[.][selfevol]") {
+	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
+	if (!root) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	SetupYihuDB(con, root);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto sql = YihuDBQuery(root, "Q721");
+	REQUIRE_NO_FAIL(con.Query(sql));
+	using Clock = std::chrono::steady_clock;
+	auto us = [](Clock::time_point t) {
+		return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t).count();
+	};
+	auto start = Clock::now();
+	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	auto code = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
+	idx_t rows = 0;
+	double a = 0, b = 0;
+	AggregateExperiment::CalibrateRank(*con.context, *code, rows, a, b);
+	auto prep = us(start);
+	int64_t net = -prep, noise = 0;
+	auto measure = [&](const string &id, const string &query) {
+		for (idx_t j = 0; j < 2; j++) {
+			auto swap = (j == 1) != (std::getenv("YIHUDB_REVERSE") != nullptr);
+			unique_ptr<QueryResult> result[2];
+			int64_t elapsed[2];
+			code->accepted = 0;
+			code->filtered_rows = 0;
+			for (idx_t k = 0; k < 2; k++) {
+				auto arm = k ^ swap;
+				start = Clock::now();
+				if (arm) {
+					AggregateExperiment::EnableRank(*con.context, code,
+					                                AggregateExperiment::RankMode::PARTITION_PREFIX);
+				}
+				result[arm] = con.Query(query);
+				if (arm) {
+					AggregateExperiment::Disable(*con.context);
+				}
+				elapsed[arm] = us(start);
+				REQUIRE_FALSE(result[arm]->HasError());
+			}
+			REQUIRE(result[0]->Equals(*result[1]));
+			REQUIRE(code->accepted.load() == (id == "control" ? 0 : 100000000));
+			REQUIRE((code->filtered_rows.load() > 0) == (id != "control"));
+			(id == "control" ? noise : net) += elapsed[0] - elapsed[1];
+			std::printf("PREFIX_PAIR,%s,%d,%lld,%lld,%llu,%llu\n", id.c_str(), int(swap), (long long)elapsed[0],
+			            (long long)elapsed[1], (unsigned long long)code->accepted.load(),
+			            (unsigned long long)code->filtered_rows.load());
+			std::fflush(stdout);
+		}
+	};
+	measure("Q721", sql);
+	measure("control", "SELECT sum(id) FROM test.city");
+	start = Clock::now();
+	code.reset();
+	REQUIRE(pages->reserved == 0);
+	auto retire = us(start);
+	std::printf("PREFIX_NET,%lld,%lld,%lld,%lld\n", (long long)(net - retire), (long long)noise, (long long)prep,
+	            (long long)retire);
+}
+#endif
 TEST_CASE("Self evolution ordered slice strategies", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);

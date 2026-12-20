@@ -7,6 +7,14 @@
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include <limits>
+#include "duckdb/execution/operator/aggregate/physical_window.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/execution/operator/filter/physical_filter.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 
 namespace duckdb {
 
@@ -107,9 +115,99 @@ PhysicalOperator &NativeTopNRecipe::Build(ClientContext &context, PhysicalPlanGe
 	                       std::move(logical.dynamic_filter), logical.estimated_cardinality, warn_unordered_offset);
 }
 
+static void BindPartitionPrefix(ClientContext &context, const LogicalTopN &top, PhysicalOperator &child) {
+	using Experiment = selfevol::AggregateExperiment;
+	if (!top.limit || top.limit > 256 || top.offset > 256 - top.limit || top.orders.empty()) {
+		return;
+	}
+	auto &first = top.orders.front();
+	if (first.type != OrderType::ASCENDING || first.null_order != OrderByNullType::NULLS_LAST ||
+	    first.expression->GetReturnType() != LogicalType::BIGINT) {
+		return;
+	}
+	Experiment::RankObserver observe;
+	auto bound = Experiment::RankMode::ANY;
+	if (!Experiment::ActiveRank(context, observe, Experiment::RankMode::PARTITION_PREFIX, bound) ||
+	    bound != Experiment::RankMode::PARTITION_PREFIX) {
+		return;
+	}
+	for (auto &order : top.orders) {
+		if (order.expression->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			return;
+		}
+	}
+	auto key = first.expression->Cast<BoundReferenceExpression>().Index();
+	optional_idx rank;
+	reference<PhysicalOperator> cursor(child);
+	while (cursor.get().children.size() == 1) {
+		auto &node = cursor.get();
+		if (node.type == PhysicalOperatorType::PROJECTION) {
+			auto &list = node.Cast<PhysicalProjection>().select_list;
+			for (auto &expr : list) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+					return;
+				}
+			}
+			if (key >= list.size() || (rank.IsValid() && rank.GetIndex() >= list.size())) {
+				return;
+			}
+			key = list[key]->Cast<BoundReferenceExpression>().Index();
+			if (rank.IsValid()) {
+				rank = list[rank.GetIndex()]->Cast<BoundReferenceExpression>().Index();
+			}
+		} else if (node.type == PhysicalOperatorType::FILTER && !rank.IsValid()) {
+			auto &expr = *node.Cast<PhysicalFilter>().expression;
+			auto type = expr.GetExpressionType();
+			if ((type != ExpressionType::COMPARE_LESSTHAN && type != ExpressionType::COMPARE_LESSTHANOREQUALTO) ||
+			    !BoundComparisonExpression::IsComparison(expr)) {
+				return;
+			}
+			auto &cmp = expr.Cast<BoundFunctionExpression>();
+			auto &lhs = BoundComparisonExpression::Left(cmp);
+			auto &rhs = BoundComparisonExpression::Right(cmp);
+			if (lhs.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    rhs.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+			    rhs.GetReturnType() != LogicalType::BIGINT) {
+				return;
+			}
+			auto &v = rhs.Cast<BoundConstantExpression>().GetValue();
+			if (v.IsNull() || v.GetValue<int64_t>() < (type == ExpressionType::COMPARE_LESSTHAN ? 2 : 1)) {
+				return;
+			}
+			rank = lhs.Cast<BoundReferenceExpression>().Index();
+		} else if (node.type == PhysicalOperatorType::WINDOW) {
+			auto &win = node.Cast<PhysicalWindow>();
+			if (win.select_list.size() != 1 ||
+			    win.select_list[0]->GetExpressionType() != ExpressionType::WINDOW_ROW_NUMBER ||
+			    (rank.IsValid() && rank.GetIndex() != node.children[0].get().types.size())) {
+				return;
+			}
+			auto &expr = win.select_list[0]->Cast<BoundWindowExpression>();
+			auto &parts = expr.Partitions();
+			if (parts.size() != 1 || parts[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    parts[0]->Cast<BoundReferenceExpression>().Index() != key ||
+			    parts[0]->GetReturnType() != LogicalType::BIGINT) {
+				return;
+			}
+			for (auto &order : expr.OrderBy()) {
+				if (order.expression->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+					return;
+				}
+			}
+			win.prefix_groups = top.limit + top.offset;
+			win.prefix_column = key;
+			return;
+		} else {
+			return;
+		}
+		cursor = node.children[0];
+	}
+}
+
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalTopN &op) {
 	D_ASSERT(op.children.size() == 1);
 	auto &plan = CreatePlanRecursive(*op.children[0]);
+	BindPartitionPrefix(context, op, plan);
 	return BuildNativeTopN(context, *this, plan, op.types, std::move(op.orders), op.limit, op.offset,
 	                       std::move(op.dynamic_filter), op.estimated_cardinality, op.warn_unordered_offset);
 }
