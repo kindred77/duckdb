@@ -2566,6 +2566,7 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 	REQUIRE_NO_FAIL(*expected);
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
+	bool consumer_sort = false;
 	optional_ptr<PhysicalOperator> fixed;
 	con.BeginTransaction();
 	{
@@ -2643,6 +2644,9 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 					return count;
 				};
 				CHECK(sorts(*refined->children[1]) == 0);
+				CHECK(sorts(*baseline->children[1]) == 1);
+				CHECK(baseline->input.cte_delivery.buffered == 1);
+				CHECK(refined->input.cte_delivery.buffered == 1);
 				CHECK(refined->cost.total == Approx(baseline->cost.total));
 			}
 			CHECK(result.best->cost.total <= baseline->cost.total);
@@ -2680,6 +2684,13 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 			}
 		}
 		auto chosen = refined ? refined : result.best;
+		if (refined && !multiple) {
+			consumer_sort = GENERATE(false, true);
+			CAPTURE(consumer_sort);
+			if (consumer_sort) {
+				chosen = baseline;
+			}
+		}
 		auto selected =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *chosen, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -2701,6 +2712,17 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 		config.get_result_collector = collector;
 		auto result = prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
+		if (quota && !effects && !multiple) {
+			auto &cte = fixed->Cast<PhysicalCTE>();
+			REQUIRE(cte.exchange);
+			// The batch-ordered result sink can accept a direct push when the producer sorts.
+			const auto summary = cte.exchange->GetConsumerSummary();
+			CAPTURE(consumer_sort, summary.direct, summary.buffered, summary.materialized);
+			CHECK(summary.buffered == idx_t(consumer_sort));
+			CHECK(summary.direct == idx_t(!consumer_sort));
+			REQUIRE(cte.working_table);
+			CHECK(cte.working_table->Count() == 0);
+		}
 		REQUIRE(result->Collection().Count() == expected->Collection().Count());
 		for (idx_t row = 0; row < expected->Collection().Count(); row++) {
 			for (idx_t col = 0; col < 2; col++) {
