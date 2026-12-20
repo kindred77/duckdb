@@ -4523,7 +4523,8 @@ struct NativePhysicalCandidateProvider::State {
 			case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 			case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 				const auto &recipe = parameters.AggregateProgram().expressions;
-				if (mode != Mode::UNRESOLVED || !recipe ||
+				// A nested aggregate starts its own sink pipeline. Only the innermost sink consumes the CTE.
+				if ((mode != Mode::UNRESOLVED && mode != Mode::DIRECT) || !recipe ||
 				    (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE &&
 				     recipe->IsOrderDependent())) {
 					return {};
