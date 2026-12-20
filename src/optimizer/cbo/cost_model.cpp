@@ -220,9 +220,21 @@ void RejectCost(CostEstimate &result, CostRejection reason) {
 } // namespace
 
 namespace {
-double SkippedChunks(const CostPipelineLayout::BatchRun &run) {
-	const auto full = MinValue(run.first_offset, run.cycle.full_rows);
-	return std::floor(full / STANDARD_VECTOR_SIZE) + std::floor((run.first_offset - full) / run.batch_rows);
+double ScanChunks(const CostPipelineLayout::BatchRun &run) {
+	return run.cycle.full_rows / STANDARD_VECTOR_SIZE + std::ceil(run.cycle.tail_rows / run.batch_rows);
+}
+
+// Count a partial chunk when reading a prefix, but only skip completely consumed chunks for OFFSET.
+double CycleChunks(const CostPipelineLayout::BatchRun &run, double rows, bool round_up) {
+	const auto &cycle = run.cycle;
+	const auto prefix = MinValue(rows, cycle.prefix_rows);
+	const auto scans = std::floor((rows - prefix) / cycle.ScanRows());
+	const auto remaining = std::fmod(rows - prefix, cycle.ScanRows());
+	const auto full = MinValue(remaining, cycle.full_rows);
+	const auto vectors = (prefix + full) / STANDARD_VECTOR_SIZE;
+	const auto tail = (remaining - full) / run.batch_rows;
+	const auto partial = round_up ? std::ceil(vectors) + std::ceil(tail) : std::floor(vectors) + std::floor(tail);
+	return AddCost(MultiplyCost(scans, ScanChunks(run)), partial);
 }
 } // namespace
 
@@ -231,26 +243,29 @@ double CostPipelineLayout::BatchRun::ChunksThrough(double rows) const {
 	if (!cycle.full_rows) {
 		return std::ceil(end / batch_rows);
 	}
-	const auto per_cycle = cycle.full_rows / STANDARD_VECTOR_SIZE + std::ceil(cycle.tail_rows / batch_rows);
+	const auto per_cycle = cycle.prefix_rows / STANDARD_VECTOR_SIZE + cycle.repetitions * ScanChunks(*this);
 	const auto complete = std::floor(end / cycle.Rows());
-	const auto remaining = std::fmod(end, cycle.Rows());
-	const auto full = MinValue(remaining, cycle.full_rows);
-	const auto partial = std::ceil(full / STANDARD_VECTOR_SIZE) + std::ceil((remaining - full) / batch_rows);
-	return AddCost(MultiplyCost(complete, per_cycle), partial) - SkippedChunks(*this);
+	const auto partial = CycleChunks(*this, std::fmod(end, cycle.Rows()), true);
+	return AddCost(MultiplyCost(complete, per_cycle), partial) - CycleChunks(*this, first_offset, false);
 }
 
 double CostPipelineLayout::BatchRun::RowsThrough(double chunks) const {
 	if (!cycle.full_rows) {
 		return MultiplyCost(chunks, double(batch_rows)) - first_offset;
 	}
-	const auto full_chunks = cycle.full_rows / STANDARD_VECTOR_SIZE;
-	const auto per_cycle = full_chunks + std::ceil(cycle.tail_rows / batch_rows);
-	const auto end = AddCost(SkippedChunks(*this), chunks);
+	const auto per_scan = ScanChunks(*this);
+	const auto prefix_chunks = cycle.prefix_rows / STANDARD_VECTOR_SIZE;
+	const auto per_cycle = prefix_chunks + cycle.repetitions * per_scan;
+	const auto end = AddCost(CycleChunks(*this, first_offset, false), chunks);
 	const auto complete = std::floor(end / per_cycle);
 	const auto remaining = std::fmod(end, per_cycle);
-	const auto full = MinValue(remaining, full_chunks);
-	const auto partial = full * STANDARD_VECTOR_SIZE + (remaining - full) * batch_rows;
-	return AddCost(MultiplyCost(complete, cycle.Rows()), partial) - first_offset;
+	const auto prefix = MinValue(remaining, prefix_chunks);
+	const auto scans = std::floor((remaining - prefix) / per_scan);
+	const auto in_scan = std::fmod(remaining - prefix, per_scan);
+	const auto full = MinValue(in_scan, cycle.full_rows / STANDARD_VECTOR_SIZE);
+	const auto partial = (prefix + full) * STANDARD_VECTOR_SIZE + (in_scan - full) * batch_rows;
+	return AddCost(MultiplyCost(complete, cycle.Rows()), AddCost(MultiplyCost(scans, cycle.ScanRows()), partial)) -
+	       first_offset;
 }
 
 void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offset, bool continues_pipeline,
@@ -259,8 +274,13 @@ void CostPipelineLayout::Append(double rows, idx_t batch_rows, double first_offs
 	ValidateCostNumber(first_offset);
 	ValidateCostNumber(cycle.full_rows);
 	ValidateCostNumber(cycle.tail_rows);
+	ValidateCostNumber(cycle.prefix_rows);
+	ValidateCostNumber(cycle.repetitions);
 	ValidateCostNumber(cycle.Rows());
-	if ((cycle.full_rows == 0) != (cycle.tail_rows == 0) || std::fmod(cycle.full_rows, STANDARD_VECTOR_SIZE) != 0) {
+	if (std::fmod(cycle.prefix_rows, STANDARD_VECTOR_SIZE) != 0 || cycle.repetitions < 1 ||
+	    std::floor(cycle.repetitions) != cycle.repetitions ||
+	    (!cycle.full_rows && (cycle.prefix_rows || cycle.repetitions != 1)) ||
+	    (cycle.full_rows == 0) != (cycle.tail_rows == 0) || std::fmod(cycle.full_rows, STANDARD_VECTOR_SIZE) != 0) {
 		throw InvalidInputException("Invalid CBO pipeline batch cycle");
 	}
 	if (!batch_rows || batch_rows > STANDARD_VECTOR_SIZE ||

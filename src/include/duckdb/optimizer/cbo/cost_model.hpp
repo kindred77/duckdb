@@ -72,13 +72,23 @@ struct CostBatchWork {
 
 class CostPipelineLayout {
 public:
-	//! Optional repeating sequence of full vectors followed by a run of narrower chunks.
+	//! A full-vector prefix followed by repeated scans of full vectors and a narrower tail.
 	struct Cycle {
 		double full_rows;
 		double tail_rows;
 
-		double Rows() const {
+		double prefix_rows = 0;
+		double repetitions = 1;
+
+		double ScanRows() const {
 			return full_rows + tail_rows;
+		}
+		double Rows() const {
+			return prefix_rows + repetitions * ScanRows();
+		}
+		bool operator==(const Cycle &other) const {
+			return full_rows == other.full_rows && tail_rows == other.tail_rows && prefix_rows == other.prefix_rows &&
+			       repetitions == other.repetitions;
 		}
 	};
 	//! Consecutive chunks of the same width or repetitions of one cycle within a serial pipeline.
@@ -99,14 +109,13 @@ public:
 		bool operator==(const BatchRun &other) const {
 			return first_run == other.first_run && end_rows == other.end_rows && batch_rows == other.batch_rows &&
 			       first_offset == other.first_offset && end_chunks == other.end_chunks &&
-			       may_stop_early == other.may_stop_early && cycle.full_rows == other.cycle.full_rows &&
-			       cycle.tail_rows == other.cycle.tail_rows;
+			       may_stop_early == other.may_stop_early && cycle == other.cycle;
 		}
 	};
 
 public:
 	void Append(double rows, idx_t batch_rows, double first_offset = 0, bool continues_pipeline = false,
-	            bool may_stop_early = false, Cycle cycle = {0, 0});
+	            bool may_stop_early = false, Cycle cycle = {0, 0, 0, 1});
 	CostBatchWork Prefix(double prefix, idx_t chunks_per_fill) const;
 	double Rows() const {
 		return runs.empty() ? 0 : runs.back().end_rows;

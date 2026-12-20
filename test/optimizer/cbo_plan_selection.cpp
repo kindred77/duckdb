@@ -3898,6 +3898,45 @@ TEST_CASE("CBO prices repeating packed build batches across buffered windows",
 	}
 }
 
+TEST_CASE("CBO retains packed build tails inside repeating cross product batches",
+          "[cbo][cbo_plan_selection][cbo_cte_mixed_cache][cbo_cte_packed_cycle]") {
+	const bool sliced = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_caching_operators=false"));
+	const idx_t full = STANDARD_VECTOR_SIZE;
+	const idx_t inner = full + 3;
+	const idx_t outer = full + 5;
+	const idx_t window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+	// Two probe chunks of two rows each produce two full chunks followed by two three-row chunks.
+	string product = "SELECT i FROM (SELECT i FROM (SELECT i FROM range(2) l(i),range(2) r(j)) p,range(" +
+	                 to_string(inner) + ") b(k)) q0,range(" + to_string(outer) + ") s(x)";
+	const auto prefix = 2 * outer;
+	const auto skip = sliced ? (prefix + 3) * full + 1 : 0;
+	const auto offset = sliced ? 0 : (prefix / window) * window * full;
+	if (sliced) {
+		product += " LIMIT " + to_string(window * full) + " OFFSET " + to_string(skip);
+	}
+	// Each three-row probe emits three full chunks and three chunks of five rows.
+	const auto chunks = offset / full + window;
+	const auto rows = (chunks - 6) * full + 6 * 5 - idx_t(sliced);
+	for (auto boundary : {rows - 1, rows}) {
+		const auto sql =
+		    "WITH q AS MATERIALIZED (" + product + ") SELECT i FROM q LIMIT 1 OFFSET " + to_string(boundary);
+		auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+		auto &cte = plan.root->Cast<PhysicalCTE>();
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 1);
+		REQUIRE(cte.exchange);
+		CAPTURE(sliced, chunks, rows, boundary, plan.delivery_writes);
+		const auto extra = boundary == rows ? window : 0;
+		const auto delivered = sliced && extra ? window * full : rows + extra * full;
+		CHECK(cte.exchange->AppendedChunkCount() == chunks + (sliced && extra ? 6 : extra));
+		CHECK(plan.delivery_writes == double(delivered * sizeof(int64_t)));
+	}
+}
+
 TEST_CASE("CBO keeps the early stop policy local to each streamed UNION ALL branch",
           "[cbo][cbo_plan_selection][cbo_cte_mixed_cache]") {
 	const bool first = GENERATE(false, true);

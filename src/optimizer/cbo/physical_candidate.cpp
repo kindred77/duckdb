@@ -4721,12 +4721,57 @@ struct NativePhysicalCandidateProvider::State {
 			append(rows, batch, offset);
 			return;
 		}
-		// A slice can shorten the first and last chunks. Split only the two boundary cycles.
-		auto slice = [&](double start, double count) {
+		const auto right = build.rows;
+		const auto probe = MinValue(cycle.tail_rows, double(batch));
+		const bool uniform = std::fmod(cycle.tail_rows, probe) == 0;
+		const bool cache = build.cache && !may_stop_early;
+		auto complete = [&](double count, double prefix, double repetitions) {
+			if (!count || layout.Rows() >= limit) {
+				return;
+			}
+			const auto rows_out = MinValue(count * right, limit - layout.Rows());
+			if (right <= STANDARD_VECTOR_SIZE && std::floor(right) == right && (right >= probe || uniform)) {
+				const auto width = CrossProductBatch(probe, batch, 0, right, cache);
+				layout.Append(rows_out, width, 0, continuation, may_stop_early,
+				              {cycle.full_rows * right, cycle.tail_rows * right, prefix * right, repetitions});
+			} else if (right > STANDARD_VECTOR_SIZE && std::floor(right) == right && uniform && repetitions == 1) {
+				const auto remainder = std::fmod(right, double(STANDARD_VECTOR_SIZE));
+				if (!remainder || probe == STANDARD_VECTOR_SIZE) {
+					layout.Append(rows_out, STANDARD_VECTOR_SIZE, 0, continuation, may_stop_early);
+				} else {
+					// Each short probe restarts the packed build after the full-width prefix.
+					const auto width = CrossProductBatch(probe, batch, 0, remainder, cache);
+					layout.Append(rows_out, width, 0, continuation, may_stop_early,
+					              {probe * (right - remainder), probe * remainder, (prefix + cycle.full_rows) * right,
+					               cycle.tail_rows / probe});
+				}
+			} else {
+				// More nesting or unequal probe tails require additional widths within each scan.
+				append(count, STANDARD_VECTOR_SIZE, 0);
+				return;
+			}
+			continuation = true;
+		};
+		// Only boundary scans can have shortened chunks. Keep the intervening scans compressed.
+		auto scan = [&](double start, double count) {
 			const auto full = MinValue(count, MaxValue(0.0, cycle.full_rows - start));
 			append(full, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
 			const auto tail_offset = MaxValue(0.0, start - cycle.full_rows);
 			append(count - full, batch, std::fmod(tail_offset, double(batch)));
+		};
+		auto slice = [&](double start, double count) {
+			const auto prefix = MinValue(count, MaxValue(0.0, cycle.prefix_rows - start));
+			append(prefix, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
+			count -= prefix;
+			const auto in_scan = std::fmod(MaxValue(0.0, start - cycle.prefix_rows), cycle.ScanRows());
+			if (in_scan) {
+				const auto first = MinValue(count, cycle.ScanRows() - in_scan);
+				scan(in_scan, first);
+				count -= first;
+			}
+			const auto tail = std::fmod(count, cycle.ScanRows());
+			complete(count - tail, 0, 1);
+			scan(0, tail);
 		};
 		if (offset) {
 			const auto first = MinValue(rows, cycle.Rows() - offset);
@@ -4734,20 +4779,7 @@ struct NativePhysicalCandidateProvider::State {
 			rows -= first;
 		}
 		const auto tail = std::fmod(rows, cycle.Rows());
-		const auto complete = rows - tail;
-		if (complete && layout.Rows() < limit) {
-			const auto right = build.rows;
-			if (right <= STANDARD_VECTOR_SIZE && std::floor(right) == right &&
-			    (right >= batch || std::fmod(cycle.tail_rows, double(batch)) == 0)) {
-				const auto width = CrossProductBatch(batch, batch, 0, right, build.cache && !may_stop_early);
-				layout.Append(MinValue(complete * right, limit - layout.Rows()), width, 0, continuation, may_stop_early,
-				              {cycle.full_rows * right, cycle.tail_rows * right});
-				continuation = true;
-			} else {
-				// A second packed build or another partial tail may need more than two widths per cycle.
-				append(complete, STANDARD_VECTOR_SIZE, 0);
-			}
-		}
+		complete(rows - tail, cycle.prefix_rows, cycle.repetitions);
 		slice(0, tail);
 	}
 
