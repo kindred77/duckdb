@@ -102,7 +102,7 @@ class ProgramBuilder;
 class Program {
 public:
 	static constexpr idx_t MAX_TERMS = 32;
-	static constexpr idx_t MAX_OUTPUTS = 8;
+	static constexpr idx_t MAX_OUTPUTS = 16;
 	DUCKDB_API bool IsScalarRegion() const;
 	static constexpr idx_t MAX_INPUTS = 2 * MAX_TERMS;
 	const Region &GetRegion() const {

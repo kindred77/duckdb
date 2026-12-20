@@ -1079,7 +1079,11 @@ sort_runs_mini,Q731,4,5548,1387.0,-280,-363,-34524,-32831,row,1820,1820,retain_n
 sort_runs_mini,Q730,4,5327,1331.75,-61,-59,-34305,-32527,row,3,3,retain_native
 sort_runs_mini,Q742,4,4125,1031.25,-106,702,-34350,-31766,row,5,5,retain_native
 partition_win,Q746,4,3634,908.5,-76,2,-32221,-30937,row,1000,1000,retain_native
+nn11m_Q769,Q769,8,3419,427.375,105,-149,-17884,-16936,row,1,1,retain_native
+nn11m_Q767,Q767,8,3165,395.625,-38,-230,-24267,-23644,row,1,1,retain_native
+nn11m_Q764,Q764,8,3119,389.875,-112,-253,-20681,-19023,row,1,1,retain_native
 projection_full_Q762,Q762,8,2899,362.375,145,-348,-13438,-12573,row,1,1,retain_native
+nn11m_Q759,Q759,8,2691,336.375,-28,-96,-16298,-16164,row,1,1,retain_native
 projection_full_Q755,Q755,8,2566,320.75,98,-94,-17790,-17714,row,1,1,retain_native
 projection_full_Q757,Q757,8,2509,313.625,-64,-82,-18652,-16658,row,1,1,retain_native
 nm22m_Q773,Q773,8,2490,311.25,101,-178,-16065,-14257,row,1,1,retain_native
