@@ -242,7 +242,7 @@ Q246,table,node,TABLE_SCAN,1,1,admitted,
 Q247,table,node,TABLE_SCAN,1,1,admitted,
 Q248,table,node,TABLE_SCAN,1,1,admitted,
 Q249,table,node,TABLE_SCAN,1,1,admitted,
-Q250,table,node,TABLE_SCAN,1,1,rejected,cost
+Q250,table,node,TABLE_SCAN,1,1,admitted,
 Q251,table,node,TOP_KEYS,1,1,admitted,
 Q252,table,node,TABLE_SCAN,1,1,admitted,
 Q253,table,node,TABLE_SCAN,1,1,admitted,

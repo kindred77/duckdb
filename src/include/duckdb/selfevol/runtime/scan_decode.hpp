@@ -26,6 +26,7 @@ public:
 	DUCKDB_API void Remember(const string &path, idx_t size, array_ptr<const uint8_t> bytes,
 	                         shared_ptr<ObjectCacheEntry> entry);
 	DUCKDB_API void ObservePages();
+	std::atomic<idx_t> dictionary_rows {0};
 	bool data_pages = false;
 	std::atomic<bool> published {false};
 	DUCKDB_API bool TrySnappy(array_ptr<const uint8_t> src, array_ptr<uint8_t> dst);

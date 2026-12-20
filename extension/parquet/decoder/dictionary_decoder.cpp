@@ -1,4 +1,5 @@
 #include "decoder/dictionary_decoder.hpp"
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -119,24 +120,52 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 	if (!dictionary) {
 		throw std::runtime_error("Parquet file is likely corrupted, missing dictionary");
 	}
-	idx_t valid_count = GetValidValues(defines, read_count, result_offset);
-	if (valid_count == read_count) {
-		// all values are valid - we can directly decompress the offsets into the selection vector
-		dict_decoder->GetBatch<uint32_t>(data_ptr_cast(dictionary_selection_vector.data()),
-		                                 NumericCast<uint32_t>(valid_count));
-		// we do still need to verify the offsets though
-		uint32_t max_index = 0;
-		for (idx_t idx = 0; idx < valid_count; idx++) {
-			max_index = MaxValue(max_index, dictionary_selection_vector[idx]);
+	auto decoder = defines && can_have_nulls && read_count && read_count <= STANDARD_VECTOR_SIZE
+	                   ? reader.Reader().page_decoder.lock()
+	                   : nullptr;
+	idx_t valid_count = 0;
+	if (decoder && decoder->published) {
+		const auto level = reader.MaxDefine();
+		for (idx_t j = 0; j < read_count; j++) {
+			valid_count += defines[result_offset + j] == level;
 		}
-		if (max_index >= dictionary_size) {
-			throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
+		if (valid_count) {
+			dict_decoder->GetBatch<uint32_t>(data_ptr_cast(dictionary_selection_vector.data()),
+			                                 NumericCast<uint32_t>(valid_count));
 		}
-	} else if (valid_count > 0) {
-		// for the valid entries - decode the offsets
-		offset_buffer.Resize(reader.GetAllocator(), sizeof(uint32_t) * valid_count);
-		dict_decoder->GetBatch<uint32_t>(offset_buffer.GetCurrentLoc(), NumericCast<uint32_t>(valid_count));
-		ConvertDictToSelVec(reinterpret_cast<uint32_t *>(offset_buffer.GetCurrentLoc()), valid_sel, valid_count);
+		auto pos = valid_count;
+		// Expand backwards so no unread index is overwritten. The filter cache still owns the output selection.
+		for (idx_t j = read_count; j > 0; j--) {
+			idx_t id = dictionary_size;
+			if (defines[result_offset + j - 1] == level) {
+				id = dictionary_selection_vector.get_index(--pos);
+				if (id >= dictionary_size) {
+					throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
+				}
+			}
+			dictionary_selection_vector.set_index(j - 1, NumericCast<sel_t>(id));
+		}
+		decoder->dictionary_rows += read_count;
+	} else {
+		valid_count = GetValidValues(defines, read_count, result_offset);
+		if (valid_count == read_count) {
+			// all values are valid - we can directly decompress the offsets into the selection vector
+			dict_decoder->GetBatch<uint32_t>(data_ptr_cast(dictionary_selection_vector.data()),
+			                                 NumericCast<uint32_t>(valid_count));
+			// we do still need to verify the offsets though
+			uint32_t max_index = 0;
+			for (idx_t idx = 0; idx < valid_count; idx++) {
+				max_index = MaxValue(max_index, dictionary_selection_vector[idx]);
+			}
+			if (max_index >= dictionary_size) {
+				throw std::runtime_error("Parquet file is likely corrupted, dictionary offset out of range");
+			}
+		} else if (valid_count > 0) {
+			// for the valid entries - decode the offsets
+			offset_buffer.Resize(reader.GetAllocator(), sizeof(uint32_t) * valid_count);
+			dict_decoder->GetBatch<uint32_t>(offset_buffer.GetCurrentLoc(), NumericCast<uint32_t>(valid_count));
+			ConvertDictToSelVec(reinterpret_cast<uint32_t *>(offset_buffer.GetCurrentLoc()), valid_sel, valid_count);
+		}
 	}
 #ifdef DEBUG
 	dictionary_selection_vector.Verify(read_count, dictionary_size + can_have_nulls);
