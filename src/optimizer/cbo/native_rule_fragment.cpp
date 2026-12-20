@@ -119,6 +119,7 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 		rebind(op.Cast<LogicalSetOperation>().table_index);
 		break;
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK) {
 			rebind(op.Cast<LogicalComparisonJoin>().mark_index);
@@ -469,6 +470,7 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 		arity = 1;
 		break;
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
@@ -587,6 +589,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
 		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
+		               node->type != LogicalOperatorType::LOGICAL_ASOF_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
 		               node->type != LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && !positional_inputs))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");

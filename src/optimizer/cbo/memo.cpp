@@ -1709,6 +1709,7 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		return a.join_type == b.join_type && a.mark_index == b.mark_index &&
 		       a.left_projection_map == b.left_projection_map && a.right_projection_map == b.right_projection_map;
 	}
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &a = left.Cast<LogicalComparisonJoin>();
 		auto &b = right.Cast<LogicalComparisonJoin>();
