@@ -405,7 +405,7 @@ void Memo::PrepareLogicalPlan(LogicalOperator &root) const {
 			auto &ref = node.Cast<LogicalCTERef>();
 			auto scope = scopes.find(ref.cte_index);
 			if (scope != scopes.end()) {
-				if (!scope->second.visible || ref.correlated_columns) {
+				if (!scope->second.visible) {
 					throw NotImplementedException("Recursive CTE reference outside its step");
 				}
 				scope->second.inputs.emplace_back(ref);
@@ -435,7 +435,8 @@ void Memo::PrepareLogicalPlan(LogicalOperator &root) const {
 			}
 			for (auto &input : scope.inputs) {
 				auto &ref = input.get();
-				if (!SameRecursiveTypes(ref.chunk_types, owner->ReferenceTypes(ref.is_recurring))) {
+				if (ref.correlated_columns != owner->correlated_columns.size() ||
+				    !SameRecursiveTypes(ref.chunk_types, owner->ReferenceTypes(ref.is_recurring))) {
 					throw NotImplementedException("Recursive CTE reference has an incompatible state layout");
 				}
 			}
@@ -1656,6 +1657,23 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 			}
 		}
 	}
+	if (left.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+	    left.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		auto &a = left.Cast<LogicalCTE>();
+		auto &b = right.Cast<LogicalCTE>();
+		if (a.correlated_columns.size() != b.correlated_columns.size() ||
+		    a.correlated_columns.GetDelimIndex() != b.correlated_columns.GetDelimIndex()) {
+			return false;
+		}
+		for (idx_t i = 0; i < a.correlated_columns.size(); i++) {
+			auto &l = a.correlated_columns[i];
+			auto &r = b.correlated_columns[i];
+			if (l.binding != r.binding || l.depth != r.depth || l.name != r.name ||
+			    !l.type.EqualsIncludingCollation(r.type)) {
+				return false;
+			}
+		}
+	}
 	switch (left.type) {
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		auto &a = left.Cast<LogicalRecursiveCTE>();
@@ -1668,22 +1686,12 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		auto &a = left.Cast<LogicalMaterializedCTE>();
 		auto &b = right.Cast<LogicalMaterializedCTE>();
 		if (a.table_index != b.table_index || a.ctename != b.ctename || a.column_count != b.column_count ||
-		    a.materialize != b.materialize || a.correlated_columns.size() != b.correlated_columns.size() ||
-		    a.correlated_columns.GetDelimIndex() != b.correlated_columns.GetDelimIndex() ||
-		    bool(a.filter_dependency) != bool(b.filter_dependency)) {
+		    a.materialize != b.materialize || bool(a.filter_dependency) != bool(b.filter_dependency)) {
 			return false;
 		}
 		if (a.filter_dependency && (a.filter_dependency->row_scan != b.filter_dependency->row_scan ||
 		                            a.filter_dependency->domain_scan != b.filter_dependency->domain_scan)) {
 			return false;
-		}
-		for (idx_t i = 0; i < a.correlated_columns.size(); i++) {
-			auto &l = a.correlated_columns[i];
-			auto &r = b.correlated_columns[i];
-			if (l.binding != r.binding || l.depth != r.depth || l.name != r.name ||
-			    !l.type.EqualsIncludingCollation(r.type)) {
-				return false;
-			}
 		}
 		return true;
 	}
@@ -1965,6 +1973,7 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 			hash = CombineHash(hash, cte.table_index.index);
 			hash = CombineHash(hash, cte.union_all);
 			hash = CombineHash(hash, cte.ref_recurring);
+			hash = CombineHash(hash, cte.correlated_columns.size());
 			hash = CombineHash(hash, cte.key_targets.size());
 			for (auto &type : cte.internal_types) {
 				step();

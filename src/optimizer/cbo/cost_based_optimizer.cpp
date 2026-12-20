@@ -243,6 +243,10 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return false;
 			}
 			auto &producer = cte_scopes[scope.GetIndex()].first.get();
+			if (producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
+			    consumer.correlated_columns != producer.correlated_columns.size()) {
+				return false;
+			}
 			if (consumer.is_recurring && (producer.type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
 			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
 				return false;

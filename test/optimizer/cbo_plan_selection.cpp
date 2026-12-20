@@ -100,6 +100,7 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 	const string recurring =
 	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT n.k+CASE WHEN n.k=2 THEN step::INTEGER ELSE 1 END "
 	    "FROM t n JOIN recurring.t r ON n.k=r.k CROSS JOIN increments WHERE n.k<4) SELECT k FROM t ORDER BY k";
+	const string domain = "SELECT d.a,d.b,q.* FROM (VALUES (1,3),(1,4),(1,3),(2,4),(1,NULL)) d(a,b), LATERAL (";
 	const string keyed_fault =
 	    "WITH RECURSIVE t(k,s) USING KEY (k,sum(s)) AS (SELECT 0,1::BIGINT UNION "
 	    "SELECT n.k,CASE WHEN r.s=2 THEN step::BIGINT ELSE 1 END FROM t n JOIN recurring.t r USING(k) "
@@ -116,7 +117,13 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 	    keyed_fault,
 	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
 	    "SELECT upper(n.label) COLLATE nocase,n.id,r.v-1 FROM t n JOIN recurring.t r ON r.id=n.id WHERE n.v>0) "
-	    "SELECT * FROM t ORDER BY ALL"};
+	    "SELECT * FROM t ORDER BY ALL",
+	    domain + "WITH RECURSIVE t(n) AS (SELECT d.a UNION ALL SELECT n+1 FROM t WHERE n<d.b) SELECT n FROM t) q ORDER "
+	             "BY ALL",
+	    domain + "WITH RECURSIVE t(k,s) USING KEY(k,sum(s)) AS (SELECT 0,d.a::BIGINT UNION SELECT k,1::BIGINT FROM t "
+	             "WHERE s<d.b) SELECT * FROM t) q ORDER BY ALL",
+	    domain + "WITH RECURSIVE t(n) USING KEY(n) AS (SELECT d.a UNION ALL SELECT n+1 FROM t WHERE n<d.b AND NOT "
+	             "EXISTS (SELECT 1 FROM recurring.t r WHERE r.n=d.b)) SELECT * FROM t) q ORDER BY ALL"};
 	for (auto &sql : queries) {
 		CAPTURE(sql);
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));

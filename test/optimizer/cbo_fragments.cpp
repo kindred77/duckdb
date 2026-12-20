@@ -207,6 +207,9 @@ TEST_CASE("CBO rejects malformed recursive scopes before inserting Memo groups",
 	SECTION("self reference in seed") {
 		std::swap(cte.children[0], cte.children[1]);
 	}
+	SECTION("foreign correlation tuple") {
+		ref.correlated_columns = 1;
+	}
 	SECTION("wrong working type") {
 		ref.chunk_types[0] = LogicalType::VARCHAR;
 	}

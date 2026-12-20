@@ -233,7 +233,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		auto &cte = op.Cast<LogicalRecursiveCTE>();
 		if ((cte.key_targets.empty() ? !cte.payload_aggregates.empty()
 		                             : cte.key_targets.size() + cte.payload_aggregates.size() != cte.column_count) ||
-		    cte.correlated_columns.size() || cte.internal_types.size() != cte.column_count ||
+		    cte.correlated_columns.size() >= cte.column_count || cte.internal_types.size() != cte.column_count ||
 		    cte.union_all != (implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL)) {
 			return "Unsupported native recursive CTE layout or mode";
 		}
@@ -554,6 +554,10 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 				throw InvalidInputException("Native CTE consumer has no visible producer");
 			}
 			auto &producer = scopes[scope.GetIndex()].first.get();
+			if (producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
+			    consumer.correlated_columns != producer.correlated_columns.size()) {
+				throw InvalidInputException("Invalid recursive CTE correlation count");
+			}
 			if (consumer.is_recurring && (producer.type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
 			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
 				throw InvalidInputException("Invalid recurring CTE reference");

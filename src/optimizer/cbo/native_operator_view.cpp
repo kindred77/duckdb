@@ -142,10 +142,10 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		auto &cte = node.Cast<LogicalRecursiveCTE>();
 		if (node.children.size() != 2 || !cte.table_index.IsValid() || !cte.column_count ||
-		    cte.internal_types.size() != cte.column_count || cte.correlated_columns.size() != 0 ||
+		    cte.internal_types.size() != cte.column_count || cte.correlated_columns.size() >= cte.column_count ||
 		    (cte.key_targets.empty() ? !cte.payload_aggregates.empty()
 		                             : cte.key_targets.size() + cte.payload_aggregates.size() != cte.column_count)) {
-			throw NotImplementedException("Memo requires a complete uncorrelated recursive CTE layout");
+			throw NotImplementedException("Memo requires a complete recursive CTE layout");
 		}
 		unordered_set<ProjectionIndex> keys;
 		for (auto &key : cte.key_targets) {
@@ -158,6 +158,14 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 			    index.GetIndex() >= cte.column_count || !keys.insert(index).second ||
 			    !ref.GetReturnType().EqualsIncludingCollation(cte.internal_types[index.GetIndex()])) {
 				throw NotImplementedException("Invalid recursive CTE key binding");
+			}
+		}
+		// Decorrelation appends the outer tuple to every row and to keyed state identity.
+		const auto offset = cte.column_count - cte.correlated_columns.size();
+		for (idx_t i = 0; i < cte.correlated_columns.size(); i++) {
+			if (!cte.internal_types[offset + i].EqualsIncludingCollation(cte.correlated_columns[i].type) ||
+			    (!keys.empty() && !keys.count(ProjectionIndex(offset + i)))) {
+				throw NotImplementedException("Invalid recursive CTE correlation layout");
 			}
 		}
 		for (auto &payload : cte.payload_aggregates) {
@@ -402,6 +410,7 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		                                   CopyExpressions(source.key_targets), nullptr, nullptr);
 		cte->children.clear();
 		cte->ref_recurring = source.ref_recurring;
+		cte->correlated_columns = source.correlated_columns;
 		cte->internal_types = source.internal_types;
 		cte->payload_aggregates = CopyExpressions(source.payload_aggregates);
 		result = std::move(cte);
