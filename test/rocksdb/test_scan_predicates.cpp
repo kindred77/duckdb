@@ -1006,7 +1006,7 @@ TEST_CASE("Statistics reject a missing subsequent page instead of consuming the 
 	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Required column synopsis is missing")));
 }
 
-TEST_CASE("Mutation scans stop consecutive synopsis reads at group boundaries", "[rocks_target_page_stream]") {
+TEST_CASE("Column scans stop consecutive synopsis reads at group boundaries", "[rocks_target_page_stream]") {
 	using namespace domain_detail;
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
@@ -1035,15 +1035,17 @@ TEST_CASE("Mutation scans stop consecutive synopsis reads at group boundaries", 
 		backend.native_resources = CreateHostNativeResources(manager, limits);
 		StorageDomain domain(fs, manager, root, 1, options, backend);
 		auto view = domain.CaptureSnapshot();
-		auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(2), {}, true);
-		for (int64_t id : {4, 8}) {
-			auto batch = cursor->Next();
-			REQUIRE(batch);
-			REQUIRE(batch->targets.size() == 1);
-			REQUIRE(batch->data.GetValue(0, 0) == Value::BIGINT(id));
+		for (bool targets : {false, true}) {
+			auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(2), {}, targets);
+			for (int64_t id : {4, 8}) {
+				auto batch = cursor->Next();
+				REQUIRE(batch);
+				REQUIRE(batch->targets.size() == (targets ? 1 : 0));
+				REQUIRE(batch->data.GetValue(0, 0) == Value::BIGINT(id));
+			}
+			REQUIRE_FALSE(cursor->Next());
+			REQUIRE(cursor->metrics()->pages_skipped == 6);
 		}
-		REQUIRE_FALSE(cursor->Next());
-		REQUIRE(cursor->metrics()->pages_skipped == 6);
 	}
 	{
 		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, options, NativeDeltaOptions {});
@@ -1053,10 +1055,12 @@ TEST_CASE("Mutation scans stop consecutive synopsis reads at group boundaries", 
 	}
 	StorageDomain domain(fs, manager, root, 1, options);
 	auto view = domain.CaptureSnapshot();
-	auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(2), {}, true);
-	REQUIRE_THROWS_MATCHES(
-	    cursor->Next(), std::exception,
-	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Required column synopsis is missing")));
+	for (bool targets : {false, true}) {
+		auto cursor = view->OpenColumnScan(table, 1, SynopsisPlan(2), {}, targets);
+		REQUIRE_THROWS_MATCHES(
+		    cursor->Next(), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Required column synopsis is missing")));
+	}
 }
 
 TEST_CASE("Original synopsis required metadata fails closed while disabled pruning reads data",

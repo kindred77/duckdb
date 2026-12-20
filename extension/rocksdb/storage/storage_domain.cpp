@@ -2531,7 +2531,7 @@ struct ColumnScanCursor::State {
 						first += entry->row_count;
 						++next_page;
 						// A single predicate column visits consecutive keys until the first candidate page.
-						if (targets && !skipped && predicate_ordinals.size() == 1 &&
+						if (!skipped && predicate_ordinals.size() == 1 &&
 						    next_page + 1 < MinValue<idx_t>(group->page_set_count, range.past_last_page_ordinal) &&
 						    (!snapshot.state->overlay || snapshot.state->overlay->synopses.empty())) {
 							skipped.emplace(*snapshot.state->core, table, tablet, group->row_group_id);
