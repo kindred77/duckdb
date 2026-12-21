@@ -824,3 +824,13 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   与 self_join_aggregate 第 112 行多消费者 CTE 的计划断言失败，后续未验。前者需跨分支
   读列并集与过滤成本，后者需汇总所有消费者的列需求和重复敏感性，交共享请求核对。
   本批不扩至文件函数或任意分支组合，无新增依赖。
+
+### 跨算子常量传播
+
+- 第 8 项在原生表达式重写后、过滤搜索前复用 ConstantPropagation。既有输入检查识别非根投影或
+  VALUES，缺少两类来源时跳过。传播只替换精确绑定，不改变行数或算子，过滤移动交原规则。
+  外连接、动态 LIMIT、可能抛错或有副作用的谓词沿用原生保护。无新增依赖。
+- Linux RelWithDebInfo 固定物理投影检查单行与多行、NULL、外连接和序列次数，独立关闭后保留计算。
+  定向及默认相邻 21/21，含 Q16 原预算。相同六个 SQL 文件启用 CBO 后 5/6 通过，
+  constant_mark_join.test 第 202 行 NOT IN (SELECT NULL) 仍保留 MARK，预期空结果。
+  此前结果断言通过，其后未验。原生传播止于 MARK，转第 10 项核对单行证明与过滤联动。

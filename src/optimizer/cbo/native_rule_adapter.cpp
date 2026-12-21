@@ -9,6 +9,7 @@
 #include "duckdb/optimizer/cbo/native_rule_callback.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/constant_or_null_simplification.hpp"
+#include "duckdb/optimizer/constant_propagation.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -92,6 +93,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	pending.emplace_back(*plan, 0);
 	idx_t nodes = 0;
 	bool prepare_values = false;
+	bool has_constant_source = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -123,6 +125,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				});
 			}
 		}
+		if (entry.second && (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                     op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET)) {
+			has_constant_source = true;
+		}
 		prepare_values =
 		    prepare_values || (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && op.children.size() == 1 &&
 		                       op.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN);
@@ -142,6 +148,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		optimizer.rewriter.VisitOperator(*plan);
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
+	}
+	if (has_constant_source && !optimizer.OptimizerDisabled(OptimizerType::CONSTANT_PROPAGATION)) {
+		budget.RecordMandatoryWork();
+		ConstantPropagation propagation(optimizer.context);
+		propagation.Optimize(*plan);
+		budget.CheckInterrupt();
 	}
 	if (!views.empty() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();
