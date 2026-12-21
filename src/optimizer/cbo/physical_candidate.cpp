@@ -985,6 +985,12 @@ struct NativePhysicalCandidateProvider::State {
 		return supported;
 	}
 
+	bool RequiresCTEMaterialization(const SearchEnvironment &environment) const {
+		// A recursive term schedules its events separately. A producer cannot finish a direct consumer across
+		// schedules.
+		return environment.resources.require_known_memory || statistics.HasRecursiveCTE();
+	}
+
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
 	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
@@ -6039,8 +6045,9 @@ struct NativePhysicalCandidateProvider::State {
 		const auto source_kind = NativeSources(op, implementation);
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
 		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
-		const bool materialize_cte = cte && implementation_variant.value_or(environment.resources.require_known_memory);
-		if (cte && !materialize_cte && environment.resources.require_known_memory) {
+		const bool required_materialization = cte && RequiresCTEMaterialization(environment);
+		const bool materialize_cte = cte && implementation_variant.value_or(required_materialization);
+		if (required_materialization && !materialize_cte) {
 			return nullopt;
 		}
 		const auto cte_policy =
@@ -6812,7 +6819,7 @@ struct NativePhysicalCandidateProvider::State {
 					}
 				}
 			}
-			if (!environment.resources.require_known_memory) {
+			if (!RequiresCTEMaterialization(environment)) {
 				const auto adaptive_count = result.size();
 				for (idx_t index = 0; index < adaptive_count; index++) {
 					work.Step();
@@ -6984,7 +6991,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				optional<SearchCandidate> materialized_cte;
 				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE &&
-				    !environment.resources.require_known_memory) {
+				    !RequiresCTEMaterialization(environment)) {
 					materialized_cte = Build(expression, implementation, required, environment, work, true);
 				}
 				for (const auto &variant : SourceVariants(expression, implementation, required, environment, work)) {

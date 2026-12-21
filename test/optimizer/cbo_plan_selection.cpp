@@ -1369,6 +1369,31 @@ TEST_CASE("CBO rejects malformed PIVOT groups and lists before Memo insertion",
 	con.Rollback();
 }
 
+TEST_CASE("CBO materializes inputs reused across recursive event schedules",
+          "[cbo][cbo_plan_selection][cbo_recursive_delivery]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET max_execution_time=10000; SET debug_enable_cbo=true;"
+	              "SET debug_cbo_budget=300000; CREATE TABLE steps(delta INTEGER); INSERT INTO steps VALUES (1)"));
+	const string sql = "WITH RECURSIVE s AS MATERIALIZED (SELECT delta FROM steps), "
+	                   "walk(x) AS (SELECT delta FROM s UNION ALL SELECT x+delta FROM walk CROSS JOIN s WHERE x<4) "
+	                   "SELECT sum(x) FROM walk";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		CAPTURE(budget);
+		auto &root = InstallFixedQuery(con, *prepared, sql, budget);
+		REQUIRE(root.type == PhysicalOperatorType::CTE);
+		REQUIRE_FALSE(root.Cast<PhysicalCTE>().exchange);
+		for (idx_t pass = 0; pass < 2; pass++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(*result, 0, {10}));
+		}
+	}
+}
+
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);
