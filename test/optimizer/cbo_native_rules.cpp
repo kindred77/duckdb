@@ -6416,6 +6416,59 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense and u
 	con.Rollback();
 }
 
+TEST_CASE("CBO prices clustered integer accumulation separately from validity updates",
+          "[cbo][cbo_scalar_accumulation]") {
+	const bool sum = GENERATE(false, true);
+	const idx_t rows = GENERATE(16384, 65536);
+	CAPTURE(sum, rows);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE terms AS SELECT CASE WHEN i%4<>0 THEN (i%4)::INTEGER END AS x FROM range(" +
+	    to_string(rows) + ") t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sum ? "SELECT avg(x),sum(x) FROM terms" : "SELECT avg(x),count(x) FROM terms");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 300000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	optional<double> best;
+	for (auto prune : {false, true}) {
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		auto selected = engine.Optimize(root, required);
+		REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(selected.best);
+		if (best) {
+			CHECK(*best == selected.best->cost.total);
+		}
+		best = selected.best->cost.total;
+		auto aggregate = selected.best;
+		while (!aggregate->input.aggregate_state_work) {
+			REQUIRE(aggregate->children.size() == 1);
+			aggregate = aggregate->children[0];
+		}
+		const auto &work = *aggregate->input.aggregate_state_work;
+		CHECK(work.update_rows == 2 * rows);
+		auto fixed =
+		    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
+		const bool shared = sum || rows == 65536;
+		CHECK(CommonAggregateCalls(*fixed, "avg") == idx_t(!shared));
+		CHECK(work.integer_accumulation_rows == (shared || sum ? rows : 0));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO grouped and scalar AVG alternatives have costs and fixed native execution",
           "[cbo][cbo_native_rules][cbo_a58_avg_sum_cost]") {
 	const bool scalar = GENERATE(false, true);

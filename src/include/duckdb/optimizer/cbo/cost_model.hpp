@@ -183,6 +183,8 @@ struct CostAggregateStateWork {
 	double update_rows = 0;
 	//! Subset of updates that only count valid arguments in a dense table.
 	double validity_count_rows = 0;
+	//! Ungrouped payload updates dispatched to a clustered integer accumulator.
+	double integer_accumulation_rows = 0;
 	double state_pointer_writes = 0;
 	//! Hash table key work on partial rows, including rows that supply the first state for a key.
 	double merge_key_work = 0;

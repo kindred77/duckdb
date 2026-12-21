@@ -8,6 +8,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/function/aggregate/update_cost.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -486,6 +487,7 @@ AggregateFunction GetSumAggregateNoOverflow(const LogicalType &input_type) {
 	    input_type, LogicalType::HUGEINT);
 	function.GetSignature().GetParameter(0).SetName("arg");
 	function.SetName("sum_no_overflow");
+	function.GetProperties().SetProperty(INTEGER_ACCUMULATION_PROPERTY, Value::BOOLEAN(true));
 	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	function.SetBindCallback(SumNoOverflowBind);
 	function.SetSerializeCallback(SumNoOverflowSerialize);
@@ -600,6 +602,7 @@ AggregateFunction GetSumAggregate(PhysicalType type) {
 		auto function =
 		    AggregateFunction::UnaryAggregate<SumState<hugeint_t>, int32_t, hugeint_t, SumToHugeintOperation>(
 		        LogicalType::INTEGER, LogicalType::HUGEINT);
+		function.GetProperties().SetProperty(INTEGER_ACCUMULATION_PROPERTY, Value::BOOLEAN(true));
 		function.GetSignature().GetParameter(0).SetName("arg");
 		function.SetStatisticsCallback(SumPropagateStats);
 		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
@@ -609,6 +612,7 @@ AggregateFunction GetSumAggregate(PhysicalType type) {
 		auto function =
 		    AggregateFunction::UnaryAggregate<SumState<hugeint_t>, int64_t, hugeint_t, SumToHugeintOperation>(
 		        LogicalType::BIGINT, LogicalType::HUGEINT);
+		function.GetProperties().SetProperty(INTEGER_ACCUMULATION_PROPERTY, Value::BOOLEAN(true));
 		function.GetSignature().GetParameter(0).SetName("arg");
 		function.SetStatisticsCallback(SumPropagateStats);
 		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);

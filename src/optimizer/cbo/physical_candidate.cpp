@@ -1191,10 +1191,16 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	static void AddAggregateUpdates(CostAggregateStateWork &work, const BoundAggregateFunction &function, double rows,
-	                                bool single_state_dispatch) {
+	                                CostOperation operation) {
 		work.update_rows = NativeCandidateAdd(work.update_rows, rows);
-		if (single_state_dispatch && !function.HasStateClusterUpdateCallback()) {
+		const bool ungrouped = operation == CostOperation::UNGROUPED_AGGREGATE;
+		if (!ungrouped && operation != CostOperation::PARTITIONED_AGGREGATE) {
+			return;
+		}
+		if (!function.HasStateClusterUpdateCallback()) {
 			work.state_pointer_writes = NativeCandidateAdd(work.state_pointer_writes, rows);
+		} else if (ungrouped && function.GetProperties().GetBooleanProperty(INTEGER_ACCUMULATION_PROPERTY)) {
+			work.integer_accumulation_rows = NativeCandidateAdd(work.integer_accumulation_rows, rows);
 		}
 	}
 
@@ -1669,7 +1675,7 @@ struct NativePhysicalCandidateProvider::State {
 					cost.distinct_inputs.push_back(replay);
 					group.replay.reset();
 					// Each aggregate replays its input groups after FILTER and deduplication.
-					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, ungrouped);
+					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, cost.operation);
 					if (!ungrouped) {
 						add_group_key_work(set, cost.distinct_inputs.back());
 					}
@@ -2714,7 +2720,7 @@ struct NativePhysicalCandidateProvider::State {
 				const auto rows =
 				    filtered ? MinValue(input_rows, filtered->GetCardinalityForCost().GetDouble()) : input_rows;
 				const auto updates = MinValue(std::numeric_limits<double>::max(), rows * grouping_sets);
-				AddAggregateUpdates(state_work, bound.Function(), updates, ungrouped || partitioned);
+				AddAggregateUpdates(state_work, bound.Function(), updates, cost.operation);
 				if (perfect && bound.Function().GetProperties().GetBooleanProperty(VALIDITY_COUNT_UPDATE_PROPERTY)) {
 					state_work.validity_count_rows = NativeCandidateAdd(state_work.validity_count_rows, updates);
 				}

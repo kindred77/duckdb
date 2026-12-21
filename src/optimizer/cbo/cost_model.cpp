@@ -550,6 +550,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		    (work.validity_count_rows && input.operation != CostOperation::PERFECT_HASH_AGGREGATE)) {
 			throw InvalidInputException("Invalid dense validity count work");
 		}
+		ValidateCostNumber(work.integer_accumulation_rows);
+		if (work.integer_accumulation_rows > work.update_rows ||
+		    (work.integer_accumulation_rows && input.operation != CostOperation::UNGROUPED_AGGREGATE)) {
+			throw InvalidInputException("Invalid ungrouped integer accumulation work");
+		}
 		ValidateCostNumber(work.state_pointer_writes);
 		ValidateCostNumber(work.merge_key_work);
 		ValidateCostNumber(work.combine_states);
@@ -1100,7 +1105,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			constexpr double validity_count_weight = 0.625;
 			const auto updates =
 			    AddCost(work.update_rows - work.validity_count_rows, work.validity_count_rows * validity_count_weight);
-			const auto update_cpu = AddCost(updates, work.state_pointer_writes);
+			// Incremental payload work over a validity-only clustered update.
+			constexpr double accumulation_weight = 2.0 / 3.0;
+			const auto update_cpu = AddCost(AddCost(updates, work.state_pointer_writes),
+			                                work.integer_accumulation_rows * accumulation_weight);
 			const auto init_and_update_cpu = AddCost(work.initialize_states, update_cpu);
 			const auto merge_cpu = AggregateMergeWork(work);
 			cpu = AddCost(cpu, AddCost(init_and_update_cpu, AddCost(merge_cpu, work.finalize_states)));
