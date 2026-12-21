@@ -403,6 +403,31 @@ TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
 	REQUIRE(CHECK_COLUMN(*after, 1, {108, 8, 5}));
 }
 
+TEST_CASE("CBO keeps write CTEs outside pre-write scan proofs and sharing",
+          "[cbo][cbo_plan_selection][cbo_action_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; CREATE TABLE items AS SELECT 1 AS i"));
+	const string sql = "WITH added AS (INSERT INTO items VALUES (100) RETURNING i) "
+	                   "SELECT count(*) FROM items WHERE i=100 UNION ALL SELECT count(*) FROM items WHERE i=100";
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan->CTEContainsDML());
+		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
+	con.Commit();
+	auto rows = con.Query(sql);
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {1, 1}));
+	auto total = con.Query("SELECT count(*) FROM items");
+	REQUIRE_NO_FAIL(*total);
+	REQUIRE(CHECK_COLUMN(*total, 0, {2}));
+}
+
 TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_selection][cbo_write_input]") {
 	DuckDB db(nullptr);
 	Connection con(db);

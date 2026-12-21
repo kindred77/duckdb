@@ -189,9 +189,9 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | [raw Delim/LATERAL](#delim-连接) 已验证 range 透传，继续核对其余 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希、去重扫描和[完整消除候选](#deliminator-规则)。 | [哈希表达式键](#哈希表达式键)已验证排序规则归一化，继续核对其余算法的表达式键，对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | [递归 CTE](#递归-cte) 已接普通、带键及去相关后的 LATERAL 递归，验证同图重放、转换错误恢复和分区隔离。 | 本批收口。表达式连接键归 Join，资源全域证据随 #8。 |
-| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。[安全视图](#安全视图)已核对。[单文件导出](#单文件导出)和[分区与多文件导出](#分区与多文件导出)已验证 CSV。[插入与建表写入](#插入与建表写入)已验证基础路径。[更新、删除与合并写入](#更新删除与合并写入)已验证非返回路径。[RETURNING](#返回写入结果) 已验证顶层投影。其余 COPY、DML、DDL 与扩展仍需核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
+| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。[安全视图](#安全视图)已核对。[单文件导出](#单文件导出)和[分区与多文件导出](#分区与多文件导出)已验证 CSV。[插入与建表写入](#插入与建表写入)已验证基础路径。[更新、删除与合并写入](#更新删除与合并写入)已验证非返回路径。[RETURNING](#返回写入结果) 已验证顶层投影。[写入 CTE、DDL 与扩展](#动作与共享规则边界)已分类，其余动作输入仍开放。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
-| 规则与后处理 | 当前有九个注册入口；[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
+| 规则与后处理 | [十个注册入口及共享规则边界](#动作与共享规则边界)已复核，[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
 | 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | [已完成旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)，纯属性检查保留，真实 native enforcer 替代模拟器；继续核对其余旧接口与构建引用。 |
 
 以上是具体待办，不是新的排除清单。源码明确拒绝的形态依然属于原定 Task 8 范围；静态审阅不充当运行 RED。对现有已接纳族仍须核对完整覆盖矩阵，不能只补表中缺失节点就关闭 A5。
@@ -640,3 +640,22 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   未断言实际并发写入数或轮转文件数。未增加外部依赖。
 - 未从估算值推断整数键上下界。缺少 partition_stats 时沿用原生通用分区路径，可能失去有界整数键加速。
   仅在有实际热点或误选证据时追加性能验证。写入回调仍需核对绑定数据所有权与调用次数。
+
+### 动作与共享规则边界
+
+- 以 be8ba5cc27f 核对 PhysicalPlanGenerator 和 Binder。无查询的建表、视图定义、宏、序列、
+  schema 和触发器创建没有待搜索的执行孩子。CREATE INDEX 必须先检查冲突、注册依赖并向 GET 安装
+  index_template，索引类型还可替换计划。LOGICAL_EXTENSION_OPERATOR 由扩展 CreatePlan 负责。
+  保留原生入口，不能直接套用 CTAS。未验证外部扩展执行。
+- bind_create.cpp 的查询枚举有单列 VARCHAR 输入，值顺序影响枚举顺序。bind_export.cpp 的 EXPORT
+  可组合多个 COPY 动作。前者需核对列转换、顺序与目录写入，后者需证明每个动作恰好一次。
+  两项保留在 #6，不将普通 UNION 规则直接用于动作树。
+- CostBasedOptimizer 当前调用十个规则注册函数。第 43 项 COMMON_SUBEXPRESSIONS 在投影和聚合上
+  用 BINDING_LAYOUTS，排除分区和 TopKey 来源。第 46 项 COMMON_SUBPLAN 用 BINDING_REGION，
+  仅生成聚合分支输出与聚合输出两种共享布局。禁用选项分别绑定，不能从这些用例推断任意子树已覆盖。
+- 原生 RunBuiltInOptimizers 对 CTEContainsDML 跳过 COMMON_SUBPLAN。CBO 的语句写入包装不适用于
+  关系内部的写入，本轮验证 ShouldOptimize 拒绝该计划。cbo_action_cte 在原表仅有 1 时插入 100，
+  两个相同过滤分支分别看到一行，最终共两行。今后开放前需证明跨写入的统计失效与共享隔离。
+  不在每次规划额外遍历整棵树。
+- 定向 1 项，开启 CBO 的 dml_cte_statistics、test_art_create_if_exists、pivot_enum 三文件，
+  默认与相邻 12 项均通过，零跳过，最高采样 66°C。原生兼容性通过不算作 CBO 候选迁移完成。
