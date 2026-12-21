@@ -36,7 +36,9 @@ public:
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 
 	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
-	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
+	static unique_ptr<LogicalOperator>
+	RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op,
+	                       ProjectionMode mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
