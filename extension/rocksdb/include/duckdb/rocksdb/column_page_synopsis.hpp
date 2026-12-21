@@ -23,6 +23,8 @@ ColumnSynopsis Build(const StorageColumn &column, uint32_t group, uint32_t ordin
                      const Vector &values);
 ColumnSynopsis Union(const StorageColumn &column, const ColumnSynopsis &a, const ColumnSynopsis &b);
 bool MayMatch(const StorageColumn &column, const ColumnSynopsis &summary, const ColumnPredicate &predicate);
+bool MayMatchAll(const StorageColumn &column, const ColumnSynopsis &summary,
+                 std::span<const ColumnPredicate> predicates);
 bool AllNonNullValuesMatch(const StorageColumn &column, const ColumnSynopsis &summary,
                            const ColumnPredicate &predicate);
 bool EveryPageMayMatch(const StorageColumn &column, const ColumnSynopsis &summary, const ColumnPredicate &predicate);

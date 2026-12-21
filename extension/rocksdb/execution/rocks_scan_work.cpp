@@ -541,9 +541,12 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 				return true;
 			}
 			const auto ranges = layout.stats.synopsis_layout->ranges;
-			for (idx_t i = 0; i < predicates->size(); ++i) {
-				const auto &predicate = (*predicates)[i];
+			for (idx_t i = 0; i < predicates->size();) {
 				const auto column = predicate_columns[i];
+				const auto start = i++;
+				while (i < predicates->size() && predicate_columns[i] == column) {
+					++i;
+				}
 				const auto key = std::make_tuple(group, column, ordinal);
 				const auto found = std::lower_bound(layout.ranges.begin(), layout.ranges.end(), key,
 				                                    [&](idx_t at, const auto &wanted) {
@@ -567,7 +570,8 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 				summary.has_non_null = range.values->minimum.has_value();
 				summary.minimum = range.values->minimum;
 				summary.maximum = range.values->maximum;
-				if (!synopsis::MayMatch(schema.columns[column], summary, predicate)) {
+				auto bounds = std::span<const ColumnPredicate>(*predicates).subspan(start, i - start);
+				if (!synopsis::MayMatchAll(schema.columns[column], summary, bounds)) {
 					return false;
 				}
 			}

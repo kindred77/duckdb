@@ -273,9 +273,7 @@ ColumnSynopsis Union(const StorageColumn &column, const ColumnSynopsis &a, const
 	}
 	return result;
 }
-bool MayMatch(const StorageColumn &column, const ColumnSynopsis &s, const ColumnPredicate &p) {
-	ValidateColumnPredicate(column, p);
-	Validate(column, s);
+static bool MatchesBounds(const ColumnSynopsis &s, const ColumnPredicate &p) {
 	if (s.coverage != Coverage::SUPPORTED) {
 		return true;
 	}
@@ -286,6 +284,26 @@ bool MayMatch(const StorageColumn &column, const ColumnSynopsis &s, const Column
 		return s.has_non_null;
 	}
 	return s.has_non_null && IntervalMayMatch(*s.minimum, *s.maximum, p);
+}
+bool MayMatch(const StorageColumn &column, const ColumnSynopsis &s, const ColumnPredicate &p) {
+	ValidateColumnPredicate(column, p);
+	Validate(column, s);
+	return MatchesBounds(s, p);
+}
+bool MayMatchAll(const StorageColumn &column, const ColumnSynopsis &s, std::span<const ColumnPredicate> predicates) {
+	if (predicates.empty()) {
+		return true;
+	}
+	if (!MayMatch(column, s, predicates.front())) {
+		return false;
+	}
+	for (const auto &predicate : predicates.subspan(1)) {
+		ValidateColumnPredicate(column, predicate);
+		if (!MatchesBounds(s, predicate)) {
+			return false;
+		}
+	}
+	return true;
 }
 bool AllNonNullValuesMatch(const StorageColumn &column, const ColumnSynopsis &s, const ColumnPredicate &p) {
 	ValidateColumnPredicate(column, p);

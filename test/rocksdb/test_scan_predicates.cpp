@@ -802,6 +802,13 @@ TEST_CASE("Original synopsis codec retains bounded checksummed coverage and Page
 	REQUIRE(decoded.has_null);
 	REQUIRE_FALSE(synopsis::MayMatch(column, decoded, {2, PredicateOperator::GREATER, Value::BIGINT(30)}));
 	REQUIRE(synopsis::MayMatch(column, decoded, {2, PredicateOperator::GREATER_OR_EQUAL, Value::BIGINT(30)}));
+	vector<ColumnPredicate> bounds {{2, PredicateOperator::GREATER_OR_EQUAL, Value::BIGINT(30)},
+	                                {2, PredicateOperator::LESS, Value::BIGINT(31)}};
+	REQUIRE(synopsis::MayMatchAll(column, decoded, bounds));
+	bounds.back().value = Value::BIGINT(10);
+	REQUIRE_FALSE(synopsis::MayMatchAll(column, decoded, bounds));
+	bounds.back().column_id = 3;
+	REQUIRE_THROWS(synopsis::MayMatchAll(column, decoded, bounds));
 	Vector next(LogicalType::BIGINT);
 	{
 		auto writer = FlatVector::Writer<int64_t>(next, 2);
