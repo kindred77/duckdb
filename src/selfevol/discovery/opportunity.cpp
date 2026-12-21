@@ -1,4 +1,4 @@
-#include "duckdb/selfevol/feedback/opportunity.hpp"
+#include "duckdb/selfevol/discovery/opportunity.hpp"
 #include "duckdb/common/exception.hpp"
 #include <algorithm>
 #include <cmath>

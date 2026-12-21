@@ -15,6 +15,7 @@ endif()
 
 if(TARGET duckdb_selfevol_llvm)
   target_sources(${selfevol_tests} PRIVATE
+    llvm_backend.cpp
     observed_maintenance.cpp
     aggregate_experiment.cpp
     experimental_filter.cpp

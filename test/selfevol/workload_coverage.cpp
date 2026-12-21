@@ -2,7 +2,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "catch.hpp"
 #include "duckdb/common/enum_util.hpp"
-#include "duckdb/selfevol/feedback/opportunity.hpp"
+#include "duckdb/selfevol/discovery/opportunity.hpp"
 #ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/runtime/smallint_set_input.hpp"

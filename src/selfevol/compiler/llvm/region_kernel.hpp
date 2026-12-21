@@ -1,4 +1,5 @@
 #pragma once
+#include "jit_artifact.hpp"
 #include "region_emitter.hpp"
 #include "duckdb/selfevol/runtime/month_input.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"

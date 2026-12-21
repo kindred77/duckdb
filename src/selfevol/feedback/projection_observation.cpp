@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
 #include "duckdb/selfevol/runtime/month_input.hpp"
@@ -73,20 +74,6 @@ void ProjectionWindow::Merge(const ProjectionPattern &pattern, const ProjectionW
 	entry.pattern = pattern;
 	entry.Accumulate(delta);
 	entries.push_back(std::move(entry));
-}
-
-const ObservedProjection *ProjectionWindow::HottestNative() const {
-	const ObservedProjection *best = nullptr;
-	for (auto &entry : entries) {
-		if (!entry.pattern.graph || ProjectionExperiment::Classify(*entry.pattern.graph) == ProjectionKind::REGION ||
-		    entry.pattern.truncated || entry.specialized_rows || entry.work.executions < 2 || !entry.work.eligible_ns) {
-			continue;
-		}
-		if (!best || entry.work.eligible_ns > best->work.eligible_ns) {
-			best = &entry;
-		}
-	}
-	return best;
 }
 
 struct PendingProjections {
@@ -185,24 +172,6 @@ unique_ptr<ProjectionObservation> ProjectionObservation::Create(ClientContext &c
 	           ? unique_ptr<ProjectionObservation>(new ProjectionObservation(std::move(pending), context, expressions))
 	           : nullptr;
 }
-ProjectionObservation::ProjectionObservation(shared_ptr<PendingProjections> pending, ClientContext &context,
-                                             const vector<unique_ptr<Expression>> &expressions)
-    : pending(std::move(pending)) {
-	// Describe limits computed outputs separately from pass-through columns.
-	if (expressions.size() <= Program::MAX_INPUTS) {
-		binding = ProjectionExperiment::Describe(context, expressions);
-	}
-	if (binding) {
-		pattern.computation = static_cast<uint8_t>(binding->kind);
-		pattern.graph = binding->Graph();
-	}
-	pattern.count = MinValue<idx_t>(expressions.size(), ProjectionPattern::MAX_OUTPUTS);
-	pattern.truncated = expressions.size() > pattern.count;
-	for (idx_t i = 0; i < pattern.count; i++) {
-		pattern.outputs[i] = ComputationPattern::Describe(*expressions[i]);
-	}
-}
-
 ProjectionRefusal ProjectionObservation::Check(const DataChunk &input) const {
 	if (!binding) {
 		return ProjectionRefusal::SEMANTICS;

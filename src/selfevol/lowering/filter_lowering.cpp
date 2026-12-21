@@ -1,3 +1,4 @@
+#include "column_bindings.hpp"
 #include "duckdb/selfevol/program/numeric_cast.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -8,8 +9,6 @@
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
-#include "duckdb/common/vector/vector_iterator.hpp"
-#include "duckdb/common/vector/dictionary_vector.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -22,67 +21,7 @@ std::optional<FilterBinding> FilterBinding::Lower(const Expression &expr) {
 bool FilterBinding::PruningOnly(const Expression &expr) {
 	return ExpressionFilter::IsPruningOnlyExpression(expr);
 }
-bool FilterBinding::SearchText(const Vector &input, idx_t key, vector<int8_t> &matches) const {
-	if (input.GetType() != LogicalType::VARCHAR || input.size() > STANDARD_VECTOR_SIZE || key >= scan_keys.size() ||
-	    scan_keys[key].type() != LogicalType::VARCHAR || scan_keys[key].IsNull()) {
-		return false;
-	}
-	auto &str = StringValue::Get(scan_keys[key]);
 
-	bool contains = false;
-	auto &nodes = Graph().GetRegion().nodes;
-	for (auto &node : nodes) {
-		if (node.kind == SuboperatorType::TEXT_CONTAINS && nodes[node.inputs[1].index].slot == key) {
-			contains = true;
-			break;
-		}
-	}
-	return MatchText(input, str, contains, matches);
-}
-bool FilterBinding::MatchText(const Vector &input, const string &str, bool contains, vector<int8_t> &matches) {
-	if (input.GetType() != LogicalType::VARCHAR || !input.GetBufferRef() || input.size() > STANDARD_VECTOR_SIZE) {
-		return false;
-	}
-	string_t needle(str);
-	matches.resize(input.size());
-	auto search = [&](const Vector &source, vector<int8_t> &out) {
-		for (auto entry : source.Values<string_t>()) {
-			auto &result = out[entry.GetIndex()];
-			if (!entry.IsValid()) {
-				result = -2;
-				continue;
-			}
-			auto &value = entry.GetValue();
-			if (contains) {
-				result = FindStrInStr(value, needle) != DConstants::INVALID_INDEX;
-			} else {
-				result = value == needle ? 0 : value < needle ? -1 : 1;
-			}
-		}
-	};
-	if (input.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
-		auto &dict = DictionaryVector::Child(input);
-		if (dict.size() && dict.size() <= 256 && dict.size() * 2 < input.size() &&
-		    dict.GetVectorType() == VectorType::FLAT_VECTOR) {
-			auto &sel = DictionaryVector::SelVector(input);
-			if (!sel.data() || sel.Capacity() < input.size()) {
-				return false;
-			}
-			vector<int8_t> unique(dict.size());
-			search(dict, unique);
-			for (idx_t i = 0; i < input.size(); i++) {
-				auto id = sel.get_index(i);
-				if (id >= dict.size()) {
-					return false;
-				}
-				matches[i] = unique[id];
-			}
-			return true;
-		}
-	}
-	search(input, matches);
-	return true;
-}
 namespace {
 struct PredicateBuilder {
 	explicit PredicateBuilder(bool scan_p = false, bool row_p = false) : scan(scan_p), row(row_p) {
@@ -96,8 +35,7 @@ struct PredicateBuilder {
 	vector<int64_t> constants;
 	idx_t terms = 0;
 
-	vector<IUId> inputs;
-	vector<LogicalTypeId> types;
+	ColumnBindings bindings;
 	std::optional<IUId> Column(const Expression &expr) {
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
 			return std::nullopt;
@@ -116,21 +54,8 @@ struct PredicateBuilder {
 			return std::nullopt;
 		}
 		auto index = expr.Cast<BoundReferenceExpression>().Index();
-		for (idx_t i = 0; i < columns.size(); i++) {
-			if (columns[i] == index) {
-				if (types[i] != type) {
-					return std::nullopt;
-				}
-				return inputs[i];
-			}
-		}
-		if (row && !columns.empty() && type == LogicalTypeId::VARCHAR) {
-			return std::nullopt;
-		}
-		types.push_back(type);
-		inputs.push_back(builder.LoadColumn(columns.size(), type));
-		columns.push_back(index);
-		return inputs.back();
+		const bool allow_new = !row || columns.empty() || type != LogicalTypeId::VARCHAR;
+		return bindings.Bind(builder, columns, index, expr.GetReturnType(), allow_new);
 	}
 
 	std::optional<IUId> Lower(const Expression &expr) {
@@ -339,9 +264,9 @@ std::optional<FilterBinding> FilterBinding::LowerTyped(const Expression &expr, b
 		if (predicate.columns.size() % 2) {
 			return std::nullopt;
 		}
-		for (idx_t j = 0; j < predicate.types.size(); j += 2) {
-			auto type = predicate.types[j];
-			if (type != predicate.types[j + 1] ||
+		for (idx_t j = 0; j < predicate.columns.size(); j += 2) {
+			auto type = predicate.bindings.Type(j);
+			if (type != predicate.bindings.Type(j + 1) ||
 			    (type != LogicalTypeId::DATE && type != LogicalTypeId::DOUBLE && type != LogicalTypeId::BIGINT &&
 			     !(type == LogicalTypeId::INTEGER && expr.GetExpressionType() == ExpressionType::COMPARE_EQUAL))) {
 				return std::nullopt;

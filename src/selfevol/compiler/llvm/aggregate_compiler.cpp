@@ -1,5 +1,6 @@
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
+#include "jit_artifact.hpp"
 #include "aggregate_emitter.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 

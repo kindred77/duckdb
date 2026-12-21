@@ -1,0 +1,69 @@
+#pragma once
+
+#include "duckdb/common/enums/expression_type.hpp"
+#include "duckdb/common/types.hpp"
+
+namespace duckdb {
+namespace selfevol {
+
+enum class SuboperatorType : uint8_t {
+	LOAD_COLUMN,
+	LOAD_CONSTANT,
+	COMPARE,
+	CONJUNCTION,
+	EMIT_SELECTION,
+	IS_NULL,
+	IS_NOT_NULL,
+	SET_CONTAINS,
+	CHECKED_INT32_CAST,
+	BIGINT_TO_DOUBLE,
+	MULTIPLY_DOUBLE,
+	DATE_TRUNC_MONTH,
+	EMIT_VALUES,
+	INTEGER_TO_BIGINT,
+	DATE_DIFFERENCE,
+	CASE_WHEN,
+	ADD_DOUBLE,
+	SUBTRACT_DOUBLE,
+	DIVIDE_DOUBLE,
+	ADD_DECIMAL,
+	SUBTRACT_DECIMAL,
+	MULTIPLY_DECIMAL,
+	DAY_OF_WEEK,
+	DATE_TRUNC_QUARTER,
+	WIDEN_DECIMAL,
+	BOOLEAN_NOT,
+	SIGNED_CAST,
+	FLOAT_TO_DOUBLE,
+	TIMESTAMP_TO_DATE,
+	ADD_SIGNED,
+	SUBTRACT_SIGNED,
+	MULTIPLY_SIGNED,
+	SCALE_DECIMAL,
+	TEXT_EQUAL,
+	TEXT_PREFIX,
+	TEXT_CONTAINS,
+	BIGINT_TO_HUGEINT,
+	HUGEINT_TO_BIGINT,
+	COMPRESS_INTEGER,
+	DECOMPRESS_INTEGER,
+	COMPRESS_TEXT,
+	DECOMPRESS_TEXT,
+	DATE_YEAR,
+	DATE_MONTH,
+	DATE_DAY,
+	TEXT_BYTES,
+	INTEGER_SIGN,
+	REDUCE_DICTIONARY,
+	RANK_KEYS,
+	GROUP_SUM,
+	GROUP_COUNT
+};
+
+inline bool IsRegionInteger(LogicalTypeId type) {
+	return type == LogicalTypeId::TINYINT || type == LogicalTypeId::SMALLINT || type == LogicalTypeId::INTEGER ||
+	       type == LogicalTypeId::BIGINT;
+}
+
+} // namespace selfevol
+} // namespace duckdb

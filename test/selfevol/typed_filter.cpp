@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/selfevol/suboperator/signature.hpp"
 #include "duckdb/selfevol/maintenance/filter_reference.hpp"
 #include "test_helpers.hpp"
 
@@ -190,4 +191,28 @@ TEST_CASE("Self evolution typed filter verification", "[.][selfevol]") {
 	auto nested = FinishPredicate(std::move(builder), root);
 	REQUIRE(nested.has_value());
 	REQUIRE_FALSE(nested->IsInt32Conjunction());
+}
+
+TEST_CASE("Self evolution suboperator signatures", "[.][selfevol]") {
+	using Op = SuboperatorType;
+	LogicalType type(LogicalTypeId::BIGINT);
+	vector<OperandType> operands = {{Op::LOAD_COLUMN, type}, {Op::LOAD_CONSTANT, type}};
+	OperatorSignature membership {
+	    Op::SET_CONTAINS, operands, ExpressionType::INVALID, LogicalTypeId::INVALID, 0, 0};
+	auto result = InferResult(membership, Op::EMIT_SELECTION);
+	REQUIRE(result);
+	REQUIRE(*result == LogicalType::BOOLEAN);
+	operands[1].producer = Op::LOAD_COLUMN;
+	REQUIRE_FALSE(InferResult(membership, Op::EMIT_SELECTION));
+
+	operands.clear();
+	OperatorSignature decimal {Op::LOAD_COLUMN, operands, ExpressionType::INVALID, LogicalTypeId::DECIMAL, 12, 3};
+	result = InferResult(decimal, Op::EMIT_VALUES);
+	REQUIRE(result);
+	REQUIRE(*result == LogicalType::DECIMAL(12, 3));
+	decimal.scale = 13;
+	REQUIRE_FALSE(InferResult(decimal, Op::EMIT_VALUES));
+	decimal.scale = 3;
+	decimal.width = 19;
+	REQUIRE_FALSE(InferResult(decimal, Op::EMIT_VALUES));
 }

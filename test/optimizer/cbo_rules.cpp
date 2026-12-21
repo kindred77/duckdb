@@ -142,6 +142,52 @@ NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 }
 } // namespace
 
+TEST_CASE("CBO rolls back an indirect cycle and publishes the next candidate", "[cbo][cbo_rules][cbo_optional_cycle]") {
+	const bool whole_plan = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto parent = RuleConstant(2, 42);
+	parent->children[0] = RuleConstant(1, 42);
+	parent->ResolveOperatorTypes();
+	auto ancestor = memo.InsertLogicalPlan(std::move(parent));
+	auto target = memo.GetChildGroups(memo.GetRepresentativeExpressionId(ancestor))[0];
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto revision = memo.GetRevision();
+	auto version = memo.GetVersion();
+	auto groups = memo.GetGroupCount();
+	auto expressions = memo.GetExpressionCount();
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("cycle_then_original");
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &emit) {
+		auto cyclic = RuleConstant(3, 42);
+		cyclic->children[0] = RuleConstant(2, 42);
+		cyclic->ResolveOperatorTypes();
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(cyclic)).snapshot;
+		if (whole_plan) {
+			NativeCandidatePlan plan;
+			plan.AddExpression(std::move(snapshot), {NativeCandidateInput::ExistingGroup(ancestor)});
+			REQUIRE(emit.EmitPlanCandidate(std::move(plan)));
+		} else {
+			REQUIRE(emit.EmitCandidate(std::move(snapshot), {ancestor}));
+		}
+		REQUIRE(emit.EmitCandidate(RuleConstantSnapshot(1, 42), memo.GetChildGroups(source)));
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	CHECK(search.GetCandidateRecords()[0].insertion.expression == source);
+	CHECK(memo.GetRevision() == revision);
+	CHECK(memo.GetVersion() == version);
+	CHECK(memo.GetGroupCount() == groups);
+	CHECK(memo.GetExpressionCount() == expressions);
+	CHECK(memo.ResolveGroup(target) != memo.ResolveGroup(ancestor));
+}
+
 static vector<vector<idx_t>> OccurrencePaths(const CommonSubExpressionAnalysis &analysis,
                                              const CommonSubExpression &expr) {
 	vector<vector<idx_t>> paths;

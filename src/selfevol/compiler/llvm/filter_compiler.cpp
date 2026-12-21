@@ -1,4 +1,3 @@
-#include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
@@ -10,6 +9,7 @@
 #include <algorithm>
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "jit_artifact.hpp"
 #include "filter_emitter.hpp"
 #include "byte_equality_emitter.hpp"
 #include "duckdb/selfevol/runtime/scan_decode.hpp"
@@ -237,7 +237,7 @@ std::optional<idx_t> CompiledFilter::GenericCount(const DataChunk &input) const 
 	}
 	return GenericMembership(binding, small, input.size(), small.indices ? DictionaryVector::Child(v).size() : 0);
 }
-std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_ptr<const SetCostModel> model,
+std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_ptr<const CountPolicy> model,
                                               std::optional<idx_t> selected, optional_ptr<bool> generic) const {
 	const auto n = input.size();
 	if (!module->cardinality[0] || !n || n > STANDARD_VECTOR_SIZE || binding.Columns().size() != 1 ||
@@ -251,10 +251,10 @@ std::optional<idx_t> CompiledFilter::TryCount(const DataChunk &input, optional_p
 	auto size = small.indices ? DictionaryVector::Child(input.data[binding.Columns()[0]]).size() : 0;
 	if (model) {
 		auto path = model->SelectCount(binding, n, size, selected);
-		if (path == SetCostModel::Path::NATIVE) {
+		if (path == CountPolicy::Path::NATIVE) {
 			return std::nullopt;
 		}
-		if (path == SetCostModel::Path::GENERIC) {
+		if (path == CountPolicy::Path::GENERIC) {
 			if (generic) {
 				*generic = true;
 			}

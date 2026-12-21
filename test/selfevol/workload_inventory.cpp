@@ -1,3 +1,5 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
+#include "duckdb/selfevol/lowering/projection_lowering.hpp"
 #include "catch.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "yihudb_fixture.hpp"
@@ -118,7 +120,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 	using namespace selfevol;
 	vector<BigIntReduction> reductions;
 	std::optional<FilterBinding> filter;
-	unique_ptr<ProjectionBinding> projection;
+	unique_ptr<ProjectionPlan> projection;
 	vector<FilterBinding> scan;
 	if (op.type == PhysicalOperatorType::HASH_JOIN && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &join = op.Cast<PhysicalHashJoin>();
@@ -187,11 +189,11 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		filter = std::getenv("YIHUDB_AUDIT_BOUNDARY") ? FilterBinding::LowerRow(*op.Cast<PhysicalFilter>().expression)
 		                                              : FilterBinding::Lower(*op.Cast<PhysicalFilter>().expression);
 	} else if (op.type == PhysicalOperatorType::PROJECTION) {
-		projection = ProjectionExperiment::Describe(context, op.Cast<PhysicalProjection>().select_list);
+		projection = ProjectionLowering::Describe(context, op.Cast<PhysicalProjection>().select_list);
 	} else if (op.type == PhysicalOperatorType::COLUMN_DATA_SCAN) {
 		auto literals = ProjectionExperiment::Singleton(op.Cast<PhysicalColumnDataScan>());
 		if (!literals.empty()) {
-			projection = ProjectionExperiment::Describe(context, literals);
+			projection = ProjectionLowering::Describe(context, literals);
 		}
 	} else if (op.type == PhysicalOperatorType::HASH_GROUP_BY && std::getenv("YIHUDB_AUDIT_BOUNDARY")) {
 		auto &aggs = op.Cast<PhysicalHashAggregate>().grouped_aggregate_data.aggregates;
@@ -296,7 +298,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		}
 	}
 	if (projection && projection->masked_payload.IsValid() &&
-	    ProjectionExperiment::Classify(projection->Graph()) == ProjectionKind::TEXT_EQUAL) {
+	    ProjectionPrograms::Classify(projection->Graph()) == ProjectionKind::TEXT_EQUAL) {
 		std::printf("STRING|%scompiled\n", prefix.c_str());
 	}
 	std::printf("COVER|%scompiled\n", prefix.c_str());

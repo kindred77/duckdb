@@ -10,7 +10,17 @@ enum class SetVariant : uint8_t { LINEAR, BITMAP, DICTIONARY_LOOKUP };
 
 struct JoinDirectory;
 class KernelTrial;
-class SetCostModel;
+//! Callers supply the count decision. Calibration stays outside the compiler.
+class CountPolicy {
+public:
+	enum class Path : uint8_t { NATIVE, GENERIC, LLVM };
+	virtual Path SelectCount(const FilterBinding &binding, idx_t rows, idx_t entries,
+	                         std::optional<idx_t> selected) const = 0;
+
+protected:
+	~CountPolicy() = default;
+};
+
 class CompiledFilter {
 public:
 	explicit CompiledFilter(FilterBinding binding, bool eager_only = false, SetVariant variant = SetVariant::LINEAR,
@@ -29,7 +39,7 @@ public:
 	//! Empty optional discards any scratch selection. Re-evaluate the untouched input natively.
 	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, bool eager) const;
 	std::optional<idx_t> GenericCount(const DataChunk &input) const;
-	std::optional<idx_t> TryCount(const DataChunk &input, optional_ptr<const SetCostModel> model = nullptr,
+	std::optional<idx_t> TryCount(const DataChunk &input, optional_ptr<const CountPolicy> model = nullptr,
 	                              std::optional<idx_t> selected = {}, optional_ptr<bool> generic = nullptr) const;
 	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
 	                               optional_ptr<SelectionVector>, std::optional<array_ptr<bool>> flags = std::nullopt,

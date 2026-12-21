@@ -698,8 +698,8 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
-static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
-	unordered_set<JoinType> joins;
+static void VisitLogicalCandidates(Connection &con, const string &sql,
+                                   const std::function<void(const Memo &, GroupExpressionId)> &visit) {
 	con.BeginTransaction();
 	{
 		Parser parser(*con.context);
@@ -714,16 +714,145 @@ static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const s
 				    if (!memo.IsLogicalExpression(id)) {
 					    continue;
 				    }
-				    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
-				    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-					    joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
-				    }
+				    visit(memo, id);
 			    }
 		    });
 		REQUIRE(selection.root);
 	}
 	con.Commit();
+}
+
+static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
+	unordered_set<JoinType> joins;
+	VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
+		}
+	});
 	return joins;
+}
+
+TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filter their inputs",
+          "[cbo][cbo_plan_selection][cbo_staged_restriction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5),(NULL,5);"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "SELECT count(DISTINCT i) FILTER (WHERE j=3), count(DISTINCT j) FILTER (WHERE j=5) FROM t";
+	auto check = [&](const string &query, bool restricted) {
+		unordered_set<idx_t> staged;
+		unordered_set<idx_t> filtered;
+		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
+			if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				return;
+			}
+			auto origin = memo.GetExpressionOrigin(id);
+			REQUIRE(origin);
+			auto source = memo.GetOperatorSnapshot(origin->source).GetOperator().type;
+			if (source == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				staged.insert(id.index);
+				return;
+			}
+			REQUIRE(source == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+			auto producer = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+			CHECK(memo.GetOperatorSnapshot(producer).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+			CHECK(filtered.insert(origin->source.index).second);
+		});
+		REQUIRE_FALSE(staged.empty());
+		if (restricted) {
+			CHECK(filtered == staged);
+		} else {
+			CHECK(filtered.empty());
+		}
+	};
+	check(sql, true);
+	check("SELECT count(DISTINCT i) FILTER (WHERE j=3),count(DISTINCT j) FROM t", false);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(*result, 1, {1}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
+	check(sql, false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	check(sql, false);
+}
+
+TEST_CASE("CBO explores grouping sets with shared producers and preserves grouping outputs",
+          "[cbo][cbo_plan_selection][cbo_grouping_sets]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5);"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "SELECT GROUPING(i),sum(j) FROM t GROUP BY ROLLUP(i) ORDER BY ALL";
+	auto has_producer = [&](const string &query) {
+		bool found = false;
+		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			found = found || op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		});
+		return found;
+	};
+	CHECK(has_producer(sql));
+	CHECK(has_producer("SELECT i,count(DISTINCT j) FROM t GROUP BY ROLLUP(i)"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {0, 0, 1}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {5, 7, 12}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='grouping_sets'"));
+	CHECK_FALSE(has_producer(sql));
+}
+
+TEST_CASE("CBO explores literal MARK builds only for unguarded IN lists", "[cbo][cbo_plan_selection][cbo_in_list]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t(i INTEGER); INSERT INTO t VALUES (1),(8),(NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "SELECT i FROM t WHERE i IN (1,3,5,7,9,NULL)";
+	CHECK(ComparisonJoinCandidates(con, sql).count(JoinType::MARK));
+	CHECK(ComparisonJoinCandidates(con, "SELECT i NOT IN (1,3,5,7,9,NULL) FROM t").count(JoinType::MARK));
+	CHECK_FALSE(ComparisonJoinCandidates(con, "SELECT CASE WHEN i>0 THEN i IN (1,3,5,7,9,NULL) END FROM t")
+	                .count(JoinType::MARK));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='in_clause'"));
+	CHECK_FALSE(ComparisonJoinCandidates(con, sql).count(JoinType::MARK));
+}
+
+TEST_CASE("CBO rejects cyclic filter alternatives without aborting independent join search",
+          "[cbo][cbo_plan_selection][cbo_optional_cycle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1;CREATE TABLE l(i INTEGER,j INTEGER);CREATE TABLE r(i INTEGER);"
+	              "INSERT INTO l VALUES (1,1),(2,8),(11,8),(NULL,1);INSERT INTO r VALUES(1),(2),(11),(NULL);"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000; SET disabled_optimizers='in_clause'"));
+	const string sql = "SELECT l.i FROM l,r WHERE l.i=r.i AND (l.j IN (1,2,3,4,5,6) OR r.i>10) ORDER BY l.i";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 2);
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1, 11}));
+	}
 }
 
 TEST_CASE("CBO runtime key domains share one demand scan", "[cbo][cbo_plan_selection][cbo_runtime_domain]") {
@@ -1238,6 +1367,31 @@ TEST_CASE("CBO rejects malformed PIVOT groups and lists before Memo insertion",
 	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("PIVOT")));
 	CHECK(memo.GetVersion() == version);
 	con.Rollback();
+}
+
+TEST_CASE("CBO materializes inputs reused across recursive event schedules",
+          "[cbo][cbo_plan_selection][cbo_recursive_delivery]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET max_execution_time=10000; SET debug_enable_cbo=true;"
+	              "SET debug_cbo_budget=300000; CREATE TABLE steps(delta INTEGER); INSERT INTO steps VALUES (1)"));
+	const string sql = "WITH RECURSIVE s AS MATERIALIZED (SELECT delta FROM steps), "
+	                   "walk(x) AS (SELECT delta FROM s UNION ALL SELECT x+delta FROM walk CROSS JOIN s WHERE x<4) "
+	                   "SELECT sum(x) FROM walk";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		CAPTURE(budget);
+		auto &root = InstallFixedQuery(con, *prepared, sql, budget);
+		REQUIRE(root.type == PhysicalOperatorType::CTE);
+		REQUIRE_FALSE(root.Cast<PhysicalCTE>().exchange);
+		for (idx_t pass = 0; pass < 2; pass++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(*result, 0, {10}));
+		}
+	}
 }
 
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {

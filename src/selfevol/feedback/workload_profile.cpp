@@ -58,15 +58,5 @@ void WorkloadProfile::Merge(const Program &graph, idx_t version, const FilterWor
 	}
 }
 
-const HotFilter *WorkloadProfile::HottestNative() const {
-	const HotFilter *best = nullptr;
-	for (auto &entry : entries) {
-		if (!entry.version && entry.work.executions >= 2 && entry.work.eligible_ns &&
-		    (!best || entry.work.eligible_ns > best->work.eligible_ns)) {
-			best = &entry;
-		}
-	}
-	return best;
-}
 } // namespace selfevol
 } // namespace duckdb

@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/grouping_sets_optimizer.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
@@ -1207,8 +1208,14 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		}
 		rule.legal = [rewrite](const MemoBinding &binding, NativeRuleContext &context) {
 			if (rewrite == CTERewrite::RESTRICT) {
-				return !context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
-				       !context.memo.GetExpressionOrigin(binding.expression);
+				if (context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+					return false;
+				}
+				// Aggregation staging exposes new consumer filters. A restriction itself originates at a CTE.
+				auto origin = context.memo.GetExpressionOrigin(binding.expression);
+				return !origin ||
+				       (!origin->intermediate && context.memo.GetOperatorSnapshot(origin->source).GetOperator().type ==
+				                                     LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 			}
 			reference<const MemoBinding> input = binding.children[0];
 			while (!input.get().children.empty()) {
@@ -1500,6 +1507,28 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	};
 	removal.generate = CreateFragmentGenerator(nullptr, 64, 64, OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
 	registry.RegisterRule(std::move(removal));
+
+	NativeRuleDefinition grouping;
+	grouping.name = "native_grouping_sets";
+	grouping.option = OptimizerType::GROUPING_SETS;
+	grouping.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	grouping.pattern = aggregate(MemoPattern::CreateGroupPattern());
+	grouping.root_predicate = [](const LogicalOperator &op) {
+		auto &aggr = op.Cast<LogicalAggregate>();
+		// Bound the cascade and shared-input branches within a single frozen fragment.
+		return aggr.grouping_sets.size() >= 2 && aggr.grouping_sets.size() <= 8 && !aggr.preserve_input_order &&
+		       !aggr.expressions.empty();
+	};
+	grouping.legal = AggregateMatchPreservesEvaluation;
+	grouping.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    GroupingSetsOptimizer rewrite(optimizer);
+		    rewrite.VisitOperator(plan);
+		    optimizer.context.InterruptCheck();
+		    return plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+	    },
+	    64, 64);
+	registry.RegisterRule(std::move(grouping));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

@@ -4,16 +4,22 @@ add_custom_target(duckdb_selfevol_check
 
 add_library_unity(duckdb_selfevol OBJECT
                   program/program.cpp
+                  suboperator/signature.cpp
+                  program/projection_program.cpp
                   lowering/filter_lowering.cpp
+                  lowering/projection_lowering.cpp
                   feedback/workload_profile.cpp
                   feedback/computation_pattern.cpp
-                  feedback/opportunity.cpp
+                  discovery/opportunity.cpp
+                  discovery/native_hotspots.cpp
                   feedback/filter_observation.cpp
                   feedback/projection_observation.cpp
                   runtime/aggregate_experiment.cpp
                   runtime/filter_experiment.cpp
-                  runtime/filter_product.cpp
+                  integration/filter_product.cpp
+                  integration/projection_binding.cpp
                   runtime/scan_decode.cpp
+                  runtime/text_match.cpp
                   runtime/projection_experiment.cpp)
 add_dependencies(duckdb_selfevol duckdb_selfevol_check)
 set(ALL_OBJECT_FILES
@@ -39,13 +45,23 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
   endif()
   file(STRINGS "${SELFEVOL_LLVM_INCLUDE_DIR}/llvm-c/Orc.h" context_transfer
        REGEX "LLVMOrcCreateNewThreadSafeContextFromLLVMContext")
+  set(selfevol_region_sources
+      compiler/llvm/region_request.cpp
+      compiler/llvm/region_scalar.cpp
+      compiler/llvm/region_probe.cpp
+      compiler/llvm/region_selection.cpp
+      compiler/llvm/region_emitter.cpp
+  )
   add_library(duckdb_selfevol_llvm STATIC
+              ${selfevol_region_sources}
+              compiler/llvm/image_cache.cpp
               compiler/llvm/aggregate_compiler.cpp
               compiler/llvm/projection_compiler.cpp
               compiler/llvm/filter_compiler.cpp
               maintenance/set_cost.cpp
               maintenance/kernel_evaluation.cpp
               maintenance/projection_evaluation.cpp
+              evaluation/projection_reference.cpp
               catalog/kernel_catalog.cpp)
   if(WIN32)
     target_compile_definitions(duckdb_selfevol_llvm PRIVATE DUCKDB_STATIC_BUILD)
@@ -59,7 +75,7 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
     file(STRINGS "${SELFEVOL_LLVM_INCLUDE_DIR}/llvm/Config/llvm-config.h" llvm_major REGEX "^#define LLVM_VERSION_MAJOR 19$")
     if(llvm_major)
       add_executable(selfevol_compiler EXCLUDE_FROM_ALL compiler/llvm/compiler_worker.cpp
-        compiler/llvm/worker_link.cpp)
+        compiler/llvm/worker_link.cpp ${selfevol_region_sources})
       target_include_directories(selfevol_compiler SYSTEM PRIVATE "${SELFEVOL_LLVM_INCLUDE_DIR}")
       set(SELFEVOL_WORKER_LIBRARIES "" CACHE STRING "Optional same-version LLVM component libraries for the isolated worker")
       if(SELFEVOL_WORKER_LIBRARIES)

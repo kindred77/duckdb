@@ -1,5 +1,6 @@
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "catch.hpp"
-#include "duckdb/selfevol/feedback/opportunity.hpp"
+#include "duckdb/selfevol/discovery/opportunity.hpp"
 #include <limits>
 
 using namespace duckdb;
@@ -88,4 +89,48 @@ TEST_CASE("Self evolution opportunity ranking", "[.][selfevol]") {
 	model.replaceable_fraction = 0.5;
 	model.compile_ns = std::numeric_limits<double>::quiet_NaN();
 	REQUIRE_THROWS(OpportunityDiscovery::Rank(window, forecast));
+}
+
+TEST_CASE("Self evolution frozen native ranking", "[.][selfevol]") {
+	ProjectionWindow window;
+	auto add = [&](idx_t executions, uint64_t ns) {
+		ObservedProjection entry;
+		entry.pattern.graph = ProjectionPrograms::Month();
+		entry.work.executions = executions;
+		entry.work.eligible_ns = ns;
+		window.entries.push_back(std::move(entry));
+	};
+	add(2, 0);
+	add(1, 900);
+	add(2, 800);
+	window.entries.back().pattern.truncated = true;
+	add(3, 700);
+	window.entries.back().pattern.graph.reset();
+	add(2, 600);
+	window.entries.back().specialized_rows = 1;
+	add(2, 20);
+	add(3, 20);
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto ranking = NativeHotspots::Rank(window);
+		REQUIRE(ranking.best == &window.entries[5]);
+		REQUIRE(ranking.Count(HotspotReason::ELIGIBLE) == 2);
+		REQUIRE(ranking.Count(HotspotReason::TRUNCATED) == 1);
+		REQUIRE(ranking.Count(HotspotReason::INSUFFICIENT_EXECUTIONS) == 1);
+		REQUIRE(ranking.Count(HotspotReason::NO_GRAPH) == 1);
+		REQUIRE(ranking.Count(HotspotReason::SPECIALIZED) == 1);
+		REQUIRE(ranking.Count(HotspotReason::UNTIMED) == 1);
+	}
+	WorkloadProfile profile;
+	FilterWork work;
+	work.Add(100, 12, true, 10);
+	auto graph = ProgramBuilder::GroupedCount();
+	for (idx_t i = 0; i < 2; i++) {
+		profile.Merge(graph, 0, work);
+		profile.Merge(graph, 1, work);
+	}
+	auto rejected = NativeHotspots::Rank(profile, [](const HotFilter &) { return false; });
+	REQUIRE_FALSE(rejected.best);
+	REQUIRE(rejected.Count(HotspotReason::REJECTED_BY_POLICY) == 1);
+	REQUIRE(rejected.Count(HotspotReason::SPECIALIZED) == 1);
+	REQUIRE(NativeHotspots::Rank(profile).best == &profile.Entries().front());
 }

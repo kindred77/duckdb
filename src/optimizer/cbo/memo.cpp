@@ -2806,7 +2806,7 @@ void Memo::MergeGroupRepresentatives(GroupId left, GroupId right, const vector<i
 	};
 	if ((left_reaches_right && has_indirect_path(left, right)) ||
 	    (right_reaches_left && has_indirect_path(right, left))) {
-		throw InvalidInputException("Memo merge would create an indirect cycle");
+		throw MemoIndirectCycleException();
 	}
 	ValidateEquivalentEvaluation(GetRepresentativeExpression(left), GetRepresentativeExpression(right), merge);
 	GetCachedOutputBindings(left);

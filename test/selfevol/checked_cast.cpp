@@ -1303,7 +1303,7 @@ static void CheckScanAdmission(ScanFamily family) {
 	} stats;
 	class ScanProbe final : public FilterKernel {
 	public:
-		ScanProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &failures_p,
+		ScanProbe(unique_ptr<FilterKernel> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &failures_p,
 		          BatchStats &stats_p)
 		    : lease(std::move(lease_p)), rows(rows_p), failures(failures_p), stats(stats_p) {
 		}
@@ -1344,7 +1344,7 @@ static void CheckScanAdmission(ScanFamily family) {
 		}
 
 	private:
-		unique_ptr<KernelLease> lease;
+		unique_ptr<FilterKernel> lease;
 		std::atomic<idx_t> &rows, &failures;
 		BatchStats &stats;
 	};
@@ -2133,7 +2133,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
 	class LeaseProbe final : public FilterKernel {
 	public:
-		LeaseProbe(unique_ptr<KernelLease> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &linear_p)
+		LeaseProbe(unique_ptr<FilterKernel> lease_p, std::atomic<idx_t> &rows_p, std::atomic<idx_t> &linear_p)
 		    : lease(std::move(lease_p)), rows(rows_p), linear(linear_p) {
 		}
 		idx_t Id() const override {
@@ -2187,7 +2187,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 		}
 
 	private:
-		unique_ptr<KernelLease> lease;
+		unique_ptr<FilterKernel> lease;
 		std::atomic<idx_t> &rows;
 		std::atomic<idx_t> &linear;
 	};

@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/lowering/projection_lowering.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
@@ -27,7 +28,7 @@ CountDispatch::CountDispatch(const Expression &predicate) {
 	column = binding->Columns()[0];
 }
 idx_t CountDispatch::Execute(DataChunk &input, ExpressionExecutor &native, SelectionVector &scratch,
-                             const FilterKernel &kernel) {
+                             const CountKernel &kernel) {
 	auto n = input.size();
 	auto base = [&]() {
 		return native.SelectExpression(input, scratch);
@@ -191,7 +192,7 @@ public:
 class FilterProduct final : public PhysicalOperator {
 public:
 	FilterProduct(PhysicalPlan &plan, const vector<LogicalType> &types_p, idx_t estimate,
-	              unique_ptr<ProjectionBinding> binding, vector<int64_t> keys, FusionMode mode, bool reduce_p = false,
+	              unique_ptr<ProjectionPlan> binding, vector<int64_t> keys, FusionMode mode, bool reduce_p = false,
 	              bool maximum_p = false)
 	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, types_p, estimate), binding(std::move(binding)),
 	      keys(std::move(keys)), fused(mode == FusionMode::FUSED), reduce(reduce_p), maximum(maximum_p) {
@@ -286,7 +287,7 @@ public:
 	}
 
 private:
-	unique_ptr<ProjectionBinding> binding;
+	unique_ptr<ProjectionPlan> binding;
 	vector<int64_t> keys;
 	bool fused;
 	bool reduce;
@@ -388,7 +389,7 @@ optional_ptr<PhysicalOperator> ProjectionExperiment::TryFuse(ClientContext &cont
 		}
 		if (mode != FusionMode::OFF && !filter.kernel) {
 			auto predicate = FilterBinding::Lower(*filter.expression);
-			auto product = ProjectionExperiment::Describe(context, op.expressions);
+			auto product = ProjectionLowering::Describe(context, op.expressions);
 			if (predicate && predicate->IsBigIntSet() && product && product->kind == ProjectionKind::PRODUCT &&
 			    predicate->Columns().front() == product->slots.front()) {
 				auto &result = generator.Make<FilterProduct>(op.types, op.estimated_cardinality, std::move(product),
@@ -436,7 +437,7 @@ ProjectionExperiment::TryFuseReduction(ClientContext &context, PhysicalPlanGener
 	if (filter.kernel || projection.select_list.size() != 1) {
 		return nullptr;
 	}
-	auto product = Describe(context, projection.select_list);
+	auto product = ProjectionLowering::Describe(context, projection.select_list);
 	auto predicate = FilterBinding::Lower(*filter.expression);
 	if (!product || product->kind != ProjectionKind::PRODUCT || !predicate || !predicate->IsBigIntSet() ||
 	    predicate->Columns().front() != product->slots.front()) {

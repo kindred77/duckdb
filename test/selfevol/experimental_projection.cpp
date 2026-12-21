@@ -1,3 +1,7 @@
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
+#include "duckdb/selfevol/program/projection_program.hpp"
+#include "duckdb/selfevol/evaluation/projection_reference.hpp"
+#include "duckdb/selfevol/lowering/projection_lowering.hpp"
 #include "catch.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -345,7 +349,7 @@ TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE projection_pairs AS SELECT (i-70)::INTEGER x, "
 	                          "DATE '1970-01-01'+i::INTEGER a, DATE '1970-01-01'-i::INTEGER b FROM range(131) t(i)"));
 	for (bool dates : {false, true}) {
-		auto graph = dates ? ProjectionExperiment::DateDifference() : ProjectionExperiment::Widen();
+		auto graph = dates ? ProjectionPrograms::DateDifference() : ProjectionPrograms::Widen();
 		ProgramBuilder bad;
 		auto wrong = bad.LoadColumn(0, LogicalType::BIGINT);
 		auto value = bad.Append({dates ? SuboperatorType::DATE_DIFFERENCE : SuboperatorType::INTEGER_TO_BIGINT,
@@ -353,7 +357,7 @@ TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 		bad.Append({SuboperatorType::EMIT_VALUES, {value}});
 		REQUIRE_FALSE(std::move(bad).FinishProjection());
 		unique_ptr<Expression> expr;
-		ctx.RunFunctionInTransaction([&] { expr = ProjectionExperiment::ReferenceExpression(ctx, graph); });
+		ctx.RunFunctionInTransaction([&] { expr = ProjectionReference::ReferenceExpression(ctx, graph); });
 		REQUIRE(expr);
 		ExpressionExecutor native(ctx, *expr);
 		auto code = CompileProjection(graph);
@@ -435,7 +439,7 @@ TEST_CASE("Self evolution integer and date projections", "[.][selfevol]") {
 TEST_CASE("Self evolution projection values", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto code = CompileProjection(ProjectionExperiment::Product());
+	auto code = CompileProjection(ProjectionPrograms::Product());
 	DataChunk input;
 	input.Initialize(*con.context, {LogicalType::BIGINT, LogicalType::DOUBLE});
 	Vector result(LogicalType::DOUBLE);
@@ -502,7 +506,7 @@ TEST_CASE("Self evolution projection values", "[.][selfevol]") {
 TEST_CASE("Self evolution product dictionary", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto code = CompileProjection(ProjectionExperiment::Product());
+	auto code = CompileProjection(ProjectionPrograms::Product());
 	Vector result(LogicalType::DOUBLE);
 	for (idx_t mode : {3, 1, 2, 4, 0}) {
 		Vector x(LogicalType::BIGINT), y(LogicalType::DOUBLE);
@@ -567,7 +571,7 @@ TEST_CASE("Self evolution projection SQL", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i AS id,CASE WHEN i%13=0 THEN NULL ELSE i-10001 END AS a,CASE "
 	                          "WHEN i%17=0 THEN NULL ELSE i::DOUBLE/7 END AS b FROM range(20001) t(i)"));
-	auto code = CompileProjection(ProjectionExperiment::Product());
+	auto code = CompileProjection(ProjectionPrograms::Product());
 	auto probe = make_shared_ptr<ProjectionProbe>(code);
 	for (string sql : {"SELECT id, a*b AS v FROM t ORDER BY id", "SELECT a*b, id FROM t WHERE id%2=1 ORDER BY id",
 	                   "SELECT id,a+b FROM t ORDER BY id", "SELECT id,try_cast(a as DOUBLE)*b FROM t ORDER BY id",
@@ -766,7 +770,7 @@ TEST_CASE("Self evolution YihuDB integer and date projections", "[.][selfevol]")
 		std::stringstream buffer;
 		buffer << file.rdbuf();
 		auto code =
-		    CompileProjection(key == "Q08" ? ProjectionExperiment::Widen() : ProjectionExperiment::DateDifference());
+		    CompileProjection(key == "Q08" ? ProjectionPrograms::Widen() : ProjectionPrograms::DateDifference());
 		MeasureProjection(con, code, key, buffer.str(), true);
 	}
 }
@@ -778,7 +782,7 @@ TEST_CASE("Self evolution memory projection", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE products AS SELECT i-2000000 AS a, (i%43)::DOUBLE/8 AS b, "
 	                          "CASE WHEN i%19=0 THEN NULL ELSE (i%43)::DOUBLE/8 END AS c FROM range(4000000) t(i)"));
-	auto code = CompileProjection(ProjectionExperiment::Product());
+	auto code = CompileProjection(ProjectionPrograms::Product());
 	MeasureProjection(con, code, "flat", "SELECT sum(a*b) FROM products");
 	MeasureProjection(con, code, "nullable", "SELECT sum(a*c) FROM products");
 }
@@ -794,7 +798,7 @@ TEST_CASE("Self evolution YihuDB projection", "[.][selfevol]") {
 	// Keep the floating SUM reduction order identical in both arms.
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto start = Clock::now();
-	auto code = CompileProjection(ProjectionExperiment::Product());
+	auto code = CompileProjection(ProjectionPrograms::Product());
 	std::printf("PROJ_BUILD,%lld\n", (long long)Elapsed(start));
 	for (string key : {"Q78", "Q77"}) {
 		INFO(key);
@@ -810,7 +814,7 @@ TEST_CASE("Self evolution YihuDB projection", "[.][selfevol]") {
 TEST_CASE("Self evolution month dictionary", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto code = CompileProjection(ProjectionExperiment::Month());
+	auto code = CompileProjection(ProjectionPrograms::Month());
 	Vector child(LogicalType::DATE);
 	{
 		auto writer = FlatVector::Writer<date_t>(child, 6);
@@ -859,7 +863,7 @@ TEST_CASE("Self evolution month projection", "[.][selfevol]") {
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	auto code = CompileProjection(ProjectionExperiment::Month());
+	auto code = CompileProjection(ProjectionPrograms::Month());
 	// Every day of a full Gregorian cycle on each side of the epoch, plus a partial last batch.
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE calendar AS SELECT i AS id, DATE '1970-01-01' + i::INTEGER AS d, 'tag' AS "
 	                          "label FROM range(-146097,146097) t(i)"));
@@ -899,7 +903,7 @@ TEST_CASE("Self evolution month projection", "[.][selfevol]") {
 	REQUIRE(native->GetError() == actual->GetError());
 	REQUIRE(probe->blocks.load() == 1);
 	REQUIRE(probe->compiled.load() == 0);
-	code = CompileProjection(ProjectionExperiment::Quarter());
+	code = CompileProjection(ProjectionPrograms::Quarter());
 	check("SELECT id,date_trunc('quarter',d),label FROM calendar ORDER BY id", 292194);
 	check("SELECT date_trunc('QUARTER',d),i FROM special ORDER BY i", 131);
 	check("SELECT date_trunc('month',d),i FROM special ORDER BY i", 0);
@@ -931,7 +935,7 @@ TEST_CASE("Self evolution YihuDB month projection", "[.][selfevol]") {
 	Connection con(db);
 	SetupYihuDB(con, root);
 	auto start = Clock::now();
-	auto code = CompileProjection(ProjectionExperiment::Month());
+	auto code = CompileProjection(ProjectionPrograms::Month());
 	std::printf("PROJ_BUILD,%lld\n", (long long)Elapsed(start));
 	for (string key : {"Q545", "Q552"}) {
 		INFO(key);
@@ -998,7 +1002,7 @@ TEST_CASE("Self evolution YihuDB projection holdout", "[.][selfevol]") {
 		}
 	};
 	for (bool month : {true, false}) {
-		auto graph = month ? ProjectionExperiment::Month() : ProjectionExperiment::Product();
+		auto graph = month ? ProjectionPrograms::Month() : ProjectionPrograms::Product();
 		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE training AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d, "
 		                          "i AS a,(i%101)::DOUBLE b FROM range(4000000) t(i)"));
 		string train = month ? "SELECT min(date_trunc('month',d)) FROM training" : "SELECT sum(a*b) FROM training";
@@ -1107,17 +1111,17 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	}
 	auto &ctx = *con.context;
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = product  ? ProjectionExperiment::Product()
-	             : paired ? ProjectionExperiment::PairedBands()
-	             : text   ? ProjectionExperiment::TextEqual()
-	             : wide   ? ProjectionExperiment::WideProduct()
-	             : bands  ? ProjectionExperiment::PackedBands(date       ? LogicalTypeId::DATE
+	auto graph = product  ? ProjectionPrograms::Product()
+	             : paired ? ProjectionPrograms::PairedBands()
+	             : text   ? ProjectionPrograms::TextEqual()
+	             : wide   ? ProjectionPrograms::WideProduct()
+	             : bands  ? ProjectionPrograms::PackedBands(date       ? LogicalTypeId::DATE
 	                                                          : floating ? LogicalTypeId::DOUBLE
 	                                                                     : LogicalTypeId::BIGINT,
                                                              (floating || date) ? 3 : bounds)
-	             : month   ? ProjectionExperiment::Month()
-	             : weekday ? ProjectionExperiment::DayOfWeek()
-	                       : ProjectionExperiment::Quarter();
+	             : month   ? ProjectionPrograms::Month()
+	             : weekday ? ProjectionPrograms::DayOfWeek()
+	                       : ProjectionPrograms::Quarter();
 	const string id = !targets.first.empty() ? targets.first
 	                  : floating             ? "Q601"
 	                  : wide                 ? "Q645"
@@ -1236,7 +1240,7 @@ static void MeasureProjectionReuse(ProjectionKind kind, ProjectionHoldout target
 	            (unsigned long long)report.validation_ns, (unsigned long long)report.calibration_ns, report.savings_ns,
 	            (unsigned long long)report.reserved_jit_bytes);
 	REQUIRE_FALSE(
-	    catalog->AcquireProjection(month ? ProjectionExperiment::DayOfWeek() : ProjectionExperiment::Month()));
+	    catalog->AcquireProjection(month ? ProjectionPrograms::DayOfWeek() : ProjectionPrograms::Month()));
 	if (wide || text) {
 		REQUIRE(report.worker_peak_rss > 0);
 		for (auto &cal : report.diagnostic.calibration) {
@@ -1332,10 +1336,10 @@ TEST_CASE("Self evolution YihuDB product admission", "[.][selfevol]") {
 TEST_CASE("Self evolution paired band reference", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto refs = ProjectionExperiment::ReferenceBands();
-	auto graph = ProjectionExperiment::PairedBands();
+	auto refs = ProjectionReference::ReferenceBands();
+	auto graph = ProjectionPrograms::PairedBands();
 	con.context->RunFunctionInTransaction([&] {
-		auto binding = ProjectionExperiment::Describe(*con.context, refs);
+		auto binding = ProjectionLowering::Describe(*con.context, refs);
 		REQUIRE(binding);
 		REQUIRE(binding->Graph().Matches(graph));
 	});
@@ -1394,7 +1398,7 @@ static void MeasureProductReuse(ProductWindow scenario, const char *root) {
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE product_window AS SELECT i a, (i%101)::DOUBLE b FROM range(8000000) t(i)"));
 	auto catalog = KernelCatalog::Get(ctx);
-	auto graph = ProjectionExperiment::Product();
+	auto graph = ProjectionPrograms::Product();
 	auto timed = [&](const string &sql, bool observe, const shared_ptr<const ProjectionKernel> &code, int64_t &us) {
 		auto start = Clock::now();
 		if (observe) {
@@ -1609,9 +1613,9 @@ TEST_CASE("Self evolution product batch calibration", "[.][selfevol]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &ctx = *con.context;
-	auto graph = ProjectionExperiment::Product();
+	auto graph = ProjectionPrograms::Product();
 	unique_ptr<Expression> expr;
-	ctx.RunFunctionInTransaction([&] { expr = ProjectionExperiment::ReferenceExpression(ctx, graph); });
+	ctx.RunFunctionInTransaction([&] { expr = ProjectionReference::ReferenceExpression(ctx, graph); });
 	REQUIRE(expr);
 	ExpressionExecutor native(ctx, *expr);
 	shared_ptr<JitPageBudget> pages;
@@ -2050,8 +2054,8 @@ TEST_CASE("Self evolution independent packed output", "[selfevol]") {
 	const string key =
 	    "CASE WHEN x<1.5 THEN 'short' WHEN x<25.0 THEN 'medium_length' WHEN x<40.25 THEN 'long' ELSE 'other' END";
 	const string peer = "CASE WHEN n<2 THEN 'first_label' WHEN n<5 THEN 'second_label' ELSE 'last' END";
-	auto graph = ProjectionExperiment::PackedBands(LogicalTypeId::DOUBLE, 3);
-	REQUIRE(ProjectionExperiment::Classify(graph) == ProjectionKind::DOUBLE_BANDS);
+	auto graph = ProjectionPrograms::PackedBands(LogicalTypeId::DOUBLE, 3);
+	REQUIRE(ProjectionPrograms::Classify(graph) == ProjectionKind::DOUBLE_BANDS);
 	shared_ptr<JitPageBudget> pages;
 #ifdef SELFEVOL_JITLINK_BUDGET
 	pages = make_shared_ptr<JitPageBudget>(1 << 20);
@@ -2212,7 +2216,7 @@ TEST_CASE("Self evolution dictionary text regions", "[.][selfevol]") {
 		REQUIRE_NO_FAIL(con.Query("SELECT s='cat',prefix(s,'ca') FROM tokens"));
 	}
 	auto base = ProjectionObservation::Take(ctx);
-	REQUIRE_FALSE(base.HottestNative());
+	REQUIRE_FALSE(NativeHotspots::Rank(base).best);
 	ProjectionObservation::Disable(ctx);
 	REQUIRE(base.entries.size() == 1);
 	REQUIRE(base.entries[0].pattern.graph);
@@ -2255,7 +2259,7 @@ TEST_CASE("Self evolution weekday fusion", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE days AS SELECT i, CASE WHEN i%31=0 THEN NULL WHEN i%29=0 THEN DATE 'infinity' WHEN "
 	              "i%27=0 THEN DATE '-infinity' ELSE DATE '1550-01-01'+i::INTEGER END d FROM range(292199) t(i)"));
-	auto day = ProjectionExperiment::DayOfWeek();
+	auto day = ProjectionPrograms::DayOfWeek();
 	auto kernel = CompileProjection(day);
 	for (string where : {"", " WHERE i%3=0"}) {
 		auto sql = "SELECT i,dayofweek(d) FROM days" + where;

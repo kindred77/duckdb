@@ -2,9 +2,10 @@
 #include <array>
 
 #include "duckdb/selfevol/feedback/computation_pattern.hpp"
-#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/selfevol/program/projection_program.hpp"
 
 namespace duckdb {
+class DataChunk;
 namespace selfevol {
 
 struct ProjectionPattern {
@@ -55,8 +56,6 @@ struct ProjectionWindow {
 	static constexpr idx_t CAPACITY = 32;
 	vector<ObservedProjection> entries;
 	ProjectionWork overflow;
-	//! Rank by measured native work only. Never extrapolate prefix samples.
-	DUCKDB_API const ObservedProjection *HottestNative() const;
 	DUCKDB_API void Merge(const ProjectionPattern &pattern, const ProjectionWork &work, bool query_end);
 };
 
@@ -82,7 +81,7 @@ private:
 	                      const vector<unique_ptr<Expression>> &expressions);
 	shared_ptr<PendingProjections> pending;
 	ProjectionPattern pattern;
-	unique_ptr<ProjectionBinding> binding;
+	unique_ptr<ProjectionPlan> binding;
 	ProjectionWork local;
 };
 } // namespace selfevol

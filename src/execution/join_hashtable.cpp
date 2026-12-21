@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
 #include <new>
 
 #include "duckdb/execution/join_hashtable.hpp"
@@ -2262,7 +2263,7 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 				}
 				state->residual = std::move(binding);
 				state->input.Initialize(ht.context, types);
-				if (selfevol::ProjectionExperiment::Classify(state->residual->kernel->Graph()) ==
+				if (selfevol::ProjectionPrograms::Classify(state->residual->kernel->Graph()) ==
 				    selfevol::ProjectionKind::WIDE_PRODUCT) {
 					state->wide_output.Initialize(ht.context, {LogicalType::BOOLEAN});
 				}

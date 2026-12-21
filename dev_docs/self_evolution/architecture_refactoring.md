@@ -23,7 +23,7 @@
 | [Program](../../src/include/duckdb/selfevol/program/program.hpp)已有 IU、Region、Builder 和原语枚举 | 同一操作的类型约束、可编译条件与后端分支容易漂移 | R2 分开图结构、原语规则和后端能力 |
 | [FilterKernel](../../src/include/duckdb/selfevol/runtime/filter_experiment.hpp)包含 TryDirect、TryHeads、TryCount，[KernelLease](../../src/include/duckdb/selfevol/catalog/kernel_catalog.hpp)继承该接口 | 连接与计数扩展牵动过滤和版本管理 | R2、R6 分离调用契约与租约 |
 | [FilterLowering](../../src/selfevol/lowering/filter_lowering.cpp)已有独立入口，[投影](../../src/selfevol/runtime/projection_experiment.cpp)混有 ProjectionLowering、Graph、参考表达式重建和执行 | 同一表达式在发现、编译、验证时可能出现不同解释 | R3 提取公共转换，参考路径归评估 |
-| [投影观测](../../src/selfevol/feedback/projection_observation.cpp)内含 HottestNative，[过滤机会](../../src/selfevol/feedback/opportunity.cpp)已有成本预测 | 采集、资格和排名难以独立复现 | R4 统一事实输入，保留可解释的族级策略 |
+| [投影观测](../../src/selfevol/feedback/projection_observation.cpp)内含 HottestNative，[过滤机会](../../src/selfevol/discovery/opportunity.cpp)已有成本预测 | 采集、资格和排名难以独立复现 | R4 统一事实输入，保留可解释的族级策略 |
 | [Region 生成](../../src/selfevol/compiler/llvm/region_emitter.hpp)集中多类操作，[过滤编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp)直接引用维护成本头 | 后端修改影响维护策略，难以独立测试 | R5 分离发射、链接、产物和资源核算 |
 | [KernelCatalog](../../src/selfevol/catalog/kernel_catalog.cpp)包含 RunMaintenance、AutomaticMaintenance、版本与预算管理 | 版本读写、维护调度和准入决策相互牵连 | R7 目录只管版本与租约，维护编排独立 |
 
@@ -52,6 +52,12 @@ flowchart TD
     L --> P
     S --> P
     P --> U[suboperator]
+    Host --> P
+    R --> P
+    C --> P
+    E --> L
+    M --> P
+    M --> L
     B --> P
     B --> K[kernel]
     R --> K
@@ -76,6 +82,8 @@ flowchart TD
 | `catalog` | 按数据库实例管理版本、不可变快照、获取租约、退役及保留额度 | 不调用观测、编译或评估，不依赖具体后端 |
 | `maintenance` | 驱动发现、生成、编译、评估、准入、复查、退役 | 不进入逐行或逐批执行路径，不暴露内部策略给编译器 |
 | `integration` | 将上述服务接入现有规划、物理算子、存储和设置入口 | 复用宿主生命周期，避免复制优化器、调度器或存储层 |
+
+R3 细化了图中对只读计划的依赖。绑定、目录与维护要消费同一份图及分类，原生参考须回经 Lowering 对照图和常量。只允许从消费方向图和构图入口依赖。维护目录中的投影评估在 R7 迁至 evaluation 后删除 maintenance 到 lowering 的直接依赖。
 
 ### 一次投影如何走完闭环
 

@@ -2,6 +2,10 @@
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 namespace duckdb {
 namespace selfevol {
+class SetCostModel;
+struct ObservedProjection;
+struct ProjectionWindow;
+const ObservedProjection *SelectHotProjection(const ProjectionWindow &window);
 //! Rank only graphs covered by the synthetic validation corpus.
 const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceReport &report);
 shared_ptr<BigIntAggregateKernel> EvaluateSummary(bool text, MaintenanceReport &report,

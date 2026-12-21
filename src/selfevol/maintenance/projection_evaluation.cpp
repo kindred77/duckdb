@@ -1,3 +1,6 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
+#include "duckdb/selfevol/evaluation/projection_reference.hpp"
+#include "duckdb/selfevol/lowering/projection_lowering.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -263,12 +266,12 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 	unique_ptr<Expression> expr, second;
 	vector<Value> constants;
 	context.RunFunctionInTransaction([&] {
-		if (ProjectionExperiment::Classify(hot.graph) == ProjectionKind::PAIRED_BANDS) {
-			auto refs = ProjectionExperiment::ReferenceBands();
+		if (ProjectionPrograms::Classify(hot.graph) == ProjectionKind::PAIRED_BANDS) {
+			auto refs = ProjectionReference::ReferenceBands();
 			expr = std::move(refs[0]);
 			second = std::move(refs[1]);
 		} else {
-			expr = ProjectionExperiment::ReferenceExpression(context, hot.graph);
+			expr = ProjectionReference::ReferenceExpression(context, hot.graph);
 		}
 		if (expr && hot.graph.GetRegion().constant_count) {
 			vector<unique_ptr<Expression>> expressions;
@@ -276,7 +279,7 @@ shared_ptr<const ProjectionKernel> EvaluateProjection(ClientContext &context, co
 			if (second) {
 				expressions.push_back(second->Copy());
 			}
-			auto binding = ProjectionExperiment::Describe(context, expressions);
+			auto binding = ProjectionLowering::Describe(context, expressions);
 			if (!binding || !binding->Graph().Matches(hot.graph)) {
 				expr.reset();
 				return;
