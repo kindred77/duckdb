@@ -1,4 +1,7 @@
 #include "duckdb/optimizer/rule/distributivity.hpp"
+#include "duckdb/parser/expression_map.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -14,16 +17,15 @@ DistributivityRule::DistributivityRule(ExpressionRewriter &rewriter) : Rule(rewr
 	root->expr_type = make_uniq<SpecificExpressionTypeMatcher>(ExpressionType::CONJUNCTION_OR);
 }
 
-void DistributivityRule::AddExpressionSet(Expression &expr, expression_set_t &set) {
-	// a volatile conjunct in two branches is two evaluations, so it is never common to the branches
+using FactorSet =
+    unordered_set<const_reference<Expression>, ExpressionHashFunction<Expression>, SharedExpressionEquality>;
+
+static void AddExpressionSet(Expression &expr, FactorSet &set) {
 	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-		auto &and_expr = expr.Cast<BoundConjunctionExpression>();
-		for (auto &child : and_expr.GetChildren()) {
-			if (!child->IsVolatile()) {
-				set.insert(*child);
-			}
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			set.insert(*child);
 		}
-	} else if (!expr.IsVolatile()) {
+	} else {
 		set.insert(expr);
 	}
 }
@@ -36,7 +38,7 @@ unique_ptr<Expression> DistributivityRule::ExtractExpression(BoundConjunctionExp
 		// AND, remove expression from the list
 		auto &and_expr = child->Cast<BoundConjunctionExpression>();
 		for (idx_t i = 0; i < and_expr.GetChildren().size(); i++) {
-			if (and_expr.GetChildren()[i]->Equals(expr)) {
+			if (SharedExpressionEquality {nullptr}(*and_expr.GetChildren()[i], expr)) {
 				result = std::move(and_expr.GetChildrenMutable()[i]);
 				and_expr.GetChildrenMutable().erase_at(i);
 				break;
@@ -49,7 +51,7 @@ unique_ptr<Expression> DistributivityRule::ExtractExpression(BoundConjunctionExp
 	// not an AND node(e.g. (X AND B) OR X) or this is the last expr,
 	// remove the entire expression
 	if (!result) {
-		D_ASSERT(child->Equals(expr));
+		D_ASSERT(SharedExpressionEquality {nullptr}(*child, expr));
 		result = std::move(child);
 		conj.GetChildrenMutable()[idx] = nullptr;
 	}
@@ -61,19 +63,24 @@ unique_ptr<Expression> DistributivityRule::Apply(LogicalOperator &op, vector<ref
                                                  bool &changes_made, bool is_root) {
 	auto &initial_or = bindings[0].get().Cast<BoundConjunctionExpression>();
 
+	// Absorption can discard an entire branch, including terms outside the common factor.
+	if (initial_or.IsVolatile() || initial_or.HasSubquery() || ExpressionBarrier::Contains(initial_or)) {
+		return nullptr;
+	}
+
 	// we want to find expressions that occur in each of the children of the OR
 	// i.e. (X AND A) OR (X AND B) => X occurs in all branches
 	// first, for the initial child, we create an expression set of which expressions occur
 	// this is our initial candidate set (in the example: [X, A])
-	expression_set_t candidate_set;
+	FactorSet candidate_set;
 	AddExpressionSet(*initial_or.GetChildren()[0], candidate_set);
 	// now for each of the remaining children, we create a set again and intersect them
 	// in our example: the second set would be [X, B]
 	// the intersection would leave [X]
 	for (idx_t i = 1; i < initial_or.GetChildren().size(); i++) {
-		expression_set_t next_set;
+		FactorSet next_set;
 		AddExpressionSet(*initial_or.GetChildren()[i], next_set);
-		expression_set_t intersect_result;
+		FactorSet intersect_result;
 		for (auto &expr : candidate_set) {
 			if (next_set.find(expr) != next_set.end()) {
 				intersect_result.insert(expr);
@@ -84,6 +91,22 @@ unique_ptr<Expression> DistributivityRule::Apply(LogicalOperator &op, vector<ref
 	if (candidate_set.empty()) {
 		// nothing found: abort
 		return nullptr;
+	}
+	if (initial_or.CanThrow()) {
+		// Preserve the first test and its selection. Never absorb a branch that could raise an error.
+		if (!is_root || op.type != LogicalOperatorType::LOGICAL_FILTER || candidate_set.size() != 1) {
+			return nullptr;
+		}
+		const auto &factor = candidate_set.begin()->get();
+		for (auto &branch : initial_or.GetChildren()) {
+			if (branch->GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+				return nullptr;
+			}
+			const auto &terms = branch->Cast<BoundConjunctionExpression>().GetChildren();
+			if (terms.size() < 2 || !SharedExpressionEquality {nullptr}(*terms.front(), factor)) {
+				return nullptr;
+			}
+		}
 	}
 	// now for each of the remaining expressions in the candidate set we know that it is contained in all branches of
 	// the OR

@@ -200,6 +200,95 @@ static vector<vector<idx_t>> OccurrencePaths(const CommonSubExpressionAnalysis &
 	return paths;
 }
 
+TEST_CASE("CBO shares commuted integer inputs only with matching evaluation semantics",
+          "[cbo][cbo_cse_commute][cbo_sharing_e5]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE SEQUENCE term_seq; CREATE TABLE "
+	                          "terms(a INTEGER,b INTEGER,c SMALLINT,d DOUBLE,s VARCHAR); "
+	                          "INSERT INTO terms VALUES (2,3,4,0.5,'A'),(NULL,5,6,1.0,'B')"));
+	con.BeginTransaction();
+	auto bind = [&](const string &columns, Planner &planner) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT " + columns + " FROM terms");
+		planner.CreatePlan(std::move(parser.statements[0]));
+	};
+	auto analyze = [](LogicalOperator &op) {
+		return CommonSubExpressionOptimizer::Analyze(op, op.children.at(0)->GetColumnBindings(), 64, [] {});
+	};
+	for (const auto &columns :
+	     {"a-b,b-a", "a+c,c+a", "a+d,d+a", "(d+1)+2,d+(1+2)", "a+b,b-a", "nextval('term_seq'),a+b,b+a",
+	      "try(a+b),try(b+a)", "s::INTEGER,a+b,b+a", "__internal_barrier(a),a+b,b+a"}) {
+		CAPTURE(columns);
+		Planner planner(*con.context);
+		bind(columns, planner);
+		auto result = analyze(*planner.plan);
+		REQUIRE(result);
+		for (const auto &entry : result->expressions) {
+			// An identical implicit cast inside two different calls may still be shared.
+			for (const auto &path : OccurrencePaths(*result, entry)) {
+				CHECK(path.size() > 1);
+			}
+		}
+	}
+	Planner mixed(*con.context);
+	bind("lower(s),length(lower(s)),a+b,b+a,a+0", mixed);
+	auto combined = analyze(*mixed.plan);
+	REQUIRE(combined);
+	REQUIRE(combined->expressions.size() == 2);
+	CHECK(OccurrencePaths(*combined, combined->expressions[1]) == vector<vector<idx_t>> {{2}, {3}});
+	Planner overload(*con.context);
+	bind("a+b,b+a", overload);
+	for (auto &expr : overload.plan->expressions) {
+		expr->Cast<BoundFunctionExpression>().FunctionMutable().SetFunctionCallback(
+		    [](DataChunk &input, ExpressionState &, Vector &output) { output.Reference(input.data[0]); });
+	}
+	auto rejected = analyze(*overload.plan);
+	REQUIRE(rejected);
+	CHECK(rejected->expressions.empty());
+	Planner planner(*con.context);
+	bind("b+a,a+b", planner);
+	auto &op = *planner.plan;
+	REQUIRE_FALSE(op.expressions[0]->Equals(*op.expressions[1]));
+	auto before = op.ToString();
+	for (idx_t i = 0; i < 2; i++) {
+		auto result = analyze(op);
+		REQUIRE(result);
+		REQUIRE(result->expressions.size() == 1);
+		CHECK(OccurrencePaths(*result, result->expressions[0]) == vector<vector<idx_t>> {{0}, {1}});
+		CHECK(op.ToString() == before);
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	auto selected =
+	    memo.ExtractLogicalPlan(rules.GetCandidateRecords()[0].insertion.expression, *planner.binder, budget);
+	REQUIRE(selected->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(selected->children[0]->expressions.size() == 1);
+	CHECK(selected->expressions.at(0)->Cast<BoundColumnRefExpression>().Binding() ==
+	      selected->expressions.at(1)->Cast<BoundColumnRefExpression>().Binding());
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto overflow = selected->Copy(*con.context);
+	auto execution = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
+	REQUIRE_NO_FAIL(*execution);
+	REQUIRE(execution->Collection().Count() == 2);
+	for (idx_t i = 0; i < 2; i++) {
+		CHECK(execution->Collection().GetValue(i, 0) == Value::INTEGER(5));
+		CHECK(execution->Collection().GetValue(i, 1).IsNull());
+	}
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO terms VALUES (2147483647,1,0,0,'C')"));
+	auto failed = con.Query(make_uniq<LogicalPlanStatement>(std::move(overflow)));
+	REQUIRE(failed->HasError());
+	CHECK(failed->GetError().find("1 + 2147483647") != string::npos);
+	con.Rollback();
+}
+
 TEST_CASE("Shared evaluation distinguishes parameter bindings inside an expression", "[cbo][cbo_sharing_e1]") {
 	auto make_test = [](shared_ptr<BoundParameterData> binding) {
 		auto parameter = make_uniq<BoundParameterExpression>(Identifier("p"));
