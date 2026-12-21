@@ -568,13 +568,14 @@ NativeCandidateProgram AggregateOrSourceProgram(vector<shared_ptr<const BaseStat
 } // namespace
 
 struct NativeHashJoinWork {
-	idx_t comparisons = 0;
+	idx_t probe_nodes = 0;
+	idx_t build_nodes = 0;
 	idx_t residual_nodes = 0;
 
 	double Estimate(const CostInput &input) const {
 		const auto probe = input.inputs[0].local_rows;
 		const auto build = input.inputs[1].local_rows;
-		const auto keys = NativeCandidateAdd(double(comparisons) * probe, double(comparisons) * build);
+		const auto keys = NativeCandidateAdd(double(probe_nodes) * probe, double(build_nodes) * build);
 		if (!residual_nodes || !build || !probe) {
 			return keys;
 		}
@@ -6530,15 +6531,12 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::DELIM_HASH_JOIN:
 		case NativePhysicalImplementation::HASH_JOIN: {
 			const auto &join = op.Cast<LogicalComparisonJoin>();
-			for (const auto &condition : join.conditions) {
-				hash_work.comparisons += condition.IsComparison();
-			}
-			if (hash_work.comparisons != join.conditions.size()) {
-				// Each column comparison contributes two bound references to the scalar snapshot.
-				D_ASSERT(expression_count >= 2 * hash_work.comparisons);
-				hash_work.residual_nodes =
-				    expression_count - 2 * hash_work.comparisons - join.duplicate_eliminated_columns.size();
-			}
+			hash_work.probe_nodes = scalar.left_key_nodes;
+			hash_work.build_nodes = scalar.right_key_nodes;
+			const auto key_nodes =
+			    hash_work.probe_nodes + hash_work.build_nodes + join.duplicate_eliminated_columns.size();
+			D_ASSERT(expression_count >= key_nodes);
+			hash_work.residual_nodes = expression_count - key_nodes;
 			result.cost.operation = CostOperation::HASH_JOIN;
 			result.cost.variable_state = true;
 			result.cost.extra_cpu_work = hash_work.Estimate(result.cost);

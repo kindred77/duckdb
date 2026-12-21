@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
@@ -92,6 +93,19 @@ void NativeCTEParameters::ValidateProducer(PhysicalOperator &producer) const {
 static bool IsColumnJoinCondition(const JoinCondition &condition) {
 	return condition.IsComparison() && condition.GetLHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
 	       condition.GetRHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+}
+
+static bool SupportsHashExpressionKey(const JoinCondition &condition) {
+	if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+	                                  condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+		return false;
+	}
+	auto &left = condition.GetLHS();
+	auto &right = condition.GetRHS();
+	// Binding has already applied collation functions to both sides. Match JoinHashTable's result type check.
+	return left.GetReturnType() == right.GetReturnType() && !ExpressionBarrier::Required(left) &&
+	       !ExpressionBarrier::Required(right) && !ExpressionBarrier::Contains(left) &&
+	       !ExpressionBarrier::Contains(right);
 }
 
 static const char *NativeImplementationRejection(const LogicalOperator &op, NativePhysicalImplementation implementation,
@@ -261,27 +275,27 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_UPDATE) {
 		auto &update = op.Cast<LogicalUpdate>();
-		if (update.return_chunk || update.capture_old_rows || !update.table.IsDuckTable()) {
-			return "Native UPDATE requires a DuckDB table without row capture";
+		if ((update.capture_old_rows && !update.return_chunk) || !update.table.IsDuckTable()) {
+			return "Native UPDATE requires a DuckDB table and a return chunk for OLD rows";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_DELETE) {
 		auto &del = op.Cast<LogicalDelete>();
-		if (del.return_chunk || del.expressions.empty() || !del.table.IsDuckTable()) {
-			return "Native DELETE requires a DuckDB row identifier without RETURNING";
+		if (del.expressions.empty() || !del.table.IsDuckTable()) {
+			return "Native DELETE requires a DuckDB row identifier";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_MERGE_INTO) {
 		auto &merge = op.Cast<LogicalMergeInto>();
-		if (merge.return_chunk || !merge.table.IsDuckTable()) {
-			return "Native MERGE requires a DuckDB table without RETURNING";
+		if (!merge.table.IsDuckTable()) {
+			return "Native MERGE requires a DuckDB table";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_INSERT) {
 		auto &insert = op.Cast<LogicalInsert>();
-		if (insert.return_chunk || !insert.column_index_map.empty() || !insert.insert_values.empty() ||
+		if (!insert.column_index_map.empty() || !insert.insert_values.empty() ||
 		    !insert.table.catalog.IsDuckCatalog()) {
-			return "Native INSERT requires a bound table input without RETURNING or legacy mappings";
+			return "Native INSERT requires a bound table input without legacy mappings";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_CREATE_TABLE) {
@@ -426,8 +440,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
-			if (!IsColumnJoinCondition(condition)) {
-				return "Native physical join recipe requires column comparisons";
+			if (!IsColumnJoinCondition(condition) &&
+			    !(hash && !delim && join.join_type != JoinType::MARK && SupportsHashExpressionKey(condition))) {
+				return "Unsupported native comparison join key";
 			}
 			if ((implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
 			     implementation == NativePhysicalImplementation::IE_JOIN) &&
@@ -899,6 +914,23 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			}
 		} else if (types.back() != LogicalType::ROW_TYPE) {
 			throw InternalException("Selected mutation lost its trailing row identifier");
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_UPDATE) {
+			auto &update = logical.Cast<LogicalUpdate>();
+			if (update.capture_old_rows) {
+				auto &columns = update.table.GetColumns();
+				if (update.old_row_columns.size() != columns.PhysicalColumnCount()) {
+					throw InternalException("Incomplete selected UPDATE old row");
+				}
+				idx_t i = 0;
+				for (auto &column : columns.Physical()) {
+					context.InterruptCheck();
+					auto slot = update.old_row_columns[i++];
+					if (slot >= types.size() - 1 || !types[slot].EqualsIncludingCollation(column.Type())) {
+						throw InternalException("Invalid selected UPDATE old column");
+					}
+				}
+			}
 		}
 		if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
 			auto &merge = logical.Cast<LogicalMergeInto>();

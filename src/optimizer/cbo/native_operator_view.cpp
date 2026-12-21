@@ -779,7 +779,24 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 				pending.push_back({root, 0, projection, 0});
 			}
 		} else {
-			if (pending.empty()) {
+			if (pending.empty() && (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			                        op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN)) {
+				auto &join = op.Cast<LogicalComparisonJoin>();
+				for (auto &column : join.duplicate_eliminated_columns) {
+					pending.push_back({*column, 0, false, 0});
+				}
+				for (auto &condition : join.conditions) {
+					if (condition.IsComparison()) {
+						pending.push_back({condition.GetLHS(), 0, false, 0, KeySide::LEFT});
+						pending.push_back({condition.GetRHS(), 0, false, 0, KeySide::RIGHT});
+					} else {
+						pending.push_back({condition.GetJoinExpression(), 0, false, 0});
+					}
+				}
+				for (auto &expression : op.expressions) {
+					pending.push_back({*expression, 0, false, 0});
+				}
+			} else if (pending.empty()) {
 				LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *root) {
 					pending.push_back({**root, 0, false, 0});
 				});
@@ -799,6 +816,8 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 		if (entry.depth >= 1000 || ++result.node_count > 100000) {
 			throw InvalidInputException("Native physical candidate expression limit exceeded");
 		}
+		result.left_key_nodes += entry.side == KeySide::LEFT;
+		result.right_key_nodes += entry.side == KeySide::RIGHT;
 		const auto &expression = entry.expression.get();
 		if (entry.full_batch && NativeScalarProperties::IsBatchProjection(expression)) {
 			result.batch_projection_nodes++;
@@ -857,7 +876,7 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 		idx_t child_index = 0;
 		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
 			const bool full_batch = entry.full_batch && PassesProjectionBatch(expression, child_index);
-			pending.push_back({child, entry.depth + 1, full_batch, case_conversions});
+			pending.push_back({child, entry.depth + 1, full_batch, case_conversions, entry.side});
 			child_index++;
 		});
 	}

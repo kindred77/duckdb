@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/execution/operator/persistent/physical_update.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -272,6 +274,94 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	return *fixed;
 }
 
+TEST_CASE("CBO projects returned rows from a single selected write", "[cbo][cbo_plan_selection][cbo_returning]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE actual(i BIGINT PRIMARY KEY, v INTEGER DEFAULT 5, s VARCHAR); "
+	              "CREATE TABLE baseline(i BIGINT PRIMARY KEY, v INTEGER DEFAULT 5, s VARCHAR)"));
+	auto compare = [&](const string &sql, PhysicalOperatorType sink) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(StringUtil::Replace(sql, "actual", "baseline"));
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, sink) == 1);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Equals(*expected));
+	};
+	compare("INSERT INTO actual(i,s) VALUES (1,'one'),(2,NULL) RETURNING s,v+1,i,stats(v)::VARCHAR",
+	        PhysicalOperatorType::INSERT);
+	compare("UPDATE actual SET v=v+2 WHERE i=1 RETURNING *", PhysicalOperatorType::UPDATE);
+	compare("UPDATE actual SET v=0 WHERE i=42 RETURNING v", PhysicalOperatorType::UPDATE);
+	compare("MERGE INTO actual t USING (SELECT 2::BIGINT AS id) s ON t.i=s.id WHEN MATCHED THEN UPDATE SET v=9 "
+	        "RETURNING merge_action,i,v",
+	        PhysicalOperatorType::MERGE_INTO);
+	compare("DELETE FROM actual WHERE i=1 RETURNING rowid,s,i,v", PhysicalOperatorType::DELETE_OPERATOR);
+	auto remaining = con.Query("SELECT i,v FROM actual");
+	REQUIRE_NO_FAIL(*remaining);
+	REQUIRE(CHECK_COLUMN(*remaining, 0, {2}));
+	REQUIRE(CHECK_COLUMN(*remaining, 1, {9}));
+}
+
+TEST_CASE("CBO retains old row positions in a trigger update fragment", "[cbo][cbo_plan_selection][cbo_returning]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE base(i INTEGER, s VARCHAR); CREATE TABLE audit(i INTEGER,s VARCHAR); "
+	    "INSERT INTO base VALUES(1,'old'); CREATE TRIGGER changes AFTER UPDATE ON base REFERENCING OLD TABLE AS o "
+	    "FOR EACH STATEMENT INSERT INTO audit SELECT i,s FROM o; SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("UPDATE base SET s='new' WHERE i=1 RETURNING i,s");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	vector<reference<unique_ptr<LogicalOperator>>> pending {planner.plan};
+	bool found = false;
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		if (op->type == LogicalOperatorType::LOGICAL_UPDATE && op->Cast<LogicalUpdate>().capture_old_rows) {
+			auto &old_columns = op->Cast<LogicalUpdate>().old_row_columns;
+			auto positions = old_columns;
+			REQUIRE(positions.size() == 2);
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *op));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			if (GENERATE(false, true)) {
+				old_columns[0] = DConstants::INVALID_INDEX;
+				REQUIRE_THROWS_MATCHES(
+				    optimizer.Optimize(std::move(op)), std::exception,
+				    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected UPDATE old column")));
+				con.Rollback();
+				return;
+			}
+			auto physical = optimizer.Optimize(std::move(op));
+			REQUIRE(physical->Root().type == PhysicalOperatorType::UPDATE);
+			auto &update = physical->Root().Cast<PhysicalUpdate>();
+			REQUIRE(update.capture_old_rows);
+			REQUIRE(update.old_row_columns == positions);
+			REQUIRE(update.types.size() == 4);
+			found = true;
+			break;
+		}
+		for (auto &child : op->children) {
+			pending.emplace_back(child);
+		}
+	}
+	REQUIRE(found);
+	con.Rollback();
+	auto result = con.Query("UPDATE base SET s='new' WHERE i=1 RETURNING i,s");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 1, {"new"}));
+	auto old = con.Query("SELECT * FROM audit");
+	REQUIRE_NO_FAIL(*old);
+	REQUIRE(CHECK_COLUMN(*old, 1, {"old"}));
+}
+
 TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
           "[cbo][cbo_plan_selection][cbo_mutation_input]") {
 	DuckDB db(nullptr);
@@ -299,7 +389,8 @@ TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
 	    "WHEN NOT MATCHED THEN INSERT VALUES(s.id,s.v) WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v=t.v+1";
 	REQUIRE_NO_FAIL(con.Query(
 	    "CREATE TABLE mixed(id BIGINT PRIMARY KEY,v BIGINT CHECK(v>0)); INSERT INTO mixed SELECT * FROM target"));
-	REQUIRE_NO_FAIL(con.Query("MERGE INTO mixed t USING (VALUES (10,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions));
+	apply("MERGE INTO mixed t USING (VALUES (10,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions,
+	      PhysicalOperatorType::MERGE_INTO);
 	apply("MERGE INTO target t USING (VALUES (10::BIGINT,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions,
 	      PhysicalOperatorType::MERGE_INTO);
 	auto mixed = con.Query("SELECT id,v FROM mixed ORDER BY id");
@@ -582,6 +673,9 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 	    "WITH RECURSIVE t(k) USING KEY(k) AS (SELECT 1 UNION SELECT k+1 FROM t WHERE k<4) SELECT * FROM t ORDER BY k",
 	    keyed_fault,
 	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
+	    "SELECT upper(n.label),n.id,r.v-1 FROM t n JOIN recurring.t r ON r.label=n.label WHERE n.v>0) SELECT * FROM t "
+	    "ORDER BY ALL",
+	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
 	    "SELECT upper(n.label) COLLATE nocase,n.id,r.v-1 FROM t n JOIN recurring.t r ON r.id=n.id WHERE n.v>0) "
 	    "SELECT * FROM t ORDER BY ALL",
 	    domain + "WITH RECURSIVE t(n) AS (SELECT d.a UNION ALL SELECT n+1 FROM t WHERE n<d.b) SELECT n FROM t) q ORDER "
@@ -624,22 +718,6 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
 	}
-}
-
-TEST_CASE("CBO checks collated comparison join capability inside recursion",
-          "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	con.BeginTransaction();
-	Parser parser(*con.context);
-	parser.ParseQuery(
-	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
-	    "SELECT upper(n.label),n.id,r.v-1 FROM t n JOIN recurring.t r ON r.label=n.label WHERE n.v>0) SELECT * FROM t "
-	    "ORDER BY ALL");
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
-	con.Rollback();
 }
 
 TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
@@ -1065,6 +1143,29 @@ TEST_CASE("CBO compares native disjunctive branches with the unsplit join",
 	}
 }
 
+TEST_CASE("CBO preserves payloads for normalized hash keys", "[cbo][cbo_plan_selection][cbo_blockwise]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE left_names(k VARCHAR, n INTEGER); CREATE TABLE right_names(k VARCHAR, n INTEGER); "
+	    "INSERT INTO left_names VALUES ('a',1),('A',2),('b',3),(NULL,4); INSERT INTO right_names VALUES "
+	    "('A',1),('B',2),('C',3),(NULL,4)"));
+	const string sql = "SELECT l.k,l.n,r.k,r.n FROM left_names l FULL JOIN right_names r ON l.k COLLATE nocase IS NOT "
+	                   "DISTINCT FROM r.k ORDER BY l.n,r.n";
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() == 5);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::HASH_JOIN) == 1);
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*expected));
+}
+
 TEST_CASE("CBO binds blockwise and hash residual predicates against both full inputs",
           "[cbo][cbo_plan_selection][cbo_blockwise]") {
 	DuckDB db(nullptr);
@@ -1085,14 +1186,32 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 		REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	}
+	for (const auto &key : vector<string> {"a.i::TINYINT", "a.i+random()", "__internal_barrier(a.i)"}) {
+		CAPTURE(key);
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM bl a LEFT JOIN br b ON " + key + "=b.k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
 	con.Commit();
 	using Type = LogicalOperatorType;
 	struct JoinCase {
 		string sql;
 		Type logical;
 		bool hash = false;
+		idx_t left_nodes = 1;
+		idx_t right_nodes = 1;
 	};
 	const vector<JoinCase> cases {
+	    {"SELECT a.i,b.v FROM bl a FULL JOIN br b ON a.i::BIGINT=b.k::BIGINT ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true, 2, 2},
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON sign(a.i)::INTEGER=b.k AND (a.j<>b.v OR a.j IS NULL OR b.v IS "
+	     "NULL) ORDER "
+	     "BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true, 3, 1},
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i IS NOT DISTINCT FROM sign(b.k)::INTEGER ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true, 1, 3},
 	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k AND (a.j<>b.v OR a.j IS NULL OR b.v IS NULL) ORDER BY ALL",
 	     Type::LOGICAL_COMPARISON_JOIN, true},
 	    {"SELECT a.i,b.v FROM bl a FULL JOIN br b ON a.i IS NOT DISTINCT FROM b.k AND abs(a.j-b.v)<2 ORDER BY ALL",
@@ -1148,7 +1267,9 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::HASH_JOIN);
 				REQUIRE(nodes > 2);
 				CHECK(join->input.extra_cpu_work ==
-				      9 + (nodes - 2) * MinValue(20.0, MaxValue(5.0, join->input.output.local_rows)));
+				      5 * entry.left_nodes + 4 * entry.right_nodes +
+				          (nodes - entry.left_nodes - entry.right_nodes) *
+				              MinValue(20.0, MaxValue(5.0, join->input.output.local_rows)));
 			} else {
 				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN);
 				CHECK(join->input.column_data_block.has_value());

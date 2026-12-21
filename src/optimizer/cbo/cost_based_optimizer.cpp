@@ -27,6 +27,11 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
@@ -180,6 +185,38 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 
 enum class Admission : uint8_t { CLIENT, DIRECT };
 
+bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t &expressions) {
+	vector<pair<reference<const Expression>, idx_t>> scalar;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](const unique_ptr<Expression> *expression) { scalar.emplace_back(**expression, 0); });
+	while (!scalar.empty()) {
+		context.InterruptCheck();
+		auto current = scalar.back();
+		scalar.pop_back();
+		auto &expression = current.first.get();
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
+			auto &aggregate = expression.Cast<BoundAggregateExpression>();
+			if (aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT &&
+			    aggregate.Function().HasRewriteCallback() &&
+			    aggregate.Function().GetRewritePolicy() == AggregateRewritePolicy::MANDATORY) {
+				return false;
+			}
+		}
+		if (current.second >= 1000 || ++expressions > 100000 ||
+		    expression.GetReturnType().id() == LogicalTypeId::UNKNOWN ||
+		    expression.GetReturnType().id() == LogicalTypeId::INVALID ||
+		    expression.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY ||
+		    expression.GetExpressionClass() == ExpressionClass::BOUND_REF ||
+		    (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		     expression.Cast<BoundColumnRefExpression>().Depth())) {
+			return false;
+		}
+		ExpressionIterator::EnumerateChildren(
+		    expression, [&](const Expression &child) { scalar.emplace_back(child, current.second + 1); });
+	}
+	return true;
+}
+
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission) {
 	context.InterruptCheck();
 	if (HasOptimizerCallbacks(context)) {
@@ -266,33 +303,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				}
 			}
 		}
-		vector<pair<reference<const Expression>, idx_t>> scalar;
-		LogicalOperatorVisitor::EnumerateExpressions(
-		    op, [&](const unique_ptr<Expression> *expression) { scalar.emplace_back(**expression, 0); });
-		while (!scalar.empty()) {
-			context.InterruptCheck();
-			auto current = scalar.back();
-			scalar.pop_back();
-			auto &expression = current.first.get();
-			if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
-				auto &aggregate = expression.Cast<BoundAggregateExpression>();
-				if (aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT &&
-				    aggregate.Function().HasRewriteCallback() &&
-				    aggregate.Function().GetRewritePolicy() == AggregateRewritePolicy::MANDATORY) {
-					return false;
-				}
-			}
-			if (current.second >= 1000 || ++expressions > 100000 ||
-			    expression.GetReturnType().id() == LogicalTypeId::UNKNOWN ||
-			    expression.GetReturnType().id() == LogicalTypeId::INVALID ||
-			    expression.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY ||
-			    expression.GetExpressionClass() == ExpressionClass::BOUND_REF ||
-			    (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-			     expression.Cast<BoundColumnRefExpression>().Depth())) {
-				return false;
-			}
-			ExpressionIterator::EnumerateChildren(
-			    expression, [&](const Expression &child) { scalar.emplace_back(child, current.second + 1); });
+		if (!CanOptimizeScalars(context, op, expressions)) {
+			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 			auto split = DisjunctiveJoinRewriter::Classify(op);
@@ -342,6 +354,26 @@ std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType ty
 	}
 }
 
+bool ReturnsRows(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_INSERT:
+		return op.Cast<LogicalInsert>().return_chunk;
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		return op.Cast<LogicalUpdate>().return_chunk;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		return op.Cast<LogicalDelete>().return_chunk;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		return op.Cast<LogicalMergeInto>().return_chunk;
+	default:
+		return false;
+	}
+}
+
+bool IsReturningProjection(const LogicalOperator &op) {
+	return op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1 &&
+	       ReturnsRows(*op.children.front());
+}
+
 bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {
 	context.InterruptCheck();
 	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
@@ -355,6 +387,11 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 			return false;
 		}
 		return CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
+	}
+	if (IsReturningProjection(plan)) {
+		idx_t expressions = 0;
+		return CanOptimizeScalars(context, plan, expressions) &&
+		       CanOptimizeStatement(context, *plan.children.front(), depth + 1, admission);
 	}
 	if (auto sink = StatementSink(plan.type)) {
 		return NativePhysicalPlanBuilder::IsSupported(plan, *sink, plan.children.size()) &&
@@ -422,7 +459,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	}
 	const auto type = plan->type;
 	const auto sink = StatementSink(type);
-	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink) {
+	const bool returning = IsReturningProjection(*plan);
+	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink &&
+	    !returning) {
 		return SelectPlan(std::move(plan), inspect);
 	}
 	const bool consumes_bindings = type == LogicalOperatorType::LOGICAL_DELETE ||
@@ -481,8 +520,19 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 			return selected;
 		}
 		implementation = NativePhysicalImplementation::EXPLAIN;
+	} else if (returning) {
+		// A write can change every input value. Prepare callbacks without pre-write column statistics.
+		if (!Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
+			StatisticsPropagator statistics(context, checkpoint);
+			for (auto &expression : plan->expressions) {
+				checkpoint();
+				statistics.PropagateExpressionStatistics(expression, {});
+			}
+		}
+		plan->SetEstimatedCardinality(selected.root->estimated_cardinality);
+		implementation = NativePhysicalImplementation::PROJECTION;
 	} else if (sink) {
-		plan->SetEstimatedCardinality(1);
+		plan->SetEstimatedCardinality(ReturnsRows(*plan) ? selected.root->estimated_cardinality : 1);
 		implementation = *sink;
 	}
 	auto wrapper = MakePhysicalStatementNode(std::move(plan), implementation, stage, cost);
