@@ -14,6 +14,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry);
 void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry);
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry);
 NativeRuleDefinition CreateNativeJoinRule();
+NativeRuleDefinition CreateJoinOrientationRule();
 void RegisterNativeJoinRules(NativeRuleRegistry &registry);
 void RegisterNativeFilteringJoinRules(NativeRuleRegistry &registry);
 void RegisterNativeTopNRules(NativeRuleRegistry &registry);

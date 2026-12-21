@@ -447,6 +447,15 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	idx_t expected_rows = 4;
 	bool compound = false;
 	bool permuted = false;
+	bool orientation = false;
+	SECTION("outer and filtering joins retain both physical orientations") {
+		const string kind = GENERATE("LEFT", "FULL", "SEMI", "ANTI");
+		CAPTURE(kind);
+		orientation = true;
+		expected_rows = kind == "LEFT" ? 6 : kind == "FULL" ? 7 : 2;
+		sql = "SELECT * FROM cbo_ja a " + kind + " JOIN cbo_jb b ON a.k=b.k";
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; SET disabled_optimizers='join_order'"));
+	}
 	SECTION("chain predicates") {
 	}
 	SECTION("both join inputs have a full output permutation") {
@@ -483,7 +492,15 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 	auto alternatives = memo.GetLogicalGroupExpressions(root);
-	REQUIRE(alternatives.size() >= 4);
+	if (orientation) {
+		REQUIRE(alternatives.size() == 2);
+		auto &before = memo.GetOperatorSnapshot(original).GetOperator().Cast<LogicalComparisonJoin>();
+		auto &after = memo.GetOperatorSnapshot(alternatives[1]).GetOperator().Cast<LogicalComparisonJoin>();
+		CHECK(after.join_type == InverseJoinType(before.join_type));
+		CHECK(memo.GetChildGroups(original)[0] == memo.GetChildGroups(alternatives[1])[1]);
+	} else {
+		REQUIRE(alternatives.size() >= 4);
+	}
 	REQUIRE(alternatives[0] == original);
 	if (compound) {
 		bool residual = false;
@@ -499,8 +516,8 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 		}
 		scans += memo.GetOperatorSnapshot(GroupExpressionId(e)).GetOperator().type == LogicalOperatorType::LOGICAL_GET;
 	}
-	REQUIRE(scans == 3);
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order'"));
+	REQUIRE(scans == (orientation ? 2 : 3));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
 	for (auto expression : alternatives) {
 		auto mapping = memo.GetGroupSlotMapping(root, memo.GetExpressionGroup(expression));
 		auto selected = memo.ExtractLogicalPlan(expression, *planner.binder, budget);
@@ -586,17 +603,19 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 	JoinRuleTables(con);
 	bool all_disabled = false;
 	string sql = "SELECT * FROM cbo_ja a LEFT JOIN cbo_jb b ON a.k=b.k";
-	SECTION("outer join boundary") {
+	SECTION("outer join boundary with fixed build side") {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='build_side_probe_side'"));
 	}
 	SECTION("join ordering disabled") {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order'"));
 		sql = JOIN_SQL;
 	}
 	SECTION("all join exploration disabled") {
-		REQUIRE_NO_FAIL(con.Query("SET "
-		                          "disabled_optimizers='join_order,disjunctive_join_rewriter,deliminator,empty_result_"
-		                          "pullup,join_to_semi_join,mark_join_simplifier,in_clause,window_join_pushdown,"
-		                          "duplicate_eliminated_domain'"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "SET "
+		    "disabled_optimizers='build_side_probe_side,join_order,disjunctive_join_rewriter,deliminator,empty_result_"
+		    "pullup,join_to_semi_join,mark_join_simplifier,in_clause,window_join_pushdown,"
+		    "duplicate_eliminated_domain'"));
 		all_disabled = true;
 		sql = JOIN_SQL;
 	}

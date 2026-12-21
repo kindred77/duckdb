@@ -1088,3 +1088,16 @@ nextval 偏移 1 返回 2。limit_pushdown.test:18 在 4 行取 4 行时仍选�
 沿用 NativeOperatorSnapshot、TableScanBindData 的复制及身份比较。受原开关、遍历配额与 DML 屏障约束。
 默认和相邻测试 122 项通过。强制 CBO 7 份中 6 份通过，涵盖非常量偏移、UNNEST、DISTINCT、窗口、
 NULLS FIRST 和 NULLS LAST。新增检查覆盖零预算、原预算与关闭开关。未引入依赖。
+
+### 比较连接的构建侧
+
+第 45 项沿用 INNER 图枚举。外连接和过滤连接参考 GPORCA 交换输入后保留原表达式参与竞争的方式，
+复用 BuildProbeSideOptimizer::FlipChildren、冻结片段和物理能力检查。交换输出块时同步换位布局，
+SEMI/ANTI 保留原输出侧。排除递归、专用来源、MARK/SINGLE、易变、可能抛错及任意条件。
+单独禁用 build_side_probe_side 时不登记交换候选。尚未覆盖 ANY、Delim 或所有派生布局。
+
+对全部派生表达式再交换使 runtime_domain 原例丢失物化，聚合输入从 20 增至 10000。
+限定原始表达式后同一预算下两次 CTE 读取恢复，实测聚合输入回到 20。原断言不变。
+LEFT、FULL、SEMI、ANTI 各保留两个方向，两表仍各扫描一次，提取两个计划逐列逐行比较，通过 118 项相邻回归。
+4 行与 9000 行的非对称对照返回 9001、9001、3、1 行，仍选原方向。#5 核对哈希构建与探测的工作量差异，
+不把候选覆盖当作收益证明。无新增依赖。

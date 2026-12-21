@@ -36,6 +36,7 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 	void VisitExpression(unique_ptr<Expression> *expression) override {};
 
+	static void FlipChildren(LogicalOperator &op);
 	static double GetBuildSize(vector<LogicalType> types, idx_t cardinality);
 
 private:
