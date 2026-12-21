@@ -474,6 +474,64 @@ TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_pl
 	con.Commit();
 }
 
+TEST_CASE("CBO requires row statistics to prune a filtered scan", "[cbo][cbo_plan_selection][cbo_empty_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE domain_rows AS SELECT i,CASE WHEN i%2=0 THEN i END AS k FROM range(20) t(i);"
+	    "CREATE VIEW domain_view AS SELECT * FROM domain_rows; SET debug_enable_cbo=true"));
+	auto check = [&](const string &sql, bool empty, idx_t rows) {
+		CAPTURE(sql, empty);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::EMPTY_RESULT) == (empty ? 1 : 0));
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == (empty ? 0 : 1));
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == rows);
+	};
+	const string sql = "SELECT * FROM domain_view WHERE i>10000";
+	check(sql, true, 0);
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = false;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &engine, const CostContext &best) {
+			    reference<const CostContext> leaf = best;
+			    while (leaf.get().children.size() == 1) {
+				    leaf = *leaf.get().children.front();
+			    }
+			    REQUIRE(memo.GetOperatorSnapshot(leaf.get().expression).GetOperator().type ==
+			            LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+			    bool priced = false;
+			    for (auto &alternative : engine.GetOptimizationContext(leaf.get().context).cost_contexts) {
+				    if (alternative->IsExecutable() && !alternative->enforcer &&
+				        memo.GetOperatorSnapshot(alternative->expression).GetOperator().type ==
+				            LogicalOperatorType::LOGICAL_GET) {
+					    CHECK(alternative->cost.total > leaf.get().cost.total);
+					    priced = true;
+				    }
+			    }
+			    CHECK(priced);
+		    });
+	}
+	con.Commit();
+	check("SELECT k,i FROM domain_rows WHERE k<0", true, 0);
+	check("SELECT k FROM domain_rows WHERE k IS NULL", false, 10);
+	check("SELECT i FROM domain_rows WHERE i=19", false, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	check(sql, false, 0);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers;INSERT INTO domain_rows VALUES (10001,NULL)"));
+	check(sql, false, 1);
+}
+
 TEST_CASE("CBO keeps secure view statistics and caller expressions outside hidden rows",
           "[cbo][cbo_plan_selection][cbo_secure_view]") {
 	DuckDB db(nullptr);
