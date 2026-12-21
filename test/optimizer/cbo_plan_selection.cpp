@@ -6855,6 +6855,17 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 		    reverse ? (PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + idx_t(threads > 1)) * STANDARD_VECTOR_SIZE : 0;
 		CHECK(plan.delivery_writes == double((CTELifecycleSource::ROWS + copied) * sizeof(int64_t)));
 		CHECK(readers.buffered == 2 - idx_t(reverse));
+		const auto appended = inner.exchange->AppendedChunkCount();
+		const auto total = (CTELifecycleSource::ROWS + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+		const auto needed = 131072 / STANDARD_VECTOR_SIZE + 1;
+		CHECK(appended >= needed);
+		CHECK(appended <= total);
+		if (threads == 1) {
+			// A buffered source yields between windows even when the downstream spool stops throttling.
+			const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+			const auto prefix = MinValue<idx_t>(total, ((needed + window - 1) / window) * window);
+			CHECK(appended == (relay || reverse ? prefix : total));
+		}
 		CHECK(inner.working_table->Count() == (reverse ? CTELifecycleSource::ROWS : 0));
 		const auto reserved =
 		    outer.working_table->AllocationSize() / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
