@@ -224,6 +224,7 @@ struct InputRuleEligibility {
 	bool key_domains = false;
 	bool placement = false;
 	bool has_mark = false;
+	bool grouped_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
 
@@ -272,6 +273,15 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 		    !op.Cast<LogicalAggregate>().groups.empty()) {
 			eligible->grouped_aggregates++;
+			auto inner_join = [](const LogicalOperator &input) {
+				return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+				       input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+			};
+			if (op.children.size() == 1 && inner_join(*op.children.front())) {
+				for (auto &child : op.children.front()->children) {
+					eligible->grouped_join_graph |= inner_join(*child);
+				}
+			}
 		}
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			eligible->has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
@@ -787,6 +797,11 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		stages.push_back({SearchStageId(2), nullopt, remaining / 2});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
+	} else if (!options.stages && policy.enabled && eligible.grouped_join_graph &&
+	           !policy.disabled.count(OptimizerType::JOIN_ORDER) && remaining / 8 > 0) {
+		// Join enumeration can invalidate the grouped winner before its new inputs have been priced.
+		stages[1].optional_work_limit = remaining / 8;
+		stages.push_back({SearchStageId(2), vector<RuleId> {}});
 	}
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);

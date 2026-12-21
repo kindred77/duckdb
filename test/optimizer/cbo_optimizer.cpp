@@ -3789,6 +3789,69 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 	}
 }
 
+TEST_CASE("CBO reprices grouped join alternatives before the query budget is exhausted",
+          "[cbo][cbo_grouped_join_pricing]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=2; SET memory_limit='1GB';"
+	              "CREATE TABLE dim AS SELECT range::INTEGER id, (range%10)::INTEGER region FROM range(1000);"
+	              "CREATE TABLE small AS SELECT range::INTEGER id FROM range(100);"
+	              "CREATE TABLE fact AS SELECT range::INTEGER id, (range%1000)::INTEGER k,"
+	              "(range%101)::INTEGER v FROM range(200000); ANALYZE"));
+	const string sql = "SELECT d.region,count(*) n,sum(f.v) total FROM fact f JOIN dim d ON f.k=d.id "
+	                   "JOIN small s ON d.id=s.id GROUP BY d.region ORDER BY d.region";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = prune;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		const auto &info = optimizer.GetInfo();
+		CHECK(info.selected_cost < info.incumbent_cost);
+		CHECK(info.optional_work < options.optional_work_limit);
+		REQUIRE(info.stages.size() == 3);
+		auto &pricing = info.stages.back();
+		CHECK(pricing.outcome == SearchOutcome::COMPLETED);
+		CHECK(pricing.best_cost == info.selected_cost);
+		for (auto enabled : pricing.exploration_rules) {
+			CHECK_FALSE(enabled);
+		}
+		idx_t work = info.pre_search_work;
+		for (auto &stage : info.stages) {
+			work += stage.optional_work;
+		}
+		CHECK(work == info.optional_work);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+	}
+	con.Commit();
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 10);
+	vector<int64_t> totals(10, 0);
+	for (idx_t i = 0; i < 200000; i++) {
+		if (i % 1000 < 100) {
+			totals[i % 10] += i % 101;
+		}
+	}
+	for (idx_t i = 0; i < totals.size(); i++) {
+		CHECK(result->Collection().GetValue(0, i) == Value::INTEGER(NumericCast<int32_t>(i)));
+		CHECK(result->Collection().GetValue(1, i) == Value::BIGINT(2000));
+		CHECK(result->Collection().GetValue(2, i) == Value::HUGEINT(totals[i]));
+	}
+}
+
 TEST_CASE("CBO product compilation consumes default and explicit search strategies and reuses their fixed plans",
           "[cbo][cbo_optimizer][cbo_a55_product_stages]") {
 	const auto strategy = GENERATE(0, 1, 2, 3);
