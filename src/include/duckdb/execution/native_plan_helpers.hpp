@@ -74,5 +74,9 @@ PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPla
                                              const std::function<PhysicalOperator &(idx_t)> &child);
 PhysicalOperator &BuildNativeExplain(ClientContext &context, PhysicalPlanGenerator &generator, LogicalExplain &op,
                                      PhysicalOperator &child, bool single_plan, string logical_plan_opt);
+PhysicalOperator &BuildNativeInsert(ClientContext &context, PhysicalPlanGenerator &generator, LogicalInsert &op,
+                                    optional_ptr<PhysicalOperator> input);
+PhysicalOperator &BuildNativeCreateTable(ClientContext &context, PhysicalPlanGenerator &generator,
+                                         LogicalCreateTable &op, const std::function<PhysicalOperator &()> &input);
 PhysicalOperator &BuildNativePrepare(PhysicalPlanGenerator &generator, LogicalPrepare &op);
 } // namespace duckdb

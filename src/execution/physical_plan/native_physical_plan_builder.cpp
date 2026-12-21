@@ -1,6 +1,10 @@
 #include "duckdb/execution/operator/helper/physical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
+#include "duckdb/planner/operator/logical_create_table.hpp"
+#include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/execution/operator/projection/physical_pivot.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -203,6 +207,12 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
 		break;
+	case NativePhysicalImplementation::INSERT:
+		expected = LogicalOperatorType::LOGICAL_INSERT;
+		break;
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
+		expected = LogicalOperatorType::LOGICAL_CREATE_TABLE;
+		break;
 	case NativePhysicalImplementation::COPY_TO_FILE:
 		expected = LogicalOperatorType::LOGICAL_COPY_TO_FILE;
 		break;
@@ -236,6 +246,19 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
+	}
+	if (expected == LogicalOperatorType::LOGICAL_INSERT) {
+		auto &insert = op.Cast<LogicalInsert>();
+		if (insert.return_chunk || !insert.column_index_map.empty() || !insert.insert_values.empty() ||
+		    !insert.table.catalog.IsDuckCatalog()) {
+			return "Native INSERT requires a bound table input without RETURNING or legacy mappings";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_CREATE_TABLE) {
+		auto &create = op.Cast<LogicalCreateTable>();
+		if (!create.info || !create.info->base || !create.schema.catalog.IsDuckCatalog()) {
+			return "Native CTAS requires a bound DuckDB target";
+		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		auto &copy = op.Cast<LogicalCopyToFile>();
@@ -832,6 +855,24 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		}
 		break;
 	}
+	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::CREATE_TABLE_AS: {
+		const auto &columns = logical.type == LogicalOperatorType::LOGICAL_INSERT
+		                          ? logical.Cast<LogicalInsert>().table.GetColumns()
+		                          : logical.Cast<LogicalCreateTable>().info->Base().columns;
+		auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != columns.PhysicalColumnCount()) {
+			throw InternalException("Invalid selected write input layout");
+		}
+		idx_t slot = 0;
+		for (auto &col : columns.Physical()) {
+			context.InterruptCheck();
+			if (!types[slot++].EqualsIncludingCollation(col.Type())) {
+				throw InternalException("Selected write input changed column type");
+			}
+		}
+		break;
+	}
 	case NativePhysicalImplementation::COPY_TO_FILE: {
 		auto &copy = logical.Cast<LogicalCopyToFile>();
 		const auto &types = logical.children[0]->types;
@@ -1062,6 +1103,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeExplain(generator.context, generator, explain, child(0), node.explain_single_plan,
 		                          std::move(explain.logical_plan_opt));
 	}
+	case NativePhysicalImplementation::INSERT:
+		return BuildNativeInsert(generator.context, generator, local.Cast<LogicalInsert>(), child(0));
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
+		return BuildNativeCreateTable(generator.context, generator, local.Cast<LogicalCreateTable>(),
+		                              [&]() -> PhysicalOperator & { return child(0); });
 	case NativePhysicalImplementation::COPY_TO_FILE:
 		return generator.CreatePlan(local.Cast<LogicalCopyToFile>(), child(0));
 	case NativePhysicalImplementation::PREPARE: {

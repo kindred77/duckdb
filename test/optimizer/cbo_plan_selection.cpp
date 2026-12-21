@@ -272,6 +272,45 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	return *fixed;
 }
 
+TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_selection][cbo_write_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; CREATE TABLE target(id BIGINT PRIMARY KEY, v "
+	                          "BIGINT DEFAULT 42 CHECK(v>0))"));
+	auto execute = [&](const string &sql, PhysicalOperatorType expected, idx_t count) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == expected);
+		REQUIRE(fixed.children.size() == count);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+	};
+	execute("INSERT INTO target(id) SELECT i FROM range(5) t(i) WHERE i%2=0 ORDER BY i DESC",
+	        PhysicalOperatorType::INSERT, 1);
+	execute("INSERT INTO target(v,id) VALUES (9,3)", PhysicalOperatorType::INSERT, 1);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO target(v,id) VALUES (7,2) ON CONFLICT(id) DO UPDATE SET v=excluded.v"));
+	REQUIRE_FAIL(con.Query("INSERT INTO target VALUES (7,11),(8,-1)"));
+	auto rows = con.Query("SELECT id,v FROM target ORDER BY id");
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {0, 2, 3, 4}));
+	REQUIRE(CHECK_COLUMN(*rows, 1, {42, 7, 9, 42}));
+	execute("CREATE TABLE copied AS SELECT id,v FROM target ORDER BY id DESC", PhysicalOperatorType::CREATE_TABLE_AS,
+	        1);
+	execute("CREATE TABLE IF NOT EXISTS copied AS SELECT error('unused input') AS v FROM range(1)",
+	        PhysicalOperatorType::CREATE_TABLE, 0);
+	auto copy = con.Query("SELECT * FROM copied");
+	REQUIRE_NO_FAIL(*copy);
+	REQUIRE(CHECK_COLUMN(*copy, 0, {4, 3, 2, 0}));
+	REQUIRE(CHECK_COLUMN(*copy, 1, {42, 9, 7, 42}));
+	execute("CREATE OR REPLACE TABLE copied AS SELECT sum(v) AS s FROM target", PhysicalOperatorType::CREATE_TABLE_AS,
+	        1);
+	auto total = con.Query("SELECT s::BIGINT FROM copied");
+	REQUIRE_NO_FAIL(*total);
+	REQUIRE(CHECK_COLUMN(*total, 0, {100}));
+}
+
 TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
 	DuckDB db(nullptr);
 	Connection con(db);

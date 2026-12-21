@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/execution/operator/persistent/physical_batch_insert.hpp"
@@ -146,8 +147,13 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalInsert &op) {
 		D_ASSERT(op.children.size() == 1);
 		plan = CreatePlanRecursive(*op.children[0]);
 	}
-	dependencies.AddDependency(op.table);
-	return op.table.catalog.PlanInsert(context, *this, op, plan);
+	return BuildNativeInsert(context, *this, op, plan);
+}
+
+PhysicalOperator &BuildNativeInsert(ClientContext &context, PhysicalPlanGenerator &generator, LogicalInsert &op,
+                                    optional_ptr<PhysicalOperator> input) {
+	generator.dependencies.AddDependency(op.table);
+	return op.table.catalog.PlanInsert(context, generator, op, input);
 }
 
 } // namespace duckdb

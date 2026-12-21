@@ -321,6 +321,19 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
 }
 
+std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType type) {
+	switch (type) {
+	case LogicalOperatorType::LOGICAL_INSERT:
+		return NativePhysicalImplementation::INSERT;
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+		return NativePhysicalImplementation::CREATE_TABLE_AS;
+	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
+		return NativePhysicalImplementation::COPY_TO_FILE;
+	default:
+		return std::nullopt;
+	}
+}
+
 bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {
 	context.InterruptCheck();
 	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
@@ -335,9 +348,8 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		}
 		return CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
 	}
-	if (plan.type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
-		return NativePhysicalPlanBuilder::IsSupported(plan, NativePhysicalImplementation::COPY_TO_FILE,
-		                                              plan.children.size()) &&
+	if (auto sink = StatementSink(plan.type)) {
+		return NativePhysicalPlanBuilder::IsSupported(plan, *sink, plan.children.size()) &&
 		       CanOptimizePlan(context, *plan.children[0], depth + 1, admission);
 	}
 	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
@@ -401,8 +413,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
-	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE &&
-	    type != LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+	const auto sink = StatementSink(type);
+	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink) {
 		return SelectPlan(std::move(plan), inspect);
 	}
 	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect);
@@ -437,9 +449,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 			return selected;
 		}
 		implementation = NativePhysicalImplementation::EXPLAIN;
-	} else if (type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+	} else if (sink) {
 		plan->SetEstimatedCardinality(1);
-		implementation = NativePhysicalImplementation::COPY_TO_FILE;
+		implementation = *sink;
 	}
 	auto wrapper = MakePhysicalStatementNode(std::move(plan), implementation, stage, cost);
 	wrapper->children.push_back(std::move(selected.root));

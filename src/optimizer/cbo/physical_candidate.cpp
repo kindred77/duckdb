@@ -221,6 +221,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
 	case NativePhysicalImplementation::COPY_TO_FILE:
 	case NativePhysicalImplementation::PREPARE:
 		return {OrderPreservationType::INSERTION_ORDER, false};
@@ -418,6 +420,8 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::EXCEPT_DISTINCT:
 	case NativePhysicalImplementation::INTERSECT_DISTINCT:
 	case NativePhysicalImplementation::EXPLAIN:
+	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
 	case NativePhysicalImplementation::COPY_TO_FILE:
 	case NativePhysicalImplementation::PREPARE:
 		return NativeSourceKind::SINGLE;

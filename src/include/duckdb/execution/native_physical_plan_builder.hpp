@@ -103,6 +103,8 @@ enum class NativePhysicalImplementation : uint8_t {
 	PIVOT,
 	SECURE_VIEW,
 	COPY_TO_FILE,
+	INSERT,
+	CREATE_TABLE_AS,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
