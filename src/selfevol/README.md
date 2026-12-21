@@ -6,6 +6,8 @@
 |---|---|
 | 图是否合法、两个结构能否复用同一份代码 | [program](program/README.md) |
 | 一段 SQL 表达式能否转换为计算图 | [lowering](lowering/README.md) |
+| 宿主何时绑定投影内核 | [integration](integration/README.md) |
+| 如何创建独立参考表达式 | [evaluation](evaluation/README.md) |
 | 原语输入与结果类型是否合法 | [suboperator](suboperator/README.md) |
 | 内核调用契约在哪里 | [kernel](../include/duckdb/selfevol/kernel/README.md) |
 | 如何找到真实负载中的优化机会 | [feedback](feedback/README.md) |

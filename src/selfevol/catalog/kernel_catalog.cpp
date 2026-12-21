@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
@@ -662,7 +663,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		report.observed_graphs = window.entries.size();
 		if (auto entry = window.HottestNative()) {
 			if (family == MaintenanceFamily::DOUBLE_BANDS &&
-			    ProjectionExperiment::Classify(*entry->pattern.graph) != ProjectionKind::DOUBLE_BANDS) {
+			    ProjectionPrograms::Classify(*entry->pattern.graph) != ProjectionKind::DOUBLE_BANDS) {
 				report.status = MaintenanceStatus::UNSUPPORTED;
 				return report;
 			}
@@ -776,7 +777,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		candidate->projection = EvaluateProjection(context, *hot, report, pages);
 		if (candidate->projection) {
 			KernelABI abi;
-			switch (ProjectionExperiment::Classify(hot->graph)) {
+			switch (ProjectionPrograms::Classify(hot->graph)) {
 			case ProjectionKind::PAIRED_BANDS:
 				abi = {32U, KernelLayout::MIXED_PACKED_LABELS};
 				break;

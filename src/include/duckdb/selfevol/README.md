@@ -2,6 +2,8 @@
 
 [实现与职责总览](../../../selfevol/README.md)
 
+- [evaluation](evaluation/README.md)
+- [lowering](lowering/README.md)
 - [kernel](kernel/README.md)
 - [suboperator](suboperator/README.md)
 - [program](program/README.md)

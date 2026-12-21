@@ -2,9 +2,10 @@
 #include <array>
 
 #include "duckdb/selfevol/feedback/computation_pattern.hpp"
-#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/selfevol/program/projection_program.hpp"
 
 namespace duckdb {
+class DataChunk;
 namespace selfevol {
 
 struct ProjectionPattern {
@@ -82,7 +83,7 @@ private:
 	                      const vector<unique_ptr<Expression>> &expressions);
 	shared_ptr<PendingProjections> pending;
 	ProjectionPattern pattern;
-	unique_ptr<ProjectionBinding> binding;
+	unique_ptr<ProjectionPlan> binding;
 	ProjectionWork local;
 };
 } // namespace selfevol

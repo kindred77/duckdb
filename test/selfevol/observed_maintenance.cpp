@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "catch.hpp"
@@ -164,7 +165,7 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	REQUIRE(report.selected);
 	REQUIRE(report.selected->work.executions == rounds);
 	if (family == Cycle::Family::DOUBLE_BANDS) {
-		REQUIRE(ProjectionExperiment::Classify(report.selected->graph) == ProjectionKind::DOUBLE_BANDS);
+		REQUIRE(ProjectionPrograms::Classify(report.selected->graph) == ProjectionKind::DOUBLE_BANDS);
 	} else if (family == Cycle::Family::DOUBLE_SCAN) {
 		REQUIRE(report.selected->graph.IsDoubleThreshold());
 		REQUIRE(report.selected->work.eligible_rows > 0);
@@ -1164,10 +1165,10 @@ TEST_CASE("Self evolution quarter admission", "[.][selfevol]") {
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 	auto live = publish(2, {});
 	REQUIRE(live.status == MaintenanceStatus::PUBLISHED);
-	auto graph = ProjectionExperiment::Quarter();
+	auto graph = ProjectionPrograms::Quarter();
 	auto lease = catalog->AcquireProjection(graph);
 	REQUIRE(lease);
-	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Month()));
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionPrograms::Month()));
 	REQUIRE(catalog->Review(live, {1, 2, 200, 100, 10}) == ReviewStatus::KEPT);
 	REQUIRE(catalog->Review(live, {2, 2, 100, 200, 10}) == ReviewStatus::WATCH);
 	REQUIRE(catalog->Review(live, {3, 2, 100, 200, 10}) == ReviewStatus::RETIRED);
@@ -1187,7 +1188,7 @@ TEST_CASE("Self evolution publication review", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE dates AS SELECT DATE '1969-01-01'+(i%20000)::INTEGER d FROM range(4000000) t(i)"));
-	auto graph = ProjectionExperiment::Month();
+	auto graph = ProjectionPrograms::Month();
 	auto publish = [&](MaintenanceLimits limits) {
 		ProjectionObservation::Enable(ctx, 4096);
 		for (idx_t i = 0; i < 2; i++) {
@@ -1274,7 +1275,7 @@ TEST_CASE("Self evolution integer and date maintenance", "[.][selfevol]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE events AS SELECT i::INTEGER x,DATE '1969-01-01'+(i%20000)::INTEGER a,"
 	                          "DATE '1970-01-01'-(i%365)::INTEGER b FROM range(2000000) t(i)"));
 	for (bool dates : {false, true}) {
-		auto graph = dates ? ProjectionExperiment::DateDifference() : ProjectionExperiment::Widen();
+		auto graph = dates ? ProjectionPrograms::DateDifference() : ProjectionPrograms::Widen();
 		string sql = dates ? "SELECT min(a-b) FROM events" : "SELECT min(x::BIGINT) FROM events";
 		ProjectionObservation::Enable(ctx, 4096);
 		REQUIRE_NO_FAIL(con.Query(sql));
@@ -1347,10 +1348,10 @@ TEST_CASE("Self evolution projection maintenance", "[.][selfevol]") {
 	            (unsigned long long)report.reserved_jit_bytes, (unsigned long long)report.compilation_ns,
 	            (unsigned long long)report.elapsed_ns);
 #endif
-	auto graph = ProjectionExperiment::Month();
+	auto graph = ProjectionPrograms::Month();
 	auto lease = catalog->AcquireProjection(graph);
 	REQUIRE(lease);
-	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Product()));
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionPrograms::Product()));
 	REQUIRE_FALSE(catalog->Capture().Lookup(graph));
 	REQUIRE(observe(sql).status == MaintenanceStatus::REUSED);
 	auto expected = con.Query(sql);
@@ -1423,7 +1424,7 @@ TEST_CASE("Self evolution product maintenance", "[.][selfevol]") {
 		REQUIRE(catalog->LiveSlots() == 0);
 	} else {
 		REQUIRE(report.status == MaintenanceStatus::PUBLISHED);
-		REQUIRE(catalog->AcquireProjection(ProjectionExperiment::Product()));
+		REQUIRE(catalog->AcquireProjection(ProjectionPrograms::Product()));
 		catalog->Retire(false);
 		REQUIRE(catalog->LiveSlots() == 0);
 	}
@@ -1432,7 +1433,7 @@ TEST_CASE("Self evolution product maintenance", "[.][selfevol]") {
 TEST_CASE("Self evolution projection shutdown", "[.][selfevol]") {
 	shared_ptr<KernelCatalog> retained;
 	shared_ptr<const ProjectionKernel> lease;
-	auto graph = ProjectionExperiment::Month();
+	auto graph = ProjectionPrograms::Month();
 	{
 		DuckDB db(nullptr);
 		Connection con(db);
@@ -1494,7 +1495,7 @@ TEST_CASE("Self evolution maintenance contention", "[.][selfevol]") {
 	});
 	REQUIRE(task.get().status == MaintenanceStatus::CANCELLED);
 	REQUIRE(catalog->LiveSlots() == 0);
-	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionExperiment::Product()));
+	REQUIRE_FALSE(catalog->AcquireProjection(ProjectionPrograms::Product()));
 	auto next = ProjectionObservation::Take(ctx);
 	REQUIRE(next.entries.size() == 1);
 	REQUIRE(next.entries.front().work.executions == 2);
@@ -1765,7 +1766,7 @@ TEST_CASE("Self evolution isolated link", "[.][selfevol]") {
 }
 
 TEST_CASE("Self evolution isolated projection request", "[.][selfevol]") {
-	for (auto graph : {ProjectionExperiment::Product(), ProjectionExperiment::Month()}) {
+	for (auto graph : {ProjectionPrograms::Product(), ProjectionPrograms::Month()}) {
 		auto denied = make_shared_ptr<JitPageBudget>(1 << 20, 512ULL << 20, 0);
 		REQUIRE_THROWS_WITH(CompileProjection(graph, denied), Catch::Contains("transfer"));
 		REQUIRE(denied->reserved == 0);
@@ -1782,18 +1783,18 @@ TEST_CASE("Self evolution isolated projection request", "[.][selfevol]") {
 
 TEST_CASE("Self evolution JIT page admission", "[.][selfevol]") {
 	auto tiny = make_shared_ptr<JitPageBudget>(1024 * 1024, 1);
-	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Product(), tiny), Catch::Contains("compiler budget"));
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionPrograms::Product(), tiny), Catch::Contains("compiler budget"));
 	REQUIRE(tiny->reserved == 0);
 	auto budget = make_shared_ptr<JitPageBudget>(1);
-	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Product(), budget), Catch::Contains("page budget"));
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionPrograms::Product(), budget), Catch::Contains("page budget"));
 	REQUIRE(budget->reserved == 0);
 	auto allowed = make_shared_ptr<JitPageBudget>(1024 * 1024);
-	auto code = CompileProjection(ProjectionExperiment::Month(), allowed);
+	auto code = CompileProjection(ProjectionPrograms::Month(), allowed);
 	auto held = allowed->reserved.load();
 	REQUIRE(allowed->last_worker_rss > 0);
 	REQUIRE(held > Date::DAYS_PER_YEAR_INTERVAL);
 	auto insufficient = make_shared_ptr<JitPageBudget>(held - 1);
-	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Month(), insufficient), Catch::Contains("page budget"));
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionPrograms::Month(), insufficient), Catch::Contains("page budget"));
 	REQUIRE(insufficient->reserved == 0);
 	REQUIRE(held <= allowed->limit);
 	auto lease = code;
@@ -1802,9 +1803,9 @@ TEST_CASE("Self evolution JIT page admission", "[.][selfevol]") {
 	lease.reset();
 	REQUIRE(allowed->reserved == 0);
 	auto exact = make_shared_ptr<JitPageBudget>(held);
-	auto first = CompileProjection(ProjectionExperiment::Month(), exact);
+	auto first = CompileProjection(ProjectionPrograms::Month(), exact);
 	REQUIRE(exact->reserved == held);
-	REQUIRE_THROWS_WITH(CompileProjection(ProjectionExperiment::Month(), exact), Catch::Contains("page budget"));
+	REQUIRE_THROWS_WITH(CompileProjection(ProjectionPrograms::Month(), exact), Catch::Contains("page budget"));
 	REQUIRE(exact->reserved == held);
 	first.reset();
 	REQUIRE(exact->reserved == 0);

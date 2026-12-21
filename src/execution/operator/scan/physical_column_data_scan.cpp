@@ -2,6 +2,7 @@
 
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression.hpp"
 #include <chrono>

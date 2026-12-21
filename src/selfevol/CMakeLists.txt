@@ -5,7 +5,9 @@ add_custom_target(duckdb_selfevol_check
 add_library_unity(duckdb_selfevol OBJECT
                   program/program.cpp
                   suboperator/signature.cpp
+                  program/projection_program.cpp
                   lowering/filter_lowering.cpp
+                  lowering/projection_lowering.cpp
                   feedback/workload_profile.cpp
                   feedback/computation_pattern.cpp
                   feedback/opportunity.cpp
@@ -13,8 +15,10 @@ add_library_unity(duckdb_selfevol OBJECT
                   feedback/projection_observation.cpp
                   runtime/aggregate_experiment.cpp
                   runtime/filter_experiment.cpp
-                  runtime/filter_product.cpp
+                  integration/filter_product.cpp
+                  integration/projection_binding.cpp
                   runtime/scan_decode.cpp
+                  runtime/text_match.cpp
                   runtime/projection_experiment.cpp)
 add_dependencies(duckdb_selfevol duckdb_selfevol_check)
 set(ALL_OBJECT_FILES
@@ -47,6 +51,7 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
               maintenance/set_cost.cpp
               maintenance/kernel_evaluation.cpp
               maintenance/projection_evaluation.cpp
+              evaluation/projection_reference.cpp
               catalog/kernel_catalog.cpp)
   if(WIN32)
     target_compile_definitions(duckdb_selfevol_llvm PRIVATE DUCKDB_STATIC_BUILD)

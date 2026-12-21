@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/nullable_input.hpp"
@@ -158,7 +159,7 @@ public:
 	    : ValueKernel<ENTRY>(std::move(program), std::move(pages)) {
 		if constexpr (TYPE == LogicalTypeId::TIMESTAMP) {
 			this->ReserveData(sizeof(CalendarOffsets));
-			calendar = make_uniq<CalendarOffsets>(this->Graph().Matches(ProjectionExperiment::Quarter()));
+			calendar = make_uniq<CalendarOffsets>(this->Graph().Matches(ProjectionPrograms::Quarter()));
 		}
 	}
 	bool TryProject(const DataChunk &input, const vector<idx_t> &slots, Vector &result) const override {
@@ -563,7 +564,7 @@ shared_ptr<const CompiledProjection> CompileProjection(Program program, shared_p
 	using WidenKernel = UnaryKernel<WidenEntry, IntegerInput, int64_t, LogicalTypeId::BIGINT>;
 	using ProductKernel = BinaryKernel<ProductEntry, ProductInput, double, LogicalTypeId::DOUBLE>;
 	using DifferenceKernel = BinaryKernel<DifferenceEntry, DatePairInput, int64_t, LogicalTypeId::BIGINT>;
-	auto kind = ProjectionExperiment::Classify(program);
+	auto kind = ProjectionPrograms::Classify(program);
 	if (kind == ProjectionKind::DAY_OF_WEEK) {
 		using WeekdayKernel = UnaryKernel<WeekdayEntry, DateInput, int64_t, LogicalTypeId::BIGINT>;
 		return make_shared_ptr<WeekdayKernel>(std::move(program), std::move(pages));

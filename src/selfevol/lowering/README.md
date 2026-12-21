@@ -8,6 +8,6 @@
 
 ## 职责边界
 
-这里只判断能否表达。后端能力、批次布局和收益分别由编译、运行和评估环节检查。当前独立实现仅有过滤，R3 计划迁入 [投影构图](../runtime/projection_experiment.cpp)，共享表达式转换。
+这里只判断能否表达。后端能力、批次布局和收益分别由编译、运行和评估环节检查。[投影构图](projection_lowering.cpp) 由 ProjectionLowering::Describe 驱动。过滤与投影复用 [ColumnBindings](column_bindings.hpp)，按物理列和完整逻辑类型检查重复引用，分别处理自己的常量和输出约束。
 
 [返回源码导航](../README.md)

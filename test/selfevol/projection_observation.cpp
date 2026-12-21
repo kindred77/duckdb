@@ -1,4 +1,6 @@
+#include "duckdb/selfevol/program/projection_program.hpp"
 #include "catch.hpp"
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -19,21 +21,34 @@ TEST_CASE("Self evolution projection with pass through columns", "[.][selfevol]"
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide AS SELECT i a, i+1 b, i+2 c, i+3 d, i+4 e, i+5 f, i+6 g, i+7 h, "
-	                          "i+8 j, i::DOUBLE k FROM range(4097) t(i)"));
-	auto &ctx = *con.context;
-	ProjectionObservation::Enable(ctx, 8);
-	for (idx_t i = 0; i < 2; i++) {
-		REQUIRE_NO_FAIL(con.Query("SELECT a,b,c,d,e,f,g,h,j,a*k FROM wide"));
+	string columns;
+	for (idx_t i = 0; i < ProjectionPattern::MAX_OUTPUTS; i++) {
+		columns += "i+" + to_string(i) + " c" + to_string(i) + ",";
 	}
-	auto observed = ProjectionObservation::Take(ctx);
-	ProjectionObservation::Disable(ctx);
-	REQUIRE(observed.entries.size() == 1);
-	auto &entry = observed.entries.front();
-	REQUIRE(entry.pattern.truncated);
-	REQUIRE(entry.pattern.graph);
-	REQUIRE(entry.work.eligible_rows == 8194);
-	REQUIRE_FALSE(observed.HottestNative());
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide AS SELECT " + columns + "i::DOUBLE k FROM range(4097) t(i)"));
+	auto &ctx = *con.context;
+	for (idx_t count : {ProjectionPattern::MAX_OUTPUTS - 1, ProjectionPattern::MAX_OUTPUTS}) {
+		string sql = "SELECT ";
+		for (idx_t i = 0; i < count; i++) {
+			sql += "c" + to_string(i) + ",";
+		}
+		sql += "c0*k FROM wide";
+		ProjectionObservation::Enable(ctx, 8);
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE_NO_FAIL(con.Query(sql));
+		}
+		auto observed = ProjectionObservation::Take(ctx);
+		ProjectionObservation::Disable(ctx);
+		REQUIRE(observed.entries.size() == 1);
+		auto &entry = observed.entries.front();
+		REQUIRE(entry.pattern.count == ProjectionPattern::MAX_OUTPUTS);
+		REQUIRE(entry.pattern.truncated == (count == ProjectionPattern::MAX_OUTPUTS));
+		REQUIRE(entry.pattern.graph);
+		REQUIRE(entry.work.eligible_rows == 8194);
+		if (entry.pattern.truncated) {
+			REQUIRE_FALSE(observed.HottestNative());
+		}
+	}
 }
 
 TEST_CASE("Self evolution calibrated projection ranking", "[.][selfevol]") {
@@ -51,7 +66,7 @@ TEST_CASE("Self evolution calibrated projection ranking", "[.][selfevol]") {
 	window.Merge(pattern, work, true);
 	window.Merge(pattern, work, true);
 	REQUIRE_FALSE(window.HottestNative());
-	pattern.graph = ProjectionExperiment::Quarter();
+	pattern.graph = ProjectionPrograms::Quarter();
 	pattern.computation = static_cast<uint8_t>(ProjectionKind::REGION);
 	work.work.eligible_ns = 10;
 	window.Merge(pattern, work, true);
@@ -185,7 +200,7 @@ TEST_CASE("Self evolution projection window bounds", "[.][selfevol]") {
 namespace {
 class ObservedProduct final : public ProjectionKernel {
 public:
-	ObservedProduct() : graph(ProjectionExperiment::Product()) {
+	ObservedProduct() : graph(ProjectionPrograms::Product()) {
 	}
 	const Program &Graph() const override {
 		return graph;
