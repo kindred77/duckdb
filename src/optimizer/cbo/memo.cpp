@@ -867,6 +867,25 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
 	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
+	GroupExpressionId empty_join_source;
+	if (candidate.empty_join) {
+		const auto &proof = *candidate.empty_join;
+		if (&proof.memo.get() != this || !IsCurrentLogicalExpression(proof.source, proof.source_identity) ||
+		    (origin && origin->source != proof.source) ||
+		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target) ||
+		    candidate.expressions.size() != 1 ||
+		    GetOperatorSnapshot(proof.source).GetOutputBindings() != candidate.GetRootOutputBindings()) {
+			throw InvalidInputException("Stale or unrelated empty join source");
+		}
+		const auto &children = GetChildGroups(proof.source);
+		for (idx_t i = 0; i < 2; i++) {
+			if (!IsCurrentLogicalExpression(proof.inputs[i], proof.identities[i]) ||
+			    ResolveGroup(GetExpressionGroup(proof.inputs[i])) != ResolveGroup(children.at(i))) {
+				throw InvalidInputException("Empty join input no longer matches its source");
+			}
+		}
+		empty_join_source = proof.source;
+	}
 	idx_t projection_occurrence = 0;
 	if (candidate.volatile_projection) {
 		const auto &proof = *candidate.volatile_projection;
@@ -1245,7 +1264,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
 			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence,
 			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
-			    root ? projection_occurrence : 0);
+			    root ? projection_occurrence : 0, empty_join_source);
 			if (root && result.group == insertion_target) {
 				return result;
 			}
@@ -1326,7 +1345,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
                                                   bool row_number_output, GroupExpressionId top_key_cover_source,
                                                   idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin,
                                                   GroupId insertion_target, GroupExpressionId shared_aggregate_source,
-                                                  idx_t source_occurrence) {
+                                                  idx_t source_occurrence, GroupExpressionId empty_join_source) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -1383,6 +1402,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	expression->children = std::move(children);
 	expression->partitioned_cover_source = partitioned_cover_source;
 	expression->shared_aggregate_source = shared_aggregate_source;
+	expression->empty_join_source = empty_join_source;
 	expression->top_key_cover_source = top_key_cover_source;
 	expression->top_key_cover_occurrence = top_key_cover_occurrence;
 	expression->partition_estimate = partition_estimate;
@@ -1896,6 +1916,9 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 	if (expression.snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_TOP_N) {
 		hash = CombineHash(hash, expression.snapshot->GetOperator().Cast<LogicalTopN>().warn_unordered_offset);
 	}
+	if (expression.empty_join_source.IsValid()) {
+		hash = CombineHash(hash, expression.empty_join_source.index);
+	}
 	if (expression.shared_aggregate_source.IsValid()) {
 		hash = CombineHash(hash, expression.shared_aggregate_source.index);
 	}
@@ -2236,7 +2259,8 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 		return false;
 	}
 	if (left.partitioned_cover_source != right.partitioned_cover_source ||
-	    left.shared_aggregate_source != right.shared_aggregate_source) {
+	    left.shared_aggregate_source != right.shared_aggregate_source ||
+	    left.empty_join_source != right.empty_join_source) {
 		return false;
 	}
 	if (left.top_key_cover_source != right.top_key_cover_source ||
@@ -2460,7 +2484,10 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 		if (expression.occurrence) {
 			result.occurrences.push_back(expression.occurrence);
 		}
-		for (auto child : expression.children) {
+		// A proven empty join has no executable children, but retains the source scan lineage.
+		const auto &children =
+		    expression.empty_join_source.IsValid() ? GetChildGroups(expression.empty_join_source) : expression.children;
+		for (auto child : children) {
 			if (merge) {
 				merge->Step();
 			}

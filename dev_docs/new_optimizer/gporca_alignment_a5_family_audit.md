@@ -700,3 +700,26 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   易变 FILTER、确定性 FILTER 下推和查询结果。该结果不代表所有易变表达式都可共享。
 - 定向 1 项及含该项的默认与相邻回归 51 项均通过，零跳过。两份头文件各 18、22 个依赖对象复核
   无过期，编译时匿名类型链接警告已修正，最高采样 78°C。未新增外部依赖。
+
+### 连接空集上拉
+
+- 第 24 项 EMPTY_RESULT_PULLUP。10 行 small_d 与 100000 行 large_d 按 i 连接，small_d.k = i+2。
+  非连接列 k>500000 经统计证明为空。改动前 CBO 仍有 NESTED_LOOP_JOIN、EMPTY_RESULT 和
+  large_d 的 SEQ_SCAN，改动后只剩 EMPTY_RESULT。k>10 仍返回一行。记录的是选定图，
+  扫描节点消失不能换算为实读行数或耗时收益。
+- 原生 EmptyResultPullup 和 CBO 共用连接方向判断，覆盖左右保留方向和半连接。原生 ANTI
+  右侧为空时经 PromoteJoinSide 保留左侧投影。CBO 以左右两个方向匹配比较、任意谓词和交叉连接，
+  一侧必须为逻辑 EMPTY_RESULT，另一侧限无过滤、无采样、无时间旅行的普通 DuckDB 表扫描。
+  检查可重复性与标量安全，不能用零行估算代替证明。
+- 候选封存来源和两个孩子的逻辑身份，登记时核对归并后的组和输出绑定。物理空集没有输入，
+  Memo 仍从来源连接追溯扫描发生身份。没有放宽其他替代方案的合并条件。
+- cbo_empty_join 覆盖两种内连接方向、交叉连接、保留侧、禁用和插入新行后重规划。
+  Memo 直接核对 INNER、SEMI、ANTI、LEFT、RIGHT、FULL 两侧空集在单单位与连续探索下的候选数量。
+  固定语法左右侧时关闭 build_side_probe_side，防止 Binder 先把 RIGHT 换成 LEFT。
+  默认与相邻回归 35 项通过，含原 Q16 预算和重放，零跳过。三个头文件各 18、22、2 个依赖对象
+  无过期，最高采样 78°C。无新增依赖。
+- CBO 原始 SQL 中 empty_joins 和 anti_join_empty_rhs_projection_map 通过。cte_inlining_empty_result
+  第 57 行计划断言失败，之前的查询结果断言通过，后续断言待复核。单独开关 empty_result_pullup 均为
+  STREAMING_LIMIT 输入 EMPTY_RESULT，两个 CTE_SCAN 仍连接。交给第 2、23 项验证空定义内联。
+  另一个对照 k=3 AND k=2 仍保留连接两侧扫描，属于关系过滤改写丢弃输入时的求值证明缺口，
+  不从过滤命中率推断为空。其余子树、双空输入与 ANTI 右侧提升的 CBO 候选继续开放。

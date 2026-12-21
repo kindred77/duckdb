@@ -58,6 +58,7 @@ public:
 	static void GenerateSharedAggregate(const MemoBinding &binding, NativeRuleContext &context,
 	                                    NativeCandidateEmitter &emit, SharedAggregateLayout layout);
 	static void GeneratePartition(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
+	static void GenerateEmptyJoin(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static void GenerateRowNumber(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static void GenerateTopKey(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
 	static optional<NativeCandidatePlan> CreateTopKeyRewrite(const Memo &memo, const MemoBinding &binding,
@@ -110,6 +111,13 @@ private:
 	static optional<SharedProjection> ResolveSharedProjection(const Memo &memo, GroupId branch, bool preserve_output,
 	                                                          const std::function<bool()> &checkpoint);
 	struct CommonExpressionGeneration;
+	struct EmptyJoinCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId source;
+		idx_t source_identity;
+		GroupExpressionId inputs[2];
+		idx_t identities[2];
+	};
 	struct ProjectionCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
@@ -146,6 +154,7 @@ private:
 		idx_t scan_identity;
 	};
 	vector<CandidateExpression> expressions;
+	unique_ptr<EmptyJoinCertificate> empty_join;
 	unique_ptr<ProjectionCertificate> volatile_projection;
 	unique_ptr<SharedAggregateCertificate> shared_aggregate;
 	unique_ptr<TopKeyCertificate> top_key;

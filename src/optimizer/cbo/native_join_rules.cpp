@@ -708,6 +708,23 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	    64, 64);
 	registry.RegisterRule(std::move(split));
 	registry.RegisterRule(CreateDeliminatorRule());
+	for (auto type : {LogicalOperatorType::LOGICAL_COMPARISON_JOIN, LogicalOperatorType::LOGICAL_ANY_JOIN,
+	                  LogicalOperatorType::LOGICAL_CROSS_PRODUCT}) {
+		for (bool left : {true, false}) {
+			NativeRuleDefinition empty;
+			empty.name = "empty_result_" + LogicalOperatorToString(type) + (left ? "_left" : "_right");
+			empty.option = OptimizerType::EMPTY_RESULT_PULLUP;
+			empty.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+			auto proof = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+			auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
+			empty.pattern = MemoPattern::CreateOperatorPattern(type, {left ? proof : scan, left ? scan : proof});
+			empty.legal = [](const MemoBinding &, NativeRuleContext &) {
+				return true;
+			};
+			empty.generate = NativeCandidatePlan::GenerateEmptyJoin;
+			registry.RegisterRule(std::move(empty));
+		}
+	}
 }
 
 } // namespace duckdb

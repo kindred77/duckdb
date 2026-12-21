@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/common/enums/join_type.hpp"
 
 namespace duckdb {
 
@@ -18,6 +19,7 @@ public:
 	EmptyResultPullup() {
 	}
 
+	static bool JoinProducesEmpty(JoinType type, idx_t empty_child);
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
 private:

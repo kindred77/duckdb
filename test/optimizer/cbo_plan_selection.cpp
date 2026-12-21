@@ -520,6 +520,38 @@ TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cb
 	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
 }
 
+TEST_CASE("CBO pulls proven empty join inputs above a plain scan", "[cbo][cbo_plan_selection][cbo_empty_join]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE small_d AS SELECT i,i+2 k FROM range(10) t(i);"
+	                          "CREATE TABLE large_d AS SELECT i FROM range(100000) t(i);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, idx_t scans, idx_t rows) {
+		CAPTURE(sql, scans);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == scans);
+		if (!scans) {
+			CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::EMPTY_RESULT) == 1);
+		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == rows);
+	};
+	const string inner = "SELECT a.i,b.i FROM small_d a JOIN large_d b ON a.i=b.i WHERE a.k>500000";
+	check(inner, 0, 0);
+	check("SELECT b.i,a.k FROM large_d b JOIN small_d a ON b.i=a.i WHERE a.k>500000", 0, 0);
+	check("SELECT a.i FROM small_d a CROSS JOIN large_d b WHERE a.k>500000", 0, 0);
+	check("SELECT a.i FROM small_d a JOIN large_d b ON a.i=b.i WHERE a.k>10", 2, 1);
+	check("SELECT a.i FROM small_d a LEFT JOIN large_d b ON a.i=b.i AND b.i<0", 1, 10);
+	check("SELECT a.i FROM small_d a ANTI JOIN large_d b ON a.i=b.i AND b.i<0", 1, 10);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='empty_result_pullup'"));
+	check(inner, 1, 0);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers; INSERT INTO small_d VALUES (12,500001)"));
+	check(inner, 2, 1);
+}
+
 TEST_CASE("CBO requires row statistics to prune a filtered scan", "[cbo][cbo_plan_selection][cbo_empty_scan]") {
 	DuckDB db(nullptr);
 	Connection con(db);
