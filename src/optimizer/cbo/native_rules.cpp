@@ -16,6 +16,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/self_join_aggregate.hpp"
 #include "duckdb/optimizer/aggregate_reuse.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/optimizer/join_to_semi_join.hpp"
@@ -594,16 +595,142 @@ struct NativeRuleFragment::Generation {
 		return plan->type == LogicalOperatorType::LOGICAL_PROJECTION;
 	}
 
+	unique_ptr<MemoBinding> region;
+	vector<reference<MemoBinding>> pending;
+	idx_t visited = 0;
+	idx_t scans = 0;
+	idx_t aggregates = 0;
+	bool has_mark = false;
+
+	bool BindRegion(const MemoBinding &binding, NativeRuleContext &context, idx_t limit) {
+		auto &memo = context.memo;
+		if (!region) {
+			region = make_uniq<MemoBinding>();
+			region->group = binding.group;
+			region->expression = binding.expression;
+			pending.emplace_back(*region);
+		}
+		while (!pending.empty()) {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE) || ++visited > limit) {
+				return false;
+			}
+			auto &node = pending.back().get();
+			pending.pop_back();
+			node.memo_version = binding.memo_version;
+			auto id = node.expression;
+			if (!id.IsValid() || memo.GetPartitionedSource(id).IsValid() || memo.GetAuxiliarySource(id).IsValid()) {
+				return false;
+			}
+			auto &snapshot = memo.GetOperatorSnapshot(id);
+			auto &op = snapshot.GetOperator();
+			if (op.type != LogicalOperatorType::LOGICAL_GET && snapshot.RequiresSeparateEvaluation()) {
+				return false;
+			}
+			switch (op.type) {
+			case LogicalOperatorType::LOGICAL_GET:
+				if (++scans > 3 || !memo.GetChildGroups(id).empty()) {
+					return false;
+				}
+				break;
+			case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+				aggregates += !op.expressions.empty();
+				break;
+			case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
+				auto &cte = op.Cast<LogicalMaterializedCTE>();
+				if (!cte.correlated_columns.empty() || cte.filter_dependency ||
+				    cte.column_count != snapshot.GetChildOutputTypes()[0].size()) {
+					return false;
+				}
+				break;
+			}
+			case LogicalOperatorType::LOGICAL_CTE_REF:
+			case LogicalOperatorType::LOGICAL_PROJECTION:
+			case LogicalOperatorType::LOGICAL_FILTER:
+				break;
+			case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+				has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
+				break;
+			default:
+				return false;
+			}
+			auto &children = memo.GetChildGroups(id);
+			node.children.resize(children.size());
+			for (idx_t i = 0; i < children.size(); i++) {
+				auto &child = node.children[i];
+				child.group = children[i];
+				child.expression = memo.TryGetOriginalRepresentativeExpressionId(child.group);
+				pending.emplace_back(child);
+			}
+		}
+		return has_mark && scans == 3 && aggregates == 1;
+	}
+
+	bool ReuseMaterialized(NativeRuleContext &context) {
+		auto &plan = fragment->GetPlan();
+		auto &inputs = fragment->boundaries;
+		MarkJoinSimplifier simplifier(context.optimizer);
+		simplifier.Optimize(plan);
+		FilterPushdown pushdown(context.optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+		plan = pushdown.Rewrite(std::move(plan));
+		plan->ResolveOperatorTypes();
+		// Pushdown may prove a branch empty. Only aggregate reuse may remove a scan here.
+		const auto original_leaves = inputs.size();
+		idx_t leaves = 0;
+		unordered_map<TableIndex, TableIndex> producers;
+		vector<reference<LogicalOperator>> nodes {*plan};
+		while (!nodes.empty()) {
+			context.budget.CheckInterrupt();
+			auto &op = nodes.back().get();
+			nodes.pop_back();
+			if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				auto &cte = op.Cast<LogicalMaterializedCTE>();
+				auto index = context.optimizer.binder.GenerateTableIndex();
+				if (!producers.emplace(cte.table_index, index).second) {
+					return false;
+				}
+				cte.table_index = index;
+			} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				auto &ref = op.Cast<LogicalCTERef>();
+				auto producer = producers.find(ref.cte_index);
+				if (producer == producers.end() || ref.correlated_columns || ref.is_recurring) {
+					return false;
+				}
+				ref.cte_index = producer->second;
+				if (!inputs.erase(reinterpret_cast<uintptr_t>(&op))) {
+					return false;
+				}
+			} else if (op.children.empty() &&
+			           (op.type != LogicalOperatorType::LOGICAL_GET || !fragment->GetInputGroup(op))) {
+				return false;
+			}
+			if (op.children.empty()) {
+				leaves++;
+			}
+			for (auto &child : op.children) {
+				nodes.emplace_back(*child);
+			}
+		}
+		if (leaves != original_leaves) {
+			return false;
+		}
+		AggregateReuseOptimizer reuse(context.optimizer);
+		reuse.CollectCTEs(*plan);
+		reuse.VisitOperator(plan);
+		return true;
+	}
+
 	bool MergeScans(const MemoBinding &binding, NativeRuleContext &context, OptimizerType type) {
 		auto &memo = context.memo;
 		auto &inputs = fragment->boundaries;
 		const bool reuse = type == OptimizerType::AGGREGATE_REUSE;
-		if (inputs.size() != (reuse ? 3 : 2)) {
+		if (!region && inputs.size() != (reuse ? 3 : 2)) {
 			return false;
 		}
 		for (auto &entry : inputs) {
 			auto id = entry.second.scan_source;
-			if (reuse && !id.IsValid() && entry.second.type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) {
+			if (reuse && !id.IsValid() &&
+			    entry.second.type ==
+			        (region ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR)) {
 				continue;
 			}
 			if (!id.IsValid() || memo.HasMergedScan(id)) {
@@ -618,7 +745,7 @@ struct NativeRuleFragment::Generation {
 		}
 		auto &plan = fragment->GetPlan();
 		if (reuse) {
-			if (!ReuseGroupedPayload(plan, context)) {
+			if (region ? !ReuseMaterialized(context) : !ReuseGroupedPayload(plan, context)) {
 				return false;
 			}
 		} else if (type == OptimizerType::SELF_JOIN_AGGREGATE) {
@@ -630,12 +757,17 @@ struct NativeRuleFragment::Generation {
 		}
 		context.budget.CheckInterrupt();
 		optional_ptr<LogicalGet> leaf;
+		unordered_map<uintptr_t, reference<LogicalGet>> surviving;
 		vector<reference<LogicalOperator>> pending {*plan};
 		while (!pending.empty()) {
 			context.budget.CheckInterrupt();
 			auto &node = pending.back().get();
 			pending.pop_back();
 			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				if (region) {
+					surviving.emplace(reinterpret_cast<uintptr_t>(&node), node.Cast<LogicalGet>());
+					continue;
+				}
 				if (leaf || !node.children.empty()) {
 					return false;
 				}
@@ -643,6 +775,19 @@ struct NativeRuleFragment::Generation {
 			}
 			for (auto &child : node.children) {
 				pending.emplace_back(*child);
+			}
+		}
+		if (region && surviving.size() == 2) {
+			for (auto &entry : inputs) {
+				if (!surviving.count(entry.first)) {
+					auto &removed = memo.GetOperatorSnapshot(entry.second.scan_source).GetOperator().Cast<LogicalGet>();
+					for (auto &item : surviving) {
+						auto &scan = item.second.get();
+						if (scan.GetTable().get() == removed.GetTable().get()) {
+							leaf = scan;
+						}
+					}
+				}
 			}
 		}
 		if (!leaf) {
@@ -654,7 +799,8 @@ struct NativeRuleFragment::Generation {
 		}
 		auto retained = kept->second.scan_source;
 		auto other = inputs.begin();
-		while (other != inputs.end() && (other == kept || !other->second.scan_source.IsValid())) {
+		while (other != inputs.end() &&
+		       (other == kept || surviving.count(other->first) || !other->second.scan_source.IsValid())) {
 			++other;
 		}
 		if (other == inputs.end()) {
@@ -688,9 +834,15 @@ struct NativeRuleFragment::Generation {
 	         optional<OptimizerType> operation) {
 		if (!candidate) {
 			if (!fragment) {
+				if (operation && *operation == OptimizerType::AGGREGATE_REUSE &&
+				    context.memo.GetOperatorSnapshot(binding.expression).GetOperator().type ==
+				        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+				    !BindRegion(binding, context, maximum_nodes)) {
+					return;
+				}
 				fragment = NativeRuleFragment::ResumeBindingCopy(
-				    context.memo, binding, context.budget, context.optimizer.binder, copy, false, maximum_nodes,
-				    maximum_depth,
+				    context.memo, region ? *region : binding, context.budget, context.optimizer.binder, copy, false,
+				    maximum_nodes, maximum_depth,
 				    operation && (*operation == OptimizerType::SELF_JOIN_AGGREGATE ||
 				                  *operation == OptimizerType::SCALAR_AGGREGATE_MERGE ||
 				                  *operation == OptimizerType::AGGREGATE_REUSE));
@@ -1766,6 +1918,20 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	auto grouped = project(filter(aggregate(scan)));
 	auto mark = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {owner_join, grouped});
 	add_pair("aggregate_reuse", OptimizerType::AGGREGATE_REUSE, aggregate(filter(mark)));
+	NativeRuleDefinition materialized;
+	materialized.name = "materialized_aggregate_reuse";
+	materialized.option = OptimizerType::AGGREGATE_REUSE;
+	materialized.dependency = NativeRuleDependency::BINDING_REGION;
+	materialized.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
+	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()});
+	materialized.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return !context.OptimizerDisabled(OptimizerType::MARK_JOIN_SIMPLIFIER) &&
+		       !context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
+		       !context.memo.GetExpressionOrigin(binding.expression);
+	};
+	materialized.generate = CreateFragmentGenerator(nullptr, 64, 64, OptimizerType::AGGREGATE_REUSE);
+	registry.RegisterRule(std::move(materialized));
 	auto branch = project(aggregate(filter(scan)));
 	add_pair("scalar_aggregate_merge", OptimizerType::SCALAR_AGGREGATE_MERGE,
 	         MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {branch, branch}));

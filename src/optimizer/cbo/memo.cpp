@@ -894,9 +894,19 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		    !IsCurrentLogicalExpression(proof.retained, proof.retained_identity) ||
 		    !IsCurrentLogicalExpression(proof.removed, proof.removed_identity) ||
 		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target) || proof.retained == proof.removed ||
-		    candidate.expressions.front().scan_source != proof.retained || HasMergedScan(proof.retained) ||
-		    HasMergedScan(proof.removed)) {
+		    HasMergedScan(proof.retained) || HasMergedScan(proof.removed)) {
 			throw InvalidInputException("Stale or unrelated aggregate scan pair");
+		}
+		// A filtered producer may introduce another scan before the retained one.
+		idx_t matches = 0;
+		for (auto &expression : candidate.expressions) {
+			if (expression.scan_source == proof.removed) {
+				throw InvalidInputException("Aggregate scan pair still contains its removed scan");
+			}
+			matches += expression.scan_source == proof.retained;
+		}
+		if (matches != 1) {
+			throw InvalidInputException("Aggregate scan pair requires exactly one retained scan");
 		}
 		const auto &removed = GetExpression(proof.removed);
 		if (!removed.occurrence || !removed.children.empty() ||
@@ -1306,7 +1316,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			    expression.partition_estimate, row_number && inserted.empty(), auxiliary_source, auxiliary_occurrence,
 			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
 			    root ? projection_occurrence : (inserted.size() == 1 ? selection_occurrence : 0), empty_join_source,
-			    inserted.empty() ? merged_occurrence : 0);
+			    candidate.scan_pair && expression.scan_source == candidate.scan_pair->retained ? merged_occurrence : 0);
 			if (root && result.group == insertion_target) {
 				return result;
 			}

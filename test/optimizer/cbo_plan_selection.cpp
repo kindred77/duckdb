@@ -1347,6 +1347,39 @@ TEST_CASE("CBO grouped payload reuse preserves independent join inputs",
 	check("v", false, 200060);
 }
 
+TEST_CASE("CBO reuses duplicate-insensitive payloads across materialized CTE consumers",
+          "[cbo][cbo_plan_selection][cbo_materialized_reuse]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE owners(k INTEGER, d INTEGER);"
+	                          "INSERT INTO owners VALUES (1,10),(1,10),(2,20),(NULL,10);"
+	                          "CREATE TABLE facts(k INTEGER, v INTEGER);"
+	                          "INSERT INTO facts VALUES (1,10),(1,20),(2,NULL),(NULL,50);"
+	                          "INSERT INTO facts SELECT 3,1 FROM range(10000); ANALYZE;"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &function, bool eligible, int64_t expected) {
+		const string sql =
+		    "WITH payload AS MATERIALIZED (SELECT o.k,f.v FROM owners o JOIN facts f USING(k) WHERE o.d=10), "
+		    "stats AS (SELECT f.k," +
+		    function +
+		    "(f.v) v FROM facts f WHERE f.k IN (SELECT k FROM payload) GROUP BY f.k) "
+		    "SELECT p.k,s.v FROM payload p JOIN stats s USING(k)";
+		CAPTURE(function, eligible);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql, 300000);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == (eligible ? 2 : 3));
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1, 1, 1, 1}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {expected, expected, expected, expected}));
+	};
+	check("min", true, 10);
+	check("sum", false, 30);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='aggregate_reuse'"));
+	check("min", false, 10);
+}
+
 TEST_CASE("CBO aggregate rewrites retain scan pair lineage", "[cbo][cbo_plan_selection][cbo_aggregate_scan_pair]") {
 	DuckDB db(nullptr);
 	Connection con(db);
