@@ -1594,3 +1594,12 @@ LEFT JOIN ON i=j AND j=2 仅右侧有约束。原生及相邻 C++ 8/8，补计�
 原生 PushdownFilterJoin 在有待处理易变过滤时阻止从右向左推断过滤，但仍把待处理过滤交给左输入。
 因此只禁用推断不能解决入口差异。#9 保留原断言，验收时同时检查默认和禁用下推两种配置下
 各自的原生结果与序列值。若需提前确定求值位置，应在候选竞争前统一，禁止成本选胜改变副作用次数。
+
+修复后，NormalizeInput 在原遍历中识别直接位于比较 SEMI、ANTI 之上的易变过滤，
+沿用原生 FilterPushdown，在进入 Memo 前确定求值域。普通入口保留计算投影，安全视图沿用原模式。
+已做域依赖下推时不重复触发，禁用 filter_pushdown 时不执行。未新增表达式复制、选胜规则或回退入口。
+
+同口径重放四组各 19 条，开启下推的 CBO 第 97、104 行恢复为 2、3，禁用时仍为 1、2，
+其余结果不变。强制 CBO 原文件 1/1 通过。新增 volatile_filter_join.test 覆盖 SEMI、ANTI
+和禁用下推，与 native_filter_order、predicate_equivalence、两份 guaranteed_join_filters
+及 cbo_filter_search_progress 合计 6/6 通过，零跳过。关闭该原例，未外推到任意跨层易变谓词。

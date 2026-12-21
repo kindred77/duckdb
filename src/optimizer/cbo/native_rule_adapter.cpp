@@ -134,6 +134,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_mark = false;
 	bool has_regex = false;
 	bool has_domain_dependency = false;
+	bool has_volatile_join_filter = false;
 	bool has_pullup_input = false;
 	bool has_outer_join = false;
 	bool has_single_join = false;
@@ -166,6 +167,15 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (op.type == LogicalOperatorType::LOGICAL_GET &&
 		    op.Cast<LogicalGet>().function.projection_expression_pushdown) {
 			has_reader_pushdown = true;
+		}
+		if (!has_volatile_join_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1 &&
+		    op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			const auto type = op.children.front()->Cast<LogicalComparisonJoin>().join_type;
+			if (type == JoinType::SEMI || type == JoinType::ANTI) {
+				for (auto &expr : op.expressions) {
+					has_volatile_join_filter |= expr->IsVolatile();
+				}
+			}
 		}
 		if (!has_window_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
 			reference<LogicalOperator> child = *op.children.front();
@@ -279,6 +289,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = FilterPushdown::RewriteAndRestrictCTEs(optimizer, std::move(plan),
 		                                              FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 		budget.CheckInterrupt();
+		has_volatile_join_filter = false;
 		CTEJoinFilterPusher pusher(optimizer);
 		pusher.Optimize(*plan);
 		plan->ResolveOperatorTypes();
@@ -290,9 +301,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = ranges.Rewrite(std::move(plan));
 		budget.CheckInterrupt();
 	}
-	if (!views.empty() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+	// Fix the evaluation domain of pending volatile predicates before Memo can reorder filtering joins.
+	if ((!views.empty() || has_volatile_join_filter) && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();
-		FilterPushdown pushdown(optimizer);
+		FilterPushdown pushdown(optimizer, views.empty() ? FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS
+		                                                 : FilterPushdown::ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 		plan = pushdown.Rewrite(std::move(plan));
 	}
 	// Expose join inputs before Memo fixes the output bindings of each group.
