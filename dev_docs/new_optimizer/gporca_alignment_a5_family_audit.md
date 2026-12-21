@@ -1386,3 +1386,25 @@ COUNT 现在会折叠条件，在 512 工作量下由完成变为耗尽，验证
 用原建表与查询在原生和 CBO 下单线程对照，CSV 逐字节一致，分别得到
 12488/2000/4.9952/0、7.00/2 和有序 1/2/1。三处保留原断言，均未整份通过，
 后续语句不能据此判定。本轮结束这三处差异调查，转入矩阵复核。
+
+### 820ed4a7832 的矩阵差异复核
+
+对 S5 矩阵首表和末表分别复核 physical_plan_generator.cpp 的 case 集合（68/68）
+和 RunBuiltInOptimizers 的 RunOptimizer 参数序列（65/65）。在 src/optimizer/cbo 的 cpp
+与对应 include 目录 hpp 中按完整枚举名检索，全部 55 种 OptimizerType 有引用。
+重复位置、开关和语义仍需分别验收。例如第 49 项在 physical_candidate.cpp，
+第 61 项在 cost_based_optimizer.cpp，均不能用逻辑变换注册数判断覆盖。
+
+26 个物理分派在上述目录无直接枚举引用。按 S5 首表从 1 起的行号追踪：
+
+- 31 TRIGGER 要求提前改写，66 JOIN 与 67 DEPENDENT_JOIN 在原生分派也拒绝。
+  36 DISTINCT 见[绑定降层与直接入口差异](gporca_alignment_a5_distinct_entry.md)，不能从 SQL 通过推断直接支持。
+- 33 CREATE_INDEX 保留索引专有扫描合同，见[动作边界](#动作与共享规则边界)。
+  45 VACUUM 需补带表输入的合同。bind_vacuum.cpp 的 BindVacuumTable 生成 GET、投影和
+  column_id_map，plan_vacuum.cpp 会递归规划孩子。StatementSink 尚未注册此包装。
+  后续必须核对指定列、生成列排除、物理列映射与统计更新次数，无表路径独立核对。
+- 34、38–41、43–44、46–54、59–60、62、64 共 20 项是目录、管理或会话动作。
+  保留原生分派，逐项动作边界和副作用验证仍开放。枚举检索仅用于筛查，不能作为排除条件。
+  反例为 INVALID 和 EXTENSION_OPERATOR，后者在规则中还用于识别局部不透明输入。
+
+本轮完成库存与差异分类。带表 VACUUM 归 #6 既有动作输入项，未发现必须中断 #9 的错误结果。
