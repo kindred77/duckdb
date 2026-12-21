@@ -14,6 +14,7 @@
 #include "duckdb/main/config.hpp"
 #include "rocksdb/advanced_cache.h"
 #include "../../extension/rocksdb/storage/base_maintenance.hpp"
+#include "../../extension/rocksdb/storage/sparse_delete_waits.hpp"
 #include <chrono>
 #include <thread>
 
@@ -1336,6 +1337,229 @@ TEST_CASE("Compaction discovery resumes across tables and tablets and releases b
 	REQUIRE_THROWS(cancelled->Next());
 	REQUIRE_THROWS(cancelled->Next());
 	REQUIRE(native->stats().active_iterators == 0);
+}
+
+TEST_CASE("Sparse delete waits are scoped, bounded and expire without extending the first deadline",
+          "[rocks_sparse_slots]") {
+	SparseDeleteWaits waits;
+	using Clock = SparseDeleteWaits::Clock;
+	const auto start = Clock::now();
+	const RowGroupCompactionCandidate key {1, 1, 1};
+	REQUIRE_FALSE(waits.Defer(key, 200, 0, start));
+	REQUIRE_FALSE(waits.Defer(key, 200, 2, start));
+	REQUIRE(waits.Defer(key, 201, 2, start));
+	REQUIRE(waits.Defer({2, 1, 1}, 200, 1, start));
+	REQUIRE(waits.Defer({1, 2, 1}, 200, 1, start));
+	for (idx_t group = 2; group <= SparseDeleteWaits::CAPACITY - 2; ++group) {
+		REQUIRE(waits.Defer({1, 1, group}, 200, 1, start));
+	}
+	const RowGroupCompactionCandidate overflow {1, 1, 100};
+	REQUIRE_FALSE(waits.Defer(overflow, 200, 1, start));
+	waits.EndPass();
+	REQUIRE(waits.Defer(key, 200, 1, start + std::chrono::seconds(9)));
+	REQUIRE(waits.NextWake() == start + std::chrono::seconds(10));
+	waits.Published({2, 1, 1});
+	REQUIRE(waits.Defer(overflow, 200, 1, start + std::chrono::seconds(9)));
+	waits.EndPass();
+	waits.Expire(start + std::chrono::seconds(10));
+	REQUIRE_FALSE(waits.Defer(key, 200, 1, start + std::chrono::seconds(10)));
+	REQUIRE(waits.NextWake() == start + std::chrono::seconds(19));
+	waits.Expire(Clock::time_point::max());
+	REQUIRE_FALSE(waits.Defer(overflow, 200, 1, start + std::chrono::seconds(11)));
+	REQUIRE(waits.NextWake() == Clock::time_point::max());
+	REQUIRE_FALSE(waits.EndPass());
+	SparseDeleteWaits partial_pass;
+	REQUIRE(partial_pass.Defer(key, 200, 1, start));
+	partial_pass.Expire(start + std::chrono::seconds(10));
+	REQUIRE(partial_pass.EndPass());
+	REQUIRE_FALSE(partial_pass.Defer(key, 200, 1, start + std::chrono::seconds(11)));
+	REQUIRE_FALSE(partial_pass.EndPass());
+
+	SparseDeleteWaits pacing;
+	pacing.BeginCandidate(1, start);
+	REQUIRE_FALSE(pacing.YieldRewrite());
+	pacing.ContendedRewrite(1, start);
+	pacing.BeginCandidate(2, start);
+	REQUIRE_FALSE(pacing.YieldRewrite());
+	pacing.BeginCandidate(1, start + std::chrono::milliseconds(149));
+	REQUIRE(pacing.YieldRewrite());
+	REQUIRE(pacing.RetryAt() == start + std::chrono::milliseconds(150));
+	pacing.BeginCandidate(1, start + std::chrono::milliseconds(150));
+	REQUIRE(pacing.RetryAt() == SparseDeleteWaits::Time::max());
+	REQUIRE_FALSE(pacing.YieldRewrite());
+}
+
+TEST_CASE("Sparse automatic deletes respect deadline, explicit request and node pressure", "[rocks_sparse_auto]") {
+	enum class Scenario { DEADLINE, EXPLICIT, PRESSURE, THRESHOLD, CLOSE, STOP, CROSS_THRESHOLD };
+	const auto mode = GENERATE(Scenario::DEADLINE, Scenario::EXPLICIT, Scenario::PRESSURE, Scenario::THRESHOLD,
+	                           Scenario::CLOSE, Scenario::STOP, Scenario::CROSS_THRESHOLD);
+	using Clock = SparseDeleteWaits::Clock;
+	const auto root = TestCreatePath("sparse-auto-" + std::to_string(static_cast<uint8_t>(mode)));
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, root, 1, StorageOptions {}, backend);
+	const auto table = test_support::Seed(*domain);
+	{
+		auto tx = domain->Begin();
+		tx->BeginStatement();
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+		for (auto &column : rows.data) {
+			auto writer = FlatVector::Writer<int64_t>(column, 200);
+			for (int64_t i = 1; i <= 200; ++i) {
+				writer.WriteValue(i);
+			}
+		}
+		tx->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+		tx->FinishStatement();
+		REQUIRE(test_support::Commit(*tx).state == CommitState::COMMITTED);
+	}
+	test_support::FlushBase(*domain, table);
+	auto old = domain->CaptureSnapshot();
+	{
+		auto change = domain->Begin();
+		change->BeginStatement();
+		DataChunk empty;
+		for (int64_t i = 1; i <= (mode == Scenario::THRESHOLD ? 2 : 1); ++i) {
+			auto target = old->Lookup(table, 1, EncodePrimaryKey(i)).value();
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+		}
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	shared_ptr<StorageDomain> other;
+	std::unique_ptr<BaseMaintenanceRegistration> other_registration;
+	if (mode == Scenario::DEADLINE) {
+		other =
+		    make_shared_ptr<StorageDomain>(fs, manager, TestCreatePath("sparse-peer"), 2, StorageOptions {}, backend);
+		other_registration = runtime->Register(other);
+	}
+	const auto begin = Clock::now();
+	auto due = Clock::time_point::max();
+	auto registration = runtime->Register(domain);
+	auto rewritten = [&]() {
+		return domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(200)))->location.row_group_id != 1;
+	};
+	if (mode != Scenario::THRESHOLD) {
+		while ((due = registration->NextRewriteCheck()) == Clock::time_point::max()) {
+			REQUIRE(Clock::now() - begin < std::chrono::seconds(9));
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		REQUIRE(Clock::now() < due);
+		REQUIRE_FALSE(rewritten());
+	}
+	std::optional<NativeResources::PendingAccount> pressure;
+	if (mode == Scenario::STOP) {
+		registration->StopMaintenance(table, 1);
+		REQUIRE_FALSE(rewritten());
+	}
+	if (mode == Scenario::EXPLICIT || mode == Scenario::STOP) {
+		registration->ScheduleMaintenance(table, 1);
+		REQUIRE(registration->WaitForMaintenance(table, 1).row_rewrites == 1);
+	} else if (mode == Scenario::PRESSURE) {
+		pressure.emplace(native, native->pending_node_soft_bytes());
+	} else if (mode == Scenario::CROSS_THRESHOLD) {
+		auto snapshot = domain->CaptureSnapshot();
+		auto change = domain->Begin();
+		change->BeginStatement();
+		DataChunk empty, value;
+		const auto removed = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(2))).value();
+		change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&removed, 1});
+		const auto updated = snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(200))).value();
+		value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1);
+		FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(7777);
+		change->Stage(table, 1, MutationKind::UPDATE, value, test_support::VALUE_ONLY, {&updated, 1});
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+		REQUIRE(snapshot->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+	} else if (mode == Scenario::CLOSE) {
+		registration.reset();
+		REQUIRE_FALSE(rewritten());
+		old.reset();
+		domain.reset();
+		auto reopened = make_shared_ptr<StorageDomain>(fs, manager, root, 1, StorageOptions {}, backend);
+		REQUIRE_FALSE(reopened->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+		REQUIRE(reopened->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(200))));
+		return;
+	}
+	while (!rewritten()) {
+		REQUIRE(std::chrono::steady_clock::now() - begin < std::chrono::seconds(21));
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	if (mode == Scenario::DEADLINE) {
+		REQUIRE(Clock::now() >= due);
+	} else {
+		REQUIRE(Clock::now() < due);
+		REQUIRE(Clock::now() - begin < std::chrono::seconds(10));
+	}
+	REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	REQUIRE_FALSE(domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(1))));
+	if (mode == Scenario::CROSS_THRESHOLD) {
+		auto view = domain->CaptureSnapshot();
+		REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2))));
+		const auto loc = view->Lookup(table, 1, EncodePrimaryKey(int64_t(200)))->location;
+		auto row = view->Read(table, 1, loc.row_group_id, loc.ordinal, 1, test_support::BOTH);
+		REQUIRE(row.metrics.delta_records == 0);
+		REQUIRE(row.data.GetValue(1, 0) == Value::BIGINT(7777));
+	}
+}
+
+TEST_CASE("Sparse delete slot overflow rewrites the next group without waiting", "[rocks_sparse_overflow]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto native = domain_detail::CreateHostNativeResources(manager);
+	NativeDeltaOptions backend;
+	backend.native_resources = native;
+	StorageOptions options;
+	options.rowgroup_max_rows = 200;
+	auto domain = make_shared_ptr<StorageDomain>(fs, manager, TestCreatePath("sparse-overflow"), 1, options, backend);
+	const auto table = test_support::Seed(*domain);
+	constexpr idx_t count = SparseDeleteWaits::CAPACITY + 1;
+	for (idx_t group = 0; group < count; ++group) {
+		auto insert = domain->Begin();
+		insert->BeginStatement();
+		DataChunk rows;
+		rows.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT, LogicalType::BIGINT});
+		for (auto &column : rows.data) {
+			auto writer = FlatVector::Writer<int64_t>(column, 200);
+			for (idx_t i = 1; i <= 200; ++i) {
+				writer.WriteValue(int64_t(group * 200 + i));
+			}
+		}
+		insert->Stage(table, 1, MutationKind::INSERT, rows, test_support::BOTH);
+		insert->FinishStatement();
+		REQUIRE(test_support::Commit(*insert).state == CommitState::COMMITTED);
+	}
+	test_support::FlushBase(*domain, table);
+	{
+		auto view = domain->CaptureSnapshot();
+		auto change = domain->Begin();
+		change->BeginStatement();
+		DataChunk empty;
+		for (idx_t i = 0; i < count; ++i) {
+			auto target = view->Lookup(table, 1, EncodePrimaryKey(int64_t(i * 200 + 1))).value();
+			change->Stage(table, 1, MutationKind::DELETE, empty, {}, {&target, 1});
+		}
+		change->FinishStatement();
+		REQUIRE(test_support::Commit(*change).state == CommitState::COMMITTED);
+	}
+	auto runtime = std::make_shared<BaseMaintenance>(*db.instance, native);
+	auto registration = runtime->Register(domain);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+	while (domain->CaptureSnapshot()->Lookup(table, 1, EncodePrimaryKey(int64_t(count * 200)))->location.row_group_id ==
+	       count) {
+		REQUIRE(std::chrono::steady_clock::now() < deadline);
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	}
+	auto view = domain->CaptureSnapshot();
+	REQUIRE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(2)))->location.row_group_id == 1);
+	REQUIRE_FALSE(view->Lookup(table, 1, EncodePrimaryKey(int64_t(count * 200 - 199))));
 }
 
 TEST_CASE("Original background worker absorbs Delta and bitmap debt beyond a bounded clean prefix",

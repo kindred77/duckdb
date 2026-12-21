@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/rocksdb/storage_domain.hpp"
+#include <chrono>
 
 namespace duckdb {
 class DatabaseInstance;
@@ -28,6 +29,7 @@ public:
 	void ScheduleMaintenance(TableId table, TabletId tablet, const CompactionOptions &options = {});
 	CompactionStats WaitForMaintenance(TableId table, TabletId tablet);
 	void StopMaintenance(TableId table, TabletId tablet);
+	std::chrono::steady_clock::time_point NextRewriteCheck() const;
 
 private:
 	friend class BaseMaintenance;

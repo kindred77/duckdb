@@ -1133,7 +1133,7 @@ struct DomainCore {
 	Reservation pressure_memory;
 	std::set<std::pair<TableId, TabletId>> pending_stalls;
 	std::set<std::pair<TableId, TabletId>> base_file_stalls;
-	std::set<std::pair<TableId, TabletId>> maintenance_scopes;
+	std::map<std::pair<TableId, TabletId>, bool> maintenance_scopes;
 	std::pair<TableId, TabletId> pending_stall_after {};
 	std::mutex reclamation_gate;
 	ObjectId next_reclaim_object = 0;
@@ -1168,7 +1168,7 @@ struct TabletMaintenanceGuard {
 		}
 		Require(!this->domain->recovery, "Storage domain requires recovery");
 		control.Resize(256);
-		Require(this->domain->maintenance_scopes.insert(scope).second, "Duplicate tablet maintenance scope");
+		Require(this->domain->maintenance_scopes.emplace(scope, false).second, "Duplicate tablet maintenance scope");
 	}
 	~TabletMaintenanceGuard() {
 		std::lock_guard<std::mutex> guard(domain->gate);
@@ -1941,6 +1941,7 @@ struct TransactionCore {
 		return found != finished.row_groups.end() ? found->second : snapshot->RowGroup(table, tablet, row_group);
 	}
 	unique_ptr<TabletMaintenanceGuard> maintenance_guard;
+	bool maintenance_contended = false;
 	shared_ptr<SnapshotCore> snapshot;
 	mutable std::recursive_mutex operation_gate;
 	shared_ptr<Reservation> reservation;
@@ -2018,7 +2019,8 @@ void LookupColumnsData(const SnapshotCore &snapshot, const MetadataChanges *over
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet, RowGroupId row_group,
                                     const CompactionOptions &options);
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet,
-                                    std::span<const RowGroupId> row_groups, const CompactionOptions &options);
+                                    std::span<const RowGroupId> row_groups, const CompactionOptions &options,
+                                    optional_ptr<SparseDeleteWaits> waits = nullptr);
 BaseFlushStats StageSelectedBaseFlushData(TransactionCore &transaction, TableId table, TabletId tablet,
                                           unique_ptr<PendingBaseCursor> cursor, const CompactionOptions &options,
                                           bool include_active, bool only_due);

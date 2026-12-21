@@ -3340,6 +3340,10 @@ bool StorageTransaction::HasWrites() const {
 	return state->core->operation_request.has_value() || !state->core->finished.Empty() ||
 	       !state->core->pending.Empty();
 }
+bool StorageTransaction::MaintenanceContended() const {
+	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
+	return state->core->maintenance_contended;
+}
 StorageWriteMetrics StorageTransaction::WriteMetrics() const {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	return state->core->write_metrics;
@@ -3453,6 +3457,12 @@ unique_ptr<PreparedCommit> StorageTransaction::PrepareCommit() {
 }
 CompactionStats StorageTransaction::StageNextCompaction(TableId table, TabletId tablet,
                                                         const CompactionOptions &options) {
+	return StageNextCompactionInternal(table, tablet, options, nullptr);
+}
+
+CompactionStats StorageTransaction::StageNextCompactionInternal(TableId table, TabletId tablet,
+                                                                const CompactionOptions &options,
+                                                                optional_ptr<SparseDeleteWaits> waits) {
 	std::lock_guard<std::recursive_mutex> operation_guard(state->core->operation_gate);
 	auto &core = *state->core;
 	try {
@@ -3503,7 +3513,9 @@ CompactionStats StorageTransaction::StageNextCompaction(TableId table, TabletId 
 			slice.max_input_bytes -= total.input_bytes;
 			CompactionStats result;
 			try {
-				result = StageCompactionData(core, table, tablet, *group, slice);
+				const RowGroupId source = *group;
+				result =
+				    StageCompactionData(core, table, tablet, std::span<const RowGroupId>(&source, 1), slice, waits);
 			} catch (const CompactionInputCapacityException &) {
 				if (!total.groups_examined) {
 					throw;
@@ -3963,7 +3975,8 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 			}
 		}
 		bool tablet_wait = false;
-		for (const auto &scope : domain.maintenance_scopes) {
+		for (auto &active : domain.maintenance_scopes) {
+			const auto &scope = active.first;
 			if (core.maintenance_guard && core.maintenance_guard->scope == scope) {
 				continue;
 			}
@@ -3978,6 +3991,9 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 				tablet_wait = tablet_wait || (fence.exclusive && fence.table == scope.first);
 			}
 			if (tablet_wait) {
+				if (!core.maintenance_guard) {
+					active.second = true;
+				}
 				break;
 			}
 		}
@@ -4157,6 +4173,10 @@ CommitOutcome StorageTransaction::Commit(PreparedCommit &prepared, std::stop_tok
 					domain.pending_account->Set(pending_bytes);
 				}
 				pending_admission.active = false;
+				if (core.maintenance_guard) {
+					const auto active = domain.maintenance_scopes.find(core.maintenance_guard->scope);
+					core.maintenance_contended = active != domain.maintenance_scopes.end() && active->second;
+				}
 				return {CommitState::COMMITTED, core.id, version};
 			}
 		}

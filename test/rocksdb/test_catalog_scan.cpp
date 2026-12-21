@@ -7511,6 +7511,32 @@ TEST_CASE("Sustained small commits measure independent writers with default main
 					}
 					wait_landed();
 					state("drained");
+					if (mutations && multiple_tablets && check_gc && !native_reclaim) {
+						StatsOptions stats_options;
+						stats_options.collect_visible_rows = true;
+						stats_options.collect_delta_layout = true;
+						const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+						for (;;) {
+							bool clean = true;
+							auto view = domain->CaptureSnapshot();
+							for (auto tablet : {TabletId(1), TabletId(2)}) {
+								auto stats = view->GetStats(table_id, tablet, stats_options);
+								REQUIRE_FALSE(stats.has_more);
+								REQUIRE(stats.visible_row_count);
+								REQUIRE(stats.delta_layout);
+								clean = clean && stats.row_count == *stats.visible_row_count &&
+								        stats.delta_layout->chunks.empty();
+							}
+							if (clean) {
+								append(*config_file, label + ",debt_cleared_us," + std::to_string(elapsed()) + "\n");
+								config_file->Sync();
+								break;
+							}
+							REQUIRE(std::chrono::steady_clock::now() < deadline);
+							view.reset();
+							std::this_thread::sleep_for(std::chrono::milliseconds(250));
+						}
+					}
 				}
 				verify(coordinator);
 				auto old = RunQuery(old_reader, "SELECT id,value FROM " + target + " ORDER BY id");

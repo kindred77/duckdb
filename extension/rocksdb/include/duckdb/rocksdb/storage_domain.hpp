@@ -288,6 +288,7 @@ private:
 
 class StorageDomain;
 class StorageTransaction;
+class SparseDeleteWaits;
 
 struct PreparedCommitMetrics {
 	uint64_t mutation_count;
@@ -569,6 +570,10 @@ private:
 	friend class PreparedCommit;
 	friend class StorageSnapshot;
 	friend class StorageDomain;
+	friend class BaseMaintenance;
+	bool MaintenanceContended() const;
+	CompactionStats StageNextCompactionInternal(TableId table, TabletId tablet, const CompactionOptions &options,
+	                                            optional_ptr<SparseDeleteWaits> waits);
 	StorageTransaction(StorageDomain &domain, TableId table, TabletId tablet, std::stop_token stop);
 	struct State;
 	shared_ptr<State> state;

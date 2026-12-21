@@ -1,4 +1,5 @@
 #include "storage_domain_internal.hpp"
+#include "sparse_delete_waits.hpp"
 #include "mbedtls_wrapper.hpp"
 #include <random>
 #include "duckdb/rocksdb/column_page_codec.hpp"
@@ -3543,7 +3544,8 @@ static vector<std::optional<PrimaryLocation>> LookupBatchLocations(const Snapsho
 }
 
 CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, TabletId tablet,
-                              std::span<const RowGroupId> sources, const CompactionOptions &compact) {
+                              std::span<const RowGroupId> sources, const CompactionOptions &compact,
+                              optional_ptr<SparseDeleteWaits> waits) {
 	using namespace migration::codec;
 	transaction.CheckMutation();
 	Require(transaction.finished.Empty() && transaction.pending.Empty(), "Maintenance cannot mix with user writes");
@@ -3596,6 +3598,11 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 	stats.input_bytes = compact.max_input_bytes - remaining_input;
 	const auto &original = inputs.front()->original;
 	const auto &deleted = inputs.front()->deleted;
+	if (waits && inputs.size() == 1 && compact.mode == CompactionMode::kAutomatic &&
+	    waits->Defer({table_id, tablet, original.row_group_id}, original.row_count, deleted.cardinality(),
+	                 SparseDeleteWaits::Clock::now())) {
+		return stats;
+	}
 	const auto &touched = inputs.front()->touched;
 	const auto source = original.row_group_id;
 	const RowGroupCoordinate coordinate {table_id, tablet, source};
@@ -3745,6 +3752,9 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 		transaction.logical_bytes = fold_logical;
 		transaction.reservation->used = fold_reserved;
 		transaction.reservation->Resize(fold_reserved);
+	}
+	if (waits && waits->YieldRewrite()) {
+		return stats;
 	}
 	auto rewrite_head = transaction.Head(table_id, tablet, true);
 	const auto saved_active = std::find(sources.begin(), sources.end(), rewrite_head.active_group_id) != sources.end()
@@ -4023,8 +4033,9 @@ CompactionStats CompactInputs(TransactionCore &transaction, TableId table_id, Ta
 } // namespace
 
 CompactionStats StageCompactionData(TransactionCore &transaction, TableId table, TabletId tablet,
-                                    std::span<const RowGroupId> groups, const CompactionOptions &options) {
-	auto result = CompactInputs(transaction, table, tablet, groups, options);
+                                    std::span<const RowGroupId> groups, const CompactionOptions &options,
+                                    optional_ptr<SparseDeleteWaits> waits) {
+	auto result = CompactInputs(transaction, table, tablet, groups, options, waits);
 	if (transaction.compaction_options) {
 		transaction.compaction_options->max_workspace_bytes = options.max_workspace_bytes;
 	}

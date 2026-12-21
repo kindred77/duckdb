@@ -2,6 +2,7 @@
 #include "native_resources.h"
 #include "node_base_policy.hpp"
 #include "storage_reservation.hpp"
+#include "sparse_delete_waits.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -40,7 +41,8 @@ struct DebtControl {
 
 struct MaintenanceEntry {
 	MaintenanceEntry(BufferManager &manager, shared_ptr<StorageDomain> domain)
-	    : control(manager, 65536), domain(std::move(domain)), read_only(this->domain->Options().read_only) {
+	    : control(manager, 65536 + sizeof(SparseDeleteWaits)), domain(std::move(domain)),
+	      read_only(this->domain->Options().read_only) {
 	}
 	StorageReservation control;
 	shared_ptr<StorageDomain> domain;
@@ -49,6 +51,11 @@ struct MaintenanceEntry {
 	ObjectId after_file = 0;
 	std::optional<RowGroupCompactionCandidate> after_debt;
 	uint32_t debt_through_group = 0;
+	SparseDeleteWaits waits;
+	SparseDeleteWaits::Time retry_at = SparseDeleteWaits::Time::max();
+	SparseDeleteWaits::Time next_check = SparseDeleteWaits::Time::max();
+	bool check_due = false;
+	bool delta_pressure = false;
 	uint8_t phase = 0;
 	uint8_t progress_followups = 0;
 	TableId after_l0_table = 0;
@@ -148,6 +155,8 @@ struct BaseMaintenance::State {
 	}
 	void Complete(MaintenanceEntry &entry, bool more) {
 		std::lock_guard<std::mutex> guard(mutex);
+		entry.next_check =
+		    entry.check_due ? SparseDeleteWaits::Time::max() : std::min(entry.retry_at, entry.waits.NextWake());
 		entry.busy = false;
 		busy = false;
 		wake = wake || more || next != 0;
@@ -340,7 +349,7 @@ struct BaseMaintenance::State {
 			if (followup) {
 				--entry.progress_followups;
 			}
-			return more || followup;
+			return more || followup || entry.check_due;
 		};
 		if (entry.file_pressure && !entry.extra_file_pass) {
 			entry.extra_file_pass = true;
@@ -351,6 +360,8 @@ struct BaseMaintenance::State {
 		entry.phase = (phase + 1) % 4;
 		// Coalesce rejected writes and only advance through this rotation's debt check.
 		if (entry.domain->TakeDeltaPressure()) {
+			entry.delta_pressure = true;
+			entry.waits.Expire(SparseDeleteWaits::Time::max());
 			entry.progress_followups = MaxValue<uint8_t>(entry.progress_followups, 3 - phase);
 		}
 		return continue_progress(phase == 0   ? RunPending(entry)
@@ -519,6 +530,9 @@ struct BaseMaintenance::State {
 		return !entry.stop.stop_requested();
 	}
 	bool RunDebt(MaintenanceEntry &entry) {
+		entry.check_due = false;
+		entry.retry_at = SparseDeleteWaits::Time::max();
+		entry.waits.Expire(SparseDeleteWaits::Clock::now());
 		CompactionOptions limits;
 		limits.max_groups = 1;
 		limits.max_groups_examined = 1;
@@ -537,12 +551,14 @@ struct BaseMaintenance::State {
 				}
 			}
 			if (!candidate) {
+				entry.delta_pressure = false;
 				entry.after_debt.reset();
-				return false;
+				return entry.waits.EndPass();
 			}
 			if (!remaining) {
 				return true;
 			}
+			const auto previous = entry.after_debt;
 			entry.after_debt = candidate;
 			if (candidate->row_group_id > entry.debt_through_group) {
 				entry.after_debt->row_group_id = UINT32_MAX - 1;
@@ -567,7 +583,18 @@ struct BaseMaintenance::State {
 				auto transaction =
 				    entry.domain->BeginMaintenance(candidate->table_id, candidate->tablet_id, limits.stop_token);
 				transaction->BeginStatement();
-				const auto result = transaction->StageNextCompaction(candidate->table_id, candidate->tablet_id, limits);
+				const bool pressure =
+				    entry.delta_pressure || entry.file_pressure || NodePendingPressure(entry) ||
+				    entry.domain->HasPendingWritePressure(candidate->table_id, candidate->tablet_id) ||
+				    entry.domain->HasBaseFilePressure(candidate->table_id, candidate->tablet_id);
+				entry.waits.BeginCandidate(candidate->table_id, SparseDeleteWaits::Clock::now());
+				const auto result = transaction->StageNextCompactionInternal(candidate->table_id, candidate->tablet_id,
+				                                                             limits, pressure ? nullptr : &entry.waits);
+				if (entry.waits.RetryAt() != SparseDeleteWaits::Time::max()) {
+					entry.after_debt = previous;
+					entry.retry_at = entry.waits.RetryAt();
+					return false;
+				}
 				try {
 					DUCKDB_LOG_DEBUG(db,
 					                 "Rocks Base debt table=%llu tablet=%llu group=%llu compacted=%llu folds=%llu "
@@ -580,6 +607,10 @@ struct BaseMaintenance::State {
 				remaining -= result.input_bytes;
 				if (const auto published = Publish(entry, *transaction, candidate->table_id, candidate->tablet_id)) {
 					if (*published) {
+						entry.waits.Published(*candidate);
+						if (result.row_rewrites == 1 && transaction->MaintenanceContended()) {
+							entry.waits.ContendedRewrite(candidate->table_id, SparseDeleteWaits::Clock::now());
+						}
 						entry.progress_followups = 4;
 					}
 					return *published;
@@ -639,8 +670,19 @@ struct BaseMaintenance::State {
 				std::unique_lock<std::mutex> guard(mutex);
 				if (!writable_domains) {
 					changed.wait(guard, [&] { return stopping || writable_domains; });
+				} else if (busy) {
+					changed.wait(guard, [&] { return stopping || !busy; });
+					if (!stopping) {
+						continue;
+					}
 				} else {
-					changed.wait_for(guard, std::chrono::seconds(1), [&] { return stopping || (!busy && wake); });
+					auto until = SparseDeleteWaits::Clock::now() + std::chrono::seconds(1);
+					if (!wake) {
+						for (const auto &item : entries) {
+							until = std::min(until, item->next_check);
+						}
+					}
+					changed.wait_until(guard, until, [&] { return stopping || (!busy && wake); });
 				}
 				if (stopping) {
 					return;
@@ -667,6 +709,9 @@ struct BaseMaintenance::State {
 					}
 				}
 				auto work = make_shared_ptr<Work>(*this, entry);
+				if (entry->next_check <= SparseDeleteWaits::Clock::now()) {
+					entry->check_due = true;
+				}
 				entry->busy = true;
 				busy = true;
 				guard.unlock();
@@ -825,6 +870,10 @@ CompactionStats BaseMaintenanceRegistration::WaitForMaintenance(TableId table, T
 		ErrorData(control->error_type, control->error.data()).Throw();
 	}
 	return control->stats;
+}
+std::chrono::steady_clock::time_point BaseMaintenanceRegistration::NextRewriteCheck() const {
+	std::lock_guard<std::mutex> guard(state->owner->state->mutex);
+	return state->entry->next_check;
 }
 void BaseMaintenanceRegistration::StopMaintenance(TableId table, TabletId tablet) {
 	auto &owner = *state->owner->state;
