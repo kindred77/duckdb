@@ -697,6 +697,59 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
+TEST_CASE("CBO competes semi joins below duplicate insensitive aggregates",
+          "[cbo][cbo_plan_selection][cbo_semi_rewrite]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE l AS SELECT i FROM range(100) t(i);"
+	                          "CREATE TABLE r AS SELECT i FROM range(50) t(i);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, bool eligible, int64_t expected) {
+		CAPTURE(sql);
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			bool found = false;
+			auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+				    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					    GroupExpressionId id(i);
+					    if (!memo.IsLogicalExpression(id)) {
+						    continue;
+					    }
+					    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+					    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+					        op.Cast<LogicalComparisonJoin>().join_type == JoinType::SEMI) {
+						    found = true;
+					    }
+				    }
+			    });
+			CHECK(found == eligible);
+			REQUIRE(selection.root);
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 2);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	const string minimum = "SELECT min(l.i) FROM l JOIN r ON l.i>r.i";
+	check(minimum, true, 1);
+	check("SELECT max(l.i) FROM l,r WHERE l.i>r.i", true, 99);
+	check("SELECT count(*) FROM l JOIN r ON l.i>r.i", false, 3725);
+	check("SELECT min(l.i+r.i) FROM l JOIN r ON l.i>r.i", false, 1);
+	check("SELECT min(l.i) FROM l JOIN r ON l.i=r.i", false, 0);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_to_semi_join'"));
+	check(minimum, false, 1);
+}
+
 TEST_CASE("CBO pulls proven empty join inputs above a plain scan", "[cbo][cbo_plan_selection][cbo_empty_join]") {
 	DuckDB db(nullptr);
 	Connection con(db);

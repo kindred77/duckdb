@@ -27,6 +27,8 @@ struct MemoSearch::State {
 	vector<bool> enabled;
 	bool has_exploration_rules = false;
 	map<pair<LogicalOperatorType, idx_t>, MatchingRules> matching_rules;
+	//! Only identities whose immutable root attributes narrow their shape's rule list.
+	unordered_map<idx_t, vector<RuleId>> eligible_rules;
 	unordered_set<idx_t> drained_initial_expressions;
 	unordered_set<idx_t> global_expressions;
 	unordered_map<idx_t, set<idx_t>> statistics_rules;
@@ -94,26 +96,55 @@ struct MemoSearch::State {
 			cursor.next = cursor.pending->index + 1;
 			cursor.pending = nullopt;
 		}
+		auto visit_eligible = [&](RuleId rule) {
+			if (!visit(rule)) {
+				cursor.pending = rule;
+				return false;
+			}
+			cursor.next = rule.index + 1;
+			return true;
+		};
+		const auto identity = memo.GetLogicalExpressionIdentity(expression);
+		auto earlier = [](RuleId rule, idx_t index) {
+			return rule.index < index;
+		};
+		if (cacheable) {
+			auto entry = eligible_rules.find(identity);
+			if (entry != eligible_rules.end()) {
+				const auto &eligible = entry->second;
+				auto first = std::lower_bound(eligible.begin(), eligible.end(), cursor.next, earlier);
+				for (auto rule = first; rule != eligible.end(); ++rule) {
+					if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !visit_eligible(*rule)) {
+						return false;
+					}
+				}
+				return true;
+			}
+		}
 		auto key =
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
 		const auto first_rule = cursor.next;
 		MatchingRules uncached;
 		uncached.next_rule = first_rule;
 		auto &matching = cacheable ? matching_rules[key] : uncached;
+		optional<vector<RuleId>> narrowed;
 		auto apply = [&](RuleId rule) {
-			// The shape cache is shared by expressions with different root attributes.
 			if (rules->RootEligible(expression, rule)) {
 				RecordDependencies(expression, rule);
-				if (!visit(rule)) {
-					cursor.pending = rule;
-					return false;
+				if (narrowed) {
+					narrowed->push_back(rule);
 				}
+				return visit_eligible(rule);
+			}
+			// Only publish a complete pass. A resumed suffix cannot certify its prefix.
+			if (cacheable && !first_rule && !narrowed) {
+				auto end = std::lower_bound(matching.rules.begin(), matching.rules.end(), rule.index, earlier);
+				narrowed.emplace(matching.rules.begin(), end);
 			}
 			cursor.next = rule.index + 1;
 			return true;
 		};
-		auto first = std::lower_bound(matching.rules.begin(), matching.rules.end(), first_rule,
-		                              [](RuleId rule, idx_t index) { return rule.index < index; });
+		auto first = std::lower_bound(matching.rules.begin(), matching.rules.end(), first_rule, earlier);
 		for (auto rule = first; rule != matching.rules.end(); ++rule) {
 			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(*rule)) {
 				return false;
@@ -137,6 +168,9 @@ struct MemoSearch::State {
 			if (applies && rule.index >= first_rule && !apply(rule)) {
 				return false;
 			}
+		}
+		if (narrowed) {
+			eligible_rules.emplace(identity, std::move(*narrowed));
 		}
 		return true;
 	}
@@ -1075,6 +1109,7 @@ void MemoSearch::Clear() noexcept {
 	state->exploration_scope = state->next_revision;
 	state->revisions.clear();
 	state->matching_rules.clear();
+	state->eligible_rules.clear();
 	state->drained_initial_expressions.clear();
 	state->global_expressions.clear();
 	state->statistics_rules.clear();

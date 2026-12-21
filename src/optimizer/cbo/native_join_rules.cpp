@@ -3,6 +3,9 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/deliminator.hpp"
+#include "duckdb/optimizer/join_simplification.hpp"
+#include "duckdb/optimizer/join_to_semi_join.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
@@ -680,6 +683,53 @@ static NativeRuleDefinition CreateDeliminatorRule() {
 	return rule;
 }
 
+static NativeRuleDefinition CreateSemiJoinRule(LogicalOperatorType type) {
+	NativeRuleDefinition rule;
+	rule.name = "join_to_semi_" + LogicalOperatorToString(type);
+	rule.option = OptimizerType::JOIN_TO_SEMI_JOIN;
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	// The native proof inspects both leaves for volatile functions and singleton inputs.
+	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
+	auto region = MemoPattern::CreateOperatorPattern(type, {scan, scan});
+	if (type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+		region = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {region});
+	}
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY, {region});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		if (!op.Cast<LogicalAggregate>().IgnoresDuplicates()) {
+			return false;
+		}
+		// With two scan leaves at most one may supply columns above the join.
+		unordered_set<TableIndex> required;
+		JoinToSemiJoin::AddReadTables(op, required);
+		return required.size() <= 1;
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &memo = context.memo;
+		const auto &input = memo.GetOperatorSnapshot(binding.children[0].expression).GetOperator();
+		return (input.type == LogicalOperatorType::LOGICAL_FILTER ||
+		        input.Cast<LogicalJoin>().join_type == JoinType::INNER) &&
+		       !memo.GetPartitionedSource(binding.expression).IsValid() &&
+		       !memo.GetTopKeySource(binding.expression).IsValid();
+	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    JoinSimplification rewrite(optimizer.context, JoinSimplificationPhase::BEFORE_FILTER_PUSHDOWN);
+		    rewrite.Optimize(plan);
+		    optimizer.context.InterruptCheck();
+		    auto &join = *plan->children.front();
+		    if ((join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		         join.type != LogicalOperatorType::LOGICAL_ANY_JOIN) ||
+		        join.Cast<LogicalJoin>().join_type != JoinType::SEMI) {
+			    return false;
+		    }
+		    plan->ResolveOperatorTypes();
+		    return NativePhysicalCandidateProvider::HasImplementation(join);
+	    },
+	    64, 64);
+	return rule;
+}
+
 void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateNativeJoinRule());
 
@@ -724,6 +774,10 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 			empty.generate = NativeCandidatePlan::GenerateEmptyJoin;
 			registry.RegisterRule(std::move(empty));
 		}
+	}
+	for (auto type : {LogicalOperatorType::LOGICAL_COMPARISON_JOIN, LogicalOperatorType::LOGICAL_ANY_JOIN,
+	                  LogicalOperatorType::LOGICAL_CROSS_PRODUCT}) {
+		registry.RegisterRule(CreateSemiJoinRule(type));
 	}
 }
 
