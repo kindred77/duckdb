@@ -272,6 +272,46 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	return *fixed;
 }
 
+TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
+          "[cbo][cbo_plan_selection][cbo_mutation_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE target(id BIGINT PRIMARY KEY, v BIGINT CHECK(v>0)); "
+	                          "INSERT INTO target VALUES (40,4),(10,1),(30,3),(20,2); SET debug_enable_cbo=true"));
+	auto apply = [&](const string &sql, PhysicalOperatorType expected) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == expected);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+	};
+	apply("UPDATE target SET v=v+100 WHERE id IN (10,30)", PhysicalOperatorType::UPDATE);
+	REQUIRE_FAIL(con.Query("UPDATE target SET v=-1 WHERE id=10"));
+	apply("DELETE FROM target WHERE v=103", PhysicalOperatorType::DELETE_OPERATOR);
+	auto rows = con.Query("SELECT id,v FROM target ORDER BY id");
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {10, 20, 40}));
+	REQUIRE(CHECK_COLUMN(*rows, 1, {101, 2, 4}));
+	const string actions =
+	    " WHEN MATCHED AND s.v=0 THEN DELETE WHEN MATCHED THEN UPDATE SET v=t.v+s.v "
+	    "WHEN NOT MATCHED THEN INSERT VALUES(s.id,s.v) WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v=t.v+1";
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE mixed(id BIGINT PRIMARY KEY,v BIGINT CHECK(v>0)); INSERT INTO mixed SELECT * FROM target"));
+	REQUIRE_NO_FAIL(con.Query("MERGE INTO mixed t USING (VALUES (10,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions));
+	apply("MERGE INTO target t USING (VALUES (10::BIGINT,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions,
+	      PhysicalOperatorType::MERGE_INTO);
+	auto mixed = con.Query("SELECT id,v FROM mixed ORDER BY id");
+	REQUIRE_NO_FAIL(*mixed);
+	REQUIRE(CHECK_COLUMN(*mixed, 0, {10, 30, 40}));
+	REQUIRE(CHECK_COLUMN(*mixed, 1, {108, 8, 5}));
+	auto after = con.Query("SELECT id,v FROM target ORDER BY id");
+	REQUIRE_NO_FAIL(*after);
+	REQUIRE(CHECK_COLUMN(*after, 0, {10, 30, 40}));
+	REQUIRE(CHECK_COLUMN(*after, 1, {108, 8, 5}));
+}
+
 TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_selection][cbo_write_input]") {
 	DuckDB db(nullptr);
 	Connection con(db);

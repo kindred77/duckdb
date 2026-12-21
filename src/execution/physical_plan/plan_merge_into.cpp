@@ -6,6 +6,7 @@
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
@@ -338,8 +339,13 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalMergeInto &op) {
 	op.estimated_cardinality = op.EstimateCardinality(context);
 	auto &plan = CreatePlanRecursive(*op.children[0]);
 	D_ASSERT(op.children.size() == 1);
-	dependencies.AddDependency(op.table);
-	return op.table.catalog.PlanMergeInto(context, *this, op, plan);
+	return BuildNativeMergeInto(context, *this, op, plan);
+}
+
+PhysicalOperator &BuildNativeMergeInto(ClientContext &context, PhysicalPlanGenerator &generator, LogicalMergeInto &op,
+                                       PhysicalOperator &input) {
+	generator.dependencies.AddDependency(op.table);
+	return op.table.catalog.PlanMergeInto(context, generator, op, input);
 }
 
 } // namespace duckdb

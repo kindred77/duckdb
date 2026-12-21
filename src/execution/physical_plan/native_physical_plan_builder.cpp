@@ -3,6 +3,9 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/execution/operator/projection/physical_pivot.hpp"
@@ -207,6 +210,15 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
 		break;
+	case NativePhysicalImplementation::UPDATE:
+		expected = LogicalOperatorType::LOGICAL_UPDATE;
+		break;
+	case NativePhysicalImplementation::DELETE_OPERATOR:
+		expected = LogicalOperatorType::LOGICAL_DELETE;
+		break;
+	case NativePhysicalImplementation::MERGE_INTO:
+		expected = LogicalOperatorType::LOGICAL_MERGE_INTO;
+		break;
 	case NativePhysicalImplementation::INSERT:
 		expected = LogicalOperatorType::LOGICAL_INSERT;
 		break;
@@ -246,6 +258,24 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
+	}
+	if (expected == LogicalOperatorType::LOGICAL_UPDATE) {
+		auto &update = op.Cast<LogicalUpdate>();
+		if (update.return_chunk || update.capture_old_rows || !update.table.IsDuckTable()) {
+			return "Native UPDATE requires a DuckDB table without row capture";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_DELETE) {
+		auto &del = op.Cast<LogicalDelete>();
+		if (del.return_chunk || del.expressions.empty() || !del.table.IsDuckTable()) {
+			return "Native DELETE requires a DuckDB row identifier without RETURNING";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+		auto &merge = op.Cast<LogicalMergeInto>();
+		if (merge.return_chunk || !merge.table.IsDuckTable()) {
+			return "Native MERGE requires a DuckDB table without RETURNING";
+		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_INSERT) {
 		auto &insert = op.Cast<LogicalInsert>();
@@ -855,6 +885,30 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		}
 		break;
 	}
+	case NativePhysicalImplementation::UPDATE:
+	case NativePhysicalImplementation::DELETE_OPERATOR:
+	case NativePhysicalImplementation::MERGE_INTO: {
+		const auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.empty()) {
+			throw InternalException("Invalid selected mutation input");
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_DELETE) {
+			auto &del = logical.Cast<LogicalDelete>();
+			if (del.expressions.front()->GetReturnType() != LogicalType::ROW_TYPE) {
+				throw InternalException("Selected DELETE lost its row identifier");
+			}
+		} else if (types.back() != LogicalType::ROW_TYPE) {
+			throw InternalException("Selected mutation lost its trailing row identifier");
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+			auto &merge = logical.Cast<LogicalMergeInto>();
+			if (merge.row_id_start != types.size() - 1 ||
+			    (merge.source_marker.IsValid() && merge.source_marker.GetIndex() >= merge.row_id_start)) {
+				throw InternalException("Invalid selected MERGE row identifier or marker");
+			}
+		}
+		break;
+	}
 	case NativePhysicalImplementation::INSERT:
 	case NativePhysicalImplementation::CREATE_TABLE_AS: {
 		const auto &columns = logical.type == LogicalOperatorType::LOGICAL_INSERT
@@ -1103,6 +1157,18 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeExplain(generator.context, generator, explain, child(0), node.explain_single_plan,
 		                          std::move(explain.logical_plan_opt));
 	}
+	case NativePhysicalImplementation::DELETE_OPERATOR: {
+		auto &del = local.Cast<LogicalDelete>();
+		generator.dependencies.AddDependency(del.table);
+		return del.table.catalog.PlanDelete(generator.context, generator, del, child(0));
+	}
+	case NativePhysicalImplementation::UPDATE: {
+		auto &update = local.Cast<LogicalUpdate>();
+		generator.dependencies.AddDependency(update.table);
+		return update.table.catalog.PlanUpdate(generator.context, generator, update, child(0));
+	}
+	case NativePhysicalImplementation::MERGE_INTO:
+		return BuildNativeMergeInto(generator.context, generator, local.Cast<LogicalMergeInto>(), child(0));
 	case NativePhysicalImplementation::INSERT:
 		return BuildNativeInsert(generator.context, generator, local.Cast<LogicalInsert>(), child(0));
 	case NativePhysicalImplementation::CREATE_TABLE_AS:

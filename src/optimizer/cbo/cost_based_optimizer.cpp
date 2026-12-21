@@ -2,6 +2,8 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include <optional>
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -323,6 +325,12 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 
 std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType type) {
 	switch (type) {
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		return NativePhysicalImplementation::UPDATE;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		return NativePhysicalImplementation::DELETE_OPERATOR;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		return NativePhysicalImplementation::MERGE_INTO;
 	case LogicalOperatorType::LOGICAL_INSERT:
 		return NativePhysicalImplementation::INSERT;
 	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
@@ -417,12 +425,36 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink) {
 		return SelectPlan(std::move(plan), inspect);
 	}
+	const bool consumes_bindings = type == LogicalOperatorType::LOGICAL_DELETE ||
+	                               type == LogicalOperatorType::LOGICAL_UPDATE ||
+	                               type == LogicalOperatorType::LOGICAL_MERGE_INTO;
+	vector<ColumnBinding> bindings;
+	if (consumes_bindings) {
+		bindings = plan->children[0]->GetColumnBindings();
+	}
 	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect);
 	const auto stage = selected.root->source_stage;
 	const auto cost = selected.root->selected_cost;
 	auto checkpoint = [&]() {
 		CheckCurrent();
 	};
+	if (consumes_bindings) {
+		// The selected root restores output order, but may use fresh table indexes.
+		const auto &input = *selected.root;
+		if (bindings.size() != input.bound_outputs.size() || bindings.size() != input.output_positions.size()) {
+			throw InternalException("Selected mutation input changed its width");
+		}
+		column_binding_map_t<ColumnBinding> replacements;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			checkpoint();
+			auto inserted = replacements.emplace(bindings[i], input.bound_outputs[i]);
+			if (input.output_positions[i] != i ||
+			    (!inserted.second && inserted.first->second != input.bound_outputs[i])) {
+				throw InternalException("Selected mutation input has ambiguous positions");
+			}
+		}
+		NativeRuleFragment::RebindLocalOperator(*plan, nullptr, replacements, false, checkpoint);
+	}
 	auto implementation = NativePhysicalImplementation::PREPARE;
 	if (type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		auto &explain = plan->Cast<LogicalExplain>();
