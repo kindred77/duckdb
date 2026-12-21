@@ -299,7 +299,8 @@ TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
 	    "WHEN NOT MATCHED THEN INSERT VALUES(s.id,s.v) WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v=t.v+1";
 	REQUIRE_NO_FAIL(con.Query(
 	    "CREATE TABLE mixed(id BIGINT PRIMARY KEY,v BIGINT CHECK(v>0)); INSERT INTO mixed SELECT * FROM target"));
-	REQUIRE_NO_FAIL(con.Query("MERGE INTO mixed t USING (VALUES (10,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions));
+	apply("MERGE INTO mixed t USING (VALUES (10,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions,
+	      PhysicalOperatorType::MERGE_INTO);
 	apply("MERGE INTO target t USING (VALUES (10::BIGINT,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions,
 	      PhysicalOperatorType::MERGE_INTO);
 	auto mixed = con.Query("SELECT id,v FROM mixed ORDER BY id");
@@ -582,6 +583,9 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 	    "WITH RECURSIVE t(k) USING KEY(k) AS (SELECT 1 UNION SELECT k+1 FROM t WHERE k<4) SELECT * FROM t ORDER BY k",
 	    keyed_fault,
 	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
+	    "SELECT upper(n.label),n.id,r.v-1 FROM t n JOIN recurring.t r ON r.label=n.label WHERE n.v>0) SELECT * FROM t "
+	    "ORDER BY ALL",
+	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
 	    "SELECT upper(n.label) COLLATE nocase,n.id,r.v-1 FROM t n JOIN recurring.t r ON r.id=n.id WHERE n.v>0) "
 	    "SELECT * FROM t ORDER BY ALL",
 	    domain + "WITH RECURSIVE t(n) AS (SELECT d.a UNION ALL SELECT n+1 FROM t WHERE n<d.b) SELECT n FROM t) q ORDER "
@@ -624,22 +628,6 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
 	}
-}
-
-TEST_CASE("CBO checks collated comparison join capability inside recursion",
-          "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	con.BeginTransaction();
-	Parser parser(*con.context);
-	parser.ParseQuery(
-	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
-	    "SELECT upper(n.label),n.id,r.v-1 FROM t n JOIN recurring.t r ON r.label=n.label WHERE n.v>0) SELECT * FROM t "
-	    "ORDER BY ALL");
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
-	con.Rollback();
 }
 
 TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
@@ -1065,6 +1053,29 @@ TEST_CASE("CBO compares native disjunctive branches with the unsplit join",
 	}
 }
 
+TEST_CASE("CBO preserves payloads for normalized hash keys", "[cbo][cbo_plan_selection][cbo_blockwise]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE left_names(k VARCHAR, n INTEGER); CREATE TABLE right_names(k VARCHAR, n INTEGER); "
+	    "INSERT INTO left_names VALUES ('a',1),('A',2),('b',3),(NULL,4); INSERT INTO right_names VALUES "
+	    "('A',1),('B',2),('C',3),(NULL,4)"));
+	const string sql = "SELECT l.k,l.n,r.k,r.n FROM left_names l FULL JOIN right_names r ON l.k COLLATE nocase IS NOT "
+	                   "DISTINCT FROM r.k ORDER BY l.n,r.n";
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() == 5);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::HASH_JOIN) == 1);
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*expected));
+}
+
 TEST_CASE("CBO binds blockwise and hash residual predicates against both full inputs",
           "[cbo][cbo_plan_selection][cbo_blockwise]") {
 	DuckDB db(nullptr);
@@ -1085,14 +1096,32 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 		REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	}
+	for (const auto &key : vector<string> {"a.i::TINYINT", "a.i+random()", "__internal_barrier(a.i)"}) {
+		CAPTURE(key);
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM bl a LEFT JOIN br b ON " + key + "=b.k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
 	con.Commit();
 	using Type = LogicalOperatorType;
 	struct JoinCase {
 		string sql;
 		Type logical;
 		bool hash = false;
+		idx_t left_nodes = 1;
+		idx_t right_nodes = 1;
 	};
 	const vector<JoinCase> cases {
+	    {"SELECT a.i,b.v FROM bl a FULL JOIN br b ON a.i::BIGINT=b.k::BIGINT ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true, 2, 2},
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON sign(a.i)::INTEGER=b.k AND (a.j<>b.v OR a.j IS NULL OR b.v IS "
+	     "NULL) ORDER "
+	     "BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true, 3, 1},
+	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i IS NOT DISTINCT FROM sign(b.k)::INTEGER ORDER BY ALL",
+	     Type::LOGICAL_COMPARISON_JOIN, true, 1, 3},
 	    {"SELECT a.i,b.v FROM bl a LEFT JOIN br b ON a.i=b.k AND (a.j<>b.v OR a.j IS NULL OR b.v IS NULL) ORDER BY ALL",
 	     Type::LOGICAL_COMPARISON_JOIN, true},
 	    {"SELECT a.i,b.v FROM bl a FULL JOIN br b ON a.i IS NOT DISTINCT FROM b.k AND abs(a.j-b.v)<2 ORDER BY ALL",
@@ -1148,7 +1177,9 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::HASH_JOIN);
 				REQUIRE(nodes > 2);
 				CHECK(join->input.extra_cpu_work ==
-				      9 + (nodes - 2) * MinValue(20.0, MaxValue(5.0, join->input.output.local_rows)));
+				      5 * entry.left_nodes + 4 * entry.right_nodes +
+				          (nodes - entry.left_nodes - entry.right_nodes) *
+				              MinValue(20.0, MaxValue(5.0, join->input.output.local_rows)));
 			} else {
 				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN);
 				CHECK(join->input.column_data_block.has_value());

@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
@@ -92,6 +93,19 @@ void NativeCTEParameters::ValidateProducer(PhysicalOperator &producer) const {
 static bool IsColumnJoinCondition(const JoinCondition &condition) {
 	return condition.IsComparison() && condition.GetLHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
 	       condition.GetRHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+}
+
+static bool SupportsHashExpressionKey(const JoinCondition &condition) {
+	if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
+	                                  condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+		return false;
+	}
+	auto &left = condition.GetLHS();
+	auto &right = condition.GetRHS();
+	// Binding has already applied collation functions to both sides. Match JoinHashTable's result type check.
+	return left.GetReturnType() == right.GetReturnType() && !ExpressionBarrier::Required(left) &&
+	       !ExpressionBarrier::Required(right) && !ExpressionBarrier::Contains(left) &&
+	       !ExpressionBarrier::Contains(right);
 }
 
 static const char *NativeImplementationRejection(const LogicalOperator &op, NativePhysicalImplementation implementation,
@@ -426,8 +440,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
-			if (!IsColumnJoinCondition(condition)) {
-				return "Native physical join recipe requires column comparisons";
+			if (!IsColumnJoinCondition(condition) &&
+			    !(hash && !delim && join.join_type != JoinType::MARK && SupportsHashExpressionKey(condition))) {
+				return "Unsupported native comparison join key";
 			}
 			if ((implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
 			     implementation == NativePhysicalImplementation::IE_JOIN) &&

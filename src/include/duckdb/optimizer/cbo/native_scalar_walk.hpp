@@ -7,11 +7,13 @@ namespace duckdb {
 //! The operator owns the expressions until the walk finishes.
 struct NativeScalarWalk {
 	NativeScalarProperties result;
+	enum class KeySide : uint8_t { NONE, LEFT, RIGHT };
 	struct PendingExpression {
 		reference<const Expression> expression;
 		idx_t depth;
 		bool full_batch;
 		idx_t case_conversions;
+		KeySide side = KeySide::NONE;
 	};
 	vector<PendingExpression> pending;
 
