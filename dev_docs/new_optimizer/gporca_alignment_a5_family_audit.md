@@ -1257,3 +1257,22 @@ CBO 上一致。物理计划中事实表分别出现 1、2、2 次。追加 1000
 整份 test/optimizer/aggregate_reuse.test 原生通过，强制 CBO 从第 52 行推进至第 209 行，
 重复 owner 小表的 EXPLAIN 仍出现两次事实扫描。后续组合状态和结果断言未由本次整份运行覆盖，
 不把定向通过外推为第 34 项完成。
+
+#### 聚合复用的结果与计划分项复核
+
+6df0b0a981d 工作区，原 test/optimizer/aggregate_reuse.test 的 SHA256 为
+`b526519deef6686dc73cbbaf4cc4be1bace747d6e592ef0a2d74153d7b66d963`。
+沿用[强制 CBO 配置](acceptance/artifacts/alignment/a5_aggregate_contexts_v1/cbo_sql_config.json)和原 300000 预算。
+[32 项记录](acceptance/artifacts/alignment/a6_aggregate_reuse_checks.csv)按源行关联。原文件未改，整份仍失败。
+保留 31 条设置与建数语句，单独运行全部 8 条结果查询，原期望均通过，包括第 225 行的 (1,60)、(3,180)。
+计划检查取原文件至首次失败的结果，第 217 行起每条 EXPLAIN 单独带上此前全部设置和建数语句，
+9 条中 4 条通过、5 条失败。合计 24 条计划检查中 18 条通过。
+
+- 第 209、217 行是同一查询。单线程 256MB 按原表数据和重复 owner 的建表方式检查根组可执行成本记录。
+  剪枝开、关分别消耗 211157、210182，总体均为阶段限额停止。两种情况下两叶方案最低 139.161，
+  三叶方案最低 137.519。已生成合并叶，双扫胜出。模型差异约 1.2%，未测得执行退化，
+  保留原断言交 #9 固定根重放，不为该小表修改系数。
+- 第 291、309、357、393 行均在所选逻辑树中重复读取 payload_fact。当前 ReuseGroupedPayload
+  只提供过滤 MARK 下的 SEMI 交换，不调用 CollectCTEs。原生 TryReuseMaterializedAggregate
+  依赖完整生产者关系图、域键、过滤等价及聚合对重复的敏感性。下一步统一核对生产者与消费端的
+  Memo 来源和列布局，复用原生证明，保留独立路径、禁用及过滤不等价对照。
