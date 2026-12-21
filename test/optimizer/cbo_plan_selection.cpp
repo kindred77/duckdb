@@ -698,8 +698,8 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
-static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
-	unordered_set<JoinType> joins;
+static void VisitLogicalCandidates(Connection &con, const string &sql,
+                                   const std::function<void(const LogicalOperator &)> &visit) {
 	con.BeginTransaction();
 	{
 		Parser parser(*con.context);
@@ -714,16 +714,52 @@ static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const s
 				    if (!memo.IsLogicalExpression(id)) {
 					    continue;
 				    }
-				    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
-				    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-					    joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
-				    }
+				    visit(memo.GetOperatorSnapshot(id).GetOperator());
 			    }
 		    });
 		REQUIRE(selection.root);
 	}
 	con.Commit();
+}
+
+static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
+	unordered_set<JoinType> joins;
+	VisitLogicalCandidates(con, sql, [&](const LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
+		}
+	});
 	return joins;
+}
+
+TEST_CASE("CBO explores grouping sets with shared producers and preserves grouping outputs",
+          "[cbo][cbo_plan_selection][cbo_grouping_sets]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5);"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "SELECT GROUPING(i),sum(j) FROM t GROUP BY ROLLUP(i) ORDER BY ALL";
+	auto has_producer = [&](const string &query) {
+		bool found = false;
+		VisitLogicalCandidates(con, query, [&](const LogicalOperator &op) {
+			found = found || op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		});
+		return found;
+	};
+	CHECK(has_producer(sql));
+	CHECK(has_producer("SELECT i,count(DISTINCT j) FROM t GROUP BY ROLLUP(i)"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {0, 0, 1}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {5, 7, 12}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='grouping_sets'"));
+	CHECK_FALSE(has_producer(sql));
 }
 
 TEST_CASE("CBO explores literal MARK builds only for unguarded IN lists", "[cbo][cbo_plan_selection][cbo_in_list]") {
