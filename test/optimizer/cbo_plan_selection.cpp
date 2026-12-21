@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -780,6 +781,53 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
 	check(sql, false);
+}
+
+TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and lateral unnest inputs",
+          "[cbo][cbo_plan_selection][cbo_prune_join]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE l(i INTEGER); CREATE TABLE r(j INTEGER);"
+	                          "INSERT INTO l VALUES (1),(2),(NULL); INSERT INTO r VALUES (1),(1)"));
+	const string sql = "SELECT i,m FROM (SELECT i,max(i) m,count(j) n FROM l LEFT JOIN r ON i=j GROUP BY i) "
+	                   "ORDER BY i NULLS LAST";
+	const string lateral =
+	    "SELECT a,j FROM (VALUES (1,[3,4]),(2,[])) t(a,i), LATERAL (SELECT UNNEST(i)) u(j) ORDER BY j";
+	auto has_delim = [&] {
+		bool found = false;
+		VisitLogicalCandidates(con, lateral, [&](const Memo &memo, GroupExpressionId id) {
+			found |= memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
+		});
+		return found;
+	};
+	auto groups = [&] {
+		idx_t width = 0;
+		VisitLogicalCandidates(con, "SELECT i,i+1,count(*) FROM l GROUP BY i,i+1",
+		                       [&](const Memo &memo, GroupExpressionId id) {
+			                       auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			                       if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				                       width = op.Cast<LogicalAggregate>().groups.size();
+			                       }
+		                       });
+		return width;
+	};
+	CHECK(ComparisonJoinCandidates(con, sql).empty());
+	// Bypass the binder shortcut so the optimizer sees the correlated input.
+	REQUIRE_NO_FAIL(con.Query("SET delim_join_as_cte=false; SET disabled_optimizers='filter_pushdown'"));
+	CHECK_FALSE(has_delim());
+	CHECK(groups() == 1);
+	auto joined = con.Query(sql);
+	REQUIRE_NO_FAIL(*joined);
+	REQUIRE(CHECK_COLUMN(*joined, 1, {1, 2, Value()}));
+	auto unnested = con.Query(lateral);
+	REQUIRE_NO_FAIL(*unnested);
+	REQUIRE(CHECK_COLUMN(*unnested, 1, {3, 4}));
+	REQUIRE_NO_FAIL(
+	    con.Query("SET disabled_optimizers='unused_columns,duplicate_groups,unnest_rewriter,filter_pushdown'"));
+	CHECK(ComparisonJoinCandidates(con, sql).count(JoinType::LEFT));
+	CHECK(has_delim());
+	CHECK(groups() == 2);
 }
 
 TEST_CASE("CBO normalizes conditional aggregates and removes only functionally dependent order keys",

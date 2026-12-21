@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/unnest_rewriter.hpp"
+#include "duckdb/optimizer/remove_duplicate_groups.hpp"
 #include "duckdb/optimizer/remove_redundant_order_keys.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/optimizer/join_elimination.hpp"
@@ -123,6 +125,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_outer_join = false;
 	bool has_single_join = false;
 	bool has_group_only = false;
+	bool has_multiple_groups = false;
+	bool has_correlation_input = false;
+	bool has_unnest_input = false;
+	bool has_nested_projection = false;
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
 	bool has_distinct_case = false;
@@ -136,10 +142,16 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
+		has_correlation_input |= op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
+		                         op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
+		                    (op.type == LogicalOperatorType::LOGICAL_GET && !op.children.empty());
+		has_nested_projection |= entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
 		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			has_group_only |= op.expressions.empty();
+			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
 				auto &args = aggregate.GetChildren();
@@ -280,8 +292,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
-	if ((has_outer_join || has_single_join) && !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) &&
-	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+	const bool eliminate_joins = (has_outer_join || has_single_join) &&
+	                             !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) &&
+	                             !plan->CTEContainsDML();
+	if (eliminate_joins && ReserveInputPass(budget, nodes)) {
 		JoinElimination elimination;
 		plan = elimination.Optimize(std::move(plan));
 		plan->ResolveOperatorTypes();
@@ -304,6 +318,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		removed_keys = keys.Optimize(*plan);
 		budget.CheckInterrupt();
 	}
+	if (has_correlation_input && has_unnest_input && !optimizer.OptimizerDisabled(OptimizerType::UNNEST_REWRITER) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		UnnestRewriter unnest(optimizer.context);
+		plan = unnest.Optimize(std::move(plan));
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
 	const bool normalize = selfevol::FilterExperiment::PruneCBOInputs(optimizer.context, true);
 	if (normalize && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER)) {
@@ -311,10 +332,32 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		AggregateFunctionRewriter rewriter(optimizer);
 		rewriter.Optimize(plan);
 	}
-	if ((removed_keys || !views.empty() || selfevol::FilterExperiment::PruneCBOInputs(optimizer.context)) &&
-	    !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
-		RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
-		unused.VisitOperator(plan);
+	const bool prune_join = eliminate_joins && has_nested_projection;
+	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
+	    (removed_keys || !views.empty() || selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
+	     (prune_join && ReserveInputPass(budget, nodes)))) {
+		auto prune = [&]() {
+			RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
+			unused.VisitOperator(plan);
+		};
+		prune();
+		// Pruning can drop the last reference to an inner column. Only a removed join exposes more unused keys.
+		if (prune_join && ReserveInputPass(budget, nodes)) {
+			JoinElimination elimination;
+			plan = elimination.Optimize(std::move(plan));
+			if (elimination.RemovedJoin()) {
+				prune();
+			}
+			plan->ResolveOperatorTypes();
+		}
+	}
+	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		RemoveDuplicateGroups groups(optimizer);
+		groups.VisitOperator(*plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
 	}
 	if ((normalize || needs_statistics || !views.empty()) && !plan->CTEContainsDML() &&
 	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {

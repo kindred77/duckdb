@@ -1060,3 +1060,16 @@ guards:176 和 remove_redundant_order_keys:179 尚有 sum_no_overflow、FILTER �
 - partial_aggregate_pushdown:75 启用下推时下层将 100000 行减为 1000 行，连接输出 1000 行后再组合。
   禁用下推时连接输出 100000 行，最终均为 1000 组。原生启发式排除了此形态，CBO 保留两种方案竞争。
   额外聚合与减少连接工作同时存在，原断言差异仍开放。只有 #5/#9 固定计划平衡重放证明误排名才调整成本。
+
+### 关联展开与裁列后消除
+
+第 38 至 42 项沿用原生 UnnestRewriter、RemoveUnusedColumns、JoinElimination 和 RemoveDuplicateGroups。
+关联输入考虑 Delim 和物化 CTE。绑定阶段 PlanLateralUnnest 已处理简单形态，测试关闭过滤下推绕过快捷路径，
+用 delim_join_as_cte=false 对照开关和实际行。CTE 形态仍需独立计划证据。
+嵌套投影与可消除连接同时存在时先裁列再重查，只有删掉连接才重新裁列。多键分组沿用原生函数依赖证明，
+跳过裸聚合根，保留上层输出绑定。未引入依赖。
+
+相邻规则、原预算和默认 96/96。强制 CBO 5/10 整份通过，含 unique_inner 原第 407 行、
+普通连接消除、重复分组、UNNEST 和 JSON 宏。duplicate_insensitive 第 42 行通过，第 92 行 IN 内仍有多余连接。
+unused_columns 下 cte_unused_columns:19、deliver_child_columns:32、distinct_on_projection_pushdown:36、
+unnest_unused_columns:12 仍有计划差异。下次按列需求传播集中处理，保留原断言及未运行部分。
