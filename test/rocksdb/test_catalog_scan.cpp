@@ -535,6 +535,67 @@ TEST_CASE("SQL pending Base flush runs automatically with no query worker thread
 	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }
 
+TEST_CASE("Read-only scan layouts stay with their attachment and source", "[rocks_readonly_layout]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto attach = "ATTACH " + SQLString::ToString(TestCreatePath("planning-layout")) + " AS rocks (TYPE rocksdb";
+	auto layout = [&] {
+		connection.BeginTransaction();
+		auto slot = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().GetPlanningLayout();
+		connection.Commit();
+		return slot;
+	};
+	auto lookup = [&](const string &name, const string &expected) {
+		auto result = RunQuery(connection, "SELECT v FROM rocks.main." + name + " WHERE id = 17");
+		REQUIRE(result->Collection().Count() == 1);
+		REQUIRE(result->Collection().GetValue(0, 0).ToString() == expected);
+	};
+	Execute(connection, attach + ")");
+	for (auto name : {string("a"), string("b")}) {
+		Execute(connection, "CREATE TABLE rocks.main." + name + "(id BIGINT PRIMARY KEY, v VARCHAR)");
+		Execute(connection,
+		        "INSERT INTO rocks.main." + name + " SELECT i, repeat('" + name + "',32) FROM range(8192) r(i)");
+	}
+	Execute(connection, "CREATE TABLE rocks.main.no_key(id BIGINT, v VARCHAR)");
+	Execute(connection, "INSERT INTO rocks.main.no_key SELECT i, repeat('a',32) FROM range(8192) r(i)");
+	lookup("a", string(32, 'a'));
+	REQUIRE_FALSE(layout());
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach + ", READ_ONLY)");
+	REQUIRE_FALSE(layout());
+	lookup("no_key", string(32, 'a'));
+	REQUIRE_FALSE(layout());
+	lookup("a", string(32, 'a'));
+	auto first = layout();
+	REQUIRE(first);
+	{
+		Connection peer(db);
+		auto result = RunQuery(peer, "SELECT v FROM rocks.main.a WHERE id = 18");
+		REQUIRE(result->Collection().GetValue(0, 0).ToString() == string(32, 'a'));
+	}
+	lookup("a", string(32, 'a'));
+	REQUIRE(layout() == first);
+	lookup("b", string(32, 'b'));
+	REQUIRE(layout() == first);
+	std::weak_ptr<const CachedPlanningLayout> retired = first;
+	first.reset();
+	lookup("b", string(32, 'b'));
+	REQUIRE(retired.expired());
+	REQUIRE(layout());
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach + ")");
+	Execute(connection, "UPDATE rocks.main.b SET v = 'changed' WHERE id = 17");
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach + ", READ_ONLY)");
+	REQUIRE_FALSE(layout());
+	lookup("b", "changed");
+	lookup("b", "changed");
+}
+
 TEST_CASE("Background Base maintenance resumes after detach and excludes read only attachments",
           "[rocks_base_background_reopen]") {
 	DBConfig config;

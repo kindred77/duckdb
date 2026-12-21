@@ -14,6 +14,29 @@
 #include <tuple>
 
 namespace duckdb::rocks_storage {
+// One detached copy per read-only attachment. No snapshot or request reservation escapes planning.
+struct CachedPlanningLayout {
+	explicit CachedPlanningLayout(BufferManager &manager) : memory(manager, 0) {
+	}
+	StorageReservation memory;
+	StorageSourceIdentity identity;
+	idx_t input_limit;
+	TableId table;
+	TabletId tablet;
+	TabletStats stats;
+	vector<BaseScanPageLayout> pages;
+	vector<DeltaScanChunkLayout> chunks;
+	vector<ScanSynopsisRange> ranges;
+	static void Remember(RocksCatalog &catalog, BufferManager &manager, StorageSourceIdentity identity, TableId table,
+	                     TabletId tablet, idx_t input_limit, const TabletStats &stats,
+	                     const std::shared_ptr<const CachedPlanningLayout> &previous);
+};
+
+std::shared_ptr<const CachedPlanningLayout> RocksCatalog::GetPlanningLayout() {
+	std::unique_lock<std::mutex> guard(planning_layout_lock, std::try_to_lock);
+	return guard ? planning_layout : nullptr;
+}
+
 namespace {
 constexpr idx_t MAX_FACT_BYTES = 16ULL << 20;
 constexpr idx_t MAX_FACT_ENTRIES = 65536;
@@ -138,6 +161,94 @@ struct ScanWorkState final : public TableFunctionInfo {
 	vector<unique_ptr<SourceFacts>> sources;
 };
 
+static TabletStats ReadPlanningLayout(SourceFacts &source, TabletId tablet, const StatsOptions &limits,
+                                      ClientContext &context) {
+	auto &catalog = source.entry->Owner();
+	const auto table = source.entry->oid;
+	auto read = [&] {
+		return source.view->GetStats(table, tablet, limits, source.workspace);
+	};
+	if (!catalog.Domain()->Options().read_only || source.table.definition.tablets.size() != 1 ||
+	    !source.table.definition.primary_key_column || !limits.collect_synopsis ||
+	    PlanningFactsState::Current(context)) {
+		return read();
+	}
+	auto identity = source.view->GetSourceIdentity();
+	if (!identity) {
+		return read();
+	}
+	auto hit = catalog.GetPlanningLayout();
+	if (hit && hit->identity == *identity && hit->table == table && hit->tablet == tablet &&
+	    hit->stats.group_count <= limits.max_groups && hit->input_limit == limits.max_input_bytes) {
+		context.InterruptCheck();
+		auto result = hit->stats;
+		result.base_layout->owner = result.delta_layout->owner = result.synopsis_layout->owner = hit;
+		return result;
+	}
+	auto stats = read();
+	if (stats.has_more || !stats.visible_row_count || !stats.base_layout || !stats.delta_layout ||
+	    !stats.synopsis_layout) {
+		return stats;
+	}
+	CachedPlanningLayout::Remember(catalog, BufferManager::GetBufferManager(*context.db), std::move(*identity), table,
+	                               tablet, limits.max_input_bytes, stats, hit);
+	return stats;
+}
+} // namespace
+
+void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manager, StorageSourceIdentity identity,
+                                    TableId table, TabletId tablet, idx_t input_limit, const TabletStats &stats,
+                                    const std::shared_ptr<const CachedPlanningLayout> &previous) {
+	// Skip replacement while another plan owns the slot or another producer has already filled it.
+	std::unique_lock<std::mutex> guard(catalog.planning_layout_lock, std::try_to_lock);
+	if (!guard || catalog.planning_layout != previous || previous.use_count() > 2) {
+		return;
+	}
+	const auto pages = stats.base_layout->pages;
+	const auto chunks = stats.delta_layout->chunks;
+	const auto ranges = stats.synopsis_layout->ranges;
+	idx_t bytes = 2048 + pages.size_bytes() + chunks.size_bytes() + ranges.size_bytes();
+	for (const auto &range : ranges) {
+		if (range.values && range.type.id() == LogicalTypeId::VARCHAR) {
+			for (const auto &value : {&range.values->minimum, &range.values->maximum}) {
+				if (*value) {
+					bytes += StringValue::Get(**value).capacity() + 128;
+				}
+			}
+		}
+	}
+	// Allow for vector capacity and the owners of variable-length endpoints.
+	constexpr idx_t MAX_CACHED_BYTES = 1ULL << 20;
+	if (bytes > MAX_CACHED_BYTES / 2) {
+		return;
+	}
+	try {
+		auto saved = std::make_shared<CachedPlanningLayout>(manager);
+		if (!saved->memory.TryGrow(bytes * 2)) {
+			return;
+		}
+		saved->identity = std::move(identity);
+		saved->input_limit = input_limit;
+		saved->table = table;
+		saved->tablet = tablet;
+		saved->pages.assign(pages.begin(), pages.end());
+		saved->chunks.assign(chunks.begin(), chunks.end());
+		saved->ranges.assign(ranges.begin(), ranges.end());
+		auto &copy = saved->stats;
+		copy = stats;
+		copy.base_layout->owner.reset();
+		copy.delta_layout->owner.reset();
+		copy.synopsis_layout->owner.reset();
+		copy.base_layout->pages = saved->pages;
+		copy.delta_layout->chunks = saved->chunks;
+		copy.synopsis_layout->ranges = saved->ranges;
+		catalog.planning_layout = std::move(saved);
+	} catch (const std::bad_alloc &) {
+	} catch (const OutOfMemoryException &) {
+	}
+}
+
+namespace {
 void CaptureLive(SourceFacts &source, ScanWorkState &state, ClientContext &context) {
 	if (source.captured) {
 		return;
@@ -163,7 +274,7 @@ void CaptureLive(SourceFacts &source, ScanWorkState &state, ClientContext &conte
 				throw OutOfMemoryException("Scan facts observation capacity");
 			}
 			Layout layout;
-			layout.stats = source.view->GetStats(source.entry->oid, tablet, limits, source.workspace);
+			layout.stats = ReadPlanningLayout(source, tablet, limits, context);
 			const auto &stats = layout.stats;
 			if (stats.has_more || !stats.base_layout || !stats.delta_layout || !stats.visible_row_count ||
 			    stats.base_layout->publication_revision != stats.delta_layout->publication_revision ||

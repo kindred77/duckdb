@@ -13,6 +13,7 @@ class RocksSchemaEntry;
 class RocksWriteQueue;
 class RocksTableEntry;
 class BaseMaintenanceRegistration;
+struct CachedPlanningLayout;
 
 enum class ScanReadMode : uint8_t { Full, EarlySelectionLate };
 
@@ -42,6 +43,7 @@ public:
 	bool InMemory() override;
 	string GetDBPath() override;
 	shared_ptr<StorageDomain> Domain() const;
+	std::shared_ptr<const CachedPlanningLayout> GetPlanningLayout();
 	RocksWriteQueue &WriteQueue();
 	RocksTransaction &TransactionFor(ClientContext &context);
 	shared_ptr<RocksSchemaEntry> Schema(RocksTransaction &transaction, ObjectId object,
@@ -50,6 +52,9 @@ public:
 	                                  ObjectId object, optional_ptr<StorageSnapshot> view = nullptr);
 
 private:
+	friend struct CachedPlanningLayout;
+	std::mutex planning_layout_lock;
+	std::shared_ptr<const CachedPlanningLayout> planning_layout;
 	shared_ptr<StorageDomain> domain;
 	unique_ptr<RocksWriteQueue> write_queue;
 	string path;
