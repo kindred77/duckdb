@@ -1,6 +1,6 @@
 # A5.6 重复与等价表达式、公共子计划共享实施方案
 
-2026-12-14 提案已纳入 A5 Task 8，E1、E2 已按同域清单验证，E3、E4 实施中，E5–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
+2026-12-14 提案已纳入 A5 Task 8，E1–E3 已按同域清单验证，E4 实施中，E5–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
 
 **目标**　在一个绑定语句内，减少可证明多余的向量计算、扫描和聚合。A5 拥有识别、候选、定价、固定构造、执行、测量和旧代码退出。A6 消费这些证据做全局验收。默认切换、跨语句结果缓存、任意代数恒等证明和新建分布式执行器不在这里实施。
 
@@ -281,7 +281,7 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 - [x] [根条件后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#共享规则根条件后的客户端复测)已按 ABBA 块分离物理规划和执行 CPU，短查询相对开销仍在。
 - [x] [一次性规划归因](gporca_alignment_a5_6_cse_planning_work.md#接口统一与短查询归因结论)已按轮次上限结束。长串聚合规划预警转第 9 项，性能与回退总门仍开放。
 - [x] [单行投影的内存选择边界](#单行投影的内存选择边界)已验证紧预算下共享胜出、独立候选可执行和两种剪枝模式的覆盖。
-- [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `AggregateProjectionProgress`、`AggregateProjectionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
+- [x] [聚合输入的整批计价](#聚合输入的整批计价)已核对 `optimizer/cbo/physical_candidate.cpp` 的 `AggregateProjectionProgress`、`AggregateProjectionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
 #### 投影分支中的整批引用
 
@@ -1517,3 +1517,21 @@ lower(VARCHAR) 分别固定同一输入。先从无剪枝、宽松预算的完�
   cbo_plan_selection.cpp 的 cbo_aggregate_projection_work、cbo_aggregate_filter_work 核对聚合
   参数、过滤和 DISTINCT 重放。cbo_physical_candidates.cpp 核对剪枝开关下中断恢复后的字符串扫描扣费。
   剩余聚合适用域、真实误选及整体性能继续归 E3 第二项、#5 和 #9。
+
+### 聚合输入的整批计价
+
+2026-12-22。对照 PhysicalPlanGenerator::ExtractAggregateExpressions、AggregateExpressionSlots、
+NativeScalarWalk 和 cost_model.cpp。普通投影沿 PassesProjectionBatch 识别整批输入，
+AggregateProjectionProgress 原先只对根列与根常量按批计价。现在仅对实际新建的投影槽
+沿相同规则继续检查子项，复用现有分段工作队列和 IsBatchProjection。已共享的重复树仍整体扣除，
+DISTINCT 参数保留独立槽，内联 FILTER 只抽取列。CostModel 按 extra_cpu_work 计入总工作量，
+无需增加权重或再次折扣。分组键的哈希访问仍按行。
+
+以 N 行、B 批为例，sum(k+1) 和 max(k+1) 的输入从 3N 改为 N+2B，参数不同则计两份。
+4097 行、3 批共享时由 12291 降至 4103 个估计工作单位。含 NULL 的 coalesce(j,k+1) 仅首列
+按批，后续分支按原保守规则计行，每槽 4N+B。分组对照的分组键、参数与哈希共 2N+3B，
+每个独立投影过滤槽另计 2N+2B。检查三行和跨批两种输入及固定物理投影列数。
+
+26 项定向通过，零跳过，含内联过滤、DISTINCT 重放、恢复、窗口、排序、宽串、紧预算和
+Q16 原预算。结合前节固定执行证据关闭 E3 同域清单。工作量变化不是实测耗时，
+#5 的误选和 #9 的整体性能与资源门仍开放。

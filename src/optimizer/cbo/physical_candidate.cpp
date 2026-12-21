@@ -5,6 +5,7 @@
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
+#include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/function/aggregate/update_cost.hpp"
 #include "duckdb/function/scalar/projection_cost.hpp"
@@ -2392,10 +2393,18 @@ struct NativePhysicalCandidateProvider::State {
 		StringScanProgress scans;
 		Memo::SlotMappingProgress mapping;
 
+		void CountBatchInputs(const Expression &expression) {
+			if (NativeScalarProperties::IsBatchProjection(expression)) {
+				vector_expressions++;
+			} else if (PassesProjectionBatch(expression, 0)) {
+				pending.push_back({expression, 0, false, false});
+			}
+		}
+
 		void Bind(const Expression &expression, bool share) {
 			if (projections.BindProjection(expression, share, next_projection) == next_projection) {
 				next_projection++;
-				vector_expressions += NativeScalarProperties::IsBatchProjection(expression);
+				CountBatchInputs(expression);
 			} else {
 				pending.push_back({expression, 0, true, false});
 			}
@@ -2412,6 +2421,15 @@ struct NativePhysicalCandidateProvider::State {
 					const auto entry = pending.back();
 					pending.pop_back();
 					const auto &node = entry.expression.get();
+					if (!entry.reused && !entry.inline_filter) {
+						idx_t child_index = 0;
+						ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) {
+							if (PassesProjectionBatch(node, child_index++)) {
+								CountBatchInputs(child);
+							}
+						});
+						continue;
+					}
 					if (entry.inline_filter && node.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 						Bind(node, true);
 						continue;

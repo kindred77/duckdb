@@ -8211,7 +8211,7 @@ TEST_CASE("CBO fixed ordered CTE reports the blocks retained across source batch
 
 TEST_CASE("CBO aggregate work follows shared native argument projections",
           "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
-	const auto shape = GENERATE(0, 1, 2);
+	const auto shape = GENERATE(0, 1, 2, 3);
 	const idx_t rows = GENERATE(idx_t(3), 2 * idx_t(STANDARD_VECTOR_SIZE) + 1);
 	const auto batches = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 	const bool grouped = shape == 1;
@@ -8220,7 +8220,7 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; CREATE TABLE cs_aggregate_work AS "
-	                          "SELECT k::INTEGER k FROM range(1, " +
+	                          "SELECT k::INTEGER k, (CASE WHEN k%2=0 THEN k END)::INTEGER j FROM range(1, " +
 	                          to_string(rows + 1) + ") t(k)"));
 	con.BeginTransaction();
 	double expression_work[2];
@@ -8235,6 +8235,9 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 		} else if (inline_filter) {
 			sql = shared ? "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1), sum(1) FROM cs_aggregate_work"
 			             : "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k<3), sum(1) FROM cs_aggregate_work";
+		} else if (shape == 3) {
+			sql = shared ? "SELECT sum(coalesce(j,k+1)), max(coalesce(j,k+1)) FROM cs_aggregate_work"
+			             : "SELECT sum(coalesce(j,k+1)), max(coalesce(j,k+2)) FROM cs_aggregate_work";
 		} else {
 			sql = shared ? "SELECT sum(k+1), max(k+1) FROM cs_aggregate_work"
 			             : "SELECT sum(k+1), max(k+2) FROM cs_aggregate_work";
@@ -8264,12 +8267,17 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 		expression_work[shared] = aggregate->input.extra_cpu_work;
 		if (grouped) {
 			// A computed grouping key, one or two projected filters, and the hash key visits.
-			CHECK(expression_work[shared] == (shared ? 8 : 12) * rows + batches);
+			const auto key_and_argument = 2 * rows + 3 * batches;
+			const auto projected_filter = 2 * rows + 2 * batches;
+			CHECK(expression_work[shared] == key_and_argument + (shared ? 1 : 2) * projected_filter);
 		} else if (inline_filter) {
 			// Project the column and constant once per batch. Inline comparisons still process rows.
 			CHECK(expression_work[shared] == (shared ? 3 : 6) * rows + 2 * batches);
+		} else if (shape == 3) {
+			// Only the first COALESCE input receives the whole batch.
+			CHECK(expression_work[shared] == (shared ? 1 : 2) * (4 * rows + batches));
 		} else {
-			CHECK(expression_work[shared] == (shared ? 3 : 6) * rows);
+			CHECK(expression_work[shared] == (shared ? 1 : 2) * (rows + 2 * batches));
 		}
 		auto selected =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
