@@ -543,9 +543,9 @@ TEST_CASE("Read-only scan layouts stay with their attachment and source", "[rock
 	Execute(connection,
 	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
 	const auto attach = "ATTACH " + SQLString::ToString(TestCreatePath("planning-layout")) + " AS rocks (TYPE rocksdb";
-	auto layout = [&] {
+	auto layout = [&](bool keyed = true) {
 		connection.BeginTransaction();
-		auto slot = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().GetPlanningLayout();
+		auto slot = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().GetPlanningLayout(keyed);
 		connection.Commit();
 		return slot;
 	};
@@ -567,11 +567,18 @@ TEST_CASE("Read-only scan layouts stay with their attachment and source", "[rock
 	Execute(connection, "DETACH rocks");
 	Execute(connection, attach + ", READ_ONLY)");
 	REQUIRE_FALSE(layout());
+	Execute(connection, "SET debug_enable_cbo=true");
 	lookup("no_key", string(32, 'a'));
 	REQUIRE_FALSE(layout());
+	auto keyless = layout(false);
+	REQUIRE(keyless);
+	lookup("no_key", string(32, 'a'));
+	REQUIRE(layout(false) == keyless);
 	lookup("a", string(32, 'a'));
 	auto first = layout();
 	REQUIRE(first);
+	REQUIRE(layout(false) == keyless);
+	keyless.reset();
 	{
 		Connection peer(db);
 		auto result = RunQuery(peer, "SELECT v FROM rocks.main.a WHERE id = 18");

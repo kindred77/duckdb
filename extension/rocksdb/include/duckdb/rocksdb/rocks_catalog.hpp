@@ -43,7 +43,7 @@ public:
 	bool InMemory() override;
 	string GetDBPath() override;
 	shared_ptr<StorageDomain> Domain() const;
-	std::shared_ptr<const CachedPlanningLayout> GetPlanningLayout();
+	std::shared_ptr<const CachedPlanningLayout> GetPlanningLayout(bool keyed);
 	RocksWriteQueue &WriteQueue();
 	RocksTransaction &TransactionFor(ClientContext &context);
 	shared_ptr<RocksSchemaEntry> Schema(RocksTransaction &transaction, ObjectId object,
@@ -55,6 +55,7 @@ private:
 	friend struct CachedPlanningLayout;
 	std::mutex planning_layout_lock;
 	std::shared_ptr<const CachedPlanningLayout> planning_layout;
+	std::shared_ptr<const CachedPlanningLayout> keyless_planning_layout;
 	shared_ptr<StorageDomain> domain;
 	unique_ptr<RocksWriteQueue> write_queue;
 	string path;

@@ -28,13 +28,13 @@ struct CachedPlanningLayout {
 	vector<DeltaScanChunkLayout> chunks;
 	vector<ScanSynopsisRange> ranges;
 	static void Remember(RocksCatalog &catalog, BufferManager &manager, StorageSourceIdentity identity, TableId table,
-	                     TabletId tablet, idx_t input_limit, const TabletStats &stats,
+	                     TabletId tablet, bool keyed, idx_t input_limit, const TabletStats &stats,
 	                     const std::shared_ptr<const CachedPlanningLayout> &previous);
 };
 
-std::shared_ptr<const CachedPlanningLayout> RocksCatalog::GetPlanningLayout() {
+std::shared_ptr<const CachedPlanningLayout> RocksCatalog::GetPlanningLayout(bool keyed) {
 	std::unique_lock<std::mutex> guard(planning_layout_lock, std::try_to_lock);
-	return guard ? planning_layout : nullptr;
+	return guard ? (keyed ? planning_layout : keyless_planning_layout) : nullptr;
 }
 
 namespace {
@@ -169,15 +169,15 @@ static TabletStats ReadPlanningLayout(SourceFacts &source, TabletId tablet, cons
 		return source.view->GetStats(table, tablet, limits, source.workspace);
 	};
 	if (!catalog.Domain()->Options().read_only || source.table.definition.tablets.size() != 1 ||
-	    !source.table.definition.primary_key_column || !limits.collect_synopsis ||
-	    PlanningFactsState::Current(context)) {
+	    !limits.collect_synopsis || PlanningFactsState::Current(context)) {
 		return read();
 	}
 	auto identity = source.view->GetSourceIdentity();
 	if (!identity) {
 		return read();
 	}
-	auto hit = catalog.GetPlanningLayout();
+	const bool keyed = source.table.definition.primary_key_column != 0;
+	auto hit = catalog.GetPlanningLayout(keyed);
 	if (hit && hit->identity == *identity && hit->table == table && hit->tablet == tablet &&
 	    hit->stats.group_count <= limits.max_groups && hit->input_limit == limits.max_input_bytes) {
 		context.InterruptCheck();
@@ -191,17 +191,19 @@ static TabletStats ReadPlanningLayout(SourceFacts &source, TabletId tablet, cons
 		return stats;
 	}
 	CachedPlanningLayout::Remember(catalog, BufferManager::GetBufferManager(*context.db), std::move(*identity), table,
-	                               tablet, limits.max_input_bytes, stats, hit);
+	                               tablet, keyed, limits.max_input_bytes, stats, hit);
 	return stats;
 }
 } // namespace
 
 void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manager, StorageSourceIdentity identity,
-                                    TableId table, TabletId tablet, idx_t input_limit, const TabletStats &stats,
+                                    TableId table, TabletId tablet, bool keyed, idx_t input_limit,
+                                    const TabletStats &stats,
                                     const std::shared_ptr<const CachedPlanningLayout> &previous) {
 	// Skip replacement while another plan owns the slot or another producer has already filled it.
 	std::unique_lock<std::mutex> guard(catalog.planning_layout_lock, std::try_to_lock);
-	if (!guard || catalog.planning_layout != previous || previous.use_count() > 2) {
+	auto &slot = keyed ? catalog.planning_layout : catalog.keyless_planning_layout;
+	if (!guard || slot != previous || previous.use_count() > 2) {
 		return;
 	}
 	const auto pages = stats.base_layout->pages;
@@ -219,7 +221,9 @@ void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manage
 	}
 	// Allow for vector capacity and the owners of variable-length endpoints.
 	constexpr idx_t MAX_CACHED_BYTES = 1ULL << 20;
-	if (bytes > MAX_CACHED_BYTES / 2) {
+	const auto &other = keyed ? catalog.keyless_planning_layout : catalog.planning_layout;
+	const auto available = MAX_CACHED_BYTES - (other ? other->memory.bytes : 0);
+	if (bytes > available / 2) {
 		return;
 	}
 	try {
@@ -242,7 +246,7 @@ void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manage
 		copy.base_layout->pages = saved->pages;
 		copy.delta_layout->chunks = saved->chunks;
 		copy.synopsis_layout->ranges = saved->ranges;
-		catalog.planning_layout = std::move(saved);
+		slot = std::move(saved);
 	} catch (const std::bad_alloc &) {
 	} catch (const OutOfMemoryException &) {
 	}
