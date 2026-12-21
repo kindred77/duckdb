@@ -218,7 +218,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E2 [聚合参数按物理槽识别重复计算](gporca_alignment_a5_6_expression_sharing.md#聚合参数按物理槽识别重复计算)，区分普通参数、DISTINCT 与独立的嵌套计算。
 - [x] E2 [按排序聚合的实际投影复用输入](gporca_alignment_a5_6_expression_sharing.md#按排序聚合的实际投影复用输入)，验证不同排序方向、过滤与分组集合的重复输入。
 - [x] E1–E3 [公共表达式分析与共享位置的单步恢复](gporca_alignment_a5_6_expression_sharing.md#公共表达式分析与共享位置的单步恢复)。核对分析、收集和发生位置选择的分段工作量及计划。
-- [ ] E1–E3 先复用第 2 项的稳定绑定和第 4 项的标量计价。验证同域安全、投影与聚合嵌套 CSE 的调用次数、临时列、原始和共享双候选的实际执行。
+- [x] E1–E3 [同域与固定候选](gporca_alignment_a5_6_expression_sharing.md#求值域及固定候选复验)、[聚合批次计价](gporca_alignment_a5_6_expression_sharing.md#聚合输入的整批计价)。复用第 2 项的稳定绑定和第 4 项的标量计价。验证同域安全、投影与聚合嵌套 CSE 的调用次数、临时列、原始和共享双候选的实际执行。
 - [x] [共享聚合按成员恢复查重](gporca_alignment_a5_6_expression_sharing.md#共享聚合按成员恢复查重)，预算中断后从当前成员继续，查到相同来源和布局即停止。
 - [x] [共享聚合恢复归并前的分支列序](gporca_alignment_a5_6_expression_sharing.md#共享聚合恢复归并前的分支列序)。二元 UNION ALL 的分支顶层投影经归并后，整支和紧凑布局均按原始列序构造。
 - [x] [多层投影归并后的共享聚合](gporca_alignment_a5_6_expression_sharing.md#多层投影归并后的共享聚合)。连续投影按原始输入边组合槽位，整支匹配同步重绑上层引用，核对单侧和双侧归并。
