@@ -1007,3 +1007,14 @@ ProjectionPullup，按节点预付一次可选工作。ANY 与比较连接读取
 CBO 原文件 5/7 通过，嵌套计划及双侧、单侧和连续投影断言恢复。
 projection_pullup.test 第 81 行内联后投影仍在，test_window_join_pushdown 第 43 行未选中下推，
 后续按 #5 的成本和布局证据核对。第 30 项基线另测 1/3，ANTI 的 ON 过滤通过，FULL 与正则裁剪仍缺。无新依赖。
+
+### 外连接简化
+
+参考 GPORCA CExpressionPreprocessor::PexprOuterJoinToInnerJoin，复用原生 JoinSimplification
+的 AFTER_FILTER_PUSHDOWN 阶段并按节点预付工作。仅在简化实际解除补 NULL 约束且开关与预算允许时，
+再次下推过滤。ANTI 转换沿用原有右列恢复和 ON 条件检查。无新增依赖。
+
+原正则 FULL JOIN 已转 LEFT，单做简化仍扫描 3/3，重新下推后扫描 2/3，原文件通过。
+默认及相邻 70 项通过，含 FULL 双侧拒绝 NULL、ANTI 输出 NULL、空值安全等值拒绝、禁用、
+零预算和 Q16 原预算。头文件 3 个依赖对象无过期。CBO 配置 2 过 1 跳，
+outer_join_simplification 第 317 行之前的断言未报错，本机构建缺 tpcds，后续 Q93 等未验收。

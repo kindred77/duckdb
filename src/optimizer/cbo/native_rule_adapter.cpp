@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -115,6 +116,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_regex = false;
 	bool has_domain_dependency = false;
 	bool has_pullup_input = false;
+	bool has_outer_join = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -129,6 +131,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
 		    op.Cast<LogicalMaterializedCTE>().filter_dependency) {
 			has_domain_dependency = true;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto type = op.Cast<LogicalComparisonJoin>().join_type;
+			has_outer_join |= type == JoinType::LEFT || type == JoinType::RIGHT || type == JoinType::OUTER;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT || op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
@@ -229,6 +235,18 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
 	    ReserveInputPass(budget, nodes)) {
 		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (has_outer_join && !optimizer.OptimizerDisabled(OptimizerType::OUTER_JOIN_SIMPLIFICATION) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		JoinSimplification simplify(optimizer.context, JoinSimplificationPhase::AFTER_FILTER_PUSHDOWN);
+		simplify.Optimize(plan);
+		if (simplify.ExposedFilterInput() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
+		    ReserveInputPass(budget, nodes)) {
+			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+			plan = pushdown.Rewrite(std::move(plan));
+		}
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}

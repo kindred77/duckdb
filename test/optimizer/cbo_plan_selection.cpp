@@ -782,6 +782,34 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 }
 
+TEST_CASE("CBO simplifies null-rejecting outer joins and restores null outputs after anti conversion",
+          "[cbo][cbo_plan_selection][cbo_outer_simplification]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE l(i INTEGER); CREATE TABLE r(j INTEGER); INSERT INTO l VALUES "
+	                          "(1),(2),(NULL); INSERT INTO r VALUES (1),(NULL)"));
+	const string both = "SELECT i,j FROM l FULL JOIN r ON i=j WHERE i IS NOT NULL AND j IS NOT NULL";
+	const string anti = "SELECT i,j FROM l LEFT JOIN r ON i=j WHERE j IS NULL ORDER BY i NULLS LAST";
+	CHECK(ComparisonJoinCandidates(con, both).count(JoinType::INNER));
+	CHECK(ComparisonJoinCandidates(con, anti).count(JoinType::ANTI));
+	CHECK_FALSE(
+	    ComparisonJoinCandidates(con, "SELECT i,j FROM l LEFT JOIN r ON i IS NOT DISTINCT FROM j WHERE j IS NULL")
+	        .count(JoinType::ANTI));
+	auto prepared = con.Prepare(anti);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		InstallFixedQuery(con, *prepared, anti, budget);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {2, Value()}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {Value(), Value()}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='outer_join_simplification'"));
+	CHECK(ComparisonJoinCandidates(con, both).count(JoinType::OUTER));
+	CHECK_FALSE(ComparisonJoinCandidates(con, anti).count(JoinType::ANTI));
+}
+
 TEST_CASE("CBO exposes projected window joins only with a partition proof and a unique lookup",
           "[cbo][cbo_plan_selection][cbo_window_join_pushdown]") {
 	DuckDB db(nullptr);
