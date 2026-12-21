@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "duckdb/selfevol/catalog/kernel_candidate.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"

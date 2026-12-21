@@ -59,7 +59,7 @@ struct ProjectionEmitter : IRModule {
 
 	// Process full all-valid vectors. A partial batch uses the scalar loop.
 	void CalendarBlocks(LLVMValueRef fn, bool indexed) {
-		constexpr uint32_t lanes = 16;
+		static constexpr uint32_t lanes = 16;
 		auto vec = LLVMVectorType(word, lanes);
 
 		auto splat = [&](uint32_t x) {

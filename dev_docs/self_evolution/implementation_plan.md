@@ -4,14 +4,14 @@
 
 ## 产品架构重构
 
-**最高优先级 P0，当前唯一主线。** R0 审计与设计稿已提交评审，R1–R4 待实施。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
+**最高优先级 P0，当前唯一主线。** R0 评审通过，R1 Windows 已验证，R2–R4 待实施。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
 
 **基线与差距**　原 778 条 SQL 中 562 条历史全成本通过、436 条非页脚通过，自动维护 35 族。[业务基线](architecture_refactoring.md#业务基线与收口)保持原分母与未通过项。已登记 123 个文件，尚未实施迁移验证。暂停新增算子、业务收益扩量、CBO 扩展、LLM 接入及机器码持久化。
 
 | 阶段 | 优先级 | 工作 | 状态及证据 |
 |---|---|---|---|
-| R0 | P0 | 审计职责、能力和依赖，设计目标类与接口，列逐文件迁移表并冻结回归基线 | [设计稿](r0_design.md)与[迁移表](r0_inventory.csv)待评审，按[评审清单](architecture_refactoring.md#r0-评审清单)交付，评审通过后进入 R1 |
-| R1 | P0 | 产品与测试构建分离，建立依赖约束 | 待实施 |
+| R0 | P0 | 审计职责、能力和依赖，设计目标类与接口，列逐文件迁移表并冻结回归基线 | [设计稿](r0_design.md)与[迁移表](r0_inventory.csv)已通过用户评审 |
+| R1 | P0 | 产品与测试构建分离，建立依赖约束 | [构建验证](#r1-构建与依赖) Windows 通过，Linux 待复核 |
 | R2 | P0 | Program、IU、Suboperator 和 Kernel 契约 | 待实施 |
 | R3 | P0 | 统一 Lowering 与表达式构图 | 待实施 |
 | R4 | P0 | 统一 Feedback 与 Discovery | 待实施 |
@@ -20,6 +20,16 @@
 | R7 | P1 | 拆分 Catalog、Evaluation、Maintenance | 待实施 |
 | R8 | P1 | 产品配置、接入与实验入口清理 | 待实施 |
 | R9 | P1 | 系统回归、性能和架构验收 | 待实施 |
+
+### R1 构建与依赖
+
+重构前源码 e699551540f，Windows MSVC 14.44 Release、Ninja、无 LLVM，duckdb_selfevol 对象 SHA-256 为 `E5B30E3CB6F7BC0ECD6FB1276D8FACC33BE5B3CE102018962C2B5BB6E3E6E1B6`。沿用原 shell 配置，跳过 parquet、json、icu，不用于业务性能结论。
+
+- [产品目标](../../src/selfevol/CMakeLists.txt)管理引擎对象、独立支持库和可选 LLVM 静态库。测试包消费目标，保留 observed_maintenance 的白盒发射测试。测试关闭、LLVM 开启、非 unity 的 12 个引擎翻译单元与两库已构建。未加载测试包时无需测试目标。仅配置头目录且缺库的负例按预期拒绝。
+- 首编发现头文件依赖不完整、MSVC 局部数组常量和 LLVM 上下文构造 API 差异。补齐头并按本机 Orc.h 选择上下文所有权转移方式。首次生成的中文 showIncludes 前缀失真，依赖数为零，按开发规范使用本地 CMAKE_USER_MAKE_RULES_OVERRIDE 再生成、变更编译参数强制重编，aggregate_compiler 对象已记录 284 个依赖。
+- [依赖检查](../../src/selfevol/check_dependencies.cmake)跟踪直接头引用，按[迁移清单](r0_inventory.csv)逐步移除 [43 条旧依赖](../../src/selfevol/legacy_includes.txt)。独立副本加入 program 到 catalog 的引用后按预期失败。检查范围不含运行时回调和链接符号。Linux LLVM 19 隔离 worker 未在本机运行。
+
+- 无 LLVM 的测试包首次编译发现页维护用例依赖被 LLVM 条件错误屏蔽。普通页测试显式包含宿主声明，只有调用 BeginBatch 的页脚准备测试要求隔离 worker。修复后 MSVC Release 加载测试扩展，内核契约、类型边界、过滤语义与验证、过滤及投影观测、残留发现和页维护共 8 项 1407 个断言通过。开启 LLVM 21 后重新链接并加载，SQL 过滤、标量区域、区域回退、整数和日期投影、页维护共 5 项 1638 个断言通过。两组 skip_mode 均为零。仍有测试目标宏覆盖和布尔异或警告。以上只作正确性验证。
 
 ## 历史业务批次
 

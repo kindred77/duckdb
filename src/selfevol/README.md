@@ -15,4 +15,10 @@
 
 [公共头导航](../include/duckdb/selfevol/README.md) · [重构方案](../../dev_docs/self_evolution/architecture_refactoring.md) · [进度](../../dev_docs/self_evolution/implementation_plan.md#产品架构重构)
 
+## 构建与依赖
+
+`duckdb_selfevol` 提供宿主对象，`duckdb_selfevol_support` 提供参考与试探实现。配置有效的 SELFEVOL_LLVM_INCLUDE_DIR 和 SELFEVOL_LLVM_LIBRARY 后可构建 `duckdb_selfevol_llvm`。以上目标均可脱离测试包构建。
+
+从仓库根目录运行 `cmake -P src/selfevol/check_dependencies.cmake` 检查模块的直接头引用。迁移时一并删除 [旧依赖](legacy_includes.txt) 对应行。新依赖应符合[目标架构](../../dev_docs/self_evolution/architecture_refactoring.md#模块与依赖)。
+
 新增模块时随首个实现添加 README.md，说明当前职责、入口、所有权和边界。迁移时同步更新移出和接收双方的说明。
