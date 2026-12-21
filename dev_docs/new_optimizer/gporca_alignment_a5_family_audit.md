@@ -845,3 +845,15 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   mark_join_simplifier:19、mark_join_binding_locality:46 的 SEMI 计划转第 12 项，
   test_constant_or_null_pushdown:40 的非空下推、constant_or_null_conjunction:35 的统计化简待对应规则核对。
   四处失败均为 EXPLAIN，之后断言未验。无新增依赖。
+
+### 过滤 MARK
+
+- 第 12 项复用过滤区域的可重写性与输入属性依赖、原生 MarkJoinSimplifier 的三值逻辑判定和
+  标记投影恢复。Memo 保留原 MARK 与可行 SEMI、ANTI，输入组不提供未经证明的非空事实。
+  禁用开关、重复键、可空 NOT、空值安全比较及固定执行通过。无新增依赖。
+- Linux RelWithDebInfo 定向及相邻 21/21，含原预算和成本图。启用 CBO 后 constant_mark_join、
+  mark_join_order_throwing 通过，mark_join_simplifier 第 19 行普通 IN 已选 SEMI，第 24 行
+  EXISTS 仍保留 MARK。mark_join_binding_locality 结果通过，第 46 行仅内层转 SEMI。之后断言未验。
+- 展开双侧一元输入没有改变两处计划且使 Q16 两种剪枝配置耗尽 300000，已撤回，原门恢复。
+  后续根据组级非空证明、候选拒绝原因和投影成本证据复核，含第 2 次通用 MARK 处理及析取。
+  不继续扩大匹配组合。

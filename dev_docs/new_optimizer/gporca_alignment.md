@@ -80,7 +80,8 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 [第 3、5 项聚合扫描合并](gporca_alignment_a5_family_audit.md#聚合扫描合并)已验证同布局双扫描和原预算。
 多消费者自连接与多分支标量合并待共享请求和列布局补证。
 [第 8 项常量传播](gporca_alignment_a5_family_audit.md#跨算子常量传播)已验证独立禁用与零预算。
-[第 10 项常量 MARK](gporca_alignment_a5_family_audit.md#单行常量-mark)已消除原例扫描。下一步按第 12 项核对过滤 MARK 与 SEMI、ANTI 转换，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
+[第 10 项常量 MARK](gporca_alignment_a5_family_audit.md#单行常量-mark)已消除原例扫描。
+[第 12 项过滤 MARK](gporca_alignment_a5_family_audit.md#过滤-mark)已使普通 IN 选中 SEMI，双层与非空证明仍开放。下一步按第 13 项核对固定键域及共享依赖，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
 | 顺序 | 优先级 | 工作与退出条件 |

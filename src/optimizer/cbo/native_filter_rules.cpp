@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/mark_join_simplifier.hpp"
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -122,6 +124,39 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool 
 		};
 	}
 	return result;
+}
+
+static NativeRuleDefinition CreateFilteringMarkRule() {
+	NativeRuleDefinition rule;
+	rule.name = "filter_mark_join";
+	rule.option = OptimizerType::MARK_JOIN_SIMPLIFIER;
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	// Keep group inputs opaque. Missing nullability evidence must not authorize ANTI conversion.
+	auto input = MemoPattern::CreateGroupPattern();
+	auto join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {input, input});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {join});
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		const auto &child = binding.children[0];
+		const auto &op = context.memo.GetOperatorSnapshot(child.expression).GetOperator().Cast<LogicalComparisonJoin>();
+		if (op.join_type != JoinType::MARK || !op.duplicate_eliminated_columns.empty() || !op.mark_types.empty()) {
+			return false;
+		}
+		return IsRegionLegal(binding, context);
+	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    MarkJoinSimplifier simplifier(optimizer);
+		    simplifier.Optimize(plan);
+		    optimizer.context.InterruptCheck();
+		    auto &output = plan->type == LogicalOperatorType::LOGICAL_FILTER ? *plan->children.front() : *plan;
+		    if (output.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			    return false;
+		    }
+		    auto &converted = *output.children.front();
+		    return NativePhysicalCandidateProvider::HasImplementation(converted);
+	    },
+	    64, 64);
+	return rule;
 }
 
 struct ColumnLifetimeWorkStopped {};
@@ -1096,5 +1131,6 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(columns));
+	registry.RegisterRule(CreateFilteringMarkRule());
 }
 } // namespace duckdb

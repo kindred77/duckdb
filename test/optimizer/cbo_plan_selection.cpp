@@ -698,6 +698,60 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
+TEST_CASE("CBO filtering MARK joins restore the selected marker", "[cbo][cbo_plan_selection][cbo_mark_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe(i INTEGER); INSERT INTO probe VALUES (1),(2),(NULL);"
+	                          "CREATE TABLE rhs(k INTEGER); INSERT INTO rhs VALUES (1),(1),(NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, JoinType expected, vector<Value> values) {
+		CAPTURE(sql);
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			bool mark = false, semi = false, anti = false;
+			auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+				    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					    GroupExpressionId id(i);
+					    if (!memo.IsLogicalExpression(id)) {
+						    continue;
+					    }
+					    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+					    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+						    auto type = op.Cast<LogicalComparisonJoin>().join_type;
+						    mark |= type == JoinType::MARK;
+						    semi |= type == JoinType::SEMI;
+						    anti |= type == JoinType::ANTI;
+					    }
+				    }
+			    });
+			CHECK(mark);
+			CHECK(semi == (expected == JoinType::SEMI));
+			CHECK(anti == (expected == JoinType::ANTI));
+			REQUIRE(selection.root);
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, values));
+	};
+	const string prefix = "SELECT __mark_join_marker FROM probe JOIN BY (TYPE MARK) rhs ON ";
+	const string positive = prefix + "i=k WHERE __mark_join_marker";
+	check(positive, JoinType::SEMI, {Value::BOOLEAN(true)});
+	check(prefix + "i=k WHERE NOT __mark_join_marker", JoinType::MARK, {});
+	check(prefix + "i IS NOT DISTINCT FROM k WHERE NOT __mark_join_marker", JoinType::ANTI, {Value::BOOLEAN(false)});
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='mark_join_simplifier'"));
+	check(positive, JoinType::MARK, {Value::BOOLEAN(true)});
+}
+
 TEST_CASE("CBO scalarizes only safe singleton markers", "[cbo][cbo_plan_selection][cbo_mark_constant]") {
 	DuckDB db(nullptr);
 	Connection con(db);
