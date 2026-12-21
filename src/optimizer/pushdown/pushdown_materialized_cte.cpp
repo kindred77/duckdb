@@ -248,12 +248,12 @@ private:
 	}
 };
 
-unique_ptr<LogicalOperator> FilterPushdown::RewriteAndRestrictCTEs(Optimizer &optimizer,
-                                                                   unique_ptr<LogicalOperator> op) {
+unique_ptr<LogicalOperator> FilterPushdown::RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op,
+                                                                   ProjectionMode mode) {
 	if (optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		return op;
 	}
-	FilterPushdown pushdown(optimizer);
+	FilterPushdown pushdown(optimizer, mode);
 	if (optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER)) {
 		return pushdown.Rewrite(std::move(op));
 	}

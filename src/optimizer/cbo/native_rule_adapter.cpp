@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cte_join_filter_pusher.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
@@ -98,6 +100,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_constant_source = false;
 	bool has_mark = false;
 	bool has_regex = false;
+	bool has_domain_dependency = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -109,6 +112,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		auto &op = entry.first.get();
 		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+		    op.Cast<LogicalMaterializedCTE>().filter_dependency) {
+			has_domain_dependency = true;
+		}
 		if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
 			views.emplace_back(op.Cast<LogicalSecureView>());
 		} else if (!needs_statistics && views.empty() && op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -174,6 +181,24 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	if (rewrite_expressions) {
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
+	}
+	// The binder's row/domain proof is valid only before Memo copies and rebinds consumers.
+	if (has_domain_dependency && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
+	    !optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && !plan->CTEContainsDML() &&
+	    budget.GetRemainingWork() >= 2 * nodes) {
+		idx_t paid = 0;
+		while (paid < 2 * nodes && budget.TryConsumeWork(SearchWork::GENERATE)) {
+			paid++;
+		}
+		if (paid == 2 * nodes) {
+			plan = FilterPushdown::RewriteAndRestrictCTEs(
+			    optimizer, std::move(plan), FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+			budget.CheckInterrupt();
+			CTEJoinFilterPusher pusher(optimizer);
+			pusher.Optimize(*plan);
+			plan->ResolveOperatorTypes();
+			budget.CheckInterrupt();
+		}
 	}
 	if (has_regex && !optimizer.OptimizerDisabled(OptimizerType::REGEX_RANGE)) {
 		budget.RecordMandatoryWork();

@@ -721,11 +721,11 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	                               {SearchStageId(1)}};
 	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
 	Optimizer native(binder, context);
-	CTEFilterDependency::Clear(*plan);
 	LowerNativeInputOperators(plan, budget);
 	if (policy.enabled) {
 		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget);
 	}
+	CTEFilterDependency::Clear(*plan);
 	Planner::VerifyPlan(context, plan);
 	CheckCurrent();
 	bool key_domains = false;

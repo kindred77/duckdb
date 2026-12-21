@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -91,7 +92,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 				right_pushdown.filters.push_back(std::move(f));
 			} else {
 				D_ASSERT(side == JoinSide::BOTH || side == JoinSide::NONE);
-				if (InClauseRewriter::HasRewritableInClause(*f->filter)) {
+				// An effectful residual must not become a key evaluated on unmatched input rows.
+				if (InClauseRewriter::HasRewritableInClause(*f->filter) ||
+				    (projection_mode == ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
+				     (ExpressionBarrier::Required(*f->filter) || ExpressionBarrier::Contains(*f->filter)))) {
 					deferred_filters.push_back(std::move(f->filter));
 				} else {
 					// bindings match both: turn into join condition

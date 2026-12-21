@@ -1369,6 +1369,33 @@ TEST_CASE("CBO rejects malformed PIVOT groups and lists before Memo insertion",
 	con.Rollback();
 }
 
+TEST_CASE("CBO preserves the recursive domain proof until consumer filters reach the producer",
+          "[cbo][cbo_plan_selection][cbo_domain_preparation]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; SET max_execution_time=10000; SET debug_enable_cbo=true;"
+	    "SET debug_cbo_budget=300000; CREATE TABLE people AS SELECT i, i IN (3,17,51) AS keep FROM range(1000) t(i)"));
+	const string sql = "WITH chosen AS MATERIALIZED (SELECT i FROM people WHERE keep) "
+	                   "SELECT sum(q.x) FROM chosen c JOIN (SELECT p.i,r.x FROM people p,LATERAL ("
+	                   "WITH RECURSIVE walk(x) USING KEY(x) AS (SELECT p.i UNION SELECT x+1 FROM walk WHERE x<p.i+2)"
+	                   "SELECT max(x) AS x FROM walk) r) q ON c.i=q.i";
+	CHECK(ComparisonJoinCandidates(con, sql).count(JoinType::SEMI));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		CAPTURE(budget);
+		InstallFixedQuery(con, *prepared, sql, budget);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {77}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
+	CHECK_FALSE(ComparisonJoinCandidates(con, sql).count(JoinType::SEMI));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	CHECK_FALSE(ComparisonJoinCandidates(con, sql).count(JoinType::SEMI));
+}
+
 TEST_CASE("CBO materializes inputs reused across recursive event schedules",
           "[cbo][cbo_plan_selection][cbo_recursive_delivery]") {
 	DuckDB db(nullptr);
