@@ -163,6 +163,163 @@ TEST_CASE("CBO positional costs distinguish aligned scans from a blocking right 
 	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), right}));
 }
 
+TEST_CASE("Recursive union repeats step work while rotating two frontier buffers",
+          "[cbo][cbo_cost_search][cbo_recursive_cte]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::RECURSIVE_UNION_ALL;
+	input.inputs = {CostRows(5), CostRows(3)};
+	input.output = CostRows(3005);
+	vector<CostEstimate> children(2);
+	children[0].total = 10;
+	children[0].cpu_work = 4;
+	children[0].peak_memory_bytes = 100;
+	children[1].total = 20;
+	children[1].startup = 17;
+	children[1].cpu_work = 9;
+	children[1].read_bytes = 16;
+	children[1].write_bytes = 24;
+	children[1].spill_bytes = 32;
+	children[1].peak_memory_bytes = 200;
+	const auto plain = model.Estimate(input, resources, children);
+	REQUIRE(plain.feasible);
+	CHECK(plain.child_cost == 10 + 1000 * 20);
+	CHECK(plain.cpu_work == 4 + 1000 * 9 + 3005);
+	CHECK(plain.read_bytes == 1000 * 16 + 3005 * 8);
+	CHECK(plain.write_bytes == 1000 * 24 + 3005 * 8);
+	CHECK(plain.spill_bytes == 1000 * 32);
+	CHECK(plain.peak_memory_bytes == 300 + (5 + 3) * 8);
+	CHECK(plain.memory_is_estimate);
+	CHECK(plain.startup == 10 + 5 + 40.0 / 4096);
+	CHECK(model.GetLowerBound(input, resources, children).total <= plain.total);
+	input.ref_recurring = true;
+	const auto history = model.Estimate(input, resources, children);
+	REQUIRE(history.feasible);
+	CHECK(history.peak_memory_bytes == plain.peak_memory_bytes + 3005 * 8);
+	CHECK(history.write_bytes == plain.write_bytes + 3005 * 8);
+	CHECK(history.startup == plain.startup);
+	input.operation = CostOperation::RECURSIVE_UNION;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+	input.aggregate_memory_bytes = 4096;
+	const auto distinct = model.Estimate(input, resources, children);
+	REQUIRE(distinct.feasible);
+	CHECK(distinct.peak_memory_bytes == history.peak_memory_bytes + 4096);
+	CHECK(distinct.cpu_work == history.cpu_work + 3005);
+	CHECK(model.GetLowerBound(input, resources, children).total <= distinct.total);
+	resources.memory_limit_bytes = distinct.peak_memory_bytes - 1;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
+	input.can_spill = true;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+	input.can_spill = false;
+	input.inputs[1].width_bytes = 16;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+}
+
+TEST_CASE("PIVOT prices output cells and retains batch memory", "[cbo][cbo_cost_search][cbo_pivot]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::PIVOT;
+	input.pivot_columns = 6;
+	input.inputs = {CostRows(10, 40)};
+	input.output = CostRows(10, 56);
+	input.fixed_memory_bytes = 4096;
+	vector<CostEstimate> children(1);
+	const auto cost = model.Estimate(input, resources, children);
+	REQUIRE(cost.feasible);
+	CHECK(cost.cpu_work == 70);
+	CHECK(cost.write_bytes == 560);
+	CHECK(cost.peak_memory_bytes == 4096);
+	CHECK(model.GetLowerBound(input, resources, children).total <= cost.total);
+	resources.memory_limit_bytes = 4095;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
+TEST_CASE("Keyed recursion prices state once and drains after convergence",
+          "[cbo][cbo_cost_search][cbo_recursive_cte]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::RECURSIVE_UNION_ALL;
+	input.recursive_using_key = true;
+	input.inputs = {CostRows(5), CostRows(3)};
+	input.output = CostRows(3005, 16);
+	vector<CostEstimate> children(2);
+	children[1].total = 7;
+	CHECK_THROWS(model.Estimate(input, resources, children));
+	input.aggregate_memory_bytes = 4096;
+	const auto raw = model.Estimate(input, resources, children);
+	REQUIRE(raw.feasible);
+	CHECK(raw.startup == raw.total);
+	CHECK(raw.child_cost == 7000);
+	CHECK(raw.peak_memory_bytes == 4096 + 8 * 8);
+	input.ref_recurring = true;
+	CHECK(model.Estimate(input, resources, children).peak_memory_bytes == raw.peak_memory_bytes);
+	input.operation = CostOperation::RECURSIVE_UNION;
+	const auto delta = model.Estimate(input, resources, children);
+	REQUIRE(delta.feasible);
+	CHECK(delta.startup == delta.total);
+	CHECK(delta.peak_memory_bytes == 4096 + 8 * 16);
+	CHECK(delta.write_bytes == 3005 * 16);
+	CHECK(delta.cpu_work > raw.cpu_work);
+	CHECK(model.GetLowerBound(input, resources, children).total <= delta.total);
+	resources.memory_limit_bytes = delta.peak_memory_bytes - 1;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
+TEST_CASE("Only left Delim materializes the probe in addition to the hash build", "[cbo][cbo_cost_search][cbo_delim]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::HASH_JOIN;
+	join.inputs = {CostRows(4096, 32), CostRows(16, 16)};
+	join.output = CostRows(4096);
+	join.fixed_memory_bytes = 1024;
+	vector<CostEstimate> children(2);
+	children[0].total = 11;
+	children[1].total = 13;
+	join.delim_producer = 1;
+	auto right = model.Estimate(join, resources, children);
+	REQUIRE(right.feasible);
+	join.delim_producer = 0;
+	auto left = model.Estimate(join, resources, children);
+	REQUIRE(left.feasible);
+	CHECK(left.peak_memory_bytes >= right.peak_memory_bytes + 4096 * 32);
+	CHECK(left.write_bytes >= right.write_bytes + 4096 * 32);
+	CHECK(left.startup >= 24);
+	CHECK(model.GetLowerBound(join, resources, children).total <= left.total);
+	join.delim_producer = 2;
+	CHECK_THROWS(model.Estimate(join, resources, children));
+}
+
+TEST_CASE("Inverse ASOF prices the numbered build and per-probe state", "[cbo][cbo_cost_search][cbo_asof]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::ASOF_LOOP_JOIN;
+	join.inputs = {CostRows(3, 16), CostRows(2048, 8)};
+	join.output = CostRows(3);
+	join.group_state_bytes = 48;
+	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), CostEstimate()}));
+	join.build_child = 0;
+	auto cost = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
+	REQUIRE(cost.feasible);
+	CHECK(cost.build_rows == 3);
+	CHECK(cost.probe_rows == 2048);
+	CHECK(cost.groups == 3);
+	CHECK(cost.peak_memory_bytes >= 3 * (16 + 8 + 48));
+	CHECK(model.GetLowerBound(join, resources, {CostEstimate(), CostEstimate()}).total <= cost.total);
+	resources.memory_limit_bytes = 64;
+	CHECK_FALSE(model.Estimate(join, resources, {CostEstimate(), CostEstimate()}).feasible);
+}
+
 TEST_CASE("CBO sorted ASOF retains both inputs without IEJoin union orders", "[cbo][cbo_cost_search][cbo_asof]") {
 	NativeCostModel model;
 	CostResources resources;

@@ -20,6 +20,7 @@ namespace selfevol {
 struct FilterChoice;
 }
 class ClientContext;
+class Expression;
 class LogicalOperator;
 class PhysicalOperator;
 class PhysicalPlan;
@@ -27,6 +28,20 @@ class PhysicalPlanGenerator;
 class NativeTableInOutInputPlan;
 class LogicalComparisonJoin;
 struct ColumnIndex;
+
+PhysicalOperator &BuildDelimJoin(ClientContext &context, PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
+                                 PhysicalOperator &plan, idx_t delim_index);
+
+unique_ptr<Expression> PrepareRecursiveKey(ClientContext &context, const LogicalType &type, idx_t key, idx_t column,
+                                           unique_ptr<Expression> &normalizer);
+
+class NativeAsOfLoopPlan;
+shared_ptr<const NativeAsOfLoopPlan> BindAsOfLoopPlan(ClientContext &context, const LogicalComparisonJoin &op,
+                                                      idx_t probe_width, double &state_bytes);
+void ValidateAsOfLoopPlan(const NativeAsOfLoopPlan &plan, const LogicalComparisonJoin &op, idx_t probe_width);
+PhysicalOperator &BuildAsOfLoopPlan(ClientContext &context, PhysicalPlanGenerator &generator,
+                                    const NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op, PhysicalOperator &probe,
+                                    PhysicalOperator &build);
 
 bool SupportsAsOfLoopJoin(const LogicalComparisonJoin &op);
 
@@ -59,5 +74,11 @@ PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPla
                                              const std::function<PhysicalOperator &(idx_t)> &child);
 PhysicalOperator &BuildNativeExplain(ClientContext &context, PhysicalPlanGenerator &generator, LogicalExplain &op,
                                      PhysicalOperator &child, bool single_plan, string logical_plan_opt);
+PhysicalOperator &BuildNativeMergeInto(ClientContext &context, PhysicalPlanGenerator &generator, LogicalMergeInto &op,
+                                       PhysicalOperator &input);
+PhysicalOperator &BuildNativeInsert(ClientContext &context, PhysicalPlanGenerator &generator, LogicalInsert &op,
+                                    optional_ptr<PhysicalOperator> input);
+PhysicalOperator &BuildNativeCreateTable(ClientContext &context, PhysicalPlanGenerator &generator,
+                                         LogicalCreateTable &op, const std::function<PhysicalOperator &()> &input);
 PhysicalOperator &BuildNativePrepare(PhysicalPlanGenerator &generator, LogicalPrepare &op);
 } // namespace duckdb

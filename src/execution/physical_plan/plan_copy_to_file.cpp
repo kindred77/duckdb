@@ -7,12 +7,12 @@ namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op) {
 	auto &plan = CreatePlanRecursive(*op.children[0]);
-	auto &fs = FileSystem::GetFileSystem(context);
-	op.file_path = fs.ExpandPath(op.file_path);
 	return CreatePlan(op, plan);
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, PhysicalOperator &plan) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	op.file_path = fs.ExpandPath(op.file_path);
 	if (op.use_tmp_file) {
 		auto base = StringUtil::GetFileName(op.file_path);
 		op.file_path = StringUtil::ReplaceFileName(op.file_path, "tmp_" + base);

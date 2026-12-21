@@ -1,3 +1,9 @@
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
@@ -9,6 +15,9 @@
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
+#include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -52,8 +61,14 @@ GroupId BindSelectedQuery(Connection &con, Memo &memo, const string &sql, shared
 	return memo.InsertLogicalPlan(std::move(planner.plan));
 }
 
-idx_t SelectedPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type) {
+idx_t SelectedPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type, bool include_hidden = false) {
 	idx_t result = op.type == type;
+	if (include_hidden) {
+		for (auto &child : op.GetChildren()) {
+			result += SelectedPhysicalCount(child, type, true);
+		}
+		return result;
+	}
 	for (auto &child : op.children) {
 		result += SelectedPhysicalCount(child, type);
 	}
@@ -82,6 +97,691 @@ void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
 	}
 }
 } // namespace
+
+TEST_CASE("CBO retains column data through extraction and rescans live shared input",
+          "[cbo][cbo_plan_selection][cbo_chunk_get]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	vector<LogicalType> types {LogicalType::BIGINT, LogicalType::VARCHAR};
+	const vector<column_t> ids {1, 0, 1};
+	auto append = [](ColumnDataCollection &data) {
+		DataChunk chunk;
+		data.InitializeScanChunk(chunk);
+		{
+			auto numbers = FlatVector::Writer<int64_t>(chunk.data[0], STANDARD_VECTOR_SIZE);
+			auto labels = FlatVector::Writer<string_t>(chunk.data[1], STANDARD_VECTOR_SIZE);
+			for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+				numbers.WriteValue(int64_t(data.Count() + row));
+				if (row == 0) {
+					labels.WriteNull();
+				} else {
+					labels.WriteValue(string_t("column data retained across scans"));
+				}
+			}
+		}
+		chunk.SetChildCardinality(STANDARD_VECTOR_SIZE);
+		data.Append(chunk);
+	};
+	for (bool shared : {false, true}) {
+		CAPTURE(shared);
+		auto prepared = con.Prepare("SELECT NULL::VARCHAR AS s,0::BIGINT AS i,NULL::VARCHAR AS t");
+		REQUIRE_FALSE(prepared->HasError());
+		auto &statement = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		shared_ptr<ColumnDataCollection> live;
+		con.BeginTransaction();
+		{
+			auto binder = Binder::CreateBinder(*con.context);
+			auto input = make_uniq<ColumnDataCollection>(*con.context, types);
+			if (shared) {
+				live = std::move(input);
+			} else {
+				append(*input);
+				append(*input);
+			}
+			auto collection = shared ? optionally_owned_ptr<ColumnDataCollection>(live)
+			                         : optionally_owned_ptr<ColumnDataCollection>(std::move(input));
+			auto &storage = *collection;
+			auto scan = make_uniq<LogicalColumnDataGet>(binder->GenerateTableIndex(), types, std::move(collection));
+			scan->SetColumnIds(ids);
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *scan));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(scan));
+			SearchBudget budget(*con.context, 10000);
+			NativeStatisticsProvider provider(*con.context, memo, budget);
+			auto stats = provider.GetGroupStatistics(root);
+			REQUIRE(stats.GetEstimatedRows() == storage.Count());
+			if (shared) {
+				REQUIRE_FALSE(stats.relation.max_cardinality.IsValid());
+			}
+			auto extracted = memo.ExtractLogicalPlan(root, *binder, budget);
+			REQUIRE(extracted->Cast<LogicalColumnDataGet>().collection.get() == &storage);
+			CostBasedOptimizer optimizer(*binder, *con.context);
+			statement.physical_plan = optimizer.Optimize(std::move(extracted));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			auto &physical = statement.physical_plan->Root().Cast<PhysicalColumnDataScan>();
+			REQUIRE(physical.collection.get() == &storage);
+			REQUIRE(physical.column_ids == ids);
+		}
+		con.Commit();
+		auto &fixed = statement.physical_plan->Root();
+		for (idx_t run = 0; run < 2; run++) {
+			if (shared) {
+				append(*live);
+				if (run == 1) {
+					live.reset();
+				}
+			}
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(&statement.physical_plan->Root() == &fixed);
+			const auto rows = (shared ? run + 1 : 2) * STANDARD_VECTOR_SIZE;
+			REQUIRE(result->Collection().Count() == rows);
+			for (auto row : {idx_t(0), rows - 1}) {
+				auto label = row % STANDARD_VECTOR_SIZE ? Value("column data retained across scans")
+				                                        : Value(LogicalType::VARCHAR);
+				REQUIRE(Value::NotDistinctFrom(label, result->Collection().GetValue(0, row)));
+				REQUIRE(result->Collection().GetValue(1, row) == Value::BIGINT(int64_t(row)));
+				REQUIRE(Value::NotDistinctFrom(label, result->Collection().GetValue(2, row)));
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO searches bound DESCRIBE and SHOW collections", "[cbo][cbo_plan_selection][cbo_chunk_get]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (const string sql : {"DESCRIBE SELECT 1 AS i, 'duck' AS s", "SHOW threads"}) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto selected = optimizer.Optimize(std::move(planner.plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(selected->Root(), PhysicalOperatorType::COLUMN_DATA_SCAN) == 1);
+		}
+		con.Commit();
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Equals(*expected));
+	}
+}
+
+TEST_CASE("CBO isolates column data occurrences and rejects unsafe layouts",
+          "[cbo][cbo_plan_selection][cbo_chunk_get]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const vector<LogicalType> types {LogicalType::INTEGER};
+	auto create = [&]() {
+		return make_uniq<LogicalColumnDataGet>(TableIndex(5), types,
+		                                       make_uniq<ColumnDataCollection>(*con.context, types));
+	};
+	Memo memo;
+	auto first = memo.InsertLogicalPlan(create());
+	auto second = memo.InsertLogicalPlan(create());
+	REQUIRE(first != second);
+	auto bad = create();
+	ColumnDataCollection storage(*con.context, types);
+	SECTION("borrowed") {
+		bad = make_uniq<LogicalColumnDataGet>(TableIndex(5), types, storage);
+	}
+	SECTION("wrong type") {
+		bad->chunk_types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("wrong projection") {
+		bad->column_ids[0] = 1;
+	}
+	auto version = memo.GetVersion();
+	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *bad));
+	REQUIRE_THROWS(memo.InsertLogicalPlan(std::move(bad)));
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
+
+static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql) {
+	optional_ptr<PhysicalOperator> fixed;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared.GetName()));
+		owner.physical_plan = std::move(physical);
+		owner.names = planner.names;
+		owner.types = planner.types;
+		owner.properties = planner.properties;
+		fixed = owner.physical_plan->Root();
+	}
+	con.Commit();
+	return *fixed;
+}
+
+TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
+          "[cbo][cbo_plan_selection][cbo_mutation_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE target(id BIGINT PRIMARY KEY, v BIGINT CHECK(v>0)); "
+	                          "INSERT INTO target VALUES (40,4),(10,1),(30,3),(20,2); SET debug_enable_cbo=true"));
+	auto apply = [&](const string &sql, PhysicalOperatorType expected) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == expected);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+	};
+	apply("UPDATE target SET v=v+100 WHERE id IN (10,30)", PhysicalOperatorType::UPDATE);
+	REQUIRE_FAIL(con.Query("UPDATE target SET v=-1 WHERE id=10"));
+	apply("DELETE FROM target WHERE v=103", PhysicalOperatorType::DELETE_OPERATOR);
+	auto rows = con.Query("SELECT id,v FROM target ORDER BY id");
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {10, 20, 40}));
+	REQUIRE(CHECK_COLUMN(*rows, 1, {101, 2, 4}));
+	const string actions =
+	    " WHEN MATCHED AND s.v=0 THEN DELETE WHEN MATCHED THEN UPDATE SET v=t.v+s.v "
+	    "WHEN NOT MATCHED THEN INSERT VALUES(s.id,s.v) WHEN NOT MATCHED BY SOURCE THEN UPDATE SET v=t.v+1";
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE mixed(id BIGINT PRIMARY KEY,v BIGINT CHECK(v>0)); INSERT INTO mixed SELECT * FROM target"));
+	REQUIRE_NO_FAIL(con.Query("MERGE INTO mixed t USING (VALUES (10,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions));
+	apply("MERGE INTO target t USING (VALUES (10::BIGINT,7),(20,0),(30,8)) s(id,v) ON t.id=s.id" + actions,
+	      PhysicalOperatorType::MERGE_INTO);
+	auto mixed = con.Query("SELECT id,v FROM mixed ORDER BY id");
+	REQUIRE_NO_FAIL(*mixed);
+	REQUIRE(CHECK_COLUMN(*mixed, 0, {10, 30, 40}));
+	REQUIRE(CHECK_COLUMN(*mixed, 1, {108, 8, 5}));
+	auto after = con.Query("SELECT id,v FROM target ORDER BY id");
+	REQUIRE_NO_FAIL(*after);
+	REQUIRE(CHECK_COLUMN(*after, 0, {10, 30, 40}));
+	REQUIRE(CHECK_COLUMN(*after, 1, {108, 8, 5}));
+}
+
+TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_selection][cbo_write_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; CREATE TABLE target(id BIGINT PRIMARY KEY, v "
+	                          "BIGINT DEFAULT 42 CHECK(v>0))"));
+	auto execute = [&](const string &sql, PhysicalOperatorType expected, idx_t count) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == expected);
+		REQUIRE(fixed.children.size() == count);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+	};
+	execute("INSERT INTO target(id) SELECT i FROM range(5) t(i) WHERE i%2=0 ORDER BY i DESC",
+	        PhysicalOperatorType::INSERT, 1);
+	execute("INSERT INTO target(v,id) VALUES (9,3)", PhysicalOperatorType::INSERT, 1);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO target(v,id) VALUES (7,2) ON CONFLICT(id) DO UPDATE SET v=excluded.v"));
+	REQUIRE_FAIL(con.Query("INSERT INTO target VALUES (7,11),(8,-1)"));
+	auto rows = con.Query("SELECT id,v FROM target ORDER BY id");
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {0, 2, 3, 4}));
+	REQUIRE(CHECK_COLUMN(*rows, 1, {42, 7, 9, 42}));
+	execute("CREATE TABLE copied AS SELECT id,v FROM target ORDER BY id DESC", PhysicalOperatorType::CREATE_TABLE_AS,
+	        1);
+	execute("CREATE TABLE IF NOT EXISTS copied AS SELECT error('unused input') AS v FROM range(1)",
+	        PhysicalOperatorType::CREATE_TABLE, 0);
+	auto copy = con.Query("SELECT * FROM copied");
+	REQUIRE_NO_FAIL(*copy);
+	REQUIRE(CHECK_COLUMN(*copy, 0, {4, 3, 2, 0}));
+	REQUIRE(CHECK_COLUMN(*copy, 1, {42, 9, 7, 42}));
+	execute("CREATE OR REPLACE TABLE copied AS SELECT sum(v) AS s FROM target", PhysicalOperatorType::CREATE_TABLE_AS,
+	        1);
+	auto total = con.Query("SELECT s::BIGINT FROM copied");
+	REQUIRE_NO_FAIL(*total);
+	REQUIRE(CHECK_COLUMN(*total, 0, {100}));
+}
+
+TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	auto path = TestCreatePath("cbo_selected_copy.csv");
+	TestDeleteFile(path);
+	auto file = Value(path).ToSQLString();
+	auto sql =
+	    "COPY (SELECT i, i*2 AS n FROM range(8) t(i) WHERE i%2=1 ORDER BY i DESC) TO " + file + " (FORMAT CSV, HEADER)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::COPY_TO_FILE);
+	REQUIRE(fixed.children.size() == 1);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {4}));
+	auto data = con.Query("SELECT * FROM read_csv(" + file + ", header=true)");
+	REQUIRE_NO_FAIL(*data);
+	REQUIRE(CHECK_COLUMN(*data, 0, {7, 5, 3, 1}));
+	REQUIRE(CHECK_COLUMN(*data, 1, {14, 10, 6, 2}));
+	TestDeleteFile(path);
+
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("COPY (SELECT 1 AS i,2 AS n) TO " + file + " (FORMAT CSV, PARTITION_BY(i))");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	con.Commit();
+}
+
+TEST_CASE("CBO keeps secure view statistics and caller expressions outside hidden rows",
+          "[cbo][cbo_plan_selection][cbo_secure_view]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE private_facts AS SELECT i, CASE WHEN i<3 THEN i::VARCHAR "
+	                          "ELSE 'private_token' END AS s FROM range(100) t(i);"
+	                          "CREATE SECURE VIEW all_ids AS SELECT i FROM private_facts;"
+	                          "CREATE SECURE VIEW public_ids AS SELECT i,s FROM private_facts WHERE i<3;"
+	                          "CREATE SECURE VIEW nested_ids AS SELECT i,s FROM public_ids"));
+	const vector<string> queries {
+	    "SELECT i FROM public_ids WHERE s::INTEGER>0 ORDER BY i", "SELECT stats(i)::VARCHAR FROM all_ids LIMIT 1",
+	    "SELECT stats(i)::VARCHAR FROM public_ids LIMIT 1", "SELECT stats(i)::VARCHAR FROM nested_ids LIMIT 1",
+	    "SELECT count(*) FROM public_ids WHERE i>100000"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::SECURE_VIEW) ==
+		        (sql.find("nested_ids") == string::npos ? 1 : 2));
+		for (idx_t run = 0; run < 2; run++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(run ? *replay : *expected));
+			REQUIRE(&ClientData::Get(*con.context)
+			             .prepared_statements.at(Identifier(prepared->GetName()))
+			             ->physical_plan->Root() == &fixed);
+		}
+	}
+	for (const string prefix : {"EXPLAIN ", "EXPLAIN ANALYZE ", "EXPLAIN (SQL) "}) {
+		CAPTURE(prefix);
+		const string sql = prefix + "SELECT s FROM public_ids WHERE i>100000";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() > 0);
+		auto plan = result->Collection().GetValue(1, 0).ToString();
+		CAPTURE(plan);
+		REQUIRE(plan.find("public_ids") != string::npos);
+		REQUIRE(plan.find("private_facts") == string::npos);
+		REQUIRE(plan.find("private_token") == string::npos);
+		REQUIRE(plan.find("EMPTY_RESULT") == string::npos);
+	}
+}
+
+TEST_CASE("CBO masks filtered view metadata in both representative and selected statistics",
+          "[cbo][cbo_plan_selection][cbo_secure_view]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE base_ids AS SELECT i FROM range(100) t(i);"
+	                          "CREATE SECURE VIEW visible AS SELECT i FROM base_ids;"
+	                          "CREATE SECURE VIEW restricted AS SELECT i FROM base_ids WHERE i<2"));
+	con.BeginTransaction();
+	for (bool visible : {false, true}) {
+		CAPTURE(visible);
+		Parser parser(*con.context);
+		parser.ParseQuery(visible ? "SELECT i FROM visible" : "SELECT i FROM restricted");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		LogicalSecureView::AnalyzeStatistics(*planner.plan);
+		auto &view = planner.plan->children.at(0)->Cast<LogicalSecureView>();
+		REQUIRE(view.propagate_statistics == visible);
+		if (!visible) {
+			view.SetEstimatedCardinality(73);
+		}
+		Memo memo;
+		auto group = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+		auto id = memo.GetRepresentativeExpressionId(group);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		auto child = memo.GetChildGroups(id).at(0);
+		auto input = provider.CreateSnapshot(child, provider.GetGroupStatistics(child), budget);
+		auto dependencies = memo.GetOperatorSnapshot(id).GetChildStatisticsColumns([]() {});
+		REQUIRE(dependencies->forwarded.at(0).empty() == !visible);
+		for (auto &stats : {provider.GetGroupStatistics(group), provider.GetPlanStatistics(id, {input})}) {
+			REQUIRE(stats.GetEstimatedRows() == (visible ? 100 : 73));
+			REQUIRE(bool(stats.columns[0].statistics) == visible);
+			if (!visible) {
+				CHECK_FALSE(stats.columns[0].distinct_count.IsValid());
+				CHECK_FALSE(stats.relation.max_cardinality.IsValid());
+				CHECK_FALSE(stats.relation.columns[0].semi_anti_join_domain_evidence.GetDomainBound().IsValid());
+			}
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO replays both binder strategies for PIVOT", "[cbo][cbo_plan_selection][cbo_pivot]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE pv(k INTEGER,y VARCHAR,v INTEGER);"
+	              "INSERT INTO pv VALUES (1,'p',1),(1,'p',12),(1,'q',NULL),(2,'p',20),(3,'other',1),(NULL,'q',3)"));
+	const vector<string> queries {
+	    "SELECT * FROM (PIVOT pv ON y IN ('q','p','z') USING sum(v) AS total,count(v) AS cnt GROUP BY k) ORDER BY ALL",
+	    "SELECT * FROM (PIVOT pv ON y IN ('p','q') USING sum(v) FILTER (WHERE v>1) GROUP BY k) ORDER BY ALL"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false; SET pivot_filter_threshold=100"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		for (auto threshold : {0, 100}) {
+			CAPTURE(threshold);
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET pivot_filter_threshold=" + to_string(threshold)));
+			auto prepared = con.Prepare(sql);
+			REQUIRE_FALSE(prepared->HasError());
+			auto &fixed = InstallFixedQuery(con, *prepared, sql);
+			REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::PIVOT) == (threshold == 0 ? 1 : 0));
+			REQUIRE_NO_FAIL(con.Query("SET pivot_filter_threshold=" + to_string(100 - threshold)));
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto result = prepared->Execute();
+				REQUIRE_NO_FAIL(*result);
+				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+				REQUIRE(&owner.physical_plan->Root() == &fixed);
+				REQUIRE(result->GetNames() == expected->GetNames());
+				REQUIRE(result->GetTypes() == expected->GetTypes());
+				REQUIRE(result->Collection().Count() == expected->Collection().Count());
+				for (idx_t row = 0; row < result->Collection().Count(); row++) {
+					for (idx_t col = 0; col < result->GetTypes().size(); col++) {
+						REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(col, row),
+						                               expected->Collection().GetValue(col, row)));
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO rejects malformed PIVOT groups and lists before Memo insertion",
+          "[cbo][cbo_plan_selection][cbo_pivot]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET pivot_filter_threshold=0; CREATE TABLE pv(k INTEGER,y VARCHAR,v INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM (PIVOT pv ON y IN ('q','p') USING sum(v) AS total,count(v) AS cnt GROUP BY k)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	optional_ptr<LogicalOperator> node = *planner.plan;
+	while (node->type != LogicalOperatorType::LOGICAL_PIVOT) {
+		REQUIRE(node->children.size() == 1);
+		node = *node->children[0];
+	}
+	auto &info = node->Cast<LogicalPivot>().bound_pivot;
+	REQUIRE(info.pivot_values.size() == 4);
+	SECTION("misaligned labels") {
+		info.pivot_values[1] = "other";
+	}
+	SECTION("incompatible group") {
+		info.types[0] = LogicalType::VARCHAR;
+	}
+	SECTION("unresolved input with wrong list type") {
+		auto &child = *node->children[0];
+		REQUIRE(child.type == LogicalOperatorType::LOGICAL_PROJECTION);
+		child.expressions.back() = make_uniq<BoundConstantExpression>(Value::INTEGER(1));
+		child.types.clear();
+	}
+	Memo memo;
+	auto version = memo.GetVersion();
+	REQUIRE_THROWS_MATCHES(memo.InsertLogicalPlan(std::move(planner.plan)), std::exception,
+	                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("PIVOT")));
+	CHECK(memo.GetVersion() == version);
+	con.Rollback();
+}
+
+TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET max_execution_time=10000;"
+	                          "CREATE TABLE increments(step VARCHAR); INSERT INTO increments VALUES ('1')"));
+	const string recurring =
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT n.k+CASE WHEN n.k=2 THEN step::INTEGER ELSE 1 END "
+	    "FROM t n JOIN recurring.t r ON n.k=r.k CROSS JOIN increments WHERE n.k<4) SELECT k FROM t ORDER BY k";
+	const string domain = "SELECT d.a,d.b,q.* FROM (VALUES (1,3),(1,4),(1,3),(2,4),(1,NULL)) d(a,b), LATERAL (";
+	const string keyed_fault =
+	    "WITH RECURSIVE t(k,s) USING KEY (k,sum(s)) AS (SELECT 0,1::BIGINT UNION "
+	    "SELECT n.k,CASE WHEN r.s=2 THEN step::BIGINT ELSE 1 END FROM t n JOIN recurring.t r USING(k) "
+	    "CROSS JOIN increments WHERE r.s<4) SELECT * FROM t";
+	const vector<string> queries {
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM t WHERE k<4) SELECT k FROM t ORDER BY k",
+	    "WITH RECURSIVE t(k) AS (SELECT 1 UNION SELECT k FROM t) SELECT k FROM t",
+	    recurring,
+	    "WITH RECURSIVE t(k,s) USING KEY (k, sum(s)) AS (SELECT 0,1::BIGINT UNION "
+	    "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT * FROM t",
+	    "WITH RECURSIVE t(k,s) USING KEY (k, sum(s)) AS (SELECT 0,1::BIGINT UNION ALL "
+	    "SELECT n.k,1::BIGINT FROM t n JOIN recurring.t r USING(k) WHERE r.s<4) SELECT * FROM t",
+	    "WITH RECURSIVE t(k) USING KEY(k) AS (SELECT 1 UNION SELECT k+1 FROM t WHERE k<4) SELECT * FROM t ORDER BY k",
+	    keyed_fault,
+	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
+	    "SELECT upper(n.label) COLLATE nocase,n.id,r.v-1 FROM t n JOIN recurring.t r ON r.id=n.id WHERE n.v>0) "
+	    "SELECT * FROM t ORDER BY ALL",
+	    domain + "WITH RECURSIVE t(n) AS (SELECT d.a UNION ALL SELECT n+1 FROM t WHERE n<d.b) SELECT n FROM t) q ORDER "
+	             "BY ALL",
+	    domain + "WITH RECURSIVE t(k,s) USING KEY(k,sum(s)) AS (SELECT 0,d.a::BIGINT UNION SELECT k,1::BIGINT FROM t "
+	             "WHERE s<d.b) SELECT * FROM t) q ORDER BY ALL",
+	    domain + "WITH RECURSIVE t(n) USING KEY(n) AS (SELECT d.a UNION ALL SELECT n+1 FROM t WHERE n<d.b AND NOT "
+	             "EXISTS (SELECT 1 FROM recurring.t r WHERE r.n=d.b)) SELECT * FROM t) q ORDER BY ALL"};
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_CTE) == 1);
+		REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
+		if (sql.find("recurring.t") != string::npos) {
+			REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) == 1);
+		}
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			if (sql == recurring || sql == keyed_fault) {
+				REQUIRE_NO_FAIL(con.Query("UPDATE increments SET step='bad'"));
+				auto failed = prepared->Execute();
+				REQUIRE(failed->HasError());
+				REQUIRE(failed->GetErrorObject().Type() == ExceptionType::CONVERSION);
+				REQUIRE(&ClientData::Get(*con.context)
+				             .prepared_statements.at(Identifier(prepared->GetName()))
+				             ->physical_plan->Root() == fixed.get());
+				REQUIRE_NO_FAIL(con.Query("UPDATE increments SET step='1'"));
+			}
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			REQUIRE(&owner.physical_plan->Root() == fixed.get());
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
+	}
+}
+
+TEST_CASE("CBO checks collated comparison join capability inside recursion",
+          "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(
+	    "WITH RECURSIVE t(label,id,v) USING KEY (label,id,min(v)) AS (SELECT 'a' COLLATE nocase,1,2 UNION "
+	    "SELECT upper(n.label),n.id,r.v-1 FROM t n JOIN recurring.t r ON r.label=n.label WHERE n.v>0) SELECT * FROM t "
+	    "ORDER BY ALL");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	CHECK_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
+	con.Rollback();
+}
+
+TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
+          "[cbo][cbo_plan_selection][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET delim_join_as_cte=false; SET disabled_optimizers='deliminator';"
+	              "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(2),(NULL);"
+	              "CREATE TABLE detail(k INTEGER,v INTEGER); INSERT INTO detail VALUES (1,3),(1,4),(NULL,6)"));
+	const string lateral =
+	    "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k) x ON true ORDER BY ALL";
+	const string multi = "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (SELECT v FROM detail d WHERE d.k=p.k UNION "
+	                     "ALL SELECT v+1 FROM detail d WHERE d.k=p.k) x ON true ORDER BY ALL";
+	const string table_function = "SELECT p.k,r.i FROM parent p LEFT JOIN LATERAL range(p.k) r(i) ON true ORDER BY ALL";
+	const vector<string> queries {
+	    "SELECT p.k,(SELECT max(d.v) FROM detail d WHERE d.k IS NOT DISTINCT FROM p.k) FROM parent p ORDER BY ALL",
+	    "SELECT p.k, EXISTS(SELECT 1 FROM detail d WHERE d.k=p.k) FROM parent p ORDER BY ALL",
+	    "SELECT p.k,p.k IN (SELECT d.v FROM detail d WHERE d.k=p.k) FROM parent p ORDER BY ALL",
+	    lateral,
+	    multi,
+	    table_function,
+	    "SELECT p.k,EXISTS(SELECT 1 FROM detail d WHERE d.k=p.k AND EXISTS(SELECT 1 FROM parent z WHERE z.k=d.k)) FROM "
+	    "parent p ORDER BY ALL"};
+	auto run = [&](const string &sql, bool flip) {
+		CAPTURE(flip);
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		optional_ptr<PhysicalOperator> fixed;
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			if (flip) {
+				auto &root = *planner.plan;
+				root.ResolveOperatorTypes();
+				auto &join = root.children.at(0)->children.at(0)->Cast<LogicalComparisonJoin>();
+				REQUIRE(join.type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
+				join.children[0]->SetEstimatedCardinality(4);
+				join.children[1]->SetEstimatedCardinality(8192);
+				BuildProbeSideOptimizer rule(*con.context, root);
+				rule.VisitOperator(root);
+				REQUIRE(join.delim_flipped);
+			}
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(physical->Root(), flip ? PhysicalOperatorType::RIGHT_DELIM_JOIN
+			                                                     : PhysicalOperatorType::LEFT_DELIM_JOIN) >= 1);
+			if (sql == multi) {
+				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::DELIM_SCAN, true) == 2);
+			}
+			if (sql == table_function) {
+				REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::INOUT_FUNCTION, true) == 1);
+			}
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			owner.physical_plan = std::move(physical);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			fixed = owner.physical_plan->Root();
+		}
+		con.Commit();
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+			REQUIRE(&owner.physical_plan->Root() == fixed.get());
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
+	};
+	run(lateral, true);
+	for (auto &sql : queries) {
+		run(sql, false);
+	}
+
+	con.BeginTransaction();
+	{
+		LogicalDelimGet orphan(TableIndex(91), {LogicalType::INTEGER});
+		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, orphan));
+	}
+	con.Commit();
+}
+
+TEST_CASE("CBO compares Delim elimination with the original owner", "[cbo][cbo_plan_selection][cbo_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET delim_join_as_cte=false;"
+	              "CREATE TABLE parent(k INTEGER); INSERT INTO parent VALUES (1),(1),(2),(NULL);"
+	              "CREATE TABLE detail(k INTEGER,v INTEGER); INSERT INTO detail VALUES (1,3),(1,4),(NULL,6)"));
+	auto check = [&](const string &input, bool eliminate) {
+		CAPTURE(input, eliminate);
+		const auto sql = "SELECT p.k,x.v FROM parent p LEFT JOIN LATERAL (" + input + ") x ON true ORDER BY ALL";
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			CAPTURE(info.logical_candidates, info.join_candidates, info.incumbent_cost, info.selected_cost);
+			REQUIRE(info.had_incumbent);
+			CHECK((info.selected_join_alternatives > 0) == eliminate);
+			if (eliminate) {
+				CHECK(info.selected_cost < info.incumbent_cost);
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::LEFT_DELIM_JOIN) == 0);
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == 1);
+			} else {
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::LEFT_DELIM_JOIN) == 1);
+			}
+		}
+		con.Commit();
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->Equals(*expected));
+	};
+	const string equality = "SELECT v FROM detail d WHERE d.k=p.k";
+	check(equality, true);
+	check("SELECT v FROM detail d WHERE d.k IS NOT DISTINCT FROM p.k", true);
+	check(equality + " UNION ALL " + equality, true);
+	check("SELECT v+1 AS v FROM detail d WHERE d.k=p.k", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	check(equality, false);
+}
 
 TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selection][cbo_asof]") {
 	DuckDB db(nullptr);
@@ -125,19 +825,132 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 			REQUIRE(result->Equals(repeat ? *replay : *expected));
 		}
 	}
-	for (auto setting : {"SET asof_loop_join_threshold=0; SET debug_asof_iejoin=true",
-	                     "SET debug_asof_iejoin=false; SET asof_loop_join_threshold=64"}) {
-		REQUIRE_NO_FAIL(con.Query(setting));
+	REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=0; SET debug_asof_iejoin=true"));
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM ap ASOF JOIN ab ON t>=u");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
+	con.Commit();
+}
+
+TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates",
+          "[cbo][cbo_plan_selection][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET asof_loop_join_threshold=64;"
+	                          "CREATE TABLE ap AS SELECT i AS t, i%2 AS k, i+1 AS payload FROM range(3) a(i);"
+	                          "CREATE TABLE ab AS SELECT i AS u, i%2 AS j, i+5 AS v FROM range(8192) a(i)"));
+	REQUIRE_NO_FAIL(con.Query("UPDATE ab SET v=NULL WHERE u=1; INSERT INTO ap VALUES (1,1,2)"));
+	struct LoopCase {
+		string clause;
+		idx_t threshold;
+		PhysicalOperatorType expected;
+	};
+	const vector<LoopCase> cases {
+	    {"ASOF JOIN ab ON t>=u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	    {"ASOF LEFT JOIN ab ON k=j AND t<u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	    {"ASOF JOIN ab ON t>=u", 4, PhysicalOperatorType::ASOF_JOIN},
+	    {"ASOF LEFT JOIN ab ON t>=u AND (k=j OR v=5)", 0, PhysicalOperatorType::NESTED_LOOP_JOIN}};
+	for (auto &entry : cases) {
+		REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=" + to_string(entry.threshold)));
+		auto sql = string("SELECT payload,v FROM ap ") + entry.clause + " ORDER BY payload,v";
+		CAPTURE(sql, entry.threshold);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		auto replay = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*replay);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 		con.BeginTransaction();
 		{
 			Parser parser(*con.context);
-			parser.ParseQuery("SELECT * FROM ap ASOF JOIN ab ON t>=u");
+			parser.ParseQuery(sql);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
-			CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			CHECK(optimizer.GetInfo().had_incumbent);
+			CHECK(SelectedPhysicalCount(physical->Root(), entry.expected) == 1);
+			if (entry.expected == PhysicalOperatorType::NESTED_LOOP_JOIN) {
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::STREAMING_WINDOW) == 1);
+				CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == 1);
+			}
 		}
 		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Equals(repeat ? *replay : *expected));
+		}
 	}
+	REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=64"));
+	auto output = con.Query("SELECT payload,v FROM ap ASOF JOIN ab ON t>=u ORDER BY payload,v");
+	REQUIRE_NO_FAIL(*output);
+	REQUIRE(CHECK_COLUMN(output, 1, {Value::BIGINT(5), Value(), Value(), Value::BIGINT(7)}));
+	REQUIRE_NO_FAIL(con.Query("SET asof_loop_join_threshold=0"));
+	auto filtered =
+	    con.Query("SELECT payload,v FROM ap ASOF LEFT JOIN ab ON t>=u AND (k<>j OR v=5) ORDER BY payload,v");
+	REQUIRE_NO_FAIL(*filtered);
+	REQUIRE(CHECK_COLUMN(filtered, 1, {Value::BIGINT(5), Value::BIGINT(5), Value::BIGINT(5), Value()}));
+}
+
+TEST_CASE("ASOF existence joins bind as ordinary comparisons and reject synthetic ASOF marks",
+          "[cbo][cbo_plan_selection][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET debug_enable_cbo=true;"
+	              "CREATE TABLE probes(t INTEGER, k INTEGER); INSERT INTO probes VALUES(1,1),(2,1),(NULL,1),(3,2);"
+	              "CREATE TABLE quotes(u INTEGER, j INTEGER); INSERT INTO quotes VALUES(2,1),(2,1),(NULL,2)"));
+	for (auto type : {JoinType::SEMI, JoinType::ANTI}) {
+		const auto semi = type == JoinType::SEMI;
+		auto sql = string("SELECT t FROM probes ASOF ") + (semi ? "SEMI" : "ANTI") + " JOIN quotes ON k=j AND t>=u";
+		CAPTURE(sql);
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE(planner.plan->children.size() == 1);
+			auto &join = *planner.plan->children[0];
+			REQUIRE(join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+			CHECK(join.Cast<LogicalComparisonJoin>().join_type == type);
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(planner.plan));
+			CHECK(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::ASOF_JOIN) == 0);
+		}
+		con.Commit();
+		auto result = con.Query(sql + " ORDER BY t NULLS LAST");
+		REQUIRE_NO_FAIL(*result);
+		if (semi) {
+			CHECK(CHECK_COLUMN(result, 0, {2}));
+		} else {
+			CHECK(CHECK_COLUMN(result, 0, {Value::INTEGER(1), Value::INTEGER(3), Value()}));
+		}
+	}
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT * FROM probes ASOF JOIN quotes ON t>=u");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &join = planner.plan->children.at(0)->Cast<LogicalComparisonJoin>();
+		REQUIRE(join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN);
+		REQUIRE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::ASOF_JOIN, 2));
+		join.join_type = JoinType::MARK;
+		CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::ASOF_JOIN, 2));
+		CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::ASOF_LOOP_JOIN, 2));
+	}
+	con.Commit();
 }
 
 TEST_CASE("CBO fixes positional scans and buffered joins before execution",

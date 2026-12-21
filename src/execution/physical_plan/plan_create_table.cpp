@@ -6,6 +6,7 @@
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
 #include "duckdb/execution/operator/schema/physical_create_table.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
@@ -23,30 +24,37 @@ PhysicalOperator &DuckCatalog::PlanCreateTableAs(ClientContext &context, Physica
 	auto num_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	if (!parallel_streaming_insert && use_batch_index) {
 		auto &insert = planner.Make<PhysicalBatchInsert>(op, op.schema, std::move(op.info), 0U);
-		D_ASSERT(op.children.size() == 1);
 		insert.children.push_back(plan);
 		return insert;
 	}
 
 	auto parallel = parallel_streaming_insert && num_threads > 1;
 	auto &insert = planner.Make<PhysicalInsert>(op, op.schema, std::move(op.info), 0U, parallel);
-	D_ASSERT(op.children.size() == 1);
 	insert.children.push_back(plan);
 	return insert;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateTable &op) {
+	if (op.children.empty()) {
+		return BuildNativeCreateTable(context, *this, op, {});
+	}
+	D_ASSERT(op.children.size() == 1);
+	return BuildNativeCreateTable(context, *this, op,
+	                              [&]() -> PhysicalOperator & { return CreatePlanRecursive(*op.children[0]); });
+}
+
+PhysicalOperator &BuildNativeCreateTable(ClientContext &context, PhysicalPlanGenerator &generator,
+                                         LogicalCreateTable &op, const std::function<PhysicalOperator &()> &input) {
 	const auto &create_info = op.info->base->Cast<CreateTableInfo>();
 	auto &catalog = op.info->schema.catalog;
 	// probe the bound schema entry directly: re-resolving by name can hit a sibling schema with the same leaf name
 	auto existing_entry = op.info->schema.GetEntry(catalog.GetCatalogTransaction(context), CatalogType::TABLE_ENTRY,
 	                                               create_info.GetTableName());
 	bool replace = op.info->Base().on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
-	if ((!existing_entry || replace) && !op.children.empty()) {
-		auto &plan = CreatePlanRecursive(*op.children[0]);
-		return op.schema.catalog.PlanCreateTableAs(context, *this, op, plan);
+	if ((!existing_entry || replace) && input) {
+		return op.schema.catalog.PlanCreateTableAs(context, generator, op, input());
 	}
-	return Make<PhysicalCreateTable>(op, op.schema, std::move(op.info), op.estimated_cardinality);
+	return generator.Make<PhysicalCreateTable>(op, op.schema, std::move(op.info), op.estimated_cardinality);
 }
 
 } // namespace duckdb

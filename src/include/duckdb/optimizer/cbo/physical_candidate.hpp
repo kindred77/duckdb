@@ -29,9 +29,9 @@ struct NativeAggregateCandidateProgram {
 using NativeCandidateProgram =
     std::variant<std::monostate, vector<BoundOrderByNode>, NativeAggregateCandidateProgram,
                  shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
-                 shared_ptr<const NativeCTEParameters>, shared_ptr<const TableScanPlan>,
-                 shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>,
-                 shared_ptr<const selfevol::FilterChoice>>;
+                 shared_ptr<const NativeAsOfLoopPlan>, shared_ptr<const NativeCTEParameters>,
+                 shared_ptr<const TableScanPlan>, shared_ptr<const NativeTableInOutInputPlan>,
+                 shared_ptr<const NativeLimitedDistinctPlan>, shared_ptr<const selfevol::FilterChoice>>;
 
 inline PhysicalOperatorId EncodeNativePhysicalOperator(NativePhysicalImplementation implementation,
                                                        bool alternate = false) {

@@ -366,7 +366,7 @@ private:
 	                                                  vector<idx_t> &slots) const;
 	void RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const;
 	const GroupExpression &GetRepresentativeExpression(GroupId group) const;
-	void ValidateLogicalPlan(const LogicalOperator &node, idx_t depth) const;
+	void PrepareLogicalPlan(LogicalOperator &root) const;
 	void CheckDepthLimit(idx_t depth) const;
 	void ValidateExpressionOrigin(GroupId target, const optional<ExpressionOrigin> &origin) const;
 	bool CanReachGroup(GroupId from, GroupId target, vector<bool> &visited, idx_t depth,

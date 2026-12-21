@@ -1,3 +1,6 @@
+#include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -24,6 +27,7 @@
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -32,6 +36,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 
@@ -121,6 +126,78 @@ static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
 
 void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &node) {
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
+		auto &view = node.Cast<LogicalSecureView>();
+		if (node.children.size() != 1 || !node.children[0] || !node.expressions.empty() ||
+		    view.output_bindings.size() != view.output_expressions.size()) {
+			throw NotImplementedException("Memo requires a complete secure view boundary");
+		}
+		for (auto &expr : view.output_expressions) {
+			if (!expr) {
+				throw NotImplementedException("Missing secure view output expression");
+			}
+		}
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_PIVOT: {
+		auto &pivot = node.Cast<LogicalPivot>();
+		auto &info = pivot.bound_pivot;
+		auto groups = info.group_count;
+		auto count = info.aggregates.size();
+		if (node.children.size() != 1 || !node.children[0] || !node.expressions.empty() ||
+		    !pivot.pivot_index.IsValid() || !count || groups > info.types.size() ||
+		    info.pivot_values.size() != info.types.size() - groups || info.pivot_values.size() % count) {
+			throw NotImplementedException("Invalid Memo PIVOT layout");
+		}
+		auto &input = node.children[0]->types;
+		if (!input.empty()) {
+			if (input.size() != groups + count + 1 || input.back().id() != LogicalTypeId::LIST ||
+			    ListType::GetChildType(input.back()).id() != LogicalTypeId::VARCHAR) {
+				throw NotImplementedException("Memo PIVOT requires a final list of labels");
+			}
+			for (idx_t i = 0; i < groups; i++) {
+				if (!info.types[i].EqualsIncludingCollation(input[i])) {
+					throw NotImplementedException("Invalid Memo PIVOT group");
+				}
+			}
+		}
+		for (idx_t i = 0; i < count; i++) {
+			auto &agg = info.aggregates[i];
+			if (!agg || agg->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE ||
+			    (!input.empty() &&
+			     (input[groups + i].id() != LogicalTypeId::LIST ||
+			      !ListType::GetChildType(input[groups + i]).EqualsIncludingCollation(agg->GetReturnType())))) {
+				throw NotImplementedException("Invalid Memo PIVOT aggregate list");
+			}
+		}
+		for (idx_t i = 0; i < info.pivot_values.size(); i++) {
+			if (info.pivot_values[i] != info.pivot_values[i - i % count] ||
+			    !info.types[groups + i].EqualsIncludingCollation(info.aggregates[i % count]->GetReturnType())) {
+				throw NotImplementedException("Invalid Memo PIVOT output layout");
+			}
+		}
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
+		auto &scan = node.Cast<LogicalColumnDataGet>();
+		if (!node.children.empty() || !node.expressions.empty() || !scan.table_index.IsValid() ||
+		    !scan.collection.is_owned() || scan.chunk_types.empty() ||
+		    scan.collection->Types().size() != scan.chunk_types.size() || scan.column_ids.size() != scan.types.size()) {
+			throw NotImplementedException("Memo column data scan needs an owned collection and a complete layout");
+		}
+		for (idx_t i = 0; i < scan.chunk_types.size(); i++) {
+			if (!scan.chunk_types[i].EqualsIncludingCollation(scan.collection->Types()[i])) {
+				throw NotImplementedException("Memo column data scan has incompatible storage types");
+			}
+		}
+		for (idx_t i = 0; i < scan.column_ids.size(); i++) {
+			auto id = scan.column_ids[i];
+			if (id >= scan.chunk_types.size() || !scan.types[i].EqualsIncludingCollation(scan.chunk_types[id])) {
+				throw NotImplementedException("Memo column data scan has an invalid projection");
+			}
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -137,16 +214,65 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		return;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &cte = node.Cast<LogicalRecursiveCTE>();
+		if (node.children.size() != 2 || !cte.table_index.IsValid() || !cte.column_count ||
+		    cte.internal_types.size() != cte.column_count || cte.correlated_columns.size() >= cte.column_count ||
+		    (cte.key_targets.empty() ? !cte.payload_aggregates.empty()
+		                             : cte.key_targets.size() + cte.payload_aggregates.size() != cte.column_count)) {
+			throw NotImplementedException("Memo requires a complete recursive CTE layout");
+		}
+		unordered_set<ProjectionIndex> keys;
+		for (auto &key : cte.key_targets) {
+			if (!key || key->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				throw NotImplementedException("Memo recursive CTE requires bound keys");
+			}
+			auto &ref = key->Cast<BoundColumnRefExpression>();
+			auto index = ref.Binding().column_index;
+			if (ref.Depth() || ref.Binding().table_index != cte.table_index || !index.IsValid() ||
+			    index.GetIndex() >= cte.column_count || !keys.insert(index).second ||
+			    !ref.GetReturnType().EqualsIncludingCollation(cte.internal_types[index.GetIndex()])) {
+				throw NotImplementedException("Invalid recursive CTE key binding");
+			}
+		}
+		// Decorrelation appends the outer tuple to every row and to keyed state identity.
+		const auto offset = cte.column_count - cte.correlated_columns.size();
+		for (idx_t i = 0; i < cte.correlated_columns.size(); i++) {
+			if (!cte.internal_types[offset + i].EqualsIncludingCollation(cte.correlated_columns[i].type) ||
+			    (!keys.empty() && !keys.count(ProjectionIndex(offset + i)))) {
+				throw NotImplementedException("Invalid recursive CTE correlation layout");
+			}
+		}
+		for (auto &payload : cte.payload_aggregates) {
+			if (!payload || payload->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+				throw NotImplementedException("Memo recursive CTE requires bound payload aggregates");
+			}
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    *payload, [&](const BoundColumnRefExpression &ref) {
+				    auto index = ref.Binding().column_index;
+				    if (ref.Depth() || ref.Binding().table_index != cte.table_index || !index.IsValid() ||
+				        index.GetIndex() >= cte.column_count ||
+				        !ref.GetReturnType().EqualsIncludingCollation(cte.internal_types[index.GetIndex()])) {
+					    throw NotImplementedException("Invalid recursive CTE payload binding");
+				    }
+			    });
+		}
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		if (node.children.size() != 2) {
 			throw NotImplementedException("Memo CTE requires a producer and query child");
 		}
 		return;
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		if (!node.children.empty() || node.Cast<LogicalDelimGet>().chunk_types.empty()) {
+			throw NotImplementedException("Memo Delim scan requires a nonempty leaf layout");
+		}
+		return;
 	case LogicalOperatorType::LOGICAL_CTE_REF: {
 		auto &ref = node.Cast<LogicalCTERef>();
-		if (!node.children.empty() || ref.is_recurring || ref.chunk_types.empty() ||
-		    ref.correlated_columns > ref.chunk_types.size()) {
-			throw NotImplementedException("Memo CTE requires a non-recurring consumer with a valid layout");
+		if (!node.children.empty() || ref.chunk_types.empty() || ref.correlated_columns > ref.chunk_types.size()) {
+			throw NotImplementedException("Memo CTE requires a consumer with a valid layout");
 		}
 		return;
 	}
@@ -209,6 +335,7 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 			throw NotImplementedException("Memo ANY join requires a bound condition");
 		}
 		return;
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (node.Cast<LogicalComparisonJoin>().filter_pushdown) {
@@ -220,8 +347,26 @@ void NativeOperatorSnapshot::ValidateSupportedOperator(const LogicalOperator &no
 	}
 }
 
+static unique_ptr<LogicalColumnDataGet> CopyColumnDataScan(const LogicalColumnDataGet &source,
+                                                           shared_ptr<ColumnDataCollection> collection) {
+	auto scan = make_uniq<LogicalColumnDataGet>(source.table_index, source.chunk_types,
+	                                            optionally_owned_ptr<ColumnDataCollection>(std::move(collection)));
+	scan->SetColumnIds(source.GetColumnIds());
+	scan->estimated_cardinality = source.estimated_cardinality;
+	scan->has_estimated_cardinality = source.has_estimated_cardinality;
+	return scan;
+}
+
 CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<LogicalOperator> node) {
 	ValidateSupportedOperator(*node);
+	if (node->type == LogicalOperatorType::LOGICAL_CHUNK_GET &&
+	    node->Cast<LogicalColumnDataGet>().collection.get_owned_unique()) {
+		// Retain the original owner through an alias. All extracted scans share storage but have independent scan
+		// states.
+		shared_ptr<LogicalOperator> owner = std::move(node);
+		auto &scan = owner->Cast<LogicalColumnDataGet>();
+		node = CopyColumnDataScan(scan, shared_ptr<ColumnDataCollection>(owner, scan.collection.get()));
+	}
 	if (node->type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = node->Cast<LogicalGet>();
 		get.table_filters = CopyCapturedScanFilters(get.table_filters);
@@ -276,6 +421,7 @@ NativeOperatorSnapshot::CaptureColumnLifetimeOperator(unique_ptr<LogicalOperator
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_types.size() != 2) {
@@ -350,6 +496,19 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		result = std::move(setop);
 		break;
 	}
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &source = node->Cast<LogicalRecursiveCTE>();
+		auto cte =
+		    make_uniq<LogicalRecursiveCTE>(source.ctename, source.table_index, source.column_count, source.union_all,
+		                                   CopyExpressions(source.key_targets), nullptr, nullptr);
+		cte->children.clear();
+		cte->ref_recurring = source.ref_recurring;
+		cte->correlated_columns = source.correlated_columns;
+		cte->internal_types = source.internal_types;
+		cte->payload_aggregates = CopyExpressions(source.payload_aggregates);
+		result = std::move(cte);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE: {
 		auto &source = node->Cast<LogicalMaterializedCTE>();
 		auto cte = make_uniq<LogicalMaterializedCTE>(source.ctename, source.table_index, source.column_count, nullptr,
@@ -370,6 +529,42 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		ref->correlated_columns = source.correlated_columns;
 		result = std::move(ref);
 		break;
+	}
+	case LogicalOperatorType::LOGICAL_DELIM_GET: {
+		auto &source = node->Cast<LogicalDelimGet>();
+		result = make_uniq<LogicalDelimGet>(source.table_index, source.chunk_types);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
+		auto &source = node->Cast<LogicalSecureView>();
+		auto view = make_uniq<LogicalSecureView>(source.view_name, nullptr);
+		view->children.clear();
+		view->pushed_filters = source.pushed_filters;
+		view->propagate_statistics = source.propagate_statistics;
+		view->has_source = source.has_source;
+		view->source_name = source.source_name;
+		view->source_types = source.source_types;
+		view->has_at_clause = source.has_at_clause;
+		view->at_unit = source.at_unit;
+		view->at_value = source.at_value;
+		view->output_bindings = source.output_bindings;
+		view->output_expressions = CopyExpressions(source.output_expressions);
+		for (auto &filter : source.source_filters) {
+			view->source_filters.push_back(filter ? filter->Copy() : nullptr);
+		}
+		result = std::move(view);
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_PIVOT: {
+		auto &pivot = node->Cast<LogicalPivot>();
+		auto &info = pivot.bound_pivot;
+		BoundPivotInfo copy {info.group_count, info.types, info.pivot_values, CopyExpressions(info.aggregates)};
+		result = make_uniq<LogicalPivot>(pivot.pivot_index, std::move(copy));
+		break;
+	}
+	case LogicalOperatorType::LOGICAL_CHUNK_GET: {
+		auto &scan = node->Cast<LogicalColumnDataGet>();
+		return CopyColumnDataScan(scan, scan.collection.get_owned_shared());
 	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		result = make_uniq<LogicalDummyScan>(node->Cast<LogicalDummyScan>().table_index);
@@ -483,6 +678,7 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 		result = std::move(join);
 		break;
 	}
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &source = node->Cast<LogicalComparisonJoin>();
@@ -723,6 +919,10 @@ struct NativeOperatorSnapshot::StatisticsProgress {
 			result->local.resize(child_bindings.size());
 			result->forwarded.resize(bindings.size());
 		}
+		if (node->type == LogicalOperatorType::LOGICAL_SECURE_VIEW &&
+		    !node->Cast<LogicalSecureView>().propagate_statistics) {
+			return;
+		}
 		const bool propagates_functions = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 		                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
 		for (; child < child_bindings.size(); child++) {
@@ -836,7 +1036,9 @@ bool NativeOperatorSnapshot::IsLocalRewriteSafe(const std::function<bool()> &che
 }
 
 bool NativeOperatorSnapshot::RequiresSeparateEvaluation() const {
-	return node->type == LogicalOperatorType::LOGICAL_GET || node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
+	return node->type == LogicalOperatorType::LOGICAL_SECURE_VIEW || node->type == LogicalOperatorType::LOGICAL_PIVOT ||
+	       node->type == LogicalOperatorType::LOGICAL_CHUNK_GET || node->type == LogicalOperatorType::LOGICAL_GET ||
+	       node->type == LogicalOperatorType::LOGICAL_SAMPLE ||
 	       node->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER || node->HasVolatileExpressions() ||
 	       node->HasSideEffects();
 }

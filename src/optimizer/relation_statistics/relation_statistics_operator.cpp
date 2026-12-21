@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
 #include "duckdb/common/operator/add.hpp"
@@ -640,6 +641,68 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		return ExtractProjectionStats(op.Cast<LogicalProjection>(), child_stats[0].get(), context);
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return ExtractAggregationStats(op.Cast<LogicalAggregate>(), child_stats[0].get(), context);
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
+		if (child_stats.size() != 1) {
+			return {};
+		}
+		auto &secure_view = op.Cast<LogicalSecureView>();
+		const auto &child = child_stats[0].get();
+		RelationStats stats;
+		stats.cardinality = secure_view.EstimateCardinality(context);
+		stats.table_name = Identifier(secure_view.view_name);
+		stats.stats_initialized = true;
+		if (secure_view.propagate_statistics) {
+			stats.cardinality = child.cardinality;
+			stats.max_cardinality = child.max_cardinality;
+			stats.row_retention = child.row_retention;
+		}
+
+		RelationColumnStatsLookup child_columns(child);
+		for (auto &binding : get_bindings()) {
+			auto child_column = child_columns.Find(binding);
+			auto name = child_column && secure_view.propagate_statistics ? child_column->name : Identifier();
+			if (child_column && secure_view.propagate_statistics) {
+				stats.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
+				                           std::move(name), child_column->semi_anti_join_domain_evidence);
+			} else {
+				DistinctCount domain(stats.GetCardinality(), DistinctCountSource::CARDINALITY);
+				stats.columns.emplace_back(binding, domain, std::move(name));
+			}
+		}
+		stats.CapCurrentDomainsToCardinality();
+		return stats;
+	}
+	case LogicalOperatorType::LOGICAL_PIVOT: {
+		if (child_stats.size() != 1) {
+			return {};
+		}
+		const auto &input = child_stats[0].get();
+		auto groups = op.Cast<LogicalPivot>().bound_pivot.group_count;
+		const auto &bindings = get_bindings();
+		if (groups > bindings.size() || groups > input.columns.size()) {
+			return {};
+		}
+		RelationStats result;
+		result.cardinality = input.cardinality;
+		result.max_cardinality = input.max_cardinality;
+		result.row_retention = input.row_retention;
+		result.table_name = Identifier(op.GetName());
+		result.stats_initialized = true;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			context.InterruptCheck();
+			if (i < groups) {
+				auto &source = input.columns[i];
+				result.columns.emplace_back(bindings[i], source.total_domain, source.current_domain, source.name,
+				                            source.semi_anti_join_domain_evidence);
+			} else {
+				result.columns.emplace_back(bindings[i],
+				                            DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),
+				                            Identifier("pivot"));
+			}
+		}
+		result.Verify(bindings);
+		return result;
+	}
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		return ExtractWindowStats(op.Cast<LogicalWindow>(), child_stats[0].get());
 	case LogicalOperatorType::LOGICAL_FILTER: {
@@ -658,6 +721,23 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return child_stats.size() == 1 ? ProjectOutputStats(child_stats[0].get(), get_bindings())
 		                               : optional<RelationStats>();
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		auto &seed = child_stats[0].get();
+		auto &step = child_stats[1].get();
+		auto rows = EstimateRecursiveCTECardinality(seed.cardinality, step.cardinality);
+		auto result = RecursiveReferenceStats(step, rows);
+		const auto &bindings = get_bindings();
+		if (result.columns.size() != bindings.size()) {
+			return {};
+		}
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			result.columns[i].binding = bindings[i];
+		}
+		return result;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return child_stats.size() == 2 ? ProjectOutputStats(child_stats[1].get(), get_bindings())
 		                               : optional<RelationStats>();
@@ -680,6 +760,7 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 		return ExtractLimitStats(op.Cast<LogicalLimit>(), child_stats[0].get());
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (child_stats.size() != 2) {

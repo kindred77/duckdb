@@ -1,4 +1,18 @@
+#include "duckdb/execution/operator/helper/physical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
+#include "duckdb/planner/operator/logical_create_table.hpp"
+#include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/execution/operator/projection/physical_pivot.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
@@ -8,6 +22,7 @@
 #include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/window_plan.hpp"
@@ -124,6 +139,15 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 		arity = 2;
 		break;
+	case NativePhysicalImplementation::DELIM_SCAN:
+		expected = LogicalOperatorType::LOGICAL_DELIM_GET;
+		arity = 0;
+		break;
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
+		expected = LogicalOperatorType::LOGICAL_DELIM_JOIN;
+		arity = 2;
+		break;
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::ASOF_JOIN:
 		expected = LogicalOperatorType::LOGICAL_ASOF_JOIN;
 		arity = 2;
@@ -171,6 +195,12 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_EMPTY_RESULT;
 		arity = 0;
 		break;
+	case NativePhysicalImplementation::SECURE_VIEW:
+		expected = LogicalOperatorType::LOGICAL_SECURE_VIEW;
+		break;
+	case NativePhysicalImplementation::PIVOT:
+		expected = LogicalOperatorType::LOGICAL_PIVOT;
+		break;
 	case NativePhysicalImplementation::UNNEST:
 		expected = LogicalOperatorType::LOGICAL_UNNEST;
 		break;
@@ -179,6 +209,24 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		break;
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
+		break;
+	case NativePhysicalImplementation::UPDATE:
+		expected = LogicalOperatorType::LOGICAL_UPDATE;
+		break;
+	case NativePhysicalImplementation::DELETE_OPERATOR:
+		expected = LogicalOperatorType::LOGICAL_DELETE;
+		break;
+	case NativePhysicalImplementation::MERGE_INTO:
+		expected = LogicalOperatorType::LOGICAL_MERGE_INTO;
+		break;
+	case NativePhysicalImplementation::INSERT:
+		expected = LogicalOperatorType::LOGICAL_INSERT;
+		break;
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
+		expected = LogicalOperatorType::LOGICAL_CREATE_TABLE;
+		break;
+	case NativePhysicalImplementation::COPY_TO_FILE:
+		expected = LogicalOperatorType::LOGICAL_COPY_TO_FILE;
 		break;
 	case NativePhysicalImplementation::PREPARE:
 		expected = LogicalOperatorType::LOGICAL_PREPARE;
@@ -193,6 +241,11 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			arity = 0;
 		}
 		break;
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+		expected = LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		arity = 2;
+		break;
 	case NativePhysicalImplementation::MATERIALIZED_CTE:
 		expected = LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		arity = 2;
@@ -206,17 +259,64 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	if (op.type != expected || child_count != arity) {
 		return "Native physical implementation does not match logical operator";
 	}
+	if (expected == LogicalOperatorType::LOGICAL_UPDATE) {
+		auto &update = op.Cast<LogicalUpdate>();
+		if (update.return_chunk || update.capture_old_rows || !update.table.IsDuckTable()) {
+			return "Native UPDATE requires a DuckDB table without row capture";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_DELETE) {
+		auto &del = op.Cast<LogicalDelete>();
+		if (del.return_chunk || del.expressions.empty() || !del.table.IsDuckTable()) {
+			return "Native DELETE requires a DuckDB row identifier without RETURNING";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+		auto &merge = op.Cast<LogicalMergeInto>();
+		if (merge.return_chunk || !merge.table.IsDuckTable()) {
+			return "Native MERGE requires a DuckDB table without RETURNING";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_INSERT) {
+		auto &insert = op.Cast<LogicalInsert>();
+		if (insert.return_chunk || !insert.column_index_map.empty() || !insert.insert_values.empty() ||
+		    !insert.table.catalog.IsDuckCatalog()) {
+			return "Native INSERT requires a bound table input without RETURNING or legacy mappings";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_CREATE_TABLE) {
+		auto &create = op.Cast<LogicalCreateTable>();
+		if (!create.info || !create.info->base || !create.schema.catalog.IsDuckCatalog()) {
+			return "Native CTAS requires a bound DuckDB target";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+		auto &copy = op.Cast<LogicalCopyToFile>();
+		if (copy.partition_output || !copy.partition_columns.empty() || !copy.order_columns.empty() ||
+		    copy.partition_path_expression || copy.function.copy_to_propagate_statistics || copy.per_thread_output ||
+		    copy.rotate || copy.file_size_bytes.IsValid()) {
+			return "Native COPY requires a single file without partition or writer statistics";
+		}
+	}
 	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
 		auto &get = op.Cast<LogicalGet>();
 		if (!get.function.in_out_function || (!get.projected_input.empty() && get.function.in_out_function_final)) {
 			return "Native table-in-out requires an input callback and a supported finalize layout";
 		}
 	}
+	if (expected == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+		auto &cte = op.Cast<LogicalRecursiveCTE>();
+		if ((cte.key_targets.empty() ? !cte.payload_aggregates.empty()
+		                             : cte.key_targets.size() + cte.payload_aggregates.size() != cte.column_count) ||
+		    cte.correlated_columns.size() >= cte.column_count || cte.internal_types.size() != cte.column_count ||
+		    cte.union_all != (implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL)) {
+			return "Unsupported native recursive CTE layout or mode";
+		}
+	}
 	if (expected == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &reference = op.Cast<LogicalCTERef>();
-		if (reference.is_recurring || reference.chunk_types.empty() ||
-		    reference.correlated_columns > reference.chunk_types.size()) {
-			return "Native CTE scan requires a non-recurring materialized reference with a valid layout";
+		if (reference.chunk_types.empty() || reference.correlated_columns > reference.chunk_types.size()) {
+			return "Native CTE scan requires a reference with a valid layout";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_UNION || expected == LogicalOperatorType::LOGICAL_EXCEPT ||
@@ -274,13 +374,20 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty() ||
 		    (join.join_type != JoinType::INNER && join.join_type != JoinType::LEFT &&
 		     join.join_type != JoinType::RIGHT && join.join_type != JoinType::OUTER)) {
-			return "Unsupported native sorted ASOF shape";
+			return "Unsupported native ASOF shape";
+		}
+		if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN && !SupportsAsOfLoopJoin(join)) {
+			return "Unsupported inverse ASOF loop";
 		}
 		idx_t ranges = 0;
 		for (auto &condition : join.conditions) {
+			if (!condition.IsComparison() && implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN &&
+			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
+				continue;
+			}
 			if (!IsColumnJoinCondition(condition) ||
 			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-				return "Sorted ASOF requires matching column comparisons";
+				return "ASOF requires matching column comparisons";
 			}
 			switch (condition.GetComparisonType()) {
 			case ExpressionType::COMPARE_EQUAL:
@@ -293,22 +400,30 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 				ranges++;
 				break;
 			default:
-				return "Unsupported sorted ASOF comparison";
+				return "Unsupported ASOF comparison";
 			}
 		}
 		if (ranges != 1) {
-			return "Sorted ASOF requires one range key";
+			return "ASOF requires one range key";
 		}
 	}
-	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	    expected == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+		const bool delim = implementation == NativePhysicalImplementation::DELIM_HASH_JOIN;
+		const bool hash = delim || implementation == NativePhysicalImplementation::HASH_JOIN;
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		if (join.join_type == JoinType::INVALID || join.conditions.empty() ||
-		    !join.duplicate_eliminated_columns.empty()) {
-			return "Native physical recipe requires an ordinary comparison join without delim state";
+		    delim == join.duplicate_eliminated_columns.empty()) {
+			return "Native comparison join has missing conditions or inconsistent Delim state";
+		}
+		for (auto &key : join.duplicate_eliminated_columns) {
+			if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return "Native Delim requires bound producer columns";
+			}
 		}
 		for (auto &condition : join.conditions) {
-			if (implementation == NativePhysicalImplementation::HASH_JOIN && join.join_type != JoinType::MARK &&
-			    !condition.IsComparison() && condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
+			if (hash && join.join_type != JoinType::MARK && !condition.IsComparison() &&
+			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
 			if (!IsColumnJoinCondition(condition)) {
@@ -321,8 +436,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			}
 		}
 		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
-			if (implementation != NativePhysicalImplementation::HASH_JOIN ||
-			    join.mark_types.size() > join.conditions.size() ||
+			if (!hash || join.mark_types.size() > join.conditions.size() ||
 			    join.conditions.size() - join.mark_types.size() > 1) {
 				return "Native MARK metadata requires hash keys with at most one quantified comparison";
 			}
@@ -353,7 +467,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			}
 		}
 		idx_t range_count = 0;
-		if (implementation == NativePhysicalImplementation::HASH_JOIN && !join.HasEquality(range_count)) {
+		if (hash && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
 		}
 		if (implementation == NativePhysicalImplementation::IE_JOIN) {
@@ -412,8 +526,62 @@ bool NativePhysicalPlanBuilder::IsSupported(const LogicalOperator &op, NativePhy
 	return NativeImplementationRejection(op, implementation, child_count) == nullptr;
 }
 
+bool NativePhysicalPlanBuilder::HasValidDelimScopes(ClientContext &context, const LogicalOperator &root) {
+	struct Scope {
+		reference<const LogicalComparisonJoin> owner;
+		idx_t scans;
+	};
+	vector<Scope> scopes;
+	vector<pair<reference<const LogicalOperator>, optional_idx>> pending {{root, {}}};
+	unordered_set<TableIndex> indexes;
+	while (!pending.empty()) {
+		context.InterruptCheck();
+		auto entry = pending.back();
+		pending.pop_back();
+		auto &op = entry.first.get();
+		if (op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+			auto &join = op.Cast<LogicalComparisonJoin>();
+			if (op.children.size() != 2 || join.duplicate_eliminated_columns.empty()) {
+				return false;
+			}
+			const idx_t producer = join.delim_flipped ? 1 : 0;
+			pending.emplace_back(*op.children[producer], entry.second);
+			pending.emplace_back(*op.children[1 - producer], optional_idx(scopes.size()));
+			scopes.push_back({join, 0});
+			continue;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			auto &scan = op.Cast<LogicalDelimGet>();
+			if (!entry.second.IsValid() || !scan.table_index.IsValid() || !indexes.insert(scan.table_index).second) {
+				return false;
+			}
+			auto &scope = scopes[entry.second.GetIndex()];
+			auto &keys = scope.owner.get().duplicate_eliminated_columns;
+			if (keys.size() != scan.chunk_types.size()) {
+				return false;
+			}
+			for (idx_t i = 0; i < keys.size(); i++) {
+				context.InterruptCheck();
+				if (!keys[i]->GetReturnType().EqualsIncludingCollation(scan.chunk_types[i])) {
+					return false;
+				}
+			}
+			scope.scans++;
+		}
+		for (auto &child : op.children) {
+			pending.emplace_back(*child, entry.second);
+		}
+	}
+	for (auto &scope : scopes) {
+		if (!scope.scans) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &logical) {
-	vector<pair<reference<LogicalMaterializedCTE>, optional_idx>> scopes;
+	vector<pair<reference<LogicalCTE>, optional_idx>> scopes;
 	vector<pair<reference<LogicalOperator>, optional_idx>> pending {{logical, optional_idx()}};
 	unordered_set<TableIndex> producers;
 	while (!pending.empty()) {
@@ -421,11 +589,27 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 		auto entry = pending.back();
 		pending.pop_back();
 		auto &op = entry.first.get();
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			auto &cte = op.Cast<LogicalMaterializedCTE>();
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			auto &cte = op.Cast<LogicalCTE>();
 			if (!cte.table_index.IsValid() || !producers.insert(cte.table_index).second ||
 			    cte.column_count != cte.children[0]->types.size()) {
 				throw InvalidInputException("Invalid or duplicate native CTE producer");
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+				NativeOperatorSnapshot::ValidateSupportedOperator(op);
+				auto &rec = op.Cast<LogicalRecursiveCTE>();
+				if (rec.types.size() != rec.column_count || rec.children[1]->types.size() != rec.column_count) {
+					throw InvalidInputException("Invalid recursive CTE column count");
+				}
+				for (idx_t i = 0; i < rec.column_count; i++) {
+					context.InterruptCheck();
+					if ((rec.key_targets.empty() && !rec.types[i].EqualsIncludingCollation(rec.internal_types[i])) ||
+					    !rec.internal_types[i].EqualsIncludingCollation(rec.children[0]->types[i]) ||
+					    !rec.internal_types[i].EqualsIncludingCollation(rec.children[1]->types[i])) {
+						throw InvalidInputException("Invalid recursive CTE column type");
+					}
+				}
 			}
 			auto scope = scopes.size();
 			scopes.emplace_back(cte, entry.second);
@@ -444,7 +628,18 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 			if (!scope.IsValid()) {
 				throw InvalidInputException("Native CTE consumer has no visible producer");
 			}
-			auto &types = scopes[scope.GetIndex()].first.get().children[0]->types;
+			auto &producer = scopes[scope.GetIndex()].first.get();
+			if (producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
+			    consumer.correlated_columns != producer.correlated_columns.size()) {
+				throw InvalidInputException("Invalid recursive CTE correlation count");
+			}
+			if (consumer.is_recurring && (producer.type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
+				throw InvalidInputException("Invalid recurring CTE reference");
+			}
+			const auto &types = producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE
+			                        ? producer.Cast<LogicalRecursiveCTE>().ReferenceTypes(consumer.is_recurring)
+			                        : producer.children[0]->types;
 			if (consumer.chunk_types.size() != types.size()) {
 				throw InvalidInputException("Native CTE consumer changes its producer layout");
 			}
@@ -519,6 +714,7 @@ struct SelectedPreflight {
 	vector<pair<reference<const TableScanPlan>, reference<LogicalOperator>>> staged_sources;
 	bool has_top_key = false;
 	bool has_cte = false;
+	bool has_delim = false;
 	vector<reference<LogicalOperator>> prepared_inputs;
 };
 
@@ -529,7 +725,17 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	if (auto rejection = NativeImplementationRejection(logical, node.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
+	if (logical.type == LogicalOperatorType::LOGICAL_PIVOT) {
+		NativeOperatorSnapshot::ValidateSupportedOperator(logical);
+	}
 	switch (node.implementation) {
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
+		if (logical.children.size() != 2 || !logical.children[0]) {
+			throw InternalException("Missing ASOF probe input");
+		}
+		ValidateAsOfLoopPlan(SelectedProgram<NativeAsOfLoopPlan>(node, "Missing ASOF loop plan"),
+		                     logical.Cast<LogicalComparisonJoin>(), logical.children[0]->types.size());
+		break;
 	case NativePhysicalImplementation::WINDOW:
 		ValidateWindowInput(SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program"), logical);
 		break;
@@ -609,6 +815,9 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 				throw InternalException("Native folded VALUES requires foldable rows and a dummy input");
 			}
 		}
+		if (logical.type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			NativeOperatorSnapshot::ValidateSupportedOperator(logical);
+		}
 		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			if (!std::holds_alternative<std::monostate>(node.program)) {
 				throw InternalException("Unexpected frozen program on a native CTE consumer");
@@ -619,6 +828,10 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+	case NativePhysicalImplementation::DELIM_SCAN:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
 	case NativePhysicalImplementation::ASOF_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
@@ -636,6 +849,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::ORDER:
+	case NativePhysicalImplementation::SECURE_VIEW:
+	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::POSITIONAL_JOIN:
@@ -667,6 +882,63 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		if (!node.explain_single_plan && explain.explain_type != ExplainType::EXPLAIN_ANALYZE &&
 		    explain.logical_plan_opt.empty()) {
 			explain.logical_plan_opt = explain.children[0]->ToString(context, explain.format);
+		}
+		break;
+	}
+	case NativePhysicalImplementation::UPDATE:
+	case NativePhysicalImplementation::DELETE_OPERATOR:
+	case NativePhysicalImplementation::MERGE_INTO: {
+		const auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.empty()) {
+			throw InternalException("Invalid selected mutation input");
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_DELETE) {
+			auto &del = logical.Cast<LogicalDelete>();
+			if (del.expressions.front()->GetReturnType() != LogicalType::ROW_TYPE) {
+				throw InternalException("Selected DELETE lost its row identifier");
+			}
+		} else if (types.back() != LogicalType::ROW_TYPE) {
+			throw InternalException("Selected mutation lost its trailing row identifier");
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+			auto &merge = logical.Cast<LogicalMergeInto>();
+			if (merge.row_id_start != types.size() - 1 ||
+			    (merge.source_marker.IsValid() && merge.source_marker.GetIndex() >= merge.row_id_start)) {
+				throw InternalException("Invalid selected MERGE row identifier or marker");
+			}
+		}
+		break;
+	}
+	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::CREATE_TABLE_AS: {
+		const auto &columns = logical.type == LogicalOperatorType::LOGICAL_INSERT
+		                          ? logical.Cast<LogicalInsert>().table.GetColumns()
+		                          : logical.Cast<LogicalCreateTable>().info->Base().columns;
+		auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != columns.PhysicalColumnCount()) {
+			throw InternalException("Invalid selected write input layout");
+		}
+		idx_t slot = 0;
+		for (auto &col : columns.Physical()) {
+			context.InterruptCheck();
+			if (!types[slot++].EqualsIncludingCollation(col.Type())) {
+				throw InternalException("Selected write input changed column type");
+			}
+		}
+		break;
+	}
+	case NativePhysicalImplementation::COPY_TO_FILE: {
+		auto &copy = logical.Cast<LogicalCopyToFile>();
+		const auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != copy.expected_types.size() ||
+		    copy.names.size() != types.size()) {
+			throw InternalException("Invalid selected COPY input layout");
+		}
+		for (idx_t i = 0; i < types.size(); i++) {
+			context.InterruptCheck();
+			if (!types[i].EqualsIncludingCollation(copy.expected_types[i])) {
+				throw InternalException("Selected COPY input changed column type");
+			}
 		}
 		break;
 	}
@@ -715,6 +987,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	if (logical.children.size() != node.children.size()) {
 		throw InternalException("Selected physical layout changed during preflight");
 	}
+	preflight.has_delim |= logical.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
+	                       logical.type == LogicalOperatorType::LOGICAL_DELIM_GET;
 	bool has_side_effects = logical.HasLocalSideEffects();
 	for (idx_t slot = 0; slot < node.children.size(); slot++) {
 		optional_idx child_permission;
@@ -744,6 +1018,9 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 	    [&](NativeSelectedPhysicalNode &root, LogicalOperator &logical) {
 		    SelectedPreflight preflight;
 		    PreflightSelectedNode(context, root, logical, preflight);
+		    if (preflight.has_delim && !NativePhysicalPlanBuilder::HasValidDelimScopes(context, logical)) {
+			    throw InvalidInputException("Selected Delim scan is outside its producer scope");
+		    }
 		    if (preflight.has_cte) {
 			    ValidateNativeCTEScopes(context, logical);
 		    }
@@ -857,12 +1134,16 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		}
 		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = local.Cast<LogicalCTERef>();
-			if (!generator.materialized_ctes.count(ref.cte_index)) {
-				throw InternalException("Selected native CTE consumer lost its materialized producer");
+			if (!generator.materialized_ctes.count(ref.cte_index) &&
+			    !generator.recursive_cte_tables.count(ref.cte_index)) {
+				throw InternalException("Selected native CTE consumer lost its producer");
 			}
 			return generator.CreatePlan(ref);
 		}
 		return generator.CreatePlan(local.Cast<LogicalColumnDataGet>());
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+		return generator.BuildRecursiveUnion(local.Cast<LogicalRecursiveCTE>(), child);
 	case NativePhysicalImplementation::MATERIALIZED_CTE: {
 		const auto &program = *std::get<shared_ptr<const NativeCTEParameters>>(node.program);
 		auto &result = BuildNativeMaterializedCTE(generator.context, generator, local.Cast<LogicalMaterializedCTE>(),
@@ -876,6 +1157,25 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return BuildNativeExplain(generator.context, generator, explain, child(0), node.explain_single_plan,
 		                          std::move(explain.logical_plan_opt));
 	}
+	case NativePhysicalImplementation::DELETE_OPERATOR: {
+		auto &del = local.Cast<LogicalDelete>();
+		generator.dependencies.AddDependency(del.table);
+		return del.table.catalog.PlanDelete(generator.context, generator, del, child(0));
+	}
+	case NativePhysicalImplementation::UPDATE: {
+		auto &update = local.Cast<LogicalUpdate>();
+		generator.dependencies.AddDependency(update.table);
+		return update.table.catalog.PlanUpdate(generator.context, generator, update, child(0));
+	}
+	case NativePhysicalImplementation::MERGE_INTO:
+		return BuildNativeMergeInto(generator.context, generator, local.Cast<LogicalMergeInto>(), child(0));
+	case NativePhysicalImplementation::INSERT:
+		return BuildNativeInsert(generator.context, generator, local.Cast<LogicalInsert>(), child(0));
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
+		return BuildNativeCreateTable(generator.context, generator, local.Cast<LogicalCreateTable>(),
+		                              [&]() -> PhysicalOperator & { return child(0); });
+	case NativePhysicalImplementation::COPY_TO_FILE:
+		return generator.CreatePlan(local.Cast<LogicalCopyToFile>(), child(0));
 	case NativePhysicalImplementation::PREPARE: {
 		auto &prepare = local.Cast<LogicalPrepare>();
 		auto &parameters = prepare.prepared->properties;
@@ -905,6 +1205,16 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return price(BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0)));
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
+	case NativePhysicalImplementation::SECURE_VIEW: {
+		auto &view = local.Cast<LogicalSecureView>();
+		return generator.Make<PhysicalSecureView>(child(0), view.view_name, view.pushed_filters,
+		                                          view.estimated_cardinality);
+	}
+	case NativePhysicalImplementation::PIVOT: {
+		auto &input = child(0);
+		return generator.Make<PhysicalPivot>(std::move(local.types), input,
+		                                     std::move(local.Cast<LogicalPivot>().bound_pivot));
+	}
 	case NativePhysicalImplementation::UNNEST:
 		return BuildNativeUnnest(generator, local.Cast<LogicalUnnest>(), child(0));
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
@@ -932,6 +1242,22 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 			return price(generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition)));
 		}
 		return price(generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right));
+	}
+	case NativePhysicalImplementation::DELIM_SCAN:
+		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
+	case NativePhysicalImplementation::DELIM_HASH_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		auto &join = local.Cast<LogicalComparisonJoin>();
+		auto &hash = BuildSelectedJoin(generator, join, NativePhysicalImplementation::HASH_JOIN, left, right);
+		return price(BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index));
+	}
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
+		auto &left = child(0);
+		auto &right = child(1);
+		auto &plan = std::get<shared_ptr<const NativeAsOfLoopPlan>>(node.program);
+		return price(
+		    BuildAsOfLoopPlan(generator.context, generator, *plan, local.Cast<LogicalComparisonJoin>(), left, right));
 	}
 	case NativePhysicalImplementation::ASOF_JOIN: {
 		auto &left = child(0);

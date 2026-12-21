@@ -23,6 +23,7 @@ public:
 	static MemoPattern CreateAggregateOutputPattern();
 	static MemoPattern CreateAggregateInputPattern();
 	static MemoPattern CreateFilterRegionPattern();
+	static MemoPattern CreateDelimRegionPattern();
 	static MemoPattern CreatePartitionInputPattern();
 	static MemoPattern CreateFilterLocalPattern();
 	static MemoPattern CreateColumnLifetimePattern();
@@ -40,6 +41,7 @@ private:
 	bool aggregate_output_filters = false;
 	bool aggregate_input = false;
 	bool filter_region = false;
+	bool delim_region = false;
 	bool partition_input = false;
 	bool filter_local = false;
 	bool column_lifetime = false;

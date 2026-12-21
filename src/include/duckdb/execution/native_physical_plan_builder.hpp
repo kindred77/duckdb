@@ -24,6 +24,7 @@ class PhysicalPlan;
 class PhysicalPlanGenerator;
 class NativeWindowRecipe;
 class NativeSampleRecipe;
+class NativeAsOfLoopPlan;
 class NativeTopNRecipe;
 class NativeTopKeyRecipe;
 class TableScanPlan;
@@ -94,11 +95,25 @@ enum class NativePhysicalImplementation : uint8_t {
 	POSITIONAL_SCAN,
 	POSITIONAL_JOIN,
 	ASOF_JOIN,
+	ASOF_LOOP_JOIN,
+	DELIM_HASH_JOIN,
+	DELIM_SCAN,
+	RECURSIVE_UNION_ALL,
+	RECURSIVE_UNION,
+	PIVOT,
+	SECURE_VIEW,
+	COPY_TO_FILE,
+	INSERT,
+	CREATE_TABLE_AS,
+	UPDATE,
+	DELETE_OPERATOR,
+	MERGE_INTO,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
 class NativePhysicalPlanBuilder {
 public:
+	static bool HasValidDelimScopes(ClientContext &context, const LogicalOperator &root);
 	static bool IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation, idx_t child_count);
 	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<NativeSelectedPhysicalNode> selected,
 	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);

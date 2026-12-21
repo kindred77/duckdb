@@ -1,3 +1,5 @@
+#include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
@@ -72,6 +74,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -212,9 +215,18 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	}
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::POSITIONAL_JOIN:
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+	case NativePhysicalImplementation::UPDATE:
+	case NativePhysicalImplementation::DELETE_OPERATOR:
+	case NativePhysicalImplementation::MERGE_INTO:
+	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
+	case NativePhysicalImplementation::COPY_TO_FILE:
 	case NativePhysicalImplementation::PREPARE:
 		return {OrderPreservationType::INSERTION_ORDER, false};
 	case NativePhysicalImplementation::EMPTY_RESULT:
@@ -227,6 +239,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::TOP_N:
 		return {OrderPreservationType::FIXED_ORDER, true};
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNION_DISTINCT:
@@ -261,6 +275,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
+	case NativePhysicalImplementation::SECURE_VIEW:
+	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 		return children[0];
@@ -365,6 +381,8 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::PROJECTION:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
 	case NativePhysicalImplementation::TABLE_IN_OUT:
+	case NativePhysicalImplementation::SECURE_VIEW:
+	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
@@ -386,12 +404,17 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::TABLE_SCAN:
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
+	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+	case NativePhysicalImplementation::RECURSIVE_UNION:
+	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DUMMY_SCAN:
 	case NativePhysicalImplementation::EMPTY_RESULT:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 	case NativePhysicalImplementation::ORDER:
 	case NativePhysicalImplementation::TOP_N:
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN:
+	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
@@ -400,6 +423,12 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::EXCEPT_DISTINCT:
 	case NativePhysicalImplementation::INTERSECT_DISTINCT:
 	case NativePhysicalImplementation::EXPLAIN:
+	case NativePhysicalImplementation::UPDATE:
+	case NativePhysicalImplementation::DELETE_OPERATOR:
+	case NativePhysicalImplementation::MERGE_INTO:
+	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::CREATE_TABLE_AS:
+	case NativePhysicalImplementation::COPY_TO_FILE:
 	case NativePhysicalImplementation::PREPARE:
 		return NativeSourceKind::SINGLE;
 	default:
@@ -410,8 +439,14 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, idx_t child_count,
                                                            bool filter_source = false) {
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &rec = op.Cast<LogicalRecursiveCTE>();
+		return {rec.union_all ? NativePhysicalImplementation::RECURSIVE_UNION_ALL
+		                      : NativePhysicalImplementation::RECURSIVE_UNION};
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 	case LogicalOperatorType::LOGICAL_CTE_REF:
 		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
@@ -447,8 +482,15 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::WINDOW};
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		return {NativePhysicalImplementation::DELIM_HASH_JOIN};
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		return {NativePhysicalImplementation::DELIM_SCAN};
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		return {NativePhysicalImplementation::ASOF_JOIN};
+		if (op.Cast<LogicalComparisonJoin>().HasArbitraryConditions()) {
+			return {NativePhysicalImplementation::ASOF_LOOP_JOIN};
+		}
+		return {NativePhysicalImplementation::ASOF_JOIN, NativePhysicalImplementation::ASOF_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		using Impl = NativePhysicalImplementation;
 		vector<Impl> joins;
@@ -484,6 +526,10 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		return {NativePhysicalImplementation::CROSS_PRODUCT};
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 		return {NativePhysicalImplementation::EMPTY_RESULT};
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
+		return {NativePhysicalImplementation::SECURE_VIEW};
+	case LogicalOperatorType::LOGICAL_PIVOT:
+		return {NativePhysicalImplementation::PIVOT};
 	case LogicalOperatorType::LOGICAL_UNNEST:
 		return {NativePhysicalImplementation::UNNEST};
 	case LogicalOperatorType::LOGICAL_UNION:
@@ -937,7 +983,13 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &children = memo.GetChildGroups(expression);
 		const bool filter_source = op.type == LogicalOperatorType::LOGICAL_FILTER && children.size() == 1 &&
 		                           SupportsStagedFilter(children[0], work);
-		return NativeImplementations(op, children.size(), filter_source);
+		auto implementations = NativeImplementations(op, children.size(), filter_source);
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
+			implementations.erase(
+			    std::remove(implementations.begin(), implementations.end(), NativePhysicalImplementation::IE_JOIN),
+			    implementations.end());
+		}
+		return implementations;
 	}
 
 	shared_ptr<const NativeCandidateParameters>
@@ -1839,6 +1891,64 @@ struct NativePhysicalCandidateProvider::State {
 		double result_vectors = 0;
 	};
 
+	optional<double> GroupedJoinMemory(const TupleDataLayout &layout, double groups, double width,
+	                                   double result_vectors) {
+		auto &buffers = BufferManager::GetBufferManager(context);
+		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
+		if (!rows_per_block) {
+			return nullopt;
+		}
+		double state_memory = std::numeric_limits<double>::max();
+		if (groups < double(uint64_t(1) << 62)) {
+			const auto count = NativeCandidateEstimatedRows(groups);
+			const auto initial = GroupedAggregateHashTable::InitialCapacity();
+			const auto capacity = count <= GroupedAggregateHashTable::ResizeThreshold(initial)
+			                          ? initial
+			                          : GroupedAggregateHashTable::GetCapacityForCount(count);
+			const auto blocks = std::ceil(double(count) / double(rows_per_block));
+			state_memory =
+			    NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t), blocks * double(buffers.GetBlockAllocSize()));
+			state_memory = NativeCandidateAdd(state_memory, result_vectors);
+			if (!layout.AllConstant()) {
+				state_memory = NativeCandidateAdd(state_memory, groups * width);
+			}
+		}
+		const auto states = double(TaskScheduler::GetScheduler(context).NumberOfThreads()) + 1;
+		return NativeCandidateAdd(0, state_memory * states);
+	}
+
+	bool PrepareDelimCost(GroupExpressionId expression, const CostContext &producer, NativeCandidateWork &work,
+	                      CostInput &cost, Memo::SlotMappingProgress &mapping) {
+		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
+		const auto side = cost.delim_producer.GetIndex();
+		auto input = FunctionInputRelation(expression, work, producer, side, mapping);
+		RelationStatsExtractor extractor(context);
+		auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(join, input, extractor);
+		if (!keys) {
+			return false;
+		}
+		vector<LogicalType> types;
+		for (auto &key : join.duplicate_eliminated_columns) {
+			work.budget.CheckInterrupt();
+			types.push_back(key->GetReturnType());
+		}
+		types.push_back(LogicalType::HASH);
+		TupleDataLayout layout;
+		layout.Initialize(std::move(types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+		const auto groups = keys->GetCardinalityForCost().GetDouble();
+		auto memory = GroupedJoinMemory(layout, groups, cost.inputs[side].width_bytes, 0);
+		if (!memory) {
+			return false;
+		}
+		cost.fixed_memory_bytes = *memory;
+		cost.extra_cpu_work = NativeCandidateAdd(
+		    cost.extra_cpu_work, NativeCandidateAdd(groups, double(join.duplicate_eliminated_columns.size()) *
+		                                                        cost.inputs[side].local_rows));
+		cost.can_spill = false;
+		cost.can_spill_while_scanning = false;
+		return true;
+	}
+
 	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
 	                               CostInput &cost, unique_ptr<CorrelatedMarkProgress> &progress) {
 		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
@@ -1885,28 +1995,11 @@ struct NativePhysicalCandidateProvider::State {
 		work.budget.CheckInterrupt();
 		GetVersion();
 		cost.group_state_bytes = double(layout.GetRowWidth());
-		auto &buffers = BufferManager::GetBufferManager(context);
-		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
-		if (!rows_per_block) {
+		auto memory = GroupedJoinMemory(layout, cost.groups, cost.inputs[1].width_bytes, result_vectors);
+		if (!memory) {
 			return false;
 		}
-		double state_memory = std::numeric_limits<double>::max();
-		if (cost.groups < double(uint64_t(1) << 62)) {
-			const auto count = NativeCandidateEstimatedRows(cost.groups);
-			const auto initial = GroupedAggregateHashTable::InitialCapacity();
-			const auto capacity = count <= GroupedAggregateHashTable::ResizeThreshold(initial)
-			                          ? initial
-			                          : GroupedAggregateHashTable::GetCapacityForCount(count);
-			const auto blocks = std::ceil(double(count) / double(rows_per_block));
-			state_memory =
-			    NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t), blocks * double(buffers.GetBlockAllocSize()));
-			state_memory = NativeCandidateAdd(state_memory, result_vectors);
-			if (!layout.AllConstant()) {
-				state_memory = NativeCandidateAdd(state_memory, cost.groups * cost.inputs[1].width_bytes);
-			}
-		}
-		const auto states = double(TaskScheduler::GetScheduler(context).NumberOfThreads()) + 1;
-		cost.aggregate_memory_bytes = NativeCandidateAdd(0, state_memory * states);
+		cost.aggregate_memory_bytes = *memory;
 		cost.variable_state = true;
 		cost.can_spill = false;
 		cost.can_spill_while_scanning = false;
@@ -4214,6 +4307,11 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cte) {
 			return;
 		}
+		if (statistics.IsRecursiveCTEReference(consumer.expression)) {
+			SetNativeSourceProperties(properties, {OrderPreservationType::INSERTION_ORDER, false},
+			                          preserve_insertion_order);
+			return;
+		}
 		auto &producer = *cte->producer;
 		auto sources = NativeChildSourceCapabilities({producer.properties});
 		if (!sources) {
@@ -4385,6 +4483,9 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_FILTER:
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
+		case LogicalOperatorType::LOGICAL_DELIM_GET:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		case LogicalOperatorType::LOGICAL_WINDOW:
@@ -4395,6 +4496,9 @@ struct NativePhysicalCandidateProvider::State {
 		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		case LogicalOperatorType::LOGICAL_CTE_REF:
 		case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		case LogicalOperatorType::LOGICAL_SECURE_VIEW:
+		case LogicalOperatorType::LOGICAL_PIVOT:
+		case LogicalOperatorType::LOGICAL_CHUNK_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 			break;
@@ -4732,7 +4836,11 @@ struct NativePhysicalCandidateProvider::State {
 
 	void PrepareColumnDataLayout(GroupExpressionId expression, idx_t child_index, const CostContext &producer,
 	                             NativeCandidateWork &work, ColumnDataProgress &cursor) {
-		const auto &types = memo.GetOperatorSnapshot(expression).GetChildOutputTypes()[child_index];
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		const auto &op = snapshot.GetOperator();
+		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		const auto &types = recursive ? op.Cast<LogicalRecursiveCTE>().ReferenceTypes(false)
+		                              : snapshot.GetChildOutputTypes()[child_index];
 		if (types.empty()) {
 			return;
 		}
@@ -4781,7 +4889,8 @@ struct NativePhysicalCandidateProvider::State {
 				block.vector_bytes.push_back(bytes);
 				cursor.descriptor = true;
 			}
-			if (type != PhysicalType::VARCHAR) {
+			// A later frontier can contain values outside the first step's string statistics.
+			if (type != PhysicalType::VARCHAR || recursive) {
 				continue;
 			}
 			if (!columns) {
@@ -5238,6 +5347,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<FilterProgress> filter;
 		unique_ptr<CorrelatedMarkProgress> mark;
+		Memo::SlotMappingProgress delim_mapping;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -5334,6 +5444,13 @@ struct NativePhysicalCandidateProvider::State {
 				                                      cursor.registration));
 				if (cursor.collection) {
 					result.cost.column_data_block = std::move(cursor.collection->block);
+					if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN &&
+					    result.cost.column_data_block && !result.cost.column_data_block->vector_bytes.empty()) {
+						// The inverse loop appends a BIGINT row number to the materialized left input.
+						result.cost.column_data_block->vector_bytes.push_back(
+						    ColumnDataCollectionSegment::GetDataSize(sizeof(int64_t)) +
+						    ValidityMask::STANDARD_MASK_SIZE);
+					}
 				}
 				return std::move(result);
 			};
@@ -5403,23 +5520,76 @@ struct NativePhysicalCandidateProvider::State {
 				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
-				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
+				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
+					const auto &probe = result.cost.inputs[0];
+					const auto &join =
+					    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalComparisonJoin>();
+					if (!join.HasArbitraryConditions() &&
+					    (probe.has_unknown_rows ||
+					     probe.global_rows >= double(Settings::Get<AsofLoopJoinThresholdSetting>(context)))) {
+						return nullopt;
+					}
+				}
+				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
+				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
 					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
 				}
 				result.cost.extra_cpu_work =
-				    implementation == NativePhysicalImplementation::HASH_JOIN
+				    (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN ||
+				     implementation == NativePhysicalImplementation::HASH_JOIN)
 				        ? hash_work.Estimate(result.cost)
 				        : MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
-				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
+				const bool cache_delim = result.cost.delim_producer.IsValid() && !result.cost.delim_producer.GetIndex();
+				if (implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
+				    result.cost.recursive_using_key) {
+					auto &rec = memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalRecursiveCTE>();
+					vector<LogicalType> types;
+					vector<AggregateObject> aggregates;
+					vector<unique_ptr<Expression>> representatives;
+					if (result.cost.recursive_using_key) {
+						for (auto &payload : rec.payload_aggregates) {
+							work.budget.CheckInterrupt();
+							aggregates.emplace_back(payload->Cast<BoundAggregateExpression>());
+						}
+						for (auto &key : rec.key_targets) {
+							work.budget.CheckInterrupt();
+							unique_ptr<Expression> normalizer;
+							auto index = key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+							auto representative =
+							    PrepareRecursiveKey(context, key->GetReturnType(), types.size(), index, normalizer);
+							types.push_back(normalizer->GetReturnType());
+							if (representative) {
+								aggregates.emplace_back(representative->Cast<BoundAggregateExpression>());
+								representatives.push_back(std::move(representative));
+							}
+						}
+					} else {
+						types = rec.internal_types;
+					}
+					types.push_back(LogicalType::HASH);
+					TupleDataLayout layout;
+					layout.Initialize(std::move(types), std::move(aggregates),
+					                  TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+					auto memory =
+					    GroupedJoinMemory(layout, result.cost.output.local_rows, result.cost.output.width_bytes, 0);
+					if (!memory) {
+						return nullopt;
+					}
+					result.cost.aggregate_memory_bytes = *memory;
+				}
+				if (cache_delim || implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
+				    implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL ||
+				    implementation == NativePhysicalImplementation::CROSS_PRODUCT ||
 				    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
+				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN ||
 				    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
 					if (!cursor.collection) {
 						cursor.collection = make_uniq<ColumnDataProgress>();
 					}
-					const auto build = result.cost.build_child;
+					const auto build = cache_delim ? 0 : result.cost.build_child;
 					PrepareColumnDataLayout(owner.expression, build, *owner.children[build], work, *cursor.collection);
 				}
 				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
@@ -5560,7 +5730,13 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
-				if (implementation == NativePhysicalImplementation::HASH_JOIN &&
+				if (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN &&
+				    !PrepareDelimCost(recipe.expression, *owner.children[result.cost.delim_producer.GetIndex()], work,
+				                      result.cost, cursor.delim_mapping)) {
+					return nullopt;
+				}
+				if ((implementation == NativePhysicalImplementation::HASH_JOIN ||
+				     implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) &&
 				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost, cursor.mark)) {
 					return nullopt;
 				}
@@ -5596,6 +5772,16 @@ struct NativePhysicalCandidateProvider::State {
 					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
 					                                   recipe.GetProgram<TableScanPlan>(),
 					                                   recipe.GetProgram<NativeTableInOutInputPlan>());
+				}
+				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
+					const auto &snapshot = memo.GetOperatorSnapshot(recipe.expression);
+					auto bound =
+					    BindAsOfLoopPlan(context, snapshot.GetOperator().Cast<LogicalComparisonJoin>(),
+					                     snapshot.GetChildOutputTypes()[0].size(), result.cost.group_state_bytes);
+					if (!bound) {
+						return nullopt;
+					}
+					program = std::move(bound);
 				}
 				if (implementation == NativePhysicalImplementation::STAGED_FILTER) {
 					if (!cursor.filter) {
@@ -5839,14 +6025,16 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto source_kind = NativeSources(op, implementation);
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
+		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		const bool materialize_cte = cte && implementation_variant.value_or(environment.resources.require_known_memory);
 		if (cte && !materialize_cte && environment.resources.require_known_memory) {
 			return nullopt;
 		}
-		const auto cte_policy = materialize_cte ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
+		const auto cte_policy =
+		    (materialize_cte || recursive) ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
 		const bool cte_scan = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 		const idx_t source_child = cte ? 1 : 0;
-		const auto cte_id = cte ? op.Cast<LogicalMaterializedCTE>().table_index : TableIndex();
+		const auto cte_id = (cte || recursive) ? op.Cast<LogicalCTE>().table_index : TableIndex();
 		if (required.single_source && source_kind == NativeSourceKind::MULTIPLE) {
 			return nullopt;
 		}
@@ -5856,8 +6044,14 @@ struct NativePhysicalCandidateProvider::State {
 		result.physical_operator = EncodeNativePhysicalOperator(implementation, materialize_cte);
 		result.expression = expression;
 		result.children = children;
-		if (cte) {
+		vector<TableIndex> delim_scans;
+		if (cte || recursive) {
 			result.child_optimization_order = {0, 1};
+		} else if (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) {
+			const idx_t producer = op.Cast<LogicalComparisonJoin>().delim_flipped ? 1 : 0;
+			result.child_optimization_order = {producer, 1 - producer};
+			result.cost.delim_producer = producer;
+			delim_scans = statistics.GetDelimScans(expression);
 		}
 		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
 		    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
@@ -6215,6 +6409,17 @@ struct NativePhysicalCandidateProvider::State {
 			                        layout.setop);
 			break;
 		}
+		case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+		case NativePhysicalImplementation::RECURSIVE_UNION:
+			result.cost.operation = op.Cast<LogicalRecursiveCTE>().union_all ? CostOperation::RECURSIVE_UNION_ALL
+			                                                                 : CostOperation::RECURSIVE_UNION;
+			result.cost.cte_policy = cte_policy;
+			result.cost.ref_recurring = op.Cast<LogicalRecursiveCTE>().ref_recurring;
+			result.cost.recursive_using_key = !op.Cast<LogicalRecursiveCTE>().key_targets.empty();
+			if (implementation == NativePhysicalImplementation::RECURSIVE_UNION || result.cost.recursive_using_key) {
+				result.cost.aggregate_memory_bytes = 0;
+			}
+			break;
 		case NativePhysicalImplementation::MATERIALIZED_CTE:
 			result.cost.operation = CostOperation::CTE;
 			result.cost.cte_policy = cte_policy;
@@ -6261,6 +6466,7 @@ struct NativePhysicalCandidateProvider::State {
 				break;
 			}
 			DUCKDB_EXPLICIT_FALLTHROUGH;
+		case NativePhysicalImplementation::DELIM_SCAN:
 		case NativePhysicalImplementation::DUMMY_SCAN:
 		case NativePhysicalImplementation::EMPTY_RESULT:
 			result.cost.operation = CostOperation::SCAN;
@@ -6294,9 +6500,34 @@ struct NativePhysicalCandidateProvider::State {
 			                      nullptr, std::move(representative_input), layout.projection_cost);
 			break;
 		}
+		case NativePhysicalImplementation::SECURE_VIEW:
+			result.cost.operation = CostOperation::PASS_THROUGH;
+			break;
+		case NativePhysicalImplementation::PIVOT: {
+			const auto &info = op.Cast<LogicalPivot>().bound_pivot;
+			result.cost.operation = CostOperation::PIVOT;
+			result.cost.pivot_columns = info.pivot_values.size();
+			const auto workers = MinValue(
+			    native_threads, MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
+			auto checkpoint = [&]() {
+				work.budget.CheckInterrupt();
+			};
+			double bytes = 0;
+			for (idx_t i = 0; i < info.pivot_values.size(); i++) {
+				checkpoint();
+				const auto &type = info.types[info.group_count + i];
+				auto width = NativeStatisticsView::EstimateTypeWidth(type, result.cost.variable_state, checkpoint);
+				bytes = NativeCandidateAdd(bytes, double(info.pivot_values[i].size() + sizeof(idx_t) + sizeof(string)) +
+				                                      double(workers) * (width * double(STANDARD_VECTOR_SIZE) +
+				                                                         double(ValidityMask::STANDARD_MASK_SIZE)));
+			}
+			result.cost.fixed_memory_bytes = bytes;
+			break;
+		}
 		case NativePhysicalImplementation::UNNEST:
 			result.cost.operation = CostOperation::UNNEST;
 			break;
+		case NativePhysicalImplementation::DELIM_HASH_JOIN:
 		case NativePhysicalImplementation::HASH_JOIN: {
 			const auto &join = op.Cast<LogicalComparisonJoin>();
 			for (const auto &condition : join.conditions) {
@@ -6305,13 +6536,24 @@ struct NativePhysicalCandidateProvider::State {
 			if (hash_work.comparisons != join.conditions.size()) {
 				// Each column comparison contributes two bound references to the scalar snapshot.
 				D_ASSERT(expression_count >= 2 * hash_work.comparisons);
-				hash_work.residual_nodes = expression_count - 2 * hash_work.comparisons;
+				hash_work.residual_nodes =
+				    expression_count - 2 * hash_work.comparisons - join.duplicate_eliminated_columns.size();
 			}
 			result.cost.operation = CostOperation::HASH_JOIN;
 			result.cost.variable_state = true;
 			result.cost.extra_cpu_work = hash_work.Estimate(result.cost);
 			break;
 		}
+		case NativePhysicalImplementation::ASOF_LOOP_JOIN:
+			if (!op.Cast<LogicalComparisonJoin>().HasArbitraryConditions() &&
+			    !Settings::Get<AsofLoopJoinThresholdSetting>(context)) {
+				return nullopt;
+			}
+			result.cost.operation = CostOperation::ASOF_LOOP_JOIN;
+			result.cost.build_child = 0;
+			result.cost.variable_state = true;
+			result.cost.can_spill = false;
+			break;
 		case NativePhysicalImplementation::ASOF_JOIN:
 		case NativePhysicalImplementation::IE_JOIN:
 		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -6406,7 +6648,8 @@ struct NativePhysicalCandidateProvider::State {
 			throw InternalException("Unregistered native physical cost operation");
 		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
-		                        source_child, cte_id, cte_policy,
+		                        source_child, cte_id, cte_policy, recursive, delim_scans = std::move(delim_scans),
+		                        delim_producer = result.cost.delim_producer,
 		                        push_order](idx_t index, const OptimizationContextKey &context_key,
 		                                    const vector<shared_ptr<const CostContext>> &previous) {
 			const auto &required = context_key.required;
@@ -6426,12 +6669,28 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 			ChildOptimizationRequest result(std::move(request));
+			if (delim_producer.IsValid() && index != delim_producer.GetIndex()) {
+				auto &producer = previous.at(delim_producer.GetIndex());
+				if (!producer || !producer->statistics || !producer->baseline_statistics) {
+					throw InternalException("Delim consumer needs selected producer statistics");
+				}
+				auto inputs = context_key.inputs;
+				// PrepareStatisticsRequests maps join output slots onto the consumer child.
+				inputs.relational = {};
+				for (auto scan : delim_scans) {
+					inputs.cte_statistics.push_back({scan, producer->statistics, producer->baseline_statistics});
+				}
+				result.inputs = std::move(inputs);
+			}
 			if (cte_id.IsValid() && index == 1) {
 				if (previous.size() != 2 || !previous[0] || !previous[0]->statistics ||
 				    !previous[0]->baseline_statistics) {
 					throw InternalException("Native CTE query requires its selected producer statistics pair");
 				}
 				auto inputs = context_key.inputs;
+				if (recursive) {
+					inputs.relational = {};
+				}
 				inputs.cte_statistics.push_back({cte_id, previous[0]->statistics, previous[0]->baseline_statistics});
 				inputs.cte_plans.push_back({cte_id, previous[0], cte_policy});
 				result.inputs = std::move(inputs);
@@ -6479,7 +6738,9 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cursor.cost_ready) {
 			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
-				auto units = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+				auto units = (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+				              (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN &&
+				               !op.Cast<LogicalComparisonJoin>().HasArbitraryConditions())) &&
 				                     implementation != NativePhysicalImplementation::BLOCKWISE_NL_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
@@ -6562,6 +6823,8 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::PROJECTION:
 		case NativePhysicalImplementation::STREAMING_LIMIT:
 		case NativePhysicalImplementation::TABLE_IN_OUT:
+		case NativePhysicalImplementation::SECURE_VIEW:
+		case NativePhysicalImplementation::PIVOT:
 		case NativePhysicalImplementation::UNNEST:
 		case NativePhysicalImplementation::EXPRESSION_SCAN:
 			routing = SourceRequestRouting::PASS;
@@ -6989,7 +7252,8 @@ idx_t NativePhysicalCandidateProvider::GetVersion() const {
 OptimizationLevel NativePhysicalCandidateProvider::GetOptimizationLevel(GroupExpressionId expression,
                                                                         PhysicalOperatorId implementation) const {
 	auto kind = DecodeNativePhysicalOperator(implementation);
-	if (kind == NativePhysicalImplementation::HASH_JOIN || kind == NativePhysicalImplementation::HASH_AGGREGATE ||
+	if (kind == NativePhysicalImplementation::DELIM_HASH_JOIN || kind == NativePhysicalImplementation::HASH_JOIN ||
+	    kind == NativePhysicalImplementation::HASH_AGGREGATE ||
 	    kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
 		return OptimizationLevel::HIGH;
 	}
@@ -7294,6 +7558,9 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 			auto cte = state->CTEBinding(selected);
 			if (!cte) {
 				throw InvalidInputException("Native CTE source capabilities require a selected producer");
+			}
+			if (state->statistics.IsRecursiveCTEReference(recipe.expression)) {
+				return {OrderPreservationType::INSERTION_ORDER, false};
 			}
 			return state->CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy);
 		}

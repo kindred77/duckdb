@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_order/join_relation_set.hpp"
+#include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -778,30 +779,13 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto child_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
 		auto &secure_view = op->Cast<LogicalSecureView>();
-		RelationStats stats;
-		stats.cardinality = secure_view.EstimateCardinality(context);
-		stats.table_name = Identifier(secure_view.view_name);
-		stats.stats_initialized = true;
-		if (secure_view.propagate_statistics) {
-			stats.cardinality = child_stats.cardinality;
-			stats.max_cardinality = child_stats.max_cardinality;
-			stats.row_retention = child_stats.row_retention;
+		auto stats = RelationStatisticsHelper::ExtractOperatorStats(secure_view, context, {child_stats},
+		                                                            secure_view.GetColumnBindings());
+		if (!stats) {
+			throw InternalException("Missing secure view input statistics");
 		}
-		secure_view.SetEstimatedCardinality(stats.GetCardinalityForPlan());
-		RelationColumnStatsLookup child_columns(child_stats);
-		for (auto &binding : secure_view.GetColumnBindings()) {
-			auto child_column = child_columns.Find(binding);
-			auto name = child_column ? child_column->name : Identifier();
-			if (child_column && secure_view.propagate_statistics) {
-				stats.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
-				                           std::move(name), child_column->semi_anti_join_domain_evidence);
-			} else {
-				DistinctCount domain(stats.GetCardinality(), DistinctCountSource::CARDINALITY);
-				stats.columns.emplace_back(binding, domain, std::move(name));
-			}
-		}
-		stats.CapCurrentDomainsToCardinality();
-		return AddRelation(input_op, parent, std::move(stats));
+		secure_view.SetEstimatedCardinality(stats->GetCardinalityForPlan());
+		return AddRelation(input_op, parent, std::move(*stats));
 	}
 	case LogicalOperatorType::LOGICAL_UNNEST: {
 		// optimize children of unnest
@@ -921,10 +905,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		CardinalityValue cte_cardinality;
 
 		if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			// we cannot really estimate the cardinality of a recursive CTE
-			// because we don't know how many times it will be executed
-			// we just assume it will be executed 1000 times
-			cte_cardinality = child_1_card + child_2_card * 1000;
+			cte_cardinality = EstimateRecursiveCTECardinality(child_1_card, child_2_card);
 		} else if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			// for a materialized CTE, we just take the cardinality of the right children
 			cte_cardinality = child_2_card;
@@ -971,32 +952,23 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 		auto &delim_join = op->Cast<LogicalComparisonJoin>();
 
-		// optimize LHS (duplicate-eliminated) child
-		RelationStats lhs_stats;
-		auto lhs_optimizer = optimizer.CreateChildOptimizer();
-		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
-
-		// create dummy aggregation for the duplicate elimination
-		auto dummy_aggr = make_uniq<LogicalAggregate>(TableIndex(DConstants::INVALID_INDEX - 1), TableIndex(),
-		                                              vector<unique_ptr<Expression>>());
-		dummy_aggr->grouping_sets.emplace_back();
-		for (auto &delim_col : delim_join.duplicate_eliminated_columns) {
-			dummy_aggr->grouping_sets.back().insert(ProjectionIndex(dummy_aggr->groups.size()));
-			dummy_aggr->groups.push_back(delim_col->Copy());
-		}
+		const idx_t producer = delim_join.delim_flipped ? 1 : 0;
+		const auto consumer = 1 - producer;
+		RelationStats children[2];
+		auto producer_optimizer = optimizer.CreateChildOptimizer();
+		OptimizeChild(producer_optimizer, *op, producer, &children[producer]);
 		RelationStatsExtractor extractor(context, optimizer.GetSourceStats());
-		auto lhs_delim_stats = RelationStatisticsHelper::ExtractAggregationStats(*dummy_aggr, lhs_stats, extractor);
-		if (!lhs_delim_stats) {
+		auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(delim_join, children[producer], extractor);
+		if (!keys) {
 			stats_complete = false;
 			return false;
 		}
+		auto consumer_optimizer = optimizer.CreateChildOptimizer();
+		consumer_optimizer.AddDelimScanStats(*keys);
+		OptimizeChild(consumer_optimizer, *op, consumer, &children[consumer]);
 
-		// optimize the other child, which will now have access to the stats
-		RelationStats rhs_stats;
-		auto rhs_optimizer = optimizer.CreateChildOptimizer();
-		rhs_optimizer.AddDelimScanStats(*lhs_delim_stats);
-		OptimizeChild(rhs_optimizer, *op, 1, &rhs_stats);
-
+		auto &lhs_stats = children[0];
+		auto &rhs_stats = children[1];
 		RelationStats dj_stats;
 		switch (delim_join.join_type) {
 		case JoinType::LEFT:

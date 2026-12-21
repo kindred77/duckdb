@@ -147,9 +147,12 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	auto canonical = provider.GetGroupStatisticsSnapshot(key.group);
 	vector<shared_ptr<const NativeStatisticsSnapshot>> current_children;
 	vector<shared_ptr<const NativeStatisticsSnapshot>> baseline_children;
-	const bool cte_consumer =
-	    !enforcer && memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF;
-	bool needs_new = derive_plan_statistics || correlated || cte_consumer;
+	bool needs_new = derive_plan_statistics || correlated;
+	if (!enforcer) {
+		const auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
+		needs_new =
+		    needs_new || type == LogicalOperatorType::LOGICAL_CTE_REF || type == LogicalOperatorType::LOGICAL_DELIM_GET;
+	}
 	bool child_delta = false;
 	vector<NativeStatisticsScope> current_outer;
 	vector<NativeStatisticsScope> baseline_outer;

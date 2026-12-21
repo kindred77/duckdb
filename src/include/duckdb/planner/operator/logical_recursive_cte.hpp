@@ -36,6 +36,11 @@ public:
 	vector<LogicalType> internal_types;
 
 public:
+	//! The delta of a keyed UNION contains finalized payloads. UNION ALL passes through raw inputs.
+	const vector<LogicalType> &ReferenceTypes(bool recurring) const {
+		return recurring || (!key_targets.empty() && !union_all) ? types : internal_types;
+	}
+
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 
 	vector<ColumnBinding> GetColumnBindings() override {

@@ -1,3 +1,6 @@
+#include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -5,6 +8,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
@@ -13,6 +17,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -86,6 +91,9 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 		index = found->second;
 	};
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PIVOT:
+		rebind(op.Cast<LogicalPivot>().pivot_index);
+		break;
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		rebind(op.Cast<LogicalProjection>().table_index);
 		break;
@@ -97,6 +105,12 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 		break;
 	case LogicalOperatorType::LOGICAL_GET:
 		rebind(op.Cast<LogicalGet>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
+		rebind(op.Cast<LogicalDelimGet>().table_index);
+		break;
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
+		rebind(op.Cast<LogicalColumnDataGet>().table_index);
 		break;
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		rebind(op.Cast<LogicalDummyScan>().table_index);
@@ -119,6 +133,7 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 		rebind(op.Cast<LogicalSetOperation>().table_index);
 		break;
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		if (op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK) {
@@ -137,11 +152,12 @@ unordered_map<TableIndex, TableIndex> RebindFragmentInstance(LogicalOperator &op
 }
 
 bool OwnsFragmentOutputs(LogicalOperatorType type) {
-	return type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
+	return type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+	       type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_EXPRESSION_GET ||
+	       type == LogicalOperatorType::LOGICAL_DELIM_GET || type == LogicalOperatorType::LOGICAL_CHUNK_GET ||
 	       type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || type == LogicalOperatorType::LOGICAL_UNION ||
 	       type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT ||
-	       type == LogicalOperatorType::LOGICAL_GET || type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-	       type == LogicalOperatorType::LOGICAL_CTE_REF;
+	       type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 }
 
 } // namespace
@@ -372,6 +388,22 @@ NativeRuleFragment::RebindLocalOperator(LogicalOperator &node, optional_ptr<Bind
 	if (unchanged_inputs && instances.empty()) {
 		return instances;
 	}
+	if (node.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+		// Export expressions refer to the original positional schema. Only the live bindings change.
+		for (auto &binding : node.Cast<LogicalSecureView>().output_bindings) {
+			if (rebound && visited++ < *rebound) {
+				continue;
+			}
+			checkpoint();
+			auto found = replacements.find(binding);
+			if (found != replacements.end()) {
+				binding = found->second;
+			}
+			if (rebound) {
+				(*rebound)++;
+			}
+		}
+	}
 	LogicalOperatorVisitor::EnumerateExpressions(node, [&](optional_ptr<unique_ptr<Expression>> expression) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    *expression, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
@@ -448,6 +480,8 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
                                                              const vector<LocalInputLayout> &inputs) {
 	idx_t arity;
 	switch (node.type) {
+	case LogicalOperatorType::LOGICAL_CHUNK_GET:
+	case LogicalOperatorType::LOGICAL_DELIM_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 	case LogicalOperatorType::LOGICAL_CTE_REF:
@@ -463,6 +497,8 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_SAMPLE:
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
+	case LogicalOperatorType::LOGICAL_PIVOT:
 	case LogicalOperatorType::LOGICAL_UNNEST:
 	case LogicalOperatorType::LOGICAL_WINDOW:
 	case LogicalOperatorType::LOGICAL_TOP_N:
@@ -470,10 +506,12 @@ vector<ColumnBinding> NativeRuleFragment::ResolveLocalLayout(LogicalOperator &no
 		arity = 1;
 		break;
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -575,9 +613,10 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		throw InternalException("Native fragment binding has incompatible arity");
 	}
 	const auto type = snapshot.GetOperator().type;
-	const bool positional_inputs = type == LogicalOperatorType::LOGICAL_UNION ||
-	                               type == LogicalOperatorType::LOGICAL_EXCEPT ||
-	                               type == LogicalOperatorType::LOGICAL_INTERSECT;
+	const bool recursive = type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+	const bool positional_inputs =
+	    recursive || type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_UNION ||
+	    type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT;
 	unique_ptr<LogicalOperator> local_node;
 	auto &node = frame ? frame->node : local_node;
 	if (!node) {
@@ -589,6 +628,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
 		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
+		               node->type != LogicalOperatorType::LOGICAL_DELIM_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_ASOF_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
 		               node->type != LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && !positional_inputs))) {
@@ -600,11 +640,13 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
 	}
 	TableIndex original_cte;
-	if (mandatory && node->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		auto &cte = node->Cast<LogicalMaterializedCTE>();
+	if (mandatory && (recursive || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)) {
+		auto &cte = node->Cast<LogicalCTE>();
 		original_cte = cte.table_index;
 		cte.table_index = binder.GenerateTableIndex();
-		cte.filter_dependency.reset();
+		if (!recursive) {
+			node->Cast<LogicalMaterializedCTE>().filter_dependency.reset();
+		}
 	} else if (mandatory && node->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = node->Cast<LogicalCTERef>();
 		auto producer = cte_instances.find(ref.cte_index);
@@ -613,7 +655,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		}
 		ref.cte_index = producer->second;
 	}
-	const bool restore_input_layout = positional_inputs || node->type == LogicalOperatorType::LOGICAL_WINDOW;
+	const bool restore_input_layout = positional_inputs || type == LogicalOperatorType::LOGICAL_SECURE_VIEW ||
+	                                  node->type == LogicalOperatorType::LOGICAL_WINDOW;
 	if (positional_inputs && !node->expressions.empty()) {
 		throw InternalException("Native set operation has unexpected scalar expressions");
 	}
@@ -632,7 +675,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			throw InternalException("Native fragment child group does not match its expression");
 		}
 		if (original_cte.IsValid() && i == 1) {
-			auto inserted = cte_instances.emplace(original_cte, node->Cast<LogicalMaterializedCTE>().table_index);
+			auto inserted = cte_instances.emplace(original_cte, node->Cast<LogicalCTE>().table_index);
 			if (!inserted.second) {
 				throw InternalException("Native fragment has ambiguous CTE producer identity");
 			}
@@ -727,20 +770,31 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			frame->preserves_order = true;
 		}
 	}
-	const bool owns_outputs = OwnsFragmentOutputs(node->type);
+	// Table functions can also pass through bindings owned by their child.
+	const bool owns_outputs = node->type == LogicalOperatorType::LOGICAL_GET
+	                              ? node->Cast<LogicalGet>().projected_input.empty()
+	                              : OwnsFragmentOutputs(node->type);
 	unordered_map<TableIndex, TableIndex> instance_bindings;
 	optional<vector<ColumnBinding>> local_actual;
 	auto &actual = progress ? progress->actual : local_actual;
 	if (!actual) {
+		if (recursive && original_cte.IsValid()) {
+			// Keys and payload expressions bind to the recursive output, not either positional input.
+			auto &cte = node->Cast<LogicalRecursiveCTE>();
+			for (auto column : ProjectionIndex::GetIndexes(cte.column_count)) {
+				add_replacement(ColumnBinding(original_cte, column), ColumnBinding(cte.table_index, column));
+			}
+		}
 		instance_bindings = RebindLocalOperator(
 		    *node, mandatory ? optional_ptr<Binder>(binder) : nullptr, replacements, unchanged_inputs,
 		    [&]() { ConsumeWork(); }, progress ? &progress->rebound : nullptr);
+		if (recursive && original_cte.IsValid()) {
+			instance_bindings.emplace(original_cte, node->Cast<LogicalRecursiveCTE>().table_index);
+		}
 		node->ResolveOperatorTypesFromChildren();
 	}
 	// Instance rebinding is exclusive to mandatory extraction, which never suspends.
-	const bool same_outputs =
-	    owns_outputs && instance_bindings.empty() &&
-	    (node->type != LogicalOperatorType::LOGICAL_GET || node->Cast<LogicalGet>().projected_input.empty());
+	const bool same_outputs = owns_outputs && instance_bindings.empty();
 	if (!actual) {
 		actual = same_outputs ? snapshot.GetOutputBindings() : node->GetColumnBindings();
 	}
@@ -880,6 +934,18 @@ bool NativeRuleFragment::CanReuseScan(const LogicalOperator &node, GroupExpressi
 	}
 	return NativeScansEqual(node.Cast<LogicalGet>(), memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalGet>(),
 	                        checkpoint);
+}
+
+void NativeRuleFragment::ReleaseEliminatedDelimScans() {
+	CheckCurrent();
+	// Delim scans are local to the removed owner. Every external input must still be captured once.
+	for (auto it = boundaries.begin(); it != boundaries.end();) {
+		if (it->second.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			it = boundaries.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 optional<NativeCandidatePlan> NativeRuleFragment::ResumeCandidateCapture() {

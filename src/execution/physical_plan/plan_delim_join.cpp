@@ -1,4 +1,5 @@
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/operator/join/physical_left_delim_join.hpp"
@@ -26,13 +27,18 @@ static void GatherDelimScans(PhysicalOperator &op, vector<const_reference<Physic
 PhysicalOperator &PhysicalPlanGenerator::PlanDelimJoin(LogicalComparisonJoin &op) {
 	// first create the underlying join
 	auto &plan = PlanComparisonJoin(op);
+	return BuildDelimJoin(context, *this, op, plan, ++delim_index);
+}
+
+PhysicalOperator &BuildDelimJoin(ClientContext &context, PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
+                                 PhysicalOperator &plan, idx_t delim_index) {
 	// this should create a join, not a cross product
 	D_ASSERT(plan.type != PhysicalOperatorType::CROSS_PRODUCT);
 	// duplicate eliminated join
 	// first gather the scans on the duplicate eliminated data set from the delim side
 	const idx_t delim_idx = op.delim_flipped ? 0 : 1;
 	vector<const_reference<PhysicalOperator>> delim_scans;
-	GatherDelimScans(plan.children[delim_idx], delim_scans, ++this->delim_index);
+	GatherDelimScans(plan.children[delim_idx], delim_scans, delim_index);
 	if (delim_scans.empty()) {
 		// no duplicate eliminated scans in the delim side!
 		// in this case we don't need to create a delim join
@@ -50,16 +56,16 @@ PhysicalOperator &PhysicalPlanGenerator::PlanDelimJoin(LogicalComparisonJoin &op
 
 	// we still have to create the DISTINCT clause that is used to generate the duplicate eliminated chunk
 	auto &distinct =
-	    Make<PhysicalHashAggregate>(context, delim_types, std::move(distinct_expressions), std::move(distinct_groups),
-	                                delim_scans[0].get().estimated_cardinality);
+	    generator.Make<PhysicalHashAggregate>(context, delim_types, std::move(distinct_expressions),
+	                                          std::move(distinct_groups), delim_scans[0].get().estimated_cardinality);
 
 	// Create the duplicate eliminated join.
 	if (op.delim_flipped) {
-		return Make<PhysicalRightDelimJoin>(*this, op.types, plan, distinct, delim_scans, op.estimated_cardinality,
-		                                    optional_idx(this->delim_index));
+		return generator.Make<PhysicalRightDelimJoin>(generator, op.types, plan, distinct, delim_scans,
+		                                              op.estimated_cardinality, optional_idx(delim_index));
 	}
-	return Make<PhysicalLeftDelimJoin>(*this, op.types, plan, distinct, delim_scans, op.estimated_cardinality,
-	                                   optional_idx(this->delim_index));
+	return generator.Make<PhysicalLeftDelimJoin>(generator, op.types, plan, distinct, delim_scans,
+	                                             op.estimated_cardinality, optional_idx(delim_index));
 }
 
 } // namespace duckdb

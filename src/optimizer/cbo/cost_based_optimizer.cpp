@@ -1,6 +1,9 @@
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
+#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include <optional>
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -12,7 +15,6 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
-#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
@@ -194,8 +196,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		optional_idx cte_scope;
 	};
 	vector<CapabilityNode> pending {{plan, initial_depth, {}}};
-	vector<pair<reference<const LogicalMaterializedCTE>, optional_idx>> cte_scopes;
+	vector<pair<reference<const LogicalCTE>, optional_idx>> cte_scopes;
 	unordered_set<TableIndex> cte_producers;
+	bool has_delim = false;
 	idx_t nodes = 0;
 	idx_t expressions = 0;
 	while (!pending.empty()) {
@@ -206,10 +209,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN &&
-		    (Settings::Get<DebugAsofIejoinSetting>(context) ||
-		     (Settings::Get<AsofLoopJoinThresholdSetting>(context) != 0 &&
-		      SupportsAsOfLoopJoin(op.Cast<LogicalComparisonJoin>())))) {
+		has_delim |=
+		    op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN || op.type == LogicalOperatorType::LOGICAL_DELIM_GET;
+		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN && Settings::Get<DebugAsofIejoinSetting>(context)) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
@@ -243,10 +245,20 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return false;
 			}
 			auto &producer = cte_scopes[scope.GetIndex()].first.get();
+			if (producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
+			    consumer.correlated_columns != producer.correlated_columns.size()) {
+				return false;
+			}
+			if (consumer.is_recurring && (producer.type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+			                              !producer.Cast<LogicalRecursiveCTE>().ref_recurring)) {
+				return false;
+			}
 			if (consumer.chunk_types.size() != producer.column_count) {
 				return false;
 			}
-			auto &types = producer.children[0]->types;
+			const auto &types = producer.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE
+			                        ? producer.Cast<LogicalRecursiveCTE>().ReferenceTypes(consumer.is_recurring)
+			                        : producer.children[0]->types;
 			for (idx_t i = 0; i < types.size(); i++) {
 				context.InterruptCheck();
 				if (!types[i].EqualsIncludingCollation(consumer.chunk_types[i])) {
@@ -291,8 +303,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return false;
 			}
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			auto &cte = op.Cast<LogicalMaterializedCTE>();
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			auto &cte = op.Cast<LogicalCTE>();
 			if (!cte.table_index.IsValid() || !cte.column_count || !cte_producers.insert(cte.table_index).second ||
 			    (!cte.children[0]->types.empty() && cte.column_count != cte.children[0]->types.size())) {
 				return false;
@@ -307,7 +320,26 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			}
 		}
 	}
-	return true;
+	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
+}
+
+std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType type) {
+	switch (type) {
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		return NativePhysicalImplementation::UPDATE;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		return NativePhysicalImplementation::DELETE_OPERATOR;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		return NativePhysicalImplementation::MERGE_INTO;
+	case LogicalOperatorType::LOGICAL_INSERT:
+		return NativePhysicalImplementation::INSERT;
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+		return NativePhysicalImplementation::CREATE_TABLE_AS;
+	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
+		return NativePhysicalImplementation::COPY_TO_FILE;
+	default:
+		return std::nullopt;
+	}
 }
 
 bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {
@@ -323,6 +355,10 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 			return false;
 		}
 		return CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
+	}
+	if (auto sink = StatementSink(plan.type)) {
+		return NativePhysicalPlanBuilder::IsSupported(plan, *sink, plan.children.size()) &&
+		       CanOptimizePlan(context, *plan.children[0], depth + 1, admission);
 	}
 	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		return plan.children.size() == 1 && CanOptimizeStatement(context, *plan.children[0], depth + 1, admission);
@@ -385,8 +421,16 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
-	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE) {
+	const auto sink = StatementSink(type);
+	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink) {
 		return SelectPlan(std::move(plan), inspect);
+	}
+	const bool consumes_bindings = type == LogicalOperatorType::LOGICAL_DELETE ||
+	                               type == LogicalOperatorType::LOGICAL_UPDATE ||
+	                               type == LogicalOperatorType::LOGICAL_MERGE_INTO;
+	vector<ColumnBinding> bindings;
+	if (consumes_bindings) {
+		bindings = plan->children[0]->GetColumnBindings();
 	}
 	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect);
 	const auto stage = selected.root->source_stage;
@@ -394,6 +438,23 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	auto checkpoint = [&]() {
 		CheckCurrent();
 	};
+	if (consumes_bindings) {
+		// The selected root restores output order, but may use fresh table indexes.
+		const auto &input = *selected.root;
+		if (bindings.size() != input.bound_outputs.size() || bindings.size() != input.output_positions.size()) {
+			throw InternalException("Selected mutation input changed its width");
+		}
+		column_binding_map_t<ColumnBinding> replacements;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			checkpoint();
+			auto inserted = replacements.emplace(bindings[i], input.bound_outputs[i]);
+			if (input.output_positions[i] != i ||
+			    (!inserted.second && inserted.first->second != input.bound_outputs[i])) {
+				throw InternalException("Selected mutation input has ambiguous positions");
+			}
+		}
+		NativeRuleFragment::RebindLocalOperator(*plan, nullptr, replacements, false, checkpoint);
+	}
 	auto implementation = NativePhysicalImplementation::PREPARE;
 	if (type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		auto &explain = plan->Cast<LogicalExplain>();
@@ -420,6 +481,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 			return selected;
 		}
 		implementation = NativePhysicalImplementation::EXPLAIN;
+	} else if (sink) {
+		plan->SetEstimatedCardinality(1);
+		implementation = *sink;
 	}
 	auto wrapper = MakePhysicalStatementNode(std::move(plan), implementation, stage, cost);
 	wrapper->children.push_back(std::move(selected.root));
@@ -559,8 +623,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		auto type = memo.GetOperatorSnapshot(record.source).GetOperator().type;
 		info.logical_candidates++;
 		info.aggregate_candidates += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-		info.join_candidates +=
-		    type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN || type == LogicalOperatorType::LOGICAL_ANY_JOIN;
+		info.join_candidates += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		                        type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
+		                        type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
 		alternatives.emplace(record.insertion.expression.index, type);
 	}
 
@@ -607,7 +672,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 			info.selected_aggregate_alternatives +=
 			    found->second == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 			info.selected_join_alternatives += found->second == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-			                                   found->second == LogicalOperatorType::LOGICAL_ANY_JOIN;
+			                                   found->second == LogicalOperatorType::LOGICAL_ANY_JOIN ||
+			                                   found->second == LogicalOperatorType::LOGICAL_DELIM_JOIN;
 		}
 		for (auto &child : node.children) {
 			selected.emplace_back(*child);

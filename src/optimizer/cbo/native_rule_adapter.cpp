@@ -1,5 +1,7 @@
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
@@ -90,6 +92,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	pending.emplace_back(*plan, 0);
 	idx_t nodes = 0;
 	bool prepare_values = false;
+	bool needs_statistics = false;
+	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
 		auto entry = pending.back();
 		pending.pop_back();
@@ -98,6 +102,27 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
+		if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+			views.emplace_back(op.Cast<LogicalSecureView>());
+		} else if (!needs_statistics && views.empty() && op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			for (auto &expr : op.expressions) {
+				if (!expr->IsVolatile()) {
+					continue;
+				}
+				// Volatile projections can depend on bind data populated by statistics propagation.
+				ExpressionIterator::EnumerateExpression(expr, [&](Expression &child) {
+					if (child.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+						return;
+					}
+					auto &fn = child.Cast<BoundFunctionExpression>();
+					budget.CheckInterrupt();
+					if (fn.Function().GetStability() == FunctionStability::VOLATILE &&
+					    fn.Function().HasStatisticsCallback()) {
+						needs_statistics = true;
+					}
+				});
+			}
+		}
 		prepare_values =
 		    prepare_values || (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && op.children.size() == 1 &&
 		                       op.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN);
@@ -106,10 +131,22 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 	}
 	LogicalSecureView::AnalyzeStatistics(*plan);
+	for (auto &entry : views) {
+		auto &view = entry.get();
+		if (!view.propagate_statistics && !view.has_estimated_cardinality) {
+			budget.RecordMandatoryWork();
+			view.SetEstimatedCardinality(view.EstimateCardinality(optimizer.context));
+		}
+	}
 	if (!optimizer.OptimizerDisabled(OptimizerType::EXPRESSION_REWRITER)) {
 		optimizer.rewriter.VisitOperator(*plan);
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
+	}
+	if (!views.empty() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+		budget.RecordMandatoryWork();
+		FilterPushdown pushdown(optimizer);
+		plan = pushdown.Rewrite(std::move(plan));
 	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
 	const bool normalize = selfevol::FilterExperiment::PruneCBOInputs(optimizer.context, true);
@@ -118,12 +155,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		AggregateFunctionRewriter rewriter(optimizer);
 		rewriter.Optimize(plan);
 	}
-	if (selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) &&
+	if ((!views.empty() || selfevol::FilterExperiment::PruneCBOInputs(optimizer.context)) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
 		RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
 		unused.VisitOperator(plan);
 	}
-	if (normalize && !plan->CTEContainsDML() && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+	if ((normalize || needs_statistics || !views.empty()) && !plan->CTEContainsDML() &&
+	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
 		budget.RecordMandatoryWork();
 		StatisticsPropagator propagator(optimizer, plan);
 		propagator.PropagateStatistics(plan);
@@ -228,7 +266,10 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (partition_input) {
 		return PartitionedExecution::CanTraceInput(operator_type, child_count);
 	}
-	if (filter_region || column_lifetime || filter_local) {
+	if (delim_region && operator_type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+		return !child_count;
+	}
+	if (filter_region || column_lifetime || filter_local || delim_region) {
 		switch (operator_type) {
 		case LogicalOperatorType::LOGICAL_GET:
 		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -297,6 +338,13 @@ MemoPattern MemoPattern::CreateFilterRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateDelimRegionPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.delim_region = true;
 	return result;
 }
 
@@ -463,7 +511,7 @@ struct NativeBindingCursor::State {
 			frame.child_pattern = group_leaf;
 		} else if (pattern.join_region) {
 			frame.child_pattern = join_child;
-		} else if (pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
+		} else if (pattern.delim_region || pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
 		           pattern.partition_input) {
 			frame.child_pattern = pattern;
 		} else if (pattern.projection_order || pattern.projection_aggregate) {
