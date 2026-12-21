@@ -71,7 +71,9 @@ struct FilterTargets {
 	vector<FilterTarget> targets;
 };
 
-JoinFilterPushdownOptimizer::JoinFilterPushdownOptimizer(Optimizer &optimizer) : optimizer(optimizer) {
+JoinFilterPushdownOptimizer::JoinFilterPushdownOptimizer(
+    Optimizer &optimizer, optional_ptr<const reference_set_t<LogicalOperator>> selected_p)
+    : optimizer(optimizer), selected(selected_p) {
 }
 
 static bool IsJoinFilterPushdownIntegralType(const LogicalType &type) {
@@ -1140,7 +1142,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 			return;
 		}
 	}
-	if (can_pushdown) {
+	if (can_pushdown && !selected) {
 		MakeRedundantProbeFiltersAdaptive(join);
 	}
 	// re-order conditions here - otherwise this will happen later on and invalidate the indexes we generate
@@ -1186,6 +1188,9 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		                         EqualityPropagation::ENABLED, true);
 	}
 	for (auto &target : pushdown_filter_targets) {
+		if (!Eligible(target.get)) {
+			continue;
+		}
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {
 			const auto comparison =
@@ -1269,7 +1274,7 @@ void JoinFilterPushdownOptimizer::VisitOperator(LogicalOperator &op) {
 		VisitOperator(*op.children[0]);
 		return;
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && Eligible(op)) {
 		// comparison join - try to generate join filters (if possible)
 		GenerateJoinFilters(op.Cast<LogicalComparisonJoin>());
 	}

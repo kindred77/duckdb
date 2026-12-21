@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -859,21 +860,54 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	};
 	NativePhysicalSelection artifact;
 	artifact.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder);
-	if (Settings::Get<DebugVerifyColumnBindingsSetting>(context)) {
-		artifact.root = NativePlanSelection::WithLogicalView(
-		    std::move(artifact.root), [&](LogicalOperator &op) { LogicalPlanVerifier::Verify(context, op); },
-		    checkpoint);
-	}
-	vector<reference<const NativeSelectedPhysicalNode>> pending {*artifact.root};
+	const bool enable_filters = policy.enabled && !policy.disabled.count(OptimizerType::JOIN_FILTER_PUSHDOWN);
+	reference_set_t<LogicalOperator> endpoints;
+	bool has_join = false;
+	vector<pair<reference<const NativeSelectedPhysicalNode>, bool>> pending {{*artifact.root, false}};
 	while (!pending.empty()) {
 		checkpoint();
-		const auto &node = pending.back().get();
+		const auto &node = pending.back().first.get();
+		const bool frozen = pending.back().second || node.implementation == NativePhysicalImplementation::STAGED_FILTER;
 		pending.pop_back();
+		if (enable_filters && !frozen) {
+			auto &op = *node.local_operator;
+			switch (node.implementation) {
+			case NativePhysicalImplementation::TABLE_SCAN:
+				if (!op.Cast<LogicalGet>().has_pushed_projection) {
+					endpoints.insert(op);
+				}
+				break;
+			case NativePhysicalImplementation::HASH_JOIN:
+			case NativePhysicalImplementation::IE_JOIN:
+			case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+				endpoints.insert(op);
+				has_join = true;
+				break;
+			default:
+				break;
+			}
+		}
 		info.implementations.push_back(node.implementation);
 		artifact.unordered_offset_warnings += node.warn_unordered_offset ? 1 : 0;
 		for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
-			pending.emplace_back(**child);
+			pending.emplace_back(**child, frozen);
 		}
+	}
+	const bool verify = Settings::Get<DebugVerifyColumnBindingsSetting>(context);
+	if (has_join || verify) {
+		artifact.root = NativePlanSelection::WithLogicalView(
+		    std::move(artifact.root),
+		    [&](LogicalOperator &op) {
+			    if (has_join) {
+				    JoinFilterPushdownOptimizer pushdown(native, endpoints);
+				    pushdown.Optimize(op);
+			    }
+			    if (verify) {
+				    LogicalPlanVerifier::Verify(context, op);
+			    }
+		    },
+		    checkpoint);
 	}
 	CheckCurrent();
 	info.mandatory_work = prior_mandatory + budget.GetMandatoryWorkCount();

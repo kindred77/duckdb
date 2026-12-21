@@ -40,7 +40,8 @@ enum class EqualityPropagation { DISABLED, ENABLED };
 //! pushdown
 class JoinFilterPushdownOptimizer : public LogicalOperatorVisitor {
 public:
-	explicit JoinFilterPushdownOptimizer(Optimizer &optimizer);
+	explicit JoinFilterPushdownOptimizer(Optimizer &optimizer,
+	                                     optional_ptr<const reference_set_t<LogicalOperator>> selected = nullptr);
 
 public:
 	void Optimize(LogicalOperator &op);
@@ -72,6 +73,11 @@ private:
 
 private:
 	Optimizer &optimizer;
+	//! Only these selected joins and scans can exchange filters without changing frozen programs.
+	optional_ptr<const reference_set_t<LogicalOperator>> selected;
+	bool Eligible(LogicalOperator &op) const {
+		return !selected || selected->count(op);
+	}
 	bool use_scan_statistics = false;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
 };
