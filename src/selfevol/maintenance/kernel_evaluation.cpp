@@ -1,6 +1,6 @@
 #include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"

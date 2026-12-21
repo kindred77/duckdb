@@ -1,7 +1,7 @@
 #pragma once
 
 #include "llvm_module.hpp"
-#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/kernel/aggregate.hpp"
 
 namespace duckdb {
 namespace selfevol {

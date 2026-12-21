@@ -1,5 +1,5 @@
 #pragma once
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 
@@ -9,7 +9,7 @@ namespace selfevol {
 enum class SetVariant : uint8_t { LINEAR, BITMAP, DICTIONARY_LOOKUP };
 
 struct JoinDirectory;
-class KernelTrial;
+class FilterTrial;
 //! Callers supply the count decision. Calibration stays outside the compiler.
 class CountPolicy {
 public:
@@ -52,10 +52,10 @@ public:
 	std::optional<idx_t> TryScan(const Vector &column, const SelectionVector &sel, idx_t count,
 	                             SelectionVector &output) const;
 
-	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, KernelTrial &trial) const;
+	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output, FilterTrial &trial) const;
 
 private:
-	std::optional<idx_t> Select(const DataChunk &input, SelectionVector &output, bool eager, KernelTrial *trial) const;
+	std::optional<idx_t> Select(const DataChunk &input, SelectionVector &output, bool eager, FilterTrial *trial) const;
 	struct Module;
 	CompiledFilter(shared_ptr<Module> module, FilterBinding binding);
 	shared_ptr<Module> module;

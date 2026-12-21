@@ -10,7 +10,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
-#include "duckdb/selfevol/runtime/int32_column_view.hpp"
+#include "duckdb/selfevol/kernel/input/int32_column_view.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include <algorithm>

@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/evaluation/projection_reference.hpp"

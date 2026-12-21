@@ -3,6 +3,7 @@
 
 #include "duckdb/execution/join_hashtable.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/runtime/join_probe.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
@@ -2125,7 +2126,7 @@ struct ScanStructure::ChainFilter {
 		return hits;
 	}
 
-	unique_ptr<selfevol::FilterKernel> kernel;
+	selfevol::JoinProbeBinding binding;
 	DataChunk input;
 	SelectionVector selected {STANDARD_VECTOR_SIZE};
 };
@@ -2158,14 +2159,14 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 			auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
 			if (kernel) {
 				chain_filter = make_shared_ptr<ChainFilter>();
-				chain_filter->kernel = std::move(kernel);
-				if (!chain_filter->kernel->Id() &&
-				    (chain_filter->kernel->ExpandDirectDomain() ||
+				chain_filter->binding.Bind(std::move(kernel));
+				if (!chain_filter->binding.Selection().Id() &&
+				    (chain_filter->binding.Probe().ExpandDirectDomain() ||
 				     (ht.perfect_hash_table &&
 				      ht.perfect_hash_table->GetType() == PerfectHashJoinTable::Type::DICTIONARY &&
 				      ht.perfect_hash_table->EntryCount() <= PerfectHashJoinTable::DefaultRowCapacity()))) {
 					observe_direct = [owner = chain_filter](idx_t rows, idx_t hits, uint64_t ns) {
-						owner->kernel->RecordBoundary(rows, hits, ns);
+						owner->binding.Selection().RecordBoundary(rows, hits, ns);
 					};
 				}
 			}
@@ -2179,7 +2180,7 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 			auto kernel = binder(*expr);
 			if (kernel) {
 				chain_filter = make_shared_ptr<ChainFilter>();
-				chain_filter->kernel = std::move(kernel);
+				chain_filter->binding.Bind(std::move(kernel));
 			}
 		}
 	}
@@ -2191,7 +2192,7 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 			auto kernel = expr ? binder(*expr) : nullptr;
 			if (kernel) {
 				chain_filter = make_shared_ptr<ChainFilter>();
-				chain_filter->kernel = std::move(kernel);
+				chain_filter->binding.Bind(std::move(kernel));
 				vector<LogicalType> types;
 				for (auto col : ht.non_equality_predicate_columns) {
 					types.push_back(ht.condition_types[col]);
@@ -2336,12 +2337,12 @@ void ScanStructure::Next(DataChunk &keys, DataChunk &probe_data, DataChunk &resu
 }
 
 bool ScanStructure::ProbeDirect(DataChunk &keys) {
-	if (!chain_filter || !chain_filter->kernel || keys.ColumnCount() != 1) {
+	if (!chain_filter || !chain_filter->binding || keys.ColumnCount() != 1) {
 		return false;
 	}
 	auto &table = *ht.perfect_hash_table;
 	if (table.GetType() == PerfectHashJoinTable::Type::BITMAP) {
-		auto matches = chain_filter->kernel->TryDirect(
+		auto matches = chain_filter->binding.Probe().TryDirect(
 		    keys.data[0], table.DirectEntries(), table.DirectMinimum(), pointers, sel_vector, nullptr,
 		    array_ptr<bool>(found_match.get(), STANDARD_VECTOR_SIZE), table.DirectDomain());
 		if (!matches) {
@@ -2367,7 +2368,7 @@ bool ScanStructure::ProbeDirect(DataChunk &keys) {
 		}
 		chain_filter->linear_prefix = domain;
 	}
-	auto result = chain_filter->kernel->TryDirect(keys.data[0], entries, table.DirectMinimum(), pointers, sel_vector,
+	auto result = chain_filter->binding.Probe().TryDirect(keys.data[0], entries, table.DirectMinimum(), pointers, sel_vector,
 	                                              dictionary ? dictionary_selection.get() : nullptr, std::nullopt,
 	                                              dictionary ? *chain_filter->linear_prefix : 0);
 	if (!result) {
@@ -2386,7 +2387,7 @@ bool ScanStructure::ProbeDirect(DataChunk &keys) {
 	return true;
 }
 bool ScanStructure::CanProbeHeads() const {
-	if (!chain_filter || !chain_filter->kernel || ht.conditions.size() > 2 || ht.equality_predicate_columns.empty() ||
+	if (!chain_filter || !chain_filter->binding || ht.conditions.size() > 2 || ht.equality_predicate_columns.empty() ||
 	    ht.equality_predicate_columns.front() != 0 ||
 	    ht.conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 		return false;
@@ -2395,7 +2396,7 @@ bool ScanStructure::CanProbeHeads() const {
 	if (type == LogicalType::INTEGER) {
 		return (ht.join_type == JoinType::INNER || ht.join_type == JoinType::LEFT || ht.join_type == JoinType::RIGHT ||
 		        ht.join_type == JoinType::OUTER) &&
-		       ht.conditions.size() == 1 && !ht.residual_predicate && chain_filter->kernel->ProbeIntegerHeads();
+		       ht.conditions.size() == 1 && !ht.residual_predicate && chain_filter->binding.Probe().ProbeIntegerHeads();
 	}
 	return type == LogicalType::BIGINT || type == LogicalType::VARCHAR;
 }
@@ -2409,7 +2410,7 @@ bool ScanStructure::ProbeHeads(DataChunk &keys, const Vector &hashes) {
 		directory.number = keys.data[1 - col];
 		directory.number_offset = ht.layout_ptr->GetOffsets()[1 - col];
 	}
-	auto found = chain_filter->kernel->TryHeads(keys.data[col], hashes, directory, pointers, sel_vector);
+	auto found = chain_filter->binding.Probe().TryHeads(keys.data[col], hashes, directory, pointers, sel_vector);
 	if (!found) {
 		return false;
 	}
@@ -2430,14 +2431,14 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 		match_sel.set_index(i, this->sel_vector.get_index(i));
 	}
 
-	if (chain_filter && chain_filter->kernel && !ht.non_equality_predicates.empty() && !no_match_sel && count &&
+	if (chain_filter && chain_filter->binding && !ht.non_equality_predicates.empty() && !no_match_sel && count &&
 	    count <= STANDARD_VECTOR_SIZE) {
 		auto &input = chain_filter->input;
 		auto &selected = chain_filter->selected;
 		std::optional<idx_t> n;
 		if (ht.non_equality_predicate_columns.size() == 1 && ht.layout_ptr->CanHaveNull()) {
 			auto col = ht.non_equality_predicate_columns.front();
-			n = chain_filter->kernel->TryChain(keys.data[col], pointers, sel_vector, count,
+			n = chain_filter->binding.Probe().TryChain(keys.data[col], pointers, sel_vector, count,
 			                                   ht.layout_ptr->GetOffsets()[col], col, selected);
 		}
 		if (!n) {
@@ -2450,7 +2451,7 @@ idx_t ScanStructure::ResolvePredicates(DataChunk &keys, DataChunk &probe_data, S
 				FlatVector::SetSize(build, count_t(count));
 			}
 			input.CheckCardinality(count);
-			n = chain_filter->kernel->TrySelect(input, selected);
+			n = chain_filter->binding.Selection().TrySelect(input, selected);
 		}
 		if (n && *n <= count) {
 			idx_t j = 0;

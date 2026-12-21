@@ -5,6 +5,8 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/catalog/kernel_candidate.hpp"
+#include "duckdb/selfevol/runtime/filtered_counts.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/feedback/workload_profile.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
 #include "test_helpers.hpp"
@@ -13,7 +15,7 @@
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
-#include "duckdb/selfevol/runtime/int32_column_view.hpp"
+#include "duckdb/selfevol/kernel/input/int32_column_view.hpp"
 #include "test_exception_matcher.hpp"
 #include <chrono>
 #endif
@@ -314,4 +316,39 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	REQUIRE(candidate->version == report.version);
 	REQUIRE(catalog->LiveSlots() == 0);
 #endif
+}
+
+TEST_CASE("Self evolution filtered count commit", "[.][selfevol]") {
+	uint64_t groups[2][2] = {{10, 20}, {30, 40}};
+	Vector addresses(LogicalType::POINTER, 3);
+	DataChunk payload;
+	payload.data.emplace_back(LogicalType::BOOLEAN, 3);
+	payload.data.emplace_back(LogicalType::BOOLEAN, 3);
+	{
+		auto addr = FlatVector::Writer<data_ptr_t>(addresses, 3);
+		addr.WriteValue(reinterpret_cast<data_ptr_t>(groups[0]));
+		addr.WriteValue(reinterpret_cast<data_ptr_t>(groups[1]));
+		addr.WriteValue(reinterpret_cast<data_ptr_t>(groups[0]));
+		auto first = FlatVector::Writer<bool>(payload.data[0], 3);
+		first.WriteValue(true);
+		first.WriteValue(false);
+		first.WriteValue(true);
+		auto second = FlatVector::Writer<bool>(payload.data[1], 3);
+		second.WriteNull();
+		second.WriteValue(true);
+		second.WriteValue(true);
+	}
+	payload.CheckCardinality(3);
+	unsafe_vector<idx_t> filter {0, 1};
+	// Decline after the first predicate has already been read. Retrying must not double-count it.
+	REQUIRE_FALSE(TryUpdateFilteredCounts(addresses, payload, {0, 2}, filter, 3));
+	REQUIRE(groups[0][0] == 10);
+	REQUIRE(groups[0][1] == 20);
+	REQUIRE(groups[1][0] == 30);
+	REQUIRE(groups[1][1] == 40);
+	REQUIRE(TryUpdateFilteredCounts(addresses, payload, {0, 1}, filter, 3));
+	REQUIRE(groups[0][0] == 12);
+	REQUIRE(groups[0][1] == 21);
+	REQUIRE(groups[1][0] == 30);
+	REQUIRE(groups[1][1] == 41);
 }

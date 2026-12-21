@@ -5,7 +5,7 @@
 #include "duckdb/selfevol/discovery/opportunity.hpp"
 #ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
-#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
+#include "duckdb/selfevol/kernel/input/smallint_set_input.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"

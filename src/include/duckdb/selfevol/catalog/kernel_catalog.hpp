@@ -304,6 +304,8 @@ private:
 	bool IsProjection() const {
 		return family == Family::PROJECTION || family == Family::DOUBLE_BANDS;
 	}
+	bool IsRank() const;
+	void InstallDirectTrial(ClientContext &context, FilterWork &sample, optional_ptr<const CompiledFilter> code);
 	void Install(ClientContext &context);
 	void Uninstall(ClientContext &context);
 	void Cool();

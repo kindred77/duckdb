@@ -1,6 +1,6 @@
 #pragma once
 #include "test_helpers.hpp"
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

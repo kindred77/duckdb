@@ -8,7 +8,7 @@
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
-#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
+#include "duckdb/selfevol/kernel/input/smallint_set_input.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

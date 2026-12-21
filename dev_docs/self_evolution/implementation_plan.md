@@ -4,7 +4,7 @@
 
 ## 产品架构重构
 
-**当前主线为架构重构，已进入 P1 的 R5。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3 已完成定向验证，R4 的 LLVM 开启与关闭配置均已通过 Windows 定向验证。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
+**当前主线为架构重构，P1 的 R6 已通过 Windows 定向验证，下一阶段为 R7。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3 已完成定向验证，R4 的 LLVM 开启与关闭配置均已通过 Windows 定向验证。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
 
 **基线与差距**　原 778 条 SQL 中 562 条历史全成本通过、436 条非页脚通过，自动维护 35 族。[业务基线](architecture_refactoring.md#业务基线与收口)保持原分母与未通过项。R0 登记的 123 个文件以冻结提交为准。已完成 P0 迁移的定向验证，跨平台及完整业务验收保留到 R9。暂停新增算子、业务收益扩量、CBO 扩展、LLM 接入及机器码持久化。
 
@@ -16,7 +16,7 @@
 | R3 | P0 | 统一 Lowering 与表达式构图 | [定向验证](#r3-表达式构图)通过 |
 | R4 | P0 | 统一 Feedback 与 Discovery | [冻结窗口与实测](#r4-观测与热点发现)通过，性能结论限于本次抽样 |
 | R5 | P1 | 编译后端与产物管理 | [Windows 定向验证通过](#r5-编译后端与产物管理)，Linux 隔离路径待验 |
-| R6 | P1 | 运行时绑定、物理算子和数据布局适配 | 待实施 |
+| R6 | P1 | 运行时绑定、物理算子和数据布局适配 | [Windows 定向验证通过](#r6-运行时与宿主适配)，隔离扫描解码待 Linux 复验 |
 | R7 | P1 | 拆分 Catalog、Evaluation、Maintenance | 待实施 |
 | R8 | P1 | 产品配置、接入与实验入口清理 | 待实施 |
 | R9 | P1 | 系统回归、性能和架构验收 | 待实施 |
@@ -74,6 +74,25 @@ Windows MSVC Release、LLVM 21。18 个用例、6941 个断言通过，覆盖窗
 | R5 | 10279.6、7021.0、8295.6、8054.3、7651.9、5732.7、8101.0 | 8054.3 | 435 | 115507200 |
 
 单个字节比较内核用于核对编译边界，不推断整体性能或内存改善。Windows 直接测试目标文件生成和缓存数据结构。Linux LLVM 19 仍需验证 worker 进程限制、JITLink 重定位、页权限、失败回收、缓存地址冲突和 worker 峰值。完整业务回归保留到 R9。
+
+### R6 运行时与宿主适配
+
+**目标与退出条件。** 以 `13b206524f9` 为起点，按计算族划分宿主绑定、布局检查、执行和状态提交。验证 Flat、Constant、Dictionary、NULL、选择向量、混合回退和有状态更新。保持原生 planner、现有 ABI、版本引用和 SQL 语义。目录治理留给 R7，配置清理留给 R8，不扩展 CBO、业务分母和算子范围。
+
+**复用与缺口。** 检查现有 FilterKernel、ProjectionKernel、BigIntAggregateKernel、CountDispatch、KernelTrial、ClusteredReduction 和扫描缓存。保留原有版本捕获与运行算法。原先物理算子能访问整组入口，编译器还直接引用执行策略，投影安装靠编译器传递包含。拆出以下边界。
+
+- [调用契约](../../src/include/duckdb/selfevol/kernel/README.md)统一只读输入、布局、页预算和批次试探回调。编译器与 runtime 不再直接引用彼此。反馈与校准仅可复用 kernel/input，维护另可引用页预算。直接依赖例外从 35 条降至 12 条，余项属于 catalog 和 maintenance。
+- [宿主接线](../../src/selfevol/integration/README.md)负责绑定、扫描观测和训练或验证期间的安装与卸载。TopN 与聚合过滤只持有选择入口，常量过滤融合只持有计数入口。连接与扫描从同一租约取得两种视图。物理过滤在融合前仍保留 FilterKernel，分组、排序与窗口继续复用现有聚合产物。
+- [运行时](../../src/selfevol/runtime/README.md)分离计数调度、扫描、字典选择、局部归约、键准备与状态写入。CommitGroups 不再返回可回退标志。新增 filtered count commit 用例在末列无效时检查四个状态均未变，再以重复分组地址和 NULL 谓词检查有效批次只提交一次。
+
+**验收记录。** Windows MSVC Release。独立非 unity 产品目标和依赖检查通过。Ninja 依赖记录确认宿主执行对象包含 join_probe.hpp、运行时对象包含 filtered_counts.hpp、过滤编译对象包含 filter_trial.hpp。用例与断言按各配置分别统计。
+
+| 构建配置 | 定向测试 | 断言 | 重点 |
+| --- | ---: | ---: | --- |
+| LLVM 21、静态 Parquet | 34 项通过 | 26698 | 过滤采样、常量与混合布局、字典扫描缓存与摘要回退、选择向量、直接探测和残余链、分组与局部归约 |
+| LLVM 关闭，跳过 parquet、json、icu | 16 项通过 | 1529 | 调用契约、类型边界、观测与排名、分组提交 |
+
+两组最终结果均无跳过。首次关闭 Parquet 时两项字典测试因扩展不可用失败，启用后分别通过 46 和 29 个断言。已恢复原构建选项。scan decode contracts 仅在 SELFEVOL_JITLINK_BUDGET 下注册，未计入 Windows 验收。未执行全量业务回归或性能比较。
 
 ## 历史业务批次
 

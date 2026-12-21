@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"

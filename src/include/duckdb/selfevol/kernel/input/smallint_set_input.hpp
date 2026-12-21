@@ -1,7 +1,7 @@
 #pragma once
 
 #include "duckdb/common/vector/dictionary_vector.hpp"
-#include "duckdb/selfevol/runtime/int32_column_view.hpp"
+#include "duckdb/selfevol/kernel/input/int32_column_view.hpp"
 #include <array>
 
 namespace duckdb {
