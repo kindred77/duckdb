@@ -219,8 +219,13 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 	return true;
 }
 
+struct InputRuleEligibility {
+	bool key_domains = false;
+	bool placement = false;
+};
+
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission,
-                     optional_ptr<bool> key_domains = nullptr) {
+                     optional_ptr<InputRuleEligibility> eligible = nullptr) {
 	context.InterruptCheck();
 	if (HasOptimizerCallbacks(context)) {
 		return false;
@@ -251,8 +256,20 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
-		if (key_domains && !has_grouped_input && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		if (eligible && !eligible->placement && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		    op.children.size() == 1 && op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    op.children.front()->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
+			for (auto &expr : op.expressions) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					eligible->placement = true;
+					break;
+				}
+			}
+		}
+		if (eligible && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			for (auto &child : op.children) {
+				eligible->placement |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
+				                       child->type == LogicalOperatorType::LOGICAL_PROJECTION;
 				has_grouped_input |= child->type == LogicalOperatorType::LOGICAL_PROJECTION &&
 				                     child->children.size() == 1 &&
 				                     child->children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
@@ -345,9 +362,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			}
 		}
 	}
-	if (key_domains) {
-		*key_domains = has_grouped_input && !recursive && !plan.CTEContainsDML() &&
-		               DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
+	if (eligible) {
+		eligible->key_domains = has_grouped_input && !recursive && !plan.CTEContainsDML() &&
+		                        DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
 	}
 	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
 }
@@ -729,11 +746,14 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	CTEFilterDependency::Clear(*plan);
 	Planner::VerifyPlan(context, plan);
 	CheckCurrent();
-	bool key_domains = false;
-	if (!CanOptimizePlan(context, *plan, 0, Admission::DIRECT, &key_domains)) {
+	InputRuleEligibility eligible;
+	if (!CanOptimizePlan(context, *plan, 0, Admission::DIRECT, &eligible)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
-	if (!key_domains) {
+	if (!eligible.placement || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
+		policy.disabled.insert(OptimizerType::PROJECTION_PLACEMENT);
+	}
+	if (!eligible.key_domains) {
 		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
 	}
 	mark(0);

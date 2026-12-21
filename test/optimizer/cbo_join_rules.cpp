@@ -439,6 +439,62 @@ TEST_CASE("CBO Join enumeration reads only scan layouts while estimation request
 	con.Rollback();
 }
 
+TEST_CASE("CBO keeps computed projection placements as executable alternatives", "[cbo][cbo_placement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const bool disabled = GENERATE(false, true);
+	const bool lift = GENERATE(false, true);
+	CAPTURE(disabled, lift);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE d AS SELECT i, repeat('x',100) AS v FROM range(100) t(i);"
+	                          "CREATE TABLE f AS SELECT i%100 AS i FROM range(10000) t(i);"
+	                          "CREATE TABLE s AS SELECT i FROM range(10) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(disabled ? "SET disabled_optimizers='join_order,projection_pullup,projection_placement'"
+	                                   : "SET disabled_optimizers='join_order,projection_pullup'"));
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	Parser parser(*con.context);
+	parser.ParseQuery(lift ? "SELECT * FROM (SELECT i,repeat(v,10) AS x FROM d) t JOIN s USING(i)"
+	                       : "SELECT length(v) AS x FROM d JOIN f USING(i)");
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 300000);
+	planner.plan->ResolveOperatorTypes();
+	auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+	if (lift) {
+		auto join = std::move(plan->children.front());
+		plan = std::move(join);
+	}
+	plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 2048 && status != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope slice(budget, 7, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	auto alternatives = memo.GetLogicalGroupExpressions(root);
+	REQUIRE(alternatives.size() == (disabled ? 1 : 2));
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
+	for (auto id : alternatives) {
+		auto selected = memo.ExtractLogicalPlan(id, *planner.binder, budget);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == (lift ? 10 : 10000));
+		for (idx_t row = 0; row < result->Collection().Count(); row++) {
+			if (lift) {
+				REQUIRE(result->Collection().GetValue(1, row).ToString().size() == 1000);
+			} else {
+				REQUIRE(result->Collection().GetValue(0, row) == Value::BIGINT(100));
+			}
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO native query graph submits multiple executable join orders", "[cbo][cbo_join_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -615,7 +671,7 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 		    "SET "
 		    "disabled_optimizers='build_side_probe_side,join_order,disjunctive_join_rewriter,deliminator,empty_result_"
 		    "pullup,join_to_semi_join,mark_join_simplifier,in_clause,window_join_pushdown,"
-		    "duplicate_eliminated_domain'"));
+		    "duplicate_eliminated_domain,projection_placement'"));
 		all_disabled = true;
 		sql = JOIN_SQL;
 	}

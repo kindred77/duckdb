@@ -21,7 +21,7 @@ public:
 	ProjectionPlacementOptimizer(Optimizer &optimizer,
 	                             column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map);
 
-	void Optimize(unique_ptr<LogicalOperator> &plan);
+	bool Optimize(unique_ptr<LogicalOperator> &plan);
 
 private:
 	Optimizer &optimizer;

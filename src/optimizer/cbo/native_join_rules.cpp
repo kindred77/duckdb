@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/projection_placement.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -730,6 +733,198 @@ static NativeRuleDefinition CreateSemiJoinRule(LogicalOperatorType type) {
 	return rule;
 }
 
+namespace {
+struct PlacementGeneration {
+	NativeRuleFragment::CopyProgress copy;
+	unique_ptr<NativeRuleFragment> fragment;
+	optional<NativeCandidatePlan> candidate;
+	vector<idx_t> mapping;
+	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+	struct Input {
+		reference<LogicalOperator> op;
+		GroupId group;
+	};
+	vector<Input> inputs;
+	optional<NativeStatisticsColumns> view;
+	vector<ColumnBinding> bindings;
+	idx_t input = 0;
+	idx_t column = 0;
+	bool placed = false;
+
+	void Collect(LogicalOperator &node, const MemoBinding &binding) {
+		for (idx_t i = 0; i < binding.children.size(); i++) {
+			Collect(*node.children[i], binding.children[i]);
+		}
+		inputs.push_back({node, binding.group});
+	}
+
+	bool Prepare(NativeRuleContext &context) {
+		for (; input < inputs.size(); input++) {
+			auto &op = inputs[input].op.get();
+			auto group = inputs[input].group;
+			if (!view) {
+				view.emplace(context.GetStatistics().GetGroupColumns(group));
+				bindings = op.GetColumnBindings();
+				if (!view->rows.IsValid() || bindings != context.memo.GetOriginalOutputBindings(group) ||
+				    bindings.size() != view->GetColumnCount()) {
+					return false;
+				}
+				op.SetEstimatedCardinality(view->estimated_rows);
+			}
+			for (; column < bindings.size(); column++) {
+				if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				auto &metadata = view->GetColumn(column);
+				auto key = bindings[column];
+				if (!metadata.type.EqualsIncludingCollation(op.types[column])) {
+					return false;
+				}
+				if (columns.count(key)) {
+					continue;
+				}
+				if (metadata.type.InternalType() == PhysicalType::VARCHAR &&
+				    op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+					// Derive the output width on a copy. Statistics callbacks may replace expressions.
+					auto expr = op.expressions[column]->Copy();
+					StatisticsPropagator propagator(context.optimizer.context,
+					                                [&] { context.budget.CheckInterrupt(); });
+					auto stats = propagator.PropagateExpressionStatistics(expr, std::move(columns));
+					columns = propagator.GetStatisticsMap();
+					if (stats) {
+						// Only a proof from below the join covers every original input row.
+						if (&op != fragment->GetPlan().get() && !expr->CanThrow()) {
+							op.expressions[column] = std::move(expr);
+						}
+						columns.emplace(key, std::move(stats));
+						continue;
+					}
+				}
+				if (metadata.statistics) {
+					columns.emplace(key, metadata.statistics->ToUnique());
+				}
+			}
+			view = nullopt;
+			column = 0;
+		}
+		return true;
+	}
+
+	void Run(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		if (!fragment) {
+			fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
+			                                                 context.optimizer.binder, copy, false, 64, 128);
+			if (!fragment) {
+				return;
+			}
+			Collect(*fragment->GetPlan(), binding);
+		}
+		if (!placed) {
+			if (!Prepare(context)) {
+				return;
+			}
+			inputs.clear();
+			ProjectionPlacementOptimizer placement(context.optimizer, columns);
+			if (!placement.Optimize(fragment->GetPlan())) {
+				return;
+			}
+			mapping = fragment->GetOutputMapping();
+			placed = true;
+		}
+		if (!candidate) {
+			candidate = fragment->ResumeCandidateCapture();
+			if (!candidate) {
+				return;
+			}
+		}
+		emit.TryEmitPreparedPlan(*candidate, mapping);
+	}
+};
+
+void RegisterPlacementRules(NativeRuleRegistry &registry) {
+	auto leaf = MemoPattern::CreateGroupPattern();
+	auto project = [](MemoPattern input) {
+		return MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {std::move(input)});
+	};
+	auto join = [](MemoPattern left, MemoPattern right) {
+		return MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+		                                          {std::move(left), std::move(right)});
+	};
+	auto add = [&](const string &name, MemoPattern pattern) {
+		NativeRuleDefinition rule;
+		rule.name = name;
+		rule.pattern = std::move(pattern);
+		rule.option = OptimizerType::PROJECTION_PLACEMENT;
+		rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+		rule.root_predicate = [](const LogicalOperator &op) {
+			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				return op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+			}
+			for (auto &expr : op.expressions) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					return true;
+				}
+			}
+			return false;
+		};
+		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+			if (context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) ||
+			    context.GetStatistics().HasRecursiveCTE()) {
+				return false;
+			}
+			vector<reference<const MemoBinding>> pending {binding};
+			bool computed = false;
+			idx_t nodes = 0;
+			while (!pending.empty()) {
+				auto &node = pending.back().get();
+				pending.pop_back();
+				if (++nodes > 32) {
+					return false;
+				}
+				if (!node.expression.IsValid()) {
+					continue;
+				}
+				auto &snapshot = context.memo.GetOperatorSnapshot(node.expression);
+				auto &op = snapshot.GetOperator();
+				if (op.type == LogicalOperatorType::LOGICAL_GET) {
+					// The scan is a reused fragment boundary, never a new evaluation.
+					continue;
+				}
+				if (context.memo.GetExpressionOrigin(node.expression) || snapshot.RequiresSeparateEvaluation() ||
+				    (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+				     op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER)) {
+					return false;
+				}
+				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+					for (auto &expr : op.expressions) {
+						context.budget.CheckInterrupt();
+						computed |= expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF;
+					}
+				}
+				for (auto &child : node.children) {
+					pending.emplace_back(child);
+				}
+			}
+			return computed;
+		};
+		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+			auto state = make_shared_ptr<PlacementGeneration>();
+			state->Run(binding, context, emit);
+			if (context.budget.IsExhausted()) {
+				emit.Suspend([state](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+					state->Run(next, ctx, out);
+				});
+			}
+		};
+		registry.RegisterRule(std::move(rule));
+	};
+	add("lower_join_projection", project(join(leaf, leaf)));
+	auto source = project(MemoPattern::CreateAggregateInputPattern());
+	add("lift_left_projection", join(source, leaf));
+	add("lift_right_projection", join(leaf, source));
+}
+} // namespace
+
 void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateNativeJoinRule());
 
@@ -781,6 +976,7 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	}
 	RegisterNativeFilteringJoinRules(registry);
 	registry.RegisterRule(CreateJoinOrientationRule());
+	RegisterPlacementRules(registry);
 }
 
 } // namespace duckdb

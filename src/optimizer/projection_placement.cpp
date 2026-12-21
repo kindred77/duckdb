@@ -820,7 +820,7 @@ public:
 	    : optimizer(optimizer), statistics_map(statistics_map), root(root) {
 	}
 
-	void Optimize();
+	bool Optimize();
 
 private:
 	unique_ptr<LogicalOperator> &GetOperator(idx_t depth);
@@ -937,7 +937,8 @@ void LiftTraversal::Apply(LiftPlacementGroup &group) {
 	InvalidateInputs(*GetOperator(ancestors.size())->children[0], inputs);
 }
 
-void LiftTraversal::Optimize() {
+bool LiftTraversal::Optimize() {
+	bool changed = false;
 	root->ResolveOperatorTypes();
 	bool visit_children = true;
 	while (true) {
@@ -951,6 +952,7 @@ void LiftTraversal::Optimize() {
 				auto group = FindLiftPlacementGroup(op->Cast<LogicalProjection>(), ancestors, statistics_map);
 				if (!group.expressions.empty()) {
 					Apply(group);
+					changed = true;
 					// Revisit exposed input producers and the rebuilt source, then continue through the
 					// updated path. Completion entries skip unrelated descendants and sibling subtrees.
 					visit_children = true;
@@ -960,7 +962,7 @@ void LiftTraversal::Optimize() {
 			completed.insert(*op);
 		}
 		if (ancestors.empty()) {
-			return;
+			return changed;
 		}
 		auto &parent = ancestors.back();
 		if (++parent.child_index < parent.op.get().children.size()) {
@@ -1184,14 +1186,15 @@ static void ApplyPlacementGroup(Optimizer &optimizer, column_binding_map_t<uniqu
 	}
 }
 
-static void LowerProfitableExpressions(Optimizer &optimizer,
+static bool LowerProfitableExpressions(Optimizer &optimizer,
                                        column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
                                        unique_ptr<LogicalOperator> &op) {
+	bool changed = false;
 	for (auto &child : op->children) {
-		LowerProfitableExpressions(optimizer, statistics_map, child);
+		changed |= LowerProfitableExpressions(optimizer, statistics_map, child);
 	}
 	if (op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return;
+		return changed;
 	}
 	auto &projection = op->Cast<LogicalProjection>();
 	while (true) {
@@ -1213,7 +1216,9 @@ static void LowerProfitableExpressions(Optimizer &optimizer,
 			break;
 		}
 		ApplyPlacementGroup(optimizer, statistics_map, projection, group);
+		changed = true;
 	}
+	return changed;
 }
 
 } // namespace
@@ -1223,10 +1228,11 @@ ProjectionPlacementOptimizer::ProjectionPlacementOptimizer(
     : optimizer(optimizer_p), statistics_map(statistics_map_p) {
 }
 
-void ProjectionPlacementOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
-	LiftTraversal(optimizer, statistics_map, plan).Optimize();
-	LowerProfitableExpressions(optimizer, statistics_map, plan);
+bool ProjectionPlacementOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
+	bool changed = LiftTraversal(optimizer, statistics_map, plan).Optimize();
+	changed |= LowerProfitableExpressions(optimizer, statistics_map, plan);
 	plan->ResolveOperatorTypes();
+	return changed;
 }
 
 } // namespace duckdb
