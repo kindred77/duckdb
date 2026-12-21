@@ -780,7 +780,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   仅处理 filter_dependency 指定的关联域，需复制额外来源并定价，仍开放。
 - 提取并共用 CTEFilterInfo::CopyConsumerFilter。所有直接消费者都提供安全条件才用 OR
   限制生产者，保留消费端原条件和完整物化方案。复用原有内联遍历、可重复性检查与预算，
-  仅从原始 CTE 生成，重新分配定义标识并同步引用，避免两个不同生产者组共用统计所有者。
+  从原始 CTE 或聚合直接生成的 CTE 生成，重新分配定义标识并同步引用，避免两个不同生产者组共用统计所有者。
   单机验证，未评估跨节点传输。无新增依赖。
 - cbo_restricted_cte 在一万行输入上验证生产端出现限制、单条件和双分支结果为 1、2 行；
   存在无限制消费者、屏障或禁用任一开关时不加限制，nextval 调用一万次。
@@ -940,3 +940,12 @@ Q16 两种剪枝耗尽 300000，原因是下推后仍能生成单谓词。限制
 grouping_sets_optimizer.test 第 19 行 CTE 与 grouping_sets_sum_having.test 第 20 行
 sum_no_overflow EXPORT_STATE 计划断言改前改后均未通过。#5 须结合实际工作量核对选胜及状态成本，
 不把固定胜者结果当作每个备选的执行证据。更宽分支及两处原文件保留开放。
+
+### 聚合后过滤
+
+第 20 项复用物化 CTE 过滤规则和表达式来源。允许聚合直接生成的完整 CTE 参与，
+继续拒绝中间节点和已限制的 CTE。所有消费者都有限制才生成一次，保留独立开关和原方案。
+定向 9 项、默认与相邻 29 项通过，覆盖双 DISTINCT、单侧无条件、开关和原 Q16 预算。
+CBO 配置 distinct_ungrouped_filter_plan 通过，cte_semi_join_filter_transfer 第 459 行
+仍缺 fact 侧条件。第 21 项 cte_domain_join_filter 第 71 行 nested_walk 触发外部输入管线
+事件未调度即完成的内部错误，优先验证。关联域来源复制与成本仍开放。无新依赖。

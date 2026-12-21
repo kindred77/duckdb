@@ -699,7 +699,7 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 }
 
 static void VisitLogicalCandidates(Connection &con, const string &sql,
-                                   const std::function<void(const LogicalOperator &)> &visit) {
+                                   const std::function<void(const Memo &, GroupExpressionId)> &visit) {
 	con.BeginTransaction();
 	{
 		Parser parser(*con.context);
@@ -714,7 +714,7 @@ static void VisitLogicalCandidates(Connection &con, const string &sql,
 				    if (!memo.IsLogicalExpression(id)) {
 					    continue;
 				    }
-				    visit(memo.GetOperatorSnapshot(id).GetOperator());
+				    visit(memo, id);
 			    }
 		    });
 		REQUIRE(selection.root);
@@ -724,12 +724,62 @@ static void VisitLogicalCandidates(Connection &con, const string &sql,
 
 static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
 	unordered_set<JoinType> joins;
-	VisitLogicalCandidates(con, sql, [&](const LogicalOperator &op) {
+	VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
 		}
 	});
 	return joins;
+}
+
+TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filter their inputs",
+          "[cbo][cbo_plan_selection][cbo_staged_restriction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5),(NULL,5);"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "SELECT count(DISTINCT i) FILTER (WHERE j=3), count(DISTINCT j) FILTER (WHERE j=5) FROM t";
+	auto check = [&](const string &query, bool restricted) {
+		unordered_set<idx_t> staged;
+		unordered_set<idx_t> filtered;
+		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
+			if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				return;
+			}
+			auto origin = memo.GetExpressionOrigin(id);
+			REQUIRE(origin);
+			auto source = memo.GetOperatorSnapshot(origin->source).GetOperator().type;
+			if (source == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				staged.insert(id.index);
+				return;
+			}
+			REQUIRE(source == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+			auto producer = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+			CHECK(memo.GetOperatorSnapshot(producer).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
+			CHECK(filtered.insert(origin->source.index).second);
+		});
+		REQUIRE_FALSE(staged.empty());
+		if (restricted) {
+			CHECK(filtered == staged);
+		} else {
+			CHECK(filtered.empty());
+		}
+	};
+	check(sql, true);
+	check("SELECT count(DISTINCT i) FILTER (WHERE j=3),count(DISTINCT j) FROM t", false);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(*result, 1, {1}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
+	check(sql, false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	check(sql, false);
 }
 
 TEST_CASE("CBO explores grouping sets with shared producers and preserves grouping outputs",
@@ -742,7 +792,8 @@ TEST_CASE("CBO explores grouping sets with shared producers and preserves groupi
 	const string sql = "SELECT GROUPING(i),sum(j) FROM t GROUP BY ROLLUP(i) ORDER BY ALL";
 	auto has_producer = [&](const string &query) {
 		bool found = false;
-		VisitLogicalCandidates(con, query, [&](const LogicalOperator &op) {
+		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
 			found = found || op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		});
 		return found;

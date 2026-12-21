@@ -1208,8 +1208,14 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		}
 		rule.legal = [rewrite](const MemoBinding &binding, NativeRuleContext &context) {
 			if (rewrite == CTERewrite::RESTRICT) {
-				return !context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
-				       !context.memo.GetExpressionOrigin(binding.expression);
+				if (context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+					return false;
+				}
+				// Aggregation staging exposes new consumer filters. A restriction itself originates at a CTE.
+				auto origin = context.memo.GetExpressionOrigin(binding.expression);
+				return !origin ||
+				       (!origin->intermediate && context.memo.GetOperatorSnapshot(origin->source).GetOperator().type ==
+				                                     LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 			}
 			reference<const MemoBinding> input = binding.children[0];
 			while (!input.get().children.empty()) {
