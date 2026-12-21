@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/limit_pushdown.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -108,6 +109,38 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		top_key.generate = NativeCandidatePlan::GenerateTopKey;
 		registry.RegisterRule(std::move(top_key));
 	}
+	NativeRuleDefinition push;
+	push.name = "limit_through_projection";
+	push.option = OptimizerType::LIMIT_PUSHDOWN;
+	push.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	auto project = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                  {MemoPattern::CreateGroupPattern()});
+	push.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_LIMIT, {project});
+	push.root_predicate = [](const LogicalOperator &op) {
+		return op.Cast<LogicalLimit>().limit_val.Type() == LimitNodeType::CONSTANT_VALUE;
+	};
+	push.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &projection = context.memo.GetOperatorSnapshot(binding.children.front().expression);
+		return !projection.RequiresSeparateEvaluation() &&
+		       !context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation();
+	};
+	push.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &, unique_ptr<LogicalOperator> &plan) {
+		    if (!LimitPushdown::CanOptimize(*plan)) {
+			    return false;
+		    }
+		    for (auto &expr : plan->children.front()->expressions) {
+			    if (expr->CanThrow()) {
+				    return false;
+			    }
+		    }
+		    LimitPushdown pushdown;
+		    plan = pushdown.Optimize(std::move(plan));
+		    plan->ResolveOperatorTypes();
+		    return true;
+	    },
+	    64, 64);
+	registry.RegisterRule(std::move(push));
 }
 
 } // namespace duckdb
