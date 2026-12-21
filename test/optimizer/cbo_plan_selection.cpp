@@ -698,6 +698,64 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
+static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
+	unordered_set<JoinType> joins;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+			    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				    GroupExpressionId id(i);
+				    if (!memo.IsLogicalExpression(id)) {
+					    continue;
+				    }
+				    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+				    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+					    joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
+				    }
+			    }
+		    });
+		REQUIRE(selection.root);
+	}
+	con.Commit();
+	return joins;
+}
+
+TEST_CASE("CBO fixed domains preserve duplicate demand and empty groups",
+          "[cbo][cbo_plan_selection][cbo_fixed_domain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE fact AS SELECT (i%1000)::INTEGER k,i::BIGINT v FROM range(10000) t(i);"
+	              "CREATE VIEW projected_fact AS SELECT (k+1000)%1000 k,v FROM fact;"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &aggregate, bool eligible) {
+		const string sql = "SELECT a.s FROM (VALUES (1),(2),(2),(NULL),(2000)) d(k) LEFT JOIN "
+		                   "(SELECT k," +
+		                   aggregate + " s FROM projected_fact GROUP BY k) a USING(k) ORDER BY a.s NULLS LAST";
+		CAPTURE(sql);
+		auto joins = ComparisonJoinCandidates(con, sql);
+		CHECK(joins.count(JoinType::LEFT));
+		CHECK(bool(joins.count(JoinType::SEMI)) == eligible);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::COLUMN_DATA_SCAN) == (eligible ? 2 : 1));
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {45010, 45020, 45020, Value(), Value()}));
+	};
+	check("sum(v)", true);
+	check("sum(v)::BIGINT", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='duplicate_eliminated_domain'"));
+	check("sum(v)", false);
+}
+
 TEST_CASE("CBO filtering MARK joins restore the selected marker", "[cbo][cbo_plan_selection][cbo_mark_filter]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -706,36 +764,10 @@ TEST_CASE("CBO filtering MARK joins restore the selected marker", "[cbo][cbo_pla
 	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
 	auto check = [&](const string &sql, JoinType expected, vector<Value> values) {
 		CAPTURE(sql);
-		con.BeginTransaction();
-		{
-			Parser parser(*con.context);
-			parser.ParseQuery(sql);
-			Planner planner(*con.context);
-			planner.CreatePlan(std::move(parser.statements[0]));
-			CostBasedOptimizer optimizer(*planner.binder, *con.context);
-			bool mark = false, semi = false, anti = false;
-			auto selection = optimizer.OptimizePhysicalSelectionForTesting(
-			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
-				    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
-					    GroupExpressionId id(i);
-					    if (!memo.IsLogicalExpression(id)) {
-						    continue;
-					    }
-					    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
-					    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-						    auto type = op.Cast<LogicalComparisonJoin>().join_type;
-						    mark |= type == JoinType::MARK;
-						    semi |= type == JoinType::SEMI;
-						    anti |= type == JoinType::ANTI;
-					    }
-				    }
-			    });
-			CHECK(mark);
-			CHECK(semi == (expected == JoinType::SEMI));
-			CHECK(anti == (expected == JoinType::ANTI));
-			REQUIRE(selection.root);
-		}
-		con.Commit();
+		auto joins = ComparisonJoinCandidates(con, sql);
+		CHECK(joins.count(JoinType::MARK));
+		CHECK(bool(joins.count(JoinType::SEMI)) == (expected == JoinType::SEMI));
+		CHECK(bool(joins.count(JoinType::ANTI)) == (expected == JoinType::ANTI));
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
 		InstallFixedQuery(con, *prepared, sql);
@@ -866,32 +898,7 @@ TEST_CASE("CBO competes semi joins below duplicate insensitive aggregates",
 	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
 	auto check = [&](const string &sql, bool eligible, int64_t expected) {
 		CAPTURE(sql);
-		con.BeginTransaction();
-		{
-			Parser parser(*con.context);
-			parser.ParseQuery(sql);
-			Planner planner(*con.context);
-			planner.CreatePlan(std::move(parser.statements[0]));
-			CostBasedOptimizer optimizer(*planner.binder, *con.context);
-			bool found = false;
-			auto selection = optimizer.OptimizePhysicalSelectionForTesting(
-			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
-				    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
-					    GroupExpressionId id(i);
-					    if (!memo.IsLogicalExpression(id)) {
-						    continue;
-					    }
-					    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
-					    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-					        op.Cast<LogicalComparisonJoin>().join_type == JoinType::SEMI) {
-						    found = true;
-					    }
-				    }
-			    });
-			CHECK(found == eligible);
-			REQUIRE(selection.root);
-		}
-		con.Commit();
+		CHECK(bool(ComparisonJoinCandidates(con, sql).count(JoinType::SEMI)) == eligible);
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
 		auto &fixed = InstallFixedQuery(con, *prepared, sql);

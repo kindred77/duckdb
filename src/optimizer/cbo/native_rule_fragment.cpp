@@ -1093,6 +1093,23 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 		cte_index = cte.table_index;
 		cte_types = node->children[0]->types;
 	}
+	// New literal VALUES introduce a cardinality anchor, never a new external scan.
+	if (type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && node->children.size() == 1 &&
+	    node->children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN && node->children[0]->children.empty() &&
+	    !GetInputGroup(*node->children[0]) && node->Cast<LogicalExpressionGet>().IsFoldable()) {
+		charge();
+		if (!boundaries.empty()) {
+			charge();
+		}
+		if (depth + 1 >= maximum_depth || ++nodes > maximum_nodes * 4) {
+			throw InvalidInputException("Native rule fragment result limit exceeded");
+		}
+		auto values = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+		auto dummy = NativeOperatorSnapshot::CaptureOperator(std::move(values.children[0]));
+		auto input = candidate.AddExpression(std::move(dummy.snapshot), {});
+		return inherit_estimate(
+		    candidate.AddExpression(std::move(values.snapshot), {NativeCandidateInput::NewExpression(input)}));
+	}
 	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
 	vector<NativeCandidateInput> children;
 	for (idx_t i = 0; i < captured.children.size(); i++) {

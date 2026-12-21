@@ -857,3 +857,17 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - 展开双侧一元输入没有改变两处计划且使 Q16 两种剪枝配置耗尽 300000，已撤回，原门恢复。
   后续根据组级非空证明、候选拒绝原因和投影成本证据复核，含第 2 次通用 MARK 处理及析取。
   不继续扩大匹配组合。
+
+### 固定键域
+
+- 第 13 项在全图复用 DuplicateEliminatedDomainOptimizer::CanOptimizeDomains，保留隐式 bitstring
+  边界、递归与写入隔离。限定投影 VALUES 与投影分组、扫描及其一元链，INNER 两侧和 LEFT 右侧聚合。
+  原生规则证明固定键并按局部工作量筛选。Memo 保留无额外限制的方案，统一比较分组、SEMI 与原扫描成本。
+  片段仅为新可折叠 VALUES 接纳无孩子的 Dummy Scan，不放开外部扫描或原有边界丢失。
+- 原 fixed_key_domain_plan 第 20 行已从无 SEMI 变为选择 SEMI，聚合输入估计从 10000 到 30 行，
+  未作耗时结论。固定计划验证重复需求、NULL、无匹配、可抛错 BIGINT 转换保护和独立禁用。
+  CBO 在第 41 行 DISTINCT 上易变载荷计划失败，其后未验。移除、替换计划分别在第 12、24 行失败，
+  相关结果文件和可抛错聚合文件 3/3 通过。运行时及共享域仍需处理生产者、引用和裁剪的成本。
+- Linux RelWithDebInfo 默认与相邻初验 38 过、1 个旧计划断言失败。d2b8cc46c0c 引入的整数 AVG
+  收尾已独立处理空组，关闭 IEEE 后仍不抛错。保留该查询并补显式除法的拒绝断言，原文件与
+  avg_rewrite_profitability 复验 2/2。公共头三个依赖对象及编译命令已核对，无新增依赖。

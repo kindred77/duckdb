@@ -29,7 +29,7 @@ static bool IsDomainConsumer(const LogicalOperator &op) {
 	}
 }
 
-static bool CanOptimizeDomains(const LogicalOperator &op) {
+bool DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(const LogicalOperator &op) {
 	struct WorkItem {
 	public:
 		//! A grouped input or CTE reader below a consumer can supply a domain.

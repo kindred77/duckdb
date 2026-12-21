@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
@@ -124,6 +126,59 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool 
 		};
 	}
 	return result;
+}
+
+template <bool demand_left>
+static NativeRuleDefinition CreateFixedDomainRule() {
+	NativeRuleDefinition rule;
+	rule.name = demand_left ? "fixed_domain_left" : "fixed_domain_right";
+	rule.option = OptimizerType::DUPLICATE_ELIMINATED_DOMAIN;
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	auto values = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_EXPRESSION_GET,
+	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
+	auto demand = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {values});
+	auto aggregate = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                    {MemoPattern::CreatePartitionInputPattern()});
+	auto grouped = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {aggregate});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                                  {demand_left ? demand : grouped, demand_left ? grouped : demand});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		return (join.join_type == JoinType::INNER || (demand_left && join.join_type == JoinType::LEFT)) &&
+		       join.conditions.size() == 1 && join.conditions[0].IsComparison() && join.expressions.empty() &&
+		       join.duplicate_eliminated_columns.empty();
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto source = binding.children[demand_left ? 0 : 1].children[0].expression;
+		auto group = binding.children[demand_left ? 1 : 0].children[0].expression;
+		auto &memo = context.memo;
+		if (memo.GetPartitionedSource(group).IsValid() || memo.GetTopKeySource(group).IsValid() ||
+		    !memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalExpressionGet>().IsFoldable()) {
+			return false;
+		}
+		return IsRegionLegal(binding, context);
+	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    constexpr idx_t side = demand_left ? 1 : 0;
+		    DuplicateEliminatedDomainOptimizer domains(optimizer);
+		    domains.Optimize(plan);
+		    optimizer.context.InterruptCheck();
+		    if (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		        plan->children[side]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+		        plan->children[side]->children[0]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			    return false;
+		    }
+		    auto &restriction = *plan->children[side]->children[0]->children[0];
+		    return restriction.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		           restriction.Cast<LogicalComparisonJoin>().join_type == JoinType::SEMI &&
+		           restriction.children[1]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+		           restriction.children[1]->children[0]->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
+		           NativePhysicalCandidateProvider::HasImplementation(restriction);
+	    },
+	    64, 64);
+	return rule;
 }
 
 static NativeRuleDefinition CreateFilteringMarkRule() {
@@ -1132,5 +1187,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	};
 	registry.RegisterRule(std::move(columns));
 	registry.RegisterRule(CreateFilteringMarkRule());
+	registry.RegisterRule(CreateFixedDomainRule<true>());
+	registry.RegisterRule(CreateFixedDomainRule<false>());
 }
 } // namespace duckdb
