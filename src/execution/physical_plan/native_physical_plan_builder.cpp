@@ -306,10 +306,14 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		auto &copy = op.Cast<LogicalCopyToFile>();
-		if (copy.partition_output || !copy.partition_columns.empty() || !copy.order_columns.empty() ||
-		    copy.partition_path_expression || copy.function.copy_to_propagate_statistics || copy.per_thread_output ||
-		    copy.rotate || copy.file_size_bytes.IsValid()) {
-			return "Native COPY requires a single file without partition or writer statistics";
+		if (!copy.order_columns.empty() || copy.partition_path_expression ||
+		    copy.function.copy_to_propagate_statistics) {
+			return "Native COPY does not support writer ordering, path expressions or statistics callbacks";
+		}
+		for (auto column : copy.partition_columns) {
+			if (column >= copy.expected_types.size()) {
+				return "Native COPY partition column is outside the input layout";
+			}
 		}
 	}
 	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {

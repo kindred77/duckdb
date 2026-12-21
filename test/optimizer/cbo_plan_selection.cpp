@@ -464,14 +464,35 @@ TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_pl
 	REQUIRE(CHECK_COLUMN(*data, 0, {7, 5, 3, 1}));
 	REQUIRE(CHECK_COLUMN(*data, 1, {14, 10, 6, 2}));
 	TestDeleteFile(path);
+}
 
-	con.BeginTransaction();
-	Parser parser(*con.context);
-	parser.ParseQuery("COPY (SELECT 1 AS i,2 AS n) TO " + file + " (FORMAT CSV, PARTITION_BY(i))");
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
-	con.Commit();
+TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cbo_plan_selection][cbo_copy_out]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET debug_enable_cbo=true"));
+	auto run = [&](const string &name, const string &options, const string &pattern) {
+		CAPTURE(options);
+		auto path = TestCreatePath("cbo_selected_copy_" + name);
+		TestDeleteDirectory(path);
+		auto sql = "COPY (SELECT i*2 AS n, i%2 AS k FROM range(8) t(i) WHERE i>=4) TO " + Value(path).ToSQLString() +
+		           " (FORMAT CSV, HEADER, " + options + ")";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == PhysicalOperatorType::COPY_TO_FILE);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {4}));
+		auto data = con.Query("SELECT n,k FROM read_csv(" + Value(path + pattern).ToSQLString() +
+		                      ", header=true, hive_partitioning=true) ORDER BY n");
+		REQUIRE_NO_FAIL(*data);
+		REQUIRE(CHECK_COLUMN(*data, 0, {8, 10, 12, 14}));
+		REQUIRE(CHECK_COLUMN(*data, 1, {0, 1, 0, 1}));
+		TestDeleteDirectory(path);
+	};
+	run("hive", "PARTITION_BY(k)", "/k=*/*.csv");
+	run("thread", "PER_THREAD_OUTPUT", "/*.csv");
+	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
 }
 
 TEST_CASE("CBO requires row statistics to prune a filtered scan", "[cbo][cbo_plan_selection][cbo_empty_scan]") {
