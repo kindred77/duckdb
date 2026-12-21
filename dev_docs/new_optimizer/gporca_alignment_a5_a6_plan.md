@@ -286,7 +286,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [多路 UNION ALL 的共享读者与保留内存](gporca_alignment_a6_cte_admission.md#多路 UNION ALL 的共享读者与保留内存)。按分支恢复，核对单线程 EOF 保留量、较宽消费树及双线程释放。
 - [x] E4 [非相关 MARK 连接两侧共享聚合](gporca_alignment_a6_cte_admission.md#非相关 MARK 连接两侧共享聚合)。核对 IN、NOT IN、非等值 ANY、空集和 NULL，保留相关状态边界。
 - [x] E4 [按表达式校验共享资格](gporca_alignment_a6_cte_admission.md#按表达式校验共享资格)。验证客户端在原预算下跨嵌套连接选中共享计划及禁用后的独立执行。
-- [x] E4 [重复分组输入的投影与裁列](gporca_alignment_a6_cte_admission.md#重复分组输入的投影与裁列)。恢复过滤和嵌套连接的原预算共享，补验 VARIANT 小批交付。
+- [x] E4 [重复分组输入的投影与裁列](gporca_alignment_a6_cte_admission.md#重复分组输入的投影与裁列)。恢复过滤和嵌套连接的原预算共享，补验 VARIANT 小批交付。[按消费路径保留绑定](gporca_alignment_a6_cte_admission.md#按共享聚合的消费路径保留绑定)已验证无关连接消除。
 - [ ] E4 继续验证其他小批来源、复杂依赖下的资源峰值及更一般的公共祖先。
 - [ ] E4 依赖第 3 项对应模式的准入与固定构造。先收敛重复聚合子计划，剩余适用域在第 5 项逐项核对。
 - [x] E5 [整数交换](gporca_alignment_a5_6_expression_sharing.md#整数列加法的交换匹配)与[谓词推导](gporca_alignment_a5_6_expression_sharing.md#公共因子和等值传递)已验证，与第 4 项共用实际工作量，禁止重复扣除聚合、窗口已有复用。

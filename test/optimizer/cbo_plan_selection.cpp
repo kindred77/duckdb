@@ -835,8 +835,8 @@ TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
 	                          "CREATE TABLE l(i INTEGER); CREATE TABLE r(j INTEGER);"
 	                          "INSERT INTO l VALUES (1),(2),(NULL); INSERT INTO r VALUES (1),(1)"));
-	const string sql = "SELECT i,m FROM (SELECT i,max(i) m,count(j) n FROM l LEFT JOIN r ON i=j GROUP BY i) "
-	                   "ORDER BY i NULLS LAST";
+	const string branch = "SELECT i,m FROM (SELECT i,max(i) m,count(j) n FROM l LEFT JOIN r ON i=j GROUP BY i)";
+	const auto sql = branch + " ORDER BY i NULLS LAST";
 	const string lateral =
 	    "SELECT a,j FROM (VALUES (1,[3,4]),(2,[])) t(a,i), LATERAL (SELECT UNNEST(i)) u(j) ORDER BY j";
 	auto has_delim = [&] {
@@ -857,6 +857,12 @@ TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and
 		                       });
 		return width;
 	};
+	for (const string &aggregate : {string("count(*)"), string("count(i)")}) {
+		CAPTURE(aggregate);
+		const auto branches = branch + " UNION ALL SELECT i,count(*) FROM l GROUP BY i UNION ALL SELECT i," +
+		                      aggregate + " FROM l GROUP BY i";
+		CHECK(ComparisonJoinCandidates(con, branches).empty());
+	}
 	CHECK(ComparisonJoinCandidates(con, sql).empty());
 	// Bypass the binder shortcut so the optimizer sees the correlated input.
 	REQUIRE_NO_FAIL(con.Query("SET delim_join_as_cte=false; SET disabled_optimizers='filter_pushdown'"));

@@ -57,9 +57,10 @@ static void GatherCTEScans(const TableIndex cte_index, const LogicalOperator &op
 	}
 }
 
-RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint_p)
+RemoveUnusedColumns::RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint_p,
+                                         optional_ptr<const unordered_set<TableIndex>> preserved_p)
     : optimizer(optimizer), binder(optimizer.binder), context(optimizer.context), everything_referenced(true),
-      root(*this), checkpoint(std::move(checkpoint_p)) {
+      root(*this), preserved(preserved_p), checkpoint(std::move(checkpoint_p)) {
 }
 
 RemoveUnusedColumns::RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root)
@@ -816,6 +817,8 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		// aggregate
 		auto &aggr = op.Cast<LogicalAggregate>();
+		const bool retain_outputs =
+		    everything_referenced || (root.preserved && root.preserved->count(aggr.aggregate_index));
 		if (analyze) {
 			RemoveUnusedColumns remove(*this, everything_referenced);
 			for (auto &group : aggr.groups) {
@@ -823,14 +826,14 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			}
 			for (idx_t i = 0; i < aggr.expressions.size(); i++) {
 				auto binding = ColumnBinding(aggr.aggregate_index, ProjectionIndex(i));
-				if (everything_referenced || column_references.find(binding) != column_references.end()) {
+				if (retain_outputs || column_references.find(binding) != column_references.end()) {
 					remove.VisitExpression(&aggr.expressions[i]);
 				}
 			}
 			remove.VisitOperator(op.children[0]);
 			return;
 		}
-		if (!everything_referenced) {
+		if (!retain_outputs) {
 			PruneAggregate(aggr);
 		}
 

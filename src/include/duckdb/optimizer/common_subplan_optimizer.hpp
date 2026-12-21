@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/common/unordered_set.hpp"
 
 namespace duckdb {
 
@@ -54,6 +55,10 @@ public:
 
 public:
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
+
+	//! Retain aggregate outputs and consumer projections up to their common ancestor during normalization.
+	static unordered_set<TableIndex> SharedAggregateBindings(ClientContext &context, unique_ptr<LogicalOperator> &root,
+	                                                         const std::function<bool()> &checkpoint);
 
 	//! Map right outputs to left slots on a resolved plan copy. Empty means no type-preserving bijection.
 	static vector<idx_t> MatchSiblingOutputs(ClientContext &context, unique_ptr<LogicalOperator> &root);

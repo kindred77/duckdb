@@ -1224,6 +1224,35 @@ public:
 		return std::move(slots);
 	}
 
+	unordered_set<TableIndex> SharedAggregateBindings(unique_ptr<LogicalOperator> &root,
+	                                                  const std::function<bool()> &checkpoint) {
+		arena_vector<StackNode> stack(state.allocator);
+		if (!CollectCommonSubplans(root, nullptr, stack, checkpoint, true)) {
+			return {};
+		}
+		unordered_set<TableIndex> bindings;
+		for (auto &entry : subplans) {
+			auto &info = entry.second;
+			if (info.subplans.size() < 2) {
+				continue;
+			}
+			for (auto &member : info.subplans) {
+				auto current = member.op;
+				bindings.insert(current.get()->Cast<LogicalAggregate>().aggregate_index);
+				while (!RefersToSameObject(current, info.lowest_common_ancestor)) {
+					if (!checkpoint()) {
+						return {};
+					}
+					if (current.get()->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+						bindings.insert(current.get()->Cast<LogicalProjection>().table_index);
+					}
+					current = operator_infos.at(current).parent;
+				}
+			}
+		}
+		return bindings;
+	}
+
 	void FindCommonSubplans(reference<unique_ptr<LogicalOperator>> root) {
 		// Filtering does not change the tree. Discard its statistics before CTE extraction starts.
 		subplan_stats_map_t subplan_stats;
@@ -1275,7 +1304,7 @@ private:
 		}
 	}
 
-	void FinishSignature(unique_ptr<LogicalOperator> &op, bool collect_occurrences) {
+	void FinishSignature(unique_ptr<LogicalOperator> &op, bool collect_occurrences, bool grouped_inputs) {
 		auto &entry = *pending;
 		auto info = entry.existing;
 		if (!info) {
@@ -1283,9 +1312,11 @@ private:
 			    subplans.emplace(entry.signature, SubplanInfo(state.allocator, op, std::move(entry.tables)));
 			info = &inserted.first->second;
 		}
-		// Sibling matching needs table coordinates only. Materialization also needs each occurrence.
-		if (collect_occurrences) {
-			info->subplans.push_back({op, GetCanonicalBindings(*op)});
+		// Ungrouped signatures can omit expandable aggregate outputs.
+		if (collect_occurrences || (grouped_inputs && op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+		                            !op->Cast<LogicalAggregate>().groups.empty())) {
+			info->subplans.push_back(
+			    {op, collect_occurrences ? GetCanonicalBindings(*op) : arena_vector<ColumnBinding>(state.allocator)});
 			if (entry.existing) {
 				info->lowest_common_ancestor = LowestCommonAncestor(info->lowest_common_ancestor, op);
 			}
@@ -1295,7 +1326,7 @@ private:
 
 	bool CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root,
 	                           optional_ptr<subplan_stats_map_t> subplan_stats, arena_vector<StackNode> &stack,
-	                           const std::function<bool()> &checkpoint) {
+	                           const std::function<bool()> &checkpoint, bool grouped_inputs = false) {
 		// Find first operator with more than 1 child
 		while (root.get()->children.size() == 1) {
 			root = root.get()->children[0];
@@ -1313,7 +1344,7 @@ private:
 				if (pending->output && !RegisterExpressionBindings(op, checkpoint)) {
 					return false;
 				}
-				FinishSignature(op, subplan_stats != nullptr);
+				FinishSignature(op, subplan_stats != nullptr, grouped_inputs);
 				stack.pop_back();
 				continue;
 			}
@@ -2316,6 +2347,13 @@ vector<idx_t> CommonSubplanOptimizer::MatchSiblingOutputs(ClientContext &context
 	SiblingOutputMatcher matcher(context, root);
 	auto result = matcher.Resume([]() { return true; });
 	return std::move(*result);
+}
+
+unordered_set<TableIndex> CommonSubplanOptimizer::SharedAggregateBindings(ClientContext &context,
+                                                                          unique_ptr<LogicalOperator> &root,
+                                                                          const std::function<bool()> &checkpoint) {
+	CommonSubplanFinder finder(context);
+	return finder.SharedAggregateBindings(root, checkpoint);
 }
 
 unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalOperator> op) {

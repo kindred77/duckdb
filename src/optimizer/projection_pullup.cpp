@@ -70,7 +70,7 @@ void ProjectionPullup::InsertProjectionBelowOp(unique_ptr<LogicalOperator> &op, 
 	// can reference bindings produced underneath, so the subtree runs its own pass
 	// with the projection as replacement root instead of walking the whole plan for
 	// every pull inside it
-	OptimizeSubtree(optimizer, child, child->children[0], mode);
+	OptimizeSubtree(optimizer, child, child->children[0], mode, preserved);
 }
 
 void ProjectionPullup::RemoveProjection(unique_ptr<LogicalOperator> &op, LogicalProjection &proj,
@@ -110,7 +110,7 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 			if (join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT ||
 			    join.join_type == JoinType::OUTER) {
 				// Recurse into child without pulling up
-				ProjectionPullup next(optimizer, root, replacements, mode);
+				ProjectionPullup next(optimizer, root, replacements, mode, preserved);
 				next.VisitOperator(proj.children[0]);
 				return;
 			}
@@ -173,7 +173,7 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 	}
 
 	// The caller's traversal no longer reaches the subtree left behind by the moved projection.
-	ProjectionPullup next(optimizer, root, replacements, mode);
+	ProjectionPullup next(optimizer, root, replacements, mode, preserved);
 	next.VisitOperator(op);
 }
 
@@ -283,18 +283,20 @@ void ProjectionPullup::CanPullThrough(column_binding_map_t<unique_ptr<Expression
 	}
 }
 
-void ProjectionPullup::Optimize(Optimizer &optimizer, unique_ptr<LogicalOperator> &op, Mode mode) {
+void ProjectionPullup::Optimize(Optimizer &optimizer, unique_ptr<LogicalOperator> &op, Mode mode,
+                                optional_ptr<const unordered_set<TableIndex>> preserved) {
 	if (op->HasProjectionMap()) {
 		// Anchor the caller's output layout before moving projections.
 		op = LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(op));
 	}
-	OptimizeSubtree(optimizer, op, op, mode);
+	OptimizeSubtree(optimizer, op, op, mode, preserved);
 }
 
 void ProjectionPullup::OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
-                                       unique_ptr<LogicalOperator> &op, Mode mode) {
+                                       unique_ptr<LogicalOperator> &op, Mode mode,
+                                       optional_ptr<const unordered_set<TableIndex>> preserved) {
 	BindingReplacementGraph pending;
-	ProjectionPullup next(optimizer, root, pending, mode);
+	ProjectionPullup next(optimizer, root, pending, mode, preserved);
 	next.VisitOperator(op);
 	next.FlushReplacements();
 }
@@ -377,9 +379,10 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		auto &proj = op->Cast<LogicalProjection>();
 		// Key-domain rewrites match the projected group keys and the projected demand columns.
 		if (mode == Mode::PRESERVE_DOMAIN_INPUTS && !parents.empty() &&
-		    (proj.children.front()->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		    ((preserved && preserved->count(proj.table_index)) ||
+		     proj.children.front()->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
 		     proj.children.front()->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET)) {
-			ProjectionPullup next(optimizer, root, replacements, mode);
+			ProjectionPullup next(optimizer, root, replacements, mode, preserved);
 			next.VisitOperator(proj.children.front());
 			return;
 		}
@@ -394,7 +397,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 				all_column_refs = false;
 			}
 			if (proj.expressions[i]->IsVolatile() || proj.expressions[i]->CanThrow()) {
-				ProjectionPullup next(optimizer, root, replacements, mode);
+				ProjectionPullup next(optimizer, root, replacements, mode, preserved);
 				next.VisitOperator(proj.children[0]);
 				return; // bail
 			}
@@ -412,7 +415,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 		// reduce the opportunities for join reordering without providing any benefit.
 		if (!can_pull_through) {
 			// Recurse into child;
-			ProjectionPullup next(optimizer, root, replacements, mode);
+			ProjectionPullup next(optimizer, root, replacements, mode, preserved);
 			next.VisitOperator(proj.children[0]);
 			return;
 		}
@@ -448,7 +451,7 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	}
 
 	// Start a fresh pullup scope for the children, sharing pending binding replacements.
-	ProjectionPullup next(optimizer, root, replacements, mode);
+	ProjectionPullup next(optimizer, root, replacements, mode, preserved);
 	next.VisitOperatorChildren(*op);
 	ColumnBindingRewrite::ApplyToOperatorBindings(*op, replacements);
 	if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&

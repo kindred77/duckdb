@@ -14,6 +14,7 @@
 #include "duckdb/optimizer/remove_redundant_distinct.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
+#include "duckdb/optimizer/common_subplan_optimizer.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
@@ -317,13 +318,16 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		                                                 : FilterPushdown::ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 		plan = pushdown.Rewrite(std::move(plan));
 	}
-	// Expose join inputs before Memo fixes the output bindings of each group.
-	// Preserve consumer bindings and aggregate outputs until Memo compares independent and shared inputs.
-	// A repeated table only defers destructive normalization. The sharing rule still proves equivalence.
-	const bool preserve_consumers = repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN);
-	if (!preserve_consumers && has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) &&
-	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
-		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS);
+	// Table identity is only a cheap prefilter. Protect bindings on matching aggregate paths.
+	unordered_set<TableIndex> preserved;
+	if (repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN) &&
+	    !plan->CTEContainsDML() && budget.GetRemainingWork() >= nodes) {
+		preserved = CommonSubplanOptimizer::SharedAggregateBindings(
+		    optimizer.context, plan, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+	}
+	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS, &preserved);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
@@ -392,13 +396,14 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                              ReserveInputPass(budget, nodes);
 	const bool fuse_window =
 	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
-	const bool prune_join = eliminate_joins && has_nested_projection && !preserve_consumers;
+	const bool prune_join = eliminate_joins && has_nested_projection;
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
 	    (eliminate_window || removed_keys || !views.empty() ||
 	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
 	     (prune_join && ReserveInputPass(budget, nodes)))) {
 		auto prune = [&]() {
-			RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
+			RemoveUnusedColumns unused(
+			    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);
 			unused.VisitOperator(plan);
 		};
 		prune();
