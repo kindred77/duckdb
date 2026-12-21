@@ -780,6 +780,7 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 		registry.RegisterRule(CreateSemiJoinRule(type));
 	}
 	RegisterNativeFilteringJoinRules(registry);
+	registry.RegisterRule(CreateJoinOrientationRule());
 }
 
 } // namespace duckdb

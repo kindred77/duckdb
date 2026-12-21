@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/window_self_join.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -559,7 +560,9 @@ struct NativeRuleFragment::Generation {
 			if (!fragment) {
 				fragment = NativeRuleFragment::ResumeBindingCopy(
 				    context.memo, binding, context.budget, context.optimizer.binder, copy, false, maximum_nodes,
-				    maximum_depth, operation && *operation != OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
+				    maximum_depth,
+				    operation && (*operation == OptimizerType::SELF_JOIN_AGGREGATE ||
+				                  *operation == OptimizerType::SCALAR_AGGREGATE_MERGE));
 				if (!fragment) {
 					return;
 				}
@@ -567,6 +570,11 @@ struct NativeRuleFragment::Generation {
 				bool changed;
 				if (!operation) {
 					changed = rewrite(context.optimizer, fragment->GetPlan());
+				} else if (*operation == OptimizerType::BUILD_SIDE_PROBE_SIDE) {
+					auto &join = fragment->GetPlan()->Cast<LogicalComparisonJoin>();
+					BuildProbeSideOptimizer::FlipChildren(join);
+					join.ResolveOperatorTypes();
+					changed = NativePhysicalCandidateProvider::HasImplementation(join);
 				} else if (*operation == OptimizerType::DUPLICATE_ELIMINATED_DOMAIN) {
 					changed = RemoveFixedRestriction(context);
 				} else {
@@ -580,6 +588,18 @@ struct NativeRuleFragment::Generation {
 					fragment->ReleaseEliminatedDelimScans();
 				}
 				mapping = fragment->GetOutputMapping();
+				if (operation && *operation == OptimizerType::BUILD_SIDE_PROBE_SIDE) {
+					auto &join = fragment->GetPlan()->Cast<LogicalComparisonJoin>();
+					// Semi and anti joins still emit the same side. Other joins exchanged their output blocks.
+					if (join.join_type != JoinType::RIGHT_SEMI && join.join_type != JoinType::RIGHT_ANTI) {
+						const auto width = join.right_projection_map.empty() ? join.children[1]->types.size()
+						                                                     : join.right_projection_map.size();
+						if (width > mapping.size()) {
+							throw InternalException("Join orientation lost an output block");
+						}
+						std::rotate(mapping.begin(), mapping.begin() + width, mapping.end());
+					}
+				}
 			}
 			candidate = fragment->ResumeCandidateCapture();
 			if (!candidate) {
@@ -815,6 +835,50 @@ static NativeCandidateEmitter::Generator CreateFragmentGenerator(FrozenFragmentR
 NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
                                                                 idx_t maximum_depth) {
 	return CreateFragmentGenerator(rewrite, maximum_nodes, maximum_depth, nullopt);
+}
+
+NativeRuleDefinition CreateJoinOrientationRule() {
+	NativeRuleDefinition rule;
+	rule.name = "comparison_join_build_side";
+	rule.option = OptimizerType::BUILD_SIDE_PROBE_SIDE;
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	auto input = MemoPattern::CreateGroupPattern();
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {input, input});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		switch (join.join_type) {
+		case JoinType::LEFT:
+		case JoinType::RIGHT:
+		case JoinType::OUTER:
+		case JoinType::SEMI:
+		case JoinType::ANTI:
+			break;
+		default:
+			return false;
+		}
+		if (join.conditions.empty() || join.HasArbitraryConditions() || join.filter_pushdown ||
+		    join.mark_index.IsValid() || !join.mark_types.empty() || !join.duplicate_eliminated_columns.empty() ||
+		    join.delim_flipped || !join.expressions.empty() || op.HasVolatileExpressions()) {
+			return false;
+		}
+		for (auto &condition : join.conditions) {
+			if (condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow()) {
+				return false;
+			}
+		}
+		return true;
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &memo = context.memo;
+		// Exchange the original inputs once. Derived layouts already compete in the same group.
+		if (memo.GetExpressionOrigin(binding.expression)) {
+			return false;
+		}
+		return !memo.GetPartitionedSource(binding.expression).IsValid() &&
+		       !memo.GetTopKeySource(binding.expression).IsValid() && !context.GetStatistics().HasRecursiveCTE();
+	};
+	rule.generate = CreateFragmentGenerator(nullptr, 64, 64, rule.option);
+	return rule;
 }
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
