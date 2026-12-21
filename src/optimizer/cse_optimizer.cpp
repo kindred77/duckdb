@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -120,6 +121,7 @@ struct CSEOperatorCounts {
 	idx_t paid = 0;
 	optional<hash_t> pending_hash;
 	idx_t collision = 0;
+	optional_idx first_checked_add;
 	idx_t collected = 0;
 	bool collecting = false;
 	vector<CommonSubExpression> expressions;
@@ -165,6 +167,31 @@ struct CSENode {
 	ProjectionIndex column_index;
 };
 
+// Match only the native integer kernels. Overloads can have the same name and argument types.
+static bool IsCommutativeColumnAdd(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || expr.GetReturnType() != LogicalType::INTEGER ||
+	    expr.GetReturnType().HasAlias()) {
+		return false;
+	}
+	const auto &call = expr.Cast<BoundFunctionExpression>();
+	const auto &args = call.GetChildren();
+	if (args.size() != 2 || call.BindInfo() || call.Function().GetName() != "+") {
+		return false;
+	}
+	for (auto &arg : args) {
+		if (arg->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    arg->GetReturnType() != LogicalType::INTEGER || arg->GetReturnType().HasAlias() ||
+		    arg->Cast<BoundColumnRefExpression>().Depth()) {
+			return false;
+		}
+	}
+	using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+	const auto callback = call.Function().GetFunctionCallback();
+	const auto target = callback.target<Callback>();
+	return target && (*target == &ScalarFunction::BinaryFunction<int32_t, int32_t, int32_t, AddOperatorOverflowCheck> ||
+	                  *target == &ScalarFunction::BinaryFunction<int32_t, int32_t, int32_t, AddOperator>);
+}
+
 struct CSEAnalysisState {
 	CSEAnalysisState(const std::function<void()> &checkpoint, const LogicalOperator &op, CSEOperatorCounts &counts)
 	    : checkpoint(checkpoint), op(op), counts(counts) {
@@ -191,10 +218,22 @@ struct CSEAnalysisState {
 
 	//! Return false when the physical aggregate already evaluates this entire subtree once.
 	bool Record(uint32_t node, const Expression &expr, bool conditional, bool kept_filter, const CSETreeWork &work) {
+		const bool commute = op.type == LogicalOperatorType::LOGICAL_PROJECTION && IsCommutativeColumnAdd(expr) &&
+		                     (counts.index.entries[node].parent == node || !expr.CanThrow());
 		if (!counts.pending_hash) {
 			// Repeated unary functions can cancel in the native XOR hash. Equal trees have equal node counts.
 			counts.Charge(work.nodes, checkpoint);
-			counts.pending_hash = CombineHash(expr.Hash(), Hash<idx_t>(work.nodes));
+			if (commute) {
+				if (!counts.first_checked_add.IsValid() && expr.CanThrow()) {
+					counts.first_checked_add = node;
+				}
+				const auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+				const auto left = args[0]->Hash();
+				const auto right = args[1]->Hash();
+				counts.pending_hash = CombineHash(MinValue(left, right), MaxValue(left, right));
+			} else {
+				counts.pending_hash = CombineHash(expr.Hash(), Hash<idx_t>(work.nodes));
+			}
 		}
 		auto &bucket = (kept_filter ? counts.filter_buckets : counts.buckets)[*counts.pending_hash];
 		auto new_class = [&]() {
@@ -211,7 +250,14 @@ struct CSEAnalysisState {
 			const auto required = origin.lookup_work + origin.comparison_work + work.nodes + work.comparison;
 			counts.Charge(required, checkpoint);
 			const auto &representative = counts.Resolve(op, entry);
-			if (SharedExpressionEquality {nullptr}(expr, representative)) {
+			bool matches = SharedExpressionEquality {nullptr}(expr, representative);
+			if (!matches && commute && IsCommutativeColumnAdd(representative)) {
+				const auto &lhs = expr.Cast<BoundFunctionExpression>();
+				const auto &rhs = representative.Cast<BoundFunctionExpression>();
+				matches = lhs.Function() == rhs.Function() && lhs.GetChildren()[0]->Equals(*rhs.GetChildren()[1]) &&
+				          lhs.GetChildren()[1]->Equals(*rhs.GetChildren()[0]);
+			}
+			if (matches) {
 				reuse_slot =
 				    kept_filter || (IsProjectedAggregateInput(node) && IsProjectedAggregateInput(origin.first));
 				if (reuse_slot) {
@@ -717,12 +763,27 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 			checkpoint();
 			prefix.slots.emplace(input_bindings[prefix.next], prefix.next);
 		}
-		counts.Charge(paths.lookup_work + paths.nodes, checkpoint);
+		const bool checked_add =
+		    counts.first_checked_add.IsValid() && counts.first_checked_add.GetIndex() == paths.first;
+		// Pay for the preceding projection trees only once, for the first checked addition.
+		counts.Charge(paths.lookup_work + paths.nodes + (checked_add ? paths.first : 0), checkpoint);
 		counts.collecting = false;
 		const auto &expr = counts.Resolve(op, counts.collected);
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
-		if (CollectShareableInputs(expr, prefix.slots, used, ordered) && !expr.CanThrow()) {
+		if (expr.CanThrow()) {
+			if (!checked_add) {
+				continue;
+			}
+			const auto slot = counts.index.entries[paths.first].slot;
+			if (std::any_of(op.expressions.begin(), op.expressions.begin() + slot,
+			                [](const unique_ptr<Expression> &root) {
+				                return ExpressionBarrier::Required(*root) || ExpressionBarrier::Contains(*root);
+			                })) {
+				continue;
+			}
+		}
+		if (CollectShareableInputs(expr, prefix.slots, used, ordered)) {
 			counts.expressions.push_back(
 			    {std::move(paths.repeated), paths.nodes, std::move(ordered), std::move(paths.conditional)});
 		}
