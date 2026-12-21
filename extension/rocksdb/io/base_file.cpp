@@ -725,11 +725,13 @@ struct BaseFileMetadata {
 };
 
 namespace {
+bool VerifyDirectory(const BaseFileMetadata &metadata, string &bytes, const Hash &expected);
+
 template <class READ, class VISIT>
 void VisitColumnDirectory(const BaseFileMetadata::Entry &entry, const BaseFileMetadata &metadata, READ &&read,
                           VISIT &&visit) {
 	auto bytes = read(entry.offset, entry.length);
-	Require(MetadataDigest(bytes, metadata.manager) == entry.digest, "Base column directory checksum mismatch");
+	Require(VerifyDirectory(metadata, bytes, entry.digest), "Base column directory checksum mismatch");
 	Cursor directory(bytes);
 	directory.Header("YHBCOL01");
 	Require(directory.UInt(4) == entry.pages, "Base column directory page count mismatch");
@@ -1106,6 +1108,7 @@ class VerifiedBasePages {
 	};
 	static constexpr idx_t SLOT_COUNT = 2048;
 	static constexpr idx_t SYNOPSIS_SLOTS = 1024;
+	static constexpr idx_t DIRECTORY_SLOTS = 8;
 	static constexpr idx_t WAYS = 4;
 	static_assert(SLOT_COUNT % WAYS == 0);
 	static constexpr idx_t MAX_LENGTH = 16384;
@@ -1120,6 +1123,19 @@ public:
 		if (length >= 1024 && length <= MAX_LENGTH) {
 			AccessSlot(digest, data, length, true);
 		}
+	}
+	bool VerifyColumn(BufferManager &manager, string &bytes, const Hash &expected) {
+		if (&manager != &metadata.manager || bytes.size() < 1024 || bytes.size() > 65536) {
+			return MetadataDigest(bytes, manager) == expected;
+		}
+		if (AccessSlot(expected, const_data_ptr_cast(bytes.data()), bytes.size(), false, true)) {
+			return true;
+		}
+		if (MetadataDigest(bytes, manager) != expected) {
+			return false;
+		}
+		AccessSlot(expected, const_data_ptr_cast(bytes.data()), bytes.size(), true, true);
+		return true;
 	}
 	bool VerifySynopsis(const Hash &expected, std::string_view payload) {
 		const auto data = const_data_ptr_cast(payload.data());
@@ -1182,15 +1198,15 @@ private:
 		return false;
 	}
 
-	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish) {
+	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish, bool directory = false) {
 		auto &manager = metadata.manager;
 		std::call_once(initialize, [&] {
 			constexpr auto per_slot = sizeof(Entry) + sizeof(BlockHandle) + 128;
-			constexpr auto bytes = sizeof(*this) + SLOT_COUNT * per_slot;
+			constexpr auto bytes = sizeof(*this) + (SLOT_COUNT + DIRECTORY_SLOTS) * per_slot;
 			if (bytes <= manager.GetMaxMemory() / 64 && metadata.TryGrow(bytes)) {
 				constexpr auto combined = bytes + SYNOPSIS_SLOTS * per_slot;
 				synopses = combined <= manager.GetMaxMemory() / 64 && metadata.TryGrow(combined);
-				entries = make_unsafe_uniq_array<Entry>(SLOT_COUNT + (synopses ? SYNOPSIS_SLOTS : 0));
+				entries = make_unsafe_uniq_array<Entry>(SLOT_COUNT + DIRECTORY_SLOTS + (synopses ? SYNOPSIS_SLOTS : 0));
 			}
 		});
 		// Small synopses must never displace verified Base data during planning.
@@ -1200,9 +1216,11 @@ private:
 		}
 		const auto hash = Load<uint32_t>(digest.data());
 		if (synopsis) {
-			return AccessSynopsis(manager, entries[SLOT_COUNT + hash % SYNOPSIS_SLOTS], digest, data, length, publish);
+			return AccessSynopsis(manager, entries[SLOT_COUNT + DIRECTORY_SLOTS + hash % SYNOPSIS_SLOTS], digest, data,
+			                      length, publish);
 		}
-		const auto first = (hash % SLOT_COUNT) / WAYS * WAYS;
+		const auto first =
+		    directory ? SLOT_COUNT + (hash % DIRECTORY_SLOTS) / WAYS * WAYS : (hash % SLOT_COUNT) / WAYS * WAYS;
 		// The first slot's lock covers the entire set. Never wait for a concurrent reader.
 		std::unique_lock<std::mutex> guard(entries[first].lock, std::try_to_lock);
 		if (!guard) {
@@ -1261,6 +1279,17 @@ private:
 	bool synopses = false;
 	unsafe_unique_array<Entry> entries;
 };
+
+namespace {
+bool VerifyDirectory(const BaseFileMetadata &metadata, string &bytes, const Hash &expected) {
+	const auto &config = DBConfig::GetConfig(metadata.manager.GetDatabase());
+	if (metadata.options.verified_pages && !config.encryption_util &&
+	    !Settings::Get<ForceMbedtlsUnsafeSetting>(config)) {
+		return metadata.options.verified_pages->VerifyColumn(metadata.manager, bytes, expected);
+	}
+	return MetadataDigest(bytes, metadata.manager) == expected;
+}
+} // namespace
 
 std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager) {
 	return std::make_shared<VerifiedBasePages>(manager);

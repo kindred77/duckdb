@@ -729,6 +729,10 @@ TEST_CASE("Verified Base pages still detect on-disk changes across readers and e
 	const auto root = TestCreatePath("verified-base-pages");
 	fs.CreateDirectory(root);
 	BaseFileOptions options;
+	const bool check_directory = GENERATE(false, true);
+	if (check_directory) {
+		options.page_rows = 64;
+	}
 	options.compress_pages = false;
 	DataChunk input;
 	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1024);
@@ -747,7 +751,7 @@ TEST_CASE("Verified Base pages still detect on-disk changes across readers and e
 		auto file = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
 		const auto footer = ReadLE(fs, *file, prepared.Reference().file_size - 32, 8);
 		const auto directory = ReadLE(fs, *file, footer + 16 + 24, 8);
-		offset = ReadLE(fs, *file, directory + 32, 8);
+		offset = check_directory ? directory : ReadLE(fs, *file, directory + 32, 8);
 	}
 	const auto baseline = manager.GetUsedMemory();
 	options.verified_pages = CreateVerifiedBasePages(manager);
@@ -771,7 +775,8 @@ TEST_CASE("Verified Base pages still detect on-disk changes across readers and e
 		REQUIRE(manager.GetUsedMemory() < used);
 	}
 	FlipByte(fs, path, offset + 512);
-	REQUIRE_THROWS_WITH(read(), Catch::Contains("Base page checksum mismatch"));
+	REQUIRE_THROWS_WITH(read(), Catch::Contains(check_directory ? "Base column directory checksum mismatch"
+	                                                            : "Base page checksum mismatch"));
 	FlipByte(fs, path, offset + 512);
 	REQUIRE(read() == 1023);
 	options.verified_pages.reset();
