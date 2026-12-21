@@ -1,8 +1,10 @@
 # 换机接手记录
 
+**当前接手入口**　先读[主跟踪文档](README.md)和[产品架构重构进度](implementation_plan.md#产品架构重构)。以下为重构前的业务验收快照，末尾候选暂缓。
+
 2026-12-20，分支 `cbo_20261204`。从仓库根目录操作。先读根 AGENTS.md、[产品规范](../agents/AGENTS.md)、[专项持续执行规则](README.md#持续执行规则)和[最近一轮计划](implementation_plan.md#窗口计算与受控维护)。本文是迁移快照，后续以主文档和最新提交为准。
 
-## 接手位置
+## 原业务批次接手位置
 
 - 最近一轮从 `c54070447ce` 到 `f4d368f9b24`，P0 九项、P1 十项已验收并推送，无运行中任务。本次同步到 `b21bb0de9ba`，其间远端只改存储专项。共享分支继续向前，先执行 `git fetch origin cbo_20261204`、`git status -sb` 和 `git log --oneline HEAD..origin/cbo_20261204`。核对远端变更后同步，用 `git merge-base --is-ancestor f4d368f9b24 HEAD` 确认包含验收点。无需回退分支。
 - 用户最近限定 P0、P1，暂缓 CBO，P2 未纳入。历史批次编号重复，勿重新打开已验收的 19 项。下轮收到推进指令后先按最新差距制定独立清单和量化标准，写入实施计划再执行。旧 Goal 状态和聊天记录无需作为执行依赖。
@@ -77,7 +79,7 @@ test_roots=['test'],extension_roots=['$b/test/extension']);"
 
 业务复测沿用上面入口，设置 YIHUDB_COVERAGE_ROOT，按需将测试名换为 `Self evolution YihuDB automatic monotone slice`（Q351 训练，Q361、Q372 留出）。冻结源码、二进制、数据和按训练、留出顺序排列的三份 SQL 摘要。两个独立进程串行运行，首轮 unset YIHUDB_REVERSE，反序轮设为 1。保留同前缀的 .freeze、0.log、1.log 和各进程 RSS、CPU。用 `python3 -B test/selfevol/summarize_inventory.py --automatic-windows 输出.csv 前缀` 核验。新机单独建立原生对照，禁止拼接两机窗口或并行构建。复测旧编号不新增累计值。
 
-## 下一轮候选，尚未立项
+## 历史业务候选，重构期间暂缓
 
 1. **P0 业务收益。** 从 [核账表](stage_account.csv) 的 129 条 cost 按原生耗时、两轮毛省、独担费用和同形复用量筛选。Q673 每轮四对毛省约 0.47 秒，但完整观察与校验约 4.1 秒，优先研究降低准备成本。Q558、Q696 条件投影双负，需改变执行算法后再测。Q409、Q687 预测误发布，实际仍拒绝。保留原对照和历史失败窗。
 2. **P0 覆盖差距。** 4 条 missing_hit 为 Q407、Q479、Q480、Q523。先核查过滤后是否有真实输入。另有 78 条 no_input、5 条 no_entry（Q35、Q56、Q254、Q363、Q389）。不要以命中空计划、改写原 SQL 或移除分母提高覆盖率。
