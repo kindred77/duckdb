@@ -121,17 +121,6 @@ void Optimizer::Verify(LogicalOperator &op) {
 	LogicalPlanVerifier::Verify(context, op);
 }
 
-// RemoveUnusedColumns renumbers bindings, so RemapProjectionMap can match a stale binding to a
-// different column rather than dropping it
-static void ClearProjectionMaps(LogicalOperator &op) {
-	for (idx_t child_index = 0; child_index < op.children.size(); child_index++) {
-		if (auto projection_map = LogicalOperatorVisitor::GetProjectionMap(op, child_index)) {
-			projection_map->clear();
-		}
-		ClearProjectionMaps(*op.children[child_index]);
-	}
-}
-
 bool Optimizer::ContainsDataSource(const LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		return true;
@@ -596,7 +585,7 @@ void Optimizer::RunBuiltInOptimizers() {
 	// with late materialization, which reads the payload in a second scan
 	if (removed_expressions || topn_used_late_materialization) {
 		RunOptimizer(OptimizerType::UNUSED_COLUMNS, [&]() {
-			ClearProjectionMaps(*plan);
+			ColumnLifetimeAnalyzer::ClearProjectionMaps(*plan);
 			RemoveUnusedColumns unused(*this);
 			unused.VisitOperator(plan);
 		});

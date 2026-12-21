@@ -19,6 +19,17 @@ namespace duckdb {
 //! Bound the work between budget and interruption checks during a layout scan.
 static constexpr idx_t COLUMN_LIFETIME_CHECKPOINT_INTERVAL = 16;
 
+// RemoveUnusedColumns renumbers bindings, so RemapProjectionMap can match a stale binding to a
+// different column rather than dropping it
+void ColumnLifetimeAnalyzer::ClearProjectionMaps(LogicalOperator &op) {
+	for (idx_t child_index = 0; child_index < op.children.size(); child_index++) {
+		if (auto projection_map = LogicalOperatorVisitor::GetProjectionMap(op, child_index)) {
+			projection_map->clear();
+		}
+		ClearProjectionMaps(*op.children[child_index]);
+	}
+}
+
 void ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings,
                                                          const column_binding_set_t &required,
                                                          column_binding_set_t &unused_bindings,

@@ -1141,3 +1141,24 @@ type_pushdown_virtual_column 整份由 4/6 到 5/6，原生对照 6/6。
 新增 cbo_reader_pushdown.test 通过，覆盖多字节、NULL、同列冲突、异列过滤及独立禁用。
 scalar_function_pushdown.test 从第 29 行推进到 324 行，原生消除非空串比较后可下推长度，
 CBO 保留扫描过滤与上层投影。仅在诊断副本去掉该条 EXPLAIN，其他断言全部通过，原文件保持开放。
+
+### 窗口消除与融合
+
+第 54、55 项在 NormalizeInput 识别过滤经零个或多个投影到窗口的输入，排除 DML CTE。
+复用现有裁列、ColumnLifetimeAnalyzer、统计传播、TopNWindowElimination 和 WindowFusion。
+按开关和预算执行，先完成跨子树绑定替换，再冻结剩余窗口的 partition_limit。
+Memo 已将该上限纳入哈希和相等判断，固定构造向执行器传递，RowNumberRewriter 拒绝覆盖。
+原生与 CBO 共用 ClearProjectionMaps，行号回取后二次裁列前清理过期位置。
+WindowFusion 也识别同一列的两条常量上下界，保留完整过滤。未新增依赖。
+
+首轮只做窗口改写使仅过滤用的排名被视为输出，唯一行号也要 INNER 回取。
+补齐前置列生命周期后，唯一行号可用 SEMI，重复行和需要输出排名的路径保留 INNER。
+原预算强制 CBO 原有 11 份 SQL 由 8/11 到 11/11，另有 native_window_rewrites.test 通过。
+覆盖负零、NULL 顺序、重复行、跨连接列、行号回取窄扫描、分裂区间和独立禁用。
+原生 SQL 和相邻 C++ 共 15 项通过。混合分区类型 CTE、集合操作和最大 N 三份强制 CBO 通过。
+
+扩展验证保留两项。topn_window_elimination_late_materialization.test:143 的带转换 CTE 走聚合，
+未见原生行号回取，交 #3 核对内联时机。仅诊断副本移除此条 EXPLAIN，余下断言通过。
+window_fusion.test 将 RESET threads 替为 SET threads=2 的副本原生通过，强制 CBO 通过分裂区间，
+在第 238 行 50 万行数字键小上限仍选融合窗口，后续计划断言未验证。交 #5 核对估计基数与选型，
+不据此调整阈值。两份原始测试未改。以上仅为窗口路径证据，未证明整体性能或全部列布局。

@@ -32,6 +32,7 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 
 public:
+	static void ClearProjectionMaps(LogicalOperator &op);
 	static void ExtractColumnBindings(const Expression &expr, vector<ColumnBinding> &bindings);
 	static void ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings, const column_binding_set_t &required,
 	                                        column_binding_set_t &unused, const std::function<void()> &checkpoint = {},

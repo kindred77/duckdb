@@ -83,11 +83,32 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
 	}
 
 	const auto &filter = op.Cast<LogicalFilter>();
-	if (filter.expressions.size() != 1) {
+	if (filter.expressions.empty() || filter.expressions.size() > 2) {
 		return cant_optimize;
 	}
 
-	const auto comparison = filter.expressions[0]->GetExpressionType();
+	// The binder can split BETWEEN into two comparisons. Keep both predicates above the window.
+	idx_t bound = 0;
+	if (filter.expressions.size() == 2) {
+		auto is_lower = [](ExpressionType type) {
+			return type == ExpressionType::COMPARE_GREATERTHAN || type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+		};
+		bound = is_lower(filter.expressions.front()->GetExpressionType()) ? 1 : 0;
+		auto &lower = *filter.expressions[1 - bound];
+		auto &upper = *filter.expressions[bound];
+		if (!is_lower(lower.GetExpressionType()) ||
+		    (upper.GetExpressionType() != ExpressionType::COMPARE_LESSTHAN &&
+		     upper.GetExpressionType() != ExpressionType::COMPARE_LESSTHANOREQUALTO)) {
+			return cant_optimize;
+		}
+		auto &args = lower.Cast<BoundFunctionExpression>().GetChildren();
+		if (args[1]->GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
+		    !args[0]->Equals(*upper.Cast<BoundFunctionExpression>().GetChildren()[0])) {
+			return cant_optimize;
+		}
+	}
+
+	const auto comparison = filter.expressions[bound]->GetExpressionType();
 	idx_t left_idx = 0;
 	idx_t right_idx = 1;
 	switch (comparison) {
@@ -102,7 +123,7 @@ optional_idx WindowFusion::CanOptimize(LogicalOperator &op) {
 		return cant_optimize;
 	}
 
-	auto &filter_comparison = filter.expressions[0]->Cast<BoundFunctionExpression>();
+	auto &filter_comparison = filter.expressions[bound]->Cast<BoundFunctionExpression>();
 	auto &right = *filter_comparison.GetChildren()[right_idx];
 
 	if (right.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {

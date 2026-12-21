@@ -1,0 +1,62 @@
+# name: test/optimizer/cbo/native_window_rewrites.test
+# description: CBO preserves fused window limits and independent rewrite controls
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}
+
+statement ok
+CREATE TABLE ranked AS SELECT i, i%2 AS g FROM range(20) t(i)
+
+query II
+EXPLAIN SELECT i FROM ranked QUALIFY row_number() OVER () <= 2
+----
+physical_plan	<REGEX>:.*STREAMING_WINDOW.*Limit.*
+
+query II
+EXPLAIN SELECT i FROM ranked QUALIFY row_number() OVER (ORDER BY i) BETWEEN 2 AND 4
+----
+physical_plan	<REGEX>:.*FILTER.*WINDOW.*Limit.*
+
+query I
+SELECT i FROM ranked QUALIFY row_number() OVER (ORDER BY i) < 5 AND row_number() OVER (ORDER BY i) >= 2 ORDER BY i
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM (SELECT i FROM ranked QUALIFY row_number() OVER () BETWEEN 2 AND 4)
+----
+3
+
+statement ok
+SET disabled_optimizers='top_n_window_elimination'
+
+query II
+EXPLAIN SELECT i FROM ranked QUALIFY row_number() OVER (PARTITION BY g ORDER BY i) = 1
+----
+physical_plan	<REGEX>:.*WINDOW.*
+
+query I
+SELECT i FROM ranked QUALIFY row_number() OVER (PARTITION BY g ORDER BY i) = 1 ORDER BY i
+----
+0
+1
+
+statement ok
+SET disabled_optimizers='window_fusion'
+
+query II
+EXPLAIN SELECT i FROM ranked QUALIFY row_number() OVER () <= 2
+----
+physical_plan	<!REGEX>:.*STREAMING_WINDOW.*Limit.*
+
+query I
+SELECT i FROM ranked QUALIFY row_number() OVER (PARTITION BY g ORDER BY i) = 1 ORDER BY i
+----
+0
+1
