@@ -1354,3 +1354,17 @@ count(CASE ...) 变为 count() FILTER (WHERE ok)，三组两列计数均为 5。
 强制 CBO 重跑原五份条件聚合文件，statistics 通过，另四份首次失败位置未变。
 365、265、228 行均已生成 FILTER，差异是 sum 与 sum_no_overflow。
 guards:176 为算术表达式的 FILTER 断言。后续先核对统计回调依赖，保留原断言。
+
+### 第 36 项聚合与窗口的输入上界
+
+NativeStatisticsSnapshot 已保存独立的 max_cardinality，但 NativeStatisticsColumns 和
+PrepareFunctionMetadata 只转交点估计，原生 SumAccumulatorBounds::TryGet 因而拒绝窄累加器。
+现将来源或结构证明的上界随代表、已选和映射后的列视图一起传给 StatisticsPropagator，
+不把估计当上界。回调仍在定价和固定构造之前执行，未按函数名特判。
+
+单任务构建与首轮定向回归约 820 秒，采样最高 80°C。81 项通过，新增正例因无分组时
+过滤已下推到扫描而未匹配，改用分组正例后该文件通过。覆盖安全特化、关闭统计传播、
+超出 64 位的精确结果 10000000000000000000、别名映射和窗口恢复。
+强制 CBO 七份文件中五份整份通过（两份 sum_no_overflow、条件聚合 distinct_filter、
+exactness、statistics）。原 365、265、228 行均通过。主文件推进至 377，两个恒真过滤
+消除后仍执行两份相同 SUM。guards:176 仍为原计划差异，须区分下推与丢失过滤。

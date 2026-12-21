@@ -129,11 +129,12 @@ public:
 
 	const idx_t estimated_rows;
 	const optional_idx rows;
+	const optional_idx max_cardinality;
 
 private:
 	friend class NativeStatisticsProvider;
 	NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>> columns, MemoSlotMapping mapping,
-	                        idx_t estimated_rows, bool unknown_rows);
+	                        idx_t estimated_rows, bool unknown_rows, optional_idx max_cardinality);
 
 	shared_ptr<const vector<NativeColumnStatistics>> columns;
 	optional<MemoSlotMapping> mapping;

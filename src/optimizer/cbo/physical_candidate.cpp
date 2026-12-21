@@ -2259,6 +2259,11 @@ struct NativePhysicalCandidateProvider::State {
 			} else {
 				auto rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.rows.GetIndex())
 				                                 : make_uniq<NodeStatistics>();
+				// A bound is independent of the estimate, including when the point estimate is unknown.
+				if (input.max_cardinality.IsValid()) {
+					rows->has_max_cardinality = true;
+					rows->max_cardinality = input.max_cardinality.GetIndex();
+				}
 				if (resume) {
 					cursor.propagator = make_uniq<StatisticsPropagator>(context, [work]() mutable { work.Step(); });
 					cursor.progress = make_uniq<StatisticsPropagator::OperatorProgress>();

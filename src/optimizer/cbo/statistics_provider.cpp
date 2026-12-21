@@ -1090,7 +1090,7 @@ GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer
 NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &representative)
     : estimated_rows(representative->estimated_rows),
       rows(representative->rows.IsValid() ? optional_idx(estimated_rows) : optional_idx()),
-      columns(representative, &representative->GetColumns()) {
+      max_cardinality(representative->max_cardinality), columns(representative, &representative->GetColumns()) {
 }
 
 NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &selected,
@@ -1098,13 +1098,14 @@ NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeSt
     : NativeStatisticsColumns(
           shared_ptr<const vector<NativeColumnStatistics>>(selected, &selected->GetColumns()), std::move(mapping_p),
           !unknown_rows && selected->rows.IsValid() ? selected->GetCardinalityForPlan() : selected->estimated_rows,
-          unknown_rows || !selected->rows.IsValid()) {
+          unknown_rows || !selected->rows.IsValid(), selected->max_cardinality) {
 }
 
 NativeStatisticsColumns::NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>> columns_p,
-                                                 MemoSlotMapping mapping_p, idx_t estimated_rows_p, bool unknown_rows)
+                                                 MemoSlotMapping mapping_p, idx_t estimated_rows_p, bool unknown_rows,
+                                                 optional_idx max_cardinality_p)
     : estimated_rows(estimated_rows_p), rows(unknown_rows ? optional_idx() : optional_idx(estimated_rows)),
-      columns(std::move(columns_p)), mapping(std::move(mapping_p)) {
+      max_cardinality(max_cardinality_p), columns(std::move(columns_p)), mapping(std::move(mapping_p)) {
 	if (mapping->GetColumnCount() != columns->size()) {
 		throw InvalidInputException("CBO plan statistics have an invalid output layout");
 	}
@@ -1122,7 +1123,8 @@ NativeStatisticsColumns NativeStatisticsProvider::GetGroupColumns(GroupId group)
 	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
 	// Keep the frozen columns alive across a suspended rule without exposing mutable relation statistics.
 	return NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>>(entry, &view.columns),
-	                               std::move(mapping), view.GetEstimatedRows(), !view.rows.IsValid());
+	                               std::move(mapping), view.GetEstimatedRows(), !view.rows.IsValid(),
+	                               view.relation.max_cardinality);
 }
 
 NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group) {
