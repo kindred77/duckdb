@@ -1,0 +1,74 @@
+# name: test/optimizer/cbo/native_filter_order.test
+# description: CBO orders cheap predicates first while preserving observable evaluation
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET explain_output='optimized_only'
+
+statement ok
+SET disabled_optimizers='filter_pushdown,expression_rewriter,statistics_propagation'
+
+statement ok
+CREATE TABLE predicate_input(i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO predicate_input VALUES (0, 'bad'), (1, '2'), (2, NULL), (NULL, '3')
+
+query II
+EXPLAIN SELECT i FROM predicate_input WHERE length(s) > 1 AND i > 0
+----
+logical_opt	<REGEX>:.*i >.*length.*
+
+query II
+EXPLAIN SELECT i FROM predicate_input WHERE length(s) > 1 OR i > 0
+----
+logical_opt	<REGEX>:.*i >.*OR.*length.*
+
+query I
+SELECT i FROM predicate_input WHERE length(s) > 1 OR i > 0 ORDER BY i
+----
+0
+1
+2
+
+query II
+EXPLAIN SELECT i FROM predicate_input WHERE __internal_barrier(length(s) > 1) AND i > 0
+----
+logical_opt	<REGEX>:.*barrier.*i >.*
+
+query I
+SELECT i FROM predicate_input WHERE i > 0 AND CAST(s AS INTEGER) > 0
+----
+1
+
+statement error
+SELECT i FROM predicate_input WHERE CAST(s AS INTEGER) > 0 AND i > 0
+----
+<REGEX>:Conversion Error:.*bad.*
+
+statement ok
+CREATE SEQUENCE predicate_visits
+
+query I
+SELECT count(*) FROM range(100000) t(i) WHERE nextval('predicate_visits') > 0 AND i < 1
+----
+1
+
+query I
+SELECT currval('predicate_visits')
+----
+100000
+
+statement ok
+SET disabled_optimizers='filter_pushdown,expression_rewriter,statistics_propagation,reorder_filter'
+
+query II
+EXPLAIN SELECT i FROM predicate_input WHERE length(s) > 1 AND i > 0
+----
+logical_opt	<REGEX>:.*length.*i >.*

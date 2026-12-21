@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -61,6 +62,10 @@ struct ScanPushdownGeneration {
 				                        FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 				auto &plan = fragment->GetPlan();
 				plan = pushdown.Rewrite(std::move(plan));
+				if (plan->type == LogicalOperatorType::LOGICAL_FILTER &&
+				    !context.OptimizerDisabled(OptimizerType::REORDER_FILTER)) {
+					ExpressionHeuristics(context.optimizer).ReorderLocal(*plan);
+				}
 				context.budget.CheckInterrupt();
 				plan->ResolveOperatorTypes();
 				if (plan->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {

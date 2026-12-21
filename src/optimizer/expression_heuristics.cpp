@@ -17,15 +17,14 @@ unique_ptr<LogicalOperator> ExpressionHeuristics::Rewrite(unique_ptr<LogicalOper
 }
 
 void ExpressionHeuristics::VisitOperator(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		// reorder all filter expressions
-		if (op.expressions.size() > 1) {
-			ReorderExpressions(op.expressions);
-		}
-	}
-
-	// traverse recursively through the operator tree
 	VisitOperatorChildren(op);
+	ReorderLocal(op);
+}
+
+void ExpressionHeuristics::ReorderLocal(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.expressions.size() > 1) {
+		ReorderExpressions(op.expressions);
+	}
 	VisitOperatorExpressions(op);
 }
 
@@ -49,8 +48,7 @@ void ExpressionHeuristics::ReorderExpressions(vector<unique_ptr<Expression>> &ex
 	};
 
 	for (idx_t i = 0; i < expressions.size(); i++) {
-		if (expressions[i]->CanThrow() || ExpressionBarrier::Contains(*expressions[i])) {
-			// do not allow reordering if an expression can throw, or carries a barrier
+		if (ExpressionBarrier::Required(*expressions[i]) || ExpressionBarrier::Contains(*expressions[i])) {
 			return;
 		}
 	}
@@ -63,8 +61,8 @@ void ExpressionHeuristics::ReorderExpressions(vector<unique_ptr<Expression>> &ex
 		expression_costs.push_back({std::move(expressions[i]), cost});
 	}
 
-	// sort by cost and put back in place
-	sort(expression_costs.begin(), expression_costs.end());
+	// A residual filter can be ordered again after pushdown. Keep equal-cost terms in place.
+	std::stable_sort(expression_costs.begin(), expression_costs.end());
 	for (idx_t i = 0; i < expression_costs.size(); i++) {
 		expressions[i] = std::move(expression_costs[i].expr);
 	}

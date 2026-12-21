@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/optimizer/window_fusion.hpp"
@@ -60,9 +61,11 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget, bool prepare_values) {
 	const bool prepare_aggregates = !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) ||
 	                                !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
-	if (!prepare_aggregates && !prepare_values) {
+	const bool reorder = !optimizer.OptimizerDisabled(OptimizerType::REORDER_FILTER) && budget.GetRemainingWork();
+	if (!prepare_aggregates && !prepare_values && !reorder) {
 		return;
 	}
+	ExpressionHeuristics heuristics(optimizer);
 	vector<pair<reference<LogicalOperator>, idx_t>> pending {{root, 0}};
 	idx_t nodes = 0;
 	bool changed = false;
@@ -74,6 +77,9 @@ void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBu
 			throw InvalidInputException("CBO operator input preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
+		if (reorder && ReserveInputPass(budget, 1)) {
+			heuristics.ReorderLocal(op);
+		}
 		if (prepare_aggregates && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			auto &aggregate = op.Cast<LogicalAggregate>();
 			bool volatile_inputs = false;
