@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
@@ -187,6 +188,58 @@ static NativeRuleDefinition CreateDomainRule() {
 		           restriction.children[1]->children[0]->type ==
 		               (runtime ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_EXPRESSION_GET) &&
 		           NativePhysicalCandidateProvider::HasImplementation(restriction);
+	    },
+	    64, 64);
+	return rule;
+}
+
+static NativeRuleDefinition CreateInListRule(LogicalOperatorType type) {
+	NativeRuleDefinition rule;
+	rule.name = type == LogicalOperatorType::LOGICAL_FILTER ? "filter_in_list" : "project_in_list";
+	rule.option = OptimizerType::IN_CLAUSE;
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		// Do not multiply split-filter alternatives by all placements of a new MARK join.
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.expressions.size() != 1) {
+			return false;
+		}
+		for (auto &expr : op.expressions) {
+			if (InClauseRewriter::HasRewritableInClause(*expr)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	rule.legal = [type](const MemoBinding &binding, NativeRuleContext &context) {
+		// Pushdown can recreate a single predicate above each alternative join or filtered scan.
+		if (type == LogicalOperatorType::LOGICAL_FILTER) {
+			auto input = context.memo.GetRepresentativeExpressionId(binding.children.front().group);
+			auto &op = context.memo.GetOperatorSnapshot(input).GetOperator();
+			if (op.type != LogicalOperatorType::LOGICAL_GET || op.Cast<LogicalGet>().table_filters.HasFilters()) {
+				return false;
+			}
+		}
+		return IsRegionLegal(binding, context);
+	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    auto &input = *plan->children.front();
+		    InClauseRewriter rewrite(optimizer.context, optimizer, InClauseRewriter::BuildInput::VALUES);
+		    plan = rewrite.Rewrite(std::move(plan));
+		    plan->ResolveOperatorTypes();
+		    optional_ptr<LogicalOperator> child = *plan->children.front();
+		    idx_t depth = 1;
+		    while (child != &input) {
+			    optimizer.context.InterruptCheck();
+			    if (++depth >= 64 || child->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			        child->Cast<LogicalComparisonJoin>().join_type != JoinType::MARK ||
+			        !NativePhysicalCandidateProvider::HasImplementation(*child)) {
+				    return false;
+			    }
+			    child = *child->children.front();
+		    }
+		    return depth > 1;
 	    },
 	    64, 64);
 	return rule;
@@ -1203,6 +1256,8 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 }
 
 void RegisterNativeFilteringJoinRules(NativeRuleRegistry &registry) {
+	registry.RegisterRule(CreateInListRule(LogicalOperatorType::LOGICAL_FILTER));
+	registry.RegisterRule(CreateInListRule(LogicalOperatorType::LOGICAL_PROJECTION));
 	registry.RegisterRule(CreateFilteringMarkRule());
 	registry.RegisterRule(CreateDomainRule<true, false>());
 	registry.RegisterRule(CreateDomainRule<false, false>());

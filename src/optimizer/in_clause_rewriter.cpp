@@ -1,3 +1,6 @@
+#include "duckdb/planner/operator/logical_expression_get.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -132,20 +135,29 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 	}
 	// IN clause with many constant children
 	// generate a mark join that replaces this IN expression
-	// first generate a ColumnDataCollection from the set of expressions
 	vector<LogicalType> types = {in_type};
-	auto collection = make_uniq<ColumnDataCollection>(context, types);
+	unique_ptr<ColumnDataCollection> collection;
+	vector<vector<unique_ptr<Expression>>> rows;
 	ColumnDataAppendState append_state;
-	collection->InitializeAppend(append_state);
-
 	DataChunk chunk;
-	chunk.Initialize(context, types);
+	if (build_input == BuildInput::COLLECTION) {
+		collection = make_uniq<ColumnDataCollection>(context, types);
+		collection->InitializeAppend(append_state);
+		chunk.Initialize(context, types);
+	} else {
+		rows.reserve(expr.GetChildren().size() - 1);
+	}
 	for (idx_t i = 1; i < expr.GetChildren().size(); i++) {
 		// resolve this expression to a constant
 		Value value;
 		if (!ExpressionExecutor::TryEvaluateScalar(context, *expr.GetChildren()[i], value)) {
 			// error while evaluating scalar
 			return nullptr;
+		}
+		if (!collection) {
+			rows.emplace_back();
+			rows.back().push_back(make_uniq<BoundConstantExpression>(std::move(value)));
+			continue;
 		}
 		chunk.data[0].Append(value);
 		if (chunk.size() == STANDARD_VECTOR_SIZE || i + 1 == expr.GetChildren().size()) {
@@ -154,16 +166,20 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 			chunk.Reset();
 		}
 	}
-	// now generate a ChunkGet that scans this collection
 	auto chunk_index = optimizer.binder.GenerateTableIndex();
-	auto chunk_scan = make_uniq<LogicalColumnDataGet>(chunk_index, types, std::move(collection));
-
-	// then we generate the MARK join with the chunk scan on the RHS
+	unique_ptr<LogicalOperator> build;
+	if (collection) {
+		build = make_uniq<LogicalColumnDataGet>(chunk_index, types, std::move(collection));
+	} else {
+		// Keep literal lineage visible until the physical implementation materializes the values.
+		build = make_uniq<LogicalExpressionGet>(chunk_index, types, std::move(rows));
+		build->AddChild(make_uniq<LogicalDummyScan>(optimizer.binder.GenerateTableIndex()));
+	}
 	auto mark_index = optimizer.binder.GenerateTableIndex();
 	auto join = make_uniq<LogicalComparisonJoin>(JoinType::MARK);
 	join->mark_index = mark_index;
 	join->AddChild(std::move(root));
-	join->AddChild(std::move(chunk_scan));
+	join->AddChild(std::move(build));
 	// create the JOIN condition
 	JoinCondition cond(std::move(expr.GetChildrenMutable()[0]),
 	                   make_uniq<BoundColumnRefExpression>(in_type, ColumnBinding(chunk_index, ProjectionIndex(0))),

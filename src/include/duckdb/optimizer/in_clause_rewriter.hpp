@@ -19,11 +19,15 @@ class Optimizer;
 
 class InClauseRewriter : public LogicalOperatorVisitor {
 public:
-	explicit InClauseRewriter(ClientContext &context, Optimizer &optimizer) : context(context), optimizer(optimizer) {
+	enum class BuildInput : uint8_t { COLLECTION, VALUES };
+	explicit InClauseRewriter(ClientContext &context, Optimizer &optimizer,
+	                          BuildInput build_input = BuildInput::COLLECTION)
+	    : context(context), optimizer(optimizer), build_input(build_input) {
 	}
 
 	ClientContext &context;
 	Optimizer &optimizer;
+	const BuildInput build_input;
 	optional_ptr<LogicalOperator> current_op;
 	unique_ptr<LogicalOperator> root;
 
