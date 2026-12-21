@@ -61,7 +61,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 冻结的投影及聚合现在可通过 `MemoExpressionHandle::AnalyzeCommonSubExpressions` 使用原生只读计数。结果按代表表达式的先序路径排序，拥有同一类的出现路径和输入列绑定，路径数就是引用次数。路径属于分析时的同一冻结算子，不能跨布局变更使用。分析先检查可见表达式深度，对树访问、哈希和比较计入生成预算。局部额度停止时丢弃尚未返回的结果，随后可用同一原始输入重试。分析会拒绝未验证的抛错、相关引用、参数、有副作用的表达式及隐藏的 lambda 函数体。回归验证了投影和聚合、预算停止后重试、只读性以及按深度拒绝。Linux RelWithDebInfo 重建 11 个目标，139 项定向及相邻测试通过，零失败和跳过。候选生成仍需按实际保留的父项扣减子项引用，并验证聚合过滤、列重绑和定价。
 
 - [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
-- [ ] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
+- [x] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
 
 #### 绑定常量的表示差异
 
@@ -180,8 +180,16 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 
 别名对照分别置换输入组的三个槽及输出组的四个槽，再从归并前的投影登记候选。独立和共享计划均按归并后的输出顺序返回相同类型和列值，覆盖同类型输入交换、异类型槽、NULL 及重复输出。再次应用共享规则不增加候选。
 
-- [ ] 在 `test/optimizer/cbo_native_rules.cpp` 和上述 SQL 中复现前两例。用返回输入值的确定性测试函数替换 lower，按向量长度累加处理数，排除准备期调用。输入 4,097 个不同的非 NULL 平坦向量值时每个共享表达式处理 4,097 个值，原始独立方案处理 8,194 个。另测空输入、NULL、多批次、嵌套重复、别名换序及重复输出。
-- [ ] 按 `COMMON_SUBEXPRESSIONS` 开关控制同一 Projection 或 Aggregate 的合法求值域。继续对照聚合 FILTER、DISTINCT、分组键和输出语义，核对两个候选分别执行、父子重复的辅助列和二次应用收敛。客户端入口证据见 E3。
+- [x] 在 `test/optimizer/cbo_native_rules.cpp` 和上述 SQL 中复现前两例。用返回输入值的确定性测试函数替换 lower，按向量长度累加处理数，排除准备期调用。输入 4,097 个不同的非 NULL 平坦向量值时每个共享表达式处理 4,097 个值，原始独立方案处理 8,194 个。另测空输入、NULL、多批次、嵌套重复、别名换序及重复输出。
+- [x] 按 `COMMON_SUBEXPRESSIONS` 开关控制同一 Projection 或 Aggregate 的合法求值域。继续对照聚合 FILTER、DISTINCT、分组键和输出语义，核对两个候选分别执行、父子重复的辅助列和二次应用收敛。客户端入口证据见 E3。
+
+#### 同域共享复验
+
+2026-12-21 在 9784f3f9512 的构建上复验共享候选、只读分析与相邻规则 40 项，另验客户端 SQL 和相关作用域 3 项，全部通过。
+`cbo_rules.cpp` 的只读分析对照检查重复分析、输入换位、提前中断、Memo 版本和算子文本。
+`cbo_native_rules.cpp` 的 `cbo_cse_candidate` 检查禁用、双候选、实际计数、辅助列和重应用。
+`expression_sharing.test` 新增两种入口下的嵌套投影、重复聚合输出、全 NULL 和空输入。
+客户端只对照结果，计算次数由固定计划验证。E2 两项关闭，E1 全部身份反例与 E3 适用域仍单列。
 
 #### 分组聚合复用过滤槽
 
@@ -273,7 +281,7 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 - [x] [根条件后的客户端复测](gporca_alignment_a5_6_cse_client_measurement.md#共享规则根条件后的客户端复测)已按 ABBA 块分离物理规划和执行 CPU，短查询相对开销仍在。
 - [x] [一次性规划归因](gporca_alignment_a5_6_cse_planning_work.md#接口统一与短查询归因结论)已按轮次上限结束。长串聚合规划预警转第 9 项，性能与回退总门仍开放。
 - [x] [单行投影的内存选择边界](#单行投影的内存选择边界)已验证紧预算下共享胜出、独立候选可执行和两种剪枝模式的覆盖。
-- [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `ReusedAggregateExpressionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
+- [ ] 继续核对 `optimizer/cbo/physical_candidate.cpp` 的 `AggregateProjectionProgress`、`AggregateProjectionWork` 及 `cost_model.cpp` 的剩余适用域，复用 `AggregateExpressionSlots` 和现有物理参数，与 Task 8 第 4 项共用计价。保留固定候选中的昂贵、便宜、超内存共享落选及原始可执行路径对照。
 
 #### 投影分支中的整批引用
 
