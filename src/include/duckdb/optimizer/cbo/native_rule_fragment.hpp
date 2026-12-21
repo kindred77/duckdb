@@ -15,6 +15,7 @@ class LogicalProjection;
 class NativeRuleFragment {
 public:
 	class CopyProgress;
+	struct Generation;
 	using CopyNodeObserver = std::function<void(const MemoBinding &, const LogicalOperator &, bool unchanged_inputs)>;
 	//! For unary paths, comparison joins, cross products and positional set operations.
 	static unique_ptr<NativeRuleFragment>

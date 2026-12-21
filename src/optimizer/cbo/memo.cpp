@@ -886,6 +886,25 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		}
 		empty_join_source = proof.source;
 	}
+	idx_t merged_occurrence = 0;
+	if (candidate.scan_pair) {
+		const auto &proof = *candidate.scan_pair;
+		if (&proof.memo.get() != this || (origin && origin->source != proof.source) ||
+		    !IsCurrentLogicalExpression(proof.source, proof.source_identity) ||
+		    !IsCurrentLogicalExpression(proof.retained, proof.retained_identity) ||
+		    !IsCurrentLogicalExpression(proof.removed, proof.removed_identity) ||
+		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target) || proof.retained == proof.removed ||
+		    candidate.expressions.front().scan_source != proof.retained || HasMergedScan(proof.retained) ||
+		    HasMergedScan(proof.removed)) {
+			throw InvalidInputException("Stale or unrelated aggregate scan pair");
+		}
+		const auto &removed = GetExpression(proof.removed);
+		if (!removed.occurrence || !removed.children.empty() ||
+		    removed.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
+			throw InvalidInputException("Missing aggregate scan occurrence");
+		}
+		merged_occurrence = removed.occurrence;
+	}
 	idx_t projection_occurrence = 0;
 	if (candidate.volatile_projection) {
 		const auto &proof = *candidate.volatile_projection;
@@ -1264,7 +1283,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
 			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence,
 			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
-			    root ? projection_occurrence : 0, empty_join_source);
+			    root ? projection_occurrence : 0, empty_join_source, inserted.empty() ? merged_occurrence : 0);
 			if (root && result.group == insertion_target) {
 				return result;
 			}
@@ -1338,14 +1357,12 @@ MemoInsertion Memo::InsertNewGroupMember(GroupId group, unique_ptr<GroupExpressi
 	return {group, id};
 }
 
-MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
-                                                  GroupExpressionId scan_source,
-                                                  GroupExpressionId partitioned_cover_source,
-                                                  optional<NativePartitionEstimate> partition_estimate,
-                                                  bool row_number_output, GroupExpressionId top_key_cover_source,
-                                                  idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin,
-                                                  GroupId insertion_target, GroupExpressionId shared_aggregate_source,
-                                                  idx_t source_occurrence, GroupExpressionId empty_join_source) {
+MemoInsertion Memo::InsertGroupExpressionInternal(
+    unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children, GroupExpressionId scan_source,
+    GroupExpressionId partitioned_cover_source, optional<NativePartitionEstimate> partition_estimate,
+    bool row_number_output, GroupExpressionId top_key_cover_source, idx_t top_key_cover_occurrence,
+    optional<ExpressionOrigin> origin, GroupId insertion_target, GroupExpressionId shared_aggregate_source,
+    idx_t source_occurrence, GroupExpressionId empty_join_source, idx_t merged_scan_occurrence) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -1395,6 +1412,9 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			}
 		}
 		source_occurrence = source.occurrence;
+		if (!merged_scan_occurrence) {
+			merged_scan_occurrence = source.merged_scan_occurrence;
+		}
 	}
 	auto expression = make_uniq<GroupExpression>();
 	expression->origin = origin;
@@ -1403,6 +1423,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 	expression->partitioned_cover_source = partitioned_cover_source;
 	expression->shared_aggregate_source = shared_aggregate_source;
 	expression->empty_join_source = empty_join_source;
+	expression->merged_scan_occurrence = merged_scan_occurrence;
 	expression->top_key_cover_source = top_key_cover_source;
 	expression->top_key_cover_occurrence = top_key_cover_occurrence;
 	expression->partition_estimate = partition_estimate;
@@ -1916,6 +1937,9 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 	if (expression.snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_TOP_N) {
 		hash = CombineHash(hash, expression.snapshot->GetOperator().Cast<LogicalTopN>().warn_unordered_offset);
 	}
+	if (expression.merged_scan_occurrence) {
+		hash = CombineHash(hash, expression.merged_scan_occurrence);
+	}
 	if (expression.empty_join_source.IsValid()) {
 		hash = CombineHash(hash, expression.empty_join_source.index);
 	}
@@ -2260,7 +2284,8 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 	}
 	if (left.partitioned_cover_source != right.partitioned_cover_source ||
 	    left.shared_aggregate_source != right.shared_aggregate_source ||
-	    left.empty_join_source != right.empty_join_source) {
+	    left.empty_join_source != right.empty_join_source ||
+	    left.merged_scan_occurrence != right.merged_scan_occurrence) {
 		return false;
 	}
 	if (left.top_key_cover_source != right.top_key_cover_source ||
@@ -2483,6 +2508,9 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 		Summary result;
 		if (expression.occurrence) {
 			result.occurrences.push_back(expression.occurrence);
+			if (expression.merged_scan_occurrence) {
+				result.occurrences.push_back(expression.merged_scan_occurrence);
+			}
 		}
 		// A proven empty join has no executable children, but retains the source scan lineage.
 		const auto &children =
@@ -2627,6 +2655,10 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 		return cache.emplace(current.index, summarize(GetRepresentativeExpression(current), level)).first->second;
 	};
 	return summarize(root, 0).occurrences;
+}
+
+bool Memo::HasMergedScan(GroupExpressionId expression) const {
+	return GetExpression(expression).merged_scan_occurrence != 0;
 }
 
 GroupExpressionId Memo::GetTopKeySource(GroupExpressionId expression) const {

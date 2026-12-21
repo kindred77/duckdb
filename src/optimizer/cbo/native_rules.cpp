@@ -1,6 +1,10 @@
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/self_join_aggregate.hpp"
+#include "duckdb/optimizer/join_to_semi_join.hpp"
+#include "duckdb/optimizer/scalar_aggregate_merger.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -424,24 +428,89 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 	}
 }
 
-struct FrozenFragmentGeneration {
+} // namespace
+
+struct NativeRuleFragment::Generation {
+	unique_ptr<NativeCandidatePlan::ScanPairCertificate> pair;
+
+	bool MergeScans(const MemoBinding &binding, NativeRuleContext &context, OptimizerType type) {
+		auto &memo = context.memo;
+		auto &inputs = fragment->boundaries;
+		if (inputs.size() != 2) {
+			return false;
+		}
+		for (auto &entry : inputs) {
+			auto id = entry.second.scan_source;
+			if (!id.IsValid() || memo.HasMergedScan(id)) {
+				return false;
+			}
+			auto &get = memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalGet>();
+			auto table = get.GetTable();
+			if (!table || !table->IsDuckTable() || get.bind_info || get.has_pushed_projection ||
+			    ClassifyLogicalOperatorLocalRepeatability(get) != LogicalOperatorRepeatability::REPEATABLE) {
+				return false;
+			}
+		}
+		auto &plan = fragment->GetPlan();
+		if (type == OptimizerType::SELF_JOIN_AGGREGATE) {
+			SelfJoinAggregate rewriter(context.optimizer);
+			plan = rewriter.Optimize(std::move(plan));
+		} else {
+			ScalarAggregateMerger rewriter(context.optimizer);
+			rewriter.Optimize(plan);
+		}
+		context.budget.CheckInterrupt();
+		reference<LogicalOperator> leaf = *plan;
+		while (leaf.get().children.size() == 1) {
+			leaf = *leaf.get().children.front();
+		}
+		if (leaf.get().type != LogicalOperatorType::LOGICAL_GET || !leaf.get().children.empty()) {
+			return false;
+		}
+		auto kept = inputs.find(reinterpret_cast<uintptr_t>(&leaf.get()));
+		if (kept == inputs.end()) {
+			return false;
+		}
+		auto retained = kept->second.scan_source;
+		auto other = inputs.begin();
+		if (other == kept) {
+			++other;
+		}
+		auto removed = other->second.scan_source;
+		auto &scan = leaf.get().Cast<LogicalGet>();
+		if (memo.GetOperatorSnapshot(removed).GetOperator().Cast<LogicalGet>().GetTable().get() !=
+		        scan.GetTable().get() ||
+		    !NativeScansEqual(scan, memo.GetOperatorSnapshot(retained).GetOperator().Cast<LogicalGet>(),
+		                      [&]() { context.budget.CheckInterrupt(); })) {
+			return false;
+		}
+		// A separate leaf carries both scan identities through subsequent pushdowns.
+		kept->second.reuse_scan = false;
+		inputs.erase(other);
+		using Proof = NativeCandidatePlan::ScanPairCertificate;
+		pair = make_uniq<Proof>(Proof {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
+		                               retained, memo.GetLogicalExpressionIdentity(retained), removed,
+		                               memo.GetLogicalExpressionIdentity(removed)});
+		return true;
+	}
+
 	NativeRuleFragment::CopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
 	optional<NativeCandidatePlan> candidate;
 	vector<idx_t> mapping;
 
 	void Run(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
-	         FrozenFragmentRewrite rewrite, idx_t maximum_nodes, idx_t maximum_depth) {
+	         FrozenFragmentRewrite rewrite, idx_t maximum_nodes, idx_t maximum_depth, optional<OptimizerType> merge) {
 		if (!candidate) {
 			if (!fragment) {
 				fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
 				                                                 context.optimizer.binder, copy, false, maximum_nodes,
-				                                                 maximum_depth);
+				                                                 maximum_depth, merge.has_value());
 				if (!fragment) {
 					return;
 				}
 				const auto source = fragment->GetPlan()->type;
-				if (!rewrite(context.optimizer, fragment->GetPlan())) {
+				if (merge ? !MergeScans(binding, context, *merge) : !rewrite(context.optimizer, fragment->GetPlan())) {
 					return;
 				}
 				if (source == LogicalOperatorType::LOGICAL_DELIM_JOIN &&
@@ -454,12 +523,14 @@ struct FrozenFragmentGeneration {
 			if (!candidate) {
 				return;
 			}
+			candidate->scan_pair = std::move(pair);
 			fragment.reset();
 		}
 		emit.TryEmitPreparedPlan(*candidate, mapping);
 	}
 };
 
+namespace {
 enum class CTERewrite : uint8_t { INLINE_EMPTY, INLINE_SINGLE, RESTRICT };
 
 struct CTEGeneration {
@@ -664,18 +735,23 @@ struct CTEGeneration {
 
 } // namespace
 
-NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
-                                                                idx_t maximum_depth) {
+static NativeCandidateEmitter::Generator CreateFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
+                                                                 idx_t maximum_depth, optional<OptimizerType> merge) {
 	return [=](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		FrozenFragmentGeneration generation;
-		generation.Run(binding, context, emit, rewrite, maximum_nodes, maximum_depth);
+		NativeRuleFragment::Generation generation;
+		generation.Run(binding, context, emit, rewrite, maximum_nodes, maximum_depth, merge);
 		if (context.budget.IsExhausted()) {
-			auto saved = make_shared_ptr<FrozenFragmentGeneration>(std::move(generation));
+			auto saved = make_shared_ptr<NativeRuleFragment::Generation>(std::move(generation));
 			emit.Suspend([=](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
-				saved->Run(next, ctx, out, rewrite, maximum_nodes, maximum_depth);
+				saved->Run(next, ctx, out, rewrite, maximum_nodes, maximum_depth, merge);
 			});
 		}
 	};
+}
+
+NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
+                                                                idx_t maximum_depth) {
+	return CreateFragmentGenerator(rewrite, maximum_nodes, maximum_depth, nullopt);
 }
 
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
@@ -1277,6 +1353,60 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		GenerateUnaryAggregate(binding, context, emit, UnusedAggregateGeneration());
 	};
 	registry.RegisterRule(std::move(unused));
+	auto project = [](MemoPattern input) {
+		return MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {std::move(input)});
+	};
+	auto aggregate = [](MemoPattern input) {
+		return MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+		                                          {std::move(input)});
+	};
+	auto filter = [](MemoPattern input) {
+		return MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {std::move(input)});
+	};
+	auto add_pair = [&](const string &name, OptimizerType option, MemoPattern pattern) {
+		NativeRuleDefinition pair;
+		pair.name = name;
+		pair.option = option;
+		pair.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+		pair.pattern = std::move(pattern);
+		if (option == OptimizerType::SELF_JOIN_AGGREGATE) {
+			pair.root_predicate = [](const LogicalOperator &op) {
+				if (!op.Cast<LogicalAggregate>().IgnoresDuplicates()) {
+					return false;
+				}
+				unordered_set<TableIndex> required;
+				JoinToSemiJoin::AddReadTables(op, required);
+				return required.size() == 1;
+			};
+		}
+		pair.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+			vector<reference<const MemoBinding>> pending {binding};
+			while (!pending.empty()) {
+				context.budget.CheckInterrupt();
+				auto &node = pending.back().get();
+				pending.pop_back();
+				auto &snapshot = context.memo.GetOperatorSnapshot(node.expression);
+				if ((snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_GET &&
+				     snapshot.RequiresSeparateEvaluation()) ||
+				    context.memo.GetPartitionedSource(node.expression).IsValid() ||
+				    context.memo.GetTopKeySource(node.expression).IsValid()) {
+					return false;
+				}
+				for (auto &child : node.children) {
+					pending.push_back(child);
+				}
+			}
+			return true;
+		};
+		pair.generate = CreateFragmentGenerator(nullptr, 64, 64, option);
+		registry.RegisterRule(std::move(pair));
+	};
+	auto cross = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {scan, scan});
+	add_pair("self_join_aggregate", OptimizerType::SELF_JOIN_AGGREGATE, aggregate(project(join)));
+	add_pair("filtered_self_join_aggregate", OptimizerType::SELF_JOIN_AGGREGATE, aggregate(project(filter(cross))));
+	auto branch = project(aggregate(filter(scan)));
+	add_pair("scalar_aggregate_merge", OptimizerType::SCALAR_AGGREGATE_MERGE,
+	         MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {branch, branch}));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

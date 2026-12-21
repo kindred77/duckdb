@@ -118,6 +118,15 @@ private:
 		GroupExpressionId inputs[2];
 		idx_t identities[2];
 	};
+	struct ScanPairCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId source;
+		idx_t source_identity;
+		GroupExpressionId retained;
+		idx_t retained_identity;
+		GroupExpressionId removed;
+		idx_t removed_identity;
+	};
 	struct ProjectionCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
@@ -155,6 +164,7 @@ private:
 	};
 	vector<CandidateExpression> expressions;
 	unique_ptr<EmptyJoinCertificate> empty_join;
+	unique_ptr<ScanPairCertificate> scan_pair;
 	unique_ptr<ProjectionCertificate> volatile_projection;
 	unique_ptr<SharedAggregateCertificate> shared_aggregate;
 	unique_ptr<TopKeyCertificate> top_key;

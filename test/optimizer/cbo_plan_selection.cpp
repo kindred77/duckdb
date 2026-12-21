@@ -697,6 +697,59 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
+TEST_CASE("CBO aggregate rewrites retain scan pair lineage", "[cbo][cbo_plan_selection][cbo_aggregate_scan_pair]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET scalar_aggregate_merge_threshold=1;"
+	              "CREATE TABLE src AS SELECT i%100 k,i%3 v FROM range(10000) t(i);"
+	              "INSERT INTO src VALUES (NULL,1),(NULL,2),(100,NULL),(101,3);"
+	              "CREATE TABLE other AS FROM src; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, bool eligible, idx_t scans, int64_t expected) {
+		CAPTURE(sql, scans);
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			bool merged = false;
+			auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+				    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					    GroupExpressionId id(i);
+					    if (memo.IsLogicalExpression(id) && memo.HasMergedScan(id)) {
+						    merged = true;
+					    }
+				    }
+			    });
+			CHECK(merged == eligible);
+			REQUIRE(selection.root);
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == scans);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	const string self = "SELECT max(k) FROM (SELECT a.k FROM src a JOIN src b ON a.k=b.k AND a.v<>b.v)";
+	const string sibling =
+	    "SELECT (a+b)::BIGINT FROM (SELECT max(v) a FROM src WHERE k<5),(SELECT max(v) b FROM src WHERE k>6)";
+	check(self, true, 1, 99);
+	check("SELECT count(*) FROM (SELECT DISTINCT a.k FROM src a,src b WHERE a.k=b.k AND a.v<>b.v)", true, 1, 100);
+	check("SELECT max(k) FROM (SELECT a.k FROM src a JOIN other b ON a.k=b.k AND a.v<>b.v)", false, 2, 99);
+	check(sibling, true, 2, 5);
+	check("SELECT (a+b)::BIGINT FROM (SELECT max(v) a FROM src WHERE k<10),(SELECT min(v) b FROM src WHERE k<10)", true,
+	      1, 2);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='self_join_aggregate,scalar_aggregate_merge'"));
+	check(self, false, 2, 99);
+	check(sibling, false, 2, 5);
+}
+
 TEST_CASE("CBO competes semi joins below duplicate insensitive aggregates",
           "[cbo][cbo_plan_selection][cbo_semi_rewrite]") {
 	DuckDB db(nullptr);

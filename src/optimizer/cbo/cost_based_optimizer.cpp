@@ -14,6 +14,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -454,6 +455,26 @@ unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<Logi
 	return wrapper;
 }
 
+// These rewrites consolidate two independent reads of the same bound table.
+bool HasRepeatedTable(const Memo &memo, SearchBudget &budget) {
+	const auto &sources = memo.GetStatisticsSources();
+	if (sources.size() < 2) {
+		return false;
+	}
+	reference_set_t<TableCatalogEntry> tables;
+	for (auto id : sources) {
+		budget.RecordMandatoryWork();
+		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			auto table = op.Cast<LogicalGet>().GetTable();
+			if (table && !tables.insert(*table).second) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
@@ -640,10 +661,11 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	const auto native_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	const auto default_collation = Settings::Get<DefaultCollationSetting>(context);
 	const auto perfect_hash_threshold = Settings::Get<PerfectHtThresholdSetting>(context);
+	const auto merge_threshold = Settings::Get<ScalarAggregateMergeThresholdSetting>(context);
 	const auto asof_threshold = Settings::Get<AsofLoopJoinThresholdSetting>(context);
 	const auto asof_ie = Settings::Get<DebugAsofIejoinSetting>(context);
-	validate_configuration = [this, asof_threshold, asof_ie, enabled, debug_disabled, policy, native_memory_limit,
-	                          native_threads, default_collation, perfect_hash_threshold]() {
+	validate_configuration = [this, merge_threshold, asof_threshold, asof_ie, enabled, debug_disabled, policy,
+	                          native_memory_limit, native_threads, default_collation, perfect_hash_threshold]() {
 		if (enabled != Settings::Get<EnableOptimizerSetting>(context) ||
 		    debug_disabled != Settings::Get<DebugDisableOptimizerSetting>(context) ||
 		    policy.disabled != DBConfig::GetConfig(context).GetDisabledOptimizers() ||
@@ -651,6 +673,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		    native_threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
 		    default_collation != Settings::Get<DefaultCollationSetting>(context) ||
 		    perfect_hash_threshold != Settings::Get<PerfectHtThresholdSetting>(context) ||
+		    merge_threshold != Settings::Get<ScalarAggregateMergeThresholdSetting>(context) ||
 		    asof_threshold != Settings::Get<AsofLoopJoinThresholdSetting>(context) ||
 		    asof_ie != Settings::Get<DebugAsofIejoinSetting>(context) || HasOptimizerCallbacks(context)) {
 			throw InternalException("CBO configuration changed during query planning");
@@ -696,6 +719,10 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
 	auto root = memo.InsertLogicalPlan(std::move(plan));
+	if (policy.enabled && !HasRepeatedTable(memo, budget)) {
+		policy.disabled.insert(OptimizerType::SELF_JOIN_AGGREGATE);
+		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
+	}
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);
 	RequiredProperties required;
