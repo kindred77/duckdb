@@ -18,6 +18,9 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_parameter_expression.hpp"
+#include "duckdb/planner/expression/bound_parameter_data.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -195,6 +198,41 @@ static vector<vector<idx_t>> OccurrencePaths(const CommonSubExpressionAnalysis &
 		paths.push_back(analysis.paths.GetPath(node));
 	}
 	return paths;
+}
+
+TEST_CASE("Shared evaluation distinguishes parameter bindings inside an expression", "[cbo][cbo_sharing_e1]") {
+	auto make_test = [](shared_ptr<BoundParameterData> binding) {
+		auto parameter = make_uniq<BoundParameterExpression>(Identifier("p"));
+		parameter->SetReturnType(LogicalType::INTEGER);
+		parameter->ParameterDataMutable() = std::move(binding);
+		return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+		                                          std::move(parameter));
+	};
+	auto binding = make_shared_ptr<BoundParameterData>(Value::INTEGER(1));
+	auto original = make_test(binding);
+	auto copy = original->Copy();
+	auto other = make_test(make_shared_ptr<BoundParameterData>(Value::INTEGER(1)));
+	SharedExpressionEquality equal {nullptr};
+	CHECK(equal(*original, *copy));
+	REQUIRE(original->Equals(*other));
+	REQUIRE(original->Hash() == other->Hash());
+	CHECK_FALSE(equal(*original, *other));
+	binding->SetValue(Value(LogicalType::INTEGER));
+	CHECK(equal(*original, *copy));
+	CHECK_FALSE(equal(*original, *other));
+	Memo memo;
+	auto insert = [&](unique_ptr<Expression> expr) {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(std::move(expr));
+		auto projection = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return memo.InsertLogicalPlan(std::move(projection));
+	};
+	auto group = insert(std::move(original));
+	CHECK(group == insert(std::move(copy)));
+	CHECK(group != insert(std::move(other)));
+	auto unbound = make_test(nullptr);
+	CHECK_FALSE(equal(*unbound, *unbound->Copy()));
 }
 
 TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cbo_cse_collation]") {

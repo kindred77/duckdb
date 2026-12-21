@@ -53,6 +53,11 @@ bool SharedExpressionEquality::MatchesStructure(const Expression &left, const Ex
 		    expected.GetExpressionType() == expr.GetExpressionType() &&
 		    ((expected_type.id() == type.id() && RefersToSameObject(expected_type.GetTypeInfo(), type.GetTypeInfo())) ||
 		     expected_type.EqualsIncludingCollation(type));
+		if (matches && expr.GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
+			// The same parameter name can refer to independent mutable bindings.
+			const auto &binding = expr.Cast<BoundParameterExpression>().ParameterData();
+			matches = binding && binding == expected.Cast<BoundParameterExpression>().ParameterData();
+		}
 		if (matches && expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
 			if (checkpoint) {
 				ChargeExpressionTree(expected, *checkpoint);
