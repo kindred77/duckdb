@@ -1045,3 +1045,18 @@ ApplyFunctionalDependencies。预付输入遍历，保留 DML 屏障和开关。
 默认及相邻回归 80/80。强制 CBO 通过 case_to_filter_aggregate_statistics、remove_redundant_order_keys_deferred
 与 side_effects（含禁用反例）。case_to_filter_aggregate:365、distinct_filter:265、exactness:228、
 guards:176 和 remove_redundant_order_keys:179 尚有 sum_no_overflow、FILTER 或排序键计划差异。后续断言未验。
+
+### 双扫描与二次聚合对照
+
+在 9784f3f9512 的 RelWithDebInfo 构建上用单线程和原预算各做一次 EXPLAIN ANALYZE。后续合入的 RocksDB 变更未参与本次测量。
+只用实际行数和计划归因，不用单次顺序回放的总耗时校准。
+
+- aggregate_reuse:52 的 CBO 胜者在 INNER 上方保留 MARK，事实表读两次，原生读取一次并组合状态。
+  两者输出均为 2 行。现有共享规则面向重复聚合分支。原生 AggregateReuseOptimizer 从 INNER 一侧追溯
+  SEMI 的分组负载，CBO 没有登记 AGGREGATE_REUSE。MergeScans 仅接收两个扫描并要求改写后单叶，
+  Memo 也把被合并的发生身份记在首个表达式。此例还有其他表，直接套用会错误归属扫描。
+  第 34 项保持开放。恢复时先证明多输入中保留扫描的身份和其余输入不变，再按 GPORCA
+  CXformSemiJoinInnerJoinSwap 的列依赖核对交换资格。禁止调低共享价格掩盖缺候选。
+- partial_aggregate_pushdown:75 启用下推时下层将 100000 行减为 1000 行，连接输出 1000 行后再组合。
+  禁用下推时连接输出 100000 行，最终均为 1000 组。原生启发式排除了此形态，CBO 保留两种方案竞争。
+  额外聚合与减少连接工作同时存在，原断言差异仍开放。只有 #5/#9 固定计划平衡重放证明误排名才调整成本。
