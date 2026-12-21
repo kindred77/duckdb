@@ -693,3 +693,15 @@ libduckdb.so SHA256 `2ee9600db91a55f42e54c93326ed0c828af53719e2d5e4b05b66ed756ab
 q01、q09、q10 均未越门，q10 两侧均有原生优化计时。仅 q04 缓冲池越门，
 5276192 → 7926856 字节，各例临时目录峰值为零。三条主要规划预警与上轮统计复用后量级一致。
 不据此重开短查询复制归因。#9 继续核对产品语料、固定执行和正确性门，独立提交树仍待验证。
+
+### A6 取消、恢复及固定聚合对照（680b4a96942）
+
+与上一节同一工作区及二进制。单 worker、至多两线程，6 秒、采样最高 51°C。
+cbo_top_key_cancel、guards、diagnostics、resume 四组及 cbo 目录下 avg_state_results、
+aggregate_alternatives、aggregate_small_memory、native_grouped_distinct、native_limited_distinct、
+native_ungrouped_distinct、materialized_aggregate_reuse 七份 SQL 共 14 项通过，零跳过。
+shell、库、测试扩展与 bundle 前后哈希一致。仅证明此次定向取消和恢复，完整门仍开放。
+
+[同版固定执行](gporca_alignment_a5_avg_sum_cost_audit.md#两组与密集样本同版对照680b4a96942)
+确认两组 SUM 误选，控制行数和分布后 32 组收益方向相反。#5 保留状态更新机制核查，
+不扩大样本，不以此替代 #9 产品门。原五行计划差异仍记录。
