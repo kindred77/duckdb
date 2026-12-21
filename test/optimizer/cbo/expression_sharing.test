@@ -8,6 +8,12 @@ CREATE TABLE cse_sign(x DOUBLE, b BOOLEAN)
 statement ok
 INSERT INTO cse_sign VALUES (1, true), (-1, false), (NULL, NULL)
 
+statement ok
+CREATE TABLE cse_values(s VARCHAR, a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO cse_values VALUES ('ABC', 2, 3), ('x', -1, 4), (NULL, NULL, 5)
+
 foreach cbo false true
 
 statement ok
@@ -85,6 +91,29 @@ query I
 SELECT currval('cse_range_mixed')
 ----
 6
+
+# Nested and repeated results retain their positions through the client entry point.
+query TIIII
+SELECT lower(s), length(lower(s)), a+b, b+a, a+0 FROM cse_values ORDER BY b
+----
+abc	3	5	5	2
+x	1	3	3	-1
+NULL	NULL	NULL	NULL	NULL
+
+query III
+SELECT sum(a*b), max(a*b+1), sum(a*b) FROM cse_values
+----
+2	7	2
+
+query III
+SELECT sum(a*b), max(a*b), sum(a*b) FROM cse_values WHERE a IS NULL
+----
+NULL	NULL	NULL
+
+query III
+SELECT sum(a*b), max(a*b+1), sum(a*b) FROM cse_values WHERE false
+----
+NULL	NULL	NULL
 
 endloop
 

@@ -86,13 +86,13 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 [冗余固定键域](gporca_alignment_a5_family_audit.md#移除冗余固定键域)已验证显式 SEMI。
 [运行时键域](gporca_alignment_a5_family_audit.md#运行时键域)已验证单生产者双读取。已有 CTE 的增量读取与 #3、#5 联验。
 [第 16 项正则范围](gporca_alignment_a5_family_audit.md#正则范围)已修复易变输入重复求值，FULL JOIN 行组裁剪交第 30 项。
-[候选间接环](gporca_alignment_a5_family_audit.md#候选间接环)已阻止可选方案中断规划。[第 17 项 IN 列表](gporca_alignment_a5_family_audit.md#常量-in-列表)已接投影与单扫描候选，复杂放置与选胜仍开放。[第 19 项分组集](gporca_alignment_a5_family_audit.md#分组集候选)已接级联与共享分支。[第 20 项聚合后过滤](gporca_alignment_a5_family_audit.md#聚合后过滤)已覆盖直接分支。[第 21 项递归调度](gporca_alignment_a5_family_audit.md#递归调度域)已消除管线内部错误，[关联域限制](gporca_alignment_a5_family_audit.md#关联域限制)使原例从 3000 行降至 3 行。[第 25 至 27 项](gporca_alignment_a5_family_audit.md#集合运算与窗口自连接)已复核集合运算和窗口共享，MARK 沿用已有规则。[第 28、29 项](gporca_alignment_a5_family_audit.md#投影上拉与窗口连接下推)已暴露连接输入并验证窗口分区依赖。[第 30 项外连接](gporca_alignment_a5_family_audit.md#外连接简化)已恢复正则行组裁剪。[第 31、32 项](gporca_alignment_a5_family_audit.md#冗余去重与连接消除)已接唯一性证明，列裁剪后的连接消除随第 39 至 41 项复核。[第 33 至 37 项](gporca_alignment_a5_family_audit.md#条件聚合与排序键)已复核，聚合复用和部分聚合误选仍开放。#11 随项登记。
+[候选间接环](gporca_alignment_a5_family_audit.md#候选间接环)已阻止可选方案中断规划。[第 17 项 IN 列表](gporca_alignment_a5_family_audit.md#常量-in-列表)已接投影与单扫描候选，复杂放置与选胜仍开放。[第 19 项分组集](gporca_alignment_a5_family_audit.md#分组集候选)已接级联与共享分支。[第 20 项聚合后过滤](gporca_alignment_a5_family_audit.md#聚合后过滤)已覆盖直接分支。[第 21 项递归调度](gporca_alignment_a5_family_audit.md#递归调度域)已消除管线内部错误，[关联域限制](gporca_alignment_a5_family_audit.md#关联域限制)使原例从 3000 行降至 3 行。[第 25 至 27 项](gporca_alignment_a5_family_audit.md#集合运算与窗口自连接)已复核集合运算和窗口共享，MARK 沿用已有规则。[第 28、29 项](gporca_alignment_a5_family_audit.md#投影上拉与窗口连接下推)已暴露连接输入并验证窗口分区依赖。[第 30 项外连接](gporca_alignment_a5_family_audit.md#外连接简化)已恢复正则行组裁剪。[第 31、32 项](gporca_alignment_a5_family_audit.md#冗余去重与连接消除)已接唯一性证明，列裁剪后的连接消除随第 39 至 41 项复核。[第 33 至 37 项](gporca_alignment_a5_family_audit.md#条件聚合与排序键)已复核，聚合复用缺口和部分聚合计划差异仍开放。#11 随项登记。
 **2026-12-21 阶段复盘**　实施计划勾选 229 → 237，未勾选 28 → 25，清单变化不能换算成交付比例。
 递归调度错误和正则裁剪已有直接收益。第 36、37 项强制 CBO 整份通过 0/8 → 3/8，其余停在计划断言。
 逐条接入持续累积共享和选胜问题，尚无整体产品复验。#6 先回核公共表达式与公共子计划，
 联验 #3 的原始与共享候选、实际求值和临时列，再用 #5 区分候选缺失与成本误选。
 限现有投影、聚合、重复扫描和二次聚合原例各做一次对照，能定位共同缺口就修公共机制，证据不足则留给原产品门。
-随后从第 38 项恢复覆盖，不逐个追计划框线，不重开短查询归因。
+[同域共享复验](gporca_alignment_a5_6_expression_sharing.md#同域共享复验)已关闭 E2 两项，[重复扫描和二次聚合](gporca_alignment_a5_family_audit.md#双扫描与二次聚合对照)已区分候选缺口与计划差异。按约定从第 38 项恢复覆盖，不逐个追计划框线，不重开短查询归因。
 
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
