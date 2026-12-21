@@ -763,6 +763,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	auto root = memo.InsertLogicalPlan(std::move(plan));
 	if (policy.enabled && !HasRepeatedTable(memo, budget)) {
 		policy.disabled.insert(OptimizerType::SELF_JOIN_AGGREGATE);
+		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
 	NativeStatisticsProvider statistics(context, memo, budget);

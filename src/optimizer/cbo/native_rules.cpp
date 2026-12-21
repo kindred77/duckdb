@@ -15,6 +15,9 @@
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/self_join_aggregate.hpp"
+#include "duckdb/optimizer/aggregate_reuse.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
+#include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/optimizer/scalar_aggregate_merger.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -553,14 +556,56 @@ struct NativeRuleFragment::Generation {
 		return true;
 	}
 
+	static bool ReuseGroupedPayload(unique_ptr<LogicalOperator> &plan, NativeRuleContext &context) {
+		if (context.OptimizerDisabled(OptimizerType::MARK_JOIN_SIMPLIFIER)) {
+			return false;
+		}
+		auto &input = plan->children[0];
+		auto &mark = input->children[0]->Cast<LogicalComparisonJoin>();
+		if (mark.join_type != JoinType::MARK || mark.HasProjectionMap() || !mark.mark_types.empty() ||
+		    mark.conditions.size() != 1 || !mark.conditions[0].IsComparison() || input->HasProjectionMap()) {
+			return false;
+		}
+		auto &inner = mark.children[0]->Cast<LogicalComparisonJoin>();
+		auto &key = mark.conditions[0].GetLHS();
+		if (inner.join_type != JoinType::INNER || inner.HasProjectionMap() ||
+		    key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    !ColumnOriginHelper::GetDirectReferenceIndex(key, *inner.children[0]).IsValid()) {
+			return false;
+		}
+		// Simplify only the filter. The aggregate still references the original join bindings.
+		MarkJoinSimplifier simplifier(context.optimizer);
+		simplifier.Optimize(input);
+		if (input->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+		    input->children[0]->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return false;
+		}
+		auto semi = std::move(input->children[0]);
+		if (semi->Cast<LogicalComparisonJoin>().join_type != JoinType::SEMI || semi->children[0].get() != &inner) {
+			return false;
+		}
+		// The SEMI key uses only the owner. Move it below the INNER without changing owner multiplicity.
+		input = std::move(semi->children[0]);
+		semi->children[0] = std::move(inner.children[0]);
+		inner.children[0] = std::move(semi);
+		plan->ResolveOperatorTypes();
+		AggregateReuseOptimizer reuse(context.optimizer);
+		reuse.VisitOperator(plan);
+		return plan->type == LogicalOperatorType::LOGICAL_PROJECTION;
+	}
+
 	bool MergeScans(const MemoBinding &binding, NativeRuleContext &context, OptimizerType type) {
 		auto &memo = context.memo;
 		auto &inputs = fragment->boundaries;
-		if (inputs.size() != 2) {
+		const bool reuse = type == OptimizerType::AGGREGATE_REUSE;
+		if (inputs.size() != (reuse ? 3 : 2)) {
 			return false;
 		}
 		for (auto &entry : inputs) {
 			auto id = entry.second.scan_source;
+			if (reuse && !id.IsValid() && entry.second.type == LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) {
+				continue;
+			}
 			if (!id.IsValid() || memo.HasMergedScan(id)) {
 				return false;
 			}
@@ -572,7 +617,11 @@ struct NativeRuleFragment::Generation {
 			}
 		}
 		auto &plan = fragment->GetPlan();
-		if (type == OptimizerType::SELF_JOIN_AGGREGATE) {
+		if (reuse) {
+			if (!ReuseGroupedPayload(plan, context)) {
+				return false;
+			}
+		} else if (type == OptimizerType::SELF_JOIN_AGGREGATE) {
 			SelfJoinAggregate rewriter(context.optimizer);
 			plan = rewriter.Optimize(std::move(plan));
 		} else {
@@ -580,24 +629,39 @@ struct NativeRuleFragment::Generation {
 			rewriter.Optimize(plan);
 		}
 		context.budget.CheckInterrupt();
-		reference<LogicalOperator> leaf = *plan;
-		while (leaf.get().children.size() == 1) {
-			leaf = *leaf.get().children.front();
+		optional_ptr<LogicalGet> leaf;
+		vector<reference<LogicalOperator>> pending {*plan};
+		while (!pending.empty()) {
+			context.budget.CheckInterrupt();
+			auto &node = pending.back().get();
+			pending.pop_back();
+			if (node.type == LogicalOperatorType::LOGICAL_GET) {
+				if (leaf || !node.children.empty()) {
+					return false;
+				}
+				leaf = node.Cast<LogicalGet>();
+			}
+			for (auto &child : node.children) {
+				pending.emplace_back(*child);
+			}
 		}
-		if (leaf.get().type != LogicalOperatorType::LOGICAL_GET || !leaf.get().children.empty()) {
+		if (!leaf) {
 			return false;
 		}
-		auto kept = inputs.find(reinterpret_cast<uintptr_t>(&leaf.get()));
+		auto kept = inputs.find(reinterpret_cast<uintptr_t>(leaf.get()));
 		if (kept == inputs.end()) {
 			return false;
 		}
 		auto retained = kept->second.scan_source;
 		auto other = inputs.begin();
-		if (other == kept) {
+		while (other != inputs.end() && (other == kept || !other->second.scan_source.IsValid())) {
 			++other;
 		}
+		if (other == inputs.end()) {
+			return false;
+		}
 		auto removed = other->second.scan_source;
-		auto &scan = leaf.get().Cast<LogicalGet>();
+		auto &scan = *leaf;
 		if (memo.GetOperatorSnapshot(removed).GetOperator().Cast<LogicalGet>().GetTable().get() !=
 		        scan.GetTable().get() ||
 		    !NativeScansEqual(scan, memo.GetOperatorSnapshot(retained).GetOperator().Cast<LogicalGet>(),
@@ -628,7 +692,8 @@ struct NativeRuleFragment::Generation {
 				    context.memo, binding, context.budget, context.optimizer.binder, copy, false, maximum_nodes,
 				    maximum_depth,
 				    operation && (*operation == OptimizerType::SELF_JOIN_AGGREGATE ||
-				                  *operation == OptimizerType::SCALAR_AGGREGATE_MERGE));
+				                  *operation == OptimizerType::SCALAR_AGGREGATE_MERGE ||
+				                  *operation == OptimizerType::AGGREGATE_REUSE));
 				if (!fragment) {
 					return;
 				}
@@ -1655,7 +1720,8 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		NativeRuleDefinition pair;
 		pair.name = name;
 		pair.option = option;
-		pair.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+		pair.dependency = pattern.IsFullySpecified() ? NativeRuleDependency::BINDING_EXPRESSIONS
+		                                             : NativeRuleDependency::BINDING_LAYOUTS;
 		pair.pattern = std::move(pattern);
 		if (option == OptimizerType::SELF_JOIN_AGGREGATE) {
 			pair.root_predicate = [](const LogicalOperator &op) {
@@ -1673,6 +1739,9 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 				context.budget.CheckInterrupt();
 				auto &node = pending.back().get();
 				pending.pop_back();
+				if (!node.expression.IsValid()) {
+					continue;
+				}
 				auto &snapshot = context.memo.GetOperatorSnapshot(node.expression);
 				if ((snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_GET &&
 				     snapshot.RequiresSeparateEvaluation()) ||
@@ -1692,6 +1761,11 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	auto cross = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {scan, scan});
 	add_pair("self_join_aggregate", OptimizerType::SELF_JOIN_AGGREGATE, aggregate(project(join)));
 	add_pair("filtered_self_join_aggregate", OptimizerType::SELF_JOIN_AGGREGATE, aggregate(project(filter(cross))));
+	auto owner_join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                                     {MemoPattern::CreateGroupPattern(), scan});
+	auto grouped = project(filter(aggregate(scan)));
+	auto mark = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {owner_join, grouped});
+	add_pair("aggregate_reuse", OptimizerType::AGGREGATE_REUSE, aggregate(filter(mark)));
 	auto branch = project(aggregate(filter(scan)));
 	add_pair("scalar_aggregate_merge", OptimizerType::SCALAR_AGGREGATE_MERGE,
 	         MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {branch, branch}));
