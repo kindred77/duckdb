@@ -20,7 +20,10 @@ struct ScalarFnCollect final : LogicalOperatorVisitor {
 	Analyses &analyses;
 	const Projections &projections;
 
-	ScalarFnCollect(Analyses &analyses, const Projections &projections);
+	bool filters_pending;
+	bool in_filter = false;
+
+	ScalarFnCollect(Analyses &analyses, const Projections &projections, bool filters_pending = false);
 	void VisitOperator(LogicalOperator &op) override;
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *ptr) override;
 	unique_ptr<Expression> VisitReplace(BoundFunctionExpression &expr, unique_ptr<Expression> *ptr) override;
@@ -44,8 +47,8 @@ class ScalarFnPushdown {
 public:
 	explicit inline ScalarFnPushdown(ClientContext &context) : context(context) {
 	}
-	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op) {
-		return PushdownOptimize<ScalarFnCollect, ScalarFnReplace>(context, std::move(op));
+	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op, bool filters_pending = false) {
+		return PushdownOptimize<ScalarFnCollect, ScalarFnReplace>(context, std::move(op), filters_pending);
 	}
 
 private:

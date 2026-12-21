@@ -1116,3 +1116,28 @@ Memo 同时校验来源、目标、扫描身份、输出映射和实际求值次
 原预算强制 CBO SQL 整份 7/9 通过，含结构体裁列及 6 份行组裁剪。
 limit_pushdown.test:18 全取 4 行仍保留上层 LIMIT，late_materialization_table_filters.test:62 宽表仍选直接 TOP_N。
 两份停在 EXPLAIN，后续语句未获该轮证明。#5 区分候选可达性和实际代价，未证明宽表收益或全域选胜。
+
+### 末段入口与读取器下推
+
+按 RunBuiltInOptimizers 的调用位置对照 SelectPlan、NormalizeInput 和规则注册，以下仅标明已有路径及缺口。
+
+| 项 | 生产入口或缺口 | 回核依据 |
+| --- | --- | --- |
+| 52、56、57 | native_aggregate_statistics、native_common_aggregate、native_unused_aggregate，另有输入裁列和统计传播 | cbo_a58_count_statistics、cbo_a58_common_aggregate、native_unused_aggregate.test，仍需核对窗口变换后新增的聚合 |
+| 58、60 | native_filter_output_columns，排序、窗口及聚合范围拆分 | cbo_column_lifetime_subtree、cbo_partition_cover，不外推全部子树 |
+| 62、65 | native_row_number_scan、group_by_top_key、grouped_limit_to_top_key | cbo_row_number_proof、cbo_top_key_state，取消原例仍归 #9 |
+| 53、54、55 | 尚未找到投影放置、TopN 窗口消除和窗口融合的同等入口 | 先核对窗口改写依赖的统计、顺序、输出绑定及复用条件 |
+| 59、61 | 缺少完整过滤表达式重排和选定构建侧后的连接过滤注入 | 不以普通谓词下推或固定键域替代，连接方向及扫描绑定必须一致 |
+| 63、64 | 已接 TypePushdown、ScalarFnPushdown | 见下方同预算对照 |
+
+直接复用读取器能力回调、全树冲突分析、绑定数据复制与类型替换，按类型、函数顺序在 Memo 冻结前执行。
+只处理具有回调且无 DML CTE 的输入，分别检查开关并预留遍历预算。
+原生路径先推过滤，CBO 后续还会生成扫描过滤。因此仅在过滤尚未完成时把过滤引用列记为冲突，
+其余列仍可下推。未增加读取器特判或外部依赖。
+
+强制 CBO、预算 300000，test/optimizer/pushdown 下 csv_type_pushdown、csv_type_pushdown_schema、
+scalar_function_pushdown、scalar_function_pushdown_limit、type_pushdown_projection_index、
+type_pushdown_virtual_column 整份由 4/6 到 5/6，原生对照 6/6。
+新增 cbo_reader_pushdown.test 通过，覆盖多字节、NULL、同列冲突、异列过滤及独立禁用。
+scalar_function_pushdown.test 从第 29 行推进到 324 行，原生消除非空串比较后可下推长度，
+CBO 保留扫描过滤与上层投影。仅在诊断副本去掉该条 EXPLAIN，其他断言全部通过，原文件保持开放。

@@ -1,0 +1,55 @@
+# name: test/optimizer/pushdown/cbo_reader_pushdown.test
+# description: CBO freezes reader expressions only for unambiguous uses
+# group: [pushdown]
+
+require parquet
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT * FROM (VALUES ('abc'), ('é'), (NULL)) t(s)) TO '{TEST_DIR}/reader.parquet'
+
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/reader.parquet' ORDER BY 1 NULLS LAST
+----
+2
+3
+NULL
+
+query TI
+SELECT s, strlen(s) FROM '{TEST_DIR}/reader.parquet' ORDER BY 2 NULLS LAST
+----
+é	2
+abc	3
+NULL	NULL
+
+statement ok
+SET disabled_optimizers='scalar_fn_pushdown'
+
+query II
+EXPLAIN SELECT strlen(s) FROM '{TEST_DIR}/reader.parquet'
+----
+physical_plan	<REGEX>:.*strlen.*
+
+statement ok
+SET disabled_optimizers=''
+
+statement ok
+COPY (SELECT * FROM (VALUES ('abc', 1), ('é', 2), (NULL, 3)) t(s, i)) TO '{TEST_DIR}/filtered_reader.parquet'
+
+query II
+EXPLAIN SELECT strlen(s) FROM '{TEST_DIR}/filtered_reader.parquet' WHERE i > 1
+----
+physical_plan	<!REGEX>:.*strlen.*
+
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/filtered_reader.parquet' WHERE i > 1 ORDER BY 1 NULLS LAST
+----
+2
+NULL
+
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/reader.parquet' WHERE strlen(s) > 2
+----
+3

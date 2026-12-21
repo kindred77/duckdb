@@ -104,15 +104,15 @@ struct GetBinding {
  */
 optional<GetBinding> Resolve(ColumnBinding binding, Analyses &analyses, const Projections &projections);
 
-template <class Collect, class Replace>
-unique_ptr<LogicalOperator> PushdownOptimize(ClientContext &context, unique_ptr<LogicalOperator> op) {
+template <class Collect, class Replace, class... ARGS>
+unique_ptr<LogicalOperator> PushdownOptimize(ClientContext &context, unique_ptr<LogicalOperator> op, ARGS... args) {
 	Analyses analyses;
 	Projections projections;
 	FindGetsAndProjections(*op, analyses, projections);
 	if (analyses.empty()) {
 		return op;
 	}
-	Collect(analyses, projections).VisitOperator(*op);
+	Collect(analyses, projections, args...).VisitOperator(*op);
 
 	bool any_pushed = false;
 	for (auto &[_, analysis] : analyses) {

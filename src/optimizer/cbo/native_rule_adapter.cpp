@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/scalar_fn_pushdown.hpp"
+#include "duckdb/optimizer/type_pushdown.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/row_group_pruner.hpp"
 #include "duckdb/optimizer/unnest_rewriter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
@@ -133,6 +136,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
+	bool has_reader_pushdown = false;
 	bool has_distinct_case = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
@@ -149,6 +153,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
 		                    (op.type == LogicalOperatorType::LOGICAL_GET && !op.children.empty());
 		has_nested_projection |= entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		if (op.type == LogicalOperatorType::LOGICAL_GET &&
+		    op.Cast<LogicalGet>().function.projection_expression_pushdown) {
+			has_reader_pushdown = true;
+		}
 		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
@@ -380,6 +388,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		RowGroupPruner pruner(optimizer.context);
 		plan = pruner.Optimize(std::move(plan));
 		budget.CheckInterrupt();
+	}
+	// Resolve conflicting uses across the whole plan before freezing reader types and bind data.
+	if (has_reader_pushdown && !plan->CTEContainsDML()) {
+		if (!optimizer.OptimizerDisabled(OptimizerType::TYPE_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+			TypePushdown casts(optimizer.context);
+			plan = casts.Optimize(std::move(plan));
+			budget.CheckInterrupt();
+		}
+		if (!optimizer.OptimizerDisabled(OptimizerType::SCALAR_FN_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+			ScalarFnPushdown functions(optimizer.context);
+			plan = functions.Optimize(std::move(plan), true);
+			budget.CheckInterrupt();
+		}
 	}
 	return plan;
 }

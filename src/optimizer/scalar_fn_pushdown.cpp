@@ -22,7 +22,10 @@ void ScalarFnCollect::VisitOperator(LogicalOperator &op) {
 		VisitOperatorChildren(op);
 		return;
 	}
-	LogicalOperatorVisitor::VisitOperator(op);
+	VisitOperatorChildren(op);
+	in_filter = filters_pending && op.type == LogicalOperatorType::LOGICAL_FILTER;
+	VisitOperatorExpressions(op);
+	in_filter = false;
 }
 
 unique_ptr<Expression> ScalarFnCollect::VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *ptr) {
@@ -35,6 +38,10 @@ unique_ptr<Expression> ScalarFnCollect::VisitReplace(BoundColumnRefExpression &e
 }
 
 unique_ptr<Expression> ScalarFnCollect::VisitReplace(BoundFunctionExpression &expr, unique_ptr<Expression> *ptr) {
+	// A later scan filter needs the original column even if it uses the same function.
+	if (in_filter) {
+		return nullptr;
+	}
 	if (BoundCastExpression::IsCast(expr)) {
 		// Casts are handled by the dedicated cast pushdown (CastCollect/CastReplace). Descend into the cast so its
 		// child column is registered as a conflict for scalar-function pushdown, matching the pre-function behavior.
@@ -113,8 +120,8 @@ unique_ptr<Expression> ScalarFnReplace::VisitReplace(BoundFunctionExpression &ex
 	return std::move(bound_col_base);
 }
 
-ScalarFnCollect::ScalarFnCollect(Analyses &analyses, const Projections &projections)
-    : analyses(analyses), projections(projections) {
+ScalarFnCollect::ScalarFnCollect(Analyses &analyses, const Projections &projections, bool filters_pending)
+    : analyses(analyses), projections(projections), filters_pending(filters_pending) {
 }
 
 ScalarFnReplace::ScalarFnReplace(Analyses &analyses, const Projections &projections)
