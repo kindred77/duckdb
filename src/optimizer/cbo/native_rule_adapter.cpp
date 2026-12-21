@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/row_group_pruner.hpp"
 #include "duckdb/optimizer/unnest_rewriter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
 #include "duckdb/optimizer/remove_redundant_order_keys.hpp"
@@ -131,6 +132,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_nested_projection = false;
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
+	bool has_limit = false;
 	bool has_distinct_case = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
@@ -147,6 +149,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
 		                    (op.type == LogicalOperatorType::LOGICAL_GET && !op.children.empty());
 		has_nested_projection |= entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
 		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -371,6 +374,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		remove_redundant_order.Optimize(plan);
 	}
 	budget.CheckInterrupt();
+	// Freeze the adjusted offset together with the scan order before either enters the Memo.
+	if (has_limit && has_order_keys && !optimizer.OptimizerDisabled(OptimizerType::ROW_GROUP_PRUNER) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		RowGroupPruner pruner(optimizer.context);
+		plan = pruner.Optimize(std::move(plan));
+		budget.CheckInterrupt();
+	}
 	return plan;
 }
 

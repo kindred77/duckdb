@@ -1073,3 +1073,18 @@ guards:176 和 remove_redundant_order_keys:179 尚有 sum_no_overflow、FILTER �
 普通连接消除、重复分组、UNNEST 和 JSON 宏。duplicate_insensitive 第 42 行通过，第 92 行 IN 内仍有多余连接。
 unused_columns 下 cte_unused_columns:19、deliver_child_columns:32、distinct_on_projection_pushdown:36、
 unnest_unused_columns:12 仍有计划差异。下次按列需求传播集中处理，保留原断言及未运行部分。
+
+### 限制投影与行组裁剪
+
+第 43、44、46、49、50 项复用已有公共表达式、列生命周期、共享聚合、采样与 TopN 规则。
+共享复用与第 34 项仍需多输入扫描身份。第 45 项 INNER 连接图已有枚举，其他方向和开关仍需核对。
+
+第 47 项按 GPORCA 的候选竞争流程，在 RegisterNativeTopNRules 末尾登记 LIMIT → Projection → 输入组。
+用原生 LimitPushdown 校验常量、阈值和偏移，拒绝独立求值及可能抛错的投影，保留原方案。
+8192 行 lower(s) 取 3 行跳过 2 行，启用时投影在 LIMIT 之上，禁用时在其下，均返回 2、3、4。
+nextval 偏移 1 返回 2。limit_pushdown.test:18 在 4 行取 4 行时仍选原方案，后续断言未验。
+
+第 48 项复用 RowGroupPruner，在入 Memo 前同次冻结扫描排序、已跳过的行组、剩余和原始偏移，
+沿用 NativeOperatorSnapshot、TableScanBindData 的复制及身份比较。受原开关、遍历配额与 DML 屏障约束。
+默认和相邻测试 122 项通过。强制 CBO 7 份中 6 份通过，涵盖非常量偏移、UNNEST、DISTINCT、窗口、
+NULLS FIRST 和 NULLS LAST。新增检查覆盖零预算、原预算与关闭开关。未引入依赖。

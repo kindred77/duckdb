@@ -783,6 +783,51 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 }
 
+TEST_CASE("CBO pushes safe limits across projections and freezes scan ordering with the offset",
+          "[cbo][cbo_plan_selection][cbo_limit_order]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE t AS SELECT i FROM range(4097) r(i); CREATE SEQUENCE s"));
+	auto pushed = [&](const string &sql) {
+		bool found = false;
+		VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+			if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_LIMIT) {
+				auto child = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+				found |= memo.GetOperatorSnapshot(child).GetOperator().type == LogicalOperatorType::LOGICAL_GET;
+			}
+		});
+		return found;
+	};
+	const string sql = "SELECT i FROM t LIMIT 3 OFFSET 2";
+	const string ordered = "SELECT i FROM t ORDER BY i DESC LIMIT 2 OFFSET 2048";
+	auto ordered_scan = [&]() {
+		bool found = false;
+		VisitLogicalCandidates(con, ordered, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				found |= op.Cast<LogicalGet>().row_group_order_options != nullptr;
+			}
+		});
+		return found;
+	};
+	CHECK(pushed(sql));
+	CHECK_FALSE(pushed("SELECT nextval('s') FROM t LIMIT 1 OFFSET 1"));
+	CHECK_FALSE(pushed("SELECT i FROM t LIMIT 8192"));
+	CHECK(ordered_scan());
+	auto prepared = con.Prepare(ordered);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		InstallFixedQuery(con, *prepared, ordered, budget);
+		auto rows = prepared->Execute();
+		REQUIRE_NO_FAIL(*rows);
+		REQUIRE(CHECK_COLUMN(*rows, 0, {2048, 2047}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='limit_pushdown,row_group_pruner'"));
+	CHECK_FALSE(pushed(sql));
+	CHECK_FALSE(ordered_scan());
+}
+
 TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and lateral unnest inputs",
           "[cbo][cbo_plan_selection][cbo_prune_join]") {
 	DuckDB db(nullptr);
