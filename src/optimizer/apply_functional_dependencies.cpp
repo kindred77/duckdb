@@ -14,7 +14,7 @@ void ApplyFunctionalDependencies::VisitLogicalOrder(LogicalOrder &order) {
 	VisitOrderBys(order.orders);
 }
 
-void ApplyFunctionalDependencies::VisitOrderBys(vector<BoundOrderByNode> &orders) const {
+void ApplyFunctionalDependencies::VisitOrderBys(vector<BoundOrderByNode> &orders) {
 	if (orders.size() < 2) {
 		return;
 	}
@@ -25,6 +25,7 @@ void ApplyFunctionalDependencies::VisitOrderBys(vector<BoundOrderByNode> &orders
 	for (idx_t i = 1; i < orders.size();) {
 		auto &expr = orders[i].expression;
 		if (BaseSelectBinder::IsFunctionallyDependent(expr, refs)) {
+			removed_keys = true;
 			orders.erase(orders.begin() + NumericCast<int64_t>(i));
 			continue;
 		}
@@ -55,13 +56,14 @@ void ApplyFunctionalDependencies::VisitOrderBys(vector<BoundOrderByNode> &orders
 			if (!covered) {
 				continue;
 			}
+			removed_keys = true;
 			orders.erase(orders.begin() + NumericCast<int64_t>(i + 1), orders.end());
 			return;
 		}
 	}
 }
 
-void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression>> &partitions) const {
+void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression>> &partitions) {
 	//	Remove partitioning keys that are FD on the others
 	for (idx_t i = 0; i < partitions.size();) {
 		vector<reference<Expression>> refs;
@@ -71,6 +73,7 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 			}
 		}
 		if (BaseSelectBinder::IsFunctionallyDependent(partitions[i], refs)) {
+			removed_keys = true;
 			partitions.erase(partitions.begin() + NumericCast<int64_t>(i));
 		} else {
 			++i;
@@ -122,7 +125,7 @@ void ApplyFunctionalDependencies::VisitPartitioning(vector<unique_ptr<Expression
 	}
 }
 
-void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &wexpr) const {
+void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &wexpr) {
 	//	Equivalence 1: Reduce partitioning to minimal functional dependency
 	const auto partition_count = wexpr.Partitions().size();
 	VisitPartitioning(wexpr.PartitionsMutable());
@@ -157,6 +160,7 @@ void ApplyFunctionalDependencies::VisitWindowExpression(BoundWindowExpression &w
 			refs.emplace_back(*arg);
 		}
 		if (BaseSelectBinder::IsFunctionallyDependent(order_bys[0].expression, refs)) {
+			removed_keys = true;
 			order_bys.clear();
 		}
 	}

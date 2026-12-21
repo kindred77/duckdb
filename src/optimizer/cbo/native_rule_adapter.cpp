@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/remove_redundant_order_keys.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/optimizer/join_elimination.hpp"
 #include "duckdb/optimizer/remove_redundant_distinct.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
@@ -121,6 +123,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_outer_join = false;
 	bool has_single_join = false;
 	bool has_group_only = false;
+	bool has_conditional_aggregate = false;
+	bool has_order_keys = false;
+	bool has_distinct_case = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -131,7 +136,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
-		has_group_only |= op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.expressions.empty();
+		has_order_keys |=
+		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			has_group_only |= op.expressions.empty();
+			for (auto &expression : op.expressions) {
+				auto &aggregate = expression->Cast<BoundAggregateExpression>();
+				auto &args = aggregate.GetChildren();
+				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+					has_conditional_aggregate = true;
+					has_distinct_case |= aggregate.IsDistinct();
+				}
+			}
+		}
 		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
 		    op.Cast<LogicalMaterializedCTE>().filter_dependency) {
@@ -270,6 +287,23 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
+	// Keep DISTINCT CASE inputs available for the grouped alternative in Memo.
+	if (has_conditional_aggregate &&
+	    (!has_distinct_case || optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) &&
+	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		AggregateFunctionRewriter rewriter(optimizer);
+		rewriter.RewriteCaseToFilter(plan, true);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	bool removed_keys = false;
+	if (has_order_keys && !optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER_KEYS) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		RemoveRedundantOrderKeys keys;
+		removed_keys = keys.Optimize(*plan);
+		budget.CheckInterrupt();
+	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
 	const bool normalize = selfevol::FilterExperiment::PruneCBOInputs(optimizer.context, true);
 	if (normalize && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER)) {
@@ -277,7 +311,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		AggregateFunctionRewriter rewriter(optimizer);
 		rewriter.Optimize(plan);
 	}
-	if ((!views.empty() || selfevol::FilterExperiment::PruneCBOInputs(optimizer.context)) &&
+	if ((removed_keys || !views.empty() || selfevol::FilterExperiment::PruneCBOInputs(optimizer.context)) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
 		RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
 		unused.VisitOperator(plan);

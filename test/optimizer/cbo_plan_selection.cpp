@@ -782,6 +782,47 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 }
 
+TEST_CASE("CBO normalizes conditional aggregates and removes only functionally dependent order keys",
+          "[cbo][cbo_plan_selection][cbo_case_order]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE t(i INTEGER PRIMARY KEY, j INTEGER, c BOOLEAN);"
+	                          "INSERT INTO t VALUES (1,3,true),(2,3,false),(3,4,NULL)"));
+	const string sql = "SELECT sum(CASE WHEN c THEN j END) FROM t";
+	auto filtered = [&] {
+		bool found = false;
+		VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				for (auto &expr : op.expressions) {
+					found |= expr->Cast<BoundAggregateExpression>().GetFilter() != nullptr;
+				}
+			}
+		});
+		return found;
+	};
+	auto keys = [&](const string &order) {
+		idx_t count = 0;
+		VisitLogicalCandidates(con, "SELECT i,j FROM t ORDER BY " + order, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY) {
+				count = op.Cast<LogicalOrder>().orders.size();
+			}
+		});
+		return count;
+	};
+	CHECK(filtered());
+	CHECK(keys("i,j") == 1);
+	CHECK(keys("j,i") == 2);
+	auto result = con.Query(sql);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {3}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='case_to_filter_aggregate,redundant_order_keys'"));
+	CHECK_FALSE(filtered());
+	CHECK(keys("i,j") == 2);
+}
+
 TEST_CASE("CBO eliminates only proven redundant grouping and duplicate-insensitive outer joins",
           "[cbo][cbo_plan_selection][cbo_elimination]") {
 	DuckDB db(nullptr);
