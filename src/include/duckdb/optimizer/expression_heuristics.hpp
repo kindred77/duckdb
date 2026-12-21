@@ -26,6 +26,8 @@ public:
 public:
 	//! Search for filters to be reordered
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
+	//! Reorder only the predicates owned by this operator, without visiting its children.
+	void ReorderLocal(LogicalOperator &op);
 	//! Reorder the expressions of a filter
 	void ReorderExpressions(vector<unique_ptr<Expression>> &expressions);
 	//! Return the cost of an expression

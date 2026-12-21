@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/window_join_pushdown.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -1187,6 +1188,10 @@ struct RelationFilterGeneration {
 				rewritten.pop_back();
 				// Compare the parent's edge only after removing any temporary filter on that edge.
 				auto &op = *node;
+				if (op.type == LogicalOperatorType::LOGICAL_FILTER &&
+				    !context.OptimizerDisabled(OptimizerType::REORDER_FILTER)) {
+					ExpressionHeuristics(context.optimizer).ReorderLocal(op);
+				}
 				const auto id = reinterpret_cast<uintptr_t>(&op);
 				changed = changed || (entry.expected && entry.expected != id);
 				remaining_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;

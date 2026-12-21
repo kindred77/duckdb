@@ -1183,3 +1183,18 @@ projection_placement_traversal.test:96 仍在 EXPLAIN 处停止。前者诊断�
 结果和 3 条预期报错通过。原生对照 6/7，projection_placement.test:217 的 lower 在连接下方，
 没有改动前的原生对照，未判定归因。原文件未变。#5 用原例核对实际绑定能否生成候选、
 选胜及跨多层路径的累计工作量。尚未证明端到端收益，不据计划文本调权。
+
+### 过滤条件的初始顺序
+
+第 59 项复用 ExpressionHeuristics 的求值成本、ExpressionBarrier 和已有输入遍历。
+在 Memo 冻结前按算子预留工作，扫描和关系下推重建的剩余过滤在候选捕获前重新排序，
+保留等成本条件的相对顺序。固定过滤程序和分阶段扫描均依赖已定价表达式，不在选胜后改变其顺序。
+REORDER_FILTER 可独立禁用。带有易变函数、可抛错表达式、子查询或显式屏障的条件组保持顺序，
+运行时 AdaptiveFilter 同样禁止对这类条件组重新排列。未改变表过滤器初始成本和动态过滤优先级。
+
+强制 CBO、原预算下，struct_cast_can_throw_reordering.test 第 13 行由失败转为通过，
+安全的结构体拓宽先于 prefix，可能溢出的转换仍在后。functions_that_error_are_not_reordered.test、
+expression_sharing.test 和新增 native_filter_order.test 同批通过，共 4/4。
+新增回归覆盖 AND、OR、NULL、两种转换顺序、显式屏障、关闭开关，10 万行仅一行通过时
+首个易变谓词仍调用 10 万次。原生对照和相邻 C++ 共 41/41，含过滤恢复、共享保护和 Q16 原预算。
+不引入谓词排列枚举，未测量整体耗时收益。

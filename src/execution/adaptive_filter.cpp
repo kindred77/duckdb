@@ -19,7 +19,8 @@ AdaptiveFilter::AdaptiveFilter(const Expression &expr) : observe_interval(10), e
 	D_ASSERT(conj_expr.GetChildren().size() > 1);
 	for (idx_t idx = 0; idx < conj_expr.GetChildren().size(); idx++) {
 		permutation.push_back(idx);
-		if (conj_expr.GetChildren()[idx]->CanThrow() || ExpressionBarrier::Contains(*conj_expr.GetChildren()[idx])) {
+		auto &term = *conj_expr.GetChildren()[idx];
+		if (ExpressionBarrier::Required(term) || ExpressionBarrier::Contains(term)) {
 			disable_permutations = true;
 		}
 		if (idx != conj_expr.GetChildren().size() - 1) {
@@ -34,8 +35,7 @@ AdaptiveFilter::AdaptiveFilter(const TableFilterSet &table_filters, vector<idx_t
 	permutation = ExpressionHeuristics::GetInitialOrder(table_filters);
 	for (auto &entry : table_filters.ColumnFilters()) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "AdaptiveFilter");
-		if (expr_filter.expr->CanThrow() || ExpressionBarrier::Contains(*expr_filter.expr)) {
-			// a filter that can throw must keep the order the optimizer put it in
+		if (ExpressionBarrier::Required(*expr_filter.expr) || ExpressionBarrier::Contains(*expr_filter.expr)) {
 			disable_permutations = true;
 		}
 	}
