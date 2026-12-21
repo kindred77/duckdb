@@ -6,7 +6,7 @@
 
 ## 审计范围与迁移规则
 
-清单含 81 个专项文件及 42 个外部接入文件，覆盖 `src`、`extension/parquet`、`test` 中直接引用 selfevol 的位置。symbols 为声明与限定调用索引，包含引用的宿主类型，不能据此推断所有权。dependencies 只列专项公共头直接引用。target 为保留主体路径，拆出部分见 action 和下表。test 为首选测试入口，具体覆盖须在迁移时确认。
+清单含 81 个专项文件及 42 个外部接入文件，覆盖 `src`、`extension/parquet`、`test` 中直接引用 selfevol 的位置。symbols 为声明与限定调用索引，包含引用的宿主类型，不能据此推断所有权。dependencies 只列专项公共头直接引用。target 为保留主体路径，拆出部分见 action 和下表。test 为首选测试入口，具体覆盖须在迁移时确认。direct_test_includes 单独记录直接包含该公共头的专项测试翻译单元，空白不排除间接引用。条件编译、隐藏标签及业务数据前置条件均可能阻止实际执行。
 
 每行以原文件所属提交为回退点。先引入新接口并让同一测试覆盖两条路径，切换全部消费者后检查符号引用及非 unity 链接，差分与资源验证均通过才能删除旧入口。失败时回退整个切片，保留原调用方，不同时发布两个版本。宿主和测试保留原路径；外部 CBO 接点只做类型适配，不改变成本资格。
 
@@ -80,7 +80,7 @@ std::optional<idx_t> RankProjection(const ProjectionWindow &window);
 | Projection | 内嵌 Lowering，专用与 Region 输出 | ProjectionObservation、按族维护，拒绝后原生投影 | projection_observation、experimental_projection、fusion |
 | 聚合 | GROUP_SUM、GROUP_COUNT 与宿主聚合状态 | 限定分组和摘要族，未匹配沿用宿主状态 | aggregate_experiment、checked_cast |
 | 连接 | 专用目录及输入回调，尚无通用哈希状态图 | 限定直接连接与键布局，拒绝走宿主探测 | checked_cast、observed_maintenance |
-| 排序与窗口 | 宿主排序、TopN、排名及切片专用入口 | 已登记族按窗口复查，其余原生排序 | checked_cast、observed_maintenance |
+| 排序与窗口 | 宿主排序、TopN、排名及切片专用入口 | 已登记族按窗口复查，其余原生排序 | aggregate_experiment、observed_maintenance |
 | 扫描及页 | LowerScan、Parquet 列与字典解码 | 编译扫描与两个宿主页族分账，未启用原生读取 | workload_inventory、checked_cast |
 
 维护族逐项以冻结点的 [MaintenanceFamily](../../src/include/duckdb/selfevol/catalog/kernel_catalog.hpp) 除 COUNT 外的枚举和 [adaptive_pages](adaptive_pages.csv) 两族为准。上述测试为迁移入口，历史实验不代表默认产品发布。
