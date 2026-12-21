@@ -154,8 +154,9 @@ struct NativeCandidatePlan::SharedScanProgress {
 			auto &children = memo.GetChildGroups(id);
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
 				auto &get = op.Cast<LogicalGet>();
-				if (!children.empty() || !TableScanFunction::SupportsBindDataCopy(get.function) || !get.bind_data ||
-				    get.bind_info || get.at_clause || get.dynamic_filters || get.extra_info.sample_options ||
+				if (memo.HasMergedScan(id) || !children.empty() ||
+				    !TableScanFunction::SupportsBindDataCopy(get.function) || !get.bind_data || get.bind_info ||
+				    get.at_clause || get.dynamic_filters || get.extra_info.sample_options ||
 				    get.table_filters.HasFilters() || get.has_pushed_projection ||
 				    !get.scan_partition_indices.empty() || !get.parameters.empty() || !get.named_parameters.empty() ||
 				    get.source_ordinality != OrdinalityType::WITHOUT_ORDINALITY) {
@@ -1848,6 +1849,9 @@ const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const 
 }
 
 void NativeCandidatePlan::CheckUnsealed() const {
+	if (scan_pair) {
+		throw InvalidInputException("Cannot modify a sealed aggregate scan pair");
+	}
 	if (empty_join) {
 		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed empty join");
 	}

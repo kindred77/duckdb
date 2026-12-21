@@ -1,0 +1,18 @@
+# SelfEvolution 源码导航
+
+从一次查询开始阅读，先看观测，再看构图、编译和执行，最后看候选验证及版本管理。
+
+| 想了解的问题 | 模块 |
+|---|---|
+| 图是否合法、两个结构能否复用同一份代码 | [program](program/README.md) |
+| 一段 SQL 表达式能否转换为计算图 | [lowering](lowering/README.md) |
+| 如何找到真实负载中的优化机会 | [feedback](feedback/README.md) |
+| 计算图如何变成可调用的内核 | [compiler](compiler/README.md) |
+| LLVM 如何生成和链接机器码 | [compiler/llvm](compiler/llvm/README.md) |
+| 专用实现为什么命中或回退 | [runtime](runtime/README.md) |
+| 谁拥有版本、何时能释放机器码 | [catalog](catalog/README.md) |
+| 候选如何验证、计费和准入 | [maintenance](maintenance/README.md) |
+
+[公共头导航](../include/duckdb/selfevol/README.md) · [重构方案](../../dev_docs/self_evolution/architecture_refactoring.md) · [进度](../../dev_docs/self_evolution/implementation_plan.md#产品架构重构)
+
+新增模块时随首个实现添加 README.md，说明当前职责、入口、所有权和边界。迁移时同步更新移出和接收双方的说明。

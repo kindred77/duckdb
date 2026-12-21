@@ -789,3 +789,85 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   cte_filter_pushdown_predicates 第 23 行缺可能抛错 CAST 的双位置计划，后续断言未验证。
   两项均为计划失败。待具备跨层生产者请求与统计身份、条件消费求值证明后再打开相应边界，
   不放宽易变和错误保护。当前不继续叠加单例匹配。
+
+### 连接转半连接
+
+- 第 4 项。复用 LogicalAggregate::IgnoresDuplicates、JoinToSemiJoin::AddReadTables 与
+  JoinSimplification 的 BEFORE_FILTER_PUSHDOWN 阶段。绑定聚合下两个实际 GET 和比较连接、
+  ANY 或过滤交叉连接，使用完整片段检查求值风险。仅生成支持的 SEMI，保留原 INNER 定价。
+  不要求筛选侧唯一，要求上层不依赖重复行且至多读取一侧。更大区域和单行来源仍开放。
+- 新注册规则后原 Q16 预算失败。提前排除上层同时读两侧后有剪枝仍超限。
+  MemoSearch 原来只按类型与孩子数量缓存，每次复核重新跑根条件。现在只对完整访问且有拒绝的
+  逻辑表达式按不可复用的逻辑身份保存缩小后的规则列表，阶段清理同步清空。中断后只完成后缀
+  不发布缓存。继续按序检查应用依赖、预算、属性和统计，不缓存规则结果。
+- 客户端 100 行与 50 行两表的 MIN 和 MAX 从 INNER 变为 SEMI，均为分段归并，禁用后恢复 INNER。
+  cbo_semi_rewrite 直接检查 Memo 与固定执行，COUNT 保持 3725 行匹配，两侧取列和等值键不转换。
+  补齐全禁用测试的新开关，零预算不变。默认及相邻 73 项、CBO 配置 4 个 SQL 文件通过，
+  含 Q16 原 300000 双模式、重放、成本图、调度恢复、归并与回滚。零跳过，最高采样 77°C，
+  无新增依赖。未核验更大区域的收益。
+
+### 聚合扫描合并
+
+- 第 3、5 项。核对原生 SelfJoinAggregate、ScalarAggregateMerger、NativeRuleFragment 和
+  SharedAggregateCertificate。后者要求保留 CTE 消费者，不能证明聚合合并。两个原生改写共用
+  冻结片段和封闭的双扫描证明，限同一 DuckDB 表、可重复的两个叶子、保留扫描调用与布局不变。
+  复核源表达式和两次扫描的逻辑身份，第二个求值身份跟随保留叶子进入哈希、相等、后续扫描改写
+  和 Memo 等价检查。排除再次合并及套用单扫描共享证明。原始双扫描继续参与竞争。
+- cbo_aggregate_scan_pair 检查 Memo 与固定执行。自连接的显式连接和过滤交叉连接由两次扫描变为
+  一次，覆盖 NULL 键、不同值、同内容不同表及禁用。标量兄弟的相同谓词合并为一次扫描，
+  不同谓词时存在合并候选，成本选择两次扫描。未强制胜者，未验证远端执行。
+- Q16 两项均启用时诊断工作 303881，两项禁用 296024，均为 185 组、738 表达式、206 上下文。
+  通过 Memo 已有统计源清单检查同表重复读取，按来源记必需工作。没有重复表就排除两项，
+  不调高原 300000 预算。复核标量合并阈值配置。默认及相邻 17 项通过，含 Q16 双模式、
+  成本图与回滚。单任务构建最高采样 78°C，三个头文件各 22、10、18 个依赖对象无过期。
+- CBO 配置 scalar_aggregate_merge.test 通过。scalar_aggregate_merge_plan 第 54 行六个子查询
+  与 self_join_aggregate 第 112 行多消费者 CTE 的计划断言失败，后续未验。前者需跨分支
+  读列并集与过滤成本，后者需汇总所有消费者的列需求和重复敏感性，交共享请求核对。
+  本批不扩至文件函数或任意分支组合，无新增依赖。
+
+### 跨算子常量传播
+
+- 第 8 项在原生表达式重写后、过滤搜索前复用 ConstantPropagation。既有输入检查识别非根投影或
+  VALUES，缺少两类来源时跳过。传播只替换精确绑定，不改变行数或算子，过滤移动交原规则。
+  外连接、动态 LIMIT、可能抛错或有副作用的谓词沿用原生保护。无新增依赖。
+- Linux RelWithDebInfo 固定物理投影检查单行与多行、NULL、外连接和序列次数，独立关闭后保留计算。
+  定向及默认相邻 21/21，含 Q16 原预算。相同六个 SQL 文件启用 CBO 后 5/6 通过，
+  constant_mark_join.test 第 202 行 NOT IN (SELECT NULL) 仍保留 MARK，预期空结果。
+  此前结果断言通过，其后未验。原生传播止于 MARK，转第 10 项核对单行证明与过滤联动。
+
+### 单行常量 MARK
+
+- 第 10 项复用 MarkJoinSimplifier::OptimizeConstantInput 的单行证明、比较类型和绑定替换。
+  标量化后先折叠、传播再运行 ConstantOrNullSimplification。原例先从 MARK 变为扫描后过滤 NULL，
+  现在无需扫描。共用简化只对唯一 NULL 谓词补充空集证明，排除写入及易变输入，投影中的 NULL 保留。
+- Linux RelWithDebInfo 零可选预算检查固定构造、多行反例和独立禁用。默认及相邻 25/25，含 Q16。
+  CBO 原文件 constant_mark_join.test 全过，覆盖易变、排序规则和元组。另八个相邻 SQL 文件四过，
+  mark_join_simplifier:19、mark_join_binding_locality:46 的 SEMI 计划转第 12 项，
+  test_constant_or_null_pushdown:40 的非空下推、constant_or_null_conjunction:35 的统计化简待对应规则核对。
+  四处失败均为 EXPLAIN，之后断言未验。无新增依赖。
+
+### 过滤 MARK
+
+- 第 12 项复用过滤区域的可重写性与输入属性依赖、原生 MarkJoinSimplifier 的三值逻辑判定和
+  标记投影恢复。Memo 保留原 MARK 与可行 SEMI、ANTI，输入组不提供未经证明的非空事实。
+  禁用开关、重复键、可空 NOT、空值安全比较及固定执行通过。无新增依赖。
+- Linux RelWithDebInfo 定向及相邻 21/21，含原预算和成本图。启用 CBO 后 constant_mark_join、
+  mark_join_order_throwing 通过，mark_join_simplifier 第 19 行普通 IN 已选 SEMI，第 24 行
+  EXISTS 仍保留 MARK。mark_join_binding_locality 结果通过，第 46 行仅内层转 SEMI。之后断言未验。
+- 展开双侧一元输入没有改变两处计划且使 Q16 两种剪枝配置耗尽 300000，已撤回，原门恢复。
+  后续根据组级非空证明、候选拒绝原因和投影成本证据复核，含第 2 次通用 MARK 处理及析取。
+  不继续扩大匹配组合。
+
+### 固定键域
+
+- 第 13 项在全图复用 DuplicateEliminatedDomainOptimizer::CanOptimizeDomains，保留隐式 bitstring
+  边界、递归与写入隔离。限定投影 VALUES 与投影分组、扫描及其一元链，INNER 两侧和 LEFT 右侧聚合。
+  原生规则证明固定键并按局部工作量筛选。Memo 保留无额外限制的方案，统一比较分组、SEMI 与原扫描成本。
+  片段仅为新可折叠 VALUES 接纳无孩子的 Dummy Scan，不放开外部扫描或原有边界丢失。
+- 原 fixed_key_domain_plan 第 20 行已从无 SEMI 变为选择 SEMI，聚合输入估计从 10000 到 30 行，
+  未作耗时结论。固定计划验证重复需求、NULL、无匹配、可抛错 BIGINT 转换保护和独立禁用。
+  CBO 在第 41 行 DISTINCT 上易变载荷计划失败，其后未验。移除、替换计划分别在第 12、24 行失败，
+  相关结果文件和可抛错聚合文件 3/3 通过。运行时及共享域仍需处理生产者、引用和裁剪的成本。
+- Linux RelWithDebInfo 默认与相邻初验 38 过、1 个旧计划断言失败。d2b8cc46c0c 引入的整数 AVG
+  收尾已独立处理空组，关闭 IEEE 后仍不抛错。保留该查询并补显式除法的拒绝断言，原文件与
+  avg_rewrite_profitability 复验 2/2。公共头三个依赖对象及编译命令已核对，无新增依赖。

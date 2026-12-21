@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -217,7 +219,8 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 	return true;
 }
 
-bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission) {
+bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission,
+                     optional_ptr<bool> fixed_domains = nullptr) {
 	context.InterruptCheck();
 	if (HasOptimizerCallbacks(context)) {
 		return false;
@@ -236,6 +239,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	vector<pair<reference<const LogicalCTE>, optional_idx>> cte_scopes;
 	unordered_set<TableIndex> cte_producers;
 	bool has_delim = false;
+	bool has_values = false;
+	bool recursive = false;
 	idx_t nodes = 0;
 	idx_t expressions = 0;
 	while (!pending.empty()) {
@@ -246,6 +251,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
+		has_values |= op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+		recursive |= op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		has_delim |=
 		    op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN || op.type == LogicalOperatorType::LOGICAL_DELIM_GET;
 		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN && Settings::Get<DebugAsofIejoinSetting>(context)) {
@@ -331,6 +338,10 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				pending.push_back({*child, entry.depth + 1, entry.cte_scope});
 			}
 		}
+	}
+	if (fixed_domains) {
+		*fixed_domains = has_values && !recursive && !plan.CTEContainsDML() &&
+		                 DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
 	}
 	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
 }
@@ -452,6 +463,26 @@ unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<Logi
 	wrapper->estimated_cardinality = logical->estimated_cardinality;
 	wrapper->local_operator = std::move(logical);
 	return wrapper;
+}
+
+// These rewrites consolidate two independent reads of the same bound table.
+bool HasRepeatedTable(const Memo &memo, SearchBudget &budget) {
+	const auto &sources = memo.GetStatisticsSources();
+	if (sources.size() < 2) {
+		return false;
+	}
+	reference_set_t<TableCatalogEntry> tables;
+	for (auto id : sources) {
+		budget.RecordMandatoryWork();
+		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			auto table = op.Cast<LogicalGet>().GetTable();
+			if (table && !tables.insert(*table).second) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
@@ -640,10 +671,11 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	const auto native_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	const auto default_collation = Settings::Get<DefaultCollationSetting>(context);
 	const auto perfect_hash_threshold = Settings::Get<PerfectHtThresholdSetting>(context);
+	const auto merge_threshold = Settings::Get<ScalarAggregateMergeThresholdSetting>(context);
 	const auto asof_threshold = Settings::Get<AsofLoopJoinThresholdSetting>(context);
 	const auto asof_ie = Settings::Get<DebugAsofIejoinSetting>(context);
-	validate_configuration = [this, asof_threshold, asof_ie, enabled, debug_disabled, policy, native_memory_limit,
-	                          native_threads, default_collation, perfect_hash_threshold]() {
+	validate_configuration = [this, merge_threshold, asof_threshold, asof_ie, enabled, debug_disabled, policy,
+	                          native_memory_limit, native_threads, default_collation, perfect_hash_threshold]() {
 		if (enabled != Settings::Get<EnableOptimizerSetting>(context) ||
 		    debug_disabled != Settings::Get<DebugDisableOptimizerSetting>(context) ||
 		    policy.disabled != DBConfig::GetConfig(context).GetDisabledOptimizers() ||
@@ -651,6 +683,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		    native_threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
 		    default_collation != Settings::Get<DefaultCollationSetting>(context) ||
 		    perfect_hash_threshold != Settings::Get<PerfectHtThresholdSetting>(context) ||
+		    merge_threshold != Settings::Get<ScalarAggregateMergeThresholdSetting>(context) ||
 		    asof_threshold != Settings::Get<AsofLoopJoinThresholdSetting>(context) ||
 		    asof_ie != Settings::Get<DebugAsofIejoinSetting>(context) || HasOptimizerCallbacks(context)) {
 			throw InternalException("CBO configuration changed during query planning");
@@ -689,13 +722,21 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	}
 	Planner::VerifyPlan(context, plan);
 	CheckCurrent();
-	if (!CanOptimize(context, *plan)) {
+	bool fixed_domains = false;
+	if (!CanOptimizePlan(context, *plan, 0, Admission::DIRECT, &fixed_domains)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
+	}
+	if (!fixed_domains) {
+		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
 	}
 	mark(0);
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
 	auto root = memo.InsertLogicalPlan(std::move(plan));
+	if (policy.enabled && !HasRepeatedTable(memo, budget)) {
+		policy.disabled.insert(OptimizerType::SELF_JOIN_AGGREGATE);
+		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
+	}
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);
 	RequiredProperties required;

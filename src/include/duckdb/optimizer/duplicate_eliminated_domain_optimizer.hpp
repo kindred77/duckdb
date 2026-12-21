@@ -22,6 +22,7 @@ public:
 	explicit DuplicateEliminatedDomainOptimizer(Optimizer &optimizer);
 
 public:
+	static bool CanOptimizeDomains(const LogicalOperator &op);
 	void Optimize(unique_ptr<LogicalOperator> &op);
 
 private:

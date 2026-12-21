@@ -243,6 +243,7 @@ public:
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
+	bool HasMergedScan(GroupExpressionId expression) const;
 	GroupExpressionId GetTopKeySource(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedSource(GroupExpressionId expression) const;
 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
@@ -331,6 +332,7 @@ private:
 		vector<GroupId> children;
 		idx_t logical_identity = 0;
 		idx_t occurrence = 0;
+		idx_t merged_scan_occurrence = 0;
 		GroupExpressionId partitioned_cover_source;
 		GroupExpressionId shared_aggregate_source;
 		GroupExpressionId empty_join_source;
@@ -348,7 +350,7 @@ private:
 	    GroupExpressionId top_key_cover_source = GroupExpressionId(), idx_t top_key_cover_occurrence = 0,
 	    optional<ExpressionOrigin> origin = nullopt, GroupId insertion_target = GroupId(),
 	    GroupExpressionId shared_aggregate_source = GroupExpressionId(), idx_t source_occurrence = 0,
-	    GroupExpressionId empty_join_source = GroupExpressionId());
+	    GroupExpressionId empty_join_source = GroupExpressionId(), idx_t merged_scan_occurrence = 0);
 	GroupId GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
 	                                 const vector<idx_t> &output_mapping) const;
 	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);

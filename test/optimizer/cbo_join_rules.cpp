@@ -593,8 +593,9 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 		sql = JOIN_SQL;
 	}
 	SECTION("all join exploration disabled") {
-		REQUIRE_NO_FAIL(con.Query(
-		    "SET disabled_optimizers='join_order,disjunctive_join_rewriter,deliminator,empty_result_pullup'"));
+		REQUIRE_NO_FAIL(con.Query("SET "
+		                          "disabled_optimizers='join_order,disjunctive_join_rewriter,deliminator,empty_result_"
+		                          "pullup,join_to_semi_join'"));
 		all_disabled = true;
 		sql = JOIN_SQL;
 	}

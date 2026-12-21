@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
@@ -695,6 +696,225 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check("(SELECT i FROM data_cte LIMIT 61)", 2, 1);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_inlining'"));
 	check(empty, 2, 0);
+}
+
+static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
+	unordered_set<JoinType> joins;
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+			    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				    GroupExpressionId id(i);
+				    if (!memo.IsLogicalExpression(id)) {
+					    continue;
+				    }
+				    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+				    if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+					    joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
+				    }
+			    }
+		    });
+		REQUIRE(selection.root);
+	}
+	con.Commit();
+	return joins;
+}
+
+TEST_CASE("CBO fixed domains preserve duplicate demand and empty groups",
+          "[cbo][cbo_plan_selection][cbo_fixed_domain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE fact AS SELECT (i%1000)::INTEGER k,i::BIGINT v FROM range(10000) t(i);"
+	              "CREATE VIEW projected_fact AS SELECT (k+1000)%1000 k,v FROM fact;"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &aggregate, bool eligible) {
+		const string sql = "SELECT a.s FROM (VALUES (1),(2),(2),(NULL),(2000)) d(k) LEFT JOIN "
+		                   "(SELECT k," +
+		                   aggregate + " s FROM projected_fact GROUP BY k) a USING(k) ORDER BY a.s NULLS LAST";
+		CAPTURE(sql);
+		auto joins = ComparisonJoinCandidates(con, sql);
+		CHECK(joins.count(JoinType::LEFT));
+		CHECK(bool(joins.count(JoinType::SEMI)) == eligible);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::COLUMN_DATA_SCAN) == (eligible ? 2 : 1));
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {45010, 45020, 45020, Value(), Value()}));
+	};
+	check("sum(v)", true);
+	check("sum(v)::BIGINT", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='duplicate_eliminated_domain'"));
+	check("sum(v)", false);
+}
+
+TEST_CASE("CBO filtering MARK joins restore the selected marker", "[cbo][cbo_plan_selection][cbo_mark_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe(i INTEGER); INSERT INTO probe VALUES (1),(2),(NULL);"
+	                          "CREATE TABLE rhs(k INTEGER); INSERT INTO rhs VALUES (1),(1),(NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, JoinType expected, vector<Value> values) {
+		CAPTURE(sql);
+		auto joins = ComparisonJoinCandidates(con, sql);
+		CHECK(joins.count(JoinType::MARK));
+		CHECK(bool(joins.count(JoinType::SEMI)) == (expected == JoinType::SEMI));
+		CHECK(bool(joins.count(JoinType::ANTI)) == (expected == JoinType::ANTI));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, values));
+	};
+	const string prefix = "SELECT __mark_join_marker FROM probe JOIN BY (TYPE MARK) rhs ON ";
+	const string positive = prefix + "i=k WHERE __mark_join_marker";
+	check(positive, JoinType::SEMI, {Value::BOOLEAN(true)});
+	check(prefix + "i=k WHERE NOT __mark_join_marker", JoinType::MARK, {});
+	check(prefix + "i IS NOT DISTINCT FROM k WHERE NOT __mark_join_marker", JoinType::ANTI, {Value::BOOLEAN(false)});
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='mark_join_simplifier'"));
+	check(positive, JoinType::MARK, {Value::BOOLEAN(true)});
+}
+
+TEST_CASE("CBO scalarizes only safe singleton markers", "[cbo][cbo_plan_selection][cbo_mark_constant]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe(i INTEGER); INSERT INTO probe VALUES (1),(2),(NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=0"));
+	auto check = [&](const string &sql, bool scalarized) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql, 0);
+		CHECK((SelectedPhysicalCount(fixed, PhysicalOperatorType::DUMMY_SCAN) == 0) == scalarized);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BOOLEAN(true), Value::BOOLEAN(false), Value()}));
+	};
+	const string sql = "SELECT i IN (SELECT 1) FROM probe";
+	check(sql, true);
+	check("SELECT i IN (SELECT 1 UNION ALL SELECT 1) FROM probe", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='mark_join_simplifier'"));
+	check(sql, false);
+}
+
+TEST_CASE("CBO propagates exact constants before filter search", "[cbo][cbo_plan_selection][cbo_const_prop]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE SEQUENCE calls; SET debug_enable_cbo=true; SET debug_cbo_budget=0"));
+	auto check = [&](const string &sql, bool folded, vector<Value> expected) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == PhysicalOperatorType::PROJECTION);
+		auto &expr = fixed.Cast<PhysicalProjection>().select_list.at(0);
+		CHECK((expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) == folded);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, expected));
+	};
+	const string sql = "SELECT k+1 FROM (SELECT 41 k FROM range(2)) t WHERE k>0";
+	check(sql, true, {42, 42});
+	check("SELECT k+1 FROM (VALUES (41)) t(k)", true, {42});
+	check("SELECT k+1 FROM (VALUES (41),(42)) t(k)", false, {42, 43});
+	check("SELECT k+1 FROM (SELECT NULL::INT k) t", true, {Value()});
+	check("SELECT k+1 FROM range(1) r(i) LEFT JOIN (SELECT 41 k) t ON i=k", false, {Value()});
+	check("SELECT k+1 FROM (SELECT 41 k FROM range(2)) t WHERE nextval('calls')<=2 AND k=41", true, {42, 42});
+	auto count = con.Query("SELECT currval('calls')");
+	REQUIRE(CHECK_COLUMN(*count, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='constant_propagation'"));
+	check(sql, false, {42, 42});
+}
+
+TEST_CASE("CBO aggregate rewrites retain scan pair lineage", "[cbo][cbo_plan_selection][cbo_aggregate_scan_pair]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; SET scalar_aggregate_merge_threshold=1;"
+	              "CREATE TABLE src AS SELECT i%100 k,i%3 v FROM range(10000) t(i);"
+	              "INSERT INTO src VALUES (NULL,1),(NULL,2),(100,NULL),(101,3);"
+	              "CREATE TABLE other AS FROM src; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, bool eligible, idx_t scans, int64_t expected) {
+		CAPTURE(sql, scans);
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			bool merged = false;
+			auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+				    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					    GroupExpressionId id(i);
+					    if (memo.IsLogicalExpression(id) && memo.HasMergedScan(id)) {
+						    merged = true;
+					    }
+				    }
+			    });
+			CHECK(merged == eligible);
+			REQUIRE(selection.root);
+		}
+		con.Commit();
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == scans);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	const string self = "SELECT max(k) FROM (SELECT a.k FROM src a JOIN src b ON a.k=b.k AND a.v<>b.v)";
+	const string sibling =
+	    "SELECT (a+b)::BIGINT FROM (SELECT max(v) a FROM src WHERE k<5),(SELECT max(v) b FROM src WHERE k>6)";
+	check(self, true, 1, 99);
+	check("SELECT count(*) FROM (SELECT DISTINCT a.k FROM src a,src b WHERE a.k=b.k AND a.v<>b.v)", true, 1, 100);
+	check("SELECT max(k) FROM (SELECT a.k FROM src a JOIN other b ON a.k=b.k AND a.v<>b.v)", false, 2, 99);
+	check(sibling, true, 2, 5);
+	check("SELECT (a+b)::BIGINT FROM (SELECT max(v) a FROM src WHERE k<10),(SELECT min(v) b FROM src WHERE k<10)", true,
+	      1, 2);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='self_join_aggregate,scalar_aggregate_merge'"));
+	check(self, false, 2, 99);
+	check(sibling, false, 2, 5);
+}
+
+TEST_CASE("CBO competes semi joins below duplicate insensitive aggregates",
+          "[cbo][cbo_plan_selection][cbo_semi_rewrite]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE l AS SELECT i FROM range(100) t(i);"
+	                          "CREATE TABLE r AS SELECT i FROM range(50) t(i);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, bool eligible, int64_t expected) {
+		CAPTURE(sql);
+		CHECK(bool(ComparisonJoinCandidates(con, sql).count(JoinType::SEMI)) == eligible);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 2);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	const string minimum = "SELECT min(l.i) FROM l JOIN r ON l.i>r.i";
+	check(minimum, true, 1);
+	check("SELECT max(l.i) FROM l,r WHERE l.i>r.i", true, 99);
+	check("SELECT count(*) FROM l JOIN r ON l.i>r.i", false, 3725);
+	check("SELECT min(l.i+r.i) FROM l JOIN r ON l.i>r.i", false, 1);
+	check("SELECT min(l.i) FROM l JOIN r ON l.i=r.i", false, 0);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_to_semi_join'"));
+	check(minimum, false, 1);
 }
 
 TEST_CASE("CBO pulls proven empty join inputs above a plain scan", "[cbo][cbo_plan_selection][cbo_empty_join]") {

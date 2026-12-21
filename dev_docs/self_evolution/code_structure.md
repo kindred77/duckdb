@@ -2,6 +2,8 @@
 
 [专项入口](README.md) · [实施设计](mvp.md) · [交付顺序](roadmap.md)
 
+**当前设计入口**　[产品架构重构方案](architecture_refactoring.md)规定新的模块边界、依赖和验收。以下保留 MVP 阶段的原始设计。
+
 专项实现集中在 `src/selfevol/`，跨模块声明放在 `src/include/duckdb/selfevol/`。下表列出拟议目录和首个使用场景，随实施切片创建。M0 先使用现有测试设施测量，无需预建模块。
 
 | 目录 | 职责 | 边界 |

@@ -76,7 +76,13 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 [查询生成枚举](gporca_alignment_a5_family_audit.md#查询生成枚举)已验证排序、转换及失败恢复。[数据库导出](gporca_alignment_a5_family_audit.md#数据库导出)已验证单表和多表 CSV 回导及语句预算。
 本轮 #6 已消除空 CTE 原例的两次物化读取，查询枚举和导出新增固定入口，尚无全域性能结论。
 [单引用内联](gporca_alignment_a5_family_audit.md#单引用内联)已验证扫描、过滤与聚合。[物化 CTE 过滤](gporca_alignment_a5_family_audit.md#物化-cte-过滤)已验证直接读取，跨层依赖与可能抛错谓词仍缺证明。
-下一步核对第 4 项连接转半连接的列需求与唯一性证明，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
+[第 4 项连接转半连接](gporca_alignment_a5_family_audit.md#连接转半连接)已验证双扫描、重复不敏感聚合与原预算。
+[第 3、5 项聚合扫描合并](gporca_alignment_a5_family_audit.md#聚合扫描合并)已验证同布局双扫描和原预算。
+多消费者自连接与多分支标量合并待共享请求和列布局补证。
+[第 8 项常量传播](gporca_alignment_a5_family_audit.md#跨算子常量传播)已验证独立禁用与零预算。
+[第 10 项常量 MARK](gporca_alignment_a5_family_audit.md#单行常量-mark)已消除原例扫描。
+[第 12 项过滤 MARK](gporca_alignment_a5_family_audit.md#过滤-mark)已使普通 IN 选中 SEMI，双层与非空证明仍开放。
+[第 13 项固定键域](gporca_alignment_a5_family_audit.md#固定键域)已验证插入。下一步核对冗余固定键域移除及共享依赖，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
 | 顺序 | 优先级 | 工作与退出条件 |

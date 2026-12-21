@@ -113,6 +113,14 @@ void ConstantOrNullSimplification::OptimizeFilter(unique_ptr<LogicalOperator> &o
 	remaining_expressions.reserve(filter.expressions.size());
 	for (auto &expr : filter.expressions) {
 		expr = SimplifyExpression(*filter.children[0], std::move(expr), analyzer, allow_folding);
+		// A sole NULL predicate rejects every row. Keep observable inputs and sibling predicates intact.
+		if (allow_folding && filter.expressions.size() == 1 &&
+		    expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		    expr->Cast<BoundConstantExpression>().GetValue().IsNull() &&
+		    !filter.children[0]->HasVolatileExpressions()) {
+			op = make_uniq<LogicalEmptyResult>(std::move(op));
+			return;
+		}
 		auto value = GetBooleanConstant(*expr);
 		if (!value.has_value()) {
 			remaining_expressions.push_back(std::move(expr));
