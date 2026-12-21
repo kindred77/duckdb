@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/join_elimination.hpp"
+#include "duckdb/optimizer/remove_redundant_distinct.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
@@ -117,6 +119,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_domain_dependency = false;
 	bool has_pullup_input = false;
 	bool has_outer_join = false;
+	bool has_single_join = false;
+	bool has_group_only = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -127,6 +131,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
+		has_group_only |= op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.expressions.empty();
 		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
 		    op.Cast<LogicalMaterializedCTE>().filter_dependency) {
@@ -134,6 +139,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			auto type = op.Cast<LogicalComparisonJoin>().join_type;
+			has_single_join |= type == JoinType::SINGLE;
 			has_outer_join |= type == JoinType::LEFT || type == JoinType::RIGHT || type == JoinType::OUTER;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
@@ -247,6 +253,20 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 			plan = pushdown.Rewrite(std::move(plan));
 		}
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (has_group_only && !optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_DISTINCT) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		RemoveRedundantDistinct distinct;
+		distinct.VisitOperator(plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if ((has_outer_join || has_single_join) && !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		JoinElimination elimination;
+		plan = elimination.Optimize(std::move(plan));
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}

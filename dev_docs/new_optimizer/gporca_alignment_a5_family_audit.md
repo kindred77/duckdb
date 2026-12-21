@@ -1018,3 +1018,14 @@ projection_pullup.test 第 81 行内联后投影仍在，test_window_join_pushdo
 默认及相邻 70 项通过，含 FULL 双侧拒绝 NULL、ANTI 输出 NULL、空值安全等值拒绝、禁用、
 零预算和 Q16 原预算。头文件 3 个依赖对象无过期。CBO 配置 2 过 1 跳，
 outer_join_simplification 第 317 行之前的断言未报错，本机构建缺 tpcds，后续 Q93 等未验收。
+
+### 冗余去重与连接消除
+
+第 31、32 项参照 GPORCA `CXformSimplifyGbAgg` 从子树键证明分组冗余。DuckDB 在进入 Memo 前复用
+`RemoveRedundantDistinct` 和 `JoinElimination`，后者依据未引用侧的最大匹配数或上游对重复行的敏感性，
+保留 SINGLE 多匹配错误和易变输入保护。各自检查开关、DML CTE 并预付遍历预算。没有引入另一套键推导。
+
+默认与相邻回归 76/76，覆盖主键、重复及 NULL、MIN 与 SUM、独立禁用、零预算与原预算。
+强制 CBO 原例 2/5 整份通过（join_elimination 和 join_elimination_condition_reference）。
+duplicate_insensitive:42、unique_inner:407 仍读取未裁掉的聚合或相关标量列，交第 39 至 41 项。
+redundant_distinct:168 复合键前缀保留 Aggregate，框线为“Aggregate ┴”导致计划正则失配，保留原断言待核。

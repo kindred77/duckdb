@@ -782,6 +782,44 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 }
 
+TEST_CASE("CBO eliminates only proven redundant grouping and duplicate-insensitive outer joins",
+          "[cbo][cbo_plan_selection][cbo_elimination]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE l(i INTEGER PRIMARY KEY); CREATE TABLE r(j INTEGER);"
+	                          "INSERT INTO l VALUES (1),(2); INSERT INTO r VALUES (1),(1),(NULL),(NULL)"));
+	auto has_group = [&](const string &sql) {
+		bool found = false;
+		VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+			found |=
+			    memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+		});
+		return found;
+	};
+	const string distinct = "SELECT DISTINCT i FROM l";
+	const string minimum = "SELECT min(i) FROM l LEFT JOIN r ON i=j";
+	const string total = "SELECT sum(i) FROM l LEFT JOIN r ON i=j";
+	CHECK_FALSE(has_group(distinct));
+	CHECK(has_group("SELECT DISTINCT j FROM r"));
+	CHECK(ComparisonJoinCandidates(con, minimum).empty());
+	CHECK(ComparisonJoinCandidates(con, total).count(JoinType::LEFT));
+	auto prepared = con.Prepare(total);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		InstallFixedQuery(con, *prepared, total, budget);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {4}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='redundant_distinct'"));
+	CHECK(has_group(distinct));
+	CHECK(ComparisonJoinCandidates(con, minimum).empty());
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_elimination'"));
+	CHECK_FALSE(has_group(distinct));
+	CHECK(ComparisonJoinCandidates(con, minimum).count(JoinType::LEFT));
+}
+
 TEST_CASE("CBO simplifies null-rejecting outer joins and restores null outputs after anti conversion",
           "[cbo][cbo_plan_selection][cbo_outer_simplification]") {
 	DuckDB db(nullptr);
