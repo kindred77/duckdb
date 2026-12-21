@@ -15,6 +15,7 @@
 
 namespace duckdb {
 
+class Expression;
 class LogicalCTERef;
 class LogicalFilter;
 class LogicalMaterializedCTE;
@@ -36,6 +37,9 @@ struct CTEFilterInfo {
 	vector<ColumnBinding> producer_bindings;
 	unordered_map<TableIndex, idx_t> consumer_indexes;
 
+	static unique_ptr<Expression> CopyConsumerFilter(const LogicalFilter &filter,
+	                                                 const vector<ColumnBinding> &consumer_bindings,
+	                                                 const vector<ColumnBinding> &producer_bindings, bool may_skip);
 	//! Validate current layouts and record producer bindings and consumer positions.
 	bool ValidateProducerBindings();
 	//! Collect every CTE's consumers once, for a phase that preserves the plan structure.

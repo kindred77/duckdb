@@ -772,3 +772,20 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   过滤 i=2 从消费侧移到 SEQ_SCAN。cbo_single_cte 验证列别名、聚合、显式物化、两次引用、
   random 和禁用，cbo_empty_cte 补单次引用。默认及相邻 23 项、CBO 配置 9 个 SQL 文件均通过，
   含共享安全、阶段成本和原 Q16 预算，零跳过。单任务构建最高采样 74°C。无新增依赖。
+
+### 物化 CTE 过滤
+
+- 第 11、14、20 项的 FilterPushdown::RewriteAndRestrictCTEs 负责普通消费者限制，
+  同时要求 FILTER_PUSHDOWN 和 CTE_FILTER_PUSHER。第 15、21 项的 CTEJoinFilterPusher
+  仅处理 filter_dependency 指定的关联域，需复制额外来源并定价，仍开放。
+- 提取并共用 CTEFilterInfo::CopyConsumerFilter。所有直接消费者都提供安全条件才用 OR
+  限制生产者，保留消费端原条件和完整物化方案。复用原有内联遍历、可重复性检查与预算，
+  仅从原始 CTE 生成，重新分配定义标识并同步引用，避免两个不同生产者组共用统计所有者。
+  单机验证，未评估跨节点传输。无新增依赖。
+- cbo_restricted_cte 在一万行输入上验证生产端出现限制、单条件和双分支结果为 1、2 行；
+  存在无限制消费者、屏障或禁用任一开关时不加限制，nextval 调用一万次。
+  默认及相邻 27 项通过，含 Q16 原预算，单任务构建最高采样 77°C，头文件 3 个依赖对象无过期。
+- CBO 配置 cte_filter_pusher_settings 通过。cte_filter_pushdown_chain 第 12 行缺跨定义传播，
+  cte_filter_pushdown_predicates 第 23 行缺可能抛错 CAST 的双位置计划，后续断言未验证。
+  两项均为计划失败。待具备跨层生产者请求与统计身份、条件消费求值证明后再打开相应边界，
+  不放宽易变和错误保护。当前不继续叠加单例匹配。

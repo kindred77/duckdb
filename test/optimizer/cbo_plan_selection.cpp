@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
@@ -587,6 +588,50 @@ TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cb
 	run("hive", "PARTITION_BY(k)", "/k=*/*.csv");
 	run("thread", "PER_THREAD_OUTPUT", "/*.csv");
 	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
+}
+
+TEST_CASE("CBO restricts materialized inputs only when every reader is filtered",
+          "[cbo][cbo_plan_selection][cbo_restricted_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE data_cte AS SELECT i FROM range(10000) t(i);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &body, bool restricted, idx_t rows) {
+		const string sql = "WITH q(k) AS MATERIALIZED (SELECT i FROM data_cte) " + body;
+		CAPTURE(sql, restricted);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(root.type == PhysicalOperatorType::CTE);
+		REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 1);
+		reference<PhysicalOperator> input = root.children[0].get();
+		bool filtered = false;
+		while (input.get().type != PhysicalOperatorType::TABLE_SCAN) {
+			filtered |= input.get().type == PhysicalOperatorType::FILTER;
+			REQUIRE(input.get().children.size() == 1);
+			input = input.get().children[0].get();
+		}
+		auto &scan = input.get().Cast<PhysicalTableScan>();
+		filtered |= scan.table_filters && scan.table_filters->ColumnFilterCount();
+		CHECK(filtered == restricted);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == rows);
+	};
+	const string first = "SELECT k FROM q WHERE k=4";
+	check(first, true, 1);
+	check(first + " UNION ALL SELECT k FROM q WHERE k=9", true, 2);
+	check(first + " UNION ALL SELECT k FROM q", false, 10001);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE calls"));
+	check("SELECT k FROM q WHERE nextval('calls') <= 3", false, 3);
+	auto calls = con.Query("SELECT currval('calls')");
+	REQUIRE_NO_FAIL(*calls);
+	REQUIRE(CHECK_COLUMN(*calls, 0, {10000}));
+	check("SELECT k FROM q WHERE __internal_barrier(k=4)", false, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
+	check(first, false, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	check(first, false, 1);
 }
 
 TEST_CASE("CBO competes single reference CTEs without duplicating the producer",
