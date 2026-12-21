@@ -1018,3 +1018,30 @@ projection_pullup.test 第 81 行内联后投影仍在，test_window_join_pushdo
 默认及相邻 70 项通过，含 FULL 双侧拒绝 NULL、ANTI 输出 NULL、空值安全等值拒绝、禁用、
 零预算和 Q16 原预算。头文件 3 个依赖对象无过期。CBO 配置 2 过 1 跳，
 outer_join_simplification 第 317 行之前的断言未报错，本机构建缺 tpcds，后续 Q93 等未验收。
+
+### 冗余去重与连接消除
+
+第 31、32 项参照 GPORCA `CXformSimplifyGbAgg` 从子树键证明分组冗余。DuckDB 在进入 Memo 前复用
+`RemoveRedundantDistinct` 和 `JoinElimination`，后者依据未引用侧的最大匹配数或上游对重复行的敏感性，
+保留 SINGLE 多匹配错误和易变输入保护。各自检查开关、DML CTE 并预付遍历预算。没有引入另一套键推导。
+
+默认与相邻回归 76/76，覆盖主键、重复及 NULL、MIN 与 SUM、独立禁用、零预算与原预算。
+强制 CBO 原例 2/5 整份通过（join_elimination 和 join_elimination_condition_reference）。
+duplicate_insensitive:42、unique_inner:407 仍读取未裁掉的聚合或相关标量列，交第 39 至 41 项。
+redundant_distinct:168 复合键前缀保留 Aggregate，框线为“Aggregate ┴”导致计划正则失配，保留原断言待核。
+
+### 条件聚合与排序键
+
+第 33、35 项沿用 native_join_rules 的 JOIN_ORDER 与 native_rules 的 single_side_aggregate_pushdown。
+partial_aggregate_pushdown:75 仅按维表连接键分组仍选中 combine_aggr，留 #5 对照。
+第 34 项 AggregateReuseOptimizer 依赖已成形的 INNER 与 SEMI 输入、列来源和状态传递。
+aggregate_reuse:52 和 materialized_aggregate_reuse_filters:21 仍有双扫描，回核 #6 共享候选与 #3/#5，未通过。
+
+第 36、37 项参照 GPORCA 的条件聚合改写及键推导，复用 AggregateFunctionRewriter 和
+ApplyFunctionalDependencies。预付输入遍历，保留 DML 屏障和开关。启用 DISTINCT 改写且有 DISTINCT CASE
+时保守保留整棵输入的 CASE，混合聚合仍可能错过改写。排序或窗口实际删键才额外触发既有列裁剪，
+避免残余投影执行已删除的转换和序列函数。无新增依赖。
+
+默认及相邻回归 80/80。强制 CBO 通过 case_to_filter_aggregate_statistics、remove_redundant_order_keys_deferred
+与 side_effects（含禁用反例）。case_to_filter_aggregate:365、distinct_filter:265、exactness:228、
+guards:176 和 remove_redundant_order_keys:179 尚有 sum_no_overflow、FILTER 或排序键计划差异。后续断言未验。

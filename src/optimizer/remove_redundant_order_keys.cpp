@@ -4,9 +4,10 @@
 
 namespace duckdb {
 
-void RemoveRedundantOrderKeys::Optimize(LogicalOperator &op) {
+bool RemoveRedundantOrderKeys::Optimize(LogicalOperator &op) {
 	ApplyFunctionalDependencies visitor;
 	visitor.VisitOperator(op);
+	return visitor.RemovedKeys();
 }
 
 } // namespace duckdb

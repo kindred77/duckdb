@@ -33,13 +33,18 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 	void VisitExpression(unique_ptr<Expression> *expression) override;
 
+	bool RemovedKeys() const {
+		return removed_keys;
+	}
+
 private:
+	bool removed_keys = false;
 	void VisitLogicalOrder(LogicalOrder &order);
 
-	void VisitWindowExpression(BoundWindowExpression &wexpr) const;
+	void VisitWindowExpression(BoundWindowExpression &wexpr);
 
-	void VisitPartitioning(vector<unique_ptr<Expression>> &partitions) const;
-	void VisitOrderBys(vector<BoundOrderByNode> &orders) const;
+	void VisitPartitioning(vector<unique_ptr<Expression>> &partitions);
+	void VisitOrderBys(vector<BoundOrderByNode> &orders);
 
 	//! The order keys and window partitions that this visitor rewrites are not read by the inference of unique sets,
 	//! and no operator is replaced, so the cached unique sets stay valid during the visit

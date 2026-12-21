@@ -14,7 +14,7 @@ namespace duckdb {
 
 class RemoveRedundantOrderKeys {
 public:
-	void Optimize(LogicalOperator &op);
+	bool Optimize(LogicalOperator &op);
 };
 
 } // namespace duckdb
