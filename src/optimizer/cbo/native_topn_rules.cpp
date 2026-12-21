@@ -109,6 +109,9 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		top_key.generate = NativeCandidatePlan::GenerateTopKey;
 		registry.RegisterRule(std::move(top_key));
 	}
+}
+
+void RegisterNativeLimitRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition push;
 	push.name = "limit_through_projection";
 	push.option = OptimizerType::LIMIT_PUSHDOWN;
@@ -141,6 +144,8 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 	    },
 	    64, 64);
 	registry.RegisterRule(std::move(push));
+	registry.RegisterRule(CreateLateMaterializationRule(LogicalOperatorType::LOGICAL_TOP_N));
+	registry.RegisterRule(CreateLateMaterializationRule(LogicalOperatorType::LOGICAL_LIMIT));
 }
 
 } // namespace duckdb

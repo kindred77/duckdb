@@ -1,3 +1,9 @@
+#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/optimizer/topn_window_elimination.hpp"
+#include "duckdb/optimizer/window_fusion.hpp"
+#include "duckdb/optimizer/scalar_fn_pushdown.hpp"
+#include "duckdb/optimizer/type_pushdown.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/row_group_pruner.hpp"
 #include "duckdb/optimizer/unnest_rewriter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
@@ -133,6 +139,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
+	bool has_window_filter = false;
+	bool has_reader_pushdown = false;
 	bool has_distinct_case = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
@@ -149,6 +157,18 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
 		                    (op.type == LogicalOperatorType::LOGICAL_GET && !op.children.empty());
 		has_nested_projection |= entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		if (op.type == LogicalOperatorType::LOGICAL_GET &&
+		    op.Cast<LogicalGet>().function.projection_expression_pushdown) {
+			has_reader_pushdown = true;
+		}
+		if (!has_window_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
+			reference<LogicalOperator> child = *op.children.front();
+			while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION && child.get().children.size() == 1) {
+				budget.CheckInterrupt();
+				child = *child.get().children.front();
+			}
+			has_window_filter = child.get().type == LogicalOperatorType::LOGICAL_WINDOW;
+		}
 		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
@@ -335,9 +355,16 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		AggregateFunctionRewriter rewriter(optimizer);
 		rewriter.Optimize(plan);
 	}
+	const bool window_filter = has_window_filter && !plan->CTEContainsDML();
+	const bool eliminate_window = window_filter &&
+	                              !optimizer.OptimizerDisabled(OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
+	                              ReserveInputPass(budget, nodes);
+	const bool fuse_window =
+	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
 	const bool prune_join = eliminate_joins && has_nested_projection;
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
-	    (removed_keys || !views.empty() || selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
+	    (eliminate_window || removed_keys || !views.empty() ||
+	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
 	     (prune_join && ReserveInputPass(budget, nodes)))) {
 		auto prune = [&]() {
 			RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
@@ -362,13 +389,47 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
-	if ((normalize || needs_statistics || !views.empty()) && !plan->CTEContainsDML() &&
-	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+	const bool analyze_columns = eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::COLUMN_LIFETIME) &&
+	                             ReserveInputPass(budget, nodes);
+	if (analyze_columns) {
+		ColumnLifetimeAnalyzer lifetime(optimizer, *plan, true);
+		lifetime.VisitOperator(*plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
+	if ((normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window) &&
+	    !plan->CTEContainsDML() && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
 		budget.RecordMandatoryWork();
 		StatisticsPropagator propagator(optimizer, plan);
 		propagator.PropagateStatistics(plan);
+		if (eliminate_window || fuse_window) {
+			window_stats = propagator.GetStatisticsMap();
+		}
 	}
 	budget.CheckInterrupt();
+	// Elimination can change bindings across siblings. Finish it before freezing the remaining window limits.
+	bool prune_payload = false;
+	if (eliminate_window) {
+		TopNWindowElimination elimination(optimizer.context, optimizer, &window_stats);
+		plan = elimination.Optimize(std::move(plan));
+		prune_payload = elimination.UsedLateMaterialization();
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (fuse_window) {
+		WindowFusion fusion(optimizer.context, &window_stats);
+		plan = fusion.Optimize(std::move(plan));
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (prune_payload && !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
+		ColumnLifetimeAnalyzer::ClearProjectionMaps(*plan);
+		RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
+		unused.VisitOperator(plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
 	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 		RemoveRedundantOrder remove_redundant_order;
 		remove_redundant_order.Optimize(plan);
@@ -380,6 +441,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		RowGroupPruner pruner(optimizer.context);
 		plan = pruner.Optimize(std::move(plan));
 		budget.CheckInterrupt();
+	}
+	// Resolve conflicting uses across the whole plan before freezing reader types and bind data.
+	if (has_reader_pushdown && !plan->CTEContainsDML()) {
+		if (!optimizer.OptimizerDisabled(OptimizerType::TYPE_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+			TypePushdown casts(optimizer.context);
+			plan = casts.Optimize(std::move(plan));
+			budget.CheckInterrupt();
+		}
+		if (!optimizer.OptimizerDisabled(OptimizerType::SCALAR_FN_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+			ScalarFnPushdown functions(optimizer.context);
+			plan = functions.Optimize(std::move(plan), true);
+			budget.CheckInterrupt();
+		}
 	}
 	return plan;
 }
@@ -449,6 +523,10 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 }
 
 bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+	// An auxiliary scan is covered only by its complete certified root. Bind that group as a unit.
+	if (!group_leaf && memo.GetAuxiliarySource(expression).IsValid()) {
+		return false;
+	}
 	if (shared_aggregate) {
 		return MatchesSharedRoot(memo, expression);
 	}

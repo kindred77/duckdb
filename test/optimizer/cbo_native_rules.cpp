@@ -1529,6 +1529,70 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 	con.Rollback();
 }
 
+TEST_CASE("CBO late fetch pairs a narrow selection with a payload scan of the same table", "[cbo][cbo_late_fetch]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const bool ordered = GENERATE(false, true);
+	const bool disabled = GENERATE(false, true);
+	CAPTURE(ordered, disabled);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET late_materialization_max_rows=10;"
+	                          "CREATE TABLE t AS SELECT i, if(i=3,NULL,i::VARCHAR) s FROM range(9) r(i)"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='late_materialization'"));
+	}
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(string("SELECT i,s FROM t WHERE i>=1 ") + (ordered ? "ORDER BY i DESC " : "") +
+	                  "LIMIT 3 OFFSET 2");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeTopNRules(registry);
+	RegisterNativeLimitRules(registry);
+	SearchBudget budget(*con.context, 300000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 1024 && status != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope slice(budget, 7, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	idx_t fetched = 0;
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
+	for (auto id : memo.GetLogicalGroupExpressions(root)) {
+		if (!memo.GetAuxiliarySource(id).IsValid()) {
+			continue;
+		}
+		fetched++;
+		auto plan = memo.ExtractLogicalPlan(id, *planner.binder, budget);
+		auto &join = plan->children.at(0)->children.at(0)->Cast<LogicalComparisonJoin>();
+		REQUIRE(join.join_type == JoinType::SEMI);
+		auto &payload = join.children.at(0)->Cast<LogicalGet>();
+		reference<LogicalOperator> current = *join.children.at(1);
+		while (!current.get().children.empty()) {
+			current = *current.get().children.front();
+		}
+		auto &keys = current.get().Cast<LogicalGet>();
+		CHECK(keys.GetTable().get() == payload.GetTable().get());
+		CHECK(keys.GetColumnIds().size() < payload.GetColumnIds().size());
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 3);
+		for (idx_t row = 0; row < 3; row++) {
+			auto expected = ordered ? 6 - row : 3 + row;
+			CHECK(result->Collection().GetValue(0, row) == Value::BIGINT(expected));
+			CHECK(Value::NotDistinctFrom(result->Collection().GetValue(1, row),
+			                             expected == 3 ? Value(LogicalType::VARCHAR) : Value(to_string(expected))));
+		}
+	}
+	CHECK(fetched == (disabled ? 0 : 1));
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes TopN legality through projected order inputs", "[cbo][cbo_topn_legal_resume]") {
 	const string last = GENERATE("v", "random()", "CAST(v AS TINYINT)", "__internal_barrier(v)");
 	CAPTURE(last);
@@ -10267,7 +10331,7 @@ TEST_CASE("CBO compression and TopKey retain certified evaluation occurrences",
 			outer_key |= memo.ResolveGroup(record.target) == memo.ResolveGroup(root);
 			inner_key |= memo.GetOperatorSnapshot(record.source).GetOperator().types ==
 			             vector<LogicalType> {LogicalType::BIGINT, LogicalType::BIGINT};
-			REQUIRE(memo.GetTopKeySource(record.insertion.expression).IsValid());
+			REQUIRE(memo.GetAuxiliarySource(record.insertion.expression).IsValid());
 		}
 	}
 	REQUIRE(compressed);

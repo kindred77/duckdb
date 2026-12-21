@@ -705,6 +705,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	RegisterNativeSetOperationRules(registry);
 	RegisterNativeJoinRules(registry);
 	RegisterNativeTopNRules(registry);
+	RegisterNativeLimitRules(registry);
 	RegisterNativeScanRules(registry);
 	RegisterNativeFilterRules(registry);
 	RegisterNativeCompressionRules(registry);

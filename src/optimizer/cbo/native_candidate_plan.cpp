@@ -1278,7 +1278,7 @@ struct NativeCandidatePlan::TopKeyGeneration {
 				auto type = snapshot.GetOperator().type;
 				if (nodes == 1) {
 					if ((type != LogicalOperatorType::LOGICAL_TOP_N && type != LogicalOperatorType::LOGICAL_LIMIT) ||
-					    memo.GetTopKeySource(node.expression).IsValid()) {
+					    memo.GetAuxiliarySource(node.expression).IsValid()) {
 						return false;
 					}
 				} else if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -1333,11 +1333,11 @@ struct NativeCandidatePlan::TopKeyGeneration {
 			if (!pruner.IsValid()) {
 				throw InternalException("Native TopKey root rewrite did not create a pruner");
 			}
-			if (!candidate->top_key) {
-				candidate->top_key = make_uniq<TopKeyCertificate>(
-				    TopKeyCertificate {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
-				                       binding.group, memo.GetLogicalMembersVersion(binding.group).group_identity,
-				                       input, memo.GetLogicalMembersVersion(input).group_identity, pruner, mapping});
+			if (!candidate->auxiliary) {
+				candidate->auxiliary = make_uniq<AuxiliaryCertificate>(AuxiliaryCertificate {
+				    memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression), binding.group,
+				    memo.GetLogicalMembersVersion(binding.group).group_identity, input,
+				    memo.GetLogicalMembersVersion(input).group_identity, pruner, mapping, GroupExpressionId(), 0});
 			}
 			return true;
 		} catch (const TopKeyGenerationExhausted &) {
@@ -1858,9 +1858,10 @@ void NativeCandidatePlan::CheckUnsealed() const {
 	if (volatile_projection) {
 		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed volatile projection");
 	}
-	if (top_key || row_number || shared_aggregate) {
+	if (auxiliary || row_number || shared_aggregate) {
 		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed %s candidate",
-		                            top_key ? "TopKey" : (row_number ? "row-number" : "shared aggregate"));
+		                            auxiliary ? (auxiliary->scan.IsValid() ? "late fetch" : "TopKey")
+		                                      : (row_number ? "row-number" : "shared aggregate"));
 	}
 }
 

@@ -1101,3 +1101,64 @@ SEMI/ANTI 保留原输出侧。排除递归、专用来源、MARK/SINGLE、易�
 LEFT、FULL、SEMI、ANTI 各保留两个方向，两表仍各扫描一次，提取两个计划逐列逐行比较，通过 118 项相邻回归。
 4 行与 9000 行的非对称对照返回 9001、9001、3、1 行，仍选原方向。#5 核对哈希构建与探测的工作量差异，
 不把候选覆盖当作收益证明。无新增依赖。
+
+### 按行号延迟取列
+
+第 51 项复用 DuckDB LateMaterialization、冻结片段、原有 SEMI 实现与 TopKey 的辅助扫描证明。
+LIMIT 下推和延迟物化单独注册，生产入口同时保留 TopN、TopKey 和原计划。
+仅对可重复的原生单表、受限投影和过滤链探索 TOP_N 或常量 LIMIT/OFFSET。
+排除递归、采样、分区、已合并扫描和多层计算投影。选行侧保留原求值身份，回取侧增加一次同表扫描。
+Memo 同时校验来源、目标、扫描身份、输出映射和实际求值次数。规则只能整体引用带证明的组，
+防止再次拆开根后丢失证明。回取侧不继承选行侧的行组跳过。无新增依赖。
+
+首轮 70/75，隐藏排序列和裁列原例暴露求值身份问题，另三例受独立规则注册范围影响。
+修复后原断言不变，75/75 通过。每片 7 个工作单位的测试提取并执行候选，核对窄扫描、NULL、偏移和禁用。
+原预算强制 CBO SQL 整份 7/9 通过，含结构体裁列及 6 份行组裁剪。
+limit_pushdown.test:18 全取 4 行仍保留上层 LIMIT，late_materialization_table_filters.test:62 宽表仍选直接 TOP_N。
+两份停在 EXPLAIN，后续语句未获该轮证明。#5 区分候选可达性和实际代价，未证明宽表收益或全域选胜。
+
+### 末段入口与读取器下推
+
+按 RunBuiltInOptimizers 的调用位置对照 SelectPlan、NormalizeInput 和规则注册，以下仅标明已有路径及缺口。
+
+| 项 | 生产入口或缺口 | 回核依据 |
+| --- | --- | --- |
+| 52、56、57 | native_aggregate_statistics、native_common_aggregate、native_unused_aggregate，另有输入裁列和统计传播 | cbo_a58_count_statistics、cbo_a58_common_aggregate、native_unused_aggregate.test，仍需核对窗口变换后新增的聚合 |
+| 58、60 | native_filter_output_columns，排序、窗口及聚合范围拆分 | cbo_column_lifetime_subtree、cbo_partition_cover，不外推全部子树 |
+| 62、65 | native_row_number_scan、group_by_top_key、grouped_limit_to_top_key | cbo_row_number_proof、cbo_top_key_state，取消原例仍归 #9 |
+| 53、54、55 | 尚未找到投影放置、TopN 窗口消除和窗口融合的同等入口 | 先核对窗口改写依赖的统计、顺序、输出绑定及复用条件 |
+| 59、61 | 缺少完整过滤表达式重排和选定构建侧后的连接过滤注入 | 不以普通谓词下推或固定键域替代，连接方向及扫描绑定必须一致 |
+| 63、64 | 已接 TypePushdown、ScalarFnPushdown | 见下方同预算对照 |
+
+直接复用读取器能力回调、全树冲突分析、绑定数据复制与类型替换，按类型、函数顺序在 Memo 冻结前执行。
+只处理具有回调且无 DML CTE 的输入，分别检查开关并预留遍历预算。
+原生路径先推过滤，CBO 后续还会生成扫描过滤。因此仅在过滤尚未完成时把过滤引用列记为冲突，
+其余列仍可下推。未增加读取器特判或外部依赖。
+
+强制 CBO、预算 300000，test/optimizer/pushdown 下 csv_type_pushdown、csv_type_pushdown_schema、
+scalar_function_pushdown、scalar_function_pushdown_limit、type_pushdown_projection_index、
+type_pushdown_virtual_column 整份由 4/6 到 5/6，原生对照 6/6。
+新增 cbo_reader_pushdown.test 通过，覆盖多字节、NULL、同列冲突、异列过滤及独立禁用。
+scalar_function_pushdown.test 从第 29 行推进到 324 行，原生消除非空串比较后可下推长度，
+CBO 保留扫描过滤与上层投影。仅在诊断副本去掉该条 EXPLAIN，其他断言全部通过，原文件保持开放。
+
+### 窗口消除与融合
+
+第 54、55 项在 NormalizeInput 识别过滤经零个或多个投影到窗口的输入，排除 DML CTE。
+复用现有裁列、ColumnLifetimeAnalyzer、统计传播、TopNWindowElimination 和 WindowFusion。
+按开关和预算执行，先完成跨子树绑定替换，再冻结剩余窗口的 partition_limit。
+Memo 已将该上限纳入哈希和相等判断，固定构造向执行器传递，RowNumberRewriter 拒绝覆盖。
+原生与 CBO 共用 ClearProjectionMaps，行号回取后二次裁列前清理过期位置。
+WindowFusion 也识别同一列的两条常量上下界，保留完整过滤。未新增依赖。
+
+首轮只做窗口改写使仅过滤用的排名被视为输出，唯一行号也要 INNER 回取。
+补齐前置列生命周期后，唯一行号可用 SEMI，重复行和需要输出排名的路径保留 INNER。
+原预算强制 CBO 原有 11 份 SQL 由 8/11 到 11/11，另有 native_window_rewrites.test 通过。
+覆盖负零、NULL 顺序、重复行、跨连接列、行号回取窄扫描、分裂区间和独立禁用。
+原生 SQL 和相邻 C++ 共 15 项通过。混合分区类型 CTE、集合操作和最大 N 三份强制 CBO 通过。
+
+扩展验证保留两项。topn_window_elimination_late_materialization.test:143 的带转换 CTE 走聚合，
+未见原生行号回取，交 #3 核对内联时机。仅诊断副本移除此条 EXPLAIN，余下断言通过。
+window_fusion.test 将 RESET threads 替为 SET threads=2 的副本原生通过，强制 CBO 通过分裂区间，
+在第 238 行 50 万行数字键小上限仍选融合窗口，后续计划断言未验证。交 #5 核对估计基数与选型，
+不据此调整阈值。两份原始测试未改。以上仅为窗口路径证据，未证明整体性能或全部列布局。

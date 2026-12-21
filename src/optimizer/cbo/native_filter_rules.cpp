@@ -158,7 +158,7 @@ static NativeRuleDefinition CreateDomainRule() {
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		auto group = binding.children[demand_left ? 1 : 0].children[0].expression;
 		auto &memo = context.memo;
-		if (memo.GetPartitionedSource(group).IsValid() || memo.GetTopKeySource(group).IsValid()) {
+		if (memo.GetPartitionedSource(group).IsValid() || memo.GetAuxiliarySource(group).IsValid()) {
 			return false;
 		}
 		if (!runtime && !memo.GetOperatorSnapshot(binding.children[demand_left ? 0 : 1].children[0].expression)

@@ -710,7 +710,7 @@ static NativeRuleDefinition CreateSemiJoinRule(LogicalOperatorType type) {
 		return (input.type == LogicalOperatorType::LOGICAL_FILTER ||
 		        input.Cast<LogicalJoin>().join_type == JoinType::INNER) &&
 		       !memo.GetPartitionedSource(binding.expression).IsValid() &&
-		       !memo.GetTopKeySource(binding.expression).IsValid();
+		       !memo.GetAuxiliarySource(binding.expression).IsValid();
 	};
 	rule.generate = CreateFrozenFragmentGenerator(
 	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
