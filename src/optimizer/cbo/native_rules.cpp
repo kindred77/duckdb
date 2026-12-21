@@ -485,8 +485,6 @@ void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(std::move(rule));
 }
 
-namespace {
-
 struct CommonSubExpressionGenerationStopped {};
 
 //! Select larger expressions first, preserving first-occurrence order for ties.
@@ -599,11 +597,8 @@ public:
 
 	void RewriteRoot(unique_ptr<Expression> &expression, idx_t root_index) {
 		path = {root_index};
-		const auto name = expression->GetName();
+		// Keep explicit aliases. A synthetic alias would hide rewritten slot references in EXPLAIN.
 		RewriteExpression(expression);
-		if (expression->GetName() != name) {
-			expression->SetAlias(name);
-		}
 	}
 
 	unique_ptr<LogicalProjection> Finish() {
@@ -688,7 +683,7 @@ private:
 	vector<unique_ptr<Expression>> &expressions;
 };
 
-struct CommonExpressionGeneration {
+struct NativeCandidatePlan::CommonExpressionGeneration {
 	MemoExpressionHandle::InputProgress inputs;
 	CommonSubExpressionAnalysis analysis;
 	CommonOccurrenceSelection selection;
@@ -748,6 +743,16 @@ struct CommonExpressionGeneration {
 		                                                          {std::move(bindings)}, {std::move(types)}),
 		    {NativeCandidateInput::NewExpression(child)});
 		plan.InheritRootPartitionEstimate(memo, binding.expression);
+		if (snapshot.RequiresSeparateEvaluation()) {
+			// Only deterministic subtrees moved. Preserve the original volatile roots in output order.
+			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION ||
+			    plan.expressions.front().snapshot->RequiresSeparateEvaluation() ||
+			    !plan.RootSnapshot().RequiresSeparateEvaluation()) {
+				throw InternalException("Common expression rewrite moved a volatile occurrence");
+			}
+			plan.volatile_projection = make_uniq<ProjectionCertificate>(ProjectionCertificate {
+			    memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression)});
+		}
 		if (memo.GetVersion() != version) {
 			throw InternalException("Memo changed during common expression candidate preparation");
 		}
@@ -769,7 +774,8 @@ struct CommonExpressionGeneration {
 			if (!selection.complete && analysis.expressions.empty()) {
 				auto result = handle->AnalyzeCommonSubExpressions(inputs);
 				if (!result || result->expressions.empty() ||
-				    context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation()) {
+				    (handle->GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION &&
+				     context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation())) {
 					return;
 				}
 				analysis = std::move(*result);
@@ -804,8 +810,8 @@ struct CommonExpressionGeneration {
 	}
 };
 
-void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleContext &context,
-                                        NativeCandidateEmitter &emit) {
+void NativeCandidatePlan::GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleContext &context,
+                                                             NativeCandidateEmitter &emit) {
 	CommonExpressionGeneration generation;
 	generation(binding, context, emit);
 	if (context.budget.IsExhausted()) {
@@ -815,8 +821,6 @@ void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleCo
 		});
 	}
 }
-
-} // namespace
 
 void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 	for (const auto type :
@@ -831,7 +835,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 			return !context.memo.GetPartitionedSource(binding.expression).IsValid() &&
 			       !context.memo.GetTopKeySource(binding.expression).IsValid();
 		};
-		rule.generate = GenerateCommonExpressionProjection;
+		rule.generate = NativeCandidatePlan::GenerateCommonExpressionProjection;
 		registry.RegisterRule(std::move(rule));
 	}
 

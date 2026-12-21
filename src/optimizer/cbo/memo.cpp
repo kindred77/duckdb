@@ -867,6 +867,23 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
 	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
+	idx_t projection_occurrence = 0;
+	if (candidate.volatile_projection) {
+		const auto &proof = *candidate.volatile_projection;
+		if (&proof.memo.get() != this || !IsCurrentLogicalExpression(proof.source, proof.source_identity) ||
+		    (origin && origin->source != proof.source) ||
+		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target)) {
+			throw InvalidInputException("Stale or unrelated volatile projection source");
+		}
+		const auto &source = *expressions[proof.source.index];
+		const auto &input = candidate.expressions.front();
+		if (!source.occurrence || source.children.size() != 1 || candidate.expressions.size() != 2 ||
+		    input.children.size() != 1 || input.children.front().group != source.children.front() ||
+		    source.snapshot->GetOutputBindings() != candidate.GetRootOutputBindings()) {
+			throw InvalidInputException("Common expression rewrite changed the volatile projection boundary");
+		}
+		projection_occurrence = source.occurrence;
+	}
 	const auto &shared = candidate.shared_aggregate;
 	if (shared) {
 		const auto &members = shared->consumers;
@@ -1227,7 +1244,8 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			result = InsertGroupExpressionInternal(
 			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
 			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence,
-			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId());
+			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
+			    root ? projection_occurrence : 0);
 			if (root && result.group == insertion_target) {
 				return result;
 			}
@@ -1307,7 +1325,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
                                                   optional<NativePartitionEstimate> partition_estimate,
                                                   bool row_number_output, GroupExpressionId top_key_cover_source,
                                                   idx_t top_key_cover_occurrence, optional<ExpressionOrigin> origin,
-                                                  GroupId insertion_target, GroupExpressionId shared_aggregate_source) {
+                                                  GroupId insertion_target, GroupExpressionId shared_aggregate_source,
+                                                  idx_t source_occurrence) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
 		throw InternalException("Memo child arity mismatch");
 	}
@@ -1325,7 +1344,6 @@ MemoInsertion Memo::InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnaps
 			                                         [](const LogicalType &type) { return type.ToString(); }));
 		}
 	}
-	idx_t source_occurrence = 0;
 	if (scan_source.IsValid()) {
 		if (scan_source.index >= expressions.size() || !children.empty() ||
 		    (snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET &&

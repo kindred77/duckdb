@@ -339,16 +339,14 @@ private:
 	};
 	const GroupExpression &GetExpression(GroupExpressionId expression) const;
 	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
-	MemoInsertion InsertGroupExpressionInternal(unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
-	                                            GroupExpressionId scan_source = GroupExpressionId(),
-	                                            GroupExpressionId partitioned_cover_source = GroupExpressionId(),
-	                                            optional<NativePartitionEstimate> partition_estimate = nullopt,
-	                                            bool row_number_output = false,
-	                                            GroupExpressionId top_key_cover_source = GroupExpressionId(),
-	                                            idx_t top_key_cover_occurrence = 0,
-	                                            optional<ExpressionOrigin> origin = nullopt,
-	                                            GroupId insertion_target = GroupId(),
-	                                            GroupExpressionId shared_aggregate_source = GroupExpressionId());
+	MemoInsertion InsertGroupExpressionInternal(
+	    unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,
+	    GroupExpressionId scan_source = GroupExpressionId(),
+	    GroupExpressionId partitioned_cover_source = GroupExpressionId(),
+	    optional<NativePartitionEstimate> partition_estimate = nullopt, bool row_number_output = false,
+	    GroupExpressionId top_key_cover_source = GroupExpressionId(), idx_t top_key_cover_occurrence = 0,
+	    optional<ExpressionOrigin> origin = nullopt, GroupId insertion_target = GroupId(),
+	    GroupExpressionId shared_aggregate_source = GroupExpressionId(), idx_t source_occurrence = 0);
 	GroupId GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
 	                                 const vector<idx_t> &output_mapping) const;
 	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);

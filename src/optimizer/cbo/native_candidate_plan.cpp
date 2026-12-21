@@ -1793,6 +1793,9 @@ const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const 
 }
 
 void NativeCandidatePlan::CheckUnsealed() const {
+	if (volatile_projection) {
+		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed volatile projection");
+	}
 	if (top_key || row_number || shared_aggregate) {
 		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed %s candidate",
 		                            top_key ? "TopKey" : (row_number ? "row-number" : "shared aggregate"));

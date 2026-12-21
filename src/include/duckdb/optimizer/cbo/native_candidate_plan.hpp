@@ -53,6 +53,8 @@ public:
 	static optional<NativeCandidatePlan> CreateSharedAggregate(const Memo &memo, GroupExpressionId source,
 	                                                           SearchBudget &budget, Binder &binder,
 	                                                           SharedAggregateLayout layout);
+	static void GenerateCommonExpressionProjection(const MemoBinding &binding, NativeRuleContext &context,
+	                                               NativeCandidateEmitter &emit);
 	static void GenerateSharedAggregate(const MemoBinding &binding, NativeRuleContext &context,
 	                                    NativeCandidateEmitter &emit, SharedAggregateLayout layout);
 	static void GeneratePartition(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit);
@@ -107,6 +109,12 @@ private:
 	};
 	static optional<SharedProjection> ResolveSharedProjection(const Memo &memo, GroupId branch, bool preserve_output,
 	                                                          const std::function<bool()> &checkpoint);
+	struct CommonExpressionGeneration;
+	struct ProjectionCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId source;
+		idx_t source_identity;
+	};
 	struct SharedAggregateCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
@@ -138,6 +146,7 @@ private:
 		idx_t scan_identity;
 	};
 	vector<CandidateExpression> expressions;
+	unique_ptr<ProjectionCertificate> volatile_projection;
 	unique_ptr<SharedAggregateCertificate> shared_aggregate;
 	unique_ptr<TopKeyCertificate> top_key;
 	unique_ptr<RowNumberCertificate> row_number;

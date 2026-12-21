@@ -844,6 +844,54 @@ TEST_CASE("CBO shares a guarded projection with a full input in either column or
 	con.Rollback();
 }
 
+TEST_CASE("CBO shares deterministic inputs without merging volatile projection calls",
+          "[cbo][cbo_native_rules][cbo_cse_volatile_projection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE inputs(v INTEGER); INSERT INTO inputs VALUES (1),(2)"));
+	auto rows = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("input_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                     [rows](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *rows += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	auto calls = make_shared_ptr<idx_t>(0);
+	ScalarFunction counter("volatile_call", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                       [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                       auto writer = FlatVector::Writer<int32_t>(result, args.size());
+		                       for (auto entry : args.data[0].Values<int32_t>()) {
+			                       writer.WriteValue(entry.GetValue() + NumericCast<int32_t>(++*calls));
+		                       }
+	                       });
+	counter.SetVolatile();
+	CreateScalarFunctionInfo counter_info(std::move(counter));
+	con.context->RegisterFunction(counter_info);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT volatile_call(input_probe(v)), volatile_call(input_probe(v)) FROM inputs");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto baseline = memo.CopyRepresentativePlan(root);
+	auto shared = ApplyGuardedCSE(con, *planner.binder, memo, root, false, true);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
+	REQUIRE_NO_FAIL(*expected);
+	CHECK(*rows == 4);
+	CHECK(*calls == 4);
+	*rows = 0;
+	*calls = 0;
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+	REQUIRE_NO_FAIL(*actual);
+	CHECK(*rows == 2);
+	CHECK(*calls == 4);
+	CheckGuardedCSEResult(*actual, *expected);
+	con.Rollback();
+}
+
 TEST_CASE("CSE distinguishes selected conjunctions from projected values",
           "[cbo][cbo_native_rules][cbo_cse_select_guard]") {
 	enum class Domain { WHEN, FILTER, PROJECTION };
