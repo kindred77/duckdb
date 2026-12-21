@@ -1,0 +1,70 @@
+# name: test/optimizer/cbo/expression_domains.test
+# description: Repeated expressions keep their input bindings and volatile evaluation domains
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE domains(a VARCHAR, b VARCHAR)
+
+statement ok
+INSERT INTO domains VALUES ('X','Y'), ('Z','W')
+
+foreach cbo false true
+
+statement ok
+SET debug_enable_cbo={cbo}
+
+query TTTT
+SELECT lower(l.a), lower(l.b), lower(r.a), lower(l.a)
+FROM domains l CROSS JOIN domains r ORDER BY l.a, r.a
+----
+x	y	x	x
+x	y	z	x
+z	w	x	z
+z	w	z	z
+
+statement ok
+CREATE OR REPLACE SEQUENCE calls
+
+query TT
+SELECT list_transform(xs, lambda x: x > 0 AND nextval('calls') > 0),
+       list_transform(xs, lambda x: x > 0 AND nextval('calls') > 0)
+FROM (VALUES ([1,2]), ([]::INTEGER[]), (NULL)) t(xs)
+ORDER BY xs NULLS LAST
+----
+[]	[]
+[true, true]	[true, true]
+NULL	NULL
+
+query I
+SELECT currval('calls')
+----
+4
+
+statement ok
+CREATE OR REPLACE SEQUENCE calls
+
+query II
+SELECT count(*) FILTER (WHERE nextval('calls') > 0),
+       sum(i) FILTER (WHERE nextval('calls') > 0)
+FROM range(5) t(i)
+----
+5	10
+
+query I
+SELECT currval('calls')
+----
+10
+
+statement ok
+SELECT setseed(0.25)
+
+query III
+SELECT count(DISTINCT a), count(DISTINCT b), count(*) FILTER (WHERE a=b)
+FROM (SELECT random() AS a, random() AS b FROM range(32)) t
+----
+32	32	0
+
+endloop

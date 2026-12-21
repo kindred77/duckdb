@@ -1,6 +1,6 @@
 # A5.6 重复与等价表达式、公共子计划共享实施方案
 
-2026-12-14 提案已纳入 A5 Task 8，E1–E4 实施中，E5–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
+2026-12-14 提案已纳入 A5 Task 8，E1、E2 已按同域清单验证，E3、E4 实施中，E5–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
 
 **目标**　在一个绑定语句内，减少可证明多余的向量计算、扫描和聚合。A5 拥有识别、候选、定价、固定构造、执行、测量和旧代码退出。A6 消费这些证据做全局验收。默认切换、跨语句结果缓存、任意代数恒等证明和新建分布式执行器不在这里实施。
 
@@ -60,7 +60,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 
 冻结的投影及聚合现在可通过 `MemoExpressionHandle::AnalyzeCommonSubExpressions` 使用原生只读计数。结果按代表表达式的先序路径排序，拥有同一类的出现路径和输入列绑定，路径数就是引用次数。路径属于分析时的同一冻结算子，不能跨布局变更使用。分析先检查可见表达式深度，对树访问、哈希和比较计入生成预算。局部额度停止时丢弃尚未返回的结果，随后可用同一原始输入重试。分析会拒绝未验证的抛错、相关引用、参数、有副作用的表达式及隐藏的 lambda 函数体。回归验证了投影和聚合、预算停止后重试、只读性以及按深度拒绝。Linux RelWithDebInfo 重建 11 个目标，139 项定向及相邻测试通过，零失败和跳过。候选生成仍需按实际保留的父项扣减子项引用，并验证聚合过滤、列重绑和定价。
 
-- [ ] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
+- [x] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
 - [x] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
 
 #### 绑定常量的表示差异
@@ -266,7 +266,7 @@ CreateNativeWindowPlan 将易变键提前到窗口下的投影，两个边界需
 - [客户端 ABBA 和 Unicode 留出](gporca_alignment_a5_6_cse_client_measurement.md)已覆盖原生物化查询，保留实际物理图、扫描计数、缓冲峰值和两侧结果。最新两轮均在规划阈值内，E3 继续跟踪小查询开销。
 - [规划工作分项和登记路径核对](gporca_alignment_a5_6_cse_planning_work.md)在目标组直接登记改造前复现短串候选落选仍新增 550 个可选工作单位，定位了候选根临时建组并立即归并的开销。
 
-- [ ] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
+- [x] 在 `test/optimizer/cbo_physical_candidates.cpp`、`cbo_physical_builder.cpp` 固定同一输入的独立和共享候选，验证计算、槽读取、投影、临时列峰值及工作量分项。完整聚合实参、FILTER 和 Window 已共享的部分只扣一次，DISTINCT 保留独立键要求。测轻量算术、昂贵字符串、宽结果、极小输入及低内存反例。
 - [x] [全新等价根直接登记到目标组](gporca_alignment_a5_6_cse_planning_work.md)。复用 Memo 的坐标、求值出现及相关域检查，保留归并、闭包和回滚保护。211 项定向及相邻测试通过，短串和单行长串对照减少登记组和搜索工作。
 - [x] [移除插入成功路径的整份索引复制](gporca_alignment_a5_6_cse_planning_work.md#插入索引的回滚边界)。按新增 ID 回滚，实际归并保留自己的恢复边界。213 项定向及相邻测试和客户端复测通过。
 - [x] [共用标量类别的计数和出现位置登记](gporca_alignment_a5_6_cse_planning_work.md#标量出现位置登记)。保持首次无条件位置、类型及错误域，减少嵌套、短路及无重复对照的预算检查。
@@ -1499,3 +1499,21 @@ lower(VARCHAR) 分别固定同一输入。先从无剪枝、宽松预算的完�
 新增 cbo_rules.cpp 反例在修改前有三处误判，同值、单侧变为 NULL、未绑定副本。
 修复后同一绑定副本仍相等，Memo 共组，独立绑定分组。E1、身份、分析、碰撞、排序规则和表达式
 共享 SQL 共 13 项通过，无跳过。此证据只覆盖参数作用域，未推断生产 SQL 已发生跨作用域误合并。
+
+### 求值域及固定候选复验
+
+2026-12-22，Linux reldebug，40 项定向测试通过，零跳过。按清单关闭 E1，E2 沿用已有证据。
+
+- 新增 [expression_domains.test](../../test/optimizer/cbo/expression_domains.test)，两种 CBO 开关下
+  自连接区分同名异表和换槽，同列副本保持相等。两个 lambda 处理两个元素、空列表和 NULL，
+  序列共调用 4 次。两个聚合 FILTER 处理五行，共调用 10 次。固定种子的两列 random 各有
+  32 个不同值，逐行相等数为零。后者检查可观察结果，未插桩统计随机数生成器内部调用。
+- cbo_memo.cpp 核对槽位置换、相关深度及不兼容作用域。cbo_rules.cpp 与 cbo_native_rules.cpp
+  核对同绑定副本、参数作用域、函数绑定数据、排序规则、哈希碰撞与停止恢复。expression_sharing、
+  cse_error_capture 和 expression/test_cse 覆盖易变窗口、TRY、CASE、COALESCE、AND、OR 及到达错误分支。
+- E3 第一项使用现有 cbo_native_rules.cpp 的 cbo_cse_candidate 同时驱动物理候选与固定执行，
+  未在最初计划的 builder 文件重复夹具。两图固定同一子成本 ID，检查行计算、批次读取、额外投影、
+  sign、大小写转换、单行、4097 行、宽串缓冲及紧预算选胜。cbo_a5_window_cost 核对窗口槽，
+  cbo_plan_selection.cpp 的 cbo_aggregate_projection_work、cbo_aggregate_filter_work 核对聚合
+  参数、过滤和 DISTINCT 重放。cbo_physical_candidates.cpp 核对剪枝开关下中断恢复后的字符串扫描扣费。
+  剩余聚合适用域、真实误选及整体性能继续归 E3 第二项、#5 和 #9。
