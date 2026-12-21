@@ -144,6 +144,9 @@ public:
 	                             optional_ptr<const unordered_set<TableIndex>> preserved = nullptr);
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
 
+	//! Register an additional input needed by a potential reader before pruning the producer.
+	void PreserveCTEColumn(TableIndex producer, ColumnBinding reader_column);
+
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 
 private:

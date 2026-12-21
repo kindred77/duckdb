@@ -86,6 +86,10 @@ unordered_map<TableIndex, MaterializedCTEInfo> &RemoveUnusedColumns::GetCTEMap()
 	return *root.root_cte_map;
 }
 
+void RemoveUnusedColumns::PreserveCTEColumn(TableIndex producer, ColumnBinding reader_column) {
+	GetCTEMap()[producer].column_references.emplace(reader_column, ReferencedColumn());
+}
+
 optional_ptr<unordered_map<TableIndex, MaterializedCTEInfo>> RemoveUnusedColumns::TryGetCTEMap() {
 	return root.root_cte_map.get();
 }
@@ -1756,9 +1760,9 @@ void CTERefPruner::VisitOperator(LogicalOperator &op) {
 		if (cte_ref.cte_index != cte_index) {
 			return;
 		}
-		// We have to regenerate the chunk_types of the CTE reference to only include the referenced columns/
-		// Otherwise, we would run into issues during execution.
+		// Prune reader names and types in the same producer slot order.
 		vector<LogicalType> types;
+		vector<Identifier> names;
 		// We only prune, never reorder, so we can keep track of the new column indices by counting how many columns we
 		// skipped.
 		idx_t skipped = 0;
@@ -1767,6 +1771,9 @@ void CTERefPruner::VisitOperator(LogicalOperator &op) {
 				// This column is referenced, keep it and add any necessary binding replacements for the skipped columns
 				// if necessary.
 				types.push_back(cte_ref.chunk_types[i]);
+				if (i < cte_ref.bound_columns.size()) {
+					names.push_back(cte_ref.bound_columns[i]);
+				}
 				if (skipped > 0) {
 					ColumnBinding source_binding(cte_ref.table_index, ProjectionIndex(i));
 					ColumnBinding target_binding(cte_ref.table_index, ProjectionIndex(i - skipped));
@@ -1778,6 +1785,7 @@ void CTERefPruner::VisitOperator(LogicalOperator &op) {
 				skipped++;
 			}
 		}
+		cte_ref.bound_columns = std::move(names);
 		cte_ref.types = std::move(types);
 		cte_ref.chunk_types = cte_ref.types;
 	}

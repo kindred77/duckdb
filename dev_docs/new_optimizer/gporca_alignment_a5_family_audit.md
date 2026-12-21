@@ -1305,3 +1305,19 @@ FilterPushdown 和 AggregateReuseOptimizer 的域键、过滤、重复敏感性�
 - 整项未关闭。第 291、309 行的多表核心需要多对扫描证明，当前只认证一对。
   materialized_aggregate_reuse_filters:21 强制 CBO 计划仍双扫，原预算内未观察到合并的可执行根，
   需区分分组域的规则准入和定价。第 209、217 行仍按前述成本结论处理。
+
+### 第 34 项分组域过滤与列裁剪
+
+第 21 行原计划在入 Memo 前把 payload(v,tag,k) 裁到仅剩 k。原生域证明通过后，
+RewriteToCTE 找不到 min(v) 的来源。现沿用 ColumnOriginHelper、IgnoresDuplicates 与
+RemoveUnusedColumns 的读取列集合，在有物化生产者及 MARK 读取时按基表列来源预留聚合实参。
+只预留匹配列，仍由原生证明决定是否复用。非键过滤等被拒绝的候选可能多保留该列。
+CTERefPruner 按相同位置裁剪名称和类型，避免中间列删除后捕获到旧的列名布局。
+
+- 强制 CBO、预算 300000 下 materialized_aggregate_reuse_filters.test 整份通过，含第三列域键、
+  可逆转换、非键过滤、溢出异常、TRY_CAST 和 HAVING。单线程 256MB 下第 21 行根组可执行
+  合并和独立最低成本 82.084、116.275，预算用尽时选中合并。这是估计成本，未据此推断墙钟。
+- native_unused_aggregate.test 新增 MAX 和中间 VARCHAR 列用例。原生两份聚合复用文件、
+  自动物化和递归列裁剪通过。四个 CBO 定向测试、第 357、393 行和八条独立结果查询均通过。
+  三轮单任务构建及定向验证约 700 秒，采样最高 78°C。分组域过滤缺口关闭。
+  第 291、309 行多表核心仍开放，继续核对多对扫描来源。
