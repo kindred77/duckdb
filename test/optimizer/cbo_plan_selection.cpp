@@ -6805,7 +6805,8 @@ TEST_CASE("CBO keeps a buffered probe live across an independent CTE build",
 TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan_selection][cbo_cte_phases]") {
 	const auto threads = GENERATE(1, 2);
 	const bool reverse = GENERATE(false, true);
-	CAPTURE(threads, reverse);
+	const bool relay = GENERATE(false, true);
+	CAPTURE(threads, reverse, relay);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
@@ -6815,8 +6816,10 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
 	};
 	const auto baseline = memory();
-	const string sql = "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), "
-	                   "b AS MATERIALIZED (SELECT i FROM a) SELECT l.i,r.i,s.i FROM ";
+	const string source = relay ? "bridge AS MATERIALIZED (SELECT i FROM a), b AS MATERIALIZED (SELECT i FROM bridge)"
+	                            : "b AS MATERIALIZED (SELECT i FROM a)";
+	const string sql =
+	    "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), " + source + " SELECT l.i,r.i,s.i FROM ";
 	const string left = "(SELECT i FROM a LIMIT 1) l";
 	const string right = "(SELECT i FROM b LIMIT 1 OFFSET 65536) r";
 	const string tail = " CROSS JOIN (SELECT i FROM b LIMIT 1 OFFSET 131072) s";
@@ -6824,7 +6827,8 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 	    PrepareFixedCTEPlan(con, sql + (reverse ? right : left) + " CROSS JOIN " + (reverse ? left : right) + tail,
 	                        200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	auto &outer = plan.root->Cast<PhysicalCTE>();
-	auto &inner = outer.children[1].get().Cast<PhysicalCTE>();
+	auto &next = outer.children[1].get().Cast<PhysicalCTE>();
+	auto &inner = relay ? next.children[1].get().Cast<PhysicalCTE>() : next;
 	for (idx_t run = 0; run < 2; run++) {
 		auto result = plan.prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
@@ -6854,12 +6858,21 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 		CHECK(inner.working_table->Count() == (reverse ? CTELifecycleSource::ROWS : 0));
 		const auto reserved =
 		    outer.working_table->AllocationSize() / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+		if (relay) {
+			REQUIRE(next.exchange);
+			CHECK(next.exchange->GetConsumerSummary().buffered == 1);
+			REQUIRE(next.working_table);
+			CHECK(next.working_table->Count() == 0);
+		}
 		CHECK(memory() == baseline + (1 + idx_t(reverse)) * reserved + 2 * buffers.GetBlockAllocSize());
 		REQUIRE(plan.cost.deferred_memory);
-		CHECK(plan.cost.deferred_memory->retained_bytes == double(2 * reserved));
-		const auto chunks = (1 + idx_t(reverse)) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + (threads == 1 ? 0 : 2);
+		// A relay reserves its fallback table even when execution uses only its buffered reader.
+		const auto retained = (2 + idx_t(relay)) * reserved;
+		CHECK(plan.cost.deferred_memory->retained_bytes == double(retained));
+		const auto chunks = (1 + idx_t(reverse) + idx_t(relay)) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS +
+		                    (threads == 1 ? 0 : 2 + idx_t(relay));
 		CHECK(plan.cost.deferred_memory->conditional_peak_bytes ==
-		      double(2 * reserved + chunks * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		      double(retained + chunks * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
 		CHECK(plan.cost.GetRequiredPeakMemory() == double(2 * buffers.GetBlockAllocSize()));
 		CHECK(control->active == 0);
 	}
