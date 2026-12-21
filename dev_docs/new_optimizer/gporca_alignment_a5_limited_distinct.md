@@ -107,3 +107,23 @@ Linux reldebug 定向及相邻测试 31 项通过，零跳过。未跑全量回�
 同样保留 98304 行。四次均选择 LIMITED_DISTINCT。JSON 剖析中受限算子、直接键投影和
 内层 STREAMING_LIMIT 的 intermediate_rows 分别为 2031、98304。返回值均在范围内且无重复。
 实际剖析核对的是行数，批数由切片边界推算。偏斜及并发停止位置仍按 Task 10 验收。
+
+## 同基数输入的停止位置
+
+[24 次剖析](acceptance/artifacts/alignment/a6_limited_distinct_stop.csv)使用 reldebug CLI
+（SHA256 `2e25d8bc789147be887e3afe006b74626dc132a0d6520a154d6d098b898f91cd`），
+每次独立进程，256MB，线程上限 1 或 2，debug_enable_cbo=true，预算 300000，每组两次。
+对 range(1048576) r(i) 投影 x，取 DISTINCT x 或 struct_pack(a:=x,b:=struct_pack(c:=x))，
+LIMIT 32。每次均选 LIMITED_DISTINCT，返回 32 个不同的合法值，嵌套字段一致。
+
+| x | 扫描和去重输入行数 |
+| --- | ---: |
+| i%1024 | 2048 |
+| i//1024 | 32768 |
+| CASE WHEN i<983040 THEN 0 ELSE i%1024 END | 985088 |
+
+前两组频数完全相同，停止位置相差 16 倍。仅凭行数和 NDV 无法区分，保留均匀估计，
+不从这组样本拟合系数。JSON 系统缓冲峰值均为 332320 B，累计分配指标 524288 B，无溢写。
+线程上限不能证明并行消费，缓冲峰值也不覆盖全部向量分配。PrepareLimitedDistinctCost
+只计顶层物理宽度与一份有效位，而 VectorCache 递归分配 STRUCT 子向量。
+该缺口独立于停止位置，修复后随产品门复核实际并发与峰值。
