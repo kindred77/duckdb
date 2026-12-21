@@ -449,6 +449,10 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 }
 
 bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+	// An auxiliary scan is covered only by its complete certified root. Bind that group as a unit.
+	if (!group_leaf && memo.GetAuxiliarySource(expression).IsValid()) {
+		return false;
+	}
 	if (shared_aggregate) {
 		return MatchesSharedRoot(memo, expression);
 	}

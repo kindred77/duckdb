@@ -1166,20 +1166,42 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		}
 	}
 
-	const auto &top_key = candidate.top_key;
-	if (top_key) {
-		if (&top_key->memo.get() != this || top_key->target != target ||
-		    GetLogicalMembersVersion(target).group_identity != top_key->target_identity ||
-		    !IsCurrentLogicalExpression(top_key->source, top_key->source_identity) ||
-		    ResolveGroup(GetExpressionGroup(top_key->source)) != ResolveGroup(target) ||
-		    top_key->input.index >= groups.size() ||
-		    GetLogicalMembersVersion(top_key->input).group_identity != top_key->input_identity ||
-		    !top_key->pruner.IsValid() || top_key->pruner.index >= candidate.expressions.size() - 1 ||
-		    candidate.expressions[top_key->pruner.index].snapshot->GetOperator().type !=
-		        LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-		    top_key->mapping != output_mapping || row_number || candidate.partitioned_cover_source.IsValid()) {
-			throw InvalidInputException(
-			    "Native TopKey certificate has a different Memo, source, target, input, pruner or mapping");
+	const auto &auxiliary = candidate.auxiliary;
+	idx_t selection_occurrence = 0;
+	if (auxiliary) {
+		const auto &proof = *auxiliary;
+		const bool fetch = proof.scan.IsValid();
+		const auto expected = fetch ? LogicalOperatorType::LOGICAL_GET : LogicalOperatorType::LOGICAL_TOP_KEY_FILTER;
+		if (&proof.memo.get() != this || proof.target != target ||
+		    GetLogicalMembersVersion(target).group_identity != proof.target_identity ||
+		    !IsCurrentLogicalExpression(proof.source, proof.source_identity) ||
+		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target) ||
+		    proof.input.index >= groups.size() ||
+		    GetLogicalMembersVersion(proof.input).group_identity != proof.input_identity || !proof.extra.IsValid() ||
+		    proof.extra.index >= candidate.expressions.size() - 1 ||
+		    candidate.expressions[proof.extra.index].snapshot->GetOperator().type != expected ||
+		    proof.mapping != output_mapping || row_number || candidate.partitioned_cover_source.IsValid()) {
+			throw InvalidInputException("Native %s certificate has a different Memo, source, target, input or mapping",
+			                            fetch ? "late fetch" : "TopKey");
+		}
+		if (fetch) {
+			if ((origin && origin->source != proof.source) ||
+			    !IsCurrentLogicalExpression(proof.scan, proof.scan_identity) ||
+			    GetExpressionGroup(proof.scan) != proof.input || HasMergedScan(proof.scan) || proof.extra.index != 0 ||
+			    candidate.expressions.size() < 5 ||
+			    candidate.expressions[1].snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
+				throw InvalidInputException("Stale or unrelated late fetch scan");
+			}
+			const auto &original = GetOperatorSnapshot(proof.scan).GetOperator().Cast<LogicalGet>();
+			for (idx_t i = 0; i < 2; i++) {
+				auto &leaf = candidate.expressions[i];
+				auto &scan = leaf.snapshot->GetOperator().Cast<LogicalGet>();
+				if (!leaf.children.empty() || leaf.scan_source.IsValid() || scan.function != original.function ||
+				    !original.GetTable() || scan.GetTable().get() != original.GetTable().get()) {
+					throw InvalidInputException("Late fetch changed its source table");
+				}
+			}
+			selection_occurrence = GetExpression(proof.scan).occurrence;
 		}
 	}
 
@@ -1269,11 +1291,11 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			auto partition_source = inserted.size() == candidate.partitioned_cover_root.index
 			                            ? candidate.partitioned_cover_source
 			                            : GroupExpressionId();
-			GroupExpressionId top_key_source;
-			idx_t top_key_occurrence = 0;
-			if (top_key && inserted.size() + 1 == candidate.expressions.size()) {
-				top_key_source = top_key->source;
-				top_key_occurrence = expressions[inserted_expressions[top_key->pruner.index].index]->occurrence;
+			GroupExpressionId auxiliary_source;
+			idx_t auxiliary_occurrence = 0;
+			if (auxiliary && inserted.size() + 1 == candidate.expressions.size()) {
+				auxiliary_source = auxiliary->source;
+				auxiliary_occurrence = expressions[inserted_expressions[auxiliary->extra.index].index]->occurrence;
 			}
 			const bool root = inserted.size() + 1 == candidate.expressions.size();
 			if (origin) {
@@ -1281,9 +1303,10 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 			result = InsertGroupExpressionInternal(
 			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
-			    expression.partition_estimate, row_number && inserted.empty(), top_key_source, top_key_occurrence,
+			    expression.partition_estimate, row_number && inserted.empty(), auxiliary_source, auxiliary_occurrence,
 			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
-			    root ? projection_occurrence : 0, empty_join_source, inserted.empty() ? merged_occurrence : 0);
+			    root ? projection_occurrence : (inserted.size() == 1 ? selection_occurrence : 0), empty_join_source,
+			    inserted.empty() ? merged_occurrence : 0);
 			if (root && result.group == insertion_target) {
 				return result;
 			}
@@ -1360,7 +1383,7 @@ MemoInsertion Memo::InsertNewGroupMember(GroupId group, unique_ptr<GroupExpressi
 MemoInsertion Memo::InsertGroupExpressionInternal(
     unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children, GroupExpressionId scan_source,
     GroupExpressionId partitioned_cover_source, optional<NativePartitionEstimate> partition_estimate,
-    bool row_number_output, GroupExpressionId top_key_cover_source, idx_t top_key_cover_occurrence,
+    bool row_number_output, GroupExpressionId auxiliary_cover_source, idx_t auxiliary_cover_occurrence,
     optional<ExpressionOrigin> origin, GroupId insertion_target, GroupExpressionId shared_aggregate_source,
     idx_t source_occurrence, GroupExpressionId empty_join_source, idx_t merged_scan_occurrence) {
 	if (!snapshot || snapshot->GetChildOutputBindings().size() != children.size()) {
@@ -1424,8 +1447,8 @@ MemoInsertion Memo::InsertGroupExpressionInternal(
 	expression->shared_aggregate_source = shared_aggregate_source;
 	expression->empty_join_source = empty_join_source;
 	expression->merged_scan_occurrence = merged_scan_occurrence;
-	expression->top_key_cover_source = top_key_cover_source;
-	expression->top_key_cover_occurrence = top_key_cover_occurrence;
+	expression->auxiliary_cover_source = auxiliary_cover_source;
+	expression->auxiliary_cover_occurrence = auxiliary_cover_occurrence;
 	expression->partition_estimate = partition_estimate;
 	expression->occurrence = source_occurrence
 	                             ? source_occurrence
@@ -1949,9 +1972,9 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 	if (expression.partitioned_cover_source.IsValid()) {
 		hash = CombineHash(hash, expression.partitioned_cover_source.index);
 	}
-	if (expression.top_key_cover_source.IsValid()) {
-		hash = CombineHash(hash, expression.top_key_cover_source.index);
-		hash = CombineHash(hash, expression.top_key_cover_occurrence);
+	if (expression.auxiliary_cover_source.IsValid()) {
+		hash = CombineHash(hash, expression.auxiliary_cover_source.index);
+		hash = CombineHash(hash, expression.auxiliary_cover_occurrence);
 	}
 	if (expression.partition_estimate) {
 		auto &estimate = *expression.partition_estimate;
@@ -2288,8 +2311,8 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 	    left.merged_scan_occurrence != right.merged_scan_occurrence) {
 		return false;
 	}
-	if (left.top_key_cover_source != right.top_key_cover_source ||
-	    left.top_key_cover_occurrence != right.top_key_cover_occurrence) {
+	if (left.auxiliary_cover_source != right.auxiliary_cover_source ||
+	    left.auxiliary_cover_occurrence != right.auxiliary_cover_occurrence) {
 		return false;
 	}
 	if (left.occurrence || right.occurrence) {
@@ -2618,8 +2641,8 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 			}
 			result.occurrences = original;
 		}
-		if (expression.top_key_cover_source.IsValid()) {
-			const auto &source = *expressions[expression.top_key_cover_source.index];
+		if (expression.auxiliary_cover_source.IsValid()) {
+			const auto &source = *expressions[expression.auxiliary_cover_source.index];
 			vector<idx_t> original;
 			if (source.occurrence) {
 				original.push_back(source.occurrence);
@@ -2627,19 +2650,19 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 			for (auto child : source.children) {
 				const auto &summary = collect(child, level + 1);
 				if (summary.occurrences.size() > maximum_nodes - original.size()) {
-					throw InvalidInputException("Memo TopKey occurrence limit exceeded");
+					throw InvalidInputException("Memo auxiliary occurrence limit exceeded");
 				}
 				original.insert(original.end(), summary.occurrences.begin(), summary.occurrences.end());
 			}
 			std::sort(original.begin(), original.end());
 			auto expected = original;
-			if (!expression.top_key_cover_occurrence || expected.size() >= maximum_nodes) {
-				throw InvalidInputException("Memo TopKey certificate has no bounded pruner occurrence");
+			if (!expression.auxiliary_cover_occurrence || expected.size() >= maximum_nodes) {
+				throw InvalidInputException("Memo certificate has no bounded auxiliary occurrence");
 			}
-			expected.push_back(expression.top_key_cover_occurrence);
+			expected.push_back(expression.auxiliary_cover_occurrence);
 			std::sort(expected.begin(), expected.end());
 			if (result.occurrences != expected) {
-				throw InvalidInputException("Memo TopKey root changed evaluation occurrences");
+				throw InvalidInputException("Memo auxiliary root changed evaluation occurrences");
 			}
 			result.occurrences = std::move(original);
 		}
@@ -2661,9 +2684,9 @@ bool Memo::HasMergedScan(GroupExpressionId expression) const {
 	return GetExpression(expression).merged_scan_occurrence != 0;
 }
 
-GroupExpressionId Memo::GetTopKeySource(GroupExpressionId expression) const {
+GroupExpressionId Memo::GetAuxiliarySource(GroupExpressionId expression) const {
 	GetOperatorSnapshot(expression);
-	return expressions[expression.index]->top_key_cover_source;
+	return expressions[expression.index]->auxiliary_cover_source;
 }
 
 GroupExpressionId Memo::GetPartitionedSource(GroupExpressionId expression) const {

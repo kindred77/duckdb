@@ -2397,7 +2397,7 @@ TEST_CASE("CBO TopKey keeps its root and pruner paired across short generation s
 	CHECK((pauses > 1) == (slice < 100000));
 	REQUIRE(rules.GetCandidateRecords().size() == 1);
 	auto &record = rules.GetCandidateRecords().front();
-	REQUIRE(memo.GetTopKeySource(record.insertion.expression) == record.source);
+	REQUIRE(memo.GetAuxiliarySource(record.insertion.expression) == record.source);
 	auto alternatives = memo.GetLogicalGroupExpressions(record.target);
 	REQUIRE(alternatives.size() == 2);
 	CHECK(std::find(alternatives.begin(), alternatives.end(), record.source) != alternatives.end());

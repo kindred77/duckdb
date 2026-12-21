@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/late_materialization.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/window_self_join.hpp"
@@ -443,6 +446,69 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 struct NativeRuleFragment::Generation {
 	unique_ptr<NativeCandidatePlan::ScanPairCertificate> pair;
 
+	GroupExpressionId late_scan;
+
+	bool RewriteLateFetch(const MemoBinding &binding, NativeRuleContext &context) {
+		auto &plan = fragment->GetPlan();
+		if (fragment->boundaries.size() != 1 || fragment->root_partition_estimate) {
+			return false;
+		}
+		auto &memo = context.memo;
+		reference<const MemoBinding> source = binding;
+		while (!source.get().children.empty()) {
+			source = source.get().children.front();
+		}
+		const auto scan = source.get().expression;
+		const auto original_types = plan->types;
+		const auto outputs = plan->GetColumnBindings();
+		const auto root = plan->type;
+		LateMaterialization rewrite(context.optimizer);
+		plan = rewrite.Optimize(std::move(plan));
+		context.budget.CheckInterrupt();
+		if (plan->type == root || plan->children.size() != 1 || plan->children.front()->children.size() != 1) {
+			return false;
+		}
+		plan->ResolveOperatorTypes();
+		auto &join = *plan->children.front()->children.front();
+		if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    join.Cast<LogicalComparisonJoin>().join_type != JoinType::SEMI ||
+		    !NativePhysicalCandidateProvider::HasImplementation(join) || plan->GetColumnBindings() != outputs ||
+		    plan->types != original_types) {
+			return false;
+		}
+		auto &payload = *join.children.front();
+		reference<LogicalOperator> selected = *join.children.back();
+		while (selected.get().children.size() == 1) {
+			selected = *selected.get().children.front();
+		}
+		if (payload.type != LogicalOperatorType::LOGICAL_GET ||
+		    selected.get().type != LogicalOperatorType::LOGICAL_GET || !fragment->GetInputGroup(selected.get())) {
+			return false;
+		}
+		auto &get = payload.Cast<LogicalGet>();
+		auto &keys = selected.get().Cast<LogicalGet>();
+		// Only the key scan may skip row groups. Fetch every selected row even if ordering keys tie.
+		if (keys.row_group_order_options) {
+			if (!get.function.set_scan_order) {
+				return false;
+			}
+			get.function.set_scan_order(nullptr, get.bind_data);
+		}
+		auto &original = memo.GetOperatorSnapshot(scan).GetOperator().Cast<LogicalGet>();
+		if (get.GetTable().get() != original.GetTable().get() || keys.GetTable().get() != original.GetTable().get()) {
+			return false;
+		}
+		fragment->boundaries.clear();
+		for (auto &leaf : {reference<LogicalOperator>(payload), selected}) {
+			auto &node = leaf.get();
+			fragment->boundaries.emplace(
+			    reinterpret_cast<uintptr_t>(&node),
+			    Boundary {GroupId(), node.type, node.GetColumnBindings(), node.types, false, GroupExpressionId()});
+		}
+		late_scan = scan;
+		return true;
+	}
+
 	bool RemoveFixedRestriction(NativeRuleContext &context) {
 		auto &plan = fragment->GetPlan();
 		auto &group = *plan->children[1]->children[0];
@@ -570,6 +636,8 @@ struct NativeRuleFragment::Generation {
 				bool changed;
 				if (!operation) {
 					changed = rewrite(context.optimizer, fragment->GetPlan());
+				} else if (*operation == OptimizerType::LATE_MATERIALIZATION) {
+					changed = RewriteLateFetch(binding, context);
 				} else if (*operation == OptimizerType::BUILD_SIDE_PROBE_SIDE) {
 					auto &join = fragment->GetPlan()->Cast<LogicalComparisonJoin>();
 					BuildProbeSideOptimizer::FlipChildren(join);
@@ -604,6 +672,16 @@ struct NativeRuleFragment::Generation {
 			candidate = fragment->ResumeCandidateCapture();
 			if (!candidate) {
 				return;
+			}
+			if (late_scan.IsValid()) {
+				auto &memo = context.memo;
+				auto input = memo.GetExpressionGroup(late_scan);
+				using Proof = NativeCandidatePlan::AuxiliaryCertificate;
+				candidate->auxiliary = make_uniq<Proof>(
+				    Proof {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
+				           binding.group, memo.GetLogicalMembersVersion(binding.group).group_identity, input,
+				           memo.GetLogicalMembersVersion(input).group_identity, CandidateExpressionId(0), mapping,
+				           late_scan, memo.GetLogicalExpressionIdentity(late_scan)});
 			}
 			candidate->scan_pair = std::move(pair);
 			fragment.reset();
@@ -695,7 +773,7 @@ struct CTEGeneration {
 				return true;
 			}
 			if (snapshot.RequiresSeparateEvaluation() || memo.GetPartitionedSource(id).IsValid() ||
-			    memo.GetTopKeySource(id).IsValid()) {
+			    memo.GetAuxiliarySource(id).IsValid()) {
 				return false;
 			}
 			node = snapshot.CopyOperatorWithoutChildren();
@@ -837,6 +915,83 @@ NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRe
 	return CreateFragmentGenerator(rewrite, maximum_nodes, maximum_depth, nullopt);
 }
 
+NativeRuleDefinition CreateLateMaterializationRule(LogicalOperatorType type) {
+	NativeRuleDefinition rule;
+	rule.name = type == LogicalOperatorType::LOGICAL_TOP_N ? "late_fetch_top_n" : "late_fetch_limit";
+	rule.option = OptimizerType::LATE_MATERIALIZATION;
+	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreatePartitionInputPattern()});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_TOP_N) {
+			return !op.Cast<LogicalTopN>().orders.empty();
+		}
+		auto &limit = op.Cast<LogicalLimit>();
+		return limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+		       limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE;
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &memo = context.memo;
+		auto &root = memo.GetOperatorSnapshot(binding.expression).GetOperator();
+		if (root.type == LogicalOperatorType::LOGICAL_TOP_N &&
+		    root.Cast<LogicalTopN>().limit >
+		        Settings::Get<LateMaterializationMaxRowsSetting>(context.optimizer.context)) {
+			return false;
+		}
+		if (context.GetStatistics().HasRecursiveCTE()) {
+			return false;
+		}
+		bool computed_projection = false;
+		reference<const MemoBinding> current = binding;
+		for (idx_t depth = 0; depth < 64; depth++) {
+			context.budget.CheckInterrupt();
+			auto id = current.get().expression;
+			auto &snapshot = memo.GetOperatorSnapshot(id);
+			auto &op = snapshot.GetOperator();
+			if (memo.GetAuxiliarySource(id).IsValid() || memo.GetPartitionedSource(id).IsValid()) {
+				return false;
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = op.Cast<LogicalGet>();
+				auto table = get.GetTable();
+				if (!table || !table->IsDuckTable() || !get.function.late_materialization || get.bind_info ||
+				    get.has_pushed_projection || get.extra_info.sample_options || get.dynamic_filters ||
+				    !get.scan_partition_indices.empty() || memo.HasMergedScan(id) ||
+				    ClassifyLogicalOperatorLocalRepeatability(get) != LogicalOperatorRepeatability::REPEATABLE) {
+					return false;
+				}
+				for (auto &column : get.GetColumnIds()) {
+					if (column.IsRowIdColumn()) {
+						return false;
+					}
+				}
+				return true;
+			}
+			if (snapshot.RequiresSeparateEvaluation() || current.get().children.size() != 1) {
+				return false;
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				bool computed = false;
+				for (auto &expr : op.expressions) {
+					context.budget.CheckInterrupt();
+					if (expr->CanThrow()) {
+						return false;
+					}
+					computed |= expr->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF;
+				}
+				// Inlining through multiple computed layers can multiply the expression tree.
+				if (computed && computed_projection) {
+					return false;
+				}
+				computed_projection |= computed;
+			}
+			current = current.get().children.front();
+		}
+		return false;
+	};
+	rule.generate = CreateFragmentGenerator(nullptr, 64, 64, rule.option);
+	return rule;
+}
+
 NativeRuleDefinition CreateJoinOrientationRule() {
 	NativeRuleDefinition rule;
 	rule.name = "comparison_join_build_side";
@@ -875,7 +1030,7 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 			return false;
 		}
 		return !memo.GetPartitionedSource(binding.expression).IsValid() &&
-		       !memo.GetTopKeySource(binding.expression).IsValid() && !context.GetStatistics().HasRecursiveCTE();
+		       !memo.GetAuxiliarySource(binding.expression).IsValid() && !context.GetStatistics().HasRecursiveCTE();
 	};
 	rule.generate = CreateFragmentGenerator(nullptr, 64, 64, rule.option);
 	return rule;
@@ -1245,7 +1400,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreateGroupPattern()});
 		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 			return !context.memo.GetPartitionedSource(binding.expression).IsValid() &&
-			       !context.memo.GetTopKeySource(binding.expression).IsValid();
+			       !context.memo.GetAuxiliarySource(binding.expression).IsValid();
 		};
 		rule.generate = NativeCandidatePlan::GenerateCommonExpressionProjection;
 		registry.RegisterRule(std::move(rule));
@@ -1522,7 +1677,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 				if ((snapshot.GetOperator().type != LogicalOperatorType::LOGICAL_GET &&
 				     snapshot.RequiresSeparateEvaluation()) ||
 				    context.memo.GetPartitionedSource(node.expression).IsValid() ||
-				    context.memo.GetTopKeySource(node.expression).IsValid()) {
+				    context.memo.GetAuxiliarySource(node.expression).IsValid()) {
 					return false;
 				}
 				for (auto &child : node.children) {
@@ -1566,7 +1721,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		auto &demand = memo.GetOperatorSnapshot(binding.children[0].children[0].expression).GetOperator();
 		return demand.Cast<LogicalExpressionGet>().IsFoldable() &&
 		       !memo.GetPartitionedSource(group.expression).IsValid() &&
-		       !memo.GetTopKeySource(group.expression).IsValid() &&
+		       !memo.GetAuxiliarySource(group.expression).IsValid() &&
 		       memo.GetOperatorSnapshot(group.children[0].expression)
 		               .GetOperator()
 		               .Cast<LogicalComparisonJoin>()

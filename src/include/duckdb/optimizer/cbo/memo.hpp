@@ -252,7 +252,7 @@ public:
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
 	bool HasMergedScan(GroupExpressionId expression) const;
-	GroupExpressionId GetTopKeySource(GroupExpressionId expression) const;
+	GroupExpressionId GetAuxiliarySource(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedSource(GroupExpressionId expression) const;
 	optional<NativePartitionEstimate> GetPartitionEstimate(GroupExpressionId expression) const;
 	//! Return the original owning group; use ResolveGroup to follow later merges.
@@ -344,8 +344,8 @@ private:
 		GroupExpressionId partitioned_cover_source;
 		GroupExpressionId shared_aggregate_source;
 		GroupExpressionId empty_join_source;
-		GroupExpressionId top_key_cover_source;
-		idx_t top_key_cover_occurrence = 0;
+		GroupExpressionId auxiliary_cover_source;
+		idx_t auxiliary_cover_occurrence = 0;
 		optional<NativePartitionEstimate> partition_estimate;
 	};
 	const GroupExpression &GetExpression(GroupExpressionId expression) const;
@@ -355,7 +355,7 @@ private:
 	    GroupExpressionId scan_source = GroupExpressionId(),
 	    GroupExpressionId partitioned_cover_source = GroupExpressionId(),
 	    optional<NativePartitionEstimate> partition_estimate = nullopt, bool row_number_output = false,
-	    GroupExpressionId top_key_cover_source = GroupExpressionId(), idx_t top_key_cover_occurrence = 0,
+	    GroupExpressionId auxiliary_cover_source = GroupExpressionId(), idx_t auxiliary_cover_occurrence = 0,
 	    optional<ExpressionOrigin> origin = nullopt, GroupId insertion_target = GroupId(),
 	    GroupExpressionId shared_aggregate_source = GroupExpressionId(), idx_t source_occurrence = 0,
 	    GroupExpressionId empty_join_source = GroupExpressionId(), idx_t merged_scan_occurrence = 0);

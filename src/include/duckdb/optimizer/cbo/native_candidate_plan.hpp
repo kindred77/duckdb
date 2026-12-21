@@ -144,7 +144,7 @@ private:
 	};
 	struct RowNumberGeneration;
 	struct TopKeyGeneration;
-	struct TopKeyCertificate {
+	struct AuxiliaryCertificate {
 		reference<const Memo> memo;
 		GroupExpressionId source;
 		idx_t source_identity;
@@ -152,8 +152,11 @@ private:
 		idx_t target_identity;
 		GroupId input;
 		idx_t input_identity;
-		CandidateExpressionId pruner;
+		CandidateExpressionId extra;
 		vector<idx_t> mapping;
+		//! A valid scan identifies a late fetch. Otherwise the additional occurrence is a TopKey filter.
+		GroupExpressionId scan;
+		idx_t scan_identity;
 	};
 	struct RowNumberCertificate {
 		reference<const Memo> memo;
@@ -167,7 +170,7 @@ private:
 	unique_ptr<ScanPairCertificate> scan_pair;
 	unique_ptr<ProjectionCertificate> volatile_projection;
 	unique_ptr<SharedAggregateCertificate> shared_aggregate;
-	unique_ptr<TopKeyCertificate> top_key;
+	unique_ptr<AuxiliaryCertificate> auxiliary;
 	unique_ptr<RowNumberCertificate> row_number;
 	GroupExpressionId partitioned_cover_source;
 	CandidateExpressionId partitioned_cover_root;

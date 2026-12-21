@@ -1051,6 +1051,11 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			throw InternalException("Native pass changed a fragment boundary");
 		}
 		boundary.seen = true;
+		if (!boundary.group.IsValid() && type == LogicalOperatorType::LOGICAL_GET) {
+			// Both leaves of a late fetch are sealed together before publication.
+			auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(node));
+			return inherit_estimate(candidate.AddExpression(std::move(captured.snapshot), {}));
+		}
 		if (boundary.scan_source.IsValid()) {
 			if (depth && (boundary.reuse_scan ? *boundary.reuse_scan
 			                                  : CanReuseScan(*node, boundary.scan_source, [&]() { ConsumeWork(); }))) {
