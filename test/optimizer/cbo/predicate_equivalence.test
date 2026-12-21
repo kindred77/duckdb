@@ -1,0 +1,90 @@
+# name: test/optimizer/cbo/predicate_equivalence.test
+# description: Factor and propagate safe predicates without erasing observable branches or null-extended rows
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE lhs(i INTEGER, x BOOLEAN, s VARCHAR)
+
+statement ok
+INSERT INTO lhs VALUES (1,true,'bad'),(2,false,'2'),(3,NULL,'3'),(NULL,true,'4')
+
+statement ok
+CREATE TABLE rhs(j INTEGER)
+
+statement ok
+INSERT INTO rhs VALUES (2),(3),(NULL)
+
+foreach cbo false true
+
+statement ok
+SET debug_enable_cbo={cbo}
+
+statement ok
+CREATE OR REPLACE SEQUENCE visits
+
+query I
+SELECT (nextval('visits') > 0 AND x) OR x FROM lhs ORDER BY i NULLS LAST
+----
+true
+false
+NULL
+true
+
+query I
+SELECT nextval('visits')
+----
+5
+
+statement error
+SELECT (s::INTEGER > 0 AND x) OR x FROM lhs
+----
+<REGEX>:.*Could not convert string.*bad.*
+
+query II
+SELECT i,j FROM lhs LEFT JOIN rhs ON i=j AND j=2 ORDER BY i NULLS LAST
+----
+1	NULL
+2	2
+3	NULL
+NULL	NULL
+
+query II
+SELECT i,j FROM lhs LEFT JOIN rhs ON i=j WHERE j IS NULL ORDER BY i NULLS LAST
+----
+1	NULL
+NULL	NULL
+
+query II
+SELECT i,j FROM lhs JOIN rhs ON i=j WHERE i=2
+----
+2	2
+
+endloop
+
+# Isolate static equality propagation from statistics and runtime join filters.
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET explain_output='optimized_only'
+
+statement ok
+SET disabled_optimizers='statistics_propagation,join_filter_pushdown'
+
+query II
+EXPLAIN SELECT i,j FROM lhs JOIN rhs ON i=j WHERE i=2
+----
+logical_opt	<REGEX>:(?s).*(Filters: i = 2.*Filters: j = 2|Filters: j = 2.*Filters: i = 2).*
+
+query II
+EXPLAIN SELECT i,j FROM lhs LEFT JOIN rhs ON i=j AND j=2
+----
+logical_opt	<REGEX>:(?s).*Filters: j = 2.*
+
+query II
+EXPLAIN SELECT i,j FROM lhs LEFT JOIN rhs ON i=j AND j=2
+----
+logical_opt	<!REGEX>:(?s).*Filters: i = 2.*

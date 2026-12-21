@@ -1,6 +1,6 @@
 # A5.6 重复与等价表达式、公共子计划共享实施方案
 
-2026-12-14 提案已纳入 A5 Task 8，E1–E3 已按同域清单验证，E4、E5 实施中，E6–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
+2026-12-14 提案已纳入 A5 Task 8，E1–E3 已按同域清单验证，E4 实施中，E5 限定域已验证，E6–E8 待实施。优先级只看[主清单](gporca_alignment.md#当前剩余事项的统一执行顺序)，与[Task 8](gporca_alignment_a5_a6_plan.md#task-8--a5根因修复全族规则入口迁移与退出)共用进度。实施按 `superpowers:executing-plans` 在当前分支逐项执行，每项单独验证、提交、推送。
 
 **目标**　在一个绑定语句内，减少可证明多余的向量计算、扫描和聚合。A5 拥有识别、候选、定价、固定构造、执行、测量和旧代码退出。A6 消费这些证据做全局验收。默认切换、跨语句结果缓存、任意代数恒等证明和新建分布式执行器不在这里实施。
 
@@ -1192,8 +1192,8 @@ ChangedInputs 沿原始边统计仍有未替换分支的根输入数，同一根
 
 ### E5　有证明的等价规范化
 
-- [ ] 在 `test/optimizer/cbo_rules.cpp` 按绑定函数和类型验证交换的正反例。先覆盖同型 INTEGER 纯列 `a+b` 与 `b+a`，配减法、隐式转换、重载、NULL、溢出、浮点重结合及 collation 控制。验证谓词公共因子和等值传递，禁止错误穿越外连接。
-- [ ] 对照 GPORCA 输入顺序语义，复用 `optimizer/expression_rewriter.cpp`、`filter_combiner.cpp` 和 E1。仅在函数能力及类型证明下规范化匹配键，不全局改写 Equals，不生成双向交换规则。第二次规范化结果相同、负例保留原语义、正例实际共享才通过。
+- [x] 在 `test/optimizer/cbo_rules.cpp` 按绑定函数和类型验证交换的正反例。先覆盖同型 INTEGER 纯列 `a+b` 与 `b+a`，配减法、隐式转换、重载、NULL、溢出、浮点重结合及 collation 控制。验证谓词公共因子和等值传递，禁止错误穿越外连接。
+- [x] 对照 GPORCA 输入顺序语义，复用 `optimizer/expression_rewriter.cpp`、`filter_combiner.cpp` 和 E1。仅在函数能力及类型证明下规范化匹配键，不全局改写 Equals，不生成双向交换规则。第二次规范化结果相同、负例保留原语义、正例实际共享才通过。
 
 ### E6　算子内临时槽
 
@@ -1554,3 +1554,25 @@ FInputOrderSensitive 返回其反值。DuckDB 的常量重排规则针对常量�
 浮点重结合、TRY 和前置易变、异常、屏障不能触发错误交换。允许内部相同转换独立复用。
 含排序规则、碰撞、固定候选与 Q16 原预算的定向回归 28/28，零跳过。
 这里验证了候选执行，未要求廉价整数加法在成本竞争中必胜。谓词公共因子、等值传递与外连接仍待验。
+
+### 公共因子和等值传递
+
+2026-12-22。对照 GPORCA CExpressionFactorizer 的析取因子集合。CBO 在 Memo 前复用原生
+ExpressionRewriter，等值推导已有 FilterCombiner 和 Memo 过滤性质。此次直接修复 DistributivityRule，
+集合匹配和删除均使用 E1 SharedExpressionEquality，避免按较宽的通用相等删除其他出现位置。
+
+原先仅排除易变因子，仍能把 (nextval > 0 AND x) OR x 简化成 x，四行输入的下一次序列值
+为 1，预期 5。现检查整个析取的易变性、子查询和屏障。可能抛错时只允许过滤根各分支以同一
+唯一公共因子开头且均保留余项，避免吸收异常分支。全部拒绝可抛错表达式的初版使
+volatile_comparison_folding.test 第 174 行失去公共乘法提取，已收窄限制并通过该回归。
+
+[predicate_equivalence.test](../../test/optimizer/cbo/predicate_equivalence.test) 在两种入口检查序列、
+非法转换、NULL 和未匹配行。关闭统计传播和动态连接过滤后，内连接 i=j 与 i=2 在两侧均有扫描约束，
+LEFT JOIN ON i=j AND j=2 仅右侧有约束。原生及相邻 C++ 8/8，补计划断言后原预算 SQL 3/3，
+含 distributivity_rule 的展开式与提取式同计划对照。结合前节关闭 E5 限定域。
+
+独立差异保留在 #9。修改前强制 CBO 下 guaranteed_join_filters_volatile.test 第 97 行返回 1，
+原生期望 2。直接复验 SEMI JOIN 上方 nextval + l.i > 3，原生 PushdownFilterJoin 把待处理谓词
+送入左侧，调用三次。CBO 将其保留在连接上方，调用两次。两侧关闭 join_filter_pushdown 均无变化，
+关闭 filter_pushdown 后原生也返回 1、调用两次。本项没有 OR，未改变易变求值域来迎合计划差异，
+未将强制 CBO 的该文件计为通过。整体门需核对两入口的易变求值合同。
