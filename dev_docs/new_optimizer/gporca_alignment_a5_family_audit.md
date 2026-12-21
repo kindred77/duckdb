@@ -992,3 +992,18 @@ CBO 冻结片段只接受保持列位置的窗口组输入。共用一个生产�
 头文件 2 个依赖对象无过期。CBO 配置 3/5 通过，含 CSV、裁剪文件列表。
 test_window_self_join 第 16 行 INNER 与结果已过，第 62 行无分区 CROSS_PRODUCT 和
 window_self_join_shared_input 第 14 行共享形态仍未选中。#5 核对代价，保留原文件后续验证。无新增依赖。
+
+### 投影上拉与窗口连接下推
+
+参考 CExpressionPreprocessor::PexprCollapseProjects 的预处理职责。第 28 项在 Memo 固定绑定前复用
+ProjectionPullup，按节点预付一次可选工作。ANY 与比较连接读取共同 LogicalJoin 接口。
+首次回归发现聚合与 VALUES 输出提前被移除，三项键域规则失配，已在 CBO 模式保留这两类边界。
+
+第 29 项用窗口组输入与对侧直接扫描匹配，复用 WindowJoinPushdown 的分区依赖和唯一性检查。
+窗口移位前以投影固定输出，排除易变、可能抛错、分区行数限制及已有连接投影映射。
+双向候选、非唯一及非分区键拒绝、列次序与单独禁用通过。未验证一般子树的唯一性推导。
+
+定向 9 项、默认与相邻 74 项通过，含三项键域、Q16 原预算，头文件 3 个依赖对象无过期。
+CBO 原文件 5/7 通过，嵌套计划及双侧、单侧和连续投影断言恢复。
+projection_pullup.test 第 81 行内联后投影仍在，test_window_join_pushdown 第 43 行未选中下推，
+后续按 #5 的成本和布局证据核对。第 30 项基线另测 1/3，ANTI 的 ON 过滤通过，FULL 与正则裁剪仍缺。无新依赖。

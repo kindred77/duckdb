@@ -782,6 +782,45 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 }
 
+TEST_CASE("CBO exposes projected window joins only with a partition proof and a unique lookup",
+          "[cbo][cbo_plan_selection][cbo_window_join_pushdown]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5);"
+	                          "CREATE TABLE keys(k INTEGER PRIMARY KEY); INSERT INTO keys VALUES (1);"
+	                          "CREATE TABLE copies(k INTEGER); INSERT INTO copies VALUES (1),(1);"
+	                          "CREATE VIEW w AS SELECT i,j,row_number() OVER(PARTITION BY i ORDER BY j) rn FROM t"));
+	const string sql = "SELECT w.*,k FROM w JOIN keys ON w.i=k ORDER BY j";
+	auto pushed = [&](const string &query) {
+		bool found = false;
+		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
+			if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_WINDOW) {
+				auto input = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+				found |=
+				    memo.GetOperatorSnapshot(input).GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+			}
+		});
+		return found;
+	};
+	CHECK(pushed(sql));
+	CHECK(pushed("SELECT * FROM keys JOIN w ON w.i=k"));
+	CHECK_FALSE(pushed("SELECT * FROM w JOIN copies ON w.i=k"));
+	CHECK_FALSE(pushed("SELECT * FROM w JOIN keys ON w.j=k"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 1, {3, 4}));
+	REQUIRE(CHECK_COLUMN(*result, 2, {1, 2}));
+	REQUIRE(CHECK_COLUMN(*result, 3, {1, 1}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='window_join_pushdown'"));
+	CHECK_FALSE(pushed(sql));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='projection_pullup'"));
+	CHECK_FALSE(pushed(sql));
+}
+
 TEST_CASE("CBO shares a window input for full partition aggregates only",
           "[cbo][cbo_plan_selection][cbo_shared_window]") {
 	DuckDB db(nullptr);

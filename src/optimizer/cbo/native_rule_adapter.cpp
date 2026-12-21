@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/projection_pullup.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
@@ -30,6 +31,18 @@
 namespace duckdb {
 
 namespace {
+bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
+	if (budget.GetRemainingWork() < nodes) {
+		return false;
+	}
+	for (idx_t i = 0; i < nodes; i++) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget, bool prepare_values) {
 	const bool prepare_aggregates = !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) ||
 	                                !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
@@ -101,6 +114,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_mark = false;
 	bool has_regex = false;
 	bool has_domain_dependency = false;
+	bool has_pullup_input = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -115,6 +129,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
 		    op.Cast<LogicalMaterializedCTE>().filter_dependency) {
 			has_domain_dependency = true;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT || op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			for (auto &child : op.children) {
+				has_pullup_input |= child->type == LogicalOperatorType::LOGICAL_PROJECTION;
+			}
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
 			views.emplace_back(op.Cast<LogicalSecureView>());
@@ -185,20 +205,14 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	// The binder's row/domain proof is valid only before Memo copies and rebinds consumers.
 	if (has_domain_dependency && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && !plan->CTEContainsDML() &&
-	    budget.GetRemainingWork() >= 2 * nodes) {
-		idx_t paid = 0;
-		while (paid < 2 * nodes && budget.TryConsumeWork(SearchWork::GENERATE)) {
-			paid++;
-		}
-		if (paid == 2 * nodes) {
-			plan = FilterPushdown::RewriteAndRestrictCTEs(
-			    optimizer, std::move(plan), FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
-			budget.CheckInterrupt();
-			CTEJoinFilterPusher pusher(optimizer);
-			pusher.Optimize(*plan);
-			plan->ResolveOperatorTypes();
-			budget.CheckInterrupt();
-		}
+	    ReserveInputPass(budget, 2 * nodes)) {
+		plan = FilterPushdown::RewriteAndRestrictCTEs(optimizer, std::move(plan),
+		                                              FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+		budget.CheckInterrupt();
+		CTEJoinFilterPusher pusher(optimizer);
+		pusher.Optimize(*plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
 	}
 	if (has_regex && !optimizer.OptimizerDisabled(OptimizerType::REGEX_RANGE)) {
 		budget.RecordMandatoryWork();
@@ -210,6 +224,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		budget.RecordMandatoryWork();
 		FilterPushdown pushdown(optimizer);
 		plan = pushdown.Rewrite(std::move(plan));
+	}
+	// Expose join inputs before Memo fixes the output bindings of each group.
+	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
 	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
 	const bool normalize = selfevol::FilterExperiment::PruneCBOInputs(optimizer.context, true);
