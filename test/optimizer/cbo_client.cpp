@@ -1046,27 +1046,31 @@ TEST_CASE("CBO client shares an aggregate through a nested join", "[cbo][cbo_cli
 	const auto quota = GENERATE(0, 300000);
 	const bool disabled = quota && GENERATE(false, true);
 	const bool join_root = GENERATE(false, true);
-	CAPTURE(quota, disabled, join_root);
+	const auto input = join_root ? GENERATE(0, 1, 2, 3) : 0;
+	CAPTURE(quota, disabled, join_root, input);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT nullif(i%4,3) k FROM range(10003) t(i); "
 	                          "CREATE TABLE b AS SELECT * FROM (VALUES (0::BIGINT),(0),(2),(4)) t(k)"));
-	const string branch = "SELECT k,count(*) n FROM a GROUP BY k";
-	const string nested = "SELECT t.k,t.n FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t "
-	                      "LEFT JOIN b ON t.k=b.k";
+	const string left = input == 0 ? "a" : input == 1 ? "(SELECT k FROM a) p" : "a WHERE k<>1";
+	const string right = input == 3 ? "a WHERE k<>0" : left;
+	const string branch = "SELECT k,count(*) n FROM " + left + " GROUP BY k";
+	const string nested =
+	    "SELECT t.k,t.n FROM (SELECT count(*) n,k FROM " + right + " GROUP BY k HAVING k<>2) t LEFT JOIN b ON t.k=b.k";
 	const string body = join_root ? "SELECT l.k,l.n FROM (" + branch + ") l JOIN (" + nested + ") r ON l.k=r.k"
 	                              : branch + " UNION ALL " + nested;
 	const string sql = body + " ORDER BY 1 NULLS LAST,2";
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
-	REQUIRE(expected->RowCount() == (join_root ? 3 : 7));
+	const idx_t expected_rows = !join_root ? 7 : input == 3 ? 0 : input == 2 ? 2 : 3;
+	REQUIRE(expected->RowCount() == expected_rows);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
 	}
 	CheckAggregateReplay(con, sql, *expected,
 	                     join_root ? LogicalOperatorType::LOGICAL_COMPARISON_JOIN : LogicalOperatorType::LOGICAL_UNION,
-	                     3, quota && !disabled);
+	                     3, quota && !disabled && input != 3);
 }
 
 TEST_CASE("CBO client preserves independent and shared aggregate consumers",

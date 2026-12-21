@@ -192,11 +192,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
 		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			if (!repeated_group_input && !op.Cast<LogicalAggregate>().groups.empty() && op.children.size() == 1 &&
-			    op.children.front()->type == LogicalOperatorType::LOGICAL_GET) {
-				auto table = op.children.front()->Cast<LogicalGet>().GetTable();
-				if (table) {
-					repeated_group_input = !grouped_inputs.insert(*table).second;
+			if (!repeated_group_input && !op.Cast<LogicalAggregate>().groups.empty() && op.children.size() == 1) {
+				reference<LogicalOperator> input = *op.children.front();
+				while (input.get().children.size() == 1 &&
+				       (input.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+				        input.get().type == LogicalOperatorType::LOGICAL_PROJECTION)) {
+					budget.CheckInterrupt();
+					input = *input.get().children.front();
+				}
+				if (input.get().type == LogicalOperatorType::LOGICAL_GET) {
+					auto table = input.get().Cast<LogicalGet>().GetTable();
+					if (table) {
+						repeated_group_input = !grouped_inputs.insert(*table).second;
+					}
 				}
 			}
 			has_group_only |= op.expressions.empty();
