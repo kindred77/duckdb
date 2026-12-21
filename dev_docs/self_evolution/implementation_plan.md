@@ -4,7 +4,7 @@
 
 ## 产品架构重构
 
-**最高优先级 P0，当前唯一主线。** R0 评审通过，R1 Windows 已验证，R2–R4 待实施。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
+**最高优先级 P0，当前唯一主线。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3–R4 待实施。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
 
 **基线与差距**　原 778 条 SQL 中 562 条历史全成本通过、436 条非页脚通过，自动维护 35 族。[业务基线](architecture_refactoring.md#业务基线与收口)保持原分母与未通过项。已登记 123 个文件，尚未实施迁移验证。暂停新增算子、业务收益扩量、CBO 扩展、LLM 接入及机器码持久化。
 
@@ -12,7 +12,7 @@
 |---|---|---|---|
 | R0 | P0 | 审计职责、能力和依赖，设计目标类与接口，列逐文件迁移表并冻结回归基线 | [设计稿](r0_design.md)与[迁移表](r0_inventory.csv)已通过用户评审 |
 | R1 | P0 | 产品与测试构建分离，建立依赖约束 | [构建验证](#r1-构建与依赖) Windows 通过，Linux 待复核 |
-| R2 | P0 | Program、IU、Suboperator 和 Kernel 契约 | 待实施 |
+| R2 | P0 | Program、IU、Suboperator 和 Kernel 契约 | [16 项定向验证](#r2-计算与调用契约)通过 |
 | R3 | P0 | 统一 Lowering 与表达式构图 | 待实施 |
 | R4 | P0 | 统一 Feedback 与 Discovery | 待实施 |
 | R5 | P1 | 编译后端与产物管理 | 待实施 |
@@ -30,6 +30,12 @@
 - [依赖检查](../../src/selfevol/check_dependencies.cmake)跟踪直接头引用，按[迁移清单](r0_inventory.csv)逐步移除 [43 条旧依赖](../../src/selfevol/legacy_includes.txt)。独立副本加入 program 到 catalog 的引用后按预期失败。检查范围不含运行时回调和链接符号。Linux LLVM 19 隔离 worker 未在本机运行。
 
 - 无 LLVM 的测试包首次编译发现页维护用例依赖被 LLVM 条件错误屏蔽。普通页测试显式包含宿主声明，只有调用 BeginBatch 的页脚准备测试要求隔离 worker。修复后 MSVC Release 加载测试扩展，内核契约、类型边界、过滤语义与验证、过滤及投影观测、残留发现和页维护共 8 项 1407 个断言通过。开启 LLVM 21 后重新链接并加载，SQL 过滤、标量区域、区域回退、整数和日期投影、页维护共 5 项 1638 个断言通过。两组 skip_mode 均为零。仍有测试目标宏覆盖和布尔异或警告。以上只作正确性验证。
+
+### R2 计算与调用契约
+
+值节点的签名和结果推导已移至 [suboperator](../../src/selfevol/suboperator/README.md)。Program 保留 IU 拓扑、出口、槽位和指纹。首轮零输入节点触发 array_ptr 空指针断言，改用借用的操作数列表。目录不再公开具体租约类，绑定版本与产物由 LeasedFilterKernel 组合持有。计数调度只读 CountKernel，过滤绑定仍聚合计数、探测和扫描接口，R6 继续收窄宿主入口。
+
+基线 43b3ffc9cc1，MSVC Release LLVM 21。维护、过滤和投影观测、残留发现、类型语义与非法图、签名、内核契约与 ABI 拒绝、类型边界、页维护、SQL 过滤、标量区域与回退、两项 DECIMAL 验证、整数及日期投影共 16 项均 passed，零跳过。Linux 限定的 parameterized membership versions 未在 Windows 注册，不计入通过。
 
 ## 历史业务批次
 

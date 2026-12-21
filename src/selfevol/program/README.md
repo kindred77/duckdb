@@ -8,6 +8,6 @@
 
 ## 职责边界
 
-这里不持有执行线程或 LLVM 对象，也不调度 DuckDB Pipeline。R2 计划把原语签名规则拆到 `suboperator`，图的定义与使用关系仍由本模块验证。
+这里不持有执行线程或 LLVM 对象，也不调度 DuckDB Pipeline。[IU](../../include/duckdb/selfevol/program/iu.hpp) 标识图中的值，原语签名规则由 [suboperator](../suboperator/README.md) 提供，图的定义与使用关系仍由本模块验证。
 
 [返回源码导航](../README.md)

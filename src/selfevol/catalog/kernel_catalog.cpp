@@ -262,7 +262,31 @@ shared_ptr<const ProjectionKernel> KernelCatalog::AcquireProjection(const Progra
 	return make_shared_ptr<ProjectionLease>(version);
 }
 
-idx_t KernelLease::Id() const {
+class LeasedFilterKernel final : public FilterKernel {
+	shared_ptr<KernelVersion> owner;
+	unique_ptr<CompiledFilter> bound;
+
+public:
+	LeasedFilterKernel(shared_ptr<KernelVersion> version, unique_ptr<CompiledFilter> code)
+	    : owner(std::move(version)), bound(std::move(code)) {
+	}
+
+	idx_t Id() const override;
+	const char *Implementation() const override {
+		return "LLVM";
+	}
+	bool ExpandDirectDomain() const override;
+	bool ProbeIntegerHeads() const override;
+	std::optional<idx_t> TryHeads(const Vector &, const Vector &, const JoinDirectory &, Vector &,
+	                              SelectionVector &) const override;
+	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
+	                               optional_ptr<SelectionVector>, std::optional<array_ptr<bool>> flags = std::nullopt,
+	                               idx_t domain = 0) const override;
+	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
+	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
+};
+
+idx_t LeasedFilterKernel::Id() const {
 	return owner->descriptor->version;
 }
 
@@ -414,7 +438,7 @@ KernelSnapshot KernelCatalog::Capture() {
 	return KernelSnapshot(ready, generation);
 }
 
-unique_ptr<KernelLease> KernelCatalog::Bind(const KernelSnapshot &snapshot, const KernelCandidate &candidate,
+unique_ptr<FilterKernel> KernelCatalog::Bind(const KernelSnapshot &snapshot, const KernelCandidate &candidate,
                                             FilterBinding binding) const {
 	auto &version = snapshot.version;
 	if (!version || version->slot->count != live || version->descriptor.get() != &candidate || version->unsafe.load() ||
@@ -426,10 +450,10 @@ unique_ptr<KernelLease> KernelCatalog::Bind(const KernelSnapshot &snapshot, cons
 	if (!bound) {
 		return nullptr;
 	}
-	return unique_ptr<KernelLease>(new KernelLease(version, std::move(bound)));
+	return make_uniq<LeasedFilterKernel>(version, std::move(bound));
 }
 
-unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
+unique_ptr<FilterKernel> KernelCatalog::Acquire(FilterBinding binding) {
 	auto snapshot = Capture();
 	auto candidate = snapshot.Lookup(binding.Graph());
 	if (!candidate) {
@@ -438,13 +462,13 @@ unique_ptr<KernelLease> KernelCatalog::Acquire(FilterBinding binding) {
 	return Bind(snapshot, *candidate, std::move(binding));
 }
 
-bool KernelLease::ExpandDirectDomain() const {
+bool LeasedFilterKernel::ExpandDirectDomain() const {
 	return !owner->descriptor->small_direct && !ProbeIntegerHeads();
 }
-bool KernelLease::ProbeIntegerHeads() const {
+bool LeasedFilterKernel::ProbeIntegerHeads() const {
 	return owner->descriptor->integer_heads;
 }
-std::optional<idx_t> KernelLease::TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
+std::optional<idx_t> LeasedFilterKernel::TryHeads(const Vector &keys, const Vector &hashes, const JoinDirectory &table,
                                            Vector &pointers, SelectionVector &out) const {
 	if (!ProbeIntegerHeads() || keys.GetType() != LogicalType::INTEGER) {
 		return std::nullopt;
@@ -455,7 +479,7 @@ std::optional<idx_t> KernelLease::TryHeads(const Vector &keys, const Vector &has
 	return owner->Record(bound->TryHeads(keys, hashes, table, pointers, out), keys.size());
 }
 
-std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
+std::optional<idx_t> LeasedFilterKernel::TryDirect(const Vector &keys, array_ptr<const uint64_t> directory, int32_t lower,
                                             Vector &pointers, SelectionVector &out,
                                             optional_ptr<SelectionVector> mapping, std::optional<array_ptr<bool>> flags,
                                             idx_t domain) const {
@@ -468,7 +492,7 @@ std::optional<idx_t> KernelLease::TryDirect(const Vector &keys, array_ptr<const 
 	}
 	return owner->Record(bound->TryDirect(keys, directory, lower, pointers, out, mapping, flags, domain), keys.size());
 }
-std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVector &output) const {
+std::optional<idx_t> LeasedFilterKernel::TrySelect(const DataChunk &input, SelectionVector &output) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}
@@ -482,7 +506,7 @@ std::optional<idx_t> KernelLease::TrySelect(const DataChunk &input, SelectionVec
 	return owner->Record(bound->TrySelect(input, output, true), input.size());
 }
 
-std::optional<idx_t> KernelLease::TryCount(const DataChunk &input, std::optional<idx_t> selected) const {
+std::optional<idx_t> LeasedFilterKernel::TryCount(const DataChunk &input, std::optional<idx_t> selected) const {
 	if (owner->unsafe.load()) {
 		throw InvalidInputException("Quarantined filter version");
 	}

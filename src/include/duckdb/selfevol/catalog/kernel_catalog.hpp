@@ -141,30 +141,6 @@ struct MaintenanceReport {
 	double savings_ns = 0;
 };
 
-class KernelLease final : public FilterKernel {
-	friend class KernelCatalog;
-	shared_ptr<KernelVersion> owner;
-	unique_ptr<CompiledFilter> bound;
-	KernelLease(shared_ptr<KernelVersion> version, unique_ptr<CompiledFilter> code)
-	    : owner(std::move(version)), bound(std::move(code)) {
-	}
-
-public:
-	idx_t Id() const override;
-	const char *Implementation() const override {
-		return "LLVM";
-	}
-	bool ExpandDirectDomain() const override;
-	bool ProbeIntegerHeads() const override;
-	std::optional<idx_t> TryHeads(const Vector &, const Vector &, const JoinDirectory &, Vector &,
-	                              SelectionVector &) const override;
-	std::optional<idx_t> TryDirect(const Vector &, array_ptr<const uint64_t>, int32_t, Vector &, SelectionVector &,
-	                               optional_ptr<SelectionVector>, std::optional<array_ptr<bool>> flags = std::nullopt,
-	                               idx_t domain = 0) const override;
-	std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const override;
-	std::optional<idx_t> TryCount(const DataChunk &input, std::optional<idx_t> selected = {}) const override;
-};
-
 enum class MaintenanceFamily : uint8_t {
 	FILTER,
 	PROJECTION,
@@ -214,10 +190,10 @@ public:
 	KernelSnapshot Capture();
 	//! Accept only the descriptor returned by this snapshot, never a numeric ID
 	//! alone.
-	unique_ptr<KernelLease> Bind(const KernelSnapshot &snapshot, const KernelCandidate &candidate,
+	unique_ptr<FilterKernel> Bind(const KernelSnapshot &snapshot, const KernelCandidate &candidate,
 	                             FilterBinding binding) const;
 	//! Convenience for isolated calls outside optimizer search.
-	unique_ptr<KernelLease> Acquire(FilterBinding binding);
+	unique_ptr<FilterKernel> Acquire(FilterBinding binding);
 	shared_ptr<BigIntAggregateKernel> AcquireSummary(idx_t version);
 	shared_ptr<const ProjectionKernel> AcquireProjection(const Program &graph);
 	using DirectReplay = std::function<unique_ptr<QueryResult>(optional_ptr<const CompiledFilter>)>;

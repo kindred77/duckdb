@@ -1,23 +1,11 @@
 #include "duckdb/selfevol/program/program.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/selfevol/suboperator/signature.hpp"
 
 namespace duckdb {
 namespace selfevol {
 
 namespace {
-bool Supported(ExpressionType type) {
-	switch (type) {
-	case ExpressionType::COMPARE_EQUAL:
-	case ExpressionType::COMPARE_LESSTHAN:
-	case ExpressionType::COMPARE_GREATERTHAN:
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		return true;
-	default:
-		return false;
-	}
-}
-
 //! FNV-1a over fixed-width little-endian fields. Only a lookup hint, never
 //! proof of equality.
 void Mix(uint64_t &hash, uint64_t field) {
@@ -25,31 +13,6 @@ void Mix(uint64_t &hash, uint64_t field) {
 		hash ^= field & 255;
 		hash *= 1099511628211ULL;
 		field >>= 8;
-	}
-}
-
-bool SourceType(LogicalTypeId id, SuboperatorType sink) {
-	switch (id) {
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::FLOAT:
-		return sink == SuboperatorType::EMIT_VALUES;
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-		return true;
-	default:
-		return false;
 	}
 }
 
@@ -61,6 +24,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 	hash = 14695981039346656037ULL;
 	Mix(hash, 2); // New operations have distinct tags. Preserve existing filter fingerprints.
 	vector<bool> used(nodes.size(), false);
+	vector<OperandType> inputs;
 	for (idx_t i = 0; i < nodes.size(); i++) {
 		auto &node = nodes[i];
 		const bool load = node.kind == SuboperatorType::LOAD_COLUMN || node.kind == SuboperatorType::LOAD_CONSTANT;
@@ -77,14 +41,9 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 		Mix(hash, node.slot);
 		Mix(hash, static_cast<uint64_t>(node.operation));
 		Mix(hash, static_cast<uint64_t>(node.source_type));
-		const bool decimal_node =
-		    node.kind == SuboperatorType::SCALE_DECIMAL || node.kind == SuboperatorType::WIDEN_DECIMAL ||
-		    (load && node.source_type == LogicalTypeId::DECIMAL) || node.kind == SuboperatorType::ADD_DECIMAL ||
-		    node.kind == SuboperatorType::SUBTRACT_DECIMAL || node.kind == SuboperatorType::MULTIPLY_DECIMAL;
-		if (decimal_node) {
-			if (!node.width || node.width > 18 || node.scale > node.width) {
-				return false;
-			}
+		inputs.clear();
+		OperatorSignature signature {node.kind, inputs, node.operation, node.source_type, node.width, node.scale};
+		if (signature.IsDecimal()) {
 			Mix(hash, node.width);
 			Mix(hash, node.scale);
 		} else if (node.width || node.scale) {
@@ -100,6 +59,7 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			    node.kind != SuboperatorType::IS_NULL && node.kind != SuboperatorType::IS_NOT_NULL) {
 				return false;
 			}
+			inputs.push_back({nodes[id.index].kind, values[id.index].type});
 			used[id.index] = true;
 			Mix(hash, id.index);
 		}
@@ -126,243 +86,17 @@ bool Verify(Region &region, vector<IU> &values, uint64_t &hash, SuboperatorType 
 			}
 			continue;
 		}
-		auto result_type = LogicalTypeId::BOOLEAN;
-		LogicalType decimal;
-
-		switch (node.kind) {
-		case SuboperatorType::LOAD_COLUMN:
-		case SuboperatorType::LOAD_CONSTANT: {
+		if (load) {
 			auto &count = node.kind == SuboperatorType::LOAD_COLUMN ? region.column_count : region.constant_count;
-			if (!node.inputs.empty() || node.slot != count++ ||
-			    (node.source_type == LogicalTypeId::UHUGEINT && node.kind != SuboperatorType::LOAD_CONSTANT) ||
-			    (!decimal_node && !SourceType(node.source_type, sink))) {
+			if (node.slot != count++) {
 				return false;
 			}
-			result_type = node.source_type;
-			break;
 		}
-		case SuboperatorType::CHECKED_INT32_CAST:
-		case SuboperatorType::BIGINT_TO_DOUBLE:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::BIGINT) {
-				return false;
-			}
-			result_type =
-			    node.kind == SuboperatorType::CHECKED_INT32_CAST ? LogicalTypeId::INTEGER : LogicalTypeId::DOUBLE;
-			break;
-		case SuboperatorType::HUGEINT_TO_BIGINT:
-		case SuboperatorType::BIGINT_TO_HUGEINT: {
-			bool widen = node.kind == SuboperatorType::BIGINT_TO_HUGEINT;
-			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 1 ||
-			    type(0) != (widen ? LogicalTypeId::BIGINT : LogicalTypeId::HUGEINT)) {
-				return false;
-			}
-			result_type = widen ? LogicalTypeId::HUGEINT : LogicalTypeId::BIGINT;
-			break;
-		}
-		case SuboperatorType::COMPRESS_INTEGER:
-		case SuboperatorType::DECOMPRESS_INTEGER: {
-			bool compress = node.kind == SuboperatorType::COMPRESS_INTEGER;
-			if (node.inputs.size() != 2) {
-				return false;
-			}
-			auto packed =
-			    compress ? (node.source_type == LogicalTypeId::INVALID ? LogicalTypeId::UTINYINT : node.source_type)
-			             : type(0);
-			if (sink != SuboperatorType::EMIT_VALUES ||
-			    (packed != LogicalTypeId::USMALLINT && packed != LogicalTypeId::UTINYINT) ||
-			    (compress && type(0) != LogicalTypeId::BIGINT) || type(1) != LogicalTypeId::BIGINT ||
-			    nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
-				return false;
-			}
-			result_type = compress ? packed : LogicalTypeId::BIGINT;
-			break;
-		}
-		case SuboperatorType::COMPRESS_TEXT:
-		case SuboperatorType::DECOMPRESS_TEXT: {
-			bool compress = node.kind == SuboperatorType::COMPRESS_TEXT;
-			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 1 ||
-			    (compress && type(0) != LogicalTypeId::VARCHAR)) {
-				return false;
-			}
-			auto packed = compress ? node.source_type : type(0);
-			if (packed != LogicalTypeId::UINTEGER && packed != LogicalTypeId::UBIGINT) {
-				return false;
-			}
-			result_type = compress ? packed : LogicalTypeId::VARCHAR;
-			break;
-		}
-		case SuboperatorType::INTEGER_TO_BIGINT:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::INTEGER) {
-				return false;
-			}
-			result_type = LogicalTypeId::BIGINT;
-			break;
-		case SuboperatorType::DATE_DIFFERENCE:
-			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::DATE || type(1) != LogicalTypeId::DATE) {
-				return false;
-			}
-			result_type = LogicalTypeId::BIGINT;
-			break;
-		case SuboperatorType::CASE_WHEN:
-			if (node.inputs.size() != 3 || type(0) != LogicalTypeId::BOOLEAN ||
-			    values[node.inputs[1].index].type != values[node.inputs[2].index].type) {
-				return false;
-			}
-			result_type = type(1);
-			decimal = values[node.inputs[1].index].type;
-			break;
-		case SuboperatorType::TEXT_CONTAINS:
-		case SuboperatorType::TEXT_EQUAL:
-		case SuboperatorType::TEXT_PREFIX:
-			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::VARCHAR || type(1) != LogicalTypeId::VARCHAR ||
-			    nodes[node.inputs[0].index].kind != SuboperatorType::LOAD_COLUMN ||
-			    nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT) {
-				return false;
-			}
-			break;
-		case SuboperatorType::BOOLEAN_NOT:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::BOOLEAN) {
-				return false;
-			}
-			break;
-		case SuboperatorType::SIGNED_CAST:
-			if (node.inputs.size() != 1 || !IsRegionInteger(type(0)) || !IsRegionInteger(node.source_type)) {
-				return false;
-			}
-			result_type = node.source_type;
-			break;
-		case SuboperatorType::FLOAT_TO_DOUBLE:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::FLOAT) {
-				return false;
-			}
-			result_type = LogicalTypeId::DOUBLE;
-			break;
-		case SuboperatorType::TIMESTAMP_TO_DATE:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::TIMESTAMP) {
-				return false;
-			}
-			result_type = LogicalTypeId::DATE;
-			break;
-		case SuboperatorType::ADD_SIGNED:
-		case SuboperatorType::SUBTRACT_SIGNED:
-		case SuboperatorType::MULTIPLY_SIGNED:
-			if (node.inputs.size() != 2 || !IsRegionInteger(type(0)) || type(0) != type(1)) {
-				return false;
-			}
-			result_type = type(0);
-			break;
-		case SuboperatorType::SCALE_DECIMAL:
-			if (node.inputs.size() != 1 || (type(0) != LogicalTypeId::DOUBLE &&
-			                                (type(0) != LogicalTypeId::DECIMAL ||
-			                                 DecimalType::GetScale(values[node.inputs[0].index].type) == node.scale))) {
-				return false;
-			}
-			result_type = LogicalTypeId::DECIMAL;
-			break;
-		case SuboperatorType::WIDEN_DECIMAL:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DECIMAL ||
-			    DecimalType::GetScale(values[node.inputs[0].index].type) != node.scale ||
-			    DecimalType::GetWidth(values[node.inputs[0].index].type) > node.width) {
-				return false;
-			}
-			result_type = LogicalTypeId::DECIMAL;
-			break;
-		case SuboperatorType::ADD_DECIMAL:
-		case SuboperatorType::SUBTRACT_DECIMAL:
-		case SuboperatorType::MULTIPLY_DECIMAL: {
-			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::DECIMAL || type(1) != LogicalTypeId::DECIMAL) {
-				return false;
-			}
-			auto a = DecimalType::GetScale(values[node.inputs[0].index].type);
-			auto b = DecimalType::GetScale(values[node.inputs[1].index].type);
-			if (node.kind == SuboperatorType::MULTIPLY_DECIMAL ? a + b != node.scale
-			                                                   : (a != node.scale || b != node.scale)) {
-				return false;
-			}
-			result_type = LogicalTypeId::DECIMAL;
-			break;
-		}
-		case SuboperatorType::TEXT_BYTES:
-		case SuboperatorType::INTEGER_SIGN: {
-			bool bytes = node.kind == SuboperatorType::TEXT_BYTES;
-			if (sink != SuboperatorType::EMIT_VALUES || node.inputs.size() != 1 ||
-			    (bytes ? type(0) != LogicalTypeId::VARCHAR : !IsRegionInteger(type(0)))) {
-				return false;
-			}
-			result_type = bytes ? LogicalTypeId::BIGINT : LogicalTypeId::TINYINT;
-			break;
-		}
-		case SuboperatorType::DATE_YEAR:
-		case SuboperatorType::DATE_MONTH:
-		case SuboperatorType::DATE_DAY:
-		case SuboperatorType::DAY_OF_WEEK:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DATE) {
-				return false;
-			}
-			result_type = LogicalTypeId::BIGINT;
-			break;
-		case SuboperatorType::ADD_DOUBLE:
-		case SuboperatorType::SUBTRACT_DOUBLE:
-		case SuboperatorType::DIVIDE_DOUBLE:
-		case SuboperatorType::MULTIPLY_DOUBLE:
-			if (node.inputs.size() != 2 || type(0) != LogicalTypeId::DOUBLE || type(1) != LogicalTypeId::DOUBLE) {
-				return false;
-			}
-			result_type = LogicalTypeId::DOUBLE;
-			break;
-		case SuboperatorType::DATE_TRUNC_QUARTER:
-		case SuboperatorType::DATE_TRUNC_MONTH:
-			if (node.inputs.size() != 1 || type(0) != LogicalTypeId::DATE) {
-				return false;
-			}
-			result_type = LogicalTypeId::TIMESTAMP;
-			break;
-		case SuboperatorType::COMPARE:
-			if (node.inputs.size() == 2 && type(0) == LogicalTypeId::VARCHAR &&
-			    (sink != SuboperatorType::EMIT_SELECTION ||
-			     nodes[node.inputs[0].index].kind != SuboperatorType::LOAD_COLUMN ||
-			     nodes[node.inputs[1].index].kind != SuboperatorType::LOAD_CONSTANT)) {
-				return false;
-			}
-			if (!Supported(node.operation) || node.inputs.size() != 2 || type(0) != type(1)) {
-				return false;
-			}
-			break;
-		case SuboperatorType::CONJUNCTION:
-			if ((node.operation != ExpressionType::CONJUNCTION_AND &&
-			     node.operation != ExpressionType::CONJUNCTION_OR) ||
-			    node.inputs.size() < 2) {
-				return false;
-			}
-			for (auto id : node.inputs) {
-				if (values[id.index].type != LogicalType::BOOLEAN) {
-					return false;
-				}
-			}
-			break;
-		case SuboperatorType::IS_NULL:
-		case SuboperatorType::IS_NOT_NULL:
-			if (node.inputs.size() != 1) {
-				return false;
-			}
-			break;
-		case SuboperatorType::SET_CONTAINS:
-			if (node.inputs.size() < 2 || type(0) == LogicalTypeId::TINYINT) {
-				return false;
-			}
-			for (idx_t j = 1; j < node.inputs.size(); j++) {
-				if (nodes[node.inputs[j].index].kind != SuboperatorType::LOAD_CONSTANT || type(j) != type(0)) {
-					return false;
-				}
-			}
-			break;
-		default:
+		auto result = InferResult(signature, sink);
+		if (!result) {
 			return false;
 		}
-		if (decimal_node) {
-			decimal = LogicalType::DECIMAL(node.width, node.scale);
-		}
-		values.push_back({{i}, result_type == LogicalTypeId::DECIMAL ? decimal : LogicalType(result_type)});
+		values.push_back({{i}, std::move(*result)});
 	}
 	for (idx_t i = 0; i < values.size(); i++) {
 		if (!used[i]) {

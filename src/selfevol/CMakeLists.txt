@@ -4,6 +4,7 @@ add_custom_target(duckdb_selfevol_check
 
 add_library_unity(duckdb_selfevol OBJECT
                   program/program.cpp
+                  suboperator/signature.cpp
                   lowering/filter_lowering.cpp
                   feedback/workload_profile.cpp
                   feedback/computation_pattern.cpp

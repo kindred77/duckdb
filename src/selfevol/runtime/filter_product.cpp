@@ -27,7 +27,7 @@ CountDispatch::CountDispatch(const Expression &predicate) {
 	column = binding->Columns()[0];
 }
 idx_t CountDispatch::Execute(DataChunk &input, ExpressionExecutor &native, SelectionVector &scratch,
-                             const FilterKernel &kernel) {
+                             const CountKernel &kernel) {
 	auto n = input.size();
 	auto base = [&]() {
 		return native.SelectExpression(input, scratch);
