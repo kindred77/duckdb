@@ -25,6 +25,41 @@ EXPLAIN SELECT s FROM regex_values WHERE regexp_full_match(s, 'foo');
 ----
 logical_opt	<REGEX>:(?s).*regexp_full_match.*encode\(s\) >= 'foo'::BLOB.*encode\(s\) <= 'foo'::BLOB.*
 
+# The input must be evaluated exactly once per row.
+statement ok
+CREATE SEQUENCE regex_calls;
+
+query I
+SELECT i FROM range(4) t(i) WHERE regexp_full_match(nextval('regex_calls')::VARCHAR, '1');
+----
+0
+
+query I
+SELECT currval('regex_calls');
+----
+4
+
+# A prefilter must not suppress a sibling with observable effects.
+query II
+EXPLAIN SELECT s FROM regex_values WHERE regexp_full_match(s, 'foo') AND nextval('regex_calls') > 0;
+----
+logical_opt	<!REGEX>:(?s).*encode\(s\).*
+
+# The byte range is only a necessary condition.
+query T
+SELECT s FROM (VALUES ('aa'), ('ab'), ('ac'), (NULL)) t(s) WHERE regexp_full_match(s, 'a[ac]') ORDER BY s;
+----
+aa
+ac
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown,regex_range';
+
+query II
+EXPLAIN SELECT s FROM regex_values WHERE regexp_full_match(s, 'foo');
+----
+logical_opt	<!REGEX>:(?s).*encode\(s\).*
+
 statement ok
 SET disabled_optimizers = '';
 
@@ -64,12 +99,12 @@ CREATE TABLE t0 AS SELECT (i % 2 + 1)::INT AS a, lpad(i::VARCHAR, 6, '0') AS c F
 statement ok
 CREATE TABLE t1 AS SELECT 1 AS a;
 
-query II
-EXPLAIN ANALYZE SELECT * FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040.*';
-----
-analyzed_plan	<REGEX>:.*encode\(c\).*Row Groups Scanned: 2 / 3.*
-
 query I
 SELECT count(*) FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040.*';
 ----
 50
+
+query II
+EXPLAIN ANALYZE SELECT * FROM t1 JOIN t0 USING (a) FULL JOIN t1 x ON t0.a <> x.a WHERE t0.c SIMILAR TO '0040.*';
+----
+analyzed_plan	<REGEX>:.*encode\(c\).*Row Groups Scanned: 2 / 3.*

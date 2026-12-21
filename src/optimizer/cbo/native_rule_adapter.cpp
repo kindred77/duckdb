@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
@@ -96,6 +97,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool prepare_values = false;
 	bool has_constant_source = false;
 	bool has_mark = false;
+	bool has_regex = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -106,6 +108,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
+		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
 		if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
 			views.emplace_back(op.Cast<LogicalSecureView>());
 		} else if (!needs_statistics && views.empty() && op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -171,6 +174,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	if (rewrite_expressions) {
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
+	}
+	if (has_regex && !optimizer.OptimizerDisabled(OptimizerType::REGEX_RANGE)) {
+		budget.RecordMandatoryWork();
+		RegexRangeFilter ranges(optimizer.context);
+		plan = ranges.Rewrite(std::move(plan));
+		budget.CheckInterrupt();
 	}
 	if (!views.empty() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();

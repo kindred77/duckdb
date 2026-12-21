@@ -18,7 +18,8 @@ class RegexRangeFilter {
 public:
 	explicit RegexRangeFilter(ClientContext &context) : context(context) {
 	}
-	//! Perform filter pushdown
+	static bool HasCandidate(const LogicalOperator &op);
+	//! Retain the exact match above its necessary byte range.
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 
 private:

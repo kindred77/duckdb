@@ -84,7 +84,8 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 [第 12 项过滤 MARK](gporca_alignment_a5_family_audit.md#过滤-mark)已使普通 IN 选中 SEMI，双层与非空证明仍开放。
 [第 13 项固定键域](gporca_alignment_a5_family_audit.md#固定键域)已验证插入。
 [冗余固定键域](gporca_alignment_a5_family_audit.md#移除冗余固定键域)已验证显式 SEMI。
-[运行时键域](gporca_alignment_a5_family_audit.md#运行时键域)已验证单生产者双读取。已有 CTE 的增量读取与 #3、#5 联验。下一步核对第 16 项正则范围与求值安全，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
+[运行时键域](gporca_alignment_a5_family_audit.md#运行时键域)已验证单生产者双读取。已有 CTE 的增量读取与 #3、#5 联验。
+[第 16 项正则范围](gporca_alignment_a5_family_audit.md#正则范围)已修复易变输入重复求值，FULL JOIN 行组裁剪交第 30 项。下一步核对第 17 项 IN 的条件求值与候选，继续逐族核对 S5 并删除被替代路径。#11 随项登记。
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
 | 顺序 | 优先级 | 工作与退出条件 |
