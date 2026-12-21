@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "catch.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -97,9 +98,9 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	small.Add(15, 0, false, 900);
 	WorkloadProfile profile;
 	profile.Merge(other.Graph(), 0, small);
-	REQUIRE_FALSE(profile.HottestNative());
+	REQUIRE_FALSE(NativeHotspots::Rank(profile).best);
 	profile.Merge(other.Graph(), 0, small);
-	auto &work = profile.HottestNative()->work;
+	auto &work = NativeHotspots::Rank(profile).best->work;
 	REQUIRE(work.executions == 2);
 	REQUIRE(work.rows == 50);
 	REQUIRE(work.eligible_rows == 20);
@@ -110,7 +111,7 @@ TEST_CASE("Self evolution maintenance", "[.][selfevol]") {
 	}
 	REQUIRE(profile.Entries().size() == WorkloadProfile::CAPACITY);
 	REQUIRE(profile.Dropped() == 1);
-	REQUIRE(profile.HottestNative());
+	REQUIRE(NativeHotspots::Rank(profile).best);
 #ifdef SELFEVOL_TEST_LLVM
 	Connection peer(db);
 	DuckDB separate(nullptr);

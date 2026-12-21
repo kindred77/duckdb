@@ -76,20 +76,6 @@ void ProjectionWindow::Merge(const ProjectionPattern &pattern, const ProjectionW
 	entries.push_back(std::move(entry));
 }
 
-const ObservedProjection *ProjectionWindow::HottestNative() const {
-	const ObservedProjection *best = nullptr;
-	for (auto &entry : entries) {
-		if (!entry.pattern.graph || ProjectionPrograms::Classify(*entry.pattern.graph) == ProjectionKind::REGION ||
-		    entry.pattern.truncated || entry.specialized_rows || entry.work.executions < 2 || !entry.work.eligible_ns) {
-			continue;
-		}
-		if (!best || entry.work.eligible_ns > best->work.eligible_ns) {
-			best = &entry;
-		}
-	}
-	return best;
-}
-
 struct PendingProjections {
 	explicit PendingProjections(idx_t budget) : remaining(budget), reserve(budget > 1 ? 1 : 0) {
 	}

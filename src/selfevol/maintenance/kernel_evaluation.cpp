@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/maintenance/set_cost.hpp"
 #include "duckdb/selfevol/compiler/jit_page_budget.hpp"
 #include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
@@ -171,26 +172,23 @@ unique_ptr<Expression> EvaluationPredicate(ClientContext &context, const Program
 }
 } // namespace
 
+const ObservedProjection *SelectHotProjection(const ProjectionWindow &window) {
+	return NativeHotspots::Rank(window).best;
+}
+
 const HotFilter *SelectHotFilter(const WorkloadProfile &profile, MaintenanceReport &report) {
-	const HotFilter *best = nullptr;
 	report.observed_graphs = profile.Entries().size();
-	for (auto &entry : profile.Entries()) {
-		auto &work = entry.work;
-		if (entry.version || work.executions < 2 || !work.eligible_ns || !work.rows) {
-			continue;
+	auto ranked = NativeHotspots::Rank(profile, [&](const HotFilter &entry) {
+		const auto &graph = entry.graph;
+		if (!HasValidationCorpus(graph) && !(report.dictionary_scan && graph.IsIndexedComparison()) &&
+		    !graph.IsGroupedReduction() && !graph.IsRankedKeys() && !graph.IsDictionarySummary()) {
+			return false;
 		}
-		const auto selectivity = double(work.hits) / work.rows;
-		if ((!HasValidationCorpus(entry.graph) && !(report.dictionary_scan && entry.graph.IsIndexedComparison()) &&
-		     !entry.graph.IsGroupedReduction() && !entry.graph.IsRankedKeys() && !entry.graph.IsDictionarySummary()) ||
-		    (entry.graph.IsInt32Conjunction() && (selectivity < 0.08 || selectivity > 0.11))) {
-			++report.rejected_graphs;
-			continue;
-		}
-		if (!best || work.eligible_ns > best->work.eligible_ns) {
-			best = &entry;
-		}
-	}
-	return best;
+		const auto selectivity = double(entry.work.hits) / entry.work.rows;
+		return !graph.IsInt32Conjunction() || (selectivity >= 0.08 && selectivity <= 0.11);
+	});
+	report.rejected_graphs += ranked.Count(HotspotReason::REJECTED_BY_POLICY);
+	return ranked.best;
 }
 
 shared_ptr<BigIntAggregateKernel> EvaluateSummary(bool text, MaintenanceReport &report,

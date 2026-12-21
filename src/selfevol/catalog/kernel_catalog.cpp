@@ -661,7 +661,7 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 	if (source == MaintenanceSource::PROJECTION) {
 		auto window = ProjectionObservation::Take(context);
 		report.observed_graphs = window.entries.size();
-		if (auto entry = window.HottestNative()) {
+		if (auto entry = SelectHotProjection(window)) {
 			if (family == MaintenanceFamily::DOUBLE_BANDS &&
 			    ProjectionPrograms::Classify(*entry->pattern.graph) != ProjectionKind::DOUBLE_BANDS) {
 				report.status = MaintenanceStatus::UNSUPPORTED;

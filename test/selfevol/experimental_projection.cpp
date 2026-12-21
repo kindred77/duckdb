@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/evaluation/projection_reference.hpp"
 #include "duckdb/selfevol/lowering/projection_lowering.hpp"
@@ -2215,7 +2216,7 @@ TEST_CASE("Self evolution dictionary text regions", "[.][selfevol]") {
 		REQUIRE_NO_FAIL(con.Query("SELECT s='cat',prefix(s,'ca') FROM tokens"));
 	}
 	auto base = ProjectionObservation::Take(ctx);
-	REQUIRE_FALSE(base.HottestNative());
+	REQUIRE_FALSE(NativeHotspots::Rank(base).best);
 	ProjectionObservation::Disable(ctx);
 	REQUIRE(base.entries.size() == 1);
 	REQUIRE(base.entries[0].pattern.graph);

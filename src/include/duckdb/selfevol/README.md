@@ -2,6 +2,7 @@
 
 [实现与职责总览](../../../selfevol/README.md)
 
+- [discovery](discovery/README.md)
 - [evaluation](evaluation/README.md)
 - [lowering](lowering/README.md)
 - [kernel](kernel/README.md)

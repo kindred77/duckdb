@@ -28,7 +28,6 @@ class WorkloadProfile {
 public:
 	static constexpr idx_t CAPACITY = 16;
 	DUCKDB_API void Merge(const Program &graph, idx_t version, const FilterWork &local);
-	DUCKDB_API const HotFilter *HottestNative() const;
 	idx_t Dropped() const {
 		return dropped;
 	}

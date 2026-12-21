@@ -56,8 +56,6 @@ struct ProjectionWindow {
 	static constexpr idx_t CAPACITY = 32;
 	vector<ObservedProjection> entries;
 	ProjectionWork overflow;
-	//! Rank by measured native work only. Never extrapolate prefix samples.
-	DUCKDB_API const ObservedProjection *HottestNative() const;
 	DUCKDB_API void Merge(const ProjectionPattern &pattern, const ProjectionWork &work, bool query_end);
 };
 

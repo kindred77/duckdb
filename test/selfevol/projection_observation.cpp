@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "catch.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
@@ -46,7 +47,7 @@ TEST_CASE("Self evolution projection with pass through columns", "[.][selfevol]"
 		REQUIRE(entry.pattern.graph);
 		REQUIRE(entry.work.eligible_rows == 8194);
 		if (entry.pattern.truncated) {
-			REQUIRE_FALSE(observed.HottestNative());
+			REQUIRE_FALSE(NativeHotspots::Rank(observed).best);
 		}
 	}
 }
@@ -65,13 +66,13 @@ TEST_CASE("Self evolution calibrated projection ranking", "[.][selfevol]") {
 	pattern.computation = static_cast<uint8_t>(ProjectionKind::MONTH);
 	window.Merge(pattern, work, true);
 	window.Merge(pattern, work, true);
-	REQUIRE_FALSE(window.HottestNative());
+	REQUIRE_FALSE(NativeHotspots::Rank(window).best);
 	pattern.graph = ProjectionPrograms::Quarter();
 	pattern.computation = static_cast<uint8_t>(ProjectionKind::REGION);
 	work.work.eligible_ns = 10;
 	window.Merge(pattern, work, true);
 	window.Merge(pattern, work, true);
-	REQUIRE(window.HottestNative() == &window.entries.back());
+	REQUIRE(NativeHotspots::Rank(window).best == &window.entries.back());
 }
 
 TEST_CASE("Self evolution projection observation", "[.][selfevol]") {
@@ -105,7 +106,7 @@ TEST_CASE("Self evolution projection observation", "[.][selfevol]") {
 	REQUIRE(entry.timed_blocks == 6);
 	REQUIRE(entry.native_ns > 0);
 	REQUIRE(entry.work.eligible_ns == entry.native_ns);
-	REQUIRE(window.HottestNative() == &entry);
+	REQUIRE(NativeHotspots::Rank(window).best == &entry);
 	REQUIRE(entry.specialized_rows == 0);
 	REQUIRE(entry.pattern.computation == 1);
 	REQUIRE(entry.layouts[0].rows == 200000);
@@ -139,7 +140,7 @@ TEST_CASE("Self evolution projection observation", "[.][selfevol]") {
 	REQUIRE(counts.entries[0].work.rows == 100000);
 	REQUIRE(counts.entries[0].timed_blocks == 0);
 	REQUIRE(counts.entries[0].native_ns == 0);
-	REQUIRE_FALSE(counts.HottestNative());
+	REQUIRE_FALSE(NativeHotspots::Rank(counts).best);
 	ProjectionObservation::Disable(ctx);
 }
 
@@ -244,7 +245,7 @@ TEST_CASE("Self evolution projection execution accounting", "[.][selfevol]") {
 	REQUIRE(window.entries[0].native_ns == 0);
 	REQUIRE(window.entries[0].work.eligible_ns == 0);
 	REQUIRE(window.entries[0].layouts[0].eligible_native_rows == 0);
-	REQUIRE_FALSE(window.HottestNative());
+	REQUIRE_FALSE(NativeHotspots::Rank(window).best);
 	ProjectionExperiment::Disable(ctx);
 	ProjectionObservation::Disable(ctx);
 }

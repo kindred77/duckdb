@@ -10,7 +10,8 @@ add_library_unity(duckdb_selfevol OBJECT
                   lowering/projection_lowering.cpp
                   feedback/workload_profile.cpp
                   feedback/computation_pattern.cpp
-                  feedback/opportunity.cpp
+                  discovery/opportunity.cpp
+                  discovery/native_hotspots.cpp
                   feedback/filter_observation.cpp
                   feedback/projection_observation.cpp
                   runtime/aggregate_experiment.cpp

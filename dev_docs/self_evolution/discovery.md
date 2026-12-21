@@ -2,6 +2,10 @@
 
 [专项入口](README.md) · [实施路线](roadmap.md) · 2026-12-18 · [M5.3A 残留 Filter 实测](m53a.md) · [M5.3B 业务实测](m53b.md) · [M5.3C 语义验证](m53c.md) · [M5.3D 小集合实测](m53d.md) · [M5.3E 成本与迁移验证](m53e.md)
 
+## 当前代码入口
+
+先读 [Feedback 采集](../../src/selfevol/feedback/README.md)，再读 [Discovery 排名](../../src/selfevol/discovery/README.md)。原生热点用于选择待验证的图，模式预测用于判断扩展和补测优先级。下文保留历史问题和实验依据。
+
 ## 为什么先补观察能力
 
 [M5.3](m53.md) 在特定六列整数合取上验证了专用执行。[业务负载](workload_coverage.md) 的 804 条物理计划中，704 条没有独立 Filter，另外 100 条包含 101 个 Filter，全部未通过 Lowering。14 条定向实跑中，9 条残留 Filter 共处理 375,360,413 行，LLVM 执行零行。两组证据分别回答计划覆盖和实际执行问题。

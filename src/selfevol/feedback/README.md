@@ -4,10 +4,10 @@
 
 ## 阅读入口
 
-从 [过滤观测](filter_observation.cpp) 或 [投影观测](projection_observation.cpp) 的 `Create`、`Record`、`Finalize` 跟踪采集。投影的 `ProjectionWindow::HottestNative` 按合格耗时选题，过滤机会与净收益估计见 [opportunity.cpp](opportunity.cpp)。
+从 [过滤观测](filter_observation.cpp) 或 [投影观测](projection_observation.cpp) 的 `Create`、`Record`、`Finalize` 跟踪采集。窗口由 Take 移交给调用方。排序与净收益估计见 [discovery](../discovery/README.md)。
 
 ## 职责边界
 
-热点只说明值得调查，不能直接触发发布。R4 计划将资格、排序和收益预测迁到 `discovery`，此处保留采样、归并及只读窗口。
+这里只负责采样、归并和有界保留。达到容量时的淘汰或溢出属于观测预算控制，不能据此判定候选有收益。
 
 [返回源码导航](../README.md)
