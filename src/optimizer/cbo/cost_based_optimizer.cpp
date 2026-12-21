@@ -223,6 +223,8 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 struct InputRuleEligibility {
 	bool key_domains = false;
 	bool placement = false;
+	bool has_mark = false;
+	idx_t grouped_aggregates = 0;
 };
 
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission,
@@ -267,7 +269,12 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				}
 			}
 		}
+		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+		    !op.Cast<LogicalAggregate>().groups.empty()) {
+			eligible->grouped_aggregates++;
+		}
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			eligible->has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
 			for (auto &child : op.children) {
 				eligible->placement |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
 				                       child->type == LogicalOperatorType::LOGICAL_PROJECTION;
@@ -719,7 +726,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	SearchBudget budget(context, remaining);
 	NativeRuleRegistry registry;
 	RegisterNativeRowNumberRules(registry);
+	const auto aggregate_begin = registry.GetRuleCount();
 	RegisterNativeAggregateRules(registry);
+	const auto aggregate_end = registry.GetRuleCount();
 	RegisterNativeSetOperationRules(registry);
 	RegisterNativeJoinRules(registry);
 	RegisterNativeTopNRules(registry);
@@ -766,6 +775,19 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
+	if (!options.stages && policy.enabled && eligible.has_mark && eligible.grouped_aggregates >= 2 &&
+	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
+	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER) && remaining / 8 > 0) {
+		// Explore grouped alternatives before join expansion can exhaust the query budget.
+		vector<RuleId> aggregate_rules;
+		for (auto i = aggregate_begin; i < aggregate_end; i++) {
+			aggregate_rules.emplace_back(i);
+		}
+		stages[1] = {SearchStageId(1), std::move(aggregate_rules), remaining / 8};
+		stages.push_back({SearchStageId(2), nullopt, remaining / 2});
+		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
+		stages.push_back({SearchStageId(3), vector<RuleId> {}});
+	}
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);
 	RequiredProperties required;
@@ -784,6 +806,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	info.initial_contexts += engine.GetContextCount();
 	CheckCurrent();
 	mark(2);
+	info.pre_search_work += budget.GetConsumedWork();
 	auto result = engine.OptimizeStages(root, required, stages, environment);
 	mark(3);
 	CheckCurrent();

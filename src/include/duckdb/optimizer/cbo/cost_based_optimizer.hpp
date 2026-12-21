@@ -38,6 +38,8 @@ struct CostBasedOptimizerInfo {
 	idx_t contexts = 0;
 	idx_t initial_contexts = 0;
 	idx_t pruned_candidates = 0;
+	//! Optional work consumed before the stage sequence, included in optional_work.
+	idx_t pre_search_work = 0;
 	idx_t optional_work = 0;
 	idx_t mandatory_work = 0;
 	double incumbent_cost = 0;

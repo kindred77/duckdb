@@ -1323,15 +1323,16 @@ TEST_CASE("CBO grouped payload reuse preserves independent join inputs",
 	}
 	REQUIRE(rules.size() == 1);
 	vector<SearchStage> stages {{SearchStageId(0), vector<RuleId> {}, 4096}, {SearchStageId(1), rules}};
-	auto check = [&](const string &column, bool eligible, int64_t expected) {
+	auto check = [&](const string &column, bool eligible, int64_t expected, bool focused = false) {
 		const string sql = "SELECT sum(f." + column +
 		                   "),o.k,d.label FROM owners o JOIN dim d ON o.d=d.d "
 		                   "JOIN facts f USING(k) WHERE o.k IN (SELECT k FROM facts GROUP BY k HAVING sum(v)>25) "
 		                   "GROUP BY o.k,d.label";
-		CAPTURE(column, eligible);
+		CAPTURE(column, eligible, focused);
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
-		auto &fixed = InstallFixedQuery(con, *prepared, sql, 300000, stages);
+		auto &fixed =
+		    InstallFixedQuery(con, *prepared, sql, 300000, focused ? optional<vector<SearchStage>>(stages) : nullopt);
 		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == (eligible ? 3 : 4));
 		auto result = prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
@@ -1339,6 +1340,7 @@ TEST_CASE("CBO grouped payload reuse preserves independent join inputs",
 		REQUIRE(CHECK_COLUMN(*result, 1, {1}));
 		REQUIRE(CHECK_COLUMN(*result, 2, {"x"}));
 	};
+	check("v", true, 200060, true);
 	check("v", true, 200060);
 	check("w", false, 6);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='aggregate_reuse'"));

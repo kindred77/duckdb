@@ -3839,7 +3839,7 @@ TEST_CASE("CBO product compilation consumes default and explicit search strategi
 			CHECK(stage.had_plan);
 			CHECK(stage.best_cost >= 0);
 		}
-		CHECK(work == info.optional_work);
+		CHECK(info.pre_search_work + work == info.optional_work);
 		CHECK(info.optional_work <= idx_t(quota));
 		CHECK(info.selected_cost <= info.incumbent_cost);
 		for (auto enabled : info.stages[0].exploration_rules) {
@@ -4022,7 +4022,7 @@ TEST_CASE("CBO product stage cost targets stop later search only with a qualifyi
 		CHECK(info.selected_cost <= info.incumbent_cost);
 		if (reached) {
 			CHECK(info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
-			CHECK(info.optional_work == 0);
+			CHECK(info.optional_work == info.pre_search_work);
 			CHECK(info.logical_candidates == 0);
 		} else {
 			CHECK(info.outcome != SearchOutcome::COST_THRESHOLD_WITH_PLAN);
@@ -4106,7 +4106,7 @@ TEST_CASE("CBO product stage time limits retain fixed native plans and continue 
 			charged += stage.optional_work;
 			CHECK(stage.had_plan);
 		}
-		CHECK(charged == info.optional_work);
+		CHECK(info.pre_search_work + charged == info.optional_work);
 		CHECK(info.optional_work <= idx_t(quota));
 		if (!quota) {
 			CHECK(info.outcome == SearchOutcome::BUDGET_WITH_PLAN);

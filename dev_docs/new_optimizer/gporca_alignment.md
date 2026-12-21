@@ -103,7 +103,7 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 
 | 维度 | 可复用证据 | 缺口与处置 |
 | --- | --- | --- |
-| #6 范围 | physical_plan_generator.cpp 的 68 个分派与矩阵集合一致，RunBuiltInOptimizers 的 65 次调用顺序逐项一致（55 种）。plan_*.cpp 有 55 个，expression_rewriter.cpp 注册 40 条规则，按此取代矩阵旧段的 54/39 计数。 | 名称匹配只证明清单范围。[第 34 项](gporca_alignment_a5_family_audit.md#第-34-项分组状态复用与跨阶段选胜)已能构造并执行复用方案，默认预算仍双扫，先核对跨阶段胜者失效。 |
+| #6 范围 | physical_plan_generator.cpp 的 68 个分派与矩阵集合一致，RunBuiltInOptimizers 的 65 次调用顺序逐项一致（55 种）。plan_*.cpp 有 55 个，expression_rewriter.cpp 注册 40 条规则，按此取代矩阵旧段的 54/39 计数。 | 名称匹配只证明清单范围。[第 34 项](gporca_alignment_a5_family_audit.md#第-34-项分组状态复用与跨阶段选胜)默认预算已消除第 52 行双扫，强制 CBO 仍停在第 209 行重复 owner 计划断言。 |
 | 正确性与稳定性 | [历史默认快测](acceptance/s6_correctness.md) 10440 通过、229 跳过及[分批 CBO](gporca_alignment_a6_source_registry.md)可复用选择方法。 | [TopKey 原例](gporca_alignment_a6_source_registry.md#topkey-中断交付复核)已核对任务间请求交付及恢复，待稳定版本集成复验。旧快测及孤立通过均不能消除失败。接口稳定后复核完整选择、配置、跳过原因和原生形态失败。 |
 | 规划与执行 | [S0](baseline/protocol.md) 固定 11 例可核入口，[S6](acceptance/s6_performance.md)保留固定根和留出对照。 | 当前无同版整体差值。按原协议分开规划与执行、原生与 CBO，保留双组 SUM 误选和 AVG 计划差异，不从单条计划推断整体收益。 |
 | 资源 | [受限去重](gporca_alignment_a5_limited_distinct.md#固定分组向量容量)与 [CTE](gporca_alignment_a6_cte_admission.md)已有分量和停止证据。 | 同版核实并发消费、实际峰值、溢写、释放与取消。硬资源风险优先于局部性能校准。 |
