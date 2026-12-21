@@ -834,3 +834,14 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   定向及默认相邻 21/21，含 Q16 原预算。相同六个 SQL 文件启用 CBO 后 5/6 通过，
   constant_mark_join.test 第 202 行 NOT IN (SELECT NULL) 仍保留 MARK，预期空结果。
   此前结果断言通过，其后未验。原生传播止于 MARK，转第 10 项核对单行证明与过滤联动。
+
+### 单行常量 MARK
+
+- 第 10 项复用 MarkJoinSimplifier::OptimizeConstantInput 的单行证明、比较类型和绑定替换。
+  标量化后先折叠、传播再运行 ConstantOrNullSimplification。原例先从 MARK 变为扫描后过滤 NULL，
+  现在无需扫描。共用简化只对唯一 NULL 谓词补充空集证明，排除写入及易变输入，投影中的 NULL 保留。
+- Linux RelWithDebInfo 零可选预算检查固定构造、多行反例和独立禁用。默认及相邻 25/25，含 Q16。
+  CBO 原文件 constant_mark_join.test 全过，覆盖易变、排序规则和元组。另八个相邻 SQL 文件四过，
+  mark_join_simplifier:19、mark_join_binding_locality:46 的 SEMI 计划转第 12 项，
+  test_constant_or_null_pushdown:40 的非空下推、constant_or_null_conjunction:35 的统计化简待对应规则核对。
+  四处失败均为 EXPLAIN，之后断言未验。无新增依赖。

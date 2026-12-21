@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -94,6 +95,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	idx_t nodes = 0;
 	bool prepare_values = false;
 	bool has_constant_source = false;
+	bool has_mark = false;
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -125,6 +127,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				});
 			}
 		}
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK && op.children.size() == 2 &&
+		    op.children[1]->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			has_mark = true;
+		}
 		if (entry.second && (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
 		                     op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET)) {
 			has_constant_source = true;
@@ -144,16 +151,26 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			view.SetEstimatedCardinality(view.EstimateCardinality(optimizer.context));
 		}
 	}
-	if (!optimizer.OptimizerDisabled(OptimizerType::EXPRESSION_REWRITER)) {
+	if (has_mark && !optimizer.OptimizerDisabled(OptimizerType::MARK_JOIN_SIMPLIFIER)) {
+		// Expose singleton comparisons to scalar folding without converting filtering joins.
+		budget.RecordMandatoryWork();
+		MarkJoinSimplifier simplifier(optimizer);
+		simplifier.OptimizeConstantInput(plan);
+		budget.CheckInterrupt();
+	}
+	const bool rewrite_expressions = !optimizer.OptimizerDisabled(OptimizerType::EXPRESSION_REWRITER);
+	if (rewrite_expressions) {
 		optimizer.rewriter.VisitOperator(*plan);
-		ConstantOrNullSimplification simplifier(optimizer.context);
-		plan = simplifier.Optimize(std::move(plan));
 	}
 	if (has_constant_source && !optimizer.OptimizerDisabled(OptimizerType::CONSTANT_PROPAGATION)) {
 		budget.RecordMandatoryWork();
 		ConstantPropagation propagation(optimizer.context);
 		propagation.Optimize(*plan);
 		budget.CheckInterrupt();
+	}
+	if (rewrite_expressions) {
+		ConstantOrNullSimplification simplifier(optimizer.context);
+		plan = simplifier.Optimize(std::move(plan));
 	}
 	if (!views.empty() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();

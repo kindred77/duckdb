@@ -698,6 +698,28 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 	check(empty, 2, 0);
 }
 
+TEST_CASE("CBO scalarizes only safe singleton markers", "[cbo][cbo_plan_selection][cbo_mark_constant]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe(i INTEGER); INSERT INTO probe VALUES (1),(2),(NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=0"));
+	auto check = [&](const string &sql, bool scalarized) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql, 0);
+		CHECK((SelectedPhysicalCount(fixed, PhysicalOperatorType::DUMMY_SCAN) == 0) == scalarized);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BOOLEAN(true), Value::BOOLEAN(false), Value()}));
+	};
+	const string sql = "SELECT i IN (SELECT 1) FROM probe";
+	check(sql, true);
+	check("SELECT i IN (SELECT 1 UNION ALL SELECT 1) FROM probe", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='mark_join_simplifier'"));
+	check(sql, false);
+}
+
 TEST_CASE("CBO propagates exact constants before filter search", "[cbo][cbo_plan_selection][cbo_const_prop]") {
 	DuckDB db(nullptr);
 	Connection con(db);
