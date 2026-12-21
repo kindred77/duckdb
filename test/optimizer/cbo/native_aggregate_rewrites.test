@@ -203,3 +203,36 @@ query IRI
 SELECT count(v),avg(v),count(v) FROM aggregate_rewrites;
 ----
 4	17.5	4
+
+# The grouped DISTINCT alternative needs its CASE, but the independent count can use FILTER.
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN SELECT k, count(DISTINCT CASE WHEN w=2 THEN v END) AS d, count(CASE WHEN v=10 THEN 1 END) AS n
+FROM aggregate_rewrites GROUP BY k;
+----
+logical_opt	<REGEX>:(?s).*FILTER.*
+
+query III rowsort
+SELECT k, count(DISTINCT CASE WHEN w=2 THEN v END), count(CASE WHEN v=10 THEN 1 END)
+FROM aggregate_rewrites GROUP BY k;
+----
+1	1	2
+2	1	0
+NULL	0	0
+
+statement ok
+SET disabled_optimizers='case_to_filter_aggregate';
+
+query II
+EXPLAIN SELECT k, count(DISTINCT CASE WHEN w=2 THEN v END) AS d, count(CASE WHEN v=10 THEN 1 END) AS n
+FROM aggregate_rewrites GROUP BY k;
+----
+logical_opt	<!REGEX>:(?s).*FILTER.*
+
+statement ok
+RESET disabled_optimizers;

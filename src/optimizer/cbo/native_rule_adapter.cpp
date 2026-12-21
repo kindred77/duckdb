@@ -219,7 +219,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_limit = false;
 	bool has_window_filter = false;
 	bool has_reader_pushdown = false;
-	bool has_distinct_case = false;
+	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -282,8 +282,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
-					has_conditional_aggregate = true;
-					has_distinct_case |= aggregate.IsDistinct();
+					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
 				}
 			}
 		}
@@ -438,11 +437,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	// Keep DISTINCT CASE inputs available for the grouped alternative in Memo.
 	if (has_conditional_aggregate &&
-	    (!has_distinct_case || optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE) && !plan->CTEContainsDML() &&
 	    ReserveInputPass(budget, nodes)) {
 		AggregateFunctionRewriter rewriter(optimizer);
-		rewriter.RewriteCaseToFilter(plan, true);
+		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}

@@ -616,9 +616,10 @@ struct CaseToFilterRewrite : public AnalyzedAggregateRewrite {
 
 class CaseToFilterRule : public AggregateRewriteAnalyzer {
 public:
-	CaseToFilterRule(Optimizer &optimizer_p, LogicalOperator &root, bool use_statistics_p)
+	CaseToFilterRule(Optimizer &optimizer_p, LogicalOperator &root, bool use_statistics_p, bool preserve_distinct_p)
 	    : optimizer(optimizer_p), nullability(optimizer_p.context, root),
-	      use_statistics(use_statistics_p && !optimizer_p.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+	      use_statistics(use_statistics_p && !optimizer_p.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)),
+	      preserve_distinct(preserve_distinct_p) {
 	}
 
 private:
@@ -867,7 +868,7 @@ private:
 public:
 	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) override {
 		ConditionalAggregate input;
-		if (!MatchConditionalAggregate(expr, input)) {
+		if (!MatchConditionalAggregate(expr, input) || (preserve_distinct && input.aggregate->IsDistinct())) {
 			return nullptr;
 		}
 		const auto kind = GetKind(aggr, input);
@@ -905,6 +906,7 @@ private:
 	//! Whether a column may be proven NOT NULL: the proof reads the statistics of the scanned tables, which the
 	//! optimizer does not use for a plan with a data-modifying CTE (the rows change while the query runs)
 	const bool use_statistics;
+	const bool preserve_distinct;
 };
 
 //! Internal LogicalOperatorVisitor that does the actual rewriting
@@ -1253,8 +1255,9 @@ void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op, const 
 	}
 }
 
-void AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics) {
-	CaseToFilterRule rule(optimizer, *op, use_statistics);
+void AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,
+                                                    bool preserve_distinct) {
+	CaseToFilterRule rule(optimizer, *op, use_statistics, preserve_distinct);
 	AggregateFunctionRewriterInternal rewriter(optimizer, rule);
 	rewriter.Optimize(op);
 }

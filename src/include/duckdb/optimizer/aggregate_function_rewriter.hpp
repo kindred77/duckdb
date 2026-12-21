@@ -37,7 +37,8 @@ public:
 	              optional_ptr<UnaryProgress> progress = nullptr);
 	//! Rewrites f(CASE WHEN c THEN x END) -> f(x) FILTER (WHERE c). The table statistics are only consulted if
 	//! use_statistics is set: they have to describe the rows that the plan scans
-	void RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics);
+	//! Preserve DISTINCT arguments when a later grouped alternative still needs their original expression.
+	void RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics, bool preserve_distinct = false);
 
 private:
 	Optimizer &optimizer;
