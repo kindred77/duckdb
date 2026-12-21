@@ -275,27 +275,27 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_UPDATE) {
 		auto &update = op.Cast<LogicalUpdate>();
-		if (update.return_chunk || update.capture_old_rows || !update.table.IsDuckTable()) {
-			return "Native UPDATE requires a DuckDB table without row capture";
+		if ((update.capture_old_rows && !update.return_chunk) || !update.table.IsDuckTable()) {
+			return "Native UPDATE requires a DuckDB table and a return chunk for OLD rows";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_DELETE) {
 		auto &del = op.Cast<LogicalDelete>();
-		if (del.return_chunk || del.expressions.empty() || !del.table.IsDuckTable()) {
-			return "Native DELETE requires a DuckDB row identifier without RETURNING";
+		if (del.expressions.empty() || !del.table.IsDuckTable()) {
+			return "Native DELETE requires a DuckDB row identifier";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_MERGE_INTO) {
 		auto &merge = op.Cast<LogicalMergeInto>();
-		if (merge.return_chunk || !merge.table.IsDuckTable()) {
-			return "Native MERGE requires a DuckDB table without RETURNING";
+		if (!merge.table.IsDuckTable()) {
+			return "Native MERGE requires a DuckDB table";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_INSERT) {
 		auto &insert = op.Cast<LogicalInsert>();
-		if (insert.return_chunk || !insert.column_index_map.empty() || !insert.insert_values.empty() ||
+		if (!insert.column_index_map.empty() || !insert.insert_values.empty() ||
 		    !insert.table.catalog.IsDuckCatalog()) {
-			return "Native INSERT requires a bound table input without RETURNING or legacy mappings";
+			return "Native INSERT requires a bound table input without legacy mappings";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_CREATE_TABLE) {
@@ -914,6 +914,23 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			}
 		} else if (types.back() != LogicalType::ROW_TYPE) {
 			throw InternalException("Selected mutation lost its trailing row identifier");
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_UPDATE) {
+			auto &update = logical.Cast<LogicalUpdate>();
+			if (update.capture_old_rows) {
+				auto &columns = update.table.GetColumns();
+				if (update.old_row_columns.size() != columns.PhysicalColumnCount()) {
+					throw InternalException("Incomplete selected UPDATE old row");
+				}
+				idx_t i = 0;
+				for (auto &column : columns.Physical()) {
+					context.InterruptCheck();
+					auto slot = update.old_row_columns[i++];
+					if (slot >= types.size() - 1 || !types[slot].EqualsIncludingCollation(column.Type())) {
+						throw InternalException("Invalid selected UPDATE old column");
+					}
+				}
+			}
 		}
 		if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
 			auto &merge = logical.Cast<LogicalMergeInto>();

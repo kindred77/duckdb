@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
+#include "duckdb/execution/operator/persistent/physical_update.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -270,6 +272,94 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	}
 	con.Commit();
 	return *fixed;
+}
+
+TEST_CASE("CBO projects returned rows from a single selected write", "[cbo][cbo_plan_selection][cbo_returning]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE actual(i BIGINT PRIMARY KEY, v INTEGER DEFAULT 5, s VARCHAR); "
+	              "CREATE TABLE baseline(i BIGINT PRIMARY KEY, v INTEGER DEFAULT 5, s VARCHAR)"));
+	auto compare = [&](const string &sql, PhysicalOperatorType sink) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(StringUtil::Replace(sql, "actual", "baseline"));
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, sink) == 1);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Equals(*expected));
+	};
+	compare("INSERT INTO actual(i,s) VALUES (1,'one'),(2,NULL) RETURNING s,v+1,i,stats(v)::VARCHAR",
+	        PhysicalOperatorType::INSERT);
+	compare("UPDATE actual SET v=v+2 WHERE i=1 RETURNING *", PhysicalOperatorType::UPDATE);
+	compare("UPDATE actual SET v=0 WHERE i=42 RETURNING v", PhysicalOperatorType::UPDATE);
+	compare("MERGE INTO actual t USING (SELECT 2::BIGINT AS id) s ON t.i=s.id WHEN MATCHED THEN UPDATE SET v=9 "
+	        "RETURNING merge_action,i,v",
+	        PhysicalOperatorType::MERGE_INTO);
+	compare("DELETE FROM actual WHERE i=1 RETURNING rowid,s,i,v", PhysicalOperatorType::DELETE_OPERATOR);
+	auto remaining = con.Query("SELECT i,v FROM actual");
+	REQUIRE_NO_FAIL(*remaining);
+	REQUIRE(CHECK_COLUMN(*remaining, 0, {2}));
+	REQUIRE(CHECK_COLUMN(*remaining, 1, {9}));
+}
+
+TEST_CASE("CBO retains old row positions in a trigger update fragment", "[cbo][cbo_plan_selection][cbo_returning]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE base(i INTEGER, s VARCHAR); CREATE TABLE audit(i INTEGER,s VARCHAR); "
+	    "INSERT INTO base VALUES(1,'old'); CREATE TRIGGER changes AFTER UPDATE ON base REFERENCING OLD TABLE AS o "
+	    "FOR EACH STATEMENT INSERT INTO audit SELECT i,s FROM o; SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("UPDATE base SET s='new' WHERE i=1 RETURNING i,s");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	vector<reference<unique_ptr<LogicalOperator>>> pending {planner.plan};
+	bool found = false;
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		if (op->type == LogicalOperatorType::LOGICAL_UPDATE && op->Cast<LogicalUpdate>().capture_old_rows) {
+			auto &old_columns = op->Cast<LogicalUpdate>().old_row_columns;
+			auto positions = old_columns;
+			REQUIRE(positions.size() == 2);
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *op));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			if (GENERATE(false, true)) {
+				old_columns[0] = DConstants::INVALID_INDEX;
+				REQUIRE_THROWS_MATCHES(
+				    optimizer.Optimize(std::move(op)), std::exception,
+				    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected UPDATE old column")));
+				con.Rollback();
+				return;
+			}
+			auto physical = optimizer.Optimize(std::move(op));
+			REQUIRE(physical->Root().type == PhysicalOperatorType::UPDATE);
+			auto &update = physical->Root().Cast<PhysicalUpdate>();
+			REQUIRE(update.capture_old_rows);
+			REQUIRE(update.old_row_columns == positions);
+			REQUIRE(update.types.size() == 4);
+			found = true;
+			break;
+		}
+		for (auto &child : op->children) {
+			pending.emplace_back(child);
+		}
+	}
+	REQUIRE(found);
+	con.Rollback();
+	auto result = con.Query("UPDATE base SET s='new' WHERE i=1 RETURNING i,s");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 1, {"new"}));
+	auto old = con.Query("SELECT * FROM audit");
+	REQUIRE_NO_FAIL(*old);
+	REQUIRE(CHECK_COLUMN(*old, 1, {"old"}));
 }
 
 TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",

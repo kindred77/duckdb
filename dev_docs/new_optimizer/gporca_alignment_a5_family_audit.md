@@ -189,7 +189,7 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | [raw Delim/LATERAL](#delim-连接) 已验证 range 透传，继续核对其余 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希、去重扫描和[完整消除候选](#deliminator-规则)。 | [哈希表达式键](#哈希表达式键)已验证排序规则归一化，继续核对其余算法的表达式键，对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | [递归 CTE](#递归-cte) 已接普通、带键及去相关后的 LATERAL 递归，验证同图重放、转换错误恢复和分区隔离。 | 本批收口。表达式连接键归 Join，资源全域证据随 #8。 |
-| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。[安全视图](#安全视图)已核对。[单文件导出](#单文件导出)已验证 CSV。[插入与建表写入](#插入与建表写入)已验证基础路径。[更新、删除与合并写入](#更新删除与合并写入)已验证非返回路径。其余 COPY、DML、DDL 与扩展仍需核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
+| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。[安全视图](#安全视图)已核对。[单文件导出](#单文件导出)已验证 CSV。[插入与建表写入](#插入与建表写入)已验证基础路径。[更新、删除与合并写入](#更新删除与合并写入)已验证非返回路径。[RETURNING](#返回写入结果) 已验证顶层投影。其余 COPY、DML、DDL 与扩展仍需核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
 | 规则与后处理 | 当前有九个注册入口；[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
 | 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | [已完成旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)，纯属性检查保留，真实 native enforcer 替代模拟器；继续核对其余旧接口与构建引用。 |
@@ -574,7 +574,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   ON CONFLICT 经 bind_insert 改写为 MERGE，仅作兼容验证。开启 CBO 的九个原有 SQL 文件通过，
   含嵌套 schema、回滚与 COPY FROM 旧选项。默认及相邻回归 161 项通过，均零跳过。
   两个头文件分别检查 17、3 个对象，无过期。串行验证最高采样 76°C。
-- 当前只对 DuckDB 目录开放上述单输入路径。RETURNING、旧式插入映射、其他目录、COPY FROM
+- 当前只对 DuckDB 目录开放上述单输入路径。[RETURNING](#返回写入结果) 已补。旧式插入映射、其他目录、COPY FROM
   全部输入函数和无查询的 DDL 尚未验收。扩展的 CreatePlan 仍由扩展定义，未证明兼容时不得绕开。
 
 ### 更新删除与合并写入
@@ -588,7 +588,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   INTEGER 与 BIGINT 混合键曾因隐式转换未获准，[已在原例上验证选定 MERGE](#哈希表达式键)。
 - 开启 CBO 的原有 SQL 14 个文件通过，默认及相邻回归 167 项通过。两轮均有 test_update_from.test
   第 106 行原有 mode skip instable 局部跳过，涉及多行同时更新同一目标行的未定义次序。
-  头文件 17、3 个依赖对象无过期，串行最高采样 79°C。RETURNING、旧行捕获、
+  头文件 17、3 个依赖对象无过期，串行最高采样 79°C。[返回投影与旧行列位](#返回写入结果)已补。
   自定义目录重载和复合行标识未验收，不能按公共入口结果关闭。
 
 ### 哈希表达式键
@@ -604,3 +604,15 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   test_update_from.test 的 mode skip instable 局部跳过。串行最高采样 77°C，头文件依赖 22、1 个对象均无过期。
 - 尚未扩展范围键、非哈希实现、MARK、Delim 和 OR 拆分的表达式键。只有符合各自合法性、
   计价与执行验证条件才开放，不能从哈希等值结果推断其他算法。
+
+### 返回写入结果
+
+- #6 对 Binder::BindReturning 直接包裹 INSERT、UPDATE、DELETE、MERGE 的投影复用标量准入和
+  BuildNativeProjection，保留原写入节点身份。写入动作只构造一次，按选定输入估算返回行数。
+  用空列统计准备返回表达式回调，避免旧值统计污染新值。成本仍只覆盖关系孩子，未新增依赖。
+- 直接对照原生结果并核对单个动作节点，覆盖默认值、NULL、stats、零行更新、原始行标识、
+  MERGE 动作名与最终表内容。由绑定器展开的触发器中提取 UPDATE 片段核对 NEW、OLD 布局；
+  越界旧行列位在构造前拒绝。完整触发器的 OLD 审计结果属于公共入口兼容验证，
+  含写入的物化 CTE 仍未接入整图搜索，不能据此关闭触发器和共享输入的副作用验收。
+- 最终相邻及默认回归 169 项、开启 CBO 的 11 个 SQL 文件均通过，零跳过，单任务最高采样 76°C。
+  统计剪枝下一步复验安全视图文件中两处普通视图 EMPTY_RESULT 断言，保留隐藏统计边界。
