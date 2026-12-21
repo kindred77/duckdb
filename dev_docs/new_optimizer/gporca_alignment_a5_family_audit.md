@@ -906,3 +906,12 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   NULL 与独立关闭。默认及相邻 31/31。启用 CBO 后四文件三过，regex_range_filter.test 仅最后的
   EXPLAIN ANALYZE 裁剪断言失败。结果 50 行正确，FULL JOIN 上仍保留范围过滤，扫描 3/3 行组，
   原生 2/3。第 30 项对照外连接简化和跨连接下推。公共头两个依赖对象已更新，无新增依赖。
+
+### 候选间接环
+
+第 17 项跨表 IN 与 OR 原例触发 Memo 合并间接环。仅在规则发布处识别已回滚的间接环，
+丢弃该候选并继续独立候选。显式合并仍报错，其他异常继续上抛。无新增依赖。
+
+单节点与整计划测试核对回滚前后版本、组和表达式数量及后续发布，原查询关闭 IN 重写后两次执行均返回 1、11。
+定向 10 项含原预算 Q16，默认与相邻回归 97 项通过。CBO 原文件中 IN 简化通过，
+in_clause_rewriter_join.test 第 21 行和 test_try_in_clause.test 第 76 行仍缺 MARK 计划，保留第 17 项。

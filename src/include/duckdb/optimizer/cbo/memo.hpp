@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/typed_index.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/optional.hpp"
 #include <functional>
 #include "duckdb/common/unordered_map.hpp"
@@ -53,6 +54,13 @@ struct PhysicalExpressionDescriptor {
 	bool enforcer = false;
 	OrderSpec order;
 	idx_t memo_version = 0;
+};
+
+//! Explicit merges are invalid, but search can discard a cyclic alternative after rollback.
+class MemoIndirectCycleException : public InvalidInputException {
+public:
+	MemoIndirectCycleException() : InvalidInputException("Memo merge would create an indirect cycle") {
+	}
 };
 
 struct MemoInsertion {

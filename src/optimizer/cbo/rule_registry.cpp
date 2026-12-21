@@ -1156,18 +1156,23 @@ bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress) {
 	                                    "CBO publication");
 	for (; progress.next_candidate < progress.staged.size(); progress.next_candidate++) {
 		auto &candidate = progress.staged[progress.next_candidate];
-		if (candidate.plan) {
-			// Only a budget stop retains the staged plan. Capacity rejection consumes it.
-			if (!sink.TryInsertPlanCandidate(progress.rule, candidate.source, progress.target,
-			                                 std::move(*candidate.plan), std::move(candidate.output_mapping),
-			                                 progress.publication) &&
-			    budget.IsExhausted()) {
+		try {
+			if (candidate.plan) {
+				// Only a budget stop retains the staged plan. Capacity rejection consumes it.
+				if (!sink.TryInsertPlanCandidate(progress.rule, candidate.source, progress.target,
+				                                 std::move(*candidate.plan), std::move(candidate.output_mapping),
+				                                 progress.publication) &&
+				    budget.IsExhausted()) {
+					return false;
+				}
+			} else if (!sink.TryInsertCandidate(progress.rule, candidate.source, progress.target,
+			                                    std::move(candidate.snapshot), std::move(candidate.children),
+			                                    std::move(candidate.output_mapping), progress.publication)) {
 				return false;
 			}
-		} else if (!sink.TryInsertCandidate(progress.rule, candidate.source, progress.target,
-		                                    std::move(candidate.snapshot), std::move(candidate.children),
-		                                    std::move(candidate.output_mapping), progress.publication)) {
-			return false;
+		} catch (const MemoIndirectCycleException &) {
+			// The Memo restored the pre-insertion graph. Continue publishing independent alternatives.
+			budget.CheckInterrupt();
 		}
 		progress.publication = {};
 	}

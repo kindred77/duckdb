@@ -726,6 +726,26 @@ static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const s
 	return joins;
 }
 
+TEST_CASE("CBO rejects cyclic filter alternatives without aborting independent join search",
+          "[cbo][cbo_plan_selection][cbo_optional_cycle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1;CREATE TABLE l(i INTEGER,j INTEGER);CREATE TABLE r(i INTEGER);"
+	              "INSERT INTO l VALUES (1,1),(2,8),(11,8),(NULL,1);INSERT INTO r VALUES(1),(2),(11),(NULL);"
+	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000; SET disabled_optimizers='in_clause'"));
+	const string sql = "SELECT l.i FROM l,r WHERE l.i=r.i AND (l.j IN (1,2,3,4,5,6) OR r.i>10) ORDER BY l.i";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 2);
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1, 11}));
+	}
+}
+
 TEST_CASE("CBO runtime key domains share one demand scan", "[cbo][cbo_plan_selection][cbo_runtime_domain]") {
 	DuckDB db(nullptr);
 	Connection con(db);
