@@ -1496,7 +1496,9 @@ struct NativePhysicalCandidateProvider::State {
 			const auto sink_bits = MaxValue(memory.InitialSinkRadixBits(threads), memory.MaximumSinkRadixBits());
 			const auto sink_capacity = memory.SinkCapacity();
 			// The capacity-sized reservation is a demand estimate, not mandatory occupied row storage.
-			const auto sink_floor = memory.MinimumReservation(sink_bits, sink_capacity, 0);
+			// Reserve the executor's per-thread headroom even when all excess rows can spill.
+			const auto sink_floor =
+			    memory.RequiredSinkReservation(memory.MinimumReservation(sink_bits, sink_capacity, 0));
 			const auto occupancy =
 			    MinValue(sink_capacity, GroupedAggregateHashTable::GetCapacityForCount(
 			                                MinValue<idx_t>(sink_capacity, NativeCandidateEstimatedRows(groups))));

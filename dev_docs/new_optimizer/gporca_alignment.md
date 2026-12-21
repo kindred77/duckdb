@@ -644,3 +644,20 @@ native、cbo、plain 分别为原生、默认 CBO 和只禁用 partial_aggregate
 
 模型对 cbo、plain 的成本为 821397.60、1404698.49。未证明误排名，不调系数，不强制关闭下推。
 结束本例计时。#9 继续保留规划与资源预警，下一步核对当前成本输入是否已包含同时存活的聚合状态和连接构建端。
+
+### Q04 哈希聚合启动准入（2026-12-22）
+
+S0 持久化夹具、两线程、6 MiB 下，关闭 profiler 连续三次 OOM。调用栈由
+PhysicalHashAggregate::Sink 经 RadixPartitionedHashTable::CreateHT 到 GroupedAggregateHashTable::Resize，
+在已用约 4 MiB 时申请 262144 个槽（2 MiB）失败。创建初始表发生在处理行和溢写之前。
+原估算只在峰值需求计入每线程元数据块和 GetThreadLimit 留量，溢写准入可把这部分扣掉。
+现对零行 MinimumReservation 也复用 RadixHTMemoryConfig::RequiredSinkReservation，
+本例准入下限由 5 提到 6.875 MiB。与峰值取大，未重复加算。该值是保守预留，不能解释为实际占用。
+
+单任务增量构建与定向回归约 205 秒，采样最高 72°C。含 cbo_grouped_join_memory 的五组测试
+14 通过、零跳过，覆盖有无剪枝。CLI SHA256 为
+`925ee5747220fef266317ea8c0e4ef21cbc1d9748c3275faf03e776fc5c29919`。
+原生、CBO、禁用部分聚合下推的 CBO 在 5、6、8 MiB 下九组结果均通过 S0 oracle，无临时文件峰值。
+CBO 前两档选直接连接，缓冲池峰值 5010504、5272648 字节，与原生一致。
+8 MiB 仍选下推，连接输出 1000 行，峰值 7959624 字节。6 MiB 关闭 profiler 另三次均通过。
+关闭本例启动故障，保留 #9 整体验收。恢复 #6 第 34 项物化 CTE 聚合复用，先核对缺失的候选。

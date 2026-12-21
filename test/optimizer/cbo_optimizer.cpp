@@ -3789,6 +3789,36 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 	}
 }
 
+TEST_CASE("CBO reserves hash sink startup memory before admitting partial aggregation",
+          "[cbo][cbo_grouped_join_memory]") {
+	const bool prune = GENERATE(false, true);
+	const auto limit = GENERATE(5, 6, 8);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=2; SET memory_limit='1GB';"
+	              "CREATE TABLE dim AS SELECT range::INTEGER id, (range%10)::INTEGER region FROM range(1000);"
+	              "CREATE TABLE fact AS SELECT range::INTEGER id, (range%1000)::INTEGER k,"
+	              "(range%101)::INTEGER v FROM range(200000); ANALYZE"));
+	const string sql = "SELECT d.region,count(*) n,sum(f.v) total FROM fact f JOIN dim d ON f.k=d.id "
+	                   "GROUP BY d.region ORDER BY d.region";
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = prune;
+		options.environment.resources.memory_limit_bytes = limit * 1024 * 1024;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(planner.plan));
+		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 1);
+		CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == (limit == 8 ? 1 : 0));
+	}
+	con.Commit();
+}
+
 TEST_CASE("CBO reprices grouped join alternatives before the query budget is exhausted",
           "[cbo][cbo_grouped_join_pricing]") {
 	const bool prune = GENERATE(false, true);
