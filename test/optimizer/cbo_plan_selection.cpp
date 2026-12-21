@@ -589,6 +589,33 @@ TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cb
 	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
 }
 
+TEST_CASE("CBO competes single reference CTEs without duplicating the producer",
+          "[cbo][cbo_plan_selection][cbo_single_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE src_cte(i INTEGER); INSERT INTO src_cte VALUES (1),(2);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, idx_t consumers, int64_t expected) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == consumers);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 1);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	const string filtered = "WITH q(k,v) AS (SELECT i,i+7 FROM src_cte) SELECT v::BIGINT FROM q WHERE k=2";
+	check(filtered, 0, 9);
+	check("WITH q AS (SELECT sum(i) s FROM src_cte) SELECT s::BIGINT FROM q", 0, 3);
+	check("WITH q AS MATERIALIZED (SELECT i FROM src_cte) SELECT i::BIGINT FROM q WHERE i=2", 1, 2);
+	check("WITH q AS (SELECT i FROM src_cte) SELECT count(*) FROM q a JOIN q b ON a.i=b.i", 2, 2);
+	check("WITH q AS (SELECT random() r FROM src_cte) SELECT count(r) FROM q", 1, 2);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_inlining'"));
+	check(filtered, 1, 9);
+}
+
 TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][cbo_plan_selection][cbo_empty_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -609,6 +636,14 @@ TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][c
 		CHECK(result->RowCount() == rows);
 	};
 	const string empty = "(SELECT i FROM data_cte WHERE NULL LIMIT 61)";
+	const string single = "WITH q(k) AS " + empty + " SELECT k FROM q";
+	auto prepared = con.Prepare(single);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, single);
+	CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == 0);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	CHECK(result->RowCount() == 0);
 	check(empty, 0, 0);
 	check("MATERIALIZED " + empty, 2, 0);
 	check("(SELECT count(*) FROM data_cte WHERE NULL)", 2, 1);

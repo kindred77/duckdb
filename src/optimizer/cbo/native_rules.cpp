@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -456,7 +457,12 @@ struct FrozenFragmentGeneration {
 	}
 };
 
-struct EmptyCTEGeneration {
+struct CTEInlineGeneration {
+	explicit CTEInlineGeneration(bool empty_p) : empty(empty_p) {
+	}
+	const bool empty;
+	vector<GroupId> producer;
+
 	struct Frame {
 		explicit Frame(GroupId group_p) : group(group_p) {
 		}
@@ -468,7 +474,7 @@ struct EmptyCTEGeneration {
 	NativeCandidatePlan plan;
 	vector<idx_t> mapping;
 	idx_t visited = 0;
-	bool used = false;
+	idx_t consumers = 0;
 	bool ready = false;
 
 	bool Replace(const Memo &memo, GroupExpressionId owner, GroupExpressionId id, Frame &frame,
@@ -490,13 +496,14 @@ struct EmptyCTEGeneration {
 				}
 			}
 			// Keep the producer once, including any scan occurrence behind the empty proof.
-			if (!used) {
+			if (++consumers == 1) {
 				node = LogicalProjection::CreateIdentity(
 				    ref.table_index, make_uniq<LogicalEmptyResult>(op.types, source.GetChildOutputBindings()[0]));
 				frame.inputs.push_back(NativeCandidateInput::ExistingGroup(memo.GetChildGroups(owner)[0]));
-				used = true;
-			} else {
+			} else if (empty) {
 				node = make_uniq<LogicalEmptyResult>(op.types, snapshot.GetOutputBindings());
+			} else {
+				return false;
 			}
 			node->ResolveOperatorTypes();
 		} else {
@@ -564,13 +571,38 @@ struct EmptyCTEGeneration {
 			pending.pop_back();
 			if (!pending.empty()) {
 				pending.back().inputs.push_back(result);
-			} else if (!used) {
+			} else if (!consumers) {
 				return;
 			} else {
+				if (!empty) {
+					producer.push_back(memo.GetChildGroups(binding.expression)[0]);
+				}
 				mapping = memo.GetGroupSlotMapping(memo.GetExpressionGroup(binding.expression), binding.group,
 				                                   [&]() { context.budget.CheckInterrupt(); });
 				ready = true;
 			}
+		}
+		// Moving a single use can delay or skip producer evaluation.
+		while (!producer.empty()) {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return;
+			}
+			auto id = memo.TryGetOriginalRepresentativeExpressionId(producer.back());
+			producer.pop_back();
+			if (!id.IsValid() || ++visited >= memo.GetMaximumNodes()) {
+				return;
+			}
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF ||
+			    op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE || op.HasLocalSideEffects() ||
+			    ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
+				return;
+			}
+			auto &children = memo.GetChildGroups(id);
+			if (children.size() > memo.GetMaximumNodes() - visited - producer.size()) {
+				return;
+			}
+			producer.insert(producer.end(), children.begin(), children.end());
 		}
 		emit.TryEmitPreparedPlan(plan, mapping);
 	}
@@ -962,50 +994,54 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		registry.RegisterRule(std::move(rule));
 	}
 
-	NativeRuleDefinition empty;
-	empty.name = "inline_empty_cte";
-	empty.option = OptimizerType::CTE_INLINING;
-	empty.dependency = NativeRuleDependency::BINDING_REGION;
-	empty.pattern =
-	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
-	                                       {MemoPattern::CreateEmptyInputPattern(), MemoPattern::CreateGroupPattern()});
-	empty.root_predicate = [](const LogicalOperator &op) {
-		const auto &cte = op.Cast<LogicalMaterializedCTE>();
-		return cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS && !cte.correlated_columns.size() &&
-		       !cte.filter_dependency;
-	};
-	empty.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		reference<const MemoBinding> input = binding.children[0];
-		while (!input.get().children.empty()) {
-			context.budget.CheckInterrupt();
-			const auto &snapshot = context.memo.GetOperatorSnapshot(input.get().expression);
-			if (snapshot.RequiresSeparateEvaluation()) {
-				return false;
-			}
-			auto &op = snapshot.GetOperator();
-			if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
-				auto &limit = op.Cast<LogicalLimit>();
-				auto fixed = [](const BoundLimitNode &value) {
-					return value.Type() == LimitNodeType::UNSET || value.Type() == LimitNodeType::CONSTANT_VALUE;
-				};
-				if (!fixed(limit.limit_val) || !fixed(limit.offset_val)) {
+	for (bool empty : {true, false}) {
+		NativeRuleDefinition inlining;
+		inlining.name = empty ? "inline_empty_cte" : "inline_single_cte";
+		inlining.option = OptimizerType::CTE_INLINING;
+		inlining.dependency = NativeRuleDependency::BINDING_REGION;
+		inlining.pattern = MemoPattern::CreateOperatorPattern(
+		    LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
+		    {empty ? MemoPattern::CreateEmptyInputPattern() : MemoPattern::CreateGroupPattern(),
+		     MemoPattern::CreateGroupPattern()});
+		inlining.root_predicate = [](const LogicalOperator &op) {
+			const auto &cte = op.Cast<LogicalMaterializedCTE>();
+			return cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS && !cte.correlated_columns.size() &&
+			       !cte.filter_dependency;
+		};
+		inlining.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+			reference<const MemoBinding> input = binding.children[0];
+			while (!input.get().children.empty()) {
+				context.budget.CheckInterrupt();
+				const auto &snapshot = context.memo.GetOperatorSnapshot(input.get().expression);
+				if (snapshot.RequiresSeparateEvaluation()) {
 					return false;
 				}
+				auto &op = snapshot.GetOperator();
+				if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+					auto &limit = op.Cast<LogicalLimit>();
+					auto fixed = [](const BoundLimitNode &value) {
+						return value.Type() == LimitNodeType::UNSET || value.Type() == LimitNodeType::CONSTANT_VALUE;
+					};
+					if (!fixed(limit.limit_val) || !fixed(limit.offset_val)) {
+						return false;
+					}
+				}
+				input = input.get().children[0];
 			}
-			input = input.get().children[0];
-		}
-		return true;
-	};
-	empty.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		auto state = make_shared_ptr<EmptyCTEGeneration>();
-		state->Run(binding, context, emit);
-		if (context.budget.IsExhausted()) {
-			emit.Suspend([state](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
-				state->Run(next, ctx, out);
-			});
-		}
-	};
-	registry.RegisterRule(std::move(empty));
+			return true;
+		};
+		inlining.generate = [empty](const MemoBinding &binding, NativeRuleContext &context,
+		                            NativeCandidateEmitter &emit) {
+			auto state = make_shared_ptr<CTEInlineGeneration>(empty);
+			state->Run(binding, context, emit);
+			if (context.budget.IsExhausted()) {
+				emit.Suspend([state](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
+					state->Run(next, ctx, out);
+				});
+			}
+		};
+		registry.RegisterRule(std::move(inlining));
+	}
 
 	const auto branch_rule = RuleId(registry.GetRuleCount());
 	for (auto layout : {SharedAggregateLayout::BRANCH_OUTPUT, SharedAggregateLayout::AGGREGATE_OUTPUT}) {
