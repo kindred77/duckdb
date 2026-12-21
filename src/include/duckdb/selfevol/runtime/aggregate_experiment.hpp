@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include <atomic>

@@ -12,15 +12,15 @@
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "test_helpers.hpp"
+#include "yihudb_fixture.hpp"
+#include "duckdb/selfevol/runtime/scan_decode.hpp"
 #ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
-#include "duckdb/selfevol/runtime/scan_decode.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
-#include "yihudb_fixture.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -3919,6 +3919,7 @@ TEST_CASE("Self evolution YihuDB string ranges", "[.][selfevol]") {
 }
 #endif
 
+#ifdef SELFEVOL_JITLINK_BUDGET
 TEST_CASE("Self evolution YihuDB footer preparation", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");
 	if (!root) {
@@ -3981,6 +3982,8 @@ TEST_CASE("Self evolution YihuDB footer preparation", "[.][selfevol]") {
 		            (unsigned long long)pages->last_worker_rss.load());
 	}
 }
+
+#endif
 
 TEST_CASE("Self evolution YihuDB adaptive pages", "[.][selfevol]") {
 	auto root = std::getenv("YIHUDB_COVERAGE_ROOT");

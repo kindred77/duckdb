@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 
 #include "duckdb/selfevol/feedback/computation_pattern.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
