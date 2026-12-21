@@ -4418,8 +4418,10 @@ TEST_CASE("CBO resumes the cross product cache check through a late nested colum
 	for (idx_t i = 0; i < 17; i++) {
 		columns += "i AS c" + to_string(i) + ",";
 	}
-	const auto body = "SELECT i FROM (SELECT i," + columns +
-	                  "struct_pack(v := [i]) AS payload FROM range(63) t(i)) a, range(61) r(k)";
+	const string payload = GENERATE("struct_pack(v := [i])", "i::VARIANT", "struct_pack(v := i::VARIANT)");
+	CAPTURE(prune, payload);
+	const auto body =
+	    "SELECT i FROM (SELECT i," + columns + payload + " AS payload FROM range(63) t(i)) a, range(61) r(k)";
 	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + body + ") SELECT i FROM q LIMIT 1", prune, {});
 	con.Rollback();
 }

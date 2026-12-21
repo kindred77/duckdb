@@ -6244,8 +6244,8 @@ TEST_CASE("CBO distinguishes cached small cross product batches from early stopp
 TEST_CASE("CBO checks all cross product columns before caching projected CTE batches",
           "[cbo][cbo_plan_selection][cbo_cte_cache_types]") {
 	const bool left = GENERATE(false, true);
-	const string payload =
-	    GENERATE("struct_pack(v := i)", "[i]", "[i]::BIGINT[1]", "struct_pack(v := [i])", "map([i],[i])");
+	const string payload = GENERATE("struct_pack(v := i)", "[i]", "[i]::BIGINT[1]", "struct_pack(v := [i])",
+	                                "map([i],[i])", "i::VARIANT", "struct_pack(v := i::VARIANT)");
 	const bool cached = payload == "struct_pack(v := i)";
 	CAPTURE(left, payload);
 	DuckDB db(nullptr);

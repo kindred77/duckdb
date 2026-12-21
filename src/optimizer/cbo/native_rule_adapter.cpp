@@ -140,6 +140,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_single_join = false;
 	bool has_group_only = false;
 	bool has_multiple_groups = false;
+	reference_set_t<TableCatalogEntry> grouped_inputs;
+	bool repeated_group_input = false;
 	bool has_correlation_input = false;
 	bool has_unnest_input = false;
 	bool has_nested_projection = false;
@@ -189,6 +191,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
 		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			if (!repeated_group_input && !op.Cast<LogicalAggregate>().groups.empty() && op.children.size() == 1 &&
+			    op.children.front()->type == LogicalOperatorType::LOGICAL_GET) {
+				auto table = op.children.front()->Cast<LogicalGet>().GetTable();
+				if (table) {
+					repeated_group_input = !grouped_inputs.insert(*table).second;
+				}
+			}
 			has_group_only |= op.expressions.empty();
 			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
 			for (auto &expression : op.expressions) {
@@ -309,8 +318,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = pushdown.Rewrite(std::move(plan));
 	}
 	// Expose join inputs before Memo fixes the output bindings of each group.
-	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
-	    ReserveInputPass(budget, nodes)) {
+	// Preserve consumer bindings and aggregate outputs until Memo compares independent and shared inputs.
+	// A repeated table only defers destructive normalization. The sharing rule still proves equivalence.
+	const bool preserve_consumers = repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN);
+	if (!preserve_consumers && has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
 		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
@@ -380,7 +392,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                              ReserveInputPass(budget, nodes);
 	const bool fuse_window =
 	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
-	const bool prune_join = eliminate_joins && has_nested_projection;
+	const bool prune_join = eliminate_joins && has_nested_projection && !preserve_consumers;
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
 	    (eliminate_window || removed_keys || !views.empty() ||
 	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
