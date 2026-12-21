@@ -395,6 +395,26 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		return CanOptimizeScalars(context, plan, expressions) &&
 		       CanOptimizeStatement(context, *plan.children.front(), depth + 1, admission);
 	}
+	if (plan.type == LogicalOperatorType::LOGICAL_EXPORT) {
+		if (!NativePhysicalPlanBuilder::IsSupported(plan, NativePhysicalImplementation::EXPORT_DATABASE,
+		                                            plan.children.size())) {
+			return false;
+		}
+		auto &actions = *plan.children.front();
+		if (actions.type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+			return CanOptimizeStatement(context, actions, depth + 1, admission);
+		}
+		if (!NativePhysicalPlanBuilder::IsSupported(actions, NativePhysicalImplementation::UNION_ALL,
+		                                            actions.children.size())) {
+			return false;
+		}
+		for (auto &copy : actions.children) {
+			if (!CanOptimizeStatement(context, *copy, depth + 2, admission)) {
+				return false;
+			}
+		}
+		return true;
+	}
 	if (auto sink = StatementSink(plan.type)) {
 		return NativePhysicalPlanBuilder::IsSupported(plan, *sink, plan.children.size()) &&
 		       CanOptimizePlan(context, *plan.children[0], depth + 1, admission);
@@ -416,7 +436,10 @@ unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<Logi
 	wrapper->enforcer = false;
 	wrapper->single_source = implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN;
 	logical->children.clear();
-	logical->ResolveOperatorTypesFromChildren();
+	// An export UNION derives its layout from the first selected COPY before detaching.
+	if (implementation != NativePhysicalImplementation::UNION_ALL) {
+		logical->ResolveOperatorTypesFromChildren();
+	}
 	wrapper->output_types = logical->types;
 	wrapper->output_bindings = logical->GetColumnBindings();
 	wrapper->bound_outputs = wrapper->output_bindings;
@@ -460,6 +483,32 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
+	if (type == LogicalOperatorType::LOGICAL_EXPORT) {
+		// Keep the binder's ordered action list outside set-operation transformations.
+		auto actions = std::move(plan->children.front());
+		NativePhysicalSelection selected;
+		if (actions->type == LogicalOperatorType::LOGICAL_UNION) {
+			vector<unique_ptr<NativeSelectedPhysicalNode>> copies;
+			for (auto &copy : actions->children) {
+				auto branch = SelectStatement(std::move(copy), depth + 2, inspect);
+				selected.unordered_offset_warnings += branch.unordered_offset_warnings;
+				copies.push_back(std::move(branch.root));
+			}
+			actions->types = copies.front()->output_types;
+			actions->SetEstimatedCardinality(copies.size());
+			selected.root = MakePhysicalStatementNode(std::move(actions), NativePhysicalImplementation::UNION_ALL,
+			                                          copies.back()->source_stage, info.selected_cost);
+			selected.root->children = std::move(copies);
+		} else {
+			selected = SelectStatement(std::move(actions), depth + 1, inspect);
+		}
+		plan->SetEstimatedCardinality(1);
+		auto wrapper = MakePhysicalStatementNode(std::move(plan), NativePhysicalImplementation::EXPORT_DATABASE,
+		                                         selected.root->source_stage, info.selected_cost);
+		wrapper->children.push_back(std::move(selected.root));
+		selected.root = std::move(wrapper);
+		return selected;
+	}
 	const auto sink = StatementSink(type);
 	const bool returning = IsReturningProjection(*plan);
 	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink &&
@@ -608,7 +657,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		}
 	};
 	CheckCurrent();
-	SearchBudget budget(context, options.optional_work_limit);
+	// Independent COPY inputs share the statement's optional work limit.
+	const auto remaining = options.optional_work_limit - info.optional_work;
+	SearchBudget budget(context, remaining);
 	NativeRuleRegistry registry;
 	RegisterNativeRowNumberRules(registry);
 	RegisterNativeAggregateRules(registry);
@@ -624,10 +675,11 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		task_profile.transform_calls.resize(registry.GetRuleCount(), 0);
 		task_profile.transform_elapsed_ns.resize(registry.GetRuleCount(), 0);
 	}
-	auto stages = options.stages ? *options.stages
-	                             : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {},
-	                                                     MinValue<idx_t>(4096, options.optional_work_limit / 8)},
-	                                                    {SearchStageId(1)}};
+	auto stages =
+	    options.stages
+	        ? *options.stages
+	        : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}, MinValue<idx_t>(4096, remaining / 8)},
+	                               {SearchStageId(1)}};
 	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
 	Optimizer native(binder, context);
 	CTEFilterDependency::Clear(*plan);
@@ -657,9 +709,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	                    profile_enabled ? &task_profile : nullptr);
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
-	info.had_incumbent = incumbent != nullptr;
-	info.incumbent_cost = incumbent ? incumbent->cost.total : 0;
-	info.initial_contexts = engine.GetContextCount();
+	info.had_incumbent = (!info.search_finished || info.had_incumbent) && incumbent != nullptr;
+	info.incumbent_cost += incumbent ? incumbent->cost.total : 0;
+	info.initial_contexts += engine.GetContextCount();
 	CheckCurrent();
 	mark(2);
 	auto result = engine.OptimizeStages(root, required, stages, environment);
@@ -681,19 +733,22 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		alternatives.emplace(record.insertion.expression.index, type);
 	}
 
+	if (!info.search_finished || info.outcome == SearchOutcome::COMPLETED || !result.best) {
+		info.outcome = result.outcome;
+	}
 	info.search_finished = true;
-	info.outcome = result.outcome;
 	for (const auto &stage : engine.GetStageResults()) {
 		budget.RecordMandatoryWork();
 		info.stages.push_back({stage.stage, stage.result.outcome, stage.optional_work, stage.result.best != nullptr,
 		                       stage.result.best ? stage.result.best->cost.total : 0, stage.exploration_rules});
 	}
-	info.groups = memo.GetGroupCount();
-	info.expressions = memo.GetExpressionCount();
-	info.contexts = engine.GetContextCount();
-	info.pruned_candidates = engine.GetPrunedCandidateCount();
-	info.optional_work = budget.GetConsumedWork();
-	info.mandatory_work = budget.GetMandatoryWorkCount();
+	info.groups += memo.GetGroupCount();
+	info.expressions += memo.GetExpressionCount();
+	info.contexts += engine.GetContextCount();
+	info.pruned_candidates += engine.GetPrunedCandidateCount();
+	info.optional_work += budget.GetConsumedWork();
+	const auto prior_mandatory = info.mandatory_work;
+	info.mandatory_work = prior_mandatory + budget.GetMandatoryWorkCount();
 	if (!result.best) {
 		if (result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 			throw InvalidInputException("CBO budget exhausted without a feasible physical plan");
@@ -706,7 +761,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		}
 		throw InvalidInputException("CBO found no feasible physical plan");
 	}
-	info.selected_cost = result.best->cost.total;
+	info.selected_cost += result.best->cost.total;
 	if (inspect) {
 		inspect(memo, engine, *result.best);
 	}
@@ -753,8 +808,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		}
 	}
 	CheckCurrent();
-	info.mandatory_work = budget.GetMandatoryWorkCount();
-	info.planning_time_ms = NativePlanningMilliseconds(start);
+	info.mandatory_work = prior_mandatory + budget.GetMandatoryWorkCount();
+	info.planning_time_ms += NativePlanningMilliseconds(start);
 	if (profile_enabled) {
 		try {
 			logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,

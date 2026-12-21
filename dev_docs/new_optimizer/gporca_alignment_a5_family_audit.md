@@ -748,3 +748,16 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   create_enum_collection_alias、least_greatest_enum、pivot_enum 在 CBO 配置下通过，
   默认及相邻 18 项通过，含原 Q16 预算，零跳过。单任务构建最高采样 79°C，
   两个头文件各 17、3 个依赖对象无过期，无新增依赖。
+
+### 数据库导出
+
+- #6 核对 bind_export、StatementSink、BuildNativeSetOperation 和 PhysicalExport。
+  Binder 生成单个 COPY 或保持顺序的 UNION ALL。准入和固定构造共同核对数量、顺序和文件目标，
+  逐个选择 COPY 的关系孩子，动作列表不参加集合改写。复用原生 COPY、集合构造和导出元数据写入。
+  无表导出没有搜索孩子，仍走原生入口。原 COPY 对路径表达式、排序及统计回调的限制不变。
+- 每个关系孩子使用独立 Memo，按绑定顺序消耗整条语句剩余的可选预算，累计成本、工作量和诊断，
+  阶段记录按输入顺序追加。固定包装不参与定价。H=1 验证，未覆盖远端导出或多节点提交。
+- cbo_export_input 核对一表、两表分别一次、两次 COPY 和扫描，回导到独立数据库核对各表内容。
+  两表的可选预算合计上限为 1。CBO 配置下空字符串、类型化 NULL、索引、带引号枚举四个
+  SQL 文件通过；默认及相邻 20 项通过，含原 Q16 预算，零跳过。单任务构建最高采样 77°C，
+  两个头文件各 17、3 个依赖对象无过期，无新增依赖。

@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
+#include "duckdb/planner/operator/logical_export.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
@@ -244,6 +245,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::CREATE_TYPE:
 		expected = LogicalOperatorType::LOGICAL_CREATE_TYPE;
 		break;
+	case NativePhysicalImplementation::EXPORT_DATABASE:
+		expected = LogicalOperatorType::LOGICAL_EXPORT;
+		break;
 	case NativePhysicalImplementation::COPY_TO_FILE:
 		expected = LogicalOperatorType::LOGICAL_COPY_TO_FILE;
 		break;
@@ -301,6 +305,29 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		if (!insert.column_index_map.empty() || !insert.insert_values.empty() ||
 		    !insert.table.catalog.IsDuckCatalog()) {
 			return "Native INSERT requires a bound table input without legacy mappings";
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_EXPORT) {
+		auto &export_op = op.Cast<LogicalExport>();
+		if (!export_op.copy_info || !export_op.exported_tables || export_op.exported_tables->data.empty()) {
+			return "Native export requires bound table actions";
+		}
+		if (op.children.size() != 1 || !op.children[0]) {
+			return "Native export requires an attached COPY action list";
+		}
+		auto &actions = *op.children[0];
+		auto &tables = export_op.exported_tables->data;
+		if (tables.size() > 1 &&
+		    (actions.type != LogicalOperatorType::LOGICAL_UNION || !actions.Cast<LogicalSetOperation>().setop_all ||
+		     actions.Cast<LogicalSetOperation>().allow_out_of_order || actions.children.size() != tables.size())) {
+			return "Native export requires one ordered COPY per table";
+		}
+		for (idx_t i = 0; i < tables.size(); i++) {
+			auto &copy = tables.size() == 1 ? op.children[0] : actions.children[i];
+			if (!copy || copy->type != LogicalOperatorType::LOGICAL_COPY_TO_FILE ||
+			    copy->Cast<LogicalCopyToFile>().file_path != tables[i].table_data.file_path) {
+				return "Native export COPY destination differs from the bound table";
+			}
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_CREATE_TYPE) {
@@ -977,6 +1004,11 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		}
 		break;
 	}
+	case NativePhysicalImplementation::EXPORT_DATABASE:
+		if (!std::holds_alternative<std::monostate>(node.program)) {
+			throw InternalException("Unexpected frozen program on a selected export");
+		}
+		break;
 	case NativePhysicalImplementation::CREATE_TYPE: {
 		auto &types = logical.children[0]->types;
 		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != 1 ||
@@ -1236,6 +1268,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return generator.CreatePlan(local.Cast<LogicalCopyToFile>(), child(0));
 	case NativePhysicalImplementation::CREATE_TYPE:
 		return BuildNativeCreateType(generator, local.Cast<LogicalCreate>(), child(0));
+	case NativePhysicalImplementation::EXPORT_DATABASE:
+		return BuildNativeExport(generator, local.Cast<LogicalExport>(), child(0));
 	case NativePhysicalImplementation::PREPARE: {
 		auto &prepare = local.Cast<LogicalPrepare>();
 		auto &parameters = prepare.prepared->properties;

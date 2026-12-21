@@ -251,7 +251,8 @@ TEST_CASE("CBO isolates column data occurrences and rejects unsafe layouts",
 	con.Rollback();
 }
 
-static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql) {
+static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql,
+                                           optional_idx work_limit = {}) {
 	optional_ptr<PhysicalOperator> fixed;
 	con.BeginTransaction();
 	{
@@ -260,9 +261,16 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
-		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		CostBasedOptimizerOptions options;
+		if (work_limit.IsValid()) {
+			options.optional_work_limit = work_limit.GetIndex();
+		}
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		auto physical = optimizer.Optimize(std::move(planner.plan));
 		REQUIRE(optimizer.GetInfo().had_incumbent);
+		if (work_limit.IsValid()) {
+			CHECK(optimizer.GetInfo().optional_work <= work_limit.GetIndex());
+		}
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared.GetName()));
 		owner.physical_plan = std::move(physical);
 		owner.names = planner.names;
@@ -491,6 +499,41 @@ TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_se
 	auto total = con.Query("SELECT s::BIGINT FROM copied");
 	REQUIRE_NO_FAIL(*total);
 	REQUIRE(CHECK_COLUMN(*total, 0, {100}));
+}
+
+TEST_CASE("CBO keeps one ordered COPY per exported table", "[cbo][cbo_plan_selection][cbo_export_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; SET debug_enable_cbo=true; CREATE TABLE items(i INTEGER); INSERT INTO items VALUES (7),(9)"));
+	for (idx_t count : {1, 2}) {
+		auto path = TestCreatePath("cbo_export_" + to_string(count));
+		TestDeleteDirectory(path);
+		if (count == 2) {
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE tags(t VARCHAR); INSERT INTO tags VALUES ('two')"));
+		}
+		auto sql = "EXPORT DATABASE " + Value(path).ToSQLString() + " (FORMAT CSV)";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql, count == 2 ? optional_idx(1) : optional_idx());
+		REQUIRE(fixed.type == PhysicalOperatorType::EXPORT);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::COPY_TO_FILE) == count);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == count);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		DuckDB restored(nullptr);
+		Connection target(restored);
+		REQUIRE_NO_FAIL(target.Query("SET threads=1; IMPORT DATABASE " + Value(path).ToSQLString()));
+		auto items = target.Query("SELECT i FROM items ORDER BY i");
+		REQUIRE_NO_FAIL(*items);
+		REQUIRE(CHECK_COLUMN(*items, 0, {7, 9}));
+		if (count == 2) {
+			auto tags = target.Query("SELECT t FROM tags");
+			REQUIRE_NO_FAIL(*tags);
+			REQUIRE(CHECK_COLUMN(*tags, 0, {"two"}));
+		}
+		TestDeleteDirectory(path);
+	}
 }
 
 TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
