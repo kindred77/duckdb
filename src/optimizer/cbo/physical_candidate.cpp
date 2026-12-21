@@ -3344,6 +3344,7 @@ struct NativePhysicalCandidateProvider::State {
 		optional<NativeStatisticsView> view;
 		idx_t column = 0;
 		vector<LogicalType> types;
+		NativeTypeWidthWalk vector_width;
 		double vectors = 0;
 	};
 
@@ -3439,11 +3440,10 @@ struct NativePhysicalCandidateProvider::State {
 		auto &types = cursor.types;
 		auto &vectors = cursor.vectors;
 		while (types.size() < aggregate.groups.size()) {
-			auto &group = aggregate.groups[types.size()];
-			work.Step();
-			types.push_back(group->GetReturnType());
-			vectors += double(GetTypeIdSize(group->GetReturnType().InternalType())) * STANDARD_VECTOR_SIZE +
-			           ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+			const auto &type = aggregate.groups[types.size()]->GetReturnType();
+			const auto bytes = cursor.vector_width.VectorBytes(type, [&]() { work.Step(); });
+			vectors = NativeCandidateAdd(vectors, bytes);
+			types.push_back(type);
 		}
 		types.push_back(LogicalType::HASH);
 		TupleDataLayout layout;

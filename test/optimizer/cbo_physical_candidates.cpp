@@ -1163,6 +1163,22 @@ TEST_CASE("CBO limited distinct resumes selected input pricing across stage boun
 		                        CHECK(input.consumed_rows == STANDARD_VECTOR_SIZE);
 		                        REQUIRE(input.aggregate_memory_bytes);
 	                        });
+	auto memory = [&](const string &key) {
+		double bytes = 0;
+		CheckSelectedCostResume(con, "SELECT DISTINCT " + key + " FROM range(1000000) t(i) LIMIT 10", prune, {}, 0,
+		                        [&](const CostInput &input) {
+			                        REQUIRE(input.operation == CostOperation::LIMITED_DISTINCT);
+			                        REQUIRE(input.aggregate_memory_bytes);
+			                        bytes = *input.aggregate_memory_bytes;
+		                        });
+		return bytes;
+	};
+	// Both hash layouts fit one block. Each group chunk adds one BIGINT and two validity masks.
+	const auto flat = memory("struct_pack(a:=i)");
+	const auto nested = memory("struct_pack(a:=i,b:=struct_pack(c:=i))");
+	const auto extra =
+	    sizeof(int64_t) * STANDARD_VECTOR_SIZE + 2 * ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+	CHECK(nested == flat + 2 * extra);
 	con.Commit();
 }
 

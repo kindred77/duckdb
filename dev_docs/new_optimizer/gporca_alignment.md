@@ -95,9 +95,18 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 [同域共享复验](gporca_alignment_a5_6_expression_sharing.md#同域共享复验)已关闭 E2 两项，[重复扫描和二次聚合](gporca_alignment_a5_family_audit.md#双扫描与二次聚合对照)已区分候选缺口与计划差异。[第 38 至 42 项](gporca_alignment_a5_family_audit.md#关联展开与裁列后消除)已消除原例多余连接，[第 43 至 50 项](gporca_alignment_a5_family_audit.md#限制投影与行组裁剪)已补 LIMIT 与行组裁剪，[第 45 项连接方向](gporca_alignment_a5_family_audit.md#比较连接的构建侧)已验证双候选，[第 51 项延迟物化](gporca_alignment_a5_family_audit.md#按行号延迟取列)已验证成对扫描候选，[第 52 至 65 项入口复核](gporca_alignment_a5_family_audit.md#末段入口与读取器下推)已接读取器下推，[第 54、55 项窗口消除与融合](gporca_alignment_a5_family_audit.md#窗口消除与融合)已通过定向回归，[第 53 项投影放置](gporca_alignment_a5_family_audit.md#连接两侧的计算投影)已验证双向候选，[第 59 项过滤重排](gporca_alignment_a5_family_audit.md#过滤条件的初始顺序)已通过原例和相邻验证，[第 61 项运行时连接过滤](gporca_alignment_a5_family_audit.md#运行时连接过滤)已通过原例。按既有矩阵归并剩余缺口，#3 已完成[E1 与 E3 固定候选复验](gporca_alignment_a5_6_expression_sharing.md#求值域及固定候选复验)，[聚合投影按批次计价](gporca_alignment_a5_6_expression_sharing.md#聚合输入的整批计价)已验证。[E5 整数加法交换](gporca_alignment_a5_6_expression_sharing.md#整数列加法的交换匹配)已验证，[谓词公共因子、等值传递和外连接边界](gporca_alignment_a5_6_expression_sharing.md#公共因子和等值传递)已验证，[易变 SEMI 四组对照](gporca_alignment_a5_6_expression_sharing.md#易变谓词的入口对照)已修复结果及序列差异，原文件强制 CBO 通过。[#5 无分组整数累加](gporca_alignment_a5_avg_sum_cost_audit.md#无分组整数累加工作)已修复伴随 COUNT 的中等输入误选，[分组对照](gporca_alignment_a5_avg_sum_cost_audit.md#两组输入的固定计划复核)已结束，两组大输入 SUM 误选交 #9 复核，[E4 原预算共享](gporca_alignment_a6_cte_admission.md#重复分组输入的投影与裁列)已恢复，[预处理已限定到消费路径](gporca_alignment_a6_cte_admission.md#按共享聚合的消费路径保留绑定)，[过滤和投影输入](gporca_alignment_a6_cte_admission.md#聚合下方的过滤与投影)已恢复共享，[独立裁列与共享竞争](gporca_alignment_a6_cte_admission.md#独立裁列与共享聚合竞争)已核对三种输入，[三级转读链](gporca_alignment_a6_cte_admission.md#三级依赖转读的预留与实测峰值)已核对预留及本地峰值，[受限内存溢写与释放](gporca_alignment_a6_cte_admission.md#两级与三级转读的受限内存对照)已验证，已核对[共享存储提前停止边界](gporca_alignment_a6_cte_admission.md#缓冲窗口与共享存储的提前停止边界)，#9 保留双线程峰值及交付定价，受限去重已核对[同基数输入的停止位置](gporca_alignment_a5_limited_distinct.md#同基数输入的停止位置)。
 
 **2026-12-22 收敛复盘**　A5/A6 已勾选 237 → 242，未勾选 25 → 23。最近四次 CTE 验证定位了读取与溢写差异，
-没有改变生产实现，暂停扩展转读样本。未取得整体性能相对基线的新结论。先修复已确认的 STRUCT 子向量漏计，
-随后提前开展 #9 产品门盘点，与 #6 剩余覆盖矩阵对照，列出正确性、覆盖、规划耗时、执行退化和资源缺口。
+没有改变生产实现，暂停扩展转读样本。未取得整体性能相对基线的新结论。已修复 STRUCT 子向量漏计，
+已提前开展 #9 产品门盘点，与 #6 剩余覆盖矩阵对照，列出正确性、覆盖、规划耗时、执行退化和资源缺口。
 用这些差距安排后续修复，完整复验仍在接口稳定后执行。保留原门槛，不重复短查询归因。
+
+**#9 产品门盘点（2026-12-22）**　按当前工作区复核，已有未提交的矩阵和基线修改，独立提交树需另验。
+
+| 维度 | 可复用证据 | 缺口与处置 |
+| --- | --- | --- |
+| #6 范围 | physical_plan_generator.cpp 的 68 个分派与矩阵集合一致，RunBuiltInOptimizers 的 65 次调用顺序逐项一致（55 种）。plan_*.cpp 有 55 个，expression_rewriter.cpp 注册 40 条规则，按此取代矩阵旧段的 54/39 计数。 | 名称匹配只证明清单范围。回核 [aggregate_reuse:52 与共享过滤](gporca_alignment_a5_family_audit.md#双扫描与二次聚合对照)的额外扫描，区分缺候选与误选。 |
+| 正确性与稳定性 | [历史默认快测](acceptance/s6_correctness.md) 10440 通过、229 跳过及[分批 CBO](gporca_alignment_a6_source_registry.md)可复用选择方法。 | 优先查 TopKey 取消原例的请求和完成时序。旧快测及孤立通过均不能消除失败。接口稳定后复核完整选择、配置、跳过原因和原生形态失败。 |
+| 规划与执行 | [S0](baseline/protocol.md) 固定 11 例可核入口，[S6](acceptance/s6_performance.md)保留固定根和留出对照。 | 当前无同版整体差值。按原协议分开规划与执行、原生与 CBO，保留双组 SUM 误选和 AVG 计划差异，不从单条计划推断整体收益。 |
+| 资源 | [受限去重](gporca_alignment_a5_limited_distinct.md#固定分组向量容量)与 [CTE](gporca_alignment_a6_cte_admission.md)已有分量和停止证据。 | 同版核实并发消费、实际峰值、溢写、释放与取消。硬资源风险优先于局部性能校准。 |
 
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 

@@ -5,6 +5,7 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/uhugeint.hpp"
+#include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -73,6 +74,17 @@ double NativeStatisticsView::EstimateTypeWidth(const LogicalType &type, bool &va
 
 double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const std::function<void()> &checkpoint,
                                 idx_t depth) {
+	return Measure(root, variable, checkpoint, depth, false);
+}
+
+double NativeTypeWidthWalk::VectorBytes(const LogicalType &root, const std::function<void()> &checkpoint) {
+	bool variable = false;
+	return Measure(root, variable, checkpoint, 0, true);
+}
+
+double NativeTypeWidthWalk::Measure(const LogicalType &root, bool &variable, const std::function<void()> &checkpoint,
+                                    idx_t depth, bool vector_storage) {
+	const double mask = vector_storage ? ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE) : 0;
 	for (;;) {
 		const auto &type = parents.empty() ? root : parents.back().type.get();
 		const auto index = parents.empty() ? 0 : parents.back().child;
@@ -83,15 +95,17 @@ double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const s
 		if (depth >= 1000 || parents.size() >= 1000 - depth) {
 			throw InvalidInputException("CBO statistics exceeded type depth limit");
 		}
-		const bool object = next.id() == LogicalTypeId::STRUCT;
+		const bool object =
+		    vector_storage ? next.InternalType() == PhysicalType::STRUCT : next.id() == LogicalTypeId::STRUCT;
 		if (next.id() == LogicalTypeId::ARRAY || (object && !StructType::GetChildTypes(next).empty())) {
-			parents.push_back({next, 0, 0});
+			parents.push_back({next, 0, mask});
 			continue;
 		}
-		double width = 1;
+		double width = vector_storage ? mask : 1;
 		if (!object) {
 			variable = variable || !TypeIsConstantSize(next.InternalType());
-			width = MaxValue<idx_t>(1, GetTypeIdSize(next.InternalType()));
+			const auto size = GetTypeIdSize(next.InternalType());
+			width = vector_storage ? mask + double(size) * STANDARD_VECTOR_SIZE : MaxValue<idx_t>(1, size);
 		}
 		for (;;) {
 			if (parents.empty()) {
@@ -100,8 +114,8 @@ double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const s
 			auto &frame = parents.back();
 			const auto &parent = frame.type.get();
 			if (parent.id() == LogicalTypeId::ARRAY) {
-				width = MaxValue(
-				    1.0, MinValue(std::numeric_limits<double>::max(), width * double(ArrayType::GetSize(parent))));
+				width = MaxValue(1.0, MinValue(std::numeric_limits<double>::max(),
+				                               frame.width + width * double(ArrayType::GetSize(parent))));
 			} else {
 				frame.width = MinValue(std::numeric_limits<double>::max(), frame.width + width);
 				if (++frame.child < StructType::GetChildTypes(parent).size()) {
