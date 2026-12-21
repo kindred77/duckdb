@@ -628,7 +628,8 @@ struct NativeRuleFragment::Generation {
 			}
 			switch (op.type) {
 			case LogicalOperatorType::LOGICAL_GET:
-				if (++scans > 3 || !memo.GetChildGroups(id).empty()) {
+				scans++;
+				if (!memo.GetChildGroups(id).empty()) {
 					return false;
 				}
 				break;
@@ -644,6 +645,7 @@ struct NativeRuleFragment::Generation {
 				break;
 			}
 			case LogicalOperatorType::LOGICAL_CTE_REF:
+			case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 			case LogicalOperatorType::LOGICAL_PROJECTION:
 			case LogicalOperatorType::LOGICAL_FILTER:
 				break;
@@ -662,7 +664,7 @@ struct NativeRuleFragment::Generation {
 				pending.emplace_back(child);
 			}
 		}
-		return has_mark && scans == 3 && aggregates == 1;
+		return has_mark && scans >= 3 && scans % 2 == 1 && aggregates == 1;
 	}
 
 	bool ReuseMaterialized(NativeRuleContext &context) {
@@ -756,72 +758,64 @@ struct NativeRuleFragment::Generation {
 			rewriter.Optimize(plan);
 		}
 		context.budget.CheckInterrupt();
-		optional_ptr<LogicalGet> leaf;
-		unordered_map<uintptr_t, reference<LogicalGet>> surviving;
+		// Native materialized reuse proves one distinct source per table in each join graph.
+		reference_map_t<TableCatalogEntry, reference<LogicalGet>> surviving;
 		vector<reference<LogicalOperator>> pending {*plan};
 		while (!pending.empty()) {
 			context.budget.CheckInterrupt();
 			auto &node = pending.back().get();
 			pending.pop_back();
 			if (node.type == LogicalOperatorType::LOGICAL_GET) {
-				if (region) {
-					surviving.emplace(reinterpret_cast<uintptr_t>(&node), node.Cast<LogicalGet>());
-					continue;
-				}
-				if (leaf || !node.children.empty()) {
+				auto &scan = node.Cast<LogicalGet>();
+				auto table = scan.GetTable();
+				if (!table || !node.children.empty() || !fragment->GetInputGroup(scan) ||
+				    !surviving.emplace(*table, scan).second) {
 					return false;
 				}
-				leaf = node.Cast<LogicalGet>();
 			}
 			for (auto &child : node.children) {
 				pending.emplace_back(*child);
 			}
 		}
-		if (region && surviving.size() == 2) {
-			for (auto &entry : inputs) {
-				if (!surviving.count(entry.first)) {
-					auto &removed = memo.GetOperatorSnapshot(entry.second.scan_source).GetOperator().Cast<LogicalGet>();
-					for (auto &item : surviving) {
-						auto &scan = item.second.get();
-						if (scan.GetTable().get() == removed.GetTable().get()) {
-							leaf = scan;
-						}
-					}
-				}
-			}
-		}
-		if (!leaf) {
+		if (region ? surviving.size() * 2 != scans + 1 : surviving.size() != 1) {
 			return false;
 		}
-		auto kept = inputs.find(reinterpret_cast<uintptr_t>(leaf.get()));
-		if (kept == inputs.end()) {
-			return false;
-		}
-		auto retained = kept->second.scan_source;
-		auto other = inputs.begin();
-		while (other != inputs.end() &&
-		       (other == kept || surviving.count(other->first) || !other->second.scan_source.IsValid())) {
-			++other;
-		}
-		if (other == inputs.end()) {
-			return false;
-		}
-		auto removed = other->second.scan_source;
-		auto &scan = *leaf;
-		if (memo.GetOperatorSnapshot(removed).GetOperator().Cast<LogicalGet>().GetTable().get() !=
-		        scan.GetTable().get() ||
-		    !NativeScansEqual(scan, memo.GetOperatorSnapshot(retained).GetOperator().Cast<LogicalGet>(),
-		                      [&]() { context.budget.CheckInterrupt(); })) {
-			return false;
-		}
-		// A separate leaf carries both scan identities through subsequent pushdowns.
-		kept->second.reuse_scan = false;
-		inputs.erase(other);
 		using Proof = NativeCandidatePlan::ScanPairCertificate;
-		pair = make_uniq<Proof>(Proof {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression),
-		                               retained, memo.GetLogicalExpressionIdentity(retained), removed,
-		                               memo.GetLogicalExpressionIdentity(removed)});
-		return true;
+		pair = make_uniq<Proof>(
+		    Proof {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression), {}});
+		for (auto it = inputs.begin(); it != inputs.end();) {
+			auto removed = it->second.scan_source;
+			if (!removed.IsValid()) {
+				++it;
+				continue;
+			}
+			auto &original = memo.GetOperatorSnapshot(removed).GetOperator().Cast<LogicalGet>();
+			auto match = surviving.find(*original.GetTable());
+			if (match == surviving.end()) {
+				return false;
+			}
+			auto &scan = match->second.get();
+			auto kept = inputs.find(reinterpret_cast<uintptr_t>(&scan));
+			if (kept == it) {
+				++it;
+				continue;
+			}
+			auto retained = kept->second.scan_source;
+			auto &source = memo.GetOperatorSnapshot(retained).GetOperator().Cast<LogicalGet>();
+			auto check = [&]() {
+				context.budget.CheckInterrupt();
+			};
+			if (kept->second.reuse_scan ||
+			    (region ? !NativeScanInvocationsEqual(scan, source, check) : !NativeScansEqual(scan, source, check))) {
+				return false;
+			}
+			// Each retained leaf carries exactly one additional evaluation occurrence.
+			kept->second.reuse_scan = false;
+			pair->matches.push_back({retained, memo.GetLogicalExpressionIdentity(retained), removed,
+			                         memo.GetLogicalExpressionIdentity(removed)});
+			it = inputs.erase(it);
+		}
+		return !pair->matches.empty();
 	}
 
 	NativeRuleFragment::CopyProgress copy;

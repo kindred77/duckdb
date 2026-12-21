@@ -225,6 +225,7 @@ struct InputRuleEligibility {
 	bool placement = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
+	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
 
@@ -259,6 +260,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		auto &op = entry.op.get();
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
+		}
+		if (eligible && entry.cte_scope.IsValid() && op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			eligible->materialized_join_graph = true;
 		}
 		if (eligible && !eligible->placement && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 		    op.children.size() == 1 && op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
@@ -785,7 +789,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
-	if (!options.stages && policy.enabled && eligible.has_mark && eligible.grouped_aggregates >= 2 &&
+	if (!options.stages && policy.enabled && eligible.has_mark &&
+	    (eligible.grouped_aggregates >= 2 || (eligible.grouped_aggregates && eligible.materialized_join_graph &&
+	                                          !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN))) &&
 	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
 	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER) && remaining / 8 > 0) {
 		// Explore grouped alternatives before join expansion can exhaust the query budget.
