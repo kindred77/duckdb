@@ -190,6 +190,9 @@ static NativeRuleDefinition CreateFilteringMarkRule() {
 	auto input = MemoPattern::CreateGroupPattern();
 	auto join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {input, input});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {join});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		return !op.expressions.empty();
+	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		const auto &child = binding.children[0];
 		const auto &op = context.memo.GetOperatorSnapshot(child.expression).GetOperator().Cast<LogicalComparisonJoin>();
@@ -1186,6 +1189,9 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(columns));
+}
+
+void RegisterNativeFilteringJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateFilteringMarkRule());
 	registry.RegisterRule(CreateFixedDomainRule<true>());
 	registry.RegisterRule(CreateFixedDomainRule<false>());
