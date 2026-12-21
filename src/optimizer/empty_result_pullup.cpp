@@ -31,41 +31,36 @@ unique_ptr<LogicalOperator> EmptyResultPullup::PullUpEmptyJoinChildren(unique_pt
 		break;
 	}
 
-	switch (join_type) {
-	case JoinType::SEMI:
-	case JoinType::INNER: {
-		for (auto &child : op->children) {
-			if (child->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-				op = make_uniq<LogicalEmptyResult>(std::move(op));
-				break;
-			}
+	for (idx_t i = 0; i < op->children.size(); i++) {
+		if (op->children[i]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT && JoinProducesEmpty(join_type, i)) {
+			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
-		break;
 	}
-	// For ANTI joins, if the right child is empty, the whole join collapses to the left child
-	case JoinType::ANTI: {
-		if (op->children[1]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT &&
-		    op->type != LogicalOperatorType::LOGICAL_EXCEPT) {
-			op = std::move(op->children[0]);
-			break;
-		}
-		if (op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-			op = make_uniq<LogicalEmptyResult>(std::move(op));
-		}
-		break;
-	}
-	case JoinType::MARK:
-	case JoinType::SINGLE:
-	case JoinType::LEFT: {
-		if (op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
-			op = make_uniq<LogicalEmptyResult>(std::move(op));
-		}
-		break;
-	}
-	default:
-		break;
+	if (join_type == JoinType::ANTI && op->type != LogicalOperatorType::LOGICAL_EXCEPT &&
+	    op->children[1]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		return LogicalJoin::PromoteJoinSide(std::move(op->children[0]),
+		                                    std::move(op->Cast<LogicalJoin>().left_projection_map));
 	}
 	return op;
+}
+
+bool EmptyResultPullup::JoinProducesEmpty(JoinType type, idx_t empty_child) {
+	switch (type) {
+	case JoinType::INNER:
+	case JoinType::SEMI:
+	case JoinType::RIGHT_SEMI:
+		return true;
+	case JoinType::ANTI:
+	case JoinType::MARK:
+	case JoinType::SINGLE:
+	case JoinType::LEFT:
+		return empty_child == 0;
+	case JoinType::RIGHT:
+	case JoinType::RIGHT_ANTI:
+		return empty_child == 1;
+	default:
+		return false;
+	}
 }
 
 unique_ptr<LogicalOperator> EmptyResultPullup::Optimize(unique_ptr<LogicalOperator> op) {

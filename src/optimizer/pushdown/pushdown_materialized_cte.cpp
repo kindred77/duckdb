@@ -38,10 +38,10 @@ static bool ConsumersPermitRestriction(const LogicalMaterializedCTE &cte, const 
 	       filtered_ref->table_index == cte.filter_dependency->row_scan;
 }
 
-static unique_ptr<Expression> CopyConsumerFilter(const CTEConsumer &consumer,
-                                                 const vector<ColumnBinding> &producer_bindings, bool may_skip) {
-	D_ASSERT(consumer.filter);
-	auto consumer_bindings = consumer.ref.GetColumnBindings();
+unique_ptr<Expression> CTEFilterInfo::CopyConsumerFilter(const LogicalFilter &filter,
+                                                         const vector<ColumnBinding> &consumer_bindings,
+                                                         const vector<ColumnBinding> &producer_bindings,
+                                                         bool may_skip) {
 	D_ASSERT(consumer_bindings.size() == producer_bindings.size());
 	ColumnBindingReplacer replacer;
 	for (idx_t i = 0; i < consumer_bindings.size(); i++) {
@@ -51,11 +51,11 @@ static unique_ptr<Expression> CopyConsumerFilter(const CTEConsumer &consumer,
 	replacer.BuildIndex();
 
 	bool all_repeatable = true;
-	for (auto &expr : consumer.filter->expressions) {
+	for (auto &expr : filter.expressions) {
 		all_repeatable &= !expr->IsVolatile() && !ExpressionBarrier::Contains(*expr);
 	}
 	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
-	for (auto &expr : consumer.filter->expressions) {
+	for (auto &expr : filter.expressions) {
 		if (ExpressionFilter::IsOptionalExpression(*expr)) {
 			continue;
 		}
@@ -91,7 +91,8 @@ static unique_ptr<Expression> GetConsumerRestriction(CTEFilterInfo &info,
 			continue;
 		}
 		auto conjunction =
-		    CopyConsumerFilter(consumer, info.producer_bindings, conditional_consumers.count(consumer.ref) != 0);
+		    CTEFilterInfo::CopyConsumerFilter(*consumer.filter, consumer.ref.GetColumnBindings(),
+		                                      info.producer_bindings, conditional_consumers.count(consumer.ref) != 0);
 		if (!conjunction) {
 			return nullptr;
 		}

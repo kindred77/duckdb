@@ -4,6 +4,7 @@
 #include "duckdb/execution/operator/schema/physical_create_trigger.hpp"
 #include "duckdb/execution/operator/schema/physical_create_type.hpp"
 #include "duckdb/execution/operator/schema/physical_create_view.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
@@ -11,6 +12,16 @@
 #include "duckdb/planner/operator/logical_create.hpp"
 
 namespace duckdb {
+
+PhysicalOperator &BuildNativeCreateType(PhysicalPlanGenerator &generator, LogicalCreate &op,
+                                        optional_ptr<PhysicalOperator> input) {
+	auto &create = generator.Make<PhysicalCreateType>(unique_ptr_cast<CreateInfo, CreateTypeInfo>(std::move(op.info)),
+	                                                  op.estimated_cardinality);
+	if (input) {
+		create.children.push_back(*input);
+	}
+	return create;
+}
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreate &op) {
 	switch (op.type) {
@@ -30,14 +41,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreate &op) {
 		return Make<PhysicalCreateFunction>(unique_ptr_cast<CreateInfo, CreateMacroInfo>(std::move(op.info)),
 		                                    op.estimated_cardinality);
 	case LogicalOperatorType::LOGICAL_CREATE_TYPE: {
-		auto &create = Make<PhysicalCreateType>(unique_ptr_cast<CreateInfo, CreateTypeInfo>(std::move(op.info)),
-		                                        op.estimated_cardinality);
+		D_ASSERT(op.children.size() <= 1);
+		optional_ptr<PhysicalOperator> input;
 		if (!op.children.empty()) {
-			D_ASSERT(op.children.size() == 1);
-			auto &plan = CreatePlanRecursive(*op.children[0]);
-			create.children.push_back(plan);
+			input = CreatePlanRecursive(*op.children[0]);
 		}
-		return create;
+		return BuildNativeCreateType(*this, op, input);
 	}
 	default:
 		throw NotImplementedException("Unimplemented type for logical simple create");

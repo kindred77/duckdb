@@ -225,6 +225,8 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 	case NativePhysicalImplementation::DELETE_OPERATOR:
 	case NativePhysicalImplementation::MERGE_INTO:
 	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::EXPORT_DATABASE:
+	case NativePhysicalImplementation::CREATE_TYPE:
 	case NativePhysicalImplementation::CREATE_TABLE_AS:
 	case NativePhysicalImplementation::COPY_TO_FILE:
 	case NativePhysicalImplementation::PREPARE:
@@ -427,6 +429,8 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::DELETE_OPERATOR:
 	case NativePhysicalImplementation::MERGE_INTO:
 	case NativePhysicalImplementation::INSERT:
+	case NativePhysicalImplementation::EXPORT_DATABASE:
+	case NativePhysicalImplementation::CREATE_TYPE:
 	case NativePhysicalImplementation::CREATE_TABLE_AS:
 	case NativePhysicalImplementation::COPY_TO_FILE:
 	case NativePhysicalImplementation::PREPARE:

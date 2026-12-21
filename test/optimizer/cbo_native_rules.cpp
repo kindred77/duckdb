@@ -309,14 +309,15 @@ static unique_ptr<LogicalOperator> GenerateDenseCSE(Planner &planner, ClientCont
 
 TEST_CASE("CBO resumes CSE analysis and occurrence selection at each work unit",
           "[cbo][cbo_native_rules][cbo_cse_single_step]") {
-	const auto shape = GENERATE(0, 1, 2);
+	const auto shape = GENERATE(0, 1, 2, 3);
 	CAPTURE(shape);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	const vector<string> expressions {"sign(sign(i)), sign(sign(i)), sign(i), sign(i)",
-	                                  "sign(i), CASE WHEN i>0 THEN sign(i) ELSE 0 END, sign(i)",
-	                                  "sum(sign(i)) FILTER (WHERE i>0), max(sign(i)) FILTER (WHERE i>0)"};
+	const vector<string> expressions {
+	    "sign(sign(i)), sign(sign(i)), sign(i), sign(i)", "sign(i), CASE WHEN i>0 THEN sign(i) ELSE 0 END, sign(i)",
+	    "sum(sign(i)) FILTER (WHERE i>0), max(sign(i)) FILTER (WHERE i>0)",
+	    "CASE WHEN i<0 THEN sign(i) ELSE sign(i) END, CASE WHEN i>0 THEN sign(i) ELSE 0 END, sign(i)"};
 	CSEGenerationTrace expected;
 	for (idx_t slice : {100000, 1, 2, 3, 7}) {
 		CAPTURE(slice);
@@ -802,6 +803,92 @@ TEST_CASE("CSE preserves argument evaluation after constant NULL vectors",
 	CHECK(*calls == (share ? 2 : 0));
 	REQUIRE(result->RowCount() == 2);
 	CheckGuardedCSEResult(*result, *independent);
+	con.Rollback();
+}
+
+TEST_CASE("CBO shares a guarded projection with a full input in either column order",
+          "[cbo][cbo_native_rules][cbo_cse_guard_order]") {
+	const bool guarded_first = GENERATE(false, true);
+	const bool full_input = GENERATE(false, true);
+	CAPTURE(guarded_first, full_input);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE guarded(v INTEGER); INSERT INTO guarded VALUES (1),(2)"));
+	auto calls = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("order_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                     [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *calls += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	con.BeginTransaction();
+	const string guarded = "CASE WHEN v=1 THEN order_probe(v) END";
+	const string other = full_input ? "order_probe(v)" : "CASE WHEN v<0 THEN order_probe(v) END";
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT " + (guarded_first ? guarded + "," + other : other + "," + guarded) + " FROM guarded");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto plan = ApplyGuardedCSE(con, *planner.binder, memo, root, false, full_input);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto independent = con.Query(make_uniq<LogicalPlanStatement>(memo.CopyRepresentativePlan(root)));
+	REQUIRE_NO_FAIL(*independent);
+	REQUIRE(*calls == (full_input ? 3 : 1));
+	*calls = 0;
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	CHECK(*calls == (full_input ? 2 : 1));
+	CheckGuardedCSEResult(*result, *independent);
+	con.Rollback();
+}
+
+TEST_CASE("CBO shares deterministic inputs without merging volatile projection calls",
+          "[cbo][cbo_native_rules][cbo_cse_volatile_projection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE inputs(v INTEGER); INSERT INTO inputs VALUES (1),(2)"));
+	auto rows = make_shared_ptr<idx_t>(0);
+	ScalarFunction probe("input_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                     [rows](DataChunk &args, ExpressionState &, Vector &result) {
+		                     *rows += args.size();
+		                     result.Reference(args.data[0]);
+	                     });
+	CreateScalarFunctionInfo info(std::move(probe));
+	con.context->RegisterFunction(info);
+	auto calls = make_shared_ptr<idx_t>(0);
+	ScalarFunction counter("volatile_call", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                       [calls](DataChunk &args, ExpressionState &, Vector &result) {
+		                       auto writer = FlatVector::Writer<int32_t>(result, args.size());
+		                       for (auto entry : args.data[0].Values<int32_t>()) {
+			                       writer.WriteValue(entry.GetValue() + NumericCast<int32_t>(++*calls));
+		                       }
+	                       });
+	counter.SetVolatile();
+	CreateScalarFunctionInfo counter_info(std::move(counter));
+	con.context->RegisterFunction(counter_info);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT volatile_call(input_probe(v)), volatile_call(input_probe(v)) FROM inputs");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto baseline = memo.CopyRepresentativePlan(root);
+	auto shared = ApplyGuardedCSE(con, *planner.binder, memo, root, false, true);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
+	REQUIRE_NO_FAIL(*expected);
+	CHECK(*rows == 4);
+	CHECK(*calls == 4);
+	*rows = 0;
+	*calls = 0;
+	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(shared)));
+	REQUIRE_NO_FAIL(*actual);
+	CHECK(*rows == 2);
+	CHECK(*calls == 4);
+	CheckGuardedCSEResult(*actual, *expected);
 	con.Rollback();
 }
 

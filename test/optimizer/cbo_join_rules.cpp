@@ -24,6 +24,7 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -535,6 +536,50 @@ TEST_CASE("CBO native query graph submits multiple executable join orders", "[cb
 	con.Rollback();
 }
 
+TEST_CASE("CBO resumes empty join proofs without losing preserved rows", "[cbo][cbo_join_rules][cbo_empty_join]") {
+	const string join = GENERATE("JOIN", "SEMI JOIN", "ANTI JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN");
+	const idx_t side = GENERATE(0, 1);
+	const bool blocked = GENERATE(false, true);
+	CAPTURE(join, side, blocked);
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	// Keep the syntactic side indices when binding RIGHT JOIN.
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET disabled_optimizers='join_order,build_side_probe_side'"));
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto input = JoinRuleInput(planner, con, "SELECT a.k FROM cbo_ja a " + join + " cbo_jb b ON a.k=b.k");
+	REQUIRE(input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	if (join == "RIGHT JOIN") {
+		REQUIRE(input->Cast<LogicalComparisonJoin>().join_type == JoinType::RIGHT);
+	}
+	input->children[side] = make_uniq<LogicalEmptyResult>(std::move(input->children[side]));
+	input->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 512 && status != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope scope(budget, blocked ? 1 : 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	const bool empty = join == "JOIN" || join == "SEMI JOIN" || (join == "RIGHT JOIN" && side == 1) ||
+	                   ((join == "LEFT JOIN" || join == "ANTI JOIN") && side == 0);
+	REQUIRE(search.GetCandidateRecords().size() == idx_t(empty));
+	if (empty) {
+		auto id = search.GetCandidateRecords().front().insertion.expression;
+		CHECK(memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_EMPTY_RESULT);
+		CHECK(memo.GetChildGroups(id).empty());
+		CHECK(memo.ResolveGroup(memo.GetExpressionGroup(id)) == memo.ResolveGroup(root));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO join generation preserves outer joins and respects disabled options", "[cbo][cbo_join_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -548,7 +593,8 @@ TEST_CASE("CBO join generation preserves outer joins and respects disabled optio
 		sql = JOIN_SQL;
 	}
 	SECTION("all join exploration disabled") {
-		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,disjunctive_join_rewriter,deliminator'"));
+		REQUIRE_NO_FAIL(con.Query(
+		    "SET disabled_optimizers='join_order,disjunctive_join_rewriter,deliminator,empty_result_pullup'"));
 		all_disabled = true;
 		sql = JOIN_SQL;
 	}

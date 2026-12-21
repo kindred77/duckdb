@@ -189,9 +189,9 @@ ColumnLookupResult 的额外预留用于元数据。主键查找在确认单行�
 | 表函数完整路径 | [table-in-out 切片](gporca_alignment_a5_table_in_out.md)已接通真实一元输入及合法常量参数源；定向及相邻 11/11、完整 CBO 684/684，0 跳过。 | [raw Delim/LATERAL](#delim-连接) 已验证 range 透传，继续核对其余 projected-input、其他函数/类型/策略、扩展及生命周期/资源边界；opaque/live 保护保留，不能用 fallback 关闭全族。 |
 | Join 的其余实现 | 普通 comparison Join 已接 HASH、NESTED_LOOP、[分段归并](#范围连接的分段归并)、[双范围 IEJoin](#双范围-iejoin)和[分块嵌套循环](#分块嵌套循环)，[位置连接](#位置连接)已接两种物理实现。[OR 自动准入](#or-拆分候选与自动准入)仍待复核。[ASOF 物理路径](#asof-连接)已接排序与反转循环，[非默认 Delim](#delim-连接)已接哈希、去重扫描和[完整消除候选](#deliminator-规则)。 | [哈希表达式键](#哈希表达式键)已验证排序规则归一化，继续核对其余算法的表达式键，对照原生合法算法和共享状态，逐族提供配方、真实子请求/统计、成本资源及固定执行；不能把新增枚举当完成。 |
 | 递归/特殊共享状态 | [递归 CTE](#递归-cte) 已接普通、带键及去相关后的 LATERAL 递归，验证同图重放、转换错误恢复和分区隔离。 | 本批收口。表达式连接键归 Join，资源全域证据随 #8。 |
-| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。[安全视图](#安全视图)已核对。[单文件导出](#单文件导出)已验证 CSV。[插入与建表写入](#插入与建表写入)已验证基础路径。[更新、删除与合并写入](#更新删除与合并写入)已验证非返回路径。[RETURNING](#返回写入结果) 已验证顶层投影。其余 COPY、DML、DDL 与扩展仍需核对。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
+| 其他关系节点与动作输入 | [常量 VALUES](#常量-values)和[含原生关系输入的动态 VALUES](#动态-values)复用原生投影、列数据扫描或表达式扫描。[CHUNK_GET](#列数据扫描) 支持独占和共享输入。[PIVOT](#透视表) 两种布局已核对。[安全视图](#安全视图)已核对。[单文件导出](#单文件导出)和[分区与多文件导出](#分区与多文件导出)已验证 CSV。[插入与建表写入](#插入与建表写入)已验证基础路径。[更新、删除与合并写入](#更新删除与合并写入)已验证非返回路径。[RETURNING](#返回写入结果) 已验证顶层投影。[写入 CTE、DDL 与扩展](#动作与共享规则边界)已分类，其余动作输入仍开放。 | 随 Delim 迁移验证相关 EXPRESSION_GET。分别核对语义必需 lowering、固定语句包装、动作 sink 与需要搜索的关系孩子。 |
 | mandatory aggregate 准备入口 | [已验证的原生准备流程](gporca_alignment_a5_mandatory_entry.md)在完整、参数已绑定的 Planner 中先 lowering，再由只读 Can/Should 检查实际展开图；删除 CBO 中滞后重复调用。 | 当前 histogram/mode/entropy 六组合、真实直接 CBO 与正常公共执行已验证，并保留原生 SQL PREPARE 重绑定；其余族和未知扩展展开图继续逐项准入，不能用 fallback 关闭迁移。 |
-| 规则与后处理 | 当前有九个注册入口；[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
+| 规则与后处理 | [十个注册入口及共享规则边界](#动作与共享规则边界)已复核，[聚合基础候选及原生输入准备](gporca_alignment_a5_aggregate_alternatives.md)已有运行证据，仍未逐项对应原有全部顶层和表达式规则。 | 逐项核对规则合法性、禁用策略、发生身份、volatile/副作用、列映射以及成本相关准备/后处理，保留原有 S5 清单完整范围。 |
 | 旧接口退出 | [A5.4 审计](gporca_alignment_a5_4_audit.md)确认抽象 EnforceProperties/MATERIALIZE 只有测试调用。 | [已完成旧接口退出](gporca_alignment_a5_4_enforcer_exit.md)，纯属性检查保留，真实 native enforcer 替代模拟器；继续核对其余旧接口与构建引用。 |
 
 以上是具体待办，不是新的排除清单。源码明确拒绝的形态依然属于原定 Task 8 范围；静态审阅不充当运行 RED。对现有已接纳族仍须核对完整覆盖矩阵，不能只补表中缺失节点就关闭 A5。
@@ -558,11 +558,10 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - #6 的语句入口只搜索 COPY TO 的关系输入，写入动作留在唯一的外层节点。检查选定孩子的列数、
   名称数量与含排序规则的类型。原生和 CBO 共用已接收物理孩子的 CreatePlan 重载，路径展开一次，
   临时文件、顺序要求与批写模式由原生写入器处理。选定成本仅代表关系孩子，未对写入方式定价。
-- 直接验证单个 CSV sink、过滤排序、返回行数、读回列序和值及分区负例。开启 CBO 的参数路径、
+- 直接验证单个 CSV sink、过滤排序、返回行数、读回列序和值及当时的分区负例。开启 CBO 的参数路径、
   表头、覆盖与旧选项 4 个 SQL 文件通过。相邻及默认回归 155 项通过，均零跳过。
   头文件依赖 17 个对象无过期，最高采样 79°C。未引入外部依赖。未验收其他格式及多机执行。
-- 分区、写入排序键、轮转、每线程文件和写入统计回调保留原生路径。后续须核对分区统计和
-  copy_to_propagate_statistics 对绑定数据的影响。
+- 分区、轮转和每线程输出见[分区与多文件导出](#分区与多文件导出)。
 
 ### 插入与建表写入
 
@@ -630,3 +629,163 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   边界值、关闭统计传播、插入新行后重规划。定向 4 项通过，CBO 安全视图原始 SQL 五文件完整通过，
   含 secure_view_statistics.test 第 151、199 行。相邻和默认回归 383 项通过，均零跳过，
   最高采样 75°C。多列联合矛盾和非原生表函数尚未验证。
+
+### 分区与多文件导出
+
+- #6 将原先拒绝的 PARTITION_BY、PER_THREAD_OUTPUT 和 FILE_SIZE_BYTES 接入同一个 COPY TO 包装。
+  先核对分区槽位范围与输入布局，原生 CreatePlan 根据选定孩子处理顺序和批写限制。
+  排序键、路径表达式与 copy_to_propagate_statistics 回调仍走原生入口。
+- 直接安装选定计划，按非首列分区并从目录回读键，三种写法均核对返回行数和所有行值。
+  定向 2 项、开启 CBO 的 6 个 SQL 文件、默认与相邻回归 163 项通过，均零跳过。最高采样 72°C。
+  未断言实际并发写入数或轮转文件数。未增加外部依赖。
+- 未从估算值推断整数键上下界。缺少 partition_stats 时沿用原生通用分区路径，可能失去有界整数键加速。
+  仅在有实际热点或误选证据时追加性能验证。写入回调仍需核对绑定数据所有权与调用次数。
+
+### 动作与共享规则边界
+
+- 以 be8ba5cc27f 核对 PhysicalPlanGenerator 和 Binder。无查询的建表、视图定义、宏、序列、
+  schema 和触发器创建没有待搜索的执行孩子。CREATE INDEX 必须先检查冲突、注册依赖并向 GET 安装
+  index_template，索引类型还可替换计划。LOGICAL_EXTENSION_OPERATOR 由扩展 CreatePlan 负责。
+  保留原生入口，不能直接套用 CTAS。未验证外部扩展执行。
+- bind_create.cpp 的查询枚举有单列 VARCHAR 输入，值顺序影响枚举顺序。bind_export.cpp 的 EXPORT
+  可组合多个 COPY 动作。前者需核对列转换、顺序与目录写入，后者需证明每个动作恰好一次。
+  两项保留在 #6，不将普通 UNION 规则直接用于动作树。
+- CostBasedOptimizer 当前调用十个规则注册函数。第 43 项 COMMON_SUBEXPRESSIONS 在投影和聚合上
+  用 BINDING_LAYOUTS，排除分区和 TopKey 来源。第 46 项 COMMON_SUBPLAN 用 BINDING_REGION，
+  仅生成聚合分支输出与聚合输出两种共享布局。禁用选项分别绑定，不能从这些用例推断任意子树已覆盖。
+- 原生 RunBuiltInOptimizers 对 CTEContainsDML 跳过 COMMON_SUBPLAN。CBO 的语句写入包装不适用于
+  关系内部的写入，本轮验证 ShouldOptimize 拒绝该计划。cbo_action_cte 在原表仅有 1 时插入 100，
+  两个相同过滤分支分别看到一行，最终共两行。今后开放前需证明跨写入的统计失效与共享隔离。
+  不在每次规划额外遍历整棵树。
+- 定向 1 项，开启 CBO 的 dml_cte_statistics、test_art_create_if_exists、pivot_enum 三文件，
+  默认与相邻 12 项均通过，零跳过，最高采样 66°C。原生兼容性通过不算作 CBO 候选迁移完成。
+
+### 任意谓词连接的聚合共享
+
+- 第 46 项。MemoPattern 的形状筛选与实际根检查同步接受 LOGICAL_ANY_JOIN。与比较连接共用
+  普通连接类型白名单，MARK 仍限已核对的比较连接。复用原有分支匹配、列重映射、可重复性和
+  谓词安全检查。仅共享聚合输入，保留连接谓词及两侧输出，不更改自动 OR 改写准入。
+- cbo_shared_any_root 直接核对原始 Memo、标量性质及候选生成。LEFT 和 FULL 两种连接，
+  10003 行、含空键、左右聚合列序不同，coalesce(l.k,r.k) IS NULL 在 300000 预算内由
+  两个 TABLE_SCAN 变为一个 TABLE_SCAN 与两个 CTE_SCAN。零预算、禁用 common_subplan、
+  可抛错的整数加法各保留两次扫描。每组一次普通执行和两次预编译重放，与默认结果逐值相同。
+- 定向 1 项、含该用例的相邻回归 26 项通过，零跳过，最高采样 71°C。未引入依赖。
+  扫描数证明工作减少，未据此推断耗时。未实测其余连接方向，未放宽按位或函数的可抛错声明。
+
+### 条件分支与直接输出共享
+
+- 第 43 项。修复前，同一投影的 CASE 分支先于直接输出时没有候选，交换列序才生成共享槽。
+  CBO 分析在仍有后续标量输出时暂存条件位置。匹配到无条件的直接输出才把它放到候选位置首位，
+  旧条件位置仍标作条件使用。只有条件位置时不产生候选。先匹配到嵌套的无条件位置时仍从该处重新计数。
+  最终仍检查输入绑定、屏障、异常与易变性。聚合槽、原生替换入口和成本阈值未变。
+- cbo_cse_guard_order 用两行输入逐值比较独立与共享计划，两种列序的探针处理量均从 3 行降至 2 行。
+  只有条件分支时保持 1 行。cbo_cse_single_step 增加多个条件位置在前的用例，1、2、3、7 单位
+  分段与大预算的生成工作、候选计划及执行结果一致。预算内多保留部分位置，未推断端到端时间收益。
+- 定向 7 项及后续包含这些用例的相邻和默认回归 39 项通过。开启 CBO 的四个 SQL 文件中
+  3 个通过，cse_volatile_aggregate_filter.test 第 9 行仍有两次 sha256(s)，保留原计划断言。
+  全部零跳过，最高采样 76°C，无新增依赖。下一步单独核对易变父表达式下的确定性子树。
+
+### 易变投影内的确定性子树
+
+- 第 43 项。聚合准备先把每个易变 FILTER 按原顺序放进投影。原规则拒绝整个易变投影，
+  cse_volatile_aggregate_filter.test 第 9 行暴露两次 sha256(s)。改由 CSE 分析标量子树，
+  仅移动原有规则证明可共享的部分。易变聚合本身仍不进入该改写。
+- 新候选只在生成器内部封存。生成时检查下层无需独立求值，上层仍需独立求值。Memo 入组前核对
+  所属 Memo、逻辑表达式身份、来源与目标组、原输入和输出绑定。仅上层继承原求值身份，
+  仍通过原有合并检查，未开放任意投影之间的身份复用。
+- 第 9 行转绿后，第 14 行仍报告多次 sha256。原因是 RewriteRoot 把旧文本写成了新别名。
+  现在保留显式别名，未命名的上层表达式直接显示重写后的列引用。原始测试文件未改动。
+- cbo_cse_volatile_projection 对同一输入的两个易变调用逐值对照，确定性子树处理 4 行降至 2 行，
+  易变处理保持 4 行且顺序一致。开启 CBO 的四个 SQL 文件全部通过，含前一节失败原文件的
+  易变 FILTER、确定性 FILTER 下推和查询结果。该结果不代表所有易变表达式都可共享。
+- 定向 1 项及含该项的默认与相邻回归 51 项均通过，零跳过。两份头文件各 18、22 个依赖对象复核
+  无过期，编译时匿名类型链接警告已修正，最高采样 78°C。未新增外部依赖。
+
+### 连接空集上拉
+
+- 第 24 项 EMPTY_RESULT_PULLUP。10 行 small_d 与 100000 行 large_d 按 i 连接，small_d.k = i+2。
+  非连接列 k>500000 经统计证明为空。改动前 CBO 仍有 NESTED_LOOP_JOIN、EMPTY_RESULT 和
+  large_d 的 SEQ_SCAN，改动后只剩 EMPTY_RESULT。k>10 仍返回一行。记录的是选定图，
+  扫描节点消失不能换算为实读行数或耗时收益。
+- 原生 EmptyResultPullup 和 CBO 共用连接方向判断，覆盖左右保留方向和半连接。原生 ANTI
+  右侧为空时经 PromoteJoinSide 保留左侧投影。CBO 以左右两个方向匹配比较、任意谓词和交叉连接，
+  一侧必须为逻辑 EMPTY_RESULT，另一侧限无过滤、无采样、无时间旅行的普通 DuckDB 表扫描。
+  检查可重复性与标量安全，不能用零行估算代替证明。
+- 候选封存来源和两个孩子的逻辑身份，登记时核对归并后的组和输出绑定。物理空集没有输入，
+  Memo 仍从来源连接追溯扫描发生身份。没有放宽其他替代方案的合并条件。
+- cbo_empty_join 覆盖两种内连接方向、交叉连接、保留侧、禁用和插入新行后重规划。
+  Memo 直接核对 INNER、SEMI、ANTI、LEFT、RIGHT、FULL 两侧空集在单单位与连续探索下的候选数量。
+  固定语法左右侧时关闭 build_side_probe_side，防止 Binder 先把 RIGHT 换成 LEFT。
+  默认与相邻回归 35 项通过，含原 Q16 预算和重放，零跳过。三个头文件各 18、22、2 个依赖对象
+  无过期，最高采样 78°C。无新增依赖。
+- CBO 原始 SQL 中 empty_joins 和 anti_join_empty_rhs_projection_map 通过。cte_inlining_empty_result
+  第 57 行计划断言失败，之前的查询结果断言通过，后续断言待复核。单独开关 empty_result_pullup 均为
+  STREAMING_LIMIT 输入 EMPTY_RESULT，两个 CTE_SCAN 仍连接。交给第 2、23 项验证空定义内联。
+  另一个对照 k=3 AND k=2 仍保留连接两侧扫描，属于关系过滤改写丢弃输入时的求值证明缺口，
+  不从过滤命中率推断为空。其余子树、双空输入与 ANTI 右侧提升的 CBO 候选继续开放。
+
+### 空定义内联
+
+- 第 2、23 项。核对 CTEInlining、NativeRuleFragment、Memo 的扫描求值身份及公共子计划规则。
+  原生多引用内联复制定义，直接复制会重复扫描身份。新增递归匹配沿投影、过滤、排序、TopN 和
+  常量 LIMIT 取实际 EMPTY_RESULT 证据。复用 CTE_INLINING 开关、绑定游标、预算续跑与候选定价。
+  首个消费者用 CreateIdentity 接原定义组，其余按原绑定和类型生成空结果，只重建变化的祖先。
+  H=1 保留原物化竞争，H>1 未验证交换或远端物化。
+- cbo_empty_cte 核对固定执行，显式物化、禁用、非空及空输入 COUNT 均保留两次消费。
+  不穿透聚合、嵌套 CTE、Delim 或易变定义，不从估算行数推断空集。普通非空内联仍开放。
+  cte_inlining_empty_result 第 57、63 行从有 CTE 和两次 CTE_SCAN 变为两个 EMPTY_RESULT 且无 CTE。
+  CBO 配置 5 个 SQL 文件和默认及相邻 26 项通过，含原 Q16 预算，零跳过。
+  单任务构建最高采样 77°C，18 个头文件依赖对象无过期，无新增依赖。
+
+### 查询生成枚举
+
+- #6 核对 bind_create、StatementSink、plan_create、PhysicalCreateType。单孩子 DuckDB 查询枚举
+  复用 Binder 的单列检查与 VARCHAR 投影，关系输入走现有选择与固定构造，外层只执行一次目录写入。
+  两个入口共用 BuildNativeCreateType。原生串行 sink 按首次出现顺序去重并忽略 NULL，
+  无查询的字面量和类型别名仍走原生入口。未改变执行器、排序成本和远端能力。
+- cbo_enum_input 核对固定 CREATE_TYPE 和一次扫描，数值降序 12、7、3 转字符串后保持次序。
+  验证重复、NULL、空输入、多列拒绝、失败后同名重试和字面量。
+  create_enum_collection_alias、least_greatest_enum、pivot_enum 在 CBO 配置下通过，
+  默认及相邻 18 项通过，含原 Q16 预算，零跳过。单任务构建最高采样 79°C，
+  两个头文件各 17、3 个依赖对象无过期，无新增依赖。
+
+### 数据库导出
+
+- #6 核对 bind_export、StatementSink、BuildNativeSetOperation 和 PhysicalExport。
+  Binder 生成单个 COPY 或保持顺序的 UNION ALL。准入和固定构造共同核对数量、顺序和文件目标，
+  逐个选择 COPY 的关系孩子，动作列表不参加集合改写。复用原生 COPY、集合构造和导出元数据写入。
+  无表导出没有搜索孩子，仍走原生入口。原 COPY 对路径表达式、排序及统计回调的限制不变。
+- 每个关系孩子使用独立 Memo，按绑定顺序消耗整条语句剩余的可选预算，累计成本、工作量和诊断，
+  阶段记录按输入顺序追加。固定包装不参与定价。H=1 验证，未覆盖远端导出或多节点提交。
+- cbo_export_input 核对一表、两表分别一次、两次 COPY 和扫描，回导到独立数据库核对各表内容。
+  两表的可选预算合计上限为 1。CBO 配置下空字符串、类型化 NULL、索引、带引号枚举四个
+  SQL 文件通过；默认及相邻 20 项通过，含原 Q16 预算，零跳过。单任务构建最高采样 77°C，
+  两个头文件各 17、3 个依赖对象无过期，无新增依赖。
+
+### 单引用内联
+
+- 第 2、23 项。复用空定义的候选生成和原生 ClassifyLogicalOperatorLocalRepeatability。
+  普通内联只允许一次引用，不复制生产者，遇第二次引用即退出。生产者按可选工作预算检查，
+  排除嵌套引用、不可重复输入和副作用。已有空定义证明仍可处理常量 LIMIT 和多个消费者。
+  未扩大到非空多次引用的复制，也未改变显式物化和禁用开关。
+- 同一张两行表，客户端普通扫描、过滤、SUM 三例各从 CTE 和一次 CTE_SCAN 变为直接读取，
+  过滤 i=2 从消费侧移到 SEQ_SCAN。cbo_single_cte 验证列别名、聚合、显式物化、两次引用、
+  random 和禁用，cbo_empty_cte 补单次引用。默认及相邻 23 项、CBO 配置 9 个 SQL 文件均通过，
+  含共享安全、阶段成本和原 Q16 预算，零跳过。单任务构建最高采样 74°C。无新增依赖。
+
+### 物化 CTE 过滤
+
+- 第 11、14、20 项的 FilterPushdown::RewriteAndRestrictCTEs 负责普通消费者限制，
+  同时要求 FILTER_PUSHDOWN 和 CTE_FILTER_PUSHER。第 15、21 项的 CTEJoinFilterPusher
+  仅处理 filter_dependency 指定的关联域，需复制额外来源并定价，仍开放。
+- 提取并共用 CTEFilterInfo::CopyConsumerFilter。所有直接消费者都提供安全条件才用 OR
+  限制生产者，保留消费端原条件和完整物化方案。复用原有内联遍历、可重复性检查与预算，
+  仅从原始 CTE 生成，重新分配定义标识并同步引用，避免两个不同生产者组共用统计所有者。
+  单机验证，未评估跨节点传输。无新增依赖。
+- cbo_restricted_cte 在一万行输入上验证生产端出现限制、单条件和双分支结果为 1、2 行；
+  存在无限制消费者、屏障或禁用任一开关时不加限制，nextval 调用一万次。
+  默认及相邻 27 项通过，含 Q16 原预算，单任务构建最高采样 77°C，头文件 3 个依赖对象无过期。
+- CBO 配置 cte_filter_pusher_settings 通过。cte_filter_pushdown_chain 第 12 行缺跨定义传播，
+  cte_filter_pushdown_predicates 第 23 行缺可能抛错 CAST 的双位置计划，后续断言未验证。
+  两项均为计划失败。待具备跨层生产者请求与统计身份、条件消费求值证明后再打开相应边界，
+  不放宽易变和错误保护。当前不继续叠加单例匹配。

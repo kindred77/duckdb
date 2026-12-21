@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
@@ -251,7 +252,8 @@ TEST_CASE("CBO isolates column data occurrences and rejects unsafe layouts",
 	con.Rollback();
 }
 
-static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql) {
+static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql,
+                                           optional_idx work_limit = {}) {
 	optional_ptr<PhysicalOperator> fixed;
 	con.BeginTransaction();
 	{
@@ -260,9 +262,16 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
-		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		CostBasedOptimizerOptions options;
+		if (work_limit.IsValid()) {
+			options.optional_work_limit = work_limit.GetIndex();
+		}
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		auto physical = optimizer.Optimize(std::move(planner.plan));
 		REQUIRE(optimizer.GetInfo().had_incumbent);
+		if (work_limit.IsValid()) {
+			CHECK(optimizer.GetInfo().optional_work <= work_limit.GetIndex());
+		}
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared.GetName()));
 		owner.physical_plan = std::move(physical);
 		owner.names = planner.names;
@@ -403,6 +412,57 @@ TEST_CASE("CBO preserves mutation row identifiers and MERGE action inputs",
 	REQUIRE(CHECK_COLUMN(*after, 1, {108, 8, 5}));
 }
 
+TEST_CASE("CBO keeps write CTEs outside pre-write scan proofs and sharing",
+          "[cbo][cbo_plan_selection][cbo_action_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; CREATE TABLE items AS SELECT 1 AS i"));
+	const string sql = "WITH added AS (INSERT INTO items VALUES (100) RETURNING i) "
+	                   "SELECT count(*) FROM items WHERE i=100 UNION ALL SELECT count(*) FROM items WHERE i=100";
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan->CTEContainsDML());
+		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
+	con.Commit();
+	auto rows = con.Query(sql);
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {1, 1}));
+	auto total = con.Query("SELECT count(*) FROM items");
+	REQUIRE_NO_FAIL(*total);
+	REQUIRE(CHECK_COLUMN(*total, 0, {2}));
+}
+
+TEST_CASE("CBO feeds ordered query values to the native enum sink", "[cbo][cbo_plan_selection][cbo_enum_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; CREATE TABLE enum_values(i INTEGER);"
+	                          "INSERT INTO enum_values VALUES (3),(12),(NULL),(3),(7)"));
+	const string sql = "CREATE TYPE ranked AS ENUM (SELECT i FROM enum_values ORDER BY i DESC)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::CREATE_TYPE);
+	REQUIRE(fixed.children.size() == 1);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 1);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	auto labels = con.Query("SELECT unnest(enum_range(NULL::ranked))");
+	REQUIRE_NO_FAIL(*labels);
+	REQUIRE(CHECK_COLUMN(*labels, 0, {"12", "7", "3"}));
+	REQUIRE_FAIL(con.Query("CREATE TYPE retry_enum AS ENUM (SELECT error('bad label') FROM enum_values)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE retry_enum AS ENUM (SELECT 'unused' WHERE false)"));
+	auto empty = con.Query("SELECT len(enum_range(NULL::retry_enum))");
+	REQUIRE_NO_FAIL(*empty);
+	REQUIRE(CHECK_COLUMN(*empty, 0, {0}));
+	REQUIRE_FAIL(con.Query("CREATE TYPE bad_enum AS ENUM (SELECT 1,2)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE literal_enum AS ENUM ('b','a')"));
+}
+
 TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_selection][cbo_write_input]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -442,6 +502,41 @@ TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_se
 	REQUIRE(CHECK_COLUMN(*total, 0, {100}));
 }
 
+TEST_CASE("CBO keeps one ordered COPY per exported table", "[cbo][cbo_plan_selection][cbo_export_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; SET debug_enable_cbo=true; CREATE TABLE items(i INTEGER); INSERT INTO items VALUES (7),(9)"));
+	for (idx_t count : {1, 2}) {
+		auto path = TestCreatePath("cbo_export_" + to_string(count));
+		TestDeleteDirectory(path);
+		if (count == 2) {
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE tags(t VARCHAR); INSERT INTO tags VALUES ('two')"));
+		}
+		auto sql = "EXPORT DATABASE " + Value(path).ToSQLString() + " (FORMAT CSV)";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql, count == 2 ? optional_idx(1) : optional_idx());
+		REQUIRE(fixed.type == PhysicalOperatorType::EXPORT);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::COPY_TO_FILE) == count);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == count);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		DuckDB restored(nullptr);
+		Connection target(restored);
+		REQUIRE_NO_FAIL(target.Query("SET threads=1; IMPORT DATABASE " + Value(path).ToSQLString()));
+		auto items = target.Query("SELECT i FROM items ORDER BY i");
+		REQUIRE_NO_FAIL(*items);
+		REQUIRE(CHECK_COLUMN(*items, 0, {7, 9}));
+		if (count == 2) {
+			auto tags = target.Query("SELECT t FROM tags");
+			REQUIRE_NO_FAIL(*tags);
+			REQUIRE(CHECK_COLUMN(*tags, 0, {"two"}));
+		}
+		TestDeleteDirectory(path);
+	}
+}
+
 TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -464,14 +559,174 @@ TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_pl
 	REQUIRE(CHECK_COLUMN(*data, 0, {7, 5, 3, 1}));
 	REQUIRE(CHECK_COLUMN(*data, 1, {14, 10, 6, 2}));
 	TestDeleteFile(path);
+}
 
-	con.BeginTransaction();
-	Parser parser(*con.context);
-	parser.ParseQuery("COPY (SELECT 1 AS i,2 AS n) TO " + file + " (FORMAT CSV, PARTITION_BY(i))");
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
-	con.Commit();
+TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cbo_plan_selection][cbo_copy_out]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET debug_enable_cbo=true"));
+	auto run = [&](const string &name, const string &options, const string &pattern) {
+		CAPTURE(options);
+		auto path = TestCreatePath("cbo_selected_copy_" + name);
+		TestDeleteDirectory(path);
+		auto sql = "COPY (SELECT i*2 AS n, i%2 AS k FROM range(8) t(i) WHERE i>=4) TO " + Value(path).ToSQLString() +
+		           " (FORMAT CSV, HEADER, " + options + ")";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(fixed.type == PhysicalOperatorType::COPY_TO_FILE);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {4}));
+		auto data = con.Query("SELECT n,k FROM read_csv(" + Value(path + pattern).ToSQLString() +
+		                      ", header=true, hive_partitioning=true) ORDER BY n");
+		REQUIRE_NO_FAIL(*data);
+		REQUIRE(CHECK_COLUMN(*data, 0, {8, 10, 12, 14}));
+		REQUIRE(CHECK_COLUMN(*data, 1, {0, 1, 0, 1}));
+		TestDeleteDirectory(path);
+	};
+	run("hive", "PARTITION_BY(k)", "/k=*/*.csv");
+	run("thread", "PER_THREAD_OUTPUT", "/*.csv");
+	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
+}
+
+TEST_CASE("CBO restricts materialized inputs only when every reader is filtered",
+          "[cbo][cbo_plan_selection][cbo_restricted_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE data_cte AS SELECT i FROM range(10000) t(i);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &body, bool restricted, idx_t rows) {
+		const string sql = "WITH q(k) AS MATERIALIZED (SELECT i FROM data_cte) " + body;
+		CAPTURE(sql, restricted);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(root.type == PhysicalOperatorType::CTE);
+		REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 1);
+		reference<PhysicalOperator> input = root.children[0].get();
+		bool filtered = false;
+		while (input.get().type != PhysicalOperatorType::TABLE_SCAN) {
+			filtered |= input.get().type == PhysicalOperatorType::FILTER;
+			REQUIRE(input.get().children.size() == 1);
+			input = input.get().children[0].get();
+		}
+		auto &scan = input.get().Cast<PhysicalTableScan>();
+		filtered |= scan.table_filters && scan.table_filters->ColumnFilterCount();
+		CHECK(filtered == restricted);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == rows);
+	};
+	const string first = "SELECT k FROM q WHERE k=4";
+	check(first, true, 1);
+	check(first + " UNION ALL SELECT k FROM q WHERE k=9", true, 2);
+	check(first + " UNION ALL SELECT k FROM q", false, 10001);
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE calls"));
+	check("SELECT k FROM q WHERE nextval('calls') <= 3", false, 3);
+	auto calls = con.Query("SELECT currval('calls')");
+	REQUIRE_NO_FAIL(*calls);
+	REQUIRE(CHECK_COLUMN(*calls, 0, {10000}));
+	check("SELECT k FROM q WHERE __internal_barrier(k=4)", false, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
+	check(first, false, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	check(first, false, 1);
+}
+
+TEST_CASE("CBO competes single reference CTEs without duplicating the producer",
+          "[cbo][cbo_plan_selection][cbo_single_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE src_cte(i INTEGER); INSERT INTO src_cte VALUES (1),(2);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, idx_t consumers, int64_t expected) {
+		CAPTURE(sql);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == consumers);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 1);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	const string filtered = "WITH q(k,v) AS (SELECT i,i+7 FROM src_cte) SELECT v::BIGINT FROM q WHERE k=2";
+	check(filtered, 0, 9);
+	check("WITH q AS (SELECT sum(i) s FROM src_cte) SELECT s::BIGINT FROM q", 0, 3);
+	check("WITH q AS MATERIALIZED (SELECT i FROM src_cte) SELECT i::BIGINT FROM q WHERE i=2", 1, 2);
+	check("WITH q AS (SELECT i FROM src_cte) SELECT count(*) FROM q a JOIN q b ON a.i=b.i", 2, 2);
+	check("WITH q AS (SELECT random() r FROM src_cte) SELECT count(r) FROM q", 1, 2);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_inlining'"));
+	check(filtered, 1, 9);
+}
+
+TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][cbo_plan_selection][cbo_empty_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE data_cte(i INTEGER); INSERT INTO data_cte VALUES (1);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &definition, idx_t consumers, idx_t rows) {
+		const string sql = "WITH q(k) AS " + definition + " SELECT a.k FROM q a JOIN q b ON a.k=b.k";
+		CAPTURE(sql, consumers);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == consumers);
+		if (!consumers) {
+			CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::EMPTY_RESULT) == 2);
+		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == rows);
+	};
+	const string empty = "(SELECT i FROM data_cte WHERE NULL LIMIT 61)";
+	const string single = "WITH q(k) AS " + empty + " SELECT k FROM q";
+	auto prepared = con.Prepare(single);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, single);
+	CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == 0);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	CHECK(result->RowCount() == 0);
+	check(empty, 0, 0);
+	check("MATERIALIZED " + empty, 2, 0);
+	check("(SELECT count(*) FROM data_cte WHERE NULL)", 2, 1);
+	check("(SELECT i FROM data_cte LIMIT 61)", 2, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_inlining'"));
+	check(empty, 2, 0);
+}
+
+TEST_CASE("CBO pulls proven empty join inputs above a plain scan", "[cbo][cbo_plan_selection][cbo_empty_join]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE small_d AS SELECT i,i+2 k FROM range(10) t(i);"
+	                          "CREATE TABLE large_d AS SELECT i FROM range(100000) t(i);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &sql, idx_t scans, idx_t rows) {
+		CAPTURE(sql, scans);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == scans);
+		if (!scans) {
+			CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::EMPTY_RESULT) == 1);
+		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == rows);
+	};
+	const string inner = "SELECT a.i,b.i FROM small_d a JOIN large_d b ON a.i=b.i WHERE a.k>500000";
+	check(inner, 0, 0);
+	check("SELECT b.i,a.k FROM large_d b JOIN small_d a ON b.i=a.i WHERE a.k>500000", 0, 0);
+	check("SELECT a.i FROM small_d a CROSS JOIN large_d b WHERE a.k>500000", 0, 0);
+	check("SELECT a.i FROM small_d a JOIN large_d b ON a.i=b.i WHERE a.k>10", 2, 1);
+	check("SELECT a.i FROM small_d a LEFT JOIN large_d b ON a.i=b.i AND b.i<0", 1, 10);
+	check("SELECT a.i FROM small_d a ANTI JOIN large_d b ON a.i=b.i AND b.i<0", 1, 10);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='empty_result_pullup'"));
+	check(inner, 1, 0);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers; INSERT INTO small_d VALUES (12,500001)"));
+	check(inner, 2, 1);
 }
 
 TEST_CASE("CBO requires row statistics to prune a filtered scan", "[cbo][cbo_plan_selection][cbo_empty_scan]") {

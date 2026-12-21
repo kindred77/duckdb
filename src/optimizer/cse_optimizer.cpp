@@ -59,10 +59,17 @@ struct CSEOccurrencePaths {
 	idx_t lookup_work;
 	idx_t comparison_work;
 	idx_t nodes;
+	bool needs_unconditional;
 
 	void Append(uint32_t node, bool short_circuited) {
 		if (repeated.empty()) {
 			repeated.push_back(first);
+		}
+		if (needs_unconditional && !short_circuited) {
+			// Slot selection starts with the full-batch occurrence, even if a guarded use was visited first.
+			std::swap(repeated.front(), node);
+			needs_unconditional = false;
+			short_circuited = true;
 		}
 		if (short_circuited) {
 			conditional.push_back(repeated.size());
@@ -190,8 +197,12 @@ struct CSEAnalysisState {
 			counts.pending_hash = CombineHash(expr.Hash(), Hash<idx_t>(work.nodes));
 		}
 		auto &bucket = (kept_filter ? counts.filter_buckets : counts.buckets)[*counts.pending_hash];
-		// Only advance past a representative after the complete comparison rejects it.
+		auto new_class = [&]() {
+			return CSEOccurrencePaths {node,       {},         {}, lookup_work, work.nodes + work.comparison,
+			                           work.nodes, conditional};
+		};
 		bool reuse_slot = false;
+		// Only advance past a representative after the complete comparison rejects it.
 		auto &collision = counts.collision;
 		for (; collision < bucket.size(); collision++) {
 			const auto entry = bucket[collision];
@@ -208,6 +219,9 @@ struct CSEAnalysisState {
 					counts.slot_sources.emplace(path, counts.index.GetPath(origin.first));
 					// Copy the rewritten slot source after visiting the duplicate root.
 					counts.root_work.at(path.front())++;
+				} else if (origin.needs_unconditional && !conditional && counts.index.entries.at(node).parent != node) {
+					// Only an output root guarantees a full input independent of enclosing expression selection.
+					counts.paths[entry] = new_class();
 				} else {
 					counts.paths[entry].Append(node, conditional);
 				}
@@ -215,9 +229,11 @@ struct CSEAnalysisState {
 			}
 		}
 		const bool first = collision == bucket.size();
-		if (first && (kept_filter || !conditional)) {
+		const bool later_output =
+		    op.type == LogicalOperatorType::LOGICAL_PROJECTION && counts.root + 1 < counts.offsets.size();
+		if (first && (kept_filter || !conditional || later_output)) {
 			bucket.push_back(counts.paths.size());
-			counts.paths.push_back({node, {}, {}, lookup_work, work.nodes + work.comparison, work.nodes});
+			counts.paths.push_back(new_class());
 		}
 		counts.pending_hash = nullopt;
 		collision = 0;
@@ -687,12 +703,12 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 		decltype(counts.buckets)().swap(counts.buckets);
 		decltype(counts.filter_buckets)().swap(counts.filter_buckets);
 	}
-	// First unconditional occurrences are already in visitor order.
+	// A guarded use alone never authorizes an eager projection.
 	for (; counts.collected < counts.paths.size(); counts.collected++) {
 		auto &paths = counts.paths[counts.collected];
 		if (!counts.collecting) {
 			checkpoint();
-			if (paths.repeated.empty()) {
+			if (paths.needs_unconditional || paths.repeated.empty()) {
 				continue;
 			}
 			counts.collecting = true;

@@ -108,6 +108,8 @@ enum class NativePhysicalImplementation : uint8_t {
 	UPDATE,
 	DELETE_OPERATOR,
 	MERGE_INTO,
+	CREATE_TYPE,
+	EXPORT_DATABASE,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

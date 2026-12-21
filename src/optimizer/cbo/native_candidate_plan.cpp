@@ -1,4 +1,6 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/optimizer/empty_result_pullup.hpp"
+#include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/common_subplan_optimizer.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -1150,6 +1152,59 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	}
 };
 
+void NativeCandidatePlan::GenerateEmptyJoin(const MemoBinding &binding, NativeRuleContext &context,
+                                            NativeCandidateEmitter &emit) {
+	const auto &memo = context.memo;
+	const auto &source = memo.GetOperatorSnapshot(binding.expression);
+	const auto &op = source.GetOperator();
+	if (binding.children.size() != 2 || source.RequiresSeparateEvaluation() ||
+	    (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op.type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
+	     op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT)) {
+		return;
+	}
+	const auto left = binding.children[0].expression;
+	const auto right = binding.children[1].expression;
+	const auto &lhs = memo.GetOperatorSnapshot(left);
+	const auto &rhs = memo.GetOperatorSnapshot(right);
+	const idx_t side = lhs.GetOperator().type == LogicalOperatorType::LOGICAL_EMPTY_RESULT ? 0 : 1;
+	const auto &scan = side == 0 ? rhs : lhs;
+	if ((side == 1 && rhs.GetOperator().type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) ||
+	    scan.GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+	    (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+	     !EmptyResultPullup::JoinProducesEmpty(op.Cast<LogicalJoin>().join_type, side))) {
+		return;
+	}
+	const auto &get = scan.GetOperator().Cast<LogicalGet>();
+	if (!TableScanFunction::SupportsBindDataCopy(get.function) || !get.bind_data || get.bind_info ||
+	    get.dynamic_filters || get.at_clause || get.extra_info.sample_options || get.table_filters.HasFilters() ||
+	    !memo.GetChildGroups(side == 0 ? right : left).empty()) {
+		return;
+	}
+	const auto &data = get.bind_data->Cast<TableScanBindData>();
+	if (!data.table.IsDuckTable() || data.is_index_scan || data.is_create_index || data.index_template ||
+	    !CanShareInput(source, context.budget) || !CanShareInput(scan, context.budget)) {
+		if (context.budget.IsExhausted()) {
+			emit.Suspend(GenerateEmptyJoin);
+		}
+		return;
+	}
+	auto result = make_uniq<LogicalEmptyResult>(op.types, source.GetOutputBindings());
+	result->ResolveOperatorTypes();
+	NativeCandidatePlan candidate;
+	candidate.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(result)).snapshot, {});
+	candidate.empty_join = make_uniq<EmptyJoinCertificate>(
+	    EmptyJoinCertificate {memo,
+	                          binding.expression,
+	                          memo.GetLogicalExpressionIdentity(binding.expression),
+	                          {left, right},
+	                          {memo.GetLogicalExpressionIdentity(left), memo.GetLogicalExpressionIdentity(right)}});
+	auto mapping = memo.GetGroupSlotMapping(memo.GetExpressionGroup(binding.expression), binding.group,
+	                                        [&]() { context.budget.CheckInterrupt(); });
+	if (!emit.EmitPlanCandidate(std::move(candidate), std::move(mapping))) {
+		emit.Suspend(GenerateEmptyJoin);
+	}
+}
+
 void NativeCandidatePlan::GenerateSharedAggregate(const MemoBinding &binding, NativeRuleContext &context,
                                                   NativeCandidateEmitter &emit, SharedAggregateLayout layout) {
 	// The matching stack borrows the plan owner across stage boundaries.
@@ -1793,6 +1848,12 @@ const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const 
 }
 
 void NativeCandidatePlan::CheckUnsealed() const {
+	if (empty_join) {
+		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed empty join");
+	}
+	if (volatile_projection) {
+		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed volatile projection");
+	}
 	if (top_key || row_number || shared_aggregate) {
 		throw InvalidInputException("Cannot modify or expose operator expressions in a sealed %s candidate",
 		                            top_key ? "TopKey" : (row_number ? "row-number" : "shared aggregate"));
