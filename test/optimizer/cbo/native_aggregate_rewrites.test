@@ -270,3 +270,28 @@ physical_plan	<!REGEX>:(?s).*sum_no_overflow.*
 
 statement ok
 RESET disabled_optimizers;
+
+# Prove both filters before matching aggregates. A selective filter must remain distinct.
+statement ok
+CREATE TABLE filter_bounds AS SELECT k, v FROM bounded_sums;
+
+query II
+EXPLAIN SELECT k, sum(v) FILTER (WHERE k>=0) AS a, sum(v) FILTER (WHERE k > -1) AS b FROM filter_bounds GROUP BY k;
+----
+physical_plan	<!REGEX>:(?s).*(FILTER|sum.*sum).*
+
+query III
+SELECT k, sum(v) FILTER (WHERE k>=0), sum(v) FILTER (WHERE k>0) FROM filter_bounds GROUP BY k ORDER BY k;
+----
+0	1	NULL
+1	2	2
+
+statement ok
+INSERT INTO filter_bounds VALUES (NULL, 3);
+
+query III
+SELECT k, sum(v) FILTER (WHERE k>=0), sum(v) FROM filter_bounds GROUP BY k ORDER BY k NULLS LAST;
+----
+0	1	1
+1	2	2
+NULL	NULL	3

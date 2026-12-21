@@ -228,6 +228,7 @@ NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &con
 
 struct AggregateStatisticsGeneration {
 	AggregateProofProgress proof;
+	optional<NativeStatisticsColumns> scan_columns;
 
 	vector<ColumnBinding> bindings;
 	column_binding_map_t<unique_ptr<BaseStatistics>> columns;
@@ -243,13 +244,28 @@ struct AggregateStatisticsGeneration {
 		auto &input = *plan.children[0];
 		if (bindings.empty()) {
 			bindings = input.GetColumnBindings();
+			// Expose filters proven true before common aggregate matching, not just during physical costing.
+			if (input.type == LogicalOperatorType::LOGICAL_GET) {
+				auto group = fragment.GetInputGroup(input);
+				if (group && bindings == context.memo.GetOriginalOutputBindings(*group)) {
+					scan_columns.emplace(context.GetStatistics().GetGroupColumns(*group));
+				}
+			}
 		}
 		NotNullExpressionAnalyzer nonnull(context.optimizer.context, plan,
 		                                  AggregateInputProof(context, fragment, checkpoint, proof));
 		for (; column < bindings.size(); column++) {
 			if (!pending_column) {
 				checkpoint();
-				pending_column = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
+				if (scan_columns) {
+					auto &source = scan_columns->GetColumn(column);
+					if (source.statistics && source.type.EqualsIncludingCollation(input.types[column])) {
+						pending_column = source.statistics->ToUnique();
+					}
+				}
+				if (!pending_column) {
+					pending_column = BaseStatistics::CreateUnknown(input.types[column]).ToUnique();
+				}
 			}
 			BoundColumnRefExpression ref(input.types[column], bindings[column]);
 			if (nonnull.IsNotNull(input, ref)) {

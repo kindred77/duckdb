@@ -5798,7 +5798,7 @@ TEST_CASE("CBO native common aggregate alternatives share generated helper state
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
 		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
 		if (CommonAggregateCalls(*fixed, "avg") || CommonAggregateCalls(*fixed, "count") != 1 ||
-		    CommonAggregateCalls(*fixed, "sum") != 1) {
+		    CommonAggregateCalls(*fixed, "sum") + CommonAggregateCalls(*fixed, "sum_no_overflow") != 1) {
 			continue;
 		}
 		shared_costed = true;
@@ -7301,14 +7301,16 @@ TEST_CASE("Aggregate statistics resume across filtered calls without publishing 
 
 TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and original count expressions",
           "[cbo][cbo_native_rules][cbo_a58_count_statistics]") {
+	const bool selective = GENERATE(false, true);
 	for (auto scenario : {pair<idx_t, idx_t> {32, 64}, {128, 64}, {512, 64}, {512, 128}}) {
 		const auto limit = scenario.first;
 		const auto calls = scenario.second;
-		CAPTURE(limit, calls);
+		CAPTURE(limit, calls, selective);
 		DuckDB db(nullptr);
 		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL)"));
 		REQUIRE_NO_FAIL(
-		    con.Query("CREATE TABLE count_inputs(v INTEGER NOT NULL); INSERT INTO count_inputs VALUES(10)"));
+		    con.Query(selective ? "INSERT INTO count_inputs VALUES(-1),(200)" : "INSERT INTO count_inputs VALUES(10)"));
 		con.BeginTransaction();
 		string sql = "SELECT count(*)";
 		for (idx_t i = 0; i < calls; i++) {
@@ -7327,7 +7329,7 @@ TEST_CASE("CBO aggregate statistics local limits preserve atomic retry and origi
 		policy.work_limit = limit;
 		NativeRuleSearch limited(optimizer, memo, budget, registry, policy);
 		const auto result = limited.ApplyRule(original, RuleId(5));
-		if (limit == 512 && calls == 64) {
+		if (selective && limit == 512 && calls == 64) {
 			REQUIRE(result == NativeRuleResult::COMPLETED);
 			REQUIRE(limited.GetCandidateRecords().size() == 1);
 			auto &record = limited.GetCandidateRecords()[0];
