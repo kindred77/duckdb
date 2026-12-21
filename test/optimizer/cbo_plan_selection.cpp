@@ -726,6 +726,37 @@ static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const s
 	return joins;
 }
 
+TEST_CASE("CBO runtime key domains share one demand scan", "[cbo][cbo_plan_selection][cbo_runtime_domain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE f AS SELECT (i%1000)::INTEGER k,i::BIGINT v FROM range(10000)t(i);"
+	    "CREATE VIEW projected AS SELECT (k+1000)%1000 k,v FROM f;"
+	    "CREATE TABLE demand(k INTEGER,label VARCHAR);INSERT INTO demand VALUES(1,'a'),(2,'b'),(2,'c'),(NULL,'d');"
+	    "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &source, bool shared) {
+		CAPTURE(source);
+		const string sql = "SELECT d.label, a.s FROM demand d LEFT JOIN (SELECT k,sum(v)s FROM " + source +
+		                   " GROUP BY k)a USING(k) ORDER BY d.label";
+		CHECK(bool(ComparisonJoinCandidates(con, sql).count(JoinType::SEMI)) == shared);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 2);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::CTE_SCAN) == (shared ? 2 : 0));
+		for (idx_t pass = 0; pass < 2; pass++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(*result, 0, {"a", "b", "c", "d"}));
+			REQUIRE(CHECK_COLUMN(*result, 1, {45010, 45020, 45020, Value()}));
+		}
+	};
+	check("projected", true);
+	check("f", false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='duplicate_eliminated_domain'"));
+	check("projected", false);
+}
+
 TEST_CASE("CBO removes only covering fixed restrictions", "[cbo][cbo_plan_selection][cbo_remove_domain]") {
 	DuckDB db(nullptr);
 	Connection con(db);

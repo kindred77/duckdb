@@ -128,16 +128,18 @@ bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool 
 	return result;
 }
 
-template <bool demand_left>
-static NativeRuleDefinition CreateFixedDomainRule() {
+template <bool demand_left, bool runtime>
+static NativeRuleDefinition CreateDomainRule() {
 	NativeRuleDefinition rule;
-	rule.name = demand_left ? "fixed_domain_left" : "fixed_domain_right";
+	rule.name = runtime ? (demand_left ? "runtime_domain_left" : "runtime_domain_right")
+	                    : (demand_left ? "fixed_domain_left" : "fixed_domain_right");
 	rule.option = OptimizerType::DUPLICATE_ELIMINATED_DOMAIN;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	auto values = MemoPattern::CreateOperatorPattern(
 	    LogicalOperatorType::LOGICAL_EXPRESSION_GET,
 	    {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)});
-	auto demand = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {values});
+	auto demand = runtime ? MemoPattern::CreatePartitionInputPattern()
+	                      : MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {values});
 	auto aggregate = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                    {MemoPattern::CreatePartitionInputPattern()});
 	auto grouped = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {aggregate});
@@ -150,11 +152,15 @@ static NativeRuleDefinition CreateFixedDomainRule() {
 		       join.duplicate_eliminated_columns.empty();
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		auto source = binding.children[demand_left ? 0 : 1].children[0].expression;
 		auto group = binding.children[demand_left ? 1 : 0].children[0].expression;
 		auto &memo = context.memo;
-		if (memo.GetPartitionedSource(group).IsValid() || memo.GetTopKeySource(group).IsValid() ||
-		    !memo.GetOperatorSnapshot(source).GetOperator().Cast<LogicalExpressionGet>().IsFoldable()) {
+		if (memo.GetPartitionedSource(group).IsValid() || memo.GetTopKeySource(group).IsValid()) {
+			return false;
+		}
+		if (!runtime && !memo.GetOperatorSnapshot(binding.children[demand_left ? 0 : 1].children[0].expression)
+		                     .GetOperator()
+		                     .Cast<LogicalExpressionGet>()
+		                     .IsFoldable()) {
 			return false;
 		}
 		return IsRegionLegal(binding, context);
@@ -165,16 +171,21 @@ static NativeRuleDefinition CreateFixedDomainRule() {
 		    DuplicateEliminatedDomainOptimizer domains(optimizer);
 		    domains.Optimize(plan);
 		    optimizer.context.InterruptCheck();
-		    if (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-		        plan->children[side]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
-		        plan->children[side]->children[0]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		    if (runtime && plan->type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			    return false;
 		    }
-		    auto &restriction = *plan->children[side]->children[0]->children[0];
+		    auto &consumer = runtime ? *plan->children[1] : *plan;
+		    if (consumer.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		        consumer.children[side]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+		        consumer.children[side]->children[0]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			    return false;
+		    }
+		    auto &restriction = *consumer.children[side]->children[0]->children[0];
 		    return restriction.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		           restriction.Cast<LogicalComparisonJoin>().join_type == JoinType::SEMI &&
 		           restriction.children[1]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-		           restriction.children[1]->children[0]->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
+		           restriction.children[1]->children[0]->type ==
+		               (runtime ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_EXPRESSION_GET) &&
 		           NativePhysicalCandidateProvider::HasImplementation(restriction);
 	    },
 	    64, 64);
@@ -1193,7 +1204,9 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 
 void RegisterNativeFilteringJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateFilteringMarkRule());
-	registry.RegisterRule(CreateFixedDomainRule<true>());
-	registry.RegisterRule(CreateFixedDomainRule<false>());
+	registry.RegisterRule(CreateDomainRule<true, false>());
+	registry.RegisterRule(CreateDomainRule<false, false>());
+	registry.RegisterRule(CreateDomainRule<true, true>());
+	registry.RegisterRule(CreateDomainRule<false, true>());
 }
 } // namespace duckdb
