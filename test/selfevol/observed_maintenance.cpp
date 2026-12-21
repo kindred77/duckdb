@@ -12,6 +12,7 @@
 #include "test_helpers.hpp"
 #include <cstdio>
 #ifdef SELFEVOL_JITLINK_BUDGET
+#include "../../src/selfevol/compiler/llvm/jit_artifact.hpp"
 #include "../../src/selfevol/compiler/llvm/projection_emitter.hpp"
 #include "../../src/selfevol/compiler/llvm/region_emitter.hpp"
 #include "../../src/selfevol/compiler/llvm/aggregate_emitter.hpp"

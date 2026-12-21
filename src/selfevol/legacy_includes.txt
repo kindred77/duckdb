@@ -12,7 +12,6 @@ compiler/compiled_projection.hpp -> runtime/projection_experiment.hpp
 compiler/llvm/aggregate_compiler.cpp -> runtime/aggregate_experiment.hpp
 compiler/llvm/aggregate_compiler.cpp -> runtime/nullable_input.hpp
 compiler/llvm/aggregate_emitter.hpp -> runtime/aggregate_experiment.hpp
-compiler/llvm/filter_compiler.cpp -> maintenance/set_cost.hpp
 compiler/llvm/filter_compiler.cpp -> runtime/filter_experiment.hpp
 compiler/llvm/filter_compiler.cpp -> runtime/kernel_contract.hpp
 compiler/llvm/filter_compiler.cpp -> runtime/kernel_trial.hpp

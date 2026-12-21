@@ -8,6 +8,7 @@
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "jit_artifact.hpp"
 #include "projection_emitter.hpp"
 #include "region_kernel.hpp"
 #include <array>

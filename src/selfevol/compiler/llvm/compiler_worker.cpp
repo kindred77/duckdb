@@ -1,4 +1,4 @@
-// Linux test-bundle helper. Input and output are private anonymous files.
+// Linux isolated compiler. Input and output are private anonymous files.
 #include "aggregate_emitter.hpp"
 #include "byte_equality_emitter.hpp"
 #include "linked_image.hpp"
@@ -7,10 +7,7 @@
 #include "region_emitter.hpp"
 #include <cstring>
 #include <type_traits>
-#include <llvm-c/Core.h>
-#include <llvm-c/Analysis.h>
-#include <llvm-c/TargetMachine.h>
-#include <llvm-c/Transforms/PassBuilder.h>
+#include "worker_codegen.hpp"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -23,9 +20,6 @@ bool Limit(int resource, rlim_t bytes) {
 	rlimit limit {bytes, bytes};
 	return setrlimit(resource, &limit) == 0;
 }
-bool Valid(LLVMModuleRef module) {
-	return !LLVMVerifyModule(module, LLVMReturnStatusAction, nullptr);
-}
 template <class EMITTER>
 int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 	typename EMITTER::Request request {};
@@ -35,24 +29,6 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 		return 3;
 	}
 	EMITTER emitter(request);
-	auto module = emitter.ir;
-	auto triple = LLVMGetDefaultTargetTriple();
-	LLVMSetTarget(module, triple);
-	if (!Valid(module) || LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
-		return 5;
-	}
-	LLVMTargetRef target = nullptr;
-
-	char *message = nullptr;
-	if (LLVMGetTargetFromTriple(triple, &target, &message)) {
-		return 6;
-	}
-	auto machine = LLVMCreateTargetMachine(target, triple, LLVMGetHostCPUName(), LLVMGetHostCPUFeatures(),
-	                                       LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelJITDefault);
-	if (!machine) {
-		return 6;
-	}
-	LLVMSetModuleDataLayout(module, LLVMCreateTargetDataLayout(machine));
 	// These emitters already supply their own compact loops. Skip the extra loop pipeline.
 	const char *pipeline = "default<O2>";
 	if constexpr (std::is_same_v<EMITTER, FilterEmitter>) {
@@ -72,19 +48,11 @@ int CompileRequest(const struct stat &info, const LinkTarget &destination) {
 			pipeline = "function(instcombine,simplifycfg,early-cse)";
 		}
 	}
-	if (LLVMRunPasses(module, pipeline, nullptr, LLVMCreatePassBuilderOptions()) || !Valid(module)) {
-		return 7;
+	WorkerObject object(nullptr, LLVMDisposeMemoryBuffer);
+	if (auto status = EmitWorkerObject(emitter.ir, pipeline, max_bytes, object)) {
+		return status;
 	}
-	LLVMMemoryBufferRef object = nullptr;
-	if (LLVMTargetMachineEmitToMemoryBuffer(machine, module, LLVMObjectFile, &message, &object)) {
-		return 8;
-	}
-	auto size = LLVMGetBufferSize(object);
-	if (!size || size > max_bytes) {
-		return 9;
-	}
-	// The one-shot process owns the entire LLVM arena.
-	return LinkKernel(destination, LLVMGetBufferStart(object), size);
+	return LinkKernel(destination, LLVMGetBufferStart(object.get()), LLVMGetBufferSize(object.get()));
 }
 } // namespace
 

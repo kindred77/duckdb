@@ -1,28 +1,12 @@
 #pragma once
 #include "llvm_module.hpp"
+#include "predicate.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 
 namespace duckdb {
 namespace selfevol {
 namespace llvm_backend {
 constexpr uint32_t CAST_OVERFLOW = UINT32_MAX;
-inline LLVMIntPredicate Predicate(ExpressionType type) {
-	switch (type) {
-	case ExpressionType::COMPARE_LESSTHAN:
-		return LLVMIntSLT;
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		return LLVMIntSLE;
-	case ExpressionType::COMPARE_GREATERTHAN:
-		return LLVMIntSGT;
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		return LLVMIntSGE;
-	case ExpressionType::COMPARE_EQUAL:
-		return LLVMIntEQ;
-	default:
-		return static_cast<LLVMIntPredicate>(0);
-	}
-}
-
 struct FilterRequest {
 	enum class Shape : uint8_t { CONJUNCTION, CHECKED_CAST, SMALL_SET, BIG_SET, BIG_PREDICATE };
 	struct Term {

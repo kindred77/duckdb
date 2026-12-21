@@ -18,7 +18,7 @@ struct SetCost {
 };
 
 //! Experimental, per-Program calibration. No compilation, sampling or mutable optimizer state in Rank.
-class SetCostModel {
+class SetCostModel : public CountPolicy {
 public:
 	explicit SetCostModel(const Program &graph);
 	//! Measured per-batch nanoseconds for flat short/full and dictionary short/full/wide.
@@ -29,9 +29,9 @@ public:
 		double flat_short, flat_full, dict_short, dict_full, dict_wide;
 	};
 	void Calibrate(std::optional<SetVariant> variant, Samples samples, std::optional<Samples> dense = {});
-	enum class Path : uint8_t { NATIVE, GENERIC, LLVM };
 	void CalibrateGeneric(Samples sparse, Samples dense);
-	Path SelectCount(const FilterBinding &binding, idx_t rows, idx_t entries, std::optional<idx_t> selected) const;
+	Path SelectCount(const FilterBinding &binding, idx_t rows, idx_t entries,
+	                 std::optional<idx_t> selected) const override;
 	bool PreferLinearCount(const FilterBinding &binding, idx_t rows, idx_t entries,
 	                       std::optional<idx_t> selected) const;
 	vector<SetCost> Rank(const FilterBinding &binding, SetWork flat, SetWork dictionary,

@@ -2,6 +2,7 @@
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 namespace duckdb {
 namespace selfevol {
+class SetCostModel;
 struct ObservedProjection;
 struct ProjectionWindow;
 const ObservedProjection *SelectHotProjection(const ProjectionWindow &window);
