@@ -1,18 +1,18 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
-#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
-#include "duckdb/selfevol/runtime/nullable_input.hpp"
-#include "duckdb/selfevol/runtime/kernel_contract.hpp"
-#include "duckdb/selfevol/runtime/kernel_trial.hpp"
+#include "duckdb/selfevol/kernel/input/smallint_set_input.hpp"
+#include "duckdb/selfevol/kernel/input/nullable_input.hpp"
+#include "duckdb/selfevol/kernel/kernel_contract.hpp"
+#include "duckdb/selfevol/kernel/filter_trial.hpp"
 
 #include <algorithm>
 #include "duckdb/execution/ht_entry.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/kernel/filter.hpp"
 #include "jit_artifact.hpp"
 #include "filter_emitter.hpp"
 #include "byte_equality_emitter.hpp"
-#include "duckdb/selfevol/runtime/scan_decode.hpp"
+#include "duckdb/selfevol/kernel/byte_equality.hpp"
 #include "region_kernel.hpp"
 
 namespace duckdb {
@@ -28,7 +28,7 @@ unique_ptr<ByteEquality> ByteEquality::Compile(shared_ptr<JitPageBudget> budget)
 			equal = reinterpret_cast<Entry>(Lookup("scan_equal"));
 		}
 		bool Equal(array_ptr<const uint8_t> left, array_ptr<const uint8_t> right) const override {
-			return left.size() >= 64 && left.size() <= ScanDecode::MAX_BYTES && left.size() == right.size() &&
+			return left.size() >= 64 && left.size() <= ByteEquality::MAX_BYTES && left.size() == right.size() &&
 			       left.data() && right.data() && equal(left.data(), right.data(), NumericCast<uint32_t>(left.size()));
 		}
 	};
@@ -196,7 +196,7 @@ std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, Selection
 }
 
 std::optional<idx_t> CompiledFilter::TrySelect(const DataChunk &input, SelectionVector &output,
-                                               KernelTrial &trial) const {
+                                               FilterTrial &trial) const {
 	auto result = Select(input, output, false, &trial);
 	if (!result || !input.size()) {
 		trial.Skip();
@@ -542,7 +542,7 @@ std::optional<idx_t> CompiledFilter::TryScan(const Vector &column, const Selecti
 }
 
 std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVector &output, bool eager,
-                                            KernelTrial *trial) const {
+                                            FilterTrial *trial) const {
 	auto n = input.size();
 	if (!n) {
 		return 0;
@@ -707,7 +707,7 @@ std::optional<idx_t> CompiledFilter::Select(const DataChunk &input, SelectionVec
 		}
 		return selected;
 	};
-	auto hits = trial ? trial->Run(n, run, [] { return std::chrono::steady_clock::now(); }) : run(eager);
+	auto hits = trial ? trial->RunBatch(n, std::ref(run)) : run(eager);
 	if (module->checked_cast && hits == CAST_OVERFLOW) {
 		return std::nullopt;
 	}

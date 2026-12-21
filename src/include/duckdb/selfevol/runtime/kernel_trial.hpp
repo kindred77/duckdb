@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/common/typedefs.hpp"
+#include "duckdb/selfevol/kernel/filter_trial.hpp"
 #include <array>
 #include <chrono>
 
@@ -34,12 +34,15 @@ struct TrialHistory {
 
 //! Owned by one local execution state. The caller supplies its share of the
 //! query budget.
-class KernelTrial {
+class KernelTrial : public FilterTrial {
 public:
 	static constexpr idx_t MAX_PAIRS = 8;
 	explicit KernelTrial(TrialPolicy policy, idx_t estimated_blocks);
 	void Reset(idx_t estimated_blocks);
-	void Skip();
+	void Skip() override;
+	idx_t RunBatch(idx_t rows, const Invoke &invoke) override {
+		return Run(rows, invoke, [] { return std::chrono::steady_clock::now(); });
+	}
 	void Finish();
 	const TrialHistory &History() const {
 		return history;

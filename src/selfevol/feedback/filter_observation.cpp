@@ -2,8 +2,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
-#include "duckdb/selfevol/runtime/smallint_set_input.hpp"
-#include "duckdb/selfevol/runtime/nullable_input.hpp"
+#include "duckdb/selfevol/kernel/input/smallint_set_input.hpp"
+#include "duckdb/selfevol/kernel/input/nullable_input.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include <atomic>
 

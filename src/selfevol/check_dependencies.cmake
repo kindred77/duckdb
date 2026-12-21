@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 # Direct module dependencies. Run at build time so header edits also trigger the check.
+set(allowed_kernel program)
 set(allowed_program suboperator)
 set(allowed_lowering program)
 set(allowed_feedback program)
@@ -26,6 +27,14 @@ foreach(root IN ITEMS "${impl}" "${api}")
       if(line MATCHES "[<\"]duckdb/selfevol/(([^/]+)/[^>\"]+)[>\"]")
         set(edge "${path} -> ${CMAKE_MATCH_1}")
         set(target "${CMAKE_MATCH_2}")
+        if(module STREQUAL "maintenance" AND CMAKE_MATCH_1 STREQUAL "kernel/jit_page_budget.hpp")
+          continue()
+        endif()
+        # Feedback and calibration may borrow read-only vectors, never executable kernels.
+        if((module STREQUAL "feedback" OR module STREQUAL "maintenance") AND
+           CMAKE_MATCH_1 MATCHES "^kernel/input/")
+          continue()
+        endif()
         if(NOT target IN_LIST allowed)
           if(NOT edge IN_LIST exceptions)
             message(FATAL_ERROR "Forbidden SelfEvolution include: ${edge}")

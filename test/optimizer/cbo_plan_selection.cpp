@@ -782,6 +782,103 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 	check(sql, false);
 }
 
+TEST_CASE("CBO simplifies null-rejecting outer joins and restores null outputs after anti conversion",
+          "[cbo][cbo_plan_selection][cbo_outer_simplification]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE l(i INTEGER); CREATE TABLE r(j INTEGER); INSERT INTO l VALUES "
+	                          "(1),(2),(NULL); INSERT INTO r VALUES (1),(NULL)"));
+	const string both = "SELECT i,j FROM l FULL JOIN r ON i=j WHERE i IS NOT NULL AND j IS NOT NULL";
+	const string anti = "SELECT i,j FROM l LEFT JOIN r ON i=j WHERE j IS NULL ORDER BY i NULLS LAST";
+	CHECK(ComparisonJoinCandidates(con, both).count(JoinType::INNER));
+	CHECK(ComparisonJoinCandidates(con, anti).count(JoinType::ANTI));
+	CHECK_FALSE(
+	    ComparisonJoinCandidates(con, "SELECT i,j FROM l LEFT JOIN r ON i IS NOT DISTINCT FROM j WHERE j IS NULL")
+	        .count(JoinType::ANTI));
+	auto prepared = con.Prepare(anti);
+	REQUIRE_FALSE(prepared->HasError());
+	for (auto budget : {idx_t(0), idx_t(300000)}) {
+		InstallFixedQuery(con, *prepared, anti, budget);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {2, Value()}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {Value(), Value()}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='outer_join_simplification'"));
+	CHECK(ComparisonJoinCandidates(con, both).count(JoinType::OUTER));
+	CHECK_FALSE(ComparisonJoinCandidates(con, anti).count(JoinType::ANTI));
+}
+
+TEST_CASE("CBO exposes projected window joins only with a partition proof and a unique lookup",
+          "[cbo][cbo_plan_selection][cbo_window_join_pushdown]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5);"
+	                          "CREATE TABLE keys(k INTEGER PRIMARY KEY); INSERT INTO keys VALUES (1);"
+	                          "CREATE TABLE copies(k INTEGER); INSERT INTO copies VALUES (1),(1);"
+	                          "CREATE VIEW w AS SELECT i,j,row_number() OVER(PARTITION BY i ORDER BY j) rn FROM t"));
+	const string sql = "SELECT w.*,k FROM w JOIN keys ON w.i=k ORDER BY j";
+	auto pushed = [&](const string &query) {
+		bool found = false;
+		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
+			if (memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_WINDOW) {
+				auto input = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+				found |=
+				    memo.GetOperatorSnapshot(input).GetOperator().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+			}
+		});
+		return found;
+	};
+	CHECK(pushed(sql));
+	CHECK(pushed("SELECT * FROM keys JOIN w ON w.i=k"));
+	CHECK_FALSE(pushed("SELECT * FROM w JOIN copies ON w.i=k"));
+	CHECK_FALSE(pushed("SELECT * FROM w JOIN keys ON w.j=k"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 1, {3, 4}));
+	REQUIRE(CHECK_COLUMN(*result, 2, {1, 2}));
+	REQUIRE(CHECK_COLUMN(*result, 3, {1, 1}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='window_join_pushdown'"));
+	CHECK_FALSE(pushed(sql));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='projection_pullup'"));
+	CHECK_FALSE(pushed(sql));
+}
+
+TEST_CASE("CBO shares a window input for full partition aggregates only",
+          "[cbo][cbo_plan_selection][cbo_shared_window]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (NULL,3),(NULL,4),(1,5)"));
+	const string sql = "SELECT j,sum(j) OVER(PARTITION BY i) FROM t ORDER BY j";
+	CHECK(ComparisonJoinCandidates(con, sql).count(JoinType::INNER));
+	CHECK_FALSE(
+	    ComparisonJoinCandidates(
+	        con, "SELECT sum(j) OVER(PARTITION BY i ORDER BY j ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t")
+	        .count(JoinType::INNER));
+	bool shared = false;
+	VisitLogicalCandidates(
+	    con, "SELECT i,sum(count(*)) OVER() FROM t GROUP BY i", [&](const Memo &memo, GroupExpressionId id) {
+		    shared |= memo.GetOperatorSnapshot(id).GetOperator().type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+	    });
+	CHECK(shared);
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 1);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {3, 4, 5}));
+	REQUIRE(CHECK_COLUMN(*result, 1, {7, 7, 5}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='window_self_join'"));
+	CHECK_FALSE(ComparisonJoinCandidates(con, sql).count(JoinType::INNER));
+}
+
 TEST_CASE("CBO explores grouping sets with shared producers and preserves grouping outputs",
           "[cbo][cbo_plan_selection][cbo_grouping_sets]") {
 	DuckDB db(nullptr);

@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/window_self_join.hpp"
+#include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/grouping_sets_optimizer.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -1529,6 +1532,31 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	    },
 	    64, 64);
 	registry.RegisterRule(std::move(grouping));
+
+	NativeRuleDefinition window;
+	window.name = "shared_window_aggregate";
+	window.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	window.option = OptimizerType::WINDOW_SELF_JOIN;
+	window.pattern =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_WINDOW, {MemoPattern::CreateGroupPattern()});
+	window.root_predicate = [](const LogicalOperator &op) {
+		return !op.expressions.empty() &&
+		       op.expressions.front()->GetExpressionType() == ExpressionType::WINDOW_AGGREGATE &&
+		       !op.HasVolatileExpressions();
+	};
+	window.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return context.filter_properties->IsRewriteSafe(binding.children.front().group);
+	};
+	window.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    WindowSelfJoinOptimizer rewrite(optimizer);
+		    if (!rewrite.TryShareWindowInput(plan)) {
+			    return false;
+		    }
+		    return NativePhysicalCandidateProvider::HasImplementation(*plan->children[1]);
+	    },
+	    64, 64);
+	registry.RegisterRule(std::move(window));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

@@ -4,7 +4,7 @@
 
 ## 逻辑输出与可执行实现
 
-[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/runtime/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，[M5.3I.1](m53i1.md) 已实现单个 DOUBLE 计算结果的专用写入入口。下述选择 ABI 均不能接收值出口。
+[M5.3G](m53g.md) 在 [KernelContract](../../src/include/duckdb/selfevol/kernel/kernel_contract.hpp) 中区分选择与值输出。列槽按位置映射到宿主类型，常量单独校验。选择出口需要能容纳全部输入行的行号缓冲区。值出口逐列校验结果类型、顺序和行容量，保留 NULL，[M5.3I.1](m53i1.md) 已实现单个 DOUBLE 计算结果的专用写入入口。下述选择 ABI 均不能接收值出口。
 
 ## 调用边界
 
@@ -35,7 +35,7 @@
 
 ### BIGINT 受检转换与比较（ABI 3）
 
-[M5.3H.1](m53h.md) 仅接受 FLAT_WITH_VALIDITY。[输入适配器](../../src/include/duckdb/selfevol/runtime/nullable_input.hpp)校验类型、容量和对齐。列指针表第 0 项为连续 int64，第 1 项为可空的 64 位有效位图指针，空指针表示全部有效。常量槽为非空 int32。
+[M5.3H.1](m53h.md) 仅接受 FLAT_WITH_VALIDITY。[输入适配器](../../src/include/duckdb/selfevol/kernel/input/nullable_input.hpp)校验类型、容量和对齐。列指针表第 0 项为连续 int64，第 1 项为可空的 64 位有效位图指针，空指针表示全部有效。常量槽为非空 int32。
 
 先查有效位，再读取有效值。缩窄后符号扩展不能还原原值时返回 `UINT32_MAX`，与零命中区分。调用方丢弃整批临时行号，返回空 optional，由宿主按原表达式重跑该批并生成原生错误。此约定仅适用于当前无副作用的选择图。
 
@@ -44,7 +44,7 @@
 [M5.3D](m53d.md) 的专用入口沿用四个参数，列指针表采用 `const void *const *`，由已验证的图和实际布局选择对应入口。常量为符号扩展至 int32 的非空 SMALLINT。只允许正向 WHERE 成员判断，以下两种输入互斥。
 
 - Flat 入口读取 `columns[0]` 的连续 int16，要求所有有效位为真。
-- 字典入口读取 `columns[0]` 的临时 int32 字典和 `columns[1]` 的只读 uint32 行索引。[输入适配器](../../src/include/duckdb/selfevol/runtime/smallint_set_input.hpp)检查单层 Flat 子向量、索引容量和每个索引的上界。最多 256 个字典项，逐项符号扩展，NULL 映射为键域外的 32768。该映射仅保证选择 TRUE 的行号，禁止用于投影或 NOT IN。索引可重复或乱序，输出仍为逻辑行号。其他布局整批回退。
+- 字典入口读取 `columns[0]` 的临时 int32 字典和 `columns[1]` 的只读 uint32 行索引。[输入适配器](../../src/include/duckdb/selfevol/kernel/input/smallint_set_input.hpp)检查单层 Flat 子向量、索引容量和每个索引的上界。最多 256 个字典项，逐项符号扩展，NULL 映射为键域外的 32768。该映射仅保证选择 TRUE 的行号，禁止用于投影或 NOT IN。索引可重复或乱序，输出仍为逻辑行号。其他布局整批回退。
 
 ### M5.3E 实验变体
 
@@ -71,7 +71,7 @@ using FilterKernel = uint32_t (*)(const int32_t *const *columns, const int32_t *
 
 ## 每次调用的顺序
 
-1. 检查租约、绑定、列槽、输入表示、有效性和容量。空批直接结束。连续读取能力在 [VectorIterator](../../src/include/duckdb/common/vector/vector_iterator.hpp) 边界检查。[暂存对照](m0.md)已测。当前[Int32ColumnView](../../src/include/duckdb/selfevol/runtime/int32_column_view.hpp)在完整检查后通过 FlatVector 的 const 接口借用，不从非连续迭代器推断地址。
+1. 检查租约、绑定、列槽、输入表示、有效性和容量。空批直接结束。连续读取能力在 [VectorIterator](../../src/include/duckdb/common/vector/vector_iterator.hpp) 边界检查。[暂存对照](m0.md)已测。当前[Int32ColumnView](../../src/include/duckdb/selfevol/kernel/input/int32_column_view.hpp)在完整检查后通过 FlatVector 的 const 接口借用，不从非连续迭代器推断地址。
 2. 不符合所选入口合同的批，如含 NULL 的连续列、超限字典、Constant，整批进入计划声明的原生 SelectExpression，不消耗有效样本。适配属于已选策略的一部分。版本或 ABI 错误不能按输入适配处理。
 3. 可用批只调用一个入口一次。入口不得分配、抛错、发起回调、持有跨批引用或越界写入。检查命中数，差分和诊断测试逐项验证行号。出口检查无法防止错误机器码越界，准入前还须验证生成规则、索引上界和独立进程中的边界用例。
 4. 全中由宿主 Reference，部分命中 Slice，无命中保留空结果。中断或错误不提交半批，不通过另一个版本重跑。由宿主维持输出引用的所有权。

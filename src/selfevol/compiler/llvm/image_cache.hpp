@@ -1,6 +1,6 @@
 #pragma once
 #include "linked_image.hpp"
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/exception.hpp"
 #include <chrono>

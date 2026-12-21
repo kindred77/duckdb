@@ -8,7 +8,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/selfevol/program/filter_program.hpp"
-#include "duckdb/selfevol/runtime/kernel_contract.hpp"
+#include "duckdb/selfevol/kernel/kernel_contract.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "test_helpers.hpp"

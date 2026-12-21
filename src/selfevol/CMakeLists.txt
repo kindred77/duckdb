@@ -15,7 +15,15 @@ add_library_unity(duckdb_selfevol OBJECT
                   feedback/filter_observation.cpp
                   feedback/projection_observation.cpp
                   runtime/aggregate_experiment.cpp
-                  runtime/filter_experiment.cpp
+                  runtime/aggregate_partial.cpp
+                  runtime/group_keys.cpp
+                  runtime/group_update.cpp
+                  runtime/key_encoding.cpp
+                  runtime/count_dispatch.cpp
+                  runtime/dictionary_selection.cpp
+                  runtime/scan_selection.cpp
+                  integration/scan_observation.cpp
+                  integration/filter_binding.cpp
                   integration/filter_product.cpp
                   integration/projection_binding.cpp
                   runtime/scan_decode.cpp
@@ -62,6 +70,7 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
               maintenance/kernel_evaluation.cpp
               maintenance/projection_evaluation.cpp
               evaluation/projection_reference.cpp
+              integration/maintenance_binding.cpp
               catalog/kernel_catalog.cpp)
   if(WIN32)
     target_compile_definitions(duckdb_selfevol_llvm PRIVATE DUCKDB_STATIC_BUILD)

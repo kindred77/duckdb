@@ -6,7 +6,7 @@
 
 以 3ae781a515a 加本次变更构建，Windows x64、MSVC 14.44 Release、Core Ultra 5 125H、单线程、LLVM 21.1.8。保留 debug_enable_cbo=false。实验直接使用 Catch 夹具构造的已绑定表达式和 DataChunk。JIT 只接入可选测试包，普通 SQL 还没有使用这些入口。
 
-1. [Int32ColumnView](../../src/include/duckdb/selfevol/runtime/int32_column_view.hpp) 复用现有 FlatVector::GetData 的 const 重载。精确 INTEGER、Flat、长度一致、有效性掩码证明无 NULL、对齐且非空时借用。借用只覆盖同步调用，不跨批保存。其他表示返回空 optional，调用者可整批使用原生路径。未修改 Vector 公共接口。
+1. [Int32ColumnView](../../src/include/duckdb/selfevol/kernel/input/int32_column_view.hpp) 复用现有 FlatVector::GetData 的 const 重载。精确 INTEGER、Flat、长度一致、有效性掩码证明无 NULL、对齐且非空时借用。借用只覆盖同步调用，不跨批保存。其他表示返回空 optional，调用者可整批使用原生路径。未修改 Vector 公共接口。
 2. [Lowering](../../src/selfevol/lowering/filter_lowering.cpp) 从绑定的 AND 提取 2 至 32 个有符号整数比较。上限是本次试验的代码规模保护。以规范内建比较核对绑定，支持重复列槽和非空常量，拒绝不支持的整个表达式。本轮测量时 FilterProgram 同时保存有序比较和槽绑定。后续已拆为 [Program 与 FilterBinding](seir.md)，本页数字仍对应拆分前的构建。
 3. [编译器](../../src/selfevol/compiler/llvm/filter_compiler.cpp) 通过 LLVM C API 构建两个入口，验证模块、O2、再次验证、ORC LLJIT 链接和查找。短路版按项分支。全量版合并 i1 并对输出槽无条件写入，按布尔结果推进命中数。入口共享一个模块，输入借用、输出容量和命中数由 [TrySelect](../../src/include/duckdb/selfevol/compiler/compiled_filter.hpp) 检查。输出必须为独占且不与输入重叠的 SelectionVector。
 4. [测试](../../test/selfevol/filter_baseline.cpp) 先验证原始指针相等、错误表示和长度拒绝，再比对完整行号。覆盖空批、短尾、重复列、常量、极值、NULL、Dictionary、Constant、输出容量不足。借用首轮 7,355 项断言，LLVM 轮 9,029 项断言，结果库均为 passed。

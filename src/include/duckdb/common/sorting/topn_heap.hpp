@@ -129,7 +129,7 @@ private:
 	string boundary_val;
 	DataChunk boundary_values;
 	selfevol::FilterExperiment::Binder bind_boundary;
-	unique_ptr<selfevol::FilterKernel> boundary_kernel;
+	unique_ptr<selfevol::SelectionKernel> boundary_kernel;
 	DataChunk compare_chunk;
 	//! The input of not_distinct_from: [keys..., boundary values...]
 	DataChunk boundary_compare_chunk;

@@ -56,8 +56,7 @@ public:
 		return std::nullopt;
 	}
 
-protected:
-	~CountKernel() = default;
+	virtual ~CountKernel() = default;
 };
 
 class ScanKernel {
@@ -71,10 +70,10 @@ protected:
 	~ScanKernel() = default;
 };
 
-//! Immutable plan-owned lease. Empty result permits one native evaluation.
-class FilterKernel : public JoinProbeKernel, public CountKernel, public ScanKernel {
+//! A selection consumer never needs count or join entry points.
+class SelectionKernel {
 public:
-	virtual ~FilterKernel() = default;
+	virtual ~SelectionKernel() = default;
 	virtual idx_t Id() const = 0;
 	virtual const char *Implementation() const = 0;
 	virtual std::optional<idx_t> TrySelect(const DataChunk &input, SelectionVector &output) const = 0;
@@ -82,6 +81,9 @@ public:
 	virtual void RecordBoundary(idx_t, idx_t, uint64_t) const {
 	}
 };
+
+//! The binder owns a single lease. Hosts retain only the role they execute.
+class FilterKernel : public SelectionKernel, public JoinProbeKernel, public CountKernel, public ScanKernel {};
 
 } // namespace selfevol
 } // namespace duckdb

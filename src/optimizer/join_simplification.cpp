@@ -88,6 +88,7 @@ void JoinSimplification::VisitChildInNewContext(LogicalOperator &op, idx_t child
 	child_simplification.parent = std::move(info);
 	VisitChildWithProjectionMap(op, child_index,
 	                            [&](unique_ptr<LogicalOperator> &child) { child_simplification.VisitOperator(child); });
+	exposed_filter_input |= child_simplification.ExposedFilterInput();
 }
 
 //===--------------------------------------------------------------------===//
@@ -445,7 +446,9 @@ void JoinSimplification::VisitOuterJoin(LogicalComparisonJoin &join, unique_ptr<
 	}
 
 	if (SimplifiesOuterJoins()) {
+		auto previous = join.join_type;
 		SimplifyOuterJoinType(join);
+		exposed_filter_input |= previous != join.join_type;
 		if (join.join_type == JoinType::INNER) {
 			VisitInnerOrSemiJoin(join, op);
 			return;

@@ -631,7 +631,7 @@ optional_idx GroupedAggregateHashTable::TryAddDictionaryGroups(DataChunk &groups
 		dict_addresses[dict_idx] = addr;
 	}
 	if (prepared) {
-		reduction->Flush(state.row_state, aggregates, payload,
+		reduction->CommitGroups(state.row_state, aggregates, payload,
 		                 [&](idx_t id) { return reinterpret_cast<data_ptr_t>(dict_addresses[id]); });
 		return new_group_count;
 	}
@@ -804,7 +804,7 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, DataChunk &payload,
 		}
 		auto addresses = state.addresses.Values<uintptr_t>();
 		auto offset = layout_ptr->GetAggrOffset();
-		reduction->Flush(state.row_state, layout_ptr->GetAggregates(), payload,
+		reduction->CommitGroups(state.row_state, layout_ptr->GetAggregates(), payload,
 		                 [&](idx_t id) { return reinterpret_cast<data_ptr_t>(addresses[id].GetValue() + offset); });
 		reduction->code->filtered_rows += groups.size();
 		return created;

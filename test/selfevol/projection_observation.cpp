@@ -5,7 +5,7 @@
 #include "test_helpers.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
-#include "duckdb/selfevol/runtime/month_input.hpp"
+#include "duckdb/selfevol/kernel/input/month_input.hpp"
 #include "yihudb_fixture.hpp"
 #include <chrono>
 #include <cstdio>

@@ -4,7 +4,7 @@
 
 ## 阅读入口
 
-先看 [CompiledFilter](../../include/duckdb/selfevol/compiler/compiled_filter.hpp)、[CompiledProjection](../../include/duckdb/selfevol/compiler/compiled_projection.hpp) 与 [JIT 页预算](../../include/duckdb/selfevol/compiler/jit_page_budget.hpp)。LLVM 和隔离 worker 的构建条件见 [产品构建](../CMakeLists.txt)。
+先看 [CompiledFilter](../../include/duckdb/selfevol/compiler/compiled_filter.hpp)、[CompiledProjection](../../include/duckdb/selfevol/compiler/compiled_projection.hpp) 与 [JIT 页预算](../../include/duckdb/selfevol/kernel/jit_page_budget.hpp)。LLVM 和隔离 worker 的构建条件见 [产品构建](../CMakeLists.txt)。
 
 ## 职责边界
 

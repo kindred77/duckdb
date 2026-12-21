@@ -1,7 +1,8 @@
 #pragma once
 #include <array>
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
-#include "duckdb/selfevol/runtime/projection_experiment.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/projection.hpp"
+#include "duckdb/selfevol/program/projection_program.hpp"
 
 namespace duckdb {
 namespace selfevol {

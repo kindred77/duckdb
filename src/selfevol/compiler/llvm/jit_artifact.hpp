@@ -1,5 +1,5 @@
 #pragma once
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include "duckdb/common/exception.hpp"
 #ifdef SELFEVOL_JITLINK_BUDGET
 #include "linked_image.hpp"

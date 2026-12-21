@@ -1,11 +1,11 @@
 #pragma once
 #include "jit_artifact.hpp"
 #include "region_emitter.hpp"
-#include "duckdb/selfevol/runtime/month_input.hpp"
+#include "duckdb/selfevol/kernel/input/month_input.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
-#include "duckdb/selfevol/runtime/kernel_contract.hpp"
-#include "duckdb/selfevol/runtime/nullable_input.hpp"
+#include "duckdb/selfevol/kernel/kernel_contract.hpp"
+#include "duckdb/selfevol/kernel/input/nullable_input.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/vector/sequence_vector.hpp"
 #include <cstring>

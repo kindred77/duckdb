@@ -51,6 +51,10 @@ public:
 
 public:
 	void Optimize(unique_ptr<LogicalOperator> &plan);
+	//! A formerly null-extended side can now accept predicates from above the join.
+	bool ExposedFilterInput() const {
+		return exposed_filter_input;
+	}
 
 private:
 	//! What is known about the operators above the operator being visited, apart from the column sets below.
@@ -127,6 +131,7 @@ private:
 
 private:
 	JoinSimplificationPhase phase;
+	bool exposed_filter_input = false;
 	//! The region rewrite of the first phase; shared by the contexts of one traversal
 	optional_ptr<JoinToSemiJoin> join_to_semi_join;
 	unique_ptr<JoinToSemiJoin> owned_join_to_semi_join;

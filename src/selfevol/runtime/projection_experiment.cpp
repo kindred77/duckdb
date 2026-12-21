@@ -3,7 +3,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/selfevol/runtime/nullable_input.hpp"
+#include "duckdb/selfevol/kernel/input/nullable_input.hpp"
 
 namespace duckdb {
 namespace selfevol {

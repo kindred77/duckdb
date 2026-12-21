@@ -1,6 +1,6 @@
 #include "catch.hpp"
 #include "yihudb_fixture.hpp"
-#include "duckdb/selfevol/compiler/jit_page_budget.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include <cstdlib>
 #include <fstream>

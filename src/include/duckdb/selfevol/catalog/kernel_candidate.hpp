@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/selfevol/runtime/kernel_contract.hpp"
+#include "duckdb/selfevol/kernel/kernel_contract.hpp"
 #include "duckdb/selfevol/feedback/workload_profile.hpp"
 
 namespace duckdb {

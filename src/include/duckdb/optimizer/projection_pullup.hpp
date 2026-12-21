@@ -11,22 +11,24 @@ class LogicalOperator;
 
 class ProjectionPullup : public LogicalOperatorVisitor {
 public:
+	enum class Mode : uint8_t { DEFAULT, PRESERVE_DOMAIN_INPUTS };
 	//! Run a complete pass, applying all pending binding replacements before returning.
-	static void Optimize(Optimizer &optimizer, unique_ptr<LogicalOperator> &op);
+	static void Optimize(Optimizer &optimizer, unique_ptr<LogicalOperator> &op, Mode mode = Mode::DEFAULT);
 
 private:
 	ProjectionPullup(Optimizer &optimizer_p, unique_ptr<LogicalOperator> &root_p,
-	                 BindingReplacementGraph &replacements_p)
-	    : optimizer(optimizer_p), root(root_p), replacements(replacements_p) {
+	                 BindingReplacementGraph &replacements_p, Mode mode_p)
+	    : optimizer(optimizer_p), root(root_p), replacements(replacements_p), mode(mode_p) {
 	}
 
 	Optimizer &optimizer;
 	unique_ptr<LogicalOperator> &root;
 	//! Borrowed from OptimizeSubtree and shared by nested pullup scopes within the same binding boundary.
 	BindingReplacementGraph &replacements;
+	const Mode mode;
 	vector<reference<LogicalOperator>> parents;
 	static void OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
-	                            unique_ptr<LogicalOperator> &op);
+	                            unique_ptr<LogicalOperator> &op, Mode mode);
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 	void FlushReplacements();
 	optional_ptr<LogicalOperator> FindParent(LogicalOperator &target, LogicalOperator &current);

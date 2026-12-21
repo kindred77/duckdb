@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/window_join_pushdown.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
@@ -188,6 +191,55 @@ static NativeRuleDefinition CreateDomainRule() {
 		           restriction.children[1]->children[0]->type ==
 		               (runtime ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_EXPRESSION_GET) &&
 		           NativePhysicalCandidateProvider::HasImplementation(restriction);
+	    },
+	    64, 64);
+	return rule;
+}
+
+static NativeRuleDefinition CreateWindowJoinRule(bool left) {
+	NativeRuleDefinition rule;
+	rule.name = left ? "push_join_below_left_window" : "push_join_below_right_window";
+	rule.option = OptimizerType::WINDOW_JOIN_PUSHDOWN;
+	rule.dependency = NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	auto window =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_WINDOW, {MemoPattern::CreateGroupPattern()});
+	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                                  {left ? window : scan, left ? scan : window});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		return join.conditions.size() == 1 && join.left_projection_map.empty() && join.right_projection_map.empty() &&
+		       (join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT ||
+		        join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI);
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return IsRegionLegal(binding, context);
+	};
+	rule.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    for (auto &child : plan->children) {
+			    if (child->type != LogicalOperatorType::LOGICAL_WINDOW) {
+				    continue;
+			    }
+			    if (child->Cast<LogicalWindow>().partition_limit.IsValid()) {
+				    return false;
+			    }
+			    for (auto &expr : child->expressions) {
+				    if (expr->CanThrow() || ExpressionBarrier::Contains(*expr)) {
+					    return false;
+				    }
+			    }
+		    }
+		    if (!WindowJoinPushdown::CanOptimize(*plan)) {
+			    return false;
+		    }
+		    // Moving a left window behind the join changes the position of its result columns.
+		    auto output = LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(plan));
+		    WindowJoinPushdown pushdown;
+		    output->children[0] = pushdown.Optimize(std::move(output->children[0]));
+		    output->ResolveOperatorTypes();
+		    plan = std::move(output);
+		    return true;
 	    },
 	    64, 64);
 	return rule;
@@ -1258,6 +1310,8 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 void RegisterNativeFilteringJoinRules(NativeRuleRegistry &registry) {
 	registry.RegisterRule(CreateInListRule(LogicalOperatorType::LOGICAL_FILTER));
 	registry.RegisterRule(CreateInListRule(LogicalOperatorType::LOGICAL_PROJECTION));
+	registry.RegisterRule(CreateWindowJoinRule(true));
+	registry.RegisterRule(CreateWindowJoinRule(false));
 	registry.RegisterRule(CreateFilteringMarkRule());
 	registry.RegisterRule(CreateDomainRule<true, false>());
 	registry.RegisterRule(CreateDomainRule<false, false>());

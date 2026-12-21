@@ -60,7 +60,7 @@ struct AggregateFilterData {
 	idx_t ApplyFilter(DataChunk &payload);
 
 	ExpressionExecutor filter_executor;
-	unique_ptr<selfevol::FilterKernel> filter_kernel;
+	unique_ptr<selfevol::SelectionKernel> filter_kernel;
 	//! Shared by all filters of the set: this filter only fills its own sliced_columns
 	DataChunk &filtered_payload;
 	SelectionVector true_sel;
