@@ -1,3 +1,8 @@
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -433,6 +438,50 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 struct NativeRuleFragment::Generation {
 	unique_ptr<NativeCandidatePlan::ScanPairCertificate> pair;
 
+	bool RemoveFixedRestriction(NativeRuleContext &context) {
+		auto &plan = fragment->GetPlan();
+		auto &group = *plan->children[1]->children[0];
+		auto &restriction = group.children[0]->Cast<LogicalComparisonJoin>();
+		if (restriction.join_type != JoinType::SEMI) {
+			return false;
+		}
+		// Only the old literal key set may disappear. Never release a demand or table scan.
+		reference<LogicalOperator> keys = *restriction.children[1];
+		while (!keys.get().children.empty()) {
+			context.budget.CheckInterrupt();
+			auto &node = keys.get();
+			if (node.children.size() != 1 ||
+			    (node.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !node.expressions.empty())) {
+				return false;
+			}
+			bool safe = true;
+			LogicalOperatorVisitor::EnumerateExpressions(node, [&](const unique_ptr<Expression> *expr) {
+				safe &= (*expr)->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
+				        (node.type != LogicalOperatorType::LOGICAL_EXPRESSION_GET &&
+				         DomainExpression::DirectColumn(**expr));
+			});
+			if (!safe) {
+				return false;
+			}
+			keys = *keys.get().children.front();
+		}
+		auto anchor = fragment->boundaries.find(reinterpret_cast<uintptr_t>(&keys.get()));
+		if (anchor == fragment->boundaries.end() || anchor->second.type != LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
+			return false;
+		}
+		DuplicateEliminatedDomainOptimizer domains(context.optimizer);
+		domains.Optimize(plan);
+		context.budget.CheckInterrupt();
+		if (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    plan->children[1]->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+		    plan->children[1]->children[0].get() != &group ||
+		    group.children[0]->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return false;
+		}
+		fragment->boundaries.erase(anchor);
+		return true;
+	}
+
 	bool MergeScans(const MemoBinding &binding, NativeRuleContext &context, OptimizerType type) {
 		auto &memo = context.memo;
 		auto &inputs = fragment->boundaries;
@@ -500,17 +549,26 @@ struct NativeRuleFragment::Generation {
 	vector<idx_t> mapping;
 
 	void Run(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit,
-	         FrozenFragmentRewrite rewrite, idx_t maximum_nodes, idx_t maximum_depth, optional<OptimizerType> merge) {
+	         FrozenFragmentRewrite rewrite, idx_t maximum_nodes, idx_t maximum_depth,
+	         optional<OptimizerType> operation) {
 		if (!candidate) {
 			if (!fragment) {
-				fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
-				                                                 context.optimizer.binder, copy, false, maximum_nodes,
-				                                                 maximum_depth, merge.has_value());
+				fragment = NativeRuleFragment::ResumeBindingCopy(
+				    context.memo, binding, context.budget, context.optimizer.binder, copy, false, maximum_nodes,
+				    maximum_depth, operation && *operation != OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
 				if (!fragment) {
 					return;
 				}
 				const auto source = fragment->GetPlan()->type;
-				if (merge ? !MergeScans(binding, context, *merge) : !rewrite(context.optimizer, fragment->GetPlan())) {
+				bool changed;
+				if (!operation) {
+					changed = rewrite(context.optimizer, fragment->GetPlan());
+				} else if (*operation == OptimizerType::DUPLICATE_ELIMINATED_DOMAIN) {
+					changed = RemoveFixedRestriction(context);
+				} else {
+					changed = MergeScans(binding, context, *operation);
+				}
+				if (!changed) {
 					return;
 				}
 				if (source == LogicalOperatorType::LOGICAL_DELIM_JOIN &&
@@ -736,14 +794,15 @@ struct CTEGeneration {
 } // namespace
 
 static NativeCandidateEmitter::Generator CreateFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
-                                                                 idx_t maximum_depth, optional<OptimizerType> merge) {
+                                                                 idx_t maximum_depth,
+                                                                 optional<OptimizerType> operation) {
 	return [=](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		NativeRuleFragment::Generation generation;
-		generation.Run(binding, context, emit, rewrite, maximum_nodes, maximum_depth, merge);
+		generation.Run(binding, context, emit, rewrite, maximum_nodes, maximum_depth, operation);
 		if (context.budget.IsExhausted()) {
 			auto saved = make_shared_ptr<NativeRuleFragment::Generation>(std::move(generation));
 			emit.Suspend([=](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
-				saved->Run(next, ctx, out, rewrite, maximum_nodes, maximum_depth, merge);
+				saved->Run(next, ctx, out, rewrite, maximum_nodes, maximum_depth, operation);
 			});
 		}
 	};
@@ -1407,6 +1466,40 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	auto branch = project(aggregate(filter(scan)));
 	add_pair("scalar_aggregate_merge", OptimizerType::SCALAR_AGGREGATE_MERGE,
 	         MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {branch, branch}));
+
+	NativeRuleDefinition removal;
+	removal.name = "remove_fixed_domain";
+	removal.option = OptimizerType::DUPLICATE_ELIMINATED_DOMAIN;
+	removal.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	auto restricted = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	    {MemoPattern::CreatePartitionInputPattern(), project(MemoPattern::CreateFixedKeyPattern())});
+	removal.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	    {project(MemoPattern::CreateOperatorPattern(
+	         LogicalOperatorType::LOGICAL_EXPRESSION_GET,
+	         {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)})),
+	     project(aggregate(restricted))});
+	removal.root_predicate = [](const LogicalOperator &op) {
+		auto &consumer = op.Cast<LogicalComparisonJoin>();
+		return (consumer.join_type == JoinType::LEFT || consumer.join_type == JoinType::INNER) &&
+		       consumer.conditions.size() == 1 && consumer.conditions.front().IsComparison() &&
+		       consumer.duplicate_eliminated_columns.empty() && consumer.expressions.empty();
+	};
+	removal.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &group = binding.children[1].children[0];
+		auto &memo = context.memo;
+		auto &demand = memo.GetOperatorSnapshot(binding.children[0].children[0].expression).GetOperator();
+		return demand.Cast<LogicalExpressionGet>().IsFoldable() &&
+		       !memo.GetPartitionedSource(group.expression).IsValid() &&
+		       !memo.GetTopKeySource(group.expression).IsValid() &&
+		       memo.GetOperatorSnapshot(group.children[0].expression)
+		               .GetOperator()
+		               .Cast<LogicalComparisonJoin>()
+		               .join_type == JoinType::SEMI;
+	};
+	removal.generate = CreateFragmentGenerator(nullptr, 64, 64, OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
+	registry.RegisterRule(std::move(removal));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

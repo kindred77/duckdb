@@ -779,6 +779,7 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 	                  LogicalOperatorType::LOGICAL_CROSS_PRODUCT}) {
 		registry.RegisterRule(CreateSemiJoinRule(type));
 	}
+	RegisterNativeFilteringJoinRules(registry);
 }
 
 } // namespace duckdb

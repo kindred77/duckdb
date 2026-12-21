@@ -24,6 +24,7 @@ public:
 	static MemoPattern CreateAggregateInputPattern();
 	static MemoPattern CreateFilterRegionPattern();
 	static MemoPattern CreateDelimRegionPattern();
+	static MemoPattern CreateFixedKeyPattern();
 	static MemoPattern CreateEmptyInputPattern();
 	static MemoPattern CreatePartitionInputPattern();
 	static MemoPattern CreateFilterLocalPattern();
@@ -43,6 +44,7 @@ private:
 	bool aggregate_input = false;
 	bool filter_region = false;
 	bool delim_region = false;
+	bool fixed_key = false;
 	bool empty_input = false;
 	bool partition_input = false;
 	bool filter_local = false;
