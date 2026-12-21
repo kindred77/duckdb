@@ -723,3 +723,16 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   STREAMING_LIMIT 输入 EMPTY_RESULT，两个 CTE_SCAN 仍连接。交给第 2、23 项验证空定义内联。
   另一个对照 k=3 AND k=2 仍保留连接两侧扫描，属于关系过滤改写丢弃输入时的求值证明缺口，
   不从过滤命中率推断为空。其余子树、双空输入与 ANTI 右侧提升的 CBO 候选继续开放。
+
+### 空定义内联
+
+- 第 2、23 项。核对 CTEInlining、NativeRuleFragment、Memo 的扫描求值身份及公共子计划规则。
+  原生多引用内联复制定义，直接复制会重复扫描身份。新增递归匹配沿投影、过滤、排序、TopN 和
+  常量 LIMIT 取实际 EMPTY_RESULT 证据。复用 CTE_INLINING 开关、绑定游标、预算续跑与候选定价。
+  首个消费者用 CreateIdentity 接原定义组，其余按原绑定和类型生成空结果，只重建变化的祖先。
+  H=1 保留原物化竞争，H>1 未验证交换或远端物化。
+- cbo_empty_cte 核对固定执行，显式物化、禁用、非空及空输入 COUNT 均保留两次消费。
+  不穿透聚合、嵌套 CTE、Delim 或易变定义，不从估算行数推断空集。普通非空内联仍开放。
+  cte_inlining_empty_result 第 57、63 行从有 CTE 和两次 CTE_SCAN 变为两个 EMPTY_RESULT 且无 CTE。
+  CBO 配置 5 个 SQL 文件和默认及相邻 26 项通过，含原 Q16 预算，零跳过。
+  单任务构建最高采样 77°C，18 个头文件依赖对象无过期，无新增依赖。

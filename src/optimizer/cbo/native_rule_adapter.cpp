@@ -264,6 +264,16 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
 	}
+	if (empty_input) {
+		if (operator_type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+			return !child_count;
+		}
+		return child_count == 1 && (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                            operator_type == LogicalOperatorType::LOGICAL_FILTER ||
+		                            operator_type == LogicalOperatorType::LOGICAL_LIMIT ||
+		                            operator_type == LogicalOperatorType::LOGICAL_ORDER_BY ||
+		                            operator_type == LogicalOperatorType::LOGICAL_TOP_N);
+	}
 	if (partition_input) {
 		return PartitionedExecution::CanTraceInput(operator_type, child_count);
 	}
@@ -346,6 +356,13 @@ MemoPattern MemoPattern::CreateDelimRegionPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.delim_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateEmptyInputPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.empty_input = true;
 	return result;
 }
 
@@ -513,7 +530,7 @@ struct NativeBindingCursor::State {
 		} else if (pattern.join_region) {
 			frame.child_pattern = join_child;
 		} else if (pattern.delim_region || pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
-		           pattern.partition_input) {
+		           pattern.empty_input || pattern.partition_input) {
 			frame.child_pattern = pattern;
 		} else if (pattern.projection_order || pattern.projection_aggregate) {
 			const bool recurse = type == LogicalOperatorType::LOGICAL_PROJECTION ||

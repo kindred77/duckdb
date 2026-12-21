@@ -520,6 +520,34 @@ TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cb
 	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
 }
 
+TEST_CASE("CBO inlines proven empty CTE inputs with consumer bindings", "[cbo][cbo_plan_selection][cbo_empty_cte]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE data_cte(i INTEGER); INSERT INTO data_cte VALUES (1);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &definition, idx_t consumers, idx_t rows) {
+		const string sql = "WITH q(k) AS " + definition + " SELECT a.k FROM q a JOIN q b ON a.k=b.k";
+		CAPTURE(sql, consumers);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == consumers);
+		if (!consumers) {
+			CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::EMPTY_RESULT) == 2);
+		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == rows);
+	};
+	const string empty = "(SELECT i FROM data_cte WHERE NULL LIMIT 61)";
+	check(empty, 0, 0);
+	check("MATERIALIZED " + empty, 2, 0);
+	check("(SELECT count(*) FROM data_cte WHERE NULL)", 2, 1);
+	check("(SELECT i FROM data_cte LIMIT 61)", 2, 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_inlining'"));
+	check(empty, 2, 0);
+}
+
 TEST_CASE("CBO pulls proven empty join inputs above a plain scan", "[cbo][cbo_plan_selection][cbo_empty_join]") {
 	DuckDB db(nullptr);
 	Connection con(db);
