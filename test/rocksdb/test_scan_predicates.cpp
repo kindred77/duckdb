@@ -1155,7 +1155,7 @@ TEST_CASE("Original Group Page and non-NULL proofs preserve precise filtering", 
 	const auto *group = std::getenv("YIHUDB_ROCKS_GROUP_PAGE_PROOF");
 	const bool omit = !group || std::strcmp(group, "0") != 0;
 	const auto *filter = std::getenv("YIHUDB_ROCKS_SYNOPSIS_FILTER_PROOF");
-	const bool null_only = filter && std::strcmp(filter, "0") != 0;
+	const bool null_only = !filter || std::strcmp(filter, "0") != 0;
 	REQUIRE(cursor->metrics()->synopsis_gets == (omit ? 1 : 3));
 	REQUIRE(cursor->metrics()->page_synopsis_checks == (omit ? 0 : 2));
 	REQUIRE(cursor->metrics()->predicate_rows == 6);

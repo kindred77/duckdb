@@ -158,7 +158,7 @@ bool GroupPageProofEnabled() {
 bool FilterProofEnabled() {
 	static const bool enabled = [] {
 		const auto *value = std::getenv("YIHUDB_ROCKS_SYNOPSIS_FILTER_PROOF");
-		return value && std::strcmp(value, "0") != 0;
+		return !value || std::strcmp(value, "0") != 0;
 	}();
 	return enabled;
 }
