@@ -976,3 +976,19 @@ CBO 配置 distinct_ungrouped_filter_plan 通过，cte_semi_join_filter_transfer
 当前关联限制沿用原生预处理的比例判定，未实现原方案与额外复制来源的 Memo 同场定价，#5 保留。
 阶段复核已修复两处中断规划或执行的问题，原例工作量恢复，无全域性能结论。
 第 22 至 24 项已有 OR、内联与空结果证据，保持既有未决边界，继续核对集合运算。
+
+### 集合运算与窗口自连接
+
+第 25 项已有 RegisterNativeSetOperationRules 和 CreateAggregateAlternative，定向 13 项通过，
+覆盖零预算、ALL 与 DISTINCT、恢复、禁用及关联排序规则。CBO 配置关联排序原文件通过。
+setop_all_aggregate 与 setop_all_aggregate_estimates 两个原文件显式要求 4 线程，本机未执行。
+
+第 26 项复用 WindowSelfJoinOptimizer 的整分区、相同分区、排序与去重条件以及聚合、连接构造。
+CBO 冻结片段只接受保持列位置的窗口组输入。共用一个生产者，两次读取，
+无分区用交叉连接，有分区用空值安全等值键，去掉额外分组列。原窗口保留竞争。
+排除易变、不完整窗口帧与分区行数限制。第 27 项继续由过滤 MARK 规则处理新表达式。
+
+定向 9 项、默认与相邻回归 58 项通过，含 NULL 分区、移动窗口拒绝、独立禁用和 Q16。
+头文件 2 个依赖对象无过期。CBO 配置 3/5 通过，含 CSV、裁剪文件列表。
+test_window_self_join 第 16 行 INNER 与结果已过，第 62 行无分区 CROSS_PRODUCT 和
+window_self_join_shared_input 第 14 行共享形态仍未选中。#5 核对代价，保留原文件后续验证。无新增依赖。

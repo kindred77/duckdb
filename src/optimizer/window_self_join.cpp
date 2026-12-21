@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/window_self_join.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -217,6 +219,136 @@ bool WindowSelfJoinOptimizer::CanOptimize(const LogicalOperator &op) {
 	return false;
 }
 
+bool WindowSelfJoinOptimizer::CanRewriteWindow(LogicalWindow &window) const {
+	if (window.partition_limit.IsValid() || window.expressions.empty()) {
+		return false;
+	}
+	auto &w_expr0 = window.expressions[0]->Cast<BoundWindowExpression>();
+	for (auto &expr : window.expressions) {
+		auto &w_expr = expr->Cast<BoundWindowExpression>();
+		if (!CanOptimize(w_expr, w_expr0)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::CreateJoin(LogicalWindow &window,
+                                                                unique_ptr<LogicalOperator> copy_child,
+                                                                optional_ptr<ColumnBindingReplacer> replacer) {
+	auto &partitions = window.expressions.front()->Cast<BoundWindowExpression>().Partitions();
+	// We statically know that the copy child has the same column bindings as the original child,
+	// just with different table indices. So we can prepare a replacer with the correct binding
+	// replacements to avoid having to resolve anything again later on.
+	ColumnBindingReplacer local_replacer;
+	auto old_bindings = window.children[0]->GetColumnBindings();
+	auto new_bindings = copy_child->GetColumnBindings();
+	vector<ReplacementBinding> binding_replacements;
+	for (idx_t i = 0; i < old_bindings.size(); ++i) {
+		binding_replacements.emplace_back(old_bindings[i], new_bindings[i]);
+	}
+	local_replacer.replacement_bindings = std::move(binding_replacements);
+
+	auto original_child = std::move(window.children[0]);
+
+	auto aggregate_index = optimizer.binder.GenerateTableIndex();
+	auto group_index = optimizer.binder.GenerateTableIndex();
+
+	vector<unique_ptr<Expression>> groups;
+	vector<unique_ptr<Expression>> aggregates;
+
+	// Create Aggregate Operator
+	for (auto &part : partitions) {
+		auto part_copy = part->Copy();
+		groups.push_back(std::move(part_copy));
+	}
+
+	for (auto &expr : window.expressions) {
+		auto &w_expr = expr->Cast<BoundWindowExpression>();
+		aggregates.emplace_back(TranslateAggregate(optimizer.GetContext(), w_expr));
+	}
+
+	// args: group_index, aggregate_index, ...
+	auto agg_op = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(aggregates));
+
+	agg_op->groups = std::move(groups);
+	agg_op->children.push_back(std::move(copy_child));
+	local_replacer.VisitOperator(*agg_op);
+	agg_op->ResolveOperatorTypes();
+
+	if (agg_op->types.size() <= agg_op->groups.size()) {
+		throw InternalException("LogicalAggregate types size mismatch");
+	}
+
+	// Inner Join on the partition keys, or cross join against the aggregate
+	unique_ptr<LogicalOperator> join;
+	if (partitions.empty()) {
+		join = LogicalCrossProduct::Create(std::move(original_child), std::move(agg_op));
+	} else {
+		auto cjoin = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+		for (size_t i = 0; i < partitions.size(); ++i) {
+			auto left_expr = partitions[i]->Copy();
+			auto right_expr = make_uniq<BoundColumnRefExpression>(partitions[i]->GetReturnType(),
+			                                                      ColumnBinding(group_index, ProjectionIndex(i)));
+			cjoin->conditions.push_back(
+			    JoinCondition(std::move(left_expr), std::move(right_expr), ExpressionType::COMPARE_NOT_DISTINCT_FROM));
+		}
+		join = std::move(cjoin);
+		join->children.push_back(std::move(original_child));
+		join->children.push_back(std::move(agg_op));
+	}
+	join->ResolveOperatorTypes();
+
+	if (replacer) {
+		// Replace aggregate bindings
+		// Old window column: (window.window_index, x)
+		// New constant column: (aggregate_index, x)
+		for (idx_t column_index = 0; column_index < window.expressions.size(); ++column_index) {
+			ColumnBinding old_binding(window.window_index, ProjectionIndex(column_index));
+			ColumnBinding new_binding(aggregate_index, ProjectionIndex(column_index));
+			replacer->replacement_bindings.emplace_back(old_binding, new_binding);
+		}
+	}
+	return join;
+}
+
+bool WindowSelfJoinOptimizer::TryShareWindowInput(unique_ptr<LogicalOperator> &plan) {
+	auto &window = plan->Cast<LogicalWindow>();
+	if (!CanRewriteWindow(window) || window.HasVolatileExpressions()) {
+		return false;
+	}
+	auto &input = *window.children.front();
+	auto types = input.types;
+	if (types.empty()) {
+		return false;
+	}
+	auto bindings = input.GetColumnBindings();
+	auto names = AggregateRewriteHelper::GenerateColumnNames("__window_input", types.size());
+	auto index = optimizer.binder.GenerateTableIndex();
+	column_binding_map_t<ColumnBinding> replacements;
+	auto left = AggregateRewriteHelper::CreateCTERef(optimizer, index, types, names, bindings, replacements);
+	auto producer = std::move(window.children.front());
+	window.children.front() = std::move(left);
+	ColumnBindingReplacer rebind;
+	for (auto &entry : replacements) {
+		rebind.replacement_bindings.emplace_back(entry.first, entry.second);
+	}
+	rebind.VisitOperator(window);
+	auto right = AggregateRewriteHelper::CreateCTERef(optimizer, index, types, names, bindings, replacements);
+	auto join = CreateJoin(window, std::move(right), nullptr);
+	if (join->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto &comparison = join->Cast<LogicalComparisonJoin>();
+		// The grouping keys are internal to the join. Only append the aggregate results.
+		for (idx_t i = 0; i < window.expressions.size(); i++) {
+			comparison.right_projection_map.emplace_back(comparison.conditions.size() + i);
+		}
+	}
+	plan = make_uniq<LogicalMaterializedCTE>(Identifier("__window_input"), index, types.size(), std::move(producer),
+	                                         std::move(join), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+	plan->ResolveOperatorTypes();
+	return true;
+}
+
 unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::OptimizeInternal(unique_ptr<LogicalOperator> op,
                                                                       ColumnBindingReplacer &replacer) {
 	if (op->type == LogicalOperatorType::LOGICAL_PREPARE) {
@@ -237,14 +369,9 @@ unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::OptimizeInternal(unique_ptr
 			return op;
 		}
 
-		auto &w_expr0 = window.expressions[0]->Cast<BoundWindowExpression>();
-		for (auto &expr : window.expressions) {
-			auto &w_expr = expr->Cast<BoundWindowExpression>();
-			if (!CanOptimize(w_expr, w_expr0)) {
-				return op;
-			}
+		if (!CanRewriteWindow(window)) {
+			return op;
 		}
-		auto &partitions = w_expr0.Partitions();
 
 		// --- Transformation ---
 		// try to copy the LHS
@@ -259,78 +386,7 @@ unique_ptr<LogicalOperator> WindowSelfJoinOptimizer::OptimizeInternal(unique_ptr
 			return op;
 		}
 
-		// We statically know that the copy child has the same column bindings as the original child,
-		// just with different table indices. So we can prepare a replacer with the correct binding
-		// replacements to avoid having to resolve anything again later on.
-		ColumnBindingReplacer local_replacer;
-		auto old_bindings = window.children[0]->GetColumnBindings();
-		auto new_bindings = copy_child->GetColumnBindings();
-		vector<ReplacementBinding> binding_replacements;
-		for (idx_t i = 0; i < old_bindings.size(); ++i) {
-			binding_replacements.emplace_back(old_bindings[i], new_bindings[i]);
-		}
-		local_replacer.replacement_bindings = std::move(binding_replacements);
-
-		auto original_child = std::move(window.children[0]);
-
-		auto aggregate_index = optimizer.binder.GenerateTableIndex();
-		auto group_index = optimizer.binder.GenerateTableIndex();
-
-		vector<unique_ptr<Expression>> groups;
-		vector<unique_ptr<Expression>> aggregates;
-
-		// Create Aggregate Operator
-		for (auto &part : partitions) {
-			auto part_copy = part->Copy();
-			groups.push_back(std::move(part_copy));
-		}
-
-		for (auto &expr : window.expressions) {
-			auto &w_expr = expr->Cast<BoundWindowExpression>();
-			aggregates.emplace_back(TranslateAggregate(optimizer.GetContext(), w_expr));
-		}
-
-		// args: group_index, aggregate_index, ...
-		auto agg_op = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(aggregates));
-
-		agg_op->groups = std::move(groups);
-		agg_op->children.push_back(std::move(copy_child));
-		local_replacer.VisitOperator(*agg_op);
-		agg_op->ResolveOperatorTypes();
-
-		if (agg_op->types.size() <= agg_op->groups.size()) {
-			throw InternalException("LogicalAggregate types size mismatch");
-		}
-
-		// Inner Join on the partition keys, or cross join against the aggregate
-		unique_ptr<LogicalOperator> join;
-		if (partitions.empty()) {
-			join = LogicalCrossProduct::Create(std::move(original_child), std::move(agg_op));
-		} else {
-			auto cjoin = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-			for (size_t i = 0; i < partitions.size(); ++i) {
-				auto left_expr = partitions[i]->Copy();
-				auto right_expr = make_uniq<BoundColumnRefExpression>(partitions[i]->GetReturnType(),
-				                                                      ColumnBinding(group_index, ProjectionIndex(i)));
-				cjoin->conditions.push_back(JoinCondition(std::move(left_expr), std::move(right_expr),
-				                                          ExpressionType::COMPARE_NOT_DISTINCT_FROM));
-			}
-			join = std::move(cjoin);
-			join->children.push_back(std::move(original_child));
-			join->children.push_back(std::move(agg_op));
-		}
-		join->ResolveOperatorTypes();
-
-		// Replace aggregate bindings
-		// Old window column: (window.window_index, x)
-		// New constant column: (aggregate_index, x)
-		for (idx_t column_index = 0; column_index < window.expressions.size(); ++column_index) {
-			ColumnBinding old_binding(window.window_index, ProjectionIndex(column_index));
-			ColumnBinding new_binding(aggregate_index, ProjectionIndex(column_index));
-			replacer.replacement_bindings.emplace_back(old_binding, new_binding);
-		}
-
-		return join;
+		return CreateJoin(window, std::move(copy_child), replacer);
 	} else if (!op->children.empty()) {
 		for (auto &child : op->children) {
 			child = OptimizeInternal(std::move(child), replacer);

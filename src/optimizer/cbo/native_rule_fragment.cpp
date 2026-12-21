@@ -625,7 +625,9 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		if (frame && positional_inputs) {
 			frame->unchanged = false;
 		}
-		if (frame && (node->type == LogicalOperatorType::LOGICAL_WINDOW ||
+		// A window over an opaque group retains the binding's exact input positions.
+		if (frame && ((node->type == LogicalOperatorType::LOGICAL_WINDOW &&
+		               (binding.children.size() != 1 || binding.children.front().expression.IsValid())) ||
 		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
 		               node->type != LogicalOperatorType::LOGICAL_DELIM_JOIN &&
