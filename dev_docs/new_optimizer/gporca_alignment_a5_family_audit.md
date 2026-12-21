@@ -736,3 +736,15 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   cte_inlining_empty_result 第 57、63 行从有 CTE 和两次 CTE_SCAN 变为两个 EMPTY_RESULT 且无 CTE。
   CBO 配置 5 个 SQL 文件和默认及相邻 26 项通过，含原 Q16 预算，零跳过。
   单任务构建最高采样 77°C，18 个头文件依赖对象无过期，无新增依赖。
+
+### 查询生成枚举
+
+- #6 核对 bind_create、StatementSink、plan_create、PhysicalCreateType。单孩子 DuckDB 查询枚举
+  复用 Binder 的单列检查与 VARCHAR 投影，关系输入走现有选择与固定构造，外层只执行一次目录写入。
+  两个入口共用 BuildNativeCreateType。原生串行 sink 按首次出现顺序去重并忽略 NULL，
+  无查询的字面量和类型别名仍走原生入口。未改变执行器、排序成本和远端能力。
+- cbo_enum_input 核对固定 CREATE_TYPE 和一次扫描，数值降序 12、7、3 转字符串后保持次序。
+  验证重复、NULL、空输入、多列拒绝、失败后同名重试和字面量。
+  create_enum_collection_alias、least_greatest_enum、pivot_enum 在 CBO 配置下通过，
+  默认及相邻 18 项通过，含原 Q16 预算，零跳过。单任务构建最高采样 79°C，
+  两个头文件各 17、3 个依赖对象无过期，无新增依赖。

@@ -428,6 +428,32 @@ TEST_CASE("CBO keeps write CTEs outside pre-write scan proofs and sharing",
 	REQUIRE(CHECK_COLUMN(*total, 0, {2}));
 }
 
+TEST_CASE("CBO feeds ordered query values to the native enum sink", "[cbo][cbo_plan_selection][cbo_enum_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; CREATE TABLE enum_values(i INTEGER);"
+	                          "INSERT INTO enum_values VALUES (3),(12),(NULL),(3),(7)"));
+	const string sql = "CREATE TYPE ranked AS ENUM (SELECT i FROM enum_values ORDER BY i DESC)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::CREATE_TYPE);
+	REQUIRE(fixed.children.size() == 1);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 1);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	auto labels = con.Query("SELECT unnest(enum_range(NULL::ranked))");
+	REQUIRE_NO_FAIL(*labels);
+	REQUIRE(CHECK_COLUMN(*labels, 0, {"12", "7", "3"}));
+	REQUIRE_FAIL(con.Query("CREATE TYPE retry_enum AS ENUM (SELECT error('bad label') FROM enum_values)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE retry_enum AS ENUM (SELECT 'unused' WHERE false)"));
+	auto empty = con.Query("SELECT len(enum_range(NULL::retry_enum))");
+	REQUIRE_NO_FAIL(*empty);
+	REQUIRE(CHECK_COLUMN(*empty, 0, {0}));
+	REQUIRE_FAIL(con.Query("CREATE TYPE bad_enum AS ENUM (SELECT 1,2)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE literal_enum AS ENUM ('b','a')"));
+}
+
 TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_selection][cbo_write_input]") {
 	DuckDB db(nullptr);
 	Connection con(db);

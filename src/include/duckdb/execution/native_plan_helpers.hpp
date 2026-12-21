@@ -78,6 +78,8 @@ PhysicalOperator &BuildNativeMergeInto(ClientContext &context, PhysicalPlanGener
                                        PhysicalOperator &input);
 PhysicalOperator &BuildNativeInsert(ClientContext &context, PhysicalPlanGenerator &generator, LogicalInsert &op,
                                     optional_ptr<PhysicalOperator> input);
+PhysicalOperator &BuildNativeCreateType(PhysicalPlanGenerator &generator, LogicalCreate &op,
+                                        optional_ptr<PhysicalOperator> input);
 PhysicalOperator &BuildNativeCreateTable(ClientContext &context, PhysicalPlanGenerator &generator,
                                          LogicalCreateTable &op, const std::function<PhysicalOperator &()> &input);
 PhysicalOperator &BuildNativePrepare(PhysicalPlanGenerator &generator, LogicalPrepare &op);

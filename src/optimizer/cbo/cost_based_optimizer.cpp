@@ -345,6 +345,8 @@ std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType ty
 		return NativePhysicalImplementation::MERGE_INTO;
 	case LogicalOperatorType::LOGICAL_INSERT:
 		return NativePhysicalImplementation::INSERT;
+	case LogicalOperatorType::LOGICAL_CREATE_TYPE:
+		return NativePhysicalImplementation::CREATE_TYPE;
 	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
 		return NativePhysicalImplementation::CREATE_TABLE_AS;
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
