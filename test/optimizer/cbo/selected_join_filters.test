@@ -1,0 +1,41 @@
+# name: test/optimizer/cbo/selected_join_filters.test
+# description: Only the selected build publishes filters to eligible probe scans
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET disabled_optimizers='statistics_propagation'
+
+statement ok
+CREATE TABLE probe AS SELECT i AS k FROM range(10000) t(i)
+
+statement ok
+CREATE TABLE keys AS SELECT 42::BIGINT AS id
+
+query TT
+EXPLAIN ANALYZE SELECT k FROM probe JOIN keys ON k=id
+----
+analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*k = 42.*
+
+query I
+SELECT count(*) FROM probe LEFT JOIN keys ON k=id
+----
+10000
+
+statement ok
+SET disabled_optimizers='statistics_propagation,join_filter_pushdown'
+
+query TT
+EXPLAIN ANALYZE SELECT k FROM probe JOIN keys ON k=id
+----
+analyzed_plan	<!REGEX>:(?s).*Dynamic Filters:.*
+
+query I
+SELECT k FROM probe JOIN keys ON k=id
+----
+42

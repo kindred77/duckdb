@@ -90,7 +90,7 @@ private:
 	}
 
 	void CollectJoin(LogicalComparisonJoin &join) {
-		if (!CanGenerateJoinFilters(join)) {
+		if (!pushdown.Eligible(join) || !CanGenerateJoinFilters(join)) {
 			return;
 		}
 		PhysicalComparisonJoin::ReorderConditions(join.conditions);
@@ -162,6 +162,9 @@ private:
 	void FinalizeProducer(Producer &producer) {
 		for (auto &scan : producer.contributions) {
 			auto &get = scan.first.get();
+			if (!pushdown.Eligible(get)) {
+				continue;
+			}
 			for (auto &entry : scan.second) {
 				vector<bool> covered(producer.info->consumers.size(), false);
 				for (auto &contribution : entry.second) {
