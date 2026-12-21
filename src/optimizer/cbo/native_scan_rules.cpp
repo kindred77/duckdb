@@ -1,6 +1,10 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -8,6 +12,36 @@
 namespace duckdb {
 
 namespace {
+bool ProvesEmptyScan(const MemoBinding &binding, NativeRuleContext &context) {
+	if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+		return false;
+	}
+	auto &statistics = context.GetStatistics();
+	// An estimate can suppress a proof attempt, but cannot justify eliminating the scan.
+	if (statistics.GetExpressionEstimate(binding.expression).estimated_rows != 0) {
+		return false;
+	}
+	auto &get = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalGet>();
+	const auto view = statistics.GetExpressionStatistics(binding.expression);
+	for (auto &entry : get.table_filters.ColumnFilters()) {
+		context.budget.CheckInterrupt();
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ProvesEmptyScan");
+		if (filter.expr->HasParameter() || ExpressionFilter::IsOptionalExpression(*filter.expr)) {
+			continue;
+		}
+		auto column = view.relation.GetColumnStats(ColumnBinding(get.table_index, entry.GetIndex()));
+		if (!column || !column->base_stats) {
+			continue;
+		}
+		auto proof = ExpressionFilter::CheckRowStatistics(context.optimizer.context, *filter.expr, *column->base_stats);
+		if (proof == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		    proof == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
 struct ScanPushdownGeneration {
 	NativeRuleFragment::CopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
@@ -75,6 +109,30 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 		}
 	};
 	registry.RegisterRule(std::move(rule));
+
+	NativeRuleDefinition empty;
+	empty.name = "scan_statistics_empty";
+	empty.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	empty.option = OptimizerType::STATISTICS_PROPAGATION;
+	empty.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
+	empty.root_predicate = [](const LogicalOperator &op) {
+		auto &get = op.Cast<LogicalGet>();
+		return get.table_filters.ColumnFilterCount() != 0 && TableScanFunction::SupportsBindDataCopy(get.function) &&
+		       !get.dynamic_filters && !get.at_clause;
+	};
+	empty.legal = ProvesEmptyScan;
+	empty.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		const auto &scan = context.memo.GetOperatorSnapshot(binding.expression);
+		auto result = make_uniq<LogicalEmptyResult>(scan.GetOperator().types, scan.GetOutputBindings());
+		result->ResolveOperatorTypes();
+		NativeCandidatePlan candidate;
+		candidate.AddEmptyScanExpression(NativeOperatorSnapshot::CaptureOperator(std::move(result)).snapshot,
+		                                 binding.expression);
+		auto mapping = context.memo.GetGroupSlotMapping(context.memo.GetExpressionGroup(binding.expression),
+		                                                binding.group, [&]() { context.budget.CheckInterrupt(); });
+		emit.EmitPlanCandidate(std::move(candidate), std::move(mapping));
+	};
+	registry.RegisterRule(std::move(empty));
 }
 
 } // namespace duckdb

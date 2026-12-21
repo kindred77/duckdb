@@ -567,6 +567,13 @@ NativeCandidateProgram AggregateOrSourceProgram(vector<shared_ptr<const BaseStat
 }
 } // namespace
 
+// Even a scan returning no rows must open the source and check for data.
+static void AccountScanStart(CostInput &cost, NativePhysicalImplementation implementation) {
+	if (implementation == NativePhysicalImplementation::TABLE_SCAN && !cost.scan_work && cost.output.local_rows == 0) {
+		cost.extra_cpu_work = MaxValue(cost.extra_cpu_work, 1.0);
+	}
+}
+
 struct NativeHashJoinWork {
 	idx_t probe_nodes = 0;
 	idx_t build_nodes = 0;
@@ -5540,6 +5547,7 @@ struct NativePhysicalCandidateProvider::State {
 				     implementation == NativePhysicalImplementation::HASH_JOIN)
 				        ? hash_work.Estimate(result.cost)
 				        : MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				AccountScanStart(result.cost, implementation);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
 				}
@@ -6442,6 +6450,7 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.scan_work = *observed;
 				}
 			}
+			AccountScanStart(result.cost, implementation);
 			break;
 		}
 		case NativePhysicalImplementation::TABLE_IN_OUT:
