@@ -535,7 +535,7 @@ TEST_CASE("SQL pending Base flush runs automatically with no query worker thread
 	REQUIRE(current->Read(table, 1, 1, 0, 2, BOTH).data.GetValue(1, 0).GetValue<int64_t>() == 10);
 }
 
-TEST_CASE("Read-only scan layouts stay with their attachment and source", "[rocks_readonly_layout]") {
+TEST_CASE("Scan layouts stay with their attachment and committed source", "[rocks_readonly_layout]") {
 	DBConfig config;
 	config.SetOptionByName("allow_unsigned_extensions", true);
 	DuckDB db(nullptr, &config);
@@ -562,12 +562,33 @@ TEST_CASE("Read-only scan layouts stay with their attachment and source", "[rock
 	}
 	Execute(connection, "CREATE TABLE rocks.main.no_key(id BIGINT, v VARCHAR)");
 	Execute(connection, "INSERT INTO rocks.main.no_key SELECT i, repeat('a',32) FROM range(8192) r(i)");
+	Execute(connection, "SET debug_enable_cbo=true");
+	lookup("no_key", string(32, 'a'));
+	REQUIRE_FALSE(layout(false));
 	lookup("a", string(32, 'a'));
 	REQUIRE_FALSE(layout());
+	lookup("a", string(32, 'a'));
+	auto committed = layout();
+	REQUIRE(committed);
+	lookup("a", string(32, 'a'));
+	REQUIRE(layout() == committed);
+	connection.BeginTransaction();
+	Execute(connection, "UPDATE rocks.main.a SET v = 'private' WHERE id = 17");
+	lookup("a", "private");
+	connection.Rollback();
+	lookup("a", string(32, 'a'));
+	REQUIRE(layout() == committed);
+	std::weak_ptr<const CachedPlanningLayout> prior = committed;
+	Execute(connection, "UPDATE rocks.main.a SET v = 'new' WHERE id = 17");
+	lookup("a", "new");
+	committed.reset();
+	lookup("a", "new");
+	REQUIRE(prior.expired());
+	REQUIRE(layout());
+	Execute(connection, "UPDATE rocks.main.a SET v = repeat('a',32) WHERE id = 17");
 	Execute(connection, "DETACH rocks");
 	Execute(connection, attach + ", READ_ONLY)");
 	REQUIRE_FALSE(layout());
-	Execute(connection, "SET debug_enable_cbo=true");
 	lookup("no_key", string(32, 'a'));
 	REQUIRE_FALSE(layout());
 	auto keyless = layout(false);

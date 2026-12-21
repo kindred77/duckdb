@@ -168,8 +168,9 @@ static TabletStats ReadPlanningLayout(SourceFacts &source, TabletId tablet, cons
 	auto read = [&] {
 		return source.view->GetStats(table, tablet, limits, source.workspace);
 	};
-	if (!catalog.Domain()->Options().read_only || source.table.definition.tablets.size() != 1 ||
-	    !limits.collect_synopsis || PlanningFactsState::Current(context)) {
+	if ((!catalog.Domain()->Options().read_only && !source.table.definition.primary_key_column) ||
+	    source.table.definition.tablets.size() != 1 || !limits.collect_synopsis ||
+	    PlanningFactsState::Current(context)) {
 		return read();
 	}
 	auto identity = source.view->GetSourceIdentity();
@@ -203,7 +204,17 @@ void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manage
 	// Skip replacement while another plan owns the slot or another producer has already filled it.
 	std::unique_lock<std::mutex> guard(catalog.planning_layout_lock, std::try_to_lock);
 	auto &slot = keyed ? catalog.planning_layout : catalog.keyless_planning_layout;
-	if (!guard || slot != previous || previous.use_count() > 2) {
+	if (!guard || slot != previous) {
+		return;
+	}
+	// Avoid copying layouts for successive write statements on different snapshots.
+	if (!catalog.Domain()->Options().read_only &&
+	    (catalog.observed_table != table || catalog.observed_sequence != identity.native_sequence)) {
+		catalog.observed_table = table;
+		catalog.observed_sequence = identity.native_sequence;
+		return;
+	}
+	if (previous.use_count() > 2) {
 		return;
 	}
 	const auto pages = stats.base_layout->pages;

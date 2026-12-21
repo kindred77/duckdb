@@ -54,6 +54,8 @@ public:
 private:
 	friend struct CachedPlanningLayout;
 	std::mutex planning_layout_lock;
+	TableId observed_table = 0;
+	uint64_t observed_sequence = 0;
 	std::shared_ptr<const CachedPlanningLayout> planning_layout;
 	std::shared_ptr<const CachedPlanningLayout> keyless_planning_layout;
 	shared_ptr<StorageDomain> domain;
