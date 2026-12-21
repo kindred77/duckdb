@@ -659,3 +659,15 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
   不在每次规划额外遍历整棵树。
 - 定向 1 项，开启 CBO 的 dml_cte_statistics、test_art_create_if_exists、pivot_enum 三文件，
   默认与相邻 12 项均通过，零跳过，最高采样 66°C。原生兼容性通过不算作 CBO 候选迁移完成。
+
+### 任意谓词连接的聚合共享
+
+- 第 46 项。MemoPattern 的形状筛选与实际根检查同步接受 LOGICAL_ANY_JOIN。与比较连接共用
+  普通连接类型白名单，MARK 仍限已核对的比较连接。复用原有分支匹配、列重映射、可重复性和
+  谓词安全检查。仅共享聚合输入，保留连接谓词及两侧输出，不更改自动 OR 改写准入。
+- cbo_shared_any_root 直接核对原始 Memo、标量性质及候选生成。LEFT 和 FULL 两种连接，
+  10003 行、含空键、左右聚合列序不同，coalesce(l.k,r.k) IS NULL 在 300000 预算内由
+  两个 TABLE_SCAN 变为一个 TABLE_SCAN 与两个 CTE_SCAN。零预算、禁用 common_subplan、
+  可抛错的整数加法各保留两次扫描。每组一次普通执行和两次预编译重放，与默认结果逐值相同。
+- 定向 1 项、含该用例的相邻回归 26 项通过，零跳过，最高采样 71°C。未引入依赖。
+  扫描数证明工作减少，未据此推断耗时。未实测其余连接方向，未放宽按位或函数的可抛错声明。

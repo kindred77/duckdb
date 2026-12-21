@@ -21,6 +21,8 @@
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
+#include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
@@ -879,6 +881,55 @@ TEST_CASE("CBO client shares grouped inputs under a quantified MARK",
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
 	}
 	CheckAggregateReplay(con, sql, *expected, LogicalOperatorType::LOGICAL_COMPARISON_JOIN, 2, quota && !disabled);
+}
+
+TEST_CASE("CBO client shares grouped inputs through a blockwise join",
+          "[cbo][cbo_client][cbo_shared_aggregate_client][cbo_shared_any_root]") {
+	const string join = GENERATE("LEFT JOIN", "FULL JOIN");
+	const auto quota = GENERATE(0, 300000);
+	const bool disabled = quota && GENERATE(false, true);
+	const bool can_throw = quota && !disabled && GENERATE(false, true);
+	CAPTURE(join, quota, disabled, can_throw);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT nullif(i%4,3) k FROM range(10003) t(i)"));
+	const string predicate = can_throw ? "l.k+r.k=2" : "coalesce(l.k,r.k) IS NULL";
+	const string sql = "SELECT l.k, l.n, r.n, r.k FROM (SELECT k,count(*) n FROM t GROUP BY k) l " + join +
+	                   " (SELECT count(*) n,k FROM t GROUP BY k) r ON " + predicate + " ORDER BY ALL";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE(expected->RowCount() == (join == "LEFT JOIN" ? 4 : (can_throw ? 5 : 7)));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
+	}
+	if (quota && !disabled) {
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto node = std::move(planner.plan);
+		while (node->children.size() == 1) {
+			auto next = std::move(node->children[0]);
+			node = std::move(next);
+		}
+		REQUIRE(node->type == LogicalOperatorType::LOGICAL_ANY_JOIN);
+		Memo memo;
+		auto group = memo.InsertLogicalPlan(std::move(node));
+		auto id = memo.GetRepresentativeExpressionId(group);
+		REQUIRE(MemoPattern::MatchesSharedRoot(memo, id));
+		const auto &scalar = memo.GetOperatorSnapshot(id).GetScalarProperties([]() {});
+		REQUIRE(scalar.can_push_order == !can_throw);
+		SearchBudget budget(*con.context, quota);
+		auto candidate = NativeCandidatePlan::CreateSharedAggregate(memo, id, budget, *planner.binder,
+		                                                            SharedAggregateLayout::AGGREGATE_OUTPUT);
+		REQUIRE_FALSE(budget.IsExhausted());
+		REQUIRE(bool(candidate) == !can_throw);
+		con.Commit();
+	}
+	CheckAggregateReplay(con, sql, *expected, LogicalOperatorType::LOGICAL_ANY_JOIN, 2,
+	                     quota && !disabled && !can_throw);
 }
 
 TEST_CASE("CBO client shares projected aggregate inputs of a join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {

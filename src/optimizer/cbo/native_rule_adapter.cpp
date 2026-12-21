@@ -201,24 +201,24 @@ bool MemoPattern::MatchesSharedJoin(const LogicalOperator &op, idx_t child_count
 		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty()) {
 			return false;
 		}
-		switch (join.join_type) {
-		case JoinType::INNER:
-		case JoinType::LEFT:
-		case JoinType::RIGHT:
-		case JoinType::OUTER:
-		case JoinType::SEMI:
-		case JoinType::ANTI:
-			break;
-		case JoinType::MARK:
+		if (join.join_type == JoinType::MARK) {
 			// Sharing preserves the entire predicate, including every key of a row comparison.
 			return join.mark_index.IsValid() && !join.delim_flipped && !join.conditions.empty();
-		default:
-			return false;
 		}
-	} else if (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+	} else if (op.type != LogicalOperatorType::LOGICAL_ANY_JOIN) {
+		return op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+	}
+	switch (op.Cast<LogicalJoin>().join_type) {
+	case JoinType::INNER:
+	case JoinType::LEFT:
+	case JoinType::RIGHT:
+	case JoinType::OUTER:
+	case JoinType::SEMI:
+	case JoinType::ANTI:
+		return true;
+	default:
 		return false;
 	}
-	return true;
 }
 
 bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expression) {
@@ -257,6 +257,7 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (shared_aggregate) {
 		return MatchesSetOperation(operator_type, child_count) ||
 		       (child_count == 2 && (operator_type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+		                             operator_type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
 		                             operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
 	}
 	if (join_region) {
