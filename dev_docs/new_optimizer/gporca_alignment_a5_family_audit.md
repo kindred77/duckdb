@@ -19,10 +19,34 @@
 
 ## 内置调用点与扩展入口复核
 
-以 7f4111bb018 为基线，在 src/optimizer/optimizer.cpp 的 RunBuiltInOptimizers 函数内，
-按出现顺序提取 RunOptimizer 的 OptimizerType 参数，保留重复位置，与 [S5 矩阵](acceptance/s5_coverage_matrix.md)
-最后一表逐项相等，共 65 项。历史 38/41 分别对应当前 43 COMMON_SUBEXPRESSIONS、46 COMMON_SUBPLAN。
-这只核对库存，候选语义和成本证据仍随 #6、#3、#5 逐项验收。
+本文采用源码顺序，从 1 起计，保留重复调用。此前对应 7f4111bb018 的复核使用了工作区的
+65 项补表。2026-12-22 以 git show 读取 364a7c47b8b 的[已提交 S5 矩阵](acceptance/s5_coverage_matrix.md)
+及同版本源码，确认远端表仍是 67 个物理分派、59 个内置调用。以下映射可独立复核本审计的编号。
+
+物理分派按 physical_plan_generator.cpp 的 LogicalOperatorType case 顺序。旧 1–11 不变，
+新增 12 LOGICAL_TOP_KEY_FILTER，旧 12–67 对应 13–68。逐项重建后 68 个名称及顺序完全一致。
+同版本 src/execution/physical_plan/ 有 55 个 plan_*.cpp，ExpressionRewriter::CreateDefaultRules
+注册 40 条默认规则。物理分派和内置调用分别编号。
+
+内置调用按 src/optimizer/optimizer.cpp 的 RunBuiltInOptimizers 函数内 RunOptimizer 的
+OptimizerType 参数重建。下表映射后 65 个位置逐项一致，共 55 种类型。
+
+| 旧调用 | 当前调用 | 核对要点 |
+|---|---|---|
+| 1–7 | 1–7 | 含首次 CTE 内联 |
+| — | 8 | CONSTANT_PROPAGATION |
+| 8 | 9 | FILTER_PULLUP |
+| — | 10 | MARK_JOIN_SIMPLIFIER 的常量输入处理 |
+| 9–11 | 11–13 | 过滤下推、过滤标记简化、重复消除域 |
+| — | 14 | 绑定变化或物化 CTE 触发 FILTER_PUSHDOWN |
+| 12–16 | 15–19 | 从 CTE_FILTER_PUSHER 到 GROUPING_SETS |
+| — | 20、21 | MultiStageAggregateRewriter 暴露新过滤后再次执行 FILTER_PUSHDOWN 和 CTE_FILTER_PUSHER |
+| 17–48 | 22–53 | 含旧 38 → 43 COMMON_SUBEXPRESSIONS 和旧 41 → 46 COMMON_SUBPLAN |
+| 50、49 | 54、55 | TOP_N_WINDOW_ELIMINATION 先于 WINDOW_FUSION |
+| 51–59 | 56–64 | 从 COMMON_AGGREGATE 到 SCALAR_FN_PUSHDOWN |
+| — | 65 | GROUP_BY_TOP_KEY |
+
+编号只用于定位。重复调用的触发条件、候选合法性、成本和执行证据仍按 #6、#3、#5 分项验收。
 
 函数外另有三个位置。Planner 在语句阶段调用 OptimizeStatement，有远程目录且优化开启时才尝试
 REMOTE_PUSHDOWN，仍受单项开关控制，未做远端运行验证。Optimizer::Optimize 在内置流程前后各执行一次扩展循环。
