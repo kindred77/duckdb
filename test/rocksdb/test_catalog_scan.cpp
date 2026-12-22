@@ -3632,6 +3632,9 @@ TEST_CASE("Identical cumulative Delta updates omit only unchanged records and re
 	EqualStorageColumns(RunQuery(old_reader, "SELECT id,v,n,b FROM rocks.main.t ORDER BY id")->Collection(),
 	                    expected->Collection());
 	stale.BeginTransaction();
+	// Establish the old snapshot before writing so the competing writer can acquire the first-write ticket.
+	EqualStorageColumns(RunQuery(stale, "SELECT id,v,n,b FROM rocks.main.t ORDER BY id")->Collection(),
+	                    expected->Collection());
 	Execute(stale, "UPDATE rocks.main.t SET v='stale' WHERE id=1");
 	const auto version = domain->CaptureSnapshot()->Table(table).write_version;
 	REQUIRE(RunQuery(writer, "UPDATE rocks.main.t SET v=v,n=n,b=b")->Collection().GetValue(0, 0) == Value::BIGINT(3));
