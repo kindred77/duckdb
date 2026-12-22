@@ -2442,3 +2442,41 @@ cbo_topn_legal_resume、cbo_a5_sample_hint 共 17 项通过，零跳过。
 cbo_column_lifetime_subtree、native_unused_aggregate 和 native_aggregate_rewrites），
 第 59–65 项 25 项通过，均零跳过。沿用此前投影放置、转换 CTE 回取与窗口融合的原计划差异，
 未以本轮定向检查替代全候选域证明。
+
+### ASOF 计算键及固定执行恢复（2026-12-23）
+
+沿用已登记的 ASOF 表达式键缺口。53664438ce1 上，sign 等值分区加拓宽转换范围键
+在原生排序和反向循环都执行成功，CBO 两处 ShouldOptimize 均拒绝。复用
+SupportsExpressionKey 和现有两种物理构造。保留一个有向范围条件、键类型及排序规则一致、
+连接方向和剩余条件限制。窄化转换、随机值和显式屏障拒绝接管，强制 IEJoin 仍交原生。
+不新增候选类型、不展开普通连接重排。
+
+复用 NativeScalarWalk 和 NativeComparisonJoinWork，按两侧实际输入分别计算键表达式，
+直接引用按批，计算表达式按行。反向循环另计输入对的比较和剩余表达式。
+关闭剪枝同时检查排序和循环 CostContext 的拓宽转换成本。循环匹配量仍为近似，
+匹配后为 arg_min/max 再投影排序键的计算未单独展开，不声称成本模型已校准。
+
+原测试使用可重绑的 PREPARE。改为 InstallFixedQuery 后，排序 ASOF 第二次执行在
+PartitionedTupleData::Combine 访问已消费的分区，触发空指针内部错误。
+PhysicalAsOfJoin 自建双侧流水线，过去没有执行普通 PhysicalJoin::BuildJoinPipelines
+的状态清理。现在每次建流水线时释放旧算子和 sink 状态，并恢复右侧先执行。
+补充首轮右侧完成后左侧报错的回归，后两次执行均命中正确行，核对物理根地址不变。
+排序和循环计算键各两次固定执行，与原生结果一致。
+
+独立增量树核对 33692 文件，串行最高采样 81°C。cbo_asof、cbo_asof_stats、
+cbo_join_snapshot、cbo_join_multiplicity、cbo_q16_cost_graph 共 13 项通过。
+默认和开发 CBO 300000 分别通过 10 份原 SQL，零跳过。覆盖 collation_loop_join、
+inequalities、predicates、not_distinct_predicate、list_partition_key、nulls、integers、
+filter_pushdown、setops 和空右输入。保留强制 IEJoin 与双侧源分区加速的原有边界。
+
+### IEJoin 固定根重放（2026-12-23）
+
+普通 PREPARE 可能重绑。固定物理根连续执行两次时，修复前第二次 INNER 计算键连接
+在 iered.aE9m9P 报 index 2 within vector of size 2。IEJoin 单独构建两侧管线，
+前一次执行的 sink 保存两张表和已走到 2 的输入游标。与普通连接一致，在构建时清空
+op_state 和 sink_state。保留两种执行方式，9 组谓词各测 INNER、LEFT、FULL OUTER，
+检查算法、固定根身份及两轮完整结果。
+
+iegreen.hTlwlV 16 项通过，ieadj.vBQF65 默认 SQL 6/6。ieadj.7m6DXm 强制 CBO
+预算 300000 为 5/6，test_iejoin_null_keys.test:23 的 EXPLAIN 期望 IE_JOIN，
+实际 NESTED_LOOP_JOIN，后续语句未获该次验证。该差异留 #9，不据此调成本。

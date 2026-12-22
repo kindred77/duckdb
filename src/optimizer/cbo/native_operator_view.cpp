@@ -780,6 +780,7 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 			}
 		} else {
 			if (pending.empty() && (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+			                        op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
 			                        op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN)) {
 				auto &join = op.Cast<LogicalComparisonJoin>();
 				for (auto &column : join.duplicate_eliminated_columns) {

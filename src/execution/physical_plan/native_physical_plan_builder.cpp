@@ -118,10 +118,11 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	}
 	// Hash joins evaluate comparison keys on their own inputs. Admission separately requires an equality key.
 	const bool hash = implementation == Impl::HASH_JOIN && join.join_type != JoinType::MARK;
+	const bool asof = implementation == Impl::ASOF_JOIN || implementation == Impl::ASOF_LOOP_JOIN;
 	switch (condition.GetComparisonType()) {
 	case ExpressionType::COMPARE_EQUAL:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-		if (implementation != Impl::HASH_JOIN && implementation != Impl::RECURSIVE_KEY_JOIN &&
+		if (!asof && implementation != Impl::HASH_JOIN && implementation != Impl::RECURSIVE_KEY_JOIN &&
 		    !(implementation == Impl::DELIM_HASH_JOIN && join.join_type == JoinType::MARK &&
 		      !join.mark_types.empty())) {
 			return false;
@@ -138,7 +139,7 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	case ExpressionType::COMPARE_GREATERTHAN:
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// A reordered tail expression can be evaluated per matching pair instead of per input.
-		if (!hash && implementation != Impl::NESTED_LOOP_JOIN &&
+		if (!hash && !asof && implementation != Impl::NESTED_LOOP_JOIN &&
 		    !(implementation == Impl::PIECEWISE_MERGE_JOIN && join.conditions.size() == 1) &&
 		    !(implementation == Impl::IE_JOIN && join.conditions.size() == 2)) {
 			return false;
@@ -505,9 +506,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
-			if (!IsColumnJoinCondition(condition) ||
+			if ((!IsColumnJoinCondition(condition) && !SupportsExpressionKey(join, condition, implementation)) ||
 			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-				return "ASOF requires matching column comparisons";
+				return "ASOF requires safe comparison keys of matching types";
 			}
 			switch (condition.GetComparisonType()) {
 			case ExpressionType::COMPARE_EQUAL:
