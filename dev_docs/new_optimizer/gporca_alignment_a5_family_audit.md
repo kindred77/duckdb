@@ -1758,3 +1758,25 @@ warnings_as_errors 下各通过 1 项。开发 CBO 配置下 test/sql/vacuum/tes
   注册表由一条变为空，成功销毁日志恰好一条。相邻原例另核对两次独立调用、超时和失败清理。
 - 49、64 只在测试目录请求不存在的扩展，核对 LOAD、指定名称 UPDATE EXTENSIONS 的错误与
   后续查询。未发起网络连接、安装或更新。远程会话成功路径和真实扩展更新仍需集成环境验证。
+
+### 范围与不等比较的表达式键
+
+#6，8f798739644 加本轮修改。原测试扩展在单、双范围计算键直接搜索时无胜者，
+客户端原生对照能执行但 CBO 未构造预期算法。复用 NativePhysicalPlanBuilder 的共用准入、
+ExpressionBarrier 检查、原生列绑定及现有三种物理构造。复用 NativeScalarWalk 的左右键
+节点数，初始与选定孩子均以各侧本地行数计价。哈希剩余条件按匹配对计价的逻辑不变。
+
+- 嵌套循环允许安全的范围表达式，单条件也支持 <> 和 IS DISTINCT FROM。分段归并只新增
+  单条件计算键，IEJoin 只新增双条件范围计算键。PhysicalRangeJoin 会重新排列条件，
+  未将每匹配对计算的尾部表达式当作输入键。现有纯列多条件候选保留。
+- 原 test/sql/join/semianti/nested_loop_semi_anti_interval.test 第 83 行在准备后失败。
+  直接检查准备前后算子，发现相关 EXISTS 的过滤和叉积被改写为 INNER 比较连接，
+  两侧为 normalized_interval(k)，<> 缺少实现。改后整份通过，原查询为 20、240。
+- cbo_plan_selection.cpp 验证两种规模、剪枝开关、定价及实际选中算法。FULL 嵌套循环
+  核对三类比较，分段归并及 IEJoin 对照 INNER、LEFT、FULL 和 NULL 的两次执行结果。
+  可能抛错的窄化转换、易变表达式及屏障保留拒绝。未扩展 MARK、Delim、ASOF 或 OR 拆分。
+
+Linux reldebug 单任务，最高采样 79°C。最终定向 C++ 9 项、相邻 C++ 15 项、开发 CBO
+原文件 7 份通过，零跳过。iejoin_issue_6861.test:37、test_complex_range_join.test:430
+仍保留原计划断言失败，分别期望 IE_JOIN 和 PIECEWISE_MERGE_JOIN。仅移除这两份文件
+中 3、1 个 EXPLAIN 块的临时副本均通过，保留 4、14 个结果查询。未按计划文本调权。
