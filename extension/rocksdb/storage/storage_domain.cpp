@@ -2346,6 +2346,12 @@ struct ColumnScanCursor::State {
 			column.Slice(selected, remaining);
 		}
 		batch.data.SetChildCardinality(remaining);
+		if (loaded.ordinals.empty()) {
+			// A contiguous ordinary read has no row locations to compact after filtering.
+			Require(batch.targets.empty() && !batch.deferred_targets, "Missing scan target ordinals");
+			Check();
+			return;
+		}
 		for (idx_t row = 0; row < remaining; ++row) {
 			const auto source = selected.get_index(row);
 			loaded.ordinals[row] = loaded.ordinals[source];
@@ -2619,8 +2625,7 @@ struct ColumnScanCursor::State {
 				CursorCharge ordinal_charge;
 				std::optional<std::span<const uint32_t>> selected;
 				// Ordinary all-visible reads already have a contiguous range and no ordinal consumer.
-				if (ordinals || targets || prepared_page || read_columns.empty() || !predicates.empty() ||
-				    deleted->cardinality()) {
+				if (ordinals || targets || prepared_page || read_columns.empty() || deleted->cardinality()) {
 					ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
 					auto visible = deleted->SelectVisibleOrdinals(entry->first_row_ordinal, entry->row_count);
 					Require(visible.ok(), "Invalid scan page visibility");
