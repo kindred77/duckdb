@@ -51,6 +51,13 @@ statement ok
 INSERT INTO edges VALUES (0,1), (1,2), (2,0);
 
 # Generate candidates before testing the frozen state, regardless of the join algorithm.
+# EXPLAIN uses the native optimizer when CBO is disabled. Keep result queries in the caller's mode.
+statement ok
+SET VARIABLE saved_debug_disable = current_setting('debug_disable_optimizer')
+
+statement ok
+SET debug_disable_optimizer=false
+
 query II
 EXPLAIN WITH RECURSIVE bfs(node) USING KEY(node) AS (
 	VALUES (0)
@@ -61,6 +68,23 @@ EXPLAIN WITH RECURSIVE bfs(node) USING KEY(node) AS (
 SELECT * FROM bfs;
 ----
 physical_plan	<REGEX>:.*ANTI[\s\S]*JOIN[\s\S]*REC_REC_CTE_SCAN[\s\S]*INNER.*
+
+query II
+EXPLAIN WITH RECURSIVE bfs(node) USING KEY(node) AS (
+	VALUES (0)
+	UNION ALL
+	SELECT e.dst FROM bfs f JOIN edges e ON f.node=e.src
+	SEMI JOIN recurring.bfs s ON e.dst=s.node
+)
+SELECT * FROM bfs;
+----
+physical_plan	<REGEX>:.*SEMI[\s\S]*JOIN[\s\S]*REC_REC_CTE_SCAN[\s\S]*INNER.*
+
+statement ok
+SET debug_disable_optimizer=getvariable('saved_debug_disable')
+
+statement ok
+RESET VARIABLE saved_debug_disable
 
 query I
 WITH RECURSIVE bfs(node) USING KEY(node) AS (
@@ -74,17 +98,6 @@ SELECT * FROM bfs ORDER BY node;
 0
 1
 2
-
-query II
-EXPLAIN WITH RECURSIVE bfs(node) USING KEY(node) AS (
-	VALUES (0)
-	UNION ALL
-	SELECT e.dst FROM bfs f JOIN edges e ON f.node=e.src
-	SEMI JOIN recurring.bfs s ON e.dst=s.node
-)
-SELECT * FROM bfs;
-----
-physical_plan	<REGEX>:.*SEMI[\s\S]*JOIN[\s\S]*REC_REC_CTE_SCAN[\s\S]*INNER.*
 
 query I
 WITH RECURSIVE bfs(node) USING KEY(node) AS (
