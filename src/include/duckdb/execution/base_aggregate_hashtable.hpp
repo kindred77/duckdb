@@ -23,9 +23,14 @@ public:
 	virtual ~BaseAggregateHashTable() {
 	}
 
+	static idx_t CountAggregatesClustered(const vector<AggregateObject> &aggregates);
+
+	static bool CanCluster(idx_t clustered_count) {
+		return clustered_count > 1;
+	}
+
 protected:
 	static bool AllAggregatesClustered(const vector<AggregateObject> &aggregates);
-	static idx_t CountAggregatesClustered(const vector<AggregateObject> &aggregates);
 
 	Allocator &allocator;
 	BufferManager &buffer_manager;

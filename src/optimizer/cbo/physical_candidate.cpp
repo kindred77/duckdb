@@ -30,6 +30,8 @@
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
 #include "duckdb/execution/aggregate_state_spilling.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
+#include "duckdb/execution/base_aggregate_hashtable.hpp"
+#include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/execution/mark_join_metadata.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
@@ -1432,6 +1434,17 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	};
 
+	static void AddClusterPermutationWork(CostInput &cost, idx_t clustered_count, double groups) {
+		// Estimate a permutation write per row when each cursor can keep the key domain hot.
+		if (!BaseAggregateHashTable::CanCluster(clustered_count) || groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
+			return;
+		}
+		const auto batches = cost.inputs[0].Batches();
+		if (batches.rows >= batches.chunks * ClusteredAggr::SAMPLE_SIZE) {
+			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, batches.rows);
+		}
+	}
+
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &output, AggregateHashProgress &cursor,
 	                               const vector<CardinalityValue> &grouping_set_rows,
@@ -1447,6 +1460,10 @@ struct NativePhysicalCandidateProvider::State {
 		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == count);
 		if (!cursor.cost) {
 			cursor.PrepareBindings(aggregate, work);
+			if (!ungrouped && !cursor.has_distinct && count == 1) {
+				AddClusterPermutationWork(output, BaseAggregateHashTable::CountAggregatesClustered(cursor.objects),
+				                          output.groups);
+			}
 			cursor.info = DistinctAggregateCollectionInfo::Create(cursor.expressions);
 			work.budget.CheckInterrupt();
 			cursor.awaiting_first_output = !cursor.has_distinct && (threads == 1 || count == 1);
@@ -2061,6 +2078,7 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t total_bits = 0;
 		vector<AggregateObject> objects;
 		optional_idx width;
+		idx_t clustered_count = 0;
 		vector<shared_ptr<const BaseStatistics>> statistics;
 	};
 
@@ -2131,6 +2149,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				cursor.objects.emplace_back(bound);
 			}
+			cursor.clustered_count = BaseAggregateHashTable::CountAggregatesClustered(cursor.objects);
 			TupleDataLayout layout;
 			layout.Initialize(std::move(cursor.objects));
 			cursor.width = layout.GetRowWidth() + sizeof(bool);
@@ -2626,6 +2645,7 @@ struct NativePhysicalCandidateProvider::State {
 			                                 *cursor.perfect)) {
 				return nullptr;
 			}
+			AddClusterPermutationWork(cost, cursor.perfect->clustered_count, cost.allocated_groups);
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();
 		auto &state_work = *cost.aggregate_state_work;
