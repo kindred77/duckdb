@@ -2162,3 +2162,19 @@ native_window_rewrites.test 与 shared_ranking_window.test 均通过。新增的
 对照验证未使用的 ntile 不抛错、同层 nextval 恰好执行三次，读取 ntile 或禁用裁列时保留错误。
 开发配置的原始片段与完整 unused_window_columns.test 均通过，片段不重复计数。各批零跳过。
 仅关闭该执行错误，其他算子的未读输出及写入 CTE 不从该结果推断。
+
+### 四份裁列原例的结果与计划分离
+
+93fda4b9e1b。为确认首个计划断言之后的结果和副作用，在独立临时目录按 SQLLogicTest
+语句边界仅去掉 EXPLAIN 块，保留初始化、循环、结果标签、哈希和序列断言。原文件未改。
+
+| test/optimizer/unused_columns 下的文件 | 临时移除的计划断言 | 保留的 query 块（循环展开前） |
+|---|---:|---:|
+| cte_unused_columns.test | 4 | 1 |
+| deliver_child_columns.test | 7 | 8 |
+| distinct_on_projection_pushdown.test | 1 | 2 |
+| unnest_unused_columns.test | 14 | 50 |
+
+默认和开发 CBO 预算 300000 各 4 份通过，零跳过，含多消费者 CTE、表和 Parquet 的嵌套字段、
+DISTINCT ON 结果与 UNNEST 易变表达式次数。仅排除本组已检查的结果差异。原文件第 19、32、36、12 行
+计划门及后续计划断言仍保留，未由诊断副本替代。后续按列需求和实际读取量归因。
