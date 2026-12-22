@@ -1495,3 +1495,14 @@ Linux reldebug，ac292805744 加本批改动和原并行工作区。新增 nocas
 物理构造和两份默认 SQL 共 30 项通过，零跳过。开发 CBO 预算 300000 下
 recursive_cte_key_union_plan.test 整份通过，含第 41 行完整键、部分键和预聚合。
 recursive_cte_key_probe.test 仍停在第 775 行通用回退算法断言，未修改原测试。
+
+### 递归状态的通用连接回退（2026-12-22）
+
+使用本批同一 shell，独立提取 recursive_cte_key_probe.test 从第 775 行起的五个 EXPLAIN，
+沿用 8 线程、物理输出、大写算子和开发预算 300000。默认均命中原正则，开发 CBO 均使用
+NESTED_LOOP_JOIN。移除 EXPLAIN 单独执行，默认与开发模式逐条结果均为 (1,1)、(1,1)、
+{0,1,2,3}、{0}、(1,1)。ANTI、SEMI 仍在 INNER 之上，另一输入为 REC_REC_CTE_SCAN。
+
+新增 test/optimizer/cbo/recursive_key_fallback.test 在开发模式通过，零跳过。
+覆盖同一批部分命中载荷等值条件、右侧过滤的 LEFT 空扩展、环形边上的 ANTI 和 SEMI 结构与结果。
+原文件的五个 HASH_JOIN 断言保持未通过。缺少实际回退损失证据，不据此改变小输入成本。
