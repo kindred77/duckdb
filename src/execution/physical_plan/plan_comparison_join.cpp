@@ -9,6 +9,8 @@
 #include "duckdb/execution/operator/join/physical_recursive_cte_key_join.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
+#include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -182,17 +184,11 @@ PhysicalOperator &PhysicalPlanGenerator::BuildPiecewiseMergeJoin(LogicalComparis
 	return RestorePrunedJoinProjection(op, join, std::move(pruned));
 }
 
-PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoin &op) {
-	// now visit the children
-	D_ASSERT(op.children.size() == 2);
-	idx_t lhs_cardinality = op.children[0]->EstimateCardinality(context);
-	idx_t rhs_cardinality = op.children[1]->EstimateCardinality(context);
-	auto &left = CreatePlanRecursive(*op.children[0]);
-	auto &right = CreatePlanRecursive(*op.children[1]);
-	left.estimated_cardinality = lhs_cardinality;
-	right.estimated_cardinality = rhs_cardinality;
-	auto left_state = FindDirectRecursiveStateScan(left, recursive_cte_planning);
-	auto right_state = FindDirectRecursiveStateScan(right, recursive_cte_planning);
+static optional_ptr<PhysicalOperator> TryBuildRecursiveKeyJoin(ClientContext &context, PhysicalPlanGenerator &generator,
+                                                               LogicalComparisonJoin &op, PhysicalOperator &left,
+                                                               PhysicalOperator &right) {
+	auto left_state = FindDirectRecursiveStateScan(left, generator.recursive_cte_planning);
+	auto right_state = FindDirectRecursiveStateScan(right, generator.recursive_cte_planning);
 	vector<idx_t> state_key_indices;
 	vector<idx_t> probe_key_indices;
 	vector<ExpressionType> key_comparisons;
@@ -214,10 +210,57 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 				state_scan.partial_key_index_specs.push_back(std::move(new_spec));
 			}
 		}
-		return Make<PhysicalRecursiveCTEKeyJoin>(op, probe, state_scan, state_on_left, std::move(state_key_indices),
-		                                         std::move(probe_key_indices), std::move(key_comparisons),
-		                                         std::move(probe_key_normalizers), std::move(left_projection_map),
-		                                         std::move(right_projection_map), op.estimated_cardinality);
+		return generator.Make<PhysicalRecursiveCTEKeyJoin>(
+		    op, probe, state_scan, state_on_left, std::move(state_key_indices), std::move(probe_key_indices),
+		    std::move(key_comparisons), std::move(probe_key_normalizers), std::move(left_projection_map),
+		    std::move(right_projection_map), op.estimated_cardinality);
+	}
+
+	return nullptr;
+}
+
+PhysicalOperator &BuildNativeRecursiveKeyJoin(ClientContext &context, PhysicalPlanGenerator &generator,
+                                              LogicalComparisonJoin &op, PhysicalOperator &probe,
+                                              PhysicalOperator &state) {
+	vector<JoinCondition> keys;
+	vector<unique_ptr<Expression>> residuals;
+	for (auto &condition : op.conditions) {
+		auto comparison = condition.GetComparisonType();
+		if (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			keys.push_back(std::move(condition));
+		} else {
+			RewriteJoinCondition(condition.RightReference(), probe.types.size());
+			residuals.push_back(JoinCondition::CreateExpression(std::move(condition)));
+		}
+	}
+	op.conditions = std::move(keys);
+	auto scan = FindDirectRecursiveStateScan(state, generator.recursive_cte_planning);
+	if (!scan || scan->distinct_idx.size() != op.conditions.size()) {
+		throw InternalException("Selected recursive probe lost its full state key");
+	}
+	auto join = TryBuildRecursiveKeyJoin(context, generator, op, probe, state);
+	if (!join) {
+		throw InternalException("Selected recursive probe no longer matches its key");
+	}
+	if (residuals.empty()) {
+		return *join;
+	}
+	auto &filter = generator.Make<PhysicalFilter>(op.types, std::move(residuals), op.estimated_cardinality);
+	filter.children.push_back(*join);
+	return filter;
+}
+
+PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoin &op) {
+	// now visit the children
+	D_ASSERT(op.children.size() == 2);
+	idx_t lhs_cardinality = op.children[0]->EstimateCardinality(context);
+	idx_t rhs_cardinality = op.children[1]->EstimateCardinality(context);
+	auto &left = CreatePlanRecursive(*op.children[0]);
+	auto &right = CreatePlanRecursive(*op.children[1]);
+	left.estimated_cardinality = lhs_cardinality;
+	right.estimated_cardinality = rhs_cardinality;
+	if (auto join = TryBuildRecursiveKeyJoin(context, *this, op, left, right)) {
+		return *join;
 	}
 
 	if (op.conditions.empty()) {

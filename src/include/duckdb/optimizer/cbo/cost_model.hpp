@@ -56,7 +56,8 @@ enum class CostOperation : uint8_t {
 	ASOF_LOOP_JOIN,
 	RECURSIVE_UNION_ALL,
 	RECURSIVE_UNION,
-	PIVOT
+	PIVOT,
+	RECURSIVE_KEY_JOIN
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };

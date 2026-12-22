@@ -194,6 +194,7 @@ public:
 		CheckCurrent();
 		return has_recursive_cte;
 	}
+	optional<GroupExpressionId> GetUniqueCTEDefinition(GroupExpressionId consumer);
 	bool IsRecursiveCTEReference(GroupExpressionId consumer);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
 	const vector<TableIndex> &GetDelimScans(GroupExpressionId owner);

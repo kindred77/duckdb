@@ -185,6 +185,7 @@ idx_t CostArity(CostOperation operation, idx_t input_count) {
 	case CostOperation::RECURSIVE_UNION:
 	case CostOperation::RECURSIVE_UNION_ALL:
 	case CostOperation::CTE:
+	case CostOperation::RECURSIVE_KEY_JOIN:
 	case CostOperation::HASH_JOIN:
 	case CostOperation::POSITIONAL_SCAN:
 	case CostOperation::POSITIONAL_JOIN:
@@ -400,10 +401,11 @@ CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostRe
 	    input.operation != CostOperation::WINDOW) {
 		// Match the summation order in EstimateInternal. Keep the memory bound local to this operator.
 		CostPoll poll {check_interrupt};
-		for (auto &child : children) {
+		const idx_t count = input.operation == CostOperation::RECURSIVE_KEY_JOIN ? 1 : children.size();
+		for (idx_t i = 0; i < count; i++) {
 			poll.Step();
-			ValidateCostNumber(child.total);
-			lower.child_cost = AddCost(lower.child_cost, child.total);
+			ValidateCostNumber(children[i].total);
+			lower.child_cost = AddCost(lower.child_cost, children[i].total);
 		}
 		lower.total = AddCost(lower.child_cost, lower.total);
 	}
@@ -622,6 +624,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	const bool range_join =
 	    input.operation == CostOperation::PIECEWISE_MERGE_JOIN || input.operation == CostOperation::IE_JOIN;
+	if (input.operation == CostOperation::RECURSIVE_KEY_JOIN &&
+	    (input.build_child != 1 || input.topology.hosts != 1 || input.can_spill)) {
+		throw InvalidInputException("Recursive key probe requires local nonspillable right state");
+	}
 	if (input.operation == CostOperation::POSITIONAL_JOIN && input.build_child != 1) {
 		throw InvalidInputException("Native positional join materializes the right input");
 	}
@@ -714,8 +720,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	double child_startup = 0;
 	CostDeferredMemory conditional;
 	bool has_conditional_memory = adaptive_cte || input.projection_memory_bytes;
-	for (auto &child : children) {
+	for (idx_t i = 0; i < children.size(); i++) {
 		poll.Step();
+		auto &child = children[i];
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);
 		ValidateCostNumber(child.cpu_work);
@@ -753,6 +760,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!child.feasible) {
 			RejectCost(result, CostRejection::CHILD);
 			return result;
+		}
+		// The state scan identifies the existing recursive index. Only the probe pipeline runs.
+		if (input.operation == CostOperation::RECURSIVE_KEY_JOIN && i == 1) {
+			continue;
 		}
 		result.child_cost = AddCost(result.child_cost, child.total);
 		result.cpu_work = AddCost(result.cpu_work, child.cpu_work);
@@ -1033,6 +1044,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[1].total - children[1].startup);
 		}
+		break;
+	}
+	case CostOperation::RECURSIVE_KEY_JOIN: {
+		const auto &probe = input.inputs[0];
+		result.probe_rows = probe.local_rows;
+		cpu = AddCost(cpu, AddCost(probe.local_rows, input.output.local_rows));
+		read_bytes = MultiplyCost(probe.local_rows, AddCost(probe.width_bytes, input.inputs[1].width_bytes));
 		break;
 	}
 	case CostOperation::HASH_JOIN:

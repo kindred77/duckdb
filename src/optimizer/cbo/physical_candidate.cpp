@@ -267,6 +267,7 @@ DescribeNativeSourceCapabilities(const LogicalOperator &op, NativePhysicalImplem
 			return {OrderPreservationType::NO_ORDER, false};
 		}
 		return {inherited_order(), children[0].supports_batch_index};
+	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return {inherited_order(), children[0].supports_batch_index};
 	case NativePhysicalImplementation::UNION_ALL: {
@@ -392,6 +393,7 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	case NativePhysicalImplementation::PIVOT:
 	case NativePhysicalImplementation::UNNEST:
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
+	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 		return NativeSourceKind::PROBE;
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -998,6 +1000,61 @@ struct NativePhysicalCandidateProvider::State {
 		return environment.resources.require_known_memory || statistics.HasRecursiveCTE();
 	}
 
+	bool SupportsRecursiveKeyProbe(GroupExpressionId expression, NativeCandidateWork &work) const {
+		const auto &snapshot = memo.GetOperatorSnapshot(expression);
+		const auto &join = snapshot.GetOperator().Cast<LogicalComparisonJoin>();
+		const auto &children = memo.GetChildGroups(expression);
+		if (!NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::RECURSIVE_KEY_JOIN,
+		                                            children.size())) {
+			return false;
+		}
+		const auto &left = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(children[0])).GetOperator();
+		if (left.type == LogicalOperatorType::LOGICAL_CTE_REF && left.Cast<LogicalCTERef>().is_recurring) {
+			return false;
+		}
+		auto reader = memo.GetRepresentativeExpressionId(children[1]);
+		const auto &state = memo.GetOperatorSnapshot(reader);
+		if (state.GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF) {
+			return false;
+		}
+		const auto &ref = state.GetOperator().Cast<LogicalCTERef>();
+		if (!ref.is_recurring || ref.correlated_columns || memo.ResolveGroup(children[1]) != children[1] ||
+		    state.GetOutputBindings() != memo.GetOriginalOutputBindings(children[1])) {
+			return false;
+		}
+		auto owner = statistics.GetUniqueCTEDefinition(reader);
+		if (!owner || !statistics.IsRecursiveCTEReference(reader)) {
+			return false;
+		}
+		const auto &cte = memo.GetOperatorSnapshot(*owner).GetOperator().Cast<LogicalRecursiveCTE>();
+		if (cte.key_targets.empty() || cte.key_targets.size() > join.conditions.size()) {
+			return false;
+		}
+		unordered_set<idx_t> keys;
+		for (auto &key : cte.key_targets) {
+			work.budget.CheckInterrupt();
+			keys.insert(key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex());
+		}
+		const auto &bindings = snapshot.GetChildOutputBindings()[1];
+		for (auto &condition : join.conditions) {
+			work.budget.CheckInterrupt();
+			auto comparison = condition.GetComparisonType();
+			if (comparison != ExpressionType::COMPARE_EQUAL &&
+			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+				continue;
+			}
+			const auto &column = condition.GetRHS().Cast<BoundColumnRefExpression>();
+			const auto &type = column.GetReturnType();
+			auto index = column.Binding().column_index;
+			if (!index.IsValid() || index.GetIndex() >= bindings.size() ||
+			    bindings[index.GetIndex()] != column.Binding() || !type.IsIntegral() ||
+			    !type.EqualsIncludingCollation(condition.GetLHS().GetReturnType()) || !keys.erase(index.GetIndex())) {
+				return false;
+			}
+		}
+		return keys.empty();
+	}
+
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
 	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
@@ -1010,6 +1067,9 @@ struct NativePhysicalCandidateProvider::State {
 		                           SupportsStagedFilter(children[0], work);
 		auto implementations = NativeImplementations(op, children.size(), filter_source);
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
+			if (SupportsRecursiveKeyProbe(expression, work)) {
+				implementations.push_back(NativePhysicalImplementation::RECURSIVE_KEY_JOIN);
+			}
 			implementations.erase(
 			    std::remove(implementations.begin(), implementations.end(), NativePhysicalImplementation::IE_JOIN),
 			    implementations.end());
@@ -5559,6 +5619,12 @@ struct NativePhysicalCandidateProvider::State {
 					if (!child || !child->statistics || !child->baseline_statistics) {
 						throw InternalException("Native cost statistics require the selected child pair");
 					}
+					if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN && i == 1 &&
+					    (child->expression !=
+					         memo.GetRepresentativeExpressionId(memo.GetChildGroups(owner.expression)[1]) ||
+					     Parameters(*child).implementation != NativePhysicalImplementation::COLUMN_DATA_SCAN)) {
+						return nullopt;
+					}
 					if (!std::isfinite(child->cost.global_rows) || child->cost.global_rows < 0 ||
 					    !std::isfinite(child->cost.local_rows) || child->cost.local_rows < 0) {
 						throw InternalException("Invalid selected child row estimate");
@@ -6603,6 +6669,13 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::UNNEST:
 			result.cost.operation = CostOperation::UNNEST;
 			break;
+		case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
+			if (environment.topology.hosts != 1) {
+				return nullopt;
+			}
+			result.cost.operation = CostOperation::RECURSIVE_KEY_JOIN;
+			result.cost.can_spill = false;
+			break;
 		case NativePhysicalImplementation::DELIM_HASH_JOIN:
 		case NativePhysicalImplementation::HASH_JOIN: {
 			const auto &join = op.Cast<LogicalComparisonJoin>();
@@ -6905,6 +6978,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::UNION_ALL:
 			routing = SourceRequestRouting::ALL;
 			break;
+		case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 		case NativePhysicalImplementation::CROSS_PRODUCT:
 			routing = SourceRequestRouting::PROBE;
 			break;
