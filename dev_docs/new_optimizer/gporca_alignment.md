@@ -1340,3 +1340,30 @@ CostBasedOptimizer::ShouldOptimize 在 debug_disable_optimizer 下拒绝 CBO。�
 原 38 份、配置及运行文件摘要未变。合并证据覆盖两配置各 43 份，不把定向复验写作同轮全绿。
 提交版矩阵与当前源码的映射沿用[内置调用点与扩展入口复核](gporca_alignment_a5_family_audit.md#内置调用点与扩展入口复核)，
 核对后仍为 68 个物理分派、65 个内置调用、55 个物理文件和 40 条默认表达式规则。
+
+### #10 独立提交树构建与配置复核范围
+
+f7b7b0fd8ac 与远端一致，树 f80497e9d73ca324b80c3adc2e10202fb704ada3。原工作区含 7 份未提交
+生产源码、4 份已修改测试、5 份未跟踪测试及文档差异。工作区 1344 项还早于固定连接定价和配置修订，
+不能证明提交版 Catalog、存储、重绑定与 CBO 组合可用。固定连接、Q16 等 13 项和 43 份 SQL 配置
+定向已完成。仅在独立构建通过后按实际清单做一次提交版 [cbo] 验收，另核对两种配置的提交版 SQL。
+不把工作区本地输入补入干净树，不同时扩大到全库、性能或 sanitizer。
+
+使用临时索引读取指定树，导出到仓库外，逐个核对 33692 个文件的 Git blob、执行位及符号链接。
+独立 Ninja RelWithDebInfo、C++17，沿用 RocksDB 目标的 C++20 要求。传入提交哈希和按仓库公式
+计算的版本。编译数据库未引用原工作区。shell、test_loadable_extension、duckdb_tests_loadable_extension、
+rocksdb_loadable_extension 共 1165 步。串行、两颗逻辑 CPU、沿用热保护与独立临时目录。
+
+### #11 提交树来源与构建清单
+
+本地 YihuDB 父仓库前后均为 af834b1187d219fbdaffe86ffe7f35c1d03c6a23，optimizer 和 COPYRIGHT
+工作区无差异。[A0 清单](acceptance/artifacts/alignment/a0_reference_v1.json)的 73 项 SHA256
+全部一致。父仓库 COPYRIGHT 与[保存件](acceptance/artifacts/gporca_linux/README.md)一致，完整许可保存件
+校验一致，当前 optimizer 子树内未发现 NOTICE 文件。仅确认此本地参考身份，未确定上游发行版身份。
+
+f7b7b0fd8ac 的 CBO 目录含 24 个 cpp、23 个 hpp，生产 unity 单元按实际 include 路径与 24 个 cpp
+逐项相等，20 个 cbo*.cpp 均在测试 unity 单元内。编译命令中 CBO 核心及测试单元为 C++17，
+RocksDB 的 rocks_scan.cpp 为 C++20。CBO 源码、头及测试直接检索 gpopt、gpos、naucrates、
+xerces 和 GPORCA 无命中。完整传递依赖、链接和运行仍须核对独立产物。
+[打包历史验证](acceptance/artifacts/p4/package_license_delivery_v2/result.json)中的 scripts/package_build.py
+摘要与本提交不同，构建结束后复验现有打包测试。以上不替代发行包和目标平台审查。
