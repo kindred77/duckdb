@@ -51,6 +51,41 @@ CreateDefaultRules 注册 40 条。原生紧接着运行 ConstantOrNullSimplific
 每轮更新同一清单，记录消除的阻断、证据位置或仍缺的验证。历史切片中的“下一步”仅反映当时状态。
 完成归类后即可并行推进依赖项，所有未决行回核前 #6 保持开放。
 
+### 原生管理入口与重复调用复核
+
+2026-12-22，be46eabeba7。上述 19 项中，38–41、43 在 plan_create.cpp 直接建物理动作，
+同文件只有 42 CREATE_TYPE 递归规划可选输入。其余 14 项各自的 plan_*.cpp 直接构造动作，
+没有遗漏待搜索的关系孩子。33 在 plan_create_index.cpp 先处理重名、依赖和 index_template，
+再递归规划 GET 并允许索引类型接管。保留原生入口。65 委托扩展 CreatePlan，仍缺真实扩展证据。
+
+[cbo_action_root] 覆盖 19 项及 33 的规划拒绝，另有四项携带查询输入的阳性控制。
+test/optimizer/cbo 下 action_ownership、session_ownership、local_action_effects 三份 SQL 核对
+本地副作用和失败路径。原开发 CBO 配置下 test/sql/index/art/create_drop/test_art_create_if_exists.test
+通过并发冲突、重复创建和唯一目录项检查。本轮结束上述 19 项的输入归属核对，远程连接成功、
+实际扩展更新和外部资源服务端行为仍未验证。
+
+从 RunBuiltInOptimizers 提取的 65 个位置中，7 个类型占 17 个位置。以下对照原生触发点与
+native_rule_adapter.cpp、native_rules.cpp、native_filter_rules.cpp 的入口。各编号均为规则序号。
+
+| 类型及位置 | CBO 处理和证据边界 |
+| --- | --- |
+| CTE_INLINING 2、23 | inline_empty_cte、inline_single_cte 受同一开关控制。验证空输入、单消费者及禁用，未据此推断任意多消费者可内联 |
+| MARK_JOIN_SIMPLIFIER 10、12、27 | 单例常量在表达式折叠前处理，过滤 MARK 走独立规则。验证禁用、NULL 与正反过滤，未证明 IN 改写和 Delim 消除后每次均重新命中 |
+| FILTER_PUSHDOWN 11、14、20 | 局部过滤、绑定域准备和 CTE 限制分别触发。第 20 项见下 |
+| CTE_FILTER_PUSHER 15、21 | restrict_cte 同时检查过滤下推开关。已验证消费者限制，第 21 项见下 |
+| JOIN_ELIMINATION 32、40 | 外连接或 SINGLE 且无写入 CTE 才尝试，嵌套投影裁列后按预算重试。验证重复敏感性、禁用和裁列后消除 |
+| UNUSED_COLUMNS 39、41、57 | 移除连接后再次裁列，窗口延迟物化后清投影映射再裁列。验证连接及聚合策略，窗口后处理仍须回核 |
+| COLUMN_LIFETIME 44、58 | 窗口消除前按预算分析，另有局部列生命周期规则。验证子树及预算，不能从局部结果推断全部后处理布局 |
+
+本轮复跑 cbo_mark_filter、cbo_mark_constant、cbo_const_prop、cbo_restricted_cte、cbo_single_cte、
+cbo_empty_cte、cbo_elimination、cbo_prune_join、cbo_a58_unused_aggregate_policy、cbo_column_lifetime。
+连同上面五项共 18 项通过，零跳过，使用现有 reldebug 产物，单 worker、至多两线程。
+
+下一项核查 20、21。原生在 HasNewFilters() 后重新限制 CTE 并清除依赖。
+DistinctAggregateGeneration::Rewrite 使用 RewriteFragment，未在该函数消费 HasNewFilters()。
+先检查现有分支过滤夹具是否实际产生过滤并在 Memo 中触发后续规则，再判断是否缺实现。
+不根据函数调用次数直接添加全树遍历。
+
 ## 内置调用点与扩展入口复核
 
 本文采用源码顺序，从 1 起计，保留重复调用。此前对应 7f4111bb018 的复核使用了工作区的
