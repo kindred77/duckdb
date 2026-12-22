@@ -14,7 +14,8 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/main/query_profiler.hpp"
-#include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
+#include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/evaluation/kernel_evaluation.hpp"
 #include "duckdb/selfevol/kernel/input/int32_column_view.hpp"
 #include "test_exception_matcher.hpp"
 #include <chrono>

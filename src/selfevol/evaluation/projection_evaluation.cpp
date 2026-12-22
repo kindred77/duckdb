@@ -1,7 +1,7 @@
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/evaluation/projection_reference.hpp"
 #include "duckdb/selfevol/lowering/projection_lowering.hpp"
-#include "duckdb/selfevol/maintenance/kernel_evaluation.hpp"
+#include "duckdb/selfevol/evaluation/kernel_evaluation.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"

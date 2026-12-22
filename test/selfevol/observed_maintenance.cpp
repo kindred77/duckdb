@@ -3,11 +3,11 @@
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
 #include "catch.hpp"
-#include "duckdb/selfevol/maintenance/set_cost.hpp"
+#include "duckdb/selfevol/evaluation/set_cost.hpp"
 #include "yihudb_fixture.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
-#include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/maintenance/automatic_maintenance.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/runtime/dictionary_selection.hpp"
 #include "test_helpers.hpp"
@@ -617,10 +617,12 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 		auto catalog = KernelCatalog::Get(ctx, family);
 		MaintenanceLimits limits;
 		limits.lifetime_ns = 60000000000ULL;
+#ifdef SELFEVOL_JITLINK_BUDGET
 		limits.max_byte_seconds = 60ULL << 20;
 		limits.max_worker_cpu_ns = 1000000000;
 		limits.max_worker_rss = 512ULL << 20;
 		limits.max_resident_bytes = 1 << 20;
+#endif
 		limits.max_wall_ns = 2000000000;
 		string train, hold;
 		// Collect enough work to amortize compilation on both initial publication and retraining.
@@ -658,7 +660,12 @@ TEST_CASE("Self evolution automatic maintenance", "[.][selfevol]") {
 				std::fflush(stdout);
 				CAPTURE(unsigned(family), r.savings_ns, r.elapsed_ns, r.limits.observation_ns);
 				REQUIRE(r.status == MaintenanceStatus::PUBLISHED);
+#ifdef SELFEVOL_JITLINK_BUDGET
 				REQUIRE(r.worker_cpu_ns > 0);
+#else
+				REQUIRE(r.worker_cpu_ns == 0);
+				REQUIRE(r.reserved_jit_bytes == 0);
+#endif
 				REQUIRE(cycle.State() == Phase::VERIFY);
 				return r.version;
 			};
@@ -1181,6 +1188,8 @@ TEST_CASE("Self evolution quarter admission", "[.][selfevol]") {
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 }
 
+#endif
+
 TEST_CASE("Self evolution publication review", "[.][selfevol]") {
 	DuckDB db(nullptr), other(nullptr);
 	Connection con(db), peer(other);
@@ -1203,10 +1212,20 @@ TEST_CASE("Self evolution publication review", "[.][selfevol]") {
 	limits.max_byte_seconds = 1;
 	REQUIRE(catalog->RunMaintenance(ctx, MaintenanceSource::PROJECTION, std::nullopt, limits).status ==
 	        MaintenanceStatus::RESOURCE_LIMIT);
+#ifdef SELFEVOL_JITLINK_BUDGET
 	limits.lifetime_ns = 1000000000;
+#else
+	limits.max_byte_seconds.reset();
+	limits.max_wall_ns = 1;
+#endif
 	auto denied = publish(limits);
 	REQUIRE(denied.status == MaintenanceStatus::RESOURCE_LIMIT);
+#ifdef SELFEVOL_JITLINK_BUDGET
 	REQUIRE(denied.projected_byte_seconds.value() == denied.reserved_jit_bytes);
+#else
+	REQUIRE(denied.elapsed_ns > 1);
+	limits.max_wall_ns.reset();
+#endif
 	REQUIRE_FALSE(denied.retention);
 	REQUIRE(catalog->LiveSlots() == 0);
 	REQUIRE(catalog->ReservedJitBytes() == 0);
@@ -1220,7 +1239,9 @@ TEST_CASE("Self evolution publication review", "[.][selfevol]") {
 	REQUIRE(short_lived.retention->Released());
 
 	limits.lifetime_ns = 60000000000ULL;
+#ifdef SELFEVOL_JITLINK_BUDGET
 	limits.max_byte_seconds = 60ULL << 20;
+#endif
 	auto live = publish(limits);
 	REQUIRE(live.status == MaintenanceStatus::PUBLISHED);
 	auto lease = catalog->AcquireProjection(graph);
@@ -1265,7 +1286,6 @@ TEST_CASE("Self evolution publication review", "[.][selfevol]") {
 	REQUIRE(catalog->LiveSlots() == 0);
 	REQUIRE(catalog->ReservedJitBytes() == 0);
 }
-#endif
 
 TEST_CASE("Self evolution integer and date maintenance", "[.][selfevol]") {
 	DuckDB db(nullptr);

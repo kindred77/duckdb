@@ -1,4 +1,4 @@
-#include "duckdb/selfevol/catalog/kernel_catalog.hpp"
+#include "duckdb/selfevol/maintenance/automatic_maintenance.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"

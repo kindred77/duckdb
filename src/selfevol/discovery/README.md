@@ -16,7 +16,7 @@
 ## 调用链
 
 1. [PhysicalProjection](../../execution/operator/projection/physical_projection.cpp) 或 [PhysicalFilter](../../execution/operator/filter/physical_filter.cpp) 记录完成的工作。
-2. [KernelCatalog::RunMaintenance](../catalog/kernel_catalog.cpp) 取出窗口，通过 [维护适配](../maintenance/kernel_evaluation.cpp) 进入 NativeHotspots。
+2. [KernelCatalog::RunMaintenance](../maintenance/run_maintenance.cpp) 取出窗口，通过 [维护适配](../evaluation/kernel_evaluation.cpp) 进入 NativeHotspots。
 3. 选题后另行验证类型、布局、成本和资源。未通过时保留原生路径。
 
 [冻结窗口用例](../../../test/selfevol/opportunity.cpp) · [返回源码导航](../README.md)

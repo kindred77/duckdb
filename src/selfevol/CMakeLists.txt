@@ -37,7 +37,7 @@ set(ALL_OBJECT_FILES
 # Keep the engine objects above in DuckDB. Optional consumers link the same
 # support and compiler libraries without compiling a second copy of the engine.
 add_library(duckdb_selfevol_support STATIC
-            maintenance/filter_reference.cpp
+            evaluation/filter_reference.cpp
             runtime/kernel_trial.cpp)
 add_dependencies(duckdb_selfevol_support duckdb_selfevol_check)
 if(WIN32)
@@ -66,9 +66,12 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
               compiler/llvm/aggregate_compiler.cpp
               compiler/llvm/projection_compiler.cpp
               compiler/llvm/filter_compiler.cpp
-              maintenance/set_cost.cpp
-              maintenance/kernel_evaluation.cpp
-              maintenance/projection_evaluation.cpp
+              evaluation/set_cost.cpp
+              maintenance/run_maintenance.cpp
+              maintenance/automatic_maintenance.cpp
+              evaluation/candidate_evaluation.cpp
+              evaluation/kernel_evaluation.cpp
+              evaluation/projection_evaluation.cpp
               evaluation/projection_reference.cpp
               integration/maintenance_binding.cpp
               catalog/kernel_catalog.cpp)

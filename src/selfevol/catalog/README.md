@@ -1,13 +1,10 @@
 # catalog · 版本、快照与租约
 
-按数据库实例管理可用内核版本及保留额度。读者通过租约持有版本，退役后停止发放新租约，仍在使用的产物须保持有效。
+从 [KernelCatalog](../../include/duckdb/selfevol/catalog/kernel_catalog.hpp) 和[版本实现](kernel_catalog.cpp)进入。[发布契约](../../include/duckdb/selfevol/catalog/publication.hpp)定义评估产物、资源限制、报告和复查窗口。
 
-## 阅读入口
+- Reserve 在锁内检查代次、过期、复用条件和活动槽位。预留期间读者只看到已发布版本。
+- Publish 在同一把锁内复核代次、实例和版本号。成功时接管独立产物并递增代次。评估异常、超预算、拒绝或取消都由局部所有权释放预留。
+- Capture 固定规划快照。Bind 校验所属实例、描述符身份和完整计算图。普通退役保留旧租约，隔离使旧租约拒绝执行。
+- Review 按保留凭据和窗口序号拒绝过期反馈。保留凭据本身不延长机器码寿命。
 
-先读 [KernelCatalog 和 KernelRetention](../../include/duckdb/selfevol/catalog/kernel_catalog.hpp)，再看 [kernel_catalog.cpp](kernel_catalog.cpp) 的版本获取与退役。当前 `RunMaintenance` 和 `AutomaticMaintenance` 也在本文件。
-
-## 职责边界
-
-目录负责版本可见性与所有权。Bind 和 Acquire 返回 FilterKernel，私有 LeasedFilterKernel 组合持有版本和绑定产物，R7 将选题、验证和发布编排移到 `maintenance`，避免目录直接调用编译和评估。
-
-[返回源码导航](../README.md)
+显式维护 API 保持兼容，实际编排见 [maintenance](../maintenance/README.md)。[返回源码导航](../README.md)

@@ -1,13 +1,7 @@
-# maintenance · 参考验证与成本评估
+# maintenance · 维护编排与复查
 
-当前提供原生参考、候选差分、校准和成本估计，供维护流程判断实现是否值得保留。
+[run_maintenance.cpp](run_maintenance.cpp) 实现显式 RunMaintenance。按实例和计算族串行维护，冻结窗口，选取热点，向目录预留槽位，再在目录锁外评估。计入观测、编译、验证和驻留成本后请求发布。维护任务锁不进入逐批调用。
 
-## 阅读入口
+[automatic_maintenance.cpp](automatic_maintenance.cpp) 实现 AutomaticMaintenance。训练、验证和冷却复用同一显式入口。只在调用方提供确定性只读回放时比较原生和候选结果。训练或验证期间的宿主安装与撤销见 [maintenance_binding.cpp](../integration/maintenance_binding.cpp)。
 
-[过滤参考](filter_reference.cpp) 提供对照，[内核评估](kernel_evaluation.cpp) 和 [投影评估](projection_evaluation.cpp) 负责验证与测量，[集合成本](set_cost.cpp) 估算不同表示的代价。当前维护流程从 [KernelCatalog::RunMaintenance](../catalog/kernel_catalog.cpp) 进入。
-
-## 职责边界
-
-评估结果不能自行改变版本可见性。R7 计划把参考与评估移至 `evaluation`，本模块接管发现、编译、验证、发布与复查的编排。维护工作应在逐批执行路径外完成。
-
-[返回源码导航](../README.md)
+[评估](../evaluation/README.md)负责产生证据，[目录](../catalog/README.md)控制可见性与退役。[返回源码导航](../README.md)

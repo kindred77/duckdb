@@ -6,7 +6,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
-#include "duckdb/selfevol/maintenance/set_cost.hpp"
+#include "duckdb/selfevol/evaluation/set_cost.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/kernel/input/smallint_set_input.hpp"
 #include <algorithm>

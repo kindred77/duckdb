@@ -4,7 +4,7 @@
 
 ## 产品架构重构
 
-**当前主线为架构重构，P1 的 R6 已通过 Windows 定向验证，下一阶段为 R7。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3 已完成定向验证，R4 的 LLVM 开启与关闭配置均已通过 Windows 定向验证。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
+**当前主线为架构重构，P1 的 R7 已通过 Windows 定向验证，下一阶段为 R8。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3 已完成定向验证，R4 的 LLVM 开启与关闭配置均已通过 Windows 定向验证。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
 
 **基线与差距**　原 778 条 SQL 中 562 条历史全成本通过、436 条非页脚通过，自动维护 35 族。[业务基线](architecture_refactoring.md#业务基线与收口)保持原分母与未通过项。R0 登记的 123 个文件以冻结提交为准。已完成 P0 迁移的定向验证，跨平台及完整业务验收保留到 R9。暂停新增算子、业务收益扩量、CBO 扩展、LLM 接入及机器码持久化。
 
@@ -17,7 +17,7 @@
 | R4 | P0 | 统一 Feedback 与 Discovery | [冻结窗口与实测](#r4-观测与热点发现)通过，性能结论限于本次抽样 |
 | R5 | P1 | 编译后端与产物管理 | [Windows 定向验证通过](#r5-编译后端与产物管理)，Linux 隔离路径待验 |
 | R6 | P1 | 运行时绑定、物理算子和数据布局适配 | [Windows 定向验证通过](#r6-运行时与宿主适配)，隔离扫描解码待 Linux 复验 |
-| R7 | P1 | 拆分 Catalog、Evaluation、Maintenance | 待实施 |
+| R7 | P1 | 拆分 Catalog、Evaluation、Maintenance | [Windows 定向验证通过](#r7-发布与治理)，Linux 预算路径待验 |
 | R8 | P1 | 产品配置、接入与实验入口清理 | 待实施 |
 | R9 | P1 | 系统回归、性能和架构验收 | 待实施 |
 
@@ -93,6 +93,18 @@ Windows MSVC Release、LLVM 21。18 个用例、6941 个断言通过，覆盖窗
 | LLVM 关闭，跳过 parquet、json、icu | 16 项通过 | 1529 | 调用契约、类型边界、观测与排名、分组提交 |
 
 两组最终结果均无跳过。首次关闭 Parquet 时两项字典测试因扩展不可用失败，启用后分别通过 46 和 29 个断言。已恢复原构建选项。scan decode contracts 仅在 SELFEVOL_JITLINK_BUDGET 下注册，未计入 Windows 验收。未执行全量业务回归或性能比较。
+
+### R7 发布与治理
+
+**范围与退出条件。** 从 `cf70d4a1471` 起，保持显式维护、自动复查和规划快照的行为，分离候选评估、收益准入与版本可见性。检查误命中、过期反馈、跨实例、旧租约、预算耗尽、并发取消和退役。配置清理留给 R8，全业务与跨平台复验留给 R9。
+
+**职责与复用。** 检查 KernelSnapshot、KernelSlot、KernelRetention、NativeHotspots 和原有自动维护状态机后，保留单槽位、同一代次和复查序号。原先评估直接写入带槽位的 KernelVersion，编译产物和在线状态的访问权限混在一起。
+
+1. [Evaluation](../../src/selfevol/evaluation/README.md) 汇集原生参考、集合成本、差分、布局与收益测量。通过 [publication.hpp](../../src/include/duckdb/selfevol/catalog/publication.hpp) 返回独立 KernelArtifact。依赖检查允许评估引用该数据契约，禁止直接引用在线目录。
+2. [Maintenance](../../src/selfevol/maintenance/README.md) 复用 KernelCatalog::RunMaintenance 显式入口。冻结窗口和选题后，在目录锁外评估并核算时间、内存与收益。自动维护复用显式入口，按窗口复查、冷却与重训。AutomaticMaintenance 声明迁至 maintenance/automatic_maintenance.hpp。
+3. [Catalog](../../src/selfevol/catalog/README.md) 预留槽位并复核发布代次、实例和版本号。已取消的评估无法覆盖新一代，失败路径按所有权释放预留。原生参考及投影构图依赖已移出维护模块。直接依赖例外从 12 条降至 9 条，保留产物类型、反馈值和运行时实验入口等耦合。
+
+**Windows 验收。** MSVC Release，独立非 unity 产品目标通过。LLVM 21 开启时 13 项、143431 个断言通过，无跳过。覆盖显式与自动维护、四连接共享排序租约、复查、退役后旧租约、过期或异实例凭据、竞争取消与资源拒绝。自动维护原用例在 Windows 请求隔离 worker 预算被拒绝，已按平台设置测试预算并核对无 worker 时的零账单。发布复查在 Windows 用 1 ns 墙钟预算触发拒绝，Linux 保留字节秒和 worker 资源断言。仅 Linux 注册的 bigint predicate maintenance 未计入本机结果。恢复 LLVM 关闭配置后，12 项、1407 个断言通过，无跳过。未运行全业务或跨平台性能回归。
 
 ## 历史业务批次
 

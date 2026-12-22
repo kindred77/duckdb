@@ -9,9 +9,9 @@ set(allowed_discovery feedback)
 set(allowed_synthesis program)
 set(allowed_compiler program kernel)
 set(allowed_runtime program kernel)
-set(allowed_evaluation lowering program kernel)
+set(allowed_evaluation lowering program kernel discovery compiler)
 set(allowed_catalog program kernel)
-set(allowed_maintenance program lowering discovery synthesis compiler evaluation catalog)
+set(allowed_maintenance program discovery synthesis compiler evaluation catalog feedback kernel)
 set(allowed_integration program lowering runtime feedback catalog maintenance)
 
 set(impl "${CMAKE_CURRENT_LIST_DIR}")
@@ -27,11 +27,12 @@ foreach(root IN ITEMS "${impl}" "${api}")
       if(line MATCHES "[<\"]duckdb/selfevol/(([^/]+)/[^>\"]+)[>\"]")
         set(edge "${path} -> ${CMAKE_MATCH_1}")
         set(target "${CMAKE_MATCH_2}")
-        if(module STREQUAL "maintenance" AND CMAKE_MATCH_1 STREQUAL "kernel/jit_page_budget.hpp")
+        # Evaluation can construct a publication, but cannot access the live registry.
+        if(module STREQUAL "evaluation" AND CMAKE_MATCH_1 STREQUAL "catalog/publication.hpp")
           continue()
         endif()
-        # Feedback and calibration may borrow read-only vectors, never executable kernels.
-        if((module STREQUAL "feedback" OR module STREQUAL "maintenance") AND
+        # Feedback can borrow read-only vector views.
+        if(module STREQUAL "feedback" AND
            CMAKE_MATCH_1 MATCHES "^kernel/input/")
           continue()
         endif()
