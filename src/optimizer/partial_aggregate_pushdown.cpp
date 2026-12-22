@@ -1086,7 +1086,7 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 // Key-Preserving Owner-Outer Count Pushdown
 //===--------------------------------------------------------------------===//
 
-bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
 	LogicalAggregate *aggr_ptr;
 	LogicalComparisonJoin *join_ptr;
 	if (!GetPushdownOperators(*op, aggr_ptr, join_ptr)) {
@@ -1141,41 +1141,30 @@ bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOper
 	                       info.side_bindings[info.aggregate_side].end()) {
 		return false;
 	}
-	RelationStatsExtractor stats_extractor(optimizer.context);
-	auto aggregate_stats = stats_extractor.Extract(*join.children[info.aggregate_side]);
-	auto key_stats = aggregate_stats ? aggregate_stats->GetColumnStats(aggregate_key) : nullptr;
-	if (!aggregate_stats || !key_stats || !key_stats->total_domain.IsObserved()) {
-		return false;
-	}
-	const auto aggregate_cardinality = aggregate_stats->cardinality;
-	const auto key_count = MinValue(key_stats->total_domain.distinct_count, aggregate_cardinality);
-	if (aggregate_cardinality == 0 || key_count == 0 ||
-	    aggregate_cardinality.GetDouble() <
-	        static_cast<double>(PartialAggregatePushdownHeuristics::MIN_AGGREGATE_TO_DIMENSION_RATIO) *
-	            key_count.GetDouble() ||
-	    !join.children[info.dimension_side]->has_estimated_cardinality || !join.has_estimated_cardinality ||
-	    static_cast<double>(join.estimated_cardinality) <
-	        PartialAggregatePushdownHeuristics::MIN_JOIN_RETENTION * aggregate_cardinality.GetDouble()) {
-		return false;
+	optional_idx lower_cardinality;
+	if (apply_heuristics) {
+		RelationStatsExtractor stats_extractor(optimizer.context);
+		auto aggregate_stats = stats_extractor.Extract(*join.children[info.aggregate_side]);
+		auto key_stats = aggregate_stats ? aggregate_stats->GetColumnStats(aggregate_key) : nullptr;
+		if (!aggregate_stats || !key_stats || !key_stats->total_domain.IsObserved()) {
+			return false;
+		}
+		const auto aggregate_cardinality = aggregate_stats->cardinality;
+		const auto key_count = MinValue(key_stats->total_domain.distinct_count, aggregate_cardinality);
+		if (aggregate_cardinality == 0 || key_count == 0 ||
+		    aggregate_cardinality.GetDouble() <
+		        static_cast<double>(PartialAggregatePushdownHeuristics::MIN_AGGREGATE_TO_DIMENSION_RATIO) *
+		            key_count.GetDouble() ||
+		    !join.children[info.dimension_side]->has_estimated_cardinality || !join.has_estimated_cardinality ||
+		    static_cast<double>(join.estimated_cardinality) <
+		        PartialAggregatePushdownHeuristics::MIN_JOIN_RETENTION * aggregate_cardinality.GetDouble()) {
+			return false;
+		}
+		lower_cardinality = key_count.GetIndex();
 	}
 
 	auto lower_group_index = optimizer.binder.GenerateTableIndex();
 	auto lower_aggregate_index = optimizer.binder.GenerateTableIndex();
-	vector<unique_ptr<Expression>> lower_aggregates;
-	lower_aggregates.push_back(aggregate.Copy());
-	auto lower = make_uniq<LogicalAggregate>(lower_group_index, lower_aggregate_index, std::move(lower_aggregates));
-	lower->groups.push_back((*aggregate_key_expr)->Copy());
-	lower->children.push_back(std::move(join.children[info.aggregate_side]));
-	lower->ResolveOperatorTypes();
-	lower->SetEstimatedCardinality(key_count.GetIndex());
-
-	auto aggregate_key_type = (*aggregate_key_expr)->GetReturnType();
-	*aggregate_key_expr =
-	    make_uniq<BoundColumnRefExpression>(aggregate_key_type, ColumnBinding(lower_group_index, ProjectionIndex(0)));
-	join.children[info.aggregate_side] = std::move(lower);
-	join.ResolveOperatorTypes();
-	CopyCardinality(join, *join.children[info.dimension_side]);
-
 	auto count_type = aggregate.GetReturnType();
 	auto count_alias = aggregate.GetAlias();
 	auto count_ref =
@@ -1190,6 +1179,24 @@ bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOper
 		return false;
 	}
 	upper_sum->SetAlias(count_alias);
+
+	vector<unique_ptr<Expression>> lower_aggregates;
+	lower_aggregates.push_back(aggregate.Copy());
+	auto lower = make_uniq<LogicalAggregate>(lower_group_index, lower_aggregate_index, std::move(lower_aggregates));
+	lower->groups.push_back((*aggregate_key_expr)->Copy());
+	lower->children.push_back(std::move(join.children[info.aggregate_side]));
+	lower->ResolveOperatorTypes();
+	if (lower_cardinality.IsValid()) {
+		lower->SetEstimatedCardinality(lower_cardinality.GetIndex());
+	}
+
+	auto aggregate_key_type = (*aggregate_key_expr)->GetReturnType();
+	*aggregate_key_expr =
+	    make_uniq<BoundColumnRefExpression>(aggregate_key_type, ColumnBinding(lower_group_index, ProjectionIndex(0)));
+	join.children[info.aggregate_side] = std::move(lower);
+	join.ResolveOperatorTypes();
+	CopyCardinality(join, *join.children[info.dimension_side]);
+
 	vector<unique_ptr<Expression>> upper_aggregates;
 	upper_aggregates.push_back(std::move(upper_sum));
 	auto upper_group_index = optimizer.binder.GenerateTableIndex();
@@ -1364,7 +1371,7 @@ bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<Logical
 		return false;
 	}
 	replacement_map.clear();
-	return TryPushdownAggregate(op, false);
+	return TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false);
 }
 
 bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {

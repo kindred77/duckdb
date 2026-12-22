@@ -32,7 +32,7 @@ private:
 	//! reconstruct aggregates above by repeating each side's state by the other side's row count.
 	bool TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op);
 	//! Pre-aggregate count on the non-preserved side of a LEFT or RIGHT join.
-	bool TryOwnerOuterCountPushdown(unique_ptr<LogicalOperator> &op);
+	bool TryOwnerOuterCountPushdown(unique_ptr<LogicalOperator> &op, bool apply_heuristics = true);
 	//! One-sided eager group-by: push a partial aggregate (via state export) below the join on one side only.
 	bool TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics = true);
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;

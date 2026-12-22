@@ -1988,3 +1988,25 @@ test_cbo_native_rules 三个 unity 对象，编译命令均为 C++17，时间戳
 开发配置 native_aggregate_rewrites、rule_semantics 及条件聚合 distinct_filter、exactness、
 statistics 五份通过。两份条件聚合后续副本复验通过。默认配置三份原文件通过，
 开发配置原文件仍分别失败于 412、176、179 行，均无跳过。副本不代替原文件验收。
+
+### 第 35 项外连接非保留侧计数
+
+035e63d69f4 加本轮修改。原生 TryOwnerOuterCountPushdown 支持按保留侧等值键分组，
+在另一侧预先 COUNT。原 CBO 单侧规则只调用 TryPushdownAggregate，后者要求聚合侧被保留。
+[cbo_outer_count] 改前 LEFT、RIGHT 各两种 COUNT 均无候选。
+
+复用 single_side_aggregate_pushdown 的绑定、冻结片段及现有入口检查。原生路径保留已观测键域、
+压缩比和连接保留率判断。CBO 在同一片段尝试外连接计数和普通单侧下推，前者不按收益阈值
+排除候选，也不向下层聚合填入原生启发式估值。先绑定上层 SUM 再转移孩子所有权，
+绑定失败时普通单侧规则仍读取原树。保留原生单键、单聚合及直接列限制。
+
+下层按非保留侧键计数，上层 SUM 保留重复键的重数。未匹配时 COUNT(*) 补 1，COUNT(列) 补 0。
+两种方向各执行两种生成树，覆盖全 NULL 值、空匹配、重复及 NULL 保留键。产品搜索检查候选存在，
+准备语句各执行两次。DISTINCT、FILTER、保留侧计数、SUM 和禁用开关均未生成此方案。
+
+Linux reldebug，最高采样 79°C。Ninja 中 partial_aggregate_pushdown.hpp 对应 optimizer、
+optimizer_cbo 和 test_cbo_aggregate 三个 unity 对象，命令均为 C++17，时间戳均晚于头。
+定向 C++ 5+4 项通过。默认配置 partial_aggregate_pushdown.test 和
+partial_aggregate_pushdown_throwing_argument.test 整份通过。开发配置预算 300000 单独执行
+前者第 1142–1370 行原文，含高重复键、稀疏键、关闭规则和结果对照，全部通过，均无跳过。
+该段不证明开发配置整份通过。双侧预聚合及投影融合仍需分别核对。

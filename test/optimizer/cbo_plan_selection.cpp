@@ -897,6 +897,52 @@ static void VisitLogicalCandidates(Connection &con, const string &sql,
 	con.Commit();
 }
 
+TEST_CASE("CBO explores count on the null-supplying side of an outer join", "[cbo][cbo_outer_count]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET threads=1;"
+	                          "CREATE TABLE owners(k INTEGER); INSERT INTO owners VALUES (1),(1),(2),(3),(NULL);"
+	                          "CREATE TABLE events(k INTEGER, v INTEGER);"
+	                          "INSERT INTO events VALUES (1,5),(1,NULL),(2,NULL),(NULL,7),(4,8)"));
+	auto has_count_pushdown = [&](const string &sql) {
+		bool found = false;
+		VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				return;
+			}
+			for (auto &expr : op.expressions) {
+				auto &aggregate = expr->Cast<BoundAggregateExpression>();
+				auto &args = aggregate.GetChildren();
+				found |= aggregate.Function().GetName() == "sum" && args.size() == 1 &&
+				         args[0]->GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
+			}
+		});
+		return found;
+	};
+	for (auto join : {"owners o LEFT JOIN events e", "events e RIGHT JOIN owners o"}) {
+		const string input = string(" FROM ") + join + " ON o.k=e.k GROUP BY o.k ORDER BY o.k NULLS LAST";
+		for (bool star : {false, true}) {
+			const auto sql = string("SELECT o.k, ") + (star ? "count(*)" : "count(e.v)") + input;
+			CAPTURE(sql);
+			CHECK(has_count_pushdown(sql));
+			auto prepared = con.Prepare(sql);
+			REQUIRE_FALSE(prepared->HasError());
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto result = prepared->Execute();
+				REQUIRE_NO_FAIL(*result);
+				REQUIRE(CHECK_COLUMN(*result, 0, {1, 2, 3, Value()}));
+				REQUIRE(CHECK_COLUMN(*result, 1, {star ? 4 : 2, star ? 1 : 0, star ? 1 : 0, star ? 1 : 0}));
+			}
+		}
+		for (auto expr : {"count(DISTINCT e.v)", "count(e.v) FILTER (WHERE e.v>0)", "count(o.k)", "sum(e.v)"}) {
+			CHECK_FALSE(has_count_pushdown(string("SELECT o.k, ") + expr + input));
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	CHECK_FALSE(has_count_pushdown("SELECT o.k,count(*) FROM owners o LEFT JOIN events e ON o.k=e.k GROUP BY o.k"));
+}
+
 static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const string &sql) {
 	unordered_set<JoinType> joins;
 	VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {

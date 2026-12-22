@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -17,9 +18,10 @@ struct AggregateCandidateInput {
 	unique_ptr<LogicalOperator> plan;
 };
 
-AggregateCandidateInput BindAggregateCandidate(Connection &con, const string &aggregate) {
+AggregateCandidateInput BindAggregateCandidate(Connection &con, const string &aggregate,
+                                               const string &input = "cbo_fact f JOIN cbo_dimension d") {
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT d.k," + aggregate + " FROM cbo_fact f JOIN cbo_dimension d ON f.k=d.k GROUP BY d.k");
+	parser.ParseQuery("SELECT d.k," + aggregate + " FROM " + input + " ON f.k=d.k GROUP BY d.k");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan);
@@ -74,6 +76,40 @@ TEST_CASE("CBO one-sided aggregate generation bypasses only profitability thresh
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
 	REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(1, 0), Value::HUGEINT(60)));
 	REQUIRE(result->Collection().GetValue(1, 1).IsNull());
+	con.Rollback();
+}
+
+TEST_CASE("CBO outer count candidate preserves unmatched owners and repeated keys", "[cbo][cbo_aggregate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateAggregateCandidateTables(con);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO cbo_dimension VALUES (3),(3)"));
+	con.BeginTransaction();
+	for (auto join : {"cbo_fact f RIGHT JOIN cbo_dimension d", "cbo_dimension d LEFT JOIN cbo_fact f"}) {
+		for (bool star : {false, true}) {
+			CAPTURE(join, star);
+			auto input = BindAggregateCandidate(con, star ? "count(*)" : "count(f.v)", join);
+			Optimizer optimizer(*input.binder, *con.context);
+			PartialAggregatePushdown generator(optimizer);
+			auto types = input.plan->types;
+			REQUIRE(generator.TryGenerateSingleSideCandidate(input.plan));
+			REQUIRE(input.plan->types == types);
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(input.plan)));
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->GetTypes() == types);
+			REQUIRE(result->RowCount() == 4);
+			unordered_set<int32_t> seen;
+			for (idx_t row = 0; row < 4; row++) {
+				auto key = result->Collection().GetValue(0, row);
+				auto k = key.IsNull() ? 0 : key.GetValue<int32_t>();
+				REQUIRE(k >= 0);
+				REQUIRE(k <= 3);
+				REQUIRE(seen.insert(k).second);
+				auto expected = k == 1 ? 4 : (star ? (k == 3 ? 2 : 1) : 0);
+				CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(expected));
+			}
+		}
+	}
 	con.Rollback();
 }
 
