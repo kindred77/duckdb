@@ -1312,3 +1312,58 @@ q11 原设置的 DEBUG 对照显示可选工作 300000 → 74338，组 466 → 1
 q11 缓冲池峰值中位数 14724432 → 9492408 B，与原生对照相同。q03、q04 分别维持 9532296、
 7926856 B，临时目录均为零。关闭该预算耗尽反例。#9 原生规划差距及 q04 内存预警仍保留，
 本轮不扩充阶段策略。此前 1344 项集成基于修改前版本。
+
+### #9 提交版 SQL 配置复核范围
+
+e6aaadc5671。上轮工作区 [cbo] 未覆盖禁止优化与警告升级，窗口、CTE、扫描与 TopKey 等 SQL
+包含计划断言，普通执行通过不能说明配置切换后的结果和开关边界。近期定向只检查了两份窗口 SQL 的警告。
+用 git ls-files 冻结 43 份已提交 test/optimizer/cbo SQL，分别按 warnings_as_errors 和
+disable_optimizer 跑一次，核对选择、跳过及失败分类，不重复编译测试和默认批次。单 worker、
+最多两线程、温控、无重试，校验输入及二进制摘要。工作区二进制不能代替独立提交树。
+
+### #9 优化器配置与求值域
+
+两份配置的实际选择均与 43 个路径逐一相同，无跳过。warnings_as_errors 首轮 43 通过，
+disable_optimizer 首轮 38 通过、5 失败。Planner::Optimize 对 EXPLAIN 保留原生优化，
+CostBasedOptimizer::ShouldOptimize 在 debug_disable_optimizer 下拒绝 CBO。非 EXPLAIN
+只做必需降层，不能要求可选过滤下推和裁列。复用 parquet_bound_schema.test 保存并恢复会话设置的写法。
+
+- recursive_key_fallback 的 ANTI 与 SEMI、shared_ranking_window 的同序值和
+  shared_selective_join 的大小输入及不同过滤条件，在指定 CBO 模式下核对原计划。
+  保留调用方配置验证结果。首轮修订暴露后者的不同过滤条件也会由原生共享，一并归入计划对照。
+- native_window_rewrites 在零预算和常规预算下保留裁列、有效错误和序列计数断言，
+  新增关闭优化时未用 ntile(0) 也抛错的对照。volatile_filter_join 保留原下推及单项禁用断言，
+  增加整体禁用时 SEMI 和 ANTI 各调用两次且各返回一行的验证。
+
+未改生产逻辑、配置文件或跳过清单。修订前所有 query 块含预期值按多重集核对均保留。
+禁用配置定向 4 份通过后修正剩余 1 份并通过，默认及警告升级各 5 份通过，均零跳过。
+原 38 份、配置及运行文件摘要未变。合并证据覆盖两配置各 43 份，不把定向复验写作同轮全绿。
+提交版矩阵与当前源码的映射沿用[内置调用点与扩展入口复核](gporca_alignment_a5_family_audit.md#内置调用点与扩展入口复核)，
+核对后仍为 68 个物理分派、65 个内置调用、55 个物理文件和 40 条默认表达式规则。
+
+### #10 独立提交树构建与配置复核范围
+
+f7b7b0fd8ac 与远端一致，树 f80497e9d73ca324b80c3adc2e10202fb704ada3。原工作区含 7 份未提交
+生产源码、4 份已修改测试、5 份未跟踪测试及文档差异。工作区 1344 项还早于固定连接定价和配置修订，
+不能证明提交版 Catalog、存储、重绑定与 CBO 组合可用。固定连接、Q16 等 13 项和 43 份 SQL 配置
+定向已完成。仅在独立构建通过后按实际清单做一次提交版 [cbo] 验收，另核对两种配置的提交版 SQL。
+不把工作区本地输入补入干净树，不同时扩大到全库、性能或 sanitizer。
+
+使用临时索引读取指定树，导出到仓库外，逐个核对 33692 个文件的 Git blob、执行位及符号链接。
+独立 Ninja RelWithDebInfo、C++17，沿用 RocksDB 目标的 C++20 要求。传入提交哈希和按仓库公式
+计算的版本。编译数据库未引用原工作区。shell、test_loadable_extension、duckdb_tests_loadable_extension、
+rocksdb_loadable_extension 共 1165 步。串行、两颗逻辑 CPU、沿用热保护与独立临时目录。
+
+### #11 提交树来源与构建清单
+
+本地 YihuDB 父仓库前后均为 af834b1187d219fbdaffe86ffe7f35c1d03c6a23，optimizer 和 COPYRIGHT
+工作区无差异。[A0 清单](acceptance/artifacts/alignment/a0_reference_v1.json)的 73 项 SHA256
+全部一致。父仓库 COPYRIGHT 与[保存件](acceptance/artifacts/gporca_linux/README.md)一致，完整许可保存件
+校验一致，当前 optimizer 子树内未发现 NOTICE 文件。仅确认此本地参考身份，未确定上游发行版身份。
+
+f7b7b0fd8ac 的 CBO 目录含 24 个 cpp、23 个 hpp，生产 unity 单元按实际 include 路径与 24 个 cpp
+逐项相等，20 个 cbo*.cpp 均在测试 unity 单元内。编译命令中 CBO 核心及测试单元为 C++17，
+RocksDB 的 rocks_scan.cpp 为 C++20。CBO 源码、头及测试直接检索 gpopt、gpos、naucrates、
+xerces 和 GPORCA 无命中。完整传递依赖、链接和运行仍须核对独立产物。
+[打包历史验证](acceptance/artifacts/p4/package_license_delivery_v2/result.json)中的 scripts/package_build.py
+摘要与本提交不同，构建结束后复验现有打包测试。以上不替代发行包和目标平台审查。

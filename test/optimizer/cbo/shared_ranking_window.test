@@ -20,6 +20,10 @@ CREATE TABLE ranks AS SELECT i, i%10000 k FROM range(200000) t(i)
 statement ok
 ANALYZE
 
+# EXPLAIN uses the native optimizer when CBO is disabled. Keep result queries in the caller's mode.
+statement ok
+SET VARIABLE saved_debug_disable = current_setting('debug_disable_optimizer')
+
 query II
 EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
     FROM (SELECT i, row_number() OVER (ORDER BY i DESC) AS x FROM ranks)
@@ -37,6 +41,9 @@ SELECT count(*) n, sum(i*x)::BIGINT z FROM (
 )
 ----
 400000	2666666666600000
+
+statement ok
+SET debug_disable_optimizer=false
 
 query II
 EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
@@ -77,6 +84,12 @@ EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
 )
 ----
 physical_plan	<!REGEX>:.*CTE_SCAN.*
+
+statement ok
+SET debug_disable_optimizer=getvariable('saved_debug_disable')
+
+statement ok
+RESET VARIABLE saved_debug_disable
 
 statement ok
 CREATE TABLE peers AS SELECT NULLIF(i%3, 2) AS k FROM range(60000) t(i)

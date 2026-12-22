@@ -14,6 +14,13 @@ CREATE TABLE lhs AS SELECT * FROM (VALUES (1), (2), (3)) t(i);
 statement ok
 CREATE TABLE rhs AS SELECT * FROM lhs;
 
+# Filter placement changes the number of sequence calls. Check both evaluation domains.
+statement ok
+SET VARIABLE saved_debug_disable = current_setting('debug_disable_optimizer')
+
+statement ok
+SET debug_disable_optimizer=false
+
 statement ok
 CREATE SEQUENCE s;
 
@@ -61,3 +68,40 @@ SELECT currval('s');
 
 statement ok
 RESET disabled_optimizers;
+
+statement ok
+SET debug_disable_optimizer=true
+
+statement ok
+CREATE OR REPLACE SEQUENCE s;
+
+query I
+SELECT count(*) FROM lhs SEMI JOIN (SELECT i FROM rhs WHERE i <> 1 ORDER BY i LIMIT 10) r USING (i)
+WHERE nextval('s') + lhs.i > 3;
+----
+1
+
+query I
+SELECT currval('s');
+----
+2
+
+statement ok
+CREATE OR REPLACE SEQUENCE s;
+
+query I
+SELECT count(*) FROM lhs ANTI JOIN (SELECT i FROM rhs WHERE i = 1 ORDER BY i LIMIT 10) r USING (i)
+WHERE nextval('s') + lhs.i > 3;
+----
+1
+
+query I
+SELECT currval('s');
+----
+2
+
+statement ok
+SET debug_disable_optimizer=getvariable('saved_debug_disable')
+
+statement ok
+RESET VARIABLE saved_debug_disable
