@@ -2125,3 +2125,22 @@ Linux reldebug 单任务构建最高采样 77°C。cbo_large_multiplicity 在执
 Q16 共 11 项通过。另以两线程上限、开发配置 300000 检查 EXPLAIN，两例均为左右预聚合及
 双参数 combine_aggr。原 partial_aggregate_pushdown.test 第 453–515、707–724 行各自原文运行，
 两段均通过，零跳过。关闭第 508 行和大计数，未外推至整份文件或其他投影形状。
+
+### 第 39 至 46 项联合复核
+
+2026-12-22，aff9cb09779 所在工作区。按 optimizer.cpp 的 RunBuiltInOptimizers 调用顺序编号，
+与物理分派序号分开。历史 38、41 对应此处 43、46。
+
+| 调用位置 | 实际入口与复核范围 | 尚未证明的部分 |
+|---|---|---|
+| 39–41 | NativeRuleAdapter 在嵌套投影和可消除连接同时存在时按预算裁列，只有消除成功才再裁一次。Memo 另有局部裁列规则。 | duplicate_insensitive 第 92 行和此前四份 unused_columns 原断言仍开放。 |
+| 42 | NativeRuleAdapter 在有多个分组键、非裸聚合根且无写入 CTE 时按预算复用 RemoveDuplicateGroups。 | 沿用此前强制 CBO 重复分组 SQL 证据。本批未单测此开关。 |
+| 43、44 | 公共表达式复用与列生命周期分别依赖绑定布局和局部分析，测试覆盖客户端、子树和预算。 | 保留分区及辅助来源限制，窗口后处理的全域布局另验。 |
+| 45 | 普通 INNER 走连接图，CreateJoinOrientationRule 另处理左侧递归读取及受支持的外连接、SEMI 和 ANTI。 | 含任意条件、Delim、MARK 和可能抛错的比较键不从此规则推断可换向。 |
+| 46 | 核对窗口和带连接的共享聚合，包括未匹配及 NULL 安全连接行。 | 独立与共享方案的资源准入仍按 #4、#9 验收。 |
+
+Linux reldebug 串行核对构建，单 worker、最多两线程、零重试。以下标签并集 35 项通过，
+零跳过，测试用时 50 秒。保留原始 SQL 断言，未用本批替代独立提交树验证。
+
+- cbo_elimination、cbo_prune_join、cbo_a58_unused_aggregate_policy、cbo_column_lifetime
+- cbo_cse_client、cbo_left_recursive_key、cbo_shared_join_root、cbo_shared_window、cbo_join_rules
