@@ -708,6 +708,44 @@ TEST_CASE("CBO wide projections inherit reordered and repeated column bounds",
 	con.Rollback();
 }
 
+TEST_CASE("CBO comparison joins require both canonical inputs for snapshot reuse",
+          "[cbo][cbo_statistics][cbo_join_snapshot]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto plan = BindStatisticsQuery(con, "SELECT * FROM range(10) l(i) JOIN range(5) r(j) ON i = j");
+	while (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto child = std::move(plan->children.at(0));
+		plan = std::move(child);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto inputs = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto left = provider.GetGroupStatisticsSnapshot(inputs[0]);
+	auto right = provider.GetGroupStatisticsSnapshot(inputs[1]);
+	auto canonical = provider.GetGroupStatisticsSnapshot(root);
+	auto before = budget.GetMandatoryWorkCount();
+	auto selected = provider.GetPlanStatisticsSnapshot(expression, root, {left, right});
+	auto work = budget.GetMandatoryWorkCount() - before;
+	CHECK(selected == canonical);
+	for (idx_t i = 0; i < 2; i++) {
+		vector<shared_ptr<const NativeStatisticsSnapshot>> children {left, right};
+		children[i] = provider.CreateSnapshot(inputs[i], provider.GetGroupStatistics(inputs[i]), budget);
+		before = budget.GetMandatoryWorkCount();
+		auto derived = provider.GetPlanStatisticsSnapshot(expression, root, children);
+		CHECK(derived != canonical);
+		CHECK(*derived == *canonical);
+		CHECK(work < budget.GetMandatoryWorkCount() - before);
+	}
+	CHECK(provider.GetPlanStatisticsSnapshot(expression, root, {left, right}, {{left, 1}}) != canonical);
+	REQUIRE_THROWS(provider.GetPlanStatisticsSnapshot(expression, root, {right, left}));
+	con.Rollback();
+	REQUIRE_THROWS(provider.GetPlanStatisticsSnapshot(expression, root, {left, right}));
+}
+
 TEST_CASE("CBO representative unary operators reuse only the canonical child population",
           "[cbo][cbo_statistics][cbo_representative_projection]") {
 	const bool known = GENERATE(false, true);

@@ -1529,6 +1529,7 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto type = snapshot.GetOperator().type;
 		const auto &inputs = memo.GetChildGroups(expression);
+		const bool join = representative && type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && inputs.size() == 2;
 		if (type == LogicalOperatorType::LOGICAL_GET && children.empty() && inputs.empty()) {
 			if (representative) {
 				return GetGroupStatisticsSnapshot(group);
@@ -1536,24 +1537,30 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 			// A rewritten scan has its own population. Freeze its cached columns once, after output remapping.
 			CheckCurrent();
 			cached = FindCurrentStatistics(expression, 0);
-		} else if ((type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER ||
-		            type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-		            type == LogicalOperatorType::LOGICAL_ORDER_BY || type == LogicalOperatorType::LOGICAL_WINDOW ||
-		            type == LogicalOperatorType::LOGICAL_LIMIT) &&
-		           children.size() == 1 && inputs.size() == 1) {
-			// Only this provider's canonical child proves the operator used the same population.
+		} else if (children.size() == inputs.size() &&
+		           (join ||
+		            (inputs.size() == 1 &&
+		             (type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER ||
+		              type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		              type == LogicalOperatorType::LOGICAL_ORDER_BY || type == LogicalOperatorType::LOGICAL_WINDOW ||
+		              type == LogicalOperatorType::LOGICAL_LIMIT)))) {
 			CheckCurrent();
-			auto child = group_statistics.find(inputs[0].index);
-			if (child != group_statistics.end() && child->second == children[0] &&
-			    memo.GetCorrelatedColumns(group).empty()) {
+			// Each input must be this provider's canonical population in its original slot.
+			auto canonical = [&](idx_t i) {
+				auto child = group_statistics.find(inputs[i].index);
+				return child != group_statistics.end() && child->second == children[i];
+			};
+			if (canonical(0) && (!join || canonical(1)) && memo.GetCorrelatedColumns(group).empty()) {
 				auto parent = group_statistics.find(group.index);
 				if (!representative) {
 					// A sibling can reuse its own estimate, but must still remap outputs and inherit child proofs.
 					cached = FindCurrentStatistics(expression, 0);
 				}
 				if (cached || (representative && parent != group_statistics.end())) {
-					ValidatePlanStatisticsChild(memo, budget, version, inputs[0], snapshot.GetChildOutputTypes()[0],
-					                            children[0]);
+					for (idx_t i = 0; i < inputs.size(); i++) {
+						ValidatePlanStatisticsChild(memo, budget, version, inputs[i], snapshot.GetChildOutputTypes()[i],
+						                            children[i]);
+					}
 					if (representative) {
 						return parent->second;
 					}
