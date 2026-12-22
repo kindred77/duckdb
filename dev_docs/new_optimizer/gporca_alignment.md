@@ -1423,3 +1423,41 @@ f7b7b0fd8ac，13404 项中 12985 通过、32 失败（17 在默认选集）、38
 独立 f7b7b0fd8ac 仅替换 src/planner/table_filter_set.cpp，复核 33692 文件后增量构建。
 [filter_pushdown]、[scan_optional_hint_idempotence]、[cbo_scan_filter_fixedpoint]
 合计 30 通过，0 跳过，确认原失败、静态重复和范围析取收敛三个用例均入选。原全库结果保留。
+
+### #9 AVG 函数签名与导出（2026-12-23）
+
+独立树查询 duckdb_functions() 的 col0 仅命中整数、十进制 AVG 两个终结函数。
+运行时签名优先于 functions.json 的说明，改用 AddParameter 注册同名参数。
+d2b8cc46c0c 引入整数精度保护后，单独 AVG 和混合聚合的 SQL 导出均须限定
+system.main.__internal_integer_avg_finalize，另用 DOUBLE 保留除法限定名断言。
+沿用上次独立树，增量替换 arithmetic.cpp 和 rewrite_qualification.test 后复核文件并构建，
+rewrite_qualification、duckdb_functions.test_slow、avg_rewrite_precision、
+avg_rewrite_profitability 共 4 项通过，0 跳过。
+
+跨专项证据保留。ac1e33750ac 使 ArenaAllocator::Reset 计入保留的头块，
+test_radix_ht_sink.cpp:665 在扩大聚合状态前取宽行基线，缩窄后总量包含保留容量，
+两次差值不能单独证明元组缓存失效。3dbca3b5c61 将含 NULL 的 IN 保留为残余谓词，
+finite_filter_range_cardinality.test:25 的可选扫描提示估计 5000，残余过滤后 1000，
+原断言要求扫描层 1000。两项均未改动断言，保留产品门失败。
+
+### #6、#9 关联 VALUES 的输入统计（2026-12-23）
+
+3716321ec8c 支持按输入行展开 VALUES 后，原生连接排序仍将表达式扫描当作独立叶子，
+未传入 Delim 生产者的键统计。test_api.cpp:1007 原查询的 Delim Get 估计 0，
+右侧乘积估计 1。现在对非 Dummy 的单输入沿用子优化器，向 ExtractExpressionGetStats
+交付已初始化的输入统计，仍从原接口取得估计和上界。相同 SQL 去重键估计 3，乘积 12，
+每键两行的对照乘积 24。估计未精确覆盖 NULL 组，未作为实际行数保证。
+独立树叠加 relation_manager.cpp，原 API 翻转及执行 16 行断言、lateral_values、
+lateral_null_propagation_shortcut 与 CBO 三组 VALUES 测试共 9 项通过，0 跳过。
+
+### #6、#9 投影宽度与剩余计划差异（2026-12-23）
+
+d97458d62c8 已给 ASCII lower 提供字节长度上界。projection_placement.test 现在要求
+该表达式进入低基数维表侧，另用无宽度统计回调的 reverse 保留未知宽度禁止下推断言。
+在上次独立树仅更新此 SQL，整份测试通过，0 跳过。
+
+其余原始计划证据分开处理。CTE sibling dependencies 的 dates 实际读取 10000 行，
+与未发布分支相符，但 6b40b081385c 新增 table_scan.profile.* 超出原正则白名单。
+zonemaps 的跨列 OR 保留在 Filter，扫描层另有来自连接键的 1 至 5 范围约束。
+外部 ROLLUP 的 EXPORT_STATE 位于 Join 之上，连接估计 6953411 对 10000000 输入，
+低于原生部分聚合的 0.7 保留率门槛。后两项保留来源核查，不扩大正则或调低门槛。

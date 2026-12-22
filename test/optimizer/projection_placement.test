@@ -213,9 +213,17 @@ JOIN placement_selective USING (i);
 ----
 logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ ,│].*
 
-# Unknown variable-width results stay above the join
+# ASCII case conversion preserves the input byte bound on the dimension side
 query II
 EXPLAIN SELECT lower(d.v) AS s
+FROM placement_dimension d
+JOIN placement_fact USING (i);
+----
+logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]s[ ,│].*
+
+# Unknown variable-width results stay above the join
+query II
+EXPLAIN SELECT reverse(d.v) AS s
 FROM placement_dimension d
 JOIN placement_fact USING (i);
 ----
