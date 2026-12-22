@@ -585,6 +585,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		budget.CheckInterrupt();
 	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
+	bool prune_payload = false;
 	// A redundant filter can be the last reference to the reader's original column.
 	const bool propagate = normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window;
 	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
@@ -593,17 +594,17 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		budget.RecordMandatoryWork();
 		StatisticsPropagator propagator(optimizer, plan);
 		propagator.PropagateStatistics(plan);
+		prune_payload = propagator.HasRemovedExpressions();
 		if (eliminate_window || fuse_window) {
 			window_stats = propagator.GetStatisticsMap();
 		}
 	}
 	budget.CheckInterrupt();
 	// Elimination can change bindings across siblings. Finish it before freezing the remaining window limits.
-	bool prune_payload = false;
 	if (eliminate_window) {
 		TopNWindowElimination elimination(optimizer.context, optimizer, &window_stats);
 		plan = elimination.Optimize(std::move(plan));
-		prune_payload = elimination.UsedLateMaterialization();
+		prune_payload |= elimination.UsedLateMaterialization();
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
@@ -615,7 +616,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	if (prune_payload && !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
 		ColumnLifetimeAnalyzer::ClearProjectionMaps(*plan);
-		RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
+		RemoveUnusedColumns unused(
+		    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);
 		unused.VisitOperator(plan);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
