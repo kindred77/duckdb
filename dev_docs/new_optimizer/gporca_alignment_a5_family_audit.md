@@ -1557,3 +1557,22 @@ Linux reldebug，dfdc4ece56e 与原并行工作区。test/optimizer/pushdown/cbo
 后两份以开发 CBO 预算 300000 再跑，2 项整份通过，含原第 324 行。补充零预算保留外层
 strlen 与结果的对照后，cbo_reader_pushdown.test 再通过。均零跳过。只证明直接输入及上述
 SQL 路径，未计量加速或扩大跨连接动态过滤准入。
+
+### 物化 CTE 的必需匹配与消费者限制（2026-12-22）
+
+第 11、14、15 项。restrict_cte 依赖 Memo 输入过滤性质。单条件比较连接左侧直接读取 CTE，
+SEMI 或上层过滤要求裸 MARK 为 TRUE 时，读取右侧列保证，沿用 FilterCombiner 的相等键传递
+及 CTEFilterInfo 的安全检查和列重绑。MARK 同层独立的安全条件取交集，各消费者需求取并集。
+存在不受限消费者就保留完整生产者。保证收集可能中断，成功构造读者后才计数。
+保留原始候选、来源及可重复执行检查，未增加内联或强制选胜。
+
+Linux reldebug，d8759d5bf7d 加本批修改及原并行工作区。开发 CBO 预算 300000，
+test/optimizer/cte_semi_join_filter_transfer.test 首次失败从第 489 行推进到第 573 行，
+合并同层条件后推进到第 579 行。第 579 行双消费者 OR 未选中，原文件未整份通过。
+[cbo_match_restriction] 按原表数据、禁用 deliminator 和相同预算验证 Memo 有 OR 生产者候选；
+未过滤的第二读者、NOT IN 或关闭 cte_filter_pusher 时无此候选。候选存在不证明应当选胜。
+原文件此行后未计入开发模式通过数。cte_domain_join_filter.test 开发模式通过。
+
+默认原文件和相邻 CTE 回归 12 项通过。cte_match_restriction.test、过滤性质、恢复、
+压力和统计 37 项通过，含 NULL、列换序、可见标记、反连接、第二读取者和零预算。
+最终同数据候选、已有生产者限制、聚合复用和 Q16 等 8 项通过。批次有重叠，均无跳过。

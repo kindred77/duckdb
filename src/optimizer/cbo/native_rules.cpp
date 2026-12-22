@@ -16,6 +16,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/self_join_aggregate.hpp"
 #include "duckdb/optimizer/aggregate_reuse.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
@@ -49,6 +50,7 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
@@ -942,8 +944,90 @@ struct CTEGeneration {
 	idx_t consumers = 0;
 	bool ready = false;
 
-	bool Replace(const Memo &memo, GroupExpressionId owner, GroupExpressionId id, Frame &frame,
+	bool RequiresMatch(NativeRuleContext &context, const LogicalComparisonJoin &join,
+	                   vector<reference<const Expression>> &local) const {
+		if (join.join_type == JoinType::SEMI) {
+			return true;
+		}
+		if (join.join_type != JoinType::MARK || pending.size() < 3) {
+			return false;
+		}
+		auto &memo = context.memo;
+		auto id = memo.GetOriginalRepresentativeExpressionId(pending[pending.size() - 3].group);
+		const auto &parent = memo.GetOperatorSnapshot(id).GetOperator();
+		if (parent.type != LogicalOperatorType::LOGICAL_FILTER) {
+			return false;
+		}
+		bool required = false;
+		for (auto &expr : parent.expressions) {
+			context.budget.CheckInterrupt();
+			if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto &column = expr->Cast<BoundColumnRefExpression>();
+				if (!column.Depth() && column.Binding() == ColumnBinding(join.mark_index, ProjectionIndex(0))) {
+					required = true;
+					continue;
+				}
+			}
+			if (expr->IsVolatile() || expr->CanThrow() || ExpressionBarrier::Contains(*expr)) {
+				return false;
+			}
+			unordered_set<TableIndex> tables;
+			LogicalJoin::GetExpressionBindings(*expr, tables);
+			if (!tables.count(join.mark_index)) {
+				local.push_back(*expr);
+			}
+		}
+		return required;
+	}
+
+	unique_ptr<Expression> ConsumerPredicate(NativeRuleContext &context, const vector<ColumnBinding> &bindings,
+	                                         const vector<ColumnBinding> &producer_bindings) const {
+		if (pending.size() < 2) {
+			return nullptr;
+		}
+		auto &memo = context.memo;
+		const auto &parent = pending[pending.size() - 2];
+		auto id = memo.GetOriginalRepresentativeExpressionId(parent.group);
+		const auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+			return CTEFilterInfo::CopyConsumerFilter(op.Cast<LogicalFilter>(), bindings, producer_bindings, true);
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || !parent.inputs.empty()) {
+			return nullptr;
+		}
+		const auto &join = op.Cast<LogicalComparisonJoin>();
+		vector<reference<const Expression>> local;
+		if (join.conditions.size() != 1 || !RequiresMatch(context, join, local)) {
+			return nullptr;
+		}
+		const auto &key = join.conditions.front();
+		if (!key.IsComparison() || key.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    key.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return nullptr;
+		}
+		auto &right = key.GetRHS().Cast<BoundColumnRefExpression>();
+		vector<unique_ptr<Expression>> guarantees;
+		if (right.Depth() ||
+		    !context.filter_properties->CollectGuaranteedFilters(memo.GetChildGroups(id)[1], right, guarantees)) {
+			return nullptr;
+		}
+		vector<reference<const Expression>> filters;
+		for (auto &expr : guarantees) {
+			filters.push_back(*expr);
+		}
+		LogicalFilter inferred;
+		FilterCombiner::GenerateJoinFilters(join.conditions, filters, JoinSide::LEFT, [&](unique_ptr<Expression> expr) {
+			inferred.expressions.push_back(std::move(expr));
+		});
+		for (auto &expr : local) {
+			inferred.expressions.push_back(expr.get().Copy());
+		}
+		return CTEFilterInfo::CopyConsumerFilter(inferred, bindings, producer_bindings, true);
+	}
+
+	bool Replace(NativeRuleContext &context, GroupExpressionId owner, GroupExpressionId id, Frame &frame,
 	             NativeCandidateInput &result) {
+		auto &memo = context.memo;
 		const auto &snapshot = memo.GetOperatorSnapshot(id);
 		const auto &op = snapshot.GetOperator();
 		unique_ptr<LogicalOperator> node;
@@ -960,26 +1044,16 @@ struct CTEGeneration {
 					return false;
 				}
 			}
-			consumers++;
 			if (rewrite == CTERewrite::RESTRICT) {
-				if (pending.size() < 2) {
-					return false;
-				}
-				auto parent = memo.GetOriginalRepresentativeExpressionId(pending[pending.size() - 2].group);
-				const auto &filter = memo.GetOperatorSnapshot(parent).GetOperator();
-				if (filter.type != LogicalOperatorType::LOGICAL_FILTER) {
-					return false;
-				}
 				auto predicate =
-				    CTEFilterInfo::CopyConsumerFilter(filter.Cast<LogicalFilter>(), snapshot.GetOutputBindings(),
-				                                      source.GetChildOutputBindings()[0], true);
+				    ConsumerPredicate(context, snapshot.GetOutputBindings(), source.GetChildOutputBindings()[0]);
 				if (!predicate) {
 					return false;
 				}
 				predicates.push_back(std::move(predicate));
 				node = snapshot.CopyOperatorWithoutChildren();
 				node->Cast<LogicalCTERef>().cte_index = restricted_index;
-			} else if (consumers == 1) {
+			} else if (!consumers) {
 				// Keep the producer once, including any scan occurrence behind the empty proof.
 				node = LogicalProjection::CreateIdentity(
 				    ref.table_index, make_uniq<LogicalEmptyResult>(op.types, source.GetChildOutputBindings()[0]));
@@ -990,6 +1064,7 @@ struct CTEGeneration {
 				return false;
 			}
 			node->ResolveOperatorTypes();
+			consumers++;
 		} else {
 			bool changed = false;
 			for (auto &input : frame.inputs) {
@@ -1074,7 +1149,7 @@ struct CTEGeneration {
 				continue;
 			}
 			NativeCandidateInput result;
-			if (!Replace(memo, binding.expression, id, frame, result)) {
+			if (!Replace(context, binding.expression, id, frame, result)) {
 				return;
 			}
 			pending.pop_back();
@@ -1670,7 +1745,8 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		NativeRuleDefinition rule;
 		rule.name = rewrite == CTERewrite::RESTRICT ? "restrict_cte" : empty ? "inline_empty_cte" : "inline_single_cte";
 		rule.option = rewrite == CTERewrite::RESTRICT ? OptimizerType::CTE_FILTER_PUSHER : OptimizerType::CTE_INLINING;
-		rule.dependency = NativeRuleDependency::BINDING_REGION;
+		rule.dependency = rewrite == CTERewrite::RESTRICT ? NativeRuleDependency::BINDING_FILTER_PROPERTIES
+		                                                  : NativeRuleDependency::BINDING_REGION;
 		rule.pattern = MemoPattern::CreateOperatorPattern(
 		    LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
 		    {empty ? MemoPattern::CreateEmptyInputPattern() : MemoPattern::CreateGroupPattern(),

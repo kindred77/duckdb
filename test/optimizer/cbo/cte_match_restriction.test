@@ -1,0 +1,89 @@
+# name: test/optimizer/cbo/cte_match_restriction.test
+# description: Only required matches constrain a materialized CTE producer
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+CREATE TABLE fact(k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO fact VALUES (1,40),(2,20),(2,22),(3,10),(NULL,30);
+
+statement ok
+CREATE TABLE dim(k INTEGER);
+
+statement ok
+INSERT INTO dim VALUES (1),(2),(2),(NULL);
+
+# Rebind both the join key and a sibling predicate through a reordered producer.
+query II
+WITH c(payload,id) AS MATERIALIZED (SELECT v,k FROM fact)
+SELECT id,payload FROM c WHERE payload>20 AND id IN (SELECT k FROM dim WHERE k>=2) ORDER BY payload;
+----
+2	22
+
+# FALSE and UNKNOWN markers are observable outside a required match.
+query II
+WITH c AS MATERIALIZED (SELECT * FROM fact)
+SELECT v, k IN (SELECT k FROM dim WHERE k>=2 OR k IS NULL) FROM c ORDER BY v;
+----
+10	NULL
+20	true
+22	true
+30	NULL
+40	NULL
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM fact)
+SELECT v FROM c WHERE k NOT IN (SELECT k FROM dim WHERE k>=2) ORDER BY v;
+----
+10
+40
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM fact)
+SELECT v FROM c WHERE v>=30 OR k IN (SELECT k FROM dim WHERE k>=2) ORDER BY v;
+----
+20
+22
+30
+40
+
+# A null-safe SEMI join can match a NULL key. An ANTI join also needs non-matches.
+query I
+WITH c AS MATERIALIZED (SELECT * FROM fact)
+SELECT v FROM c SEMI JOIN (SELECT k FROM dim WHERE k IS NULL) d ON c.k IS NOT DISTINCT FROM d.k;
+----
+30
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM fact)
+SELECT v FROM c ANTI JOIN (SELECT k FROM dim WHERE k>=2) d USING(k) ORDER BY v;
+----
+10
+30
+40
+
+# A second reader still needs rows excluded by the first reader.
+query I
+WITH c AS MATERIALIZED (SELECT * FROM fact)
+SELECT v FROM c WHERE k IN (SELECT k FROM dim WHERE k>=2)
+UNION ALL SELECT v FROM c WHERE k IS NULL ORDER BY v;
+----
+20
+22
+30
+
+statement ok
+SET debug_cbo_budget=0;
+
+query II
+WITH c(payload,id) AS MATERIALIZED (SELECT v,k FROM fact)
+SELECT id,payload FROM c WHERE payload>20 AND id IN (SELECT k FROM dim WHERE k>=2) ORDER BY payload;
+----
+2	22
