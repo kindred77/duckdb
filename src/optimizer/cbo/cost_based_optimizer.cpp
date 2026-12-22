@@ -842,17 +842,17 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
 	const bool default_search = !options.stages && policy.enabled && remaining / 8 > 0;
+	// Partial aggregation can still expand a multiway join when its order is fixed.
+	const bool partial = !policy.disabled.count(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN);
 	const bool grouped_graph =
-	    default_search && eligible.grouped_join_graph && !policy.disabled.count(OptimizerType::JOIN_ORDER);
+	    default_search && eligible.grouped_join_graph && (partial || !policy.disabled.count(OptimizerType::JOIN_ORDER));
 	const bool reuse =
 	    default_search && eligible.has_mark &&
 	    (eligible.grouped_aggregates >= 2 || (eligible.grouped_aggregates && eligible.materialized_join_graph &&
 	                                          !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN))) &&
 	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
 	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER);
-	const bool expanding = grouped_graph && incumbent &&
-	                       !policy.disabled.count(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) &&
-	                       HasExpandingGroupedJoin(*incumbent, budget);
+	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
 	if (reuse || expanding) {
 		// Explore grouped alternatives before join expansion can exhaust the query budget.
 		vector<RuleId> aggregate_rules;

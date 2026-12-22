@@ -3900,6 +3900,8 @@ TEST_CASE("CBO reserves hash sink startup memory before admitting partial aggreg
 TEST_CASE("CBO reprices grouped join alternatives before the query budget is exhausted",
           "[cbo][cbo_grouped_join_pricing]") {
 	const bool prune = GENERATE(false, true);
+	const bool fixed_order = GENERATE(false, true);
+	CAPTURE(prune, fixed_order);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -3908,6 +3910,9 @@ TEST_CASE("CBO reprices grouped join alternatives before the query budget is exh
 	              "CREATE TABLE small AS SELECT range::INTEGER id FROM range(100);"
 	              "CREATE TABLE fact AS SELECT range::INTEGER id, (range%1000)::INTEGER k,"
 	              "(range%101)::INTEGER v FROM range(200000); ANALYZE"));
+	if (fixed_order) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	}
 	const string sql = "SELECT d.region,count(*) n,sum(f.v) total FROM fact f JOIN dim d ON f.k=d.id "
 	                   "JOIN small s ON d.id=s.id GROUP BY d.region ORDER BY d.region";
 	auto prepared = con.Prepare(sql);
@@ -3923,6 +3928,10 @@ TEST_CASE("CBO reprices grouped join alternatives before the query budget is exh
 		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		auto physical = optimizer.Optimize(std::move(planner.plan));
 		const auto &info = optimizer.GetInfo();
+		if (fixed_order) {
+			CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 1);
+			CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) == 0);
+		}
 		CHECK(info.selected_cost < info.incumbent_cost);
 		CHECK(info.optional_work < options.optional_work_limit);
 		REQUIRE(info.stages.size() == 3);
