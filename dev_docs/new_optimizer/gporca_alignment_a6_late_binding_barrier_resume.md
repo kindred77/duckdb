@@ -2819,3 +2819,50 @@ proof8.j95xvl 校验 33692 个文件，串行构建与单工作进程，峰值 6
 cbo_a52_join_exhaustive，9 项通过，0 跳过。分别覆盖前缀依赖、剪枝及生产者请求、
 阶段中断与属性强制、连接形状穷举。该结果证明受控搜索选择，不能用于校准原生成本，
 也未覆盖所有算子布局与公共子计划的资源准入。
+
+### 成本图与输出布局（2026-12-23）
+
+对照 S5 物理分派表、cbo_physical_candidates.cpp 的请求测试和 cbo_plan_selection.cpp 的
+固定根提取测试，发现 InspectCostGraph 已比较成员、请求、属性和价格，但没有保存原始绑定
+与规范槽位的关系。直接扩展原图，对每组检查双向映射、原始绑定及含排序规则的类型，
+跨运行比较这些值。每条已发布成本记录的输出列按请求组槽位核对，包含落选和已剪枝记录。
+原有异型列置换例显式要求规范组为 INTEGER、VARCHAR，别名为槽 1 的 VARCHAR 和槽 0 的
+INTEGER，防止各次运行以相同方式错误映射。
+
+| 范围 | 已核对 | 边界 |
+| --- | --- | --- |
+| 宽 AVG、单双侧预聚合 | 分段发布与完整探索、开关剪枝的图及固定结果 | 固定执行只覆盖所选树 |
+| Q16 连接、分组、排序 | 原预算与大预算参照的成员、布局及定价 | 无剪枝参照不证明规则已生成所有合法表达式 |
+| 投影与归并 | 显式异型置换、顺序请求、输出元数据 | 不推导任意原生算子的物理列位置 |
+| Window、SetOp、Sample、TopN、CTE | 已有各族请求或布局定向用例 | 本轮没有逐族对照全部成本记录，CTE 回退准入另见 #4 |
+
+layout8.GQ2WRW 的 cbo_avg_graph、cbo_double_eager、cbo_q16_cost_graph 共 5 项通过。
+alias8.4xN9oC 的 cbo_layout_graph、cbo_projection_slots、cbo_output_layout 共 9 项通过。
+两批各校验 33692 个文件，单任务构建、单 worker，零跳过，最高采样 81°C。
+
+### 受控搜索联合验收（2026-12-23）
+
+对照本地 yihudb af834b118 的 optimizer/libgpopt/src/engine/CEngine.cpp。
+FinalizeExploration 在合并后补齐绑定，PocChild 由已选孩子推导请求并携带当前和基线统计，
+OptimizeGroupExpression 按请求检查属性、推进子组合、计价并更新胜者。FSafeToPrune 使用
+下界。DuckDB 以本地资源模型与可恢复调度实现这些职责，参考源码用于核对控制流程，
+数值参照来自受控枚举及关闭剪枝的本地完整定价。
+
+| 受控条件 | 验收依据 |
+| --- | --- |
+| 候选生成及归并 | cbo_a52_join_exhaustive 独立枚举 2–5 表链。cbo_join_graph_pricing 对三表链和四表链、星、环逐有向划分核对，含分段及阶段切换 |
+| 子组合和统计 | CBO resource frontiers match a complete Cartesian enumeration 手算 3×2 组合、四档内存及两种剪枝设置。cbo_review_r1 和 cbo_a53_dependencies 验证统计前沿及双向前缀胜者反转 |
+| 属性、阶段、剪枝 | cbo_stage_retry 逐切点检查孩子、强制器和生产者，cbo_pruning_prices 检查平局、下界及生产者重优化。cbo_layout_graph 验证非恒等映射 |
+| 规则与原生实现 | cbo_avg_graph、cbo_double_eager、cbo_q16_cost_graph 核对跨预算及分段的成本图。cbo_family_graph 补足下述 11 条 SQL 的实际定价记录 |
+
+复用 BindOptimizerQuery、产品搜索观察入口和 InspectCostGraph。每条 SQL 独立开关剪枝，
+要求预期实现进入成本记录，再比较成员、上下文、属性、布局、按完整模型重算的价格和胜者，
+并核对提取根的来源。覆盖 Window、排序加 Limit 与 TopN、普通与融合 Sample、显式物化
+CTE 双读者、TopKey 与 TopN，以及 UNION、INTERSECT、EXCEPT 的 ALL 与去重形式。
+首次按枚举名期待 UNION_DISTINCT 失败。核对 bind_setop_node.cpp 和 plan_setop.cpp 后，
+去重形式分别要求 UNION ALL、SEMI、ANTI 加哈希聚合，连接方向从实际计价表达式核实。
+
+unified8.jhafzt 校验 33692 个文件，上表各标签及具名笛卡尔积用例同轮运行，19 项通过，
+零跳过，测试 37 秒，单 worker，峰值 76°C。关闭 Task 9 的受控搜索对照。原生算子族检查
+约定实现和已发布图，任意 SQL 的所有物理组合不在穷举结论内。执行收益、共享输入资源、
+最终提交树和产品矩阵仍按各自门槛验收。仅当搜索合同变化或出现反例时重开对应检查。

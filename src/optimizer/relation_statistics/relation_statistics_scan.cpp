@@ -58,6 +58,11 @@ static idx_t GetMinMaxDistinctCount(const BaseStatistics &base_stats, idx_t base
 static DistinctCount GetDistinctCountFromStats(BaseStatistics &base_stats, idx_t base_table_cardinality) {
 	auto distinct_count = base_stats.GetDistinctCount();
 	if (distinct_count > 0) {
+		// Bound the sketch by the discrete interval, preserving a possible NULL group.
+		auto range = RelationStatisticsHelper::NumericStatsDistinctCount(base_stats);
+		if (range.IsValid() && range.GetIndex() < distinct_count) {
+			distinct_count = range.GetIndex() + idx_t(base_stats.CanHaveNull());
+		}
 		return DistinctCount(distinct_count, DistinctCountSource::HLL);
 	}
 	distinct_count = GetMinMaxDistinctCount(base_stats, base_table_cardinality);

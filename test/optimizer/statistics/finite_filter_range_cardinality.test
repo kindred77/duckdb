@@ -21,11 +21,16 @@ SELECT count(*) FROM finite_bounds WHERE b=13 OR b=4 OR b=89 OR b=74 OR b=78 OR 
 ----
 physical_plan	<REGEX>:(?s).*"Expression"[^}]*"Estimated Cardinality": "1000".*
 
-# Pushed-down IN filters use the same admitted literals.
+# A nullable IN keeps a residual filter. The optional hint must not apply selectivity twice.
+query I
+SELECT count(*) FROM finite_bounds WHERE b IN (4,13,4,NULL);
+----
+714
+
 query II
 EXPLAIN (FORMAT JSON) SELECT b FROM finite_bounds WHERE b IN (4,13,4,NULL);
 ----
-physical_plan	<REGEX>:(?s).*"Filters"[^}]*"Estimated Cardinality": "1000".*
+physical_plan	<REGEX>:(?s).*"Filters": "optional: [^"]*b IN [^"]*"[^}]*"Estimated Cardinality": "5000"[^}]*}.*"Expression": "[^"]*b = 4[^"]*"[^}]*"Estimated Cardinality": "1000".*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT s FROM finite_bounds WHERE s IN ('v4','v9');

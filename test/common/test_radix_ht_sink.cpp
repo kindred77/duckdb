@@ -652,17 +652,24 @@ TEST_CASE("Aggregate memory accounting tracks hits and replacement tuple storage
 	// Updating existing groups can grow aggregate states without allocating tuple blocks.
 	ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
 	REQUIRE(ht.GetMaterializedCount() == materialized);
-	const auto arena_growth = ht.GetAggregateAllocator()->AllocationSize() - old_arena_size;
-	REQUIRE(arena_growth > 0);
+	const auto grown_arena_size = ht.GetAggregateAllocator()->AllocationSize();
+	REQUIRE(grown_arena_size > old_arena_size);
+	const auto arena_growth = grown_arena_size - old_arena_size;
 	REQUIRE(ht.GetSizeInBytes() == wide_size + arena_growth);
 
 	fixture.SetPayload(Value(LogicalType::VARCHAR));
 	ht.ResetForNewIteration(ht.GetRadixBits());
+	const auto retained_arena_size = ht.GetAggregateAllocator()->AllocationSize();
+	REQUIRE(retained_arena_size > 0);
+	REQUIRE(retained_arena_size <= grown_arena_size);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
 	REQUIRE(ht.GetMaterializedCount() == materialized);
 	const auto narrow_size = ht.GetSizeInBytes();
-	REQUIRE(narrow_size < wide_size);
+	// Reset retains the arena head independently of the replacement tuple blocks.
+	REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == retained_arena_size);
+	REQUIRE(narrow_size >= retained_arena_size);
+	REQUIRE(narrow_size - retained_arena_size < wide_size - old_arena_size);
 
 	ht.Abandon();
 	ht.SetRadixBits(ht.GetRadixBits() + 1);

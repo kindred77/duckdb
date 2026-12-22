@@ -3,6 +3,7 @@
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "cbo_test_helpers.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/settings.hpp"
@@ -4545,6 +4546,74 @@ ORDER BY supplier_cnt DESC, p_brand, p_type, p_size;)SQL";
 }
 
 } // namespace
+
+TEST_CASE("CBO native candidate layouts and prices survive pruning across operator families",
+          "[cbo][cbo_family_graph]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE family_a AS SELECT i::INTEGER k, i::VARCHAR v "
+	                          "FROM range(10000) t(i); CREATE TABLE family_b AS SELECT * FROM family_a LIMIT 10"));
+	using Op = CostOperation;
+	auto compare = [&](const string &sql, const vector<Op> &expected, JoinType join = JoinType::INVALID) {
+		CAPTURE(sql);
+		auto run = [&](bool pruning) {
+			CAPTURE(pruning);
+			con.BeginTransaction();
+			shared_ptr<Binder> binder;
+			auto logical = BindOptimizerQuery(con, sql, binder);
+			CostBasedOptimizerOptions options;
+			options.enable_pruning = pruning;
+			CostBasedOptimizer optimizer(*binder, *con.context, options);
+			CandidateCostGraph graph;
+			set<Op> operations;
+			set<JoinType> joins;
+			auto inspect = [&](const Memo &memo, const SearchEngine &engine, const CostContext &winner) {
+				graph = InspectCostGraph(memo, engine, winner);
+				for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+					for (const auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+						operations.insert(record->input.operation);
+						if (record->input.operation == Op::HASH_JOIN) {
+							const auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
+							if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+								joins.insert(op.Cast<LogicalComparisonJoin>().join_type);
+							}
+						}
+					}
+				}
+			};
+			auto selection = optimizer.OptimizePhysicalSelectionForTesting(std::move(logical), inspect);
+			REQUIRE(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+			for (auto op : expected) {
+				CAPTURE(idx_t(op));
+				REQUIRE(operations.count(op) == 1);
+			}
+			if (join != JoinType::INVALID) {
+				CHECK(joins.count(join) == 1);
+			}
+			const auto &root = selection.root->layout ? *selection.root->children.at(0) : *selection.root;
+			CHECK(root.source_cost_context == graph.winner.index);
+			con.Commit();
+			return graph;
+		};
+		auto reference = run(false);
+		CheckCostGraph(run(true), reference);
+	};
+	compare("SELECT v, row_number() OVER (PARTITION BY v ORDER BY k) FROM family_a", {Op::WINDOW});
+	compare("SELECT v,k FROM family_a ORDER BY k DESC LIMIT 5 OFFSET 2", {Op::SORT, Op::LIMIT, Op::TOP_N});
+	compare("SELECT v,k FROM family_a TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)", {Op::SAMPLE, Op::SAMPLE_SCAN});
+	compare("WITH x AS MATERIALIZED (SELECT v,k FROM family_a) SELECT * FROM x UNION ALL SELECT * FROM x",
+	        {Op::CTE, Op::UNION_ALL});
+	compare("SELECT k,count(*) FROM family_a GROUP BY k ORDER BY k LIMIT 3 OFFSET 1", {Op::TOP_KEY_FILTER, Op::TOP_N});
+	const string left = "SELECT v,k FROM family_a ";
+	const string right = " SELECT v,k FROM family_b";
+	compare(left + "UNION ALL" + right, {Op::UNION_ALL});
+	compare(left + "INTERSECT ALL" + right, {Op::INTERSECT_ALL});
+	compare(left + "EXCEPT ALL" + right, {Op::EXCEPT_ALL});
+	// The binder adds DISTINCT over UNION ALL or a semi/anti join.
+	compare(left + "UNION" + right, {Op::UNION_ALL, Op::HASH_AGGREGATE});
+	compare(left + "INTERSECT" + right, {Op::HASH_JOIN, Op::HASH_AGGREGATE}, JoinType::SEMI);
+	compare(left + "EXCEPT" + right, {Op::HASH_JOIN, Op::HASH_AGGREGATE}, JoinType::ANTI);
+}
 
 TEST_CASE("Q16 compares the product candidate and cost graphs across budgets and pruning",
           "[cbo][cbo_q16_cost_graph][cbo_exploration_closure]") {
