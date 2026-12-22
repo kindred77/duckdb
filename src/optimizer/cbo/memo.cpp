@@ -2580,11 +2580,11 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 			auto &source = *expressions[expression.shared_aggregate_source.index];
 			const auto &producer = collect(expression.children[0], level + 1).occurrences;
 			const auto &body = GetChildGroups(GetOriginalRepresentativeExpressionId(expression.children[1]));
-			if (producer.size() != 1 || source.occurrence || source.children.size() > maximum_nodes ||
+			if (producer.empty() || source.occurrence || source.children.size() > maximum_nodes ||
 			    body.size() != source.children.size()) {
 				throw InvalidInputException("Memo shared aggregate changed evaluation coverage");
 			}
-			// Independent edges retain all their original occurrences. Only CTE consumers share the producer scan.
+			// Independent edges retain all their original occurrences. Only CTE consumers share the producer scans.
 			vector<idx_t> expected = producer;
 			idx_t consumers = 0;
 			vector<idx_t> covered;
@@ -2631,7 +2631,7 @@ vector<idx_t> Memo::CollectEvaluationOccurrences(const GroupExpression &root, op
 				if (edge.before == edge.after) {
 					expected.insert(expected.end(), original.begin(), original.end());
 				} else {
-					if (original.size() != 1 || (!consumers && original != producer)) {
+					if (original.size() != producer.size() || (!consumers && original != producer)) {
 						throw InvalidInputException("Memo shared aggregate changed its producer scan");
 					}
 					consumers++;
