@@ -1461,3 +1461,42 @@ d97458d62c8 已给 ASCII lower 提供字节长度上界。projection_placement.t
 zonemaps 的跨列 OR 保留在 Filter，扫描层另有来自连接键的 1 至 5 范围约束。
 外部 ROLLUP 的 EXPORT_STATE 位于 Join 之上，连接估计 6953411 对 10000000 输入，
 低于原生部分聚合的 0.7 保留率门槛。后两项保留来源核查，不扩大正则或调低门槛。
+
+### #6 嵌套投影的 UNNEST 裁列（2026-12-23）
+
+[原计划与未读表达式错误](gporca_alignment_a5_family_audit.md#嵌套投影的-unnest-输出与求值)
+已修复，10 项定向验证通过。四份裁列原例剩余 CTE、嵌套字段和 DISTINCT ON。
+
+### #6 四份裁列原例关闭（2026-12-23）
+
+[多读取端、字段和有序聚合](gporca_alignment_a5_family_audit.md#多读取端字段和有序聚合裁列)
+三份剩余原文件在开发 CBO 下通过，含相邻回归去重 56 项。与上一批 UNNEST 合并关闭
+第 39–41 项中的四份原例。duplicate_insensitive 第 92 行和 #4 共享准入仍独立跟踪。
+
+### #6 普通 MARK 右侧的重复不敏感性（2026-12-23）
+
+开发 CBO 的 join_elimination_duplicate_insensitive.test:92 在输入准备时仍是 MARK，
+Memo 转 SEMI 后仍读取 a。默认入口新增投影 MARK 用例也保留了无用的 mark_repeats。
+普通 MARK 右侧重复同一行不改变匹配或 NULL 的存在性。JoinElimination 将这一性质
+传给右输入，沿用列引用、易变性、子树副作用和算子边界检查。排除带 mark_types 或
+重复消除键的情形，SINGLE 仍需唯一性证明。未提前强制 MARK 转换。
+
+沿用独立增量树，默认 SQL 与 CBO 定向标签 15 项通过。新增投影 MARK 校验匹配、
+NULL、内侧被读时保留及 nextval 三次。头文件注释同步后核对 Ninja 依赖、编译命令、
+两个优化器 unity 对象均重新生成且晚于头文件，补验 5 项通过（含重复），各批零跳过，
+最高采样 80°C。开发 CBO 原文件第 92 行及其结果已通过，第 257 行相关 NOT EXISTS
+仍保留 ANTI 下的 LEFT。Delim 局部候选回收仅允许移除本地 Delim 扫描，
+外部输入仍须逐一捕获，未放松该约束。第 257 行及其后续断言保留。
+
+### #6 去相关 EXISTS 右侧连接消除（2026-12-23）
+
+修正上一节对第 257 行的归因。默认绑定流程 DelimJoinCTERewriter 在进入 Memo 前
+已将该例改为比较连接，清除 duplicate_eliminated_columns，mark_types 仍记录相关键。
+沿用过滤 MARK 和 ExistenceDomainUse 的边界，只有无未决去重列且条件数等于相关键数时，
+才把这类 MARK 识别为 EXISTS。额外量词比较、SINGLE、易变条件与实际读列保留原检查。
+未改 Delim 候选捕获。新增投影 EXISTS 计划和带 NULL 的相关 IN 结果对照。
+
+独立增量树核对 33692 文件，两份优化器 unity 对象均重新编译，最高采样 81°C。
+原生 SQL 和 CBO 相邻标签 10 项通过，零跳过。开发 CBO 300000 原文件第 257 行及
+后续结果通过，推进至第 1271 行。该处已知为真的 OR 分支尚未由统计消去，
+SINGLE 输出仍被引用。唯一性证明和未读输出均须成立，保留原门。

@@ -55,7 +55,8 @@ void JoinElimination::OptimizeJoin(unique_ptr<LogicalOperator> &op) {
 		// a row of its right side occurs. A volatile join condition is evaluated once per repeated row: it sees them
 		const bool is_volatile = AnyVolatile(join);
 		const bool ignores_duplicates = pipe_info.ignores_duplicates && !is_volatile;
-		switch (join.Cast<LogicalComparisonJoin>().join_type) {
+		auto &comparison = join.Cast<LogicalComparisonJoin>();
+		switch (comparison.join_type) {
 		case JoinType::INNER:
 		case JoinType::LEFT:
 		case JoinType::RIGHT:
@@ -69,8 +70,14 @@ void JoinElimination::OptimizeJoin(unique_ptr<LogicalOperator> &op) {
 			right_child->pipe_info.ignores_duplicates = !is_volatile;
 			break;
 		case JoinType::MARK:
+			// Decorrelated EXISTS has only key conditions. Quantified MARK has an extra comparison.
+			left_child->pipe_info.ignores_duplicates = ignores_duplicates;
+			right_child->pipe_info.ignores_duplicates =
+			    !is_volatile && comparison.duplicate_eliminated_columns.empty() &&
+			    (comparison.mark_types.empty() || comparison.mark_types.size() == comparison.conditions.size());
+			break;
 		case JoinType::SINGLE:
-			// these return every row of their left side once; their right side is left alone
+			// A second match can raise an error.
 			left_child->pipe_info.ignores_duplicates = ignores_duplicates;
 			break;
 		default:

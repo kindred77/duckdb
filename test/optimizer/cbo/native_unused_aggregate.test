@@ -127,3 +127,36 @@ SELECT p.k, m.v FROM payload p LEFT JOIN maxima m USING (k);
 1	10
 2	30
 2	30
+
+# The two readers need different columns and share one volatile producer.
+foreach budget 0 300000
+
+statement ok
+SET debug_cbo_budget=${budget};
+
+statement ok
+CREATE SEQUENCE reader_calls_${budget};
+
+query II
+WITH c AS MATERIALIZED (
+    SELECT nextval('reader_calls_${budget}') AS n, label::INTEGER AS unused, k FROM reuse_keys
+)
+SELECT (SELECT sum(n) FROM c), (SELECT sum(k) FROM c);
+----
+6	3
+
+query I
+SELECT currval('reader_calls_${budget}');
+----
+3
+
+endloop
+
+statement ok
+SET disabled_optimizers='unused_columns';
+
+statement error
+WITH c AS MATERIALIZED (SELECT label::INTEGER AS unused, k FROM reuse_keys)
+SELECT sum(k) FROM c;
+----
+<REGEX>:.*Could not convert string.*

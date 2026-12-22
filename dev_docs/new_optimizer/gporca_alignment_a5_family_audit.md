@@ -2178,3 +2178,38 @@ native_window_rewrites.test 与 shared_ranking_window.test 均通过。新增的
 默认和开发 CBO 预算 300000 各 4 份通过，零跳过，含多消费者 CTE、表和 Parquet 的嵌套字段、
 DISTINCT ON 结果与 UNNEST 易变表达式次数。仅排除本组已检查的结果差异。原文件第 19、32、36、12 行
 计划门及后续计划断言仍保留，未由诊断副本替代。后续按列需求和实际读取量归因。
+
+### 嵌套投影的 UNNEST 输出与求值
+
+2026-12-23。在 f7b7b0fd8ac 独立树叠加已验收的扫描提示、AVG、VALUES 和投影测试改动。
+开发 CBO 下原 unnest_unused_columns.test 第 12 行仍出现两个 list_value，
+新增 unnest.test 第 113 行在预算 0 只读取 x 时对未读的 y 执行了非法转换。
+NativeRuleAdapter 复用嵌套投影直接读取窗口时的必需裁列，扩展到直接读取 UNNEST。
+沿用 UNUSED_COLUMNS、写入 CTE 排除和必需工作计量。列表长度和易变性由原生
+MarkRequiredUnnestExpressions 判断，保留决定行数的最长列表、未知长度和易变调用。
+
+仅新增上述测试和适配器变更，核对 33692 个跟踪文件后串行增量构建，最高采样 78°C。
+开发 CBO 预算 300000 运行原 unnest_unused_columns.test（含 14 个计划断言）、
+cbo/unnest.test 和 test/optimizer/unused_window_columns.test，3 项通过。
+新增用例在 0 和 300000 两档验证只读 x 返回四行，读取 y 仍抛转换错误。
+cbo_unnest、cbo_a5_unnest_source、cbo_column_lifetime 及 native_window_rewrites.test
+共 7 项通过。各批零跳过。关闭四份原例中的 UNNEST，另三份仍开放。
+
+### 多读取端、字段和有序聚合裁列
+
+2026-12-23。延续上一节的独立树，开发 CBO 预算 300000，原文件
+cte_unused_columns:19、deliver_child_columns:32、distinct_on_projection_pushdown:36
+均重新复现。生产端仍保留 col1 至 col5，字段在整列扫描后提取，有序去重保留未读载荷。
+
+NativeRuleAdapter 在原遍历中识别多列物化 CTE、嵌套投影的 STRUCT 输出、
+含排序修饰的多聚合输出。绑定器已将有序 DISTINCT ON 转为按键分组及带排序的 first。
+沿用 RemoveUnusedColumns 统一合并各消费者需求、向扫描传递字段、压缩聚合输出和重映射引用。
+保留共享聚合输入保护、写入 CTE 排除、UNUSED_COLUMNS 开关与必需工作计量。
+未更改 Memo 备选规则或成本权重。
+
+叠加适配器后，三份原文件全通过，含表与 Parquet 两种来源。另测固定交付、分组读取、
+递归 CTE、窗口、UNNEST、列生命周期及未用聚合策略等 29 项。补充 native_unused_aggregate.test
+覆盖两读取端分别消费首尾两列，在预算 0 和 300000 下跳过中间列非法转换，序列只调用三次。
+禁用裁列仍报转换错误。该文件与参数、共享安全、聚合复用、取消与绑定布局等 25 项通过。
+三批选集去重 56 项，0 跳过。独立树各次核对 33692 个文件，串行构建与运行最高采样 75°C。
+关闭四份裁列原例。未推断所有 CTE 模式均获准入，也未测量端到端耗时收益。
