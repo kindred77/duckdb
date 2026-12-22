@@ -734,10 +734,47 @@ TEST_CASE("CBO estimates repeated equality keys from both input domains",
 	CHECK(rows >= 400000);
 	CHECK(rows <= 600000);
 	CHECK(estimate("fact r ON l.k = r.k AND l.k = r.k") == rows);
+	CHECK(estimate("dim d ON l.k = d.k JOIN fact r ON l.k = r.k AND d.k = r.k") == rows);
+	CHECK(estimate("dim d ON l.k = d.k JOIN fact r ON d.k = r.k AND l.k = r.k") == rows);
+	CHECK(estimate("dim d ON l.k = d.k JOIN fact r ON l.k = r.k AND d.k = r.v") == 5000);
+	CHECK(estimate("dim d ON l.k = d.k JOIN fact r ON l.k = r.k AND l.v = r.k") == 5000);
 	CHECK(estimate("fact r ON l.k = r.k AND l.v = r.v") == 5000);
 	CHECK(estimate("dim r ON l.k = r.k") == 5000);
 	CHECK(estimate("shifted r ON l.k = r.k") == 5000);
 	CHECK(estimate("nullable_keys r ON l.k = r.k") == 5000);
+	Memo memo;
+	auto plan = BindStatisticsQuery(
+	    con, "SELECT * FROM (SELECT d.k::HUGEINT AS a, l.k::HUGEINT AS b FROM fact l JOIN dim d ON l.k=d.k) x "
+	         "JOIN (SELECT k::HUGEINT AS k FROM fact) r ON x.a=r.k AND x.b=r.k");
+	while (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto child = std::move(plan->children.at(0));
+		plan = std::move(child);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto inputs = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> selected;
+	for (auto group : inputs) {
+		selected.push_back(provider.GetGroupStatisticsSnapshot(group));
+	}
+	auto proven = provider.GetPlanStatisticsSnapshot(expression, root, selected);
+	REQUIRE(proven->cardinality.GetDouble() == rows);
+	auto view = selected[0]->CopyStatistics(budget);
+	REQUIRE(view.columns.size() == 2);
+	REQUIRE(view.columns[0].equality_group != DConstants::INVALID_INDEX);
+	REQUIRE(view.columns[0].equality_group == view.columns[1].equality_group);
+	view.columns[1].equality_group = DConstants::INVALID_INDEX;
+	auto unproven = provider.CreateSnapshot(inputs[0], view, budget);
+	CHECK_FALSE(*unproven == *selected[0]);
+	selected[0] = unproven;
+	auto fallback = provider.GetPlanStatisticsSnapshot(expression, root, selected);
+	CHECK(fallback->estimated_rows == 5000);
+	CHECK(fallback->max_cardinality.IsValid() == proven->max_cardinality.IsValid());
+	if (fallback->max_cardinality.IsValid() && proven->max_cardinality.IsValid()) {
+		CHECK(fallback->max_cardinality.GetIndex() == proven->max_cardinality.GetIndex());
+	}
 	con.Rollback();
 }
 
