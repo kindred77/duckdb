@@ -41,3 +41,19 @@ Task 8 的其余 Join、递归与共享状态、EXPRESSION_GET/CHUNK_GET/PIVOT/S
 ## 远程集成
 
 首次 push 遇到远程 20 个 Rocks 后端/测试及存储文档路径前进，已正常合并，无冲突。[集成核对](acceptance/artifacts/alignment/a5_table_in_out_v1/integration.json)确认后端及 programs 关闭，六个所选构建目标的 Ninja 命令图不含 Rocks；变更与冻结源码和原有工作路径均无交集。合并前后 1028/10/28 身份及原有 43 份工作路径保留检查完全一致，复用本纪元证据，未机械重建，亦不声称运行或修复独立存储后端门。
+
+## 三个外层参数和行号重置
+
+2026-12-22，0b9370a9c62 加测试。沿用 FlattenDependentJoins::PushDownGet 生成的
+projected_input、固定布局映射及原生 PhysicalTableInOutFunction 按输入行重置的 ordinality。
+本批验证相关 range 左连接和 generate_series 横向展开，均为三个外层参数。
+[cbo_a58_table_in_out_layouts] 先核对绑定后的 GET 透传列总数为 3，原有 17 种形态为 0。
+再同时断言直接和客户端准入，以 0、300000 两档预算构造，逐根重放两次，对照原生类型和
+包含重数的全部元组。新增 2 种形态共 4 个固定根、8 次执行。
+
+projected_table_inputs.test 以不同于表列序的参数顺序读取重复键、负步长、NULL 和空范围。
+PREPARE 的两个参数值覆盖包含终点的 2053 和 4101 行，按外层 id 检查计数、和、行号上下界
+及每行与步长的关系。SQL 与 native_table_in_out.test 共 2 项、开发 CBO 下
+table_in_out_unique_keys.test 1 项通过。重建测试扩展后与布局、拒绝及冻结三组 C++ 共 4 项
+通过，无跳过。未发现上述输入的结果差异。带 finalize 的相关函数仍受原生限制，
+本轮未验证第三方表函数或任意透传列置换。
