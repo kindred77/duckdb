@@ -859,7 +859,37 @@ q03 均先连小表，原生 dim 在左，CBO small 在左。q11 均先连接 fa
 
 ### #9 原生计划与结果门复核（2026-12-22）
 
-[S6 失败复核](acceptance/s6_correctness.md#2026-12-22-历史失败与后续语句复核)中，分区执行和排序压缩
-已在两种模式整份通过。集合运算原嵌套列通过，现停在第 90 行过滤差集，AVG 仍停在第 38 行。
-两者及递归键、BETWEEN 的独立诊断共 145 个非 EXPLAIN 结果块通过，含原有循环。
-保留五份原计划缺口，未观察到需紧急插队的结果错误。下一项按 #9 复核宽聚合与资源预警。
+沿用 17473dca9e2 对应工作区的 Linux reldebug，含原并行修改，之后同步的 RocksDB 变更未重编。
+shell SHA256 为 59d2b3bd6a72f3ffa5d40d825bd58514e32521c1178dd73334f78f7946e396fb。
+shell、库、test 扩展和测试 bundle 前后哈希一致。使用现有 SQL runner、一个 worker、两颗逻辑 CPU
+亲和性及初始 max-threads 2，文件内显式设置保留，setop 可设 4 线程，递归探测可设 8 线程。
+三批最高采样 47°C，短批次采样不代表瞬时峰值。采用[开发配置](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/original_cbo_config.json)，
+预算 300000，未强制指定物理实现。默认、开发模式均无跳过。
+
+| 原文件 | 默认 | 开发 CBO |
+|---|---|---|
+| test/optimizer/partitioned_execution_coverage.test | 通过 | 通过，含旧第 44 行 |
+| test/sql/setops/compression_expression_collation.test | 通过 | 通过，含旧第 69 行 |
+| test/optimizer/setop_all_aggregate.test | 通过 | 旧第 64 行嵌套列通过，第 90 行首次失败 |
+| test/optimizer/avg_rewrite_profitability.test | 通过 | 第 38 行首次失败 |
+
+第 90 行两侧扫描均有 i = 7，实际为双窗口加 ANTI 哈希连接，期望 Union、Group By 和 Unnest。
+第 38 行保留 avg(x) 和 sum_no_overflow(x)，未按断言拆分复用。两份整文件仍失败。
+不凭计划形态差异调整成本系数。上表只更新这些文件的本地证据，不替代历史版本记录或独立提交树验收。
+
+为核对首次失败以后的结果，在本地副本中仅将 EXPLAIN 查询块变为执行原 SQL 的 statement ok，
+其余语句、期望值、排序和循环不变。按同一开发配置运行五份副本均通过，零跳过。
+以下数目按源文件 query 块统计，未展开循环。副本的 EXPLAIN 成功仅说明可执行，未验证计划文本。
+
+| 文件 | EXPLAIN 块 | 其余结果块 |
+|---|---:|---:|
+| avg_rewrite_profitability | 25 | 10 |
+| setop_all_aggregate | 57 | 90 |
+| recursive_cte_key_probe | 12 | 36 |
+| recursive_cte_key_union_plan | 5 | 0 |
+| test_between_tostring | 16 | 9 |
+
+后三份原文件本批未重跑，既有部分键候选和投影表达式计划缺口仍开放。
+设置变化或降级可能令部分语句走原生路径，结果一致不证明每条语句都走 CBO。
+
+五份诊断共 145 个非 EXPLAIN 结果块通过。下一项按 #9 复核宽聚合与资源预警。
