@@ -95,3 +95,43 @@ query II
 EXPLAIN FROM wide_rank QUALIFY row_number() OVER (ORDER BY i DESC) < 10
 ----
 physical_plan	<REGEX>:.*WINDOW.*Limit.*
+
+# Unused window outputs must be pruned even when no exploration budget remains.
+statement ok
+SET disabled_optimizers=''
+
+foreach budget 0 300000
+
+statement ok
+SET debug_cbo_budget=${budget}
+
+statement ok
+CREATE SEQUENCE window_calls_${budget}
+
+query I
+SELECT count(*) FROM (
+    SELECT ntile(0) OVER () AS unused_n, sum(nextval('window_calls_${budget}')) OVER () AS side_effect
+    FROM range(3)
+) t
+----
+3
+
+query I
+SELECT currval('window_calls_${budget}')
+----
+3
+
+statement error
+SELECT n FROM (SELECT ntile(0) OVER () AS n FROM range(3)) t
+----
+Argument for ntile must be greater than zero
+
+endloop
+
+statement ok
+SET disabled_optimizers='unused_columns'
+
+statement error
+SELECT count(*) FROM (SELECT ntile(0) OVER () AS n FROM range(3)) t
+----
+Argument for ntile must be greater than zero
