@@ -2539,6 +2539,7 @@ struct ColumnScanCursor::State {
 	std::optional<StorageReadBatch> Step(const vector<uint32_t> &columns, bool targets,
 	                                     optional_ptr<vector<uint32_t>> ordinals, bool prepare_only = false) {
 		std::optional<PageSynopses> skipped;
+		bool previous_skipped = false;
 		unique_ptr<FileHandle> opened;
 		for (;;) {
 			Check();
@@ -2552,6 +2553,7 @@ struct ColumnScanCursor::State {
 			if (!page) {
 				if (group && first == group->row_count) {
 					skipped.reset();
+					previous_skipped = false;
 				}
 				if (!Advance(opened)) {
 					return std::nullopt;
@@ -2574,14 +2576,16 @@ struct ColumnScanCursor::State {
 						}
 						first += entry->row_count;
 						++next_page;
-						// A single predicate column visits consecutive keys until the first candidate page.
-						if (!skipped && predicate_ordinals.size() == 1 &&
+						// Avoid an iterator seek for each isolated miss when pages alternate.
+						if (previous_skipped && !skipped && predicate_ordinals.size() == 1 &&
 						    next_page + 1 < MinValue<idx_t>(group->page_set_count, range.past_last_page_ordinal) &&
 						    (!snapshot.state->overlay || snapshot.state->overlay->synopses.empty())) {
 							skipped.emplace(*snapshot.state->core, table, tablet, group->row_group_id);
 						}
+						previous_skipped = true;
 						continue;
 					}
+					previous_skipped = false;
 					skipped.reset();
 					// Release the synopsis iterator before probing the first surviving page.
 					if (probe_delta) {

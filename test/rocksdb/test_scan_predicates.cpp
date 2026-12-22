@@ -509,6 +509,66 @@ TEST_CASE("Original synopsis pruning respects physical pages and dirty update vi
 	CheckOriginalSynopsisPruning(domain, table, manager.GetBufferAllocator());
 }
 
+TEST_CASE("Isolated and consecutive page skips respect group boundaries and the cursor snapshot",
+          "[rocks_synopsis_runs]") {
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageOptions options;
+	options.rowgroup_max_rows = 35;
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager, TestCreatePath("synopsis-runs"), 1, options);
+	const auto table = Seed(domain);
+	auto insert = domain.Begin();
+	insert->BeginStatement();
+	for (int64_t id = 1; id <= 70; ++id) {
+		DataChunk page;
+		Rows(page, manager.GetBufferAllocator(), {{id, id >= 31 && id <= 39 ? 0 : id % 2}});
+		insert->Stage(table, 1, MutationKind::INSERT, page, BOTH);
+	}
+	insert->FinishStatement();
+	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	ScanReadPlan plan;
+	plan.output_columns = {1};
+	plan.batch_rows = 1;
+	plan.collect_metrics = true;
+	plan.allow_pruning = true;
+	plan.predicates = {{2, PredicateOperator::GREATER, Value::BIGINT(0)}};
+	auto before = domain.CaptureSnapshot();
+	auto cursor = before->OpenColumnScan(table, 1, plan);
+	for (int64_t id : {1, 3}) {
+		auto next = cursor->Next();
+		REQUIRE(next);
+		REQUIRE(next->data.GetValue(0, 0) == Value::BIGINT(id));
+	}
+	auto update = domain.Begin();
+	const auto target = *update->Lookup(table, 1, EncodePrimaryKey(int64_t(8)));
+	update->BeginStatement();
+	DataChunk value;
+	value.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT});
+	FlatVector::Writer<int64_t>(value.data[0], 1).WriteValue(1);
+	update->Stage(table, 1, MutationKind::UPDATE, value, VALUE_ONLY, {&target, 1});
+	update->FinishStatement();
+	REQUIRE(Commit(*update).state == CommitState::COMMITTED);
+	for (int64_t id = 5; id <= 69; id += 2) {
+		if (id >= 31 && id <= 39) {
+			continue;
+		}
+		auto next = cursor->Next();
+		REQUIRE(next);
+		REQUIRE(next->data.GetValue(0, 0) == Value::BIGINT(id));
+	}
+	REQUIRE_FALSE(cursor->Next());
+	REQUIRE(cursor->metrics()->pages_skipped == 40);
+	REQUIRE(cursor->metrics()->synopsis_decodes == 72);
+	auto current = domain.CaptureSnapshot();
+	auto bounded = current->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {0, 1, 2, 18}, false);
+	for (int64_t id : {3, 5, 7, 8, 9, 11, 13, 15, 17}) {
+		auto next = bounded->Next();
+		REQUIRE(next);
+		REQUIRE(next->data.GetValue(0, 0) == Value::BIGINT(id));
+	}
+	REQUIRE_FALSE(bounded->Next());
+}
+
 TEST_CASE("Sparse updates dirty only touched synopsis pages in either target order", "[rocks_original_synopsis]") {
 	struct UpdateCase {
 		const char *path;
