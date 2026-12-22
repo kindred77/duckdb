@@ -1449,3 +1449,15 @@ finite_filter_range_cardinality.test:25 的可选扫描提示估计 5000，残�
 每键两行的对照乘积 24。估计未精确覆盖 NULL 组，未作为实际行数保证。
 独立树叠加 relation_manager.cpp，原 API 翻转及执行 16 行断言、lateral_values、
 lateral_null_propagation_shortcut 与 CBO 三组 VALUES 测试共 9 项通过，0 跳过。
+
+### #6、#9 投影宽度与剩余计划差异（2026-12-23）
+
+d97458d62c8 已给 ASCII lower 提供字节长度上界。projection_placement.test 现在要求
+该表达式进入低基数维表侧，另用无宽度统计回调的 reverse 保留未知宽度禁止下推断言。
+在上次独立树仅更新此 SQL，整份测试通过，0 跳过。
+
+其余原始计划证据分开处理。CTE sibling dependencies 的 dates 实际读取 10000 行，
+与未发布分支相符，但 6b40b081385c 新增 table_scan.profile.* 超出原正则白名单。
+zonemaps 的跨列 OR 保留在 Filter，扫描层另有来自连接键的 1 至 5 范围约束。
+外部 ROLLUP 的 EXPORT_STATE 位于 Join 之上，连接估计 6953411 对 10000000 输入，
+低于原生部分聚合的 0.7 保留率门槛。后两项保留来源核查，不扩大正则或调低门槛。
