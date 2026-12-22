@@ -461,3 +461,24 @@ two 每轮六组配对均慢，bigger 均快。sparse32 和 many 的单组比值
 两轮各有 large、holdout、two、sparse2 从拆分转为保留，固定执行每次分别节省约
 689–922、207–215、509–525、486–616 微秒。其余选择、全部候选的哈希实现类型不变。
 32 和 128 组仍拆分。当前两组误选到此关闭，未测整体查询收益。保留原五行计划门。
+
+## 聚合工作量及原门复核
+
+2026-12-22，56988ee3a13，Linux reldebug。按 A5 Task 8.4 核对物理候选和成本消费路径。
+
+| 工作 | 当前来源与复验边界 |
+| --- | --- |
+| 参数、FILTER、输出 | AggregateProjectionProgress 计物理输入槽，普通输出投影另行计价。复用 E3 的整批计价和固定执行证据 |
+| 原始更新、去重回放 | physical_candidate.cpp 对普通状态使用过滤后估计行数及分组集数，DISTINCT 在去重后按回放行计更新。AddAggregateUpdates 按回调能力和整数累加属性细分 |
+| 初始化、合并、终结 | 无分组按驱动数，完美哈希按槽及占用，分区按局部和全局状态，普通哈希另计重复组。cost_model.cpp 分开消费首批归并、终结和总量 |
+
+cbo_ungrouped_state_work、cbo_grouped_state_work、cbo_hash_merge_overlap、
+cbo_aggregate_filter_work、cbo_aggregate_projection_work 与 avg_state_results.test、
+默认配置的 avg_rewrite_profitability.test 和 avg_rewrite_precision.test 共 10 项通过。
+开发 CBO 原预算 300000 下精度文件通过，收益原文件第 38 行仍失败。以上零跳过。
+
+复用[逐条复验](#avg-文件逐条复验)的拆分方法，保留语句和结果查询，逐个保留原计划断言。
+26 份诊断中 14 通过、12 失败、零跳过。失败行号与历史逐条表完全一致。
+无计划断言的结果组及 12 条实际 AVG 结果回归均通过。原文件仍失败，不把拆分通过数抵扣原门。
+第 170 行的单独 AVG 已有两轮固定执行反证，五行输入拆分较慢。其余行不能据此类推。
+没有新的实测误选证据，不调整权重。#9 保留原计划门、并发与整体资源复验。

@@ -493,7 +493,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [切片输入的聚合批数](gporca_alignment_a5_limited_distinct.md#切片输入的聚合批数)已核对分组键投影工作、受限停止估算及两种 SQL 输入的执行剖析。
 - [ ] 参考本地 `AggregateExtraCost`、`AggregateUpdateWork` 和聚合阶段工作描述，从选中物理参数分别描述参数/FILTER 求值、raw update、combine、finalize、DISTINCT 去重及输出投影；保留已完成的去重表/内部读取/状态内存修复。
 - [ ] 用函数能力、类型与执行机制建立通用工作量参数，减少按表达式节点数乘行数的粗代理；参数在 DuckDB 固定候选上校准，不直接搬 GPDB 系数，不针对 SQL 或原计划断言强选方案。
-- [ ] 联动 Task 10 的平衡重放、留出、偏斜及资源测量，验证完整产品选择；原 DISTINCT 文件已通过，AVG 的 [12 处计划选择](gporca_alignment_a6_q16_physical_work_attribution.md#复用子组的列校验与输出收集)及整份文件继续待验。已有 AVG 证据只证明候选已定价/执行正确，不证明共享必然更快。
+- [ ] 联动 Task 10 的平衡重放、留出、偏斜及资源测量，验证完整产品选择；原 DISTINCT 文件已通过，[AVG 原文件及 12 处计划断言复验](gporca_alignment_a5_avg_sum_cost_audit.md#聚合工作量及原门复核)仍失败，保留原门。已有 AVG 证据只证明候选已定价/执行正确，不证明共享必然更快。
 
 ### 5. 全族、规则与入口的原有剩余范围
 
