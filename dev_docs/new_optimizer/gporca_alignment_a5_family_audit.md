@@ -2133,8 +2133,8 @@ Q16 共 11 项通过。另以两线程上限、开发配置 300000 检查 EXPLAI
 
 | 调用位置 | 实际入口与复核范围 | 尚未证明的部分 |
 |---|---|---|
-| 39–41 | NativeRuleAdapter 在嵌套投影和可消除连接同时存在时按预算裁列，只有消除成功才再裁一次。Memo 另有局部裁列规则。 | duplicate_insensitive 第 92 行和此前四份 unused_columns 原断言仍开放。 |
-| 42 | NativeRuleAdapter 在有多个分组键、非裸聚合根且无写入 CTE 时按预算复用 RemoveDuplicateGroups。 | 沿用此前强制 CBO 重复分组 SQL 证据。本批未单测此开关。 |
+| 39–41 | NativeRuleAdapter 在嵌套投影和可消除连接同时存在时按预算裁列，只有消除成功才再裁一次。Memo 另有局部裁列规则。 | 后续五份原例已通过，见第 39 至 41 项复盘。 |
+| 42 | NativeRuleAdapter 在有多个分组键、非裸聚合根且无写入 CTE 时按预算复用 RemoveDuplicateGroups。 | 独立开关和原始文件已通过，见第 42 项复核。 |
 | 43、44 | 公共表达式复用与列生命周期分别依赖绑定布局和局部分析，测试覆盖客户端、子树和预算。 | 保留分区及辅助来源限制，窗口后处理的全域布局另验。 |
 | 45 | 普通 INNER 走连接图，CreateJoinOrientationRule 另处理左侧递归读取及受支持的外连接、SEMI 和 ANTI。 | 含任意条件、Delim、MARK 和可能抛错的比较键不从此规则推断可换向。 |
 | 46 | 核对窗口和带连接的共享聚合，包括未匹配及 NULL 安全连接行。 | 独立与共享方案的资源准入仍按 #4、#9 验收。 |
@@ -2388,3 +2388,16 @@ Q16 等 16 项通过，零跳过。默认配置相邻 9 项通过，包含 parti
 throwing_argument、exported_state、grouping_sets_optimizer 和 grouping_sets_sum_having。
 partial_aggregate_pushdown_exported_state_star_join 需要本树未构建的 tpcds，跳过 1 项，
 仍待具备依赖的平台验收。
+
+### 第 42 项独立开关复核（2026-12-23）
+
+NativeRuleAdapter 沿用原生 RemoveDuplicateGroups，在入 Memo 前按预算处理。
+此前与裁列、UNNEST 及过滤联合禁用，只检查最后遍历的聚合。现在单独切换 duplicate_groups，
+使用既有 VisitLogicalCandidates 检查每个逻辑聚合。i 与 i+1 同时分组时，启用后保留
+一键，禁用后保留两键。核对两种设置下的输出值、NULL 与重复键计数。分别按 i 和 i+1
+分组时，省略基列仍须保留独立表达式的值及两行全 NULL 键，沿用原生多分组集保护。
+
+独立增量树核对 33692 文件，cbo_duplicate_groups、cbo_prune_join、cbo_elimination、
+cbo_grouping_sets 共 4 项通过。开发 CBO 预算 300000 下
+test/sql/optimizer/test_duplicate_groups_optimizer.test 整份通过，均零跳过。
+关闭独立开关缺口，未扩大裸聚合根或写入 CTE 的适用范围。

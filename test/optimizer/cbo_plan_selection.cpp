@@ -1271,7 +1271,7 @@ TEST_CASE("CBO pushes safe limits across projections and freezes scan ordering w
 	CHECK_FALSE(ordered_scan());
 }
 
-TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and lateral unnest inputs",
+TEST_CASE("CBO releases unused join payloads and rewrites lateral unnest inputs",
           "[cbo][cbo_plan_selection][cbo_prune_join]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1289,17 +1289,6 @@ TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and
 		});
 		return found;
 	};
-	auto groups = [&] {
-		idx_t width = 0;
-		VisitLogicalCandidates(con, "SELECT i,i+1,count(*) FROM l GROUP BY i,i+1",
-		                       [&](const Memo &memo, GroupExpressionId id) {
-			                       auto &op = memo.GetOperatorSnapshot(id).GetOperator();
-			                       if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				                       width = op.Cast<LogicalAggregate>().groups.size();
-			                       }
-		                       });
-		return width;
-	};
 	for (const string &aggregate : {string("count(*)"), string("count(i)")}) {
 		CAPTURE(aggregate);
 		const auto branches = branch + " UNION ALL SELECT i,count(*) FROM l GROUP BY i UNION ALL SELECT i," +
@@ -1310,18 +1299,48 @@ TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and
 	// Bypass the binder shortcut so the optimizer sees the correlated input.
 	REQUIRE_NO_FAIL(con.Query("SET delim_join_as_cte=false; SET disabled_optimizers='filter_pushdown'"));
 	CHECK_FALSE(has_delim());
-	CHECK(groups() == 1);
 	auto joined = con.Query(sql);
 	REQUIRE_NO_FAIL(*joined);
 	REQUIRE(CHECK_COLUMN(*joined, 1, {1, 2, Value()}));
 	auto unnested = con.Query(lateral);
 	REQUIRE_NO_FAIL(*unnested);
 	REQUIRE(CHECK_COLUMN(*unnested, 1, {3, 4}));
-	REQUIRE_NO_FAIL(
-	    con.Query("SET disabled_optimizers='unused_columns,duplicate_groups,unnest_rewriter,filter_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='unused_columns,unnest_rewriter,filter_pushdown'"));
 	CHECK(ComparisonJoinCandidates(con, sql).count(JoinType::LEFT));
 	CHECK(has_delim());
-	CHECK(groups() == 2);
+}
+
+TEST_CASE("CBO respects the duplicate groups switch for dependent keys",
+          "[cbo][cbo_plan_selection][cbo_duplicate_groups]") {
+	const auto disabled = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE l(i INTEGER); INSERT INTO l VALUES (1),(1),(2),(NULL)"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='duplicate_groups'"));
+	}
+	const string sql = "SELECT i,i+1,count(*) FROM l GROUP BY i,i+1 ORDER BY i NULLS LAST";
+	bool found = false;
+	VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			found = true;
+			CHECK(op.Cast<LogicalAggregate>().groups.size() == (disabled ? 2 : 1));
+		}
+	});
+	REQUIRE(found);
+	auto result = con.Query(sql);
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(*result, 0, {1, 2, Value()}));
+	CHECK(CHECK_COLUMN(*result, 1, {2, 3, Value()}));
+	CHECK(CHECK_COLUMN(*result, 2, {2, 1, 1}));
+	// An omitted base key must not turn its independently grouped expression into NULL.
+	auto sets = con.Query("SELECT i,i+1,count(*) FROM l GROUP BY GROUPING SETS ((i),(i+1)) ORDER BY ALL NULLS LAST");
+	REQUIRE_NO_FAIL(*sets);
+	CHECK(CHECK_COLUMN(*sets, 0, {1, 2, Value(), Value(), Value(), Value()}));
+	CHECK(CHECK_COLUMN(*sets, 1, {Value(), Value(), 2, 3, Value(), Value()}));
+	CHECK(CHECK_COLUMN(*sets, 2, {2, 1, 2, 1, 1, 1}));
 }
 
 TEST_CASE("CBO normalizes conditional aggregates and removes only functionally dependent order keys",
