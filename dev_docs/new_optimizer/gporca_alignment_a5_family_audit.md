@@ -1408,3 +1408,10 @@ COUNT 现在会折叠条件，在 512 工作量下由完成变为耗尽，验证
   反例为 INVALID 和 EXTENSION_OPERATOR，后者在规则中还用于识别局部不透明输入。
 
 本轮完成库存与差异分类。带表 VACUUM 归 #6 既有动作输入项，未发现必须中断 #9 的错误结果。
+
+### 动作输入复核（2026-12-22）
+
+更新上述枚举筛查结论。第 45 项已接入[表级分析](gporca_alignment.md#6-表级-vacuum-和-analyze-输入2026-12-22)。
+第 59 项有[变量查询输入](gporca_alignment.md#6-set-variable-查询输入2026-12-22)，仅配置 SET 无子树。
+第 62 项 LogicalCopyDatabase 处理模式复制，数据复制另由 BindCopyDatabaseData 绑定为
+空库常量、单表 INSERT 或多表有序 UNION ALL。多表写入需独立核对准入与外键顺序。

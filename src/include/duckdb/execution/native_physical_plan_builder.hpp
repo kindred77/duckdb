@@ -111,6 +111,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	CREATE_TYPE,
 	EXPORT_DATABASE,
 	VACUUM,
+	SET_VARIABLE,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

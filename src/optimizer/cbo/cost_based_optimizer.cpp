@@ -401,6 +401,8 @@ std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType ty
 		return NativePhysicalImplementation::MERGE_INTO;
 	case LogicalOperatorType::LOGICAL_INSERT:
 		return NativePhysicalImplementation::INSERT;
+	case LogicalOperatorType::LOGICAL_SET:
+		return NativePhysicalImplementation::SET_VARIABLE;
 	case LogicalOperatorType::LOGICAL_VACUUM:
 		return NativePhysicalImplementation::VACUUM;
 	case LogicalOperatorType::LOGICAL_CREATE_TYPE:

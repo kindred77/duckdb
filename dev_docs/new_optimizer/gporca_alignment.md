@@ -744,3 +744,14 @@ Linux reldebug 下 [cbo_vacuum_input] 修复前失败于 ShouldOptimize，修复
 单扫描、跨生成列的逆序物理列映射及实际执行。连同 [cbo_enum_input] 和 test/sql/vacuum/
 下两份 SQL 共 4 项通过。两份 SQL 再以 cbo_sql_config.json 的 300000 预算强制 CBO，
 2 项通过，无跳过，含局部统计更新、未选列保持、整表分析和嵌套类型。仅覆盖本行输入合同。
+
+### #6 SET VARIABLE 查询输入（2026-12-22）
+
+第 59 项按作用域和孩子数区分。普通配置 SET 在绑定时求值，无子树，保留原生入口。
+变量赋值只接收一个已准入的查询输入，固定构造校验单列，复用原生 PhysicalSetVariable
+在执行时检查行数并写入会话。没有把赋值动作放入 Memo。
+
+Linux reldebug 下 [cbo_variable_input] 先在 ShouldOptimize 失败，接入后验证固定计划有胜者、
+单扫描、准备阶段不写入、多行标量子查询失败后旧值不变、再次执行读取新增数据。
+连同 [cbo_vacuum_input] 和 test/sql/variables 下 test_variable_assignment、test_variable_syntax、
+test_variables 共 5 项通过。三份 SQL 以 cbo_sql_config.json 预算 300000 再跑，3 项通过，无跳过。
