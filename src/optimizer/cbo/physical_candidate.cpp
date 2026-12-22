@@ -587,7 +587,7 @@ static void AccountScanStart(CostInput &cost, NativePhysicalImplementation imple
 	}
 }
 
-struct NativeHashJoinWork {
+struct NativeComparisonJoinWork {
 	idx_t probe_nodes = 0;
 	idx_t build_nodes = 0;
 	idx_t residual_nodes = 0;
@@ -5580,7 +5580,7 @@ struct NativePhysicalCandidateProvider::State {
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
 	                      ProjectionCostInputs &&projection, shared_ptr<const NativeTopKeyMemory> top_key = nullptr,
-	                      shared_ptr<const SampleLayout> sample = nullptr, NativeHashJoinWork hash_work = {}) {
+	                      shared_ptr<const SampleLayout> sample = nullptr, NativeComparisonJoinWork join_work = {}) {
 		work.Step();
 		// SAMPLE derives both snapshots from the selected input and its physical sampling rate.
 		candidate.derive_plan_statistics = !sample;
@@ -5589,7 +5589,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
-		                      hash_work, sample = std::move(sample), top_key = std::move(top_key),
+		                      join_work, sample = std::move(sample), top_key = std::move(top_key),
 		                      finalization = shared_ptr<FinalizationProgress>(), projection = std::move(projection)](
 		                         const CostContext &owner, SearchBudget &budget,
 		                         bool initial) mutable -> optional<FinalizedCandidate> {
@@ -5691,10 +5691,7 @@ struct NativePhysicalCandidateProvider::State {
 					DeriveCTEProperties(owner, result.properties, work, *cursor.consumer);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
-				if (implementation == NativePhysicalImplementation::ASOF_JOIN ||
-				    implementation == NativePhysicalImplementation::IE_JOIN ||
-				    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
-				    implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+				if (implementation == NativePhysicalImplementation::ASOF_JOIN) {
 					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
 				}
 				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
@@ -5712,9 +5709,8 @@ struct NativePhysicalCandidateProvider::State {
 					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
 				}
 				result.cost.extra_cpu_work =
-				    (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN ||
-				     implementation == NativePhysicalImplementation::HASH_JOIN)
-				        ? hash_work.Estimate(result.cost)
+				    (join_work.probe_nodes || join_work.build_nodes || join_work.residual_nodes)
+				        ? join_work.Estimate(result.cost)
 				        : MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				AccountScanStart(result.cost, implementation);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
@@ -6061,7 +6057,7 @@ struct NativePhysicalCandidateProvider::State {
 		RegistrationProgress registration;
 		idx_t estimated_rows;
 		idx_t expression_count = 0;
-		NativeHashJoinWork hash_work;
+		NativeComparisonJoinWork join_work;
 		shared_ptr<const SampleLayout> sample;
 		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
@@ -6576,7 +6572,7 @@ struct NativePhysicalCandidateProvider::State {
 		             double(expression_count) * (result.cost.inputs.empty() ? result.cost.output.local_rows
 		                                                                    : result.cost.inputs[0].local_rows));
 		shared_ptr<const NativeTopKeyMemory> top_key;
-		NativeHashJoinWork hash_work;
+		NativeComparisonJoinWork join_work;
 		switch (implementation) {
 		case NativePhysicalImplementation::UNION_ALL:
 		case NativePhysicalImplementation::UNION_DISTINCT:
@@ -6718,15 +6714,15 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::DELIM_HASH_JOIN:
 		case NativePhysicalImplementation::HASH_JOIN: {
 			const auto &join = op.Cast<LogicalComparisonJoin>();
-			hash_work.probe_nodes = scalar.left_key_nodes;
-			hash_work.build_nodes = scalar.right_key_nodes;
+			join_work.probe_nodes = scalar.left_key_nodes;
+			join_work.build_nodes = scalar.right_key_nodes;
 			const auto key_nodes =
-			    hash_work.probe_nodes + hash_work.build_nodes + join.duplicate_eliminated_columns.size();
+			    join_work.probe_nodes + join_work.build_nodes + join.duplicate_eliminated_columns.size();
 			D_ASSERT(expression_count >= key_nodes);
-			hash_work.residual_nodes = expression_count - key_nodes;
+			join_work.residual_nodes = expression_count - key_nodes;
 			result.cost.operation = CostOperation::HASH_JOIN;
 			result.cost.variable_state = true;
-			result.cost.extra_cpu_work = hash_work.Estimate(result.cost);
+			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
 			break;
 		}
 		case NativePhysicalImplementation::ASOF_LOOP_JOIN:
@@ -6756,9 +6752,15 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 			}
 			result.cost.variable_state = true;
-			result.cost.extra_cpu_work = NativeCandidateAdd(
-			    double(op.Cast<LogicalComparisonJoin>().conditions.size()) * result.cost.inputs[0].local_rows,
-			    double(op.Cast<LogicalComparisonJoin>().conditions.size()) * result.cost.inputs[1].local_rows);
+			if (implementation == NativePhysicalImplementation::ASOF_JOIN) {
+				const auto count = double(op.Cast<LogicalComparisonJoin>().conditions.size());
+				result.cost.extra_cpu_work = NativeCandidateAdd(count * result.cost.inputs[0].local_rows,
+				                                                count * result.cost.inputs[1].local_rows);
+			} else {
+				join_work.probe_nodes = scalar.left_key_nodes;
+				join_work.build_nodes = scalar.right_key_nodes;
+				result.cost.extra_cpu_work = join_work.Estimate(result.cost);
+			}
 			break;
 		case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 		case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
@@ -6890,7 +6892,7 @@ struct NativePhysicalCandidateProvider::State {
 		                                              scan_program, table_in_out_program);
 		completion.projection = std::move(projection);
 		completion.expression_count = expression_count;
-		completion.hash_work = hash_work;
+		completion.join_work = join_work;
 		completion.top_key = std::move(top_key);
 		return CompleteCandidate(std::move(completion), implementation, required, environment, work, resume);
 	}
@@ -6930,7 +6932,7 @@ struct NativePhysicalCandidateProvider::State {
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
 				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
-				                 cursor.top_key, cursor.sample, cursor.hash_work);
+				                 cursor.top_key, cursor.sample, cursor.join_work);
 			}
 			cursor.cost_ready = true;
 		}

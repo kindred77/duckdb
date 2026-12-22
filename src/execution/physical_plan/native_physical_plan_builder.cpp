@@ -100,14 +100,42 @@ static bool IsColumnJoinCondition(const JoinCondition &condition) {
 	       condition.GetRHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 }
 
-static bool SupportsEqualityExpressionKey(const JoinCondition &condition) {
-	if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
-	                                  condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinCondition &condition,
+                                  NativePhysicalImplementation implementation) {
+	using Impl = NativePhysicalImplementation;
+	if (!condition.IsComparison() || join.join_type == JoinType::MARK) {
+		return false;
+	}
+	switch (condition.GetComparisonType()) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+		if (implementation != Impl::HASH_JOIN && implementation != Impl::RECURSIVE_KEY_JOIN) {
+			return false;
+		}
+		break;
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_DISTINCT_FROM:
+		if (implementation != Impl::NESTED_LOOP_JOIN || join.conditions.size() != 1) {
+			return false;
+		}
+		break;
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		// A reordered tail expression can be evaluated per matching pair instead of per input.
+		if (implementation != Impl::NESTED_LOOP_JOIN &&
+		    !(implementation == Impl::PIECEWISE_MERGE_JOIN && join.conditions.size() == 1) &&
+		    !(implementation == Impl::IE_JOIN && join.conditions.size() == 2)) {
+			return false;
+		}
+		break;
+	default:
 		return false;
 	}
 	auto &left = condition.GetLHS();
 	auto &right = condition.GetRHS();
-	// Binding has already applied collation functions to both sides. Match JoinHashTable's result type check.
+	// Binding has already applied collation functions to both sides. Check the resulting key types.
 	return left.GetReturnType() == right.GetReturnType() && !ExpressionBarrier::Required(left) &&
 	       !ExpressionBarrier::Required(right) && !ExpressionBarrier::Contains(left) &&
 	       !ExpressionBarrier::Contains(right);
@@ -504,9 +532,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
-			const bool expression_key = (hash && !delim && join.join_type != JoinType::MARK) ||
-			                            implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN;
-			if (!IsColumnJoinCondition(condition) && !(expression_key && SupportsEqualityExpressionKey(condition))) {
+			if (!IsColumnJoinCondition(condition) && !SupportsExpressionKey(join, condition, implementation)) {
 				return "Unsupported native comparison join key";
 			}
 			if ((implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||

@@ -2592,11 +2592,13 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 	}
 	for (const auto &key : vector<string> {"a.i::TINYINT", "a.i+random()", "__internal_barrier(a.i)"}) {
 		CAPTURE(key);
-		Parser parser(*con.context);
-		parser.ParseQuery("SELECT * FROM bl a LEFT JOIN br b ON " + key + "=b.k");
-		Planner planner(*con.context);
-		planner.CreatePlan(std::move(parser.statements[0]));
-		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		for (auto comparison : {"=", "<", "<>", "IS DISTINCT FROM"}) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT * FROM bl a LEFT JOIN br b ON " + key + " " + comparison + " b.k");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+		}
 	}
 	con.Commit();
 	using Type = LogicalOperatorType;
@@ -2710,7 +2712,8 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 TEST_CASE("CBO prices and constructs single and double range joins",
           "[cbo][cbo_plan_selection][cbo_pwmj][cbo_iejoin]") {
 	const bool dual = GENERATE(false, true);
-	CAPTURE(dual);
+	const bool computed = GENERATE(false, true);
+	CAPTURE(dual, computed);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE pm_small AS SELECT i AS k,i+2 AS e FROM range(2) t(i); "
@@ -2721,9 +2724,10 @@ TEST_CASE("CBO prices and constructs single and double range joins",
 		for (bool pruning : {false, true}) {
 			Memo memo;
 			shared_ptr<Binder> binder;
+			const string key = computed ? "sign(a.k)::BIGINT" : "a.k";
 			auto root = BindSelectedQuery(con, memo,
-			                              "SELECT a.k,b.k FROM " + table + " a JOIN " + table + " b ON " +
-			                                  (dual ? "a.k < b.e AND a.e > b.k" : "a.k < b.k"),
+			                              "SELECT a.k,b.k FROM " + table + " a JOIN " + table + " b ON " + key +
+			                                  (dual ? " < b.e AND a.e > b.k" : " < b.k"),
 			                              binder);
 			SearchBudget budget(*con.context, 300000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
@@ -2741,12 +2745,16 @@ TEST_CASE("CBO prices and constructs single and double range joins",
 				unordered_set<Impl> priced;
 				for (auto &record : engine.GetOptimizationContext(join.context).cost_contexts) {
 					if (record->IsExecutable() && !record->enforcer) {
+						const auto &input = record->input;
+						const idx_t conditions = dual ? 2 : 1;
+						CHECK(input.extra_cpu_work == (conditions + (computed ? 2 : 0)) * input.inputs[0].local_rows +
+						                                  conditions * input.inputs[1].local_rows);
 						priced.insert(provider.GetParameters(*record).implementation);
 						CHECK(record->cost.total >= join.cost.total);
 					}
 				}
 				CHECK(priced.count(Impl::NESTED_LOOP_JOIN) == 1);
-				CHECK(priced.count(Impl::PIECEWISE_MERGE_JOIN) == 1);
+				CHECK(priced.count(Impl::PIECEWISE_MERGE_JOIN) == idx_t(!dual || !computed));
 				CHECK(priced.count(Impl::HASH_JOIN) == 0);
 				CHECK(priced.count(Impl::IE_JOIN) == idx_t(dual));
 			}
@@ -2762,6 +2770,28 @@ TEST_CASE("CBO prices and constructs single and double range joins",
 	con.Rollback();
 }
 
+TEST_CASE("CBO nested loop evaluates computed range keys on their own inputs", "[cbo][cbo_pwmj]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE small_l(k INTEGER); INSERT INTO small_l VALUES (-2),(3),(NULL); "
+	              "CREATE TABLE small_r(k INTEGER); INSERT INTO small_r VALUES (0),(2)"));
+	const auto comparison = GENERATE("<", "<>", "IS DISTINCT FROM");
+	CAPTURE(comparison);
+	const string sql = string("SELECT l.k,r.k FROM small_l l FULL JOIN small_r r ON sign(l.k)::INTEGER ") + comparison +
+	                   " r.k ORDER BY ALL";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::NESTED_LOOP_JOIN) == 1);
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*expected));
+}
+
 TEST_CASE("CBO range joins execute nullable inputs with a fixed range plan",
           "[cbo][cbo_client][cbo_pwmj][cbo_iejoin]") {
 	DuckDB db(nullptr);
@@ -2770,6 +2800,8 @@ TEST_CASE("CBO range joins execute nullable inputs with a fixed range plan",
 	                          "NULLIF(i%16,0) AS k, i AS id FROM range(128) t(i)"));
 	using Op = PhysicalOperatorType;
 	const vector<pair<string, Op>> cases {{"a.k < b.k", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"sign(a.k)::BIGINT < b.k", Op::PIECEWISE_MERGE_JOIN},
+	                                      {"a.k >= sign(b.k)::BIGINT AND a.id <= b.id", Op::IE_JOIN},
 	                                      {"a.k <= b.k", Op::PIECEWISE_MERGE_JOIN},
 	                                      {"a.k > b.k", Op::PIECEWISE_MERGE_JOIN},
 	                                      {"a.k >= b.k", Op::PIECEWISE_MERGE_JOIN},
