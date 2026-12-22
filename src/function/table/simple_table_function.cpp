@@ -162,7 +162,10 @@ TableFunction SimpleTableFunction::Create(const string &name, child_list_t<Logic
 	auto info = make_shared_ptr<SimpleTableFunctionInfo>();
 	info->columns = std::move(columns);
 	info->produce = std::move(produce);
-	return CreateInternal(name, {}, std::move(info));
+	auto function = CreateInternal(name, {}, std::move(info));
+	// Fixed columns use empty bind data. Argument-taking functions must opt in for their own state.
+	function.supports_bind_data_copy = true;
+	return function;
 }
 
 TableFunction SimpleTableFunction::Create(const string &name, const vector<LogicalType> &arguments,

@@ -149,6 +149,7 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 void DuckDBSettingsFun::RegisterFunction(BuiltinFunctions &set) {
 	auto settings_fun =
 	    SimpleTableFunction::Create("duckdb_settings", {}, {}, DuckDBSettingsBind, DuckDBSettingsProduce);
+	settings_fun.supports_bind_data_copy = true;
 	settings_fun.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("debug", LogicalType::BOOLEAN)
 		    .Add("deprecated", LogicalType::BOOLEAN)

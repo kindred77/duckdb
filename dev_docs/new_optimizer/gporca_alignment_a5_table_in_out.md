@@ -81,3 +81,20 @@ Linux reldebug 串行构建，最高采样 72°C。最终 table-in-out 7 项 C++
 开发配置 SQL 两批 6+3 份通过，零跳过。包括 unnest、native_table_in_out、unnest_table_function、
 unnest_aggregate、ordinality_constant、lateral_unnest_over_left_rows、native_window_rewrites、
 shared_ranking_window 和 volatile_filter_join。未扩大其他表函数的复制声明。
+
+## 固定列简单表函数与设置扫描
+
+78c55420031 加本轮修改。SimpleTableFunction 的无参固定列重载使用空 SimpleBindData。
+SimpleFunctionData::Copy 复制列类型和绑定数据，LogicalGet 的 TableFunction 持有 function_info，
+扫描时才由 SimpleTableFunctionInit 创建结果集及游标。固定列重载登记复制能力。
+带参数重载可能使用自定义绑定对象，只对完整复制 debug、deprecated 和 include_all 的
+duckdb_settings 单独登记。保留 SimpleBindData::Equals 的保守语义，不据此合并不同扫描。
+
+[cbo_simple_scans] 修改前两条正例在直接与客户端准入均失败。改后两入口均接受设置与连接数扫描，
+未声明的 duckdb_secrets 仅绑定并验证拒绝。重复执行同一预处理语句时，连接数随第二个连接建立
+和释放依次为 1、2、1，debug_cbo_budget 随 SET 读到 0 和 300000。保留原默认设置排序及 LIMIT 对照。
+
+Linux reldebug 单任务构建与 C++ 定向验证最高采样 74°C。[cbo_client] 和 SimpleTableFunction*
+合计 35 项通过。重链本地演示扩展，开发配置下 debug_deprecated_settings、test_connection_count、
+duckdb_index_types、duckdb_log_types 四份 SQL 通过，均无跳过。后两份 LOAD 后注册优化器回调，
+加载后的查询继续按原生路径核对，不能计入 CBO 覆盖。
