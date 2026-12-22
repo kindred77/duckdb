@@ -65,7 +65,7 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	return true;
 }
 
-optional_ptr<LogicalOperator> WindowBelowFilter(LogicalOperator &op, SearchBudget &budget) {
+optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget) {
 	if (op.type != LogicalOperatorType::LOGICAL_FILTER || op.children.size() != 1) {
 		return nullptr;
 	}
@@ -74,10 +74,7 @@ optional_ptr<LogicalOperator> WindowBelowFilter(LogicalOperator &op, SearchBudge
 		budget.CheckInterrupt();
 		child = *child.get().children.front();
 	}
-	if (child.get().type == LogicalOperatorType::LOGICAL_WINDOW) {
-		return child.get();
-	}
-	return nullptr;
+	return child.get();
 }
 
 // Join ordering normally publishes the filtered cardinality before TopN window elimination.
@@ -94,9 +91,9 @@ void EstimateWindowFilters(ClientContext &context, LogicalOperator &root, Search
 		if (op.has_estimated_cardinality || op.expressions.size() != 1) {
 			continue;
 		}
-		auto window = WindowBelowFilter(op, budget);
-		if (!window || window->children.size() != 1 || window->expressions.size() != 1 ||
-		    window->children.front()->type != LogicalOperatorType::LOGICAL_GET ||
+		auto window = InputBelowFilter(op, budget);
+		if (!window || window->type != LogicalOperatorType::LOGICAL_WINDOW || window->children.size() != 1 ||
+		    window->expressions.size() != 1 || window->children.front()->type != LogicalOperatorType::LOGICAL_GET ||
 		    !window->children.front()->Cast<LogicalGet>().GetTable() ||
 		    !window->expressions.front()->Cast<BoundWindowExpression>().Partitions().empty()) {
 			continue;
@@ -292,6 +289,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_order_keys = false;
 	bool has_limit = false;
 	bool has_window_filter = false;
+	bool has_unnest_filter = false;
 	bool has_reader_pushdown = false;
 	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	bool needs_statistics = false;
@@ -323,7 +321,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				}
 			}
 		}
-		has_window_filter = has_window_filter || WindowBelowFilter(op, budget);
+		if (auto input = InputBelowFilter(op, budget)) {
+			has_window_filter |= input->type == LogicalOperatorType::LOGICAL_WINDOW;
+			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
+		}
 		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
@@ -454,8 +455,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = ranges.Rewrite(std::move(plan));
 		budget.CheckInterrupt();
 	}
-	// Fix the evaluation domain of pending volatile predicates before Memo can reorder filtering joins.
-	if ((!views.empty() || has_volatile_join_filter) && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+	// Left-side predicates can guard a throwing lateral UNNEST input, even with no exploration budget.
+	// Volatile predicates also need their evaluation domain fixed before Memo reorders filtering joins.
+	if ((!views.empty() || has_volatile_join_filter || has_unnest_filter) &&
+	    !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();
 		FilterPushdown pushdown(optimizer, views.empty() ? FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS
 		                                                 : FilterPushdown::ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);

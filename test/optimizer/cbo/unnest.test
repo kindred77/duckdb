@@ -98,3 +98,30 @@ SELECT count(*) FROM (SELECT unnest(a) FROM cu_lists) q;
 
 statement ok
 RESET debug_cbo_budget;
+
+statement ok
+CREATE TABLE cu_guard(id INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO cu_guard VALUES (1, '[1, 2]'), (2, 'invalid'), (3, '[3]'), (4, NULL);
+
+foreach budget 0 300000
+
+statement ok
+SET debug_cbo_budget=${budget};
+
+query II
+SELECT id, v FROM cu_guard, UNNEST(CAST(s AS INTEGER[])) AS u(v) WHERE s LIKE '[%' AND v > 1 ORDER BY ALL;
+----
+1	2
+3	3
+
+statement error
+SELECT v FROM cu_guard, UNNEST(CAST(s AS INTEGER[])) AS u(v) WHERE id=2;
+----
+<REGEX>:.*invalid.*can't be cast.*
+
+endloop
+
+statement ok
+RESET debug_cbo_budget;
