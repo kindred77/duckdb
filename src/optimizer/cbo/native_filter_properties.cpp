@@ -10,6 +10,7 @@
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -345,7 +346,11 @@ optional<bool> NativeFilterProperties::BuildRewriteSafety(SafetyBuild &build) {
 			const auto &children = memo.GetChildGroups(expression);
 			if (!frame.local_safe) {
 				const auto &snapshot = memo.GetOperatorSnapshot(expression);
-				if (!pattern.CanMatchRoot(snapshot.GetOperator().type, children.size()) ||
+				const auto &op = snapshot.GetOperator();
+				const bool reader = op.type == LogicalOperatorType::LOGICAL_CTE_REF && children.empty() &&
+				                    !op.Cast<LogicalCTERef>().correlated_columns &&
+				                    !memo.GetAuxiliarySource(expression).IsValid();
+				if ((!reader && !pattern.CanMatchRoot(op.type, children.size())) ||
 				    memo.GetPartitionedSource(expression).IsValid() || !snapshot.IsLocalRewriteSafe(step)) {
 					if (budget.IsExhausted()) {
 						return nullopt;
