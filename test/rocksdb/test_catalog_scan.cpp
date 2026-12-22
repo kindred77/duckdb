@@ -6457,6 +6457,11 @@ TEST_CASE("Default Rocks background maintenance measures durable foreground and 
 	};
 	wait("fold_drained", deltas_drained);
 	const auto groups = domain->CaptureSnapshot()->RowGroups(table, 1);
+	if (!overlap) {
+		measure("fold_drained");
+		REQUIRE(deltas_drained());
+		REQUIRE(domain->CaptureSnapshot()->RowGroups(table, 1) == groups);
+	}
 	change("delete", "DELETE FROM SOURCE WHERE id>=100000 AND id<102048", 2048, 0);
 	measure("after_delete");
 	wait("rewrite_published",
