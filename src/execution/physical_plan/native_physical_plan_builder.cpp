@@ -103,7 +103,13 @@ static bool IsColumnJoinCondition(const JoinCondition &condition) {
 static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinCondition &condition,
                                   NativePhysicalImplementation implementation) {
 	using Impl = NativePhysicalImplementation;
-	if (!condition.IsComparison() || join.join_type == JoinType::MARK) {
+	if (!condition.IsComparison()) {
+		return false;
+	}
+	// Correlated groups and row comparisons have separate UNKNOWN tracking contracts.
+	if (join.join_type == JoinType::MARK &&
+	    (!join.mark_types.empty() || join.conditions.size() != 1 || condition.GetLHS().GetReturnType().IsNested() ||
+	     condition.GetRHS().GetReturnType().IsNested())) {
 		return false;
 	}
 	switch (condition.GetComparisonType()) {

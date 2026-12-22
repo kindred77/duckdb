@@ -919,11 +919,15 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
           "[cbo][cbo_plan_selection][cbo_staged_restriction]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(
-	    con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5),(NULL,5);"
-	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES "
+	                          "(1,3),(2,3),(1,4),(2,5),(NULL,5),(3,NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
 	const string sql = "SELECT count(DISTINCT i) FILTER (WHERE j=3), count(DISTINCT j) FILTER (WHERE j=5) FROM t";
-	auto check = [&](const string &query, bool restricted) {
+	auto check = [&](const string &query, bool restricted, int64_t expected_j) {
+		CAPTURE(query, restricted);
+		auto prepared = con.Prepare(query);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &statement = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		unordered_set<idx_t> staged;
 		unordered_set<idx_t> filtered;
 		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
@@ -941,27 +945,35 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 			auto producer = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
 			CHECK(memo.GetOperatorSnapshot(producer).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
 			CHECK(filtered.insert(origin->source.index).second);
+			// Replay the restricted candidate even when the original aggregate wins on small inputs.
+			auto binder = Binder::CreateBinder(*con.context);
+			SearchBudget budget(*con.context, 300000);
+			auto plan = memo.ExtractLogicalPlan(id, *binder, budget);
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = 0;
+			CostBasedOptimizer optimizer(*binder, *con.context, options);
+			statement.physical_plan = optimizer.Optimize(std::move(plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(statement.physical_plan->Root(), PhysicalOperatorType::CTE) == 1);
 		});
 		REQUIRE_FALSE(staged.empty());
 		if (restricted) {
 			CHECK(filtered == staged);
 		} else {
 			CHECK(filtered.empty());
+			InstallFixedQuery(con, *prepared, query);
 		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {2}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(expected_j)}));
 	};
-	check(sql, true);
-	check("SELECT count(DISTINCT i) FILTER (WHERE j=3),count(DISTINCT j) FROM t", false);
-	auto prepared = con.Prepare(sql);
-	REQUIRE_FALSE(prepared->HasError());
-	InstallFixedQuery(con, *prepared, sql);
-	auto result = prepared->Execute();
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(*result, 0, {1}));
-	REQUIRE(CHECK_COLUMN(*result, 1, {1}));
+	check(sql, true, 1);
+	check("SELECT count(DISTINCT i) FILTER (WHERE j=3),count(DISTINCT j) FROM t", false, 3);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
-	check(sql, false);
+	check(sql, false, 1);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
-	check(sql, false);
+	check(sql, false, 1);
 }
 
 TEST_CASE("CBO pushes safe limits across projections and freezes scan ordering with the offset",
@@ -1425,6 +1437,57 @@ TEST_CASE("CBO filtering MARK joins restore the selected marker", "[cbo][cbo_pla
 	check(prefix + "i IS NOT DISTINCT FROM k WHERE NOT __mark_join_marker", JoinType::ANTI, {Value::BOOLEAN(false)});
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='mark_join_simplifier'"));
 	check(positive, JoinType::MARK, {Value::BOOLEAN(true)});
+}
+
+TEST_CASE("CBO evaluates nullable scalar MARK expression keys on the correct side", "[cbo][cbo_mark_keys]") {
+	const auto quota = GENERATE(idx_t(0), idx_t(300000));
+	const auto predicate =
+	    GENERATE("sign(i)::INTEGER IN (SELECT k FROM rhs)", "sign(i)::INTEGER <> ANY (SELECT k FROM rhs)",
+	             "sign(i)::INTEGER >= ALL (SELECT k FROM rhs)", "i IN (SELECT k FROM rhs)",
+	             "nullif(i,0) NOT IN (SELECT k FROM rhs)");
+	CAPTURE(quota, predicate);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE probe(i INTEGER); INSERT INTO probe VALUES (-4),(0),(1),(NULL);"
+	              "CREATE TABLE rhs(k SMALLINT)"));
+	const string sql = string("SELECT i, ") + predicate + " FROM probe ORDER BY i NULLS LAST";
+	for (const auto &insert : vector<string> {"", "INSERT INTO rhs VALUES (NULL)", "INSERT INTO rhs VALUES (1),(1)",
+	                                          "DELETE FROM rhs WHERE k IS NULL"}) {
+		CAPTURE(insert);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		if (!insert.empty()) {
+			REQUIRE_NO_FAIL(con.Query(insert));
+		}
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql, quota);
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Equals(*expected));
+	}
+}
+
+TEST_CASE("CBO range MARK derives UNKNOWN from evaluated keys", "[cbo][cbo_mark_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe AS SELECT i FROM range(128) t(i);"
+	                          "CREATE TABLE rhs AS SELECT i FROM range(128) t(i)"));
+	const string sql = "SELECT p.i,__mark_join_marker FROM probe p JOIN BY (TYPE MARK) rhs r "
+	                   "ON nullif(p.i,0)<nullif(r.i,127) ORDER BY p.i";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::PIECEWISE_MERGE_JOIN) == 1);
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*expected));
 }
 
 TEST_CASE("CBO scalarizes only safe singleton markers", "[cbo][cbo_plan_selection][cbo_mark_constant]") {

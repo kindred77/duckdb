@@ -17,6 +17,86 @@
 
 状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
 
+## 当前分派归属与阻断项
+
+2026-12-22，以 f9e638e116b 为基准。下表按 physical_plan_generator.cpp 的 case 编号，
+用 physical_candidate.cpp 的 NativeImplementations、cost_based_optimizer.cpp 的 StatementSink
+及 CanOptimizeStatement 交叉核对。68 个不同编号各归一行，同一分派的不同输入仍可能被拒绝。
+
+| 物理序号 | 数量 | 当前入口及验收边界 |
+| --- | ---: | --- |
+| 1–12、14–23、26–28、55–57、61、63 | 30 | 关系候选。还须通过 IsSupported、搜索、固定构造和实际执行 |
+| 13、24、25、29、30、32、42、45、59 | 9 | 语句 sink。核对关系孩子、返回列和动作次数，无查询孩子的同名语句另看原生入口 |
+| 35、37、58 | 3 | EXPLAIN、PREPARE、EXPORT 递归检查孩子。重绑定限制和动作顺序仍适用 |
+| 36 | 1 | DISTINCT 由 Planner 展开，按实际聚合图验收 |
+| 31、66–68 | 4 | TRIGGER 必须提前改写，JOIN、DEPENDENT_JOIN、INVALID 到达原生物理分派会报错。检查前置改写及拒绝路径 |
+| 33、65 | 2 | CREATE INDEX 有专用 GET 和索引回调，扩展算子自建计划。保留所有权和副作用检查 |
+| 34、38–41、43–44、46–54、60、62、64 | 19 | 其余目录、会话和管理动作未进入上述候选或包装。逐项检查执行孩子和原生路由，不能据此宣告已迁移 |
+
+同版本有 55 个 plan_*.cpp。RunBuiltInOptimizers 中 65 个 RunOptimizer 位置的 55 种枚举在
+src/optimizer/cbo/*.cpp 均有完整枚举名引用。第 1 项两侧共用 rewriter.VisitOperator，
+CreateDefaultRules 注册 40 条。原生紧接着运行 ConstantOrNullSimplification，CBO 两步之间有条件地
+运行 ConstantPropagation。检查重复位置及开关时须保留顺序差异，枚举出现不能证明规则已执行。
+
+### 存量处理顺序
+
+1. 按上表复核原生专用入口及管理动作，先找遗漏的关系孩子或重复执行。已有本地动作、
+   LATERAL 投影及普通 MARK 证据沿用。外部回调、远端目录及真实扩展未验证部分单列保留。
+2. 按既有 65 个位置对照触发、禁用、绑定变化和后处理，优先重复调用与改写顺序。
+   复用 40 条表达式规则的原有测试，记录不能覆盖的条件。保留 55 个物理文件的内部路径核对。
+3. 关系候选按已登记的失败和拒绝原因复核。结果错误、崩溃、丢失已有能力和旧路径残留先修。
+   共享求值及成本交 #3/#5，资源及全流程复验交 #8/#9，旧接口构建引用交 #10，原行保留回核。
+   未解决的计划断言仍记失败，不主动枚举新 SQL 变体。
+
+每轮更新同一清单，记录消除的阻断、证据位置或仍缺的验证。历史切片中的“下一步”仅反映当时状态。
+完成归类后即可并行推进依赖项，所有未决行回核前 #6 保持开放。
+
+### 原生管理入口与重复调用复核
+
+2026-12-22，be46eabeba7。上述 19 项中，38–41、43 在 plan_create.cpp 直接建物理动作，
+同文件只有 42 CREATE_TYPE 递归规划可选输入。其余 14 项各自的 plan_*.cpp 直接构造动作，
+没有遗漏待搜索的关系孩子。33 在 plan_create_index.cpp 先处理重名、依赖和 index_template，
+再递归规划 GET 并允许索引类型接管。保留原生入口。65 委托扩展 CreatePlan，仍缺真实扩展证据。
+
+[cbo_action_root] 覆盖 19 项及 33 的规划拒绝，另有四项携带查询输入的阳性控制。
+test/optimizer/cbo 下 action_ownership、session_ownership、local_action_effects 三份 SQL 核对
+本地副作用和失败路径。原开发 CBO 配置下 test/sql/index/art/create_drop/test_art_create_if_exists.test
+通过并发冲突、重复创建和唯一目录项检查。本轮结束上述 19 项的输入归属核对，远程连接成功、
+实际扩展更新和外部资源服务端行为仍未验证。
+
+从 RunBuiltInOptimizers 提取的 65 个位置中，7 个类型占 17 个位置。以下对照原生触发点与
+native_rule_adapter.cpp、native_rules.cpp、native_filter_rules.cpp 的入口。各编号均为规则序号。
+
+| 类型及位置 | CBO 处理和证据边界 |
+| --- | --- |
+| CTE_INLINING 2、23 | inline_empty_cte、inline_single_cte 受同一开关控制。验证空输入、单消费者及禁用，未据此推断任意多消费者可内联 |
+| MARK_JOIN_SIMPLIFIER 10、12、27 | 单例常量在表达式折叠前处理，过滤 MARK 走独立规则。验证禁用、NULL 与正反过滤，未证明 IN 改写和 Delim 消除后每次均重新命中 |
+| FILTER_PUSHDOWN 11、14、20 | 局部过滤、绑定域准备和 CTE 限制分别触发。第 20 项见下 |
+| CTE_FILTER_PUSHER 15、21 | restrict_cte 同时检查过滤下推开关。已验证消费者限制，第 21 项见下 |
+| JOIN_ELIMINATION 32、40 | 外连接或 SINGLE 且无写入 CTE 才尝试，嵌套投影裁列后按预算重试。验证重复敏感性、禁用和裁列后消除 |
+| UNUSED_COLUMNS 39、41、57 | 移除连接后再次裁列，窗口延迟物化后清投影映射再裁列。验证连接及聚合策略，窗口后处理仍须回核 |
+| COLUMN_LIFETIME 44、58 | 窗口消除前按预算分析，另有局部列生命周期规则。验证子树及预算，不能从局部结果推断全部后处理布局 |
+
+本轮复跑 cbo_mark_filter、cbo_mark_constant、cbo_const_prop、cbo_restricted_cte、cbo_single_cte、
+cbo_empty_cte、cbo_elimination、cbo_prune_join、cbo_a58_unused_aggregate_policy、cbo_column_lifetime。
+连同上面五项共 18 项通过，零跳过，使用现有 reldebug 产物，单 worker、至多两线程。
+
+#### 第 20、21 项的分支过滤
+
+2026-12-22，5a56ef83a98 加本轮测试。原生在 HasNewFilters() 后重新限制 CTE 并清除依赖。
+CBO 的 DistinctAggregateGeneration::Rewrite 通过 RewriteFragment 为分支创建 LogicalFilter。
+Memo 中 restrict_cte 从物化 CTE 出发，重绑消费者，合并 OR 谓词，在原生产者组上方生成过滤，
+为新生产者分配独立索引。原始聚合仍可胜出，单看最终结果无法验证受限候选。
+
+增强 test/optimizer/cbo_plan_selection.cpp 的 cbo_staged_restriction。按来源核对每个分阶段
+CTE 恰有一次限制，从 Memo 直接提取受限表达式，零可选预算构造含一个物化 CTE 的物理图并执行。
+含重复值和 NULL 的两支计数为 (2,1)。一侧不带过滤时没有限制，结果 (2,3)。
+分别禁用 cte_filter_pusher、filter_pushdown 时均无受限候选，固定执行仍为 (2,1)。
+连同 cbo_distinct_resume、cbo_restricted_cte 共 4 项通过，零跳过。
+
+本例的标量分支过滤已由 Memo 后续规则覆盖。没有额外引入全树遍历。相关域连接推送及
+非共享分支不由这项测试证明。下一步沿存量窗口后处理核查 57、58 的投影映射与列生命周期。
+
 ## 内置调用点与扩展入口复核
 
 本文采用源码顺序，从 1 起计，保留重复调用。此前对应 7f4111bb018 的复核使用了工作区的
@@ -1780,3 +1860,20 @@ Linux reldebug 单任务，最高采样 79°C。最终定向 C++ 9 项、相邻 
 原文件 7 份通过，零跳过。iejoin_issue_6861.test:37、test_complex_range_join.test:430
 仍保留原计划断言失败，分别期望 IE_JOIN 和 PIECEWISE_MERGE_JOIN。仅移除这两份文件
 中 3、1 个 EXPLAIN 块的临时副本均通过，保留 4、14 个结果查询。未按计划文本调权。
+
+### 单条件标量 MARK 的计算键
+
+#6，18a0655b388 加本轮修改。Binder 在非相关量词比较中把左表达式与右列的类型转换
+放入 MARK 条件。原先 sign(i)::INTEGER IN、<> ANY 和 INTEGER IN (SMALLINT) 均在
+0、300000 两档预算前的 ShouldOptimize 检查失败。沿用比较键准入与按侧计价，只开放
+单条件、无相关分组元数据、非嵌套结果的安全计算键。相关分组、行比较及多条件计算键
+继续保留各自的 UNKNOWN 处理边界。未修改原生执行器和量词转换规则。
+
+[cbo_mark_keys] 以空集、全 NULL、重复值含 NULL 和去掉 NULL 后的四种右表状态，
+对照 IN、<> ANY、>= ALL、隐式转换及 NULLIF NOT IN。两档预算共 40 组直接准入、
+固定构造与原生结果比较。ALL 可以在绑定时降层，不由 SQL 形式推断物理算法。
+另以两侧 NULLIF 和 128 行输入固定分段归并 MARK，逐行对照标记和原始载荷。
+Linux reldebug 单任务最高采样 74°C。定向与相邻 C++ 共 17 项通过，开发 CBO 下
+test/sql/subquery/any_all 的 test_scalar_any_all、test_uncorrelated_any_subquery、
+test_uncorrelated_all_subquery、test_scalar_in、test_simple_not_in、
+test_multi_column_mark_join_nulls 六份原文件通过，零跳过。
