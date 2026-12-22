@@ -1630,3 +1630,24 @@ test/optimizer/cte_semi_join_filter_transfer.test 首次失败从第 489 行推�
 开发 CBO 配置下 test/sql/optimizer/window_fusion.test 的限线程副本 1 项通过，仅改测试路径和
 RESET threads 为 SET threads=2，保留全部断言。reldebug 单任务增量构建及定向测试最高 73°C。
 此项关闭，后续按 S5 矩阵核对规则 38、41，不扩大计划形状比对。
+
+## 共享规则入口与候选范围
+
+2026-12-22，按 optimizer.cpp 的实际调用和开关核对历史序号及 65 个调用位置的新序号。
+以下区分规则入口、可生成的候选和实际执行，不能从某一计划形状反推整项验收。
+
+| 历史 → 当前 | 原生入口 | CBO 证据与缺口 |
+|---|---|---|
+| 38 → 43 | COMMON_SUBEXPRESSIONS | cse_optimizer.cpp 的 VisitOperator 只处理 Projection 和 Aggregate。native_rules.cpp 的 RegisterNativeCommonSubExpressionRules 对这两类复用 MayHaveCommonSubExpressions，以布局为依赖，排除 partitioned/auxiliary source。两类入口均已接入。求值安全、预算与内存证据见 [E1–E3](gporca_alignment_a5_6_expression_sharing.md)，不推断所有来源均可提取。 |
+| 41 → 46 | COMMON_SUBPLAN | CommonSubplanOptimizer::Optimize 先归一连接过滤，再查找重复子树。CBO 对重复聚合有分支输出和聚合输出两种布局，支持集合及受支持的连接路径。memo.cpp 的 original_aggregate_path 以聚合为起点。连接作为两个聚合的父节点，不等于两个相同连接本身可共享。 |
+
+尚需区分两类原生准入。CTEInlining::IsAggregateOrWindow 也接受窗口，另一路
+CommonSubplanFinder::IsSelectiveMultiTablePlan 要求至少两个基表，估计输出至多 2048 行
+或小于最大基表行数除以二。CBO 的上述两种聚合布局均不能直接证明无聚合的这两类共享。
+下一步各取一个重复输入，对照原生、CBO 和显式物化，检查输出、扫描重复及资源收益。
+原生准入条件只用于选对照。保留独立计划竞争、出现身份与预算检查，不按阈值强制物化。
+[E4](gporca_alignment_a5_6_expression_sharing.md#自动共享与模式竞争) 的模式竞争及资源验收仍开放。
+
+a51341c1e04 对应的 reldebug 增量构建运行下列标签共 19 项通过，零跳过，单 worker、最多两线程。
+cbo_cse_client、cbo_shared_aggregate_client、cbo_shared_resume、cbo_shared_distinct_sets、
+cbo_shared_union_distinct、cbo_shared_join_root、cbo_shared_properties、cbo_shared_publication。
