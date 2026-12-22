@@ -31,6 +31,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
@@ -436,6 +437,16 @@ bool IsReturningProjection(const LogicalOperator &op) {
 	       ReturnsRows(*op.children.front());
 }
 
+bool IsOrderedActionList(const LogicalOperator &plan) {
+	if (plan.type != LogicalOperatorType::LOGICAL_UNION || plan.children.size() < 2 || !plan.children.front()) {
+		return false;
+	}
+	auto &setop = plan.Cast<LogicalSetOperation>();
+	const auto action = plan.children.front()->type;
+	return setop.setop_all && !setop.allow_out_of_order && setop.column_count == 1 &&
+	       (action == LogicalOperatorType::LOGICAL_INSERT || action == LogicalOperatorType::LOGICAL_COPY_TO_FILE);
+}
+
 bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {
 	context.InterruptCheck();
 	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
@@ -460,16 +471,16 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		                                            plan.children.size())) {
 			return false;
 		}
-		auto &actions = *plan.children.front();
-		if (actions.type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
-			return CanOptimizeStatement(context, actions, depth + 1, admission);
-		}
-		if (!NativePhysicalPlanBuilder::IsSupported(actions, NativePhysicalImplementation::UNION_ALL,
-		                                            actions.children.size())) {
+		return CanOptimizeStatement(context, *plan.children.front(), depth + 1, admission);
+	}
+	if (IsOrderedActionList(plan)) {
+		if (!NativePhysicalPlanBuilder::IsSupported(plan, NativePhysicalImplementation::UNION_ALL,
+		                                            plan.children.size())) {
 			return false;
 		}
-		for (auto &copy : actions.children) {
-			if (!CanOptimizeStatement(context, *copy, depth + 2, admission)) {
+		for (auto &action : plan.children) {
+			if (!action || action->type != plan.children.front()->type || ReturnsRows(*action) ||
+			    !CanOptimizeStatement(context, *action, depth + 1, admission)) {
 				return false;
 			}
 		}
@@ -496,7 +507,7 @@ unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<Logi
 	wrapper->enforcer = false;
 	wrapper->single_source = implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN;
 	logical->children.clear();
-	// An export UNION derives its layout from the first selected COPY before detaching.
+	// An ordered action list derives its layout from the first selected action before detaching.
 	if (implementation != NativePhysicalImplementation::UNION_ALL) {
 		logical->ResolveOperatorTypesFromChildren();
 	}
@@ -563,25 +574,24 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
 	}
 	const auto type = plan->type;
-	if (type == LogicalOperatorType::LOGICAL_EXPORT) {
-		// Keep the binder's ordered action list outside set-operation transformations.
-		auto actions = std::move(plan->children.front());
+	if (IsOrderedActionList(*plan)) {
+		// Preserve the binder's dependency order outside set-operation transformations.
 		NativePhysicalSelection selected;
-		if (actions->type == LogicalOperatorType::LOGICAL_UNION) {
-			vector<unique_ptr<NativeSelectedPhysicalNode>> copies;
-			for (auto &copy : actions->children) {
-				auto branch = SelectStatement(std::move(copy), depth + 2, inspect);
-				selected.unordered_offset_warnings += branch.unordered_offset_warnings;
-				copies.push_back(std::move(branch.root));
-			}
-			actions->types = copies.front()->output_types;
-			actions->SetEstimatedCardinality(copies.size());
-			selected.root = MakePhysicalStatementNode(std::move(actions), NativePhysicalImplementation::UNION_ALL,
-			                                          copies.back()->source_stage, info.selected_cost);
-			selected.root->children = std::move(copies);
-		} else {
-			selected = SelectStatement(std::move(actions), depth + 1, inspect);
+		vector<unique_ptr<NativeSelectedPhysicalNode>> actions;
+		for (auto &action : plan->children) {
+			auto branch = SelectStatement(std::move(action), depth + 1, inspect);
+			selected.unordered_offset_warnings += branch.unordered_offset_warnings;
+			actions.push_back(std::move(branch.root));
 		}
+		plan->types = actions.front()->output_types;
+		plan->SetEstimatedCardinality(actions.size());
+		selected.root = MakePhysicalStatementNode(std::move(plan), NativePhysicalImplementation::UNION_ALL,
+		                                          actions.back()->source_stage, info.selected_cost);
+		selected.root->children = std::move(actions);
+		return selected;
+	}
+	if (type == LogicalOperatorType::LOGICAL_EXPORT) {
+		auto selected = SelectStatement(std::move(plan->children.front()), depth + 1, inspect);
 		plan->SetEstimatedCardinality(1);
 		auto wrapper = MakePhysicalStatementNode(std::move(plan), NativePhysicalImplementation::EXPORT_DATABASE,
 		                                         selected.root->source_stage, info.selected_cost);

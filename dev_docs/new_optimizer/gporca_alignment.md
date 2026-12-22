@@ -755,3 +755,15 @@ Linux reldebug 下 [cbo_variable_input] 先在 ShouldOptimize 失败，接入后
 单扫描、准备阶段不写入、多行标量子查询失败后旧值不变、再次执行读取新增数据。
 连同 [cbo_vacuum_input] 和 test/sql/variables 下 test_variable_assignment、test_variable_syntax、
 test_variables 共 5 项通过。三份 SQL 以 cbo_sql_config.json 预算 300000 再跑，3 项通过，无跳过。
+
+### #6 数据库复制的有序写入（2026-12-22）
+
+BindCopyDatabaseData 的多表 INSERT 和 EXPORT 的多表 COPY 共用有序动作处理。
+限单列、禁止乱序的 UNION ALL，各分支必须为同一种无 RETURNING 的动作并分别通过准入。
+原生导出仍检查表数和目标文件。各输入共享查询预算，保留绑定顺序，不对写入动作做集合变换。
+
+Linux reldebug 下 [cbo_database_input] 修复前失败于 ShouldOptimize。修复后在可选预算 1、
+两线程、关闭插入顺序偏好时，固定根禁止乱序，有两路扫描。父子表外键、重复行、NULL、
+重复复制失败后行数不变均通过。连同 [cbo_export_input]、[cbo_variable_input] 和唯一索引复制共 4 项通过。
+另以 cbo_sql_config.json 预算 300000 执行 test/sql/copy_database/*.test，12 份通过，无跳过，
+含跨模式同名表和多级外键顺序。未运行 TPCH 慢测。模式复制继续走原生目录动作。

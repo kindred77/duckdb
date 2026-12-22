@@ -1414,4 +1414,4 @@ COUNT 现在会折叠条件，在 512 工作量下由完成变为耗尽，验证
 更新上述枚举筛查结论。第 45 项已接入[表级分析](gporca_alignment.md#6-表级-vacuum-和-analyze-输入2026-12-22)。
 第 59 项有[变量查询输入](gporca_alignment.md#6-set-variable-查询输入2026-12-22)，仅配置 SET 无子树。
 第 62 项 LogicalCopyDatabase 处理模式复制，数据复制另由 BindCopyDatabaseData 绑定为
-空库常量、单表 INSERT 或多表有序 UNION ALL。多表写入需独立核对准入与外键顺序。
+空库常量、单表 INSERT 或多表有序 UNION ALL。多表写入的[准入与外键顺序](gporca_alignment.md#6-数据库复制的有序写入2026-12-22)已独立核对。
