@@ -1115,12 +1115,15 @@ private:
 		idx_t length = 0;
 		shared_ptr<BlockHandle> block;
 		idx_t capacity = 0;
+		idx_t allocated = 0;
 		bool referenced = false;
 	};
 	static constexpr idx_t SLOT_COUNT = 2048;
 	static constexpr idx_t SYNOPSIS_SLOTS = 1024;
 	static constexpr idx_t DIRECTORY_SLOTS = 8;
 	static constexpr idx_t PAGE_WAYS = 16;
+	// Keep each set within its original byte budget even when pages are smaller than a block.
+	static constexpr idx_t EXTRA_WAYS = PAGE_WAYS * 3;
 	static constexpr idx_t DIRECTORY_WAYS = 4;
 	static_assert(SLOT_COUNT % PAGE_WAYS == 0 && DIRECTORY_SLOTS % DIRECTORY_WAYS == 0);
 	static constexpr idx_t MAX_LENGTH = 16384;
@@ -1217,6 +1220,25 @@ private:
 		return false;
 	}
 
+	bool Expand(unsafe_unique_array<Entry> &extra) {
+		std::unique_lock<std::mutex> guard(expansion_lock, std::try_to_lock);
+		if (!guard) {
+			return false;
+		}
+		const auto original = metadata.bytes;
+		const auto total = original + EXTRA_WAYS * (sizeof(Entry) + sizeof(BlockHandle) + 128);
+		if (total > metadata.manager.GetMaxMemory() / 64 || !metadata.TryGrow(total)) {
+			return false;
+		}
+		try {
+			extra = make_unsafe_uniq_array<Entry>(EXTRA_WAYS);
+			return true;
+		} catch (const std::bad_alloc &) {
+			metadata.Resize(original);
+			return false;
+		}
+	}
+
 	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish, bool directory = false,
 	                optional_ptr<const Identity> identity = nullptr, data_ptr_t output = nullptr) {
 		auto &manager = metadata.manager;
@@ -1247,19 +1269,44 @@ private:
 		if (!guard) {
 			return false;
 		}
-		idx_t slot = first + hash % ways;
-		for (idx_t i = first; i < first + ways; ++i) {
-			auto &candidate = entries[i];
+		unsafe_unique_array<Entry> no_overflow;
+		auto &extra = directory ? no_overflow : overflow[first / PAGE_WAYS];
+		const auto slots = extra ? ways + EXTRA_WAYS : ways;
+		const auto at = [&](idx_t i) -> Entry & {
+			return i < ways ? entries[first + i] : extra[i - ways];
+		};
+		idx_t slot = hash % slots;
+		idx_t occupied = 0;
+		bool full = true;
+		for (idx_t i = 0; i < slots; ++i) {
+			auto &candidate = at(i);
 			if (candidate.length == length && candidate.digest == digest &&
 			    (!identity || candidate.identity == *identity)) {
+				if (publish && identity && candidate.block &&
+				    candidate.block->GetMemory().GetState() == BlockState::BLOCK_LOADED) {
+					return true;
+				}
 				slot = i;
-				break;
+				full = false;
+				if (!publish) {
+					break;
+				}
 			}
-			if (publish && (!candidate.block || candidate.block->GetMemory().GetState() != BlockState::BLOCK_LOADED)) {
-				slot = i;
+			if (publish) {
+				if (!candidate.block || candidate.block->GetMemory().GetState() != BlockState::BLOCK_LOADED) {
+					slot = i;
+					full = false;
+				} else {
+					occupied += candidate.allocated;
+				}
 			}
 		}
-		auto &entry = entries[slot];
+		const auto allocation = publish ? BufferManager::GetAllocSize(length + Storage::DEFAULT_BLOCK_HEADER_SIZE) : 0;
+		const auto limit = publish && !directory ? PAGE_WAYS * manager.GetBlockAllocSize() : 0;
+		if (publish && identity && full && !extra && occupied + allocation <= limit && Expand(extra)) {
+			slot = ways;
+		}
+		auto &entry = at(slot);
 		const bool resident = entry.block && entry.block->GetMemory().GetState() == BlockState::BLOCK_LOADED;
 		try {
 			if (publish) {
@@ -1274,7 +1321,12 @@ private:
 					buffer = manager.Pin(entry.block);
 				}
 				if (!buffer.IsValid()) {
+					const auto retained = resident ? occupied - entry.allocated : occupied;
+					if (!directory && retained + allocation > limit) {
+						return false;
+					}
 					buffer = manager.Allocate(MemoryTag::EXTENSION, length, true);
+					entry.allocated = allocation;
 					entry.capacity = length;
 					entry.block = buffer.GetBlockHandle();
 				}
@@ -1305,6 +1357,8 @@ private:
 	std::once_flag initialize;
 	bool synopses = false;
 	unsafe_unique_array<Entry> entries;
+	std::mutex expansion_lock;
+	std::array<unsafe_unique_array<Entry>, SLOT_COUNT / PAGE_WAYS> overflow;
 };
 
 namespace {

@@ -804,6 +804,54 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
 
+TEST_CASE("Published Base pages with equal digests keep distinct offsets under cache pressure",
+          "[rocks_verified_page_collisions]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("verified-page-collisions");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.page_rows = 128;
+	options.compress_pages = false;
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 2048);
+	{
+		auto values = FlatVector::Writer<int64_t>(input.data[0], 2048);
+		for (idx_t i = 0; i < 2048; ++i) {
+			values.WriteValue(int64_t(i % options.page_rows));
+		}
+	}
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::BIGINT}}, options);
+	writer.Append(input);
+	writer.Append(input);
+	auto prepared = writer.Finish();
+	const auto baseline = manager.GetUsedMemory();
+	options.published_version = 17;
+	options.verified_pages = CreateVerifiedBasePages(manager);
+	const auto read = [&]() {
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 4096}, {{1, LogicalType::BIGINT}},
+		                         options);
+		for (idx_t first : {0, 2048}) {
+			DataChunk result;
+			reader.ReadRange(first, 2048, result);
+			REQUIRE(result.GetValue(0, 2047).GetValue<int64_t>() == 127);
+		}
+		REQUIRE(reader.Metrics().pages_decoded == 32);
+		return reader.Metrics().payload_bytes;
+	};
+	const auto cold = read();
+	REQUIRE(cold >= 32 * 1024);
+	REQUIRE(read() == 0);
+	++options.published_version;
+	REQUIRE(read() == cold);
+	REQUIRE(read() == 0);
+	++options.published_version;
+	REQUIRE(read() == cold);
+	options.verified_pages.reset();
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Base projection skips other column payloads and failed late columns preserve the previous batch",
           "[rocks_base]") {
 	DuckDB db(nullptr);
