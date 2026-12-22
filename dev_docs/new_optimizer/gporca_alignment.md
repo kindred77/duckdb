@@ -1644,3 +1644,12 @@ finite_filter_range_cardinality 的可选 IN 提示保留扫描估计 5000，含
 risk9.pySAE8 在 unified8 增量树上校验 33692 个文件，原三份完整测试和 nullable_in_scan_hint、
 cte_runtime_filter_effects、cte_runtime_filter_modes 默认配置 6 项通过，零跳过。
 未改生产行为，原始全库失败记录保留。聚合内存、外部部分聚合、线程重置仍单列。
+
+### #9 聚合重置内存（2026-12-23）
+
+原 test_radix_ht_sink.cpp:665 比较 5509120 与 3411968 字节，宽行基线取在状态增长之前。
+GroupedAggregateHashTable::GetSizeInBytes 合计元组块、指针表和 arena，ResetForNewIteration
+允许保留指针表，ArenaAllocator::Reset 保留头块。复用原用例，在扣除各自 arena 后比较
+其余分配总量，验证增长前后差值、重置保留量为正且不超过增长后容量、窄行 NULL 负载
+未继续增长。仍检查等行数、重分区及移交后再写入。未改内存记账。
+rad9.9RC6W0 校验 33692 文件，单任务重建，原失败用例 1 项通过，零跳过，最高 76°C。
