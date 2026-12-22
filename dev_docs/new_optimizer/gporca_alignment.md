@@ -1631,3 +1631,16 @@ SINGLE 输出仍被引用。唯一性证明和未读输出均须成立，保留�
 [联合验收](gporca_alignment_a6_late_binding_barrier_resume.md#受控搜索联合验收2026-12-23)
 19 项通过。结束按算子族扩展成本图测试。#4 留出共享仍缺执行器可兑现的回退上界，
 保持原资源拒绝。下一步按 #6、#9 已知功能和执行风险处理，不重跑留出调参。
+
+### #9 三项默认路径计划断言（2026-12-23）
+
+复用原全库失败 SQL 和原始日志，逐层核对生产代码。cte_runtime_filter_sibling_dependencies
+的两个未发布分支按 PhysicalTableScan::GetMetrics 和 Report 仅补入已知线程指标名，
+仍要求 dates 读 10000 行。发布分支仍须有完整 OR 和 4000–9999 行。
+finite_filter_range_cardinality 的可选 IN 提示保留扫描估计 5000，含 NULL 的残余过滤后
+估计 1000，实际 714 行，避免重复扣减。zonemaps 保留单表跨列 OR 无扫描过滤对照，
+连接时要求 OR 位于残余表达式，另验统计传播从 t1 推得 t2 的 1–5 闭区间和结果 90 行。
+
+risk9.pySAE8 在 unified8 增量树上校验 33692 个文件，原三份完整测试和 nullable_in_scan_hint、
+cte_runtime_filter_effects、cte_runtime_filter_modes 默认配置 6 项通过，零跳过。
+未改生产行为，原始全库失败记录保留。聚合内存、外部部分聚合、线程重置仍单列。
