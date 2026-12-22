@@ -3731,6 +3731,23 @@ TEST_CASE("CBO interrupts correlated scope traversal and wide scalar hash rebuil
 	CHECK(memo.ResolveGroup(left) == memo.ResolveGroup(right));
 }
 
+TEST_CASE("Memo retains unrelated output layouts across group merges", "[cbo][cbo_layout_locality]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto &remaps = profile.counters[static_cast<idx_t>(MemoProfileKind::REMAP)].calls;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	auto independent = memo.InsertLogicalPlan(RuleConstant(3, 9));
+	auto bindings = memo.GetOutputBindings(independent);
+	auto slots = memo.GetOutputSlotMapping(independent);
+	memo.MergeGroups(left, right);
+	REQUIRE(memo.GetOutputBindings(right) == memo.GetOriginalOutputBindings(left));
+	auto before = remaps;
+	CHECK(memo.GetOutputBindings(independent) == bindings);
+	CHECK(memo.GetOutputSlotMapping(independent) == slots);
+	CHECK(remaps == before);
+}
+
 TEST_CASE("CBO interrupts large member merges and index rebuilds without backing up unrelated groups",
           "[cbo][cbo_history_normalization]") {
 	const bool rebuilding = GENERATE(false, true);

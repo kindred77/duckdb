@@ -366,7 +366,7 @@ vector<ColumnBinding> Memo::GetOutputBindings(GroupId group) const {
 const vector<ColumnBinding> &Memo::GetCachedOutputBindings(GroupId group) const {
 	auto canonical = ResolveGroup(group);
 	auto &entry = *groups[canonical.index];
-	if (entry.cache_epoch != binding_epoch) {
+	if (entry.cache_epoch != entry.logical_properties_version) {
 		idx_t remaining = maximum_nodes;
 		ExtractGroupPlan(canonical, 0, remaining);
 	}
@@ -1574,7 +1574,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(
 		group->parent_slots.push_back(i);
 	}
 	if (binding_epoch == 0) {
-		group->cache_epoch = binding_epoch;
+		group->cache_epoch = group->logical_properties_version;
 		group->cached_bindings = group->original_bindings;
 		group->cached_types = group->types;
 		group->cached_slots = group->parent_slots;
@@ -2380,7 +2380,7 @@ unique_ptr<LogicalOperator> Memo::ExtractGroupPlan(GroupId group, idx_t depth, i
 	entry.cached_bindings = node->GetColumnBindings();
 	entry.cached_types = node->types;
 	entry.cached_slots = std::move(slots);
-	entry.cache_epoch = binding_epoch;
+	entry.cache_epoch = entry.logical_properties_version;
 	return node;
 }
 
@@ -3312,11 +3312,18 @@ void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> m
 	if (merge) {
 		save_version(group);
 	}
+	auto update_properties = [&](Group &entry, idx_t revision) {
+		// Adding a member preserves the representative layout. A merge can remap any ancestor.
+		if (!merge && entry.cache_epoch == entry.logical_properties_version) {
+			entry.cache_epoch = revision;
+		}
+		entry.logical_properties_version = revision;
+	};
 	auto &root = *groups[group.index];
 	if (root.logical_parents.empty()) {
 		const auto revision = AdvanceLogicalRevision();
 		root.logical_members_version = revision;
-		root.logical_properties_version = revision;
+		update_properties(root, revision);
 		return;
 	}
 	vector<GroupId> affected {group};
@@ -3351,7 +3358,7 @@ void Memo::InvalidateLogicalProperties(GroupId group, optional_ptr<MergeState> m
 	const auto revision = AdvanceLogicalRevision();
 	root.logical_members_version = revision;
 	for (auto current : affected) {
-		groups[current.index]->logical_properties_version = revision;
+		update_properties(*groups[current.index], revision);
 	}
 }
 
