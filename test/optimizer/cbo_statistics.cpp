@@ -708,6 +708,39 @@ TEST_CASE("CBO wide projections inherit reordered and repeated column bounds",
 	con.Rollback();
 }
 
+TEST_CASE("CBO estimates repeated equality keys from both input domains",
+          "[cbo][cbo_statistics][cbo_join_multiplicity]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i % 50 AS k, i AS v FROM range(5000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dim AS SELECT i AS k FROM range(50) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE shifted AS SELECT 50 + k AS k FROM fact"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE nullable_keys AS SELECT nullif(k, 0) AS k FROM fact"));
+	REQUIRE_NO_FAIL(con.Query("ANALYZE"));
+	con.BeginTransaction();
+	auto estimate = [&](const string &input) {
+		Memo memo;
+		auto plan = BindStatisticsQuery(con, "SELECT * FROM fact l JOIN " + input);
+		while (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto child = std::move(plan->children.at(0));
+			plan = std::move(child);
+		}
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		return provider.GetGroupStatistics(root).relation.cardinality.GetDouble();
+	};
+	auto rows = estimate("fact r ON l.k = r.k");
+	CHECK(rows >= 400000);
+	CHECK(rows <= 600000);
+	CHECK(estimate("fact r ON l.k = r.k AND l.k = r.k") == rows);
+	CHECK(estimate("fact r ON l.k = r.k AND l.v = r.v") == 5000);
+	CHECK(estimate("dim r ON l.k = r.k") == 5000);
+	CHECK(estimate("shifted r ON l.k = r.k") == 5000);
+	CHECK(estimate("nullable_keys r ON l.k = r.k") == 5000);
+	con.Rollback();
+}
+
 TEST_CASE("CBO comparison joins require both canonical inputs for snapshot reuse",
           "[cbo][cbo_statistics][cbo_join_snapshot]") {
 	DuckDB db(nullptr);

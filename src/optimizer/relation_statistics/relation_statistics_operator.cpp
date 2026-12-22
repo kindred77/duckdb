@@ -3,8 +3,10 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/types/hyperloglog.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
@@ -105,8 +107,65 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 	return result;
 }
 
+static CardinalityValue EstimateInnerJoinRows(LogicalComparisonJoin &join, const RelationStats &left,
+                                              const RelationStats &right, CardinalityValue fallback) {
+	if (join.conditions.empty() || !join.expressions.empty()) {
+		return fallback;
+	}
+	auto &condition = join.conditions[0];
+	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return fallback;
+	}
+	auto &lhs = condition.GetLHS().Cast<BoundColumnRefExpression>();
+	auto &rhs = condition.GetRHS().Cast<BoundColumnRefExpression>();
+	if (lhs.Depth() || rhs.Depth()) {
+		return fallback;
+	}
+	// Equality closure can emit the same bound key pair more than once.
+	for (idx_t i = 1; i < join.conditions.size(); i++) {
+		auto &other = join.conditions[i];
+		if (!other.IsComparison() || other.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+		    !lhs.Equals(other.GetLHS()) || !rhs.Equals(other.GetRHS())) {
+			return fallback;
+		}
+	}
+	auto l = left.GetColumnStats(lhs.Binding());
+	auto r = right.GetColumnStats(rhs.Binding());
+	if (!l || !r || !l->total_domain.IsObserved() || !r->total_domain.IsObserved() || !l->base_stats ||
+	    !r->base_stats || l->base_stats->CanHaveNull() || r->base_stats->CanHaveNull()) {
+		return fallback;
+	}
+	// Only amplify when both inputs repeat keys. Filtered domains do not establish overlap.
+	auto domain = MaxValue(l->total_domain.distinct_count, r->total_domain.distinct_count);
+	// A near-unique HLL estimate can undercount a unique input.
+	auto observed_limit = [](const DistinctCount &count) {
+		return count.source == DistinctCountSource::HLL
+		           ? count.distinct_count * CardinalityValue(1 + HyperLogLog::GetErrorRate())
+		           : count.distinct_count;
+	};
+	auto limit = MaxValue(observed_limit(l->total_domain), observed_limit(r->total_domain));
+	if (domain < 1 || limit >= MinValue(left.GetCardinality(), right.GetCardinality())) {
+		return fallback;
+	}
+	auto comparison =
+	    StatisticsPropagator::PropagateComparison(*l->base_stats, *r->base_stats, ExpressionType::COMPARE_EQUAL);
+	if (comparison == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	    comparison == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		return fallback;
+	}
+	return left.GetCardinality() * right.GetCardinality() / domain;
+}
+
 static CardinalityValue JoinCardinality(LogicalJoin &join, const RelationStats &left, const RelationStats &right) {
 	switch (join.join_type) {
+	case JoinType::INNER:
+		if (join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return EstimateInnerJoinRows(join.Cast<LogicalComparisonJoin>(), left, right,
+			                             MaxValue(left.GetCardinality(), right.GetCardinality()));
+		}
+		return MaxValue(left.GetCardinality(), right.GetCardinality());
 	case JoinType::RIGHT_ANTI:
 	case JoinType::RIGHT_SEMI:
 		return right.GetCardinality();
