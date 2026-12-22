@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
+#include "duckdb/planner/operator/logical_set.hpp"
 #include "duckdb/planner/operator/logical_vacuum.hpp"
 #include "duckdb/planner/operator/logical_export.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
@@ -243,6 +244,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::CREATE_TABLE_AS:
 		expected = LogicalOperatorType::LOGICAL_CREATE_TABLE;
 		break;
+	case NativePhysicalImplementation::SET_VARIABLE:
+		expected = LogicalOperatorType::LOGICAL_SET;
+		break;
 	case NativePhysicalImplementation::VACUUM:
 		expected = LogicalOperatorType::LOGICAL_VACUUM;
 		break;
@@ -333,6 +337,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 				return "Native export COPY destination differs from the bound table";
 			}
 		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_SET && op.Cast<LogicalSet>().scope != SetScope::VARIABLE) {
+		return "Native variable assignment requires variable scope";
 	}
 	if (expected == LogicalOperatorType::LOGICAL_VACUUM) {
 		auto &vacuum = op.Cast<LogicalVacuum>();
@@ -1020,6 +1027,11 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			throw InternalException("Unexpected frozen program on a selected export");
 		}
 		break;
+	case NativePhysicalImplementation::SET_VARIABLE:
+		if (!std::holds_alternative<std::monostate>(node.program) || logical.children[0]->types.size() != 1) {
+			throw InternalException("Selected variable assignment requires a single input column");
+		}
+		break;
 	case NativePhysicalImplementation::VACUUM: {
 		auto &vacuum = logical.Cast<LogicalVacuum>();
 		const auto &types = logical.children[0]->types;
@@ -1297,6 +1309,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		                              [&]() -> PhysicalOperator & { return child(0); });
 	case NativePhysicalImplementation::COPY_TO_FILE:
 		return generator.CreatePlan(local.Cast<LogicalCopyToFile>(), child(0));
+	case NativePhysicalImplementation::SET_VARIABLE:
+		return BuildNativeSetVariable(generator, local.Cast<LogicalSet>(), child(0));
 	case NativePhysicalImplementation::VACUUM:
 		return BuildNativeVacuum(generator, local.Cast<LogicalVacuum>(), child(0));
 	case NativePhysicalImplementation::CREATE_TYPE:

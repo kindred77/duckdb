@@ -443,6 +443,33 @@ TEST_CASE("CBO keeps write CTEs outside pre-write scan proofs and sharing",
 	REQUIRE(CHECK_COLUMN(*total, 0, {2}));
 }
 
+TEST_CASE("CBO assigns a selected scalar query only on execution", "[cbo][cbo_plan_selection][cbo_variable_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET VARIABLE chosen=42; "
+	                          "CREATE TABLE choices(i INTEGER); INSERT INTO choices VALUES (3),(7),(NULL)"));
+	const string sql = "SET VARIABLE chosen = (SELECT max(i) FROM choices)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::SET_VARIABLE);
+	REQUIRE(fixed.children.size() == 1);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 1);
+	auto check_value = [&](int32_t expected) {
+		auto result = con.Query("SELECT getvariable('chosen')");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+	};
+	check_value(42);
+	REQUIRE_NO_FAIL(prepared->Execute());
+	check_value(7);
+	REQUIRE_FAIL(con.Query("SET VARIABLE chosen = (SELECT i FROM choices)"));
+	check_value(7);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO choices VALUES (11)"));
+	REQUIRE_NO_FAIL(prepared->Execute());
+	check_value(11);
+}
+
 TEST_CASE("CBO preserves physical column order for a selected ANALYZE input",
           "[cbo][cbo_plan_selection][cbo_vacuum_input]") {
 	DuckDB db(nullptr);
