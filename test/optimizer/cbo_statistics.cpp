@@ -312,6 +312,7 @@ TEST_CASE("CBO physical estimates avoid copying cached output columns",
 	CHECK(columns.GetColumnCount() == full.columns.size());
 	CHECK(columns.estimated_rows == full.GetEstimatedRows());
 	CHECK(columns.rows.IsValid() == known);
+	CHECK(columns.max_cardinality == full.relation.max_cardinality);
 	CHECK(columns.GetColumn(63).type == full.columns[63].type);
 	const auto relation_start = budget.GetMandatoryWorkCount();
 	auto relation = provider.CopyGroupRelation(root);
@@ -1402,6 +1403,7 @@ TEST_CASE("CBO statistics invalidate on Memo changes and respect stable group sl
 	auto other = memo.InsertLogicalPlan(StatisticsConstants(2, true));
 	memo.MergeGroups(root, other, {1, 0});
 	auto mapped = provider.GetGroupColumns(other);
+	CHECK(mapped.max_cardinality == original.relation.max_cardinality);
 	CHECK(NumericStats::Min(*mapped.GetColumn(0).statistics) == Value::INTEGER(9));
 	CHECK(NumericStats::Min(*mapped.GetColumn(1).statistics) == Value::INTEGER(7));
 	CHECK(NumericStats::Min(*initial.GetColumn(0).statistics) == Value::INTEGER(7));

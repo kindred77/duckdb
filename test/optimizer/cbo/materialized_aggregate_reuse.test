@@ -1,0 +1,79 @@
+# name: test/optimizer/cbo/materialized_aggregate_reuse.test
+# description: Reuse multiple scan pairs only for equivalent filters in the aggregate domain
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE TABLE owners(k INTEGER);
+
+statement ok
+INSERT INTO owners VALUES (1),(1),(NULL);
+
+statement ok
+CREATE TABLE offers(k INTEGER, vendor INTEGER, price INTEGER);
+
+statement ok
+INSERT INTO offers VALUES (1,10,5),(1,20,2),(1,30,7),(NULL,10,0);
+
+statement ok
+CREATE TABLE vendors(id INTEGER, region VARCHAR);
+
+statement ok
+INSERT INTO vendors VALUES (10,'west'),(20,'east'),(30,'west');
+
+query II
+EXPLAIN WITH payload AS MATERIALIZED (
+    SELECT o.k, f.price FROM owners o, offers f, vendors v
+    WHERE o.k=f.k AND v.id=f.vendor AND v.region='west'
+), minima AS (
+    SELECT f.k, min(f.price) AS price FROM offers f, vendors v
+    WHERE v.id=f.vendor AND v.region='west' AND f.k IN (SELECT k FROM payload)
+    GROUP BY f.k
+)
+SELECT p.k, m.price FROM payload p JOIN minima m USING (k);
+----
+logical_opt	<!REGEX>:(?s).*(offers.*offers|vendors.*vendors).*
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+    SELECT o.k, f.price FROM owners o, offers f, vendors v
+    WHERE o.k=f.k AND v.id=f.vendor AND v.region='west'
+), minima AS (
+    SELECT f.k, min(f.price) AS price FROM offers f, vendors v
+    WHERE v.id=f.vendor AND v.region='west' AND f.k IN (SELECT k FROM payload)
+    GROUP BY f.k
+)
+SELECT p.k, m.price FROM payload p JOIN minima m USING (k);
+----
+1	5
+1	5
+1	5
+1	5
+
+# Reusing the west payload for the east aggregate would return 5 instead of 2.
+query II rowsort
+WITH payload AS MATERIALIZED (
+    SELECT o.k, f.price FROM owners o, offers f, vendors v
+    WHERE o.k=f.k AND v.id=f.vendor AND v.region='west'
+), minima AS (
+    SELECT f.k, min(f.price) AS price FROM offers f, vendors v
+    WHERE v.id=f.vendor AND v.region='east' AND f.k IN (SELECT k FROM payload)
+    GROUP BY f.k
+)
+SELECT p.k, m.price FROM payload p JOIN minima m USING (k);
+----
+1	2
+1	2
+1	2
+1	2

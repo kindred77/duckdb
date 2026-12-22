@@ -92,7 +92,27 @@ AVG 第 38 行仍失败，两种候选都已定价和执行。保留 #5/#9 原�
 逐条接入持续累积共享和选胜问题，尚无整体产品复验。#6 先回核公共表达式与公共子计划，
 联验 #3 的原始与共享候选、实际求值和临时列，再用 #5 区分候选缺失与成本误选。
 限现有投影、聚合、重复扫描和二次聚合原例各做一次对照，能定位共同缺口就修公共机制，证据不足则留给原产品门。
-[同域共享复验](gporca_alignment_a5_6_expression_sharing.md#同域共享复验)已关闭 E2 两项，[重复扫描和二次聚合](gporca_alignment_a5_family_audit.md#双扫描与二次聚合对照)已区分候选缺口与计划差异。[第 38 至 42 项](gporca_alignment_a5_family_audit.md#关联展开与裁列后消除)已消除原例多余连接，[第 43 至 50 项](gporca_alignment_a5_family_audit.md#限制投影与行组裁剪)已补 LIMIT 与行组裁剪，[第 45 项连接方向](gporca_alignment_a5_family_audit.md#比较连接的构建侧)已验证双候选，[第 51 项延迟物化](gporca_alignment_a5_family_audit.md#按行号延迟取列)已验证成对扫描候选，[第 52 至 65 项入口复核](gporca_alignment_a5_family_audit.md#末段入口与读取器下推)已接读取器下推，[第 54、55 项窗口消除与融合](gporca_alignment_a5_family_audit.md#窗口消除与融合)已通过定向回归，[第 53 项投影放置](gporca_alignment_a5_family_audit.md#连接两侧的计算投影)已验证双向候选，[第 59 项过滤重排](gporca_alignment_a5_family_audit.md#过滤条件的初始顺序)已通过原例和相邻验证，[第 61 项运行时连接过滤](gporca_alignment_a5_family_audit.md#运行时连接过滤)已通过原例。按既有矩阵归并剩余缺口，#3 已完成[E1 与 E3 固定候选复验](gporca_alignment_a5_6_expression_sharing.md#求值域及固定候选复验)，[聚合投影按批次计价](gporca_alignment_a5_6_expression_sharing.md#聚合输入的整批计价)已验证。[E5 整数加法交换](gporca_alignment_a5_6_expression_sharing.md#整数列加法的交换匹配)已验证，[谓词公共因子、等值传递和外连接边界](gporca_alignment_a5_6_expression_sharing.md#公共因子和等值传递)已验证，易变 SEMI 入口差异保留给 #9。下一步回核 #5 聚合误选，E4 未决共享范围继续保留，不逐个追计划框线，不重开短查询归因。
+[同域共享复验](gporca_alignment_a5_6_expression_sharing.md#同域共享复验)已关闭 E2 两项，[重复扫描和二次聚合](gporca_alignment_a5_family_audit.md#双扫描与二次聚合对照)已区分候选缺口与计划差异。[第 38 至 42 项](gporca_alignment_a5_family_audit.md#关联展开与裁列后消除)已消除原例多余连接，[第 43 至 50 项](gporca_alignment_a5_family_audit.md#限制投影与行组裁剪)已补 LIMIT 与行组裁剪，[第 45 项连接方向](gporca_alignment_a5_family_audit.md#比较连接的构建侧)已验证双候选，[第 51 项延迟物化](gporca_alignment_a5_family_audit.md#按行号延迟取列)已验证成对扫描候选，[第 52 至 65 项入口复核](gporca_alignment_a5_family_audit.md#末段入口与读取器下推)已接读取器下推，[第 54、55 项窗口消除与融合](gporca_alignment_a5_family_audit.md#窗口消除与融合)已通过定向回归，[第 53 项投影放置](gporca_alignment_a5_family_audit.md#连接两侧的计算投影)已验证双向候选，[第 59 项过滤重排](gporca_alignment_a5_family_audit.md#过滤条件的初始顺序)已通过原例和相邻验证，[第 61 项运行时连接过滤](gporca_alignment_a5_family_audit.md#运行时连接过滤)已通过原例。按既有矩阵归并剩余缺口，#3 已完成[E1 与 E3 固定候选复验](gporca_alignment_a5_6_expression_sharing.md#求值域及固定候选复验)，[聚合投影按批次计价](gporca_alignment_a5_6_expression_sharing.md#聚合输入的整批计价)已验证。[E5 整数加法交换](gporca_alignment_a5_6_expression_sharing.md#整数列加法的交换匹配)已验证，[谓词公共因子、等值传递和外连接边界](gporca_alignment_a5_6_expression_sharing.md#公共因子和等值传递)已验证，[易变 SEMI 四组对照](gporca_alignment_a5_6_expression_sharing.md#易变谓词的入口对照)已修复结果及序列差异，原文件强制 CBO 通过。[#5 无分组整数累加](gporca_alignment_a5_avg_sum_cost_audit.md#无分组整数累加工作)已修复伴随 COUNT 的中等输入误选，[分组对照](gporca_alignment_a5_avg_sum_cost_audit.md#两组输入的固定计划复核)已结束，两组大输入 SUM 误选交 #9 复核，[E4 原预算共享](gporca_alignment_a6_cte_admission.md#重复分组输入的投影与裁列)已恢复，[预处理已限定到消费路径](gporca_alignment_a6_cte_admission.md#按共享聚合的消费路径保留绑定)，[过滤和投影输入](gporca_alignment_a6_cte_admission.md#聚合下方的过滤与投影)已恢复共享，[独立裁列与共享竞争](gporca_alignment_a6_cte_admission.md#独立裁列与共享聚合竞争)已核对三种输入，[三级转读链](gporca_alignment_a6_cte_admission.md#三级依赖转读的预留与实测峰值)已核对预留及本地峰值，[受限内存溢写与释放](gporca_alignment_a6_cte_admission.md#两级与三级转读的受限内存对照)已验证，已核对[共享存储提前停止边界](gporca_alignment_a6_cte_admission.md#缓冲窗口与共享存储的提前停止边界)，#9 保留双线程峰值及交付定价，受限去重已核对[同基数输入的停止位置](gporca_alignment_a5_limited_distinct.md#同基数输入的停止位置)。
+
+**2026-12-22 收敛复盘**　A5/A6 已勾选 237 → 242，未勾选 25 → 23。最近四次 CTE 验证定位了读取与溢写差异，
+没有改变生产实现，暂停扩展转读样本。未取得整体性能相对基线的新结论。已修复 STRUCT 子向量漏计，
+已提前开展 #9 产品门盘点，与 #6 剩余覆盖矩阵对照，列出正确性、覆盖、规划耗时、执行退化和资源缺口。
+用这些差距安排后续修复，完整复验仍在接口稳定后执行。保留原门槛，不重复短查询归因。
+
+**2026-12-22 阶段边界**　Q04 已恢复 6 MiB 准入，第 34 项物化连接图原例扫描由 7 次降至 4 次，
+第 36 项已恢复有上界证明的窄累加器。详见[算子核查](gporca_alignment_a5_family_audit.md#第-34-项多表核心)。
+本阶段限第 36、37 项既有失败分类和 #6 矩阵复核。保留原计划断言和未通过记录，分别核对结果、
+候选缺失、成本误选与显示差异。分类后转入 #9 同版测量，以实际退化决定修复顺序。
+其余缺口继续由原条目跟踪，所有适用矩阵行和产品门仍须验收。当前局部收益无法推断整体性能。
+
+**#9 产品门盘点（2026-12-22）**　按当前工作区复核，已有未提交的矩阵和基线修改，独立提交树需另验。
+
+| 维度 | 可复用证据 | 缺口与处置 |
+| --- | --- | --- |
+| #6 范围 | physical_plan_generator.cpp 的 68 个分派与矩阵集合一致，RunBuiltInOptimizers 的 65 次调用顺序逐项一致（55 种）。plan_*.cpp 有 55 个，expression_rewriter.cpp 注册 40 条规则，按此取代矩阵旧段的 54/39 计数。 | 名称匹配只证明清单范围。[第 34 项](gporca_alignment_a5_family_audit.md#第-34-项分组状态复用与跨阶段选胜)默认预算已消除第 52 行双扫，[8 条结果通过，6 条计划断言未通过](gporca_alignment_a5_family_audit.md#聚合复用的结果与计划分项复核)。第 209 行已有成本竞争，[物化 CTE 复制](gporca_alignment_a5_family_audit.md#物化-cte-片段的生产者列序)已通过换序与中断验证，复用证明仍开放。 |
+| 正确性与稳定性 | [历史默认快测](acceptance/s6_correctness.md) 10440 通过、229 跳过及[分批 CBO](gporca_alignment_a6_source_registry.md)可复用选择方法。 | [TopKey 原例](gporca_alignment_a6_source_registry.md#topkey-中断交付复核)已核对任务间请求交付及恢复，待稳定版本集成复验。旧快测及孤立通过均不能消除失败。接口稳定后复核完整选择、配置、跳过原因和原生形态失败。 |
+| 规划与执行 | [S0](baseline/protocol.md) 固定 11 例可核入口，[S6](acceptance/s6_performance.md)保留固定根和留出对照。 | [同版小语料](#同版小语料预警)有 8 例越门，先查 q03、q11 和 q04 的规划工作量。按原协议分开规划与执行、原生与 CBO，保留双组 SUM 误选和 AVG 计划差异，不从单条计划推断整体收益。 |
+| 资源 | [受限去重](gporca_alignment_a5_limited_distinct.md#固定分组向量容量)与 [CTE](gporca_alignment_a6_cte_admission.md)已有分量和停止证据。 | 同版核实并发消费、实际峰值、溢写、释放与取消。硬资源风险优先于局部性能校准。 |
 
 所有适用行有迁移及验证证据才关闭，依赖 #3/#5 的行保持开放。排除重复短查询归因、任意组合穷举和调度模拟。
 
@@ -503,3 +523,185 @@ Task 7 已按[逐项审计](gporca_alignment_a5_5_audit.md)关闭：阶段冻结
 > [冻结扫描、规则完成记录与绑定别名切片](gporca_alignment_a6_scan_search_progress.md)已补四处真实缺口；18项底层及相邻控制、三份公共SQL的默认/三配置检查通过。完整CBO **705通过/1失败、0跳过**：原有702项及三个新底层测试通过，新增Q16完整搜索门仍红，原Q16第431行和AVG第38行计划门也保留。优先评估完整FilterRegion绑定乘积与原生全片段遍历的控制流程，保持原合法候选域，再继续原定成本校准、全族/规则/入口及A6验收；完整A5/A6未关闭。
 
 > [分组输出统计与压缩子组边界切片](gporca_alignment_a5_group_metadata.md)已通过 25 项定向合同、完整 CBO 696/696（0 跳过）及两份公共 SQL 的三配置检查。过滤 DISTINCT 原文件整份通过；原 DISTINCT 当前 22 通过/1 个共享输入计划失败，AVG 盈利性、全族/规则/A6 继续开放。
+
+### 同版小语料预警
+
+2026-12-22，#9 阻断调查。Linux RelWithDebInfo，103cf6bd7f5 工作区含并行开发改动，
+shell SHA256 `6de7d951e5752b54d73014f586f6ed8493d01701427d1983b8099399838c8fac`。
+此次只比较同一二进制的开关差异，独立提交树和完整产品门仍待验。
+
+沿用 [S0](baseline/protocol.md) 的 fixture、11 条 SQL、设置和独立结果校验。
+每例独立进程，A/B 为 debug_enable_cbo 关/开，预算默认 300000。
+两个窗口各按 ABBA 预热一轮、测七轮。每侧合并 28 次取中位数，A 的窗口间中位差和窗口内 MAD 取最大作为噪声。
+[逐次数据](acceptance/artifacts/alignment/a6_s0_paired.csv) 中计时换算为 ns，空字段表示缺失。
+ClientContext 在绑定后分流，原生依次合计 planner、optimizer、physical_planner，
+CBO 在 physical_planner 内搜索，只合计 planner 与 physical_planner，独立 optimizer 总时间未采集。
+q10 两侧均有原生优化计时，不能据此证明 CBO 覆盖。首次 q01 读取缺失字段失败，未混入正式数据。
+
+| SQL | 规划 ms A → B | 查询 ms A → B | 另起进程关闭 profiler 的 CLI ms A → B |
+| --- | ---: | ---: | ---: |
+| q02 过滤 | 0.35 → 3.15 | 1.02 → 3.88 | 1 → 5 |
+| q03 三表连接 | 0.74 → 126.69 | 2.39 → 128.85 | 2 → 126.5 |
+| q04 聚合 | 0.58 → 40.01 | 2.72 → 41.71 | 3 → 41 |
+| q05 小范围连接 | 0.31 → 3.47 | 0.80 → 4.00 | 1 → 5.5 |
+| q06 区间连接 | 0.35 → 2.84 | 1.38 → 3.95 | 1 → 4 |
+| q07 TopN | 0.20 → 2.23 | 1.17 → 3.56 | 1 → 4 |
+| q08 CTE | 0.69 → 11.33 | 1.73 → 12.39 | 2 → 12 |
+| q11 连接控制 | 0.64 → 54.32 | 2.44 → 56.09 | 2 → 56 |
+
+表内八例规划和查询均越门，q01、q09、q10 未越门。q03 与 q04 的 buffer 峰值中位数分别增加
+5232024 和 2650664 字节，需验证来源。未测 RSS。两批分别通过 704 和 512 组结果。
+第二批只复核越门项，CLI real 分辨率 1 ms，与 profile 按窗口槽位对应，来自不同执行。
+第二批采样子进程返回 0 后外层脚本语法错误，已从原始输出独立核对全部结果、448 个计时及开关顺序。
+CLI 仅复核量级，不能当作纯执行时间。
+
+优先对 q03、q11、q04 核对搜索预算、候选规模及公共耗时，保留执行和资源对照。
+q11 禁用连接顺序与方向后仍越门，单独限制连接枚举不足以解释全部差异。无新热点证据不重开复制优化。
+
+### 分组连接的最终定价
+
+同版 q03 的首个物理计划已可执行。原默认搜索用满 300000，产生 215 个连接候选，
+却只有 8 个上下文。早期阶段成本约 2006370，后续 Memo 变更后只能返回成本约 2206290 的初始方案。
+阶段间的成本受统计版本影响，不能直接复用旧胜者。
+
+- 调试日志中 q03 的连接图与过滤下推分别调用 189、334 次。单独停用压缩仍耗尽预算。
+  临时禁止连接枚举直接重入，或按原生裁列逻辑消除重复条件，都没有解除耗尽，未保留这两项修改。
+- 复用 `SearchStage`、`OptimizeStages` 和已有分组 MARK 的定价阶段。仅默认策略下、连接重排可用、
+  分组聚合直接消费相邻 INNER 比较连接时，完整规则阶段最多使用剩余总额度的八分之一，
+  随后在当前 Memo 禁止新变换并重新定价。保持统一总预算、初始可执行方案、显式阶段和原有 MARK 策略。
+  不按 SQL、表名或数据特征分派。H=1 仅改变规划搜索阶段，无新增执行或交换路径，H>1 未验证。
+- 显式阶段对照中，q03 半额探索后最终定价消耗 64775，合计 215859，成本约 1408590。
+  半额实测规划 127.17 ms，未改善。八分之一合计 80521，取得相同成本，选择此档。
+  q04 直接套用半额后从 60386 增至 101878，故双表不套用。q11 禁用连接重排，保留原路径。
+
+[同协议复测](acceptance/artifacts/alignment/a6_grouped_join_pricing.csv) 的 shell SHA256 为
+`d5b2ecee0b05d91a4e4890c61c52c993bdb71b9c7c50a8544246ae1af70a7dea`。
+两批共 384 组结果通过。分组连接定价、产品阶段、连接图穷举与聚合复用定向共 6 通过、0 跳过。
+新例在有无剪枝时均要求最终阶段完成、累计工作量符合预算且选胜优于初始计划，逐行核对固定计划输出。
+
+| 查询 | CBO 规划 ms 修改前 → 后 | CBO 查询 ms 修改前 → 后 | 无 profiler CLI ms 修改前 → 后 | buffer 峰值字节修改前 → 后 |
+| --- | ---: | ---: | ---: | ---: |
+| q03 | 126.69 → 66.66 | 128.85 → 68.40 | 126.5 → 70 | 14724432 → 9532296 |
+| q04 | 40.01 → 39.45 | 41.71 → 41.12 | 41 → 43 | 7926856 → 7926856 |
+| q11 | 54.32 → 55.26 | 56.09 → 57.09 | 56 → 57.5 | 9492408 → 9492408 |
+
+q03 的 buffer 预警解除，同版原生规划 0.73 ms、查询 2.33 ms，时间差仍阻断。q04 资源预警保留。
+提前结束探索存在漏选风险，不代表完整枚举。停止继续调份额。后续优先核对压缩变换与其它规则组合的
+实际收益、重复定价及未参与最终竞争的工作，保留完整候选参照和留出查询。
+
+### 同一优化上下文内复用逻辑统计
+
+#9 对照以 `51e30c60da5` 为基线。q04 的 ORDER、聚合及连接压缩分别产生 1、9、8 个根，
+涉及 349 个可执行成本记录（含中间节点），都没进入最终树。压缩全部关闭时可选工作从
+60386 降到 13572，但不能据此排除可能胜出的候选。临时合并只差输出编号的压缩投影使
+别名维护增加，q04 工作反升到 74642，已放弃。保留原有 Memo 等价边界和全部压缩规则。
+
+复用 [种子统计校验](gporca_alignment_a5_6_cse_planning_work.md#同一优化上下文复用种子的逻辑统计)。
+种子未命中时，按上下文、逻辑表达式、各孩子当前及基线统计哈希查找同一搜索中的候选。
+哈希仅作定位，逐位置核对组、快照对象与统计归属，再核对规范组快照及传递依赖。
+物理统计修正、强制属性算子不参与。每个实现独立终结、定价和竞争。
+调度可能在终结和发布之间切换，实现终结后即登记弱引用，不延长废弃计划生命周期。
+每个哈希只保留最近一个来源，条目数受已有 100000 成本上下文上限约束，重置上下文时清空。
+
+[40 组工作量对照](acceptance/artifacts/alignment/a6_logical_statistics.csv)由同一检查入口分别链接基线
+搜索实现和当前库，比较工作量而非链接模式间耗时。q3、q4、q11 使用 S0 关系和查询，
+wide 为 dim 与 fact 按 id=k 连接并返回 fact 的 id、k、v 和 dim.region。
+variant 0 为默认，1–3 分别只保留排序、聚合、连接压缩，4 关闭三者，其它规则与预算保留。
+压缩列为逻辑表达式数/可执行成本记录数/胜者树节点数，stages 为各阶段工作/成本。
+开关剪枝下各项候选计数、组数、上下文数、可选工作量、各阶段和最终成本均一致。
+默认剪枝下必需工作量 q03 从 106683 降到 56604，q04 从 43372 降到 35472，
+q11 从 57285 降到 43927，留出连接从 7014 降到 6587。
+
+新增同输入双实现对照，种子物理修正后，旧实现的两个正式候选各建一对快照，
+现在共享未经修正的 10、100 行快照。同步修复三个阶段测试对旧注册表长度的假设，
+保留完整掩码、未知编号和跨阶段恢复断言。定向 48 项和 Q16、统计相邻 8 项通过，均无跳过。
+
+[同协议逐次数据](acceptance/artifacts/alignment/a6_logical_statistics_paired.csv)，shell SHA256
+`c50d05c622822b7590c3a0d0c3e41dc5320c9cbbe1d9a011636cc9d9d35c08cc`，两批 384 组结果通过。
+相对上一批，q03、q04、q11 的 CBO 规划中位数分别从 66.66、39.45、55.26 ms
+降至 48.59、36.69、47.60 ms，无 profiler 的 CLI 中位数从 70、43、57.5 ms 降至 51、38、50 ms。
+buffer 峰值均未变化，未测 RSS。三例时间及 q04 内存预警保持开放。
+本轮到此停止扩展统计复用。下一步按 q04 的固定计划核对执行和内存差距，避免用规划差值代替执行归因。
+
+### q04 的执行与内存对照
+
+2026-12-22，基线 `3c925bd2422` 工作区，保留并行改动。沿用 S0 数据、SQL、2 线程和 1 GB。
+首先复核三个独立 CLI 进程各 14 份 profile。读表的 SQL PREPARE 受
+`RequireRebindOfDataDependentPrepares` 影响，EXECUTE 仍有规划时间，仅取形态、行数和 buffer 指标。
+native、cbo、plain 分别为原生、默认 CBO 和只禁用 partial_aggregate_pushdown 的 CBO。
+每个模式的 14 次读数一致，连接输出分别为 200000、1000、200000，buffer 峰值分别为
+5276192、7926856、5276192 字节。默认 CBO 在事实表上执行完美哈希分组，导出 1000 行状态，
+连接后再用哈希聚合合并到 10 组。切换为连接后一次完美哈希分组时，额外 2650664 字节消失。
+这能定位到方案差异，尚不能分摊到单个算子，未验证低内存准入或 RSS。
+
+固定执行复用 [S6 工具](acceptance/artifacts/s6/native_small_ranking_v1/probe.cpp) 的 Install、
+物理根观察、完整结果比较和两窗口 ABBA 循环。临时驱动对同一只读夹具使用三个连接，
+分别安装 Planner 原生物理计划及两种 CBO 选胜计划。只在固定夹具上解除重绑定，未修改产品行为。
+库 SHA256 `86acc93f4b585e59ec92cf8f6e36b6887c00489c91d6335043750897537314aa`。
+预热后静置 60 秒，关闭 profiler，每窗口每对 7 轮。186 次执行均命中安装的物理根，
+列类型、行序和全部值与原生结果一致。[168 条计时](acceptance/artifacts/alignment/a6_q04_fixed.csv)
+只在同一对中比较，不与 CLI 毫秒值直接相减。
+
+| 配对 | 前者中位 ms | 后者中位 ms | S6 差异门 ms | 结论 |
+| --- | ---: | ---: | ---: | --- |
+| native / cbo | 13.468 | 9.086 | 2.000 | 本组固定执行 CBO 较快 |
+| native / plain | 12.631 | 12.051 | 2.000 | 未越门 |
+| cbo / plain | 8.785 | 12.165 | 4.234 | 两个窗口差异较大，未越门 |
+
+模型对 cbo、plain 的成本为 821397.60、1404698.49。未证明误排名，不调系数，不强制关闭下推。
+结束本例计时。#9 继续保留规划与资源预警，下一步核对当前成本输入是否已包含同时存活的聚合状态和连接构建端。
+
+### Q04 哈希聚合启动准入（2026-12-22）
+
+S0 持久化夹具、两线程、6 MiB 下，关闭 profiler 连续三次 OOM。调用栈由
+PhysicalHashAggregate::Sink 经 RadixPartitionedHashTable::CreateHT 到 GroupedAggregateHashTable::Resize，
+在已用约 4 MiB 时申请 262144 个槽（2 MiB）失败。创建初始表发生在处理行和溢写之前。
+原估算只在峰值需求计入每线程元数据块和 GetThreadLimit 留量，溢写准入可把这部分扣掉。
+现对零行 MinimumReservation 也复用 RadixHTMemoryConfig::RequiredSinkReservation，
+本例准入下限由 5 提到 6.875 MiB。与峰值取大，未重复加算。该值是保守预留，不能解释为实际占用。
+
+单任务增量构建与定向回归约 205 秒，采样最高 72°C。含 cbo_grouped_join_memory 的五组测试
+14 通过、零跳过，覆盖有无剪枝。CLI SHA256 为
+`925ee5747220fef266317ea8c0e4ef21cbc1d9748c3275faf03e776fc5c29919`。
+原生、CBO、禁用部分聚合下推的 CBO 在 5、6、8 MiB 下九组结果均通过 S0 oracle，无临时文件峰值。
+CBO 前两档选直接连接，缓冲池峰值 5010504、5272648 字节，与原生一致。
+8 MiB 仍选下推，连接输出 1000 行，峰值 7959624 字节。6 MiB 关闭 profiler 另三次均通过。
+关闭本例启动故障，保留 #9 整体验收。恢复 #6 第 34 项物化 CTE 聚合复用，先核对缺失的候选。
+
+### A6 同版复核 820ed4a7832
+
+[矩阵差异](gporca_alignment_a5_family_audit.md#820ed4a7832-的矩阵差异复核)已核对，#6 保留带表
+VACUUM 等动作入口与规则语义验收。复用[同版小语料协议](#同版小语料预警)，Linux reldebug，
+工作区含并行修改，运行前后 tracked diff、夹具、驱动与二进制摘要一致。shell SHA256
+`3f1a9e7412e4b8da86cc62d1f2321309ee7276cd0eeae911511c1238b8b6b647`，
+libduckdb.so SHA256 `2ee9600db91a55f42e54c93326ed0c828af53719e2d5e4b05b66ed756ab56be5`。
+单 worker、两线程，采样约 10 秒，最高 53°C。预热与计时共 704 组结果通过，
+[616 条计时](acceptance/artifacts/alignment/a6_s0_820ed4a.csv)已逐条复核。未追加独立 CLI 计时或 RSS。
+
+| S0 | 规划 ms 原生 → CBO | 查询 ms 原生 → CBO |
+| --- | ---: | ---: |
+| q02 | 0.25 → 2.35 | 0.73 → 2.88 |
+| q03 | 0.73 → 48.23 | 2.33 → 49.99 |
+| q04 | 0.65 → 32.51 | 2.88 → 34.34 |
+| q05 | 0.30 → 3.32 | 0.79 → 3.91 |
+| q06 | 0.91 → 6.95 | 3.65 → 9.80 |
+| q07 | 0.20 → 2.16 | 1.11 → 3.09 |
+| q08 | 0.67 → 8.06 | 1.69 → 9.05 |
+| q11 | 0.63 → 47.94 | 2.42 → 49.64 |
+
+表内八例规划仍越门，查询由八例变为七例，q07 差值 1.981 ms 接近 2 ms 门槛。
+q01、q09、q10 均未越门，q10 两侧均有原生优化计时。仅 q04 缓冲池越门，
+5276192 → 7926856 字节，各例临时目录峰值为零。三条主要规划预警与上轮统计复用后量级一致。
+不据此重开短查询复制归因。#9 继续核对产品语料、固定执行和正确性门，独立提交树仍待验证。
+
+### A6 取消、恢复及固定聚合对照（680b4a96942）
+
+与上一节同一工作区及二进制。单 worker、至多两线程，6 秒、采样最高 51°C。
+cbo_top_key_cancel、guards、diagnostics、resume 四组及 cbo 目录下 avg_state_results、
+aggregate_alternatives、aggregate_small_memory、native_grouped_distinct、native_limited_distinct、
+native_ungrouped_distinct、materialized_aggregate_reuse 七份 SQL 共 14 项通过，零跳过。
+shell、库、测试扩展与 bundle 前后哈希一致。仅证明此次定向取消和恢复，完整门仍开放。
+
+[同版固定执行](gporca_alignment_a5_avg_sum_cost_audit.md#两组与密集样本同版对照680b4a96942)
+确认两组 SUM 误选，控制行数和分布后 32 组收益方向相反。#5 保留状态更新机制核查，
+不扩大样本，不以此替代 #9 产品门。原五行计划差异仍记录。

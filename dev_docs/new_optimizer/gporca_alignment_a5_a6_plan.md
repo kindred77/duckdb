@@ -286,6 +286,9 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] E4 [多路 UNION ALL 的共享读者与保留内存](gporca_alignment_a6_cte_admission.md#多路 UNION ALL 的共享读者与保留内存)。按分支恢复，核对单线程 EOF 保留量、较宽消费树及双线程释放。
 - [x] E4 [非相关 MARK 连接两侧共享聚合](gporca_alignment_a6_cte_admission.md#非相关 MARK 连接两侧共享聚合)。核对 IN、NOT IN、非等值 ANY、空集和 NULL，保留相关状态边界。
 - [x] E4 [按表达式校验共享资格](gporca_alignment_a6_cte_admission.md#按表达式校验共享资格)。验证客户端在原预算下跨嵌套连接选中共享计划及禁用后的独立执行。
+- [x] E4 [重复分组输入的投影与裁列](gporca_alignment_a6_cte_admission.md#重复分组输入的投影与裁列)。恢复过滤和嵌套连接的原预算共享，补验 VARIANT 小批交付。[按消费路径保留绑定](gporca_alignment_a6_cte_admission.md#按共享聚合的消费路径保留绑定)已验证无关连接消除，[聚合下方的过滤与投影](gporca_alignment_a6_cte_admission.md#聚合下方的过滤与投影)已核对相同与不同输入。
+- [x] E4 [独立裁列与共享聚合竞争](gporca_alignment_a6_cte_admission.md#独立裁列与共享聚合竞争)。核对嵌套连接下三种输入、两种剪枝设置的可执行根和胜者。
+- [x] E4 [三级依赖转读的预留与实测峰值](gporca_alignment_a6_cte_admission.md#三级依赖转读的预留与实测峰值)。核对单、双线程工作表、缓冲池、回退预留和释放。[受限内存对照](gporca_alignment_a6_cte_admission.md#两级与三级转读的受限内存对照)记录两入口溢写与未决峰值。[物理顺序对照](gporca_alignment_a6_cte_admission.md#受限内存下的物理输入顺序)已定位全量转读，[缓冲窗口与共享存储](gporca_alignment_a6_cte_admission.md#缓冲窗口与共享存储的提前停止边界)已验证提交批数。
 - [ ] E4 继续验证其他小批来源、复杂依赖下的资源峰值及更一般的公共祖先。
 - [ ] E4 依赖第 3 项对应模式的准入与固定构造。先收敛重复聚合子计划，剩余适用域在第 5 项逐项核对。
 - [x] E5 [整数交换](gporca_alignment_a5_6_expression_sharing.md#整数列加法的交换匹配)与[谓词推导](gporca_alignment_a5_6_expression_sharing.md#公共因子和等值传递)已验证，与第 4 项共用实际工作量，禁止重复扣除聚合、窗口已有复用。
@@ -560,7 +563,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 ## Task 9 — A6：完整语义/资源/取消与配置验收
 
-- [ ] [TopKey取消间歇失败（原因未定）](gporca_alignment_a6_source_registry.md)：首次连续完整门在热中止前已出现未得到预期中断结果的断言失败；孤立单CPU/双CPU及随后分批通过，尚不能关闭。保留失败和原用例，区分动态边界初始化/更新、实际见证与中断请求、查询结束竞争，不预先归因于调度，不增加重试次数掩盖问题。
+- [ ] [TopKey取消间歇失败（原因未定）](gporca_alignment_a6_source_registry.md)：首次连续完整门在热中止前已出现未得到预期中断结果的断言失败；孤立单CPU/双CPU及随后分批通过，尚不能关闭。保留失败和原用例，区分动态边界初始化/更新、实际见证与中断请求、查询结束竞争，不预先归因于调度，不增加重试次数掩盖问题。[任务间交付与恢复](gporca_alignment_a6_source_registry.md#topkey-中断交付复核)已通过单、双 CPU 定向检查，完整门待验。
 
 本 Task 随 Task 8 各项提供证明，源码稳定后统一关闭；优先证明前两项职责/流程修复的候选完整性，已有局部 GREEN 不替代完整门。
 
@@ -577,7 +580,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)：补齐分组/标量去重 source 的内部读取，按真实聚合和 grouping set 记录，保留外部孩子一次计价；CPU 阶段及实际峰值校准继续开放。
 
-- [ ] LIMITED_DISTINCT 的实际停止位置、分布偏斜和原生峰值测量；核对固定 STRUCT 分组向量的子分配及 global/local 状态描述，不能把当前分量预估当成已校准峰值。
+- [ ] LIMITED_DISTINCT 已核对[排列与偏斜下的停止位置](gporca_alignment_a5_limited_distinct.md#同基数输入的停止位置)，待验并发消费和原生峰值；已修正[固定 STRUCT 子向量容量](gporca_alignment_a5_limited_distinct.md#固定分组向量容量)并核对 global/local 状态，不能把当前分量预估当成已校准峰值。
 
 - [ ] 复用既有固定候选原生执行/完整元组校验、资源测量及平衡重放协议；先核对当前标准/硬件/源码身份与适用门，不照搬过时固定性能阈值。
 - [ ] 按族定位成本组成与留出误排名，修通用统计/模型机制；每次变更只重验受影响批次及必要对照，不以 mock 成本、强选算法或重规划替代固定根执行。

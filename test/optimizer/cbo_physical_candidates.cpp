@@ -1163,6 +1163,22 @@ TEST_CASE("CBO limited distinct resumes selected input pricing across stage boun
 		                        CHECK(input.consumed_rows == STANDARD_VECTOR_SIZE);
 		                        REQUIRE(input.aggregate_memory_bytes);
 	                        });
+	auto memory = [&](const string &key) {
+		double bytes = 0;
+		CheckSelectedCostResume(con, "SELECT DISTINCT " + key + " FROM range(1000000) t(i) LIMIT 10", prune, {}, 0,
+		                        [&](const CostInput &input) {
+			                        REQUIRE(input.operation == CostOperation::LIMITED_DISTINCT);
+			                        REQUIRE(input.aggregate_memory_bytes);
+			                        bytes = *input.aggregate_memory_bytes;
+		                        });
+		return bytes;
+	};
+	// Both hash layouts fit one block. Each group chunk adds one BIGINT and two validity masks.
+	const auto flat = memory("struct_pack(a:=i)");
+	const auto nested = memory("struct_pack(a:=i,b:=struct_pack(c:=i))");
+	const auto extra =
+	    sizeof(int64_t) * STANDARD_VECTOR_SIZE + 2 * ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+	CHECK(nested == flat + 2 * extra);
 	con.Commit();
 }
 
@@ -4418,8 +4434,10 @@ TEST_CASE("CBO resumes the cross product cache check through a late nested colum
 	for (idx_t i = 0; i < 17; i++) {
 		columns += "i AS c" + to_string(i) + ",";
 	}
-	const auto body = "SELECT i FROM (SELECT i," + columns +
-	                  "struct_pack(v := [i]) AS payload FROM range(63) t(i)) a, range(61) r(k)";
+	const string payload = GENERATE("struct_pack(v := [i])", "i::VARIANT", "struct_pack(v := i::VARIANT)");
+	CAPTURE(prune, payload);
+	const auto body =
+	    "SELECT i FROM (SELECT i," + columns + payload + " AS payload FROM range(63) t(i)) a, range(61) r(k)";
 	CheckSelectedCostResume(con, "WITH q AS MATERIALIZED (" + body + ") SELECT i FROM q LIMIT 1", prune, {});
 	con.Rollback();
 }

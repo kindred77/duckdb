@@ -203,3 +203,95 @@ query IRI
 SELECT count(v),avg(v),count(v) FROM aggregate_rewrites;
 ----
 4	17.5	4
+
+# The grouped DISTINCT alternative needs its CASE, but the independent count can use FILTER.
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN SELECT k, count(DISTINCT CASE WHEN w=2 THEN v END) AS d, count(CASE WHEN v=10 THEN 1 END) AS n
+FROM aggregate_rewrites GROUP BY k;
+----
+logical_opt	<REGEX>:(?s).*FILTER.*
+
+query III rowsort
+SELECT k, count(DISTINCT CASE WHEN w=2 THEN v END), count(CASE WHEN v=10 THEN 1 END)
+FROM aggregate_rewrites GROUP BY k;
+----
+1	1	2
+2	1	0
+NULL	0	0
+
+statement ok
+SET disabled_optimizers='case_to_filter_aggregate';
+
+query II
+EXPLAIN SELECT k, count(DISTINCT CASE WHEN w=2 THEN v END) AS d, count(CASE WHEN v=10 THEN 1 END) AS n
+FROM aggregate_rewrites GROUP BY k;
+----
+logical_opt	<!REGEX>:(?s).*FILTER.*
+
+statement ok
+RESET disabled_optimizers;
+
+# Specialize only when the column range and input upper bound prove a narrow accumulator safe.
+statement ok
+SET explain_output='physical_only';
+
+statement ok
+CREATE TABLE bounded_sums AS
+SELECT i::INTEGER AS k, (i+1)::BIGINT AS v, 5000000000000000000::BIGINT AS wide FROM range(2) t(i);
+
+query II
+EXPLAIN SELECT k, sum(v) FILTER (WHERE k>0) FROM bounded_sums GROUP BY k;
+----
+physical_plan	<REGEX>:(?s).*sum_no_overflow.*FILTER.*
+
+query II
+EXPLAIN SELECT sum(wide) FROM bounded_sums;
+----
+physical_plan	<!REGEX>:(?s).*sum_no_overflow.*
+
+query II
+SELECT sum(v) FILTER (WHERE k>0), sum(wide) FROM bounded_sums;
+----
+2	10000000000000000000
+
+statement ok
+SET disabled_optimizers='statistics_propagation';
+
+query II
+EXPLAIN SELECT sum(v) FROM bounded_sums;
+----
+physical_plan	<!REGEX>:(?s).*sum_no_overflow.*
+
+statement ok
+RESET disabled_optimizers;
+
+# Prove both filters before matching aggregates. A selective filter must remain distinct.
+statement ok
+CREATE TABLE filter_bounds AS SELECT k, v FROM bounded_sums;
+
+query II
+EXPLAIN SELECT k, sum(v) FILTER (WHERE k>=0) AS a, sum(v) FILTER (WHERE k > -1) AS b FROM filter_bounds GROUP BY k;
+----
+physical_plan	<!REGEX>:(?s).*(FILTER|sum.*sum).*
+
+query III
+SELECT k, sum(v) FILTER (WHERE k>=0), sum(v) FILTER (WHERE k>0) FROM filter_bounds GROUP BY k ORDER BY k;
+----
+0	1	NULL
+1	2	2
+
+statement ok
+INSERT INTO filter_bounds VALUES (NULL, 3);
+
+query III
+SELECT k, sum(v) FILTER (WHERE k>=0), sum(v) FROM filter_bounds GROUP BY k ORDER BY k NULLS LAST;
+----
+0	1	1
+1	2	2
+NULL	NULL	3

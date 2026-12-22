@@ -5,6 +5,7 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/uhugeint.hpp"
+#include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -73,6 +74,17 @@ double NativeStatisticsView::EstimateTypeWidth(const LogicalType &type, bool &va
 
 double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const std::function<void()> &checkpoint,
                                 idx_t depth) {
+	return Measure(root, variable, checkpoint, depth, false);
+}
+
+double NativeTypeWidthWalk::VectorBytes(const LogicalType &root, const std::function<void()> &checkpoint) {
+	bool variable = false;
+	return Measure(root, variable, checkpoint, 0, true);
+}
+
+double NativeTypeWidthWalk::Measure(const LogicalType &root, bool &variable, const std::function<void()> &checkpoint,
+                                    idx_t depth, bool vector_storage) {
+	const double mask = vector_storage ? ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE) : 0;
 	for (;;) {
 		const auto &type = parents.empty() ? root : parents.back().type.get();
 		const auto index = parents.empty() ? 0 : parents.back().child;
@@ -83,15 +95,17 @@ double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const s
 		if (depth >= 1000 || parents.size() >= 1000 - depth) {
 			throw InvalidInputException("CBO statistics exceeded type depth limit");
 		}
-		const bool object = next.id() == LogicalTypeId::STRUCT;
+		const bool object =
+		    vector_storage ? next.InternalType() == PhysicalType::STRUCT : next.id() == LogicalTypeId::STRUCT;
 		if (next.id() == LogicalTypeId::ARRAY || (object && !StructType::GetChildTypes(next).empty())) {
-			parents.push_back({next, 0, 0});
+			parents.push_back({next, 0, mask});
 			continue;
 		}
-		double width = 1;
+		double width = vector_storage ? mask : 1;
 		if (!object) {
 			variable = variable || !TypeIsConstantSize(next.InternalType());
-			width = MaxValue<idx_t>(1, GetTypeIdSize(next.InternalType()));
+			const auto size = GetTypeIdSize(next.InternalType());
+			width = vector_storage ? mask + double(size) * STANDARD_VECTOR_SIZE : MaxValue<idx_t>(1, size);
 		}
 		for (;;) {
 			if (parents.empty()) {
@@ -100,8 +114,8 @@ double NativeTypeWidthWalk::Run(const LogicalType &root, bool &variable, const s
 			auto &frame = parents.back();
 			const auto &parent = frame.type.get();
 			if (parent.id() == LogicalTypeId::ARRAY) {
-				width = MaxValue(
-				    1.0, MinValue(std::numeric_limits<double>::max(), width * double(ArrayType::GetSize(parent))));
+				width = MaxValue(1.0, MinValue(std::numeric_limits<double>::max(),
+				                               frame.width + width * double(ArrayType::GetSize(parent))));
 			} else {
 				frame.width = MinValue(std::numeric_limits<double>::max(), frame.width + width);
 				if (++frame.child < StructType::GetChildTypes(parent).size()) {
@@ -1076,7 +1090,7 @@ GroupId NativeStatisticsProvider::GetCTEProducerGroup(GroupExpressionId consumer
 NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &representative)
     : estimated_rows(representative->estimated_rows),
       rows(representative->rows.IsValid() ? optional_idx(estimated_rows) : optional_idx()),
-      columns(representative, &representative->GetColumns()) {
+      max_cardinality(representative->max_cardinality), columns(representative, &representative->GetColumns()) {
 }
 
 NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeStatisticsSnapshot> &selected,
@@ -1084,13 +1098,14 @@ NativeStatisticsColumns::NativeStatisticsColumns(const shared_ptr<const NativeSt
     : NativeStatisticsColumns(
           shared_ptr<const vector<NativeColumnStatistics>>(selected, &selected->GetColumns()), std::move(mapping_p),
           !unknown_rows && selected->rows.IsValid() ? selected->GetCardinalityForPlan() : selected->estimated_rows,
-          unknown_rows || !selected->rows.IsValid()) {
+          unknown_rows || !selected->rows.IsValid(), selected->max_cardinality) {
 }
 
 NativeStatisticsColumns::NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>> columns_p,
-                                                 MemoSlotMapping mapping_p, idx_t estimated_rows_p, bool unknown_rows)
+                                                 MemoSlotMapping mapping_p, idx_t estimated_rows_p, bool unknown_rows,
+                                                 optional_idx max_cardinality_p)
     : estimated_rows(estimated_rows_p), rows(unknown_rows ? optional_idx() : optional_idx(estimated_rows)),
-      columns(std::move(columns_p)), mapping(std::move(mapping_p)) {
+      max_cardinality(max_cardinality_p), columns(std::move(columns_p)), mapping(std::move(mapping_p)) {
 	if (mapping->GetColumnCount() != columns->size()) {
 		throw InvalidInputException("CBO plan statistics have an invalid output layout");
 	}
@@ -1108,7 +1123,8 @@ NativeStatisticsColumns NativeStatisticsProvider::GetGroupColumns(GroupId group)
 	    memo.GetSlotMapping(group, memo.GetExpressionGroup(expression), [&]() { budget.RecordMandatoryWork(); });
 	// Keep the frozen columns alive across a suspended rule without exposing mutable relation statistics.
 	return NativeStatisticsColumns(shared_ptr<const vector<NativeColumnStatistics>>(entry, &view.columns),
-	                               std::move(mapping), view.GetEstimatedRows(), !view.rows.IsValid());
+	                               std::move(mapping), view.GetEstimatedRows(), !view.rows.IsValid(),
+	                               view.relation.max_cardinality);
 }
 
 NativeStatisticsView NativeStatisticsProvider::GetGroupStatistics(GroupId group) {

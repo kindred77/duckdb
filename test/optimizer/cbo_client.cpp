@@ -1042,31 +1042,97 @@ TEST_CASE("CBO client shares aggregate inputs through distinct set joins",
 	CheckAggregateReplay(con, sql, *expected, LogicalOperatorType::LOGICAL_UNION, 3, quota && !disabled);
 }
 
+static void CheckAggregateAlternatives(Connection &con, const string &sql) {
+	con.BeginTransaction();
+	double selected_cost = 0;
+	for (bool prune : {false, true}) {
+		CAPTURE(prune);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = prune;
+		options.optional_work_limit = 300000;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		bool independent = false;
+		bool shared = false;
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &engine, const CostContext &best) {
+			    for (auto &root : engine.GetOptimizationContext(best.context).cost_contexts) {
+				    if (!root->IsExecutable()) {
+					    continue;
+				    }
+				    idx_t producers = 0;
+				    idx_t groups = 0;
+				    idx_t states = 0;
+				    vector<reference<const CostContext>> pending {*root};
+				    while (!pending.empty()) {
+					    auto &node = pending.back().get();
+					    pending.pop_back();
+					    producers += node.input.operation == CostOperation::CTE;
+					    if (node.expression.IsValid() && memo.IsLogicalExpression(node.expression)) {
+						    auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
+						    if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+							    groups++;
+							    states += op.expressions.size();
+						    }
+					    }
+					    for (auto &child : node.children) {
+						    pending.emplace_back(*child);
+					    }
+				    }
+				    // Only the left consumer needs COUNT. The independent right branch needs just the key.
+				    independent |= producers == 0 && groups == 2 && states == 1;
+				    shared |= producers == 1 && groups == 1 && states == 1;
+				    CHECK(best.cost.total <= root->cost.total);
+			    }
+		    });
+		const auto &info = optimizer.GetInfo();
+		REQUIRE(info.outcome == SearchOutcome::COMPLETED);
+		CHECK(independent);
+		CHECK(shared);
+		if (prune) {
+			CHECK(info.selected_cost == selected_cost);
+		} else {
+			selected_cost = info.selected_cost;
+		}
+	}
+	con.Commit();
+}
+
 TEST_CASE("CBO client shares an aggregate through a nested join", "[cbo][cbo_client][cbo_shared_aggregate_client]") {
 	const auto quota = GENERATE(0, 300000);
 	const bool disabled = quota && GENERATE(false, true);
 	const bool join_root = GENERATE(false, true);
-	CAPTURE(quota, disabled, join_root);
+	const auto input = join_root ? GENERATE(0, 1, 2, 3) : 0;
+	CAPTURE(quota, disabled, join_root, input);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE a AS SELECT nullif(i%4,3) k FROM range(10003) t(i); "
 	                          "CREATE TABLE b AS SELECT * FROM (VALUES (0::BIGINT),(0),(2),(4)) t(k)"));
-	const string branch = "SELECT k,count(*) n FROM a GROUP BY k";
-	const string nested = "SELECT t.k,t.n FROM (SELECT count(*) n,k FROM a GROUP BY k HAVING k<>2) t "
-	                      "LEFT JOIN b ON t.k=b.k";
+	const string left = input == 0 ? "a" : input == 1 ? "(SELECT k FROM a) p" : "a WHERE k<>1";
+	const string right = input == 3 ? "a WHERE k<>0" : left;
+	const string branch = "SELECT k,count(*) n FROM " + left + " GROUP BY k";
+	const string nested =
+	    "SELECT t.k,t.n FROM (SELECT count(*) n,k FROM " + right + " GROUP BY k HAVING k<>2) t LEFT JOIN b ON t.k=b.k";
 	const string body = join_root ? "SELECT l.k,l.n FROM (" + branch + ") l JOIN (" + nested + ") r ON l.k=r.k"
 	                              : branch + " UNION ALL " + nested;
 	const string sql = body + " ORDER BY 1 NULLS LAST,2";
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
-	REQUIRE(expected->RowCount() == (join_root ? 3 : 7));
+	const idx_t expected_rows = !join_root ? 7 : input == 3 ? 0 : input == 2 ? 2 : 3;
+	REQUIRE(expected->RowCount() == expected_rows);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=" + to_string(quota)));
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subplan'"));
 	}
+	if (join_root && quota && !disabled && input != 3) {
+		CheckAggregateAlternatives(con, sql);
+	}
 	CheckAggregateReplay(con, sql, *expected,
 	                     join_root ? LogicalOperatorType::LOGICAL_COMPARISON_JOIN : LogicalOperatorType::LOGICAL_UNION,
-	                     3, quota && !disabled);
+	                     3, quota && !disabled && input != 3);
 }
 
 TEST_CASE("CBO client preserves independent and shared aggregate consumers",

@@ -1191,10 +1191,16 @@ struct NativePhysicalCandidateProvider::State {
 	}
 
 	static void AddAggregateUpdates(CostAggregateStateWork &work, const BoundAggregateFunction &function, double rows,
-	                                bool single_state_dispatch) {
+	                                CostOperation operation) {
 		work.update_rows = NativeCandidateAdd(work.update_rows, rows);
-		if (single_state_dispatch && !function.HasStateClusterUpdateCallback()) {
+		const bool ungrouped = operation == CostOperation::UNGROUPED_AGGREGATE;
+		if (!ungrouped && operation != CostOperation::PARTITIONED_AGGREGATE) {
+			return;
+		}
+		if (!function.HasStateClusterUpdateCallback()) {
 			work.state_pointer_writes = NativeCandidateAdd(work.state_pointer_writes, rows);
+		} else if (ungrouped && function.GetProperties().GetBooleanProperty(INTEGER_ACCUMULATION_PROPERTY)) {
+			work.integer_accumulation_rows = NativeCandidateAdd(work.integer_accumulation_rows, rows);
 		}
 	}
 
@@ -1490,7 +1496,9 @@ struct NativePhysicalCandidateProvider::State {
 			const auto sink_bits = MaxValue(memory.InitialSinkRadixBits(threads), memory.MaximumSinkRadixBits());
 			const auto sink_capacity = memory.SinkCapacity();
 			// The capacity-sized reservation is a demand estimate, not mandatory occupied row storage.
-			const auto sink_floor = memory.MinimumReservation(sink_bits, sink_capacity, 0);
+			// Reserve the executor's per-thread headroom even when all excess rows can spill.
+			const auto sink_floor =
+			    memory.RequiredSinkReservation(memory.MinimumReservation(sink_bits, sink_capacity, 0));
 			const auto occupancy =
 			    MinValue(sink_capacity, GroupedAggregateHashTable::GetCapacityForCount(
 			                                MinValue<idx_t>(sink_capacity, NativeCandidateEstimatedRows(groups))));
@@ -1669,7 +1677,7 @@ struct NativePhysicalCandidateProvider::State {
 					cost.distinct_inputs.push_back(replay);
 					group.replay.reset();
 					// Each aggregate replays its input groups after FILTER and deduplication.
-					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, ungrouped);
+					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, cost.operation);
 					if (!ungrouped) {
 						add_group_key_work(set, cost.distinct_inputs.back());
 					}
@@ -2251,6 +2259,11 @@ struct NativePhysicalCandidateProvider::State {
 			} else {
 				auto rows = input.rows.IsValid() ? make_uniq<NodeStatistics>(input.rows.GetIndex())
 				                                 : make_uniq<NodeStatistics>();
+				// A bound is independent of the estimate, including when the point estimate is unknown.
+				if (input.max_cardinality.IsValid()) {
+					rows->has_max_cardinality = true;
+					rows->max_cardinality = input.max_cardinality.GetIndex();
+				}
 				if (resume) {
 					cursor.propagator = make_uniq<StatisticsPropagator>(context, [work]() mutable { work.Step(); });
 					cursor.progress = make_uniq<StatisticsPropagator::OperatorProgress>();
@@ -2714,7 +2727,7 @@ struct NativePhysicalCandidateProvider::State {
 				const auto rows =
 				    filtered ? MinValue(input_rows, filtered->GetCardinalityForCost().GetDouble()) : input_rows;
 				const auto updates = MinValue(std::numeric_limits<double>::max(), rows * grouping_sets);
-				AddAggregateUpdates(state_work, bound.Function(), updates, ungrouped || partitioned);
+				AddAggregateUpdates(state_work, bound.Function(), updates, cost.operation);
 				if (perfect && bound.Function().GetProperties().GetBooleanProperty(VALIDITY_COUNT_UPDATE_PROPERTY)) {
 					state_work.validity_count_rows = NativeCandidateAdd(state_work.validity_count_rows, updates);
 				}
@@ -3338,6 +3351,7 @@ struct NativePhysicalCandidateProvider::State {
 		optional<NativeStatisticsView> view;
 		idx_t column = 0;
 		vector<LogicalType> types;
+		NativeTypeWidthWalk vector_width;
 		double vectors = 0;
 	};
 
@@ -3433,11 +3447,10 @@ struct NativePhysicalCandidateProvider::State {
 		auto &types = cursor.types;
 		auto &vectors = cursor.vectors;
 		while (types.size() < aggregate.groups.size()) {
-			auto &group = aggregate.groups[types.size()];
-			work.Step();
-			types.push_back(group->GetReturnType());
-			vectors += double(GetTypeIdSize(group->GetReturnType().InternalType())) * STANDARD_VECTOR_SIZE +
-			           ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE);
+			const auto &type = aggregate.groups[types.size()]->GetReturnType();
+			const auto bytes = cursor.vector_width.VectorBytes(type, [&]() { work.Step(); });
+			vectors = NativeCandidateAdd(vectors, bytes);
+			types.push_back(type);
 		}
 		types.push_back(LogicalType::HASH);
 		TupleDataLayout layout;

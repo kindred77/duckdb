@@ -140,8 +140,12 @@ class RemoveUnusedColumns : public BaseColumnPruner {
 	friend class AggregateOutputPruner;
 
 public:
-	explicit RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint = {});
+	explicit RemoveUnusedColumns(Optimizer &optimizer, std::function<void()> checkpoint = {},
+	                             optional_ptr<const unordered_set<TableIndex>> preserved = nullptr);
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
+
+	//! Register an additional input needed by a potential reader before pruning the producer.
+	void PreserveCTEColumn(TableIndex producer, ColumnBinding reader_column);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 
@@ -156,6 +160,7 @@ private:
 	RemoveUnusedColumnsMode mode = RemoveUnusedColumnsMode::APPLY;
 
 	RemoveUnusedColumns &root;
+	optional_ptr<const unordered_set<TableIndex>> preserved;
 	std::function<void()> checkpoint;
 	unique_ptr<unordered_map<TableIndex, MaterializedCTEInfo>> root_cte_map;
 	column_binding_map_t<vector<ColumnBinding>> projection_map_replacements;

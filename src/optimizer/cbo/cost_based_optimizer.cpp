@@ -223,6 +223,10 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 struct InputRuleEligibility {
 	bool key_domains = false;
 	bool placement = false;
+	bool has_mark = false;
+	bool grouped_join_graph = false;
+	bool materialized_join_graph = false;
+	idx_t grouped_aggregates = 0;
 };
 
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission,
@@ -257,6 +261,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
+		if (eligible && entry.cte_scope.IsValid() && op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+			eligible->materialized_join_graph = true;
+		}
 		if (eligible && !eligible->placement && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 		    op.children.size() == 1 && op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		    op.children.front()->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
@@ -267,7 +274,21 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				}
 			}
 		}
+		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+		    !op.Cast<LogicalAggregate>().groups.empty()) {
+			eligible->grouped_aggregates++;
+			auto inner_join = [](const LogicalOperator &input) {
+				return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+				       input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+			};
+			if (op.children.size() == 1 && inner_join(*op.children.front())) {
+				for (auto &child : op.children.front()->children) {
+					eligible->grouped_join_graph |= inner_join(*child);
+				}
+			}
+		}
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			eligible->has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
 			for (auto &child : op.children) {
 				eligible->placement |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
 				                       child->type == LogicalOperatorType::LOGICAL_PROJECTION;
@@ -719,7 +740,9 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	SearchBudget budget(context, remaining);
 	NativeRuleRegistry registry;
 	RegisterNativeRowNumberRules(registry);
+	const auto aggregate_begin = registry.GetRuleCount();
 	RegisterNativeAggregateRules(registry);
+	const auto aggregate_end = registry.GetRuleCount();
 	RegisterNativeSetOperationRules(registry);
 	RegisterNativeJoinRules(registry);
 	RegisterNativeTopNRules(registry);
@@ -763,7 +786,28 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	auto root = memo.InsertLogicalPlan(std::move(plan));
 	if (policy.enabled && !HasRepeatedTable(memo, budget)) {
 		policy.disabled.insert(OptimizerType::SELF_JOIN_AGGREGATE);
+		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
+	}
+	if (!options.stages && policy.enabled && eligible.has_mark &&
+	    (eligible.grouped_aggregates >= 2 || (eligible.grouped_aggregates && eligible.materialized_join_graph &&
+	                                          !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN))) &&
+	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
+	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER) && remaining / 8 > 0) {
+		// Explore grouped alternatives before join expansion can exhaust the query budget.
+		vector<RuleId> aggregate_rules;
+		for (auto i = aggregate_begin; i < aggregate_end; i++) {
+			aggregate_rules.emplace_back(i);
+		}
+		stages[1] = {SearchStageId(1), std::move(aggregate_rules), remaining / 8};
+		stages.push_back({SearchStageId(2), nullopt, remaining / 2});
+		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
+		stages.push_back({SearchStageId(3), vector<RuleId> {}});
+	} else if (!options.stages && policy.enabled && eligible.grouped_join_graph &&
+	           !policy.disabled.count(OptimizerType::JOIN_ORDER) && remaining / 8 > 0) {
+		// Join enumeration can invalidate the grouped winner before its new inputs have been priced.
+		stages[1].optional_work_limit = remaining / 8;
+		stages.push_back({SearchStageId(2), vector<RuleId> {}});
 	}
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);
@@ -783,6 +827,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	info.initial_contexts += engine.GetContextCount();
 	CheckCurrent();
 	mark(2);
+	info.pre_search_work += budget.GetConsumedWork();
 	auto result = engine.OptimizeStages(root, required, stages, environment);
 	mark(3);
 	CheckCurrent();

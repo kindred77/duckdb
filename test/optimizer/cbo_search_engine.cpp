@@ -2272,7 +2272,7 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 }
 } // namespace
 
-TEST_CASE("CBO formal costing reuses only logical seed statistics on identical child inputs",
+TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identical child inputs",
           "[cbo][cbo_input_contexts][cbo_seed_pair]") {
 	const bool refine = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
@@ -2302,10 +2302,11 @@ TEST_CASE("CBO formal costing reuses only logical seed statistics on identical c
 	parent.derive_plan_statistics = true;
 	auto physical = FrameworkStatistics(statistics, root, 3, budget);
 	PlanStatistics seed;
+	PlanStatistics sibling;
 	idx_t visits = 0;
 	parent.finalize = [&, parent](const CostContext &plan, SearchBudget &, bool initial) {
 		FinalizedCandidate result;
-		result.implementation = parent.implementation;
+		result.implementation = plan.implementation;
 		result.properties = parent.derive(plan.key.required, {});
 		result.cost = parent.cost;
 		REQUIRE(plan.statistics);
@@ -2319,6 +2320,12 @@ TEST_CASE("CBO formal costing reuses only logical seed statistics on identical c
 			}
 		} else {
 			visits++;
+			if (!sibling.current) {
+				sibling = {plan.statistics, plan.baseline_statistics};
+			} else {
+				CHECK(plan.statistics == sibling.current);
+				CHECK(plan.baseline_statistics == sibling.baseline);
+			}
 			if (!refine) {
 				CHECK(plan.statistics == seed.current);
 				CHECK(plan.baseline_statistics == seed.baseline);
@@ -2326,13 +2333,16 @@ TEST_CASE("CBO formal costing reuses only logical seed statistics on identical c
 		}
 		return optional<FinalizedCandidate>(std::move(result));
 	};
-	provider.candidates = {leaf, parent};
+	auto other = FrameworkParent(expression, 3, {child});
+	other.derive_plan_statistics = true;
+	other.finalize = parent.finalize;
+	provider.candidates = {leaf, parent, other};
 	provider.seeds = {1, 2};
 	SearchEngine engine(memo, statistics, budget, provider, pruning);
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(seed.current);
-	CHECK(visits > 0);
+	CHECK(visits == 2);
 	con.Rollback();
 }
 
@@ -5006,7 +5016,9 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
-	REQUIRE(rules.GetEnabledExplorationRules().size() == 1);
+	REQUIRE(registry.GetRuleCount() > 0);
+	REQUIRE(registry.GetRuleName(RuleId(0)) == "native_join_graph_alternatives");
+	REQUIRE(rules.GetEnabledExplorationRules().size() == registry.GetRuleCount());
 	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, &rules, true);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -5033,8 +5045,10 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	CHECK(late_transform == !disabled);
 	CHECK(early_implementation);
 	CHECK(rules.GetCandidateRecords().empty() == disabled);
-	CHECK(engine.GetStageResults()[0].exploration_rules == vector<bool> {false});
-	CHECK(engine.GetStageResults()[1].exploration_rules == vector<bool> {!disabled});
+	vector<bool> expected(registry.GetRuleCount(), false);
+	CHECK(engine.GetStageResults()[0].exploration_rules == expected);
+	expected[0] = !disabled;
+	CHECK(engine.GetStageResults()[1].exploration_rules == expected);
 	CHECK(result.best->key.statistics == statistics.GetVersion());
 	CHECK(budget.GetConsumedWork() > 0);
 	CHECK_FALSE(budget.IsExhausted());
@@ -5408,7 +5422,9 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	CHECK(seed->key.stage == SearchStageId(10));
 	CHECK(seed->key.statistics.memo == *stopped);
 	CHECK(resumed.result.outcome == SearchOutcome::COMPLETED);
-	CHECK(resumed.exploration_rules == vector<bool> {resume_join, false});
+	vector<bool> expected_rules(registry.GetRuleCount(), false);
+	expected_rules[0] = resume_join;
+	CHECK(resumed.exploration_rules == expected_rules);
 	CHECK(result.outcome == (first_deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : expected));
 	REQUIRE(result.best);
 	CHECK(result.best->IsExecutable());
@@ -5504,10 +5520,11 @@ TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen id
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SECTION("unknown rule") {
-		CHECK_THROWS_MATCHES(engine.OptimizeStages(root, required,
-		                                           {{SearchStageId(1), vector<RuleId> {}},
-		                                            {SearchStageId(2), vector<RuleId> {RuleId(9)}}}),
-		                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("rule")));
+		CHECK_THROWS_MATCHES(
+		    engine.OptimizeStages(root, required,
+		                          {{SearchStageId(1), vector<RuleId> {}},
+		                           {SearchStageId(2), vector<RuleId> {RuleId(registry.GetRuleCount())}}}),
+		    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("rule")));
 		CHECK(engine.GetJobEvents().empty());
 		CHECK(budget.GetConsumedWork() == 0);
 	}

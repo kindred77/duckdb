@@ -12,6 +12,10 @@ class LogicalGet;
 //! Only this stop preserves private derivation cursors. Other exceptions discard them.
 struct NativeCandidateBudgetExhausted {};
 
+//! Compare a pushed scan with its frozen invocation when the native pass proves the table filters separately.
+bool NativeScanInvocationsEqual(const LogicalGet &left, const LogicalGet &right,
+                                const std::function<void()> &checkpoint);
+
 //! Equal frozen scan descriptions; callers also preserve the source evaluation occurrence.
 bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint);
 

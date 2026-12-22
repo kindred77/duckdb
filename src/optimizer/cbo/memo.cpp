@@ -886,24 +886,46 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		}
 		empty_join_source = proof.source;
 	}
-	idx_t merged_occurrence = 0;
+	vector<idx_t> merged_occurrences;
 	if (candidate.scan_pair) {
 		const auto &proof = *candidate.scan_pair;
 		if (&proof.memo.get() != this || (origin && origin->source != proof.source) ||
-		    !IsCurrentLogicalExpression(proof.source, proof.source_identity) ||
-		    !IsCurrentLogicalExpression(proof.retained, proof.retained_identity) ||
-		    !IsCurrentLogicalExpression(proof.removed, proof.removed_identity) ||
-		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target) || proof.retained == proof.removed ||
-		    candidate.expressions.front().scan_source != proof.retained || HasMergedScan(proof.retained) ||
-		    HasMergedScan(proof.removed)) {
+		    !IsCurrentLogicalExpression(proof.source, proof.source_identity) || proof.matches.empty() ||
+		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target)) {
 			throw InvalidInputException("Stale or unrelated aggregate scan pair");
 		}
-		const auto &removed = GetExpression(proof.removed);
-		if (!removed.occurrence || !removed.children.empty() ||
-		    removed.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
-			throw InvalidInputException("Missing aggregate scan occurrence");
+		merged_occurrences.resize(candidate.expressions.size());
+		unordered_set<idx_t> seen;
+		for (const auto &match : proof.matches) {
+			if (!IsCurrentLogicalExpression(match.retained, match.retained_identity) ||
+			    !IsCurrentLogicalExpression(match.removed, match.removed_identity) || HasMergedScan(match.retained) ||
+			    HasMergedScan(match.removed)) {
+				throw InvalidInputException("Stale aggregate scan identity");
+			}
+			const auto &removed = GetExpression(match.removed);
+			const auto &retained = GetExpression(match.retained);
+			if (!removed.occurrence || !retained.occurrence || !removed.children.empty() ||
+			    !retained.children.empty() || !seen.insert(removed.occurrence).second ||
+			    !seen.insert(retained.occurrence).second ||
+			    removed.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+			    retained.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET) {
+				throw InvalidInputException("Missing or repeated aggregate scan occurrence");
+			}
+			idx_t matches = 0;
+			for (idx_t i = 0; i < candidate.expressions.size(); i++) {
+				const auto scan = candidate.expressions[i].scan_source;
+				if (scan == match.removed) {
+					throw InvalidInputException("Aggregate scan pair still contains its removed scan");
+				}
+				if (scan == match.retained) {
+					merged_occurrences[i] = removed.occurrence;
+					matches++;
+				}
+			}
+			if (matches != 1) {
+				throw InvalidInputException("Aggregate scan pair requires exactly one retained scan");
+			}
 		}
-		merged_occurrence = removed.occurrence;
 	}
 	idx_t projection_occurrence = 0;
 	if (candidate.volatile_projection) {
@@ -1306,7 +1328,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			    expression.partition_estimate, row_number && inserted.empty(), auxiliary_source, auxiliary_occurrence,
 			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
 			    root ? projection_occurrence : (inserted.size() == 1 ? selection_occurrence : 0), empty_join_source,
-			    inserted.empty() ? merged_occurrence : 0);
+			    candidate.scan_pair ? merged_occurrences[inserted.size()] : 0);
 			if (root && result.group == insertion_target) {
 				return result;
 			}

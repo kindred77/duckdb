@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
@@ -255,7 +256,8 @@ TEST_CASE("CBO isolates column data occurrences and rejects unsafe layouts",
 }
 
 static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &prepared, const string &sql,
-                                           optional_idx work_limit = {}) {
+                                           optional_idx work_limit = {},
+                                           optional<vector<SearchStage>> stages = nullopt) {
 	optional_ptr<PhysicalOperator> fixed;
 	con.BeginTransaction();
 	{
@@ -265,6 +267,7 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 		CostBasedOptimizerOptions options;
+		options.stages = std::move(stages);
 		if (work_limit.IsValid()) {
 			options.optional_work_limit = work_limit.GetIndex();
 		}
@@ -835,8 +838,8 @@ TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
 	                          "CREATE TABLE l(i INTEGER); CREATE TABLE r(j INTEGER);"
 	                          "INSERT INTO l VALUES (1),(2),(NULL); INSERT INTO r VALUES (1),(1)"));
-	const string sql = "SELECT i,m FROM (SELECT i,max(i) m,count(j) n FROM l LEFT JOIN r ON i=j GROUP BY i) "
-	                   "ORDER BY i NULLS LAST";
+	const string branch = "SELECT i,m FROM (SELECT i,max(i) m,count(j) n FROM l LEFT JOIN r ON i=j GROUP BY i)";
+	const auto sql = branch + " ORDER BY i NULLS LAST";
 	const string lateral =
 	    "SELECT a,j FROM (VALUES (1,[3,4]),(2,[])) t(a,i), LATERAL (SELECT UNNEST(i)) u(j) ORDER BY j";
 	auto has_delim = [&] {
@@ -857,6 +860,12 @@ TEST_CASE("CBO releases unused join payloads and rewrites dependent grouping and
 		                       });
 		return width;
 	};
+	for (const string &aggregate : {string("count(*)"), string("count(i)")}) {
+		CAPTURE(aggregate);
+		const auto branches = branch + " UNION ALL SELECT i,count(*) FROM l GROUP BY i UNION ALL SELECT i," +
+		                      aggregate + " FROM l GROUP BY i";
+		CHECK(ComparisonJoinCandidates(con, branches).empty());
+	}
 	CHECK(ComparisonJoinCandidates(con, sql).empty());
 	// Bypass the binder shortcut so the optimizer sees the correlated input.
 	REQUIRE_NO_FAIL(con.Query("SET delim_join_as_cte=false; SET disabled_optimizers='filter_pushdown'"));
@@ -1290,6 +1299,85 @@ TEST_CASE("CBO propagates exact constants before filter search", "[cbo][cbo_plan
 	REQUIRE(CHECK_COLUMN(*count, 0, {2}));
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='constant_propagation'"));
 	check(sql, false, {42, 42});
+}
+
+TEST_CASE("CBO grouped payload reuse preserves independent join inputs",
+          "[cbo][cbo_plan_selection][cbo_aggregate_reuse]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE owners(k INTEGER, d INTEGER);"
+	                          "INSERT INTO owners VALUES (1,10),(1,10),(2,20),(NULL,10);"
+	                          "CREATE TABLE dim(d INTEGER, label VARCHAR); INSERT INTO dim VALUES (10,'x'),(20,'y');"
+	                          "CREATE TABLE facts(k INTEGER, v INTEGER, w INTEGER);"
+	                          "INSERT INTO facts VALUES (1,10,1),(1,20,2),(2,NULL,3),(NULL,50,4);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO facts SELECT 1,1,0 FROM range(100000); ANALYZE facts"));
+	NativeRuleRegistry registry;
+	RegisterNativeRowNumberRules(registry);
+	RegisterNativeAggregateRules(registry);
+	vector<RuleId> rules;
+	for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+		if (registry.GetRuleName(RuleId(i)) == "aggregate_reuse") {
+			rules.emplace_back(i);
+		}
+	}
+	REQUIRE(rules.size() == 1);
+	vector<SearchStage> stages {{SearchStageId(0), vector<RuleId> {}, 4096}, {SearchStageId(1), rules}};
+	auto check = [&](const string &column, bool eligible, int64_t expected, bool focused = false) {
+		const string sql = "SELECT sum(f." + column +
+		                   "),o.k,d.label FROM owners o JOIN dim d ON o.d=d.d "
+		                   "JOIN facts f USING(k) WHERE o.k IN (SELECT k FROM facts GROUP BY k HAVING sum(v)>25) "
+		                   "GROUP BY o.k,d.label";
+		CAPTURE(column, eligible, focused);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed =
+		    InstallFixedQuery(con, *prepared, sql, 300000, focused ? optional<vector<SearchStage>>(stages) : nullopt);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == (eligible ? 3 : 4));
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {expected}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {1}));
+		REQUIRE(CHECK_COLUMN(*result, 2, {"x"}));
+	};
+	check("v", true, 200060, true);
+	check("v", true, 200060);
+	check("w", false, 6);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='aggregate_reuse'"));
+	check("v", false, 200060);
+}
+
+TEST_CASE("CBO reuses duplicate-insensitive payloads across materialized CTE consumers",
+          "[cbo][cbo_plan_selection][cbo_materialized_reuse]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE owners(k INTEGER, d INTEGER);"
+	                          "INSERT INTO owners VALUES (1,10),(1,10),(2,20),(NULL,10);"
+	                          "CREATE TABLE facts(k INTEGER, v INTEGER);"
+	                          "INSERT INTO facts VALUES (1,10),(1,20),(2,NULL),(NULL,50);"
+	                          "INSERT INTO facts SELECT 3,1 FROM range(10000); ANALYZE;"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	auto check = [&](const string &function, bool eligible, int64_t expected) {
+		const string sql =
+		    "WITH payload AS MATERIALIZED (SELECT o.k,f.v FROM owners o JOIN facts f USING(k) WHERE o.d=10), "
+		    "stats AS (SELECT f.k," +
+		    function +
+		    "(f.v) v FROM facts f WHERE f.k IN (SELECT k FROM payload) GROUP BY f.k) "
+		    "SELECT p.k,s.v FROM payload p JOIN stats s USING(k)";
+		CAPTURE(function, eligible);
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql, 300000);
+		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == (eligible ? 2 : 3));
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1, 1, 1, 1}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {expected, expected, expected, expected}));
+	};
+	check("min", true, 10);
+	check("sum", false, 30);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='aggregate_reuse'"));
+	check("min", false, 10);
 }
 
 TEST_CASE("CBO aggregate rewrites retain scan pair lineage", "[cbo][cbo_plan_selection][cbo_aggregate_scan_pair]") {
@@ -6244,8 +6332,8 @@ TEST_CASE("CBO distinguishes cached small cross product batches from early stopp
 TEST_CASE("CBO checks all cross product columns before caching projected CTE batches",
           "[cbo][cbo_plan_selection][cbo_cte_cache_types]") {
 	const bool left = GENERATE(false, true);
-	const string payload =
-	    GENERATE("struct_pack(v := i)", "[i]", "[i]::BIGINT[1]", "struct_pack(v := [i])", "map([i],[i])");
+	const string payload = GENERATE("struct_pack(v := i)", "[i]", "[i]::BIGINT[1]", "struct_pack(v := [i])",
+	                                "map([i],[i])", "i::VARIANT", "struct_pack(v := i::VARIANT)");
 	const bool cached = payload == "struct_pack(v := i)";
 	CAPTURE(left, payload);
 	DuckDB db(nullptr);
@@ -6799,7 +6887,8 @@ TEST_CASE("CBO keeps a buffered probe live across an independent CTE build",
 TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan_selection][cbo_cte_phases]") {
 	const auto threads = GENERATE(1, 2);
 	const bool reverse = GENERATE(false, true);
-	CAPTURE(threads, reverse);
+	const bool relay = GENERATE(false, true);
+	CAPTURE(threads, reverse, relay);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
@@ -6809,8 +6898,10 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 		return buffers.GetMemoryUsageInfo()[idx_t(MemoryTag::COLUMN_DATA)].size;
 	};
 	const auto baseline = memory();
-	const string sql = "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), "
-	                   "b AS MATERIALIZED (SELECT i FROM a) SELECT l.i,r.i,s.i FROM ";
+	const string source = relay ? "bridge AS MATERIALIZED (SELECT i FROM a), b AS MATERIALIZED (SELECT i FROM bridge)"
+	                            : "b AS MATERIALIZED (SELECT i FROM a)";
+	const string sql =
+	    "WITH a AS MATERIALIZED (SELECT i FROM cbo_cte_lifecycle_source()), " + source + " SELECT l.i,r.i,s.i FROM ";
 	const string left = "(SELECT i FROM a LIMIT 1) l";
 	const string right = "(SELECT i FROM b LIMIT 1 OFFSET 65536) r";
 	const string tail = " CROSS JOIN (SELECT i FROM b LIMIT 1 OFFSET 131072) s";
@@ -6818,7 +6909,8 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 	    PrepareFixedCTEPlan(con, sql + (reverse ? right : left) + " CROSS JOIN " + (reverse ? left : right) + tail,
 	                        200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	auto &outer = plan.root->Cast<PhysicalCTE>();
-	auto &inner = outer.children[1].get().Cast<PhysicalCTE>();
+	auto &next = outer.children[1].get().Cast<PhysicalCTE>();
+	auto &inner = relay ? next.children[1].get().Cast<PhysicalCTE>() : next;
 	for (idx_t run = 0; run < 2; run++) {
 		auto result = plan.prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
@@ -6845,15 +6937,35 @@ TEST_CASE("CBO accounts for dependent CTE exchanges separately", "[cbo][cbo_plan
 		    reverse ? (PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + idx_t(threads > 1)) * STANDARD_VECTOR_SIZE : 0;
 		CHECK(plan.delivery_writes == double((CTELifecycleSource::ROWS + copied) * sizeof(int64_t)));
 		CHECK(readers.buffered == 2 - idx_t(reverse));
+		const auto appended = inner.exchange->AppendedChunkCount();
+		const auto total = (CTELifecycleSource::ROWS + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+		const auto needed = 131072 / STANDARD_VECTOR_SIZE + 1;
+		CHECK(appended >= needed);
+		CHECK(appended <= total);
+		if (threads == 1) {
+			// A buffered source yields between windows even when the downstream spool stops throttling.
+			const auto window = PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS;
+			const auto prefix = MinValue<idx_t>(total, ((needed + window - 1) / window) * window);
+			CHECK(appended == (relay || reverse ? prefix : total));
+		}
 		CHECK(inner.working_table->Count() == (reverse ? CTELifecycleSource::ROWS : 0));
 		const auto reserved =
 		    outer.working_table->AllocationSize() / buffers.GetBlockSize() * buffers.GetBlockAllocSize();
+		if (relay) {
+			REQUIRE(next.exchange);
+			CHECK(next.exchange->GetConsumerSummary().buffered == 1);
+			REQUIRE(next.working_table);
+			CHECK(next.working_table->Count() == 0);
+		}
 		CHECK(memory() == baseline + (1 + idx_t(reverse)) * reserved + 2 * buffers.GetBlockAllocSize());
 		REQUIRE(plan.cost.deferred_memory);
-		CHECK(plan.cost.deferred_memory->retained_bytes == double(2 * reserved));
-		const auto chunks = (1 + idx_t(reverse)) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS + (threads == 1 ? 0 : 2);
+		// A relay reserves its fallback table even when execution uses only its buffered reader.
+		const auto retained = (2 + idx_t(relay)) * reserved;
+		CHECK(plan.cost.deferred_memory->retained_bytes == double(retained));
+		const auto chunks = (1 + idx_t(reverse) + idx_t(relay)) * PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS +
+		                    (threads == 1 ? 0 : 2 + idx_t(relay));
 		CHECK(plan.cost.deferred_memory->conditional_peak_bytes ==
-		      double(2 * reserved + chunks * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
+		      double(retained + chunks * STANDARD_VECTOR_SIZE * sizeof(int64_t)));
 		CHECK(plan.cost.GetRequiredPeakMemory() == double(2 * buffers.GetBlockAllocSize()));
 		CHECK(control->active == 0);
 	}

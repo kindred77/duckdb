@@ -614,6 +614,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	}
 	const auto type = snapshot.GetOperator().type;
 	const bool recursive = type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+	const bool materialized = type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 	const bool positional_inputs =
 	    recursive || type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_UNION ||
 	    type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT;
@@ -626,14 +627,15 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			frame->unchanged = false;
 		}
 		// A window over an opaque group retains the binding's exact input positions.
-		if (frame && ((node->type == LogicalOperatorType::LOGICAL_WINDOW &&
-		               (binding.children.size() != 1 || binding.children.front().expression.IsValid())) ||
-		              (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		               node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
-		               node->type != LogicalOperatorType::LOGICAL_DELIM_JOIN &&
-		               node->type != LogicalOperatorType::LOGICAL_ASOF_JOIN &&
-		               node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
-		               node->type != LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && !positional_inputs))) {
+		if (frame &&
+		    ((node->type == LogicalOperatorType::LOGICAL_WINDOW &&
+		      (binding.children.size() != 1 || binding.children.front().expression.IsValid())) ||
+		     (binding.children.size() >= 2 && node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		      node->type != LogicalOperatorType::LOGICAL_ANY_JOIN &&
+		      node->type != LogicalOperatorType::LOGICAL_DELIM_JOIN &&
+		      node->type != LogicalOperatorType::LOGICAL_ASOF_JOIN &&
+		      node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+		      node->type != LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && !materialized && !positional_inputs))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}
 	}
@@ -642,7 +644,7 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
 	}
 	TableIndex original_cte;
-	if (mandatory && (recursive || type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE)) {
+	if (mandatory && (recursive || materialized)) {
 		auto &cte = node->Cast<LogicalCTE>();
 		original_cte = cte.table_index;
 		cte.table_index = binder.GenerateTableIndex();
@@ -711,7 +713,8 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 			}
 			unchanged_child = unchanged_child && original[slot] == actual[position];
 		}
-		if ((restore_input_layout || (original_cte.IsValid() && i == 0)) &&
+		// CTE readers address producer columns by position even when copying an optional rule binding.
+		if ((restore_input_layout || (materialized && i == 0)) &&
 		    (!preserves_order || actual.size() != original.size())) {
 			if (nodes >= maximum_nodes) {
 				throw InvalidInputException("Native rule fragment layout node limit exceeded");

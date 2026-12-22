@@ -450,6 +450,8 @@ struct SearchEngine::State {
 	idx_t frontier_comparisons = 0;
 	unordered_set<idx_t> deferred_admissions;
 	vector<unique_ptr<OptimizationContext>> contexts;
+	//! Sibling jobs can finalize before either cost is published. Do not retain discarded plans.
+	unordered_map<hash_t, weak_ptr<const CostContext>> logical_statistics;
 	unordered_map<idx_t, SearchTaskId> context_tasks;
 	MemoRequestRegistry requests;
 	MemoSearch jobs;
@@ -486,6 +488,7 @@ struct SearchEngine::State {
 		if (!statistics_version || !(version == *statistics_version) || provider_version != implementation_version) {
 			scheduler.reset();
 			requests.Clear();
+			logical_statistics.clear();
 			contexts.clear();
 			context_tasks.clear();
 			statistics_version = version;
@@ -501,6 +504,7 @@ struct SearchEngine::State {
 				throw InternalException("Inputs changed during CBO search");
 			}
 			requests.Clear();
+			logical_statistics.clear();
 			contexts.clear();
 			context_tasks.clear();
 			statistics_version = version;
@@ -933,6 +937,18 @@ struct SearchEngine::State {
 		return cost;
 	}
 
+	hash_t LogicalStatisticsHash(const CostContext &plan) {
+		auto hash = MixContextHash(Hash(plan.context.index), Hash(plan.expression.index));
+		for (auto &child : plan.children) {
+			budget.RecordMandatoryWork();
+			hash = MixContextHash(hash, child->statistics->HashValue());
+			if (child->baseline_statistics != child->statistics) {
+				hash = MixContextHash(hash, child->baseline_statistics->HashValue());
+			}
+		}
+		return hash;
+	}
+
 	void PublishCost(OptimizationContext &context, const shared_ptr<CostContext> &record, CostEstimate cost,
 	                 bool pruned = false) {
 		record->cost = std::move(cost);
@@ -944,29 +960,28 @@ struct SearchEngine::State {
 		context.cost_contexts.push_back(record);
 	}
 
-	// A seed belongs to this optimization context. Only its unmodified logical derivation can be reused.
-	void ReuseSeedStatistics(const CostContext &seed, CostContext &plan) {
-		if (!plan.derive_plan_statistics || plan.enforcer || seed.enforcer || seed.statistics_refined ||
-		    !seed.derive_plan_statistics || seed.expression != plan.expression ||
-		    seed.children.size() != plan.children.size()) {
+	// A physical refinement is specific to the implementation that produced it.
+	void ReuseLogicalStatistics(const CostContext &source, CostContext &plan) {
+		if (source.context != plan.context || !plan.derive_plan_statistics || plan.enforcer || source.enforcer ||
+		    source.statistics_refined || !source.derive_plan_statistics || source.expression != plan.expression ||
+		    source.children.size() != plan.children.size()) {
 			return;
 		}
-		D_ASSERT(seed.context == plan.context);
 		for (idx_t i = 0; i < plan.children.size(); i++) {
 			budget.RecordMandatoryWork();
-			auto &prior = *seed.children[i];
+			auto &prior = *source.children[i];
 			auto &input = *plan.children[i];
 			if (input.statistics != prior.statistics || input.baseline_statistics != prior.baseline_statistics ||
 			    input.key.group != prior.key.group || input.OwnsStatistics() != prior.OwnsStatistics()) {
 				return;
 			}
 		}
-		if (seed.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key.group)) {
+		if (source.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key.group)) {
 			return;
 		}
-		plan.group_statistics = seed.group_statistics;
-		plan.statistics = seed.statistics;
-		plan.baseline_statistics = seed.baseline_statistics;
+		plan.group_statistics = source.group_statistics;
+		plan.statistics = source.statistics;
+		plan.baseline_statistics = source.baseline_statistics;
 	}
 
 	shared_ptr<CostContext> PrepareCost(OptimizationContext &context, OptimizationContextId id,
@@ -978,8 +993,18 @@ struct SearchEngine::State {
 			plan = std::move(*suspended);
 		} else {
 			plan = BeginCosting(context, id, candidate, children);
-			if (!initial && context.seed_plan) {
-				ReuseSeedStatistics(*context.seed_plan, *plan);
+			if (!initial && plan->derive_plan_statistics && !plan->enforcer) {
+				if (context.seed_plan) {
+					ReuseLogicalStatistics(*context.seed_plan, *plan);
+				}
+				if (!plan->statistics) {
+					auto prior = logical_statistics.find(LogicalStatisticsHash(*plan));
+					if (prior != logical_statistics.end()) {
+						if (auto source = prior->second.lock()) {
+							ReuseLogicalStatistics(*source, *plan);
+						}
+					}
+				}
 			}
 			plan->DeriveStatistics(memo, statistics, budget);
 		}
@@ -1023,6 +1048,9 @@ struct SearchEngine::State {
 			}
 		}
 		plan->input = CostForContext(std::move(finalized.cost), context.key);
+		if (!initial && plan->derive_plan_statistics && !plan->enforcer && !plan->statistics_refined) {
+			logical_statistics.insert_or_assign(LogicalStatisticsHash(*plan), plan);
+		}
 		return plan;
 	}
 

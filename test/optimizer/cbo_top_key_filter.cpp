@@ -42,7 +42,6 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
-#include <atomic>
 #include <exception>
 #include <thread>
 
@@ -3507,85 +3506,71 @@ TEST_CASE("CBO fixed TopKey roots recover after cancellation witnessed beyond an
 						annotated_lock_guard<annotated_shared_mutex> lock(data->lock);
 						return make_pair(data->initialized.load(), data->constant);
 					};
-					bool interrupted = false;
-					for (idx_t attempt = 0; attempt < 3 && !interrupted; attempt++) {
-						CAPTURE(attempt);
-						vector<vector<pair<bool, Value>>> other_before(fresh.size());
-						for (idx_t other = 0; other < fresh.size(); other++) {
-							for (auto &state : fresh[other]) {
-								other_before[other].push_back(state ? snapshot(state) : make_pair(false, Value()));
+					vector<vector<pair<bool, Value>>> other_before(fresh.size());
+					for (idx_t other = 0; other < fresh.size(); other++) {
+						for (auto &state : fresh[other]) {
+							other_before[other].push_back(state ? snapshot(state) : make_pair(false, Value()));
+						}
+					}
+					const auto poison = Value::BIGINT(-1);
+					for (auto &state : fresh[plan]) {
+						state->SetValue(poison);
+					}
+					bool requested = false;
+					auto &config = ClientConfig::GetConfig(*con.context);
+					auto previous_collector = config.get_result_collector;
+					idx_t collections = 0;
+					config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+						REQUIRE(&data.physical_plan->Root() == roots[plan].get());
+						collections++;
+						return PhysicalResultCollector::GetResultCollector(context, data);
+					};
+					unique_ptr<QueryResult> result;
+					try {
+						result = prepared.Submit();
+						result->Materialize();
+						for (;;) {
+							const auto state = result->ExecuteTask();
+							if (IsTerminal(state)) {
+								break;
+							}
+							const auto boundary = snapshot(fresh[plan][1]);
+							if (boundary.first && !Value::NotDistinctFrom(boundary.second, poison)) {
+								// Hold the driving thread between task slices until the request is delivered.
+								std::thread interrupter([&]() { con.Interrupt(); });
+								interrupter.join();
+								requested = con.context->IsInterrupted();
+								break;
+							}
+							if (state == QueryResultState::BLOCKED || state == QueryResultState::NO_TASKS_AVAILABLE) {
+								result->WaitForTask();
 							}
 						}
-						const auto poison = Value::BIGINT(-1);
-						for (auto &state : fresh[plan]) {
-							state->SetValue(poison);
-						}
-						std::atomic<bool> ready {false}, finished {false}, witnessed {false};
-						std::exception_ptr worker_error;
-						auto &config = ClientConfig::GetConfig(*con.context);
-						auto previous_collector = config.get_result_collector;
-						idx_t collections = 0;
-						config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
-							REQUIRE(&data.physical_plan->Root() == roots[plan].get());
-							collections++;
-							return PhysicalResultCollector::GetResultCollector(context, data);
-						};
-						std::thread interrupter([&]() {
-							ready.store(true);
-							try {
-								while (!finished.load()) {
-									auto boundary = snapshot(fresh[plan][1]);
-									if (boundary.first && !Value::NotDistinctFrom(boundary.second, poison)) {
-										witnessed.store(true);
-										con.Interrupt();
-										break;
-									}
-									std::this_thread::yield();
-								}
-							} catch (...) {
-								worker_error = std::current_exception();
-							}
-						});
-						while (!ready.load()) {
-							std::this_thread::yield();
-						}
-						unique_ptr<QueryResult> result;
-						try {
-							result = prepared.Execute();
-						} catch (...) {
-							finished.store(true);
-							interrupter.join();
-							config.get_result_collector = previous_collector;
-							throw;
-						}
-						finished.store(true);
-						interrupter.join();
+						result->Complete();
+					} catch (...) {
 						config.get_result_collector = previous_collector;
-						if (worker_error) {
-							std::rethrow_exception(worker_error);
+						throw;
+					}
+					config.get_result_collector = previous_collector;
+					CAPTURE(requested);
+					REQUIRE(collections == 1);
+					REQUIRE(requested);
+					REQUIRE(result->HasError());
+					REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
+					REQUIRE(result->GetError().find(InterruptException::INTERRUPT_MESSAGE) != string::npos);
+					cancellations++;
+					for (idx_t other = 0; other < fresh.size(); other++) {
+						if (other == plan) {
+							continue;
 						}
-						REQUIRE(collections == 1);
-						if (result->HasError()) {
-							REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
-							REQUIRE(result->GetError().find(InterruptException::INTERRUPT_MESSAGE) != string::npos);
-							REQUIRE(witnessed.load());
-							interrupted = true;
-							cancellations++;
-						}
-						for (idx_t other = 0; other < fresh.size(); other++) {
-							if (other == plan) {
-								continue;
-							}
-							for (idx_t state = 0; state < fresh[other].size(); state++) {
-								if (fresh[other][state]) {
-									auto after = snapshot(fresh[other][state]);
-									REQUIRE(after.first == other_before[other][state].first);
-									REQUIRE(Value::NotDistinctFrom(after.second, other_before[other][state].second));
-								}
+						for (idx_t state = 0; state < fresh[other].size(); state++) {
+							if (fresh[other][state]) {
+								auto after = snapshot(fresh[other][state]);
+								REQUIRE(after.first == other_before[other][state].first);
+								REQUIRE(Value::NotDistinctFrom(after.second, other_before[other][state].second));
 							}
 						}
 					}
-					REQUIRE(interrupted);
 				};
 				CheckTopKeyMatrix(con, oracle, sql, threads, true, false, true, input, {}, 4, cancel);
 				REQUIRE(cancellations == 2);

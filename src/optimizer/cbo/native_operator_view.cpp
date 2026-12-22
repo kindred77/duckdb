@@ -1104,6 +1104,12 @@ bool NativeScanFiltersEqual(const TableFilterSet &left, const TableFilterSet &ri
 }
 
 bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std::function<void()> &checkpoint) {
+	return NativeScanInvocationsEqual(left, right, checkpoint) &&
+	       NativeScanFiltersEqual(left.table_filters, right.table_filters, checkpoint);
+}
+
+bool NativeScanInvocationsEqual(const LogicalGet &left, const LogicalGet &right,
+                                const std::function<void()> &checkpoint) {
 	checkpoint();
 	if (!left.bind_data.shares_with(right.bind_data) || left.table_index != right.table_index ||
 	    left.function != right.function || left.function.GetDefinition() != right.function.GetDefinition() ||
@@ -1118,7 +1124,6 @@ bool NativeScansEqual(const LogicalGet &left, const LogicalGet &right, const std
 	    left.function.parallelism != right.function.parallelism || left.names != right.names || left.bind_info ||
 	    right.bind_info || left.dynamic_filters || right.dynamic_filters ||
 	    left.projection_ids != right.projection_ids || left.GetColumnIds() != right.GetColumnIds() ||
-	    !NativeScanFiltersEqual(left.table_filters, right.table_filters, checkpoint) ||
 	    left.parameters.size() != right.parameters.size() ||
 	    left.named_parameters.size() != right.named_parameters.size() ||
 	    left.source_ordinality != right.source_ordinality || left.ordinality_idx != right.ordinality_idx ||

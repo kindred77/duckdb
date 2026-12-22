@@ -1576,3 +1576,30 @@ LEFT JOIN ON i=j AND j=2 仅右侧有约束。原生及相邻 C++ 8/8，补计�
 送入左侧，调用三次。CBO 将其保留在连接上方，调用两次。两侧关闭 join_filter_pushdown 均无变化，
 关闭 filter_pushdown 后原生也返回 1、调用两次。本项没有 OR，未改变易变求值域来迎合计划差异，
 未将强制 CBO 的该文件计为通过。整体门需核对两入口的易变求值合同。
+
+#### 易变谓词的入口对照
+
+在 2fa31191f68 工作树使用 reldebug shell，单线程、256MB、预算 300000。每组新建内存库，
+按原文件顺序执行 guaranteed_join_filters_volatile.test 全部建表、序列重置和 19 条查询，
+逐条读取结果，避免首个失败掩盖后续差异。
+
+| debug_enable_cbo | disabled_optimizers | 第 97 行 count | 第 104 行 currval | 其余 17 条符合原期望 |
+| --- | --- | ---: | ---: | ---: |
+| false | 空 | 2 | 3 | 17 |
+| false | filter_pushdown | 1 | 2 | 17 |
+| true | 空 | 1 | 2 | 17 |
+| true | filter_pushdown | 1 | 2 | 17 |
+
+差异影响结果及序列状态。第 112 行 IN、第 142 行易变投影和第 155 行共享 CTE 均未复现。
+原生 PushdownFilterJoin 在有待处理易变过滤时阻止从右向左推断过滤，但仍把待处理过滤交给左输入。
+因此只禁用推断不能解决入口差异。#9 保留原断言，验收时同时检查默认和禁用下推两种配置下
+各自的原生结果与序列值。若需提前确定求值位置，应在候选竞争前统一，禁止成本选胜改变副作用次数。
+
+修复后，NormalizeInput 在原遍历中识别直接位于比较 SEMI、ANTI 之上的易变过滤，
+沿用原生 FilterPushdown，在进入 Memo 前确定求值域。普通入口保留计算投影，安全视图沿用原模式。
+已做域依赖下推时不重复触发，禁用 filter_pushdown 时不执行。未新增表达式复制、选胜规则或回退入口。
+
+同口径重放四组各 19 条，开启下推的 CBO 第 97、104 行恢复为 2、3，禁用时仍为 1、2，
+其余结果不变。强制 CBO 原文件 1/1 通过。新增 volatile_filter_join.test 覆盖 SEMI、ANTI
+和禁用下推，与 native_filter_order、predicate_equivalence、两份 guaranteed_join_filters
+及 cbo_filter_search_progress 合计 6/6 通过，零跳过。关闭该原例，未外推到任意跨层易变谓词。

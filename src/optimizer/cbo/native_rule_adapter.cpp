@@ -1,5 +1,8 @@
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/optimizer/window_fusion.hpp"
 #include "duckdb/optimizer/scalar_fn_pushdown.hpp"
@@ -14,6 +17,7 @@
 #include "duckdb/optimizer/remove_redundant_distinct.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/projection_pullup.hpp"
+#include "duckdb/optimizer/common_subplan_optimizer.hpp"
 #include "duckdb/optimizer/cte_join_filter_pusher.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
@@ -115,6 +119,70 @@ void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBu
 		root.ResolveOperatorTypes();
 	}
 }
+
+// A MARK consumer only needs its keys until aggregate reuse introduces a payload reader.
+void PreserveAggregateInputs(LogicalOperator &root, RemoveUnusedColumns &unused, SearchBudget &budget) {
+	unordered_map<TableIndex, reference<LogicalOperator>> producers;
+	vector<reference<LogicalOperator>> pending {root};
+	while (!pending.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return;
+		}
+		auto &op = pending.back().get();
+		pending.pop_back();
+		for (auto &child : op.children) {
+			pending.emplace_back(*child);
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			producers.emplace(op.Cast<LogicalMaterializedCTE>().table_index, *op.children[0]);
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.expressions.empty() ||
+		    !op.Cast<LogicalAggregate>().IgnoresDuplicates() || op.children.size() != 1) {
+			continue;
+		}
+		reference<LogicalOperator> input = *op.children[0];
+		while (input.get().children.size() == 1) {
+			budget.CheckInterrupt();
+			input = *input.get().children[0];
+		}
+		if (input.get().type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    input.get().Cast<LogicalComparisonJoin>().join_type != JoinType::MARK) {
+			continue;
+		}
+		reference<LogicalOperator> domain = *input.get().children[1];
+		while (domain.get().children.size() == 1) {
+			budget.CheckInterrupt();
+			domain = *domain.get().children[0];
+		}
+		if (domain.get().type != LogicalOperatorType::LOGICAL_CTE_REF) {
+			continue;
+		}
+		auto &ref = domain.get().Cast<LogicalCTERef>();
+		auto producer = producers.find(ref.cte_index);
+		if (producer == producers.end() || ref.correlated_columns || ref.is_recurring) {
+			continue;
+		}
+		for (auto &expr : op.expressions) {
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    *expr, [&](const BoundColumnRefExpression &column) {
+				    auto source = ColumnOriginHelper::GetTableColumnOrigin(*op.children[0], column, true);
+				    if (!source) {
+					    return;
+				    }
+				    for (idx_t i = 0; i < ref.chunk_types.size(); i++) {
+					    if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+						    return;
+					    }
+					    auto output = ColumnOriginHelper::GetTableColumnOrigin(producer->second.get(), i, true);
+					    if (output && ColumnOriginHelper::SameOrigin(*source, *output)) {
+						    unused.PreserveCTEColumn(ref.cte_index, ColumnBinding(ref.table_index, ProjectionIndex(i)));
+						    return;
+					    }
+				    }
+			    });
+		}
+	}
+}
 } // namespace
 
 unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
@@ -134,11 +202,15 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_mark = false;
 	bool has_regex = false;
 	bool has_domain_dependency = false;
+	bool has_volatile_join_filter = false;
 	bool has_pullup_input = false;
+	bool has_materialized_cte = false;
 	bool has_outer_join = false;
 	bool has_single_join = false;
 	bool has_group_only = false;
 	bool has_multiple_groups = false;
+	reference_set_t<TableCatalogEntry> grouped_inputs;
+	bool repeated_group_input = false;
 	bool has_correlation_input = false;
 	bool has_unnest_input = false;
 	bool has_nested_projection = false;
@@ -147,7 +219,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_limit = false;
 	bool has_window_filter = false;
 	bool has_reader_pushdown = false;
-	bool has_distinct_case = false;
+	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	bool needs_statistics = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
@@ -158,6 +230,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
+		has_materialized_cte |= op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		has_correlation_input |= op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
 		                         op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
@@ -166,6 +239,15 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (op.type == LogicalOperatorType::LOGICAL_GET &&
 		    op.Cast<LogicalGet>().function.projection_expression_pushdown) {
 			has_reader_pushdown = true;
+		}
+		if (!has_volatile_join_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1 &&
+		    op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			const auto type = op.children.front()->Cast<LogicalComparisonJoin>().join_type;
+			if (type == JoinType::SEMI || type == JoinType::ANTI) {
+				for (auto &expr : op.expressions) {
+					has_volatile_join_filter |= expr->IsVolatile();
+				}
+			}
 		}
 		if (!has_window_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
 			reference<LogicalOperator> child = *op.children.front();
@@ -179,14 +261,28 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
 		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			if (!repeated_group_input && !op.Cast<LogicalAggregate>().groups.empty() && op.children.size() == 1) {
+				reference<LogicalOperator> input = *op.children.front();
+				while (input.get().children.size() == 1 &&
+				       (input.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+				        input.get().type == LogicalOperatorType::LOGICAL_PROJECTION)) {
+					budget.CheckInterrupt();
+					input = *input.get().children.front();
+				}
+				if (input.get().type == LogicalOperatorType::LOGICAL_GET) {
+					auto table = input.get().Cast<LogicalGet>().GetTable();
+					if (table) {
+						repeated_group_input = !grouped_inputs.insert(*table).second;
+					}
+				}
+			}
 			has_group_only |= op.expressions.empty();
 			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
-					has_conditional_aggregate = true;
-					has_distinct_case |= aggregate.IsDistinct();
+					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
 				}
 			}
 		}
@@ -279,6 +375,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = FilterPushdown::RewriteAndRestrictCTEs(optimizer, std::move(plan),
 		                                              FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 		budget.CheckInterrupt();
+		has_volatile_join_filter = false;
 		CTEJoinFilterPusher pusher(optimizer);
 		pusher.Optimize(*plan);
 		plan->ResolveOperatorTypes();
@@ -290,15 +387,23 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = ranges.Rewrite(std::move(plan));
 		budget.CheckInterrupt();
 	}
-	if (!views.empty() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+	// Fix the evaluation domain of pending volatile predicates before Memo can reorder filtering joins.
+	if ((!views.empty() || has_volatile_join_filter) && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();
-		FilterPushdown pushdown(optimizer);
+		FilterPushdown pushdown(optimizer, views.empty() ? FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS
+		                                                 : FilterPushdown::ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 		plan = pushdown.Rewrite(std::move(plan));
 	}
-	// Expose join inputs before Memo fixes the output bindings of each group.
+	// Table identity is only a cheap prefilter. Protect bindings on matching aggregate paths.
+	unordered_set<TableIndex> preserved;
+	if (repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN) &&
+	    !plan->CTEContainsDML() && budget.GetRemainingWork() >= nodes) {
+		preserved = CommonSubplanOptimizer::SharedAggregateBindings(
+		    optimizer.context, plan, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+	}
 	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
 	    ReserveInputPass(budget, nodes)) {
-		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS);
+		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS, &preserved);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
@@ -332,11 +437,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	// Keep DISTINCT CASE inputs available for the grouped alternative in Memo.
 	if (has_conditional_aggregate &&
-	    (!has_distinct_case || optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE) && !plan->CTEContainsDML() &&
 	    ReserveInputPass(budget, nodes)) {
 		AggregateFunctionRewriter rewriter(optimizer);
-		rewriter.RewriteCaseToFilter(plan, true);
+		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
@@ -373,7 +477,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
 	     (prune_join && ReserveInputPass(budget, nodes)))) {
 		auto prune = [&]() {
-			RemoveUnusedColumns unused(optimizer, [&] { budget.RecordMandatoryWork(); });
+			RemoveUnusedColumns unused(
+			    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);
+			if (has_materialized_cte && has_mark && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_REUSE) &&
+			    !optimizer.OptimizerDisabled(OptimizerType::MARK_JOIN_SIMPLIFIER) &&
+			    !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+				PreserveAggregateInputs(*plan, unused, budget);
+			}
 			unused.VisitOperator(plan);
 		};
 		prune();

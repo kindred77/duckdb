@@ -122,10 +122,13 @@ private:
 		reference<const Memo> memo;
 		GroupExpressionId source;
 		idx_t source_identity;
-		GroupExpressionId retained;
-		idx_t retained_identity;
-		GroupExpressionId removed;
-		idx_t removed_identity;
+		struct Match {
+			GroupExpressionId retained;
+			idx_t retained_identity;
+			GroupExpressionId removed;
+			idx_t removed_identity;
+		};
+		vector<Match> matches;
 	};
 	struct ProjectionCertificate {
 		reference<const Memo> memo;

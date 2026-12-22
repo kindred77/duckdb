@@ -87,3 +87,43 @@ SELECT k,a FROM (SELECT k,sum(v) AS a,k+100 AS unused FROM unused_aggregate GROU
 1	20
 2	50
 NULL	NULL
+
+# A potential aggregate reader needs v even though the original CTE readers only use k.
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE TABLE reuse_keys(k INTEGER, label VARCHAR);
+
+statement ok
+INSERT INTO reuse_keys VALUES (1,'one'),(2,'two'),(NULL,'unused');
+
+query II
+EXPLAIN WITH payload AS MATERIALIZED (
+    SELECT a.v, d.label, d.k FROM reuse_keys d JOIN unused_aggregate a USING (k)
+), maxima AS (
+    SELECT k, max(v) AS v FROM unused_aggregate
+    WHERE k IN (SELECT k FROM payload WHERE k IS NOT NULL GROUP BY k)
+    GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN maxima m USING (k);
+----
+logical_opt	<!REGEX>:(?s).*unused_aggregate.*unused_aggregate.*
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+    SELECT a.v, d.label, d.k FROM reuse_keys d JOIN unused_aggregate a USING (k)
+), maxima AS (
+    SELECT k, max(v) AS v FROM unused_aggregate
+    WHERE k IN (SELECT k FROM payload WHERE k IS NOT NULL GROUP BY k)
+    GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN maxima m USING (k);
+----
+1	10
+1	10
+2	30
+2	30
