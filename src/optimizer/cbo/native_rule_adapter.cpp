@@ -915,7 +915,10 @@ struct NativeBindingCursor::State {
 		}
 		const auto &pattern = frame.pattern.get();
 		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
-		if (!pattern.CanMatchRoot(memo, expression)) {
+		// A CTE reader can only participate as an opaque input, never as a copied scan.
+		const bool reader = pattern.filter_local && frame.depth >= 2 && type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		                    children.empty() && !memo.GetAuxiliarySource(expression).IsValid();
+		if (!reader && !pattern.CanMatchRoot(memo, expression)) {
 			return false;
 		}
 		if (pattern.filter_local && frame.depth >= 2 && type != LogicalOperatorType::LOGICAL_FILTER &&

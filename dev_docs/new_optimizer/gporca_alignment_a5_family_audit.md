@@ -1435,3 +1435,17 @@ Linux reldebug 上该目录 28 份加 dml_cte_statistics、constant_or_null、nu
 test_between_tostring 第 116 行保留按别名过滤，原断言要求展开 CAST。
 test_row_comparison_simplification 第 78 行缺 RECURSIVE_KEY_JOIN，归递归固定构造复核。
 失败之后的语句未计通过。目录通过数不能证明全部规则逐条命中。
+
+### 递归键连接的比较条件提取（2026-12-22）
+
+test_row_comparison_simplification 第 78 行的行比较已标量化。原计划是 Filter 和两层
+CROSS_PRODUCT，新增 [cbo_recursive_join_input] 在 Memo 中未找到 INNER 比较连接。
+局部过滤模式在深度至少 2 时允许把 CTE 读者绑定成不展开的组。安全检查只接收无关联列、
+无辅助来源、无分区来源且通过局部安全验证的读者。规则不复制读者或进入生产者。
+
+Linux reldebug 下 8 项定向通过，含固定计划两次执行的值对照及禁用 FILTER_PUSHDOWN 时无候选。
+过滤属性恢复、局部性、区域、连接和 CTE 相邻 63 项通过，无跳过。
+开发 CBO 预算 300000 下原 SQL 从两层笛卡尔积变为两个 Hash Join。上层同时有
+here IS NOT DISTINCT FROM node 和 comp < comp，原生 TryGetRecursiveKeyProbe 要求全为键等值。
+尚需在合法时保留非键残余谓词并显式定价递归键探测。不能在固定构造时把选中的哈希连接偷偷换成探测。
+第 78 行的专用物理计划断言仍开放。

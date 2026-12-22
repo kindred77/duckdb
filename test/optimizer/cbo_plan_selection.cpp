@@ -1860,6 +1860,30 @@ TEST_CASE("CBO materializes inputs reused across recursive event schedules",
 	}
 }
 
+TEST_CASE("CBO extracts comparison joins above recursive and materialized readers",
+          "[cbo][cbo_plan_selection][cbo_recursive_join_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "WITH RECURSIVE edges(here,there) AS (VALUES (0,1),(1,0)), "
+	                   "cc(node,comp) USING KEY(node) AS (VALUES (0,0),(1,1) UNION ALL "
+	                   "SELECT current.node,changed.comp FROM cc changed,edges edge,recurring.cc current "
+	                   "WHERE (edge.here,edge.there)=(current.node,changed.node) AND changed.comp<current.comp) "
+	                   "SELECT * FROM cc ORDER BY node";
+	REQUIRE(ComparisonJoinCandidates(con, sql).count(JoinType::INNER));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql);
+	for (idx_t i = 0; i < 2; i++) {
+		auto rows = prepared->Execute();
+		REQUIRE_NO_FAIL(*rows);
+		REQUIRE(CHECK_COLUMN(*rows, 0, {0, 1}));
+		REQUIRE(CHECK_COLUMN(*rows, 1, {0, 0}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	REQUIRE(ComparisonJoinCandidates(con, sql).empty());
+}
+
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);
