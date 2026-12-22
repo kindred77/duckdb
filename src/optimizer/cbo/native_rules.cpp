@@ -1,4 +1,6 @@
 #include "duckdb/optimizer/late_materialization.hpp"
+#include "duckdb/function/scalar/string_cost.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
@@ -1723,6 +1725,114 @@ void NativeCandidatePlan::GenerateCommonExpressionProjection(const MemoBinding &
 	}
 }
 
+// Follow one unconditional input through scalar calls with constant arguments.
+static optional<reference<unique_ptr<Expression>>> FilterConversion(unique_ptr<Expression> &root) {
+	reference<unique_ptr<Expression>> current = root;
+	for (idx_t depth = 0; depth < 4; depth++) {
+		auto &expr = *current.get();
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || ExpressionBarrier::IsBarrier(expr)) {
+			return nullopt;
+		}
+		auto &function = expr.Cast<BoundFunctionExpression>();
+		if (function.Function().GetStability() == FunctionStability::VOLATILE || function.RequiresOrderedExecution()) {
+			return nullopt;
+		}
+		auto source = GetStringScanSource(expr, 0);
+		if (source.column && source.case_conversions && !source.column->Depth() && !expr.CanThrow()) {
+			return current;
+		}
+		auto &children = function.GetChildrenMutable();
+		if (children.size() > 4) {
+			return nullopt;
+		}
+		bool found = false;
+		for (auto &child : children) {
+			if (child->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				continue;
+			}
+			if (found) {
+				return nullopt;
+			}
+			found = true;
+			current = child;
+		}
+		if (!found) {
+			return nullopt;
+		}
+	}
+	return nullopt;
+}
+
+static bool ShareFilterConversion(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+	auto &filter = plan->children.front()->Cast<LogicalFilter>();
+	if (!filter.projection_map.empty() || filter.project_none || filter.expressions.size() != 1) {
+		return false;
+	}
+	auto &output = plan->expressions.front();
+	auto &input = plan->type == LogicalOperatorType::LOGICAL_PROJECTION
+	                  ? output
+	                  : output->Cast<BoundAggregateExpression>().GetChildrenMutable().front();
+	auto upper = FilterConversion(input);
+	auto lower = FilterConversion(filter.expressions.front());
+	if (!upper || !lower || !SharedExpressionEquality {}(*upper->get(), *lower->get())) {
+		return false;
+	}
+	auto index = optimizer.binder.GenerateTableIndex();
+	auto ref =
+	    make_uniq<BoundColumnRefExpression>(lower->get()->GetReturnType(), ColumnBinding(index, ProjectionIndex(0)));
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(std::move(lower->get()));
+	lower->get() = ref->Copy();
+	upper->get() = std::move(ref);
+	auto projection = make_uniq<LogicalProjection>(index, std::move(expressions));
+	projection->AddChild(std::move(filter.children.front()));
+	filter.children.front() = std::move(projection);
+	plan->ResolveOperatorTypes();
+	return true;
+}
+
+static NativeRuleDefinition FilterConversionRule(LogicalOperatorType type) {
+	NativeRuleDefinition rule;
+	rule.name = "filter_conversion_" + LogicalOperatorToString(type);
+	rule.option = OptimizerType::COMMON_SUBEXPRESSIONS;
+	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	auto filter =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	rule.pattern = MemoPattern::CreateOperatorPattern(type, {filter});
+	rule.root_predicate = [](const LogicalOperator &op) {
+		if (op.expressions.size() != 1) {
+			return false;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			return op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+		}
+		auto &aggregate = op.Cast<LogicalAggregate>();
+		auto &expr = op.expressions.front()->Cast<BoundAggregateExpression>();
+		return aggregate.groups.empty() && aggregate.grouping_sets.empty() && !expr.IsDistinct() && !expr.GetFilter() &&
+		       !expr.GetOrderBys() && expr.GetChildren().size() == 1 &&
+		       expr.GetChildren().front()->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+	};
+	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &memo = context.memo;
+		const auto &filter = binding.children.front();
+		auto scan = memo.TryGetOriginalRepresentativeExpressionId(filter.children.front().group);
+		if (!scan.IsValid() || memo.GetOperatorSnapshot(scan).GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+		    !memo.GetChildGroups(scan).empty() || memo.GetPartitionedSource(scan).IsValid() ||
+		    memo.GetAuxiliarySource(scan).IsValid()) {
+			return false;
+		}
+		for (auto id : {binding.expression, filter.expression}) {
+			if (memo.GetPartitionedSource(id).IsValid() || memo.GetAuxiliarySource(id).IsValid() ||
+			    memo.GetOperatorSnapshot(id).RequiresSeparateEvaluation()) {
+				return false;
+			}
+		}
+		return true;
+	};
+	rule.generate = CreateFrozenFragmentGenerator(ShareFilterConversion, 4, 4);
+	return rule;
+}
+
 void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 	for (const auto type :
 	     {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY}) {
@@ -1807,6 +1917,9 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		};
 		registry.RegisterRule(std::move(rule));
 	}
+
+	registry.RegisterRule(FilterConversionRule(LogicalOperatorType::LOGICAL_PROJECTION));
+	registry.RegisterRule(FilterConversionRule(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY));
 
 	const auto branch_rule = RuleId(registry.GetRuleCount());
 	for (auto layout : {SharedAggregateLayout::BRANCH_OUTPUT, SharedAggregateLayout::AGGREGATE_OUTPUT}) {

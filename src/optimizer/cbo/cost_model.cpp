@@ -507,8 +507,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	if (input.projection_memory_bytes) {
 		ValidateCostNumber(*input.projection_memory_bytes);
-		if (input.operation != CostOperation::PROJECTION) {
-			throw InvalidInputException("Projection memory requires a computed native projection");
+		if (input.operation != CostOperation::PROJECTION && input.operation != CostOperation::FILTER &&
+		    input.operation != CostOperation::SCAN) {
+			throw InvalidInputException("Expression buffers require a native projection, filter or scan");
 		}
 	}
 	if (input.operation == CostOperation::TOP_KEY_FILTER &&

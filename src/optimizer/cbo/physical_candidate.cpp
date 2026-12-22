@@ -73,6 +73,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -1919,6 +1920,83 @@ struct NativePhysicalCandidateProvider::State {
 		double bytes_per_row = 0;
 	};
 
+	static double StringScanWidth(const BaseStatistics &stats) {
+		const auto maximum = StringStats::MaxStringLength(stats);
+		const auto minimum = StringStats::MinStringLength(stats);
+		return minimum.IsValid() ? (double(minimum.GetIndex()) + maximum) / 2 : double(maximum);
+	}
+
+	static double ConversionBufferBytes(const BaseStatistics &stats, idx_t batch_rows) {
+		const auto width =
+		    MaxCaseConvertedStringLength(StringStats::MaxStringLength(stats), StringStats::CanContainUnicode(stats));
+		return double(sizeof(string_t) * STANDARD_VECTOR_SIZE) + EstimateStringArenaBytes(batch_rows, width);
+	}
+
+	struct ScanStringProgress {
+		vector<NativeScalarWalk::PendingExpression> pending;
+		idx_t scans = 0;
+		idx_t conversions = 0;
+	};
+
+	void PrepareScanStringWork(CostInput &cost, GroupExpressionId expression, const LogicalGet &get,
+	                           const SearchEnvironment &environment, NativeCandidateWork &work,
+	                           unique_ptr<ScanStringProgress> &progress) {
+		if (!TableScanFunction::SupportsBindDataCopy(get.function) || get.table_filters.ColumnFilterCount() != 1 ||
+		    get.table_filters.HasMultiColumnFilters() || get.dynamic_filters || get.extra_info.sample_options ||
+		    memo.GetPartitionedSource(expression).IsValid()) {
+			return;
+		}
+		// A single mandatory predicate sees the source rows before selection.
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			if (get.GetColumnType(get.GetColumnIndex(entry.GetIndex())).id() != LogicalTypeId::VARCHAR ||
+			    ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+				return;
+			}
+			if (!progress) {
+				const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "PrepareScanStringWork");
+				progress = make_uniq<ScanStringProgress>();
+				progress->pending.push_back({*filter.expr, 0, false, 0});
+			}
+			auto &state = *progress;
+			while (!state.pending.empty()) {
+				work.Step();
+				auto item = state.pending.back();
+				state.pending.pop_back();
+				const auto &node = item.expression.get();
+				const auto source = GetStringScanSource<BoundReferenceExpression>(node, item.case_conversions);
+				if (source.column && source.column->Index() == 0) {
+					state.scans += source.ScanCount();
+					state.conversions += source.case_conversions;
+				}
+				ExpressionIterator::EnumerateChildren(node, [&](const Expression &child) {
+					state.pending.push_back({child, item.depth + 1, false, source.case_conversions});
+				});
+			}
+			if (!state.scans) {
+				return;
+			}
+			const auto view = statistics.GetExpressionStatistics(expression);
+			const auto &relation = view.relation;
+			auto column = relation.GetColumnStats(ColumnBinding(get.table_index, entry.GetIndex()));
+			if (!view.rows.IsValid() || relation.row_retention.IsZero() || !column || !column->base_stats ||
+			    column->base_stats->GetStatsType() != StatisticsType::STRING_STATS ||
+			    !StringStats::HasMaxStringLength(*column->base_stats)) {
+				return;
+			}
+			const auto rows = (relation.cardinality / relation.row_retention).GetDouble();
+			const auto &stats = *column->base_stats;
+			cost.extra_cpu_work =
+			    NativeCandidateAdd(cost.extra_cpu_work, rows * state.scans * StringScanWidth(stats) / sizeof(uint64_t));
+			if (state.conversions && rows > 0) {
+				const auto workers = MinValue(
+				    native_threads, MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
+				const auto batch = idx_t(std::ceil(MinValue(rows, double(STANDARD_VECTOR_SIZE))));
+				cost.projection_memory_bytes =
+				    ConversionBufferBytes(stats, batch) * double(state.conversions) * double(workers);
+			}
+		}
+	}
+
 	double StringScanWork(const NativeStatisticsColumns &input, double rows, const vector<idx_t> &slots,
 	                      NativeCandidateWork &work, optional_ptr<StringScanProgress> progress = nullptr) {
 		StringScanProgress scratch;
@@ -1932,10 +2010,7 @@ struct NativePhysicalCandidateProvider::State {
 			    !StringStats::HasMaxStringLength(*column.statistics)) {
 				continue;
 			}
-			const auto maximum = StringStats::MaxStringLength(*column.statistics);
-			const auto minimum = StringStats::MinStringLength(*column.statistics);
-			const auto bytes = minimum.IsValid() ? (double(minimum.GetIndex()) + maximum) / 2 : double(maximum);
-			bytes_per_row = NativeCandidateAdd(bytes_per_row, bytes);
+			bytes_per_row = NativeCandidateAdd(bytes_per_row, StringScanWidth(*column.statistics));
 		}
 		// Use the same word-sized work unit as native key comparisons.
 		return NativeCandidateAdd(0, rows * (bytes_per_row / sizeof(uint64_t)));
@@ -2015,10 +2090,7 @@ struct NativePhysicalCandidateProvider::State {
 				    !StringStats::HasMaxStringLength(*stats)) {
 					continue;
 				}
-				const auto output_width = MaxCaseConvertedStringLength(StringStats::MaxStringLength(*stats),
-				                                                       StringStats::CanContainUnicode(*stats));
-				batch_bytes = NativeCandidateAdd(batch_bytes, double(sizeof(string_t) * STANDARD_VECTOR_SIZE) +
-				                                                  EstimateStringArenaBytes(batch_rows, output_width));
+				batch_bytes = NativeCandidateAdd(batch_bytes, ConversionBufferBytes(*stats, batch_rows));
 			}
 		}
 		if (batch_bytes) {
@@ -5712,6 +5784,10 @@ struct NativePhysicalCandidateProvider::State {
 				    (join_work.probe_nodes || join_work.build_nodes || join_work.residual_nodes)
 				        ? join_work.Estimate(result.cost)
 				        : MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				if (implementation == NativePhysicalImplementation::TABLE_SCAN && !expression_work) {
+					// Pushed predicates are priced on source rows, independent of the selected output estimate.
+					result.cost.extra_cpu_work = cost.extra_cpu_work;
+				}
 				AccountScanStart(result.cost, implementation);
 				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
 					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
@@ -5973,6 +6049,10 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				// Fixed kernels preserve all filter properties. Only expression work competes.
 				if (implementation == NativePhysicalImplementation::FILTER && result.cost.inputs.size() == 1) {
+					if (!projection.scans.empty()) {
+						PrepareProjectionWork(result.cost, owner.expression, expression_work, projection, environment,
+						                      work, *owner.children[0], nullptr, cursor.projection);
+					}
 					auto offer = selfevol::FilterExperiment::Prices(context);
 					if (offer) {
 						const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
@@ -6089,6 +6169,7 @@ struct NativePhysicalCandidateProvider::State {
 		InputSlots inputs;
 		ProjectionCostInputs projection;
 		ProjectionCostProgress projection_cost;
+		unique_ptr<ScanStringProgress> scan_strings;
 		vector<optional_idx> output_to_input;
 		vector<optional_idx> input_to_output;
 		idx_t output = 0;
@@ -6306,7 +6387,7 @@ struct NativePhysicalCandidateProvider::State {
 				layout.output_to_input.resize(layout.columns.size());
 			}
 			layout.input_to_output.resize(layout.requests[source_child].columns.size());
-			if (is_projection) {
+			if (is_projection || implementation == NativePhysicalImplementation::FILTER) {
 				while (layout.projection.scans.size() < scalar.string_scan_inputs.size()) {
 					const auto &scan = scalar.string_scan_inputs[layout.projection.scans.size()];
 					const auto slot = input_slots.Require(snapshot, source_child, scan.binding, work);
@@ -6551,8 +6632,7 @@ struct NativePhysicalCandidateProvider::State {
 		while (cost_inputs.size() < children.size()) {
 			auto child = children[cost_inputs.size()];
 			work.Step();
-			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-			    (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty())) {
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || !projection.scans.empty()) {
 				layout.representative_input = statistics.GetGroupStatisticsSnapshot(child);
 				const auto child_rows = double(layout.representative_input->estimated_rows);
 				cost_inputs.push_back({child_rows, child_rows, layout.representative_input->width_bytes,
@@ -6616,6 +6696,9 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.scan_work = *observed;
 				}
 			}
+			if (implementation == NativePhysicalImplementation::TABLE_SCAN && !result.cost.scan_work) {
+				PrepareScanStringWork(result.cost, expression, get, environment, work, layout.scan_strings);
+			}
 			AccountScanStart(result.cost, implementation);
 			break;
 		}
@@ -6665,6 +6748,10 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::STAGED_FILTER:
 		case NativePhysicalImplementation::FILTER:
 			result.cost.operation = CostOperation::FILTER;
+			if (!projection.scans.empty()) {
+				PrepareProjectionWork(result.cost, expression, double(expression_count), projection, environment, work,
+				                      nullptr, std::move(representative_input), layout.projection_cost);
+			}
 			break;
 		case NativePhysicalImplementation::PROJECTION: {
 			projection.vector_expressions = scalar.batch_projection_nodes;
