@@ -3039,6 +3039,34 @@ TEST_CASE("CBO prices and constructs single and double range joins",
 	con.Rollback();
 }
 
+TEST_CASE("CBO hash joins evaluate mixed comparison keys on the selected inputs", "[cbo][cbo_mixed_hash_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe(b BOOLEAN); INSERT INTO probe VALUES(false);"
+	                          "CREATE TABLE mixed(k INTEGER, v INTEGER); INSERT INTO mixed VALUES "
+	                          "(1,-2),(1,3),(1,NULL),(NULL,1),(NULL,2)"));
+	vector<string> queries {"SELECT b FROM probe WHERE (1 IN ((SELECT max(1) WHERE b), 2)) <> b"};
+	for (auto comparison : {"<>", "IS DISTINCT FROM", "<", "<=", ">", ">="}) {
+		queries.push_back(string("SELECT l.v,r.v FROM mixed l JOIN mixed r ON l.k IS NOT DISTINCT FROM r.k AND "
+		                         "sign(l.v)::INTEGER ") +
+		                  comparison + " sign(r.v)::INTEGER ORDER BY ALL");
+	}
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::HASH_JOIN) > 0);
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Equals(*expected));
+	}
+}
+
 TEST_CASE("CBO nested loop evaluates computed range keys on their own inputs", "[cbo][cbo_pwmj]") {
 	DuckDB db(nullptr);
 	Connection con(db);

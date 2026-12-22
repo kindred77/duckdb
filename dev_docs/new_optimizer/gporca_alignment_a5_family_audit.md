@@ -2071,3 +2071,20 @@ filter_mark_join 不能继续匹配。现仅在不透明组安全检查中识别
 既有计划差异。correlated_subquery_in_list_null.test 第 48 行在 Memo 前的二次准入报错。
 默认配置两份均通过。分别禁用 in_clause 或 mark_join_simplifier 仍报错，单独关闭
 filter_pushdown 或 cte_filter_pusher 均使整份通过。下一步定位输入准备生成的不支持形态。
+
+### 相关域下推后的混合哈希键
+
+第 27 项相邻回归 correlated_subquery_in_list_null.test 第 48 行初始 ShouldOptimize 成功。
+NormalizeInput 后逐节点检查，内连接同时带 b IS NOT DISTINCT FROM b 和
+b != (1 IN (SUBQUERY, 2))。逻辑快照合法，物理 HasImplementation 返回 false。
+原 SupportsExpressionKey 只允许单条件嵌套循环的不等表达式，无法与等值哈希键共存。
+
+PhysicalHashJoin 将比较键的左右表达式分别交给 probe_executor 和 join_key_executor，
+physical_candidate.cpp 已分别按两侧键节点估价。普通 HASH_JOIN 现在允许同类型的计算型
+不等、空值安全不等和四种范围比较，仍要求至少一个等值键，保留 ExpressionBarrier 对抛错、
+易变、子查询和显式屏障的检查。未放宽 MARK、Delim 或递归探测。没有增加新的改写或执行器。
+
+cbo_mixed_hash_keys 验证原相关查询及六种混合比较，固定执行包含 HASH_JOIN，逐行与原生结果一致。
+左右均计算 sign，数据含重复分组、NULL 分组和 NULL 度量。开发配置预算 300000 下原 SQL 文件全过。
+Linux reldebug 单任务构建最高采样 77°C。定向及相邻 C++ 10 项通过，含范围比较、MARK、
+受限 CTE、IN 列表与 Q16 原预算，零跳过。

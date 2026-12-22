@@ -1188,3 +1188,9 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 成本端保留备用工作表。没有可重启准入调整的新证据，保留 #9 留出风险。
 [第 27 项过滤 MARK](gporca_alignment_a5_family_audit.md#第-27-项-in-改写后的过滤-mark)
 补齐 IN 后的 SEMI 竞争。相邻 SQL 暴露相关子查询的输入准备失败，优先处理该执行阻断。
+
+### #6 相关子查询二次准入
+
+[混合哈希键](gporca_alignment_a5_family_audit.md#相关域下推后的混合哈希键)已修复相关域下推后
+无物理实现的问题，原失败 SQL 文件全过。关闭该执行阻断。第 27 项 Delim 消除后的过滤 MARK
+仍需独立核对，原 TRY 文件的 MARK 选胜差异留在成本回核。
