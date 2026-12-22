@@ -741,6 +741,56 @@ TEST_CASE("CBO estimates repeated equality keys from both input domains",
 	con.Rollback();
 }
 
+TEST_CASE("CBO fixed join keys lose multiplicity evidence independently of input row counts",
+          "[cbo][cbo_statistics][cbo_join_snapshot]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys_l AS SELECT i AS v, i%10 AS k FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys_r AS SELECT i%10 AS k, i AS v FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("ANALYZE"));
+	con.BeginTransaction();
+	Memo memo;
+	auto plan =
+	    BindStatisticsQuery(con, "SELECT * FROM (SELECT v,k FROM keys_l) l JOIN (SELECT k,v FROM keys_r) r ON l.k=r.k");
+	while (plan->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		auto child = std::move(plan->children.at(0));
+		plan = std::move(child);
+	}
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto inputs = memo.GetChildGroups(expression);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	vector<shared_ptr<const NativeStatisticsSnapshot>> children;
+	for (auto group : inputs) {
+		children.push_back(provider.GetGroupStatisticsSnapshot(group));
+	}
+	auto canonical = provider.GetGroupStatisticsSnapshot(root);
+	REQUIRE(canonical->estimated_rows > 50000);
+	for (idx_t side = 0; side < 2; side++) {
+		CAPTURE(side);
+		auto selected = children;
+		auto view = children[side]->CopyStatistics(budget);
+		auto &columns = view.relation.columns;
+		REQUIRE(columns.size() == 2);
+		const idx_t key = 1 - side;
+		REQUIRE(columns[key].total_domain.distinct_count < 20);
+		columns[side].base_stats.reset();
+		selected[side] = provider.CreateSnapshot(inputs[side], view, budget);
+		auto payload = provider.GetPlanStatisticsSnapshot(expression, root, selected);
+		CHECK(payload->estimated_rows == canonical->estimated_rows);
+		columns[key].base_stats.reset();
+		selected[side] = provider.CreateSnapshot(inputs[side], view, budget);
+		CHECK(selected[side]->estimated_rows == children[side]->estimated_rows);
+		auto changed = provider.GetPlanStatisticsSnapshot(expression, root, selected);
+		CHECK(changed->estimated_rows == 1000);
+		CHECK(changed->bindings == canonical->bindings);
+		CHECK(changed->max_cardinality == canonical->max_cardinality);
+		CHECK(provider.GetPlanStatisticsSnapshot(expression, root, children) == canonical);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO comparison joins require both canonical inputs for snapshot reuse",
           "[cbo][cbo_statistics][cbo_join_snapshot]") {
 	DuckDB db(nullptr);

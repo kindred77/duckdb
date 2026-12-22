@@ -5512,13 +5512,9 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 	con.Rollback();
 }
 
-TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publications",
-          "[cbo][cbo_avg_graph][cbo_exploration_closure]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_context(v BIGINT); "
-	                          "INSERT INTO aggregate_context VALUES(1),(3),(5)"));
-	const auto sql = WideAggregateContextQuery();
+template <class CHECK_RESULT>
+static void CheckAggregateSearchGraph(Connection &con, const string &sql, const NativeRulePolicy &policy,
+                                      idx_t publications, idx_t minimum_costs, CHECK_RESULT check) {
 	auto run = [&](idx_t slice, bool prune) {
 		CAPTURE(slice, prune);
 		auto prepared = con.Prepare(sql);
@@ -5530,7 +5526,6 @@ TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publication
 		auto root = memo.InsertLogicalPlan(std::move(input.plan));
 		NativeRuleRegistry registry;
 		RegisterNativeAggregateRules(registry);
-		auto policy = WideAggregateFunctionPolicy();
 		SearchBudget budget(*con.context, 300000);
 		NativeRuleSearch search(optimizer, memo, budget, registry, policy);
 		auto status = SchedulerResult::BUDGET_EXHAUSTED;
@@ -5539,7 +5534,7 @@ TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publication
 			status = search.Explore(root);
 		}
 		REQUIRE(status == SchedulerResult::COMPLETED);
-		REQUIRE(search.GetCandidateRecords().size() == 4);
+		REQUIRE(search.GetCandidateRecords().size() == publications);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, prune);
@@ -5549,7 +5544,7 @@ TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publication
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(result.best);
 		auto graph = InspectCostGraph(memo, engine, *result.best);
-		REQUIRE(engine.GetOptimizationContext(result.best->context).cost_contexts.size() >= 2);
+		REQUIRE(engine.GetOptimizationContext(result.best->context).cost_contexts.size() >= minimum_costs);
 		auto fixed =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *input.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -5566,7 +5561,7 @@ TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publication
 		};
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			auto rows = prepared->Execute();
-			CheckWideAggregateContext(*rows);
+			check(*rows);
 		}
 		config.get_result_collector = nullptr;
 		CHECK(calls == 2);
@@ -5578,6 +5573,35 @@ TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publication
 		CheckCostGraph(run(slice, false), reference);
 		CheckCostGraph(run(slice, true), reference);
 	}
+}
+
+TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publications",
+          "[cbo][cbo_avg_graph][cbo_exploration_closure]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_context(v BIGINT); "
+	                          "INSERT INTO aggregate_context VALUES(1),(3),(5)"));
+	const auto sql = WideAggregateContextQuery();
+	CheckAggregateSearchGraph(con, sql, WideAggregateFunctionPolicy(), 4, 2,
+	                          [](QueryResult &rows) { CheckWideAggregateContext(rows); });
+}
+
+TEST_CASE("CBO single and double eager alternatives survive interleaved publication",
+          "[cbo][cbo_double_eager][cbo_exploration_closure]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	NativeAggregateTables(con);
+	const string sql = "SELECT d.k,sum(f.v) FROM native_fact f JOIN native_dim d ON f.k=d.k GROUP BY d.k";
+	CheckAggregateSearchGraph(con, sql, NativeRulePolicy(), 2, 3, [](QueryResult &rows) {
+		REQUIRE_NO_FAIL(rows);
+		REQUIRE(rows.RowCount() == 2);
+		idx_t first = rows.Collection().GetValue(0, 0) == Value::INTEGER(1) ? 0 : 1;
+		CHECK(rows.Collection().GetValue(0, first) == Value::INTEGER(1));
+		CHECK(rows.Collection().GetValue(1, first) == Value::HUGEINT(60));
+		CHECK(rows.Collection().GetValue(0, 1 - first) == Value::INTEGER(2));
+		CHECK(rows.Collection().GetValue(1, 1 - first).IsNull());
+	});
 }
 
 TEST_CASE("CBO aggregate function contexts stop atomically at local limits and resume with the same query budget",
