@@ -58,14 +58,12 @@ public:
 	using Capture = std::function<Binder()>;
 	using Offer = std::function<std::optional<FilterChoice>(const Expression &)>;
 	using PriceCapture = std::function<std::pair<Offer, Binder>()>;
-	DUCKDB_API static void PrepareCBOInputs(ClientContext &context, bool enable, bool normalize = false);
 	static bool PruneCBOInputs(ClientContext &context, bool normalize = false);
 	DUCKDB_API static void EnableCosting(ClientContext &context, PriceCapture capture);
 	static Offer Prices(ClientContext &context);
 	static unique_ptr<FilterKernel> BindChosen(ClientContext &context, const Expression &expression,
 	                                           const FilterChoice &choice);
 	DUCKDB_API static void Enable(ClientContext &context, Capture capture, bool scan_only = false);
-	DUCKDB_API static void EnableResidualBatch(ClientContext &context, shared_ptr<std::atomic<idx_t>> rows);
 	static shared_ptr<std::atomic<idx_t>> ResidualBatch(ClientContext &context);
 	DUCKDB_API static void EnableBoundary(ClientContext &context, Capture capture, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> ChainPredicate(const vector<JoinCondition> &conditions);

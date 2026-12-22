@@ -30,6 +30,9 @@ add_library_unity(duckdb_selfevol OBJECT
                   runtime/text_match.cpp
                   runtime/projection_experiment.cpp)
 add_dependencies(duckdb_selfevol duckdb_selfevol_check)
+if(BUILD_UNITTESTS AND ENABLE_UNITTEST_CPP_TESTS)
+  target_compile_definitions(duckdb_selfevol PRIVATE SELFEVOL_TEST_HOOKS)
+endif()
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_selfevol>
     PARENT_SCOPE)
@@ -103,4 +106,12 @@ if(SELFEVOL_LLVM_INCLUDE_DIR OR SELFEVOL_LLVM_LIBRARY)
       target_sources(duckdb_selfevol_llvm PRIVATE compiler/llvm/compiler_process.cpp)
     endif()
   endif()
+endif()
+
+# The connection API is linked once, with a native observation-only fallback.
+if(TARGET duckdb_selfevol_llvm)
+  target_sources(duckdb_selfevol_llvm PRIVATE integration/session.cpp)
+  target_compile_definitions(duckdb_selfevol_llvm PRIVATE SELFEVOL_SESSION_LLVM)
+else()
+  target_sources(duckdb_selfevol_support PRIVATE integration/session.cpp)
 endif()

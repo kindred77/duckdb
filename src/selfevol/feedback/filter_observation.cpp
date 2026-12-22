@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
@@ -19,7 +20,7 @@ struct PendingFilters {
 };
 
 namespace {
-constexpr const char *OBSERVATION_KEY = "selfevol.native_filter_observation.v1";
+constexpr const char *OBSERVATION_KEY = connection_keys::FILTER_OBSERVATION;
 const char OBSERVATION_TAG = 0;
 
 class FilterStore final : public ObjectCacheEntry {

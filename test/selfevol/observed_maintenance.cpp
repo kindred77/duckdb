@@ -1,3 +1,4 @@
+#include "experiment_hooks.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
@@ -64,8 +65,8 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	if (cbo) {
 		REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=true"));
 		REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=true"));
-		FilterExperiment::PrepareCBOInputs(*origin.context, true);
-		FilterExperiment::PrepareCBOInputs(*peer.context, true);
+		test_hooks::PrepareCBOInputs(*origin.context, true);
+		test_hooks::PrepareCBOInputs(*peer.context, true);
 		limits.filter_setup_work = STANDARD_VECTOR_SIZE;
 	}
 	limits.lifetime_ns = 120000000000ULL;
@@ -193,8 +194,8 @@ static void CheckBusinessCycle(MaintenanceFamily family, const string &training,
 	if (price_operators) {
 		REQUIRE_NO_FAIL(origin.Query("SET debug_enable_cbo=true"));
 		REQUIRE_NO_FAIL(peer.Query("SET debug_enable_cbo=true"));
-		FilterExperiment::PrepareCBOInputs(*origin.context, true, true);
-		FilterExperiment::PrepareCBOInputs(*peer.context, true, true);
+		test_hooks::PrepareCBOInputs(*origin.context, true, true);
+		test_hooks::PrepareCBOInputs(*peer.context, true, true);
 		auto price = catalog->OperatorPrice(report, *limits.operator_setup_work);
 		REQUIRE(price.Price(100000000, 100000000, false));
 		REQUIRE_FALSE(price.Price(100000000, 100000000, true));
@@ -575,7 +576,7 @@ TEST_CASE("Self evolution YihuDB priced input plans", "[.][selfevol]") {
 	SetupYihuDB(con, root);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-	FilterExperiment::PrepareCBOInputs(*con.context, true, true);
+	test_hooks::PrepareCBOInputs(*con.context, true, true);
 	for (auto &id : StringUtil::Split(ids, ',')) {
 		REQUIRE(id.size() > 1);
 		REQUIRE(id.find_first_not_of("0123456789", 1) == string::npos);

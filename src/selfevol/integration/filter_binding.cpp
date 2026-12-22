@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include <cmath>
@@ -35,7 +36,7 @@ CountDispatch::CountDispatch(const Expression &predicate) {
 }
 
 namespace {
-constexpr const char *EXPERIMENT_KEY = "selfevol.experimental_filter.v1";
+constexpr const char *EXPERIMENT_KEY = connection_keys::FILTER_BINDING;
 const char EXPERIMENT_TAG = 0;
 
 class FilterExperimentState final : public ClientContextState {
@@ -84,7 +85,9 @@ public:
 	}
 };
 } // namespace
-void FilterExperiment::PrepareCBOInputs(ClientContext &context, bool enable, bool normalize) {
+#ifdef SELFEVOL_TEST_HOOKS
+namespace test_hooks {
+DUCKDB_API void PrepareCBOInputs(ClientContext &context, bool enable, bool normalize) {
 	auto &states = context.GetContext().GetRegisteredState();
 	if (enable) {
 		auto scope = make_shared_ptr<PruningScope>();
@@ -96,6 +99,9 @@ void FilterExperiment::PrepareCBOInputs(ClientContext &context, bool enable, boo
 		states.RemoveIf(PRUNING_KEY, [](ClientContextState &state) { return state.GetStateTag() == &PRUNING_TAG; });
 	}
 }
+} // namespace test_hooks
+#endif
+
 bool FilterExperiment::PruneCBOInputs(ClientContext &context, bool normalize) {
 	bool enabled = false;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
@@ -170,14 +176,19 @@ void FilterExperiment::ObserveScans(ClientContext &context, ScanSampler sample, 
 		throw InvalidInputException("Missing or duplicate scan observer");
 	}
 }
-void FilterExperiment::EnableResidualBatch(ClientContext &context, shared_ptr<std::atomic<idx_t>> rows) {
-	auto state = make_shared_ptr<FilterExperimentState>([] { return Binder(); }, false, true, true);
+#ifdef SELFEVOL_TEST_HOOKS
+namespace test_hooks {
+DUCKDB_API void EnableResidualBatch(ClientContext &context, shared_ptr<std::atomic<idx_t>> rows) {
+	auto state = make_shared_ptr<FilterExperimentState>([] { return FilterExperiment::Binder(); }, false, true, true);
 	state->residual_batch = std::move(rows);
 	if (!state->residual_batch ||
 	    context.GetContext().GetRegisteredState().GetOrInsert(EXPERIMENT_KEY, state) != state) {
 		throw InvalidInputException("Missing counter or occupied residual filter slot");
 	}
 }
+} // namespace test_hooks
+#endif
+
 shared_ptr<std::atomic<idx_t>> FilterExperiment::ResidualBatch(ClientContext &context) {
 	shared_ptr<std::atomic<idx_t>> rows;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {

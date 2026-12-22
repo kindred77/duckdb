@@ -1,4 +1,4 @@
-duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES filter_baseline.cpp maintenance.cpp
+duckdb_add_test_bundle(yihudb_selfevol_tests SOURCES session.cpp filter_baseline.cpp maintenance.cpp
   physical_filter_observation.cpp
   projection_observation.cpp
   fusion.cpp

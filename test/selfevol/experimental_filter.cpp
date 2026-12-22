@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/integration/session.hpp"
 #include "catch.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
@@ -36,7 +37,7 @@ TEST_CASE("Self evolution experimental SQL filter", "[.][selfevol]") {
 		return result->ToString();
 	};
 	auto catalog = KernelCatalog::Get(context);
-	KernelCatalog::EnableExperiment(context);
+	SelfEvolutionSession published(experiment, {SessionMode::PUBLISHED_FILTERS});
 	REQUIRE(plan(experiment, sql).find("SelfEvol") == string::npos);
 	FilterObservation::Enable(*native.context);
 	for (int i = 0; i < 8; i++) {
@@ -108,9 +109,9 @@ TEST_CASE("Self evolution experimental SQL filter", "[.][selfevol]") {
 		}
 	}
 	std::fflush(stdout);
-	FilterExperiment::Disable(context);
+	published.Stop();
 	REQUIRE(plan(experiment, sql).find("SelfEvol") == string::npos);
-	KernelCatalog::EnableExperiment(context);
+	SelfEvolutionSession republished(experiment, {SessionMode::PUBLISHED_FILTERS});
 	// The host forces rebind for table reads, but can keep a VALUES plan.
 	const string values = "SELECT count(*) FROM (VALUES (0,0,1,0,1,1),(0,1,0,0,0,0)) t(a,b,c,d,e,f)" + predicate;
 	REQUIRE_NO_FAIL(experiment.Query("PREPARE table_read AS " + sql));
@@ -141,6 +142,6 @@ TEST_CASE("Self evolution experimental SQL filter", "[.][selfevol]") {
 	REQUIRE(failed->GetError().find("Quarantined") != string::npos);
 	REQUIRE_NO_FAIL(experiment.Query("DEALLOCATE pinned"));
 	REQUIRE_NO_FAIL(experiment.Query("DEALLOCATE table_read"));
-	FilterExperiment::Disable(context);
+	republished.Stop();
 	REQUIRE(catalog->LiveSlots() == 0);
 }

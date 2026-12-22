@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/lowering/projection_lowering.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
@@ -17,7 +18,7 @@
 namespace duckdb {
 namespace selfevol {
 namespace {
-constexpr const char *PROJECTION_KEY = "selfevol.experimental_projection.v1";
+constexpr const char *PROJECTION_KEY = connection_keys::PROJECTION_BINDING;
 const char PROJECTION_TAG = 0;
 class ProjectionExperimentState final : public ClientContextState {
 public:
@@ -42,13 +43,18 @@ void ProjectionExperiment::Enable(ClientContext &context, shared_ptr<const Proje
 		throw InvalidInputException("Projection experiment already registered");
 	}
 }
-void ProjectionExperiment::EnableFusion(ClientContext &context, FusionMode mode) {
+#ifdef SELFEVOL_TEST_HOOKS
+namespace test_hooks {
+DUCKDB_API void EnableFusion(ClientContext &context, FusionMode mode) {
 	auto state = make_shared_ptr<ProjectionExperimentState>(nullptr);
 	state->mode = mode;
 	if (context.GetContext().GetRegisteredState().GetOrInsert(PROJECTION_KEY, state) != state) {
 		throw InvalidInputException("Projection experiment already registered");
 	}
 }
+} // namespace test_hooks
+#endif
+
 
 FusionMode ProjectionExperiment::Fusion(ClientContext &context) {
 	auto mode = FusionMode::OFF;
