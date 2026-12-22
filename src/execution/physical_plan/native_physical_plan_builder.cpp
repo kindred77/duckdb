@@ -100,7 +100,7 @@ static bool IsColumnJoinCondition(const JoinCondition &condition) {
 	       condition.GetRHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 }
 
-static bool SupportsHashExpressionKey(const JoinCondition &condition) {
+static bool SupportsEqualityExpressionKey(const JoinCondition &condition) {
 	if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
 	                                  condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
 		return false;
@@ -504,8 +504,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
 				continue;
 			}
-			if (!IsColumnJoinCondition(condition) &&
-			    !(hash && !delim && join.join_type != JoinType::MARK && SupportsHashExpressionKey(condition))) {
+			const bool expression_key = (hash && !delim && join.join_type != JoinType::MARK) ||
+			                            implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN;
+			if (!IsColumnJoinCondition(condition) && !(expression_key && SupportsEqualityExpressionKey(condition))) {
 				return "Unsupported native comparison join key";
 			}
 			if ((implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||

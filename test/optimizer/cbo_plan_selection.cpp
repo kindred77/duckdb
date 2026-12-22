@@ -1913,6 +1913,29 @@ TEST_CASE("CBO replays one-to-many partial recursive key probes", "[cbo][cbo_pla
 	}
 }
 
+TEST_CASE("CBO matches only canonical recursive key normalization", "[cbo][cbo_plan_selection][cbo_normalized_key]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	for (const auto &predicate : {string("r.label=n.label"), string("upper(r.label)=n.label")}) {
+		CAPTURE(predicate);
+		const string sql = "WITH RECURSIVE t(label,id,v) USING KEY(label,id,min(v)) AS ("
+		                   "SELECT 'a' COLLATE nocase,1,2 UNION SELECT upper(n.label),n.id,r.v-1 "
+		                   "FROM t n JOIN recurring.t r ON " +
+		                   predicate + " WHERE n.v>0) SELECT v FROM t";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::RECURSIVE_KEY_JOIN) ==
+		        (predicate == "r.label=n.label" ? 1 : 0));
+		for (idx_t pass = 0; pass < 2; pass++) {
+			auto rows = prepared->Execute();
+			REQUIRE_NO_FAIL(*rows);
+			REQUIRE(CHECK_COLUMN(*rows, 0, {0}));
+		}
+	}
+}
+
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);
