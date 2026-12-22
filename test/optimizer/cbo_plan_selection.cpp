@@ -1545,6 +1545,32 @@ TEST_CASE("CBO evaluates nullable scalar MARK expression keys on the correct sid
 	}
 }
 
+TEST_CASE("CBO correlated MARK evaluates a scalar equality key after its grouping keys",
+          "[cbo][cbo_correlated_mark_keys]") {
+	const auto quota = GENERATE(idx_t(0), idx_t(300000));
+	const auto predicate = GENERATE("sign(p.i)::INTEGER IN", "nullif(p.i,0) NOT IN", "p.i IN");
+	CAPTURE(quota, predicate);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE probe(g INTEGER,i INTEGER);"
+	              "INSERT INTO probe VALUES (0,NULL),(1,1),(2,0),(2,1),(2,7),(2,NULL),(3,0),(3,NULL),(NULL,1);"
+	              "CREATE TABLE rhs(g INTEGER,k SMALLINT);"
+	              "INSERT INTO rhs VALUES (1,NULL),(2,NULL),(2,1),(2,1),(3,1),(NULL,1)"));
+	const string sql =
+	    string("SELECT p.g,p.i, ") + predicate + " (SELECT k FROM rhs WHERE rhs.g=p.g) FROM probe p ORDER BY p.g,p.i";
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, sql, quota);
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*expected));
+}
+
 TEST_CASE("CBO range MARK derives UNKNOWN from evaluated keys", "[cbo][cbo_mark_keys]") {
 	DuckDB db(nullptr);
 	Connection con(db);

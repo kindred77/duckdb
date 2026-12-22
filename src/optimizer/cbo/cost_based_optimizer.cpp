@@ -568,7 +568,8 @@ bool CostBasedOptimizer::ShouldOptimize(ClientContext &context, const LogicalOpe
 }
 
 NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
-                                                            const SearchInspection &inspect) {
+                                                            const SearchInspection &inspect,
+                                                            NativeSelectionPurpose purpose) {
 	CheckCurrent();
 	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth, Admission::DIRECT)) {
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
@@ -579,7 +580,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		NativePhysicalSelection selected;
 		vector<unique_ptr<NativeSelectedPhysicalNode>> actions;
 		for (auto &action : plan->children) {
-			auto branch = SelectStatement(std::move(action), depth + 1, inspect);
+			auto branch = SelectStatement(std::move(action), depth + 1, inspect, purpose);
 			selected.unordered_offset_warnings += branch.unordered_offset_warnings;
 			actions.push_back(std::move(branch.root));
 		}
@@ -591,7 +592,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 		return selected;
 	}
 	if (type == LogicalOperatorType::LOGICAL_EXPORT) {
-		auto selected = SelectStatement(std::move(plan->children.front()), depth + 1, inspect);
+		auto selected = SelectStatement(std::move(plan->children.front()), depth + 1, inspect, purpose);
 		plan->SetEstimatedCardinality(1);
 		auto wrapper = MakePhysicalStatementNode(std::move(plan), NativePhysicalImplementation::EXPORT_DATABASE,
 		                                         selected.root->source_stage, info.selected_cost);
@@ -603,7 +604,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	const bool returning = IsReturningProjection(*plan);
 	if (type != LogicalOperatorType::LOGICAL_EXPLAIN && type != LogicalOperatorType::LOGICAL_PREPARE && !sink &&
 	    !returning) {
-		return SelectPlan(std::move(plan), inspect);
+		return SelectPlan(std::move(plan), inspect, purpose);
 	}
 	const bool consumes_bindings = type == LogicalOperatorType::LOGICAL_DELETE ||
 	                               type == LogicalOperatorType::LOGICAL_UPDATE ||
@@ -612,7 +613,11 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	if (consumes_bindings) {
 		bindings = plan->children[0]->GetColumnBindings();
 	}
-	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect);
+	if (type == LogicalOperatorType::LOGICAL_EXPLAIN &&
+	    plan->Cast<LogicalExplain>().explain_type == ExplainType::EXPLAIN_SQL) {
+		purpose = NativeSelectionPurpose::LOGICAL_INSPECTION;
+	}
+	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect, purpose);
 	const auto stage = selected.root->source_stage;
 	const auto cost = selected.root->selected_cost;
 	auto checkpoint = [&]() {
@@ -703,7 +708,8 @@ void CostBasedOptimizer::CheckCurrent() const {
 }
 
 NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan,
-                                                       const SearchInspection &inspect) {
+                                                       const SearchInspection &inspect,
+                                                       NativeSelectionPurpose purpose) {
 	const auto start = std::chrono::steady_clock::now();
 	auto &logger = Logger::Get(context);
 	const bool profile_enabled = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
@@ -918,7 +924,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		budget.RecordMandatoryWork();
 	};
 	NativePhysicalSelection artifact;
-	artifact.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder);
+	artifact.root =
+	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder, purpose);
 	const bool enable_filters = policy.enabled && !policy.disabled.count(OptimizerType::JOIN_FILTER_PUSHDOWN);
 	reference_set_t<LogicalOperator> endpoints;
 	bool has_join = false;
@@ -1024,7 +1031,7 @@ unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(uni
 	NativeCBORun run(running, failed);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};
-	auto selected = SelectStatement(std::move(plan), 0);
+	auto selected = SelectStatement(std::move(plan), 0, {}, NativeSelectionPurpose::LOGICAL_INSPECTION);
 	auto logical = NativePlanSelection::ConsumeLogicalTree(std::move(selected.root), [&]() { CheckCurrent(); });
 	CheckCurrent();
 	return logical;
