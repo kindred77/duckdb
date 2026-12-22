@@ -16,7 +16,7 @@
 | LLVM 如何生成和链接机器码 | [compiler/llvm](compiler/llvm/README.md) |
 | 专用实现为什么命中或回退 | [runtime](runtime/README.md) |
 | 谁拥有版本、何时能释放机器码 | [catalog](catalog/README.md) |
-| 候选如何验证、计费和准入 | [maintenance](maintenance/README.md) |
+| 如何编排候选准入和自动复查 | [maintenance](maintenance/README.md) |
 
 [公共头导航](../include/duckdb/selfevol/README.md) · [重构方案](../../dev_docs/self_evolution/architecture_refactoring.md) · [进度](../../dev_docs/self_evolution/implementation_plan.md#产品架构重构)
 

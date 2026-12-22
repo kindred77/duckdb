@@ -1,6 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/selfevol/suboperator/signature.hpp"
-#include "duckdb/selfevol/maintenance/filter_reference.hpp"
+#include "duckdb/selfevol/evaluation/filter_reference.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;

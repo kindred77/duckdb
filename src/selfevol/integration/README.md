@@ -5,6 +5,6 @@
 - [filter_binding.cpp](filter_binding.cpp) 从连接状态取得过滤、计数、边界和扫描绑定。[filter_product.cpp](filter_product.cpp) 负责物理融合和宿主回退。
 - [projection_binding.cpp](projection_binding.cpp) 匹配 ProjectionPlan 与内核并建立 ProjectionBinding。
 - [scan_observation.cpp](scan_observation.cpp) 将原生扫描观测接入反馈，专用扫描执行见 [scan_selection.cpp](../runtime/scan_selection.cpp)。
-- [maintenance_binding.cpp](maintenance_binding.cpp) 仅在可选 LLVM 目标中构建。按训练或验证阶段安装、撤销观测与已选版本，复用现有定价和版本捕获逻辑。维护调度与版本管理尚待 R7 分离。
+- [maintenance_binding.cpp](maintenance_binding.cpp) 仅在可选 LLVM 目标中构建。按训练或验证阶段安装、撤销观测与已选版本，复用现有定价和版本捕获逻辑。维护调度见 [maintenance](../maintenance/README.md)。
 
 [返回源码导航](../README.md)

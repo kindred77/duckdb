@@ -1,5 +1,5 @@
-# catalog · 版本、快照与租约
+# catalog · 版本与租约
 
-按数据库实例管理可用内核版本及保留额度。读者通过租约持有版本，退役后停止发放新租约，仍在使用的产物须保持有效。
+[KernelCatalog](kernel_catalog.hpp) 管理版本。[发布契约](publication.hpp) 与可执行目录分离。
 
-[实现入口与职责边界](../../../../selfevol/catalog/README.md) · [公共头导航](../README.md)
+[实现入口](../../../../selfevol/catalog/README.md) · [公共头导航](../README.md)

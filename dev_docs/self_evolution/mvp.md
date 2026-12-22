@@ -81,7 +81,7 @@ flowchart LR
 | `runtime/kernel_trial.cpp` | 局部有界试探，输入为样本和策略，输出为下一入口编号。时钟由调用方提供，便于确定性测试 |
 | `compiler/llvm/filter_compiler.cpp` | 唯一 LLVM 边界。负责生成、验证、链接与模块回收。只向外返回不透明产物及资源账单 |
 | `catalog/kernel_catalog.cpp` | 实例生命周期内的就绪快照、版本、租约与退役。名称 catalog 仅指内存目录，不增 SQL catalog 对象 |
-| `feedback/workload_profile.cpp`、`maintenance/kernel_evaluation.cpp` | 有界热点归并、选题、差分、对照、发布及撤销。由内部 C++ 驱动同步调用一次，不在 SQL 执行栈编译 |
+| `feedback/workload_profile.cpp`、`evaluation/kernel_evaluation.cpp` | 有界热点归并、选题、差分、对照、发布及撤销。由内部 C++ 驱动同步调用一次，不在 SQL 执行栈编译 |
 | `CMakeLists.txt` | 由 [src 构建入口](../../src/CMakeLists.txt) 接入。可选 LLVM 目标私有包含头、宏及链接依赖，禁用时不探测 LLVM |
 
 保留 CBO、物理计划、执行器、实例及 profiler 中必要的薄接线。代码用 `duckdb` 命名空间，文件和变量 snake_case，类型和方法 PascalCase，tab、120 列、UTF-8 无 BOM。对外声明不暴露 LLVM 类型。复用现有智能指针、错误类型、格式化工具和测试 runner。按真实的第二个用例提炼共享层，不为未来 Join 构造通用状态机。

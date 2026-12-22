@@ -17,8 +17,7 @@ public:
 	virtual Path SelectCount(const FilterBinding &binding, idx_t rows, idx_t entries,
 	                         std::optional<idx_t> selected) const = 0;
 
-protected:
-	~CountPolicy() = default;
+virtual ~CountPolicy() = default;
 };
 
 class CompiledFilter {
