@@ -80,6 +80,8 @@ PhysicalOperator &BuildNativeInsert(ClientContext &context, PhysicalPlanGenerato
                                     optional_ptr<PhysicalOperator> input);
 PhysicalOperator &BuildNativeExport(PhysicalPlanGenerator &generator, LogicalExport &op,
                                     optional_ptr<PhysicalOperator> input);
+PhysicalOperator &BuildNativeVacuum(PhysicalPlanGenerator &generator, LogicalVacuum &op,
+                                    optional_ptr<PhysicalOperator> input);
 PhysicalOperator &BuildNativeCreateType(PhysicalPlanGenerator &generator, LogicalCreate &op,
                                         optional_ptr<PhysicalOperator> input);
 PhysicalOperator &BuildNativeCreateTable(ClientContext &context, PhysicalPlanGenerator &generator,

@@ -110,6 +110,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	MERGE_INTO,
 	CREATE_TYPE,
 	EXPORT_DATABASE,
+	VACUUM,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
