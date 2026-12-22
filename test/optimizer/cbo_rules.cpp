@@ -30,6 +30,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -189,6 +190,91 @@ TEST_CASE("CBO rolls back an indirect cycle and publishes the next candidate", "
 	CHECK(memo.GetGroupCount() == groups);
 	CHECK(memo.GetExpressionCount() == expressions);
 	CHECK(memo.ResolveGroup(target) != memo.ResolveGroup(ancestor));
+}
+
+TEST_CASE("CBO filter conversion sharing preserves output aliases and evaluation domains",
+          "[cbo][cbo_filter_reuse_boundary]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE words(g INTEGER, s VARCHAR);"
+	                          "INSERT INTO words VALUES (1,'Ab'),(1,'Ab'),(2,'CD'),(3,NULL);"
+	                          "CREATE TABLE copies(k INTEGER); INSERT INTO copies VALUES (1),(1),(4)"));
+	con.BeginTransaction();
+	NativeRuleRegistry registry;
+	RegisterNativeCommonSubExpressionRules(registry);
+	vector<RuleId> conversions;
+	for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+		if (StringUtil::StartsWith(registry.GetRuleName(RuleId(i)), "filter_conversion_")) {
+			conversions.emplace_back(i);
+		}
+	}
+	REQUIRE(conversions.size() == 2);
+	auto check = [&](const string &sql, LogicalOperatorType boundary, bool eligible, bool correlated = false) {
+		CAPTURE(sql);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		Optimizer optimizer(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 10000);
+		planner.plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		bool found = false;
+		auto initial = memo.GetExpressionCount();
+		for (idx_t i = 0; i < initial; i++) {
+			GroupExpressionId id(i);
+			const auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type == boundary) {
+				found |= !correlated || (op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK &&
+				                         !op.Cast<LogicalComparisonJoin>().mark_types.empty());
+			}
+			for (auto rule : conversions) {
+				REQUIRE(search.ApplyRule(id, rule) == NativeRuleResult::COMPLETED);
+			}
+		}
+		REQUIRE(found);
+		auto &records = search.GetCandidateRecords();
+		REQUIRE(records.size() == idx_t(eligible));
+		if (records.empty()) {
+			CHECK(memo.GetExpressionCount() == initial);
+			return;
+		}
+		auto source = memo.GetRepresentativeExpressionId(root);
+		auto &original = memo.GetOperatorSnapshot(source).GetOperator();
+		REQUIRE(original.expressions.at(0)->GetAlias() == Identifier("folded"));
+		auto plan = memo.ExtractLogicalPlan(records.front().insertion.expression, *planner.binder, budget);
+		CHECK(plan->expressions.at(0)->GetAlias() == Identifier("folded"));
+		REQUIRE(plan->children.at(0)->type == LogicalOperatorType::LOGICAL_FILTER);
+		auto &shared = *plan->children[0]->children.at(0);
+		REQUIRE(shared.type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(shared.expressions.size() == 1);
+		CHECK(shared.expressions[0]->Cast<BoundFunctionExpression>().Function().GetName() == "lower");
+		CHECK_FALSE(shared.expressions[0]->CanThrow());
+		CHECK(plan->expressions[0]->CanThrow() == original.expressions[0]->CanThrow());
+		CHECK(plan->expressions[0]->GetReturnType() == original.expressions[0]->GetReturnType());
+		auto count = memo.GetExpressionCount();
+		for (auto rule : conversions) {
+			REQUIRE(search.ApplyRule(source, rule) == NativeRuleResult::COMPLETED);
+		}
+		CHECK(memo.GetExpressionCount() == count);
+	};
+	using Op = LogicalOperatorType;
+	const string output = "SELECT lower(s) AS folded FROM ";
+	const string predicate = " WHERE right(lower(s),1)='b'";
+	check(output + "words" + predicate, Op::LOGICAL_GET, true);
+	check(output + "words JOIN copies ON g=k" + predicate, Op::LOGICAL_COMPARISON_JOIN, false);
+	check(output + "copies LEFT JOIN words ON k=g" + predicate, Op::LOGICAL_COMPARISON_JOIN, false);
+	check(output + "(SELECT s FROM words LIMIT 1) t" + predicate, Op::LOGICAL_LIMIT, false);
+	check(output + "words GROUP BY s HAVING right(lower(s),1)='b'", Op::LOGICAL_AGGREGATE_AND_GROUP_BY, false);
+	check("SELECT count(DISTINCT lower(s)) FROM words" + predicate, Op::LOGICAL_AGGREGATE_AND_GROUP_BY, false);
+	check("WITH t AS MATERIALIZED (SELECT s FROM words) " + output + "t" + predicate, Op::LOGICAL_CTE_REF, false);
+	check(output + "words WHERE lower(s) IN (SELECT lower(s) FROM words w WHERE w.g=words.g)",
+	      Op::LOGICAL_COMPARISON_JOIN, false, true);
+	check("SELECT CAST(lower(s) AS INTEGER) AS folded FROM words" + predicate, Op::LOGICAL_FILTER, true);
+	con.Rollback();
 }
 
 static vector<vector<idx_t>> OccurrencePaths(const CommonSubExpressionAnalysis &analysis,

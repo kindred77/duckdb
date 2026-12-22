@@ -1778,12 +1778,14 @@ static bool ShareFilterConversion(Optimizer &optimizer, unique_ptr<LogicalOperat
 		return false;
 	}
 	auto index = optimizer.binder.GenerateTableIndex();
-	auto ref =
-	    make_uniq<BoundColumnRefExpression>(lower->get()->GetReturnType(), ColumnBinding(index, ProjectionIndex(0)));
+	auto binding = ColumnBinding(index, ProjectionIndex(0));
+	auto &conversion = *lower->get();
+	auto predicate = make_uniq<BoundColumnRefExpression>(conversion.GetAlias(), conversion.GetReturnType(), binding);
+	auto consumer = make_uniq<BoundColumnRefExpression>(upper->get()->GetAlias(), conversion.GetReturnType(), binding);
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(std::move(lower->get()));
-	lower->get() = ref->Copy();
-	upper->get() = std::move(ref);
+	lower->get() = std::move(predicate);
+	upper->get() = std::move(consumer);
 	auto projection = make_uniq<LogicalProjection>(index, std::move(expressions));
 	projection->AddChild(std::move(filter.children.front()));
 	filter.children.front() = std::move(projection);

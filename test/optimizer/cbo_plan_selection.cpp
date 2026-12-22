@@ -6448,6 +6448,27 @@ static void CheckCTEFanout(PhysicalCTE &cte, const CTELifecycleSource::Control &
 	}
 }
 
+TEST_CASE("CBO evaluates repeated case conversions on the consumer side of a CTE exchange",
+          "[cbo][cbo_filter_reuse_exchange]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true;"
+	                          "CREATE TABLE words AS SELECT CASE i%4 WHEN 0 THEN NULL WHEN 1 THEN 'Ab' "
+	                          "WHEN 2 THEN 'CD' ELSE 'AB' END s FROM range(8192) t(i)"));
+	const string sql = "WITH t AS MATERIALIZED (SELECT s FROM words) "
+	                   "SELECT sum(length(lower(s))) FROM t WHERE lower(s)='ab'";
+	auto plan = PrepareFixedCTEPlan(con, sql, 300000, false, true, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::HUGEINT(8192)}));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->RegisteredConsumerCount() == 1);
+		CHECK(cte.exchange->GetConsumerSummary().unresolved == 0);
+	}
+}
+
 TEST_CASE("CBO prices grouped CTE inputs alongside direct and materialized consumers",
           "[cbo][cbo_plan_selection][cbo_cte_grouped_readers]") {
 	const auto shape = GENERATE(0, 1, 2);
