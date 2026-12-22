@@ -1352,13 +1352,19 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 		}
 	}
 	const RowGroupCoordinate coordinate {table_id, 1, 1};
-	auto &cached = snapshot.bases.at(coordinate);
+	auto cached = snapshot.Bases(coordinate);
+	auto install = [&] {
+		snapshot.bases.erase(coordinate);
+		snapshot.bases.emplace(coordinate, cached);
+	};
+	REQUIRE(snapshot.bases.at(coordinate).disjoint);
 	{
 		auto middle = std::find_if(cached.begin(), cached.end(),
 		                           [](const BaseEntry &entry) { return entry.scope.first_row == 14; });
 		REQUIRE(middle != cached.end());
 		const auto columns = middle->columns;
 		middle->columns = {1};
+		install();
 		StorageReadBatch output;
 		Reservation work(manager, options.max_metadata_bytes);
 		REQUIRE_THROWS_MATCHES(
@@ -1366,6 +1372,7 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 		             false, false, nullptr, nullptr),
 		    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("no matching Base column")));
 		middle->columns = columns;
+		install();
 	}
 	const auto original = cached.front().scope;
 	auto exact = snapshot.Bases(coordinate, nullptr, original);
@@ -1373,17 +1380,28 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 	REQUIRE(exact.front().Object() == cached.front().Object());
 	const auto second_scope = cached[1].scope;
 	cached[1].scope = original;
+	install();
+	REQUIRE_FALSE(snapshot.bases.at(coordinate).disjoint);
 	REQUIRE(snapshot.Bases(coordinate, nullptr, original).size() == 2);
 	cached[1].scope = second_scope;
+	std::swap(cached[0], cached[1]);
+	install();
+	REQUIRE_FALSE(snapshot.bases.at(coordinate).disjoint);
+	REQUIRE(snapshot.Bases(coordinate, nullptr, original).size() == 1);
+	std::swap(cached[0], cached[1]);
+	install();
 	REQUIRE(snapshot.Bases(coordinate, nullptr, second_scope, {&cached[1], 1}).size() == 1);
 	// A wide source must retain far-edge superseders for its whole-directory validation.
 	cached.front().scope.row_count = group.row_count;
+	install();
 	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}).size() == 16);
 	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 31}).size() == 16);
 	cached.front().scope = original;
+	install();
 	BaseEntry private_source = cached.front();
 	private_source.scope.row_count = group.row_count;
 	REQUIRE(snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0}, {&private_source, 1}).size() == 16);
+	cached.clear();
 	auto owned = snapshot.Bases(coordinate, nullptr, BaseReadScope {1, 1, 0});
 	REQUIRE(owned.size() == 1);
 	snapshot.ReleaseRowGroupCache(coordinate);

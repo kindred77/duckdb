@@ -1553,6 +1553,23 @@ struct SnapshotCore {
 		D_ASSERT(bytes <= metadata.used);
 		metadata.used -= bytes;
 	}
+	struct CachedManifest {
+		explicit CachedManifest(vector<BaseEntry> sources)
+		    : entries(std::move(sources)), disjoint(OrderedDisjoint(entries)) {
+		}
+		static bool OrderedDisjoint(const vector<BaseEntry> &sources) {
+			idx_t end = 0;
+			for (const auto &entry : sources) {
+				if (!entry.scope.row_count || entry.scope.first_row < end) {
+					return false;
+				}
+				end = Add(entry.scope.first_row, entry.scope.row_count, UINT64_MAX - 1);
+			}
+			return true;
+		}
+		const vector<BaseEntry> entries;
+		const bool disjoint;
+	};
 	vector<BaseEntry> Bases(const RowGroupCoordinate &coordinate, optional_ptr<Reservation> copy_budget = nullptr,
 	                        std::optional<BaseReadScope> read_scope = std::nullopt,
 	                        std::span<const BaseEntry> private_bases = {}) const {
@@ -1566,11 +1583,12 @@ struct SnapshotCore {
 			}
 			RowGroup(table, std::get<1>(coordinate), std::get<2>(coordinate));
 		}
+		const auto &manifest = bases.at(coordinate);
+		const auto &entries = manifest.entries;
 		if (copy_budget) {
-			const auto bytes = BaseScratchBytes(bases.at(coordinate), domain->options.max_transaction_bytes);
+			const auto bytes = BaseScratchBytes(entries, domain->options.max_transaction_bytes);
 			copy_budget->Resize(MaxValue(copy_budget->bytes, bytes));
 		}
-		const auto &entries = bases.at(coordinate);
 		if (!read_scope) {
 			return entries;
 		}
@@ -1579,6 +1597,17 @@ struct SnapshotCore {
 		const auto end = Add(first, read_scope->row_count, UINT64_MAX - 1);
 		if (first == end) {
 			return {};
+		}
+		// A disjoint manifest has no superseding sources outside the requested interval.
+		if (private_bases.empty() && manifest.disjoint && entries.size() > 1) {
+			const auto begin = std::partition_point(entries.begin(), entries.end(), [&](const BaseEntry &entry) {
+				return entry.scope.first_row + entry.scope.row_count <= first;
+			});
+			auto past = begin;
+			while (past != entries.end() && past->scope.first_row < end) {
+				++past;
+			}
+			return vector<BaseEntry>(begin, past);
 		}
 		auto overlaps = [](const BaseEntry &entry, idx_t begin, idx_t past_last) {
 			return entry.scope.first_row < past_last &&
@@ -1629,7 +1658,7 @@ struct SnapshotCore {
 	mutable std::array<RowGroupCoordinate, 4> empty_delta_groups {};
 	mutable std::map<TableId, StorageTableInfo> tables;
 	mutable std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
-	mutable std::map<RowGroupCoordinate, vector<BaseEntry>> bases;
+	mutable std::map<RowGroupCoordinate, CachedManifest> bases;
 	mutable std::map<RowGroupCoordinate, idx_t> row_group_charges;
 	mutable std::map<RowGroupCoordinate, CachedBaseLayout> base_layouts;
 };
