@@ -1238,7 +1238,7 @@ limit_pushdown.test:18 全取 4 行仍保留上层 LIMIT，late_materialization_
 
 ### 末段入口与读取器下推
 
-按 RunBuiltInOptimizers 的调用位置对照 SelectPlan、NormalizeInput 和规则注册，以下仅标明已有路径及缺口。
+以下是首次对照 RunBuiltInOptimizers 时的历史缺口。当前入口见[第 52 至 65 项复核](#第-52-至-65-项复核2026-12-23)。
 
 | 项 | 生产入口或缺口 | 回核依据 |
 | --- | --- | --- |
@@ -2133,8 +2133,8 @@ Q16 共 11 项通过。另以两线程上限、开发配置 300000 检查 EXPLAI
 
 | 调用位置 | 实际入口与复核范围 | 尚未证明的部分 |
 |---|---|---|
-| 39–41 | NativeRuleAdapter 在嵌套投影和可消除连接同时存在时按预算裁列，只有消除成功才再裁一次。Memo 另有局部裁列规则。 | duplicate_insensitive 第 92 行和此前四份 unused_columns 原断言仍开放。 |
-| 42 | NativeRuleAdapter 在有多个分组键、非裸聚合根且无写入 CTE 时按预算复用 RemoveDuplicateGroups。 | 沿用此前强制 CBO 重复分组 SQL 证据。本批未单测此开关。 |
+| 39–41 | NativeRuleAdapter 在嵌套投影和可消除连接同时存在时按预算裁列，只有消除成功才再裁一次。Memo 另有局部裁列规则。 | 后续五份原例已通过，见第 39 至 41 项复盘。 |
+| 42 | NativeRuleAdapter 在有多个分组键、非裸聚合根且无写入 CTE 时按预算复用 RemoveDuplicateGroups。 | 独立开关和原始文件已通过，见第 42 项复核。 |
 | 43、44 | 公共表达式复用与列生命周期分别依赖绑定布局和局部分析，测试覆盖客户端、子树和预算。 | 保留分区及辅助来源限制，窗口后处理的全域布局另验。 |
 | 45 | 普通 INNER 走连接图，CreateJoinOrientationRule 另处理左侧递归读取及受支持的外连接、SEMI 和 ANTI。 | 含任意条件、Delim、MARK 和可能抛错的比较键不从此规则推断可换向。 |
 | 46 | 核对窗口和带连接的共享聚合，包括未匹配及 NULL 安全连接行。 | 独立与共享方案的资源准入仍按 #4、#9 验收。 |
@@ -2388,3 +2388,57 @@ Q16 等 16 项通过，零跳过。默认配置相邻 9 项通过，包含 parti
 throwing_argument、exported_state、grouping_sets_optimizer 和 grouping_sets_sum_having。
 partial_aggregate_pushdown_exported_state_star_join 需要本树未构建的 tpcds，跳过 1 项，
 仍待具备依赖的平台验收。
+
+### 第 42 项独立开关复核（2026-12-23）
+
+NativeRuleAdapter 沿用原生 RemoveDuplicateGroups，在入 Memo 前按预算处理。
+此前与裁列、UNNEST 及过滤联合禁用，只检查最后遍历的聚合。现在单独切换 duplicate_groups，
+使用既有 VisitLogicalCandidates 检查每个逻辑聚合。i 与 i+1 同时分组时，启用后保留
+一键，禁用后保留两键。核对两种设置下的输出值、NULL 与重复键计数。分别按 i 和 i+1
+分组时，省略基列仍须保留独立表达式的值及两行全 NULL 键，沿用原生多分组集保护。
+
+独立增量树核对 33692 文件，cbo_duplicate_groups、cbo_prune_join、cbo_elimination、
+cbo_grouping_sets 共 4 项通过。开发 CBO 预算 300000 下
+test/sql/optimizer/test_duplicate_groups_optimizer.test 整份通过，均零跳过。
+关闭独立开关缺口，未扩大裸聚合根或写入 CTE 的适用范围。
+
+### 第 47 至 51 项独立开关与候选（2026-12-23）
+
+复用 VisitLogicalCandidates 与 cbo_limit_order。原 limit_pushdown.test 第 18 行四行全取时，
+Memo 已含 LIMIT 直接读取 GET 的形式。补充可能抛错的窄化转换负例，保留有偏移的序列、
+8192 阈值及两种预算固定执行。分别禁用 limit_pushdown 和 row_group_pruner 时，
+前者只阻止跨投影下推，后者只取消有序扫描选项。同时禁用的原检查仍保留。
+
+第 49 项由 NativePhysicalCandidateProvider 冻结采样策略并检查变更，沿用 SYSTEM 扫描与
+采样程序测试。第 50 项验证 TopN 关闭时保留排序、隐藏列、偏移及规则恢复。第 51 项
+沿用独立禁用和有序、无序两种延迟取列候选的回放。未修改生产逻辑。
+独立增量树核对 33692 文件，cbo_limit_order、cbo_late_fetch、cbo_sample_scan、cbo_topn、
+cbo_topn_legal_resume、cbo_a5_sample_hint 共 17 项通过，零跳过。
+保留 limit_pushdown.test 第 18 行与 late_materialization_table_filters.test 第 62 行
+原计划差异，四行样本不作为调价依据。此批不替代宽表执行收益或后续语句验收。
+
+### 第 52 至 65 项复核（2026-12-23）
+
+按 optimizer.cpp 调用位置复核实际执行阶段。窗口消除和融合在 Memo 冻结前完成，
+公共聚合等价表达式参与搜索，运行时连接过滤在选胜后配对。各入口验证范围如下。
+
+| 位置 | 机制与验证 |
+|---|---|
+| 52、53 | NormalizeInput 提供窗口所需统计，native_aggregate_statistics 和计算投影候选按绑定消费统计。cbo_a58_count_statistics 与 cbo_placement 核查统计重写、移动和禁用。 |
+| 54、55 | TopNWindowElimination::CreateAggregateOperator 每次只创建一个聚合表达式，多列参数先打包。WindowFusion 保存分区上限，不生成新的聚合列表。native_window_rewrites.test 覆盖独立开关、预算和副作用。 |
+| 56、57、58 | 公共聚合规则处理已有重复列表。统计消除或窗口行号回取触发清除映射后二次裁列。局部列生命周期继续参与搜索。见下方固定执行。 |
+| 59 | PrepareOperatorInputs 及扫描、关系过滤重建处使用 REORDER_FILTER。native_filter_order.test 覆盖异常和易变谓词顺序。 |
+| 60 | native_partition_rules 按 PARTITIONED_EXECUTION 产生候选，cbo_partition_split 和 cbo_partition_cover 检查开关、顺序及隐藏列。 |
+| 61 | ExtractPhysicalTree 后从选中实现收集端点，排除分阶段过滤及已下推投影的扫描。selected_join_filters.test 核对动态过滤、左连接保行与独立禁用。 |
+| 62 | native_row_number_scan 受 ROW_NUMBER_REWRITER 控制，cbo_row_number_proof 核对匹配和求值屏障。 |
+| 63、64 | 冻结前按类型、标量顺序调用读取器能力，cbo_reader_pushdown.test 覆盖列冲突与开关。 |
+| 65 | GroupByTopKey 在 Memo 中匹配聚合与排序或限制，cbo_top_key_guards、multiple_pairs、rule、cancel 核查保护、配对、发布与取消。单次取消通过不排除间歇竞争。 |
+
+新增 cbo_window_prune 固定执行例。分区行号取第一名且两次输出同一字符串时，分别启用和
+禁用 common_aggregate。两种模式均只有一个分组聚合、两列输出，聚合输入不含字符串，
+两个扫描合计只输出一个字符串列。两次执行同一固定计划核对三个分区的键、排序列及两份载荷。
+因此此形态无需追加一次全树聚合去重。独立增量树核对 33692 文件，串行最高采样 72°C。
+第 52–58 项 14 项通过（另含 cbo_a58_common_aggregate、cbo_a58_unused_aggregate_policy、
+cbo_column_lifetime_subtree、native_unused_aggregate 和 native_aggregate_rewrites），
+第 59–65 项 25 项通过，均零跳过。沿用此前投影放置、转换 CTE 回取与窗口融合的原计划差异，
+未以本轮定向检查替代全候选域证明。
