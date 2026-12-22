@@ -1000,6 +1000,39 @@ struct NativePhysicalCandidateProvider::State {
 		return environment.resources.require_known_memory || statistics.HasRecursiveCTE();
 	}
 
+	optional_ptr<const BoundColumnRefExpression> RecursiveKeyColumn(const Expression &expression,
+	                                                                NativeCandidateWork &work) const {
+		optional_ptr<const Expression> input = expression;
+		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			work.budget.CheckInterrupt();
+			const auto &children = input->Cast<BoundFunctionExpression>().GetChildren();
+			if (children.size() != 1) {
+				return nullptr;
+			}
+			input = children.front().get();
+		}
+		if (input->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return nullptr;
+		}
+		const auto &column = input->Cast<BoundColumnRefExpression>();
+		const auto &type = column.GetReturnType();
+		if (column.Depth() != 0 || type.IsNested()) {
+			return nullptr;
+		}
+		if (type.IsIntegral()) {
+			if (input.get() != &expression) {
+				return nullptr;
+			}
+			return column;
+		}
+		unique_ptr<Expression> expected = column.Copy();
+		ExpressionBinder::PushCollation(context, expected, type);
+		if (!Expression::Equals(expression, *expected)) {
+			return nullptr;
+		}
+		return column;
+	}
+
 	optional_idx UnmatchedRecursiveKeys(GroupExpressionId expression, NativeCandidateWork &work) const {
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &join = snapshot.GetOperator().Cast<LogicalComparisonJoin>();
@@ -1043,12 +1076,14 @@ struct NativePhysicalCandidateProvider::State {
 			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 				continue;
 			}
-			const auto &column = condition.GetRHS().Cast<BoundColumnRefExpression>();
-			const auto &type = column.GetReturnType();
-			auto index = column.Binding().column_index;
+			auto column = RecursiveKeyColumn(condition.GetRHS(), work);
+			auto probe = RecursiveKeyColumn(condition.GetLHS(), work);
+			if (!column || !probe || !column->GetReturnType().EqualsIncludingCollation(probe->GetReturnType())) {
+				return optional_idx();
+			}
+			auto index = column->Binding().column_index;
 			if (!index.IsValid() || index.GetIndex() >= bindings.size() ||
-			    bindings[index.GetIndex()] != column.Binding() || !type.IsIntegral() ||
-			    !type.EqualsIncludingCollation(condition.GetLHS().GetReturnType()) || !keys.erase(index.GetIndex())) {
+			    bindings[index.GetIndex()] != column->Binding() || !keys.erase(index.GetIndex())) {
 				return optional_idx();
 			}
 		}
