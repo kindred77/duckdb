@@ -28,6 +28,7 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
+#include "duckdb/execution/operator/set/physical_union.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/execution/window_plan.hpp"
@@ -558,6 +559,34 @@ TEST_CASE("CBO feeds selected inputs to native table writes", "[cbo][cbo_plan_se
 	auto total = con.Query("SELECT s::BIGINT FROM copied");
 	REQUIRE_NO_FAIL(*total);
 	REQUIRE(CHECK_COLUMN(*total, 0, {100}));
+}
+
+TEST_CASE("CBO preserves foreign key order across database inserts", "[cbo][cbo_plan_selection][cbo_database_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET debug_enable_cbo=true; SET preserve_insertion_order=false; "
+	                          "ATTACH ':memory:' AS source; ATTACH ':memory:' AS target; "
+	                          "CREATE TABLE source.parent(i INTEGER PRIMARY KEY); "
+	                          "CREATE TABLE source.child(j INTEGER REFERENCES source.parent(i)); "
+	                          "INSERT INTO source.parent VALUES (7),(11); "
+	                          "INSERT INTO source.child VALUES (11),(11),(NULL); "
+	                          "COPY FROM DATABASE source TO target (SCHEMA)"));
+	const string sql = "COPY FROM DATABASE source TO target (DATA)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql, 1);
+	REQUIRE(fixed.type == PhysicalOperatorType::UNION);
+	REQUIRE_FALSE(fixed.Cast<PhysicalUnion>().allow_out_of_order);
+	REQUIRE(fixed.children.size() == 2);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 2);
+	REQUIRE_NO_FAIL(prepared->Execute());
+	auto rows = con.Query("SELECT j FROM target.child ORDER BY j NULLS LAST");
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(CHECK_COLUMN(*rows, 0, {11, 11, Value()}));
+	REQUIRE_FAIL(con.Query(sql));
+	auto count = con.Query("SELECT count(*) FROM target.child");
+	REQUIRE_NO_FAIL(*count);
+	REQUIRE(CHECK_COLUMN(*count, 0, {3}));
 }
 
 TEST_CASE("CBO keeps one ordered COPY per exported table", "[cbo][cbo_plan_selection][cbo_export_input]") {
