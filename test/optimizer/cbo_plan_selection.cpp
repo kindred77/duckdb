@@ -908,6 +908,51 @@ static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const s
 	return joins;
 }
 
+TEST_CASE("CBO shares case conversion across adjacent filter consumers", "[cbo][cbo_filter_reuse]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE strings AS SELECT CASE WHEN i%11=0 THEN NULL ELSE repeat('AbCd',256)"
+	                          "||lpad(i::VARCHAR,10,'0') END AS s FROM range(32768) t(i)"));
+	auto check = [&](const string &output, const string &predicate, bool expected) {
+		CAPTURE(output, predicate);
+		const string sql = "SELECT " + output + " FROM strings WHERE " + predicate;
+		bool shared = false;
+		VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+			const auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+				return;
+			}
+			auto child = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+			const auto &input = memo.GetOperatorSnapshot(child).GetOperator();
+			shared |= input.type == LogicalOperatorType::LOGICAL_PROJECTION && input.expressions.size() == 1 &&
+			          input.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION;
+		});
+		CHECK(shared == expected);
+	};
+	const string predicate = "right(lower(s),1) < '9'";
+	check("length(lower(s))", predicate, true);
+	check("sum(length(lower(s)))", predicate, true);
+	check("length(upper(s))", predicate, false);
+	check("sum(length(lower(s))) FILTER (WHERE s IS NOT NULL)", predicate, false);
+	check("length(lower(s))", "try(cast(lower(s) AS INTEGER)) > 1", false);
+	check("length(lower(s))", "right(lower(s),1) < random()::VARCHAR", false);
+	for (auto limit : {9, 1, 0}) {
+		auto sql = "SELECT coalesce(sum(length(lower(s)))::BIGINT,0) FROM strings WHERE right(lower(s),1) < '" +
+		           to_string(limit) + "'";
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		CHECK(SelectedPhysicalCount(root, PhysicalOperatorType::FILTER) == 1);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BIGINT(1034 * (limit == 9 ? 26810 : limit == 1 ? 2979 : 0))}));
+	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_subexpressions'"));
+	check("length(lower(s))", predicate, false);
+	check("sum(length(lower(s)))", predicate, false);
+}
+
 TEST_CASE("CBO combines required matches with other CTE consumers",
           "[cbo][cbo_plan_selection][cbo_match_restriction]") {
 	DuckDB db(nullptr);
