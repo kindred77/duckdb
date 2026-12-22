@@ -708,7 +708,7 @@ TEST_CASE("CBO client chooses the native extension path before entering search",
 	config.get_result_collector = nullptr;
 }
 
-TEST_CASE("CBO client rejects scans without registered bind data copy support before entry", "[cbo][cbo_client]") {
+TEST_CASE("CBO client preserves default settings ordering and limit", "[cbo][cbo_client]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto expected = con.Query("SELECT name FROM duckdb_settings() ORDER BY name LIMIT 1");
@@ -717,6 +717,48 @@ TEST_CASE("CBO client rejects scans without registered bind data copy support be
 	auto result = con.Query("SELECT name FROM duckdb_settings() ORDER BY name LIMIT 1");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0) == expected->Collection().GetValue(0, 0));
+}
+
+TEST_CASE("CBO simple scans copy binding options and read live state on each execution",
+          "[cbo][cbo_client][cbo_simple_scans]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	const string settings = "SELECT value FROM duckdb_settings(debug := true) WHERE name='debug_cbo_budget'";
+	const string connections = "SELECT count FROM duckdb_connection_count()";
+	con.context->RunFunctionInTransaction([&]() {
+		for (const auto &entry : vector<pair<string, bool>> {
+		         {settings, true}, {connections, true}, {"SELECT count(*) FROM duckdb_secrets()", false}}) {
+			CAPTURE(entry.first);
+			Parser parser(*con.context);
+			parser.ParseQuery(entry.first);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan) == entry.second);
+			CHECK(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan) == entry.second);
+		}
+	});
+	auto read_connections = con.Prepare(connections);
+	REQUIRE_FALSE(read_connections->HasError());
+	auto check_connections = [&](uint64_t expected) {
+		auto result = read_connections->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(*result, 0, {Value::UBIGINT(expected)}));
+	};
+	check_connections(1);
+	{
+		Connection other(db);
+		check_connections(2);
+	}
+	check_connections(1);
+	auto read_settings = con.Prepare(settings);
+	REQUIRE_FALSE(read_settings->HasError());
+	for (auto budget : {"0", "300000"}) {
+		REQUIRE_NO_FAIL(con.Query(string("SET debug_cbo_budget=") + budget));
+		auto result = read_settings->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(*result, 0, {Value(budget)}));
+	}
 }
 
 TEST_CASE("CBO client routes mandatory aggregate DAG lowering before entry",
