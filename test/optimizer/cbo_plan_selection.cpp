@@ -3391,6 +3391,8 @@ TEST_CASE("CBO nested loop evaluates computed range keys on their own inputs", "
 
 TEST_CASE("CBO range joins execute nullable inputs with a fixed range plan",
           "[cbo][cbo_client][cbo_pwmj][cbo_iejoin]") {
+	const auto fixed = GENERATE(false, true);
+	CAPTURE(fixed);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET nested_loop_join_threshold=100000; CREATE TABLE pm AS SELECT "
@@ -3420,10 +3422,17 @@ TEST_CASE("CBO range joins execute nullable inputs with a fixed range plan",
 			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 			auto prepared = con.Prepare(sql);
 			REQUIRE(!prepared->HasError());
+			optional_ptr<PhysicalOperator> root;
+			if (fixed) {
+				root = InstallFixedQuery(con, *prepared, sql, 300000);
+			}
 			auto &config = ClientConfig::GetConfig(*con.context);
 			idx_t calls = 0;
 			config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 				calls++;
+				if (root) {
+					CHECK(&data.physical_plan->Root() == root.get());
+				}
 				CHECK(SelectedPhysicalCount(data.physical_plan->Root(), algorithm) == 1);
 				return PhysicalResultCollector::GetResultCollector(context, data);
 			};

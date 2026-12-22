@@ -2468,3 +2468,15 @@ cbo_join_snapshot、cbo_join_multiplicity、cbo_q16_cost_graph 共 13 项通过�
 默认和开发 CBO 300000 分别通过 10 份原 SQL，零跳过。覆盖 collation_loop_join、
 inequalities、predicates、not_distinct_predicate、list_partition_key、nulls、integers、
 filter_pushdown、setops 和空右输入。保留强制 IEJoin 与双侧源分区加速的原有边界。
+
+### IEJoin 固定根重放（2026-12-23）
+
+普通 PREPARE 可能重绑。固定物理根连续执行两次时，修复前第二次 INNER 计算键连接
+在 iered.aE9m9P 报 index 2 within vector of size 2。IEJoin 单独构建两侧管线，
+前一次执行的 sink 保存两张表和已走到 2 的输入游标。与普通连接一致，在构建时清空
+op_state 和 sink_state。保留两种执行方式，9 组谓词各测 INNER、LEFT、FULL OUTER，
+检查算法、固定根身份及两轮完整结果。
+
+iegreen.hTlwlV 16 项通过，ieadj.vBQF65 默认 SQL 6/6。ieadj.7m6DXm 强制 CBO
+预算 300000 为 5/6，test_iejoin_null_keys.test:23 的 EXPLAIN 期望 IE_JOIN，
+实际 NESTED_LOOP_JOIN，后续语句未获该次验证。该差异留 #9，不据此调成本。

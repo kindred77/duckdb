@@ -1662,6 +1662,10 @@ void PhysicalIEJoin::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeli
 		throw NotImplementedException("IEJoins are not supported in recursive CTEs yet");
 	}
 
+	// The sink owns both sorted tables and the current input index for one execution.
+	op_state.reset();
+	sink_state.reset();
+
 	// becomes a source after both children fully sink their data
 	meta_pipeline.GetState().SetPipelineSource(current, *this);
 
