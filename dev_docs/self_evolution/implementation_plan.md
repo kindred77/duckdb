@@ -4,7 +4,7 @@
 
 ## 产品架构重构
 
-**当前主线为架构重构，P1 的 R8 已通过 Windows 定向验证，下一阶段为 R9。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3 已完成定向验证，R4 的 LLVM 开启与关闭配置均已通过 Windows 定向验证。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
+**当前主线为架构重构，P1 的 R9 正在进行系统验收。** R0 评审通过，R1 Windows 已验证，R2 Windows 定向验证通过，R3 已完成定向验证，R4 的 LLVM 开启与关闭配置均已通过 Windows 定向验证。源码观察点 `d11614be433`，最近业务批次验收记录见[窗口计算与受控维护](#窗口计算与受控维护)。此处为重构唯一进度表，阶段退出条件见[分阶段实施与验收](architecture_refactoring.md#分阶段实施与验收)。
 
 **基线与差距**　原 778 条 SQL 中 562 条历史全成本通过、436 条非页脚通过，自动维护 35 族。[业务基线](architecture_refactoring.md#业务基线与收口)保持原分母与未通过项。R0 登记的 123 个文件以冻结提交为准。已完成 P0 迁移的定向验证，跨平台及完整业务验收保留到 R9。暂停新增算子、业务收益扩量、CBO 扩展、LLM 接入及机器码持久化。
 
@@ -19,7 +19,7 @@
 | R6 | P1 | 运行时绑定、物理算子和数据布局适配 | [Windows 定向验证通过](#r6-运行时与宿主适配)，隔离扫描解码待 Linux 复验 |
 | R7 | P1 | 拆分 Catalog、Evaluation、Maintenance | [Windows 定向验证通过](#r7-发布与治理)，Linux 预算路径待验 |
 | R8 | P1 | 产品配置、接入与实验入口清理 | [Windows 定向验证通过](#r8-产品入口) |
-| R9 | P1 | 系统回归、性能和架构验收 | 待实施 |
+| R9 | P1 | 系统回归、性能和架构验收 | [分项验收](#r9-系统验收)，未收口 |
 
 ### R1 构建与依赖
 
@@ -27,7 +27,7 @@
 
 - [产品目标](../../src/selfevol/CMakeLists.txt)管理引擎对象、独立支持库和可选 LLVM 静态库。测试包消费目标，保留 observed_maintenance 的白盒发射测试。测试关闭、LLVM 开启、非 unity 的 12 个引擎翻译单元与两库已构建。未加载测试包时无需测试目标。仅配置头目录且缺库的负例按预期拒绝。
 - 首编发现头文件依赖不完整、MSVC 局部数组常量和 LLVM 上下文构造 API 差异。补齐头并按本机 Orc.h 选择上下文所有权转移方式。首次生成的中文 showIncludes 前缀失真，依赖数为零，按开发规范使用本地 CMAKE_USER_MAKE_RULES_OVERRIDE 再生成、变更编译参数强制重编，aggregate_compiler 对象已记录 284 个依赖。
-- [依赖检查](../../src/selfevol/check_dependencies.cmake)跟踪直接头引用，按[迁移清单](r0_inventory.csv)逐步移除 [43 条旧依赖](../../src/selfevol/legacy_includes.txt)。独立副本加入 program 到 catalog 的引用后按预期失败。检查范围不含运行时回调和链接符号。Linux LLVM 19 隔离 worker 未在本机运行。
+- [依赖检查](../../src/selfevol/check_dependencies.cmake)跟踪直接头引用，按[迁移清单](r0_inventory.csv)逐步移除 最初的 43 条旧依赖（放行清单已在 R9 删除）。独立副本加入 program 到 catalog 的引用后按预期失败。检查范围不含运行时回调和链接符号。Linux LLVM 19 隔离 worker 未在本机运行。
 
 - 无 LLVM 的测试包首次编译发现页维护用例依赖被 LLVM 条件错误屏蔽。普通页测试显式包含宿主声明，只有调用 BeginBatch 的页脚准备测试要求隔离 worker。修复后 MSVC Release 加载测试扩展，内核契约、类型边界、过滤语义与验证、过滤及投影观测、残留发现和页维护共 8 项 1407 个断言通过。开启 LLVM 21 后重新链接并加载，SQL 过滤、标量区域、区域回退、整数和日期投影、页维护共 5 项 1638 个断言通过。两组 skip_mode 均为零。仍有测试目标宏覆盖和布尔异或警告。以上只作正确性验证。
 
@@ -108,11 +108,51 @@ Windows MSVC Release、LLVM 21。18 个用例、6941 个断言通过，覆盖窗
 
 ### R8 产品入口
 
-**范围。** 从 `25258aab97f` 起，宿主通过 [SelfEvolutionSession](../../src/include/duckdb/selfevol/integration/session.hpp) 在查询之间选择 OFF、OBSERVE 或 PUBLISHED_FILTERS。默认不注册连接状态，不依赖 LLVM 服务，不启动维护或逐批画像。观测模式可限制每个算子的计时块数。发布模式只在规划时使用已有过滤内核，未命中走原生路径。未链接 LLVM 时显式拒绝发布模式。未增加 SQL 设置或扩大 CBO 接入。
+**范围。** 从 `25258aab97f` 起，宿主通过 [SelfEvolutionSession](../../src/include/duckdb/selfevol/integration/session.hpp) 在查询之间选择 OFF、OBSERVE 或 PUBLISHED_FILTERS。默认不注册连接状态，不依赖 LLVM 服务，不启动维护或逐批画像。观测模式可分别限制每条查询中过滤与投影的计时块数。发布模式只在规划时使用已有过滤内核，未命中走原生路径。未链接 LLVM 时显式拒绝发布模式。未增加 SQL 设置或扩大 CBO 接入。
 
 **生命周期与诊断。** [接入示例](../../src/selfevol/integration/README.md#连接生命周期)。Status 返回本会话配置、编译能力和绑定归属，读取状态不清空观测窗口。重复绑定报错，停止和析构按实例移除绑定，保留替换后的状态与既有计划租约。CBO 输入准备、残余链批次计数和强制融合的控制声明迁至测试侧，宿主只在构建 C++ 单测时编入这些入口。
 
 **Windows Release 定向验证。** 使用 DuckDB 原生 planner 验证入口。LLVM 开启时 10 项、1691 个断言通过，覆盖会话、过滤与投影画像、机会排名、内核契约、实际 SQL 命中与回退、预编译计划、计数提交、维护、残余链与融合。关闭 LLVM 后 6 项、381 个断言通过，覆盖默认路径、观测、拒绝发布模式、内核契约、机会排名和固定融合。另以关闭单测的非 Unity 配置编译宿主与 LLVM 目标，检查产物未包含三个测试入口。系统性能、Linux 隔离路径和业务集复验留给 R9。
+
+### R9 系统验收
+
+**范围。** 从 `ac292805744` 开始，检查发布产物、维护窗口、宿主接线与评估调用的边界。Windows MSVC Release。保留原生 planner 基线，暂缓 CBO 扩展。先运行命中改动路径的定向用例；连接模式采用相同 SQL 和同一份 200 万行内存表，单线程，独立连接。耗时含规划与物化，取结果和读取反馈在计时外。
+
+**迁移复核。** 按 [R0 冻结清单](r0_inventory.csv) 的 path 逐条核对。123 项中 111 项的 target 存在，其余 12 项按下表定位。路径存在只说明实现可追溯，不能替代行为复验。源码和公共头的模块目录均有 README。
+
+| 原定目标（相对 selfevol） | 数量 | 实际落点及原因 |
+|---|---:|---|
+| compiler/jit_page_budget.hpp | 1 | kernel/jit_page_budget.hpp，发布与编译共享预算契约 |
+| runtime 下的 int32_column_view、month_input、nullable_input、smallint_set_input | 4 | kernel/input 下同名头，反馈与执行共用只读视图 |
+| runtime 下的 aggregate、filter、projection 三个 binding 头 | 3 | 保留对应 runtime/*_experiment.hpp 的宿主接口，调用契约拆至 kernel |
+| runtime/aggregate_binding.cpp | 1 | runtime/aggregate_experiment.cpp 保留聚合绑定，局部提交在 aggregate_partial.cpp |
+| runtime/filter_binding.cpp、projection_binding.cpp、filter_product.cpp | 3 | integration 下同名实现，依赖连接与物理计划 |
+
+**依赖复核。** 删除 9 条逐文件放行和清单读取逻辑。Catalog 通过 FilterExecutable 持有已编译代码，无法从该接口编译。投影诊断和定价描述改由 kernel 提供，工作量样本随图交换，显式回放窗口只由维护实现访问。Evaluation 使用聚合、稀疏选择与直接探测契约，定价和试验解绑留在 integration。直接引用检查仍允许 evaluation 读取脱离活动目录的 publication.hpp、feedback 使用 kernel/input 只读视图。此检查不证明运行期回调方向或内存安全。
+
+**业务结构复核范围（执行前登记）。** 共享 ABI、绑定与产物所有权涉及全部计算族，少数端到端用例无法识别原编号的物理计划变化，历史清单也不能验证本次接口迁移。使用现有 YihuDB inventory 对 stage_account.csv 的 778 个唯一编号做一轮计划审计，启用边界与扫描，按编号去重。仅构图和编译，不执行整批 SQL、不做全成本长跑。另选 Q77、Q78、Q545 做投影观测，Q267、Q268 做集合过滤实测，覆盖反馈窗口及目录发布。两类检查目的不同。
+
+**编译审计补测。** 首轮 Windows 清单因 JITLink 条件仅输出 bound，无法回答可编译性。拆开 LLVM 可用与隔离预算可用两个条件，按同一组编号补做一次编译检查；保留 Linux 预算断言，Windows 不主张预算验证。
+
+**结构结果。** [逐编号记录](r9_windows_inventory.csv)列出 SQL 文件 SHA-256、原始 complete、编译节点数及物理路径。YIHUDB_COVERAGE_ROOT 指向本机 yihudb，YIHUDB_INVENTORY_PLAN_IDS 使用 stage_account.csv 的 query 列，YIHUDB_AUDIT_BOUNDARY 与 YIHUDB_AUDIT_SCAN 均设为 1。LLVM 21 加 Parquet 逐条生成计划并编译，8464 个断言通过。3614 个节点输出 compiled，至少有一个完整算子或扫描的编号为 773，集合与历史完全相同。Q35、Q56、Q254、Q363、Q389 仍无入口。没有执行这 778 条完整查询，编译不代表实际命中或收益。
+
+**实测差异。** Windows 原配置未链接 Parquet，首次字典聚合测试无法加载扩展。静态链接本地 Parquet 后复验通过。稀疏选择标量回退的用例原被 JITLink 宏隐藏，移出后通过。Q77 原断言把所有识别到的投影都当成乘法，实际还包含 REGION 和 WIDEN。现按图复核类型，保留结果相等、目标行数、可执行行数及计时预算检查。Q77 乘法 5 行，Q78 乘法与 Q545 月份各 1 亿行。Q267、Q268 均发布且命中，LLVM 分别处理 1 亿行，选出 69,998,578 和 55,004,521 行。
+
+**三模式耗时。** [按执行顺序的样本](r9_sessions.csv)来自 experimental SQL filter，模式 0、1、2 对应 OFF、OBSERVE（64 块）、PUBLISHED_FILTERS。第 0 轮为新连接首次查询，数据库与版本已热，不代表进程冷启动。后 12 轮覆盖六种顺序各两次。每轮检查结果、观测窗口归属，另核对计划版本。
+
+| 模式 | 首次 ms | 预热中位 ms | 奇数轮中位 ms | 偶数轮中位 ms | 逐轮相对原生耗时比中位 |
+|---|---:|---:|---:|---:|---:|
+| OFF | 44.188 | 31.563 | 29.853 | 32.769 | 1.000 |
+| OBSERVE | 35.419 | 33.141 | 38.121 | 30.717 | 1.110 |
+| PUBLISHED_FILTERS | 35.020 | 20.435 | 22.600 | 20.213 | 0.721 |
+
+仅观测的方向随顺序变化，尚不能归因。专用执行窗口未计入前置训练、编译和发布。缺少重构前同机同配置的成对记录，不能据此判定重构净收益。
+
+**构建与回归。** 关闭单测的非 Unity 宿主和 LLVM 静态目标通过。启用 LLVM 的定向组先通过 21 项 2412 个断言，字典回退失败及稀疏用例未注册按上述方式处理。耗时组通过 3 项 871 个断言。补测字典、稀疏与真实集合过滤 3 项 659 个断言，修正投影断言后单独通过 68 个断言。恢复原无 LLVM、无 Parquet 配置后 7 项 660 个断言通过。检查覆盖版本退役、并发维护、租约、排名、探测、错误回退与三模式。计数为分组证据，跨组不累加为独立用例总数。
+
+**未收口。** 本机未安装可用的 WSL Linux 环境。Linux LLVM 19 的隔离 worker、预算回收与跨平台验证仍缺。下一步须冻结重构前后版本，在同机做冷启动、反序对照及真实负载的全成本回归，再评审是否退出 R9。Windows 证据对应上述起点叠加本批改动，不覆盖之后合入的规划器改动。
+
+**历史证据。** 重算 stage_account.csv 共 778 项，通过 562、成本拒绝 129、无输入 78、缺命中 4、无入口 5。此次调整涉及多族共享发布和回放路径，历史通过数不能承接为 R9 通过数。完整业务复验须按原 SQL 编号、原始数据与配置定位变化，保留未通过项，不以单条内存查询推断业务集收益。
 
 ## 历史业务批次
 

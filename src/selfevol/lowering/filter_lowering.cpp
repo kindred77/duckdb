@@ -226,6 +226,12 @@ struct PredicateBuilder {
 };
 } // namespace
 
+unique_ptr<Expression> FilterBinding::DirectPredicate() {
+	return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1));
+}
+
 unique_ptr<Expression> FilterBinding::ContainsPredicate(const string &key) {
 	vector<unique_ptr<Expression>> args;
 	args.push_back(make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0));

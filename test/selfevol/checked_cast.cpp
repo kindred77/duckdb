@@ -20,6 +20,9 @@
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/feedback/filter_observation.hpp"
 #include <chrono>
@@ -541,7 +544,7 @@ public:
 		}
 		return n;
 	}
-	explicit FixedFilterProbe(unique_ptr<CompiledFilter> code_p, std::atomic<idx_t> &fallbacks_p,
+	explicit FixedFilterProbe(unique_ptr<FilterExecutable> code_p, std::atomic<idx_t> &fallbacks_p,
 	                          optional_ptr<std::atomic<idx_t>> scanned_p = nullptr)
 	    : code(std::move(code_p)), fallbacks(fallbacks_p), scanned(scanned_p) {
 	}
@@ -589,7 +592,7 @@ public:
 	}
 
 private:
-	unique_ptr<CompiledFilter> code;
+	unique_ptr<FilterExecutable> code;
 	std::atomic<idx_t> &fallbacks;
 	mutable optional_ptr<std::atomic<idx_t>> scanned;
 };
@@ -1028,27 +1031,6 @@ TEST_CASE("Self evolution observed sparse positions", "[.][selfevol]") {
 		REQUIRE(count == (hits == 8 ? 2 : hits ? 1 : 0));
 		REQUIRE(work->eligible_rows == (sparse ? 32 : 0));
 	}
-}
-
-TEST_CASE("Self evolution sparse dictionary positions", "[.][selfevol]") {
-	SparseSelection sparse;
-	sparse.keys = {0, 37, 29, 37};
-	SelectionVector ids(STANDARD_VECTOR_SIZE), hits(STANDARD_VECTOR_SIZE);
-	for (idx_t j = 0; j < STANDARD_VECTOR_SIZE; j++) {
-		ids.set_index(j, (j * 23) % 47);
-	}
-	for (idx_t n : {idx_t(0), idx_t(1), idx_t(15), idx_t(16), idx_t(17), idx_t(63), idx_t(2047), idx_t(2048)}) {
-		auto count = sparse.Select(ids, hits, n);
-		idx_t expected = 0;
-		for (idx_t j = 0; j < n; j++) {
-			auto v = ids.get_index(j);
-			if (v == 0 || v == 37 || v == 29) {
-				REQUIRE(hits.get_index(expected++) == j);
-			}
-		}
-		REQUIRE(count == expected);
-	}
-	REQUIRE_THROWS(sparse.Select(ids, hits, STANDARD_VECTOR_SIZE + 1));
 }
 
 static unique_ptr<Expression> IndexedPredicate(const string &kind) {
@@ -2082,7 +2064,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 	auto start = Clock::now();
 	KernelCatalog::DirectReplay calibrate;
 	if (direct) {
-		calibrate = [&](optional_ptr<const CompiledFilter> code) -> unique_ptr<QueryResult> {
+		calibrate = [&](optional_ptr<const FilterExecutable> code) -> unique_ptr<QueryResult> {
 			std::atomic<idx_t> refused {0}, rows {0};
 			if (code) {
 				FilterExperiment::EnableBoundary(
@@ -2093,7 +2075,7 @@ TEST_CASE("Self evolution YihuDB boundary admission", "[.][selfevol]") {
 						    if (!graph || !graph->Graph().IsDirectProbe()) {
 							    return nullptr;
 						    }
-						    auto probe = make_uniq<FixedFilterProbe>(code->Rebind(std::move(*graph)), refused, &rows);
+						    auto probe = make_uniq<FixedFilterProbe>(code->BindCode(std::move(*graph)), refused, &rows);
 						    probe->single_key = sparse;
 						    return std::move(probe);
 					    };
@@ -2556,7 +2538,7 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 	    con.Query("CREATE TABLE items AS SELECT i id,((hash(i)%7101)::INTEGER-3500) k FROM range(42011) t(i)"));
 	REQUIRE_NO_FAIL(con.Query(
 	    "CREATE TABLE labels AS SELECT i::INTEGER k,NULLIF(i%137,0) v FROM range(-3000,3000) t(i) WHERE i%7<>0"));
-	auto expr = FilterExperiment::DirectPredicate();
+	auto expr = FilterBinding::DirectPredicate();
 	auto binding = FilterBinding::LowerRow(*expr);
 	REQUIRE(binding);
 	REQUIRE(binding->Graph().IsDirectProbe());
@@ -2655,7 +2637,7 @@ TEST_CASE("Self evolution direct integer probes", "[.][selfevol]") {
 	}
 }
 TEST_CASE("Self evolution compact head map", "[.][selfevol]") {
-	auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+	auto binding = FilterBinding::LowerRow(*FilterBinding::DirectPredicate());
 	REQUIRE(binding);
 	CompiledFilter code(*binding, true, SetVariant::LINEAR, make_shared_ptr<JitPageBudget>(1 << 20));
 	vector<ht_entry_t> entries(8192);
@@ -2921,7 +2903,7 @@ TEST_CASE("Self evolution YihuDB integer probe layouts", "[.][selfevol]") {
 		const CompiledFilter &code;
 		bool active;
 	};
-	auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+	auto binding = FilterBinding::LowerRow(*FilterBinding::DirectPredicate());
 	REQUIRE(binding);
 	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
 	{
@@ -4137,4 +4119,25 @@ TEST_CASE("Self evolution YihuDB page drift", "[.][selfevol]") {
 	ScanDecode::Disable(*con.context);
 	state.reset();
 	REQUIRE(budget->reserved == 0);
+}
+
+TEST_CASE("Self evolution sparse dictionary positions", "[.][selfevol]") {
+	SparseSelection sparse;
+	sparse.keys = {0, 37, 29, 37};
+	SelectionVector ids(STANDARD_VECTOR_SIZE), hits(STANDARD_VECTOR_SIZE);
+	for (idx_t j = 0; j < STANDARD_VECTOR_SIZE; j++) {
+		ids.set_index(j, (j * 23) % 47);
+	}
+	for (idx_t n : {idx_t(0), idx_t(1), idx_t(15), idx_t(16), idx_t(17), idx_t(63), idx_t(2047), idx_t(2048)}) {
+		auto count = sparse.Select(ids, hits, n);
+		idx_t expected = 0;
+		for (idx_t j = 0; j < n; j++) {
+			auto v = ids.get_index(j);
+			if (v == 0 || v == 37 || v == 29) {
+				REQUIRE(hits.get_index(expected++) == j);
+			}
+		}
+		REQUIRE(count == expected);
+	}
+	REQUIRE_THROWS(sparse.Select(ids, hits, STANDARD_VECTOR_SIZE + 1));
 }

@@ -63,7 +63,7 @@ TEST_CASE("Self evolution rank batch preparation", "[.][selfevol]") {
 			mark = Clock::now();
 			idx_t rows = 0;
 			double baseline = 0, fixed = 0;
-			AggregateExperiment::CalibrateRank(*con.context, *code, rows, baseline, fixed);
+			CalibrateRank(*con.context, *code, rows, baseline, fixed);
 			REQUIRE(rows > 0);
 			AggregateExperiment::Enable(*con.context, code);
 			auto actual = con.Query(sql);
@@ -99,7 +99,7 @@ TEST_CASE("Self evolution rank preparation costs", "[.][selfevol]") {
 		auto compiled = Clock::now();
 		idx_t rows = 0;
 		double native = 0, fixed = 0;
-		auto gain = AggregateExperiment::CalibrateRank(*con.context, *code, rows, native, fixed);
+		auto gain = CalibrateRank(*con.context, *code, rows, native, fixed);
 		auto done = Clock::now();
 		REQUIRE(rows > 0);
 		REQUIRE(pages->worker_cpu_ns > 0);
@@ -401,7 +401,7 @@ TEST_CASE("Self evolution YihuDB partition prefix", "[.][selfevol]") {
 	auto code = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
 	idx_t rows = 0;
 	double a = 0, b = 0;
-	AggregateExperiment::CalibrateRank(*con.context, *code, rows, a, b);
+	CalibrateRank(*con.context, *code, rows, a, b);
 	auto prep = us(start);
 	int64_t net = -prep, noise = 0;
 	auto measure = [&](const string &id, const string &query) {

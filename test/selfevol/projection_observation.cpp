@@ -274,16 +274,23 @@ TEST_CASE("Self evolution YihuDB projection observation", "[.][selfevol]") {
 		REQUIRE_FALSE(actual->HasError());
 		REQUIRE(expected->Equals(*actual));
 		auto window = ProjectionObservation::Take(*con.context);
-		idx_t recognized_rows = 0;
+		const auto target = id == "Q545" ? ProjectionKind::MONTH : ProjectionKind::PRODUCT;
+		idx_t target_rows = 0;
 		idx_t timed_blocks = 0;
 		for (auto &entry : window.entries) {
 			timed_blocks += entry.timed_blocks;
 			REQUIRE(entry.specialized_rows == 0);
 			if (entry.pattern.computation) {
-				recognized_rows += entry.work.rows;
-				REQUIRE(entry.pattern.computation == (id == "Q545" ? 2 : 1));
-				REQUIRE(entry.work.eligible_rows == entry.work.rows);
-				REQUIRE(entry.timed_rows > 0);
+				// Other operators in the same plan may also have recognized scalar regions.
+				REQUIRE(entry.pattern.graph);
+				auto kind = ProjectionPrograms::Classify(*entry.pattern.graph);
+				REQUIRE(entry.pattern.computation == static_cast<uint8_t>(kind));
+				REQUIRE(entry.work.eligible_rows <= entry.work.rows);
+				if (kind == target) {
+					target_rows += entry.work.rows;
+					REQUIRE(entry.work.eligible_rows == entry.work.rows);
+					REQUIRE(entry.timed_rows > 0);
+				}
 				for (idx_t i = 0; i < entry.layouts.size(); i++) {
 					auto &layout = entry.layouts[i];
 					std::printf("I3_LAYOUT,%s,%llu,%llu,%llu,%llu\n", id.c_str(), (unsigned long long)i,
@@ -296,7 +303,7 @@ TEST_CASE("Self evolution YihuDB projection observation", "[.][selfevol]") {
 				            (unsigned long long)entry.native_ns);
 			}
 		}
-		REQUIRE(recognized_rows == (id == "Q77" ? 5 : 100000000));
+		REQUIRE(target_rows == (id == "Q77" ? 5 : 100000000));
 		REQUIRE(timed_blocks <= 64);
 	}
 }

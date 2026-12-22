@@ -191,10 +191,10 @@ shared_ptr<const ProjectionKernel> KernelCatalog::AcquireProjection(const Progra
 
 class LeasedFilterKernel final : public FilterKernel {
 	shared_ptr<KernelVersion> owner;
-	unique_ptr<CompiledFilter> bound;
+	unique_ptr<FilterExecutable> bound;
 
 public:
-	LeasedFilterKernel(shared_ptr<KernelVersion> version, unique_ptr<CompiledFilter> code)
+	LeasedFilterKernel(shared_ptr<KernelVersion> version, unique_ptr<FilterExecutable> code)
 	    : owner(std::move(version)), bound(std::move(code)) {
 	}
 
@@ -272,11 +272,6 @@ shared_ptr<KernelCatalog> KernelCatalog::Get(ClientContext &context, Maintenance
 	return shared_ptr_cast<ObjectCacheEntry, CatalogOwner>(entry)->catalogs[static_cast<idx_t>(family)];
 }
 
-void KernelCatalog::Commit(const Program &graph, idx_t version, const FilterWork &work) {
-	lock_guard<mutex> lock(guard);
-	profile.Merge(graph, version, work);
-}
-
 KernelSnapshot KernelCatalog::Capture() {
 	shared_ptr<KernelVersion> expired;
 	lock_guard<mutex> lock(guard);
@@ -292,7 +287,7 @@ unique_ptr<FilterKernel> KernelCatalog::Bind(const KernelSnapshot &snapshot, con
 		return nullptr;
 	}
 	// Rebind compares the entire graph after column resolution.
-	auto bound = version->artifact.code->Rebind(std::move(binding));
+	auto bound = version->artifact.code->BindCode(std::move(binding));
 	if (!bound) {
 		return nullptr;
 	}

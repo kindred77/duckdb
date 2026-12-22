@@ -11,6 +11,14 @@ class Vector;
 struct SelectionVector;
 namespace selfevol {
 
+struct FilterChoice {
+	idx_t version;
+	idx_t abi;
+	double relative_cost;
+	double setup_work;
+	DUCKDB_API std::optional<double> Price(double native_work, double rows, bool unknown) const;
+};
+
 //! Finalized native directory, valid only during a synchronous probe.
 struct JoinDirectory {
 	array_ptr<const ht_entry_t> entries;

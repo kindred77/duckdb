@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/evaluation/set_cost.hpp"
 #include "duckdb/selfevol/kernel/jit_page_budget.hpp"
@@ -5,7 +6,6 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -13,8 +13,8 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/selfevol/runtime/dictionary_selection.hpp"
-#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/kernel/sparse_selection.hpp"
+#include "duckdb/selfevol/kernel/aggregate.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -322,7 +322,7 @@ shared_ptr<BigIntAggregateKernel> EvaluateSummary(bool text, MaintenanceReport &
 
 static unique_ptr<CompiledFilter> EvaluateProbe(const HotFilter &hot, MaintenanceReport &report,
                                                 const shared_ptr<JitPageBudget> &pages) {
-	auto expr = FilterExperiment::DirectPredicate();
+	auto expr = FilterBinding::DirectPredicate();
 	auto binding = FilterBinding::LowerRow(*expr);
 	report.status = MaintenanceStatus::INVALID;
 	if (!binding || !hot.graph.Matches(binding->Graph())) {

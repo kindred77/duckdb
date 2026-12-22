@@ -42,14 +42,6 @@ private:
 };
 //! Temporary opt-in bridge for the ordinary planner. No LLVM dependency.
 struct FilterWork;
-struct FilterChoice {
-	idx_t version;
-	idx_t abi;
-	double relative_cost;
-	double setup_work;
-	DUCKDB_API std::optional<double> Price(double native_work, double rows, bool unknown) const;
-};
-
 class FilterExperiment {
 public:
 	using ScanSampler = std::function<shared_ptr<FilterWork>(const Expression &)>;
@@ -67,7 +59,6 @@ public:
 	static shared_ptr<std::atomic<idx_t>> ResidualBatch(ClientContext &context);
 	DUCKDB_API static void EnableBoundary(ClientContext &context, Capture capture, bool single_key = false);
 	DUCKDB_API static unique_ptr<Expression> ChainPredicate(const vector<JoinCondition> &conditions);
-	DUCKDB_API static unique_ptr<Expression> DirectPredicate();
 	static Binder BoundaryBinder(ClientContext &context, bool single_key = false,
 	                             optional_ptr<const PhysicalOperator> op = nullptr);
 	enum class Target : uint8_t { JOIN, PROJECTION, SUMMARY };

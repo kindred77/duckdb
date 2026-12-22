@@ -1,8 +1,9 @@
+#include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/maintenance/automatic_maintenance.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/main/query_result.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/kernel/aggregate.hpp"
+#include "duckdb/selfevol/feedback/workload_profile.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -70,19 +71,13 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		bool priced = false;
 		try {
 			if (arm && phase == Phase::VERIFY && limits.operator_setup_work) {
-				using Target = FilterExperiment::Target;
-				if (!IsDirect() && !IsProjection() && family != Family::SUMMARY) {
-					throw InvalidInputException("Unsupported operator pricing");
-				}
-				auto target = IsDirect() ? Target::JOIN : IsProjection() ? Target::PROJECTION : Target::SUMMARY;
-				FilterExperiment::EnableOperatorPricing(context, target,
-				                                        catalog->OperatorPrice(report, *limits.operator_setup_work));
+				InstallPricing(context);
 				priced = true;
 			}
 			results[arm] = execute();
 		} catch (...) {
 			if (priced) {
-				FilterExperiment::DisableOperatorPricing(context);
+				RemovePricing(context);
 			}
 			if (arm) {
 				Uninstall(context);
@@ -90,7 +85,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 			throw;
 		}
 		if (priced) {
-			FilterExperiment::DisableOperatorPricing(context);
+			RemovePricing(context);
 		}
 		if (arm) {
 			Uninstall(context);
@@ -123,7 +118,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 			scans.clear();
 		}
 		if (work.rows && IsDirect()) {
-			auto binding = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+			auto binding = FilterBinding::LowerRow(*FilterBinding::DirectPredicate());
 			if (!binding) {
 				throw InternalException("Missing direct probe contract");
 			}
@@ -156,7 +151,7 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 		auto prepare_start = Clock::now();
 		KernelCatalog::DirectReplay validate;
 		if (IsDirect()) {
-			validate = [&](optional_ptr<const CompiledFilter> code) -> unique_ptr<QueryResult> {
+			validate = [&](optional_ptr<const FilterExecutable> code) -> unique_ptr<QueryResult> {
 				auto &replay = calibrate ? calibrate : execute;
 				if (!code) {
 					return replay();
@@ -167,10 +162,10 @@ void AutomaticMaintenance::SubmitOn(ClientContext &context, const Replay &execut
 				try {
 					result = replay();
 				} catch (...) {
-					FilterExperiment::Disable(context);
+					RemoveDirectTrial(context);
 					throw;
 				}
-				FilterExperiment::Disable(context);
+				RemoveDirectTrial(context);
 				if (!sample.rows) {
 					return nullptr;
 				}

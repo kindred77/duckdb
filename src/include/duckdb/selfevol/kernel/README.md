@@ -15,3 +15,5 @@
 现有 FilterKernel 仍是绑定器返回的复合租约。物理过滤可能被融合为计数，因此保留完整租约到融合决定结束。连接和扫描从同一租约借用各自的调用接口。目录负责版本存活，运行时负责调用和回退。
 
 [运行时](../../../../selfevol/runtime/README.md) · [目录](../../../../selfevol/catalog/README.md)
+
+[FilterExecutable](filter_executable.hpp) 是发布后可重绑定的调用契约。投影诊断、聚合局部状态及稀疏选择也在本层声明，实际批次适配由运行时实现。

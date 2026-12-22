@@ -6,10 +6,29 @@
 #include <optional>
 
 namespace duckdb {
+class ClientContext;
 struct ClusteredAggr;
+struct AggregateFilterData;
 namespace selfevol {
 struct JitPageBudget;
 enum class BigIntReduction : uint8_t { SUM, COUNT, MIN, MAX, HOST_COUNT_STAR, TOP_KEYS, COUNT_STAR };
+class BigIntAggregateKernel;
+DUCKDB_API double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows, double &native_ns,
+                                double &fixed_ns);
+struct AggregatePartial {
+	shared_ptr<BigIntAggregateKernel> code;
+	BigIntReduction operation;
+	idx_t column;
+	DataChunk partial;
+	idx_t count = 0;
+	idx_t valid = 0;
+	bool filtered = false;
+	optional_ptr<AggregateFilterData> filter;
+	idx_t selected = 0;
+	std::optional<idx_t> Store(int64_t value);
+	std::optional<idx_t> PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count = {});
+};
+
 struct DictionarySummary {
 	idx_t count = 0;
 	int64_t sum = 0;

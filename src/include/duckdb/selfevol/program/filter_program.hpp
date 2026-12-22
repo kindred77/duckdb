@@ -18,6 +18,7 @@ enum class FilterRejection : uint8_t {
 
 class FilterBinding {
 public:
+	DUCKDB_API static unique_ptr<Expression> DirectPredicate();
 	DUCKDB_API static std::optional<FilterBinding> Lower(const Expression &expr);
 	DUCKDB_API static std::optional<FilterBinding> LowerRow(const Expression &expr);
 	DUCKDB_API static unique_ptr<Expression> ContainsPredicate(const string &key);

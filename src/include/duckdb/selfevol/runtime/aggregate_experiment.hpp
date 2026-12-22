@@ -54,20 +54,6 @@ struct ClusteredReduction {
 	Vector targets {LogicalType::POINTER};
 };
 
-struct AggregatePartial {
-	shared_ptr<BigIntAggregateKernel> code;
-	BigIntReduction operation;
-	idx_t column;
-	DataChunk partial;
-	idx_t count = 0;
-	idx_t valid = 0;
-	bool filtered = false;
-	optional_ptr<AggregateFilterData> filter;
-	idx_t selected = 0;
-	std::optional<idx_t> Store(int64_t value);
-	std::optional<idx_t> PreparePartial(DataChunk &chunk, std::optional<idx_t> shared_count = {});
-};
-
 struct AggregateExperiment {
 	DUCKDB_API static vector<BigIntReduction> DescribeMany(ClientContext &context,
 	                                                       const vector<unique_ptr<Expression>> &aggregates);
@@ -120,8 +106,6 @@ struct AggregateExperiment {
 	static shared_ptr<BigIntAggregateKernel> ActiveRuns(ClientContext &context, RankStage stage = RankStage::RUN);
 	DUCKDB_API static void ObserveRank(ClientContext &context, RankObserver observe, RankMode mode = RankMode::ANY);
 	DUCKDB_API static void EnableRank(ClientContext &context, shared_ptr<BigIntAggregateKernel> code, RankMode mode);
-	DUCKDB_API static double CalibrateRank(ClientContext &context, BigIntAggregateKernel &code, idx_t &rows,
-	                                       double &native_ns, double &fixed_ns);
 	static shared_ptr<BigIntAggregateKernel> ActiveRank(ClientContext &context, RankObserver &observe,
 	                                                    RankMode mode = RankMode::ANY,
 	                                                    optional_ptr<RankMode> bound = nullptr);

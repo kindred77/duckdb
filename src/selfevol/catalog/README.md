@@ -8,3 +8,5 @@
 - Review 按保留凭据和窗口序号拒绝过期反馈。保留凭据本身不延长机器码寿命。
 
 显式维护 API 保持兼容，实际编排见 [maintenance](../maintenance/README.md)。[返回源码导航](../README.md)
+
+目录仅持有 FilterExecutable 接口，重绑定保留原机器码，不调用编译工厂。显式回放窗口由维护层实现，目录仅保存其生命周期句柄。

@@ -7,7 +7,7 @@
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
-#include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
+#include "duckdb/selfevol/kernel/aggregate.hpp"
 
 namespace duckdb {
 namespace selfevol {
@@ -104,7 +104,7 @@ bool EvaluateCandidate(ClientContext &context, MaintenanceSource source, idx_t e
 		artifact.summary = CompileBigIntAggregate(BigIntReduction::TOP_KEYS, pages);
 		auto calibration = std::chrono::steady_clock::now();
 		report.compilation_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(calibration - started).count();
-		auto gain = AggregateExperiment::CalibrateRank(context, *artifact.summary, report.validation_rows,
+		auto gain = CalibrateRank(context, *artifact.summary, report.validation_rows,
 		                                               report.native_ns, report.fixed_ns);
 		report.calibration_ns =
 		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - calibration)

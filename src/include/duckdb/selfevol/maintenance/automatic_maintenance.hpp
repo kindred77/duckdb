@@ -72,7 +72,10 @@ private:
 		return family == Family::PROJECTION || family == Family::DOUBLE_BANDS;
 	}
 	bool IsRank() const;
-	void InstallDirectTrial(ClientContext &context, FilterWork &sample, optional_ptr<const CompiledFilter> code);
+	void InstallPricing(ClientContext &context);
+	void RemovePricing(ClientContext &context);
+	void RemoveDirectTrial(ClientContext &context);
+	void InstallDirectTrial(ClientContext &context, FilterWork &sample, optional_ptr<const FilterExecutable> code);
 	void Install(ClientContext &context);
 	void Uninstall(ClientContext &context);
 	void Cool();

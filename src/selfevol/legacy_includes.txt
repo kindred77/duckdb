@@ -1,9 +1,0 @@
-catalog/kernel_candidate.hpp -> feedback/workload_profile.hpp
-catalog/publication.hpp -> compiler/compiled_filter.hpp
-catalog/publication.hpp -> compiler/compiled_projection.hpp
-catalog/kernel_catalog.hpp -> runtime/filter_experiment.hpp
-evaluation/candidate_evaluation.cpp -> runtime/aggregate_experiment.hpp
-evaluation/kernel_evaluation.cpp -> runtime/aggregate_experiment.hpp
-evaluation/kernel_evaluation.cpp -> runtime/dictionary_selection.hpp
-evaluation/kernel_evaluation.cpp -> runtime/filter_experiment.hpp
-maintenance/automatic_maintenance.cpp -> runtime/filter_experiment.hpp

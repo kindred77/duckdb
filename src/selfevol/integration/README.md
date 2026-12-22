@@ -14,7 +14,7 @@ auto status = session.Status();
 session.Stop();
 ```
 
-- 默认 OFF 不注册状态，也不干预其他会话。OBSERVE 对过滤与投影开启观测，计时预算按算子计算，零表示只计数。
+- 默认 OFF 不注册状态，也不干预其他会话。OBSERVE 对过滤与投影开启观测，每条查询中过滤与投影各共享一份计时预算，零表示只计数。
 - PUBLISHED_FILTERS 在规划时查找已发布的过滤内核，未命中继续原生执行。无 LLVM 时显式请求会报错。会话不启动维护、编译或候选发布。
 - Status 报告配置、编译能力和本会话实际持有的绑定，不消费数据库级反馈窗口。已绑定不代表查询命中。
 - 活动模式拒绝覆盖已有绑定。Stop 或析构仅移除本会话仍持有的状态，已准备的计划保留自己的租约。切换模式前停止原会话。
@@ -27,3 +27,5 @@ session.Stop();
 - [maintenance_binding.cpp](maintenance_binding.cpp) 仅在可选 LLVM 目标中构建。按训练或验证阶段安装、撤销观测与已选版本，复用现有定价和版本捕获逻辑。维护调度见 [maintenance](../maintenance/README.md)。
 
 [返回源码导航](../README.md)
+
+[maintenance_binding.cpp](maintenance_binding.cpp) 负责维护回放中的定价安装、撤销和探测解绑。维护层选择阶段，宿主层管理连接状态。

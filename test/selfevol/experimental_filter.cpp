@@ -90,6 +90,35 @@ TEST_CASE("Self evolution experimental SQL filter", "[.][selfevol]") {
 	REQUIRE(parallel.hits == full.hits);
 	REQUIRE(parallel.eligible_blocks == parallel.blocks);
 	REQUIRE_NO_FAIL(experiment.Query("SET threads=1"));
+	// First query on fresh connections, then all six orders twice. The database and version are warm.
+	{
+		Connection baseline(db), observed(db), enabled(db);
+		Connection *clients[] = {&baseline, &observed, &enabled};
+		for (auto client : clients) {
+			REQUIRE_NO_FAIL(client->Query("SET debug_enable_cbo=false"));
+		}
+		SelfEvolutionSession observation(observed, {SessionMode::OBSERVE, 64});
+		SelfEvolutionSession execution(enabled, {SessionMode::PUBLISHED_FILTERS});
+		for (int pass = 0; pass <= 12; pass++) {
+			for (int arm = 0; arm < 3; arm++) {
+				auto mode = ((pass / 2) + (pass % 2 ? 2 - arm : arm)) % 3;
+				auto start = std::chrono::steady_clock::now();
+				auto result = clients[mode]->Query(sql);
+				auto elapsed = std::chrono::steady_clock::now() - start;
+				REQUIRE_FALSE(result->HasError());
+				auto chunk = result->Fetch();
+				REQUIRE(chunk);
+				REQUIRE(chunk->GetValue(0, 0).GetValue<int64_t>() == int64_t(full.hits));
+				auto window = FilterObservation::Take(context);
+				REQUIRE(window.patterns.Entries().size() == idx_t(mode == 1));
+				std::printf("R9_SESSION,%d,%d,%d,%lld\n", pass, arm, mode,
+				            static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()));
+			}
+		}
+		REQUIRE(plan(baseline, sql).find("SelfEvol") == string::npos);
+		REQUIRE(plan(observed, sql).find("SelfEvol") == string::npos);
+		REQUIRE(plan(enabled, sql).find("LLVM v" + to_string(report.version)) != string::npos);
+	}
 	// Wall time includes planning. Disable observation on both connections.
 	for (int pass = 0; pass <= 12; pass++) {
 		for (int i = 0; i < 2; i++) {
