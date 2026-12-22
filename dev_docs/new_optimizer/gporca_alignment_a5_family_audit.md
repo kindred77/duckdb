@@ -2401,3 +2401,18 @@ NativeRuleAdapter 沿用原生 RemoveDuplicateGroups，在入 Memo 前按预算�
 cbo_grouping_sets 共 4 项通过。开发 CBO 预算 300000 下
 test/sql/optimizer/test_duplicate_groups_optimizer.test 整份通过，均零跳过。
 关闭独立开关缺口，未扩大裸聚合根或写入 CTE 的适用范围。
+
+### 第 47 至 51 项独立开关与候选（2026-12-23）
+
+复用 VisitLogicalCandidates 与 cbo_limit_order。原 limit_pushdown.test 第 18 行四行全取时，
+Memo 已含 LIMIT 直接读取 GET 的形式。补充可能抛错的窄化转换负例，保留有偏移的序列、
+8192 阈值及两种预算固定执行。分别禁用 limit_pushdown 和 row_group_pruner 时，
+前者只阻止跨投影下推，后者只取消有序扫描选项。同时禁用的原检查仍保留。
+
+第 49 项由 NativePhysicalCandidateProvider 冻结采样策略并检查变更，沿用 SYSTEM 扫描与
+采样程序测试。第 50 项验证 TopN 关闭时保留排序、隐藏列、偏移及规则恢复。第 51 项
+沿用独立禁用和有序、无序两种延迟取列候选的回放。未修改生产逻辑。
+独立增量树核对 33692 文件，cbo_limit_order、cbo_late_fetch、cbo_sample_scan、cbo_topn、
+cbo_topn_legal_resume、cbo_a5_sample_hint 共 17 项通过，零跳过。
+保留 limit_pushdown.test 第 18 行与 late_materialization_table_filters.test 第 62 行
+原计划差异，四行样本不作为调价依据。此批不替代宽表执行收益或后续语句验收。

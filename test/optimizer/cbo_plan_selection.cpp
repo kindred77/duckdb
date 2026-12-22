@@ -1255,6 +1255,10 @@ TEST_CASE("CBO pushes safe limits across projections and freezes scan ordering w
 		return found;
 	};
 	CHECK(pushed(sql));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers(i INTEGER, j INTEGER); "
+	                          "INSERT INTO integers VALUES (1,1),(2,2),(3,3),(4,4)"));
+	CHECK(pushed("SELECT i FROM integers LIMIT 4"));
+	CHECK_FALSE(pushed("SELECT i::TINYINT FROM t LIMIT 1 OFFSET 1"));
 	CHECK_FALSE(pushed("SELECT nextval('s') FROM t LIMIT 1 OFFSET 1"));
 	CHECK_FALSE(pushed("SELECT i FROM t LIMIT 8192"));
 	CHECK(ordered_scan());
@@ -1266,6 +1270,12 @@ TEST_CASE("CBO pushes safe limits across projections and freezes scan ordering w
 		REQUIRE_NO_FAIL(*rows);
 		REQUIRE(CHECK_COLUMN(*rows, 0, {2048, 2047}));
 	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='limit_pushdown'"));
+	CHECK_FALSE(pushed(sql));
+	CHECK(ordered_scan());
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='row_group_pruner'"));
+	CHECK(pushed(sql));
+	CHECK_FALSE(ordered_scan());
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='limit_pushdown,row_group_pruner'"));
 	CHECK_FALSE(pushed(sql));
 	CHECK_FALSE(ordered_scan());
