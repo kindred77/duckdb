@@ -124,12 +124,17 @@ TEST_CASE("Unplanned long scans distinguish an empty Delta range from a late upd
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	auto old = domain.CaptureSnapshot();
+	const bool filtered = GENERATE(false, true);
 	auto check = [&](StorageSnapshot &view, int64_t last) {
 		ScanReadPlan plan;
 		plan.output_columns = {2};
 		plan.collect_metrics = true;
+		if (filtered) {
+			plan.allow_pruning = true;
+			plan.predicates = {{2, PredicateOperator::GREATER, Value::BIGINT(1)}};
+		}
 		auto cursor = view.OpenColumnScan(table, 1, plan);
-		int64_t seen = 0;
+		int64_t seen = filtered ? 1 : 0;
 		while (auto batch = cursor->Next()) {
 			for (const auto value : batch->data.data[0].Values<int64_t>()) {
 				++seen;

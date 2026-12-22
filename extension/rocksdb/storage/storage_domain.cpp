@@ -2099,10 +2099,9 @@ struct ColumnScanCursor::State {
 		return true;
 	}
 	void ProbeDeltaRange() const {
-		// A single seek can replace repeated missing Gets on long unpruned scans.
+		// A single seek can replace repeated missing Gets on a long scan.
 		if (include_targets || snapshot.state->overlay || read_columns.empty() ||
-		    MinValue<idx_t>(group->page_set_count, range.past_last_page_ordinal) < idx_t(next_page) + 32 ||
-		    std::find(page_probe_needed.begin(), page_probe_needed.end(), uint8_t(1)) != page_probe_needed.end()) {
+		    MinValue<idx_t>(group->page_set_count, range.past_last_page_ordinal) < idx_t(next_page) + 32) {
 			return;
 		}
 		auto &core = *snapshot.state->core;
@@ -2177,7 +2176,7 @@ struct ColumnScanCursor::State {
 				continue;
 			}
 			auto &core = *snapshot.state->core;
-			ProbeDeltaRange();
+			probe_delta = true;
 			group_metadata = make_uniq<Reservation>(core.domain->manager, core.domain->options.max_metadata_bytes);
 			deleted.emplace(ReadDeleted(core, snapshot.state->overlay.get(), table, tablet, *group, *group_metadata,
 			                            true, nullptr, [&](idx_t bytes) {
@@ -2577,6 +2576,11 @@ struct ColumnScanCursor::State {
 						continue;
 					}
 					skipped.reset();
+					// Release the synopsis iterator before probing the first surviving page.
+					if (probe_delta) {
+						probe_delta = false;
+						ProbeDeltaRange();
+					}
 					if (auto *m = Metrics()) {
 						m->candidate_rows_after_pruning += entry->row_count;
 					}
@@ -2739,6 +2743,7 @@ struct ColumnScanCursor::State {
 	vector<PredicateBinding> predicates;
 	vector<uint32_t> predicate_ordinals;
 	vector<uint8_t> page_probe_needed;
+	bool probe_delta = false;
 	DataChunk synopsis_values;
 	std::array<uint8_t, synopsis::MAX_ENCODED_BYTES> synopsis_bytes {};
 	bool allow_pruning = false;
