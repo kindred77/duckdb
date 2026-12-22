@@ -1,0 +1,54 @@
+# name: test/optimizer/cbo/cte_delivery_fallback.test
+# description: Shared aggregate readers stream while a dependent hash probe retains a working table
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+SET memory_limit='256MB';
+
+statement ok
+CREATE TABLE t AS SELECT CASE WHEN i%5=0 THEN NULL ELSE i%257 END x, i%509 y FROM range(65536) t(i);
+
+query II
+WITH q AS MATERIALIZED (SELECT x,y FROM t)
+SELECT a.n,b.n FROM (SELECT count(x) n FROM (SELECT x FROM q GROUP BY x) dx) a,
+                     (SELECT count(y) n FROM (SELECT y FROM q GROUP BY y) dy) b;
+----
+257	509
+
+query II
+EXPLAIN ANALYZE WITH q AS MATERIALIZED (SELECT x,y FROM t)
+SELECT a.n,b.n FROM (SELECT count(x) n FROM (SELECT x FROM q GROUP BY x) dx) a,
+                     (SELECT count(y) n FROM (SELECT y FROM q GROUP BY y) dy) b;
+----
+analyzed_plan	<REGEX>:(?s).*Execution Mode: STREAMING_FANOUT.*Direct Consumers: 2.*
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+SET memory_limit='64MB';
+
+statement ok
+SET operator_memory_limit='256KB';
+
+# The probe waits for the build fed by the same producer.
+query II
+WITH c AS MATERIALIZED (SELECT i,repeat('x',32) payload FROM range(10000) t(i))
+SELECT count(*),sum(length(l.payload)) FROM c l JOIN c r USING (i);
+----
+10000	320000
+
+query II
+EXPLAIN ANALYZE WITH c AS MATERIALIZED (SELECT i,repeat('x',32) payload FROM range(10000) t(i))
+SELECT count(*),sum(length(l.payload)) FROM c l JOIN c r USING (i);
+----
+analyzed_plan	<REGEX>:(?s).*Execution Mode: HYBRID_FANOUT.*Direct Consumers: 1.*Materialized Consumers: 1.*
