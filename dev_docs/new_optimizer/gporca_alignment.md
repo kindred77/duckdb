@@ -1472,3 +1472,18 @@ zonemaps 的跨列 OR 保留在 Filter，扫描层另有来自连接键的 1 至
 [多读取端、字段和有序聚合](gporca_alignment_a5_family_audit.md#多读取端字段和有序聚合裁列)
 三份剩余原文件在开发 CBO 下通过，含相邻回归去重 56 项。与上一批 UNNEST 合并关闭
 第 39–41 项中的四份原例。duplicate_insensitive 第 92 行和 #4 共享准入仍独立跟踪。
+
+### #6 普通 MARK 右侧的重复不敏感性（2026-12-23）
+
+开发 CBO 的 join_elimination_duplicate_insensitive.test:92 在输入准备时仍是 MARK，
+Memo 转 SEMI 后仍读取 a。默认入口新增投影 MARK 用例也保留了无用的 mark_repeats。
+普通 MARK 右侧重复同一行不改变匹配或 NULL 的存在性。JoinElimination 将这一性质
+传给右输入，沿用列引用、易变性、子树副作用和算子边界检查。排除带 mark_types 或
+重复消除键的情形，SINGLE 仍需唯一性证明。未提前强制 MARK 转换。
+
+沿用独立增量树，默认 SQL 与 CBO 定向标签 15 项通过。新增投影 MARK 校验匹配、
+NULL、内侧被读时保留及 nextval 三次。头文件注释同步后核对 Ninja 依赖、编译命令、
+两个优化器 unity 对象均重新生成且晚于头文件，补验 5 项通过（含重复），各批零跳过，
+最高采样 80°C。开发 CBO 原文件第 92 行及其结果已通过，第 257 行相关 NOT EXISTS
+仍保留 ANTI 下的 LEFT。Delim 局部候选回收仅允许移除本地 Delim 扫描，
+外部输入仍须逐一捕获，未放松该约束。第 257 行及其后续断言保留。

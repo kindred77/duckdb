@@ -166,3 +166,46 @@ logical_opt	<REGEX>:.*MARK.*
 
 statement ok
 RESET disabled_optimizers;
+
+# A projected marker observes matches and NULLs, but not how often the same key was repeated.
+statement ok
+CREATE TABLE mark_keys(k INTEGER);
+
+statement ok
+INSERT INTO mark_keys VALUES (1), (NULL);
+
+statement ok
+CREATE TABLE mark_repeats(r INTEGER);
+
+statement ok
+INSERT INTO mark_repeats VALUES (1), (1);
+
+query II
+EXPLAIN SELECT a IN (SELECT k FROM mark_keys LEFT JOIN mark_repeats ON k=r) FROM p;
+----
+logical_opt	<!REGEX>:.*mark_repeats.*
+
+query II
+SELECT a, a IN (SELECT k FROM mark_keys LEFT JOIN mark_repeats ON k=r) FROM p WHERE a<2 ORDER BY a;
+----
+0	NULL
+1	true
+
+# Reading the nullable inner column or evaluating a volatile projection needs the original input.
+query II
+EXPLAIN SELECT a IN (SELECT r FROM mark_keys LEFT JOIN mark_repeats ON k=r) FROM p;
+----
+logical_opt	<REGEX>:.*mark_repeats.*
+
+statement ok
+CREATE SEQUENCE marker_calls;
+
+query I
+SELECT 1 IN (SELECT nextval('marker_calls') FROM mark_keys LEFT JOIN mark_repeats ON k=r);
+----
+true
+
+query I
+SELECT currval('marker_calls');
+----
+3

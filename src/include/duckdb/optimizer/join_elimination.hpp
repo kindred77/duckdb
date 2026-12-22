@@ -27,7 +27,7 @@ public:
 	unordered_set<TableIndex> ref_table_ids;
 	//! The operators above return the same result when rows of this pipeline are repeated: an aggregate for which
 	//! LogicalAggregate::IgnoresDuplicates holds (DISTINCT, GROUP BY without aggregates, min / max, DISTINCT
-	//! aggregates) or the right side of a SEMI / ANTI join, with nothing in between that sees how often a row occurs.
+	//! aggregates) or the right side of a SEMI, ANTI or uncorrelated MARK join.
 	//! It only passes through projections, filters, UNNEST and joins without a volatile expression; every other
 	//! operator (LIMIT, window, set operation, ...) ends it
 	bool ignores_duplicates = false;
