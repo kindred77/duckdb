@@ -1000,35 +1000,35 @@ struct NativePhysicalCandidateProvider::State {
 		return environment.resources.require_known_memory || statistics.HasRecursiveCTE();
 	}
 
-	bool SupportsRecursiveKeyProbe(GroupExpressionId expression, NativeCandidateWork &work) const {
+	optional_idx UnmatchedRecursiveKeys(GroupExpressionId expression, NativeCandidateWork &work) const {
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &join = snapshot.GetOperator().Cast<LogicalComparisonJoin>();
 		const auto &children = memo.GetChildGroups(expression);
 		if (!NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::RECURSIVE_KEY_JOIN,
 		                                            children.size())) {
-			return false;
+			return optional_idx();
 		}
 		const auto &left = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(children[0])).GetOperator();
 		if (left.type == LogicalOperatorType::LOGICAL_CTE_REF && left.Cast<LogicalCTERef>().is_recurring) {
-			return false;
+			return optional_idx();
 		}
 		auto reader = memo.GetRepresentativeExpressionId(children[1]);
 		const auto &state = memo.GetOperatorSnapshot(reader);
 		if (state.GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF) {
-			return false;
+			return optional_idx();
 		}
 		const auto &ref = state.GetOperator().Cast<LogicalCTERef>();
 		if (!ref.is_recurring || ref.correlated_columns || memo.ResolveGroup(children[1]) != children[1] ||
 		    state.GetOutputBindings() != memo.GetOriginalOutputBindings(children[1])) {
-			return false;
+			return optional_idx();
 		}
 		auto owner = statistics.GetUniqueCTEDefinition(reader);
 		if (!owner || !statistics.IsRecursiveCTEReference(reader)) {
-			return false;
+			return optional_idx();
 		}
 		const auto &cte = memo.GetOperatorSnapshot(*owner).GetOperator().Cast<LogicalRecursiveCTE>();
-		if (cte.key_targets.empty() || cte.key_targets.size() > join.conditions.size()) {
-			return false;
+		if (cte.key_targets.empty()) {
+			return optional_idx();
 		}
 		unordered_set<idx_t> keys;
 		for (auto &key : cte.key_targets) {
@@ -1049,10 +1049,13 @@ struct NativePhysicalCandidateProvider::State {
 			if (!index.IsValid() || index.GetIndex() >= bindings.size() ||
 			    bindings[index.GetIndex()] != column.Binding() || !type.IsIntegral() ||
 			    !type.EqualsIncludingCollation(condition.GetLHS().GetReturnType()) || !keys.erase(index.GetIndex())) {
-				return false;
+				return optional_idx();
 			}
 		}
-		return keys.empty();
+		if (keys.size() == cte.key_targets.size()) {
+			return optional_idx();
+		}
+		return keys.size();
 	}
 
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
@@ -1067,7 +1070,7 @@ struct NativePhysicalCandidateProvider::State {
 		                           SupportsStagedFilter(children[0], work);
 		auto implementations = NativeImplementations(op, children.size(), filter_source);
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
-			if (SupportsRecursiveKeyProbe(expression, work)) {
+			if (UnmatchedRecursiveKeys(expression, work).IsValid()) {
 				implementations.push_back(NativePhysicalImplementation::RECURSIVE_KEY_JOIN);
 			}
 			implementations.erase(
@@ -6674,6 +6677,7 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 			result.cost.operation = CostOperation::RECURSIVE_KEY_JOIN;
+			result.cost.recursive_partial_key = UnmatchedRecursiveKeys(expression, work).GetIndex() != 0;
 			result.cost.can_spill = false;
 			break;
 		case NativePhysicalImplementation::DELIM_HASH_JOIN:

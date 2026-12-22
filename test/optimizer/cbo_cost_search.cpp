@@ -264,6 +264,30 @@ TEST_CASE("Full recursive key probes reuse state without rescanning the table",
 	CHECK(model.Estimate(join, resources, {probe, state}).total > result.total);
 }
 
+TEST_CASE("Partial recursive probes price index growth and fanout", "[cbo][cbo_cost_search][cbo_partial_key]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::RECURSIVE_KEY_JOIN;
+	join.recursive_partial_key = true;
+	join.inputs = {CostRows(4), CostRows(1025, 16)};
+	join.output = CostRows(10);
+	auto probe = model.Estimate(CostScan(4), resources, {});
+	auto state = model.Estimate(CostScan(1025, 16), resources, {});
+	auto cost = model.Estimate(join, resources, {probe, state});
+	REQUIRE(cost.feasible);
+	CHECK(cost.child_cost == probe.total);
+	CHECK(cost.build_rows == 1025);
+	CHECK(cost.read_bytes == probe.read_bytes + 4 * 8 + 10 * 16);
+	CHECK(cost.write_bytes > 0);
+	CHECK(cost.peak_memory_bytes >= 2048 * sizeof(idx_t));
+	CHECK(model.GetLowerBound(join, resources, {probe, state}).total <= cost.total);
+	resources.memory_limit_bytes = cost.peak_memory_bytes - 1;
+	CHECK(model.Estimate(join, resources, {probe, state}).rejection == CostRejection::MEMORY);
+	resources.require_known_memory = true;
+	CHECK(model.Estimate(join, resources, {probe, state}).rejection == CostRejection::UNKNOWN_MEMORY);
+}
+
 TEST_CASE("Keyed recursion prices state once and drains after convergence",
           "[cbo][cbo_cost_search][cbo_recursive_cte]") {
 	NativeCostModel model;

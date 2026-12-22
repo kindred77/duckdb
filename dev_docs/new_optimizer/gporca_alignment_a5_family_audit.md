@@ -1466,3 +1466,20 @@ test_row_comparison_simplification.test 整份通过。以上无跳过。
 recursive_cte_key_union_plan 第 28 行仍缺 RECURSIVE_PARTIAL_KEY_JOIN。
 部分键涉及额外索引与一对多输出，不能沿用完整键成本。状态在左、归一化键和部分键的专用
 候选仍开放。两份文件中断后的语句未计入开发 CBO 通过数。
+
+### 递归复合键的部分探测（2026-12-22）
+
+右侧直接 recurring 读者的整型等值键允许匹配复合键的非空子集。重复键、非键等值列、
+未知列序和双状态输入仍不准入。固定构造复用原生部分索引的登记与探测。完整键继续复用状态；
+部分键按状态行估计维护工作、桶和条目容量，按输出超过探测行数的部分增加读取量。
+容量按倍增估计，桶从 1024 起。该值不含扩容瞬时副本和执行临时向量，严格已知内存请求拒绝估计。
+
+Linux reldebug，25258aab97f 加本批改动和原并行工作区。新增固定根测试修复前专用连接计数
+0，修复后 1，重复执行两次均返回 1、1、0。成本测试覆盖一对多读取、内存不足、严格模式和下界。
+[cbo_partial_key]、[cbo_recursive_join_input]、[cbo_recursive_cte]、[cbo_cost_search] 和下列两份
+默认 SQL 共 60 项通过，零跳过。同步后续并行提交前测得。
+
+开发 CBO 预算 300000，recursive_cte_key_probe.test 通过原第 385 行及 NULL 安全、一对多、
+跨向量等后续用例，第 775 行期望 HASH_JOIN，实际 NESTED_LOOP_JOIN，仍为通用回退。
+recursive_cte_key_union_plan.test 通过第 28 行，第 41 行 nocase 完整键期望专用连接，实际 HASH_JOIN。
+两份均未整份通过。后续先核对归一化键的表达式匹配与固定构造，保留原计划断言。
