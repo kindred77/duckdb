@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "lz4.hpp"
 #include "string_offsets.hpp"
 
@@ -158,7 +159,7 @@ void DecodeFixedValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t c
 template <bool MERGE = false, class WRITER>
 void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t count, idx_t size, Vector &result,
                         WRITER &writer, optional_ptr<AllocatedData> decoded,
-                        std::span<const idx_t> merge_positions = {}) {
+                        std::span<const idx_t> merge_positions = {}, bool owns_payload = false) {
 	const auto validity_size = ValidityBytes(count);
 	if (size < validity_size || count + 1 > (size - validity_size) / sizeof(uint32_t)) {
 		throw InvalidInputException("Invalid string column offsets length");
@@ -174,10 +175,10 @@ void DecodeStringValues(const_data_ptr_t data, const_data_ptr_t validity, idx_t 
 			return;
 		}
 	}
-	bool owns_payload = false;
 	if constexpr (!MERGE && std::is_same_v<WRITER, VectorWriter<string_t>>) {
 		// Copy a dense string payload into the result heap before the input pin is released.
-		if (!decoded && count && payload_size / count > string_t::INLINE_LENGTH * 2 && payload_size <= UINT32_MAX) {
+		if (!owns_payload && !decoded && count && payload_size / count > string_t::INLINE_LENGTH * 2 &&
+		    payload_size <= UINT32_MAX) {
 			const auto copy = writer.GetHeap().AddBlobToHeap(reinterpret_cast<const char *>(payload), payload_size);
 			payload = const_data_ptr_cast(copy.GetData());
 			owns_payload = true;
@@ -570,7 +571,8 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
                                    std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false,
                                    optional_ptr<Vector> scatter_target = nullptr, ScatterRange range = {},
-                                   std::optional<ColumnPageSlice> slice = {}) {
+                                   std::optional<ColumnPageSlice> slice = {},
+                                   optional_ptr<BufferHandle> pinned_strings = nullptr) {
 	std::optional<ScanReadTimer> decode_time;
 	if (range.delta_metrics) {
 		decode_time.emplace(range.delta_metrics, &ScanReadMetrics::delta_value_decode_ns);
@@ -742,6 +744,20 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 		staging.CheckCardinality(offset + rows);
 		return;
 	}
+	if (pinned_strings) {
+		if (page.compression || codec.logical_type != LogicalTypeId::VARCHAR || !pinned_strings->IsValid() ||
+		    data != pinned_strings->Ptr() || page.bytes.size() > pinned_strings->GetFileBuffer().Size()) {
+			throw InvalidInputException("Invalid pinned string page");
+		}
+		auto &column = staging.data[0];
+		StringVector::AddHandle(column, std::move(*pinned_strings));
+		{
+			auto writer = FlatVector::Writer<string_t>(column, page.row_count, offset);
+			DecodeStringValues(data, validity, page.row_count, page.decoded_length, column, writer, nullptr, {}, true);
+		}
+		staging.CheckCardinality(offset + page.row_count);
+		return;
+	}
 	optional_ptr<AllocatedData> owned;
 	if (page.compression == 1 && decoded.GetAllocator().get() == staging.data[0].Buffer().GetAllocator().get()) {
 		owned = &decoded;
@@ -757,6 +773,11 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
                           std::span<uint8_t> scratch_bytes, idx_t limit) {
 	DecodeColumnPageBuffer(page, allocator, scratch, scratch_bytes, limit);
+}
+
+void DecodePinnedStringPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target, idx_t limit,
+                                BufferHandle &pin, bool append) {
+	DecodeColumnPageBuffer(page, allocator, target, {}, limit, append, nullptr, {}, {}, &pin);
 }
 
 void AppendColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,

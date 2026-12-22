@@ -1464,6 +1464,14 @@ struct BaseSegmentReader::State {
 			                           page.null_count,           page.decoded_length, bytes};
 			if (target) {
 				ScatterSelectedPageInto(view, allocator, *target, positions, options.max_page_bytes);
+			} else if (pinned.IsValid() && !retained_owner && !page.compression &&
+			           type.id() == LogicalTypeId::VARCHAR &&
+			           page.stored_length > page.row_count * (2ULL * string_t::INLINE_LENGTH + sizeof(uint32_t)) &&
+			           (!append_buffer || (slice && !slice->first && slice->count == page.row_count &&
+			                               page.row_count >= STANDARD_VECTOR_SIZE / 2 &&
+			                               decoded.size() + page.row_count <= STANDARD_VECTOR_SIZE))) {
+				DecodePinnedStringPageInto(view, allocator, decoded, options.max_page_bytes, pinned,
+				                           bool(append_buffer));
 			} else if (append_buffer) {
 				std::span<uint8_t> scratch;
 				if (page.compression && type.id() != LogicalTypeId::VARCHAR && page.decoded_length) {

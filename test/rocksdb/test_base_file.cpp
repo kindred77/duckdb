@@ -882,6 +882,57 @@ TEST_CASE("Published Base pages with equal digests keep distinct offsets under c
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
 
+TEST_CASE("Published Base strings survive cache destruction and reader close", "[rocks_base_pinned_strings]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("published-base-strings");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.compress_pages = false;
+	const string value = string(60, 'a') + string("\0end", 4);
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::VARCHAR}, 1024);
+	{
+		auto strings = FlatVector::Writer<string_t>(input.data[0], 1024);
+		strings.WriteNull();
+		strings.WriteValue(string_t("tiny"));
+		for (idx_t i = 2; i < 1024; ++i) {
+			strings.WriteValue(string_t(value));
+		}
+	}
+	const idx_t pages = GENERATE(1, 2);
+	options.page_rows = 1024;
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::VARCHAR}}, options);
+	writer.Append(input);
+	if (pages == 2) {
+		writer.Append(input);
+	}
+	auto prepared = writer.Finish();
+	const auto baseline = manager.GetUsedMemory();
+	{
+		options.verified_pages = CreateVerifiedBasePages(manager);
+		options.published_version = 17;
+		DataChunk retained;
+		{
+			BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 1024 * pages},
+			                         {{1, LogicalType::VARCHAR}}, options);
+			DataChunk cold;
+			reader.ReadRange(0, 1024 * pages, cold);
+			const auto bytes = reader.Metrics().payload_bytes;
+			REQUIRE(bytes > 0);
+			reader.ReadRange(0, 1024 * pages, retained);
+			REQUIRE(reader.Metrics().payload_bytes == bytes);
+		}
+		options.verified_pages.reset();
+		REQUIRE(retained.GetValue(0, 0).IsNull());
+		REQUIRE(retained.GetValue(0, 1).GetValue<string>() == "tiny");
+		REQUIRE(retained.GetValue(0, 1023).GetValue<string>() == value);
+		REQUIRE(retained.GetValue(0, 1024 * pages - 1).GetValue<string>() == value);
+	}
+	REQUIRE(manager.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("Base projection skips other column payloads and failed late columns preserve the previous batch",
           "[rocks_base]") {
 	DuckDB db(nullptr);

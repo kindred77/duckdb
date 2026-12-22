@@ -10,6 +10,7 @@
 
 namespace duckdb {
 class DataChunk;
+class BufferHandle;
 namespace rocks_storage {
 
 struct ColumnPageView {
@@ -56,6 +57,9 @@ void DecodeColumnPage(const ColumnPageView &page, Allocator &allocator, Vector &
 // Reusable private workspace; decoded values must be copied before its next reuse.
 void DecodeColumnPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &scratch,
                           std::span<uint8_t> scratch_bytes, idx_t max_page_bytes);
+// A complete uncompressed string page transfers its pin to the private output vector.
+void DecodePinnedStringPageInto(const ColumnPageView &page, Allocator &allocator, DataChunk &target,
+                                idx_t max_page_bytes, BufferHandle &pin, bool append);
 
 struct ColumnPageSlice {
 	idx_t first;
