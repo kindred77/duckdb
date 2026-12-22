@@ -59,9 +59,46 @@ std::shared_ptr<Charge> Reserve(const std::shared_ptr<Admission> &workspace, idx
 	return std::make_shared<Charge>(std::move(result).value());
 }
 
+// Live layouts interleave columns by page, with optional group summaries first.
 template <class RANGE>
-vector<idx_t> Order(const RANGE &values, ClientContext &context) {
+bool OrderPageSets(const RANGE &values, idx_t width, vector<idx_t> &indices) {
+	if (!width) {
+		return false;
+	}
+	for (idx_t first = 0; first < values.size();) {
+		const auto group = values[first].group_id;
+		auto end = first + 1;
+		while (end < values.size() && values[end].group_id == group) {
+			++end;
+		}
+		if ((end < values.size() && values[end].group_id < group) || (end - first) % width) {
+			return false;
+		}
+		const auto sets = (end - first) / width;
+		const bool summaries = values[first].page_ordinal == synopsis::GROUP_PAGE;
+		for (idx_t set = 0; set < sets; ++set) {
+			const auto page = summaries && !set ? synopsis::GROUP_PAGE : set - idx_t(summaries);
+			const auto offset = page == synopsis::GROUP_PAGE ? sets - 1 : page;
+			for (idx_t column = 0; column < width; ++column) {
+				const auto at = first + set * width + column;
+				if (values[at].column_ordinal != column || values[at].page_ordinal != page) {
+					return false;
+				}
+				indices[first + column * sets + offset] = at;
+			}
+		}
+		first = end;
+	}
+	return true;
+}
+
+template <class RANGE>
+vector<idx_t> Order(const RANGE &values, idx_t width, ClientContext &context) {
 	vector<idx_t> indices(values.size());
+	if (OrderPageSets(values, width, indices)) {
+		context.InterruptCheck();
+		return indices;
+	}
 	std::iota(indices.begin(), indices.end(), idx_t(0));
 	std::sort(indices.begin(), indices.end(), [&](idx_t a, idx_t b) {
 		return std::tie(values[a].group_id, values[a].column_ordinal, values[a].page_ordinal) <
@@ -315,7 +352,7 @@ void CaptureLive(SourceFacts &source, ScanWorkState &state, ClientContext &conte
 				}
 			}
 			layout.indices_charge = Reserve(source.workspace, (base + delta + ranges) * sizeof(idx_t) + 256, context);
-			layout.base = Order(stats.base_layout->pages, context);
+			layout.base = Order(stats.base_layout->pages, source.table.definition.columns.size(), context);
 			layout.delta.resize(delta);
 			std::iota(layout.delta.begin(), layout.delta.end(), idx_t(0));
 			const auto chunks = stats.delta_layout->chunks;
@@ -324,7 +361,7 @@ void CaptureLive(SourceFacts &source, ScanWorkState &state, ClientContext &conte
 				       std::tie(chunks[b].group_id, chunks[b].column_ordinal, chunks[b].chunk_ordinal);
 			});
 			if (layout.synopsis_complete) {
-				layout.ranges = Order(stats.synopsis_layout->ranges, context);
+				layout.ranges = Order(stats.synopsis_layout->ranges, source.table.definition.columns.size(), context);
 			}
 			limits.max_groups -= uint32_t(stats.group_count);
 			limits.max_input_bytes -= stats.input_bytes;
@@ -410,7 +447,7 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context,
 			layout.stats = stats;
 			layout.synopsis_complete = stats.synopsis_layout.has_value();
 			layout.indices_charge = Reserve(source.workspace, (base + delta + ranges) * sizeof(idx_t) + 256, context);
-			layout.base = Order(stats.base_layout->pages, context);
+			layout.base = Order(stats.base_layout->pages, source.table.definition.columns.size(), context);
 			layout.delta.resize(delta);
 			std::iota(layout.delta.begin(), layout.delta.end(), idx_t(0));
 			const auto chunks = stats.delta_layout->chunks;
@@ -419,7 +456,7 @@ void Capture(SourceFacts &source, ScanWorkState &state, ClientContext &context,
 				       std::tie(chunks[b].group_id, chunks[b].column_ordinal, chunks[b].chunk_ordinal);
 			});
 			if (layout.synopsis_complete) {
-				layout.ranges = Order(stats.synopsis_layout->ranges, context);
+				layout.ranges = Order(stats.synopsis_layout->ranges, source.table.definition.columns.size(), context);
 			}
 			source.layouts.push_back(std::move(layout));
 		}
