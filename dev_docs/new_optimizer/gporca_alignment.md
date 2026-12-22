@@ -767,3 +767,9 @@ Linux reldebug 下 [cbo_database_input] 修复前失败于 ShouldOptimize。修�
 重复复制失败后行数不变均通过。连同 [cbo_export_input]、[cbo_variable_input] 和唯一索引复制共 4 项通过。
 另以 cbo_sql_config.json 预算 300000 执行 test/sql/copy_database/*.test，12 份通过，无跳过，
 含跨模式同名表和多级外键顺序。未运行 TPCH 慢测。模式复制继续走原生目录动作。
+
+### #6 DISTINCT 直接位置键（2026-12-22）
+
+[第 36 个物理分派的旧逻辑输入](gporca_alignment_a5_distinct_entry.md#直接位置键复核2026-12-22)
+已修复公共规划时的列裁剪内部错误。默认与开发 CBO 原预算下 DISTINCT SQL 各 23 份通过。
+保留未知布局和扩展后插入节点的分派，直接位置键结论不外推到任意已物理绑定的表达式。
