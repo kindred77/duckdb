@@ -818,10 +818,16 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		return AddRelation(input_op, parent, std::move(stats));
 	}
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
-		// base table scan, add to set of relations.
-		// create empty stats for dummy scan or logical expression get
 		auto &expression_get = op->Cast<LogicalExpressionGet>();
-		auto stats = RelationStatisticsHelper::ExtractExpressionGetStats(expression_get, context);
+		// Correlated VALUES expands each input row, including keys supplied by a delim join.
+		RelationStats input;
+		if (op->children.size() == 1 && op->children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
+			auto child_optimizer = optimizer.CreateChildOptimizer();
+			OptimizeChild(child_optimizer, *op, 0, &input);
+		}
+		auto stats = RelationStatisticsHelper::ExtractExpressionGetStats(expression_get, context,
+		                                                                 input.stats_initialized ? &input : nullptr);
+		expression_get.SetEstimatedCardinality(stats.GetCardinalityForPlan());
 		return AddRelation(input_op, parent, std::move(stats));
 	}
 	case LogicalOperatorType::LOGICAL_CHUNK_GET: {

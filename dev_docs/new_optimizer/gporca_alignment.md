@@ -1439,3 +1439,13 @@ test_radix_ht_sink.cpp:665 在扩大聚合状态前取宽行基线，缩窄后�
 两次差值不能单独证明元组缓存失效。3dbca3b5c61 将含 NULL 的 IN 保留为残余谓词，
 finite_filter_range_cardinality.test:25 的可选扫描提示估计 5000，残余过滤后 1000，
 原断言要求扫描层 1000。两项均未改动断言，保留产品门失败。
+
+### #6、#9 关联 VALUES 的输入统计（2026-12-23）
+
+3716321ec8c 支持按输入行展开 VALUES 后，原生连接排序仍将表达式扫描当作独立叶子，
+未传入 Delim 生产者的键统计。test_api.cpp:1007 原查询的 Delim Get 估计 0，
+右侧乘积估计 1。现在对非 Dummy 的单输入沿用子优化器，向 ExtractExpressionGetStats
+交付已初始化的输入统计，仍从原接口取得估计和上界。相同 SQL 去重键估计 3，乘积 12，
+每键两行的对照乘积 24。估计未精确覆盖 NULL 组，未作为实际行数保证。
+独立树叠加 relation_manager.cpp，原 API 翻转及执行 16 行断言、lateral_values、
+lateral_null_propagation_shortcut 与 CBO 三组 VALUES 测试共 9 项通过，0 跳过。
