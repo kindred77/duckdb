@@ -15,6 +15,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
@@ -551,21 +552,37 @@ TEST_CASE("CBO client cached PREPARE keeps the chosen algorithm and parameter va
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-	REQUIRE_NO_FAIL(
-	    con.Query("PREPARE cc_cached AS SELECT a.k,b.k FROM (SELECT 7 k) a JOIN (SELECT 7 k) b ON a.k=b.k"));
-	idx_t nested = 0;
-	auto &config = ClientConfig::GetConfig(*con.context);
-	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
-		if (data.statement_type == StatementType::EXECUTE_STATEMENT) {
-			nested = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::NESTED_LOOP_JOIN);
+	auto check = [&](const string &sql, PhysicalOperatorType type, int32_t second) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("PREPARE cc_cached AS " + sql));
+		auto cached = ClientData::Get(*con.context).prepared_statements.at(Identifier("cc_cached"));
+		REQUIRE(cached->physical_plan);
+		auto &root = cached->physical_plan->Root();
+		REQUIRE(ClientPhysicalCount(root, type) == 1);
+		idx_t calls = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+			if (data.statement_type == StatementType::EXECUTE_STATEMENT) {
+				CHECK(data.reused_statement == cached);
+				CHECK(&data.physical_plan->Root() == &root);
+				calls++;
+			}
+			return PhysicalResultCollector::GetResultCollector(context, data);
+		};
+		for (idx_t repeat = 0; repeat < 3; repeat++) {
+			auto rows = con.Query("EXECUTE cc_cached");
+			REQUIRE_NO_FAIL(*rows);
+			REQUIRE(calls == repeat + 1);
+			REQUIRE(rows->RowCount() == 1);
+			CHECK(rows->Collection().GetValue(0, 0) == Value::INTEGER(7));
+			CHECK(rows->Collection().GetValue(1, 0) == Value::INTEGER(second));
 		}
-		return PhysicalResultCollector::GetResultCollector(context, data);
+		config.get_result_collector = nullptr;
 	};
-	for (idx_t repeat = 0; repeat < 3; repeat++) {
-		REQUIRE_NO_FAIL(con.Query("EXECUTE cc_cached"));
-		REQUIRE(nested == 1);
-	}
-	config.get_result_collector = nullptr;
+	// The constant equality folds away. Keep a second join with a nonconstant comparison.
+	check("SELECT a.k,b.k FROM (SELECT 7 k) a JOIN (SELECT 7 k) b ON a.k=b.k", PhysicalOperatorType::CROSS_PRODUCT, 7);
+	check("SELECT a.k,b.k FROM (VALUES (7),(9)) a(k) JOIN (VALUES (6),(8)) b(k) ON a.k<b.k",
+	      PhysicalOperatorType::NESTED_LOOP_JOIN, 8);
 	REQUIRE_NO_FAIL(con.Query("PREPARE cc_parameter AS SELECT $1::INTEGER+1 answer"));
 	for (idx_t value : {2, 9, 41}) {
 		auto result = con.Query("EXECUTE cc_parameter(" + std::to_string(value) + ")");

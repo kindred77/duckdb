@@ -1317,6 +1317,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			cpu = AddCost(cpu, MultiplyCost(collections, rows));
 			read_bytes = write_bytes = AddCost(write_bytes, MultiplyCost(collections, MultiplyCost(rows, width)));
 		}
+		// Even an empty producer needs one pipeline invocation before its readers can finish.
+		if (!lower_bound) {
+			cpu = MaxValue(1.0, cpu);
+		}
 		startup_cpu = cpu;
 		startup_bytes = AddCost(read_bytes, write_bytes);
 		if (!children.empty()) {

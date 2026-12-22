@@ -5401,19 +5401,29 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 	SearchBudget full(*con.context, 20000);
 	NativeRuleSearch control(optimizer, serial, full, registry, policy);
 	REQUIRE(control.Explore(serial_root) == SchedulerResult::COMPLETED);
-	auto records = [&](const NativeRuleSearch &run) {
-		vector<vector<idx_t>> result;
+	auto records = [](const NativeRuleSearch &run) {
+		vector<vector<idx_t>> publications;
+		vector<vector<idx_t>> by_source;
 		for (const auto &record : run.GetCandidateRecords()) {
-			result.push_back({record.source.index, record.rule.index, record.insertion.group.index,
-			                  record.insertion.expression.index});
+			vector<idx_t> key {record.source.index,
+			                   record.rule.index,
+			                   record.target.index,
+			                   record.insertion.group.index,
+			                   record.insertion.expression.index,
+			                   idx_t(record.invalidates_all)};
+			key.insert(key.end(), record.output_mapping.begin(), record.output_mapping.end());
+			by_source.push_back(key);
+			// Only a no-op on the original expression may interleave with another source's publications.
+			if (record.invalidates_all || record.insertion.expression != record.source) {
+				key.push_back(record.memo_version);
+				publications.push_back(std::move(key));
+			}
 		}
-		// Single-step dispatch interleaves sources. Keep each source's publication order and all duplicates.
-		if (slice == 1) {
-			std::stable_sort(result.begin(), result.end(),
-			                 [](const vector<idx_t> &a, const vector<idx_t> &b) { return a.front() < b.front(); });
-		}
-		return result;
+		std::stable_sort(by_source.begin(), by_source.end(),
+		                 [](const vector<idx_t> &a, const vector<idx_t> &b) { return a.front() < b.front(); });
+		return make_pair(std::move(publications), std::move(by_source));
 	};
+	REQUIRE(memo.GetVersion() == serial.GetVersion());
 	REQUIRE(records(search) == records(control));
 	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) == full.GetConsumedWork(SearchWork::GENERATE));
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
@@ -5494,9 +5504,11 @@ TEST_CASE("CBO wide AVG keeps the cost graph across interleaved rule publication
 		return graph;
 	};
 	const auto reference = run(300000, false);
-	CheckCostGraph(run(1, false), reference);
 	CheckCostGraph(run(300000, true), reference);
-	CheckCostGraph(run(1, true), reference);
+	for (idx_t slice : {1, 2, 7, 63, 64, 65}) {
+		CheckCostGraph(run(slice, false), reference);
+		CheckCostGraph(run(slice, true), reference);
+	}
 }
 
 TEST_CASE("CBO aggregate function contexts stop atomically at local limits and resume with the same query budget",

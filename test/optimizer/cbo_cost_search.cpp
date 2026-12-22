@@ -1298,6 +1298,9 @@ TEST_CASE("CBO adaptive CTE lower bounds do not require optional producer materi
 		cte.memory_check_deferred = policy == CTEExecutionPolicy::ADAPTIVE;
 		const auto empty = model.Estimate(cte, resources, {CostEstimate(), CostEstimate()});
 		REQUIRE(empty.feasible);
+		CHECK(empty.cpu_work == 1);
+		CHECK(empty.startup > 0);
+		CHECK(model.GetLowerBound(cte, resources).total <= empty.total);
 		CHECK(empty.peak_memory_bytes == 0);
 		CHECK(empty.write_bytes == 0);
 	}
@@ -1354,7 +1357,7 @@ TEST_CASE("CBO buffered CTE delivery shares one pool and creates a spool above t
 	const auto copied = pool + (spool || shape == 3 ? rows : 0);
 	CHECK(cost.read_bytes == double(copied * 8));
 	CHECK(cost.write_bytes == double(copied * 8));
-	CHECK(cost.cpu_work == double(copied + (shape == 2 ? chunks : 0)));
+	CHECK(cost.cpu_work == (rows ? double(copied + (shape == 2 ? chunks : 0)) : 1.0));
 	CHECK(cost.GetRequiredPeakMemory() == 0);
 	REQUIRE(cost.deferred_memory);
 	const auto buffered_rows = MinValue<idx_t>(chunks * STANDARD_VECTOR_SIZE, capacity);
