@@ -1892,3 +1892,24 @@ Linux reldebug 单任务最高采样 74°C。定向与相邻 C++ 共 17 项通�
 test/sql/subquery/any_all 的 test_scalar_any_all、test_uncorrelated_any_subquery、
 test_uncorrelated_all_subquery、test_scalar_in、test_simple_not_in、
 test_multi_column_mark_join_nulls 六份原文件通过，零跳过。
+
+### 相关 MARK 的标量等值键
+
+#6 延续单条件 MARK。仅核对相关 IN / NOT IN 的最后一个标量等值条件，保留前缀分组键、
+类型、表达式屏障和重复消除列检查。复用原生哈希连接的每组总数和非空数以及已有两侧
+计算键定价。先在零和正常预算验证是否实际被拒绝，再与原生逐行比较空组、全 NULL、
+混合和重复值。复验现有 MARK、Delim 和 any_all 相关 SQL。没有准入差异则停止。
+
+5e0ffe72415 加本次改动及原并行工作区。原先 sign、NULLIF、整数与 SMALLINT 隐式转换
+三类查询在预算 0 和 300000 下均被 ShouldOptimize 拒绝。现在仅在 MARK 元数据标记的
+分组键之后允许最后一个等值计算键，沿用 HASH_JOIN 与 DELIM_HASH_JOIN。六组固定构造及
+结果对照通过，含 NULL 分组列、NULL 探测、无候选及重复命中。Linux reldebug 串行构建，
+最高采样 73°C。cbo_correlated_mark_keys、cbo_mark_keys、cbo_delim、cbo_mark_constant、
+cbo_mark_filter、cbo_shared_mark_root 共 13 项通过，零跳过。
+
+开发配置 test/sql/subquery/any_all 下 test_correlated_any_all、test_correlated_cte_in、
+test_correlated_in_left_join_mark、test_correlated_tuple_in、test_multi_column_mark_join_nulls
+均通过。test_correlated_mark_row_identity.test 默认通过，开发配置第 40 行在
+explain_sql_strict 下报告聚合参数未保留。修改前 749c0d48ae36 和当前 shell 均复现，
+关闭严格导出验证时两版第 40 行结果均与原文件一致。六份开发配置合计 5 通过、1 失败、
+零跳过。保留严格 SQL 导出缺陷，后续沿选中树转逻辑视图的路径定位。

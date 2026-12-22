@@ -106,16 +106,22 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	if (!condition.IsComparison()) {
 		return false;
 	}
-	// Correlated groups and row comparisons have separate UNKNOWN tracking contracts.
-	if (join.join_type == JoinType::MARK &&
-	    (!join.mark_types.empty() || join.conditions.size() != 1 || condition.GetLHS().GetReturnType().IsNested() ||
-	     condition.GetRHS().GetReturnType().IsNested())) {
-		return false;
+	if (join.join_type == JoinType::MARK) {
+		// Keep the null-safe grouping prefix intact. Only the final scalar key contributes to UNKNOWN.
+		if (join.conditions.size() != join.mark_types.size() + 1 || &condition != &join.conditions.back() ||
+		    condition.GetLHS().GetReturnType().IsNested() || condition.GetRHS().GetReturnType().IsNested()) {
+			return false;
+		}
+		if (!join.mark_types.empty() && condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+			return false;
+		}
 	}
 	switch (condition.GetComparisonType()) {
 	case ExpressionType::COMPARE_EQUAL:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-		if (implementation != Impl::HASH_JOIN && implementation != Impl::RECURSIVE_KEY_JOIN) {
+		if (implementation != Impl::HASH_JOIN && implementation != Impl::RECURSIVE_KEY_JOIN &&
+		    !(implementation == Impl::DELIM_HASH_JOIN && join.join_type == JoinType::MARK &&
+		      !join.mark_types.empty())) {
 			return false;
 		}
 		break;
