@@ -142,8 +142,9 @@ struct RangeWork {
 		uint64_t projection = 0, early = 0, final = 0;
 		idx_t batch_rows = 0, filter_count = 0;
 		int64_t lower = 0, upper = 0;
-		uint32_t text_column = 0;
+		uint32_t bound_column = 0;
 		std::array<TextBound, 2> bounds;
+		PredicateOperator comparison = PredicateOperator::EQUAL;
 		bool pruning_only = false;
 		bool staged_equality = false;
 		bool operator==(const Key &) const = default;
@@ -568,11 +569,23 @@ static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const v
 	}
 	if (predicates.size() == 1) {
 		const auto &predicate = predicates.front();
-		if (!staged || filter_count > 1 || predicate.operation != PredicateOperator::EQUAL ||
-		    predicate.column_id != schema.front().column_id || predicate.value->type() != LogicalType::BIGINT) {
+		if (predicate.value->type() != LogicalType::BIGINT || predicate.value->type().HasExtensionInfo()) {
 			return std::nullopt;
 		}
-		key.staged_equality = true;
+		if (predicate.operation == PredicateOperator::EQUAL) {
+			if (!staged || filter_count > 1 || predicate.column_id != schema.front().column_id) {
+				return std::nullopt;
+			}
+			key.staged_equality = true;
+		} else if (predicate.operation == PredicateOperator::GREATER ||
+		           predicate.operation == PredicateOperator::GREATER_OR_EQUAL ||
+		           predicate.operation == PredicateOperator::LESS ||
+		           predicate.operation == PredicateOperator::LESS_OR_EQUAL) {
+			key.bound_column = predicate.column_id;
+			key.comparison = predicate.operation;
+		} else {
+			return std::nullopt;
+		}
 		key.lower = predicate.value->GetValue<int64_t>();
 	} else if (predicates[0].value->type() == LogicalType::BIGINT &&
 	           predicates[1].value->type() == LogicalType::BIGINT) {
@@ -584,7 +597,7 @@ static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const v
 		key.lower = predicates[0].value->GetValue<int64_t>();
 		key.upper = predicates[1].value->GetValue<int64_t>();
 	} else {
-		key.text_column = predicates.front().column_id;
+		key.bound_column = predicates.front().column_id;
 		for (idx_t i = 0; i < predicates.size(); ++i) {
 			const auto &predicate = predicates[i];
 			if (!predicate.value->type().EqualsIncludingCollation(LogicalType::VARCHAR)) {

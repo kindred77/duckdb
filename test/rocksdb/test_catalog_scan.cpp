@@ -3216,9 +3216,10 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 	{
 		auto view = make_shared_ptr<StorageSnapshot>(transaction.Storage());
 		shared_ptr<TableFunctionInfo> shared_facts;
-		auto estimate = [&](int64_t key, idx_t filters, bool key_only, idx_t batch_rows) {
+		auto estimate = [&](int64_t key, idx_t filters, bool key_only, idx_t batch_rows,
+		                    PredicateOperator operation = PredicateOperator::EQUAL, uint32_t column = 1) {
 			auto get = make_get(*binding);
-			StagedScanWork staged {{1}, {1}, batch_rows};
+			StagedScanWork staged {{column}, {1}, batch_rows};
 			if (key_only) {
 				get->SetColumnIds({ColumnIndex(0)});
 			} else {
@@ -3229,7 +3230,7 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 				    ProjectionIndex(i),
 				    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::BIGINT(key)));
 			}
-			vector<ColumnPredicate> predicates {{1, PredicateOperator::EQUAL, Value::BIGINT(key)}};
+			vector<ColumnPredicate> predicates {{column, operation, Value::BIGINT(key)}};
 			auto compute = [&](shared_ptr<TableFunctionInfo> &state) {
 				return EstimateRocksScanWork(*connection.context, *get, state, entry, view, true, &predicates, &staged);
 			};
@@ -3259,6 +3260,16 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 		REQUIRE(estimate(-1, 1, true, 512)->selection_rows == 0);
 		estimate(17, 1, false, 256);
 		estimate(17, 0, false, 256);
+		auto lower = estimate(59990, 0, false, 256, PredicateOperator::GREATER_OR_EQUAL, 2);
+		REQUIRE(lower->selection_rows > 0);
+		lower->selection_rows = 0;
+		REQUIRE(estimate(59990, 0, false, 256, PredicateOperator::GREATER_OR_EQUAL, 2)->selection_rows > 0);
+		REQUIRE(estimate(59990, 0, false, 256, PredicateOperator::GREATER, 2)->selection_rows == 0);
+		estimate(59989, 0, false, 256, PredicateOperator::GREATER, 2);
+		estimate(59989, 0, false, 256, PredicateOperator::GREATER, 1);
+		estimate(0, 1, false, 256, PredicateOperator::LESS_OR_EQUAL);
+		estimate(0, 0, false, 256, PredicateOperator::LESS_OR_EQUAL);
+		estimate(0, 0, false, 256, PredicateOperator::LESS);
 	}
 	auto compile = [&](ExpressionType operation) {
 		auto get = make_get(*binding);
@@ -3281,6 +3292,10 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 	REQUIRE(work->synopsis_gets == 4);
 	REQUIRE(work->storage_predicate_evaluations == 1904);
 	REQUIRE(work->native_filter_rows == 1904);
+	auto strict = compile(ExpressionType::COMPARE_GREATERTHAN);
+	auto repeated = function.get_scan_work(*connection.context, *strict, facts);
+	REQUIRE(repeated);
+	REQUIRE(repeated->base_bytes == work->base_bytes);
 	{
 		auto mixed = make_get(*binding);
 		vector<unique_ptr<Expression>> predicates;
