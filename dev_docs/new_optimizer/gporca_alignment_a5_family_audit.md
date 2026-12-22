@@ -2035,3 +2035,22 @@ partial_aggregate_pushdown 与 partial_aggregate_pushdown_throwing_argument 两�
 估算只有 5000。RelationStatisticsHelper 的普通内连接路径在 relation_statistics_operator.cpp
 取 max(left,right)。后续先核对可用键域、两侧方向及上限，比较有无放大时的估算和选胜，
 不按 EXPLAIN 调权。此处尚未证明估算是唯一原因。
+
+### 第 35 项重复键估算的边界
+
+普通内连接的局部统计没有 JoinOrderOptimizer 的整个连接图。复用 RelationStats 的 total_domain、
+CardinalityValue、StatisticsPropagator 的值域比较与 HyperLogLog 的误差率，在投影子列和缩放
+列表统计之前，单个直接等值键按两侧行数乘积除以较大完整域估计。仅两侧均有观测域、无 NULL、
+未证明互斥且考虑 HLL 误差后仍有重复时放大。同一对绑定的重复等式只计一次。不同绑定的额外
+条件仍走原路径。保留独立的最大行数推导，点估计不证明键覆盖或唯一性。
+
+开发配置预算 300000。50 键、两侧各 5000 行的连接，预期 500000，修改前 5000，修改后
+EXPLAIN 为 555555（观测域 45）。首次直接用 HLL 时唯一侧对照误升至 5556，加入误差保护后
+回到 5000。重复相同条件、真正的复合键、互斥范围和含 NULL 对照由 cbo_join_multiplicity
+固定。Linux reldebug 最终构建峰值采样 75°C，定向 5 项及相邻 5 项 C++、默认两份
+partial_aggregate_pushdown SQL 通过，无跳过。覆盖快照、原预算 Q16、原生独立连接统计和聚合候选。
+
+开发配置原文件 453–515 行仍在 508 失败。只处理一个条件时计划换成重复同一等式，处理重复
+等式后改为先连 de_a 与 de_dim，再以两个等式连接 de_b，顶层仍估 5000。707–724 行单独
+EXPLAIN 也先连维表，顶层估 140000，未选预聚合，未执行大计数。此处关闭局部估算实验。
+后续 #5/#6 需从已选孩子的等价键证明及聚合输入形状核对，不能仅凭同名列合并或调整成本权重。
