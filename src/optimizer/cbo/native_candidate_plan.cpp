@@ -85,7 +85,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 		GroupExpressionId parent;
 		idx_t child;
 		idx_t depth;
-		bool aggregated;
+		bool has_producer;
 	};
 	vector<Edge> pending;
 	idx_t height = 0;
@@ -94,6 +94,49 @@ struct NativeCandidatePlan::SharedScanProgress {
 	vector<GroupId> path;
 	MemoExpressionHandle::InputProgress input;
 	idx_t output = 0;
+
+	idx_t order_position = 0;
+	idx_t input_position = 0;
+	column_binding_set_t ordering;
+
+	bool CheckRanking(const NativeOperatorSnapshot &snapshot, SearchBudget &budget) {
+		const auto &window = snapshot.GetOperator().Cast<LogicalWindow>();
+		if (window.partition_limit.IsValid() || window.expressions.size() != 1) {
+			return false;
+		}
+		const auto &expr = window.expressions.front()->Cast<BoundWindowExpression>();
+		if (expr.OrderBy().empty() || !expr.Partitions().empty() || !expr.ArgOrders().empty()) {
+			return false;
+		}
+		switch (expr.GetExpressionType()) {
+		case ExpressionType::WINDOW_RANK:
+		case ExpressionType::WINDOW_RANK_DENSE:
+			return true;
+		case ExpressionType::WINDOW_ROW_NUMBER:
+			break;
+		default:
+			return false;
+		}
+		// Peers may exchange row numbers only if every input value is identical.
+		const auto &inputs = snapshot.GetChildOutputBindings().front();
+		for (; order_position < expr.OrderBy().size(); order_position++) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			const auto &key = *expr.OrderBy()[order_position].expression;
+			if (key.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF && key.GetReturnType().IsIntegral()) {
+				ordering.insert(key.Cast<BoundColumnRefExpression>().Binding());
+			}
+		}
+		for (; input_position < inputs.size(); input_position++) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE) || !ordering.count(inputs[input_position])) {
+				return false;
+			}
+		}
+		order_position = input_position = 0;
+		ordering.clear();
+		return true;
+	}
 
 	bool Advance(const Memo &memo, GroupExpressionId source, idx_t branch, SearchBudget &budget,
 	             unordered_set<TableIndex> &scan_tables, idx_t &nodes) {
@@ -106,7 +149,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 		while (!pending.empty()) {
 			budget.CheckInterrupt();
 			const auto edge = pending.back();
-			bool aggregated = edge.aggregated;
+			bool has_producer = edge.has_producer;
 			if (edge.depth >= memo.GetMaximumDepth() || nodes >= memo.GetMaximumNodes()) {
 				return false;
 			}
@@ -170,7 +213,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 				if (!scan_tables.insert(get.table_index).second) {
 					return false;
 				}
-				independent |= !aggregated;
+				independent |= !has_producer;
 			} else if (op.type == LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
 			           op.type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
 				if (!children.empty()) {
@@ -201,7 +244,12 @@ struct NativeCandidatePlan::SharedScanProgress {
 			} else if (children.size() != 1) {
 				return false;
 			} else if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				aggregated = true;
+				has_producer = true;
+			} else if (op.type == LogicalOperatorType::LOGICAL_WINDOW) {
+				if (!CheckRanking(memo.GetOperatorSnapshot(id), budget)) {
+					return false;
+				}
+				has_producer = true;
 			} else if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
 			           op.type != LogicalOperatorType::LOGICAL_FILTER) {
 				return false;
@@ -214,7 +262,7 @@ struct NativeCandidatePlan::SharedScanProgress {
 			nodes++;
 			pending.pop_back();
 			for (idx_t i = children.size(); i > 0; i--) {
-				pending.push_back({id, i - 1, edge.depth + 1, aggregated});
+				pending.push_back({id, i - 1, edge.depth + 1, has_producer});
 			}
 			output = 0;
 		}
@@ -286,6 +334,10 @@ struct NativeCandidatePlan::SharedProjectionProgress {
 					return nullopt;
 				}
 				const auto type = snapshot.GetOperator().type;
+				if (type == LogicalOperatorType::LOGICAL_WINDOW) {
+					independent = true;
+					return nullopt;
+				}
 				if (type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 					break;
 				}
