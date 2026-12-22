@@ -737,6 +737,35 @@ TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cb
 	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
 }
 
+TEST_CASE("CBO prunes window input columns released by filter statistics", "[cbo][cbo_window_prune]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE ranked AS SELECT i+10 AS guard, i AS k FROM range(5) t(i)"));
+	const string sql = "SELECT k FROM ranked WHERE guard>0 QUALIFY row_number() OVER (ORDER BY k) BETWEEN 2 AND 3 "
+	                   "ORDER BY k";
+	auto check = [&](const string &disabled, idx_t columns) {
+		CAPTURE(disabled);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		reference<PhysicalOperator> input = InstallFixedQuery(con, *prepared, sql);
+		while (input.get().type != PhysicalOperatorType::TABLE_SCAN) {
+			REQUIRE(input.get().children.size() == 1);
+			input = input.get().children[0].get();
+		}
+		auto &scan = input.get().Cast<PhysicalTableScan>();
+		CHECK(scan.column_ids.size() == columns);
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1, 2}));
+	};
+	check("", 1);
+	check("column_lifetime", 1);
+	check("unused_columns", 2);
+	check("statistics_propagation", 2);
+}
+
 TEST_CASE("CBO restricts materialized inputs only when every reader is filtered",
           "[cbo][cbo_plan_selection][cbo_restricted_cte]") {
 	DuckDB db(nullptr);
