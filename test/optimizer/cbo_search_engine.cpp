@@ -6307,7 +6307,9 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best);
 	CHECK(result.best->implementation == ImplementationId(4));
-	CHECK(result.best->cost.total == 14);
+	// The sorted producer and consumer cost 12 and 2. The empty CTE still starts its pipeline.
+	CHECK(result.best->cost.child_cost == 14);
+	CHECK(result.best->cost.total == 15);
 	CHECK(result.best->children[0]->enforcer);
 	con.Rollback();
 }
