@@ -1,0 +1,98 @@
+# name: test/optimizer/cbo/recursive_key_fallback.test
+# description: Recursive state filters and non-key conditions survive CBO join selection
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+SET threads=1;
+
+statement ok
+SET max_execution_time=5000;
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+# A second equality on the payload must still filter a matching state key.
+query II
+WITH RECURSIVE t(k,v) USING KEY(k) AS (
+	VALUES (1,1), (2,1)
+	UNION ALL
+	SELECT n.k, 2 FROM t n JOIN recurring.t r ON r.k=n.k AND r.v=n.k
+	WHERE n.v<2
+)
+SELECT * FROM t ORDER BY k;
+----
+1	2
+2	1
+
+# Filtered-out state rows must be null-extended on the left join.
+query II
+WITH RECURSIVE t(k,v) USING KEY(k) AS (
+	VALUES (1,0), (2,1)
+	UNION ALL
+	SELECT n.k, coalesce(r.v,0)+2 FROM t n
+	LEFT JOIN (SELECT * FROM recurring.t WHERE v>0) r USING (k)
+	WHERE n.v<2
+)
+SELECT * FROM t ORDER BY k;
+----
+1	2
+2	3
+
+statement ok
+CREATE TABLE edges(src INTEGER, dst INTEGER);
+
+statement ok
+INSERT INTO edges VALUES (0,1), (1,2), (2,0);
+
+# Generate candidates before testing the frozen state, regardless of the join algorithm.
+query II
+EXPLAIN WITH RECURSIVE bfs(node) USING KEY(node) AS (
+	VALUES (0)
+	UNION ALL
+	SELECT e.dst FROM bfs f JOIN edges e ON f.node=e.src
+	LEFT JOIN recurring.bfs s ON e.dst=s.node WHERE s.node IS NULL
+)
+SELECT * FROM bfs;
+----
+physical_plan	<REGEX>:.*ANTI[\s\S]*JOIN[\s\S]*REC_REC_CTE_SCAN[\s\S]*INNER.*
+
+query I
+WITH RECURSIVE bfs(node) USING KEY(node) AS (
+	VALUES (0)
+	UNION ALL
+	SELECT e.dst FROM bfs f JOIN edges e ON f.node=e.src
+	LEFT JOIN recurring.bfs s ON e.dst=s.node WHERE s.node IS NULL
+)
+SELECT * FROM bfs ORDER BY node;
+----
+0
+1
+2
+
+query II
+EXPLAIN WITH RECURSIVE bfs(node) USING KEY(node) AS (
+	VALUES (0)
+	UNION ALL
+	SELECT e.dst FROM bfs f JOIN edges e ON f.node=e.src
+	SEMI JOIN recurring.bfs s ON e.dst=s.node
+)
+SELECT * FROM bfs;
+----
+physical_plan	<REGEX>:.*SEMI[\s\S]*JOIN[\s\S]*REC_REC_CTE_SCAN[\s\S]*INNER.*
+
+query I
+WITH RECURSIVE bfs(node) USING KEY(node) AS (
+	VALUES (0)
+	UNION ALL
+	SELECT e.dst FROM bfs f JOIN edges e ON f.node=e.src
+	SEMI JOIN recurring.bfs s ON e.dst=s.node
+)
+SELECT * FROM bfs;
+----
+0
