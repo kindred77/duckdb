@@ -8801,6 +8801,13 @@ TEST_CASE("Row rewrite packs complete variable RGs with bitmap holes and atomic 
 			}
 			return count;
 		};
+		if (mode == 5) {
+			// The competing UPDATE reads the dirty group and page synopses into the domain cache.
+			StatsOptions stats;
+			stats.collect_base_layout = stats.collect_delta_layout = true;
+			stats.collect_visible_rows = stats.collect_synopsis = true;
+			REQUIRE(domain.CaptureSnapshot()->GetStats(table, 1, stats).synopsis_layout.has_value());
+		}
 		const auto baseline = manager.GetUsedMemory();
 		{
 			auto rewrite = domain.Begin();
