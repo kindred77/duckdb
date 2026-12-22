@@ -81,10 +81,21 @@ native_rule_adapter.cpp、native_rules.cpp、native_filter_rules.cpp 的入口�
 cbo_empty_cte、cbo_elimination、cbo_prune_join、cbo_a58_unused_aggregate_policy、cbo_column_lifetime。
 连同上面五项共 18 项通过，零跳过，使用现有 reldebug 产物，单 worker、至多两线程。
 
-下一项核查 20、21。原生在 HasNewFilters() 后重新限制 CTE 并清除依赖。
-DistinctAggregateGeneration::Rewrite 使用 RewriteFragment，未在该函数消费 HasNewFilters()。
-先检查现有分支过滤夹具是否实际产生过滤并在 Memo 中触发后续规则，再判断是否缺实现。
-不根据函数调用次数直接添加全树遍历。
+#### 第 20、21 项的分支过滤
+
+2026-12-22，5a56ef83a98 加本轮测试。原生在 HasNewFilters() 后重新限制 CTE 并清除依赖。
+CBO 的 DistinctAggregateGeneration::Rewrite 通过 RewriteFragment 为分支创建 LogicalFilter。
+Memo 中 restrict_cte 从物化 CTE 出发，重绑消费者，合并 OR 谓词，在原生产者组上方生成过滤，
+为新生产者分配独立索引。原始聚合仍可胜出，单看最终结果无法验证受限候选。
+
+增强 test/optimizer/cbo_plan_selection.cpp 的 cbo_staged_restriction。按来源核对每个分阶段
+CTE 恰有一次限制，从 Memo 直接提取受限表达式，零可选预算构造含一个物化 CTE 的物理图并执行。
+含重复值和 NULL 的两支计数为 (2,1)。一侧不带过滤时没有限制，结果 (2,3)。
+分别禁用 cte_filter_pusher、filter_pushdown 时均无受限候选，固定执行仍为 (2,1)。
+连同 cbo_distinct_resume、cbo_restricted_cte 共 4 项通过，零跳过。
+
+本例的标量分支过滤已由 Memo 后续规则覆盖。没有额外引入全树遍历。相关域连接推送及
+非共享分支不由这项测试证明。下一步沿存量窗口后处理核查 57、58 的投影映射与列生命周期。
 
 ## 内置调用点与扩展入口复核
 

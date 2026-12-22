@@ -919,11 +919,15 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
           "[cbo][cbo_plan_selection][cbo_staged_restriction]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(
-	    con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES (1,3),(1,4),(2,5),(NULL,5);"
-	              "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t(i INTEGER,j INTEGER); INSERT INTO t VALUES "
+	                          "(1,3),(2,3),(1,4),(2,5),(NULL,5),(3,NULL);"
+	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
 	const string sql = "SELECT count(DISTINCT i) FILTER (WHERE j=3), count(DISTINCT j) FILTER (WHERE j=5) FROM t";
-	auto check = [&](const string &query, bool restricted) {
+	auto check = [&](const string &query, bool restricted, int64_t expected_j) {
+		CAPTURE(query, restricted);
+		auto prepared = con.Prepare(query);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &statement = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		unordered_set<idx_t> staged;
 		unordered_set<idx_t> filtered;
 		VisitLogicalCandidates(con, query, [&](const Memo &memo, GroupExpressionId id) {
@@ -941,27 +945,35 @@ TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filte
 			auto producer = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
 			CHECK(memo.GetOperatorSnapshot(producer).GetOperator().type == LogicalOperatorType::LOGICAL_FILTER);
 			CHECK(filtered.insert(origin->source.index).second);
+			// Replay the restricted candidate even when the original aggregate wins on small inputs.
+			auto binder = Binder::CreateBinder(*con.context);
+			SearchBudget budget(*con.context, 300000);
+			auto plan = memo.ExtractLogicalPlan(id, *binder, budget);
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = 0;
+			CostBasedOptimizer optimizer(*binder, *con.context, options);
+			statement.physical_plan = optimizer.Optimize(std::move(plan));
+			REQUIRE(optimizer.GetInfo().had_incumbent);
+			REQUIRE(SelectedPhysicalCount(statement.physical_plan->Root(), PhysicalOperatorType::CTE) == 1);
 		});
 		REQUIRE_FALSE(staged.empty());
 		if (restricted) {
 			CHECK(filtered == staged);
 		} else {
 			CHECK(filtered.empty());
+			InstallFixedQuery(con, *prepared, query);
 		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {2}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(expected_j)}));
 	};
-	check(sql, true);
-	check("SELECT count(DISTINCT i) FILTER (WHERE j=3),count(DISTINCT j) FROM t", false);
-	auto prepared = con.Prepare(sql);
-	REQUIRE_FALSE(prepared->HasError());
-	InstallFixedQuery(con, *prepared, sql);
-	auto result = prepared->Execute();
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(CHECK_COLUMN(*result, 0, {1}));
-	REQUIRE(CHECK_COLUMN(*result, 1, {1}));
+	check(sql, true, 1);
+	check("SELECT count(DISTINCT i) FILTER (WHERE j=3),count(DISTINCT j) FROM t", false, 3);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher'"));
-	check(sql, false);
+	check(sql, false, 1);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
-	check(sql, false);
+	check(sql, false, 1);
 }
 
 TEST_CASE("CBO pushes safe limits across projections and freezes scan ordering with the offset",
