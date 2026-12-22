@@ -2088,3 +2088,20 @@ cbo_mixed_hash_keys 验证原相关查询及六种混合比较，固定执行包
 左右均计算 sign，数据含重复分组、NULL 分组和 NULL 度量。开发配置预算 300000 下原 SQL 文件全过。
 Linux reldebug 单任务构建最高采样 77°C。定向及相邻 C++ 10 项通过，含范围比较、MARK、
 受限 CTE、IN 列表与 Q16 原预算，零跳过。
+
+### 第 27 项 Delim 消除后的存在性判断
+
+原生 Deliminator 清除 duplicate_eliminated_columns 并保留 mark_types。原 filter_mark_join
+拒绝所有带 mark_types 的输入，导致 cbo_delim_mark 在两种方向均只找到普通 MARK。
+沿用 ExistenceDomainUse::MatchRecovery 对相关键数量的判断，仅在全部条件均为相关键时
+允许已有 MarkJoinSimplifier 继续证明。未消除的 Delim、不透明输入的未知非空性以及带额外比较的
+量化 MARK 仍受保护。原始候选保留。
+
+- delim_join_as_cte=false 时，重复键及 NULL 输入上 EXISTS 与 NOT EXISTS 各有 SEMI 和 ANTI
+  参与竞争。分别关闭 deliminator 或 mark_join_simplifier，前者不再产生普通 MARK，后者只保留
+  普通 MARK。六组固定胜者分别返回两行 1 或 2、NULL。相关 NOT IN 的非空组只有 NULL，
+  空组仍通过，未产生 ANTI。定向与相邻 13 项通过，零跳过，含 Q16。Linux reldebug 峰值采样 81°C。
+- 开发配置预算 300000，test_correlated_exists 与 test_correlated_exists_with_derived_table 通过。
+  mark_join_simplifier.test 第 24 行已选 SEMI，条件保留 IS NOT DISTINCT FROM，未满足普通等号断言。
+  mark_join_binding_locality.test 第 46 行外层仍为 MARK。两个文件后续断言未计入通过。
+  不透明输入没有可直接使用的非空证明，不能按计划文本替换比较。未扩大绑定枚举。

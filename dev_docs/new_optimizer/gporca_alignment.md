@@ -1194,3 +1194,9 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 [混合哈希键](gporca_alignment_a5_family_audit.md#相关域下推后的混合哈希键)已修复相关域下推后
 无物理实现的问题，原失败 SQL 文件全过。关闭该执行阻断。第 27 项 Delim 消除后的过滤 MARK
 仍需独立核对，原 TRY 文件的 MARK 选胜差异留在成本回核。
+
+### #6 第 27 项 Delim 后续规则
+
+[存在性判断](gporca_alignment_a5_family_audit.md#第-27-项-delim-消除后的存在性判断)与 IN 后续规则
+均已验证候选及独立开关。第 24 行剩余非空证明和第 46 行嵌套计划差异保留。结束本轮重复 MARK
+规则核查，后续依赖已有属性或实际误选证据，不继续扩充局部匹配。
