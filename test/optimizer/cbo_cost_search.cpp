@@ -240,6 +240,30 @@ TEST_CASE("PIVOT prices output cells and retains batch memory", "[cbo][cbo_cost_
 	CHECK(model.Estimate(input, resources, children).rejection == CostRejection::UNKNOWN_MEMORY);
 }
 
+TEST_CASE("Full recursive key probes reuse state without rescanning the table",
+          "[cbo][cbo_cost_search][cbo_recursive_cte]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::RECURSIVE_KEY_JOIN;
+	join.inputs = {CostRows(4), CostRows(1000, 16)};
+	join.output = CostRows(2);
+	auto probe = model.Estimate(CostScan(4), resources, {});
+	auto state = model.Estimate(CostScan(1000, 16), resources, {});
+	auto result = model.Estimate(join, resources, {probe, state});
+	REQUIRE(result.feasible);
+	CHECK(result.child_cost == probe.total);
+	CHECK(result.probe_rows == 4);
+	CHECK(result.build_rows == 0);
+	CHECK(result.read_bytes == probe.read_bytes + 4 * (8 + 16));
+	CHECK(result.write_bytes == 0);
+	CHECK(result.peak_memory_bytes == 0);
+	auto bound = model.GetLowerBound(join, resources, {probe, state});
+	CHECK(bound.total == result.total);
+	join.operation = CostOperation::HASH_JOIN;
+	CHECK(model.Estimate(join, resources, {probe, state}).total > result.total);
+}
+
 TEST_CASE("Keyed recursion prices state once and drains after convergence",
           "[cbo][cbo_cost_search][cbo_recursive_cte]") {
 	NativeCostModel model;

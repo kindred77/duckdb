@@ -29,6 +29,10 @@ class NativeTableInOutInputPlan;
 class LogicalComparisonJoin;
 struct ColumnIndex;
 
+PhysicalOperator &BuildNativeRecursiveKeyJoin(ClientContext &context, PhysicalPlanGenerator &generator,
+                                              LogicalComparisonJoin &op, PhysicalOperator &probe,
+                                              PhysicalOperator &state);
+
 PhysicalOperator &BuildDelimJoin(ClientContext &context, PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
                                  PhysicalOperator &plan, idx_t delim_index);
 

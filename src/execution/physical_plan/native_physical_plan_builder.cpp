@@ -171,6 +171,7 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 		expected = LogicalOperatorType::LOGICAL_ASOF_JOIN;
 		arity = 2;
 		break;
+	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -545,6 +546,11 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			}
 		}
 		idx_t range_count = 0;
+		if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
+		    (join.join_type != JoinType::INNER || !join.left_projection_map.empty() ||
+		     !join.right_projection_map.empty() || !join.HasEquality(range_count))) {
+			return "Recursive probe requires an unprojected inner equality join";
+		}
 		if (hash && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
 		}
@@ -911,6 +917,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::DELIM_SCAN:
 	case NativePhysicalImplementation::DELIM_HASH_JOIN:
 	case NativePhysicalImplementation::ASOF_JOIN:
+	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -1405,6 +1412,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &right = child(1);
 		return price(generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {}));
 	}
+	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
@@ -1477,6 +1485,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGener
                                                                LogicalComparisonJoin &join,
                                                                NativePhysicalImplementation implementation,
                                                                PhysicalOperator &left, PhysicalOperator &right) {
+	if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN) {
+		return BuildNativeRecursiveKeyJoin(generator.context, generator, join, left, right);
+	}
 	if (implementation == NativePhysicalImplementation::HASH_JOIN) {
 		return generator.Make<PhysicalHashJoin>(join, left, right, std::move(join.conditions), join.join_type,
 		                                        join.left_projection_map, join.right_projection_map,

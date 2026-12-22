@@ -112,6 +112,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	EXPORT_DATABASE,
 	VACUUM,
 	SET_VARIABLE,
+	RECURSIVE_KEY_JOIN,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

@@ -1071,6 +1071,15 @@ const vector<TableIndex> &NativeStatisticsProvider::GetDelimScans(GroupExpressio
 	return found->second;
 }
 
+optional<GroupExpressionId> NativeStatisticsProvider::GetUniqueCTEDefinition(GroupExpressionId consumer) {
+	CheckCurrent();
+	auto entry = consumer_sources.find(consumer.index);
+	if (entry == consumer_sources.end() || entry->second.definitions.size() != 1) {
+		return nullopt;
+	}
+	return entry->second.definitions.front();
+}
+
 bool NativeStatisticsProvider::IsRecursiveCTEReference(GroupExpressionId consumer) {
 	CheckCurrent();
 	auto owner = consumer_sources.at(consumer.index).definitions.front();

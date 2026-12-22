@@ -28,6 +28,8 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
+#include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
+#include "duckdb/execution/operator/join/physical_recursive_cte_key_join.hpp"
 #include "duckdb/execution/operator/set/physical_union.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -72,6 +74,11 @@ GroupId BindSelectedQuery(Connection &con, Memo &memo, const string &sql, shared
 idx_t SelectedPhysicalCount(const PhysicalOperator &op, PhysicalOperatorType type, bool include_hidden = false) {
 	idx_t result = op.type == type;
 	if (include_hidden) {
+		if (op.type == PhysicalOperatorType::RECURSIVE_KEY_JOIN) {
+			auto &state = op.Cast<PhysicalRecursiveCTEKeyJoin>().StateScan();
+			REQUIRE(state.recursive_cte);
+			result += SelectedPhysicalCount(state, type, true);
+		}
 		for (auto &child : op.GetChildren()) {
 			result += SelectedPhysicalCount(child, type, true);
 		}
@@ -1873,7 +1880,10 @@ TEST_CASE("CBO extracts comparison joins above recursive and materialized reader
 	REQUIRE(ComparisonJoinCandidates(con, sql).count(JoinType::INNER));
 	auto prepared = con.Prepare(sql);
 	REQUIRE_FALSE(prepared->HasError());
-	InstallFixedQuery(con, *prepared, sql);
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::RECURSIVE_KEY_JOIN) == 1);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) == 0);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN, true) == 1);
 	for (idx_t i = 0; i < 2; i++) {
 		auto rows = prepared->Execute();
 		REQUIRE_NO_FAIL(*rows);
@@ -1933,7 +1943,7 @@ TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cb
 		REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_CTE) == 1);
 		REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
 		if (sql.find("recurring.t") != string::npos) {
-			REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) == 1);
+			REQUIRE(SelectedPhysicalCount(*fixed, PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN, true) == 1);
 		}
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			if (sql == recurring || sql == keyed_fault) {
