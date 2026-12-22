@@ -51,6 +51,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/execution/operator/helper/physical_vacuum.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -440,6 +441,31 @@ TEST_CASE("CBO keeps write CTEs outside pre-write scan proofs and sharing",
 	auto total = con.Query("SELECT count(*) FROM items");
 	REQUIRE_NO_FAIL(*total);
 	REQUIRE(CHECK_COLUMN(*total, 0, {2}));
+}
+
+TEST_CASE("CBO preserves physical column order for a selected ANALYZE input",
+          "[cbo][cbo_plan_selection][cbo_vacuum_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; "
+	                          "CREATE TABLE sample_stats(a INTEGER, b AS (a+1), c VARCHAR, d INTEGER); "
+	                          "INSERT INTO sample_stats VALUES (1,'x',4),(2,'y',4),(NULL,NULL,5)"));
+	const string sql = "ANALYZE sample_stats(c,a)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::VACUUM);
+	REQUIRE(fixed.children.size() == 1);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::TABLE_SCAN) == 1);
+	auto &vacuum = fixed.Cast<PhysicalVacuum>();
+	REQUIRE(vacuum.column_id_map.size() == 2);
+	REQUIRE(vacuum.column_id_map.at(0) == 1);
+	REQUIRE(vacuum.column_id_map.at(1) == 0);
+	REQUIRE_NO_FAIL(prepared->Execute());
+	REQUIRE_NO_FAIL(con.Query("VACUUM ANALYZE sample_stats"));
+	REQUIRE_FAIL(con.Query("ANALYZE sample_stats(b)"));
+	REQUIRE_FAIL(con.Query("ANALYZE sample_stats(a,a)"));
+	REQUIRE_NO_FAIL(con.Query("VACUUM"));
 }
 
 TEST_CASE("CBO feeds ordered query values to the native enum sink", "[cbo][cbo_plan_selection][cbo_enum_input]") {

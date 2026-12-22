@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
+#include "duckdb/planner/operator/logical_vacuum.hpp"
 #include "duckdb/planner/operator/logical_export.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
@@ -242,6 +243,9 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	case NativePhysicalImplementation::CREATE_TABLE_AS:
 		expected = LogicalOperatorType::LOGICAL_CREATE_TABLE;
 		break;
+	case NativePhysicalImplementation::VACUUM:
+		expected = LogicalOperatorType::LOGICAL_VACUUM;
+		break;
 	case NativePhysicalImplementation::CREATE_TYPE:
 		expected = LogicalOperatorType::LOGICAL_CREATE_TYPE;
 		break;
@@ -328,6 +332,13 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			    copy->Cast<LogicalCopyToFile>().file_path != tables[i].table_data.file_path) {
 				return "Native export COPY destination differs from the bound table";
 			}
+		}
+	}
+	if (expected == LogicalOperatorType::LOGICAL_VACUUM) {
+		auto &vacuum = op.Cast<LogicalVacuum>();
+		if (!vacuum.info || !vacuum.info->has_table || !vacuum.table || !vacuum.table->IsDuckTable() ||
+		    vacuum.column_id_map.size() != vacuum.info->columns.size()) {
+			return "Native VACUUM requires a bound DuckDB table and column mapping";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_CREATE_TYPE) {
@@ -1009,6 +1020,26 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			throw InternalException("Unexpected frozen program on a selected export");
 		}
 		break;
+	case NativePhysicalImplementation::VACUUM: {
+		auto &vacuum = logical.Cast<LogicalVacuum>();
+		const auto &types = logical.children[0]->types;
+		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != vacuum.column_id_map.size()) {
+			throw InternalException("Invalid selected VACUUM input layout");
+		}
+		const auto &columns = vacuum.table->GetColumns();
+		for (idx_t i = 0; i < types.size(); i++) {
+			context.InterruptCheck();
+			auto entry = vacuum.column_id_map.find(i);
+			if (entry == vacuum.column_id_map.end() || entry->second >= columns.PhysicalColumnCount()) {
+				throw InternalException("Invalid selected VACUUM column index");
+			}
+			const auto &column = columns.GetColumn(PhysicalIndex(entry->second));
+			if (column.GetName() != vacuum.info->columns[i] || !types[i].EqualsIncludingCollation(column.Type())) {
+				throw InternalException("Selected VACUUM input changed column identity or type");
+			}
+		}
+		break;
+	}
 	case NativePhysicalImplementation::CREATE_TYPE: {
 		auto &types = logical.children[0]->types;
 		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != 1 ||
@@ -1266,6 +1297,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		                              [&]() -> PhysicalOperator & { return child(0); });
 	case NativePhysicalImplementation::COPY_TO_FILE:
 		return generator.CreatePlan(local.Cast<LogicalCopyToFile>(), child(0));
+	case NativePhysicalImplementation::VACUUM:
+		return BuildNativeVacuum(generator, local.Cast<LogicalVacuum>(), child(0));
 	case NativePhysicalImplementation::CREATE_TYPE:
 		return BuildNativeCreateType(generator, local.Cast<LogicalCreate>(), child(0));
 	case NativePhysicalImplementation::EXPORT_DATABASE:

@@ -733,3 +733,14 @@ shell SHA256 `fa03a7283d9652f3c4128f6fb3b6fb32438626a06d6edeaa444863eb737e76f7`�
 已复核。留出固定共享相对原始快约 135 ms，超过 48 ms 分辨门。产品仍因回退预留选原始。
 [交付正反例](gporca_alignment_a6_cte_admission.md#交付回退边界2026-12-22)已通过，读者计数无法保证直接交付，停止扩样。
 继续保留条件内存、资源拒绝和环路降级，#4 尚未关闭。
+
+### #6 表级 VACUUM 和 ANALYZE 输入（2026-12-22）
+
+LOGICAL_VACUUM 有一个已绑定 DuckDB 基表输入时，StatementSink 选取输入计划，原生与固定构造
+共用 BuildNativeVacuum。固定构造前按物理列号核对输入宽度、名称和含排序规则的类型。
+无表语句没有可优化的子树，仍由原生路径处理。外部表不扩大准入。
+
+Linux reldebug 下 [cbo_vacuum_input] 修复前失败于 ShouldOptimize，修复后验证有胜者、
+单扫描、跨生成列的逆序物理列映射及实际执行。连同 [cbo_enum_input] 和 test/sql/vacuum/
+下两份 SQL 共 4 项通过。两份 SQL 再以 cbo_sql_config.json 的 300000 预算强制 CBO，
+2 项通过，无跳过，含局部统计更新、未选列保持、整表分析和嵌套类型。仅覆盖本行输入合同。
