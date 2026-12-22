@@ -1417,3 +1417,14 @@ SpoolCreated 列为创建时缓冲批数，零表示未创建。ConsumerUnregist
 产品仍选原始，产品配对跨窗口差异大，不能用跨配对相减声称端到端加速。
 保留原资源准入。进入既定正反例核查，先验证执行器能否在规划时保证无回退，
 不能保证时只评估可验证的溢写上界。不追加转读层数或排列实验。
+
+### 交付回退边界（2026-12-22）
+
+强制 CBO 单线程下，test/optimizer/cbo/cte_delivery_fallback.test 验证双聚合有两个直接读者，
+自连接有一个直接读者和一个因 CYCLE 物化的读者，结果分别为 257/509 和 10000/320000。
+连同 nested sinks、gated、运行时内存回归共 5 例通过。
+
+EstimateCTEDelivery 的读者数不能证明无回退。Executor::InitializeInternal 在完整管线图上
+调用 ResolveExternalInputs 才能判环。PhysicalCTE 的局部写入、全局工作表和并发读取可能同时持有块，
+ColumnDataAllocator 释放旧块的 pin 无法给出总驻留上界。保留原预留，结束本轮样本探索。
+#4 留出损失仍开放，重启准入调整需有执行器可兑现的直接交付约束或可验证的回退内存上界。
