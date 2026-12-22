@@ -70,7 +70,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
 		reduction = selfevol::ClusteredReduction::Bind(context, aggregate_objects_p, payload_types);
 	}
 	clustered_state.n_clustered = CountAggregatesClustered(aggregate_objects_p);
-	if (clustered_state.n_clustered > 1) {
+	if (CanCluster(clustered_state.n_clustered)) {
 		clustered_state.Initialize();
 	}
 

@@ -580,7 +580,7 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 
 - [x] [DISTINCT 回灌读取成本](gporca_alignment_a6_distinct_replay_reads.md)：补齐分组/标量去重 source 的内部读取，按真实聚合和 grouping set 记录，保留外部孩子一次计价；CPU 阶段及实际峰值校准继续开放。
 
-- [ ] LIMITED_DISTINCT 已核对[排列与偏斜下的停止位置](gporca_alignment_a5_limited_distinct.md#同基数输入的停止位置)，待验并发消费和原生峰值；已修正[固定 STRUCT 子向量容量](gporca_alignment_a5_limited_distinct.md#固定分组向量容量)并核对 global/local 状态，不能把当前分量预估当成已校准峰值。
+- [x] LIMITED_DISTINCT 已核对[排列与偏斜下的停止位置](gporca_alignment_a5_limited_distinct.md#同基数输入的停止位置)，[并发消费和原生峰值](gporca_alignment_a5_limited_distinct.md#并发消费和原生峰值)已复核；已修正[固定 STRUCT 子向量容量](gporca_alignment_a5_limited_distinct.md#固定分组向量容量)并核对 global/local 状态，不能把当前分量预估当成已校准峰值。
 
 - [ ] 复用既有固定候选原生执行/完整元组校验、资源测量及平衡重放协议；先核对当前标准/硬件/源码身份与适用门，不照搬过时固定性能阈值。
 - [ ] 按族定位成本组成与留出误排名，修通用统计/模型机制；每次变更只重验受影响批次及必要对照，不以 mock 成本、强选算法或重规划替代固定根执行。

@@ -29,7 +29,7 @@ PerfectAggregateHashTable::PerfectAggregateHashTable(ClientContext &context, All
 	layout_ptr->Initialize(std::move(aggregate_objects_p));
 	tuple_size = layout_ptr->GetRowWidth();
 
-	if (clustered_state.n_clustered > 1) {
+	if (CanCluster(clustered_state.n_clustered)) {
 		clustered_state.Initialize();
 	}
 

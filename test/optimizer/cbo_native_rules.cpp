@@ -5707,6 +5707,9 @@ idx_t CommonAggregateCalls(const LogicalOperator &root, const string &name) {
 
 idx_t CommonAggregateCalls(const NativeSelectedPhysicalNode &node, const string &name) {
 	auto calls = CommonAggregateCalls(*node.local_operator, name);
+	if (name == "sum") {
+		calls += CommonAggregateCalls(*node.local_operator, "sum_no_overflow");
+	}
 	for (const auto &child : node.children) {
 		calls += CommonAggregateCalls(*child, name);
 	}
@@ -5798,7 +5801,7 @@ TEST_CASE("CBO native common aggregate alternatives share generated helper state
 		REQUIRE(selected.best->cost.total <= cost->cost.total);
 		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *input.binder);
 		if (CommonAggregateCalls(*fixed, "avg") || CommonAggregateCalls(*fixed, "count") != 1 ||
-		    CommonAggregateCalls(*fixed, "sum") + CommonAggregateCalls(*fixed, "sum_no_overflow") != 1) {
+		    CommonAggregateCalls(*fixed, "sum") != 1) {
 			continue;
 		}
 		shared_costed = true;
@@ -6362,12 +6365,15 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense and u
           "[cbo][cbo_native_rules][cbo_dense_aggregate_updates]") {
 	const bool large = GENERATE(false, true);
 	const bool reuse_sum = GENERATE(false, true);
-	const bool grouped = GENERATE(false, true);
+	const auto groups = GENERATE(0, 2, 16, 32);
+	const bool grouped = groups != 0;
 	const auto rows = large ? 1048576 : (grouped ? 32768 : 128);
-	CAPTURE(grouped, rows, reuse_sum);
+	CAPTURE(groups, rows, reuse_sum);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE dense_input AS SELECT (i%16)::INTEGER AS g, "
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE dense_input AS SELECT (i%" +
+	                          to_string(grouped ? groups : 16) +
+	                          ")::INTEGER AS g, "
 	                          "CASE WHEN i%7 != 0 THEN (i%101)::INTEGER END AS x FROM range(" +
 	                          to_string(rows) + ") t(i)"));
 	con.BeginTransaction();
@@ -6401,7 +6407,7 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense and u
 		total = result.best->cost.total;
 		auto fixed =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
-		const bool shared = large && (!grouped || reuse_sum);
+		const bool shared = large && (!grouped || (reuse_sum && groups != 2));
 		CHECK(CommonAggregateCalls(*fixed, "avg") == (shared ? 0 : 1));
 		CHECK(CommonAggregateCalls(*fixed, "sum") == (shared || reuse_sum ? 1 : 0));
 		CHECK(CommonAggregateCalls(*fixed, "count") == (shared || !reuse_sum ? 1 : 0));
