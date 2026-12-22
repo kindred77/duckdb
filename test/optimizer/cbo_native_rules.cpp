@@ -9359,9 +9359,17 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 	    "day'))",
 	    "SELECT * FROM generate_series((SELECT TIMESTAMP '2020-01-01'),(SELECT TIMESTAMP '2020-01-04'),(SELECT "
 	    "INTERVAL '1 day'))"};
-	auto profile = GENERATE(range(idx_t(0), idx_t(17)));
+	const vector<string> correlated {
+	    "SELECT b.id, r.x, r.ord FROM (VALUES (1,6,1,2),(2,6,1,2),(3,1,5,-2),(4,NULL,1,2),(5,0,0,1)) "
+	    "b(id,hi,lo,step_by) LEFT JOIN LATERAL range(b.lo,b.hi,b.step_by) WITH ORDINALITY r(x,ord) ON true",
+	    "SELECT b.id, r.x, r.ord FROM (VALUES (1,6,1,2),(2,6,1,2),(3,1,5,-2),(4,NULL,1,2),(5,0,0,1)) "
+	    "b(id,hi,lo,step_by), LATERAL generate_series(b.lo,b.hi,b.step_by) WITH ORDINALITY r(x,ord)"};
+	const auto count = queries.size() + correlated.size();
+	auto profile = GENERATE_COPY(range(idx_t(0), count));
 	auto quota = GENERATE(idx_t(0), idx_t(300000));
-	INFO(queries[profile]);
+	const bool lateral = profile >= queries.size();
+	const auto &sql = lateral ? correlated[profile - queries.size()] : queries[profile];
+	INFO(sql);
 	INFO(quota);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -9369,7 +9377,7 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 	CBOTestTableInOut::Register(con);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE in_out_inputs(i INTEGER,s VARCHAR,xs INTEGER[]); "
 	                          "INSERT INTO in_out_inputs VALUES (1,'a',[1,2]),(2,NULL,[]),(NULL,'z',[NULL])"));
-	auto native = con.Query(queries[profile]);
+	auto native = con.Query(sql);
 	REQUIRE_NO_FAIL(*native);
 	vector<vector<Value>> expected;
 	for (idx_t row = 0; row < native->RowCount(); row++) {
@@ -9382,10 +9390,11 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery(queries[profile]);
+	parser.ParseQuery(sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
+	idx_t projected_inputs = 0;
 	string admission_details = planner.plan->ToString();
 	vector<reference<LogicalOperator>> admission_nodes {*planner.plan};
 	while (!admission_nodes.empty()) {
@@ -9394,6 +9403,7 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 		admission_details += "\n" + node.GetName();
 		if (node.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = node.Cast<LogicalGet>();
+			projected_inputs += get.projected_input.size();
 			admission_details += StringUtil::Format(" copy=%d inputs=%llu child_types=%llu",
 			                                        get.function.supports_bind_data_copy, get.input_table_types.size(),
 			                                        get.children.empty() ? 0 : get.children[0]->types.size());
@@ -9408,6 +9418,7 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 		}
 	}
 	INFO(admission_details);
+	REQUIRE(projected_inputs == (lateral ? 3 : 0));
 	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
 	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 	CostBasedOptimizerOptions options;
@@ -9462,7 +9473,7 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 		executor.Reset();
 	}
 	con.Rollback();
-	auto actual = con.Query(queries[profile]);
+	auto actual = con.Query(sql);
 	CheckCommonAggregateRows(*actual, expected);
 	REQUIRE(actual->GetTypes() == native->GetTypes());
 }

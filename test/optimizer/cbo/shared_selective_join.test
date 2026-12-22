@@ -1,0 +1,135 @@
+# name: test/optimizer/cbo/shared_selective_join.test
+# description: Preserve both scan identities and filters when sharing repeated inner joins
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET debug_cbo_budget=300000
+
+statement ok
+SET profiling_renderer_settings=MAP {'operator_casing':'upper'}
+
+statement ok
+CREATE TABLE f AS SELECT i, i%10000 k FROM range(200000) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT k,k%100 v FROM range(10000) t(k)
+
+statement ok
+CREATE TABLE other_dim AS SELECT k,(k+1)%100 v FROM range(10000) t(k)
+
+statement ok
+ANALYZE
+
+# The smaller input does not repay the extra search.
+query II
+EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+)
+----
+physical_plan	<!REGEX>:.*CTE_SCAN.*
+
+statement ok
+CREATE OR REPLACE TABLE f AS SELECT i, i%10000 k FROM range(8000000) t(i)
+
+statement ok
+ANALYZE
+
+query II
+EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+)
+----
+physical_plan	<REGEX>:.*CTE_SCAN.*CTE_SCAN.*
+
+query II
+SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+)
+----
+320000	639992160000
+
+query II
+EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN other_dim USING(k) WHERE v<2)
+)
+----
+physical_plan	<!REGEX>:.*CTE_SCAN.*
+
+query II
+SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN other_dim USING(k) WHERE v<2)
+)
+----
+320000	639992080000
+
+query II
+EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<3)
+)
+----
+physical_plan	<!REGEX>:.*CTE_SCAN.*
+
+query II
+SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<3)
+)
+----
+400000	1279984480000
+
+# Duplicate and NULL payloads on the third input must survive both consumers.
+statement ok
+CREATE TABLE extra(k BIGINT, p BIGINT)
+
+statement ok
+INSERT INTO extra VALUES (1,7), (1,7), (1,NULL), (2,9), (NULL,10)
+
+query III
+SELECT x, p, count(*) FROM (
+    SELECT v AS x, p FROM f JOIN dim USING(k) JOIN extra USING(k) WHERE v<2
+    UNION ALL
+    SELECT v AS x, p FROM f JOIN dim USING(k) JOIN extra USING(k) WHERE v<2
+) GROUP BY x, p ORDER BY x, p NULLS LAST
+----
+1	7	3200
+1	NULL	1600
+
+statement ok
+SET disabled_optimizers='common_subplan'
+
+query II
+EXPLAIN SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+)
+----
+physical_plan	<!REGEX>:.*CTE_SCAN.*
+
+query II
+SELECT count(*) n, sum(i*x)::BIGINT z FROM (
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+    UNION ALL
+    FROM (SELECT i, v AS x FROM f JOIN dim USING(k) WHERE v<2)
+)
+----
+320000	639992160000

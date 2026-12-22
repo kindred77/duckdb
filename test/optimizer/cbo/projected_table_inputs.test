@@ -1,0 +1,56 @@
+# name: test/optimizer/cbo/projected_table_inputs.test
+# description: Lateral table functions preserve correlated arguments and per-input ordinality
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET debug_cbo_budget=300000
+
+statement ok
+CREATE TABLE bounds(id INTEGER, stop_at BIGINT, label VARCHAR, start_at BIGINT, step_by BIGINT)
+
+statement ok
+INSERT INTO bounds VALUES (1, 6, 'one', 1, 2), (2, 6, 'two', 1, 2),
+    (3, 1, 'down', 5, -2), (4, NULL, 'null', 1, 2), (5, 0, 'empty', 0, 1)
+
+query ITII
+SELECT b.id, b.label, r.x, r.ord
+FROM bounds b LEFT JOIN LATERAL range(b.start_at, b.stop_at, b.step_by) WITH ORDINALITY r(x, ord) ON true
+ORDER BY b.id, r.ord
+----
+1	one	1	1
+1	one	3	2
+1	one	5	3
+2	two	1	1
+2	two	3	2
+2	two	5	3
+3	down	5	1
+3	down	3	2
+4	null	NULL	NULL
+5	empty	NULL	NULL
+
+statement ok
+PREPARE expand_bounds AS
+SELECT id, count(*), min(ord), max(ord), sum(x), count(*) FILTER (WHERE x <> start_at + (ord-1)*step_by)
+FROM bounds, LATERAL generate_series(start_at, stop_at + $1::BIGINT, step_by) WITH ORDINALITY r(x, ord)
+GROUP BY id ORDER BY id
+
+query IIIIII
+EXECUTE expand_bounds(0)
+----
+1	3	1	3	9	0
+2	3	1	3	9	0
+3	3	1	3	9	0
+5	1	1	1	0	0
+
+query IIIIII
+EXECUTE expand_bounds(4100)
+----
+1	2053	1	2053	4214809	0
+2	2053	1	2053	4214809	0
+5	4101	1	4101	8407050	0
+
+statement ok
+DEALLOCATE expand_bounds
