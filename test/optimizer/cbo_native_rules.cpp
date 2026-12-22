@@ -1780,7 +1780,8 @@ TEST_CASE("CBO keeps conditional partial aggregation and filtered sums in compet
 	con.Rollback();
 }
 
-TEST_CASE("CBO registered aggregate alternatives converge and execute with original scans", "[cbo][cbo_native_rules]") {
+TEST_CASE("CBO registered aggregate alternatives converge and execute with original scans",
+          "[cbo][cbo_native_rules][cbo_double_eager]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	NativeAggregateTables(con);
@@ -1795,9 +1796,9 @@ TEST_CASE("CBO registered aggregate alternatives converge and execute with origi
 	SearchBudget budget(*con.context, 20000);
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
-	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 3);
 	REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
-	REQUIRE(search.GetCandidateRecords().size() == 1);
+	REQUIRE(search.GetCandidateRecords().size() == 2);
 	idx_t scans = 0;
 	for (idx_t e = 0; e < memo.GetExpressionCount(); e++) {
 		if (!memo.IsLogicalExpression(GroupExpressionId(e))) {
@@ -1809,24 +1810,29 @@ TEST_CASE("CBO registered aggregate alternatives converge and execute with origi
 	auto version = memo.GetVersion();
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE(search.GetCandidateRecords().size() == 1);
-	auto selected =
-	    memo.ExtractLogicalPlan(search.GetCandidateRecords()[0].insertion.expression, *input.binder, budget);
-	auto types = selected->types;
-	auto bindings = selected->GetColumnBindings();
-	vector<BoundOrderByNode> orders;
-	orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
-	                    make_uniq<BoundColumnRefExpression>(types[0], bindings[0]));
-	auto sorted = make_uniq<LogicalOrder>(std::move(orders));
-	sorted->children.push_back(std::move(selected));
-	sorted->ResolveOperatorTypes();
+	REQUIRE(search.GetCandidateRecords().size() == 2);
+	unordered_set<string> rules;
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
-	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(sorted)));
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->GetTypes() == types);
-	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
-	REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(1, 0), Value::HUGEINT(60)));
-	REQUIRE(result->Collection().GetValue(1, 1).IsNull());
+	for (auto &record : search.GetCandidateRecords()) {
+		rules.insert(registry.GetRuleName(record.rule));
+		auto selected = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
+		auto types = selected->types;
+		auto bindings = selected->GetColumnBindings();
+		vector<BoundOrderByNode> orders;
+		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundColumnRefExpression>(types[0], bindings[0]));
+		auto sorted = make_uniq<LogicalOrder>(std::move(orders));
+		sorted->children.push_back(std::move(selected));
+		sorted->ResolveOperatorTypes();
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(sorted)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->GetTypes() == types);
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(1, 0), Value::HUGEINT(60)));
+		REQUIRE(result->Collection().GetValue(1, 1).IsNull());
+	}
+	CHECK(rules.count("single_side_aggregate_pushdown") == 1);
+	CHECK(rules.count("double_eager_aggregate_pushdown") == 1);
 	con.Rollback();
 }
 

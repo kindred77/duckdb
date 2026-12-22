@@ -897,6 +897,50 @@ static void VisitLogicalCandidates(Connection &con, const string &sql,
 	con.Commit();
 }
 
+TEST_CASE("CBO combines both join inputs with the opposite group multiplicity", "[cbo][cbo_double_eager]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET debug_enable_cbo=true; SET threads=1;"
+	              "CREATE TABLE l(k INTEGER, v INTEGER); INSERT INTO l VALUES (1,3),(1,5),(2,NULL),(NULL,1);"
+	              "CREATE TABLE r(k INTEGER, w INTEGER); INSERT INTO r VALUES (1,2),(1,NULL),(1,7),(2,4),(3,6)"));
+	auto has_repeated_state = [&](const string &sql) {
+		bool found = false;
+		VisitLogicalCandidates(con, sql, [&](const Memo &memo, GroupExpressionId id) {
+			auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				return;
+			}
+			for (auto &expr : op.expressions) {
+				auto &aggregate = expr->Cast<BoundAggregateExpression>();
+				found |= aggregate.Function().GetName() == "combine_aggr" && aggregate.GetChildren().size() == 2;
+			}
+		});
+		return found;
+	};
+	const string sql =
+	    "SELECT l.k, count(*), sum(v), sum(w), count(w) FROM l JOIN r ON l.k=r.k GROUP BY l.k ORDER BY l.k";
+	CHECK(has_repeated_state(sql));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {1, 2}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {6, 1}));
+		REQUIRE(CHECK_COLUMN(*result, 2, {24, Value()}));
+		REQUIRE(CHECK_COLUMN(*result, 3, {18, 4}));
+		REQUIRE(CHECK_COLUMN(*result, 4, {4, 1}));
+	}
+	for (auto expr : {"count(DISTINCT v)", "sum(v) FILTER (WHERE v>0)", "sum(v+w)", "sum(v::HUGEINT)"}) {
+		CAPTURE(expr);
+		CHECK_FALSE(has_repeated_state(string("SELECT l.k,") + expr + " FROM l JOIN r ON l.k=r.k GROUP BY l.k"));
+	}
+	CHECK_FALSE(has_repeated_state("SELECT l.k,sum(v),sum(w) FROM l LEFT JOIN r ON l.k=r.k GROUP BY l.k"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	CHECK_FALSE(has_repeated_state(sql));
+}
+
 TEST_CASE("CBO explores count on the null-supplying side of an outer join", "[cbo][cbo_outer_count]") {
 	DuckDB db(nullptr);
 	Connection con(db);

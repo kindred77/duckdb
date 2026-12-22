@@ -723,6 +723,11 @@ static idx_t DERequiredCollapse(idx_t group_count) {
 	                                                                   : DoubleEagerHeuristics::MIN_LARGE_COLLAPSE;
 }
 
+struct DoubleEagerEstimates {
+	idx_t lower[2];
+	idx_t join;
+};
+
 static bool DEEstimateCollapse(RelationStatsExtractor &extractor, LogicalComparisonJoin &join,
                                const DoubleEagerSide (&sides)[2], idx_t (&lower_cardinalities)[2],
                                idx_t &join_cardinality) {
@@ -901,14 +906,17 @@ static bool DEBuildLowerSides(Optimizer &optimizer, const LogicalAggregate &aggr
 }
 
 static void DECreateLowerAggregates(LogicalComparisonJoin &join, DoubleEagerSide (&sides)[2],
-                                    const idx_t (&lower_cardinalities)[2], unique_ptr<LogicalAggregate> (&lower)[2]) {
+                                    optional_ptr<const DoubleEagerEstimates> estimates,
+                                    unique_ptr<LogicalAggregate> (&lower)[2]) {
 	for (idx_t s = 0; s < 2; s++) {
 		lower[s] =
 		    make_uniq<LogicalAggregate>(sides[s].group_index, sides[s].aggregate_index, std::move(sides[s].aggregates));
 		lower[s]->groups = std::move(sides[s].groups);
 		lower[s]->children.push_back(std::move(join.children[s]));
 		lower[s]->ResolveOperatorTypes();
-		lower[s]->SetEstimatedCardinality(lower_cardinalities[s]);
+		if (estimates) {
+			lower[s]->SetEstimatedCardinality(estimates->lower[s]);
+		}
 	}
 }
 
@@ -925,7 +933,8 @@ static void DEGetCountBindings(const DoubleEagerSide (&sides)[2], const unique_p
 static unique_ptr<LogicalComparisonJoin> DECreateJoin(DoubleEagerSide (&sides)[2],
                                                       const vector<ColumnBinding> (&join_keys)[2],
                                                       const vector<LogicalType> (&join_key_types)[2],
-                                                      unique_ptr<LogicalAggregate> (&lower)[2], idx_t cardinality) {
+                                                      unique_ptr<LogicalAggregate> (&lower)[2],
+                                                      optional_ptr<const DoubleEagerEstimates> estimates) {
 	auto new_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
 	auto lower_key_expr = [&](idx_t s, idx_t k) {
 		auto binding = sides[s].group_map.at(join_keys[s][k]);
@@ -937,7 +946,9 @@ static unique_ptr<LogicalComparisonJoin> DECreateJoin(DoubleEagerSide (&sides)[2
 	new_join->children.push_back(std::move(lower[0]));
 	new_join->children.push_back(std::move(lower[1]));
 	new_join->ResolveOperatorTypes();
-	new_join->SetEstimatedCardinality(cardinality);
+	if (estimates) {
+		new_join->SetEstimatedCardinality(estimates->join);
+	}
 	return new_join;
 }
 
@@ -998,7 +1009,7 @@ static unique_ptr<LogicalAggregate> DECreateUpperAggregate(Optimizer &optimizer,
 	return upper_aggr;
 }
 
-bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
 	LogicalAggregate *aggr_ptr;
 	LogicalComparisonJoin *join_ptr;
 	if (!GetPushdownOperators(*op, aggr_ptr, join_ptr)) {
@@ -1030,31 +1041,32 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	DoubleEagerSide sides[2];
 	DECollectLowerGroups(optimizer, aggr, side_bindings, join_keys, join_key_types, sides);
 
-	idx_t lower_cardinalities[2];
-	idx_t join_cardinality;
-	RelationStatsExtractor extractor(optimizer.context, [&](TableIndex index) -> optional_ptr<LogicalOperator> {
-		auto entry = cte_definitions.find(index.index);
-		if (entry == cte_definitions.end()) {
-			return nullptr;
+	DoubleEagerEstimates estimates;
+	if (apply_heuristics) {
+		RelationStatsExtractor extractor(optimizer.context, [&](TableIndex index) -> optional_ptr<LogicalOperator> {
+			auto entry = cte_definitions.find(index.index);
+			if (entry == cte_definitions.end()) {
+				return nullptr;
+			}
+			return entry->second.get().children[0].get();
+		});
+		if (!DEEstimateCollapse(extractor, join, sides, estimates.lower, estimates.join)) {
+			return false;
 		}
-		return entry->second.get().children[0].get();
-	});
-	if (!DEEstimateCollapse(extractor, join, sides, lower_cardinalities, join_cardinality)) {
-		return false;
 	}
 	if (AggregateArgumentsCanThrow(optimizer, op) || !DEBuildLowerSides(optimizer, aggr, aggregates, sides)) {
 		return false;
 	}
 
 	unique_ptr<LogicalAggregate> lower[2];
-	DECreateLowerAggregates(join, sides, lower_cardinalities, lower);
+	DECreateLowerAggregates(join, sides, apply_heuristics ? &estimates : nullptr, lower);
 
 	ColumnBinding cnt_binding[2];
 	LogicalType cnt_type[2];
 	idx_t lower_group_count[2];
 	DEGetCountBindings(sides, lower, cnt_binding, cnt_type, lower_group_count);
 
-	auto new_join = DECreateJoin(sides, join_keys, join_key_types, lower, join_cardinality);
+	auto new_join = DECreateJoin(sides, join_keys, join_key_types, lower, apply_heuristics ? &estimates : nullptr);
 
 	vector<unique_ptr<Expression>> upper_aggregates;
 	if (!DECreateUpperAggregates(optimizer, aggregates, sides, *new_join, cnt_binding, cnt_type, lower_group_count,
@@ -1312,7 +1324,7 @@ unique_ptr<Expression> PartialAggregatePushdown::VisitReplace(BoundColumnRefExpr
 	return nullptr;
 }
 
-bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::CanGenerateCandidate(const unique_ptr<LogicalOperator> &op) {
 	optimizer.context.InterruptCheck();
 	if (optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) || !op ||
 	    op->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -1371,7 +1383,15 @@ bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<Logical
 		return false;
 	}
 	replacement_map.clear();
-	return TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false);
+	return true;
+}
+
+bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<LogicalOperator> &op) {
+	return CanGenerateCandidate(op) && (TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false));
+}
+
+bool PartialAggregatePushdown::TryGenerateDoubleEagerCandidate(unique_ptr<LogicalOperator> &op) {
+	return CanGenerateCandidate(op) && TryDoubleEagerPushdown(op, false);
 }
 
 bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {

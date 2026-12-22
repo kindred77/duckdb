@@ -2010,3 +2010,28 @@ optimizer_cbo 和 test_cbo_aggregate 三个 unity 对象，命令均为 C++17，
 partial_aggregate_pushdown_throwing_argument.test 整份通过。开发配置预算 300000 单独执行
 前者第 1142–1370 行原文，含高重复键、稀疏键、关闭规则和结果对照，全部通过，均无跳过。
 该段不证明开发配置整份通过。双侧预聚合及投影融合仍需分别核对。
+
+### 第 35 项双侧预聚合与重复次数
+
+9059b74e836 加本轮修改。原生 TryDoubleEagerPushdown 可在 INNER 等值连接两侧按键聚合，
+分别保留计数与状态，连接后按另一侧计数合并状态。改前 [cbo_double_eager] 的两侧度量查询
+结果正确，但搜索未生成双参数 combine_aggr。新增 double_eager_aggregate_pushdown 绑定聚合和
+比较连接，两个输入以组布局引用。沿用原生状态构造、溢出限制及 CBO 的作用域、易变和错误检查。
+原生入口继续按键域和压缩比筛选。CBO 不给两层输入或新连接写入启发式行数，由统计和成本路径定价。
+
+单侧度量原例现在有原始、单侧、双侧三个根，只保留两个扫描。再次探索版本不变，两个候选分别抽取
+执行，含 NULL 的结果一致。两侧度量原例用 2 × 3 和 1 × 1 的匹配检查总数、两侧和与非空计数，
+客户端重复执行两次。另查 DISTINCT、FILTER、跨侧表达式、HUGEINT 求和、外连接和禁用规则。
+Linux reldebug，最高采样 79°C。partial_aggregate_pushdown.hpp 对应三个 Ninja 依赖对象均以
+C++17 编译且晚于头。定向 9 项和相邻 8 项 C++ 通过，含原预算两种剪枝的 Q16。默认配置
+partial_aggregate_pushdown 与 partial_aggregate_pushdown_throwing_argument 两份通过，均无跳过。
+
+开发配置单独执行 partial_aggregate_pushdown.test 第 453–706、725–1141 行，
+第 508 行 EXPLAIN 仍未选中 combine_aggr。临时副本仅移除这两段的 15 个 EXPLAIN 块，
+28 个结果查询通过，含状态重数、多键、浮点容差与类型对照。不能据此认定每条均选中双侧方案。
+第 707–724 行预期输出合计 98 亿次匹配，开发配置待确认选胜后再执行。
+
+第 508 行计划先连 de_b、de_a，两表各 5000 行，每键各 100 行，实际应为 50 × 100 × 100 行，
+估算只有 5000。RelationStatisticsHelper 的普通内连接路径在 relation_statistics_operator.cpp
+取 max(left,right)。后续先核对可用键域、两侧方向及上限，比较有无放大时的估算和选胜，
+不按 EXPLAIN 调权。此处尚未证明估算是唯一原因。

@@ -2283,6 +2283,41 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	    },
 	    64, 64);
 	registry.RegisterRule(std::move(conditional));
+
+	NativeRuleDefinition eager;
+	eager.name = "double_eager_aggregate_pushdown";
+	eager.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
+	eager.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	eager.pattern = aggregate(
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()}));
+	eager.root_predicate = [](const LogicalOperator &op) {
+		auto &aggr = op.Cast<LogicalAggregate>();
+		if (aggr.preserve_input_order || aggr.groups.empty() || aggr.expressions.empty() ||
+		    aggr.grouping_sets.size() > 1) {
+			return false;
+		}
+		for (auto &expr : aggr.expressions) {
+			auto &bound = expr->Cast<BoundAggregateExpression>();
+			if (bound.IsDistinct() || bound.GetFilter() || bound.GetOrderBys() || bound.GetChildren().size() > 1 ||
+			    bound.StateExportMode() != AggregateStateExportMode::NONE) {
+				return false;
+			}
+		}
+		return true;
+	};
+	eager.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &input = context.memo.GetOperatorSnapshot(binding.children.front().expression);
+		return input.GetOperator().Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
+		       !input.RequiresSeparateEvaluation() && !context.GetStatistics().HasRecursiveCTE();
+	};
+	eager.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    PartialAggregatePushdown generator(optimizer);
+		    return generator.TryGenerateDoubleEagerCandidate(plan);
+	    },
+	    64, 64);
+	registry.RegisterRule(std::move(eager));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
