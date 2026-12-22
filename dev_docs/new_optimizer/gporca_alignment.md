@@ -1653,3 +1653,26 @@ GroupedAggregateHashTable::GetSizeInBytes 合计元组块、指针表和 arena�
 其余分配总量，验证增长前后差值、重置保留量为正且不超过增长后容量、窄行 NULL 负载
 未继续增长。仍检查等行数、重分区及移交后再写入。未改内存记账。
 rad9.9RC6W0 校验 33692 文件，单任务重建，原失败用例 1 项通过，零跳过，最高 76°C。
+
+### #9 外部部分聚合与扫描域（2026-12-23）
+
+复用原 partial_aggregate_pushdown_exported_state_external.test_slow 的连接键，
+domain9.jPkvhT 在两线程以 1000 万行事实表和 200 万行维表复现。两边整数范围
+均为 [0,1999999]，stats(k) 的 approx_unique 分别是 2876286 和 2000000。
+GetDistinctCountFromStats 在已有 HLL 时未检查离散域，连接估计 6953411 低于
+原生 70% 保留率门槛。复用 NumericStatsDistinctCount 和分组可空边界，仅在离散
+范围小于估计时收紧，可能有 NULL 则保留一组。保持 HLL 来源、稀疏估计和无范围回退。
+不改存储统计、连接选择门槛或原 SQL。
+
+新增 scan_ndv_bound 在 [-4,5] 核对 3 保持、15 收至 10。首轮 ndv9.0McFGp 的
+cbo_group_key_bound 暴露未保留 NULL 组，修正后原断言未改。ndvbound.hMb25P 校验
+33692 文件，关系统计、CBO 统计、四份域估算 SQL 和外部聚合原例 184 通过，零跳过，
+峰值 81°C。原例验证 EXPORT_STATE 位置、300MB 与 64MB 下开关下推的聚合结果。
+domainfixed.ewhGH4 原键分布与 HLL 不变，连接估计 10000000。相邻分组、半反连接、
+选择性聚合和成本图 8 通过，partial_aggregate_pushdown_exported_state_star_join.test
+因缺 tpcds 跳过，保留待验。
+
+reset9.giGDM4 在两核亲和及单 worker 下去掉启动覆盖，独立树原 reset_threads.test
+通过。原全库 --max-threads 2 将初值设为 2，而 RESET 恢复机器默认 20。保留该配置
+差异和工作区已有修改。原全库 11 个非 RocksDB 失败中 10 个已有修复及定向复验，
+线程项仅完成归因。未重跑全库，21 个存储相关失败仍按独立树记录。

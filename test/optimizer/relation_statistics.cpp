@@ -2667,6 +2667,30 @@ static unique_ptr<LogicalGet> CreateDomainProvider(TableIndex index, idx_t rows,
 	return get;
 }
 
+TEST_CASE("Scan NDV estimates respect discrete bounds without filling sparse domains",
+          "[optimizer][relation_statistics][scan_ndv_bound]") {
+	DuckDB db;
+	Connection connection(db);
+	for (idx_t estimate : {idx_t(3), idx_t(15)}) {
+		auto scan = CreateDomainProvider(TableIndex(10), 100, DistinctCount(estimate, DistinctCountSource::HLL));
+		scan->function.statistics = [](ClientContext &, auto bind_data, column_t) -> unique_ptr<BaseStatistics> {
+			auto &domain = bind_data->template Cast<CardinalityProviderData>().domain;
+			auto result = NumericStats::CreateEmpty(LogicalType::INTEGER);
+			result.SetHasNoNull();
+			NumericStats::SetMin(result, Value::INTEGER(-4));
+			NumericStats::SetMax(result, Value::INTEGER(5));
+			result.SetDistinctCount(domain.distinct_count.GetIndex());
+			return result.ToUnique();
+		};
+		auto stats = RelationStatisticsHelper::ExtractGetStats(*scan, *connection.context, 100);
+		REQUIRE(stats.columns.size() == 1);
+		auto &column = stats.columns.front();
+		CHECK(column.total_domain.source == DistinctCountSource::HLL);
+		CHECK(column.total_domain.distinct_count == MinValue<idx_t>(estimate, 10));
+		CHECK(column.current_domain.distinct_count == column.total_domain.distinct_count);
+	}
+}
+
 TEST_CASE("Equality filter estimates retain their ceiling at scan and filter boundaries",
           "[optimizer][relation_statistics]") {
 	DuckDB db;
