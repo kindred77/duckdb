@@ -1349,6 +1349,23 @@ unique_ptr<Expression> PartialAggregatePushdown::VisitReplace(BoundColumnRefExpr
 	return nullptr;
 }
 
+// A type-dispatched definition has no executable state until binding selects the implementation.
+static bool MatchesBoundImplementation(ClientContext &context, const BoundAggregateExpression &aggregate) {
+	auto &definition = aggregate.Function().GetDefinition();
+	auto &children = aggregate.GetChildren();
+	if (definition->GetCatalogName() != SYSTEM_CATALOG || definition->HasStateSizeCallback() ||
+	    !definition->HasBindCallback() || children.size() != 1 ||
+	    children[0]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    !aggregate.Function().HasGetStateTypeCallback()) {
+		return false;
+	}
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(children[0]->Copy());
+	FunctionBinder binder(context);
+	auto rebound = binder.BindAggregateFunction(definition, std::move(arguments));
+	return rebound && aggregate.Equals(*rebound);
+}
+
 bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator> &op) {
 	optimizer.context.InterruptCheck();
 	if (optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) || !op ||
@@ -1356,14 +1373,16 @@ bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator
 		return false;
 	}
 	auto &aggregate = op->Cast<LogicalAggregate>();
-	if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
+	// Single-side pushdown retains grouping sets on the upper aggregate.
+	if (!aggregate.grouping_functions.empty()) {
 		return false;
 	}
 	for (auto &expression : aggregate.expressions) {
 		if (expression->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
 			return false;
 		}
-		auto &function = expression->Cast<BoundAggregateExpression>().Function();
+		auto &bound = expression->Cast<BoundAggregateExpression>();
+		auto &function = bound.Function();
 		auto &definition = function.GetDefinition();
 		if (!definition || definition->GetErrorMode() != FunctionErrors::CANNOT_ERROR ||
 		    function.GetErrorMode() != FunctionErrors::CANNOT_ERROR) {
@@ -1372,7 +1391,7 @@ bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator
 		auto declared = BoundAggregateFunction(definition);
 		declared.GetArguments() = function.GetArguments();
 		declared.SetReturnType(function.GetReturnType());
-		if (function != declared) {
+		if (function != declared && !MatchesBoundImplementation(optimizer.context, bound)) {
 			return false;
 		}
 	}

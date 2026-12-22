@@ -1970,16 +1970,16 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 	}
 }
 
-static bool MatchesPartialAggregate(const LogicalOperator &op, bool allow_exported) {
+static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side) {
 	auto &aggr = op.Cast<LogicalAggregate>();
-	if (aggr.preserve_input_order || aggr.groups.empty() || aggr.expressions.empty() || aggr.grouping_sets.size() > 1 ||
-	    !aggr.grouping_functions.empty()) {
+	if (aggr.preserve_input_order || aggr.groups.empty() || aggr.expressions.empty() ||
+	    (!single_side && aggr.grouping_sets.size() > 1) || !aggr.grouping_functions.empty()) {
 		return false;
 	}
 	for (auto &expr : aggr.expressions) {
 		auto &bound = expr->Cast<BoundAggregateExpression>();
 		if (bound.IsDistinct() || bound.GetFilter() || bound.GetOrderBys() || bound.GetChildren().size() > 1 ||
-		    (!allow_exported && bound.StateExportMode() != AggregateStateExportMode::NONE)) {
+		    (!single_side && bound.StateExportMode() != AggregateStateExportMode::NONE)) {
 			return false;
 		}
 	}

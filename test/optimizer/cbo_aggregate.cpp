@@ -19,9 +19,10 @@ struct AggregateCandidateInput {
 };
 
 AggregateCandidateInput BindAggregateCandidate(Connection &con, const string &aggregate,
-                                               const string &input = "cbo_fact f JOIN cbo_dimension d") {
+                                               const string &input = "cbo_fact f JOIN cbo_dimension d",
+                                               const string &groups = "d.k") {
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT d.k," + aggregate + " FROM " + input + " ON f.k=d.k GROUP BY d.k");
+	parser.ParseQuery("SELECT d.k," + aggregate + " FROM " + input + " ON f.k=d.k GROUP BY " + groups);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan);
@@ -79,6 +80,53 @@ TEST_CASE("CBO one-sided aggregate generation bypasses only profitability thresh
 	con.Rollback();
 }
 
+TEST_CASE("CBO one-sided partial aggregation preserves duplicate grouping sets and empty totals",
+          "[cbo][cbo_aggregate][cbo_partial_sets]") {
+	const auto empty = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateAggregateCandidateTables(con);
+	if (empty) {
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM cbo_dimension"));
+	}
+	con.BeginTransaction();
+	const string join = "cbo_fact f JOIN cbo_dimension d";
+	auto bind = [&]() {
+		return BindAggregateCandidate(con, "sum(f.v),count(f.v)", join, "GROUPING SETS ((d.k),(),(d.k))");
+	};
+	auto eager = bind();
+	Optimizer eager_optimizer(*eager.binder, *con.context);
+	PartialAggregatePushdown eager_generator(eager_optimizer);
+	REQUIRE_FALSE(eager_generator.TryGenerateDoubleEagerCandidate(eager.plan));
+	auto input = bind();
+	Optimizer optimizer(*input.binder, *con.context);
+	PartialAggregatePushdown generator(optimizer);
+	auto sets = input.plan->Cast<LogicalAggregate>().grouping_sets;
+	REQUIRE(generator.TryGenerateSingleSideCandidate(input.plan));
+	auto &upper = input.plan->children.at(0)->Cast<LogicalAggregate>();
+	REQUIRE(upper.grouping_sets == sets);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown,grouping_sets'"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(input.plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == (empty ? 1 : 5));
+	idx_t totals = 0, ones = 0, twos = 0;
+	for (idx_t row = 0; row < result->RowCount(); row++) {
+		auto key = result->Collection().GetValue(0, row);
+		auto sum = result->Collection().GetValue(1, row);
+		auto count = result->Collection().GetValue(2, row);
+		totals += key.IsNull();
+		ones += !key.IsNull() && key == Value::INTEGER(1);
+		twos += !key.IsNull() && key == Value::INTEGER(2);
+		const bool has_values = !empty && (key.IsNull() || key == Value::INTEGER(1));
+		CHECK(Value::NotDistinctFrom(sum, has_values ? Value::HUGEINT(60) : Value(LogicalType::HUGEINT)));
+		CHECK(count == Value::BIGINT(has_values ? 4 : 0));
+	}
+	CHECK(totals == 1);
+	CHECK(ones == (empty ? 0 : 2));
+	CHECK(twos == (empty ? 0 : 2));
+	con.Rollback();
+}
+
 TEST_CASE("CBO outer count candidate preserves unmatched owners and repeated keys", "[cbo][cbo_aggregate]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -119,7 +167,7 @@ TEST_CASE("CBO one-sided aggregate generation retains native semantic barriers",
 	CreateAggregateCandidateTables(con);
 	con.BeginTransaction();
 	for (const auto &aggregate : {"sum(DISTINCT f.v)", "sum(f.v) FILTER (WHERE f.k=1)", "list(f.v ORDER BY f.v)",
-	                              "sum(f.v+random())", "sum(CAST(f.s AS INTEGER))"}) {
+	                              "sum(f.v+random())", "sum(CAST(f.s AS INTEGER))", "sum(f.v),grouping(d.k)"}) {
 		INFO(aggregate);
 		auto input = BindAggregateCandidate(con, aggregate);
 		Optimizer optimizer(*input.binder, *con.context);

@@ -918,6 +918,71 @@ TEST_CASE("CBO preaggregates large repeated joins before counting", "[cbo][cbo_l
 	REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(4900000000LL), Value::BIGINT(4900000000LL)}));
 }
 
+TEST_CASE("CBO prices safe partial aggregates and preserves throwing arguments above the join",
+          "[cbo][cbo_partial_aggregate_pricing]") {
+	const auto scenario = GENERATE(0, 1, 2, 3);
+	CAPTURE(scenario);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	string sql;
+	if (scenario == 0 || scenario == 3) {
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE f AS SELECT i%1200 k,i%5 subgrp,"
+		              "CASE WHEN i%37=0 THEN NULL ELSE (i*17)%1000-500 END v,"
+		              "CASE WHEN i%29=0 THEN NULL ELSE (i*13)%200 END w FROM range(240000) t(i);"
+		              "CREATE TABLE d AS SELECT i k,i%7 d1,i%11 d2,i%13 d3,i%17 d4,'base_'||(i%19)::VARCHAR AS label "
+		              "FROM range(1200) t(i) UNION ALL SELECT i,i%7,i%11,i%13,i%17,'dup_'||(i%19)::VARCHAR "
+		              "FROM range(0,1200,9) t(i) UNION ALL SELECT NULL,99,99,99,99,'null_key'; ANALYZE"));
+		const string keys = scenario == 0 ? "d1,d2,d3,d4,subgrp" : "d1,d2,d3,d4";
+		sql = "SELECT " + keys + ",sum(v),count(v),min(v),max(v),avg(w)::DOUBLE FROM f JOIN d USING(k) GROUP BY " +
+		      (scenario == 0 ? keys : "ROLLUP(" + keys + ")");
+	} else {
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE d AS SELECT i id,i%5 a,i%3 b FROM range(100) t(i) WHERE i<>50;"
+		              "CREATE TABLE f AS SELECT i%100 id,CASE WHEN i%100=50 THEN 'oops' ELSE (i%7)::VARCHAR END v "
+		              "FROM range(10000) t(i)"));
+		const string cast = scenario == 1 ? "TRY_CAST" : "CAST";
+		sql = "SELECT a,b,sum(" + cast + "(v AS INTEGER)) FROM f JOIN d ON f.id=d.id GROUP BY a,b";
+	}
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = false;
+		options.optional_work_limit = 300000;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto selection = optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &engine, const CostContext &) {
+			    idx_t combined = 0;
+			    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+				    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+					    if (!record->IsExecutable() || record->enforcer) {
+						    continue;
+					    }
+					    auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
+					    if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+						    continue;
+					    }
+					    idx_t states = 0;
+					    for (auto &expr : op.expressions) {
+						    states += expr->Cast<BoundAggregateExpression>().Function().GetName() == "combine_aggr";
+					    }
+					    if (scenario != 3 || op.Cast<LogicalAggregate>().grouping_sets.size() == 5) {
+						    combined = MaxValue(combined, states);
+					    }
+				    }
+			    }
+			    CHECK(combined == (scenario == 0 || scenario == 3 ? 5 : scenario == 1 ? 1 : 0));
+		    });
+		REQUIRE(selection.root);
+	}
+	con.Commit();
+}
+
 TEST_CASE("CBO combines both join inputs with the opposite group multiplicity", "[cbo][cbo_double_eager]") {
 	DuckDB db(nullptr);
 	Connection con(db);

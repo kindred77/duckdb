@@ -2340,3 +2340,51 @@ Linux reldebug 独立增量树核对 33692 文件。native_rule_adapter.hpp 依�
 独立增量树核对 33692 文件。native_operator_view.hpp 的 21 个 C++17 对象及一个
 C++20 测试对象核对命令和更新时间，串行构建最高采样 82°C。最终定向 47 项及相邻
 21 项通过，零跳过，覆盖分组内存、恢复、对照选胜、集合操作、分区聚合和原预算 Q16。
+
+### 第 35 项类型绑定与可执行候选（2026-12-23）
+
+沿用 GPORCA 的变换准入、候选插入和 CostContext 定价分层，在现有
+OptimizePhysicalSelectionForTesting 回调检查所有可执行且非强制属性的定价记录。
+关闭剪枝、预算 300000，原第 324 行五聚合的同一上层合并状态数为 0，预期 5。
+临时逐函数核查确认仅 min、max 的绑定实现与声明不同。BindMinMax 按实参类型
+替换实现，声明本身没有状态大小回调。直接比较声明会拒绝整组。
+
+继续先检查声明和实例均不可抛错。仅在声明比较不等、系统目录定义无状态大小回调、
+有绑定回调、单个直接列参数且实现可导出状态时，使用 FunctionBinder 按原定义重绑。
+BoundAggregateExpression::Equals 同时验证回调、属性、参数、绑定数据及导出模式。
+不按函数名放行，不复用输入统计特化后的无错结论。修复后五聚合、TRY_CAST 和 CAST
+分别有 5、1、0 个合并状态。保留原溢出负例及所有 SQL 原断言。
+
+相邻 limited distinct 的八值分组例没有连接。原全树计数在预算 300000 时得到 2，
+零预算为 1。EXPLAIN 确认共享 CTE 的 COUNT(DISTINCT) 消费者也执行完美哈希去重。
+对两种预算均要求 LIMIT 直接输入恰有一个完美哈希分组，另分别检查全树 2、1 个
+完美哈希及 2、0 个 CTE 扫描，保留 LIMITED_DISTINCT、线程数和两次固定执行结果检查。
+
+独立增量树核对 33692 文件，串行构建采样最高 79°C。规则及候选 115 项通过，另一次
+相邻验证 10 项通过（含重复的定价检查、Q16、溢出与宽十进制），均无跳过。
+开发 CBO 预算 300000 原第 324 行计划通过，ROLLUP 双向结果检查通过，停在第 380 行
+ROLLUP 计划断言。throwing_argument 第 39 行仍未选下推。两份默认配置整份通过。
+本批只关闭第 324 行及 TRY_CAST 候选存在性，未验证两项剩余计划的执行收益。
+
+### 第 35 项单侧下推与分组集（2026-12-23）
+
+沿用 GPORCA 的变换承诺与实际候选生成分层。第 380 行已有原始分组集和共享输入路径，
+但 MatchesPartialAggregate 与 PrepareCandidate 同时拒绝多个分组集。87a0c1b4568 上，
+直接生成对重复分组集及空输入均返回失败，关闭剪枝、预算 300000 时五层 ROLLUP
+没有包含五个合并状态的可执行 CostContext。
+
+复用单侧下推已有的 CreateUpperGroups、CreateUpperAggregate 和 BuildFinalProjection。
+下层按连接键及本侧所需列预聚合，上层按原序映射分组列，原样保留分组集及重复项。
+本路径不展开分支，独立的分组集级联规则上限不变。双侧和外连接 owner count 仍分别
+限制多个分组集。最终投影没有 GROUPING() 的额外输出映射，继续拒绝该形态。
+
+改后原五层 ROLLUP 已有五个合并状态同时定价。直接执行重复分组集候选时关闭再次下推和
+分组集展开，含重复连接键、NULL 度量，得到四个明细行和一个总计。空连接只返回一行，
+SUM 为 NULL、COUNT 为 0。双侧生成和 GROUPING() 负例均通过。开发配置原第 380 行前
+双向 EXCEPT ALL 通过，最终选择直接聚合，保留原 combine_aggr 断言失败，不据此调参。
+
+独立增量树核对 33692 文件，串行构建最高采样 78°C。聚合、分组集、规则承诺、投影链、
+Q16 等 16 项通过，零跳过。默认配置相邻 9 项通过，包含 partial_aggregate_pushdown、
+throwing_argument、exported_state、grouping_sets_optimizer 和 grouping_sets_sum_having。
+partial_aggregate_pushdown_exported_state_star_join 需要本树未构建的 tpcds，跳过 1 项，
+仍待具备依赖的平台验收。
