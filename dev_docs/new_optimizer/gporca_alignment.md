@@ -1487,3 +1487,16 @@ NULL、内侧被读时保留及 nextval 三次。头文件注释同步后核对 
 最高采样 80°C。开发 CBO 原文件第 92 行及其结果已通过，第 257 行相关 NOT EXISTS
 仍保留 ANTI 下的 LEFT。Delim 局部候选回收仅允许移除本地 Delim 扫描，
 外部输入仍须逐一捕获，未放松该约束。第 257 行及其后续断言保留。
+
+### #6 去相关 EXISTS 右侧连接消除（2026-12-23）
+
+修正上一节对第 257 行的归因。默认绑定流程 DelimJoinCTERewriter 在进入 Memo 前
+已将该例改为比较连接，清除 duplicate_eliminated_columns，mark_types 仍记录相关键。
+沿用过滤 MARK 和 ExistenceDomainUse 的边界，只有无未决去重列且条件数等于相关键数时，
+才把这类 MARK 识别为 EXISTS。额外量词比较、SINGLE、易变条件与实际读列保留原检查。
+未改 Delim 候选捕获。新增投影 EXISTS 计划和带 NULL 的相关 IN 结果对照。
+
+独立增量树核对 33692 文件，两份优化器 unity 对象均重新编译，最高采样 81°C。
+原生 SQL 和 CBO 相邻标签 10 项通过，零跳过。开发 CBO 300000 原文件第 257 行及
+后续结果通过，推进至第 1271 行。该处已知为真的 OR 分支尚未由统计消去，
+SINGLE 输出仍被引用。唯一性证明和未读输出均须成立，保留原门。

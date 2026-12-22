@@ -70,10 +70,11 @@ void JoinElimination::OptimizeJoin(unique_ptr<LogicalOperator> &op) {
 			right_child->pipe_info.ignores_duplicates = !is_volatile;
 			break;
 		case JoinType::MARK:
-			// Repeating an uncorrelated input changes neither the existence of a match nor that of a NULL.
+			// Decorrelated EXISTS has only key conditions. Quantified MARK has an extra comparison.
 			left_child->pipe_info.ignores_duplicates = ignores_duplicates;
 			right_child->pipe_info.ignores_duplicates =
-			    !is_volatile && comparison.mark_types.empty() && comparison.duplicate_eliminated_columns.empty();
+			    !is_volatile && comparison.duplicate_eliminated_columns.empty() &&
+			    (comparison.mark_types.empty() || comparison.mark_types.size() == comparison.conditions.size());
 			break;
 		case JoinType::SINGLE:
 			// A second match can raise an error.

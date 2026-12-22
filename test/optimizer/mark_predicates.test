@@ -209,3 +209,17 @@ query I
 SELECT currval('marker_calls');
 ----
 3
+
+# After decorrelation, EXISTS still only needs one match per correlation key.
+query II
+EXPLAIN SELECT EXISTS (SELECT 1 FROM mark_keys LEFT JOIN mark_repeats ON k=r WHERE k=p.a) FROM p;
+----
+logical_opt	<!REGEX>:.*mark_repeats.*
+
+query III
+SELECT a, EXISTS (SELECT 1 FROM mark_keys LEFT JOIN mark_repeats ON k=r WHERE k=p.a),
+       a IN (SELECT r FROM mark_keys LEFT JOIN mark_repeats ON k=r WHERE k=p.a OR k IS NULL)
+FROM p WHERE a<2 ORDER BY a;
+----
+0	false	NULL
+1	true	true
