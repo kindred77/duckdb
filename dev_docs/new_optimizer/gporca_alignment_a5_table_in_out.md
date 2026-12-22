@@ -57,3 +57,27 @@ PREPARE 的两个参数值覆盖包含终点的 2053 和 4101 行，按外层 id
 table_in_out_unique_keys.test 1 项通过。重建测试扩展后与布局、拒绝及冻结三组 C++ 共 4 项
 通过，无跳过。未发现上述输入的结果差异。带 finalize 的相关函数仍受原生限制，
 本轮未验证第三方表函数或任意透传列置换。
+
+## UNNEST 表函数与左侧输入过滤
+
+bddfa6e5a88 加本轮改动。S0 q10 是 FROM 中的表函数。UnnestBindData::Copy 只复制输入类型，
+UnnestInit 和 UnnestLocalInit 每次创建表达式与执行状态。沿用 range 的 supports_bind_data_copy，
+保留一般 GET 准入限制。常量参数和关系输入继续按各自原生路径构造。
+
+[cbo_a58_table_in_out_layouts] 加入 q10 原句、定长字符串数组、空列表、NULL 列表、
+2051 行带序号的展开及查询输入。改前 6 例在 0、300000 两档均因 copy=0 未通过直接准入。
+改后 12 个根同时通过直接和客户端准入，有胜者并完成固定构造，执行两次与原生全元组及类型一致。
+客户端单次 profile 中 q10 两侧均返回 3，原生侧 56 项 optimizer 字段，CBO 侧只有 deliminator。
+单次采样只核对分派。历史 q10 两侧均走原生，下一轮同版性能门必须重测。
+
+相邻 lateral_unnest_over_left_rows.test:861 首次复验报非法列表转换。PlanLateralUnnest 已在绑定时
+将此形态转为 LogicalUnnest。原生扫描先排除非法行，CBO 把 Filter 留在展开上方。这条路径与
+表函数 GET 的复制声明独立。NormalizeInput 复用窗口过滤的投影穿透检查，识别 Filter 下的
+LogicalUnnest，在进入 Memo 前按 FILTER_PUSHDOWN 开关调用原生 FilterPushdown。
+PushdownUnnest 按绑定保留依赖展开列的条件，只下推可移动的输入条件。此步不消耗可选探索预算。
+复验计划见扫描上的前缀范围。新增 unnest.test 在两档预算均检查过滤后结果及保留非法行时的异常。
+
+Linux reldebug 串行构建，最高采样 72°C。最终 table-in-out 7 项 C++ 通过。
+开发配置 SQL 两批 6+3 份通过，零跳过。包括 unnest、native_table_in_out、unnest_table_function、
+unnest_aggregate、ordinality_constant、lateral_unnest_over_left_rows、native_window_rewrites、
+shared_ranking_window 和 volatile_filter_join。未扩大其他表函数的复制声明。

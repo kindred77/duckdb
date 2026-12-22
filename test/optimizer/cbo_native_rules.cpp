@@ -9340,6 +9340,12 @@ TEST_CASE("CBO table-in-out functions optimize their actual input and replay one
 TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls and finalize behavior",
           "[cbo][cbo_native_rules][cbo_a58_table_in_out_layouts]") {
 	const vector<string> queries {
+	    "SELECT count(*) AS n FROM unnest([1, 2, 2, NULL]) AS t(x) WHERE x IS NOT NULL",
+	    "SELECT * FROM unnest(['a',NULL,'ß']::VARCHAR[3]) WITH ORDINALITY",
+	    "SELECT * FROM unnest([]::INTEGER[])",
+	    "SELECT * FROM unnest(NULL::INTEGER[])",
+	    "SELECT * FROM unnest(range(2051)) WITH ORDINALITY",
+	    "SELECT * FROM unnest((SELECT xs FROM in_out_inputs WHERE i=1))",
 	    "SELECT * FROM range((SELECT 3::INTEGER))",
 	    "SELECT * FROM generate_series((SELECT 3::BIGINT))",
 	    "SELECT * FROM range((SELECT 1),(SELECT 5),(SELECT 2))",
