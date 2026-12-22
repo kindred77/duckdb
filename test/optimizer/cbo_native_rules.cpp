@@ -19,6 +19,7 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "cbo_table_in_out_helpers.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
@@ -29,6 +30,7 @@
 #include "duckdb/optimizer/filter_implication.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -11416,6 +11418,8 @@ TEST_CASE("CBO filter safety resumes both join inputs one work unit at a time",
 	const auto mode =
 	    GENERATE(SearchBudget::WorkScope::LimitMode::STOP_SEARCH, SearchBudget::WorkScope::LimitMode::THROW);
 	const bool unsafe = GENERATE(false, true);
+	const bool literals = GENERATE(false, true);
+	CAPTURE(literals, unsafe);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE safety_input(k INTEGER); CREATE SEQUENCE safety_seq"));
@@ -11423,15 +11427,37 @@ TEST_CASE("CBO filter safety resumes both join inputs one work unit at a time",
 	idx_t expected = 0;
 	for (bool sliced : {false, true}) {
 		Parser parser(*con.context);
-		string value = unsafe ? "nextval('safety_seq')" : "k+1";
-		parser.ParseQuery("SELECT a.k,b.v FROM (SELECT k FROM safety_input WHERE k>0) a JOIN "
-		                  "(SELECT k," +
-		                  value + " AS v FROM safety_input) b ON a.k=b.k");
+		if (literals) {
+			parser.ParseQuery("SELECT k FROM safety_input WHERE k IN (1,2,3,4,5,6)");
+		} else {
+			string value = unsafe ? "nextval('safety_seq')" : "k+1";
+			parser.ParseQuery("SELECT a.k,b.v FROM (SELECT k FROM safety_input WHERE k>0) a JOIN "
+			                  "(SELECT k," +
+			                  value + " AS v FROM safety_input) b ON a.k=b.k");
+		}
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		if (literals) {
+			InClauseRewriter rewrite(*con.context, optimizer, InClauseRewriter::BuildInput::VALUES);
+			planner.plan = rewrite.Rewrite(std::move(planner.plan));
+			planner.plan->ResolveOperatorTypes();
+			auto &join = *planner.plan->children.at(0)->children.at(0);
+			REQUIRE(join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+			REQUIRE(join.children.at(1)->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET);
+			if (unsafe) {
+				Parser scalar(*con.context);
+				scalar.ParseQuery("SELECT nextval('safety_seq')::INTEGER");
+				Planner source(*con.context);
+				source.CreatePlan(std::move(scalar.statements[0]));
+				auto &values = join.children[1]->Cast<LogicalExpressionGet>().expressions;
+				REQUIRE(values.size() == 6);
+				values.back()[0] = std::move(source.plan->expressions.at(0));
+				REQUIRE(values.back()[0]->IsVolatile());
+			}
+		}
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
-		Optimizer optimizer(*planner.binder, *con.context);
 		SearchBudget budget(*con.context, 10000);
 		NativeFilterProperties properties(optimizer, memo, budget);
 		if (!sliced) {

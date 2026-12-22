@@ -2054,3 +2054,20 @@ partial_aggregate_pushdown SQL 通过，无跳过。覆盖快照、原预算 Q16
 等式后改为先连 de_a 与 de_dim，再以两个等式连接 de_b，顶层仍估 5000。707–724 行单独
 EXPLAIN 也先连维表，顶层估 140000，未选预聚合，未执行大计数。此处关闭局部估算实验。
 后续 #5/#6 需从已选孩子的等价键证明及聚合输入形状核对，不能仅凭同名列合并或调整成本权重。
+
+### 第 27 项 IN 改写后的过滤 MARK
+
+cbo_in_list 增查 SEMI 后先失败。第 17 项 InClauseRewriter 生成单列字面量 VALUES，
+NativeFilterProperties::BuildRewriteSafety 的过滤区域模式没有 EXPRESSION_GET，导致已有
+filter_mark_join 不能继续匹配。现仅在不透明组安全检查中识别 Dummy Scan 上的单列常量，
+沿用局部表达式检查和孩子安全检查。逐行计费，暂停保留行位置，换成员清零。未扩大过滤区域展开。
+
+正向 IN 可见 MARK、SEMI，关闭 mark_join_simplifier 只保留 MARK，关闭 in_clause 两者均无。
+含 NULL 的 NOT IN 没有 ANTI，固定执行返回零行。cbo_safety_resume 复用原生 IN 改写产物，
+将末行替换为易变表达式作反例。单步停止、异常、连续检查的工作量相同。Linux reldebug
+最终定向 15 项通过，零跳过，含原预算 Q16 和 Delim 相邻回归。未推断 Delim 消除后的 MARK 命中。
+
+开发配置 constant_mark_join.test 通过。test_try_in_clause.test 第 76 行仍选标量过滤，保留
+既有计划差异。correlated_subquery_in_list_null.test 第 48 行在 Memo 前的二次准入报错。
+默认配置两份均通过。分别禁用 in_clause 或 mark_join_simplifier 仍报错，单独关闭
+filter_pushdown 或 cte_filter_pusher 均使整份通过。下一步定位输入准备生成的不支持形态。

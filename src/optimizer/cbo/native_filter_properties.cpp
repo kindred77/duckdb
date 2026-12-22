@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -40,12 +41,14 @@ struct NativeFilterProperties::SafetyBuild {
 		optional<GroupExpressionId> expression;
 		idx_t position = 0;
 		idx_t child = 0;
+		idx_t literal_row = 0;
 		bool local_safe = false;
 		bool complete = true;
 
 		void RejectExpression() {
 			expression.reset();
 			child = 0;
+			literal_row = 0;
 			local_safe = false;
 		}
 	};
@@ -350,7 +353,25 @@ optional<bool> NativeFilterProperties::BuildRewriteSafety(SafetyBuild &build) {
 				const bool reader = op.type == LogicalOperatorType::LOGICAL_CTE_REF && children.empty() &&
 				                    !op.Cast<LogicalCTERef>().correlated_columns &&
 				                    !memo.GetAuxiliarySource(expression).IsValid();
-				if ((!reader && !pattern.CanMatchRoot(op.type, children.size())) ||
+				// The IN rewriter preserves literals as a VALUES build behind an opaque group.
+				bool literals =
+				    op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && children.size() == 1 &&
+				    memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(children[0])).GetOperator().type ==
+				        LogicalOperatorType::LOGICAL_DUMMY_SCAN;
+				if (literals) {
+					const auto &rows = op.Cast<LogicalExpressionGet>().expressions;
+					for (; frame.literal_row < rows.size(); frame.literal_row++) {
+						if (!step()) {
+							return nullopt;
+						}
+						const auto &row = rows[frame.literal_row];
+						if (row.size() != 1 || row.front()->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+							literals = false;
+							break;
+						}
+					}
+				}
+				if ((!reader && !literals && !pattern.CanMatchRoot(op.type, children.size())) ||
 				    memo.GetPartitionedSource(expression).IsValid() || !snapshot.IsLocalRewriteSafe(step)) {
 					if (budget.IsExhausted()) {
 						return nullopt;
