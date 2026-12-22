@@ -48,15 +48,6 @@ bool CacheShardLendingEnabled() {
     return enabled;
 }
 
-bool EarlyWritePreparationEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("YIHUDB_ROCKS_EARLY_WRITE_PREPARATION");
-        // Opt-in until the registered benefit/no-regression experiment passes.
-        return value ? std::strcmp(value, "0") != 0 : false;
-    }();
-    return enabled;
-}
-
 bool ConcurrentNativeWritesEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("YIHUDB_ROCKS_CONCURRENT_NATIVE_WRITES");

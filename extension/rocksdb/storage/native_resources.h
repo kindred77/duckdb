@@ -19,7 +19,6 @@
 namespace duckdb::rocks_storage::migration {
 bool BudgetedMemtablesEnabled();
 bool CacheShardLendingEnabled();
-bool EarlyWritePreparationEnabled();
 bool ConcurrentNativeWritesEnabled();
 bool CleanReclaimEnabled();
 // Exact false restores independently rounded reservations per factory.
