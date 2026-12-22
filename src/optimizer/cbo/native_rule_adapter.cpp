@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/optimizer/window_fusion.hpp"
@@ -60,6 +61,35 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 		}
 	}
 	return true;
+}
+
+bool CanPruneReaderFilter(const LogicalOperator &op, Optimizer &optimizer, SearchBudget &budget) {
+	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.size() != 1) {
+		return false;
+	}
+	const auto &filter = *op.children[0];
+	if (filter.type != LogicalOperatorType::LOGICAL_FILTER || filter.children.size() != 1 ||
+	    filter.children[0]->type != LogicalOperatorType::LOGICAL_GET || !filter.children[0]->children.empty()) {
+		return false;
+	}
+	const auto &get = filter.children[0]->Cast<LogicalGet>();
+	if (!get.function.projection_expression_pushdown ||
+	    (!get.function.statistics && !get.function.statistics_extended)) {
+		return false;
+	}
+	for (auto &expr : op.expressions) {
+		budget.CheckInterrupt();
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			continue;
+		}
+		const auto &children = expr->Cast<BoundFunctionExpression>().GetChildren();
+		if (children.size() == 1 && children[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    !optimizer.OptimizerDisabled(BoundCastExpression::IsCast(*expr) ? OptimizerType::TYPE_PUSHDOWN
+		                                                                    : OptimizerType::SCALAR_FN_PUSHDOWN)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget, bool prepare_values) {
@@ -514,8 +544,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		budget.CheckInterrupt();
 	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
-	if ((normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window) &&
-	    !plan->CTEContainsDML() && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+	// A redundant filter can be the last reference to the reader's original column.
+	const bool propagate = normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window;
+	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
+	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
+	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
 		budget.RecordMandatoryWork();
 		StatisticsPropagator propagator(optimizer, plan);
 		propagator.PropagateStatistics(plan);

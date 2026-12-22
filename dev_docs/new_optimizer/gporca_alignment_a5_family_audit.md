@@ -1542,3 +1542,18 @@ test/optimizer/cbo_plan_selection.cpp 的 [cbo_action_root] 在开启开发 CBO 
 两份 SQL 位于 test/optimizer/cbo/。这些证据限列出的动作和分支。CREATE INDEX 仍保留原生
 index_template、冲突检查和依赖注册，扩展索引与外部回调另验。无表 VACUUM 和普通配置 SET
 本批只断言准入，RESET 的执行对照使用会话变量。
+
+### 第 63、64 项读取器过滤与投影下推（2026-12-22）
+
+第 324 行对照中，原生禁用统计传播会保留 strlen 投影与扫描过滤，单独禁用过滤下推仍可消去
+恒真比较。修复前开发 CBO 两者都保留。对直接 Projection → Filter → 无孩子 GET，
+读取器提供列统计和表达式下推、投影包含启用对应下推的单列一元函数或转换时，
+复用已有 StatisticsPropagator。已有传播路径不重复执行，新增路径按节点预留可选工作量。
+原始列是否仍有冲突继续由读取器的收集器判断。无字符串函数、具体格式或谓词值特判。
+
+Linux reldebug，dfdc4ece56e 与原并行工作区。test/optimizer/pushdown/cbo_reader_pushdown.test
+新增已知非空串断言修复前失败，修复后通过，含多字节、NULL、空串和关闭统计传播。
+[cbo_normalize] 与上述文件、scalar_function_pushdown.test、csv_type_pushdown.test 共 7 项通过。
+后两份以开发 CBO 预算 300000 再跑，2 项整份通过，含原第 324 行。补充零预算保留外层
+strlen 与结果的对照后，cbo_reader_pushdown.test 再通过。均零跳过。只证明直接输入及上述
+SQL 路径，未计量加速或扩大跨连接动态过滤准入。

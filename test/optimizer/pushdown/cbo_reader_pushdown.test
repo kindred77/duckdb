@@ -53,3 +53,61 @@ query I
 SELECT strlen(s) FROM '{TEST_DIR}/reader.parquet' WHERE strlen(s) > 2
 ----
 3
+
+# A predicate proven true by the reader's statistics no longer needs the raw column.
+statement ok
+COPY (SELECT * FROM (VALUES ('abc'), ('é')) t(s)) TO '{TEST_DIR}/known_strings.parquet'
+
+query II
+EXPLAIN SELECT strlen(s) FROM '{TEST_DIR}/known_strings.parquet' WHERE s != ''
+----
+physical_plan	<!REGEX>:.*strlen.*
+
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/known_strings.parquet' WHERE s != '' ORDER BY 1
+----
+2
+3
+
+statement ok
+SET disabled_optimizers='statistics_propagation'
+
+query II
+EXPLAIN SELECT strlen(s) FROM '{TEST_DIR}/known_strings.parquet' WHERE s != ''
+----
+physical_plan	<REGEX>:.*strlen.*
+
+statement ok
+SET disabled_optimizers=''
+
+# A nullable input prevents removing the comparison even when all non-NULL values match.
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/reader.parquet' WHERE s != '' ORDER BY 1
+----
+2
+3
+
+statement ok
+COPY (SELECT * FROM (VALUES ('abc'), (''), (NULL)) t(s)) TO '{TEST_DIR}/mixed_strings.parquet'
+
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/mixed_strings.parquet' WHERE s != ''
+----
+3
+
+statement ok
+SET debug_cbo_budget=0
+
+query II
+EXPLAIN SELECT strlen(s) FROM '{TEST_DIR}/known_strings.parquet' WHERE s != ''
+----
+physical_plan	<REGEX>:.*strlen.*
+
+query I
+SELECT strlen(s) FROM '{TEST_DIR}/known_strings.parquet' WHERE s != '' ORDER BY 1
+----
+2
+3
+
+statement ok
+RESET debug_cbo_budget
