@@ -1134,9 +1134,9 @@ public:
 	bool Owns(BufferManager &manager) const {
 		return &manager == &metadata.manager;
 	}
-	bool Read(const Identity &identity, const Page &page, data_ptr_t output) {
+	bool Read(const Identity &identity, const Page &page, BufferHandle &output) {
 		return page.stored_length >= 1024 && page.stored_length <= metadata.manager.GetBlockSize() &&
-		       AccessSlot(page.digest, nullptr, page.stored_length, false, false, &identity, output);
+		       AccessSlot(page.digest, nullptr, page.stored_length, false, false, &identity, &output);
 	}
 	bool Matches(const Hash &digest, const_data_ptr_t data, idx_t length) {
 		return length >= 1024 && length <= MAX_LENGTH && AccessSlot(digest, data, length, false);
@@ -1240,7 +1240,7 @@ private:
 	}
 
 	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish, bool directory = false,
-	                optional_ptr<const Identity> identity = nullptr, data_ptr_t output = nullptr) {
+	                optional_ptr<const Identity> identity = nullptr, optional_ptr<BufferHandle> output = nullptr) {
 		auto &manager = metadata.manager;
 		std::call_once(initialize, [&] {
 			constexpr auto per_slot = sizeof(Entry) + sizeof(BlockHandle) + 128;
@@ -1315,9 +1315,12 @@ private:
 					entry.referenced = false;
 					return false;
 				}
-				// No buffer escapes the slot lock. Reuse its allocation if it survived eviction.
+				// Published blocks remain immutable while readers decode outside the set lock.
+				if (resident && entry.identity.version && entry.block->GetMemory().GetReaders() != 0) {
+					return false;
+				}
 				BufferHandle buffer;
-				if (resident && entry.capacity >= length) {
+				if (resident && !entry.identity.version && entry.capacity >= length) {
 					buffer = manager.Pin(entry.block);
 				}
 				if (!buffer.IsValid()) {
@@ -1340,7 +1343,7 @@ private:
 				auto buffer = manager.Pin(entry.block);
 				if (buffer.IsValid() && (output || memcmp(buffer.Ptr(), data, length) == 0)) {
 					if (output) {
-						memcpy(output, buffer.Ptr(), length);
+						*output = std::move(buffer);
 					}
 					entry.referenced = true;
 					return true;
@@ -1419,18 +1422,20 @@ struct BaseSegmentReader::State {
 				return;
 			}
 		}
-		auto payload = allocator.Allocate(page.stored_length);
+		AllocatedData payload;
+		BufferHandle pinned;
 		auto cache = reuse ? options.verified_pages.get() : nullptr;
 		const VerifiedBasePages::Identity identity {reference.object_id, options.published_version, page.offset,
 		                                            reference.footer_sha256};
 		const bool published = cache && identity.version && cache->Owns(manager);
 		bool remember = false;
-		if (published && cache->Read(identity, page, payload.get())) {
+		if (published && cache->Read(identity, page, pinned)) {
 			if (scan_metrics) {
 				++scan_metrics->base_cached_pages;
 				scan_metrics->base_cached_bytes += page.stored_length;
 			}
 		} else {
+			payload = allocator.Allocate(page.stored_length);
 			{
 				ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_read_ns);
 				ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options, scan_metrics);
@@ -1451,7 +1456,8 @@ struct BaseSegmentReader::State {
 				remember = cache != nullptr;
 			}
 		}
-		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
+		const auto encoded = pinned.IsValid() ? pinned.Ptr() : payload.get();
+		auto bytes = std::string_view(reinterpret_cast<const char *>(encoded), page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
 			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,

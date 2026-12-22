@@ -848,6 +848,36 @@ TEST_CASE("Published Base pages with equal digests keep distinct offsets under c
 	REQUIRE(read() == 0);
 	++options.published_version;
 	REQUIRE(read() == cold);
+	std::array<std::exception_ptr, 3> errors {};
+	auto compete = [&](idx_t worker) {
+		try {
+			auto local = options;
+			for (idx_t pass = 0; pass < 16; ++pass) {
+				local.published_version = 17 + (worker + pass) % errors.size();
+				BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 4096}, {{1, LogicalType::BIGINT}},
+				                         local);
+				DataChunk result;
+				reader.ReadRange((pass % 2) * 2048, 2048, result);
+				for (idx_t row = 0; row < 2048; ++row) {
+					if (result.GetValue(0, row).GetValue<int64_t>() != int64_t(row % local.page_rows)) {
+						throw InternalException("Incorrect concurrent Base page");
+					}
+				}
+			}
+		} catch (...) {
+			errors[worker] = std::current_exception();
+		}
+	};
+	std::thread first(compete, 0);
+	std::thread second(compete, 1);
+	compete(2);
+	first.join();
+	second.join();
+	for (const auto &error : errors) {
+		if (error) {
+			std::rethrow_exception(error);
+		}
+	}
 	options.verified_pages.reset();
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }
