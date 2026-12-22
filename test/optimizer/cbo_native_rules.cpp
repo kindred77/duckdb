@@ -9879,19 +9879,28 @@ TEST_CASE("CBO limited distinct owns fixed early-stop aggregation and preserves 
 	REQUIRE(optimizer.GetInfo().physical_built);
 	idx_t limited = 0;
 	idx_t perfect = 0;
+	idx_t perfect_below_limit = 0;
+	idx_t cte_scans = 0;
 	vector<const_reference<PhysicalOperator>> pending {data.physical_plan->Root()};
 	while (!pending.empty()) {
 		auto &node = pending.back().get();
 		pending.pop_back();
 		limited += node.type == PhysicalOperatorType::LIMITED_DISTINCT;
 		perfect += node.type == PhysicalOperatorType::PERFECT_HASH_GROUP_BY;
+		cte_scans += node.type == PhysicalOperatorType::CTE_SCAN;
 		for (auto &child : node.GetChildren()) {
+			if (node.type == PhysicalOperatorType::LIMIT || node.type == PhysicalOperatorType::STREAMING_LIMIT) {
+				perfect_below_limit += child.get().type == PhysicalOperatorType::PERFECT_HASH_GROUP_BY;
+			}
 			pending.push_back(child);
 		}
 	}
 	CHECK(limited == ((profile < 3 || profile >= 6) ? 1 : 0));
 	if (profile == 3) {
-		CHECK(perfect == 1);
+		// The shared plan also deduplicates the COUNT(DISTINCT) input above the limit.
+		CHECK(perfect_below_limit == 1);
+		CHECK(cte_scans == (quota ? 2 : 0));
+		CHECK(perfect == (quota ? 2 : 1));
 	}
 	AggregateCandidateCollector collector(data);
 	AggregateCandidateExecutor executor(*con.context);
