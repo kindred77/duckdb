@@ -729,8 +729,8 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 	const auto root = TestCreatePath("verified-base-pages");
 	fs.CreateDirectory(root);
 	BaseFileOptions options;
-	const auto mode = GENERATE(0, 1, 2, 3);
-	const idx_t rows = mode == 3 ? 2048 : 1024;
+	const auto mode = GENERATE(0, 1, 2, 3, 4);
+	const idx_t rows = mode == 4 ? 64 : mode == 3 ? 2048 : 1024;
 	const bool check_directory = mode == 1;
 	const bool published = mode >= 2;
 	options.published_version = published ? 17 : 0;
@@ -772,6 +772,10 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 	REQUIRE(payload_bytes > 0);
 	if (mode == 3) {
 		REQUIRE(payload_bytes > 16384);
+	}
+	if (mode == 4) {
+		REQUIRE(payload_bytes >= 512);
+		REQUIRE(payload_bytes < 1024);
 	}
 	REQUIRE(read() == int64_t(rows - 1));
 	REQUIRE((payload_bytes == 0) == published);

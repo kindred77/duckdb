@@ -1127,6 +1127,7 @@ private:
 	static constexpr idx_t DIRECTORY_WAYS = 4;
 	static_assert(SLOT_COUNT % PAGE_WAYS == 0 && DIRECTORY_SLOTS % DIRECTORY_WAYS == 0);
 	static constexpr idx_t MAX_LENGTH = 16384;
+	static constexpr idx_t MIN_PUBLISHED_LENGTH = 512;
 
 public:
 	explicit VerifiedBasePages(BufferManager &manager) : metadata(manager, 0) {
@@ -1135,14 +1136,15 @@ public:
 		return &manager == &metadata.manager;
 	}
 	bool Read(const Identity &identity, const Page &page, BufferHandle &output) {
-		return page.stored_length >= 1024 && page.stored_length <= metadata.manager.GetBlockSize() &&
+		return page.stored_length >= MIN_PUBLISHED_LENGTH && page.stored_length <= metadata.manager.GetBlockSize() &&
 		       AccessSlot(page.digest, nullptr, page.stored_length, false, false, &identity, &output);
 	}
 	bool Matches(const Hash &digest, const_data_ptr_t data, idx_t length) {
 		return length >= 1024 && length <= MAX_LENGTH && AccessSlot(digest, data, length, false);
 	}
 	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length, optional_ptr<const Identity> identity) {
-		if (length >= 1024 && length <= (identity ? metadata.manager.GetBlockSize() : MAX_LENGTH)) {
+		if (length >= (identity ? MIN_PUBLISHED_LENGTH : 1024) &&
+		    length <= (identity ? metadata.manager.GetBlockSize() : MAX_LENGTH)) {
 			AccessSlot(digest, data, length, true, false, identity);
 		}
 	}
@@ -1252,7 +1254,7 @@ private:
 			}
 		});
 		// Small synopses must never displace verified Base data during planning.
-		const bool synopsis = length < 1024;
+		const bool synopsis = !identity && length < 1024;
 		if (!entries || (synopsis && !synopses)) {
 			return false;
 		}
