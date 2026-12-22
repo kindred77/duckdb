@@ -1743,3 +1743,18 @@ S5 历史规则 41，53faaf9a024 加本轮修改。沿用 SharedScanProgress、S
 `ae1b2d157b6a9d346cd14386bf54e85292ce5413ee3853cf38543ce5edda1655`。
 shared_selective_join.test 覆盖小输入、右表替换、过滤差异、三表重复与 NULL、关闭规则。
 与共享布局、恢复、发布等定向 23 项及相邻 20 项通过，零跳过，两批有重合。
+
+### 本地动作执行及失败清理
+
+补齐[原生动作准入与副作用](#原生动作准入与副作用2026-12-22)中的本地执行证据。
+c6f1568f131 的 reldebug，新增 test/optimizer/cbo/local_action_effects.test 在普通及
+warnings_as_errors 下各通过 1 项。开发 CBO 配置下 test/sql/vacuum/test_analyze.test
+与 test/sql/table_function/create_external_resource.test 共 2 项通过，均零跳过。
+
+- 44、45、59、60 通过 current_setting、NULL 排序和原表行数检查 PRAGMA、无表 VACUUM、
+  SET 及 RESET。第 45 项还保留原生表统计测试。
+- 52–54 对已挂载的本地库、缺失库和无连接 DISCONNECT 验证拒绝后仍可查询。
+  复用原生测试的宏回调和 ExternalResource 日志。创建、拒绝重名、销毁、拒绝重复销毁后，
+  注册表由一条变为空，成功销毁日志恰好一条。相邻原例另核对两次独立调用、超时和失败清理。
+- 49、64 只在测试目录请求不存在的扩展，核对 LOAD、指定名称 UPDATE EXTENSIONS 的错误与
+  后续查询。未发起网络连接、安装或更新。远程会话成功路径和真实扩展更新仍需集成环境验证。

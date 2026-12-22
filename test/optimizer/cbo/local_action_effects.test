@@ -1,0 +1,142 @@
+# name: test/optimizer/cbo/local_action_effects.test
+# description: Native maintenance and local resource callbacks retain their effects under CBO
+# group: [cbo]
+
+require noforcestorage
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET debug_cbo_budget=300000
+
+statement ok
+CREATE TABLE retained AS SELECT i FROM range(3) t(i)
+
+statement ok
+VACUUM
+
+statement ok
+PRAGMA disable_progress_bar
+
+query I
+SELECT current_setting('enable_progress_bar')
+----
+false
+
+statement ok
+RESET default_null_order
+
+statement ok
+SET VARIABLE saved_order = current_setting('default_null_order')
+
+statement ok
+SET default_null_order='NULLS_FIRST'
+
+query I
+SELECT i FROM (VALUES (2), (NULL), (1)) t(i) ORDER BY i LIMIT 1
+----
+NULL
+
+statement ok
+RESET default_null_order
+
+query I
+SELECT current_setting('default_null_order') = getvariable('saved_order')
+----
+true
+
+statement ok
+ATTACH ':memory:' AS local_catalog
+
+statement error
+CONNECT local_catalog
+----
+<REGEX>:.*does not support CONNECT.*
+
+statement ok
+DETACH local_catalog
+
+statement error
+CONNECT missing_catalog
+----
+<REGEX>:.*not attached.*
+
+statement error
+DISCONNECT
+----
+<REGEX>:.*no active CONNECT.*
+
+query II
+SELECT count(*), sum(i) FROM retained
+----
+3	3
+
+# The callback macros run on an internal connection. No resource is attached.
+statement ok
+CALL enable_logging('ExternalResource', storage='memory')
+
+statement ok
+CREATE MACRO local_create(p) AS TABLE SELECT MAP {'id': 'local'} AS handle
+
+statement ok
+CREATE MACRO local_status(h) AS TABLE
+SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result
+
+statement ok
+CREATE MACRO local_destroy(h) AS TABLE SELECT 'gone' AS status
+
+statement ok
+CALL register_external_resource_type('mock@local', kind := 'catalog', create_function := 'local_create',
+    status_function := 'local_status', destroy_function := 'local_destroy')
+
+statement ok
+CREATE EXTERNAL RESOURCE 'mock@local' AS owned_local
+
+statement error
+CREATE EXTERNAL RESOURCE 'mock@local' AS owned_local
+----
+<REGEX>:.*already registered.*
+
+query TT
+SELECT name, uri FROM duckdb_external_resources() WHERE name='owned_local'
+----
+owned_local	:memory:
+
+statement ok
+DESTROY EXTERNAL RESOURCE owned_local
+
+statement error
+DESTROY EXTERNAL RESOURCE owned_local
+----
+<REGEX>:.*not registered.*
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name='owned_local'
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('ExternalResource')
+WHERE operation='destroy' AND resource_name='owned_local' AND outcome='ok'
+----
+1
+
+# Only inspect an absent extension in this test's directory.
+statement ok
+SET extension_directory='{TEST_DIR}/cbo_no_extensions'
+
+statement error
+LOAD '{TEST_DIR}/cbo_no_extensions/missing_cbofn.duckdb_extension'
+----
+<REGEX>:.*missing_cbofn.*not found.*
+
+statement error
+UPDATE EXTENSIONS (missing_cbofn)
+----
+<REGEX>:.*missing_cbofn.*not installed.*
+
+query II
+SELECT count(*), sum(i) FROM retained
+----
+3	3
