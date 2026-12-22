@@ -1780,3 +1780,20 @@ Linux reldebug 单任务，最高采样 79°C。最终定向 C++ 9 项、相邻 
 原文件 7 份通过，零跳过。iejoin_issue_6861.test:37、test_complex_range_join.test:430
 仍保留原计划断言失败，分别期望 IE_JOIN 和 PIECEWISE_MERGE_JOIN。仅移除这两份文件
 中 3、1 个 EXPLAIN 块的临时副本均通过，保留 4、14 个结果查询。未按计划文本调权。
+
+### 单条件标量 MARK 的计算键
+
+#6，18a0655b388 加本轮修改。Binder 在非相关量词比较中把左表达式与右列的类型转换
+放入 MARK 条件。原先 sign(i)::INTEGER IN、<> ANY 和 INTEGER IN (SMALLINT) 均在
+0、300000 两档预算前的 ShouldOptimize 检查失败。沿用比较键准入与按侧计价，只开放
+单条件、无相关分组元数据、非嵌套结果的安全计算键。相关分组、行比较及多条件计算键
+继续保留各自的 UNKNOWN 处理边界。未修改原生执行器和量词转换规则。
+
+[cbo_mark_keys] 以空集、全 NULL、重复值含 NULL 和去掉 NULL 后的四种右表状态，
+对照 IN、<> ANY、>= ALL、隐式转换及 NULLIF NOT IN。两档预算共 40 组直接准入、
+固定构造与原生结果比较。ALL 可以在绑定时降层，不由 SQL 形式推断物理算法。
+另以两侧 NULLIF 和 128 行输入固定分段归并 MARK，逐行对照标记和原始载荷。
+Linux reldebug 单任务最高采样 74°C。定向与相邻 C++ 共 17 项通过，开发 CBO 下
+test/sql/subquery/any_all 的 test_scalar_any_all、test_uncorrelated_any_subquery、
+test_uncorrelated_all_subquery、test_scalar_in、test_simple_not_in、
+test_multi_column_mark_join_nulls 六份原文件通过，零跳过。

@@ -1427,6 +1427,57 @@ TEST_CASE("CBO filtering MARK joins restore the selected marker", "[cbo][cbo_pla
 	check(positive, JoinType::MARK, {Value::BOOLEAN(true)});
 }
 
+TEST_CASE("CBO evaluates nullable scalar MARK expression keys on the correct side", "[cbo][cbo_mark_keys]") {
+	const auto quota = GENERATE(idx_t(0), idx_t(300000));
+	const auto predicate =
+	    GENERATE("sign(i)::INTEGER IN (SELECT k FROM rhs)", "sign(i)::INTEGER <> ANY (SELECT k FROM rhs)",
+	             "sign(i)::INTEGER >= ALL (SELECT k FROM rhs)", "i IN (SELECT k FROM rhs)",
+	             "nullif(i,0) NOT IN (SELECT k FROM rhs)");
+	CAPTURE(quota, predicate);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE probe(i INTEGER); INSERT INTO probe VALUES (-4),(0),(1),(NULL);"
+	              "CREATE TABLE rhs(k SMALLINT)"));
+	const string sql = string("SELECT i, ") + predicate + " FROM probe ORDER BY i NULLS LAST";
+	for (const auto &insert : vector<string> {"", "INSERT INTO rhs VALUES (NULL)", "INSERT INTO rhs VALUES (1),(1)",
+	                                          "DELETE FROM rhs WHERE k IS NULL"}) {
+		CAPTURE(insert);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		if (!insert.empty()) {
+			REQUIRE_NO_FAIL(con.Query(insert));
+		}
+		auto expected = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql, quota);
+		auto actual = prepared->Execute();
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->Equals(*expected));
+	}
+}
+
+TEST_CASE("CBO range MARK derives UNKNOWN from evaluated keys", "[cbo][cbo_mark_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE probe AS SELECT i FROM range(128) t(i);"
+	                          "CREATE TABLE rhs AS SELECT i FROM range(128) t(i)"));
+	const string sql = "SELECT p.i,__mark_join_marker FROM probe p JOIN BY (TYPE MARK) rhs r "
+	                   "ON nullif(p.i,0)<nullif(r.i,127) ORDER BY p.i";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::PIECEWISE_MERGE_JOIN) == 1);
+	auto actual = prepared->Execute();
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*expected));
+}
+
 TEST_CASE("CBO scalarizes only safe singleton markers", "[cbo][cbo_plan_selection][cbo_mark_constant]") {
 	DuckDB db(nullptr);
 	Connection con(db);
