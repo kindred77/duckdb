@@ -7,6 +7,72 @@
 
 namespace duckdb {
 
+namespace {
+struct BroadcastReadSignal : InterruptDoneSignalState {
+	bool IsSignalled() {
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		return done;
+	}
+};
+} // namespace
+
+TEST_CASE("Blocked CTE exchange readers wake on cancellation and restart with fresh data", "[cbo][cbo_cte_exchange]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto source = con.Query("SELECT i FROM range(3) t(i)");
+	REQUIRE_NO_FAIL(*source);
+	auto input = source->Fetch();
+	REQUIRE(input);
+	auto types = input->GetTypes();
+	PipelineBroadcastExchange exchange(*con.context, types,
+	                                   PipelineBroadcastExchangeCompletionMode::STOP_WHEN_UNCONSUMED,
+	                                   OrderPreservationType::NO_ORDER, false);
+	for (idx_t i = 0; i < 2; i++) {
+		exchange.SelectBufferedConsumer(exchange.RegisterConsumer(), PipelineBroadcastExchangeScanMode::CHUNK);
+	}
+
+	for (bool cancel : {true, false}) {
+		exchange.Reset();
+		auto local = exchange.GetLocalState(*con.context, 0);
+		vector<shared_ptr<PipelineBroadcastExchangeScanState>> scans;
+		vector<shared_ptr<BroadcastReadSignal>> signals;
+		DataChunk output;
+		output.Initialize(BufferAllocator::Get(*con.context), types);
+		auto read = [&](idx_t i) {
+			optional_idx batch;
+			SourceBatchIndexState batch_state;
+			InterruptState interrupt {weak_ptr<InterruptDoneSignalState>(signals[i])};
+			output.Reset();
+			return exchange.Scan(i, output, *scans[i], batch, batch_state, interrupt);
+		};
+		for (idx_t i = 0; i < 2; i++) {
+			scans.push_back(exchange.GetScanState());
+			signals.push_back(make_shared_ptr<BroadcastReadSignal>());
+			REQUIRE(read(i) == SourceResultType::BLOCKED);
+			CHECK_FALSE(signals[i]->IsSignalled());
+		}
+		if (cancel) {
+			exchange.Cancel();
+		} else {
+			SourcePartitionInfo partition;
+			REQUIRE(exchange.Push(*input, *local, partition, InterruptState()) == SinkResultType::NEED_MORE_INPUT);
+			exchange.Finish();
+		}
+		for (idx_t i = 0; i < 2; i++) {
+			REQUIRE(signals[i]->IsSignalled());
+			if (!cancel) {
+				REQUIRE(read(i) == SourceResultType::HAVE_MORE_OUTPUT);
+				REQUIRE(output.size() == input->size());
+				for (idx_t row = 0; row < input->size(); row++) {
+					CHECK(output.GetValue(0, row) == input->GetValue(0, row));
+				}
+			}
+			CHECK(read(i) == SourceResultType::FINISHED);
+		}
+	}
+}
+
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Completed broadcast spools support concurrent spilling scans", "[broadcast_spool]") {
 	DuckDB db;
