@@ -255,6 +255,8 @@ struct CostInput {
 	bool sample_blocking = false;
 	//! Keyed recursion drains its hash state only after convergence.
 	bool recursive_using_key = false;
+	//! A partial probe maintains a separate index over the recurring state.
+	bool recursive_partial_key = false;
 	//! Only unkeyed recurring scans retain previous frontiers in a separate collection.
 	bool ref_recurring = false;
 	//! Output cells initialized per PIVOT input row, excluding forwarded grouping columns.

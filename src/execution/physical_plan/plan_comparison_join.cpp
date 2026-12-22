@@ -235,8 +235,8 @@ PhysicalOperator &BuildNativeRecursiveKeyJoin(ClientContext &context, PhysicalPl
 	}
 	op.conditions = std::move(keys);
 	auto scan = FindDirectRecursiveStateScan(state, generator.recursive_cte_planning);
-	if (!scan || scan->distinct_idx.size() != op.conditions.size()) {
-		throw InternalException("Selected recursive probe lost its full state key");
+	if (!scan || op.conditions.empty() || scan->distinct_idx.size() < op.conditions.size()) {
+		throw InternalException("Selected recursive probe lost its state key");
 	}
 	auto join = TryBuildRecursiveKeyJoin(context, generator, op, probe, state);
 	if (!join) {

@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/execution/operator/set/physical_recursive_cte_state.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1050,7 +1051,22 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto &probe = input.inputs[0];
 		result.probe_rows = probe.local_rows;
 		cpu = AddCost(cpu, AddCost(probe.local_rows, input.output.local_rows));
-		read_bytes = MultiplyCost(probe.local_rows, AddCost(probe.width_bytes, input.inputs[1].width_bytes));
+		const auto &state = input.inputs[1];
+		read_bytes = MultiplyCost(probe.local_rows, AddCost(probe.width_bytes, state.width_bytes));
+		if (input.recursive_partial_key) {
+			// The partial index grows by powers of two as new state groups arrive.
+			result.build_rows = state.local_rows;
+			const auto entries =
+			    state.local_rows > 0 ? std::exp2(std::ceil(std::log2(MaxValue(1.0, state.local_rows)))) : 0;
+			const auto heads = MaxValue(1024.0, entries);
+			const auto entry_size = sizeof(RecursiveCTEPartialKeyIndex::Entry);
+			memory = AddCost(memory, AddCost(MultiplyCost(heads, sizeof(idx_t)), MultiplyCost(entries, entry_size)));
+			result.memory_is_estimate = true;
+			cpu = AddCost(cpu, state.local_rows);
+			write_bytes = MultiplyCost(state.local_rows, entry_size + sizeof(idx_t));
+			const auto extra = MaxValue(0.0, input.output.local_rows - probe.local_rows);
+			read_bytes = AddCost(read_bytes, MultiplyCost(extra, state.width_bytes));
+		}
 		break;
 	}
 	case CostOperation::HASH_JOIN:
