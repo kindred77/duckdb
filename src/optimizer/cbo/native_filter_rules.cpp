@@ -313,7 +313,9 @@ static NativeRuleDefinition CreateFilteringMarkRule() {
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		const auto &child = binding.children[0];
 		const auto &op = context.memo.GetOperatorSnapshot(child.expression).GetOperator().Cast<LogicalComparisonJoin>();
-		if (op.join_type != JoinType::MARK || !op.duplicate_eliminated_columns.empty() || !op.mark_types.empty()) {
+		// After Delim elimination, EXISTS retains only the correlation keys. Quantified MARK has another comparison.
+		if (op.join_type != JoinType::MARK || !op.duplicate_eliminated_columns.empty() ||
+		    (!op.mark_types.empty() && op.mark_types.size() != op.conditions.size())) {
 			return false;
 		}
 		return IsRegionLegal(binding, context);

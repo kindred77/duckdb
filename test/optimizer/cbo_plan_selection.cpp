@@ -2485,6 +2485,49 @@ TEST_CASE("CBO builds scoped raw Delim joins from selected producer statistics",
 	con.Commit();
 }
 
+TEST_CASE("CBO simplifies filtered EXISTS after removing the Delim owner", "[cbo][cbo_delim_mark]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET delim_join_as_cte=false; SET debug_enable_cbo=true;"
+	                          "SET debug_cbo_budget=300000; CREATE TABLE parent(k INTEGER);"
+	                          "INSERT INTO parent VALUES (1),(1),(2),(NULL); CREATE TABLE detail(k INTEGER);"
+	                          "INSERT INTO detail VALUES (1),(1),(NULL)"));
+	for (auto disabled : {string(""), string("deliminator"), string("mark_join_simplifier")}) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		for (bool negated : {false, true}) {
+			CAPTURE(disabled, negated);
+			auto sql = string("SELECT p.k FROM parent p WHERE ") + (negated ? "NOT " : "") +
+			           "EXISTS (SELECT 1 FROM detail d WHERE d.k=p.k) ORDER BY p.k NULLS LAST";
+			auto joins = ComparisonJoinCandidates(con, sql);
+			CHECK(bool(joins.count(JoinType::MARK)) == (disabled != "deliminator"));
+			CHECK(bool(joins.count(JoinType::SEMI)) == (disabled.empty() && !negated));
+			CHECK(bool(joins.count(JoinType::ANTI)) == (disabled.empty() && negated));
+			auto prepared = con.Prepare(sql);
+			REQUIRE_FALSE(prepared->HasError());
+			InstallFixedQuery(con, *prepared, sql);
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			if (negated) {
+				REQUIRE(CHECK_COLUMN(*result, 0, {2, Value()}));
+			} else {
+				REQUIRE(CHECK_COLUMN(*result, 0, {1, 1}));
+			}
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	const string quantified = "SELECT p.k FROM parent p WHERE p.k NOT IN "
+	                          "(SELECT NULL::INTEGER FROM detail d WHERE d.k=p.k) ORDER BY p.k NULLS LAST";
+	auto joins = ComparisonJoinCandidates(con, quantified);
+	REQUIRE(joins.count(JoinType::MARK));
+	CHECK_FALSE(joins.count(JoinType::ANTI));
+	auto prepared = con.Prepare(quantified);
+	REQUIRE_FALSE(prepared->HasError());
+	InstallFixedQuery(con, *prepared, quantified);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {2, Value()}));
+}
+
 TEST_CASE("CBO compares Delim elimination with the original owner", "[cbo][cbo_plan_selection][cbo_delim]") {
 	DuckDB db(nullptr);
 	Connection con(db);
