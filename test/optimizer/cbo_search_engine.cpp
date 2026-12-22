@@ -399,6 +399,105 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 	con.Rollback();
 }
 
+TEST_CASE("CBO scalar identity preserves distinct child requests and their complete prices",
+          "[cbo][cbo_search_engine][cbo_scalar_identity]") {
+	const auto prune = GENERATE(false, true);
+	const auto slice = GENERATE(idx_t(7), idx_t(10000));
+	CAPTURE(prune, slice);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto project = []() {
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		auto plan = make_uniq<LogicalProjection>(TableIndex(1), std::move(expressions));
+		plan->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		return plan;
+	};
+	auto root = memo.InsertLogicalPlan(project());
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto alias = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(2)));
+	memo.MergeGroups(child, alias);
+	REQUIRE(profile.counters[static_cast<idx_t>(MemoProfileKind::SCALAR_HASH_REUSE)].calls > 0);
+	REQUIRE(memo.InsertLogicalPlan(project()) == root);
+	auto leaf = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(leaf, 1, 2), FrameworkLeaf(leaf, 2, 6, true)};
+	idx_t derivations = 0;
+	for (bool ordered : {false, true}) {
+		auto parent = FrameworkLeaf(expression, ordered ? 4 : 3, ordered ? 1 : 4);
+		parent.children = {child};
+		parent.derive = [&, derive = parent.derive](const RequiredProperties &request,
+		                                            const vector<reference<const DerivedProperties>> &inputs) {
+			derivations++;
+			return derive(request, inputs);
+		};
+		parent.cost.operation = CostOperation::PROJECTION;
+		parent.cost.inputs = {CostRelation()};
+		parent.child_request = [ordered](idx_t, const OptimizationContextKey &,
+		                                 const vector<shared_ptr<const CostContext>> &) {
+			return FrameworkRequest(ordered);
+		};
+		provider.candidates.push_back(std::move(parent));
+	}
+	provider.seeds = {1, 2, 3, 4};
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	SearchResult result;
+	for (idx_t attempt = 0; attempt < 256; attempt++) {
+		auto before = budget.GetConsumedWork();
+		result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(0), nullopt, slice}});
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (result.outcome == SearchOutcome::COMPLETED) {
+			break;
+		}
+		REQUIRE(result.outcome ==
+		        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+	}
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	// Unordered costs 4 + min(2, 6), ordered costs 1 + 6.
+	CHECK(result.best->cost.total == 6);
+	CHECK(result.best->implementation == ImplementationId(3));
+	CHECK(result.best->children.at(0)->implementation == ImplementationId(1));
+	const auto &context = engine.GetOptimizationContext(result.best->context);
+	set<idx_t> implementations;
+	set<pair<idx_t, idx_t>> pairs;
+	for (auto &record : context.cost_contexts) {
+		const auto id = record->implementation.index;
+		implementations.insert(id);
+		if (record->pruned) {
+			REQUIRE(prune);
+			CHECK(record->cost.total >= result.best->cost.total);
+			continue;
+		}
+		const auto input = record->children.at(0)->implementation.index;
+		pairs.emplace(id, input);
+		CHECK(record->cost.total == (id == 3 ? 4 : 1) + (input == 1 ? 2 : 6));
+	}
+	CHECK(implementations == set<idx_t>({3, 4}));
+	const set<pair<idx_t, idx_t>> legal {{3, 1}, {3, 2}, {4, 2}};
+	CHECK(std::includes(legal.begin(), legal.end(), pairs.begin(), pairs.end()));
+	if (!prune) {
+		CHECK(pairs == legal);
+	}
+	REQUIRE(derivations > 0);
+	auto ordered = engine.Optimize(child, FrameworkRequest(true));
+	REQUIRE(ordered.best);
+	CHECK(ordered.best->cost.total == 6);
+	CHECK(ordered.best->implementation == ImplementationId(2));
+	auto calls = provider.enumerations;
+	auto derived = derivations;
+	CHECK(engine.Optimize(root, FrameworkRequest()).best == result.best);
+	CHECK(provider.enumerations == calls);
+	CHECK(derivations == derived);
+	con.Rollback();
+}
+
 TEST_CASE("CBO context search propagates cancellation and native callback errors", "[cbo][cbo_search_engine]") {
 	DuckDB db(nullptr);
 	Connection con(db);

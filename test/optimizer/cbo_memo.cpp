@@ -853,6 +853,49 @@ TEST_CASE("CBO Memo merges canonical groups and preserves output mappings", "[cb
 	REQUIRE(memo.InsertLogicalPlan(MemoConstant(2, 42)) == memo.ResolveGroup(a));
 }
 
+TEST_CASE("Memo revalidates frozen scalar bindings after interrupted parent reindexing", "[cbo][cbo_scalar_identity]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto &computed = profile.counters[static_cast<idx_t>(MemoProfileKind::SCALAR_HASH_COMPUTE)].calls;
+	auto &reused = profile.counters[static_cast<idx_t>(MemoProfileKind::SCALAR_HASH_REUSE)].calls;
+	auto project = [](idx_t table) {
+		auto child = MemoConstant(table, 42);
+		vector<unique_ptr<Expression>> expressions;
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, child->GetColumnBindings()[0]));
+		auto parent = make_uniq<LogicalProjection>(TableIndex(3), std::move(expressions));
+		parent->children.push_back(std::move(child));
+		parent->ResolveOperatorTypes();
+		return parent;
+	};
+	auto left = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto right = memo.InsertLogicalPlan(MemoConstant(2, 42));
+	auto first = memo.InsertLogicalPlan(project(1));
+	auto second = memo.InsertLogicalPlan(project(2));
+	REQUIRE(first != second);
+	REQUIRE(computed > 0);
+	auto version = memo.GetLogicalPropertiesVersion(second);
+	auto before = reused;
+	auto interrupt = [&]() {
+		if (reused > before) {
+			throw InterruptException();
+		}
+	};
+	REQUIRE_THROWS_WITH(memo.MergeGroups(left, right, {}, interrupt), Catch::Contains("Interrupted!"));
+	CHECK(memo.GetLogicalPropertiesVersion(second) == version);
+	CHECK(memo.InsertLogicalPlan(project(1)) == first);
+	CHECK(memo.InsertLogicalPlan(project(2)) == second);
+	before = reused;
+	auto initial = computed;
+	memo.MergeGroups(left, right);
+	CHECK(reused > before);
+	CHECK(computed == initial);
+	CHECK_FALSE(memo.GetLogicalPropertiesVersion(second) == version);
+	REQUIRE(memo.ResolveGroup(first) == memo.ResolveGroup(second));
+	auto count = memo.GetExpressionCount();
+	CHECK(memo.InsertLogicalPlan(project(2)) == memo.ResolveGroup(first));
+	CHECK(memo.GetExpressionCount() == count);
+}
+
 TEST_CASE("CBO Memo cursors isolate implementation origins across publication and invalidation",
           "[cbo][cbo_physical_memo][cbo_member_cursor]") {
 	Memo memo;
