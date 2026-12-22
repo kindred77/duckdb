@@ -1506,3 +1506,21 @@ NESTED_LOOP_JOIN。移除 EXPLAIN 单独执行，默认与开发模式逐条结�
 新增 test/optimizer/cbo/recursive_key_fallback.test 在开发模式通过，零跳过。
 覆盖同一批部分命中载荷等值条件、右侧过滤的 LEFT 空扩展、环形边上的 ANTI 和 SEMI 结构与结果。
 原文件的五个 HASH_JOIN 断言保持未通过。缺少实际回退损失证据，不据此改变小输入成本。
+
+### 左侧递归状态换向（2026-12-22）
+
+沿用 comparison_join_build_side、原生 FlipChildren 和输出映射。仅对原始 INNER 的左侧直接
+recurring 输入开放，排除双状态、投影映射和派生布局。按表达式身份缓存的前置检查仅读取
+原始输入，普通内连接在绑定前退出。实际生成前再核对当前代表和递归环境。交换后的候选
+与原方向同组竞争，复用已有右侧递归索引准入、成本和固定构造。
+
+Linux reldebug，b041d327492 加本批修改及原并行工作区，同步后续并行提交前验证。
+取 recursive_cte_key_probe.test 第 40、586 行开始的 SQL，单线程开发 CBO 预算 300000。
+两条 SQL 在 join_order 与 build_side_probe_side 的四种开关组合下，修改前均选 HASH_JOIN。
+修改后仅由 build_side_probe_side 控制换向，开启时分别选 RECURSIVE_KEY_JOIN 和
+RECURSIVE_PARTIAL_KEY_JOIN，关闭时均选 HASH_JOIN。八组结果均保持 (8192,3,3,24576)
+或 {(1,1,1),(1,2,1),(2,1,1)}。未改原文件的禁用设置。
+
+规则、连接枚举、递归固定根、回退及两份默认 SQL 共 115 项通过，零跳过。
+新固定根在换向开关两态各执行两次，逐列核对一对多输出，普通内连接验证前置排除。
+本项不覆盖间接或双状态读者，不改变第 775 行起的通用回退差异。

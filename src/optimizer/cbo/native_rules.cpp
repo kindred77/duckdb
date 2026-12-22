@@ -1226,9 +1226,23 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	auto input = MemoPattern::CreateGroupPattern();
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {input, input});
+	rule.original_input_predicate = [](const Memo &memo, GroupExpressionId expression) {
+		const auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
+		if (join.join_type != JoinType::INNER) {
+			return true;
+		}
+		// Ordinary inner joins already compete through the join graph.
+		auto left = memo.TryGetOriginalRepresentativeExpressionId(memo.GetChildGroups(expression)[0]);
+		if (!left.IsValid()) {
+			return false;
+		}
+		const auto &op = memo.GetOperatorSnapshot(left).GetOperator();
+		return op.type == LogicalOperatorType::LOGICAL_CTE_REF && op.Cast<LogicalCTERef>().is_recurring;
+	};
 	rule.root_predicate = [](const LogicalOperator &op) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		switch (join.join_type) {
+		case JoinType::INNER:
 		case JoinType::LEFT:
 		case JoinType::RIGHT:
 		case JoinType::OUTER:
@@ -1256,8 +1270,26 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 		if (memo.GetExpressionOrigin(binding.expression)) {
 			return false;
 		}
-		return !memo.GetPartitionedSource(binding.expression).IsValid() &&
-		       !memo.GetAuxiliarySource(binding.expression).IsValid() && !context.GetStatistics().HasRecursiveCTE();
+		if (memo.GetPartitionedSource(binding.expression).IsValid() ||
+		    memo.GetAuxiliarySource(binding.expression).IsValid()) {
+			return false;
+		}
+		const auto &join = memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalComparisonJoin>();
+		if (join.join_type != JoinType::INNER) {
+			return !context.GetStatistics().HasRecursiveCTE();
+		}
+		// Join enumeration covers base tables. A recurring reader must be on the indexed side.
+		if (!context.GetStatistics().HasRecursiveCTE() || !join.left_projection_map.empty() ||
+		    !join.right_projection_map.empty()) {
+			return false;
+		}
+		auto recurring = [&](GroupId group) {
+			auto id = memo.GetRepresentativeExpressionId(group);
+			const auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+			return op.type == LogicalOperatorType::LOGICAL_CTE_REF && op.Cast<LogicalCTERef>().is_recurring;
+		};
+		const auto &children = memo.GetChildGroups(binding.expression);
+		return recurring(children[0]) && !recurring(children[1]);
 	};
 	rule.generate = CreateFragmentGenerator(nullptr, 64, 64, rule.option);
 	return rule;
