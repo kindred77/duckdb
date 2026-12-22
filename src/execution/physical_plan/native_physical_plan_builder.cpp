@@ -116,6 +116,8 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 			return false;
 		}
 	}
+	// Hash joins evaluate comparison keys on their own inputs. Admission separately requires an equality key.
+	const bool hash = implementation == Impl::HASH_JOIN && join.join_type != JoinType::MARK;
 	switch (condition.GetComparisonType()) {
 	case ExpressionType::COMPARE_EQUAL:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
@@ -127,7 +129,7 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 		break;
 	case ExpressionType::COMPARE_NOTEQUAL:
 	case ExpressionType::COMPARE_DISTINCT_FROM:
-		if (implementation != Impl::NESTED_LOOP_JOIN || join.conditions.size() != 1) {
+		if (!hash && (implementation != Impl::NESTED_LOOP_JOIN || join.conditions.size() != 1)) {
 			return false;
 		}
 		break;
@@ -136,7 +138,7 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	case ExpressionType::COMPARE_GREATERTHAN:
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// A reordered tail expression can be evaluated per matching pair instead of per input.
-		if (implementation != Impl::NESTED_LOOP_JOIN &&
+		if (!hash && implementation != Impl::NESTED_LOOP_JOIN &&
 		    !(implementation == Impl::PIECEWISE_MERGE_JOIN && join.conditions.size() == 1) &&
 		    !(implementation == Impl::IE_JOIN && join.conditions.size() == 2)) {
 			return false;
