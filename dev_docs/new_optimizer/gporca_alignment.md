@@ -927,3 +927,19 @@ Memo 布局失效变动可影响所有读取组输出的规则和计划构造，
 包含 TopKey 取消、Q16、重绑定、资源及错误恢复。按名称分为不重叠批次，逐批核对实际选择，
 单 worker、两颗逻辑 CPU，开启温控，零重试。统一验证替代各族分别扩大回归。
 含两份本地未跟踪的聚合内存 SQL，单列识别，不替代干净提交树。暂不执行默认全库及配置长跑。
+
+### #9 分批集成结果（03610368d65）
+
+[分批结果和指纹](acceptance/artifacts/alignment/a6_cbo_gate_0361036.json)共 1301 通过、3 失败、0 跳过。
+按 --list-tests 的 [cbo] 顺序每百项一批，末批 4 项，14 批实际选择与分派清单一致，无重复。
+源码身份工具覆盖 20747 项，前后清单摘要及运行文件一致。单 worker、CPU 0/1、零重试，
+批前低于 65°C，最高采样 71°C。测试启动设置为 --max-threads 2，SQL 含本地 aggregate_memory.test_slow 与
+aggregate_small_memory.test，两份均通过。验证基于含独立改动的现有 reldebug 产物，
+未将后续远端 RocksDB 测试变更计入。独立提交树及默认、配置门仍开放。
+
+- 第 0 批 cbo_function_resume 在 2、7 单位分段与连续搜索的跨来源顺序不一致。
+- 第 2 批 cbo_client 的 cc_cached 执行未见预期嵌套循环连接。
+- 第 4 批 cbo_empty_cte 的单次和两次消费未内联。该批唯一失败为该项。
+- 同批 cbo_top_key_cancel 已执行通过。结合[单、双 CPU 定向记录](gporca_alignment_a6_source_registry.md#topkey-中断交付复核)，
+  本轮任务间取消交付与恢复复核完成，历史失败原因仍未确定。第 12 批 Q16 两项通过。
+  其余三项按真实失败追踪，不以单项通过改写本次集成结果。
