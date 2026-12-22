@@ -3154,6 +3154,53 @@ TEST_CASE("Captured Full work preserves original pruning bounds and explicit dis
 	REQUIRE(range_work(6000, 6001, true)->base_gets == 0);
 	REQUIRE(range_work(5999, 6001, true)->base_gets == 2);
 	REQUIRE(range_work(0, 16, false)->base_gets == 4);
+	{
+		auto view = make_shared_ptr<StorageSnapshot>(transaction.Storage());
+		shared_ptr<TableFunctionInfo> shared_facts;
+		auto estimate = [&](int64_t key, idx_t filters, bool key_only, idx_t batch_rows) {
+			auto get = make_get(*binding);
+			StagedScanWork staged {{1}, {1}, batch_rows};
+			if (key_only) {
+				get->SetColumnIds({ColumnIndex(0)});
+			} else {
+				staged.final_columns.push_back(2);
+			}
+			for (idx_t i = 0; i < filters; ++i) {
+				get->table_filters.PushFilter(
+				    ProjectionIndex(i),
+				    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::BIGINT(key)));
+			}
+			vector<ColumnPredicate> predicates {{1, PredicateOperator::EQUAL, Value::BIGINT(key)}};
+			auto compute = [&](shared_ptr<TableFunctionInfo> &state) {
+				return EstimateRocksScanWork(*connection.context, *get, state, entry, view, true, &predicates, &staged);
+			};
+			shared_ptr<TableFunctionInfo> independent;
+			auto expected = compute(independent);
+			auto actual = compute(shared_facts);
+			REQUIRE(expected);
+			REQUIRE(actual);
+			REQUIRE(actual->base_gets == expected->base_gets);
+			REQUIRE(actual->base_bytes == expected->base_bytes);
+			REQUIRE(actual->delta_gets == expected->delta_gets);
+			REQUIRE(actual->synopsis_gets == expected->synopsis_gets);
+			REQUIRE(actual->storage_predicate_evaluations == expected->storage_predicate_evaluations);
+			REQUIRE(actual->native_filter_rows == expected->native_filter_rows);
+			REQUIRE(actual->candidate_batches == expected->candidate_batches);
+			REQUIRE(actual->selection_rows == expected->selection_rows);
+			return actual;
+		};
+		auto first_point = estimate(17, 0, false, 256);
+		REQUIRE(first_point->selection_rows > 0);
+		first_point->selection_rows = 0;
+		REQUIRE(estimate(17, 1, false, 256)->native_filter_rows > 0);
+		REQUIRE(estimate(17, 0, false, 256)->native_filter_rows == 0);
+		estimate(17, 2, false, 256);
+		estimate(17, 1, true, 256);
+		estimate(17, 0, true, 512);
+		REQUIRE(estimate(-1, 1, true, 512)->selection_rows == 0);
+		estimate(17, 1, false, 256);
+		estimate(17, 0, false, 256);
+	}
 	auto compile = [&](ExpressionType operation) {
 		auto get = make_get(*binding);
 		vector<unique_ptr<Expression>> expressions;

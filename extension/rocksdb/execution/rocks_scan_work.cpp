@@ -91,6 +91,7 @@ struct RangeWork {
 		uint32_t text_column = 0;
 		std::array<TextBound, 2> bounds;
 		bool pruning_only = false;
+		bool staged_equality = false;
 		bool operator==(const Key &) const = default;
 	};
 	Key key;
@@ -449,7 +450,7 @@ static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const v
                                               const vector<ColumnPredicate> &predicates, idx_t filter_count,
                                               optional_ptr<const StagedScanWork> staged, bool pruning_only) {
 	const auto &schema = source.table.definition.columns;
-	if (schema.empty() || schema.size() > 64 || predicates.size() != 2) {
+	if (schema.empty() || schema.size() > 64 || predicates.empty() || predicates.size() > 2) {
 		return std::nullopt;
 	}
 	RangeWork::Key key;
@@ -460,7 +461,16 @@ static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const v
 			return std::nullopt;
 		}
 	}
-	if (predicates[0].value->type() == LogicalType::BIGINT && predicates[1].value->type() == LogicalType::BIGINT) {
+	if (predicates.size() == 1) {
+		const auto &predicate = predicates.front();
+		if (!staged || filter_count > 1 || predicate.operation != PredicateOperator::EQUAL ||
+		    predicate.column_id != schema.front().column_id || predicate.value->type() != LogicalType::BIGINT) {
+			return std::nullopt;
+		}
+		key.staged_equality = true;
+		key.lower = predicate.value->GetValue<int64_t>();
+	} else if (predicates[0].value->type() == LogicalType::BIGINT &&
+	           predicates[1].value->type() == LogicalType::BIGINT) {
 		if (!pruning_only || predicates[0].column_id != schema.front().column_id ||
 		    predicates[0].operation != PredicateOperator::GREATER_OR_EQUAL ||
 		    predicates[1].operation != PredicateOperator::LESS_OR_EQUAL) {
@@ -493,7 +503,7 @@ static std::optional<RangeWork::Key> RangeKey(const SourceFacts &source, const v
 		return bits;
 	};
 	key.projection = mask(columns);
-	key.filter_count = filter_count;
+	key.filter_count = key.staged_equality ? 0 : filter_count;
 	if (staged) {
 		key.early = mask(staged->early_columns);
 		key.final = mask(staged->final_columns);
@@ -801,7 +811,12 @@ EstimateRocksScanWork(ClientContext &context, const LogicalGet &get, shared_ptr<
 		                                                            staged ? &physical : nullptr, pruning_only)
 		                                                 : std::nullopt;
 		if (key && previous && previous->key == *key) {
-			return make_uniq<TableScanWork>(previous->work);
+			auto work = make_uniq<TableScanWork>(previous->work);
+			// A single native filter visits exactly the staged selection, even across tablets.
+			if (key->staged_equality) {
+				work->native_filter_rows = filter_count ? work->selection_rows : 0;
+			}
+			return work;
 		}
 		auto result =
 		    Estimate(*source, columns, predicates, filter_count, context, staged ? &physical : nullptr, pruning_only);
