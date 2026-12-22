@@ -503,6 +503,59 @@ TEST_CASE("CBO preserves physical column order for a selected ANALYZE input",
 	REQUIRE_NO_FAIL(con.Query("VACUUM"));
 }
 
+TEST_CASE("CBO leaves catalog and session actions under native ownership",
+          "[cbo][cbo_plan_selection][cbo_action_root]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; ATTACH ':memory:' AS local_db; "
+	                          "CREATE TABLE actions(i INTEGER); CREATE TABLE audit(i INTEGER)"));
+	const vector<pair<LogicalOperatorType, string>> actions {
+	    {LogicalOperatorType::LOGICAL_CREATE_TABLE, "CREATE TABLE fresh(i INTEGER)"},
+	    {LogicalOperatorType::LOGICAL_CREATE_INDEX, "CREATE INDEX ix ON actions(i)"},
+	    {LogicalOperatorType::LOGICAL_CREATE_SECRET, "CREATE TEMPORARY SECRET act_secret (TYPE http)"},
+	    {LogicalOperatorType::LOGICAL_CREATE_VIEW, "CREATE VIEW vw AS SELECT * FROM actions"},
+	    {LogicalOperatorType::LOGICAL_CREATE_SEQUENCE, "CREATE SEQUENCE seq"},
+	    {LogicalOperatorType::LOGICAL_CREATE_SCHEMA, "CREATE SCHEMA action_schema"},
+	    {LogicalOperatorType::LOGICAL_CREATE_MACRO, "CREATE MACRO inc(x) AS x+1"},
+	    {LogicalOperatorType::LOGICAL_CREATE_TYPE, "CREATE TYPE colors AS ENUM ('red','blue')"},
+	    {LogicalOperatorType::LOGICAL_CREATE_TRIGGER,
+	     "CREATE TRIGGER tr AFTER INSERT ON actions FOR EACH STATEMENT INSERT INTO audit VALUES (1)"},
+	    {LogicalOperatorType::LOGICAL_PRAGMA, "PRAGMA disable_profiling"},
+	    {LogicalOperatorType::LOGICAL_VACUUM, "VACUUM"},
+	    {LogicalOperatorType::LOGICAL_TRANSACTION, "COMMIT"},
+	    {LogicalOperatorType::LOGICAL_ALTER, "ALTER TABLE actions ADD COLUMN extra INTEGER"},
+	    {LogicalOperatorType::LOGICAL_DROP, "DROP TABLE actions"},
+	    {LogicalOperatorType::LOGICAL_LOAD, "LOAD core_functions"},
+	    {LogicalOperatorType::LOGICAL_ATTACH, "ATTACH ':memory:' AS action_db"},
+	    {LogicalOperatorType::LOGICAL_DETACH, "DETACH local_db"},
+	    {LogicalOperatorType::LOGICAL_CONNECT, "CONNECT 'unbound_target'"},
+	    {LogicalOperatorType::LOGICAL_DISCONNECT, "DISCONNECT"},
+	    {LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE, "CREATE EXTERNAL RESOURCE 'test:dummy' AS unused"},
+	    {LogicalOperatorType::LOGICAL_SET, "SET threads=2"},
+	    {LogicalOperatorType::LOGICAL_RESET, "RESET threads"},
+	    {LogicalOperatorType::LOGICAL_COPY_DATABASE, "COPY FROM DATABASE memory TO local_db (SCHEMA)"},
+	    {LogicalOperatorType::LOGICAL_UPDATE_EXTENSIONS, "UPDATE EXTENSIONS"}};
+	con.BeginTransaction();
+	auto check = [&](const string &sql, LogicalOperatorType type, bool admitted) {
+		CAPTURE(sql);
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		REQUIRE(planner.plan);
+		REQUIRE(planner.plan->type == type);
+		REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan) == admitted);
+	};
+	for (auto &action : actions) {
+		check(action.second, action.first, false);
+	}
+	check("CREATE TABLE fresh AS SELECT * FROM actions", LogicalOperatorType::LOGICAL_CREATE_TABLE, true);
+	check("CREATE TYPE colors AS ENUM (SELECT 'red')", LogicalOperatorType::LOGICAL_CREATE_TYPE, true);
+	check("SET VARIABLE v = (SELECT count(*) FROM actions)", LogicalOperatorType::LOGICAL_SET, true);
+	check("ANALYZE actions", LogicalOperatorType::LOGICAL_VACUUM, true);
+	con.Rollback();
+}
+
 TEST_CASE("CBO feeds ordered query values to the native enum sink", "[cbo][cbo_plan_selection][cbo_enum_input]") {
 	DuckDB db(nullptr);
 	Connection con(db);

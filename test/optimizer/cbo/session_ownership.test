@@ -1,0 +1,71 @@
+# name: test/optimizer/cbo/session_ownership.test
+# description: CBO leaves temporary catalog and session changes visible exactly until reset or detach
+# group: [cbo]
+
+require noforcestorage
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+CREATE TEMPORARY SECRET cbo_local_secret (TYPE http);
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE name='cbo_local_secret';
+----
+1
+
+statement ok
+DROP TEMPORARY SECRET cbo_local_secret;
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE name='cbo_local_secret';
+----
+0
+
+statement ok
+ATTACH ':memory:' AS cbo_source;
+
+statement ok
+ATTACH ':memory:' AS cbo_destination;
+
+statement ok
+CREATE TABLE cbo_source.t AS SELECT i FROM range(3) AS r(i);
+
+statement ok
+COPY FROM DATABASE cbo_source TO cbo_destination (SCHEMA);
+
+query I
+SELECT count(*) FROM cbo_destination.t;
+----
+0
+
+statement ok
+SET VARIABLE cbo_rows = (SELECT count(*) FROM cbo_source.t);
+
+statement ok
+DETACH cbo_source;
+
+query II
+SELECT getvariable('cbo_rows'), count(*) FROM duckdb_databases() WHERE database_name='cbo_source';
+----
+3	0
+
+statement ok
+RESET VARIABLE cbo_rows;
+
+query I
+SELECT getvariable('cbo_rows') IS NULL;
+----
+true
+
+statement ok
+DETACH cbo_destination;
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name='cbo_destination';
+----
+0

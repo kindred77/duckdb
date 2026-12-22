@@ -1,0 +1,112 @@
+# name: test/optimizer/cbo/action_ownership.test
+# description: Native catalog actions and triggers retain their effects across CBO query inputs
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+CREATE SCHEMA act;
+
+statement ok
+CREATE SEQUENCE act.seq;
+
+statement ok
+CREATE TYPE act.phase AS ENUM ('pending', 'done');
+
+statement ok
+CREATE MACRO act.bump(x) AS x+1;
+
+statement ok
+CREATE TABLE act.events (id INTEGER, phase act.phase);
+
+statement ok
+CREATE TABLE act.audit (n BIGINT);
+
+statement ok
+CREATE TRIGGER record_events AFTER INSERT ON act.events FOR EACH STATEMENT
+    INSERT INTO act.audit VALUES (nextval('act.seq'));
+
+statement ok
+INSERT INTO act.events SELECT i, 'pending' FROM range(3) t(i);
+
+statement ok
+CREATE UNIQUE INDEX event_id ON act.events(id);
+
+statement ok
+CREATE VIEW act.summary AS SELECT act.bump(id) AS k, phase FROM act.events;
+
+query IT
+SELECT * FROM act.summary ORDER BY k;
+----
+1	pending
+2	pending
+3	pending
+
+query I
+SELECT * FROM act.audit;
+----
+1
+
+statement error
+INSERT INTO act.events VALUES (1, 'done');
+----
+Duplicate key
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO act.events VALUES (3, 'done');
+
+query I
+SELECT count(*) FROM act.audit;
+----
+2
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT (SELECT count(*) FROM act.events), (SELECT count(*) FROM act.audit);
+----
+3	1
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO act.events VALUES (3, 'done');
+
+statement ok
+COMMIT;
+
+query II
+SELECT (SELECT count(*) FROM act.summary), (SELECT count(*) FROM act.audit);
+----
+4	2
+
+statement ok
+DROP VIEW act.summary;
+
+statement ok
+CREATE TABLE act.snapshot AS SELECT * FROM act.events;
+
+statement ok
+ALTER TABLE act.snapshot ADD COLUMN marker INTEGER DEFAULT 7;
+
+query II
+SELECT count(*), sum(marker) FROM act.snapshot;
+----
+4	28
+
+statement ok
+DROP TABLE act.snapshot;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE schema_name='act' AND table_name='snapshot';
+----
+0

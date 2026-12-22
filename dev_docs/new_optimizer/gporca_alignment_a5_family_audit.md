@@ -1524,3 +1524,21 @@ RECURSIVE_PARTIAL_KEY_JOIN，关闭时均选 HASH_JOIN。八组结果均保持 (
 规则、连接枚举、递归固定根、回退及两份默认 SQL 共 115 项通过，零跳过。
 新固定根在换向开关两态各执行两次，逐列核对一对多输出，普通内连接验证前置排除。
 本项不覆盖间接或双状态读者，不改变第 775 行起的通用回退差异。
+
+### 原生动作准入与副作用（2026-12-22）
+
+按 S5 物理分派首表编号。Linux reldebug，d244f1f5462 与原并行工作区。
+test/optimizer/cbo_plan_selection.cpp 的 [cbo_action_root] 在开启开发 CBO 下逐条解析、
+绑定并断言根类型与 ShouldOptimize，24 个原生入口及 4 个带查询的对照全部符合预期。
+连同 [cbo_enum_input]、[cbo_vacuum_input] 共 3 项通过。另两份 SQL 各通过 1 项，均无跳过。
+
+| 分派 | 准入与执行证据 |
+|---|---|
+| 32、42、45、59 | 无查询建表、字面枚举、无表 VACUUM 和配置 SET 走原生。CTAS、查询枚举、表分析和查询变量赋值交给 CBO 选择输入。 |
+| 33、38–41、43、46–48 | 索引、视图、序列、schema、宏、触发器、事务、ALTER 和 DROP 保持原生。action_ownership.test 用三行插入核对一次触发、唯一索引拒绝重复键、回滚及提交后的双表行数、视图计算、CTAS 后加列默认值和删除结果。 |
+| 34、50–51、60、62 | session_ownership.test 验证临时 HTTP 密钥创建与删除、内存库挂载和卸载、仅复制模式时目标表为空、变量在源库卸载后保持值并可 RESET。仅本地临时对象。 |
+| 44、49、52–54、64 | PRAGMA、LOAD、CONNECT、DISCONNECT、外部资源及更新扩展只验证绑定和原生准入。未执行外部资源、远程连接或扩展变更，不据此关闭集成验证。 |
+
+两份 SQL 位于 test/optimizer/cbo/。这些证据限列出的动作和分支。CREATE INDEX 仍保留原生
+index_template、冲突检查和依赖注册，扩展索引与外部回调另验。无表 VACUUM 和普通配置 SET
+本批只断言准入，RESET 的执行对照使用会话变量。
