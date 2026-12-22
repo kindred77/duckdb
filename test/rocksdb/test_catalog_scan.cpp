@@ -5566,16 +5566,32 @@ TEST_CASE("SQL layout cost compares complete queries DML and long snapshot maint
 	};
 	const std::array<idx_t, 8> order {0, 1, 1, 0, 1, 0, 0, 1};
 	const auto measure = [&](const string &phase, bool updated, bool deleted) {
+		auto full_scan = [&] {
+			const auto info = RocksProfile(writer);
+			const auto bytes = RocksCounter(info, "rocks_scan.total.base_bytes");
+			const auto cached = RocksCounter(info, "rocks_scan.total.base_cached_bytes");
+			const auto pages = RocksCounter(info, "rocks_scan.total.base_pages_decoded");
+			REQUIRE(pages > 0);
+			REQUIRE(bytes + cached > 0);
+			return std::make_pair(bytes + cached, pages);
+		};
+		std::array<decltype(full_scan()), 2> expected;
 		for (uint8_t kind = 0; kind < 3; ++kind) {
 			CAPTURE(phase, kind);
 			for (idx_t layout = 0; layout < 2; ++layout) {
 				query(writer, layout, kind, updated, deleted);
+				if (kind == 0) {
+					if (phase == "landed") {
+						REQUIRE(RocksCounter(RocksProfile(writer), "rocks_scan.total.base_bytes") > 0);
+					}
+					expected[layout] = full_scan();
+				}
 			}
 			std::array<idx_t, 2> samples {0, 0};
 			for (auto layout : order) {
 				const auto micros = query(writer, layout, kind, updated, deleted);
 				if (kind == 0) {
-					REQUIRE(RocksCounter(RocksProfile(writer), "rocks_scan.total.base_bytes") > 0);
+					REQUIRE(full_scan() == expected[layout]);
 				}
 				report(phase, layout, std::to_string(kind), samples[layout]++, micros);
 			}
