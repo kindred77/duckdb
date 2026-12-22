@@ -2470,7 +2470,8 @@ struct ColumnScanCursor::State {
 		         : access ? access->sources.get()
 		                  : nullptr,
 		         Metrics(), false, defer_row_targets && full_page, transfer_base, std::move(opened),
-		         snapshot.state->overlay || include_targets ? nullptr : &cursor_page_limit);
+		         snapshot.state->overlay || include_targets ? nullptr : &cursor_page_limit,
+		         full_page && !selection ? &*deleted : nullptr);
 		idx_t keep = Add(65536, (result.data.size() + 1) * MaxValue<idx_t>(columns.size(), 1) * 256,
 		                 options.max_workspace_bytes);
 		for (auto &column : result.data.data) {
@@ -2615,14 +2616,18 @@ struct ColumnScanCursor::State {
 				loaded->first = entry->first_row_ordinal;
 				loaded->count = entry->row_count;
 				loaded->ordinal = entry->page_ordinal;
-				auto ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
-				auto visible = deleted->SelectVisibleOrdinals(entry->first_row_ordinal, entry->row_count);
-				Require(visible.ok(), "Invalid scan page visibility");
-				loaded->ordinals = std::move(visible.value());
-				// A cardinality-only page still verifies Base coverage without reading a hidden PK payload.
-				const std::span<const uint32_t> selected = read_columns.empty() && !targets
-				                                               ? std::span<const uint32_t> {}
-				                                               : std::span<const uint32_t>(loaded->ordinals);
+				CursorCharge ordinal_charge;
+				std::optional<std::span<const uint32_t>> selected;
+				// Ordinary all-visible reads already have a contiguous range and no ordinal consumer.
+				if (ordinals || targets || prepared_page || read_columns.empty() || !predicates.empty() ||
+				    deleted->cardinality()) {
+					ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
+					auto visible = deleted->SelectVisibleOrdinals(entry->first_row_ordinal, entry->row_count);
+					Require(visible.ok(), "Invalid scan page visibility");
+					loaded->ordinals = std::move(visible.value());
+					selected = read_columns.empty() && !targets ? std::span<const uint32_t> {}
+					                                            : std::span<const uint32_t>(loaded->ordinals);
+				}
 				loaded->batch = Read(*group, loaded->first, loaded->count, read_columns, targets, selected, true,
 				                     &loaded->charge, std::move(opened));
 				prepared_page.reset();

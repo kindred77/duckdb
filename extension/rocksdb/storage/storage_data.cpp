@@ -1878,7 +1878,8 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
                          bool page_admitted, optional_ptr<ReadDataCache> prepared,
                          optional_ptr<ScanReadMetrics> scan_metrics, bool base_only, bool defer_targets,
                          bool require_base_transfer, unique_ptr<FileHandle> opened = nullptr,
-                         optional_ptr<uint64_t> cursor_page_limit = nullptr) {
+                         optional_ptr<uint64_t> cursor_page_limit = nullptr,
+                         optional_ptr<const migration::DeleteBitmap> empty_bitmap = nullptr) {
 	ScanReadTimer read_time(scan_metrics, &ScanReadMetrics::read_data_ns);
 	std::optional<ScanReadTimer> phase;
 	auto start_phase = [&](uint64_t ScanReadMetrics::*counter) {
@@ -1888,6 +1889,13 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 		}
 	};
 	start_phase(&ScanReadMetrics::read_prepare_ns);
+	if (empty_bitmap) {
+		Require(!selection && !selection_visible && !physical && !include_targets && !prepared && page_admitted &&
+		            empty_bitmap->group_id() == row_group.row_group_id &&
+		            empty_bitmap->row_count() == row_group.row_count && !empty_bitmap->cardinality(),
+		        "Invalid contiguous page visibility");
+		selection_visible = true;
+	}
 	Require(!base_only || (physical && !include_targets && !selection && !prepared),
 	        "Raw Base reads require physical unselected maintenance");
 	optional_ptr<ReadDataCache::State> cache = prepared ? prepared->state.get() : nullptr;
@@ -1913,7 +1921,8 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 	Require(first <= row_group.row_count && count <= row_group.row_count - first &&
 	            (selection || page_admitted || count <= options.base.max_read_rows),
 	        "Storage read range exceeds its row_group or batch budget");
-	Require(!selection_visible || (selection && !physical), "Only resolved probes may share visibility");
+	Require(!selection_visible || ((selection || empty_bitmap) && !physical),
+	        "Only resolved probes may share visibility");
 	const auto slots = selection ? selection->size() : count;
 	Require(slots <= UINT32_MAX, "Selected read exceeds original row domain");
 	auto ordinal_at = [&](idx_t slot) {
@@ -2507,10 +2516,10 @@ void ReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, cons
               const std::function<void(idx_t, idx_t)> &charge_delta, bool selection_visible, bool page_admitted,
               optional_ptr<ReadDataCache> prepared, optional_ptr<ScanReadMetrics> scan_metrics, bool base_only,
               bool defer_targets, bool require_base_transfer, unique_ptr<FileHandle> opened,
-              optional_ptr<uint64_t> cursor_page_limit) {
+              optional_ptr<uint64_t> cursor_page_limit, optional_ptr<const migration::DeleteBitmap> empty_bitmap) {
 	ReadDataImpl(nullptr, snapshot, overlay, table, tablet, row_group, first, count, columns, include_targets, output,
 	             metadata, physical, selection, charge_delta, selection_visible, page_admitted, prepared, scan_metrics,
-	             base_only, defer_targets, require_base_transfer, std::move(opened), cursor_page_limit);
+	             base_only, defer_targets, require_base_transfer, std::move(opened), cursor_page_limit, empty_bitmap);
 }
 
 idx_t ReadPageWorkspaceBound(const StorageTableInfo &table, const StorageRowGroupInfo &group, idx_t first,

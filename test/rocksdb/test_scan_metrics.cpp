@@ -322,6 +322,7 @@ TEST_CASE("Scan metrics separate directory visibility AND work and zero-column o
 	insert->Stage(table, 1, MutationKind::INSERT, second, BOTH);
 	insert->FinishStatement();
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	auto before_delete = domain.CaptureSnapshot();
 	auto erase = domain.Begin();
 	const auto target = *erase->Lookup(table, 1, EncodePrimaryKey(int64_t(4)));
 	erase->BeginStatement();
@@ -330,6 +331,31 @@ TEST_CASE("Scan metrics separate directory visibility AND work and zero-column o
 	erase->FinishStatement();
 	REQUIRE(Commit(*erase).state == CommitState::COMMITTED);
 	auto view = domain.CaptureSnapshot();
+	auto check_pages = [&](const StorageSnapshot &snapshot, idx_t expected) {
+		ScanReadPlan full;
+		full.output_columns = {1, 2};
+		full.batch_rows = 1;
+		full.collect_metrics = true;
+		auto pages = snapshot.OpenColumnScan(table, 1, full);
+		for (idx_t i = 1; i <= expected; ++i) {
+			auto batch = pages->Next();
+			REQUIRE(batch);
+			REQUIRE(batch->data.size() == 1);
+			REQUIRE(batch->data.GetValue(0, 0) == Value::BIGINT(int64_t(i)));
+			auto value = batch->data.GetValue(1, 0);
+			if (i == 2) {
+				REQUIRE(value.IsNull());
+			} else {
+				REQUIRE(value == Value::BIGINT(int64_t(i * 10)));
+			}
+		}
+		REQUIRE_FALSE(pages->Next());
+		if (expected == 4) {
+			REQUIRE(pages->metrics()->read_selection_order_ns == 0);
+		}
+	};
+	check_pages(*before_delete, 4);
+	check_pages(*view, 3);
 	ScanReadPlan plan;
 	plan.project_all_when_empty = false;
 	plan.collect_metrics = true;
