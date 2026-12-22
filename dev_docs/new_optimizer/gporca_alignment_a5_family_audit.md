@@ -2213,3 +2213,20 @@ NativeRuleAdapter 在原遍历中识别多列物化 CTE、嵌套投影的 STRUCT
 禁用裁列仍报转换错误。该文件与参数、共享安全、聚合复用、取消与绑定布局等 25 项通过。
 三批选集去重 56 项，0 跳过。独立树各次核对 33692 个文件，串行构建与运行最高采样 75°C。
 关闭四份裁列原例。未推断所有 CTE 模式均获准入，也未测量端到端耗时收益。
+
+### 第 39 至 41 项重复不敏感连接消除
+
+2026-12-23。独立增量树沿用上一节和两次 MARK 修复。普通 IN、去相关 NOT EXISTS
+分别在第 92、257 行通过后，第 1271 行的 OR 仍读取 SINGLE 的右列。
+NativeRuleAdapter 复用原有过滤器下穿投影检查。输入为 SINGLE、允许连接消除、
+启用统计传播、无写入 CTE 且预留额外遍历预算成功时，在第一次连接消除前调用
+FilterStatisticsOptimizer。其原生多绑定及全 NULL 资格和 Delim 限制保留。
+本次仅消费过滤器简化后的列需求，不启动额外过滤下推。JoinElimination 仍须证明
+未读且最多一匹配，不能仅凭 OR 恒真删除 SINGLE。
+
+独立树各次复核 33692 文件，Linux 串行增量构建最高采样 77°C，单 worker、两线程上限。
+开发配置 300000 下 join_elimination_duplicate_insensitive.test 整份通过，未修改原断言。
+唯一键消除、标量子查询、抛错及相关 MARK 等 7 项通过。join_types、selected_join_filters、
+predicate_equivalence、volatile_filter_join 共 4 项通过。各批零跳过。
+新增 join_types 对照检查开启时消除查找、分别关闭统计传播或连接消除时保留，
+重复键的标量子查询仍报告多行错误。关闭该文件原门，不外推到共享准入或全产品回归。

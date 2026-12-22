@@ -118,3 +118,44 @@ NULL	z
 
 statement ok
 RESET debug_cbo_budget;
+
+# The filter is the last reader of the scalar output. Removing it still requires a unique lookup.
+statement ok
+SET debug_cbo_budget=300000;
+
+statement ok
+CREATE TABLE cj_keys(k INTEGER);
+
+statement ok
+INSERT INTO cj_keys VALUES (2),(2);
+
+statement ok
+CREATE TABLE cj_lookup(k INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO cj_lookup VALUES (2,10);
+
+query II
+EXPLAIN SELECT k FROM cj_keys l WHERE k>0 OR (SELECT v FROM cj_lookup r WHERE r.k=l.k)>0;
+----
+physical_plan	<!REGEX>:.*cj_lookup.*
+
+foreach disabled statistics_propagation join_elimination
+
+statement ok
+SET disabled_optimizers='${disabled}';
+
+query II
+EXPLAIN SELECT k FROM cj_keys l WHERE k>0 OR (SELECT v FROM cj_lookup r WHERE r.k=l.k)>0;
+----
+physical_plan	<REGEX>:.*cj_lookup.*
+
+endloop
+
+statement ok
+RESET disabled_optimizers;
+
+statement error
+SELECT k FROM cj_keys l WHERE k>0 OR (SELECT k FROM cj_right r WHERE r.k=l.k)>0;
+----
+More than one row returned by a subquery

@@ -28,6 +28,7 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_statistics.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -289,6 +290,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_materialized_cte = false;
 	bool has_outer_join = false;
 	bool has_single_join = false;
+	bool has_single_filter = false;
 	bool has_group_only = false;
 	bool has_multiple_groups = false;
 	reference_set_t<TableCatalogEntry> grouped_inputs;
@@ -334,6 +336,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			}
 		}
 		if (auto input = InputBelowFilter(op, budget)) {
+			has_single_filter |= input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+			                     input->Cast<LogicalComparisonJoin>().join_type == JoinType::SINGLE;
 			has_window_filter |= input->type == LogicalOperatorType::LOGICAL_WINDOW;
 			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
 		}
@@ -525,6 +529,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                             !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) &&
 	                             !plan->CTEContainsDML();
 	if (eliminate_joins && ReserveInputPass(budget, nodes)) {
+		// A filter can be the last reader of a scalar subquery. Uniqueness is still checked by join elimination.
+		if (has_single_filter && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
+		    ReserveInputPass(budget, nodes)) {
+			FilterStatisticsOptimizer statistics(optimizer);
+			statistics.Optimize(plan);
+			budget.CheckInterrupt();
+		}
 		JoinElimination elimination;
 		plan = elimination.Optimize(std::move(plan));
 		plan->ResolveOperatorTypes();
