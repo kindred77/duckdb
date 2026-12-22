@@ -1651,3 +1651,35 @@ CommonSubplanFinder::IsSelectiveMultiTablePlan 要求至少两个基表，估计
 a51341c1e04 对应的 reldebug 增量构建运行下列标签共 19 项通过，零跳过，单 worker、最多两线程。
 cbo_cse_client、cbo_shared_aggregate_client、cbo_shared_resume、cbo_shared_distinct_sets、
 cbo_shared_union_distinct、cbo_shared_join_root、cbo_shared_properties、cbo_shared_publication。
+
+### 无聚合共享的两组对照
+
+9ce735d2c04，Linux reldebug shell SHA256
+`df36e289d14217cd2945f2078884877330fd4f20034968dbf278956df960da1e`。
+复用 baseline/run_baseline.py 的 run_cli、profiling_command、metric。每组独立内存库，
+单线程，256MB，禁止自动加载和安装扩展，debug_cbo_budget=300000。建表和 ANALYZE 在查询外。
+
+```sql
+CREATE TABLE f AS SELECT i, i%10000 k FROM range(200000) t(i);
+CREATE TABLE dim AS SELECT k,k%100 v FROM range(10000) t(k);
+ANALYZE;
+-- 两个独立的 Q
+SELECT i, row_number() OVER (ORDER BY i DESC) AS x FROM f;
+SELECT i,v AS x FROM f JOIN dim USING(k) WHERE v<2;
+```
+
+N 原生、A 开启 CBO 均执行 `SELECT count(*) n, sum(i*x)::BIGINT z FROM (FROM (Q) UNION ALL FROM (Q))`。
+B 开启 CBO，前置 `WITH s AS MATERIALIZED (Q)`，两处 FROM 读取 s。每组 NAB 预热后 ABBA 两轮，
+最后一次 N 只核对计划。逐次对照 Python 整数求和，窗口为 400000 行、2666666666600000，
+连接为 8000 行、399804000，24 次均相符。仅核对这两个汇总值，未证明任意逐行等价。
+[逐次 profile 摘要](acceptance/artifacts/alignment/a6_shared_inputs.csv)中 A/B 各四次热态中位数如下。
+
+| 输入 | 扫描行 A → B | 算子 CPU ms A → B | 查询 ms A → B | 峰值缓冲字节 A → B |
+|---|---:|---:|---:|---:|
+| 无分区排序窗口 | 400000 → 200000 | 25.72 → 13.83 | 33.14 → 18.10 | 11334656 → 7926240 |
+| 选择性连接 | 420000 → 210000 | 1.45 → 0.98 | 67.12 → 42.81 | 13097792 → 8835504 |
+
+A 有两次 WINDOW 或两次 HASH_JOIN。N、B 各一次，均为 DIRECT 和两个 CTE_SCAN，零 spill。
+B 连接另有 FILTER，显式 CTE 会改变规划开销，不能把查询时间差全归给少一次连接。
+本轮只定位重复工作，未做产品性能验收。优先处理窗口，复用 Memo 共享候选和消费位置证明，
+先要求排序确定性，保留独立路径。多表连接随后复核来源、过滤和绑定映射。
