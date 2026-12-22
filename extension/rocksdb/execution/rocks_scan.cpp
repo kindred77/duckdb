@@ -1081,6 +1081,7 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.base_payload_file_read_ns += source.base_payload_file_read_ns;
 	target.base_payload_auth_ns += source.base_payload_auth_ns;
 	target.base_cached_pages += source.base_cached_pages;
+	target.base_packed_hits += source.base_packed_hits;
 	target.base_cached_bytes += source.base_cached_bytes;
 	target.base_hashed_bytes += source.base_hashed_bytes;
 	target.base_decode_ns += source.base_decode_ns;
@@ -1186,6 +1187,7 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.base_payload_file_read_ns"] = metrics.base_payload_file_read_ns;
 	counters["rocks_scan.total.base_payload_auth_ns"] = metrics.base_payload_auth_ns;
 	counters["rocks_scan.total.base_cached_pages"] = metrics.base_cached_pages;
+	counters["rocks_scan.total.base_packed_hits"] = metrics.base_packed_hits;
 	counters["rocks_scan.total.base_cached_bytes"] = metrics.base_cached_bytes;
 	counters["rocks_scan.total.base_hashed_bytes"] = metrics.base_hashed_bytes;
 	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;

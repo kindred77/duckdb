@@ -568,6 +568,19 @@ EncodedColumnPage EncodeColumnPage(const Vector &input, idx_t offset, idx_t coun
 	}
 	return result;
 }
+void DecompressColumnPage(std::string_view encoded, std::span<uint8_t> destination) {
+	CheckLimit(encoded.size(), INT32_MAX);
+	CheckLimit(destination.size(), INT32_MAX);
+	if (encoded.empty() || destination.empty()) {
+		throw InvalidInputException("Invalid compressed storage column page");
+	}
+	const auto length = duckdb_lz4::LZ4_decompress_safe(encoded.data(), reinterpret_cast<char *>(destination.data()),
+	                                                    int32_t(encoded.size()), int32_t(destination.size()));
+	if (length < 0 || idx_t(length) != destination.size()) {
+		throw InvalidInputException("Invalid LZ4 storage column page");
+	}
+}
+
 static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &allocator, DataChunk &staging,
                                    std::span<uint8_t> scratch_bytes, idx_t limit, bool append = false,
                                    optional_ptr<Vector> scatter_target = nullptr, ScatterRange range = {},
@@ -595,11 +608,7 @@ static void DecodeColumnPageBuffer(const ColumnPageView &page, Allocator &alloca
 			decoded = allocator.Allocate(page.decoded_length);
 			destination = decoded.get();
 		}
-		auto length = duckdb_lz4::LZ4_decompress_safe(page.bytes.data(), reinterpret_cast<char *>(destination),
-		                                              int32_t(page.bytes.size()), int32_t(page.decoded_length));
-		if (length < 0 || idx_t(length) != page.decoded_length) {
-			throw InvalidInputException("Invalid LZ4 storage column page");
-		}
+		DecompressColumnPage(page.bytes, {destination, page.decoded_length});
 		data = destination;
 	} else if (page.bytes.size() != page.decoded_length) {
 		throw InvalidInputException("Invalid plain storage column page length");

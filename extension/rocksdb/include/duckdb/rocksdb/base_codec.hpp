@@ -25,6 +25,8 @@ struct ColumnPageView {
 	bool null_bitmap = false;
 };
 
+void DecompressColumnPage(std::string_view encoded, std::span<uint8_t> destination);
+
 struct EncodedColumnPage {
 	uint8_t physical_type;
 	uint32_t row_count;

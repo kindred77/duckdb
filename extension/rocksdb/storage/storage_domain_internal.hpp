@@ -717,7 +717,7 @@ struct DomainCore {
 	      read_workspace(std::make_shared<HostNativeAdmission>(manager)), pressure_memory(manager, 0) {
 		EncodeSnapshot({catalog, 1, 0, 0});
 		BaseStorageDefaults();
-		this->options.base.verified_pages = CreateVerifiedBasePages(manager);
+		this->options.base.verified_pages = CreateVerifiedBasePages(manager, options.read_only);
 		Require(options.max_metadata_bytes >= 1024 && options.max_metadata_bytes <= idx_t(INT32_MAX) &&
 		            options.max_transaction_bytes >= 1024 && options.max_transaction_bytes <= idx_t(INT32_MAX) &&
 		            options.delta_rows_per_range > 0 && options.id_reservation_size > 0 &&

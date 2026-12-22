@@ -34,7 +34,7 @@ struct BaseFileLayout {
 };
 
 class VerifiedBasePages;
-std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager);
+std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager, bool read_only = false);
 
 struct BaseFileOptions {
 	idx_t page_rows = STANDARD_VECTOR_SIZE;

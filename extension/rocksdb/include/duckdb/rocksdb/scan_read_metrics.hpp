@@ -93,6 +93,7 @@ struct ScanReadMetrics {
 	std::uint64_t base_io_grant_ns {0}, base_payload_file_read_ns {0};
 	std::uint64_t base_payload_auth_ns {0};
 	std::uint64_t base_cached_pages {0}, base_cached_bytes {0}, base_hashed_bytes {0};
+	std::uint64_t base_packed_hits {0};
 	std::uint64_t base_decode_ns {0};
 	std::uint64_t base_copy_ns {0};
 	// Delta fetch/record/index include preflight; positions/value/scatter are ReadData subsets.

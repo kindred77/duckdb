@@ -19,7 +19,7 @@ add_library(rocks_storage_runtime STATIC storage/base_codec.cpp io/base_file.cpp
 target_include_directories(rocks_storage_runtime PUBLIC include PRIVATE
   ${_DUCKDB_PROJECT_SRC_DIR}/third_party/lz4 ${_DUCKDB_PROJECT_SRC_DIR}/third_party/mbedtls/include
   ${_DUCKDB_PROJECT_SRC_DIR}/third_party/rocksdb)
-target_link_libraries(rocks_storage_runtime PUBLIC rocks_storage_contracts PRIVATE duckdb_lz4 duckdb_mbedtls duckdb_rocksdb)
+target_link_libraries(rocks_storage_runtime PUBLIC rocks_storage_contracts PRIVATE duckdb_lz4 duckdb_mbedtls duckdb_rocksdb duckdb_fastpforlib)
 target_link_libraries(rocks_storage_runtime PUBLIC duckdb_roaring)
 set_target_properties(rocks_storage_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 build_extension_library(rocksdb rocksdb_extension.cpp)

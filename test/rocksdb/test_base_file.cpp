@@ -722,6 +722,81 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 	REQUIRE(output.size() == 0);
 }
 
+TEST_CASE("Published integer pages reuse spare block bytes without changing visibility or page identity",
+          "[rocks_base_packed_integers]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto root = TestCreatePath("published-integer-pages");
+	fs.CreateDirectory(root);
+	BaseFileOptions options;
+	options.compress_pages = true;
+	options.page_rows = 1024;
+	DataChunk input;
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1024);
+	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::BIGINT}}, options);
+	for (idx_t page = 0; page < 2; ++page) {
+		input.Reset();
+		{
+			auto values = FlatVector::Writer<int64_t>(input.data[0], 1024);
+			for (idx_t i = 0; i < 1024; ++i) {
+				if (i == 17) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(page ? -int64_t(i) - 1 : int64_t(i));
+				}
+			}
+		}
+		writer.Append(input);
+	}
+	auto prepared = writer.Finish();
+	options.verified_pages = CreateVerifiedBasePages(manager);
+	const auto read = [&](idx_t expected_hits) {
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 2048}, {{1, LogicalType::BIGINT}},
+		                         options);
+		ScanReadMetrics work;
+		DataChunk out;
+		reader.ReadRange(0, 2048, out, &work);
+		REQUIRE(out.size() == 2048);
+		for (idx_t i = 0; i < 2048; ++i) {
+			auto value = out.GetValue(0, i);
+			if (i % 1024 == 17) {
+				REQUIRE(value.IsNull());
+			} else {
+				REQUIRE(value.GetValue<int64_t>() == (i < 1024 ? int64_t(i) : -int64_t(i - 1024) - 1));
+			}
+		}
+		REQUIRE(work.base_packed_hits == expected_hits);
+		return reader.Metrics().payload_bytes;
+	};
+	REQUIRE(read(0) > 0);
+	REQUIRE(read(0) > 0);
+	options.published_version = 17;
+	REQUIRE(read(0) > 0);
+	REQUIRE(read(0) == 0);
+	options.verified_pages = CreateVerifiedBasePages(manager, true);
+	REQUIRE(read(0) > 0);
+	REQUIRE(read(1) == 0);
+	{
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 2048}, {{1, LogicalType::BIGINT}},
+		                         options);
+		ScanReadMetrics work;
+		DataChunk out;
+		const uint32_t selection[] = {17, 1023, 1041, 2047};
+		reader.ReadSelected(selection, out, &work);
+		REQUIRE(work.base_packed_hits == 1);
+		REQUIRE(out.GetValue(0, 0).IsNull());
+		REQUIRE(out.GetValue(0, 1).GetValue<int64_t>() == 1023);
+		REQUIRE(out.GetValue(0, 2).IsNull());
+		REQUIRE(out.GetValue(0, 3).GetValue<int64_t>() == -1024);
+	}
+	++options.published_version;
+	REQUIRE(read(0) > 0);
+	REQUIRE(read(1) == 0);
+	options.verified_pages = CreateVerifiedBasePages(manager, true);
+	REQUIRE(read(0) > 0);
+}
+
 TEST_CASE("Only resident published Base pages defer detection of payload changes", "[rocks_verified_pages]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
@@ -729,7 +804,7 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 	const auto root = TestCreatePath("verified-base-pages");
 	fs.CreateDirectory(root);
 	BaseFileOptions options;
-	const auto mode = GENERATE(0, 1, 2, 3, 4);
+	const auto mode = GENERATE(0, 1, 2, 3, 4, 5);
 	const idx_t rows = mode == 4 ? 64 : mode == 3 ? 2048 : 1024;
 	const bool check_directory = mode == 1;
 	const bool published = mode >= 2;
@@ -737,7 +812,7 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 	if (check_directory) {
 		options.page_rows = 64;
 	}
-	options.compress_pages = false;
+	options.compress_pages = mode == 5;
 	DataChunk input;
 	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, rows);
 	{
@@ -758,14 +833,16 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 		offset = check_directory ? directory : ReadLE(fs, *file, directory + 32, 8);
 	}
 	const auto baseline = manager.GetUsedMemory();
-	options.verified_pages = CreateVerifiedBasePages(manager);
+	options.verified_pages = CreateVerifiedBasePages(manager, mode == 5);
 	idx_t payload_bytes = 0;
 	auto read = [&]() {
 		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, rows}, {{1, LogicalType::BIGINT}},
 		                         options);
 		DataChunk output;
-		reader.ReadRange(0, rows, output);
+		ScanReadMetrics work;
+		reader.ReadRange(0, rows, output, &work);
 		payload_bytes = reader.Metrics().payload_bytes;
+		REQUIRE(work.base_packed_hits == (mode == 5 && !payload_bytes ? 1 : 0));
 		return output.GetValue(0, rows - 1).GetValue<int64_t>();
 	};
 	REQUIRE(read() == int64_t(rows - 1));

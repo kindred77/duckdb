@@ -1,6 +1,7 @@
 #include "duckdb/rocksdb/scan_read_metrics.hpp"
 #include "duckdb/rocksdb/base_file.hpp"
 #include "duckdb/rocksdb/base_codec.hpp"
+#include "duckdb/common/bitpacking.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -1097,6 +1099,64 @@ struct BaseSegmentLayout {
 
 static constexpr idx_t MAX_VERIFIED_SYNOPSIS_BYTES = 480;
 
+// The immutable block keeps its encoded payload. Only use spare bytes after it.
+struct PackedPage {
+	static constexpr idx_t HEADER_SIZE = 2 * sizeof(uint64_t);
+	static constexpr idx_t BYTES_PER_EIGHT_ROWS = 1 + 8 * sizeof(uint64_t);
+
+	static bool Eligible(const Page &page, const LogicalType &type) {
+		return page.compression == 1 && type.id() == LogicalTypeId::BIGINT && page.row_count % 64 == 0 &&
+		       page.row_count <= STANDARD_VECTOR_SIZE &&
+		       page.decoded_length == idx_t(page.row_count) / 8 * BYTES_PER_EIGHT_ROWS &&
+		       page.stored_length < page.decoded_length;
+	}
+
+	static idx_t Header(idx_t length) {
+		return (length + 7) & ~idx_t(7);
+	}
+	static void Save(BufferHandle &buffer, idx_t length, std::span<uint8_t> raw) {
+		const auto offset = Header(length);
+		const auto capacity = buffer.GetFileBuffer().Size();
+		if (capacity < offset + HEADER_SIZE) {
+			return;
+		}
+		auto dst = buffer.GetDataMutable() + offset;
+		Store<uint64_t>(0, dst);
+		if (raw.empty()) {
+			return;
+		}
+		const auto mask = raw.size() / BYTES_PER_EIGHT_ROWS;
+		const auto count = mask * 8;
+		auto values = reinterpret_cast<uint64_t *>(raw.data() + mask);
+		uint64_t bits = 0;
+		for (idx_t i = 0; i < count; ++i) {
+			bits |= values[i];
+		}
+		const auto width = uint8_t(std::bit_width(bits));
+		if (!width || width == 64 ||
+		    offset + HEADER_SIZE + mask + BitpackingPrimitives::GetRequiredSize(count, width) > capacity) {
+			return;
+		}
+		memcpy(dst + HEADER_SIZE, raw.data(), mask);
+		BitpackingPrimitives::PackBuffer<uint64_t, true>(dst + HEADER_SIZE + mask, values, count, width);
+		Store<uint64_t>(width, dst + 8);
+		Store<uint64_t>(raw.size(), dst);
+	}
+	static uint8_t Width(BufferHandle &buffer, const Page &page) {
+		const auto offset = Header(page.stored_length);
+		const auto capacity = buffer.GetFileBuffer().Size();
+		if (capacity < offset + HEADER_SIZE) {
+			return 0;
+		}
+		auto src = buffer.Ptr() + offset;
+		if (Load<uint64_t>(src) != page.decoded_length) {
+			return 0;
+		}
+		const auto width = Load<uint64_t>(src + 8);
+		return width < 64 && offset + HEADER_SIZE + (page.row_count / 8) * (width + 1) <= capacity ? uint8_t(width) : 0;
+	}
+};
+
 class VerifiedBasePages {
 public:
 	struct Identity {
@@ -1130,7 +1190,10 @@ private:
 	static constexpr idx_t MIN_PUBLISHED_LENGTH = 512;
 
 public:
-	explicit VerifiedBasePages(BufferManager &manager) : metadata(manager, 0) {
+	VerifiedBasePages(BufferManager &manager, bool read_only) : metadata(manager, 0), read_only(read_only) {
+	}
+	bool PacksIntegers() const {
+		return read_only;
 	}
 	bool Owns(BufferManager &manager) const {
 		return &manager == &metadata.manager;
@@ -1142,10 +1205,11 @@ public:
 	bool Matches(const Hash &digest, const_data_ptr_t data, idx_t length) {
 		return length >= 1024 && length <= MAX_LENGTH && AccessSlot(digest, data, length, false);
 	}
-	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length, optional_ptr<const Identity> identity) {
+	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length, optional_ptr<const Identity> identity,
+	              std::span<uint8_t> raw) {
 		if (length >= (identity ? MIN_PUBLISHED_LENGTH : 1024) &&
 		    length <= (identity ? metadata.manager.GetBlockSize() : MAX_LENGTH)) {
-			AccessSlot(digest, data, length, true, false, identity);
+			AccessSlot(digest, data, length, true, false, identity, nullptr, raw);
 		}
 	}
 	bool VerifyColumn(BufferManager &manager, string &bytes, const Hash &expected) {
@@ -1242,7 +1306,8 @@ private:
 	}
 
 	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish, bool directory = false,
-	                optional_ptr<const Identity> identity = nullptr, optional_ptr<BufferHandle> output = nullptr) {
+	                optional_ptr<const Identity> identity = nullptr, optional_ptr<BufferHandle> output = nullptr,
+	                std::span<uint8_t> raw = {}) {
 		auto &manager = metadata.manager;
 		std::call_once(initialize, [&] {
 			constexpr auto per_slot = sizeof(Entry) + sizeof(BlockHandle) + 128;
@@ -1336,6 +1401,9 @@ private:
 					entry.block = buffer.GetBlockHandle();
 				}
 				memcpy(buffer.GetDataMutable(), data, length);
+				if (identity && PacksIntegers()) {
+					PackedPage::Save(buffer, length, raw);
+				}
 				entry.identity = identity ? *identity : Identity {};
 				entry.digest = digest;
 				entry.length = length;
@@ -1359,6 +1427,7 @@ private:
 
 private:
 	StorageReservation metadata;
+	const bool read_only;
 	std::once_flag initialize;
 	bool synopses = false;
 	unsafe_unique_array<Entry> entries;
@@ -1377,8 +1446,8 @@ bool VerifyDirectory(const BaseFileMetadata &metadata, string &bytes, const Hash
 }
 } // namespace
 
-std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager) {
-	return std::make_shared<VerifiedBasePages>(manager);
+std::shared_ptr<VerifiedBasePages> CreateVerifiedBasePages(BufferManager &manager, bool read_only) {
+	return std::make_shared<VerifiedBasePages>(manager, read_only);
 }
 
 bool synopsis::VerifyPayload(VerifiedBasePages &cache, std::string_view payload,
@@ -1467,10 +1536,43 @@ struct BaseSegmentReader::State {
 		}
 		const auto encoded = pinned.IsValid() ? pinned.Ptr() : payload.get();
 		auto bytes = std::string_view(reinterpret_cast<const char *>(encoded), page.stored_length);
+		AllocatedData unpacked;
+		std::span<uint8_t> raw;
+		if (published && cache->PacksIntegers() && PackedPage::Eligible(page, type) &&
+		    page.decoded_length <= options.max_page_bytes) {
+			auto width = pinned.IsValid() ? PackedPage::Width(pinned, page) : 0;
+			if (width || remember) {
+				auto &scratch = append_buffer ? *append_buffer : unpacked;
+				if (!scratch.get()) {
+					scratch = allocator.Allocate(page.decoded_length);
+				}
+				auto dst = scratch.get();
+				ScanReadTimer restore(scan_metrics, &ScanReadMetrics::base_decode_ns);
+				if (width) {
+					auto src = encoded + PackedPage::Header(page.stored_length) + PackedPage::HEADER_SIZE;
+					if (scan_metrics) {
+						++scan_metrics->base_packed_hits;
+					}
+					auto mask = page.row_count / 8;
+					memcpy(dst, src, mask);
+					BitpackingPrimitives::UnPackBuffer<uint64_t>(dst + mask, src + mask, page.row_count,
+					                                             uint8_t(width));
+				} else {
+					DecompressColumnPage(bytes, {dst, page.decoded_length});
+				}
+				raw = {dst, page.decoded_length};
+				bytes = {reinterpret_cast<const char *>(dst), page.decoded_length};
+			}
+		}
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
-			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,
-			                           page.null_count,           page.decoded_length, bytes};
+			const ColumnPageView view {StoragePhysicalType(type),
+			                           page.row_count,
+			                           page.encoding,
+			                           raw.empty() ? page.compression : uint8_t(0),
+			                           page.null_count,
+			                           page.decoded_length,
+			                           bytes};
 			if (target) {
 				ScatterSelectedPageInto(view, allocator, *target, positions, options.max_page_bytes);
 			} else if (pinned.IsValid() && !retained_owner && !page.compression &&
@@ -1483,7 +1585,7 @@ struct BaseSegmentReader::State {
 				                           bool(append_buffer));
 			} else if (append_buffer) {
 				std::span<uint8_t> scratch;
-				if (page.compression && type.id() != LogicalTypeId::VARCHAR && page.decoded_length) {
+				if (view.compression && type.id() != LogicalTypeId::VARCHAR && page.decoded_length) {
 					if (!append_buffer->get()) {
 						*append_buffer = allocator.Allocate(page.decoded_length);
 					}
@@ -1495,7 +1597,7 @@ struct BaseSegmentReader::State {
 			}
 		}
 		if (remember) {
-			cache->Remember(page.digest, payload.get(), page.stored_length, published ? &identity : nullptr);
+			cache->Remember(page.digest, payload.get(), page.stored_length, published ? &identity : nullptr, raw);
 		}
 		if (scan_metrics) {
 			++scan_metrics->base_pages_decoded;
