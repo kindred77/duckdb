@@ -392,6 +392,25 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
 }
 
+static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budget) {
+	reference<const CostContext> current = root;
+	while (current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		auto &child = *current.get().children.front();
+		auto operation = current.get().input.operation;
+		if (operation == CostOperation::HASH_AGGREGATE || operation == CostOperation::PERFECT_HASH_AGGREGATE ||
+		    operation == CostOperation::PARTITIONED_AGGREGATE) {
+			const auto &join = child.input;
+			return join.operation == CostOperation::HASH_JOIN && join.inputs.size() == 2 &&
+			       !join.output.has_unknown_rows && !join.inputs[0].has_unknown_rows &&
+			       !join.inputs[1].has_unknown_rows &&
+			       join.output.global_rows > MaxValue(join.inputs[0].global_rows, join.inputs[1].global_rows);
+		}
+		current = child;
+	}
+	return false;
+}
+
 std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType type) {
 	switch (type) {
 	case LogicalOperatorType::LOGICAL_UPDATE:
@@ -809,26 +828,6 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
-	if (!options.stages && policy.enabled && eligible.has_mark &&
-	    (eligible.grouped_aggregates >= 2 || (eligible.grouped_aggregates && eligible.materialized_join_graph &&
-	                                          !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN))) &&
-	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
-	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER) && remaining / 8 > 0) {
-		// Explore grouped alternatives before join expansion can exhaust the query budget.
-		vector<RuleId> aggregate_rules;
-		for (auto i = aggregate_begin; i < aggregate_end; i++) {
-			aggregate_rules.emplace_back(i);
-		}
-		stages[1] = {SearchStageId(1), std::move(aggregate_rules), remaining / 8};
-		stages.push_back({SearchStageId(2), nullopt, remaining / 2});
-		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
-		stages.push_back({SearchStageId(3), vector<RuleId> {}});
-	} else if (!options.stages && policy.enabled && eligible.grouped_join_graph &&
-	           !policy.disabled.count(OptimizerType::JOIN_ORDER) && remaining / 8 > 0) {
-		// Join enumeration can invalidate the grouped winner before its new inputs have been priced.
-		stages[1].optional_work_limit = remaining / 8;
-		stages.push_back({SearchStageId(2), vector<RuleId> {}});
-	}
 	NativeStatisticsProvider statistics(context, memo, budget);
 	NativePhysicalCandidateProvider provider(context, memo, statistics);
 	RequiredProperties required;
@@ -842,6 +841,33 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	                    profile_enabled ? &task_profile : nullptr);
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
+	const bool default_search = !options.stages && policy.enabled && remaining / 8 > 0;
+	const bool grouped_graph =
+	    default_search && eligible.grouped_join_graph && !policy.disabled.count(OptimizerType::JOIN_ORDER);
+	const bool reuse =
+	    default_search && eligible.has_mark &&
+	    (eligible.grouped_aggregates >= 2 || (eligible.grouped_aggregates && eligible.materialized_join_graph &&
+	                                          !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN))) &&
+	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
+	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER);
+	const bool expanding = grouped_graph && incumbent &&
+	                       !policy.disabled.count(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) &&
+	                       HasExpandingGroupedJoin(*incumbent, budget);
+	if (reuse || expanding) {
+		// Explore grouped alternatives before join expansion can exhaust the query budget.
+		vector<RuleId> aggregate_rules;
+		for (auto i = aggregate_begin; i < aggregate_end; i++) {
+			aggregate_rules.emplace_back(i);
+		}
+		stages[1] = {SearchStageId(1), std::move(aggregate_rules), remaining / 8};
+		stages.push_back({SearchStageId(2), nullopt, reuse ? remaining / 2 : remaining / 8});
+		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
+		stages.push_back({SearchStageId(3), vector<RuleId> {}});
+	} else if (grouped_graph) {
+		// Join enumeration can invalidate the grouped winner before its new inputs have been priced.
+		stages[1].optional_work_limit = remaining / 8;
+		stages.push_back({SearchStageId(2), vector<RuleId> {}});
+	}
 	info.had_incumbent = (!info.search_finished || info.had_incumbent) && incumbent != nullptr;
 	info.incumbent_cost += incumbent ? incumbent->cost.total : 0;
 	info.initial_contexts += engine.GetContextCount();
