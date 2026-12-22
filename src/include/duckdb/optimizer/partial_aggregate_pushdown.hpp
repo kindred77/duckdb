@@ -27,9 +27,9 @@ public:
 	bool TryGenerateDoubleEagerCandidate(unique_ptr<LogicalOperator> &op);
 
 private:
-	bool CanGenerateCandidate(const unique_ptr<LogicalOperator> &op);
+	bool PrepareCandidate(const unique_ptr<LogicalOperator> &op);
 	//! Inline projection chains between the aggregate and comparison join.
-	bool FuseInterveningProjections(LogicalOperator &op);
+	bool FuseInterveningProjections(LogicalOperator &op, bool restrict_inlining = false);
 	//! Double-eager (Yan & Larson "eager group-by-count"): pre-aggregate BOTH join inputs by the join key and
 	//! reconstruct aggregates above by repeating each side's state by the other side's row count.
 	bool TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op, bool apply_heuristics = true);

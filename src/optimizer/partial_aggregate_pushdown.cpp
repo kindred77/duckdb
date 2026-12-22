@@ -1261,7 +1261,7 @@ static void DEInlineProjection(unique_ptr<Expression> &expr, const LogicalProjec
 	                                      [&](unique_ptr<Expression> &child) { DEInlineProjection(child, proj); });
 }
 
-bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op) {
+bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op, bool restrict_inlining) {
 	if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.children.size() != 1) {
 		return false;
 	}
@@ -1287,16 +1287,41 @@ bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op) {
 		}
 	}
 	auto &aggr = op.Cast<LogicalAggregate>();
-	auto inline_all = [&](unique_ptr<Expression> &e) {
-		for (auto &proj : projections) {
-			DEInlineProjection(e, proj.get());
+	for (auto &entry : projections) {
+		auto &proj = entry.get();
+		if (restrict_inlining) {
+			optimizer.context.InterruptCheck();
+			for (auto &expr : proj.expressions) {
+				if (expr->CanThrow()) {
+					return false;
+				}
+			}
+			// Bound expansion across projection chains by keeping shared computations in their original layer.
+			column_binding_set_t used;
+			bool repeated = false;
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    aggr, [&](optional_ptr<const unique_ptr<Expression>> expression) {
+				    ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				        **expression, [&](const BoundColumnRefExpression &ref) {
+					        auto binding = ref.Binding();
+					        if (binding.table_index == proj.table_index &&
+					            proj.expressions.at(binding.column_index.GetIndex())->GetExpressionClass() !=
+					                ExpressionClass::BOUND_COLUMN_REF &&
+					            !used.insert(binding).second) {
+						        repeated = true;
+					        }
+				        });
+			    });
+			if (repeated) {
+				return false;
+			}
 		}
-	};
-	for (auto &group : aggr.groups) {
-		inline_all(group);
-	}
-	for (auto &expr : aggr.expressions) {
-		inline_all(expr);
+		for (auto &group : aggr.groups) {
+			DEInlineProjection(group, proj);
+		}
+		for (auto &expr : aggr.expressions) {
+			DEInlineProjection(expr, proj);
+		}
 	}
 	op.children[0] = std::move(projections.back().get().children[0]);
 	return true;
@@ -1324,7 +1349,7 @@ unique_ptr<Expression> PartialAggregatePushdown::VisitReplace(BoundColumnRefExpr
 	return nullptr;
 }
 
-bool PartialAggregatePushdown::CanGenerateCandidate(const unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator> &op) {
 	optimizer.context.InterruptCheck();
 	if (optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) || !op ||
 	    op->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -1383,15 +1408,16 @@ bool PartialAggregatePushdown::CanGenerateCandidate(const unique_ptr<LogicalOper
 		return false;
 	}
 	replacement_map.clear();
-	return true;
+	return op->children.size() == 1 &&
+	       (op->children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION || FuseInterveningProjections(*op, true));
 }
 
 bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<LogicalOperator> &op) {
-	return CanGenerateCandidate(op) && (TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false));
+	return PrepareCandidate(op) && (TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false));
 }
 
 bool PartialAggregatePushdown::TryGenerateDoubleEagerCandidate(unique_ptr<LogicalOperator> &op) {
-	return CanGenerateCandidate(op) && TryDoubleEagerPushdown(op, false);
+	return PrepareCandidate(op) && TryDoubleEagerPushdown(op, false);
 }
 
 bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
