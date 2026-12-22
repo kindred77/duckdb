@@ -2144,3 +2144,21 @@ Linux reldebug 串行核对构建，单 worker、最多两线程、零重试。�
 
 - cbo_elimination、cbo_prune_join、cbo_a58_unused_aggregate_policy、cbo_column_lifetime
 - cbo_cse_client、cbo_left_recursive_key、cbo_shared_join_root、cbo_shared_window、cbo_join_rules
+
+### 嵌套投影的窗口输出与副作用
+
+2026-12-22，f68476b7566 上复现。取 unused_window_columns.test 第 60–62 行建表和第 198 行至末尾。
+默认配置通过，开发 CBO 预算 300000 在 count(*) 读取含未用 ntile(0) 的子查询时报参数错误。
+无过滤时不会触发窗口消除前的裁列，未使用的表达式进入了执行器。
+
+在 NativeRuleAdapter 的既有遍历识别直接读取窗口的嵌套投影。沿用入 Memo 前的
+RemoveUnusedColumns 和必需工作计量，遵守 UNUSED_COLUMNS 开关，排除写入 CTE。
+窗口表达式自身的易变性、绑定压缩及子投影需求仍由原生裁列器处理。没有新增规则或依赖。
+首版用全树同时存在嵌套投影和窗口作条件，导致固定分区 UNION 在重审时被拒绝，已撤回该条件。
+
+最终 Linux reldebug 串行增量构建，单 worker、最多两线程，最高采样 75°C。分区窗口、输入布局、
+列生命周期、共享、规范化、连接及聚合裁列共 20 项通过。warnings_as_errors 下
+native_window_rewrites.test 与 shared_ranking_window.test 均通过。新增的预算 0 和 300000
+对照验证未使用的 ntile 不抛错、同层 nextval 恰好执行三次，读取 ntile 或禁用裁列时保留错误。
+开发配置的原始片段与完整 unused_window_columns.test 均通过，片段不重复计数。各批零跳过。
+仅关闭该执行错误，其他算子的未读输出及写入 CTE 不从该结果推断。

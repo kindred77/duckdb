@@ -299,6 +299,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
+	bool has_projected_window = false;
 	bool has_window_filter = false;
 	bool has_unnest_filter = false;
 	bool has_reader_pushdown = false;
@@ -336,6 +337,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			has_window_filter |= input->type == LogicalOperatorType::LOGICAL_WINDOW;
 			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
 		}
+		has_projected_window |= entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		                        op.children.size() == 1 &&
+		                        op.children.front()->type == LogicalOperatorType::LOGICAL_WINDOW;
 		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
@@ -555,8 +559,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool fuse_window =
 	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
 	const bool prune_join = eliminate_joins && has_nested_projection;
+	// Unused window outputs can throw. Resolve their consumers before optional search starts.
+	const bool prune_window = has_projected_window && !plan->CTEContainsDML();
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
-	    (eliminate_window || removed_keys || !views.empty() ||
+	    (prune_window || eliminate_window || removed_keys || !views.empty() ||
 	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
 	     (prune_join && ReserveInputPass(budget, nodes)))) {
 		auto prune = [&]() {
