@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "cbo_table_in_out_helpers.hpp"
+#include "cbo_cost_graph.hpp"
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
@@ -2574,7 +2575,8 @@ TEST_CASE("CBO native recipe identity is immutable and rejects stale Memo versio
 	con.Rollback();
 }
 
-TEST_CASE("CBO native canonical output columns survive typed slot permutations", "[cbo][cbo_physical_candidates]") {
+TEST_CASE("CBO native canonical output columns survive typed slot permutations",
+          "[cbo][cbo_physical_candidates][cbo_layout_graph]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2592,6 +2594,10 @@ TEST_CASE("CBO native canonical output columns survive typed slot permutations",
 	auto result = engine.Optimize(root, required);
 	REQUIRE(result.best);
 	REQUIRE(result.best->properties.Satisfies(required, LocalTopology()));
+	auto graph = InspectCostGraph(memo, engine, *result.best);
+	CHECK(graph.layouts.at(root.index) == required.columns);
+	CHECK(graph.layouts.at(swapped.index) ==
+	      vector<PropertyColumn> {{1, LogicalType::VARCHAR}, {0, LogicalType::INTEGER}});
 	con.Rollback();
 }
 

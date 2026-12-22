@@ -7,6 +7,8 @@
 namespace duckdb {
 
 struct CandidateCostGraph {
+	vector<vector<ColumnBinding>> bindings;
+	vector<vector<PropertyColumn>> layouts;
 	vector<vector<idx_t>> members;
 	vector<vector<idx_t>> contexts;
 	vector<RequiredProperties> requests;
@@ -82,6 +84,22 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 	REQUIRE(winner.IsExecutable());
 	for (idx_t i = 0; i < memo.GetGroupCount(); i++) {
 		const auto group = GroupId(i);
+		const auto owner = memo.ResolveGroup(group);
+		const auto layout = memo.GetOutputLayout(group);
+		const auto canonical = memo.GetOutputLayout(owner);
+		const auto forward = memo.GetSlotMapping(group, owner);
+		const auto backward = memo.GetSlotMapping(owner, group);
+		graph.bindings.push_back(memo.GetOriginalOutputBindings(group));
+		graph.layouts.emplace_back();
+		REQUIRE(layout.GetColumnCount() == canonical.GetColumnCount());
+		REQUIRE(layout.GetColumnCount() == graph.bindings.back().size());
+		for (idx_t slot = 0; slot < layout.GetColumnCount(); slot++) {
+			const auto target = forward.GetTarget(slot);
+			REQUIRE(backward.GetTarget(target) == slot);
+			REQUIRE(layout.GetBinding(slot) == graph.bindings.back()[slot]);
+			REQUIRE(layout.GetType(slot).EqualsIncludingCollation(canonical.GetType(target)));
+			graph.layouts.back().push_back({target, layout.GetType(slot)});
+		}
 		for (auto id : memo.GetGroupExpressions(group)) {
 			vector<idx_t> member {i, memo.ResolveGroup(group).index, id.index, idx_t(memo.IsLogicalExpression(id))};
 			if (memo.IsLogicalExpression(id)) {
@@ -157,6 +175,10 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 			REQUIRE(record.cost.rejection == stored.rejection);
 			REQUIRE(record.cost.total <= price.total);
 			REQUIRE(record.properties.Satisfies(key.required, key.environment.topology));
+			const auto &layout = graph.layouts.at(key.group.index);
+			for (const auto &column : record.properties.columns) {
+				REQUIRE(column.type.EqualsIncludingCollation(layout.at(column.slot).type));
+			}
 			edges.insert(edges.end(),
 			             {idx_t(price.feasible), idx_t(price.rejection), price.threads, idx_t(price.statistics_unknown),
 			              idx_t(price.memory_is_estimate), idx_t(price.memory_check_deferred)});
@@ -180,6 +202,8 @@ inline void CheckCostGraph(const CandidateCostGraph &actual, const CandidateCost
 			REQUIRE(left[i] == right[i]);
 		}
 	};
+	compare(actual.bindings, reference.bindings);
+	compare(actual.layouts, reference.layouts);
 	compare(actual.members, reference.members);
 	compare(actual.contexts, reference.contexts);
 	compare(actual.requests, reference.requests);
