@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
 #include "cbo_cost_graph.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -979,17 +980,22 @@ TEST_CASE("CBO competes native perfect hash aggregation against hash aggregation
 	con.Rollback();
 }
 
-TEST_CASE("CBO perfect hash eligibility keeps sparse distinct and grouping sets on hash",
+TEST_CASE("CBO weighs dense slots against hash setup and keeps DISTINCT deduplication on hash",
           "[cbo][cbo_optimizer][cbo_perfect_aggregate]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE co_sparse(k BIGINT,v INTEGER); "
 	                          "INSERT INTO co_sparse VALUES(-9000000000,1),(9000000000,2); "
-	                          "CREATE TABLE co_sparse_legal(k INTEGER); INSERT INTO co_sparse_legal VALUES(0),(1000)"));
+	                          "CREATE TABLE co_sparse_legal(k INTEGER); INSERT INTO co_sparse_legal VALUES(0),(1000);"
+	                          "CREATE TABLE co_sparse_wide(k INTEGER); INSERT INTO co_sparse_wide VALUES(0),(200000)"));
+	const auto threshold = GENERATE(0, 12, 18);
+	CAPTURE(threshold);
+	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=" + to_string(threshold)));
 	const vector<string> queries {"SELECT k,sum(v) FROM co_sparse GROUP BY k",
 	                              "SELECT k,count(*) FROM co_sparse_legal GROUP BY k",
 	                              "SELECT v,count(DISTINCT k) FROM co_sparse GROUP BY v",
-	                              "SELECT v,count(*) FROM co_sparse GROUP BY GROUPING SETS((v),())"};
+	                              "SELECT v,count(*) FROM co_sparse GROUP BY GROUPING SETS((v),())",
+	                              "SELECT k,count(*) FROM co_sparse_wide GROUP BY k"};
 	auto tuples = [](QueryResult &result) {
 		vector<string> rows;
 		for (idx_t row = 0; row < result.Collection().Count(); row++) {
@@ -1017,9 +1023,15 @@ TEST_CASE("CBO perfect hash eligibility keeps sparse distinct and grouping sets 
 			auto logical = BindOptimizerQuery(con, sql, binder);
 			CostBasedOptimizer optimizer(*binder, *con.context);
 			auto physical = optimizer.Optimize(std::move(logical));
-			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) == 0);
+			// A grouping-set cascade can use a dense producer, unlike the original multi-set aggregate.
+			const bool dense = threshold > 0 && (shape == 1 || shape == 2 || shape == 3);
+			if (shape == 3 && dense) {
+				REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::UNION) == 1);
+			}
+			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY) ==
+			        idx_t(dense));
 			REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY) ==
-			        (shape == 2 ? 2 : 1));
+			        (shape == 2 ? 2 : 1) - idx_t(dense));
 			if (shape == 2) {
 				idx_t deduplications = 0;
 				idx_t ordinary_counts = 0;
@@ -1027,7 +1039,13 @@ TEST_CASE("CBO perfect hash eligibility keeps sparse distinct and grouping sets 
 				while (!nodes.empty()) {
 					auto &node = nodes.back().get();
 					nodes.pop_back();
-					if (node.type == PhysicalOperatorType::HASH_GROUP_BY) {
+					if (node.type == PhysicalOperatorType::PERFECT_HASH_GROUP_BY) {
+						auto &data = node.Cast<PhysicalPerfectHashAggregate>();
+						REQUIRE(data.groups.size() == 1);
+						REQUIRE(data.aggregates.size() == 1);
+						REQUIRE_FALSE(data.aggregates[0]->Cast<BoundAggregateExpression>().IsDistinct());
+						ordinary_counts++;
+					} else if (node.type == PhysicalOperatorType::HASH_GROUP_BY) {
 						const auto &data = node.Cast<PhysicalHashAggregate>().grouped_aggregate_data;
 						deduplications += data.groups.size() == 2 && data.aggregates.empty();
 						if (data.groups.size() == 1 && data.aggregates.size() == 1) {
@@ -3864,6 +3882,35 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 			}
 		}
 		config.get_result_collector = nullptr;
+	}
+}
+
+TEST_CASE("CBO prices the extra hash sink against a direct dense aggregate", "[cbo][cbo_grouped_join_setup]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=2; CREATE TABLE fact AS SELECT i%1000 AS k, (i*17)%100 AS m FROM range(100000) t(i);"
+	    "CREATE TABLE dim AS SELECT i AS k,i%7 AS a,i%11 AS b,i%13 AS c,i%17 AS d FROM range(1000) t(i); ANALYZE"));
+	for (const string &keys : vector<string> {"dim.k", "a", "a,b,c,d"}) {
+		CAPTURE(keys);
+		const auto sql = "SELECT " + keys + ",sum(m) FROM fact JOIN dim ON fact.k=dim.k GROUP BY " + keys;
+		for (bool enabled : {false, true}) {
+			CAPTURE(enabled);
+			REQUIRE_NO_FAIL(con.Query(enabled ? "RESET disabled_optimizers"
+			                                  : "SET disabled_optimizers='partial_aggregate_pushdown'"));
+			con.BeginTransaction();
+			shared_ptr<Binder> binder;
+			auto query = BindOptimizerQuery(con, sql, binder);
+			CostBasedOptimizer optimizer(*binder, *con.context);
+			auto physical = optimizer.Optimize(std::move(query));
+			auto dense = OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::PERFECT_HASH_GROUP_BY);
+			auto regular = OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_GROUP_BY);
+			auto &info = optimizer.GetInfo();
+			CAPTURE(info.selected_cost, info.incumbent_cost, info.optional_work, dense, regular);
+			CHECK(regular == (keys == "a,b,c,d" ? 1 : 0));
+			CHECK(dense == (enabled || keys != "a,b,c,d" ? 1 : 0));
+			con.Commit();
+		}
 	}
 }
 

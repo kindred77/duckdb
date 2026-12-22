@@ -19,6 +19,7 @@
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/execution/radix_ht_memory.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
@@ -2876,12 +2877,12 @@ TEST_CASE("CBO native projection registration work grows linearly with column co
 	con.Rollback();
 }
 
-TEST_CASE("CBO native comparison key work charges both input cardinalities", "[cbo][cbo_physical_candidates]") {
+TEST_CASE("CBO native comparison key work charges both input batch counts", "[cbo][cbo_physical_candidates]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE cp_key_small(k INTEGER); INSERT INTO cp_key_small VALUES(1); "
-	              "CREATE TABLE cp_key_large(k INTEGER); INSERT INTO cp_key_large SELECT i FROM range(32) t(i)"));
+	              "CREATE TABLE cp_key_large(k INTEGER); INSERT INTO cp_key_large SELECT i FROM range(5000) t(i)"));
 	con.BeginTransaction();
 	for (auto reversed : {false, true}) {
 		Memo memo;
@@ -2897,7 +2898,7 @@ TEST_CASE("CBO native comparison key work charges both input cardinalities", "[c
 		auto batch = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
 		REQUIRE(batch.candidates.size() == 2);
 		for (auto &candidate : batch.candidates) {
-			REQUIRE(candidate.cost.extra_cpu_work == 33);
+			REQUIRE(candidate.cost.extra_cpu_work == 1 + std::ceil(5000.0 / STANDARD_VECTOR_SIZE));
 		}
 	}
 	con.Rollback();
@@ -10694,7 +10695,11 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 		const auto replay_rows = costs[1].distinct_inputs[0].local_rows;
 		// Project the grouping and DISTINCT columns per batch. Hash and replay still consume rows.
 		const auto batches = std::ceil(input_rows / STANDARD_VECTOR_SIZE);
-		CHECK(costs[1].extra_cpu_work == Approx(2 * batches + 5 * input_rows + 2 * replay_rows));
+		auto &manager = BufferManager::GetBufferManager(*con.context);
+		RadixHTMemoryConfig memory(sizeof(idx_t), true, false, 1, manager.GetOperatorMemoryLimit(),
+		                           manager.GetBlockAllocSize());
+		CHECK(costs[1].extra_cpu_work ==
+		      Approx(2 * memory.SinkCapacity() + 2 * batches + 5 * input_rows + 2 * replay_rows));
 		CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
 	} else {
 		CHECK(costs[1].extra_cpu_work == 0);

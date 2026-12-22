@@ -592,11 +592,22 @@ struct NativeComparisonJoinWork {
 	idx_t probe_nodes = 0;
 	idx_t build_nodes = 0;
 	idx_t residual_nodes = 0;
+	idx_t probe_batch_keys = 0;
+	idx_t build_batch_keys = 0;
+
+	void SetKeys(const NativeScalarProperties &scalar) {
+		probe_nodes = scalar.left_key_nodes;
+		build_nodes = scalar.right_key_nodes;
+		probe_batch_keys = scalar.left_batch_keys;
+		build_batch_keys = scalar.right_batch_keys;
+	}
 
 	double Estimate(const CostInput &input) const {
 		const auto probe = input.inputs[0].local_rows;
 		const auto build = input.inputs[1].local_rows;
-		const auto keys = NativeCandidateAdd(double(probe_nodes) * probe, double(build_nodes) * build);
+		const auto keys = NativeCandidateAdd(
+		    EstimateProjectionExpressionWork(input.inputs[0].Batches(), double(probe_nodes), double(probe_batch_keys)),
+		    EstimateProjectionExpressionWork(input.inputs[1].Batches(), double(build_nodes), double(build_batch_keys)));
 		if (!residual_nodes || !build || !probe) {
 			return keys;
 		}
@@ -1654,6 +1665,10 @@ struct NativePhysicalCandidateProvider::State {
 				cursor.sink.reset();
 			}
 			record_layout();
+			// The first chunk creates a local table and clears every pointer, even for a single key.
+			if (!distinct) {
+				cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, double(sink_capacity));
+			}
 			if (!ungrouped && !has_distinct && (force_export || external_rows || sink_copies)) {
 				auto &state_work = *cost.aggregate_state_work;
 				const auto functions = double(layout.GetAggregates().size());
@@ -1821,6 +1836,12 @@ struct NativePhysicalCandidateProvider::State {
 					grouping_cost.groups = rows;
 					grouping_cost.group_state_bytes = double(layout.GetRowWidth());
 					grouping_cost.extra_cpu_work = NativeCandidateAdd(0, 2.0 * double(keys) * qualifying_rows);
+					if (qualifying_rows > 0 || dedup_input.has_unknown_rows) {
+						RadixHTMemoryConfig memory(layout.GetRowWidth(), layout.AllConstant(), false, threads,
+						                           operator_limit, block_size);
+						grouping_cost.extra_cpu_work =
+						    NativeCandidateAdd(grouping_cost.extra_cpu_work, double(memory.SinkCapacity()));
+					}
 					auto estimate = NativeCostModel().GetLowerBound(grouping_cost, CostResources());
 					if (!estimate.feasible) {
 						throw InternalException("Native distinct table is infeasible without resource limits");
@@ -6801,8 +6822,7 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::DELIM_HASH_JOIN:
 		case NativePhysicalImplementation::HASH_JOIN: {
 			const auto &join = op.Cast<LogicalComparisonJoin>();
-			join_work.probe_nodes = scalar.left_key_nodes;
-			join_work.build_nodes = scalar.right_key_nodes;
+			join_work.SetKeys(scalar);
 			const auto key_nodes =
 			    join_work.probe_nodes + join_work.build_nodes + join.duplicate_eliminated_columns.size();
 			D_ASSERT(expression_count >= key_nodes);
@@ -6844,8 +6864,7 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost.extra_cpu_work = NativeCandidateAdd(count * result.cost.inputs[0].local_rows,
 				                                                count * result.cost.inputs[1].local_rows);
 			} else {
-				join_work.probe_nodes = scalar.left_key_nodes;
-				join_work.build_nodes = scalar.right_key_nodes;
+				join_work.SetKeys(scalar);
 				result.cost.extra_cpu_work = join_work.Estimate(result.cost);
 			}
 			break;

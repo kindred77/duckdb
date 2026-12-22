@@ -39,9 +39,12 @@ struct NativeScalarProperties {
 
 	idx_t node_count = 0;
 	idx_t batch_projection_nodes = 0;
-	//! Scalar work evaluated once per input row, before testing residual predicates.
+	//! Scalar work on each join input before testing residual predicates.
 	idx_t left_key_nodes = 0;
 	idx_t right_key_nodes = 0;
+	//! Direct keys reference a vector once per input batch.
+	idx_t left_batch_keys = 0;
+	idx_t right_batch_keys = 0;
 	//! Bytes per row of owned fixed-width result and intermediate vectors in this projection.
 	idx_t fixed_projection_width = 0;
 	bool supported_bindings = true;
