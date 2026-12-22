@@ -14,8 +14,24 @@
 #include <tuple>
 
 namespace duckdb::rocks_storage {
-// One detached copy per read-only attachment. No snapshot or request reservation escapes planning.
+// Detached copies share the attachment budget. No snapshot or request reservation escapes planning.
 struct CachedPlanningLayout {
+	struct IntegerRange {
+		uint32_t group_id, column, page, rows;
+		int64_t minimum, maximum;
+		bool nullable, has_null;
+
+		static bool CanStore(const ScanSynopsisRange &range) {
+			auto plain = [](const LogicalType &type) {
+				return type.id() == LogicalTypeId::BIGINT && !type.HasAlias() && !type.HasExtensionInfo();
+			};
+			auto endpoint = [&](const std::optional<Value> &value) {
+				return value && !value->IsNull() && plain(value->type());
+			};
+			return plain(range.type) && range.values && endpoint(range.values->minimum) &&
+			       endpoint(range.values->maximum);
+		}
+	};
 	explicit CachedPlanningLayout(BufferManager &manager) : memory(manager, 0) {
 	}
 	StorageReservation memory;
@@ -27,6 +43,7 @@ struct CachedPlanningLayout {
 	vector<BaseScanPageLayout> pages;
 	vector<DeltaScanChunkLayout> chunks;
 	vector<ScanSynopsisRange> ranges;
+	vector<IntegerRange> integer_ranges;
 	static void Remember(RocksCatalog &catalog, BufferManager &manager, StorageSourceIdentity identity, TableId table,
 	                     TabletId tablet, bool keyed, idx_t input_limit, const TabletStats &stats,
 	                     const std::shared_ptr<const CachedPlanningLayout> &previous);
@@ -222,6 +239,33 @@ static TabletStats ReadPlanningLayout(SourceFacts &source, TabletId tablet, cons
 		context.InterruptCheck();
 		auto result = hit->stats;
 		result.base_layout->owner = result.delta_layout->owner = result.synopsis_layout->owner = hit;
+		if (!hit->integer_ranges.empty()) {
+			struct ExpandedRanges {
+				std::shared_ptr<Charge> memory;
+				vector<ScanSynopsisRange> ranges;
+			};
+			try {
+				const auto count = hit->integer_ranges.size();
+				auto charge = Reserve(source.workspace, 1024 + count * sizeof(ScanSynopsisRange), context);
+				auto expanded = std::make_shared<ExpandedRanges>();
+				expanded->memory = std::move(charge);
+				expanded->ranges.reserve(count);
+				for (const auto &range : hit->integer_ranges) {
+					expanded->ranges.push_back({range.group_id, range.column, range.page, range.rows,
+					                            LogicalType::BIGINT, range.nullable,
+					                            ScanSynopsisRange::Values {range.has_null, Value::BIGINT(range.minimum),
+					                                                       Value::BIGINT(range.maximum)}});
+				}
+				result.synopsis_layout->ranges = expanded->ranges;
+				result.synopsis_layout->owner = std::move(expanded);
+			} catch (const std::bad_alloc &) {
+				context.InterruptCheck();
+				return read();
+			} catch (const OutOfMemoryException &) {
+				context.InterruptCheck();
+				return read();
+			}
+		}
 		return result;
 	}
 	auto stats = read();
@@ -270,10 +314,21 @@ void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manage
 	}
 	// Allow for vector capacity and the owners of variable-length endpoints.
 	constexpr idx_t MAX_CACHED_BYTES = 1ULL << 20;
-	const auto &other = keyed ? catalog.keyless_planning_layout : catalog.planning_layout;
+	auto &other = keyed ? catalog.keyless_planning_layout : catalog.planning_layout;
 	const auto available = MAX_CACHED_BYTES - (other ? other->memory.bytes : 0);
-	if (bytes > available / 2) {
+	// A compact layout must not displace an ordinary layout or block its admission once idle.
+	const bool compact = bytes > MAX_CACHED_BYTES / 2;
+	const bool replace_other = !compact && bytes > available / 2;
+	if (replace_other && (other.use_count() != 1 || other->integer_ranges.empty())) {
 		return;
+	}
+	if (compact) {
+		// Only complete BIGINT bounds can be restored without retaining a Value or type owner.
+		bytes = 2048 + pages.size_bytes() + chunks.size_bytes() + ranges.size() * sizeof(IntegerRange);
+		if (!catalog.Domain()->Options().read_only || (previous && previous->integer_ranges.empty()) ||
+		    bytes > available / 2 || !std::all_of(ranges.begin(), ranges.end(), IntegerRange::CanStore)) {
+			return;
+		}
 	}
 	try {
 		auto saved = std::make_shared<CachedPlanningLayout>(manager);
@@ -286,7 +341,17 @@ void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manage
 		saved->tablet = tablet;
 		saved->pages.assign(pages.begin(), pages.end());
 		saved->chunks.assign(chunks.begin(), chunks.end());
-		saved->ranges.assign(ranges.begin(), ranges.end());
+		if (compact) {
+			saved->integer_ranges.reserve(ranges.size());
+			for (const auto &range : ranges) {
+				saved->integer_ranges.push_back({range.group_id, range.column_ordinal, range.page_ordinal,
+				                                 range.row_count, range.values->minimum->GetValueUnsafe<int64_t>(),
+				                                 range.values->maximum->GetValueUnsafe<int64_t>(), range.nullable,
+				                                 range.values->has_null});
+			}
+		} else {
+			saved->ranges.assign(ranges.begin(), ranges.end());
+		}
 		auto &copy = saved->stats;
 		copy = stats;
 		copy.base_layout->owner.reset();
@@ -295,6 +360,9 @@ void CachedPlanningLayout::Remember(RocksCatalog &catalog, BufferManager &manage
 		copy.base_layout->pages = saved->pages;
 		copy.delta_layout->chunks = saved->chunks;
 		copy.synopsis_layout->ranges = saved->ranges;
+		if (replace_other) {
+			other.reset();
+		}
 		slot = std::move(saved);
 	} catch (const std::bad_alloc &) {
 	} catch (const OutOfMemoryException &) {

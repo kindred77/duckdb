@@ -624,6 +624,65 @@ TEST_CASE("Scan layouts stay with their attachment and committed source", "[rock
 	lookup("b", "changed");
 }
 
+TEST_CASE("Large integer planning layouts preserve signed bounds and nulls", "[rocks_integer_layout]") {
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	Execute(connection,
+	        "LOAD " + SQLString::ToString(TestBuildDirectory() + "/extension/rocksdb/rocksdb.duckdb_extension"));
+	const auto attach = "ATTACH " + SQLString::ToString(TestCreatePath("integer-layout")) + " AS rocks (TYPE rocksdb";
+	Execute(connection, attach + ")");
+	string columns = "v BIGINT", values = "CASE WHEN i = 0 THEN NULL ELSE i - 2 END";
+	for (idx_t column = 1; column < 64; column++) {
+		columns += ", c" + std::to_string(column) + " BIGINT";
+		values += ", i";
+	}
+	Execute(connection, "CREATE TABLE rocks.main.t(" + columns + ")");
+	Execute(connection, "CREATE TABLE rocks.main.keys(id BIGINT PRIMARY KEY, " + columns + ")");
+	// Independent inserts create enough page summaries to exceed the full layout slot.
+	for (idx_t batch = 0; batch < 52; batch++) {
+		Execute(connection, "INSERT INTO rocks.main.t SELECT " + values + " FROM range(4) r(i)");
+		if (batch < 32) {
+			Execute(connection, "INSERT INTO rocks.main.keys SELECT i + " + std::to_string(batch * 4) + ", " + values +
+			                        " FROM range(4) r(i)");
+		}
+	}
+	Execute(connection, "DETACH rocks");
+	Execute(connection, attach + ", READ_ONLY)");
+	Execute(connection, "SET debug_enable_cbo=true");
+	auto layout = [&](bool keyed = false) {
+		connection.BeginTransaction();
+		auto slot = Catalog::GetCatalog(*connection.context, "rocks").Cast<RocksCatalog>().GetPlanningLayout(keyed);
+		connection.Commit();
+		return slot;
+	};
+	auto count = [&](const string &predicate, int64_t expected) {
+		auto result = RunQuery(connection, "SELECT count(*) FROM rocks.main.t WHERE " + predicate);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == expected);
+	};
+	REQUIRE_FALSE(layout());
+	count("v < 0", 52);
+	auto first = layout();
+	REQUIRE(first);
+	count("v >= -1 AND v <= 1", 156);
+	count("v IS NULL", 52);
+	count("v > 1", 0);
+	count("c63 = 3", 52);
+	REQUIRE(layout() == first);
+	const auto other = "SELECT count(*) FROM rocks.main.keys WHERE v < 0";
+	auto check_keys = [&] {
+		auto result = RunQuery(connection, other);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 32);
+	};
+	check_keys();
+	REQUIRE(layout() == first);
+	first.reset();
+	check_keys();
+	REQUIRE(layout(true));
+	REQUIRE_FALSE(layout());
+}
+
 TEST_CASE("Background Base maintenance resumes after detach and excludes read only attachments",
           "[rocks_base_background_reopen]") {
 	DBConfig config;
