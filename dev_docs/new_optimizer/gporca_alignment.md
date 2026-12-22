@@ -1181,3 +1181,10 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 [等行数替换验证](gporca_alignment_a6_memo_property_handle.md#相同行数下替换连接键统计)已通过。
 近期连接估算不需要额外的属性来源或缓存。下一步按 #4 已有交付回退边界核查执行器约束，
 没有新增证据不重跑留出计时，也不降低共享预留。
+
+### #4 交付边界与 #6 重复规则
+
+相对 3e23ddc0ca5，执行器 ResolveExternalInputs 仍在管线建图后判环并恢复物化，
+成本端保留备用工作表。没有可重启准入调整的新证据，保留 #9 留出风险。
+[第 27 项过滤 MARK](gporca_alignment_a5_family_audit.md#第-27-项-in-改写后的过滤-mark)
+补齐 IN 后的 SEMI 竞争。相邻 SQL 暴露相关子查询的输入准备失败，优先处理该执行阻断。

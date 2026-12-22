@@ -1451,7 +1451,13 @@ TEST_CASE("CBO explores literal MARK builds only for unguarded IN lists", "[cbo]
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t(i INTEGER); INSERT INTO t VALUES (1),(8),(NULL);"
 	                          "SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
 	const string sql = "SELECT i FROM t WHERE i IN (1,3,5,7,9,NULL)";
-	CHECK(ComparisonJoinCandidates(con, sql).count(JoinType::MARK));
+	auto positive = ComparisonJoinCandidates(con, sql);
+	CHECK(positive.count(JoinType::MARK));
+	CHECK(positive.count(JoinType::SEMI));
+	const string negative = "SELECT i FROM t WHERE i NOT IN (1,3,5,7,9,NULL)";
+	auto negated = ComparisonJoinCandidates(con, negative);
+	CHECK(negated.count(JoinType::MARK));
+	CHECK_FALSE(negated.count(JoinType::ANTI));
 	CHECK(ComparisonJoinCandidates(con, "SELECT i NOT IN (1,3,5,7,9,NULL) FROM t").count(JoinType::MARK));
 	CHECK_FALSE(ComparisonJoinCandidates(con, "SELECT CASE WHEN i>0 THEN i IN (1,3,5,7,9,NULL) END FROM t")
 	                .count(JoinType::MARK));
@@ -1463,8 +1469,18 @@ TEST_CASE("CBO explores literal MARK builds only for unguarded IN lists", "[cbo]
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(CHECK_COLUMN(*result, 0, {1}));
 	}
+	auto excluded = con.Prepare(negative);
+	REQUIRE_FALSE(excluded->HasError());
+	InstallFixedQuery(con, *excluded, negative);
+	auto result = excluded->Execute();
+	REQUIRE_NO_FAIL(*result);
+	CHECK(result->RowCount() == 0);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='mark_join_simplifier'"));
+	auto unsimplified = ComparisonJoinCandidates(con, sql);
+	CHECK(unsimplified.count(JoinType::MARK));
+	CHECK_FALSE(unsimplified.count(JoinType::SEMI));
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='in_clause'"));
-	CHECK_FALSE(ComparisonJoinCandidates(con, sql).count(JoinType::MARK));
+	CHECK(ComparisonJoinCandidates(con, sql).empty());
 }
 
 TEST_CASE("CBO rejects cyclic filter alternatives without aborting independent join search",
