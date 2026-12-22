@@ -604,11 +604,15 @@ unique_ptr<TableScanWork> Estimate(const SourceFacts &source, const vector<uint3
 			if (!count || end - begin != count * schema.columns.size()) {
 				return nullptr;
 			}
-			for (auto at = begin; at < end; ++at) {
-				const auto &value = page(at), &pk = page(begin + (at - begin) % count);
-				if (value.column_ordinal != (at - begin) / count || value.page_ordinal != pk.page_ordinal ||
-				    value.first_row_ordinal != pk.first_row_ordinal || value.row_count != pk.row_count) {
-					return nullptr;
+			// The first column defines the page boundaries for every other column.
+			auto at = pk_end;
+			for (idx_t column = 1; column < schema.columns.size(); ++column) {
+				for (auto reference = begin; reference < pk_end; ++reference, ++at) {
+					const auto &value = page(at), &pk = page(reference);
+					if (value.column_ordinal != column || value.page_ordinal != pk.page_ordinal ||
+					    value.first_row_ordinal != pk.first_row_ordinal || value.row_count != pk.row_count) {
+						return nullptr;
+					}
 				}
 			}
 			const bool group_match = may_read(group, UINT32_MAX);
