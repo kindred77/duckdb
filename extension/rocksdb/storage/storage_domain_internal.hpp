@@ -1230,11 +1230,11 @@ struct SnapshotCore {
 	}
 	// Only an empty native iterator on this exact snapshot can supply this proof.
 	void RememberEmptyDeltaGroup(const RowGroupCoordinate &key) const {
-		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		std::lock_guard<std::mutex> guard(empty_delta_gate);
 		empty_delta_groups[std::get<2>(key) % empty_delta_groups.size()] = key;
 	}
 	bool HasEmptyDeltaGroup(const RowGroupCoordinate &key) const {
-		std::lock_guard<std::recursive_mutex> guard(metadata_gate);
+		std::lock_guard<std::mutex> guard(empty_delta_gate);
 		return empty_delta_groups[std::get<2>(key) % empty_delta_groups.size()] == key;
 	}
 	struct CachedBaseLayout {
@@ -1624,6 +1624,8 @@ struct SnapshotCore {
 	const rocksdb::Snapshot *snapshot = nullptr;
 	SnapshotDescriptor descriptor;
 	mutable std::recursive_mutex metadata_gate;
+	// Empty range probes need only the snapshot-local coordinates, independent of Base directory validation.
+	mutable std::mutex empty_delta_gate;
 	mutable std::array<RowGroupCoordinate, 4> empty_delta_groups {};
 	mutable std::map<TableId, StorageTableInfo> tables;
 	mutable std::map<RowGroupCoordinate, StorageRowGroupInfo> row_groups;
