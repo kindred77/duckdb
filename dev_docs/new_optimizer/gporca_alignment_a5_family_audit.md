@@ -2278,3 +2278,26 @@ partial_aggregate_pushdown.test 第 453–515 行 SQL 独立回放，双向 EXCE
 双参数 combine_aggr。计划中的 c2 投影仍在右侧输入内。此例证明可选中双侧预聚合，
 没有证明聚合与连接之间的投影链可融合。原生 FuseInterveningProjections 在 VisitOperator
 中调用，现有两条 CBO 规则仅直接匹配连接，仍需独立核对该入口。
+
+### 第 35 项聚合输入投影链（2026-12-23）
+
+末尾 pj 原例的 c2 在连接右侧，不能检验两层中间投影。新增 cbo_aggregate_projection_chain
+直接绑定聚合、两层投影、比较连接。修改前单侧和双侧合计 0 个候选，修改后两种均生成。
+提取两条候选，关闭下推后分别执行，重复键的和为 120，另一组为 NULL。再次探索 Memo
+版本不变。易变、可抛错、禁用及重复使用计算列的对照均未下推。
+
+沿用 NativeBindingCursor 的递归帧。投影继续匹配自身，到达连接后沿用各规则原有的
+扫描或组边界。只在冻结片段的副本中调用原生 FuseInterveningProjections，逐层检查
+表达式和计算列使用次数，防止重复展开。拒绝时丢弃副本，原计划继续参与竞争。
+单侧和双侧共用根条件，单侧保留原有状态导出能力。没有增加查询开关。
+
+首次扩大匹配后 Q16 剪枝开启时在 300000 用尽预算。仅提前排除 DISTINCT 仍失败，
+恢复原规则注册的独立对照两项均通过。CommonAggregateOptimizer 仅在发现重复表达式时
+产生重映射，在原有可恢复合法性检查中排除不足两个聚合表达式的无效片段，避免复制。
+最终 Q16 两种剪枝、候选成本图和固定根回放通过，保留预算和断言。未据此认定规划性能达标。
+
+Linux reldebug 独立增量树核对 33692 文件。native_rule_adapter.hpp 依赖的 17 个 C++17
+对象和一个 C++20 RocksDB 测试对象、partial_aggregate_pushdown.hpp 的三个 C++17 对象
+均核对编译命令和时间。串行构建最高采样 81°C。最终定向 15 项、相邻 10 项通过，
+零跳过，含默认配置两份 partial_aggregate_pushdown 及 throwing_argument 原文件。
+开发配置 300000 另行回放 pj 段，结果差异为 0，末尾计划出现双参数 combine_aggr。

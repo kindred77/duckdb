@@ -94,6 +94,7 @@ struct AggregateShapeProgress {
 	}
 };
 
+template <bool REQUIRE_COMMON_PAIR = false>
 bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleContext &context) {
 	// Both aggregate output patterns bind a unary chain ending in an opaque group.
 	auto check = [next = optional_ptr<const MemoBinding>(binding)](NativeRuleContext &ctx) mutable {
@@ -101,10 +102,17 @@ bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleCon
 			if (!ctx.budget.TryConsumeWork(SearchWork::MATCH)) {
 				return false;
 			}
-			if (next->children.size() > 1 ||
-			    (next->expression.IsValid() &&
-			     ctx.memo.GetOperatorSnapshot(next->expression).RequiresSeparateEvaluation())) {
+			if (next->children.size() > 1) {
 				return false;
+			}
+			if (next->expression.IsValid()) {
+				auto &snapshot = ctx.memo.GetOperatorSnapshot(next->expression);
+				auto &op = snapshot.GetOperator();
+				if (snapshot.RequiresSeparateEvaluation() ||
+				    (REQUIRE_COMMON_PAIR && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+				     op.expressions.size() < 2)) {
+					return false;
+				}
 			}
 			next = next->children.empty() ? nullptr : &next->children.front();
 		}
@@ -1962,6 +1970,22 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 	}
 }
 
+static bool MatchesPartialAggregate(const LogicalOperator &op, bool allow_exported) {
+	auto &aggr = op.Cast<LogicalAggregate>();
+	if (aggr.preserve_input_order || aggr.groups.empty() || aggr.expressions.empty() || aggr.grouping_sets.size() > 1 ||
+	    !aggr.grouping_functions.empty()) {
+		return false;
+	}
+	for (auto &expr : aggr.expressions) {
+		auto &bound = expr->Cast<BoundAggregateExpression>();
+		if (bound.IsDistinct() || bound.GetFilter() || bound.GetOrderBys() || bound.GetChildren().size() > 1 ||
+		    (!allow_exported && bound.StateExportMode() != AggregateStateExportMode::NONE)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "single_side_aggregate_pushdown";
@@ -1969,11 +1993,10 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	rule.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
 	auto join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {scan, scan});
-	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY, {join});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                  {MemoPattern::CreateProjectedJoinPattern({scan, scan})});
 	rule.root_predicate = [](const LogicalOperator &op) {
-		auto &aggregate = op.Cast<LogicalAggregate>();
-		return !aggregate.preserve_input_order && !aggregate.groups.empty() && !aggregate.expressions.empty() &&
-		       !op.HasVolatileExpressions();
+		return MatchesPartialAggregate(op, true) && !op.HasVolatileExpressions();
 	};
 	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
@@ -2048,7 +2071,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	common.option = OptimizerType::COMMON_AGGREGATE;
 	common.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                    {MemoPattern::CreateProjectionAggregatePattern()});
-	common.legal = AggregateMatchPreservesEvaluation;
+	common.legal = AggregateMatchPreservesEvaluation<true>;
 	common.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, CommonAggregateGeneration());
 	};
@@ -2086,7 +2109,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	unused.option = OptimizerType::UNUSED_COLUMNS;
 	unused.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                    {MemoPattern::CreateAggregateOutputPattern()});
-	unused.legal = AggregateMatchPreservesEvaluation;
+	unused.legal = AggregateMatchPreservesEvaluation<>;
 	unused.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, UnusedAggregateGeneration());
 	};
@@ -2214,7 +2237,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return aggr.grouping_sets.size() >= 2 && aggr.grouping_sets.size() <= 8 && !aggr.preserve_input_order &&
 		       !aggr.expressions.empty();
 	};
-	grouping.legal = AggregateMatchPreservesEvaluation;
+	grouping.legal = AggregateMatchPreservesEvaluation<>;
 	grouping.generate = CreateFrozenFragmentGenerator(
 	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
 		    GroupingSetsOptimizer rewrite(optimizer);
@@ -2288,26 +2311,18 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	eager.name = "double_eager_aggregate_pushdown";
 	eager.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	eager.dependency = NativeRuleDependency::BINDING_LAYOUTS;
-	eager.pattern = aggregate(
-	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
-	                                       {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()}));
+	eager.pattern = aggregate(MemoPattern::CreateProjectedJoinPattern(
+	    {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()}));
 	eager.root_predicate = [](const LogicalOperator &op) {
-		auto &aggr = op.Cast<LogicalAggregate>();
-		if (aggr.preserve_input_order || aggr.groups.empty() || aggr.expressions.empty() ||
-		    aggr.grouping_sets.size() > 1) {
-			return false;
-		}
-		for (auto &expr : aggr.expressions) {
-			auto &bound = expr->Cast<BoundAggregateExpression>();
-			if (bound.IsDistinct() || bound.GetFilter() || bound.GetOrderBys() || bound.GetChildren().size() > 1 ||
-			    bound.StateExportMode() != AggregateStateExportMode::NONE) {
-				return false;
-			}
-		}
-		return true;
+		return MatchesPartialAggregate(op, false);
 	};
 	eager.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-		auto &input = context.memo.GetOperatorSnapshot(binding.children.front().expression);
+		reference<const MemoBinding> current = binding.children.front();
+		while (current.get().children.size() == 1) {
+			context.budget.CheckInterrupt();
+			current = current.get().children.front();
+		}
+		auto &input = context.memo.GetOperatorSnapshot(current.get().expression);
 		return input.GetOperator().Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
 		       !input.RequiresSeparateEvaluation() && !context.GetStatistics().HasRecursiveCTE();
 	};

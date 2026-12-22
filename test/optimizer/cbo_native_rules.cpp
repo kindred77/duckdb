@@ -1838,14 +1838,72 @@ TEST_CASE("CBO registered aggregate alternatives converge and execute with origi
 	con.Rollback();
 }
 
-TEST_CASE("CBO aggregate promise rejects ordered input before enumerating bindings",
+TEST_CASE("CBO generates partial aggregates through safe projection chains",
+          "[cbo][cbo_native_rules][cbo_aggregate_projection_chain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4);
+	CAPTURE(scenario);
+	if (scenario == 3) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	}
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const string measure = scenario == 1 ? "random()" : scenario == 2 ? "CAST(f.s AS DOUBLE)" : "f.v::DOUBLE";
+	const string argument = scenario == 4 ? "m+m" : "m";
+	parser.ParseQuery("SELECT k,sum(" + argument + ") FROM (SELECT k, v*2.0 AS m FROM (SELECT d.k AS k," + measure +
+	                  " AS v FROM native_fact f JOIN native_dim d ON f.k=d.k) x) y GROUP BY k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan->children.at(0));
+	plan->ResolveOperatorTypes();
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	REQUIRE(plan->children.at(0)->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(plan->children.at(0)->children.at(0)->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	auto version = memo.GetVersion();
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	CHECK(memo.GetVersion() == version);
+	unordered_set<string> rules;
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	for (auto &record : search.GetCandidateRecords()) {
+		auto &name = registry.GetRuleName(record.rule);
+		if (record.source != original ||
+		    (name != "single_side_aggregate_pushdown" && name != "double_eager_aggregate_pushdown")) {
+			continue;
+		}
+		rules.insert(name);
+		auto selected = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(selected)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 2);
+		auto &rows = result->Collection();
+		auto first = rows.GetValue(0, 0) == Value::INTEGER(1) ? 0 : 1;
+		CHECK(rows.GetValue(1, first) == Value::DOUBLE(120));
+		CHECK(rows.GetValue(1, 1 - first).IsNull());
+	}
+	CHECK(rules.size() == (scenario == 0 ? 2 : 0));
+	con.Rollback();
+}
+
+TEST_CASE("CBO aggregate promise rejects ordered input and DISTINCT before enumerating bindings",
           "[cbo][cbo_native_rules][cbo_rule_promise]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	NativeAggregateTables(con);
 	con.BeginTransaction();
-	auto input = BindNativeAggregate(con, "sum(f.v)");
-	input.plan->Cast<LogicalAggregate>().preserve_input_order = true;
+	const bool ordered = GENERATE(false, true);
+	auto input = BindNativeAggregate(con, ordered ? "sum(f.v)" : "sum(DISTINCT f.v)");
+	input.plan->Cast<LogicalAggregate>().preserve_input_order = ordered;
 	Optimizer optimizer(*input.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(input.plan));

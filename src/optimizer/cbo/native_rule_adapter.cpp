@@ -836,6 +836,9 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		        operator_type == (projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
 		                                               : LogicalOperatorType::LOGICAL_ORDER_BY));
 	}
+	if (projected_join && operator_type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		return child_count == 1;
+	}
 	return operator_type == type && child_count == children.size();
 }
 
@@ -864,6 +867,12 @@ MemoPattern MemoPattern::CreateJoinRegionPattern() {
 
 MemoPattern MemoPattern::CreateGroupPattern() {
 	return MemoPattern();
+}
+
+MemoPattern MemoPattern::CreateProjectedJoinPattern(vector<MemoPattern> children) {
+	auto result = CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, std::move(children));
+	result.projected_join = true;
+	return result;
 }
 
 MemoPattern MemoPattern::CreateProjectionOrderPattern() {
@@ -1069,6 +1078,11 @@ struct NativeBindingCursor::State {
 			frame.child_pattern = join_child;
 		} else if (pattern.delim_region || pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
 		           pattern.fixed_key || pattern.empty_input || pattern.partition_input) {
+			frame.child_pattern = pattern;
+		} else if (pattern.projected_join && type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			if (memo.GetOperatorSnapshot(expression).RequiresSeparateEvaluation()) {
+				return false;
+			}
 			frame.child_pattern = pattern;
 		} else if (pattern.projection_order || pattern.projection_aggregate) {
 			const bool recurse = type == LogicalOperatorType::LOGICAL_PROJECTION ||
