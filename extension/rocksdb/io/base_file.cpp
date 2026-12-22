@@ -1098,9 +1098,20 @@ struct BaseSegmentLayout {
 static constexpr idx_t MAX_VERIFIED_SYNOPSIS_BYTES = 480;
 
 class VerifiedBasePages {
+public:
+	struct Identity {
+		ObjectId object;
+		CommitVersion version;
+		idx_t offset;
+		Hash footer;
+		bool operator==(const Identity &) const = default;
+	};
+
+private:
 	struct Entry {
 		std::mutex lock;
 		Hash digest {};
+		Identity identity {};
 		idx_t length = 0;
 		shared_ptr<BlockHandle> block;
 		idx_t capacity = 0;
@@ -1117,12 +1128,19 @@ class VerifiedBasePages {
 public:
 	explicit VerifiedBasePages(BufferManager &manager) : metadata(manager, 0) {
 	}
+	bool Owns(BufferManager &manager) const {
+		return &manager == &metadata.manager;
+	}
+	bool Read(const Identity &identity, const Page &page, data_ptr_t output) {
+		return page.stored_length >= 1024 && page.stored_length <= metadata.manager.GetBlockSize() &&
+		       AccessSlot(page.digest, nullptr, page.stored_length, false, false, &identity, output);
+	}
 	bool Matches(const Hash &digest, const_data_ptr_t data, idx_t length) {
 		return length >= 1024 && length <= MAX_LENGTH && AccessSlot(digest, data, length, false);
 	}
-	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length) {
-		if (length >= 1024 && length <= MAX_LENGTH) {
-			AccessSlot(digest, data, length, true);
+	void Remember(const Hash &digest, const_data_ptr_t data, idx_t length, optional_ptr<const Identity> identity) {
+		if (length >= 1024 && length <= (identity ? metadata.manager.GetBlockSize() : MAX_LENGTH)) {
+			AccessSlot(digest, data, length, true, false, identity);
 		}
 	}
 	bool VerifyColumn(BufferManager &manager, string &bytes, const Hash &expected) {
@@ -1199,7 +1217,8 @@ private:
 		return false;
 	}
 
-	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish, bool directory = false) {
+	bool AccessSlot(const Hash &digest, const_data_ptr_t data, idx_t length, bool publish, bool directory = false,
+	                optional_ptr<const Identity> identity = nullptr, data_ptr_t output = nullptr) {
 		auto &manager = metadata.manager;
 		std::call_once(initialize, [&] {
 			constexpr auto per_slot = sizeof(Entry) + sizeof(BlockHandle) + 128;
@@ -1231,7 +1250,8 @@ private:
 		idx_t slot = first + hash % ways;
 		for (idx_t i = first; i < first + ways; ++i) {
 			auto &candidate = entries[i];
-			if (candidate.length == length && candidate.digest == digest) {
+			if (candidate.length == length && candidate.digest == digest &&
+			    (!identity || candidate.identity == *identity)) {
 				slot = i;
 				break;
 			}
@@ -1259,12 +1279,17 @@ private:
 					entry.block = buffer.GetBlockHandle();
 				}
 				memcpy(buffer.GetDataMutable(), data, length);
+				entry.identity = identity ? *identity : Identity {};
 				entry.digest = digest;
 				entry.length = length;
 				entry.referenced = true;
-			} else if (resident && entry.length == length && entry.digest == digest) {
+			} else if (resident && entry.length == length && entry.digest == digest &&
+			           (!identity || entry.identity == *identity)) {
 				auto buffer = manager.Pin(entry.block);
-				if (buffer.IsValid() && memcmp(buffer.Ptr(), data, length) == 0) {
+				if (buffer.IsValid() && (output || memcmp(buffer.Ptr(), data, length) == 0)) {
+					if (output) {
+						memcpy(output, buffer.Ptr(), length);
+					}
 					entry.referenced = true;
 					return true;
 				}
@@ -1340,30 +1365,39 @@ struct BaseSegmentReader::State {
 				return;
 			}
 		}
-		if (scan_metrics) {
-			++scan_metrics->base_gets;
-		}
 		auto payload = allocator.Allocate(page.stored_length);
-		{
-			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_read_ns);
-			ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options, scan_metrics);
-		}
-		if (scan_metrics) {
-			scan_metrics->base_bytes += page.stored_length;
-		}
-		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
-		{
-			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
-			auto cache = reuse ? options.verified_pages.get() : nullptr;
-			if (!cache || !cache->Matches(page.digest, payload.get(), page.stored_length)) {
+		auto cache = reuse ? options.verified_pages.get() : nullptr;
+		const VerifiedBasePages::Identity identity {reference.object_id, options.published_version, page.offset,
+		                                            reference.footer_sha256};
+		const bool published = cache && identity.version && cache->Owns(manager);
+		bool remember = false;
+		if (published && cache->Read(identity, page, payload.get())) {
+			if (scan_metrics) {
+				++scan_metrics->base_cached_pages;
+				scan_metrics->base_cached_bytes += page.stored_length;
+			}
+		} else {
+			{
+				ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_payload_read_ns);
+				ReadBase(fs, *metadata->file, payload.get(), page.stored_length, page.offset, options, scan_metrics);
+			}
+			if (scan_metrics) {
+				++scan_metrics->base_gets;
+				scan_metrics->base_bytes += page.stored_length;
+			}
+			sample.payload_bytes = Add(sample.payload_bytes, page.stored_length);
+			ScanReadTimer timer(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
+			if (published || !cache || !cache->Matches(page.digest, payload.get(), page.stored_length)) {
 				Hash digest;
 				hash_provider->HashBuffer(CryptoHashFunction::SHA256, payload.get(), page.stored_length, digest.data());
 				Require(digest == page.digest, "Base page checksum mismatch");
-				if (cache) {
-					cache->Remember(page.digest, payload.get(), page.stored_length);
+				if (scan_metrics) {
+					scan_metrics->base_hashed_bytes += page.stored_length;
 				}
+				remember = cache != nullptr;
 			}
 		}
+		auto bytes = std::string_view(reinterpret_cast<const char *>(payload.get()), page.stored_length);
 		{
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
 			const ColumnPageView view {StoragePhysicalType(type), page.row_count,      page.encoding, page.compression,
@@ -1383,11 +1417,13 @@ struct BaseSegmentReader::State {
 				DecodeColumnPageInto(view, allocator, decoded, {}, options.max_page_bytes);
 			}
 		}
+		if (remember) {
+			cache->Remember(page.digest, payload.get(), page.stored_length, published ? &identity : nullptr);
+		}
 		if (scan_metrics) {
 			++scan_metrics->base_pages_decoded;
 			scan_metrics->base_rows_decoded += page.row_count;
 		}
-		sample.payload_bytes = Add(sample.payload_bytes, page.stored_length);
 		sample.pages_decoded = Add(sample.pages_decoded, 1);
 		if (retained_owner) {
 			decoded_pages.emplace(page.offset, Vector::Ref(decoded.data[0]));

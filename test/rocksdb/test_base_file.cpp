@@ -722,24 +722,28 @@ TEST_CASE("Base files roundtrip projected ranges across pages and rowgroups with
 	REQUIRE(output.size() == 0);
 }
 
-TEST_CASE("Verified Base pages still detect on-disk changes across readers and eviction", "[rocks_verified_pages]") {
+TEST_CASE("Only resident published Base pages defer detection of payload changes", "[rocks_verified_pages]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	const auto root = TestCreatePath("verified-base-pages");
 	fs.CreateDirectory(root);
 	BaseFileOptions options;
-	const bool check_directory = GENERATE(false, true);
+	const auto mode = GENERATE(0, 1, 2, 3);
+	const idx_t rows = mode == 3 ? 2048 : 1024;
+	const bool check_directory = mode == 1;
+	const bool published = mode >= 2;
+	options.published_version = published ? 17 : 0;
 	if (check_directory) {
 		options.page_rows = 64;
 	}
 	options.compress_pages = false;
 	DataChunk input;
-	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, 1024);
+	input.Initialize(manager.GetBufferAllocator(), {LogicalType::BIGINT}, rows);
 	{
-		auto writer = FlatVector::Writer<int64_t>(input.data[0], 1024);
-		for (int64_t i = 0; i < 1024; ++i) {
-			writer.WriteValue(i);
+		auto writer = FlatVector::Writer<int64_t>(input.data[0], rows);
+		for (idx_t i = 0; i < rows; ++i) {
+			writer.WriteValue(int64_t(i));
 		}
 	}
 	BaseSegmentWriter writer(fs, manager, root, {1, 2, 3, 1, 7}, {{1, LogicalType::BIGINT}}, options);
@@ -755,18 +759,35 @@ TEST_CASE("Verified Base pages still detect on-disk changes across readers and e
 	}
 	const auto baseline = manager.GetUsedMemory();
 	options.verified_pages = CreateVerifiedBasePages(manager);
+	idx_t payload_bytes = 0;
 	auto read = [&]() {
-		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, 1024}, {{1, LogicalType::BIGINT}},
+		BaseSegmentReader reader(fs, manager, root, prepared.Reference(), {7, rows}, {{1, LogicalType::BIGINT}},
 		                         options);
 		DataChunk output;
-		reader.ReadRange(0, 1024, output);
-		return output.GetValue(0, 1023).GetValue<int64_t>();
+		reader.ReadRange(0, rows, output);
+		payload_bytes = reader.Metrics().payload_bytes;
+		return output.GetValue(0, rows - 1).GetValue<int64_t>();
 	};
-	REQUIRE(read() == 1023);
-	REQUIRE(read() == 1023);
+	REQUIRE(read() == int64_t(rows - 1));
+	REQUIRE(payload_bytes > 0);
+	if (mode == 3) {
+		REQUIRE(payload_bytes > 16384);
+	}
+	REQUIRE(read() == int64_t(rows - 1));
+	REQUIRE((payload_bytes == 0) == published);
 	const auto used = manager.GetUsedMemory();
 	REQUIRE(used > baseline + 8192);
 	SECTION("resident") {
+		if (published) {
+			FlipByte(fs, path, offset + 512);
+			REQUIRE(read() == int64_t(rows - 1));
+			REQUIRE(payload_bytes == 0);
+			++options.published_version;
+			REQUIRE_THROWS_WITH(read(), Catch::Contains("Base page checksum mismatch"));
+			--options.published_version;
+			options.verified_pages = CreateVerifiedBasePages(manager);
+			FlipByte(fs, path, offset + 512);
+		}
 	}
 	SECTION("evicted") {
 		const auto limit = manager.GetMaxMemory();
@@ -778,7 +799,7 @@ TEST_CASE("Verified Base pages still detect on-disk changes across readers and e
 	REQUIRE_THROWS_WITH(read(), Catch::Contains(check_directory ? "Base column directory checksum mismatch"
 	                                                            : "Base page checksum mismatch"));
 	FlipByte(fs, path, offset + 512);
-	REQUIRE(read() == 1023);
+	REQUIRE(read() == int64_t(rows - 1));
 	options.verified_pages.reset();
 	REQUIRE(manager.GetUsedMemory() == baseline);
 }

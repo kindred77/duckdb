@@ -54,6 +54,7 @@ public:
 		if (!entry.pending) {
 			const bool committed =
 			    entry.commit_version && entry.commit_version <= snapshot.descriptor.commit_version && !entry.prepared;
+			this->options.published_version = committed ? entry.commit_version : 0;
 			auto layout =
 			    committed ? snapshot.BaseLayout(tablet, entry.reference, entry.scope, this->projection, this->options)
 			              : nullptr;

@@ -45,6 +45,8 @@ struct BaseFileOptions {
 	bool compress_pages = true;
 	std::shared_ptr<rocksdb::RateLimiter> rate_limiter;
 	std::shared_ptr<VerifiedBasePages> verified_pages;
+	// Set only when opening a published, immutable file in its storage domain.
+	CommitVersion published_version = 0;
 	// Runs after the exclusive file header is synced, before any user payload is written.
 	std::function<std::shared_ptr<const void>(const BaseFileRef &, std::string_view)> register_creation;
 };

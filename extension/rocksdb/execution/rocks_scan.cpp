@@ -1080,6 +1080,9 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.base_io_grant_ns += source.base_io_grant_ns;
 	target.base_payload_file_read_ns += source.base_payload_file_read_ns;
 	target.base_payload_auth_ns += source.base_payload_auth_ns;
+	target.base_cached_pages += source.base_cached_pages;
+	target.base_cached_bytes += source.base_cached_bytes;
+	target.base_hashed_bytes += source.base_hashed_bytes;
 	target.base_decode_ns += source.base_decode_ns;
 	target.base_copy_ns += source.base_copy_ns;
 	target.delta_get_ns += source.delta_get_ns;
@@ -1182,6 +1185,9 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.base_io_grant_ns"] = metrics.base_io_grant_ns;
 	counters["rocks_scan.total.base_payload_file_read_ns"] = metrics.base_payload_file_read_ns;
 	counters["rocks_scan.total.base_payload_auth_ns"] = metrics.base_payload_auth_ns;
+	counters["rocks_scan.total.base_cached_pages"] = metrics.base_cached_pages;
+	counters["rocks_scan.total.base_cached_bytes"] = metrics.base_cached_bytes;
+	counters["rocks_scan.total.base_hashed_bytes"] = metrics.base_hashed_bytes;
 	counters["rocks_scan.total.base_decode_ns"] = metrics.base_decode_ns;
 	counters["rocks_scan.total.base_copy_ns"] = metrics.base_copy_ns;
 	counters["rocks_scan.total.delta_get_ns"] = metrics.delta_get_ns;

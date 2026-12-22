@@ -474,7 +474,16 @@ TEST_CASE("Snapshot reads reuse authenticated Base file metadata with bounded re
 	REQUIRE(local.reads == 2);
 	read(second);
 	REQUIRE(local.opens == 1);
-	read(first);
+	REQUIRE(read(first) == reused);
+	REQUIRE(local.opens == 0);
+	// A different projection replaces the layout for this group only.
+	constexpr std::array<uint32_t, 1> values {2};
+	auto projected = view->Read(first, 1, 1, 0, 3, values);
+	REQUIRE(projected.data.GetValue(0, 2).GetValue<int64_t>() == 30);
+	REQUIRE(local.opens == 1);
+	REQUIRE(read(second) == reused);
+	REQUIRE(local.opens == 0);
+	REQUIRE(read(first) == initial);
 	REQUIRE(local.opens == 1);
 	REQUIRE(read(first) == reused);
 	REQUIRE(local.opens == 0);
