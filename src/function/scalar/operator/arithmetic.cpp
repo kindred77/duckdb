@@ -1736,8 +1736,8 @@ static void IntegerAverageFunction(DataChunk &args, ExpressionState &, Vector &r
 }
 
 ScalarFunction InternalIntegerAvgFinalizeFun::GetFunction() {
-	ScalarFunction function(Name, {LogicalType::HUGEINT, LogicalType::BIGINT}, LogicalType::DOUBLE,
-	                        IntegerAverageFunction);
+	ScalarFunction function(Name, {}, LogicalType::DOUBLE, IntegerAverageFunction);
+	function.GetSignature().AddParameter("total", LogicalType::HUGEINT).AddParameter("count", LogicalType::BIGINT);
 	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));
 	function.GetProperties().SetProperty(INTEGER_FINALIZE_PROPERTY, Value::BOOLEAN(true));
@@ -1769,8 +1769,11 @@ static void DecimalAverageResolveTypes(ResolveScalarFunctionTypesInput &input) {
 }
 
 ScalarFunction InternalDecimalAvgFinalizeFun::GetFunction() {
-	ScalarFunction function(Name, {LogicalType(LogicalTypeId::DECIMAL), LogicalType::BIGINT, LogicalType::BOOLEAN},
-	                        LogicalType::DOUBLE, DecimalAverageFunction);
+	ScalarFunction function(Name, {}, LogicalType::DOUBLE, DecimalAverageFunction);
+	function.GetSignature()
+	    .AddParameter("total", LogicalType(LogicalTypeId::DECIMAL))
+	    .AddParameter("count", LogicalType::BIGINT)
+	    .AddParameter("small_accumulator", LogicalType::BOOLEAN);
 	function.SetResolveTypesCallback(DecimalAverageResolveTypes);
 	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	function.GetProperties().SetProperty(FIXED_RESULT_VECTOR_PROPERTY, Value::BOOLEAN(true));

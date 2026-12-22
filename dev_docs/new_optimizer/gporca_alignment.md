@@ -1423,3 +1423,19 @@ f7b7b0fd8ac，13404 项中 12985 通过、32 失败（17 在默认选集）、38
 独立 f7b7b0fd8ac 仅替换 src/planner/table_filter_set.cpp，复核 33692 文件后增量构建。
 [filter_pushdown]、[scan_optional_hint_idempotence]、[cbo_scan_filter_fixedpoint]
 合计 30 通过，0 跳过，确认原失败、静态重复和范围析取收敛三个用例均入选。原全库结果保留。
+
+### #9 AVG 函数签名与导出（2026-12-23）
+
+独立树查询 duckdb_functions() 的 col0 仅命中整数、十进制 AVG 两个终结函数。
+运行时签名优先于 functions.json 的说明，改用 AddParameter 注册同名参数。
+d2b8cc46c0c 引入整数精度保护后，单独 AVG 和混合聚合的 SQL 导出均须限定
+system.main.__internal_integer_avg_finalize，另用 DOUBLE 保留除法限定名断言。
+沿用上次独立树，增量替换 arithmetic.cpp 和 rewrite_qualification.test 后复核文件并构建，
+rewrite_qualification、duckdb_functions.test_slow、avg_rewrite_precision、
+avg_rewrite_profitability 共 4 项通过，0 跳过。
+
+跨专项证据保留。ac1e33750ac 使 ArenaAllocator::Reset 计入保留的头块，
+test_radix_ht_sink.cpp:665 在扩大聚合状态前取宽行基线，缩窄后总量包含保留容量，
+两次差值不能单独证明元组缓存失效。3dbca3b5c61 将含 NULL 的 IN 保留为残余谓词，
+finite_filter_range_cardinality.test:25 的可选扫描提示估计 5000，残余过滤后 1000，
+原断言要求扫描层 1000。两项均未改动断言，保留产品门失败。
