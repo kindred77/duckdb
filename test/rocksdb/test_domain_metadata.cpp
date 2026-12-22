@@ -2597,3 +2597,57 @@ TEST_CASE("A no-op caller request durably consumes its ID without repeating its 
 	REQUIRE(retry.transaction_id == outcome.transaction_id);
 	REQUIRE(calls == 1);
 }
+
+TEST_CASE("A private rewrite cannot reserve a tablet group or replace a foreground append", "[rocks_rewrite_head]") {
+	const bool active = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	StorageDomain domain(FileSystem::GetFileSystem(*db.instance), manager,
+	                     TestCreatePath(active ? "rewrite-active" : "rewrite-next"), 1);
+	const auto table = Seed(domain);
+	auto append = [&](int64_t key) {
+		auto writer = domain.Begin();
+		writer->BeginStatement();
+		DataChunk batch;
+		Rows(batch, manager.GetBufferAllocator(), {{key, key * 10}});
+		writer->Stage(table, 1, MutationKind::INSERT, batch, BOTH);
+		writer->FinishStatement();
+		REQUIRE(Commit(*writer).state == CommitState::COMMITTED);
+	};
+	append(1);
+	FlushBase(domain, table);
+	if (active) {
+		append(2);
+	}
+	auto old = domain.CaptureSnapshot();
+	const auto start = old->TabletHead(table, 1);
+	REQUIRE(bool(start.active_group_id) == active);
+	auto rewrite = domain.Begin();
+	rewrite->BeginStatement();
+	REQUIRE(rewrite->StageCompaction(table, 1, 1, {CompactionMode::kRewriteRows}).output_rows == 1);
+	rewrite->FinishStatement();
+	{
+		StorageSnapshot staged(*rewrite);
+		const auto moved = staged.Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+		REQUIRE(moved);
+		REQUIRE(moved->location.row_group_id == start.next_group_id);
+	}
+	append(3);
+	const auto after = domain.CaptureSnapshot()->TabletHead(table, 1);
+	REQUIRE(after.next_group_id == start.next_group_id + (active ? 0 : 1));
+	REQUIRE(after.active_group_id == (active ? start.active_group_id : start.next_group_id));
+	REQUIRE(after.next_row_id == start.next_row_id + 1);
+	REQUIRE(Commit(*rewrite).state == CommitState::REJECTED);
+	rewrite->Rollback();
+	rewrite.reset();
+	auto current = domain.CaptureSnapshot();
+	REQUIRE_FALSE(old->Lookup(table, 1, EncodePrimaryKey(int64_t(3))));
+	const auto source = current->Lookup(table, 1, EncodePrimaryKey(int64_t(1)));
+	const auto added = current->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
+	REQUIRE(source);
+	REQUIRE(added);
+	REQUIRE(source->location.row_group_id == 1);
+	REQUIRE(added->location.row_group_id == after.active_group_id);
+	REQUIRE(added->location.ordinal == (active ? 1 : 0));
+	REQUIRE(current->RowGroups(table, 1).size() == 2);
+}
