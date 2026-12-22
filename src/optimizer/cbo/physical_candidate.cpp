@@ -611,6 +611,10 @@ struct NativeComparisonJoinWork {
 		if (!residual_nodes || !build || !probe) {
 			return keys;
 		}
+		if (input.operation == CostOperation::ASOF_LOOP_JOIN) {
+			// The inverse loop compares every pair after computing the keys on their respective inputs.
+			return NativeCandidateAdd(keys, double(residual_nodes) * probe * build);
+		}
 		// In the absence of pre-filter hit counts, allow one hit per probe or the estimated fanout.
 		const auto pairs = MinValue(probe * build, MaxValue(probe, input.output.local_rows));
 		return NativeCandidateAdd(keys, double(residual_nodes) * pairs);
@@ -5784,9 +5788,6 @@ struct NativePhysicalCandidateProvider::State {
 					DeriveCTEProperties(owner, result.properties, work, *cursor.consumer);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
-				if (implementation == NativePhysicalImplementation::ASOF_JOIN) {
-					units = NativeCandidateAdd(result.cost.inputs[0].local_rows, result.cost.inputs[1].local_rows);
-				}
 				if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
 					const auto &probe = result.cost.inputs[0];
 					const auto &join =
@@ -5797,8 +5798,7 @@ struct NativePhysicalCandidateProvider::State {
 						return nullopt;
 					}
 				}
-				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
-				    implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN) {
+				if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
 					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
 				}
 				result.cost.extra_cpu_work =
@@ -6838,6 +6838,10 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 			result.cost.operation = CostOperation::ASOF_LOOP_JOIN;
+			join_work.SetKeys(scalar);
+			join_work.residual_nodes = expression_count - scalar.left_key_nodes - scalar.right_key_nodes +
+			                           op.Cast<LogicalComparisonJoin>().conditions.size();
+			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
 			result.cost.build_child = 0;
 			result.cost.variable_state = true;
 			result.cost.can_spill = false;
@@ -6859,14 +6863,8 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 			}
 			result.cost.variable_state = true;
-			if (implementation == NativePhysicalImplementation::ASOF_JOIN) {
-				const auto count = double(op.Cast<LogicalComparisonJoin>().conditions.size());
-				result.cost.extra_cpu_work = NativeCandidateAdd(count * result.cost.inputs[0].local_rows,
-				                                                count * result.cost.inputs[1].local_rows);
-			} else {
-				join_work.SetKeys(scalar);
-				result.cost.extra_cpu_work = join_work.Estimate(result.cost);
-			}
+			join_work.SetKeys(scalar);
+			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
 			break;
 		case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 		case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
@@ -7031,9 +7029,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cursor.cost_ready) {
 			// Window supplies its own selected-input cost callback.
 			if (!result.finalize) {
-				auto units = (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-				              (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN &&
-				               !op.Cast<LogicalComparisonJoin>().HasArbitraryConditions())) &&
+				auto units = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 				                     implementation != NativePhysicalImplementation::BLOCKWISE_NL_JOIN
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);

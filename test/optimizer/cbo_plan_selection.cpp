@@ -2750,7 +2750,8 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 	                          "(1,1,20),(1,2,30),(NULL,2,40),(2,NULL,50);"
 	                          "CREATE TABLE ab(j INTEGER, u INTEGER, v INTEGER); INSERT INTO ab VALUES "
 	                          "(1,1,5),(1,1,5),(1,3,6),(NULL,2,7),(2,NULL,8)"));
-	for (auto clause : {"ASOF JOIN ab ON k=j AND t>=u", "ASOF LEFT JOIN ab ON k IS NOT DISTINCT FROM j AND t>u",
+	for (auto clause : {"ASOF LEFT JOIN ab ON sign(k) IS NOT DISTINCT FROM sign(j) AND t::BIGINT>=u::BIGINT",
+	                    "ASOF JOIN ab ON k=j AND t>=u", "ASOF LEFT JOIN ab ON k IS NOT DISTINCT FROM j AND t>u",
 	                    "ASOF RIGHT JOIN ab ON k=j AND t<=u", "ASOF FULL JOIN ab ON k=j AND t<u"}) {
 		if (StringUtil::Contains(clause, "RIGHT") || StringUtil::Contains(clause, "FULL")) {
 			REQUIRE_NO_FAIL(con.Query("RESET asof_loop_join_threshold"));
@@ -2778,6 +2779,7 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 		con.Commit();
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql, 300000);
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			auto result = prepared->Execute();
 			REQUIRE_NO_FAIL(*result);
@@ -2796,6 +2798,91 @@ TEST_CASE("CBO replays sorted ASOF with one range key", "[cbo][cbo_plan_selectio
 	con.Commit();
 }
 
+TEST_CASE("Sorted ASOF restarts on the right after a failed probe", "[cbo][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET asof_loop_join_threshold=0;"
+	                          "CREATE SEQUENCE attempts; CREATE TABLE quotes(k INTEGER, u INTEGER);"
+	                          "INSERT INTO quotes VALUES (1,2),(1,4),(2,3)"));
+	const string sql = "SELECT t,u FROM (SELECT 1 k, CASE WHEN nextval('attempts')=1 THEN error('failed probe') "
+	                   "ELSE 3 END t) p ASOF LEFT JOIN quotes q ON p.k=q.k AND p.t>=q.u";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, sql, 300000);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::ASOF_JOIN) == 1);
+	auto failed = prepared->Execute();
+	REQUIRE(failed->HasError());
+	REQUIRE(StringUtil::Contains(failed->GetError(), "failed probe"));
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(*result, 0, {3}));
+		CHECK(CHECK_COLUMN(*result, 1, {2}));
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		CHECK(&owner.physical_plan->Root() == &root);
+	}
+}
+
+TEST_CASE("CBO charges ASOF expression keys on the selected inputs", "[cbo][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET asof_loop_join_threshold=64;"
+	                          "CREATE TABLE ap AS SELECT i t FROM range(3) a(i);"
+	                          "CREATE TABLE ab AS SELECT i u FROM range(1024) a(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM ap ASOF JOIN ab ON t::HUGEINT>=u::HUGEINT");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	CostBasedOptimizerOptions options;
+	options.enable_pruning = false;
+	CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+	auto selected = optimizer.OptimizePhysicalSelectionForTesting(
+	    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &) {
+		    bool sorted = false, loop = false;
+		    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+				    auto &input = record->input;
+				    if (!record->IsExecutable() || record->enforcer ||
+				        (input.operation != CostOperation::ASOF_JOIN &&
+				         input.operation != CostOperation::ASOF_LOOP_JOIN)) {
+					    continue;
+				    }
+				    auto left = input.inputs.at(0).local_rows;
+				    auto right = input.inputs.at(1).local_rows;
+				    auto keys = 2 * (left + right);
+				    if (input.operation == CostOperation::ASOF_JOIN) {
+					    sorted = true;
+					    CHECK(input.extra_cpu_work == keys);
+				    } else {
+					    loop = true;
+					    CHECK(input.extra_cpu_work == keys + left * right);
+				    }
+			    }
+		    }
+		    CHECK(sorted);
+		    CHECK(loop);
+	    });
+	REQUIRE(selected.root);
+	con.Rollback();
+}
+
+TEST_CASE("CBO rejects observable ASOF comparison keys", "[cbo][cbo_asof]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true; CREATE TABLE ap(t INTEGER); CREATE TABLE ab(u INTEGER)"));
+	con.BeginTransaction();
+	for (auto key : {"t::TINYINT >= u::TINYINT", "t >= __internal_barrier(u)", "t + random() >= u"}) {
+		CAPTURE(key);
+		Parser parser(*con.context);
+		parser.ParseQuery(string("SELECT * FROM ap ASOF JOIN ab ON ") + key);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CHECK_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates",
           "[cbo][cbo_plan_selection][cbo_asof]") {
 	DuckDB db(nullptr);
@@ -2811,6 +2898,7 @@ TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates
 	};
 	const vector<LoopCase> cases {
 	    {"ASOF JOIN ab ON t>=u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
+	    {"ASOF LEFT JOIN ab ON sign(k)=sign(j) AND t::HUGEINT>=u::HUGEINT", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
 	    {"ASOF LEFT JOIN ab ON k=j AND t<u", 64, PhysicalOperatorType::NESTED_LOOP_JOIN},
 	    {"ASOF JOIN ab ON t>=u", 4, PhysicalOperatorType::ASOF_JOIN},
 	    {"ASOF LEFT JOIN ab ON t>=u AND (k=j OR v=5)", 0, PhysicalOperatorType::NESTED_LOOP_JOIN}};
@@ -2843,6 +2931,7 @@ TEST_CASE("CBO prices an inverse ASOF loop with frozen row number and aggregates
 		con.Commit();
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
+		InstallFixedQuery(con, *prepared, sql, 300000);
 		for (idx_t repeat = 0; repeat < 2; repeat++) {
 			auto result = prepared->Execute();
 			REQUIRE_NO_FAIL(*result);
