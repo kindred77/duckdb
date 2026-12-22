@@ -1395,11 +1395,15 @@ struct BaseSegmentReader::State {
 	    : layout(CheckLayout(std::move(prepared))), metadata(layout->metadata), fs(layout->fs),
 	      manager(layout->manager), allocator(layout->allocator), reference(layout->reference), scope(layout->scope),
 	      projection(layout->projection), options(layout->options), columns(layout->columns),
-	      hash_provider(GetHashProvider(manager)), max_read_rows(read_rows ? read_rows : options.max_read_rows),
-	      budget(manager, READER_STATE_BYTES), metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
+	      max_read_rows(read_rows ? read_rows : options.max_read_rows), budget(manager, READER_STATE_BYTES),
+	      metrics(include_layout_work ? layout->metrics : BaseReadMetrics {}) {
 		budget.Take(sizeof(*this) + HASH_PROVIDER_CONTROL_BYTES);
 		auto &config = DBConfig::GetConfig(manager.GetDatabase());
 		reuse = !config.encryption_util && !Settings::Get<ForceMbedtlsUnsafeSetting>(config);
+		// Published cache hits need no hash provider. Keep the full reservation for a later miss.
+		if (!reuse || !options.published_version || !options.verified_pages) {
+			hash_provider = GetHashProvider(manager);
+		}
 	}
 	static std::shared_ptr<const BaseSegmentLayout> CheckLayout(std::shared_ptr<const BaseSegmentLayout> layout) {
 		Require(bool(layout), "Base reader requires an authenticated layout");
@@ -1450,6 +1454,9 @@ struct BaseSegmentReader::State {
 			ScanReadTimer timer(scan_metrics, &ScanReadMetrics::base_payload_auth_ns);
 			if (published || !cache || !cache->Matches(page.digest, payload.get(), page.stored_length)) {
 				Hash digest;
+				if (!hash_provider) {
+					hash_provider = GetHashProvider(manager);
+				}
 				hash_provider->HashBuffer(CryptoHashFunction::SHA256, payload.get(), page.stored_length, digest.data());
 				Require(digest == page.digest, "Base page checksum mismatch");
 				if (scan_metrics) {
