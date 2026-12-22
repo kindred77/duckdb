@@ -1461,3 +1461,8 @@ d97458d62c8 已给 ASCII lower 提供字节长度上界。projection_placement.t
 zonemaps 的跨列 OR 保留在 Filter，扫描层另有来自连接键的 1 至 5 范围约束。
 外部 ROLLUP 的 EXPORT_STATE 位于 Join 之上，连接估计 6953411 对 10000000 输入，
 低于原生部分聚合的 0.7 保留率门槛。后两项保留来源核查，不扩大正则或调低门槛。
+
+### #6 嵌套投影的 UNNEST 裁列（2026-12-23）
+
+[原计划与未读表达式错误](gporca_alignment_a5_family_audit.md#嵌套投影的-unnest-输出与求值)
+已修复，10 项定向验证通过。四份裁列原例剩余 CTE、嵌套字段和 DISTINCT ON。

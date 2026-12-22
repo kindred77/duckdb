@@ -110,6 +110,19 @@ foreach budget 0 300000
 statement ok
 SET debug_cbo_budget=${budget};
 
+query I
+SELECT x FROM (SELECT unnest([id]) x, unnest([s::INTEGER]) y FROM cu_guard) q ORDER BY x;
+----
+1
+2
+3
+4
+
+statement error
+SELECT y FROM (SELECT unnest([id]) x, unnest([s::INTEGER]) y FROM cu_guard) q;
+----
+<REGEX>:.*Could not convert string.*
+
 query II
 SELECT id, v FROM cu_guard, UNNEST(CAST(s AS INTEGER[])) AS u(v) WHERE s LIKE '[%' AND v > 1 ORDER BY ALL;
 ----
