@@ -392,7 +392,10 @@ void TableFilterSet::PushFilter(ProjectionIndex col_idx, unique_ptr<TableFilter>
 	} else {
 		// there is already a filter: AND it together
 		auto &existing = ExpressionFilter::GetExpressionFilter(*entry->second, "TableFilterSet::PushFilter");
-		if (ExpressionFilter::IsRootNonSelectivityOptionalFilter(new_filter)) {
+		// Runtime filters retain their occurrence identity even when their bind data compares equal.
+		auto hint = ExpressionFilter::GetOptionalFilterChild(*new_filter.expr);
+		if (hint && ExpressionFilter::IsRootNonSelectivityOptionalFilter(new_filter) &&
+		    !ExpressionFilter::ContainsInternalTableFilterFunction(*hint)) {
 			vector<reference<const Expression>> pending {*existing.expr};
 			while (!pending.empty()) {
 				const auto &expression = pending.back().get();

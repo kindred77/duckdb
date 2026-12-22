@@ -1413,3 +1413,13 @@ f7b7b0fd8ac，13404 项中 12985 通过、32 失败（17 在默认选集）、38
 其余 11 项中重复扫描的运行时过滤器在插入时被合并，优先修复。聚合内存、Delim 翻转、
 四项优化器计划、CTE 运行时依赖、线程重置、SQL 导出及函数目录分别核对断言与改动来源。
 只对确认属于本专项的缺陷做修复和受影响项复验，不因本轮失败重复全库。
+
+### #9 运行时扫描过滤器出现身份（2026-12-23）
+
+全库 filter_pushdown_existing_filters.cpp:699 期望 7 个合取项，实际 6 个。
+864622d882c 的 PushFilter 早期去重只比较包装表达式，相同 DynamicFilterData 的两次
+出现会在 Finalize 检查之前丢失一次。现在沿用 Finalize 的内部过滤函数检查，深入可选包装
+的绑定谓词，保留运行时出现身份。静态提示仍在插入时去重。
+独立 f7b7b0fd8ac 仅替换 src/planner/table_filter_set.cpp，复核 33692 文件后增量构建。
+[filter_pushdown]、[scan_optional_hint_idempotence]、[cbo_scan_filter_fixedpoint]
+合计 30 通过，0 跳过，确认原失败、静态重复和范围析取收敛三个用例均入选。原全库结果保留。
