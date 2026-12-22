@@ -430,6 +430,9 @@ TEST_CASE("CBO Join enumeration reads only scan layouts while estimation request
 	Optimizer optimizer(*planner.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto orientation = CreateJoinOrientationRule();
+	REQUIRE(orientation.original_input_predicate);
+	CHECK_FALSE(orientation.original_input_predicate(memo, memo.GetRepresentativeExpressionId(root)));
 	NativeRuleRegistry registry;
 	RegisterNativeJoinRules(registry);
 	SearchBudget budget(*con.context, 100000);

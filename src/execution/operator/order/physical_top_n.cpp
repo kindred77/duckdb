@@ -188,7 +188,7 @@ static void ValidatePackedRank(selfevol::BigIntAggregateKernel &code, idx_t &row
 		rows += count;
 	}
 }
-double selfevol::AggregateExperiment::CalibrateRank(ClientContext &context, selfevol::BigIntAggregateKernel &code,
+double selfevol::CalibrateRank(ClientContext &context, selfevol::BigIntAggregateKernel &code,
                                                     idx_t &rows, double &native_ns, double &fixed_ns) {
 	using Clock = std::chrono::steady_clock;
 	string_t old_keys[] = {string_t("ab"), string_t("ac")};

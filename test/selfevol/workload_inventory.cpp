@@ -29,7 +29,7 @@
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/runtime/aggregate_experiment.hpp"
-#ifdef SELFEVOL_JITLINK_BUDGET
+#ifdef SELFEVOL_TEST_LLVM
 #include "duckdb/selfevol/compiler/compiled_filter.hpp"
 #include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #endif
@@ -131,7 +131,7 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 		    join.conditions[0].GetLHS().GetReturnType() == LogicalType::INTEGER &&
 		    join.conditions[0].GetRHS().GetReturnType() == LogicalType::INTEGER) {
-			filter = FilterBinding::LowerRow(*FilterExperiment::DirectPredicate());
+			filter = FilterBinding::LowerRow(*FilterBinding::DirectPredicate());
 		} else if (join.join_type == JoinType::INNER && !join.residual_info) {
 			auto expr = FilterExperiment::ChainPredicate(join.conditions);
 			if (expr) {
@@ -236,8 +236,11 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 		std::printf("COVER|%srejected\n", prefix.c_str());
 		return;
 	}
+#ifdef SELFEVOL_TEST_LLVM
+	shared_ptr<JitPageBudget> pages;
 #ifdef SELFEVOL_JITLINK_BUDGET
-	auto pages = make_shared_ptr<JitPageBudget>(1 << 20);
+	pages = make_shared_ptr<JitPageBudget>(1 << 20);
+#endif
 	if (!scan.empty()) {
 		vector<unique_ptr<CompiledFilter>> kernels;
 		for (auto &binding : scan) {
@@ -255,13 +258,17 @@ void Coverage(ClientContext &context, const PhysicalOperator &op, const string &
 			REQUIRE(code->operation == op);
 			codes.push_back(std::move(code));
 		}
-		REQUIRE(pages->reserved.load() > 0);
+		if (pages) {
+			REQUIRE(pages->reserved.load() > 0);
+		}
 	} else {
 		auto graph = projection->Graph();
 		auto code = CompileProjection(graph, pages);
 		REQUIRE(code->Graph().Matches(graph));
 	}
-	REQUIRE(pages->reserved.load() == 0);
+	if (pages) {
+		REQUIRE(pages->reserved.load() == 0);
+	}
 	if (op.type == PhysicalOperatorType::TOP_N && reductions.size() == 1 &&
 	    reductions.front() == BigIntReduction::TOP_KEYS) {
 		std::printf("RANK|%scompiled\n", prefix.c_str());

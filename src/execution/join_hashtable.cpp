@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include <new>
 
@@ -201,7 +202,7 @@ void JoinHashTable::FinishInitWithLayout(shared_ptr<TupleDataLayout> published_l
 		    conditions.size() == 1) {
 			auto binder = selfevol::FilterExperiment::BoundaryBinder(context, true, op);
 			if (binder) {
-				auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
+				auto kernel = binder(*selfevol::FilterBinding::DirectPredicate());
 				if (kernel && kernel->Id()) {
 					perfect_hash_candidate->EnableDirectProbe(kernel->ExpandDirectDomain());
 				}
@@ -2156,7 +2157,7 @@ ScanStructure::ScanStructure(JoinHashTable &ht_p, TupleDataChunkState &key_state
 	if (direct) {
 		auto binder = selfevol::FilterExperiment::BoundaryBinder(ht.context, true, ht.op);
 		if (binder) {
-			auto kernel = binder(*selfevol::FilterExperiment::DirectPredicate());
+			auto kernel = binder(*selfevol::FilterBinding::DirectPredicate());
 			if (kernel) {
 				chain_filter = make_shared_ptr<ChainFilter>();
 				chain_filter->binding.Bind(std::move(kernel));

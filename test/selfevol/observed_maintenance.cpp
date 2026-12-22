@@ -1,4 +1,5 @@
 #include "experiment_hooks.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"

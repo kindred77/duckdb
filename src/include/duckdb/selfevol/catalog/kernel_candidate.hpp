@@ -1,7 +1,7 @@
 #pragma once
 
 #include "duckdb/selfevol/kernel/kernel_contract.hpp"
-#include "duckdb/selfevol/feedback/workload_profile.hpp"
+#include "duckdb/selfevol/program/work_sample.hpp"
 
 namespace duckdb {
 namespace selfevol {

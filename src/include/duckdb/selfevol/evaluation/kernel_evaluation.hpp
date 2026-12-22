@@ -1,4 +1,6 @@
 #pragma once
+#include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#include "duckdb/selfevol/discovery/native_hotspots.hpp"
 #include "duckdb/selfevol/catalog/publication.hpp"
 namespace duckdb {
 namespace selfevol {

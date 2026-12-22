@@ -7,6 +7,18 @@
 namespace duckdb {
 namespace selfevol {
 
+struct KernelCatalog::ReplayWindow {
+	WorkloadProfile profile;
+};
+
+void KernelCatalog::Commit(const Program &graph, idx_t version, const FilterWork &work) {
+	lock_guard<mutex> lock(guard);
+	if (!replay) {
+		replay = make_shared_ptr<ReplayWindow>();
+	}
+	replay->profile.Merge(graph, version, work);
+}
+
 MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, MaintenanceSource source,
                                                 std::optional<idx_t> reuse_limit, MaintenanceLimits limits,
                                                 const DirectReplay &probe) {
@@ -45,8 +57,10 @@ MaintenanceReport KernelCatalog::RunMaintenance(ClientContext &context, Maintena
 		report.dictionary_scan = source == MaintenanceSource::DICTIONARY_SCAN;
 		if (source == MaintenanceSource::REPLAY || source == MaintenanceSource::SMALL_DIRECT ||
 		    source == MaintenanceSource::INTEGER_HEADS || report.flat_scan || report.dictionary_scan) {
-			frozen = std::move(profile);
-			profile = WorkloadProfile();
+			if (replay) {
+				frozen = std::move(replay->profile);
+				replay.reset();
+			}
 		}
 	}
 	expired.reset();

@@ -1,6 +1,6 @@
 #pragma once
 #include "duckdb/selfevol/catalog/publication.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/selfevol/kernel/filter.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
 namespace duckdb {
@@ -55,7 +55,8 @@ private:
 	shared_ptr<KernelVersion> RetireLocked(bool unsafe);
 	shared_ptr<KernelVersion> ExpireLocked();
 	mutex guard;
-	WorkloadProfile profile;
+	struct ReplayWindow;
+	shared_ptr<ReplayWindow> replay;
 	shared_ptr<std::atomic<idx_t>> live = make_shared_ptr<std::atomic<idx_t>>(0);
 	shared_ptr<KernelVersion> ready;
 	idx_t generation = 0;

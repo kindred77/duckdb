@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/compiler/compiled_projection.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/evaluation/projection_reference.hpp"
 #include "duckdb/selfevol/lowering/projection_lowering.hpp"

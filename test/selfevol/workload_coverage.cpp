@@ -4,6 +4,8 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/selfevol/discovery/opportunity.hpp"
 #ifdef SELFEVOL_TEST_LLVM
+#include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/selfevol/catalog/kernel_catalog.hpp"
 #include "duckdb/selfevol/kernel/input/smallint_set_input.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"

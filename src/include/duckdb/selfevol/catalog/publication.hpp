@@ -1,9 +1,10 @@
 #pragma once
 #include <array>
 #include "duckdb/selfevol/catalog/kernel_candidate.hpp"
-#include "duckdb/selfevol/compiler/compiled_filter.hpp"
+#include "duckdb/selfevol/kernel/filter_executable.hpp"
+#include "duckdb/selfevol/kernel/jit_page_budget.hpp"
 #include <functional>
-#include "duckdb/selfevol/compiler/compiled_projection.hpp"
+#include "duckdb/selfevol/kernel/projection.hpp"
 #include <atomic>
 #include <chrono>
 
@@ -14,14 +15,14 @@ namespace selfevol {
 class BigIntAggregateKernel;
 //! Detached result. Evaluation cannot modify a slot, generation or active lease.
 struct KernelArtifact {
-	unique_ptr<CompiledFilter> code;
+	unique_ptr<FilterExecutable> code;
 	unique_ptr<CountPolicy> cardinality_cost;
 	shared_ptr<const ProjectionKernel> projection;
 	shared_ptr<BigIntAggregateKernel> summary;
 	shared_ptr<const KernelCandidate> descriptor;
 };
 
-using DirectProbeReplay = std::function<unique_ptr<QueryResult>(optional_ptr<const CompiledFilter>)>;
+using DirectProbeReplay = std::function<unique_ptr<QueryResult>(optional_ptr<const FilterExecutable>)>;
 
 //! Native queries and explicit replay fixtures own separate windows.
 enum class MaintenanceSource : uint8_t {

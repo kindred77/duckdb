@@ -12,7 +12,7 @@ enum class SessionMode : uint8_t { OFF, OBSERVE, PUBLISHED_FILTERS };
 
 struct SessionConfig {
 	SessionMode mode = SessionMode::OFF;
-	//! Per operator. Zero keeps counters without timing.
+	//! Per query, separately for filters and projections. Zero keeps counters without timing.
 	idx_t timed_blocks = 0;
 };
 

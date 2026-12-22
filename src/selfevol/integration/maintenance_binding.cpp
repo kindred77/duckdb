@@ -96,7 +96,7 @@ namespace {
 // The same probe contract observes native work and calibrates without publishing a lease.
 class DirectTrial final : public FilterKernel {
 public:
-	DirectTrial(FilterWork &sample, mutex &lock, unique_ptr<CompiledFilter> code_p, bool small_p)
+	DirectTrial(FilterWork &sample, mutex &lock, unique_ptr<FilterExecutable> code_p, bool small_p)
 	    : work(sample), guard(lock), small(small_p), code(std::move(code_p)) {
 	}
 	bool ExpandDirectDomain() const override {
@@ -136,10 +136,10 @@ private:
 	FilterWork &work;
 	mutex &guard;
 	const bool small;
-	unique_ptr<CompiledFilter> code;
+	unique_ptr<FilterExecutable> code;
 };
 
-void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optional_ptr<const CompiledFilter> code,
+void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optional_ptr<const FilterExecutable> code,
                    shared_ptr<KernelCatalog> catalog, bool small) {
 	FilterExperiment::EnableBoundary(
 	    context,
@@ -157,7 +157,7 @@ void InstallDirect(ClientContext &context, FilterWork &work, mutex &guard, optio
 				    auto match = snapshot->LookupBinding(*binding);
 				    return match ? catalog->Bind(*snapshot, *match, std::move(*binding)) : nullptr;
 			    }
-			    return make_uniq<DirectTrial>(work, guard, code ? code->Rebind(std::move(*binding)) : nullptr, small);
+			    return make_uniq<DirectTrial>(work, guard, code ? code->BindCode(std::move(*binding)) : nullptr, small);
 		    };
 	    },
 	    true);
@@ -344,8 +344,26 @@ bool AutomaticMaintenance::IsRank() const {
 	return RankModeFor(family).has_value();
 }
 
+void AutomaticMaintenance::InstallPricing(ClientContext &context) {
+	using Target = FilterExperiment::Target;
+	if (!IsDirect() && !IsProjection() && family != Family::SUMMARY) {
+		throw InvalidInputException("Unsupported operator pricing");
+	}
+	auto target = IsDirect() ? Target::JOIN : IsProjection() ? Target::PROJECTION : Target::SUMMARY;
+	FilterExperiment::EnableOperatorPricing(context, target,
+	                                        catalog->OperatorPrice(report, *limits.operator_setup_work));
+}
+
+void AutomaticMaintenance::RemovePricing(ClientContext &context) {
+	FilterExperiment::DisableOperatorPricing(context);
+}
+
+void AutomaticMaintenance::RemoveDirectTrial(ClientContext &context) {
+	FilterExperiment::Disable(context);
+}
+
 void AutomaticMaintenance::InstallDirectTrial(ClientContext &context, FilterWork &sample,
-                                              optional_ptr<const CompiledFilter> code) {
+                                              optional_ptr<const FilterExecutable> code) {
 	InstallDirect(context, sample, work_lock, code, nullptr, family == Family::SMALL_DIRECT_JOIN);
 }
 

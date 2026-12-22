@@ -1936,6 +1936,34 @@ TEST_CASE("CBO matches only canonical recursive key normalization", "[cbo][cbo_p
 	}
 }
 
+TEST_CASE("CBO orients a left recurring reader and restores the output layout",
+          "[cbo][cbo_plan_selection][cbo_left_recursive_key]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000; SET max_execution_time=5000"));
+	const string sql = "WITH RECURSIVE t(a,b,v) USING KEY(a,b) AS (VALUES (1,1,0),(1,2,0),(2,2,0) UNION ALL "
+	                   "SELECT n.a,r.b,r.v+1 FROM recurring.t r JOIN t n ON r.a=n.a WHERE n.b=1 AND n.v<1) "
+	                   "SELECT a,b,v FROM t ORDER BY a,b";
+	for (auto disabled : {false, true}) {
+		CAPTURE(disabled);
+		if (disabled) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='build_side_probe_side'"));
+		}
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &fixed = InstallFixedQuery(con, *prepared, sql);
+		REQUIRE(SelectedPhysicalCount(fixed, PhysicalOperatorType::RECURSIVE_KEY_JOIN) == (disabled ? 0 : 1));
+		for (idx_t pass = 0; pass < 2; pass++) {
+			auto rows = prepared->Execute();
+			REQUIRE_NO_FAIL(*rows);
+			REQUIRE(CHECK_COLUMN(*rows, 0, {1, 1, 2}));
+			REQUIRE(CHECK_COLUMN(*rows, 1, {1, 2, 2}));
+			REQUIRE(CHECK_COLUMN(*rows, 2, {1, 1, 0}));
+		}
+	}
+}
+
 TEST_CASE("CBO replays fixed recursive unions with fresh work tables", "[cbo][cbo_plan_selection][cbo_recursive_cte]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -104,6 +104,8 @@ struct NativeRuleDefinition {
 	std::function<vector<GroupId>(const MemoBinding &, const Memo &)> filter_inputs;
 	//! Depends only on the immutable root snapshot, after type and arity matching.
 	bool (*root_predicate)(const LogicalOperator &) = nullptr;
+	//! May inspect only frozen original inputs, since eligibility is cached by expression identity.
+	bool (*original_input_predicate)(const Memo &, GroupExpressionId) = nullptr;
 	//! Reconsidered when the Memo changes.
 	std::function<bool(GroupExpressionId, NativeRuleContext &)> promise;
 	std::function<bool(const MemoBinding &, NativeRuleContext &)> legal;
