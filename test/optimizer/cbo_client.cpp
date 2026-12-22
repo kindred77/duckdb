@@ -7,6 +7,7 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -1735,7 +1736,8 @@ TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
           "[cbo][cbo_client][cbo_a5_distinct_legacy]") {
 	const auto quota = GENERATE(0, 300000);
 	const auto kind = GENERATE(0, 1, 2, 3, 4);
-	CAPTURE(quota, kind);
+	const auto positional = GENERATE(false, true);
+	CAPTURE(quota, kind, positional);
 	DuckDB db(nullptr);
 	Connection con(db);
 	ClientDistinctData(con, 1);
@@ -1754,16 +1756,21 @@ TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
 			auto wrap = [&](unique_ptr<LogicalOperator> child) {
 				auto bindings = child->GetColumnBindings();
 				auto types = child->types;
+				auto key = [&](idx_t col) -> unique_ptr<Expression> {
+					if (positional) {
+						return make_uniq<BoundReferenceExpression>(types[col], col);
+					}
+					return make_uniq<BoundColumnRefExpression>(types[col], bindings[col]);
+				};
 				auto distinct =
 				    make_uniq<LogicalDistinct>(kind == 0 ? DistinctType::DISTINCT : DistinctType::DISTINCT_ON);
 				for (idx_t col = 0; col < (kind == 0 ? bindings.size() : 1); col++) {
-					distinct->distinct_targets.push_back(
-					    make_uniq<BoundColumnRefExpression>(types[col], bindings[col]));
+					distinct->distinct_targets.push_back(key(col));
 				}
 				if (kind == 1 || kind == 3 || kind == 4) {
 					distinct->order_by = make_uniq<BoundOrderModifier>();
 					distinct->order_by->orders.emplace_back(OrderType::DESCENDING, OrderByNullType::NULLS_FIRST,
-					                                        make_uniq<BoundColumnRefExpression>(types[1], bindings[1]));
+					                                        key(1));
 				}
 				distinct->children.push_back(std::move(child));
 				distinct->ResolveOperatorTypes();
@@ -1856,4 +1863,24 @@ TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
 	}
 	config.get_result_collector = nullptr;
 	REQUIRE(collections == 3);
+}
+
+TEST_CASE("Planner rejects invalid positional DISTINCT keys before column pruning", "[cbo][cbo_a5_distinct_legacy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto index = GENERATE(0, 1);
+	auto distinct = make_uniq<LogicalDistinct>(DistinctType::DISTINCT);
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT 1::INTEGER");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		distinct->children.push_back(std::move(planner.plan));
+		distinct->distinct_targets.push_back(
+		    make_uniq<BoundReferenceExpression>(index == 0 ? LogicalType::VARCHAR : LogicalType::INTEGER, index));
+		distinct->ResolveOperatorTypes();
+	});
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(distinct)));
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetError().find("DISTINCT key does not match its input column") != string::npos);
 }

@@ -16,6 +16,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/joinside.hpp"
@@ -315,23 +316,52 @@ void PrepareDistinctOperators(Binder &binder, unique_ptr<LogicalOperator> &plan)
 	if (!FindDistinctOperators(binder, *plan, active)) {
 		return;
 	}
+	// Validate the whole path before changing any positional DISTINCT keys.
+	vector<pair<reference<unique_ptr<Expression>>, ColumnBinding>> positional_keys;
 	for (auto &entry : active) {
 		auto &op = entry.get();
+		vector<ColumnBinding> bindings;
 		try {
-			if (op.GetColumnBindings().size() != op.types.size()) {
+			bindings = op.GetColumnBindings();
+			if (bindings.size() != op.types.size()) {
 				return;
 			}
 		} catch (NotImplementedException &) {
 			return;
 		}
-		bool references = false;
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		bool unsupported = false;
+		auto start = positional_keys.size();
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
+			if (op.type == LogicalOperatorType::LOGICAL_DISTINCT &&
+			    (*expression)->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				auto &key = (*expression)->Cast<BoundReferenceExpression>();
+				auto index = key.Index();
+				if (index >= bindings.size() || !key.GetReturnType().EqualsIncludingCollation(op.types[index])) {
+					throw InvalidInputException("DISTINCT key does not match its input column");
+				}
+				positional_keys.emplace_back(*expression, bindings[index]);
+				return;
+			}
 			ExpressionIterator::VisitExpressionClass(**expression, ExpressionClass::BOUND_REF,
-			                                         [&](const Expression &) { references = true; });
+			                                         [&](const Expression &) { unsupported = true; });
 		});
-		if (references) {
+		if (unsupported) {
 			return;
 		}
+		if (positional_keys.size() != start) {
+			column_binding_set_t seen;
+			for (auto &binding : bindings) {
+				binder.context.InterruptCheck();
+				if (!binding.table_index.IsValid() || !binding.column_index.IsValid() || !seen.insert(binding).second) {
+					return;
+				}
+			}
+		}
+	}
+	for (auto &key : positional_keys) {
+		auto &slot = key.first.get();
+		slot = make_uniq<BoundColumnRefExpression>(slot->GetAlias(), slot->GetReturnType(), key.second, 0,
+		                                           slot->GetQueryLocation());
 	}
 	LowerDistinctOperators(binder, plan, active);
 	D_ASSERT(active.empty());
