@@ -332,18 +332,18 @@ void PrepareDistinctOperators(Binder &binder, unique_ptr<LogicalOperator> &plan)
 		bool unsupported = false;
 		auto start = positional_keys.size();
 		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
-			if (op.type == LogicalOperatorType::LOGICAL_DISTINCT &&
-			    (*expression)->GetExpressionClass() == ExpressionClass::BOUND_REF) {
-				auto &key = (*expression)->Cast<BoundReferenceExpression>();
-				auto index = key.Index();
-				if (index >= bindings.size() || !key.GetReturnType().EqualsIncludingCollation(op.types[index])) {
-					throw InvalidInputException("DISTINCT key does not match its input column");
-				}
-				positional_keys.emplace_back(*expression, bindings[index]);
-				return;
-			}
-			ExpressionIterator::VisitExpressionClass(**expression, ExpressionClass::BOUND_REF,
-			                                         [&](const Expression &) { unsupported = true; });
+			ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+			    *expression, [&](BoundReferenceExpression &key, unique_ptr<Expression> &slot) {
+				    if (op.type != LogicalOperatorType::LOGICAL_DISTINCT) {
+					    unsupported = true;
+					    return;
+				    }
+				    auto index = key.Index();
+				    if (index >= bindings.size() || !key.GetReturnType().EqualsIncludingCollation(op.types[index])) {
+					    throw InvalidInputException("DISTINCT key does not match its input column");
+				    }
+				    positional_keys.emplace_back(slot, bindings[index]);
+			    });
 		});
 		if (unsupported) {
 			return;

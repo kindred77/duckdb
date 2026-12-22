@@ -1415,3 +1415,23 @@ COUNT 现在会折叠条件，在 512 工作量下由完成变为耗尽，验证
 第 59 项有[变量查询输入](gporca_alignment.md#6-set-variable-查询输入2026-12-22)，仅配置 SET 无子树。
 第 62 项 LogicalCopyDatabase 处理模式复制，数据复制另由 BindCopyDatabaseData 绑定为
 空库常量、单表 INSERT 或多表有序 UNION ALL。多表写入的[准入与外键顺序](gporca_alignment.md#6-数据库复制的有序写入2026-12-22)已独立核对。
+
+### 第 1 项表达式重写与单列可空条件（2026-12-22）
+
+CBO 的 NativeRuleAdapter::NormalizeInput 和原生 RunBuiltInOptimizers 共用
+ExpressionRewriter::VisitOperator、默认 40 条规则与 ConstantOrNullSimplification。
+CBO 在两步之间可执行常量传播，扫描前也不一定有完整统计传播。原预算开发 CBO
+在 test/sql/optimizer/expression 下 24 份通过，4 份计划失败。两份 ENUM 失败均已产生
+constant_or_null，缺少过滤上下文里的后续简化。
+
+共用简化器只在无副作用计划的单个过滤条件上处理直接、非相关的单列参数。
+true 或 NULL 等价于该列 IS NOT NULL，false 或 NULL 在孩子无易变表达式时可直接判空。
+不需要统计证明。投影保留三值语义，多参数不套用单列规则。保留原始断言，增测禁用统计、
+投影 NULL 和多参数。enum_full_domain_behavior 第 42 行和 test_enum_in_simplification
+第 349 行及两份文件的后续语句均通过。
+
+Linux reldebug 上该目录 28 份加 dml_cte_statistics、constant_or_null、null_constant_return_type，
+默认含 [cbo_normalize] 共 35 项通过。开发 CBO 预算 300000 的 SQL 29 份通过，2 份失败，均无跳过。
+test_between_tostring 第 116 行保留按别名过滤，原断言要求展开 CAST。
+test_row_comparison_simplification 第 78 行缺 RECURSIVE_KEY_JOIN，归递归固定构造复核。
+失败之后的语句未计通过。目录通过数不能证明全部规则逐条命中。

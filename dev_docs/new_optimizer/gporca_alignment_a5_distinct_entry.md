@@ -50,10 +50,21 @@
 
 PrepareDistinctOperators 在改写前检查整条相关路径。LogicalDistinct 与孩子的输出顺序相同，
 仅将直接键按位置恢复为有效且唯一的子列绑定，保留别名、类型与位置来源。越界或类型不符报
-InvalidInputException。随后使用原有自底向上绑定替换和聚合降层。嵌套表达式和祖先中的
+InvalidInputException。随后使用原有自底向上绑定替换和聚合降层。本轮嵌套表达式和祖先中的
 位置引用、缺失或有歧义的绑定仍不转换。扩展后插入的节点不在本项范围。
 
 Linux reldebug 下 [cbo_a5_distinct_legacy]、[cbo_a5_distinct_entry] 共 3 项通过。
 旧入口覆盖两种引用、五种形态和 0/300000 两档预算，逐组核对原生结果、CBO 准入、固定构造与三次公共执行。
 另验越界和错误类型。test/sql/aggregate/distinct 下 23 份 SQL 默认与
 a6_grouped_distinct_work_v1/original_cbo_config.json 各通过 23 份，均零跳过，原断言不变。
+
+## 计算键中的位置引用（2026-12-22）
+
+在旧输入的 DISTINCT ON 去重键与排序键上同时加 INTEGER 到 BIGINT 的 CAST，
+两档预算都在原生对照触发 BaseColumnPruner 内部错误。改用 ExpressionIterator 遍历键内的
+位置引用，仍在整条路径验证完毕后一次替换。遍历器不进入使用独立参数槽的 lambda 函数体。
+祖先算子的位置引用不应用 DISTINCT 的列映射。
+
+Linux reldebug 定向 3 项通过，旧输入扩大至六种形态、两种引用和两档预算。计算键与直接键
+使用相同的独立结果预期，核对 NULL 顺序、返回列类型和实际执行。默认与原预算开发 CBO
+各通过 23 份 DISTINCT SQL，零跳过。至此停止扩展键组合。

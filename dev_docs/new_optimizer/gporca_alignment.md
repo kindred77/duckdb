@@ -773,3 +773,6 @@ Linux reldebug 下 [cbo_database_input] 修复前失败于 ShouldOptimize。修�
 [第 36 个物理分派的旧逻辑输入](gporca_alignment_a5_distinct_entry.md#直接位置键复核2026-12-22)
 已修复公共规划时的列裁剪内部错误。默认与开发 CBO 原预算下 DISTINCT SQL 各 23 份通过。
 保留未知布局和扩展后插入节点的分派，直接位置键结论不外推到任意已物理绑定的表达式。
+
+[计算键中的位置引用](gporca_alignment_a5_distinct_entry.md#计算键中的位置引用2026-12-22)
+也已修复，范围限 DISTINCT 键内共享输入作用域的列引用。祖先算子及 lambda 局部槽不在转换范围。

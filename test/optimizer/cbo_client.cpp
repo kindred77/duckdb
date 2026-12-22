@@ -6,6 +6,7 @@
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -1735,7 +1736,7 @@ TEST_CASE("CBO DISTINCT follows the native binder aggregate and FIRST preparatio
 TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
           "[cbo][cbo_client][cbo_a5_distinct_legacy]") {
 	const auto quota = GENERATE(0, 300000);
-	const auto kind = GENERATE(0, 1, 2, 3, 4);
+	const auto kind = GENERATE(0, 1, 2, 3, 4, 5);
 	const auto positional = GENERATE(false, true);
 	CAPTURE(quota, kind, positional);
 	DuckDB db(nullptr);
@@ -1757,17 +1758,23 @@ TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
 				auto bindings = child->GetColumnBindings();
 				auto types = child->types;
 				auto key = [&](idx_t col) -> unique_ptr<Expression> {
+					unique_ptr<Expression> expr;
 					if (positional) {
-						return make_uniq<BoundReferenceExpression>(types[col], col);
+						expr = make_uniq<BoundReferenceExpression>(types[col], col);
+					} else {
+						expr = make_uniq<BoundColumnRefExpression>(types[col], bindings[col]);
 					}
-					return make_uniq<BoundColumnRefExpression>(types[col], bindings[col]);
+					if (kind == 5) {
+						return BoundCastExpression::AddCastToType(*con.context, std::move(expr), LogicalType::BIGINT);
+					}
+					return expr;
 				};
 				auto distinct =
 				    make_uniq<LogicalDistinct>(kind == 0 ? DistinctType::DISTINCT : DistinctType::DISTINCT_ON);
 				for (idx_t col = 0; col < (kind == 0 ? bindings.size() : 1); col++) {
 					distinct->distinct_targets.push_back(key(col));
 				}
-				if (kind == 1 || kind == 3 || kind == 4) {
+				if (kind == 1 || kind == 3 || kind == 4 || kind == 5) {
 					distinct->order_by = make_uniq<BoundOrderModifier>();
 					distinct->order_by->orders.emplace_back(OrderType::DESCENDING, OrderByNullType::NULLS_FIRST,
 					                                        key(1));
@@ -1810,7 +1817,7 @@ TEST_CASE("CBO prepares valid legacy DISTINCT logical inputs before admission",
 	    "SELECT * FROM (VALUES (1,30),(2,20),(NULL,50)) t(col0,col1)",
 	    "SELECT * FROM (VALUES (30,1),(50,NULL)) t(col0,col1)",
 	    "SELECT * FROM (VALUES (1,30,10),(1,30,10),(1,30,30),(2,NULL,20),(2,NULL,NULL)) t(col0,col1,col2)"};
-	auto expected = con.Query(oracles[kind]);
+	auto expected = con.Query(oracles[kind == 5 ? 1 : kind]);
 	REQUIRE_NO_FAIL(*expected);
 	auto control = con.Query(make_uniq<LogicalPlanStatement>(legacy()));
 	ClientDistinctRows(*control, *expected, false);
