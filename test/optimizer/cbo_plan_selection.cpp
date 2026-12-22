@@ -920,13 +920,13 @@ TEST_CASE("CBO preaggregates large repeated joins before counting", "[cbo][cbo_l
 
 TEST_CASE("CBO prices safe partial aggregates and preserves throwing arguments above the join",
           "[cbo][cbo_partial_aggregate_pricing]") {
-	const auto scenario = GENERATE(0, 1, 2);
+	const auto scenario = GENERATE(0, 1, 2, 3);
 	CAPTURE(scenario);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
 	string sql;
-	if (scenario == 0) {
+	if (scenario == 0 || scenario == 3) {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE f AS SELECT i%1200 k,i%5 subgrp,"
 		              "CASE WHEN i%37=0 THEN NULL ELSE (i*17)%1000-500 END v,"
@@ -934,8 +934,9 @@ TEST_CASE("CBO prices safe partial aggregates and preserves throwing arguments a
 		              "CREATE TABLE d AS SELECT i k,i%7 d1,i%11 d2,i%13 d3,i%17 d4,'base_'||(i%19)::VARCHAR AS label "
 		              "FROM range(1200) t(i) UNION ALL SELECT i,i%7,i%11,i%13,i%17,'dup_'||(i%19)::VARCHAR "
 		              "FROM range(0,1200,9) t(i) UNION ALL SELECT NULL,99,99,99,99,'null_key'; ANALYZE"));
-		sql = "SELECT d1,d2,d3,d4,subgrp,sum(v),count(v),min(v),max(v),avg(w)::DOUBLE "
-		      "FROM f JOIN d USING(k) GROUP BY d1,d2,d3,d4,subgrp";
+		const string keys = scenario == 0 ? "d1,d2,d3,d4,subgrp" : "d1,d2,d3,d4";
+		sql = "SELECT " + keys + ",sum(v),count(v),min(v),max(v),avg(w)::DOUBLE FROM f JOIN d USING(k) GROUP BY " +
+		      (scenario == 0 ? keys : "ROLLUP(" + keys + ")");
 	} else {
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE d AS SELECT i id,i%5 a,i%3 b FROM range(100) t(i) WHERE i<>50;"
@@ -970,10 +971,12 @@ TEST_CASE("CBO prices safe partial aggregates and preserves throwing arguments a
 					    for (auto &expr : op.expressions) {
 						    states += expr->Cast<BoundAggregateExpression>().Function().GetName() == "combine_aggr";
 					    }
-					    combined = MaxValue(combined, states);
+					    if (scenario != 3 || op.Cast<LogicalAggregate>().grouping_sets.size() == 5) {
+						    combined = MaxValue(combined, states);
+					    }
 				    }
 			    }
-			    CHECK(combined == (scenario == 0 ? 5 : scenario == 1 ? 1 : 0));
+			    CHECK(combined == (scenario == 0 || scenario == 3 ? 5 : scenario == 1 ? 1 : 0));
 		    });
 		REQUIRE(selection.root);
 	}

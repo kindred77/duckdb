@@ -1373,7 +1373,8 @@ bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator
 		return false;
 	}
 	auto &aggregate = op->Cast<LogicalAggregate>();
-	if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
+	// Single-side pushdown retains grouping sets on the upper aggregate.
+	if (!aggregate.grouping_functions.empty()) {
 		return false;
 	}
 	for (auto &expression : aggregate.expressions) {

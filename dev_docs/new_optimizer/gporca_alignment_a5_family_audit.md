@@ -2365,3 +2365,26 @@ BoundAggregateExpression::Equals 同时验证回调、属性、参数、绑定�
 开发 CBO 预算 300000 原第 324 行计划通过，ROLLUP 双向结果检查通过，停在第 380 行
 ROLLUP 计划断言。throwing_argument 第 39 行仍未选下推。两份默认配置整份通过。
 本批只关闭第 324 行及 TRY_CAST 候选存在性，未验证两项剩余计划的执行收益。
+
+### 第 35 项单侧下推与分组集（2026-12-23）
+
+沿用 GPORCA 的变换承诺与实际候选生成分层。第 380 行已有原始分组集和共享输入路径，
+但 MatchesPartialAggregate 与 PrepareCandidate 同时拒绝多个分组集。87a0c1b4568 上，
+直接生成对重复分组集及空输入均返回失败，关闭剪枝、预算 300000 时五层 ROLLUP
+没有包含五个合并状态的可执行 CostContext。
+
+复用单侧下推已有的 CreateUpperGroups、CreateUpperAggregate 和 BuildFinalProjection。
+下层按连接键及本侧所需列预聚合，上层按原序映射分组列，原样保留分组集及重复项。
+本路径不展开分支，独立的分组集级联规则上限不变。双侧和外连接 owner count 仍分别
+限制多个分组集。最终投影没有 GROUPING() 的额外输出映射，继续拒绝该形态。
+
+改后原五层 ROLLUP 已有五个合并状态同时定价。直接执行重复分组集候选时关闭再次下推和
+分组集展开，含重复连接键、NULL 度量，得到四个明细行和一个总计。空连接只返回一行，
+SUM 为 NULL、COUNT 为 0。双侧生成和 GROUPING() 负例均通过。开发配置原第 380 行前
+双向 EXCEPT ALL 通过，最终选择直接聚合，保留原 combine_aggr 断言失败，不据此调参。
+
+独立增量树核对 33692 文件，串行构建最高采样 78°C。聚合、分组集、规则承诺、投影链、
+Q16 等 16 项通过，零跳过。默认配置相邻 9 项通过，包含 partial_aggregate_pushdown、
+throwing_argument、exported_state、grouping_sets_optimizer 和 grouping_sets_sum_having。
+partial_aggregate_pushdown_exported_state_star_join 需要本树未构建的 tpcds，跳过 1 项，
+仍待具备依赖的平台验收。
