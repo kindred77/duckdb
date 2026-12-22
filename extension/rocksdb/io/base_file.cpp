@@ -1101,6 +1101,24 @@ static constexpr idx_t MAX_VERIFIED_SYNOPSIS_BYTES = 480;
 
 // The immutable block keeps its encoded payload. Only use spare bytes after it.
 struct PackedPage {
+	static bool UnpackAllValid(const Page &page, const LogicalType &type, const_data_ptr_t src, uint8_t width,
+	                           Allocator &allocator, DataChunk &output) {
+		if constexpr (std::endian::native != std::endian::little) {
+			return false;
+		}
+		if (page.null_count || page.encoding != 1 || output.ColumnCount()) {
+			return false;
+		}
+		const auto mask = page.row_count / 8;
+		if (!std::all_of(src, src + mask, [](uint8_t value) { return value == 0xff; })) {
+			return false;
+		}
+		output.Initialize(allocator, {type}, page.row_count);
+		BitpackingPrimitives::UnPackBuffer<uint64_t>(FlatVector::GetDataMutable(output.data[0]), src + mask,
+		                                             page.row_count, width);
+		output.SetChildCardinality(page.row_count);
+		return true;
+	}
 	static constexpr idx_t HEADER_SIZE = 2 * sizeof(uint64_t);
 	static constexpr idx_t BYTES_PER_EIGHT_ROWS = 1 + 8 * sizeof(uint64_t);
 
@@ -1538,10 +1556,19 @@ struct BaseSegmentReader::State {
 		auto bytes = std::string_view(reinterpret_cast<const char *>(encoded), page.stored_length);
 		AllocatedData unpacked;
 		std::span<uint8_t> raw;
+		bool restored = false;
 		if (published && cache->PacksIntegers() && PackedPage::Eligible(page, type) &&
 		    page.decoded_length <= options.max_page_bytes) {
 			auto width = pinned.IsValid() ? PackedPage::Width(pinned, page) : 0;
-			if (width || remember) {
+			if (width && !target && !append_buffer && !retained_owner) {
+				ScanReadTimer restore(scan_metrics, &ScanReadMetrics::base_decode_ns);
+				const auto src = encoded + PackedPage::Header(page.stored_length) + PackedPage::HEADER_SIZE;
+				restored = PackedPage::UnpackAllValid(page, type, src, uint8_t(width), allocator, decoded);
+				if (restored && scan_metrics) {
+					++scan_metrics->base_packed_hits;
+				}
+			}
+			if (!restored && (width || remember)) {
 				auto &scratch = append_buffer ? *append_buffer : unpacked;
 				if (!scratch.get()) {
 					scratch = allocator.Allocate(page.decoded_length);
@@ -1564,7 +1591,7 @@ struct BaseSegmentReader::State {
 				bytes = {reinterpret_cast<const char *>(dst), page.decoded_length};
 			}
 		}
-		{
+		if (!restored) {
 			ScanReadTimer sample(scan_metrics, &ScanReadMetrics::base_decode_ns);
 			const ColumnPageView view {StoragePhysicalType(type),
 			                           page.row_count,

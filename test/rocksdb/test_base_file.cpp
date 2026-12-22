@@ -843,6 +843,14 @@ TEST_CASE("Only resident published Base pages defer detection of payload changes
 		reader.ReadRange(0, rows, output, &work);
 		payload_bytes = reader.Metrics().payload_bytes;
 		REQUIRE(work.base_packed_hits == (mode == 5 && !payload_bytes ? 1 : 0));
+		if (work.base_packed_hits) {
+			REQUIRE(output.size() == rows);
+			auto values = output.data[0].Values<int64_t>();
+			for (idx_t row = 0; row < rows; ++row) {
+				REQUIRE(values[row].IsValid());
+				REQUIRE(values[row].GetValue() == int64_t(row));
+			}
+		}
 		return output.GetValue(0, rows - 1).GetValue<int64_t>();
 	};
 	REQUIRE(read() == int64_t(rows - 1));
