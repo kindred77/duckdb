@@ -60,3 +60,38 @@ SELECT i FROM ranked QUALIFY row_number() OVER (PARTITION BY g ORDER BY i) = 1 O
 ----
 0
 1
+
+# The TopN decision uses the filter's relation estimate, not the whole window input.
+statement ok
+SET disabled_optimizers=''
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE wide_rank AS SELECT i, i%3 AS g FROM range(500000) t(i)
+
+query II
+EXPLAIN FROM wide_rank QUALIFY row_number() OVER (ORDER BY i DESC) < 10
+----
+physical_plan	<!REGEX>:.*WINDOW.*
+
+query III
+SELECT count(*), min(i), max(i) FROM (
+    FROM wide_rank QUALIFY row_number() OVER (ORDER BY i DESC) < 10
+)
+----
+9	499991	499999
+
+query II
+EXPLAIN FROM wide_rank QUALIFY row_number() OVER (ORDER BY i DESC) < 6000
+----
+physical_plan	<REGEX>:.*WINDOW.*Limit.*
+
+statement ok
+SET disabled_optimizers='join_order'
+
+query II
+EXPLAIN FROM wide_rank QUALIFY row_number() OVER (ORDER BY i DESC) < 10
+----
+physical_plan	<REGEX>:.*WINDOW.*Limit.*

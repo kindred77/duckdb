@@ -879,6 +879,42 @@ static unordered_set<JoinType> ComparisonJoinCandidates(Connection &con, const s
 	return joins;
 }
 
+TEST_CASE("CBO combines required matches with other CTE consumers",
+          "[cbo][cbo_plan_selection][cbo_match_restriction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000; "
+	                          "SET disabled_optimizers='deliminator'; CREATE TABLE fact(k INTEGER,v INTEGER); "
+	                          "INSERT INTO fact VALUES (1,10),(1,11),(2,20),(3,30),(3,31),(4,40),(5,50),"
+	                          "(NULL,60),(NULL,61),(-1,70),(9,90); CREATE TABLE dim(k INTEGER,c INTEGER); "
+	                          "INSERT INTO dim VALUES (1,1),(2,2),(3,3),(3,4),(4,6),(5,7),(NULL,8),(7,9)"));
+	const string prefix = "WITH c AS MATERIALIZED (SELECT * FROM fact) SELECT * FROM c WHERE ";
+	const string match = "k IN (SELECT k FROM dim WHERE k>2)";
+	const string other = " UNION ALL SELECT * FROM c WHERE v>60";
+	auto check = [&](const string &body, bool restricted) {
+		CAPTURE(body);
+		bool found = false;
+		VisitLogicalCandidates(con, prefix + body, [&](const Memo &memo, GroupExpressionId id) {
+			if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+			    !memo.GetExpressionOrigin(id)) {
+				return;
+			}
+			auto producer = memo.GetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+			const auto &filter = memo.GetOperatorSnapshot(producer).GetOperator();
+			REQUIRE(filter.type == LogicalOperatorType::LOGICAL_FILTER);
+			REQUIRE(filter.expressions.size() == 1);
+			CHECK(filter.expressions.front()->GetExpressionType() == ExpressionType::CONJUNCTION_OR);
+			found = true;
+		});
+		CHECK(found == restricted);
+	};
+	check(match + other, true);
+	check(match + " UNION ALL SELECT * FROM c", false);
+	check("NOT (" + match + ")" + other, false);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='cte_filter_pusher,deliminator'"));
+	check(match + other, false);
+}
+
 TEST_CASE("CBO restricts a staged DISTINCT producer once when all branches filter their inputs",
           "[cbo][cbo_plan_selection][cbo_staged_restriction]") {
 	DuckDB db(nullptr);

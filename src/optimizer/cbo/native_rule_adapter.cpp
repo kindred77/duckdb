@@ -1,3 +1,4 @@
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
@@ -24,6 +25,7 @@
 #include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -61,6 +63,48 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 		}
 	}
 	return true;
+}
+
+optional_ptr<LogicalOperator> WindowBelowFilter(LogicalOperator &op, SearchBudget &budget) {
+	if (op.type != LogicalOperatorType::LOGICAL_FILTER || op.children.size() != 1) {
+		return nullptr;
+	}
+	reference<LogicalOperator> child = *op.children.front();
+	while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION && child.get().children.size() == 1) {
+		budget.CheckInterrupt();
+		child = *child.get().children.front();
+	}
+	if (child.get().type == LogicalOperatorType::LOGICAL_WINDOW) {
+		return child.get();
+	}
+	return nullptr;
+}
+
+// Join ordering normally publishes the filtered cardinality before TopN window elimination.
+void EstimateWindowFilters(ClientContext &context, LogicalOperator &root, SearchBudget &budget) {
+	vector<reference<LogicalOperator>> pending {root};
+	RelationStatsExtractor extractor(context);
+	while (!pending.empty()) {
+		budget.CheckInterrupt();
+		auto &op = pending.back().get();
+		pending.pop_back();
+		for (auto &child : op.children) {
+			pending.emplace_back(*child);
+		}
+		if (op.has_estimated_cardinality || op.expressions.size() != 1) {
+			continue;
+		}
+		auto window = WindowBelowFilter(op, budget);
+		if (!window || window->children.size() != 1 || window->expressions.size() != 1 ||
+		    window->children.front()->type != LogicalOperatorType::LOGICAL_GET ||
+		    !window->children.front()->Cast<LogicalGet>().GetTable() ||
+		    !window->expressions.front()->Cast<BoundWindowExpression>().Partitions().empty()) {
+			continue;
+		}
+		if (auto stats = extractor.Extract(op)) {
+			op.SetEstimatedCardinality(stats->GetCardinalityForPlan());
+		}
+	}
 }
 
 bool CanPruneReaderFilter(const LogicalOperator &op, Optimizer &optimizer, SearchBudget &budget) {
@@ -279,14 +323,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				}
 			}
 		}
-		if (!has_window_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1) {
-			reference<LogicalOperator> child = *op.children.front();
-			while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION && child.get().children.size() == 1) {
-				budget.CheckInterrupt();
-				child = *child.get().children.front();
-			}
-			has_window_filter = child.get().type == LogicalOperatorType::LOGICAL_WINDOW;
-		}
+		has_window_filter = has_window_filter || WindowBelowFilter(op, budget);
 		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
 		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
@@ -534,6 +571,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		groups.VisitOperator(*plan);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
+	}
+	if (eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) &&
+	    ReserveInputPass(budget, nodes)) {
+		EstimateWindowFilters(optimizer.context, *plan, budget);
 	}
 	const bool analyze_columns = eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::COLUMN_LIFETIME) &&
 	                             ReserveInputPass(budget, nodes);

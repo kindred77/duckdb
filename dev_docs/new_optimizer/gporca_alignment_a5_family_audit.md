@@ -19,10 +19,34 @@
 
 ## 内置调用点与扩展入口复核
 
-以 7f4111bb018 为基线，在 src/optimizer/optimizer.cpp 的 RunBuiltInOptimizers 函数内，
-按出现顺序提取 RunOptimizer 的 OptimizerType 参数，保留重复位置，与 [S5 矩阵](acceptance/s5_coverage_matrix.md)
-最后一表逐项相等，共 65 项。历史 38/41 分别对应当前 43 COMMON_SUBEXPRESSIONS、46 COMMON_SUBPLAN。
-这只核对库存，候选语义和成本证据仍随 #6、#3、#5 逐项验收。
+本文采用源码顺序，从 1 起计，保留重复调用。此前对应 7f4111bb018 的复核使用了工作区的
+65 项补表。2026-12-22 以 git show 读取 364a7c47b8b 的[已提交 S5 矩阵](acceptance/s5_coverage_matrix.md)
+及同版本源码，确认远端表仍是 67 个物理分派、59 个内置调用。以下映射可独立复核本审计的编号。
+
+物理分派按 physical_plan_generator.cpp 的 LogicalOperatorType case 顺序。旧 1–11 不变，
+新增 12 LOGICAL_TOP_KEY_FILTER，旧 12–67 对应 13–68。逐项重建后 68 个名称及顺序完全一致。
+同版本 src/execution/physical_plan/ 有 55 个 plan_*.cpp，ExpressionRewriter::CreateDefaultRules
+注册 40 条默认规则。物理分派和内置调用分别编号。
+
+内置调用按 src/optimizer/optimizer.cpp 的 RunBuiltInOptimizers 函数内 RunOptimizer 的
+OptimizerType 参数重建。下表映射后 65 个位置逐项一致，共 55 种类型。
+
+| 旧调用 | 当前调用 | 核对要点 |
+|---|---|---|
+| 1–7 | 1–7 | 含首次 CTE 内联 |
+| — | 8 | CONSTANT_PROPAGATION |
+| 8 | 9 | FILTER_PULLUP |
+| — | 10 | MARK_JOIN_SIMPLIFIER 的常量输入处理 |
+| 9–11 | 11–13 | 过滤下推、过滤标记简化、重复消除域 |
+| — | 14 | 绑定变化或物化 CTE 触发 FILTER_PUSHDOWN |
+| 12–16 | 15–19 | 从 CTE_FILTER_PUSHER 到 GROUPING_SETS |
+| — | 20、21 | MultiStageAggregateRewriter 暴露新过滤后再次执行 FILTER_PUSHDOWN 和 CTE_FILTER_PUSHER |
+| 17–48 | 22–53 | 含旧 38 → 43 COMMON_SUBEXPRESSIONS 和旧 41 → 46 COMMON_SUBPLAN |
+| 50、49 | 54、55 | TOP_N_WINDOW_ELIMINATION 先于 WINDOW_FUSION |
+| 51–59 | 56–64 | 从 COMMON_AGGREGATE 到 SCALAR_FN_PUSHDOWN |
+| — | 65 | GROUP_BY_TOP_KEY |
+
+编号只用于定位。重复调用的触发条件、候选合法性、成本和执行证据仍按 #6、#3、#5 分项验收。
 
 函数外另有三个位置。Planner 在语句阶段调用 OptimizeStatement，有远程目录且优化开启时才尝试
 REMOTE_PUSHDOWN，仍受单项开关控制，未做远端运行验证。Optimizer::Optimize 在内置流程前后各执行一次扩展循环。
@@ -1557,3 +1581,73 @@ Linux reldebug，dfdc4ece56e 与原并行工作区。test/optimizer/pushdown/cbo
 后两份以开发 CBO 预算 300000 再跑，2 项整份通过，含原第 324 行。补充零预算保留外层
 strlen 与结果的对照后，cbo_reader_pushdown.test 再通过。均零跳过。只证明直接输入及上述
 SQL 路径，未计量加速或扩大跨连接动态过滤准入。
+
+### 物化 CTE 的必需匹配与消费者限制（2026-12-22）
+
+第 11、14、15 项。restrict_cte 依赖 Memo 输入过滤性质。单条件比较连接左侧直接读取 CTE，
+SEMI 或上层过滤要求裸 MARK 为 TRUE 时，读取右侧列保证，沿用 FilterCombiner 的相等键传递
+及 CTEFilterInfo 的安全检查和列重绑。MARK 同层独立的安全条件取交集，各消费者需求取并集。
+存在不受限消费者就保留完整生产者。保证收集可能中断，成功构造读者后才计数。
+保留原始候选、来源及可重复执行检查，未增加内联或强制选胜。
+
+Linux reldebug，d8759d5bf7d 加本批修改及原并行工作区。开发 CBO 预算 300000，
+test/optimizer/cte_semi_join_filter_transfer.test 首次失败从第 489 行推进到第 573 行，
+合并同层条件后推进到第 579 行。第 579 行双消费者 OR 未选中，原文件未整份通过。
+[cbo_match_restriction] 按原表数据、禁用 deliminator 和相同预算验证 Memo 有 OR 生产者候选；
+未过滤的第二读者、NOT IN 或关闭 cte_filter_pusher 时无此候选。候选存在不证明应当选胜。
+原文件此行后未计入开发模式通过数。cte_domain_join_filter.test 开发模式通过。
+
+默认原文件和相邻 CTE 回归 12 项通过。cte_match_restriction.test、过滤性质、恢复、
+压力和统计 37 项通过，含 NULL、列换序、可见标记、反连接、第二读取者和零预算。
+最终同数据候选、已有生产者限制、聚合复用和 Q16 等 8 项通过。批次有重叠，均无跳过。
+
+#### 双消费者 OR 选胜复核（2026-12-22）
+
+沿用 364a7c47b8b 的 reldebug 库、[cbo_match_restriction] 的第一条查询、原始建数与会话设置。
+用 OptimizePhysicalSelectionForTesting 遍历 GetOptimizationContext 的 cost_contexts。
+同一根请求、阶段 1 中，原始和受限 CTE 分别有 28、26 条可执行记录，均可行且未剪枝。
+两侧各一半带条件内存标记。按各自最低总成本比较，两个最低点均有带标记和不带标记的版本。
+
+| 路径 | 生产者成本 | 消费端成本 | 总成本 | CPU 工作量 | 估计读 / 写字节 | 估计峰值字节 |
+|---|---:|---:|---:|---:|---:|---:|
+| 原始，胜者 | 11.021 | 116.440 | 140.504 | 140.343 | 573.714 / 88 | 262166.857 |
+| 增加 OR | 99.043 | 44.772 | 148.023 | 147.943 | 309.714 / 17.6 | 262166.857 |
+
+增加过滤后生产者估计从 11 行降至 2.2 行，实际按样本应保留 7 行。消耗差距来自额外求值与
+下游节省的权衡。OR 的估计偏低，已经偏向受限路径。两种计划的估计和代价都不能当作实测，
+第 579 行保留计划差异，不据此调整系数。单独运行原文件第 583 行至结尾，保留全部建数与设置，
+开发配置下 6 个 EXPLAIN 及 7 个结果块通过。该副本不替代原文件整份通过。
+
+## 窗口消除前的过滤基数
+
+原生 JoinOrder 在 TopNWindowElimination 前给 FILTER 发布 10 万行估计，CBO 预处理缺失该步骤，
+沿用窗口输入的 50 万行，导致小范围排名跨过原生 40 万行选择阈值。复用 RelationStatsExtractor
+与已有窗口识别逻辑，在列生命周期分析前按预算补齐单谓词、单个无分区窗口、直接表扫描的缺失估计。
+保留已有估计和原生决策阈值。禁用 join_order 或不运行消除时跳过，未扩展至复杂子树。
+
+以 0c913c87c2b 加本次改动验证。native_window_rewrites.test 第 74 行先失败，修复后与
+[cbo_normalize] 合计 5 项通过，覆盖前九名结果、较大排名范围和禁用 join_order。
+开发 CBO 配置下 test/sql/optimizer/window_fusion.test 的限线程副本 1 项通过，仅改测试路径和
+RESET threads 为 SET threads=2，保留全部断言。reldebug 单任务增量构建及定向测试最高 73°C。
+此项关闭，后续按 S5 矩阵核对规则 38、41，不扩大计划形状比对。
+
+## 共享规则入口与候选范围
+
+2026-12-22，按 optimizer.cpp 的实际调用和开关核对历史序号及 65 个调用位置的新序号。
+以下区分规则入口、可生成的候选和实际执行，不能从某一计划形状反推整项验收。
+
+| 历史 → 当前 | 原生入口 | CBO 证据与缺口 |
+|---|---|---|
+| 38 → 43 | COMMON_SUBEXPRESSIONS | cse_optimizer.cpp 的 VisitOperator 只处理 Projection 和 Aggregate。native_rules.cpp 的 RegisterNativeCommonSubExpressionRules 对这两类复用 MayHaveCommonSubExpressions，以布局为依赖，排除 partitioned/auxiliary source。两类入口均已接入。求值安全、预算与内存证据见 [E1–E3](gporca_alignment_a5_6_expression_sharing.md)，不推断所有来源均可提取。 |
+| 41 → 46 | COMMON_SUBPLAN | CommonSubplanOptimizer::Optimize 先归一连接过滤，再查找重复子树。CBO 对重复聚合有分支输出和聚合输出两种布局，支持集合及受支持的连接路径。memo.cpp 的 original_aggregate_path 以聚合为起点。连接作为两个聚合的父节点，不等于两个相同连接本身可共享。 |
+
+尚需区分两类原生准入。CTEInlining::IsAggregateOrWindow 也接受窗口，另一路
+CommonSubplanFinder::IsSelectiveMultiTablePlan 要求至少两个基表，估计输出至多 2048 行
+或小于最大基表行数除以二。CBO 的上述两种聚合布局均不能直接证明无聚合的这两类共享。
+下一步各取一个重复输入，对照原生、CBO 和显式物化，检查输出、扫描重复及资源收益。
+原生准入条件只用于选对照。保留独立计划竞争、出现身份与预算检查，不按阈值强制物化。
+[E4](gporca_alignment_a5_6_expression_sharing.md#自动共享与模式竞争) 的模式竞争及资源验收仍开放。
+
+a51341c1e04 对应的 reldebug 增量构建运行下列标签共 19 项通过，零跳过，单 worker、最多两线程。
+cbo_cse_client、cbo_shared_aggregate_client、cbo_shared_resume、cbo_shared_distinct_sets、
+cbo_shared_union_distinct、cbo_shared_join_root、cbo_shared_properties、cbo_shared_publication。
