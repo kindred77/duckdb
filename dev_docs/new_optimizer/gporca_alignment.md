@@ -1,6 +1,6 @@
 # GPORCA 核心框架对齐与优先级
 
-- 更新：2026-12-20。
+- 更新：2026-12-22。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭。新增 [A5.6 表达式与子计划共享](gporca_alignment_a5_6_expression_sharing.md)、全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：GPORCA 的设计和实现已经过长期生产考验；尽量对齐其职责、状态机、所有权及调用流程，沿用 DuckDB 风格和原生能力，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
@@ -33,6 +33,12 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 ## 3. 按优先级排列的工作包
 
 ### 当前剩余事项的统一执行顺序
+
+**2026-12-22 执行边界**　按下方顺序表继续。#1、#2 已复核的范围只随相关代码变化或新反例重开。
+#4 保留执行器回退约束。#6 按[第 39 至 46 项联合复核](gporca_alignment_a5_family_audit.md#第-39-至-46-项联合复核)
+区分规则入口、实际候选和产品结果。第 35 项投影融合、第 75 行与等价键估算保留原验收条件，
+计划差异统一交 #5、#9 归因。继续核对剩余入口与副作用，禁止通过跳过原断言关闭覆盖缺口。
+新分支只在有功能缺陷、稳定性风险或显著性能收益证据时启动，先记录复现、投入上限和关闭条件。
 
 [Recipes R0–R6](../cbo_remove_recipes/r6_acceptance.md) 已验收。下表只列未完成工作。“旧序”指含 Recipes 的上一版第 2–10 项，便于追踪此前的第 2–6 项。详细步骤见 [Task 8–10](gporca_alignment_a5_a6_plan.md) 和 [A5.6 实施及验收方案](gporca_alignment_a5_6_expression_sharing.md)。A0–A4、A5.1–A5.5 的既有结论及 P0–P4 产品门保留。
 
@@ -1200,3 +1206,9 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 [存在性判断](gporca_alignment_a5_family_audit.md#第-27-项-delim-消除后的存在性判断)与 IN 后续规则
 均已验证候选及独立开关。第 24 行剩余非空证明和第 46 行嵌套计划差异保留。结束本轮重复 MARK
 规则核查，后续依赖已有属性或实际误选证据，不继续扩充局部匹配。
+
+### #6 双侧预聚合选胜
+
+[放大连接的阶段调度](gporca_alignment_a5_family_audit.md#第-35-项放大连接的阶段调度)在现有预算内
+恢复第 508 行及大计数选胜。两个分组各 49 亿，定向与相邻 11 项、两段原 SQL 通过。不同绑定的
+等价键低估保留在 #5，投影融合和第 75 行仍开放。

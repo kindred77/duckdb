@@ -897,6 +897,26 @@ static void VisitLogicalCandidates(Connection &con, const string &sql,
 	con.Commit();
 }
 
+TEST_CASE("CBO preaggregates large repeated joins before counting", "[cbo][cbo_large_multiplicity]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE dim AS SELECT k, k AS g FROM range(2) t(k);"
+	                          "CREATE TABLE a AS SELECT i%2 AS k FROM range(140000) t(i);"
+	                          "CREATE TABLE b AS SELECT i%2 AS k FROM range(140000) t(i)"));
+	const string sql = "SELECT g,count(*) FROM a JOIN dim USING(k) JOIN b USING(k) GROUP BY g ORDER BY g";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql, 300000);
+	const auto groups = SelectedPhysicalCount(fixed, PhysicalOperatorType::HASH_GROUP_BY) +
+	                    SelectedPhysicalCount(fixed, PhysicalOperatorType::PERFECT_HASH_GROUP_BY);
+	REQUIRE(groups >= 3);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {0, 1}));
+	REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(4900000000LL), Value::BIGINT(4900000000LL)}));
+}
+
 TEST_CASE("CBO combines both join inputs with the opposite group multiplicity", "[cbo][cbo_double_eager]") {
 	DuckDB db(nullptr);
 	Connection con(db);
