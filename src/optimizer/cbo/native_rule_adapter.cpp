@@ -299,7 +299,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
-	bool has_projected_window_or_unnest = false;
+	bool needs_output_pruning = false;
 	bool has_window_filter = false;
 	bool has_unnest_filter = false;
 	bool has_reader_pushdown = false;
@@ -339,8 +339,14 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		if (entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
 			const auto input_type = op.children.front()->type;
-			has_projected_window_or_unnest |=
+			needs_output_pruning |=
 			    input_type == LogicalOperatorType::LOGICAL_WINDOW || input_type == LogicalOperatorType::LOGICAL_UNNEST;
+			for (auto &expr : op.expressions) {
+				if (expr->GetReturnType().id() == LogicalTypeId::STRUCT) {
+					needs_output_pruning = true;
+					break;
+				}
+			}
 		}
 		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
 		has_order_keys |=
@@ -365,6 +371,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
+				needs_output_pruning |= op.expressions.size() > 1 && aggregate.GetOrderBys() != nullptr;
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
 					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
@@ -372,9 +379,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			}
 		}
 		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
-		    op.Cast<LogicalMaterializedCTE>().filter_dependency) {
-			has_domain_dependency = true;
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			has_domain_dependency |= cte.filter_dependency != nullptr;
+			needs_output_pruning |= cte.column_count > 1;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			auto type = op.Cast<LogicalComparisonJoin>().join_type;
@@ -561,8 +569,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool fuse_window =
 	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
 	const bool prune_join = eliminate_joins && has_nested_projection;
-	// Unused window and UNNEST expressions can throw. Resolve their consumers before optional search starts.
-	const bool prune_outputs = has_projected_window_or_unnest && !plan->CTEContainsDML();
+	// Resolve column demand across consumers before optional search freezes their layouts.
+	const bool prune_outputs = needs_output_pruning && !plan->CTEContainsDML();
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
 	    (prune_outputs || eliminate_window || removed_keys || !views.empty() ||
 	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||

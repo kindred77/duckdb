@@ -1466,3 +1466,9 @@ zonemaps 的跨列 OR 保留在 Filter，扫描层另有来自连接键的 1 至
 
 [原计划与未读表达式错误](gporca_alignment_a5_family_audit.md#嵌套投影的-unnest-输出与求值)
 已修复，10 项定向验证通过。四份裁列原例剩余 CTE、嵌套字段和 DISTINCT ON。
+
+### #6 四份裁列原例关闭（2026-12-23）
+
+[多读取端、字段和有序聚合](gporca_alignment_a5_family_audit.md#多读取端字段和有序聚合裁列)
+三份剩余原文件在开发 CBO 下通过，含相邻回归去重 56 项。与上一批 UNNEST 合并关闭
+第 39–41 项中的四份原例。duplicate_insensitive 第 92 行和 #4 共享准入仍独立跟踪。
