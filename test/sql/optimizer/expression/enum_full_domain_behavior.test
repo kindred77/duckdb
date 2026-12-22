@@ -35,10 +35,7 @@ SELECT count(*) FROM covered WHERE m NOT IN ('sad', 'ok', 'happy');
 ----
 0
 
-# 2. nullable column: the input nullability check fails, so the new expression-rewrite
-#    pass leaves the filter alone - but constant_or_null(false, ...) evaluates to false
-#    for every non-NULL row and to NULL for NULL rows, so the statistics pass prunes it
-#    to an empty result unconditionally (false-or-null semantics: no row can pass)
+# 2. A sole false-or-null predicate cannot pass a row even on a nullable column.
 query II
 explain
 SELECT count(*) FROM nullables WHERE m NOT IN ('sad', 'ok', 'happy');
@@ -58,9 +55,7 @@ SELECT random() FROM covered WHERE m NOT IN ('sad', 'ok', 'happy');
 ----
 physical_plan	<REGEX>:.*EMPTY.*
 
-# 3b. the same query on a nullable column: again no expression-rewrite collapse, but
-#     the constant_or_null(false, ...) filter still prunes to an empty result via the
-#     statistics pass - no row can pass it regardless of nullability
+# 3b. The projection above a nullable input receives no rows either.
 query II
 explain
 SELECT random() FROM nullables WHERE m NOT IN ('sad', 'ok', 'happy');
@@ -176,3 +171,30 @@ query I
 SELECT count(*) FROM guard_check WHERE m IS NULL;
 ----
 1
+
+# These filter identities do not need statistics. Scalar projections still distinguish NULL from FALSE.
+statement ok
+SET disabled_optimizers='statistics_propagation';
+
+query II
+EXPLAIN SELECT m FROM nullables WHERE m NOT IN ('sad', 'ok', 'happy');
+----
+physical_plan	<REGEX>:.*EMPTY.*
+
+query II
+EXPLAIN SELECT m FROM nullables WHERE m IN ('sad', 'ok', 'happy');
+----
+physical_plan	<REGEX>:.*IS NOT NULL.*
+
+query II
+SELECT constant_or_null(true, m), constant_or_null(false, m) FROM nullables WHERE m IS NULL;
+----
+NULL	NULL
+
+query I
+SELECT count(*) FROM (VALUES (1, NULL), (NULL, 2), (1, 2)) t(i,j) WHERE constant_or_null(true, i, j);
+----
+1
+
+statement ok
+RESET disabled_optimizers;

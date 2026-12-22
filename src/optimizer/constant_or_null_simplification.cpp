@@ -2,6 +2,8 @@
 
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_nullability.hpp"
@@ -98,6 +100,28 @@ unique_ptr<Expression> ConstantOrNullSimplification::SimplifyExpression(LogicalO
 	return expr;
 }
 
+//! Return true if the predicate cannot pass a row. Only filter roots can treat NULL as FALSE.
+static bool SimplifySolePredicate(unique_ptr<Expression> &expr) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return expr->Cast<BoundConstantExpression>().GetValue().IsNull();
+	}
+	auto constant = GetConstantOrNullBoolean(*expr);
+	if (!constant.has_value()) {
+		return false;
+	}
+	auto &args = expr->Cast<BoundFunctionExpression>().GetChildrenMutable();
+	if (args.size() != 2 || args[1]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    args[1]->Cast<BoundColumnRefExpression>().Depth()) {
+		return false;
+	}
+	if (!constant.value()) {
+		return true;
+	}
+	expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+	                                          std::move(args[1]));
+	return false;
+}
+
 void ConstantOrNullSimplification::OptimizeFilter(unique_ptr<LogicalOperator> &op, bool plan_has_side_effects,
                                                   NotNullExpressionAnalyzer &analyzer) {
 	auto &filter = op->Cast<LogicalFilter>();
@@ -113,10 +137,7 @@ void ConstantOrNullSimplification::OptimizeFilter(unique_ptr<LogicalOperator> &o
 	remaining_expressions.reserve(filter.expressions.size());
 	for (auto &expr : filter.expressions) {
 		expr = SimplifyExpression(*filter.children[0], std::move(expr), analyzer, allow_folding);
-		// A sole NULL predicate rejects every row. Keep observable inputs and sibling predicates intact.
-		if (allow_folding && filter.expressions.size() == 1 &&
-		    expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-		    expr->Cast<BoundConstantExpression>().GetValue().IsNull() &&
+		if (allow_folding && filter.expressions.size() == 1 && SimplifySolePredicate(expr) &&
 		    !filter.children[0]->HasVolatileExpressions()) {
 			op = make_uniq<LogicalEmptyResult>(std::move(op));
 			return;
