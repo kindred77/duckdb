@@ -1617,3 +1617,16 @@ test/optimizer/cte_semi_join_filter_transfer.test 首次失败从第 489 行推�
 下游节省的权衡。OR 的估计偏低，已经偏向受限路径。两种计划的估计和代价都不能当作实测，
 第 579 行保留计划差异，不据此调整系数。单独运行原文件第 583 行至结尾，保留全部建数与设置，
 开发配置下 6 个 EXPLAIN 及 7 个结果块通过。该副本不替代原文件整份通过。
+
+## 窗口消除前的过滤基数
+
+原生 JoinOrder 在 TopNWindowElimination 前给 FILTER 发布 10 万行估计，CBO 预处理缺失该步骤，
+沿用窗口输入的 50 万行，导致小范围排名跨过原生 40 万行选择阈值。复用 RelationStatsExtractor
+与已有窗口识别逻辑，在列生命周期分析前按预算补齐单谓词、单个无分区窗口、直接表扫描的缺失估计。
+保留已有估计和原生决策阈值。禁用 join_order 或不运行消除时跳过，未扩展至复杂子树。
+
+以 0c913c87c2b 加本次改动验证。native_window_rewrites.test 第 74 行先失败，修复后与
+[cbo_normalize] 合计 5 项通过，覆盖前九名结果、较大排名范围和禁用 join_order。
+开发 CBO 配置下 test/sql/optimizer/window_fusion.test 的限线程副本 1 项通过，仅改测试路径和
+RESET threads 为 SET threads=2，保留全部断言。reldebug 单任务增量构建及定向测试最高 73°C。
+此项关闭，后续按 S5 矩阵核对规则 38、41，不扩大计划形状比对。
