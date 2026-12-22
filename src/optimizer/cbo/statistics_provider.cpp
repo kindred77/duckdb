@@ -1,7 +1,10 @@
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/uhugeint.hpp"
@@ -314,7 +317,8 @@ bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other)
 		}
 	}
 	for (idx_t i = 0; i < columns.size(); i++) {
-		if (!columns[i].type.EqualsIncludingCollation(other_columns[i].type) ||
+		if (columns[i].equality_group != other_columns[i].equality_group ||
+		    !columns[i].type.EqualsIncludingCollation(other_columns[i].type) ||
 		    !SnapshotIndexEqual(columns[i].distinct_count, other_columns[i].distinct_count)) {
 			return false;
 		}
@@ -334,6 +338,9 @@ hash_t NativeStatisticsSnapshot::HashValue() const {
 	hash = CombineHash(hash, Hash(estimated_rows));
 	for (auto &rows : statistics.grouping_set_rows) {
 		hash = CombineHash(hash, Hash(rows.GetIndex()));
+	}
+	for (auto &column : statistics.columns) {
+		hash = CombineHash(hash, Hash(column.equality_group));
 	}
 	for (auto &metadata : column_metadata) {
 		hash = CombineHash(hash, Hash(metadata.c_str(), metadata.size()));
@@ -1917,6 +1924,7 @@ static optional<NativeStatisticsView> PrepareOuterJoinStatistics(LogicalComparis
 		for (idx_t i = 0; i < child.columns.size(); i++) {
 			budget.RecordMandatoryWork();
 			auto metadata = child.columns[i];
+			metadata.equality_group = DConstants::INVALID_INDEX;
 			auto from = child.relation.cardinality;
 			auto to = result.relation.cardinality;
 			metadata.statistics = ScaleOuterMetadata(metadata.statistics, from, to);
@@ -2010,6 +2018,7 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 				auto source = depth->second.at(reference.Binding());
 				const auto &view = outer_view(source.first);
 				metadata = view.columns[source.second];
+				metadata.equality_group = DConstants::INVALID_INDEX;
 				if (!metadata.type.EqualsIncludingCollation(reference.GetReturnType())) {
 					throw InvalidInputException("Native outer statistics do not match the referenced type");
 				}
@@ -2102,6 +2111,68 @@ DeriveAggregateGroupMetadata(ClientContext &context, const LogicalAggregate &sou
 		}
 	}
 	return std::move(aggregate.group_stats);
+}
+
+static column_binding_map_t<idx_t> DeriveInnerJoinEqualities(LogicalComparisonJoin &join,
+                                                             const vector<NativeStatisticsView> &children,
+                                                             SearchBudget &budget) {
+	column_binding_map_t<idx_t> members;
+	JoinEqualityGroups groups;
+	if (join.join_type != JoinType::INNER || !join.expressions.empty() || join.conditions.empty()) {
+		return members;
+	}
+	// Child group numbers are independent even when both inputs use the same slots.
+	for (auto &child : children) {
+		unordered_map<idx_t, ColumnBinding> first;
+		for (idx_t i = 0; i < child.columns.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto group = child.columns[i].equality_group;
+			if (group == DConstants::INVALID_INDEX) {
+				continue;
+			}
+			auto binding = child.relation.columns[i].binding;
+			auto entry = first.emplace(group, binding);
+			groups.AddEquality(entry.first->second, binding);
+			members.emplace(binding, 0);
+		}
+	}
+	auto equivalent = [&](const ColumnBinding &a, const ColumnBinding &b) {
+		return a == b || (members.count(a) && members.count(b) && groups.GetGroup(a) == groups.GetGroup(b));
+	};
+	vector<pair<ColumnBinding, ColumnBinding>> keys;
+	bool redundant = true;
+	for (auto &condition : join.conditions) {
+		budget.RecordMandatoryWork();
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+		    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return {};
+		}
+		auto &lhs = condition.GetLHS().Cast<BoundColumnRefExpression>();
+		auto &rhs = condition.GetRHS().Cast<BoundColumnRefExpression>();
+		if (lhs.Depth() || rhs.Depth() || !lhs.GetReturnType().EqualsIncludingCollation(rhs.GetReturnType())) {
+			return {};
+		}
+		keys.emplace_back(lhs.Binding(), rhs.Binding());
+		redundant = redundant && equivalent(keys.front().first, lhs.Binding()) &&
+		            equivalent(keys.front().second, rhs.Binding());
+	}
+	// The current predicates prove output equalities only after testing redundancy on the inputs.
+	for (auto &key : keys) {
+		budget.RecordMandatoryWork();
+		groups.AddEquality(key.first, key.second);
+		members.emplace(key.first, 0);
+		members.emplace(key.second, 0);
+	}
+	for (auto &member : members) {
+		budget.RecordMandatoryWork();
+		member.second = groups.GetGroup(member.first);
+	}
+	if (redundant && keys.size() > 1) {
+		// This operator is a private copy used only for estimation.
+		join.conditions.erase(join.conditions.begin() + 1, join.conditions.end());
+	}
+	return members;
 }
 
 NativeStatisticsView
@@ -2254,6 +2325,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		auto &target = scoped_join.expressions.empty() ? *node : scoped_join;
 		bound_outer =
 		    BindOuterStatistics(target, children, outer ? &scope_index : nullptr, outer_view, memo, budget, parameters);
+	}
+	column_binding_map_t<idx_t> equalities;
+	if (shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2 && !bound_outer &&
+	    scoped_join.expressions.empty()) {
+		equalities = DeriveInnerJoinEqualities(node->Cast<LogicalComparisonJoin>(), children, budget);
 	}
 	NativeStatisticsView result;
 	auto partition = memo.GetPartitionEstimate(expression);
@@ -2416,14 +2492,26 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			column.distinct_count = domain.distinct_count.GetIndex();
 		}
 		optional<ColumnBinding> input_binding;
+		bool equality_only = false;
 		const bool own_scan_column = shape.type == LogicalOperatorType::LOGICAL_GET &&
 		                             relation_column.binding.table_index == shape.Cast<LogicalGet>().table_index;
 		if (shape.type == LogicalOperatorType::LOGICAL_GET && !own_scan_column) {
 			input_binding = relation_column.binding;
 		} else if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-			auto &expression = *node->expressions[i];
-			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				auto &ref = expression.Cast<BoundColumnRefExpression>();
+			optional_ptr<const Expression> expression = *node->expressions[i];
+			if (BoundCastExpression::IsCast(*expression)) {
+				auto &cast = expression->Cast<BoundFunctionExpression>();
+				auto source = BoundCastExpression::SourceType(cast);
+				auto &target = cast.GetReturnType();
+				if (source.IsIntegral() && target.IsIntegral() && !BoundCastExpression::IsTryCast(cast) &&
+				    BoundCastExpression::CastIsInvertibleForEquality(source, target) &&
+				    !CastFunctionSet::Get(context).CanOverrideDefaultCast(source, target)) {
+					expression = BoundCastExpression::Child(cast);
+					equality_only = true;
+				}
+			}
+			if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto &ref = expression->Cast<BoundColumnRefExpression>();
 				if (!ref.Depth()) {
 					input_binding = ref.Binding();
 				}
@@ -2464,9 +2552,19 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 					continue;
 				}
 				auto &source = child.columns[slot.GetIndex()];
-				if (column.type.EqualsIncludingCollation(source.type)) {
+				if (children.size() == 1 && !bound_outer && scoped_join.expressions.empty() &&
+				    (equality_only || column.type.EqualsIncludingCollation(source.type))) {
+					column.equality_group = source.equality_group;
+				}
+				if (!equality_only && column.type.EqualsIncludingCollation(source.type)) {
 					inherited = true;
 					column.statistics = source.statistics;
+					if (!equalities.empty()) {
+						auto group = equalities.find(*input_binding);
+						if (group != equalities.end()) {
+							column.equality_group = group->second;
+						}
+					}
 					if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 					    slot.GetIndex() < child_origins[child_index].size()) {
 						origins[i] = child_origins[child_index][slot.GetIndex()];

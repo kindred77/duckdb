@@ -25,6 +25,8 @@ struct NativeColumnStatistics {
 	optional_idx distinct_count;
 	//! Query-owned immutable native NULL/range/nested metadata, when supplied.
 	shared_ptr<const BaseStatistics> statistics;
+	//! Equality proven for every row, scoped to this statistics view.
+	idx_t equality_group = DConstants::INVALID_INDEX;
 };
 
 struct NativeStatisticsView {
