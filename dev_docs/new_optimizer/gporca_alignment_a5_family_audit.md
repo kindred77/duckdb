@@ -1963,3 +1963,28 @@ Linux reldebug 单路更新测试包，[cbo_extension_operator]、[cbo_optimizer
 共 60 项通过，零跳过。此例覆盖能力检查和原生物理分派，未通过解析插件注入 SQL。
 CBO 局部变换中的 NativeFragmentInput 同样使用扩展枚举，但只表示已知输入占位，
 不能据此接管任意扩展算子的绑定、成本或构造。
+
+### 第 36、37 项后续语句与连接上的条件聚合
+
+c484e65b1d5，开发配置预算 300000。为查明[原例分类](#第-3637-项原例分类)中的后续范围，
+在测试目录外保留原文件顺序、设置、循环和标签，三份临时副本仅去掉 EXPLAIN 块，
+分别保留 51、27、9 个 query 块，全部通过。另三份副本各只去掉首个未通过的计划断言。
+guards 和 remove_redundant_order_keys 的后续断言通过，case_to_filter_aggregate.test:582
+未出现 Join 下的 EXPORT_STATE 和 CASE。原文件不改。
+
+原生 PartialAggregatePushdown 在 RewriteCaseToFilter 前运行，拒绝已经带 FILTER 的聚合。
+CBO 在进入 Memo 前改写 CASE，阻止 single_side_aggregate_pushdown 匹配。新增 [cbo_case_join]
+在改前无法从同一原始表达式生成两类候选。对无输入保序要求的分组聚合直接位于两扫描比较连接
+上方的形态，启用部分聚合下推时延后 CASE 改写。原始表达式仍可选，原有下推规则与新增的
+conditional_join_aggregate_filter 使用相同连接模式独立发出候选。后者复用原生改写器，
+不依赖片段外统计，保留 DISTINCT 保护。首次验证发现辅助计数改变列数，捕获前须重新解析类型。
+
+验证两种抽取树在重复维表键、NULL、未匹配事实行下得到 (1,40,20)、(2,0,0)，再次探索版本不变。
+关闭 CASE 改写只生成部分聚合，关闭部分聚合则保留入口 FILTER 改写。原例第 582、590 行在
+仅去掉第 412 行断言的临时副本通过。未调成本或指定胜者，不推断执行收益。
+
+Linux reldebug 单任务构建最高采样 79°C。Ninja 依赖显示公共头对应 optimizer、optimizer_cbo、
+test_cbo_native_rules 三个 unity 对象，编译命令均为 C++17，时间戳均晚于头。最终 C++ 1+9 项、
+开发配置 native_aggregate_rewrites、rule_semantics 及条件聚合 distinct_filter、exactness、
+statistics 五份通过。两份条件聚合后续副本复验通过。默认配置三份原文件通过，
+开发配置原文件仍分别失败于 412、176、179 行，均无跳过。副本不代替原文件验收。

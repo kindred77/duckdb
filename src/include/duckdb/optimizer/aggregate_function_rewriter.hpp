@@ -15,6 +15,7 @@
 namespace duckdb {
 
 class Optimizer;
+class LogicalAggregate;
 
 //! Rewrites aggregate functions. Currently registered rules:
 //! AVG(x) -> SUM(x) / COUNT(x)
@@ -38,7 +39,9 @@ public:
 	//! Rewrites f(CASE WHEN c THEN x END) -> f(x) FILTER (WHERE c). The table statistics are only consulted if
 	//! use_statistics is set: they have to describe the rows that the plan scans
 	//! Preserve DISTINCT arguments when a later grouped alternative still needs their original expression.
-	void RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics, bool preserve_distinct = false);
+	//! Defer selected groups when another rewrite needs their original arguments.
+	bool RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics, bool preserve_distinct = false,
+	                         bool (*defer)(const LogicalAggregate &) = nullptr);
 
 private:
 	Optimizer &optimizer;

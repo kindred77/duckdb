@@ -2249,6 +2249,40 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	    },
 	    64, 64);
 	registry.RegisterRule(std::move(window));
+
+	NativeRuleDefinition conditional;
+	conditional.name = "conditional_join_aggregate_filter";
+	conditional.option = OptimizerType::CASE_TO_FILTER_AGGREGATE;
+	conditional.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	conditional.pattern = aggregate(join);
+	conditional.root_predicate = [](const LogicalOperator &op) {
+		auto &aggr = op.Cast<LogicalAggregate>();
+		if (aggr.groups.empty() || aggr.preserve_input_order) {
+			return false;
+		}
+		for (auto &expr : aggr.expressions) {
+			auto &args = expr->Cast<BoundAggregateExpression>().GetChildren();
+			if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+				return true;
+			}
+		}
+		return false;
+	};
+	conditional.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	conditional.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    AggregateFunctionRewriter rewrite(optimizer);
+		    const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+		    if (!rewrite.RewriteCaseToFilter(plan, false, preserve_distinct)) {
+			    return false;
+		    }
+		    plan->ResolveOperatorTypes();
+		    return true;
+	    },
+	    64, 64);
+	registry.RegisterRule(std::move(conditional));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

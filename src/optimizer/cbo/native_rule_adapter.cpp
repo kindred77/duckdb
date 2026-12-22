@@ -254,6 +254,17 @@ void PreserveAggregateInputs(LogicalOperator &root, RemoveUnusedColumns &unused,
 		}
 	}
 }
+
+// A FILTER would disqualify the original CASE argument from one-sided partial aggregation.
+bool DeferJoinAggregate(const LogicalAggregate &aggregate) {
+	if (aggregate.groups.empty() || aggregate.preserve_input_order || aggregate.children.size() != 1) {
+		return false;
+	}
+	auto &input = *aggregate.children[0];
+	return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && input.children.size() == 2 &&
+	       input.children[0]->type == LogicalOperatorType::LOGICAL_GET &&
+	       input.children[1]->type == LogicalOperatorType::LOGICAL_GET;
+}
 } // namespace
 
 unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
@@ -510,7 +521,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE) && !plan->CTEContainsDML() &&
 	    ReserveInputPass(budget, nodes)) {
 		AggregateFunctionRewriter rewriter(optimizer);
-		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct);
+		auto defer =
+		    optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) ? nullptr : DeferJoinAggregate;
+		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer);
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}

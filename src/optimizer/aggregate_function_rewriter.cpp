@@ -866,9 +866,13 @@ private:
 	}
 
 public:
+	bool changed = false;
+	bool (*defer)(const LogicalAggregate &) = nullptr;
+
 	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) override {
 		ConditionalAggregate input;
-		if (!MatchConditionalAggregate(expr, input) || (preserve_distinct && input.aggregate->IsDistinct())) {
+		if ((defer && defer(aggr)) || !MatchConditionalAggregate(expr, input) ||
+		    (preserve_distinct && input.aggregate->IsDistinct())) {
 			return nullptr;
 		}
 		const auto kind = GetKind(aggr, input);
@@ -897,6 +901,7 @@ public:
 			result->row_count = optional_idx(result->helpers.size());
 			result->helpers.push_back(BindCountStar(nullptr));
 		}
+		changed = true;
 		return std::move(result);
 	}
 
@@ -1255,11 +1260,13 @@ void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op, const 
 	}
 }
 
-void AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,
-                                                    bool preserve_distinct) {
+bool AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,
+                                                    bool preserve_distinct, bool (*defer)(const LogicalAggregate &)) {
 	CaseToFilterRule rule(optimizer, *op, use_statistics, preserve_distinct);
+	rule.defer = defer;
 	AggregateFunctionRewriterInternal rewriter(optimizer, rule);
 	rewriter.Optimize(op);
+	return rule.changed;
 }
 
 } // namespace duckdb

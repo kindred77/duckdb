@@ -1717,6 +1717,69 @@ TEST_CASE("CBO frozen rewrites finish fragment copy and capture across short sch
 	CHECK(run(12) == expected);
 }
 
+TEST_CASE("CBO keeps conditional partial aggregation and filtered sums in competition", "[cbo][cbo_case_join]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	auto disabled = GENERATE(string(""), string("case_to_filter_aggregate"), string("partial_aggregate_pushdown"));
+	CAPTURE(disabled);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+	con.BeginTransaction();
+	auto input = BindNativeAggregate(con, "sum(CASE WHEN f.v>10 THEN f.v ELSE 0 END), "
+	                                      "sum(CASE WHEN f.v<20 THEN f.v ELSE 0 END)");
+	Optimizer optimizer(*input.binder, *con.context);
+	SearchBudget budget(*con.context, 300000);
+	input.plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(input.plan), budget);
+	if (disabled == "partial_aggregate_pushdown") {
+		REQUIRE(input.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		auto &aggregate = *input.plan->children.at(0);
+		REQUIRE(aggregate.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		CHECK(aggregate.expressions.at(0)->Cast<BoundAggregateExpression>().GetFilter());
+		con.Rollback();
+		return;
+	}
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto original = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	bool partial = false;
+	bool filtered = false;
+	for (auto &record : search.GetCandidateRecords()) {
+		if (record.source != original) {
+			continue;
+		}
+		auto &name = registry.GetRuleName(record.rule);
+		if (name != "single_side_aggregate_pushdown" && name != "conditional_join_aggregate_filter") {
+			continue;
+		}
+		CAPTURE(name);
+		partial |= name == "single_side_aggregate_pushdown";
+		filtered |= name == "conditional_join_aggregate_filter";
+		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 2);
+		auto &rows = result->Collection();
+		CHECK(rows.GetValue(0, 0) != rows.GetValue(0, 1));
+		for (idx_t row = 0; row < 2; row++) {
+			REQUIRE_FALSE(rows.GetValue(0, row).IsNull());
+			const bool first = rows.GetValue(0, row) == Value::INTEGER(1);
+			REQUIRE((first || rows.GetValue(0, row) == Value::INTEGER(2)));
+			CHECK(rows.GetValue(1, row) == Value::HUGEINT(first ? 40 : 0));
+			CHECK(rows.GetValue(2, row) == Value::HUGEINT(first ? 20 : 0));
+		}
+	}
+	CHECK(partial);
+	CHECK(filtered == disabled.empty());
+	auto revision = memo.GetRevision();
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	CHECK(memo.GetRevision() == revision);
+	con.Rollback();
+}
+
 TEST_CASE("CBO registered aggregate alternatives converge and execute with original scans", "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
