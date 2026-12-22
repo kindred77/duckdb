@@ -1,6 +1,6 @@
 # GPORCA 核心框架对齐与优先级
 
-- 更新：2026-12-22。
+- 更新：2026-12-23。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](gporca_alignment_a4_audit.md)及[修复](gporca_alignment_a4_review.md)，阶段策略见 [A5.5 逐项审计](gporca_alignment_a5_5_audit.md)。历史[量词 MARK 集成纪元](gporca_alignment_a5_4_quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭。新增 [A5.6 表达式与子计划共享](gporca_alignment_a5_6_expression_sharing.md)、全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：GPORCA 的设计和实现已经过长期生产考验；尽量对齐其职责、状态机、所有权及调用流程，沿用 DuckDB 风格和原生能力，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](migration_map.md)、[历史实施方案](implementation_plan.md)、[S5/S6 产品待办](s5_s6_execution_plan.md)。
@@ -1367,3 +1367,26 @@ RocksDB 的 rocks_scan.cpp 为 C++20。CBO 源码、头及测试直接检索 gpo
 xerces 和 GPORCA 无命中。完整传递依赖、链接和运行仍须核对独立产物。
 [打包历史验证](acceptance/artifacts/p4/package_license_delivery_v2/result.json)中的 scripts/package_build.py
 摘要与本提交不同，构建结束后复验现有打包测试。以上不替代发行包和目标平台审查。
+
+### #10、#11 独立提交树 Linux 验收（2026-12-23）
+
+[构建、运行文件及各批摘要](acceptance/artifacts/alignment/a6_clean_f7b7b0f.json)对应 f7b7b0fd8ac。
+CMake 3.29.9、GCC 13.3.0、Ninja -j1，四个目标均成功。构建前后、CBO 验收后、配置和打包检查后
+均按 Git 树逐个核对 33692 份文件。构建最高采样 83°C，未触发热中止。171 条编译警告中第三方
+163 条、RocksDB 扩展 6 条、shell 1 条、C 编译器收到 -frtti 1 条，未见 CBO 路径警告。
+
+- 1299 个编译用例与 43 份 SQL 共 1342 项通过，0 失败、0 跳过。14 批实际选择的并集与冻结清单
+  逐项相等，最高采样 76°C。与 93fda4b 工作区清单的差集恰为两份未跟踪的聚合内存 SQL。
+  独立 shell 与三个扩展摘要前后相同。使用导出树内脚本、独立数据库临时目录和独立测试包。
+- 43 份提交版 SQL 在 warnings_as_errors 和 disable_optimizer 下各 43 通过、0 跳过。
+  计划和副作用断言的生效范围沿用[配置复核](#9-优化器配置与求值域)。
+- Ninja -t deps 确认 CBO unity 对象依赖有效，1078 条含全部 23 个 CBO 头。
+  摘要将导出根替换成 $ROOT 后排序并以换行连接。依赖中未发现 gpopt、gpos、naucrates、
+  gporca、xerces 或 yihudb/optimizer。readelf -d 检查 shell、libduckdb 和三个扩展，
+  NEEDED 仅含系统运行库，也未引用原构建目录。
+- scripts/test_package_build_licenses.py、scripts/ci/test_package_release_artifact.py 和
+  scripts/ci/test_package_release_licenses.py 分别通过 2、7、1 项，含五种归档类型。
+  scripts/package_release_artifact.sh 语法检查通过。测试使用打包夹具，未发布实际产品包。
+
+该提交的独立 Linux 构建及 CBO 集成门通过。默认全库及其他配置、目标平台、成本与资源、
+矩阵剩余语义、旧路径退出和整体审查仍按原门验收。未变更默认入口。
