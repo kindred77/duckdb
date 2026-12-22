@@ -10,7 +10,9 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/function/aggregate_state_serialization.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -249,8 +251,19 @@ bool PhysicalPlanGenerator::CanUsePerfectHashAggregate(ClientContext &context, L
 		if (aggregate.IsDistinct() || !function.HasStateCombineCallback()) {
 			return false;
 		}
-		if (!function.HasGetStateTypeCallback() || function.HasStateDestructorCallback()) {
+		if (function.HasStateDestructorCallback()) {
 			return false;
+		}
+		if (!function.HasGetStateTypeCallback()) {
+			// A bound combine_aggr accumulates the state of the exporting aggregate.
+			auto combined =
+			    ExportAggregateFunction::TryGetCombinedStateSerializer(function, aggregate.BindInfo().get());
+			if (!combined || combined->function.HasExportAggregateStateCallback() ||
+			    combined->function.HasImportAggregateStateCallback() || combined->layout.spill_opaque_arena_memory ||
+			    !combined->layout.field.IsFixedSize(combined->layout.type)) {
+				return false;
+			}
+			continue;
 		}
 		const auto layout = function.GetStateType(aggregate.BindInfo().get());
 		// Preserve min/max and fixed-size sketch fast paths, excluding sorted aggregate buffers.
