@@ -845,7 +845,7 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 					result.fixed_projection_width += GetTypeIdSize(type);
 				}
 			}
-			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			if (projection || op.type == LogicalOperatorType::LOGICAL_FILTER ||
 			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				const auto source = GetStringScanSource(expression, entry.case_conversions);
 				case_conversions = source.case_conversions;

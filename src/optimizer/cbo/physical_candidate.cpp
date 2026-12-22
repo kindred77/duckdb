@@ -5973,6 +5973,10 @@ struct NativePhysicalCandidateProvider::State {
 				}
 				// Fixed kernels preserve all filter properties. Only expression work competes.
 				if (implementation == NativePhysicalImplementation::FILTER && result.cost.inputs.size() == 1) {
+					if (!projection.scans.empty()) {
+						PrepareProjectionWork(result.cost, owner.expression, expression_work, projection, environment,
+						                      work, *owner.children[0], nullptr, cursor.projection);
+					}
 					auto offer = selfevol::FilterExperiment::Prices(context);
 					if (offer) {
 						const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
@@ -6306,7 +6310,7 @@ struct NativePhysicalCandidateProvider::State {
 				layout.output_to_input.resize(layout.columns.size());
 			}
 			layout.input_to_output.resize(layout.requests[source_child].columns.size());
-			if (is_projection) {
+			if (is_projection || implementation == NativePhysicalImplementation::FILTER) {
 				while (layout.projection.scans.size() < scalar.string_scan_inputs.size()) {
 					const auto &scan = scalar.string_scan_inputs[layout.projection.scans.size()];
 					const auto slot = input_slots.Require(snapshot, source_child, scan.binding, work);
@@ -6551,8 +6555,7 @@ struct NativePhysicalCandidateProvider::State {
 		while (cost_inputs.size() < children.size()) {
 			auto child = children[cost_inputs.size()];
 			work.Step();
-			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-			    (implementation == NativePhysicalImplementation::PROJECTION && !scalar.string_scan_inputs.empty())) {
+			if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || !projection.scans.empty()) {
 				layout.representative_input = statistics.GetGroupStatisticsSnapshot(child);
 				const auto child_rows = double(layout.representative_input->estimated_rows);
 				cost_inputs.push_back({child_rows, child_rows, layout.representative_input->width_bytes,
@@ -6665,6 +6668,10 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::STAGED_FILTER:
 		case NativePhysicalImplementation::FILTER:
 			result.cost.operation = CostOperation::FILTER;
+			if (!projection.scans.empty()) {
+				PrepareProjectionWork(result.cost, expression, double(expression_count), projection, environment, work,
+				                      nullptr, std::move(representative_input), layout.projection_cost);
+			}
 			break;
 		case NativePhysicalImplementation::PROJECTION: {
 			projection.vector_expressions = scalar.batch_projection_nodes;

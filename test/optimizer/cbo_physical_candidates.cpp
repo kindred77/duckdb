@@ -936,7 +936,8 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 
 static void CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order,
                                     idx_t producer_width = 0,
-                                    const std::function<void(const CostInput &)> &check_aggregate = {}) {
+                                    const std::function<void(const CostInput &)> &check_cost = {},
+                                    optional<CostOperation> target = nullopt) {
 	struct Result {
 		double total;
 		double peak;
@@ -968,14 +969,15 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 			REQUIRE(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
 		}
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
-		if (check_aggregate) {
+		if (check_cost) {
 			auto selected = result.best;
-			while (!selected->input.aggregate_state_work &&
-			       selected->input.operation != CostOperation::LIMITED_DISTINCT) {
+			while (target ? selected->input.operation != *target
+			              : !selected->input.aggregate_state_work &&
+			                    selected->input.operation != CostOperation::LIMITED_DISTINCT) {
 				REQUIRE(selected->children.size() == 1);
 				selected = selected->children[0];
 			}
-			check_aggregate(selected->input);
+			check_cost(selected->input);
 		}
 		if (!order.keys.empty()) {
 			REQUIRE(result.best->enforcer);
@@ -1332,6 +1334,36 @@ TEST_CASE("CBO candidate preparation indexes only the binding prefix read by a p
 		CHECK(prepare(0, allowance) == first);
 		CHECK(prepare(width - 1, allowance) == last);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO filter pricing accounts for string conversions before selection",
+          "[cbo][cbo_native_physical][cbo_filter_string_work]") {
+	const auto prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE strings(a VARCHAR, b VARCHAR); "
+	                          "INSERT INTO strings VALUES ('AbC', repeat('ä',40)),('xyz',NULL)"));
+	con.BeginTransaction();
+	auto price = [&](const string &column) {
+		optional<double> cpu;
+		const auto sql = "SELECT a FROM strings WHERE right(lower(" + column + "),1) < 'x'";
+		CheckSelectedCostResume(
+		    con, sql, prune, {}, 0,
+		    [&](const CostInput &input) {
+			    if (cpu) {
+				    CHECK(*cpu == input.extra_cpu_work);
+			    }
+			    cpu = input.extra_cpu_work;
+			    CHECK(input.projection_memory_bytes.has_value());
+		    },
+		    CostOperation::FILTER);
+		REQUIRE(cpu);
+		return *cpu;
+	};
+	const auto narrow = price("a");
+	const auto wide = price("b");
+	CHECK(wide - narrow == 2.0 * (80 - 3) / sizeof(uint64_t));
 	con.Rollback();
 }
 

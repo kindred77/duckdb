@@ -1603,3 +1603,26 @@ LEFT JOIN ON i=j AND j=2 仅右侧有约束。原生及相邻 C++ 8/8，补计�
 其余结果不变。强制 CBO 原文件 1/1 通过。新增 volatile_filter_join.test 覆盖 SEMI、ANTI
 和禁用下推，与 native_filter_order、predicate_equivalence、两份 guaranteed_join_filters
 及 cbo_filter_search_progress 合计 6/6 通过，零跳过。关闭该原例，未外推到任意跨层易变谓词。
+
+### E7 过滤表达式与相邻投影的成本输入
+
+cf80e45da5a 加本轮修改。复用[六组客户端对照](acceptance/artifacts/alignment/a6_filter_projection_position.json)
+的夹具、设置与 SQL，单线程调用 OptimizePhysicalSelectionForTesting，按所选 CostContext
+自根向下记录[各层成本](acceptance/artifacts/alignment/a6_filter_expression_cost.csv)。A 为直接表达式，
+B 为显式投影别名。修复后另把 SELECT 中的求和及外层转换去掉，直接投影 length，保留相同过滤。
+这是分别规划的两条 SQL，不能证明同一 Memo 已生成两种候选。
+
+- 直接聚合的默认选中图为聚合读取带过滤的扫描。禁用 filter_pushdown 后出现 Aggregate → Filter，
+  计算投影由物理构造生成。去掉聚合后，禁下推的 A 出现 Projection → Filter，B 在 Filter 下另有
+  计算投影。默认 A 仍走扫描过滤。仅匹配相邻投影和过滤无法覆盖原聚合入口。
+- 32768 行中实际通过 26810、2979、0，三者均估 6553.6 行。独立 Filter 原先对 lower(s)
+  只按节点数计价。现在沿用字符串扫描属性、输入槽映射和投影的字宽及条件缓冲估算，
+  定稿按选定孩子重算。每行 1034 字节，新增 32768 × 1034 / 8 = 4235264 工作单位。
+  普通过滤以输入行数估计，未细分短路和 NULL。分阶段过滤和扫描内部谓词仍走原路径。
+- 禁下推时聚合 A 总成本从 1140075.87 到 5375339.87，B 保持 4554645.47。
+  默认 A 仍为 884255.07。三档无法按通过率区分，不能用这些价格强制改写。
+  E7 仍开放，下一步核对扫描谓词工作及现有统计能否提供选择率证据，不扩展跨 Join 或聚合移动。
+
+cbo_filter_string_work 在 3 和 80 字节列上先复现成本差 0、转换缓冲缺失。
+修复后差为 19.25，含 NULL，检查条件缓冲存在、剪枝开关及分段恢复。连同成本输入前缀、
+共享候选、剪枝、过滤恢复、扫描下推及共享 SQL 共 21 项通过，零跳过。单任务构建及测试最高 74°C。
