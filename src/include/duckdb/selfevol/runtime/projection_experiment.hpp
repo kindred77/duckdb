@@ -29,7 +29,6 @@ class ProjectionExperiment {
 public:
 	static bool Active(ClientContext &context);
 	DUCKDB_API static vector<unique_ptr<Expression>> Singleton(const PhysicalColumnDataScan &scan);
-	DUCKDB_API static void EnableFusion(ClientContext &context, FusionMode mode);
 	static optional_ptr<PhysicalOperator> TryFuse(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                              LogicalProjection &op, PhysicalOperator &child);
 	static FusionMode Fusion(ClientContext &context);

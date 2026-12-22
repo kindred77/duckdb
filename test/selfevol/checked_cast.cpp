@@ -1,3 +1,4 @@
+#include "experiment_hooks.hpp"
 #include "catch.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -633,7 +634,7 @@ TEST_CASE("Self evolution constant filter fallback", "[.][selfevol]") {
 				return make_uniq<FixedFilterProbe>(make_uniq<CompiledFilter>(*binding, true), refused);
 			};
 		});
-		ProjectionExperiment::EnableFusion(ctx, FusionMode::FUSED);
+		test_hooks::EnableFusion(ctx, FusionMode::FUSED);
 		auto actual = con.Query(sql);
 		FilterExperiment::Disable(ctx);
 		ProjectionExperiment::Disable(ctx);
@@ -1373,7 +1374,7 @@ static void CheckScanAdmission(ScanFamily family) {
 		    },
 		    !fusion && !row);
 		if (fusion) {
-			ProjectionExperiment::EnableFusion(ctx, mode);
+			test_hooks::EnableFusion(ctx, mode);
 		}
 	};
 	int64_t savings = 0, control = 0;
@@ -1449,7 +1450,7 @@ static void CheckScanAdmission(ScanFamily family) {
 						KernelCatalog::EnableExperiment(ctx);
 					} else if (fusion) {
 						KernelCatalog::EnableExperiment(ctx);
-						ProjectionExperiment::EnableFusion(ctx, mode);
+						test_hooks::EnableFusion(ctx, mode);
 					} else {
 						KernelCatalog::EnableScanExperiment(ctx);
 					}
@@ -2772,7 +2773,7 @@ TEST_CASE("Self evolution residual chain batches", "[.][selfevol]") {
 			auto native = con.Query(sql);
 			REQUIRE_FALSE(native->HasError());
 			*rows = 0;
-			FilterExperiment::EnableResidualBatch(*con.context, rows);
+			test_hooks::EnableResidualBatch(*con.context, rows);
 			auto actual = con.Query(sql);
 			FilterExperiment::Disable(*con.context);
 			REQUIRE_FALSE(actual->HasError());
@@ -2810,7 +2811,7 @@ TEST_CASE("Self evolution YihuDB residual batches", "[.][selfevol]") {
 				auto arm = k ^ swap;
 				start = Clock::now();
 				if (arm) {
-					FilterExperiment::EnableResidualBatch(*con.context, rows);
+					test_hooks::EnableResidualBatch(*con.context, rows);
 				}
 				result[arm] = con.Query(query);
 				if (arm) {

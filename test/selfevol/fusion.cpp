@@ -1,3 +1,4 @@
+#include "experiment_hooks.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "yihudb_fixture.hpp"
@@ -20,7 +21,7 @@ TEST_CASE("Self evolution fixed fusion", "[.][selfevol]") {
 	auto expected = con.Query(sql);
 	REQUIRE_FALSE(expected->HasError());
 	for (auto mode : {FusionMode::SPLIT, FusionMode::FUSED}) {
-		ProjectionExperiment::EnableFusion(*con.context, mode);
+		test_hooks::EnableFusion(*con.context, mode);
 		auto explain = con.Query("EXPLAIN " + sql)->ToString();
 		INFO(explain);
 		REQUIRE(explain.find(mode == FusionMode::FUSED ? "Fused Product" : "Split Product") != string::npos);
@@ -39,7 +40,7 @@ TEST_CASE("Self evolution fixed fusion", "[.][selfevol]") {
 		for (auto mode : {FusionMode::OFF, FusionMode::SPLIT, FusionMode::FUSED, FusionMode::FUSED, FusionMode::SPLIT,
 		                  FusionMode::OFF}) {
 			if (mode != FusionMode::OFF) {
-				ProjectionExperiment::EnableFusion(*con.context, mode);
+				test_hooks::EnableFusion(*con.context, mode);
 			}
 			auto start = std::chrono::steady_clock::now();
 			auto result = con.Query(sql);
@@ -63,7 +64,7 @@ TEST_CASE("Self evolution fused minimum", "[.][selfevol]") {
 	                   "SELECT min(a*b) FROM items WHERE a=1 OR a=4", "SELECT max(a*b) FROM items WHERE a=1 OR a=4"}) {
 		auto native = con.Query(sql);
 		REQUIRE_FALSE(native->HasError());
-		ProjectionExperiment::EnableFusion(*con.context, FusionMode::FUSED);
+		test_hooks::EnableFusion(*con.context, FusionMode::FUSED);
 		auto explain = con.Query("EXPLAIN " + sql)->ToString();
 		INFO(explain);
 		REQUIRE((explain.find("Fused Product Min") != string::npos) == (sql.find("min(") != string::npos));
@@ -88,7 +89,7 @@ TEST_CASE("Self evolution YihuDB fusion window", "[.][selfevol]") {
 	string sql = "SELECT min(a*b) FROM src WHERE a=1 OR a=4 OR a=9";
 	auto native = con.Query(sql);
 	auto enable = [&] {
-		ProjectionExperiment::EnableFusion(*con.context, FusionMode::FUSED);
+		test_hooks::EnableFusion(*con.context, FusionMode::FUSED);
 	};
 	auto disable = [&] {
 		ProjectionExperiment::Disable(*con.context);
@@ -115,7 +116,7 @@ TEST_CASE("Self evolution nullable join count", "[.][selfevol]") {
 				auto query = "SELECT count(" + arg + ") FROM a LEFT JOIN b ON a.k=b.k WHERE " + condition;
 				auto expected = con.Query(query);
 				REQUIRE_FALSE(expected->HasError());
-				ProjectionExperiment::EnableFusion(*con.context, FusionMode::SCAN_COUNT);
+				test_hooks::EnableFusion(*con.context, FusionMode::SCAN_COUNT);
 				auto plan = con.Query("EXPLAIN " + query)->ToString();
 				auto actual = con.Query(query);
 				ProjectionExperiment::Disable(*con.context);
@@ -155,7 +156,7 @@ TEST_CASE("Self evolution YihuDB fused cardinalities", "[.][selfevol]") {
 				auto arm = pos ^ reverse ^ (rep % 2);
 				auto begin = Clock::now();
 				if (arm) {
-					ProjectionExperiment::EnableFusion(ctx, item.second);
+					test_hooks::EnableFusion(ctx, item.second);
 				}
 				if (!rep) {
 					auto plan = con.Query("EXPLAIN " + sql)->ToString();

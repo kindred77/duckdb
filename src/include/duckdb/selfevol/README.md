@@ -2,6 +2,8 @@
 
 [实现与职责总览](../../../selfevol/README.md)
 
+- [integration](integration/README.md) · 连接级配置与诊断
+- [common](common/README.md) · 共享注册键
 - [discovery](discovery/README.md)
 - [evaluation](evaluation/README.md)
 - [lowering](lowering/README.md)

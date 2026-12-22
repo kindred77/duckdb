@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/program/projection_program.hpp"
 #include "duckdb/selfevol/feedback/projection_observation.hpp"
 #include "duckdb/selfevol/kernel/input/nullable_input.hpp"
@@ -86,7 +87,7 @@ struct PendingProjections {
 };
 
 namespace {
-constexpr const char *KEY = "selfevol.projection_observation.v1";
+constexpr const char *KEY = connection_keys::PROJECTION_OBSERVATION;
 const char TAG = 0;
 class ProjectionStore final : public ObjectCacheEntry {
 public:
