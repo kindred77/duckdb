@@ -258,3 +258,35 @@ query II
 select finalize(combine_aggr(state)), finalize(combine_aggr(state_sq)) from skew_states;
 ----
 0.0	0.653941
+
+# Dense keys allow fixed-size state merges, including a NULL key.
+statement ok
+CREATE TABLE grouped_states AS
+SELECT CASE WHEN i = 4 THEN NULL ELSE (i % 2)::INTEGER END AS k,
+       sum(i) EXPORT_STATE AS s, min(repeat('a', i + 20)) EXPORT_STATE AS m
+FROM range(5) t(i) GROUP BY i;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k, finalize(combine_aggr(s)) FROM grouped_states GROUP BY k;
+----
+physical_plan	<REGEX>:.*PERFECT_HASH_GROUP_BY.*
+
+query II
+SELECT k, finalize(combine_aggr(s)) FROM grouped_states GROUP BY k ORDER BY k NULLS LAST;
+----
+0	2
+1	4
+NULL	4
+
+# The exported string minimum can retain arena references.
+query II
+EXPLAIN (FORMAT JSON) SELECT k, finalize(combine_aggr(m)) FROM grouped_states GROUP BY k;
+----
+physical_plan	<!REGEX>:.*PERFECT_HASH_GROUP_BY.*
+
+query II
+SELECT k, length(finalize(combine_aggr(m))) FROM grouped_states GROUP BY k ORDER BY k NULLS LAST;
+----
+0	20
+1	21
+NULL	24
