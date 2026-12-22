@@ -738,6 +738,56 @@ TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cb
 	run("rotate", "FILE_SIZE_BYTES 1", "/*.csv");
 }
 
+TEST_CASE("CBO fetches repeated window payloads only after selecting row ids", "[cbo][cbo_window_prune]") {
+	const auto disable_common = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE ranked AS SELECT i, i%3 AS g, i::VARCHAR AS v FROM range(10000) t(i)"));
+	if (disable_common) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='common_aggregate'"));
+	}
+	const string sql = "SELECT g,i,v,v AS v2 FROM ranked QUALIFY "
+	                   "row_number() OVER (PARTITION BY g ORDER BY i DESC)=1 ORDER BY g";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, sql, 300000);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 2);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::WINDOW) == 0);
+	idx_t groups = 0, payload_scans = 0;
+	vector<const_reference<PhysicalOperator>> pending {root};
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		if (op.type == PhysicalOperatorType::PERFECT_HASH_GROUP_BY || op.type == PhysicalOperatorType::HASH_GROUP_BY) {
+			groups++;
+			CHECK(op.types.size() == 2);
+			REQUIRE(op.children.size() == 1);
+			for (auto &type : op.children[0].get().types) {
+				CHECK(type.id() != LogicalTypeId::VARCHAR);
+			}
+		}
+		if (op.type == PhysicalOperatorType::TABLE_SCAN) {
+			for (auto &type : op.types) {
+				payload_scans += type.id() == LogicalTypeId::VARCHAR;
+			}
+		}
+		for (auto &child : op.GetChildren()) {
+			pending.push_back(child);
+		}
+	}
+	CHECK(groups == 1);
+	CHECK(payload_scans == 1);
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(*result, 0, {0, 1, 2}));
+		CHECK(CHECK_COLUMN(*result, 1, {9999, 9997, 9998}));
+		CHECK(CHECK_COLUMN(*result, 2, {"9999", "9997", "9998"}));
+		CHECK(CHECK_COLUMN(*result, 3, {"9999", "9997", "9998"}));
+	}
+}
+
 TEST_CASE("CBO prunes window input columns released by filter statistics", "[cbo][cbo_window_prune]") {
 	DuckDB db(nullptr);
 	Connection con(db);
