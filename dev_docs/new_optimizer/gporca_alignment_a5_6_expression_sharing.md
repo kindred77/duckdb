@@ -1202,8 +1202,8 @@ ChangedInputs 沿原始边统计仍有未替换分支的根输入数，同一根
 
 ### E7　跨算子计算位置
 
-- [ ] 在 `test/optimizer/cbo_rules.cpp`、`cbo_cost_search.cpp` 先对相邻 Filter 与 Projection 重复的安全标量比较过滤前共享和过滤后重算，覆盖高低选择率、全过滤、异常和 NULL。复用 `ProjectionPlacementOptimizer` 的依赖与数据宽度分析，以及 `optimizer/cbo/native_filter_rules.cpp` 已有列生命周期和布局，按固定子选择计入临时列和行数。
-- [ ] 首批只开放可证明输入行对应和求值域的相邻边。Join 放大、外连接补 NULL、Aggregate 换域、LIMIT、相关、Exchange 逐项作越界反例。Join 与 Aggregate 只在同一侧输入域另有实测收益及独立证明后扩展。错序或异常计数变化立即拒绝。
+- [x] 在 `test/optimizer/cbo_rules.cpp`、`cbo_cost_search.cpp` 先对相邻 Filter 与 Projection 重复的安全标量比较过滤前共享和过滤后重算，覆盖高低选择率、全过滤、异常和 NULL。复用 `ProjectionPlacementOptimizer` 的依赖与数据宽度分析，以及 `optimizer/cbo/native_filter_rules.cpp` 已有列生命周期和布局，按固定子选择计入临时列和行数。
+- [x] 首批只开放可证明输入行对应和求值域的相邻边。Join 放大、外连接补 NULL、Aggregate 换域、LIMIT、相关、Exchange 逐项作越界反例。Join 与 Aggregate 只在同一侧输入域另有实测收益及独立证明后扩展。错序或异常计数变化立即拒绝。
 
 ### E8　标量 Memo 深化
 
@@ -1707,3 +1707,20 @@ MemoProfile 的 3、5 统计整个组表达式哈希和判等，6、7 仅统计�
 E8 到此收口。当前同域重复项可共享冻结身份，子请求、位置或求值域不同的竞争已经由关系
 GroupExpression 和 OptimizationContext 区分。三种合法组合均能表达，未找到必须独立选择的
 标量替代，不新增 Scalar Group。以上不能证明所有负载均无收益，也不代替 E6、E7 和产品性能门。
+
+### E7 相邻边的反例与输出身份
+
+c22ef1d930c 加本轮修改。仅在按产品入口规范化后的绑定树上调用两条转换规则，排除其他规则先消除边界的影响。
+核对换域时无新增候选、同域输出别名与重复饱和，复用既有 SELECT、聚合、定价和资源对照。
+物化 CTE 在逻辑层按 CTE_REF 检查，实际 Exchange 属物理交付，另核对固定构造。
+
+直接投影原来把 `lower(s) AS folded` 的别名丢掉，已让过滤与消费引用沿用各自别名，
+只共享绑定。最初错误地要求带 CAST 的投影没有候选。提取计划确认过滤前只算 lower，
+可能报错的 CAST 仍在过滤后。改为检查共享层表达式、输出类型、别名及可抛错属性，
+并在 SQL 中分别验证过滤掉非法输入和保留非法输入。Join、外连接、LIMIT、分组、
+DISTINCT、相关 MARK 和物化读取边界均无新增候选。固定 CTE 两次执行均返回 8192，
+只验证交换交付，不作为规则命中证据。
+
+定向 C++ 15 项和开发配置 SQL 3 份通过，无跳过。SQL 包括 filter_conversion、
+cse_error_capture 和 cse_volatile_aggregate_filter。结合此前宽度定价和选择率对照，
+E7 只关闭上述相邻输入域。未扩展跨域移动，原规划预警继续由 #9 跟踪。

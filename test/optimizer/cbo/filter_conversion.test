@@ -1,0 +1,85 @@
+# name: test/optimizer/cbo/filter_conversion.test
+# description: Repeated case conversion keeps output names, NULLs, errors and side effects across filters
+# group: [optimizer]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE words(s VARCHAR);
+
+statement ok
+INSERT INTO words VALUES ('Ab'),('AB'),('ÄB'),('BAD'),(NULL),('42');
+
+statement ok
+PREPARE folded_words AS SELECT lower(s) AS folded FROM words WHERE right(lower(s),1)=$1 ORDER BY folded;
+
+query T
+EXECUTE folded_words('b');
+----
+ab
+ab
+äb
+
+query T
+EXECUTE folded_words('z');
+----
+
+query T
+SELECT folded FROM (SELECT lower(s) AS folded FROM words WHERE right(lower(s),1)='b') t ORDER BY folded;
+----
+ab
+ab
+äb
+
+query I
+SELECT CAST(lower(s) AS INTEGER) FROM words WHERE lower(s)='42';
+----
+42
+
+statement error
+SELECT CAST(lower(s) AS INTEGER) FROM words WHERE lower(s)='bad';
+----
+<REGEX>:.*Could not convert string 'bad'.*
+
+statement error
+SELECT CAST(lower(s) AS INTEGER) FROM words WHERE right(lower(s),1)='b';
+----
+<REGEX>:.*Could not convert string 'ab'.*
+
+query I
+SELECT count(try_cast(lower(s) AS INTEGER)) FROM words WHERE right(lower(s),1)='b';
+----
+0
+
+statement ok
+CREATE SEQUENCE calls;
+
+query T rowsort
+SELECT concat(lower(s), nextval('calls')) FROM words WHERE lower(s)='ab';
+----
+ab1
+ab2
+
+query I
+SELECT currval('calls');
+----
+2
+
+query II
+SELECT count(*), count(lower(s)) FROM words WHERE lower(s) IS NULL;
+----
+1	0
+
+statement ok
+SET disabled_optimizers='common_subexpressions';
+
+query T
+SELECT lower(s) AS folded FROM words WHERE right(lower(s),1)='b' ORDER BY folded;
+----
+ab
+ab
+äb

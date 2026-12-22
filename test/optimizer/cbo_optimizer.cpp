@@ -26,6 +26,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
@@ -548,6 +549,83 @@ TEST_CASE("CBO disabled logical rules leave native physical competition availabl
 	REQUIRE(optimizer.GetInfo().logical_candidates == 0);
 	REQUIRE(OptimizerPhysicalCount(plan->Root(), PhysicalOperatorType::NESTED_LOOP_JOIN) == 1);
 	con.Rollback();
+}
+
+TEST_CASE("CBO leaves physical construction of extension operators to their owner", "[cbo][cbo_extension_operator]") {
+	class ExtensionInput final : public LogicalExtensionOperator {
+	public:
+		ExtensionInput(unique_ptr<LogicalOperator> input, idx_t &calls, bool fail) : calls(calls), fail(fail) {
+			AddChild(std::move(input));
+		}
+
+		vector<ColumnBinding> GetColumnBindings() override {
+			return children.at(0)->GetColumnBindings();
+		}
+
+		PhysicalOperator &CreatePlan(ClientContext &, PhysicalPlanGenerator &planner) override {
+			calls++;
+			auto &input = planner.CreatePlan(*children.at(0));
+			if (fail) {
+				throw InvalidInputException("Extension rejected its input");
+			}
+			return input;
+		}
+
+	protected:
+		void ResolveTypes() override {
+			types = children.at(0)->types;
+		}
+
+	private:
+		idx_t &calls;
+		bool fail;
+	};
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto prepared = con.Prepare("SELECT 0::BIGINT");
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT i + 5 FROM range(3) t(i)", binder);
+	logical->ResolveOperatorTypes();
+	REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *logical));
+	idx_t calls = 0;
+	bool fail = false;
+	SECTION("extension root") {
+		logical = make_uniq<ExtensionInput>(std::move(logical), calls, false);
+	}
+	SECTION("extension under a projection") {
+		auto &child = logical->children.at(0);
+		child = make_uniq<ExtensionInput>(std::move(child), calls, false);
+	}
+	SECTION("extension rejects a constructed child") {
+		fail = true;
+		logical = make_uniq<ExtensionInput>(std::move(logical), calls, true);
+	}
+	logical->ResolveOperatorTypes();
+	REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *logical));
+	REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *logical));
+	REQUIRE(calls == 0);
+	PhysicalPlanGenerator generator(*con.context);
+	if (fail) {
+		REQUIRE_THROWS_WITH(generator.Plan(std::move(logical)), Catch::Contains("Extension rejected its input"));
+		REQUIRE(calls == 1);
+		con.Rollback();
+		REQUIRE_NO_FAIL(con.Query("SELECT 1"));
+		return;
+	}
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	owner.physical_plan = generator.Plan(std::move(logical));
+	REQUIRE(calls == 1);
+	con.Commit();
+	for (idx_t repeat = 0; repeat < 2; repeat++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BIGINT(5), Value::BIGINT(6), Value::BIGINT(7)}));
+		CHECK(calls == 1);
+	}
 }
 
 TEST_CASE("CBO capability gate leaves optimizer extension callbacks to the native path", "[cbo][cbo_optimizer]") {

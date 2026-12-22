@@ -1932,3 +1932,34 @@ ordered_aggregate_export、native_aggregate_rewrites 两份 SQL 通过。cbo_a5_
 cbo_direct_statement、cbo_client、cbo_correlated_mark_keys 共 35 项通过。
 原 test_correlated_mark_row_identity.test 在开发 CBO 预算 300000 下整份通过，含严格导出、
 序列化、外部执行开关及跨块重复匹配。三批均零跳过。上一节第 40 行失败已修复。
+
+### 第 33、49 项本地扩展加载与索引注册
+
+4dda81fa0dc，Linux reldebug 串行重链 test/extension/loadable_extension_demo.duckdb_extension。
+使用 original_cbo_config.json（debug_enable_cbo=true，预算 300000），下列原例两批 2+1 份通过，
+零跳过。补充[本地动作执行及失败清理](#本地动作执行及失败清理)中缺少的成功路径。
+
+- test/sql/extensions/load_use_extension_one_query.test 在同一 SQL 串中先 LOAD 再解析新语法，
+  得到三行 QUACK，二次 LOAD 也成功。
+- test/sql/index/duckdb_index_types.test 核对加载前只有内置 ART，加载后 DEMO_INDEX 的注册者为
+  loadable_extension_demo。建索引后插入 100 行，等值条件命中一行。该类型复用 ART 构建回调，
+  此例不证明查询使用索引扫描，也未覆盖自定义 create_plan。
+- test/extension/test_extensible_filter.test 的 RowIdOptimizerExtension 改写 rowid_test_table 扫描。
+  结果只含 3、4、5、7、9，优化计划包含 rowid_filter。HasOptimizerCallbacks 在搜索前拒绝接管，
+  保留扩展优化回调。此项验证原生交付，不能据此关闭第 65 项 LogicalExtensionOperator 的物理构造。
+
+只加载仓库内测试扩展。未安装或更新扩展，未触发远程会话。
+
+### 第 65 项扩展算子物理构造
+
+d95f0d7bf2b 加 test/optimizer/cbo_optimizer.cpp 的 [cbo_extension_operator]。
+不注册优化器回调，先验证带投影的 range 查询能进入 CBO，再分别把单输入扩展放在根或投影下。
+ShouldOptimize 和 CanOptimize 均拒绝整树，检查期间没有调用扩展构造。通过
+PhysicalPlanGenerator::Plan 的 LOGICAL_EXTENSION_OPERATOR 分派调用扩展 CreatePlan，
+由扩展构造孩子。将返回的物理树装入同类型的预处理语句，两次执行均得到 5、6、7，
+构造计数始终为一。另在构造完孩子后抛错，原错误向上传递一次，回滚后连接仍能查询。
+
+Linux reldebug 单路更新测试包，[cbo_extension_operator]、[cbo_optimizer]、[cbo_client]
+共 60 项通过，零跳过。此例覆盖能力检查和原生物理分派，未通过解析插件注入 SQL。
+CBO 局部变换中的 NativeFragmentInput 同样使用扩展枚举，但只表示已知输入占位，
+不能据此接管任意扩展算子的绑定、成本或构造。
