@@ -2643,7 +2643,8 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
           "[cbo][cbo_input_contexts][cbo_a53_dependencies]") {
 	const auto reverse = GENERATE(false, true);
 	const auto use_baseline = GENERATE(false, true);
-	CAPTURE(reverse, use_baseline);
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(reverse, use_baseline, pruning);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2673,7 +2674,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	};
 	auto with_statistics = [&](SearchCandidate &candidate, idx_t rows) {
 		auto current = FrameworkStatistics(statistics, groups[first], rows, budget);
-		auto baseline = FrameworkStatistics(statistics, groups[first], rows * 10, budget);
+		auto baseline = FrameworkStatistics(statistics, groups[first], (30 - rows) * 10, budget);
 		auto input = candidate.cost;
 		auto derive = candidate.derive;
 		auto implementation = candidate.implementation;
@@ -2698,7 +2699,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		REQUIRE(input.selected);
 		REQUIRE(input.baseline);
 		auto rows = input.selected->estimated_rows;
-		CHECK(input.baseline->estimated_rows == rows * 10);
+		CHECK(input.baseline->estimated_rows == (30 - rows) * 10);
 		seen_ten = seen_ten || rows == 10;
 		seen_twenty = seen_twenty || rows == 20;
 		FinalizedCandidate result;
@@ -2731,7 +2732,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 0), preceding, alternative,
 	                       following, parent};
 	provider.seeds = {1, 2, 4, 5};
-	SearchEngine engine(memo, statistics, budget, provider, false);
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
 	auto seed = engine.CreateIncumbent(root, FrameworkRequest());
 	REQUIRE(seed);
 	auto seed_first = seed->children[first];
@@ -2740,8 +2741,29 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(seen_ten);
 	REQUIRE(seen_twenty);
+	REQUIRE(result.best);
+	const auto &context = engine.GetOptimizationContext(result.best->context);
+	const auto &resources = context.key.environment.resources;
+	// Price both prefixes independently. Baseline statistics reverse the cheapest continuation.
+	NativeCostModel model;
+	auto price = [&](const SearchCandidate &prefix, double work) {
+		auto left = model.Estimate(prefix.cost, resources, {CostEstimate()});
+		auto suffix = following.cost;
+		suffix.extra_cpu_work = work;
+		auto right = model.Estimate(suffix, resources, {CostEstimate()});
+		return reverse ? model.Estimate(parent.cost, resources, {right, left})
+		               : model.Estimate(parent.cost, resources, {left, right});
+	};
+	auto ten = price(preceding, use_baseline ? 200 : 10);
+	auto twenty = price(alternative, use_baseline ? 100 : 20);
+	REQUIRE(ten.feasible);
+	REQUIRE(twenty.feasible);
+	REQUIRE((twenty.total < ten.total) == use_baseline);
+	CHECK(result.best->cost.total == MinValue(ten.total, twenty.total));
+	CHECK(result.best->children[first]->implementation == (use_baseline ? alternative : preceding).implementation);
+	bool retained_ten = false;
 	bool retained_twenty = false;
-	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+	for (auto &cost : context.cost_contexts) {
 		REQUIRE(cost->children.size() == 2);
 		auto &selected = *cost->children[first];
 		auto &dependent = *cost->children[second];
@@ -2753,15 +2775,24 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		CHECK(input.baseline == selected.baseline_statistics);
 		auto expected = selected.statistics->estimated_rows;
 		CHECK((expected == 10 || expected == 20));
-		CHECK(input.baseline->estimated_rows == expected * 10);
-		CHECK(dependent.input.extra_cpu_work == (use_baseline ? expected * 10 : expected));
+		CHECK(input.baseline->estimated_rows == (30 - expected) * 10);
+		CHECK(dependent.input.extra_cpu_work == (use_baseline ? (30 - expected) * 10 : expected));
+		const auto &full = expected == 10 ? ten : twenty;
+		if (cost->pruned) {
+			REQUIRE(pruning);
+			CheckPruningWitness(context, *cost, full);
+		} else {
+			CHECK(cost->cost.total == full.total);
+		}
+		retained_ten = retained_ten || expected == 10;
 		retained_twenty = retained_twenty || expected == 20;
 	}
+	REQUIRE(retained_ten);
 	REQUIRE(retained_twenty);
 	CHECK(seed->children[first] == seed_first);
 	CHECK(seed->children[second] == seed_second);
 	CHECK(seed_first->statistics->estimated_rows == 10);
-	CHECK(seed_first->baseline_statistics->estimated_rows == 100);
+	CHECK(seed_first->baseline_statistics->estimated_rows == 200);
 	CHECK(seed_second->key.inputs.outer_statistics[0].selected == seed_first->statistics);
 	CHECK(seed_second->key.inputs.outer_statistics[0].baseline == seed_first->baseline_statistics);
 	con.Rollback();
