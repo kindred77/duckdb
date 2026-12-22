@@ -18,6 +18,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/execution/radix_ht_memory.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
@@ -3005,7 +3006,8 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 				CHECK(provider.GetParameters(*join).implementation == NativePhysicalImplementation::HASH_JOIN);
 				REQUIRE(nodes > 2);
 				CHECK(join->input.extra_cpu_work ==
-				      5 * entry.left_nodes + 4 * entry.right_nodes +
+				      (entry.left_nodes == 1 ? 1 : 5 * entry.left_nodes) +
+				          (entry.right_nodes == 1 ? 1 : 4 * entry.right_nodes) +
 				          (nodes - entry.left_nodes - entry.right_nodes) *
 				              MinValue(20.0, MaxValue(5.0, join->input.output.local_rows)));
 			} else {
@@ -3079,8 +3081,10 @@ TEST_CASE("CBO prices and constructs single and double range joins",
 					if (record->IsExecutable() && !record->enforcer) {
 						const auto &input = record->input;
 						const idx_t conditions = dual ? 2 : 1;
-						CHECK(input.extra_cpu_work == (conditions + (computed ? 2 : 0)) * input.inputs[0].local_rows +
-						                                  conditions * input.inputs[1].local_rows);
+						const auto probe_work = computed ? 3 * input.inputs[0].local_rows +
+						                                       (conditions - 1) * input.inputs[0].Batches().chunks
+						                                 : conditions * input.inputs[0].Batches().chunks;
+						CHECK(input.extra_cpu_work == probe_work + conditions * input.inputs[1].Batches().chunks);
 						priced.insert(provider.GetParameters(*record).implementation);
 						CHECK(record->cost.total >= join.cost.total);
 					}
@@ -9009,6 +9013,13 @@ TEST_CASE("CBO fixed ordered CTE reports the blocks retained across source batch
 	TestDeleteFile(path);
 }
 
+static double SerialSinkSetup(Connection &con) {
+	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+	return double(RadixHTMemoryConfig(sizeof(idx_t), true, false, 1, buffer_manager.GetOperatorMemoryLimit(),
+	                                  buffer_manager.GetBlockAllocSize())
+	                  .SinkCapacity());
+}
+
 TEST_CASE("CBO aggregate work follows shared native argument projections",
           "[cbo][cbo_plan_selection][cbo_aggregate_projection_work]") {
 	const auto shape = GENERATE(0, 1, 2, 3);
@@ -9069,7 +9080,8 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 			// A computed grouping key, one or two projected filters, and the hash key visits.
 			const auto key_and_argument = 2 * rows + 3 * batches;
 			const auto projected_filter = 2 * rows + 2 * batches;
-			CHECK(expression_work[shared] == key_and_argument + (shared ? 1 : 2) * projected_filter);
+			CHECK(expression_work[shared] ==
+			      SerialSinkSetup(con) + key_and_argument + (shared ? 1 : 2) * projected_filter);
 		} else if (inline_filter) {
 			// Project the column and constant once per batch. Inline comparisons still process rows.
 			CHECK(expression_work[shared] == (shared ? 3 : 6) * rows + 2 * batches);
@@ -9391,13 +9403,13 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 	CHECK(duplicates.groups == 2 * k.groups);
 	CHECK(duplicates.memory == 2 * k.memory);
 	const auto input_rows = 524288 + idx_t(nullable);
-	CHECK(duplicates.cpu == k.cpu + input_rows);
+	CHECK(duplicates.cpu == k.cpu + SerialSinkSetup(con) + input_rows);
 	const auto mixed = estimate("(v), (k)");
 	CHECK(mixed.groups == v.groups + k.groups);
 	CHECK(mixed.memory == v.memory + k.memory);
 	const auto with_total = estimate("(k), ()");
 	CHECK(with_total.groups == k.groups + 1);
-	CHECK(with_total.cpu == k.cpu + std::ceil(double(input_rows) / STANDARD_VECTOR_SIZE));
+	CHECK(with_total.cpu == k.cpu + SerialSinkSetup(con) + std::ceil(double(input_rows) / STANDARD_VECTOR_SIZE));
 	con.Commit();
 }
 
