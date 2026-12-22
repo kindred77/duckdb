@@ -1913,3 +1913,22 @@ test_correlated_in_left_join_mark、test_correlated_tuple_in、test_multi_column
 explain_sql_strict 下报告聚合参数未保留。修改前 749c0d48ae36 和当前 shell 均复现，
 关闭严格导出验证时两版第 40 行结果均与原文件一致。六份开发配置合计 5 通过、1 失败、
 零跳过。保留严格 SQL 导出缺陷，后续沿选中树转逻辑视图的路径定位。
+
+### 严格 SQL 导出的有序聚合
+
+1c302ee7ec3 和原并行工作区。ordered_aggregate_export.test 第 17 行仅含单表 list 和两个排序键，
+原版本同样报聚合参数未保留。PrepareAggregateCost 按物理实现绑定排序包装，
+BindSortedAggregate 可以把排序键追加为参数并清空 ORDER BY。复用已经按选中孩子重绑的
+逻辑快照，仅执行抽取安装物理聚合程序。SQL 导出和逻辑检查均保留逻辑参数。
+复验最小例、分组和 FILTER、同参数排序、聚合重写、语句入口、客户端与原行身份 MARK。
+涉及抽取公共头，按 Ninja 真实依赖串行更新 shell 和测试扩展，核查对象及编译参数。
+
+NativeSelectionPurpose 从语句入口传到抽取器，EXPLAIN (SQL) 的子树和 OptimizeLogicalForInspection
+沿用逻辑表达式。普通执行、EXPLAIN ANALYZE 和固定树测试仍安装已定价的执行程序。
+未改 SQL 导出器、原生排序聚合、搜索空间或成本。Linux reldebug 单路更新 15 个依赖对象，
+逐个核对 Ninja 头依赖、对象时间晚于引用头及 C++17 命令，最高采样 80°C。
+
+ordered_aggregate_export、native_aggregate_rewrites 两份 SQL 通过。cbo_a5_sorted_preparation、
+cbo_direct_statement、cbo_client、cbo_correlated_mark_keys 共 35 项通过。
+原 test_correlated_mark_row_identity.test 在开发 CBO 预算 300000 下整份通过，含严格导出、
+序列化、外部执行开关及跨块重复匹配。三批均零跳过。上一节第 40 行失败已修复。

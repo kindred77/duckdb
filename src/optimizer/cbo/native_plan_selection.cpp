@@ -229,8 +229,9 @@ void InstallAggregateProgram(LogicalOperator &logical, const NativeCandidatePara
 
 class NativeSelectionExtractor {
 public:
-	NativeSelectionExtractor(const Memo &memo, const NativePhysicalCandidateProvider &provider, SearchBudget &budget)
-	    : memo(memo), provider(provider), budget(budget), memo_version(memo.GetVersion()),
+	NativeSelectionExtractor(const Memo &memo, const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
+	                         NativeSelectionPurpose purpose)
+	    : memo(memo), provider(provider), budget(budget), purpose(purpose), memo_version(memo.GetVersion()),
 	      provider_version(provider.GetVersion()), statistics_version(provider.GetStatisticsVersion()),
 	      selection_depth_limit(MinValue<idx_t>(1000, memo.GetMaximumDepth())),
 	      selection_node_limit(MinValue<idx_t>(100000, memo.GetMaximumNodes())) {
@@ -258,6 +259,7 @@ private:
 	const Memo &memo;
 	const NativePhysicalCandidateProvider &provider;
 	SearchBudget &budget;
+	const NativeSelectionPurpose purpose;
 	idx_t memo_version;
 	idx_t provider_version;
 	StatisticsVersion statistics_version;
@@ -593,7 +595,10 @@ private:
 			instances.emplace(rec.table_index, cte_instance);
 			rec.table_index = cte_instance;
 		}
-		InstallAggregateProgram(logical, recipe, replacements, budget);
+		// Sorted execution wrappers flatten ORDER BY into physical arguments that cannot be rebound as SQL.
+		if (purpose == NativeSelectionPurpose::EXECUTION) {
+			InstallAggregateProgram(logical, recipe, replacements, budget);
+		}
 		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(logical, inputs);
 		const auto positions = NativeRuleFragment::ResolveOutputPositions(
 		    snapshot.GetOutputBindings(), node.bound_outputs, false,
@@ -667,8 +672,8 @@ private:
 unique_ptr<NativeSelectedPhysicalNode>
 NativePlanSelection::ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
                                          const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
-                                         optional_ptr<Binder> binder) {
-	NativeSelectionExtractor extractor(memo, provider, budget);
+                                         optional_ptr<Binder> binder, NativeSelectionPurpose purpose) {
+	NativeSelectionExtractor extractor(memo, provider, budget, purpose);
 	return extractor.ExtractPhysicalTree(root, selected, binder);
 }
 

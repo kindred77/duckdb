@@ -69,9 +69,11 @@ public:
 	const CostBasedOptimizerInfo &GetInfo() const;
 
 private:
-	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect = {});
+	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
+	                                   NativeSelectionPurpose purpose);
 	NativePhysicalSelection SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
-	                                        const SearchInspection &inspect = {});
+	                                        const SearchInspection &inspect = {},
+	                                        NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
 	void CheckCurrent() const;
 	void EmitSelectedWarnings(idx_t &unordered_offset_warnings);
 

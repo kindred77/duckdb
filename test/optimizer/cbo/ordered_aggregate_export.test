@@ -1,0 +1,32 @@
+# name: test/optimizer/cbo/ordered_aggregate_export.test
+# description: CBO SQL export keeps the logical arguments and ordering of sorted aggregates
+# group: [optimizer]
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+CREATE TABLE ordered_values(g INTEGER, v INTEGER, k INTEGER);
+
+statement ok
+INSERT INTO ordered_values VALUES (1,10,2),(1,20,1),(1,NULL,3),(2,40,1),(2,30,NULL);
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query T
+SELECT list(v ORDER BY k ASC NULLS LAST, g DESC) FROM ordered_values;
+----
+[40, 20, 10, NULL, 30]
+
+query IT
+SELECT g, list(v ORDER BY k DESC NULLS FIRST) FILTER (WHERE v IS NOT NULL)
+FROM ordered_values GROUP BY g ORDER BY g;
+----
+1	[10, 20]
+2	[30, 40]
+
+query T
+SELECT list(v ORDER BY v DESC NULLS LAST) FROM ordered_values;
+----
+[40, 30, 20, 10, NULL]

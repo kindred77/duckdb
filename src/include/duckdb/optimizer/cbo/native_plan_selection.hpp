@@ -49,14 +49,16 @@ struct NativePhysicalSelection {
 	idx_t unordered_offset_warnings = 0;
 };
 
+enum class NativeSelectionPurpose : uint8_t { EXECUTION, LOGICAL_INSPECTION };
+
 //! Materializes one fixed selection for logical inspection or native physical construction.
 class NativePlanSelection {
 public:
-	static unique_ptr<NativeSelectedPhysicalNode> ExtractPhysicalTree(const Memo &memo, GroupId root,
-	                                                                  const CostContext &selected,
-	                                                                  const NativePhysicalCandidateProvider &provider,
-	                                                                  SearchBudget &budget,
-	                                                                  optional_ptr<Binder> binder = nullptr);
+	static unique_ptr<NativeSelectedPhysicalNode>
+	ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
+	                    const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
+	                    optional_ptr<Binder> binder = nullptr,
+	                    NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
 
 	//! Consume the node-local semantics as an ordinary logical tree for inspection.
 	static unique_ptr<LogicalOperator> ConsumeLogicalTree(unique_ptr<NativeSelectedPhysicalNode> root,
