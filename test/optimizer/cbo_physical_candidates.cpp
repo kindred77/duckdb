@@ -2665,6 +2665,11 @@ TEST_CASE("CBO empty order preserves the native pass through plan", "[cbo][cbo_p
 	auto seed = engine.CreateIncumbent(group, required);
 	REQUIRE(seed);
 	REQUIRE(seed->children.size() == 1);
+	REQUIRE(seed->input.operation == CostOperation::PASS_THROUGH);
+	const auto caps = provider.GetSourceCapabilities(*seed, budget);
+	const auto child_caps = provider.GetSourceCapabilities(*seed->children[0], budget);
+	CHECK(caps.source_order == child_caps.source_order);
+	CHECK(caps.supports_batch_index == child_caps.supports_batch_index);
 	REQUIRE(seed->cost.total == seed->children[0]->cost.total);
 	REQUIRE(seed->cost.startup == seed->children[0]->cost.startup);
 	REQUIRE(seed->cost.peak_memory_bytes == seed->children[0]->cost.peak_memory_bytes);

@@ -1050,10 +1050,7 @@ struct NativePhysicalCandidateProvider::State {
 
 	void PrepareSortCost(const vector<BoundOrderByNode> &orders, const vector<PropertyColumn> &columns,
 	                     NativeCandidateWork &work, CostInput &cost, SortCostProgress &cursor) {
-		if (orders.empty()) {
-			cost.operation = CostOperation::PASS_THROUGH;
-			return;
-		}
+		D_ASSERT(!orders.empty());
 		if (!cursor.ready) {
 			while (cursor.types.size() < columns.size()) {
 				work.Step();

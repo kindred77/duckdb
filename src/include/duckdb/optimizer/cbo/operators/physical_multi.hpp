@@ -43,8 +43,12 @@ public:
 	}
 
 	vector<idx_t> ChildOptimizationOrder() const override {
+		if constexpr (LOGICAL::TYPE == LogicalCrossProduct::TYPE) {
+			// Both requests are independent. Scheduling does not change the probe and build slots.
+			return {};
+		}
 		if constexpr (OPERATION == CostOperation::POSITIONAL_SCAN || OPERATION == CostOperation::ASOF_LOOP_JOIN ||
-		              OPERATION == CostOperation::RECURSIVE_KEY_JOIN || LOGICAL::TYPE == LogicalCrossProduct::TYPE) {
+		              OPERATION == CostOperation::RECURSIVE_KEY_JOIN) {
 			return {0, 1};
 		}
 		return {1, 0};

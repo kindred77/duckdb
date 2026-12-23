@@ -150,11 +150,11 @@ public:
 	}
 
 	bool PreservesOrder() const override {
-		return OPERATION == CostOperation::LIMIT || OPERATION == CostOperation::TOP_KEY_FILTER;
+		return PassThrough() || OPERATION == CostOperation::LIMIT || OPERATION == CostOperation::TOP_KEY_FILTER;
 	}
 
 	bool PreservesPartitions() const override {
-		return OPERATION == CostOperation::TOP_KEY_FILTER;
+		return PassThrough() || OPERATION == CostOperation::TOP_KEY_FILTER;
 	}
 
 	void RequireInput(idx_t slot, const RequiredProperties &, RequiredProperties &input) const override {
@@ -173,7 +173,7 @@ public:
 	}
 
 	void ConfigureCost(CostInput &input) const override {
-		input.operation = OPERATION;
+		input.operation = PassThrough() ? CostOperation::PASS_THROUGH : OPERATION;
 		if constexpr (OPERATION == CostOperation::TOP_N) {
 			input.retained_rows = double(this->Parameters().limit) + double(this->Parameters().offset);
 			input.variable_state = true;
@@ -184,10 +184,21 @@ public:
 	}
 
 	optional_ptr<const LocalCostModel> CostModel() const override {
+		if (PassThrough()) {
+			return pass_through;
+		}
 		return model;
 	}
 
 private:
+	bool PassThrough() const {
+		if constexpr (OPERATION == CostOperation::SORT) {
+			return this->Parameters().orders.empty();
+		}
+		return false;
+	}
+
+	const RelationalCostModel pass_through {};
 	const OrderingCostModel model {OPERATION};
 };
 
