@@ -1,0 +1,91 @@
+{
+  "commit": "f44d384fc8622bd9f11b1fc30094a8e9412916b6",
+  "tree": "55888c49de0877d822a0715286288e9f1ad460c2",
+  "version": "v2.1.0-dev100117",
+  "verified_files": 33703,
+  "build": "Linux RelWithDebInfo Ninja -j1",
+  "build_result": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 81.0,
+    "log_sha256": "922a424a796808a015c6b268e881616944f6d6f31e20941843e235b1b3a5297c"
+  },
+  "build_warnings": {
+    "rocksdb": 7,
+    "C compiler -frtti": 1
+  },
+  "runtime_sha256": {
+    "duckdb": "78aae3c067adbfdc99df2625a0433f7ac8ba65f4caa2428d21bfa5a8b5cb0aa2",
+    "libduckdb.so": "50e575ebea849ff3914f760671619c9772de84ee1f5004d0ca0ecf2ba7abe360",
+    "test.duckdb_extension": "f217e30c42ddb6e5ead60505f2a95f8cfc80f0dbc44743a7f81e465bd2ded05e",
+    "rocksdb.duckdb_extension": "1b6153aaa336ca88039e1b75eabf25b05c70f6fffc1d6169407a760809d7c824",
+    "duckdb_tests.duckdb_extension": "4b4403effe85559f07d5ddec39972fb65797c12c212a4a6f2e5c8ca50611f4a6",
+    "yihudb_rocks_tests.duckdb_extension": "df7f291b3a3814702025be37ee1f928512e1ca48fc21fdf176f11d9bd73f7235"
+  },
+  "runner": "scripts/ci/run_tests.py duckdb_tests --workers 1 --max-retries 0 --timeout-policy fail --test-flags=\"--max-threads 2\" except reset without thread override. Two CPU affinity throughout.",
+  "gate": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 79.0,
+    "log_sha256": "6911e7ddc17d37cb82a83ca5a19893905b5ce72f7727424cac3d95f71c9efbc8",
+    "passed": 1358,
+    "skipped": 0,
+    "seconds": 384,
+    "selection_tsv_sha256": "a5bc5555c988ec3b32851f8e1ea5b645e223b90699fdcab95f7221027ce519fc"
+  },
+  "warnings_as_errors": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 64.0,
+    "log_sha256": "b302262628f1ae0f351e2f5e77c1658346b7b8ff4f32ee5d3bbd96a9db895f64",
+    "passed": 44,
+    "skipped": 0,
+    "seconds": 11,
+    "selection_tsv_sha256": "70fcec3cd5dca928c4011232f781450d23687b2ca70c3dfea6b94e015ad0ec6c"
+  },
+  "disable_optimizer": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 41.0,
+    "log_sha256": "d0e8b64eefcfd1e0c4af807ed2efaf777a07fdca9222bbc4575bc8f3c352d62a",
+    "passed": 44,
+    "skipped": 0,
+    "seconds": 4,
+    "selection_tsv_sha256": "70fcec3cd5dca928c4011232f781450d23687b2ca70c3dfea6b94e015ad0ec6c"
+  },
+  "default": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 66.0,
+    "log_sha256": "45094c238b9d1ef0e4178a2839b4eed6abd62de4a670387ea76045d29042d55a",
+    "passed": 10,
+    "skipped": 0,
+    "seconds": 56,
+    "selection_tsv_sha256": "6c9a70adfd62b09f065b59c9d5b06aa7ffa258442bee382eccf24077f1374136",
+    "tests": [
+      "Aggregate memory accounting tracks hits and replacement tuple storage",
+      "Repeated scan pushdown separates mandatory filters from optional and runtime filters",
+      "Test executing an optimized plan with a flipped delim join",
+      "test/optimizer/partial_aggregate_pushdown_exported_state_external.test_slow",
+      "test/optimizer/projection_placement.test",
+      "test/optimizer/statistics/finite_filter_range_cardinality.test",
+      "test/optimizer/zonemaps.test",
+      "test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test",
+      "test/sql/sql_export/rewrite_qualification.test",
+      "test/sql/table_function/duckdb_functions.test_slow"
+    ]
+  },
+  "reset": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 43.0,
+    "log_sha256": "ef5f2e56526803046c4fd8229ff941a271eaef977cd0aae2466ba56622ed4159",
+    "passed": 1,
+    "skipped": 0,
+    "seconds": 0,
+    "selection_tsv_sha256": "c574722936fcf3cac330df6b9bd1837dfc6d7d98aca332b0d05c2912cb01cf96",
+    "tests": [
+      "test/sql/settings/reset/reset_threads.test"
+    ]
+  }
+}
