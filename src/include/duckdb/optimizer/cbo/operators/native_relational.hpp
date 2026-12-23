@@ -27,7 +27,35 @@ public:
 	}
 
 	bool Equals(const NativeRelationalOperator &other) const {
-		return identity == other.identity;
+		if (identity != other.identity) {
+			return false;
+		}
+		if (semantics == other.semantics) {
+			return true;
+		}
+		if (semantics->GetOutputBindings() != other.semantics->GetOutputBindings() ||
+		    semantics->GetChildOutputBindings() != other.semantics->GetChildOutputBindings()) {
+			return false;
+		}
+		const auto &left = Parameters();
+		const auto &right = other.Parameters();
+		if (left.types.size() != right.types.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < left.types.size(); i++) {
+			if (!left.types[i].EqualsIncludingCollation(right.types[i])) {
+				return false;
+			}
+		}
+		if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_GET) {
+			return NativeScansEqual(left, right, []() {});
+		}
+		if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_FILTER) {
+			if (left.project_none != right.project_none || left.projection_map != right.projection_map) {
+				return false;
+			}
+		}
+		return Expression::ListEquals(left.expressions, right.expressions);
 	}
 
 	hash_t HashParameters() const override {

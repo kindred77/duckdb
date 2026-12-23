@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
+#include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/transaction/local_storage.hpp"
@@ -325,7 +326,9 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 	for (auto family : {NativePhysicalImplementation::PROJECTION, NativePhysicalImplementation::FILTER,
 	                    NativePhysicalImplementation::TABLE_SCAN}) {
 		REQUIRE(winner);
-		cbo::PhysicalExpressionHandle handle(memo, winner->physical_expression);
+		cbo::PhysicalExpressionHandle handle(memo, *winner);
+		REQUIRE(&handle.Selection() == winner.get());
+		REQUIRE_THROWS(handle.SelectedChild(winner->children.size()));
 		const auto &descriptor = handle.Descriptor();
 		REQUIRE(descriptor.op);
 		REQUIRE(DecodeNativePhysicalOperator(descriptor.op->family) == family);
@@ -339,9 +342,31 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 		} else {
 			REQUIRE(handle.ChildGroups().size() == 1);
 			REQUIRE(handle.ChildGroups()[0] == winner->children[0]->key.group);
+			REQUIRE(&handle.SelectedChild(0) == winner->children[0].get());
 			winner = winner->children[0];
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO relational identity checks semantics across independent Memos", "[cbo][cbo_physical_memo]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto projection = [&](const string &sql) {
+		Memo memo;
+		auto root = BindCandidateQuery(con, memo, sql);
+		auto id = memo.GetRepresentativeExpressionId(root);
+		return make_shared_ptr<cbo::PhysicalProjection>(PhysicalOperatorId(1), memo.GetLogicalExpressionIdentity(id),
+		                                                memo.GetOperatorSnapshotOwner(id));
+	};
+	auto first = projection("SELECT 1, 2");
+	auto same = projection("SELECT 1, 2");
+	auto reversed = projection("SELECT 2, 1");
+	REQUIRE(first->Matches(*same));
+	REQUIRE(first->HashValue() == same->HashValue());
+	REQUIRE_FALSE(first->Matches(*reversed));
+	REQUIRE(first->Parameters().expressions.size() == 2);
 	con.Rollback();
 }
 

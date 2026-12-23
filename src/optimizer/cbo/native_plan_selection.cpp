@@ -401,17 +401,16 @@ private:
 				needs_boundary_programs = true;
 			}
 		}
-		const auto &groups = memo.GetChildGroups(plan.physical_expression);
-		if (groups.size() != plan.children.size()) {
-			throw InternalException("Native physical selection child arity does not match its expression");
-		}
+		cbo::PhysicalExpressionHandle handle(memo, plan);
+		const auto &groups = handle.ChildGroups();
 		for (idx_t i = 0; i < groups.size(); i++) {
 			if (!plan.children[i]) {
 				throw InternalException("Missing native selection child");
 			}
+			const auto &selected_child = handle.SelectedChild(i);
 			idx_t child_depth;
 			auto take_child = [&]() {
-				return ExtractPhysicalNode(plan.enforcer ? raw_group : groups[i], *plan.children[i], depth + 1,
+				return ExtractPhysicalNode(plan.enforcer ? raw_group : groups[i], selected_child, depth + 1,
 				                           child_depth, binder);
 			};
 			unique_ptr<NativeSelectedPhysicalNode> child;
