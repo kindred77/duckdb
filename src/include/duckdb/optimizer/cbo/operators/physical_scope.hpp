@@ -30,6 +30,10 @@ private:
 template <class LOGICAL, CostOperation OPERATION, bool MATERIALIZE = true>
 class PhysicalCTE final : public SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL> {
 public:
+	OutputLayout Layout() const override {
+		return OPERATION == CostOperation::CTE ? OutputLayout::Prefix(SourceChild()) : OutputLayout {};
+	}
+
 	using SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL>::SnapshotOperator;
 	bool AcceptsArity(idx_t count) const override {
 		return count == 2;

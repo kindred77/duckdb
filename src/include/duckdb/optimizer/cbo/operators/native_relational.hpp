@@ -29,9 +29,10 @@ public:
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
 			return ScanCost(ScanPath::ORDINARY, scalar);
 		} else if constexpr (LOGICAL::TYPE == LogicalFilter::TYPE) {
-			return FilterCost(false, scalar);
+			return ProjectionCost(scalar, FilterCost(false, scalar));
+		} else {
+			return ProjectionCost(scalar);
 		}
-		return nullptr;
 	}
 
 	optional_ptr<const ExecutionMapping> Mapping() const override {

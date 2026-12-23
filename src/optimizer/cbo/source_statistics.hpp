@@ -30,6 +30,13 @@ struct SourceStatistics {
 	bool ReadPartitionStatistics(const LogicalGet &get, ProjectionIndex column, NativeCandidateWork &work,
 	                             PartitionReadProgress &cursor, const std::function<void()> &validate);
 };
+struct StringScanProgress {
+	idx_t next = 0;
+	double bytes_per_row = 0;
+};
+
+double StringScanWork(const NativeStatisticsColumns &input, double rows, const vector<idx_t> &slots,
+                      NativeCandidateWork &work, optional_ptr<StringScanProgress> progress = nullptr);
 double StringScanWidth(const BaseStatistics &stats);
 double ConversionBufferBytes(const BaseStatistics &stats, idx_t batch_rows);
 } // namespace cbo

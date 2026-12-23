@@ -34,6 +34,13 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalPipeline final : public SnapshotOperator<PhysicalPipeline<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	OutputLayout Layout() const override {
+		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT) {
+			return OutputLayout::Suffix(this->Parameters().projected_input);
+		}
+		return OPERATION == CostOperation::UNNEST ? OutputLayout::Prefix() : OutputLayout {};
+	}
+
 	using SnapshotOperator<PhysicalPipeline<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {
@@ -91,6 +98,10 @@ using PhysicalWindow = PhysicalPipeline<LogicalWindow, CostOperation::WINDOW>;
 
 class PhysicalSample final : public SnapshotOperator<PhysicalSample, LogicalSample> {
 public:
+	OutputLayout Layout() const override {
+		return OutputLayout::Prefix();
+	}
+
 	PhysicalSample(PhysicalOperatorId family, idx_t identity, shared_ptr<const NativeOperatorSnapshot> semantics,
 	               bool pushed_p, bool ordered_p)
 	    : SnapshotOperator(family, identity, std::move(semantics)), pushed(pushed_p), ordered(ordered_p),

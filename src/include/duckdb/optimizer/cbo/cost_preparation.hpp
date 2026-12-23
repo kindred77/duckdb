@@ -52,6 +52,7 @@ inline idx_t NativeCandidateEstimatedRows(double rows) {
 namespace cbo {
 
 class FamilyParameters;
+struct SelectedLayouts;
 struct SourceStatistics;
 
 struct RequestCostInputs {
@@ -60,6 +61,7 @@ struct RequestCostInputs {
 	NativeStatisticsProvider &statistics;
 	SourceStatistics &sources;
 	GroupExpressionId expression;
+	const NativeScalarProperties &scalar;
 	const RequiredProperties &required;
 	const SearchEnvironment &environment;
 	NativeCandidateWork &work;
@@ -71,7 +73,13 @@ public:
 	virtual ~RequestCostTask() = default;
 	virtual bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &outputs,
 	                    DerivedProperties &properties) {
-		return inputs.required.single_value_partitions.empty();
+		return true;
+	}
+	virtual bool NeedsColumns() const {
+		return false;
+	}
+	virtual shared_ptr<const CostProgram> Bind() const {
+		return nullptr;
 	}
 	virtual bool Quote(const RequestCostInputs &inputs, CostInput &cost,
 	                   shared_ptr<const FamilyParameters> &parameters) = 0;
@@ -85,6 +93,9 @@ struct SelectedCostInputs {
 	const Memo &memo;
 	const CostContext &owner;
 	SourceStatistics &sources;
+	SelectedLayouts &layouts;
+	const SearchEnvironment &environment;
+	std::function<NativeStatisticsColumns(idx_t, Memo::SlotMappingProgress &)> columns;
 	shared_ptr<const FamilyParameters> &parameters;
 	std::function<PhysicalOperatorId(const CostContext &)> family;
 	std::function<RelationStats(idx_t, Memo::SlotMappingProgress &)> relation;

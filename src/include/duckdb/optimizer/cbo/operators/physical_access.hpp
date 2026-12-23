@@ -166,6 +166,10 @@ optional_idx PhysicalDistinctLimit(const LogicalLimit &limit);
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	OutputLayout Layout() const override {
+		return OPERATION == CostOperation::SORT ? OutputLayout {} : OutputLayout::Prefix();
+	}
+
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		if constexpr (LOGICAL::TYPE == LogicalLimit::TYPE) {
 			return LimitMapping();

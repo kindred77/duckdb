@@ -26,6 +26,12 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalBinaryJoin final : public SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	OutputLayout Layout() const override {
+		return LOGICAL::TYPE == LogicalCrossProduct::TYPE || LOGICAL::TYPE == LogicalPositionalJoin::TYPE
+		           ? OutputLayout::Concatenate()
+		           : OutputLayout {};
+	}
+
 	using SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {

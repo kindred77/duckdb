@@ -44,6 +44,23 @@ struct SourceContract {
 	}
 };
 
+//! Output positions visible to the parent after the selected inputs have been rebound.
+struct OutputLayout {
+	enum class Kind : uint8_t { DECLARED, PREFIX, CONCATENATE, PROJECTED_SUFFIX };
+	Kind kind = Kind::DECLARED;
+	idx_t input = 0;
+	optional_ptr<const vector<column_t>> columns;
+	static OutputLayout Prefix(idx_t slot = 0) {
+		return {Kind::PREFIX, slot, nullptr};
+	}
+	static OutputLayout Concatenate() {
+		return {Kind::CONCATENATE, 0, nullptr};
+	}
+	static OutputLayout Suffix(const vector<column_t> &columns) {
+		return {Kind::PROJECTED_SUFFIX, 0, columns};
+	}
+};
+
 //! Immutable implementation semantics. The enclosing expression owns its input slots.
 class PhysicalOperator {
 public:
@@ -94,6 +111,10 @@ public:
 	}
 
 	virtual vector<idx_t> ChildOptimizationOrder() const {
+		return {};
+	}
+
+	virtual OutputLayout Layout() const {
 		return {};
 	}
 

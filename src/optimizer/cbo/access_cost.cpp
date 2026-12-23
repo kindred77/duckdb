@@ -60,6 +60,25 @@ bool SourceStatistics::ReadPartitionStatistics(const LogicalGet &get, Projection
 	return true;
 }
 
+double StringScanWork(const NativeStatisticsColumns &input, double rows, const vector<idx_t> &slots,
+                      NativeCandidateWork &work, optional_ptr<StringScanProgress> progress) {
+	StringScanProgress scratch;
+	auto &cursor = progress ? *progress : scratch;
+	auto &bytes_per_row = cursor.bytes_per_row;
+	for (; cursor.next < slots.size(); cursor.next++) {
+		work.Step();
+		const auto slot = slots[cursor.next];
+		const auto &column = input.GetColumn(slot);
+		if (!column.statistics || column.statistics->GetStatsType() != StatisticsType::STRING_STATS ||
+		    !StringStats::HasMaxStringLength(*column.statistics)) {
+			continue;
+		}
+		bytes_per_row = NativeCandidateAdd(bytes_per_row, cbo::StringScanWidth(*column.statistics));
+	}
+	// Use the same word-sized work unit as native key comparisons.
+	return NativeCandidateAdd(0, rows * (bytes_per_row / sizeof(uint64_t)));
+}
+
 double StringScanWidth(const BaseStatistics &stats) {
 	const auto maximum = StringStats::MaxStringLength(stats);
 	const auto minimum = StringStats::MinStringLength(stats);
