@@ -120,3 +120,17 @@ query I
 SELECT i FROM cfr_a WHERE i=7 INTERSECT ALL SELECT i FROM cfr_b;
 ----
 7
+
+statement ok
+SET debug_cbo_budget=300000;
+
+# The MARK column is needed by the predicate, but count(*) needs no filter outputs.
+query I
+SELECT count(*) FROM cfr_a WHERE i IN [1, 42, 99, 12345, 99999, 100001];
+----
+3
+
+query I
+SELECT count(*) FROM cfr_a WHERE i NOT IN (1, 42, 99, 12345, 99999, 100001);
+----
+97

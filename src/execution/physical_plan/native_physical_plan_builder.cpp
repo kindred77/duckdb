@@ -8,7 +8,9 @@
 #include "duckdb/planner/operator/logical_export.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
@@ -154,6 +156,19 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	return left.GetReturnType() == right.GetReturnType() && !ExpressionBarrier::Required(left) &&
 	       !ExpressionBarrier::Required(right) && !ExpressionBarrier::Contains(left) &&
 	       !ExpressionBarrier::Contains(right);
+}
+
+static bool SupportsWriterExpression(const Expression &expr, const vector<LogicalType> &types) {
+	if (ExpressionBarrier::Required(expr) || ExpressionBarrier::Contains(expr)) {
+		return false;
+	}
+	bool valid = true;
+	ExpressionIterator::VisitExpression<BoundReferenceExpression>(expr, [&](const BoundReferenceExpression &ref) {
+		if (ref.Index() >= types.size() || !ref.GetReturnType().EqualsIncludingCollation(types[ref.Index()])) {
+			valid = false;
+		}
+	});
+	return valid;
 }
 
 static const char *NativeImplementationRejection(const LogicalOperator &op, NativePhysicalImplementation implementation,
@@ -409,14 +424,30 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		auto &copy = op.Cast<LogicalCopyToFile>();
-		if (!copy.order_columns.empty() || copy.partition_path_expression ||
-		    copy.function.copy_to_propagate_statistics) {
-			return "Native COPY does not support writer ordering, path expressions or statistics callbacks";
+		if (copy.function.copy_to_propagate_statistics) {
+			return "Native COPY does not support writer statistics callbacks";
 		}
+		// COPY binds writer keys to input positions before the copy function can change the select list.
+		for (auto &order : copy.order_columns) {
+			if (!order.expression || !SupportsWriterExpression(*order.expression, copy.expected_types)) {
+				return "Native COPY requires safe order keys matching the writer input";
+			}
+		}
+		vector<LogicalType> partition_types;
 		for (auto column : copy.partition_columns) {
 			if (column >= copy.expected_types.size()) {
 				return "Native COPY partition column is outside the input layout";
 			}
+			if (copy.partition_path_expression) {
+				// EvaluatePartitionPath receives only the partition values, in PARTITION_BY order.
+				partition_types.push_back(copy.expected_types[column]);
+			}
+		}
+		if (copy.partition_path_expression &&
+		    (partition_types.empty() ||
+		     copy.partition_path_expression->GetReturnType().id() != LogicalTypeId::VARCHAR ||
+		     !SupportsWriterExpression(*copy.partition_path_expression, partition_types))) {
+			return "Native COPY requires a safe path expression matching the partition input";
 		}
 	}
 	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {

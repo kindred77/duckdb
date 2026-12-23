@@ -1870,3 +1870,42 @@ ApplyRule 返回替换或报告 rule_made_change 时记录。42 份中 35 份完
 临时探针已撤，重新核对 33698 个输入，单任务恢复构建最高 79°C。无探针版本默认 6/6、
 开发 CBO 4/4，warnings_as_errors、disable_optimizer 分别 2/2，零跳过。包含两个新文件、
 日期、时间戳、间隔和日期截断相邻检查。未将诊断版计时用于产品评价。
+
+### #6 表达式重写后的可选行组过滤（2026-12-23）
+
+对照第 33 条规则的易变分支。10×10 自连接用两条从 100 起的序列代替 random，
+条件为 (a.i < nextval('l') AND b.i > nextval('r')) OR (a.i=0 AND b.i=2)。
+原生 Blockwise NL Join、开发 CBO 预算 0 和 300000 的 Filter 上置计划都返回 1，
+两条序列终值均为 199。该例未观察到下推或重复求值，原计划断言仍保留。
+
+not_conjunction_simplification.test 第 20 行原来读 9/9 组。SearchInspection 显示有无
+可选过滤的扫描均按百万行、8000000 B 计价。复用分组聚合定价的有界分区快照和
+ExpressionFilter 统计判定，单机普通表扫描、单列可选 OR、至多 16 个直接列与常量比较、
+2–64 组，逐组计统计访问。在精确行数、列范围和总行数一致时仅扣可排除组的读取字节，
+保留扫描输出、残余表达式、执行期判断和扩展原有计价。无持久化不代表统计不精确。
+先按写入状态限制时测试器仍读 9/9，改用列范围精度后原开发配置整份通过，零跳过。
+同分布 shell 读取 2/9，估计读取 1118720 B。只证明扫描范围改善。
+
+新增三组有序、重叠及更新列对照，开关剪枝核实读取估计和输出基数。含扫描恢复、分区扫描、
+默认 NOT、zonemaps 共 9/9。原 7 份计划失败中此项关闭，另外 6 份保留原断言。
+string_prefix 已读取 1/82，predicate_factoring 提取的 OR 两项换序，date_trunc 的
+IS DISTINCT FROM 还含 NULL 分支。move_constants 浮点负号和 contains_to_in_clause
+稀疏列表的计划仍需区分求值或读取损失，禁止只为文本匹配改选计划。
+
+### #6 稀疏 IN 与零列过滤（2026-12-23）
+
+在 250 万随机排序整数上对照 count(*)，开发 CBO 预算 300000、两线程，
+the_id IN [1,42,999,12345,99999,100001] 触发 Zero-output Filter has a nonempty projection map。
+IN 改写生成 MARK 时以空映射推断全列输出，覆盖了只传递行数的合同。改用
+LogicalFilter::HasProjectionMap()，已有限列及零列都保持原样。filter_region 新增 IN
+及 NOT IN，连同原生 contains_to_in_clause、expression_rewrite_boundaries 共 3/3，零跳过。
+
+同表原生和 CBO 各三次均返回 6，墙钟分别 4–6 和 13–15 ms。另对 250 万个非空
+DOUBLE 求和统计 -x < -2.5，均返回 2499997，分别 3–4 和 5–6 ms。CBO 保留 isnan
+保护，稀疏列表原 EXPLAIN 使用过滤。计时含规划，不能据此归因于执行或证明增加读取。
+保留稀疏列表差距供 #9 同版评估，本轮不增加选胜特例。
+
+其余六份差异的临时副本只将 108 个 EXPLAIN 查询改作 statement ok，保留结果断言。
+五份通过，join_dependent_filter 在 require tpch 处跳过，未验后段 Q7、Q19。
+沿用此前 volatile 序列对照。原六份计划断言未改，诊断不计作原文件通过。
+结束本轮表达式差异分类，转回 #6 物理入口和剩余矩阵。

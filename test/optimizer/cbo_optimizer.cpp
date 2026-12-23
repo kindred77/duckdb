@@ -1412,6 +1412,45 @@ TEST_CASE("CBO scan pushdown competes with the original and honors quota and dis
 	con.Rollback();
 }
 
+TEST_CASE("CBO prices optional disjunctions from skippable row groups without changing scan cardinality",
+          "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE zones AS SELECT i, i % 10 AS j FROM range(368640) t(i)"));
+	auto check = [&](const string &predicate, bool prunable) {
+		for (bool pruning : {false, true}) {
+			CAPTURE(predicate, pruning, prunable);
+			con.BeginTransaction();
+			shared_ptr<Binder> binder;
+			auto plan = BindOptimizerQuery(con, "SELECT count(*) FROM zones WHERE " + predicate, binder);
+			CostBasedOptimizerOptions options;
+			options.enable_pruning = pruning;
+			CostBasedOptimizer optimizer(*binder, *con.context, options);
+			auto inspect = [&](const Memo &, const SearchEngine &, const CostContext &winner) {
+				reference<const CostContext> node = winner;
+				while (!node.get().children.empty()) {
+					REQUIRE(node.get().children.size() == 1);
+					node = *node.get().children[0];
+				}
+				auto &scan = node.get().input;
+				REQUIRE(scan.operation == CostOperation::SCAN);
+				CHECK(scan.output.local_rows == 368640);
+				REQUIRE(bool(scan.scan_work) == prunable);
+				if (prunable) {
+					CHECK(scan.scan_work->synopsis_gets == 3);
+					CHECK(scan.scan_work->base_bytes == 245760 * scan.output.width_bytes);
+				}
+			};
+			optimizer.OptimizePhysicalSelectionForTesting(std::move(plan), inspect);
+			con.Rollback();
+		}
+	};
+	check("i < 10 OR i >= 368630", true);
+	check("j < 2 OR j >= 8", false);
+	REQUIRE_NO_FAIL(con.Query("UPDATE zones SET i=0 WHERE i=150000"));
+	check("i < 10 OR i >= 368630", false);
+}
+
 TEST_CASE("CBO native scan rewriting leaves the original Memo scan immutable",
           "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
 	DuckDB db(nullptr);
