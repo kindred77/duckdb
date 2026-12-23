@@ -8758,6 +8758,46 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 	}
 }
 
+TEST_CASE("CBO fixed direct grouped readers restart after a producer interrupt",
+          "[cbo][cbo_plan_selection][cbo_cte_grouped_readers][cbo_cte_grouped_interrupt]") {
+	const auto threads = GENERATE(1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	auto control = CTELifecycleSource::Register(con);
+	auto &buffers = BufferManager::GetBufferManager(*con.context);
+	const auto baseline = buffers.GetUsedMemory();
+	const string sql = "WITH q AS MATERIALIZED (SELECT i%257 x,i%509 y FROM cbo_cte_lifecycle_source()) "
+	                   "SELECT a.n,b.n FROM (SELECT count(x) n FROM (SELECT x FROM q GROUP BY x) dx) a,"
+	                   "(SELECT count(y) n FROM (SELECT y FROM q GROUP BY y) dy) b";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(cte.direct_grouped_consumers == 2);
+	control->fault = CTELifecycleSource::Fault::INTERRUPT;
+	{
+		auto failed = plan.prepared->Execute();
+		REQUIRE(failed->HasError());
+		REQUIRE(failed->GetErrorObject().Type() == ExceptionType::INTERRUPT);
+	}
+	CHECK(control->emitted == 3 * STANDARD_VECTOR_SIZE);
+	CHECK(control->active == 0);
+	control->fault = CTELifecycleSource::Fault::NONE;
+	{
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BIGINT(257)}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(509)}));
+		REQUIRE(cte.exchange);
+		CHECK(cte.exchange->GetConsumerSummary().direct == 2);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == 0);
+	}
+	CHECK(control->initialized == 2);
+	CHECK(control->active == 0);
+	plan.prepared.reset();
+	CHECK(buffers.GetUsedMemory() == baseline);
+}
+
 TEST_CASE("CBO fixed CTE modes release an interrupted or failed producer and execute again",
           "[cbo][cbo_plan_selection][cbo_a54_cte_lifecycle]") {
 	const auto mode =
