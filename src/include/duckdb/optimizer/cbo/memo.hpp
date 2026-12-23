@@ -54,6 +54,11 @@ struct PhysicalExpressionDescriptor {
 	shared_ptr<const cbo::PhysicalOperator> op;
 };
 
+struct ImplementationTemplate {
+	PhysicalExpressionDescriptor physical;
+	vector<GroupId> children;
+};
+
 //! Explicit merges are invalid, but search can discard a cyclic alternative after rollback.
 class MemoIndirectCycleException : public InvalidInputException {
 public:

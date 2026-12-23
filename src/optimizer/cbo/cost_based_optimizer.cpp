@@ -794,6 +794,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	RegisterNativeCompressionRules(registry);
 	RegisterNativePartitionedExecutionRules(registry);
 	RegisterNativeCommonSubExpressionRules(registry);
+	RegisterNativeImplementationRules(registry);
+	registry.Freeze();
 	if (profile_enabled) {
 		task_profile.transform_calls.resize(registry.GetRuleCount(), 0);
 		task_profile.transform_elapsed_ns.resize(registry.GetRuleCount(), 0);
@@ -832,7 +834,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
 	NativeStatisticsProvider statistics(context, memo, budget);
-	NativePhysicalCandidateProvider provider(context, memo, statistics);
+	NativePhysicalCandidateProvider provider(context, memo, statistics, registry);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto environment = options.environment;

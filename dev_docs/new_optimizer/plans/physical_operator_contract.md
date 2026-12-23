@@ -118,3 +118,9 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 起点 `c2a0410357d`。复用 NativeCostModel 的拓扑、执行次数、孩子累加、资源与溢写检查，将 Scan、Filter、Projection 的公式提取为 RelationalCostModel。搜索从已选物理定义取得 LocalCostModel，种子和常规候选沿用同一定价路径。模型读取单次执行的关系、表达式工作量和扫描事实，返回局部 CPU、读写、启动及附加状态。未提供下界证明时局部下界仅取零。通用 PROVIDER 入口拒绝缺失估算器、无效数值及启动超过总量的报价。
 
 定向 105/105 通过，零跳过。上一组加 `[cbo_local_cost]`、`[cbo_cost_search]`。测试提供方的种子报价 1 与 7 分别胜过和败给成本 4 的候选，开关剪枝结果一致。固定孩子成本 9、局部每次 11、三次执行得到总成本 42，内存需求 42 在预算 41 下被拒绝。此处仅验证定价与搜索，第三阶段仍须验证自定义执行及版本绑定。
+
+### 2.2 实现规则与验收
+
+起点 `eb0d190c697`。扩展 NativeRuleRegistry，共享冻结时点，分开记录逻辑探索与物理实现，避免改变既有 RuleId、阶段配置和工作统计。GetToScan、FilterToFilter、ProjectToProjection 复用 MemoPattern 根匹配，按同一生成器向种子及常规实现 Job 交付带类型的算子和物理输入。注册时检查重复名称、族和回调，产出时验证类型族、输入数及定价器。沿用现有 ImplementationTemplateCursor、Memo 发布和上下文恢复。
+
+定向 121/121 通过，零跳过。上组加实现规则测试、`[cbo_implementation_jobs]`、`[cbo_first_path]`、取消与回调错误、种子复用与独立准备、单步预算下晚到投影选胜。Ninja 复查无待编译对象。2.2 验收。当前提供方仍用 Native 枚举表示未迁移实现，三项试点只使用一层模式；跨节点证明与非 Native 发布由 3.3 验证。下一步 2.3 进行计划封闭和翻译。

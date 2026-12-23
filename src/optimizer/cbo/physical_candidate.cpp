@@ -1,3 +1,5 @@
+#include "duckdb/common/no_destructor.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -443,8 +445,48 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	}
 }
 
-vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator &op, idx_t child_count,
+template <class OP, class LOGICAL>
+void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
+                            idx_t arity) {
+	cbo::ImplementationRule rule;
+	rule.name = std::move(name);
+	rule.family = EncodeNativePhysicalOperator(implementation);
+	rule.pattern = MemoPattern::CreateOperatorPattern(LOGICAL::TYPE,
+	                                                  vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
+	rule.legal = [implementation](const LogicalOperator &op, idx_t count) {
+		return NativePhysicalPlanBuilder::IsSupported(op, implementation, count);
+	};
+	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
+		ImplementationTemplate result;
+		result.physical.op = make_shared_ptr<OP>(family, memo.GetLogicalExpressionIdentity(expression),
+		                                         memo.GetOperatorSnapshotOwner(expression));
+		result.children = memo.GetChildGroups(expression);
+		return result;
+	};
+	registry.RegisterImplementation(std::move(rule));
+}
+
+const NativeRuleRegistry &DefaultImplementationRules() {
+	struct Defaults {
+		Defaults() {
+			RegisterNativeImplementationRules(registry);
+			registry.Freeze();
+		}
+		NativeRuleRegistry registry;
+	};
+	static const NoDestructor<Defaults> defaults;
+	return defaults->registry;
+}
+
+vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegistry &registry,
+                                                           const LogicalOperator &op, idx_t child_count,
                                                            bool filter_source = false) {
+	vector<NativePhysicalImplementation> matches;
+	for (const auto &rule : registry.Implementations()) {
+		if (rule.Matches(op, child_count)) {
+			matches.push_back(DecodeNativePhysicalOperator(rule.family));
+		}
+	}
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
 		auto &rec = op.Cast<LogicalRecursiveCTE>();
@@ -462,27 +504,27 @@ vector<NativePhysicalImplementation> NativeImplementations(const LogicalOperator
 		}
 		{
 			const auto &get = op.Cast<LogicalGet>();
-			vector<NativePhysicalImplementation> scans {NativePhysicalImplementation::TABLE_SCAN};
 			if (get.table_filters.ColumnFilterCount()) {
 				if (get.function.get_staged_scan) {
-					scans.push_back(NativePhysicalImplementation::STAGED_TABLE_SCAN);
+					matches.push_back(NativePhysicalImplementation::STAGED_TABLE_SCAN);
 				}
 				if (get.function.get_lookup_scan) {
-					scans.push_back(NativePhysicalImplementation::LOOKUP_TABLE_SCAN);
+					matches.push_back(NativePhysicalImplementation::LOOKUP_TABLE_SCAN);
 				}
 			}
-			return scans;
+			return matches;
 		}
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 		return {NativePhysicalImplementation::EXPRESSION_SCAN};
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return {NativePhysicalImplementation::DUMMY_SCAN};
 	case LogicalOperatorType::LOGICAL_FILTER:
-		return filter_source ? vector<NativePhysicalImplementation> {NativePhysicalImplementation::FILTER,
-		                                                             NativePhysicalImplementation::STAGED_FILTER}
-		                     : vector<NativePhysicalImplementation> {NativePhysicalImplementation::FILTER};
+		if (filter_source) {
+			matches.push_back(NativePhysicalImplementation::STAGED_FILTER);
+		}
+		return matches;
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return {NativePhysicalImplementation::PROJECTION};
+		return matches;
 	case LogicalOperatorType::LOGICAL_SAMPLE:
 		return {NativePhysicalImplementation::SAMPLE_SCAN, NativePhysicalImplementation::SAMPLE};
 	case LogicalOperatorType::LOGICAL_WINDOW:
@@ -614,7 +656,17 @@ struct NativeComparisonJoinWork {
 	}
 };
 
+void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
+	RegisterRelationalRule<cbo::PhysicalScan, LogicalGet>(registry, "GetToScan",
+	                                                      NativePhysicalImplementation::TABLE_SCAN, 0);
+	RegisterRelationalRule<cbo::PhysicalFilter, LogicalFilter>(registry, "FilterToFilter",
+	                                                           NativePhysicalImplementation::FILTER, 1);
+	RegisterRelationalRule<cbo::PhysicalProjection, LogicalProjection>(registry, "ProjectToProjection",
+	                                                                   NativePhysicalImplementation::PROJECTION, 1);
+}
+
 struct NativePhysicalCandidateProvider::State {
+	const NativeRuleRegistry &registry;
 	ClientContext &context;
 	const Memo &memo;
 	NativeStatisticsProvider &statistics;
@@ -652,9 +704,10 @@ struct NativePhysicalCandidateProvider::State {
 		return {memo.GetVersion(), memo.GetRevision()};
 	}
 
-	State(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
-	    : context(context), memo(memo), statistics(statistics), observed_memo_version(GetMemoVersion()),
-	      provider_version(NextNativeProviderVersion()),
+	State(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
+	      const NativeRuleRegistry &registry_p)
+	    : registry(registry_p), context(context), memo(memo), statistics(statistics),
+	      observed_memo_version(GetMemoVersion()), provider_version(NextNativeProviderVersion()),
 	      default_collation(Settings::Get<DefaultCollationSetting>(context)),
 	      perfect_hash_threshold(Settings::Get<PerfectHtThresholdSetting>(context)),
 	      enable_optimizer(Settings::Get<EnableOptimizerSetting>(context)),
@@ -1119,7 +1172,7 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &children = memo.GetChildGroups(expression);
 		const bool filter_source = op.type == LogicalOperatorType::LOGICAL_FILTER && children.size() == 1 &&
 		                           SupportsStagedFilter(children[0], work);
-		auto implementations = NativeImplementations(op, children.size(), filter_source);
+		auto implementations = NativeImplementations(registry, op, children.size(), filter_source);
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
 			if (MatchRecursiveKeys(expression, work)) {
 				implementations.push_back(NativePhysicalImplementation::RECURSIVE_KEY_JOIN);
@@ -6305,20 +6358,17 @@ struct NativePhysicalCandidateProvider::State {
 	};
 	unique_ptr<Preparation> suspended;
 
-	shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
-	                                                       PhysicalOperatorId implementation) const {
-		const auto &snapshot = memo.GetOperatorSnapshotOwner(expression);
-		const auto identity = memo.GetLogicalExpressionIdentity(expression);
-		switch (DecodeNativePhysicalOperator(implementation)) {
-		case NativePhysicalImplementation::TABLE_SCAN:
-			return make_shared_ptr<cbo::PhysicalScan>(implementation, identity, snapshot);
-		case NativePhysicalImplementation::FILTER:
-			return make_shared_ptr<cbo::PhysicalFilter>(implementation, identity, snapshot);
-		case NativePhysicalImplementation::PROJECTION:
-			return make_shared_ptr<cbo::PhysicalProjection>(implementation, identity, snapshot);
-		default:
-			return nullptr;
+	ImplementationTemplate Implement(GroupExpressionId expression, PhysicalOperatorId implementation) const {
+		for (const auto &rule : registry.Implementations()) {
+			if (rule.family == implementation) {
+				return rule.Apply(memo, expression);
+			}
 		}
+		ImplementationTemplate result;
+		result.physical.origin = expression;
+		result.physical.implementation = implementation;
+		result.children = memo.GetChildGroups(expression);
+		return result;
 	}
 
 	optional<SearchCandidate> Build(GroupExpressionId expression, NativePhysicalImplementation implementation,
@@ -6340,9 +6390,12 @@ struct NativePhysicalCandidateProvider::State {
 		const auto version = GetMemoVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &op = snapshot.GetOperator();
-		const auto &children = memo.GetChildGroups(physical.IsValid() ? physical : expression);
-		auto definition = physical.IsValid() ? memo.GetPhysicalExpression(physical).op
-		                                     : CreateOperator(expression, EncodeNativePhysicalOperator(implementation));
+		ImplementationTemplate seed;
+		if (!physical.IsValid()) {
+			seed = Implement(expression, EncodeNativePhysicalOperator(implementation));
+		}
+		const auto &children = physical.IsValid() ? memo.GetChildGroups(physical) : seed.children;
+		auto definition = physical.IsValid() ? memo.GetPhysicalExpression(physical).op : seed.physical.op;
 		auto properties = NativeCandidateProperties({});
 		if (definition) {
 			if (!definition->AcceptsArity(children.size())) {
@@ -7645,7 +7698,7 @@ struct NativePhysicalCandidateProvider::State {
 };
 
 bool NativePhysicalCandidateProvider::HasImplementation(const LogicalOperator &op) {
-	for (auto implementation : NativeImplementations(op, op.children.size())) {
+	for (auto implementation : NativeImplementations(DefaultImplementationRules(), op, op.children.size())) {
 		if (NativePhysicalPlanBuilder::IsSupported(op, implementation, op.children.size())) {
 			return true;
 		}
@@ -7655,7 +7708,13 @@ bool NativePhysicalCandidateProvider::HasImplementation(const LogicalOperator &o
 
 NativePhysicalCandidateProvider::NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo,
                                                                  NativeStatisticsProvider &statistics)
-    : state(make_uniq<State>(context, memo, statistics)) {
+    : NativePhysicalCandidateProvider(context, memo, statistics, DefaultImplementationRules()) {
+}
+
+NativePhysicalCandidateProvider::NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo,
+                                                                 NativeStatisticsProvider &statistics,
+                                                                 const NativeRuleRegistry &registry)
+    : state(make_uniq<State>(context, memo, statistics, registry)) {
 }
 NativePhysicalCandidateProvider::~NativePhysicalCandidateProvider() {
 }
@@ -7784,7 +7843,7 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 
 shared_ptr<const cbo::PhysicalOperator>
 NativePhysicalCandidateProvider::CreateOperator(GroupExpressionId expression, PhysicalOperatorId implementation) const {
-	return state->CreateOperator(expression, implementation);
+	return state->Implement(expression, implementation).physical.op;
 }
 
 bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
@@ -7804,13 +7863,11 @@ bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpress
 					continue;
 				}
 				work.Step();
-				PhysicalExpressionDescriptor physical;
-				physical.origin = expression;
-				physical.implementation = EncodeNativePhysicalOperator(implementation, variant);
-				physical.op = CreateOperator(expression, physical.implementation);
+				auto alternative = state->Implement(expression, EncodeNativePhysicalOperator(implementation, variant));
+				auto &physical = alternative.physical;
 				physical.implementation_version = version;
 				physical.optimization_level = GetOptimizationLevel(expression, physical.implementation);
-				cursor.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});
+				cursor.expressions.push_back(std::move(alternative));
 			}
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {

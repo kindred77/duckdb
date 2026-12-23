@@ -215,11 +215,6 @@ struct SearchCandidateBatch {
 	bool complete = true;
 };
 
-struct ImplementationTemplate {
-	PhysicalExpressionDescriptor physical;
-	vector<GroupId> children;
-};
-
 struct ImplementationTemplateBatch {
 	vector<ImplementationTemplate> expressions;
 	bool complete = true;

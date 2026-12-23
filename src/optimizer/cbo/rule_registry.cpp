@@ -78,6 +78,47 @@ bool NativeCandidateEmitter::TryEmitPreparedPlan(NativeCandidatePlan &plan, vect
 	return true;
 }
 
+bool cbo::ImplementationRule::Matches(const LogicalOperator &op, idx_t arity) const {
+	return pattern.CanMatchRoot(op.type, arity) && legal(op, arity);
+}
+
+ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExpressionId expression) const {
+	if (!Matches(memo.GetOperatorSnapshot(expression).GetOperator(), memo.GetChildGroups(expression).size())) {
+		throw InvalidInputException("Implementation rule %s does not match the source expression", name);
+	}
+	auto result = generate(memo, expression);
+	auto &descriptor = result.physical;
+	if (!descriptor.op || descriptor.op->family != family || !descriptor.op->CostModel() ||
+	    !descriptor.op->AcceptsArity(result.children.size()) || descriptor.enforcer) {
+		throw InternalException("Invalid physical alternative from implementation rule %s", name);
+	}
+	descriptor.origin = expression;
+	descriptor.implementation = family;
+	return result;
+}
+
+void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
+	if (frozen) {
+		throw InternalException("Native rule registry is frozen");
+	}
+	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || !rule.generate) {
+		throw InvalidInputException("Incomplete physical implementation rule");
+	}
+	for (const auto &existing : implementations) {
+		if (existing.name == rule.name || existing.family == rule.family) {
+			throw InvalidInputException("Duplicate physical implementation rule %s", rule.name);
+		}
+	}
+	implementations.push_back(std::move(rule));
+}
+
+const vector<cbo::ImplementationRule> &NativeRuleRegistry::Implementations() const {
+	if (!frozen) {
+		throw InternalException("Physical implementation rules require a frozen registry");
+	}
+	return implementations;
+}
+
 RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	if (frozen) {
 		throw InternalException("Native rule registry is frozen");

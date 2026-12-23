@@ -12,6 +12,9 @@ namespace duckdb {
 namespace selfevol {
 struct FilterChoice;
 }
+class NativeRuleRegistry;
+void RegisterNativeImplementationRules(NativeRuleRegistry &registry);
+
 class NativeLimitedDistinctPlan;
 class NativeAggregateRecipe;
 class NativeTableInOutInputPlan;
@@ -73,6 +76,8 @@ struct NativeCandidateParameters {
 class NativePhysicalCandidateProvider : public PhysicalCandidateProvider {
 public:
 	NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics);
+	NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
+	                                const NativeRuleRegistry &registry);
 	~NativePhysicalCandidateProvider() override;
 	shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
 	                                                       PhysicalOperatorId implementation) const override;

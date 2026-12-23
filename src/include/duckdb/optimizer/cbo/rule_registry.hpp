@@ -112,6 +112,22 @@ struct NativeRuleDefinition {
 	NativeCandidateEmitter::Generator generate;
 };
 
+namespace cbo {
+
+//! A physical alternative is emitted into the matched root group, never chosen by the rule.
+struct ImplementationRule {
+	string name;
+	PhysicalOperatorId family;
+	MemoPattern pattern;
+	std::function<bool(const LogicalOperator &, idx_t)> legal;
+	std::function<ImplementationTemplate(const Memo &, GroupExpressionId)> generate;
+
+	bool Matches(const LogicalOperator &op, idx_t arity) const;
+	ImplementationTemplate Apply(const Memo &memo, GroupExpressionId expression) const;
+};
+
+} // namespace cbo
+
 class NativeRuleRegistry {
 public:
 	NativeRuleRegistry() = default;
@@ -120,6 +136,8 @@ public:
 	NativeRuleRegistry(NativeRuleRegistry &&) = delete;
 	NativeRuleRegistry &operator=(NativeRuleRegistry &&) = delete;
 	RuleId RegisterRule(NativeRuleDefinition rule);
+	void RegisterImplementation(cbo::ImplementationRule rule);
+	const vector<cbo::ImplementationRule> &Implementations() const;
 	idx_t GetRuleCount() const;
 	const string &GetRuleName(RuleId rule) const;
 	void Freeze();
@@ -127,6 +145,7 @@ public:
 private:
 	friend class NativeRuleSearch;
 	vector<NativeRuleDefinition> rules;
+	vector<cbo::ImplementationRule> implementations;
 	bool frozen = false;
 };
 

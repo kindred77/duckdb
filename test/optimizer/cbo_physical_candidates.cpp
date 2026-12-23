@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/function/table_scan_work.hpp"
@@ -308,6 +309,50 @@ GroupId BindCandidateQuery(Connection &con, Memo &memo, const string &sql, bool 
 		planner.plan->ResolveOperatorTypes();
 	}
 	return memo.InsertLogicalPlan(std::move(planner.plan));
+}
+
+TEST_CASE("CBO implementation rules freeze independently of exploration and emit typed inputs",
+          "[cbo][cbo_physical_memo]") {
+	NativeRuleRegistry registry;
+	REQUIRE_THROWS(registry.Implementations());
+	REQUIRE_THROWS(registry.RegisterImplementation({}));
+	RegisterNativeImplementationRules(registry);
+	REQUIRE_THROWS(RegisterNativeImplementationRules(registry));
+	registry.Freeze();
+	REQUIRE(registry.GetRuleCount() == 0);
+	REQUIRE_THROWS(RegisterNativeImplementationRules(registry));
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT i + 1 FROM range(10) t(i) WHERE i > 2");
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics, registry);
+	auto batch = provider.GetImplementationTemplates(expression, budget);
+	REQUIRE(batch.complete);
+	REQUIRE(batch.expressions.size() == 1);
+	auto &alternative = batch.expressions[0];
+	REQUIRE(alternative.physical.op);
+	REQUIRE(alternative.physical.op->CostModel());
+	REQUIRE(alternative.physical.origin == expression);
+	REQUIRE(alternative.children == memo.GetChildGroups(expression));
+	auto seed = provider.GetSeedCandidate(root, RequiredProperties(), {}, budget);
+	REQUIRE(seed);
+	REQUIRE(seed->op);
+	REQUIRE(seed->op->Matches(*alternative.physical.op));
+	REQUIRE(seed->children == alternative.children);
+	auto child = memo.GetRepresentativeExpressionId(alternative.children.at(0));
+	idx_t matches = 0;
+	for (const auto &rule : registry.Implementations()) {
+		if (rule.family == alternative.physical.implementation) {
+			REQUIRE_THROWS(rule.Apply(memo, child));
+			matches++;
+		}
+	}
+	REQUIRE(matches == 1);
+	con.Rollback();
 }
 
 TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo][cbo_physical_memo]") {
