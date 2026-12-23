@@ -688,6 +688,19 @@ TEST_CASE("Read workspace follows original page boundaries and rejects truncated
 	group.pages = {{0, 0, 0, 2, 80}, {1, 0, 0, 2, 88}, {0, 1, 2, 3, 88}, {1, 1, 2, 3, 100}};
 	group.bytes = 356;
 	REQUIRE(migration::codec::ValidateGroup(2, group).ok());
+	auto invalid = group;
+	invalid.pages[3] = invalid.pages[2];
+	invalid.bytes -= 12;
+	REQUIRE_FALSE(migration::codec::ValidateGroup(2, invalid).ok());
+	invalid = group;
+	invalid.pages[3].row_count--;
+	REQUIRE_FALSE(migration::codec::ValidateGroup(2, invalid).ok());
+	invalid = group;
+	invalid.pages[3].first_row_ordinal--;
+	REQUIRE_FALSE(migration::codec::ValidateGroup(2, invalid).ok());
+	invalid = group;
+	std::swap(invalid.pages[0], invalid.pages[1]);
+	REQUIRE_FALSE(migration::codec::ValidateGroup(2, invalid).ok());
 	const vector<uint32_t> projected {22};
 	for (idx_t first : {idx_t(0), idx_t(1)}) {
 		REQUIRE(ReadPageWorkspaceBound(table, group, first, projected, false, 2, 3, 1 << 20) == 69536);
