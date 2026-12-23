@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cbo/cost_preparation.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 #include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
@@ -428,6 +430,34 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 			winner = winner->children[0];
 		}
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO hash join prices physical key batches independently of scheduling order", "[cbo][cbo_hash_pricing]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT a.i FROM range(10) a(i) JOIN range(3) b(j) ON a.i = b.j");
+	auto project = memo.GetRepresentativeExpressionId(root);
+	auto id = memo.GetRepresentativeExpressionId(memo.GetChildGroups(project).at(0));
+	const auto &snapshot = memo.GetOperatorSnapshot(id);
+	cbo::PhysicalHashJoin op(NativeFamily(NativePhysicalImplementation::HASH_JOIN),
+	                         memo.GetLogicalExpressionIdentity(id), memo.GetOperatorSnapshotOwner(id));
+	REQUIRE(op.ChildOptimizationOrder() == vector<idx_t> {1, 0});
+	REQUIRE(op.Role(0) == cbo::InputRole::PROBE);
+	REQUIRE(op.Role(1) == cbo::InputRole::BUILD);
+	auto program = op.PrepareCost(snapshot.GetScalarProperties([]() {}));
+	REQUIRE(program);
+	REQUIRE_FALSE(program->Start());
+	CostInput input;
+	op.ConfigureCost(input);
+	input.inputs = {{10, 10, 8, false, false, 2}, {3, 3, 8, false, false, 3}};
+	CHECK(program->ExpressionWork(input) == 6);
+	input.inputs[1].batch_rows = 1;
+	CHECK(program->ExpressionWork(input) == 8);
+	input.inputs.pop_back();
+	REQUIRE_THROWS(program->ExpressionWork(input));
 	con.Rollback();
 }
 

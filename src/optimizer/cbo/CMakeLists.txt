@@ -18,6 +18,7 @@ add_library_unity(
   properties.cpp
   statistics_provider.cpp
   cost_model.cpp
+  join_cost.cpp
   memo_search.cpp
   search_engine.cpp
   native_implementation.cpp

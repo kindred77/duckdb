@@ -12,6 +12,7 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 
 struct GroupExpressionId;
 struct CostInput;
+struct NativeScalarProperties;
 struct CostContext;
 struct ChildOptimizationRequest;
 
@@ -22,6 +23,7 @@ struct PhysicalSourceCapabilities {
 
 namespace cbo {
 class LocalCostModel;
+class CostProgram;
 struct InputRequestContext;
 
 enum class Enforcement : uint8_t { SATISFIED, REQUIRED, PROHIBITED };
@@ -58,6 +60,10 @@ public:
 
 	//! Initialize the local algorithm and its invariant resource requirements before metadata costing.
 	virtual void ConfigureCost(CostInput &input) const {
+	}
+
+	virtual shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &) const {
+		return nullptr;
 	}
 
 	virtual optional_ptr<const LocalCostModel> CostModel() const {

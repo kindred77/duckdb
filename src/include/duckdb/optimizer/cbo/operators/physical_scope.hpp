@@ -154,6 +154,10 @@ public:
 		request.inputs = std::move(inputs);
 	}
 
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		return HashJoinCost(scalar, Parameters());
+	}
+
 	void ConfigureCost(CostInput &input) const override {
 		input.operation = CostOperation::HASH_JOIN;
 		input.delim_producer = Producer();

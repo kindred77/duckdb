@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/cost_preparation.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
@@ -117,36 +118,6 @@ idx_t NextNativeProviderVersion() {
 	static std::atomic<idx_t> next {1};
 	return next.fetch_add(1);
 }
-struct NativeCandidateWork {
-	SearchBudget &budget;
-	bool mandatory;
-
-	optional<GroupExpressionId> NextMember(const Memo &memo, GroupId group, idx_t &position) {
-		auto member = memo.NextLogicalGroupExpression(group, position, budget,
-		                                              mandatory ? nullopt : optional<SearchWork>(SearchWork::GENERATE));
-		if (!member && !mandatory && budget.IsExhausted()) {
-			throw NativeCandidateBudgetExhausted();
-		}
-		return member;
-	}
-
-	void Step() {
-		if (mandatory) {
-			budget.RecordMandatoryWork();
-		} else if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
-			throw NativeCandidateBudgetExhausted();
-		}
-	}
-};
-
-double NativeCandidateAdd(double left, double right) {
-	return MinValue(std::numeric_limits<double>::max(), left + right);
-}
-
-double EstimateProjectionExpressionWork(const CostBatchWork &input, double expressions, double vector_expressions) {
-	return NativeCandidateAdd((expressions - vector_expressions) * input.rows, vector_expressions * input.chunks);
-}
-
 double EstimateStringArenaBytes(idx_t rows, idx_t width) {
 	if (width <= string_t::INLINE_LENGTH) {
 		return 0;
@@ -160,14 +131,6 @@ double EstimateStringArenaBytes(idx_t rows, idx_t width) {
 		rows -= MinValue(rows, capacity / width);
 	}
 	return NativeCandidateAdd(bytes, std::ceil(double(rows) / double(plateau / width)) * double(plateau));
-}
-
-idx_t NativeCandidateEstimatedRows(double rows) {
-	if (!std::isfinite(rows) || rows < 0) {
-		throw InternalException("Invalid selected native row estimate");
-	}
-	const auto maximum = std::numeric_limits<idx_t>::max();
-	return rows >= double(maximum) ? maximum : idx_t(std::ceil(rows));
 }
 
 DerivedProperties NativeCandidateProperties(vector<PropertyColumn> columns) {
@@ -350,39 +313,6 @@ static void AccountScanStart(CostInput &cost, NativePhysicalImplementation imple
 		cost.extra_cpu_work = MaxValue(cost.extra_cpu_work, 1.0);
 	}
 }
-
-struct NativeComparisonJoinWork {
-	idx_t probe_nodes = 0;
-	idx_t build_nodes = 0;
-	idx_t residual_nodes = 0;
-	idx_t probe_batch_keys = 0;
-	idx_t build_batch_keys = 0;
-
-	void SetKeys(const NativeScalarProperties &scalar) {
-		probe_nodes = scalar.left_key_nodes;
-		build_nodes = scalar.right_key_nodes;
-		probe_batch_keys = scalar.left_batch_keys;
-		build_batch_keys = scalar.right_batch_keys;
-	}
-
-	double Estimate(const CostInput &input) const {
-		const auto probe = input.inputs[0].local_rows;
-		const auto build = input.inputs[1].local_rows;
-		const auto keys = NativeCandidateAdd(
-		    EstimateProjectionExpressionWork(input.inputs[0].Batches(), double(probe_nodes), double(probe_batch_keys)),
-		    EstimateProjectionExpressionWork(input.inputs[1].Batches(), double(build_nodes), double(build_batch_keys)));
-		if (!residual_nodes || !build || !probe) {
-			return keys;
-		}
-		if (input.operation == CostOperation::ASOF_LOOP_JOIN) {
-			// The inverse loop compares every pair after computing the keys on their respective inputs.
-			return NativeCandidateAdd(keys, double(residual_nodes) * probe * build);
-		}
-		// In the absence of pre-filter hit counts, allow one hit per probe or the estimated fanout.
-		const auto pairs = MinValue(probe * build, MaxValue(probe, input.output.local_rows));
-		return NativeCandidateAdd(keys, double(residual_nodes) * pairs);
-	}
-};
 
 struct NativePhysicalCandidateProvider::State {
 	const NativeRuleRegistry &registry;
@@ -1955,148 +1885,6 @@ struct NativePhysicalCandidateProvider::State {
 			    native_threads, MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
 			cost.projection_memory_bytes = NativeCandidateAdd(0, batch_bytes * double(workers));
 		}
-	}
-
-	struct CorrelatedMarkProgress {
-		Memo::SlotMappingProgress mapping;
-		LogicalAggregate grouping {TableIndex(0), TableIndex(1), vector<unique_ptr<Expression>> {}};
-		optional<double> groups;
-		vector<unique_ptr<BoundAggregateExpression>> aggregates;
-		vector<AggregateObject> objects;
-		double result_vectors = 0;
-	};
-
-	optional<double> GroupedJoinMemory(const TupleDataLayout &layout, double groups, double width,
-	                                   double result_vectors) {
-		auto &buffers = BufferManager::GetBufferManager(context);
-		const auto rows_per_block = buffers.GetBlockSize() / layout.GetRowWidth();
-		if (!rows_per_block) {
-			return nullopt;
-		}
-		double state_memory = std::numeric_limits<double>::max();
-		if (groups < double(uint64_t(1) << 62)) {
-			const auto count = NativeCandidateEstimatedRows(groups);
-			const auto initial = GroupedAggregateHashTable::InitialCapacity();
-			const auto capacity = count <= GroupedAggregateHashTable::ResizeThreshold(initial)
-			                          ? initial
-			                          : GroupedAggregateHashTable::GetCapacityForCount(count);
-			const auto blocks = std::ceil(double(count) / double(rows_per_block));
-			state_memory =
-			    NativeCandidateAdd(double(capacity) * sizeof(ht_entry_t), blocks * double(buffers.GetBlockAllocSize()));
-			state_memory = NativeCandidateAdd(state_memory, result_vectors);
-			if (!layout.AllConstant()) {
-				state_memory = NativeCandidateAdd(state_memory, groups * width);
-			}
-		}
-		const auto states = double(TaskScheduler::GetScheduler(context).NumberOfThreads()) + 1;
-		return NativeCandidateAdd(0, state_memory * states);
-	}
-
-	bool PrepareDelimCost(GroupExpressionId expression, const CostContext &producer, NativeCandidateWork &work,
-	                      CostInput &cost, Memo::SlotMappingProgress &mapping) {
-		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
-		const auto side = cost.delim_producer.GetIndex();
-		auto input = FunctionInputRelation(expression, work, producer, side, mapping);
-		RelationStatsExtractor extractor(context);
-		auto keys = RelationStatisticsHelper::ExtractDelimKeyStats(join, input, extractor);
-		if (!keys) {
-			return false;
-		}
-		vector<LogicalType> types;
-		for (auto &key : join.duplicate_eliminated_columns) {
-			work.budget.CheckInterrupt();
-			types.push_back(key->GetReturnType());
-		}
-		types.push_back(LogicalType::HASH);
-		TupleDataLayout layout;
-		layout.Initialize(std::move(types), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-		const auto groups = keys->GetCardinalityForCost().GetDouble();
-		auto memory = GroupedJoinMemory(layout, groups, cost.inputs[side].width_bytes, 0);
-		if (!memory) {
-			return false;
-		}
-		cost.fixed_memory_bytes = *memory;
-		cost.extra_cpu_work = NativeCandidateAdd(
-		    cost.extra_cpu_work, NativeCandidateAdd(groups, double(join.duplicate_eliminated_columns.size()) *
-		                                                        cost.inputs[side].local_rows));
-		cost.can_spill = false;
-		cost.can_spill_while_scanning = false;
-		return true;
-	}
-
-	bool PrepareCorrelatedMarkCost(GroupExpressionId expression, const CostContext &build, NativeCandidateWork &work,
-	                               CostInput &cost, unique_ptr<CorrelatedMarkProgress> &progress) {
-		auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
-		if (join.join_type != JoinType::MARK || join.mark_types.empty() ||
-		    join.mark_types.size() + 1 != join.conditions.size()) {
-			return true;
-		}
-		if (!progress) {
-			progress = make_uniq<CorrelatedMarkProgress>();
-		}
-		auto &cursor = *progress;
-		if (!cursor.groups) {
-			auto &keys = cursor.grouping.groups;
-			while (keys.size() < join.mark_types.size()) {
-				work.Step();
-				keys.push_back(join.conditions[keys.size()].GetRHS().Copy());
-			}
-			auto input = FunctionInputRelation(expression, work, build, 1, cursor.mapping);
-			auto groups = RelationStatisticsHelper::ExtractAggregationStats(cursor.grouping, input, context);
-			if (!groups) {
-				throw InternalException("Native MARK grouping lost its selected build domains");
-			}
-			cursor.groups = MinValue(std::numeric_limits<double>::max(), groups->GetCardinalityForCost().GetDouble());
-			cursor.aggregates = BindCorrelatedMarkJoinAggregates(context);
-			work.budget.CheckInterrupt();
-			GetVersion();
-		}
-		cost.groups = *cursor.groups;
-		auto &objects = cursor.objects;
-		auto &result_vectors = cursor.result_vectors;
-		while (objects.size() < cursor.aggregates.size()) {
-			work.Step();
-			auto &aggregate = cursor.aggregates[objects.size()];
-			objects.emplace_back(*aggregate);
-			result_vectors =
-			    NativeCandidateAdd(result_vectors, double(GetTypeIdSize(aggregate->GetReturnType().InternalType())) *
-			                                               STANDARD_VECTOR_SIZE +
-			                                           double(ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE)));
-		}
-		auto types = join.mark_types;
-		types.push_back(LogicalType::HASH);
-		TupleDataLayout layout;
-		layout.Initialize(std::move(types), std::move(objects), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-		work.budget.CheckInterrupt();
-		GetVersion();
-		cost.group_state_bytes = double(layout.GetRowWidth());
-		auto memory = GroupedJoinMemory(layout, cost.groups, cost.inputs[1].width_bytes, result_vectors);
-		if (!memory) {
-			return false;
-		}
-		cost.aggregate_memory_bytes = *memory;
-		cost.variable_state = true;
-		cost.can_spill = false;
-		cost.can_spill_while_scanning = false;
-		CostInput aggregate_cost;
-		aggregate_cost.operation = CostOperation::HASH_AGGREGATE;
-		aggregate_cost.topology = cost.topology;
-		aggregate_cost.inputs = {cost.inputs[1]};
-		aggregate_cost.output = {cost.groups, cost.groups, cost.group_state_bytes, cost.inputs[1].has_unknown_rows,
-		                         !layout.AllConstant()};
-		aggregate_cost.groups = cost.groups;
-		aggregate_cost.group_state_bytes = cost.group_state_bytes;
-		aggregate_cost.aggregate_memory_bytes = cost.aggregate_memory_bytes;
-		aggregate_cost.extra_cpu_work =
-		    NativeCandidateAdd(0, double(join.mark_types.size()) * cost.inputs[1].local_rows);
-		auto aggregate_estimate = NativeCostModel().GetLowerBound(aggregate_cost, CostResources());
-		if (!aggregate_estimate.feasible) {
-			throw InternalException("Native MARK aggregate description is infeasible without resource limits");
-		}
-		cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, aggregate_estimate.cpu_work);
-		cost.extra_cpu_work =
-		    NativeCandidateAdd(cost.extra_cpu_work, double(join.mark_types.size() + 1) * cost.inputs[0].local_rows);
-		return true;
 	}
 
 	struct PerfectHashProgress {
@@ -5459,8 +5247,7 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<LimitedDistinctProgress> limited;
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<FilterProgress> filter;
-		unique_ptr<CorrelatedMarkProgress> mark;
-		Memo::SlotMappingProgress delim_mapping;
+		unique_ptr<cbo::CostPreparationTask> pricing;
 		unique_ptr<CTEOrderProgress> consumer;
 		unique_ptr<PipelineProgress> pipelines;
 		unique_ptr<PipelineProgress> uncached;
@@ -5523,7 +5310,8 @@ struct NativePhysicalCandidateProvider::State {
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
 	                      ProjectionCostInputs &&projection, shared_ptr<const NativeTopKeyMemory> top_key = nullptr,
-	                      shared_ptr<const SampleLayout> sample = nullptr, NativeComparisonJoinWork join_work = {}) {
+	                      shared_ptr<const SampleLayout> sample = nullptr,
+	                      shared_ptr<const cbo::CostProgram> pricing = nullptr) {
 		work.Step();
 		// SAMPLE derives both snapshots from the selected input and its physical sampling rate.
 		candidate.derive_plan_statistics = !sample;
@@ -5531,8 +5319,8 @@ struct NativePhysicalCandidateProvider::State {
 		auto base = NativeParameters(candidate.parameters);
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
-		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work,
-		                      join_work, sample = std::move(sample), top_key = std::move(top_key),
+		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work, pricing,
+		                      sample = std::move(sample), top_key = std::move(top_key),
 		                      finalization = shared_ptr<FinalizationProgress>(), projection = std::move(projection)](
 		                         const CostContext &owner, SearchBudget &budget,
 		                         bool initial) mutable -> optional<FinalizedCandidate> {
@@ -5647,9 +5435,8 @@ struct NativePhysicalCandidateProvider::State {
 					units = result.cost.inputs[0].local_rows * result.cost.inputs[1].local_rows;
 				}
 				result.cost.extra_cpu_work =
-				    (join_work.probe_nodes || join_work.build_nodes || join_work.residual_nodes)
-				        ? join_work.Estimate(result.cost)
-				        : MinValue(std::numeric_limits<double>::max(), expression_work * units);
+				    pricing ? pricing->ExpressionWork(result.cost)
+				            : MinValue(std::numeric_limits<double>::max(), expression_work * units);
 				if (implementation == NativePhysicalImplementation::TABLE_SCAN && !expression_work) {
 					// Pushed predicates are priced on source rows, independent of the selected output estimate.
 					result.cost.extra_cpu_work = cost.extra_cpu_work;
@@ -5689,8 +5476,8 @@ struct NativePhysicalCandidateProvider::State {
 					TupleDataLayout layout;
 					layout.Initialize(std::move(types), std::move(aggregates),
 					                  TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-					auto memory =
-					    GroupedJoinMemory(layout, result.cost.output.local_rows, result.cost.output.width_bytes, 0);
+					auto memory = cbo::GroupedJoinMemory(context, layout, result.cost.output.local_rows,
+					                                     result.cost.output.width_bytes, 0);
 					if (!memory) {
 						return nullopt;
 					}
@@ -5853,15 +5640,22 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
-				if (implementation == NativePhysicalImplementation::DELIM_HASH_JOIN &&
-				    !PrepareDelimCost(recipe.expression, *owner.children[result.cost.delim_producer.GetIndex()], work,
-				                      result.cost, cursor.delim_mapping)) {
-					return nullopt;
+				if (pricing && !cursor.pricing) {
+					cursor.pricing = pricing->Start();
 				}
-				if ((implementation == NativePhysicalImplementation::HASH_JOIN ||
-				     implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) &&
-				    !PrepareCorrelatedMarkCost(recipe.expression, *owner.children[1], work, result.cost, cursor.mark)) {
-					return nullopt;
+				if (cursor.pricing) {
+					cbo::SelectedCostInputs inputs {
+					    context, memo.GetOperatorSnapshot(recipe.expression).GetOperator(), work,
+					    [&](idx_t slot, Memo::SlotMappingProgress &mapping) {
+						    return FunctionInputRelation(recipe.expression, work, *owner.children.at(slot), slot,
+						                                 mapping);
+					    },
+					    [&]() {
+						    GetVersion();
+					    }};
+					if (!cursor.pricing->Apply(inputs, result.cost)) {
+						return nullopt;
+					}
 				}
 				if (implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
 				    implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE ||
@@ -6010,7 +5804,7 @@ struct NativePhysicalCandidateProvider::State {
 		RegistrationProgress registration;
 		idx_t estimated_rows;
 		idx_t expression_count = 0;
-		NativeComparisonJoinWork join_work;
+		shared_ptr<const cbo::CostProgram> pricing;
 		shared_ptr<const SampleLayout> sample;
 		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
@@ -6610,7 +6404,7 @@ struct NativePhysicalCandidateProvider::State {
 		             double(expression_count) * (result.cost.inputs.empty() ? result.cost.output.local_rows
 		                                                                    : result.cost.inputs[0].local_rows));
 		shared_ptr<const NativeTopKeyMemory> top_key;
-		NativeComparisonJoinWork join_work;
+		auto pricing = definition->PrepareCost(scalar);
 		definition->ConfigureCost(result.cost);
 		// Resolve metadata-dependent work and layouts. The physical definition fixes the algorithm.
 		switch (result.cost.operation) {
@@ -6696,23 +6490,7 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 			result.cost.recursive_partial_key = match->partial;
-			// State keys are already normalized. Only the probe extracts keys from each input chunk.
-			D_ASSERT(scalar.left_batch_keys >= match->residuals);
-			join_work.probe_nodes = scalar.left_key_nodes - match->residuals;
-			join_work.probe_batch_keys = scalar.left_batch_keys - match->residuals;
-			// Each remaining column comparison runs after the lookup, once per matching pair.
-			join_work.residual_nodes = match->residuals;
-			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
-			break;
-		}
-		case CostOperation::HASH_JOIN: {
-			const auto &join = op.Cast<LogicalComparisonJoin>();
-			join_work.SetKeys(scalar);
-			const auto key_nodes =
-			    join_work.probe_nodes + join_work.build_nodes + join.duplicate_eliminated_columns.size();
-			D_ASSERT(expression_count >= key_nodes);
-			join_work.residual_nodes = expression_count - key_nodes;
-			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
+			pricing = cbo::RecursiveProbeCost(scalar, match->residuals);
 			break;
 		}
 		case CostOperation::ASOF_LOOP_JOIN:
@@ -6720,21 +6498,6 @@ struct NativePhysicalCandidateProvider::State {
 			    !Settings::Get<AsofLoopJoinThresholdSetting>(context)) {
 				return nullopt;
 			}
-			join_work.SetKeys(scalar);
-			join_work.residual_nodes = expression_count - scalar.left_key_nodes - scalar.right_key_nodes +
-			                           op.Cast<LogicalComparisonJoin>().conditions.size();
-			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
-			break;
-		case CostOperation::NESTED_LOOP_JOIN:
-			if (!definition->TryCast<cbo::PhysicalNestedLoopJoin>()) {
-				break;
-			}
-			DUCKDB_EXPLICIT_FALLTHROUGH;
-		case CostOperation::ASOF_JOIN:
-		case CostOperation::PIECEWISE_MERGE_JOIN:
-		case CostOperation::IE_JOIN:
-			join_work.SetKeys(scalar);
-			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
 			break;
 		case CostOperation::PARTITIONED_AGGREGATE:
 		case CostOperation::PERFECT_HASH_AGGREGATE:
@@ -6794,6 +6557,9 @@ struct NativePhysicalCandidateProvider::State {
 		default:
 			break;
 		}
+		if (pricing) {
+			result.cost.extra_cpu_work = pricing->ExpressionWork(result.cost);
+		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
 		                        source_child, push_order](idx_t index, const OptimizationContextKey &context_key,
 		                                                  const vector<shared_ptr<const CostContext>> &) {
@@ -6823,7 +6589,7 @@ struct NativePhysicalCandidateProvider::State {
 		                                              scan_program, table_in_out_program);
 		completion.projection = std::move(projection);
 		completion.expression_count = expression_count;
-		completion.join_work = join_work;
+		completion.pricing = std::move(pricing);
 		completion.top_key = std::move(top_key);
 		return CompleteCandidate(std::move(completion), implementation, required, environment, work, resume);
 	}
@@ -6861,7 +6627,7 @@ struct NativePhysicalCandidateProvider::State {
 				                 ? double(op.Cast<LogicalComparisonJoin>().conditions.size())
 				                 : double(cursor.expression_count);
 				FinalizePlanCost(result, implementation, units, environment, work, std::move(cursor.projection),
-				                 cursor.top_key, cursor.sample, cursor.join_work);
+				                 cursor.top_key, cursor.sample, cursor.pricing);
 			}
 			cursor.cost_ready = true;
 		}

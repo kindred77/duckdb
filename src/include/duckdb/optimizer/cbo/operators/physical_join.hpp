@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/operators/join_cost.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/physical_operator.hpp"
@@ -64,6 +65,13 @@ public:
 	SourceContract SourceProperties() const override {
 		return Sources() == SourceBehavior::PROBE ? SourceContract::Forward(SourceRouting::PROBE)
 		                                          : SourceContract::Own(OrderPreservationType::NO_ORDER);
+	}
+
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (ALGORITHM == CostOperation::HASH_JOIN) {
+			return HashJoinCost(scalar, Parameters());
+		}
+		return ComparisonCost(scalar);
 	}
 
 	void ConfigureCost(CostInput &input) const override {

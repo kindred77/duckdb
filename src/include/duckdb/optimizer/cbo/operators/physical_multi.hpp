@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/operators/join_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -81,6 +82,17 @@ public:
 		}
 		return Sources() == SourceBehavior::PROBE ? SourceContract::Forward(SourceRouting::PROBE)
 		                                          : SourceContract::Own(OrderPreservationType::NO_ORDER);
+	}
+
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (OPERATION == CostOperation::ASOF_LOOP_JOIN) {
+			return ComparisonCost(scalar, this->Parameters().conditions.size());
+		}
+		if constexpr (OPERATION == CostOperation::ASOF_JOIN || OPERATION == CostOperation::PIECEWISE_MERGE_JOIN ||
+		              OPERATION == CostOperation::IE_JOIN) {
+			return ComparisonCost(scalar);
+		}
+		return nullptr;
 	}
 
 	void ConfigureCost(CostInput &input) const override {
