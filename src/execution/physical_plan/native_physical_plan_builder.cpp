@@ -8,7 +8,9 @@
 #include "duckdb/planner/operator/logical_export.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
@@ -409,9 +411,26 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		auto &copy = op.Cast<LogicalCopyToFile>();
-		if (!copy.order_columns.empty() || copy.partition_path_expression ||
-		    copy.function.copy_to_propagate_statistics) {
-			return "Native COPY does not support writer ordering, path expressions or statistics callbacks";
+		if (copy.partition_path_expression || copy.function.copy_to_propagate_statistics) {
+			return "Native COPY does not support path expressions or statistics callbacks";
+		}
+		// COPY binds writer keys to input positions before the copy function can change the select list.
+		for (auto &order : copy.order_columns) {
+			if (!order.expression || ExpressionBarrier::Required(*order.expression) ||
+			    ExpressionBarrier::Contains(*order.expression)) {
+				return "Native COPY requires safe writer order expressions";
+			}
+			bool valid = true;
+			ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+			    *order.expression, [&](const BoundReferenceExpression &ref) {
+				    if (ref.Index() >= copy.expected_types.size() ||
+				        !ref.GetReturnType().EqualsIncludingCollation(copy.expected_types[ref.Index()])) {
+					    valid = false;
+				    }
+			    });
+			if (!valid) {
+				return "Native COPY order key does not match the writer input";
+			}
 		}
 		for (auto column : copy.partition_columns) {
 			if (column >= copy.expected_types.size()) {

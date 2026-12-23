@@ -709,6 +709,28 @@ TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_pl
 	TestDeleteFile(path);
 }
 
+TEST_CASE("CBO keeps COPY writer ordering over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET debug_enable_cbo=true"));
+	auto path = TestCreatePath("cbo_writer_order.csv");
+	TestDeleteDirectory(path);
+	auto file = Value(path).ToSQLString();
+	auto sql = "COPY (SELECT i, CASE WHEN i=4 THEN NULL ELSE i%2 END AS k FROM range(7) t(i) WHERE i>0) TO " + file +
+	           " (FORMAT CSV, HEADER, ORDER_BY (k DESC NULLS FIRST, i DESC))";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::COPY_TO_FILE);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {6}));
+	auto data = con.Query("SELECT i FROM read_csv(" + file + ", header=true)");
+	REQUIRE_NO_FAIL(*data);
+	REQUIRE(CHECK_COLUMN(*data, 0, {4, 5, 3, 1, 6, 2}));
+	TestDeleteDirectory(path);
+}
+
 TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cbo_plan_selection][cbo_copy_out]") {
 	DuckDB db(nullptr);
 	Connection con(db);

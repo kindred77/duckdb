@@ -753,7 +753,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 
 - #6 将原先拒绝的 PARTITION_BY、PER_THREAD_OUTPUT 和 FILE_SIZE_BYTES 接入同一个 COPY TO 包装。
   先核对分区槽位范围与输入布局，原生 CreatePlan 根据选定孩子处理顺序和批写限制。
-  排序键、路径表达式与 copy_to_propagate_statistics 回调仍走原生入口。
+  排序键见下文有序导出。路径表达式与 copy_to_propagate_statistics 回调仍走原生入口。
 - 直接安装选定计划，按非首列分区并从目录回读键，三种写法均核对返回行数和所有行值。
   定向 2 项、开启 CBO 的 6 个 SQL 文件、默认与相邻回归 163 项通过，均零跳过。最高采样 72°C。
   未断言实际并发写入数或轮转文件数。未增加外部依赖。
@@ -2480,3 +2480,17 @@ op_state 和 sink_state。保留两种执行方式，9 组谓词各测 INNER、L
 iegreen.hTlwlV 16 项通过，ieadj.vBQF65 默认 SQL 6/6。ieadj.7m6DXm 强制 CBO
 预算 300000 为 5/6，test_iejoin_null_keys.test:23 的 EXPLAIN 期望 IE_JOIN，
 实际 NESTED_LOOP_JOIN，后续语句未获该次验证。该差异留 #9，不据此调成本。
+
+### #6 有序导出（2026-12-23）
+
+COPY ORDER_BY 原来整句退回原生规划。ParseOrderByColumns 在 copy_to_select 前按位置绑定。
+准入和固定构造复核每个引用的位置、类型及排序规则，沿用固定孩子完整布局检查。
+可抛错、易变、子查询、屏障和不匹配的键保留原生路径。只优化关系输入，写入器仍由
+原生 COPY 依据选定孩子和写入参数构造一次，保留批写限制。无新增依赖。
+
+固定根测试显式要求 ShouldOptimize 和 incumbent，过滤后按第二列降序 NULLS FIRST、
+第一列降序写出，回读 4、5、3、1、6、2。copyorder.xCDP6H 的 cbo_copy_out、
+cbo_export_input 和原解析错误共 5/5，开发配置解析错误 1/1。两线程、预算 300000，
+ordcheck.8ny4u2 文件核对 nocase 降序 C、B、a 和奇偶分区各五行降序。
+单独 random() 无输入列被绑定器拒绝，random(), i 写出 0–4 各一次，只验证内容。
+未覆盖路径表达式及统计回调，未测并行吞吐。
