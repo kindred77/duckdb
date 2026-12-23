@@ -41,6 +41,10 @@ public:
 		return semantics->GetOperator().Cast<LogicalComparisonJoin>();
 	}
 
+	bool RequiresOriginalInputs() const override {
+		return true;
+	}
+
 	bool AcceptsArity(idx_t arity) const override {
 		return arity == 2;
 	}

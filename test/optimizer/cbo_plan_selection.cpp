@@ -10454,9 +10454,10 @@ private:
 	double reservation;
 };
 
-cbo::UnaryPublication SnapshotFusion(shared_ptr<TestPublicationCatalog> catalog, double first, double second,
-                                     bool standalone = false) {
-	cbo::UnaryPublication rule;
+cbo::PhysicalPublication SnapshotFusion(shared_ptr<TestPublicationCatalog> catalog, double first, double second,
+                                        bool standalone = false) {
+	cbo::PhysicalPublication rule;
+	rule.Define<cbo::PublishedUnary>();
 	rule.provider = "test";
 	rule.name = standalone ? "project" : "filter_project";
 	rule.family = PhysicalOperatorId(standalone ? 1101 : 1100);
@@ -10490,7 +10491,7 @@ cbo::UnaryPublication SnapshotFusion(shared_ptr<TestPublicationCatalog> catalog,
 			entry.model = make_shared_ptr<TestFusionCost>(price);
 		}
 		entry.bind = [catalog, id](ClientContext &, LogicalOperator &op,
-		                           vector<unique_ptr<LogicalOperator>> &covered) -> cbo::UnaryFactory {
+		                           vector<unique_ptr<LogicalOperator>> &covered) -> cbo::PublishedFactory {
 			if (catalog->revoked == id) {
 				return {};
 			}
@@ -10506,10 +10507,11 @@ cbo::UnaryPublication SnapshotFusion(shared_ptr<TestPublicationCatalog> catalog,
 				predicate = shared_ptr<Expression>(std::move(covered.at(0)->expressions.at(0)));
 			}
 			return [types = op.types, columns, predicate, catalog,
-			        lease](PhysicalPlanGenerator &generator, PhysicalOperator &source) -> PhysicalOperator & {
+			        lease](PhysicalPlanGenerator &generator,
+			               const cbo::ExecutionMapping::Inputs &inputs) -> PhysicalOperator & {
 				auto &result = generator.Make<TestFusionOperator>(types, predicate ? predicate->Copy() : nullptr,
 				                                                  columns, catalog, lease);
-				result.children.emplace_back(source);
+				result.children.emplace_back(inputs.at(0));
 				return result;
 			};
 		};
@@ -10669,6 +10671,9 @@ TEST_CASE("CBO publication registry rejects incompatible or ambiguous snapshots"
 	NativeRuleRegistry registry;
 	RegisterNativeImplementationRules(registry);
 	auto snapshot = SnapshotFusion(catalog, 1, 2);
+	cbo::PhysicalPublication undefined;
+	undefined.pattern = snapshot.pattern;
+	REQUIRE_THROWS_WITH(registry.RegisterPublication(undefined), Catch::Contains("input contract"));
 	auto incompatible = snapshot;
 	incompatible.versions[0].abi++;
 	REQUIRE_THROWS(registry.RegisterPublication(incompatible));

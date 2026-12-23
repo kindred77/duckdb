@@ -287,8 +287,7 @@ private:
 			}
 		} else if (recipe.publication) {
 			if (recipe.publication != physical.op || !physical.op->TryCast<cbo::PublishedOperator>() ||
-			    physical_children.size() != 1 ||
-			    physical_children[0] != physical.op->TryCast<cbo::PublishedOperator>()->Input(memo, plan.expression)) {
+			    physical_children != physical.op->TryCast<cbo::PublishedOperator>()->Inputs(memo, plan.expression)) {
 				throw InternalException("Changed physical publication or coverage");
 			}
 		} else if (physical_children != memo.GetChildGroups(plan.expression)) {

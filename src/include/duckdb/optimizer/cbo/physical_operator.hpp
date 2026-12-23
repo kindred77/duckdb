@@ -58,6 +58,11 @@ public:
 		return nullptr;
 	}
 
+	//! A direct implementation must keep its origin's ordered child groups.
+	virtual bool RequiresOriginalInputs() const {
+		return false;
+	}
+
 	//! Logical steps in root-to-input order when one physical input covers a unary chain.
 	virtual optional_ptr<const vector<GroupExpressionId>> UnaryCoverage() const {
 		return nullptr;

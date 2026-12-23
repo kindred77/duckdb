@@ -101,29 +101,36 @@ ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExp
 	return result;
 }
 
-void NativeRuleRegistry::RegisterPublication(cbo::UnaryPublication snapshot) {
+void cbo::PhysicalPublication::ValidateShape() const {
+	if (!instantiate || inputs.empty() || pattern.empty() || pattern.size() > 32 ||
+	    (pattern.size() > 1 && inputs.size() != 1)) {
+		throw InvalidInputException("Invalid CBO publication pattern or input contract");
+	}
+}
+
+void NativeRuleRegistry::RegisterPublication(cbo::PhysicalPublication snapshot) {
 	if (frozen) {
 		throw InternalException("Native rule registry is frozen");
 	}
-	if (snapshot.pattern.empty() || snapshot.pattern.size() > 32) {
-		throw InvalidInputException("Invalid CBO publication pattern");
-	}
+	snapshot.ValidateShape();
 	cbo::ImplementationRule rule;
 	rule.name = snapshot.provider + "." + snapshot.name;
 	rule.family = snapshot.family;
-	auto pattern = MemoPattern::CreateGroupPattern();
-	for (auto it = snapshot.pattern.rbegin(); it != snapshot.pattern.rend(); ++it) {
-		pattern = MemoPattern::CreateOperatorPattern(*it, {pattern});
+	const auto arity = snapshot.Inputs().size();
+	auto pattern = MemoPattern::CreateOperatorPattern(snapshot.pattern.back(),
+	                                                  vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
+	for (idx_t i = snapshot.pattern.size() - 1; i > 0; --i) {
+		pattern = MemoPattern::CreateOperatorPattern(snapshot.pattern[i - 1], {pattern});
 	}
 	rule.pattern = std::move(pattern);
-	rule.legal = [](const LogicalOperator &, idx_t count) {
-		return count == 1;
+	rule.legal = [arity](const LogicalOperator &, idx_t count) {
+		return count == arity;
 	};
-	rule.publication = make_shared_ptr<const cbo::UnaryPublication>(std::move(snapshot));
+	rule.publication = make_shared_ptr<const cbo::PhysicalPublication>(std::move(snapshot));
 	RegisterImplementation(std::move(rule));
 }
 
-GroupId cbo::PublishedOperator::Input(const Memo &memo, GroupExpressionId origin) const {
+vector<GroupId> cbo::PublishedOperator::Inputs(const Memo &memo, GroupExpressionId origin) const {
 	if (path.empty() || path.front() != origin || path.size() != semantics.size()) {
 		throw InternalException("Invalid CBO publication origin");
 	}
@@ -131,17 +138,22 @@ GroupId cbo::PublishedOperator::Input(const Memo &memo, GroupExpressionId origin
 	auto group = memo.GetExpressionGroup(origin);
 	for (idx_t i = 0; i < path.size(); i++) {
 		const auto &inputs = memo.GetChildGroups(path[i]);
-		if (inputs.size() != 1 || memo.GetExpressionGroup(path[i]) != group ||
+		if (!AcceptsArity(inputs.size()) || memo.GetExpressionGroup(path[i]) != group ||
 		    semantics[i] != memo.GetOperatorSnapshotOwner(path[i]) ||
 		    !visited.insert(memo.ResolveGroup(group).index).second) {
 			throw InternalException("Invalid or stale CBO publication coverage");
 		}
-		group = inputs[0];
+		if (i + 1 == path.size()) {
+			for (auto input : inputs) {
+				if (visited.count(memo.ResolveGroup(input).index)) {
+					throw InternalException("Cyclic CBO publication coverage");
+				}
+			}
+			return inputs;
+		}
+		group = inputs.at(0);
 	}
-	if (visited.count(memo.ResolveGroup(group).index)) {
-		throw InternalException("Cyclic CBO publication coverage");
-	}
-	return group;
+	throw InternalException("Missing CBO publication inputs");
 }
 
 bool NativeRuleRegistry::CanImplement(const LogicalOperator &op) const {
@@ -163,12 +175,13 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 	}
 	if (rule.publication) {
 		const auto &snapshot = *rule.publication;
+		snapshot.ValidateShape();
 		if (rule.family != snapshot.family || rule.name != snapshot.provider + "." + snapshot.name) {
 			throw InvalidInputException("Mismatched CBO publication rule");
 		}
-		if (!snapshot.family.IsValid() || snapshot.family.index < cbo::UnaryPublication::FIRST_FAMILY ||
+		if (!snapshot.family.IsValid() || snapshot.family.index < cbo::PhysicalPublication::FIRST_FAMILY ||
 		    snapshot.provider.empty() || snapshot.name.empty() || !snapshot.abi || !snapshot.generation ||
-		    !snapshot.supports || snapshot.pattern.empty() || snapshot.pattern.size() > 32) {
+		    !snapshot.supports) {
 			throw InvalidInputException("Incomplete CBO publication");
 		}
 		unordered_set<idx_t> versions;

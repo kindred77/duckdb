@@ -182,22 +182,31 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 	context.InterruptCheck();
 	if (binding.implementation == NativePhysicalImplementation::PUBLISHED) {
 		if (!node.op || !node.op->TryCast<cbo::PublishedOperator>() || node.op->family != binding.physical_operator ||
-		    node.children.size() != 1 ||
-		    node.op->TryCast<cbo::PublishedOperator>()->path.size() != binding.covered.size() + 1) {
+		    !node.op->AcceptsArity(node.children.size())) {
 			throw InternalException("Changed published physical operator before sealing");
+		}
+		const auto &pattern = node.op->TryCast<cbo::PublishedOperator>()->snapshot->pattern;
+		if (pattern.size() != binding.covered.size() + 1) {
+			throw InternalException("Changed published physical coverage");
 		}
 		reference<LogicalOperator> current(logical);
 		node.repeatable = true;
-		for (idx_t i = 0; i <= binding.covered.size(); i++) {
+		for (idx_t i = 0; i < pattern.size(); i++) {
 			auto &part = current.get();
-			if (part.children.size() != 1 || part.HasLocalSideEffects()) {
-				throw InternalException("Changed published unary operator layout");
+			if (part.type != pattern[i] || part.children.size() != node.children.size() || part.HasLocalSideEffects()) {
+				throw InternalException("Changed published operator layout");
 			}
 			node.repeatable &=
 			    ClassifyLogicalOperatorLocalRepeatability(part) == LogicalOperatorRepeatability::REPEATABLE;
-			current = *part.children[0];
+			if (i + 1 < pattern.size()) {
+				current = *part.children.at(0);
+			}
 		}
-		node.subtree_has_side_effects = PreflightSelectedNode(context, *node.children[0], current.get(), preflight);
+		node.subtree_has_side_effects = false;
+		for (idx_t slot = 0; slot < node.children.size(); slot++) {
+			node.subtree_has_side_effects |=
+			    PreflightSelectedNode(context, *node.children[slot], *current.get().children.at(slot), preflight);
+		}
 		node.repeatable &= !node.subtree_has_side_effects;
 		return node.subtree_has_side_effects;
 	}

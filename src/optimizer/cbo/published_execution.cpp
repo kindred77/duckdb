@@ -7,7 +7,7 @@ namespace duckdb {
 namespace cbo {
 namespace {
 struct PublishedExecution final : TypedPhysicalBinding<PublishedExecution> {
-	UnaryFactory factory;
+	PublishedFactory factory;
 };
 
 class PublicationMapping final : public ExecutionMapping {
@@ -25,7 +25,7 @@ public:
 	duckdb::PhysicalOperator &Translate(ClientContext &, PhysicalPlanGenerator &generator, PhysicalBinding &state,
 	                                    const Inputs &inputs) const override {
 		auto &fixed = state.Get<NativePlanBinding>().Execution<PublishedExecution>();
-		return fixed.factory(generator, inputs.at(0));
+		return fixed.factory(generator, inputs);
 	}
 };
 } // namespace

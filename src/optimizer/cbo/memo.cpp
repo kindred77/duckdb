@@ -3433,6 +3433,9 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	                                     ResolveGroup(children.at(0)) != group)) {
 		throw InternalException("Invalid physical order enforcement");
 	}
+	if (physical.op->RequiresOriginalInputs() && (physical.enforcer || children != GetChildGroups(physical.origin))) {
+		throw InternalException("Physical implementation changed its original input slots");
+	}
 	if (physical.op->UnaryCoverage()) {
 		const auto &path = *physical.op->UnaryCoverage();
 		if (physical.enforcer || children.size() != 1 || path.empty() || path.front() != physical.origin) {
