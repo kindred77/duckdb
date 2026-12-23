@@ -108,13 +108,13 @@ public:
 	    : PhysicalSearchSession(context, memo, statistics) {
 	}
 
-	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
-	                                           const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto candidate = PhysicalSearchSession::GetSeedCandidate(group, required, environment, budget);
-		if (candidate) {
-			Wrap(*candidate);
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+		auto candidates = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget);
+		for (auto &candidate : candidates) {
+			Wrap(candidate);
 		}
-		return candidate;
+		return candidates;
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
