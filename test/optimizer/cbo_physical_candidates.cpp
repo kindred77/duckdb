@@ -10294,7 +10294,10 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
 			found_hash = true;
 			const auto rows = cost.inputs[0].local_rows;
 			CHECK(cost.inputs[0].batch_rows == batch);
-			CHECK(cost.extra_cpu_work == rows + std::ceil((rows + offset) / batch));
+			auto &manager = BufferManager::GetBufferManager(*con.context);
+			RadixHTMemoryConfig memory(sizeof(int64_t), true, false, threads, manager.GetOperatorMemoryLimit(),
+			                           manager.GetBlockAllocSize());
+			CHECK(cost.extra_cpu_work == memory.SinkCapacity() + rows + std::ceil((rows + offset) / batch));
 		}
 		if (cost.operation == CostOperation::LIMITED_DISTINCT) {
 			found = true;
