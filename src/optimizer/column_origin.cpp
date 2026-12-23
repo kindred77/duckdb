@@ -95,7 +95,8 @@ optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOper
 		}
 		return GetTableColumnOrigin(*filter.children[0], output_idx, allow_filtered);
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		if (!allow_filtered) {
 			return nullopt;
 		}

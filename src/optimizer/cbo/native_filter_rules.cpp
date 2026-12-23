@@ -186,12 +186,28 @@ static NativeRuleDefinition CreateDomainRule() {
 			    return false;
 		    }
 		    auto &restriction = *consumer.children[side]->children[0]->children[0];
-		    return restriction.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		           restriction.Cast<LogicalComparisonJoin>().join_type == JoinType::SEMI &&
-		           restriction.children[1]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-		           restriction.children[1]->children[0]->type ==
-		               (runtime ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_EXPRESSION_GET) &&
-		           NativePhysicalCandidateProvider::HasImplementation(restriction);
+		    if (restriction.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		        restriction.children[1]->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			    return false;
+		    }
+		    auto &semi = restriction.Cast<LogicalComparisonJoin>();
+		    auto &domain = semi.children[1]->Cast<LogicalAggregate>();
+		    if (semi.join_type != JoinType::SEMI ||
+		        domain.children[0]->type !=
+		            (runtime ? LogicalOperatorType::LOGICAL_CTE_REF : LogicalOperatorType::LOGICAL_EXPRESSION_GET)) {
+			    return false;
+		    }
+		    if (!runtime) {
+			    // Duplicate literal keys cannot multiply the probe rows of a semi join.
+			    if (semi.conditions.size() != 1 || !semi.conditions[0].IsComparison() || domain.groups.size() != 1 ||
+			        !domain.expressions.empty()) {
+				    return false;
+			    }
+			    semi.conditions[0].RightReference() = std::move(domain.groups[0]);
+			    auto keys = std::move(domain.children[0]);
+			    semi.children[1] = std::move(keys);
+		    }
+		    return NativePhysicalCandidateProvider::HasImplementation(restriction);
 	    },
 	    64, 64);
 	return rule;

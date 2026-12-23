@@ -1,0 +1,46 @@
+{
+  "base": "f03e7c6b381bae328ccf127ffc8763a3e2176646",
+  "failed_selection": "a6_clean_f03e7c6.json",
+  "source_blobs": {
+    "src/include/duckdb/optimizer/cbo/cost_model.hpp": "2933a01403bfe63530944f0b47cf4a31fd3593b1",
+    "src/optimizer/cbo/cost_model.cpp": "43b6cbd09dd96057fb0ee33bd22e31dd915379ed",
+    "src/optimizer/cbo/native_filter_rules.cpp": "d4d7f799d883cab8218b1f54d857071a0d5c6943",
+    "src/optimizer/cbo/physical_candidate.cpp": "18580b79066050885a6ef540ca641e4dfc52de08",
+    "src/optimizer/column_origin.cpp": "e2debfac8128edb3f7171316f3e302a1b8ec83d2",
+    "test/optimizer/cbo/native_unused_aggregate.test": "dfa745327e670f34134098695037de0174df7fe3",
+    "test/optimizer/cbo/unnest.test": "2de31b986e11b4e4ce40a2a1411092870541cc18",
+    "test/optimizer/cbo_cost_search.cpp": "601f406c9f31f714810fc76b99fc3c4abf6511fb",
+    "test/optimizer/cbo_physical_candidates.cpp": "8cf5b6f004fff0b33105f85c5c94001ceb4e7cdb"
+  },
+  "runtime_sha256": {
+    "duckdb": "8c8b016cabed3a48115c9cf8a348d8f185b3a91526572b3e554423e2c0bf9855",
+    "libduckdb.so": "0ca1a2c472bc6d08a362a206c546660f595272055815710f92fbe00e5ba47a38",
+    "test.duckdb_extension": "fd2827ef2757a98c9c4b7b05ad382098338600dd8115069efdd21a4f19b04498",
+    "rocksdb.duckdb_extension": "30ade4880386513a53baba2a895d97234e5bda1a63991912af795b03071c71ee",
+    "duckdb_tests.duckdb_extension": "adbfb4931d05fbb7d395475880fe5a9aea6bfc83afa2e3923850a536c7717df0",
+    "yihudb_rocks_tests.duckdb_extension": "a17433cb276bf45234c4597090d373eebee3500ec68e2e31c2848e5e419404c3"
+  },
+  "runs": {
+    "gate": {
+      "passed": 5,
+      "skipped": 0,
+      "failed": 0,
+      "log_sha256": "910057cc21a68444d075b654a2b384f6b3970d09fa04a2500e240256536d22e1",
+      "peak_cpu_c": 56.0
+    },
+    "warnings_as_errors": {
+      "passed": 1,
+      "skipped": 0,
+      "failed": 0,
+      "log_sha256": "4e05c110b4e0ba26f3c0422e8e2d0824da77bb94457da5aaac1dd1adc5b5a87b",
+      "peak_cpu_c": 42.0
+    },
+    "disable_optimizer": {
+      "passed": 2,
+      "skipped": 0,
+      "failed": 0,
+      "log_sha256": "a95fc23bb8da5a182e3dd8716c50e2348a5aec94ffddc74e9c5b7788e7fd4aac",
+      "peak_cpu_c": 40.0
+    }
+  }
+}

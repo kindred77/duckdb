@@ -129,6 +129,22 @@ SELECT p.k, m.v FROM payload p LEFT JOIN maxima m USING (k);
 2	30
 
 # The two readers need different columns and share one volatile producer.
+# Without column pruning the unused cast must still be evaluated.
+statement ok
+SET VARIABLE saved_debug_disable = current_setting('debug_disable_optimizer');
+
+statement ok
+SET debug_disable_optimizer=true;
+
+statement error
+WITH c AS MATERIALIZED (SELECT label::INTEGER AS unused, k FROM reuse_keys)
+SELECT sum(k) FROM c;
+----
+<REGEX>:.*Could not convert string.*
+
+statement ok
+SET debug_disable_optimizer=false;
+
 foreach budget 0 300000
 
 statement ok
@@ -160,3 +176,6 @@ WITH c AS MATERIALIZED (SELECT label::INTEGER AS unused, k FROM reuse_keys)
 SELECT sum(k) FROM c;
 ----
 <REGEX>:.*Could not convert string.*
+
+statement ok
+SET debug_disable_optimizer=getvariable('saved_debug_disable');
