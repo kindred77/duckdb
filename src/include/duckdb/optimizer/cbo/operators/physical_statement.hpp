@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 #include "duckdb/optimizer/cbo/physical_operator.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 
@@ -10,6 +11,12 @@ class PhysicalStatement final : public TypedPhysicalOperator<PhysicalStatement> 
 public:
 	PhysicalStatement(PhysicalOperatorId family, LogicalOperatorType type, idx_t inputs)
 	    : TypedPhysicalOperator(family), type(type), inputs(inputs) {
+	}
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if (type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			return ProjectionMapping();
+		}
+		return nullptr;
 	}
 	const LogicalOperatorType type;
 	const idx_t inputs;
@@ -28,6 +35,9 @@ class PhysicalLayout final : public TypedPhysicalOperator<PhysicalLayout> {
 public:
 	PhysicalLayout(PhysicalOperatorId family, vector<idx_t> positions)
 	    : TypedPhysicalOperator(family), positions(std::move(positions)) {
+	}
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return ProjectionMapping();
 	}
 	const vector<idx_t> positions;
 	bool AcceptsArity(idx_t count) const override {

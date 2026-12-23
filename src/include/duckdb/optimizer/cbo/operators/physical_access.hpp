@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
@@ -49,6 +50,17 @@ class PhysicalLeafScan final : public SnapshotOperator<PhysicalLeafScan<LOGICAL,
 public:
 	using SnapshotOperator<PhysicalLeafScan<LOGICAL, LOOKUP>, LOGICAL>::SnapshotOperator;
 
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			return ScanMapping();
+		} else if constexpr (LOGICAL::TYPE == LogicalDummyScan::TYPE) {
+			return DummyMapping();
+		} else if constexpr (LOGICAL::TYPE == LogicalEmptyResult::TYPE) {
+			return EmptyMapping();
+		}
+		return nullptr;
+	}
+
 	static bool Supports(const LOGICAL &op) {
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
 			return op.table_filters.ColumnFilterCount() &&
@@ -97,6 +109,10 @@ using PhysicalEmptyResult = PhysicalLeafScan<LogicalEmptyResult>;
 
 class PhysicalStagedFilter final : public SnapshotOperator<PhysicalStagedFilter, LogicalFilter> {
 public:
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return StagedFilterMapping();
+	}
+
 	using SnapshotOperator::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {
@@ -139,6 +155,13 @@ optional_idx PhysicalDistinctLimit(const LogicalLimit &limit);
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (LOGICAL::TYPE == LogicalLimit::TYPE) {
+			return LimitMapping();
+		}
+		return nullptr;
+	}
+
 	using SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {

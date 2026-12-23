@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
@@ -20,6 +21,17 @@ public:
 	      semantics(std::move(semantics_p)) {
 		if (!semantics || semantics->GetOperator().type != LOGICAL::TYPE) {
 			throw InternalException("Invalid native physical operator semantics");
+		}
+	}
+
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			return ScanMapping();
+		} else if constexpr (LOGICAL::TYPE == LogicalFilter::TYPE) {
+			return FilterMapping();
+		} else {
+			static_assert(LOGICAL::TYPE == LogicalProjection::TYPE);
+			return ProjectionMapping();
 		}
 	}
 

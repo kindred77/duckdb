@@ -13,15 +13,6 @@
 namespace duckdb {
 class Binder;
 
-struct ScanExecution final : cbo::TypedPhysicalBinding<ScanExecution> {
-	explicit ScanExecution(LogicalGet &get) : source(get), scan(PrepareNativeScan(get)) {
-	}
-	reference<LogicalGet> source;
-	unique_ptr<NativeScanBinding> scan;
-};
-struct FilterExecution final : cbo::TypedPhysicalBinding<FilterExecution> {
-	NativeFilterBinding filter;
-};
 struct ProjectionExecution final : cbo::TypedPhysicalBinding<ProjectionExecution> {
 	optional<bool> omit;
 	cbo::ExecutionRegistration register_operator;

@@ -1,5 +1,7 @@
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/optimizer/cbo/hash_join_execution.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_access.hpp"
+#include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "catch.hpp"
@@ -81,6 +83,17 @@ NativePhysicalImplementation FixtureImplementation(LogicalOperator &op, NativePh
 	return implementation;
 }
 
+template <class OP>
+shared_ptr<const cbo::PhysicalOperator> FixtureDefinition(PhysicalOperatorId family,
+                                                          unique_ptr<LogicalOperator> &logical) {
+	logical->ResolveOperatorTypes();
+	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(logical));
+	logical = captured.snapshot->CopyOperatorWithoutChildren();
+	logical->children = std::move(captured.children);
+	shared_ptr<const NativeOperatorSnapshot> snapshot(std::move(captured.snapshot));
+	return make_shared_ptr<OP>(family, 0, std::move(snapshot));
+}
+
 unique_ptr<cbo::PhysicalExpression>
 MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> logical,
                          NativePhysicalImplementation join = NativePhysicalImplementation::HASH_JOIN,
@@ -90,14 +103,30 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 	                  ? PhysicalOperatorId(native_family::MATERIALIZED)
 	                  : NativeFamily(kind);
 	shared_ptr<const cbo::PhysicalOperator> definition;
-	if (kind == NativePhysicalImplementation::HASH_JOIN) {
-		logical->ResolveOperatorTypes();
-		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(logical));
-		logical = captured.snapshot->CopyOperatorWithoutChildren();
-		logical->children = std::move(captured.children);
-		shared_ptr<const NativeOperatorSnapshot> snapshot(std::move(captured.snapshot));
-		definition = make_shared_ptr<cbo::PhysicalHashJoin>(family, 0, std::move(snapshot));
-	} else {
+	switch (kind) {
+	case NativePhysicalImplementation::HASH_JOIN:
+		definition = FixtureDefinition<cbo::PhysicalHashJoin>(family, logical);
+		break;
+	case NativePhysicalImplementation::TABLE_SCAN:
+		definition = FixtureDefinition<cbo::PhysicalScan>(family, logical);
+		break;
+	case NativePhysicalImplementation::DUMMY_SCAN:
+		definition = FixtureDefinition<cbo::PhysicalDummyScan>(family, logical);
+		break;
+	case NativePhysicalImplementation::EMPTY_RESULT:
+		definition = FixtureDefinition<cbo::PhysicalEmptyResult>(family, logical);
+		break;
+	case NativePhysicalImplementation::STREAMING_LIMIT:
+		definition = FixtureDefinition<cbo::PhysicalStreamingLimit>(family, logical);
+		break;
+	case NativePhysicalImplementation::FILTER:
+		definition = FixtureDefinition<cbo::PhysicalFilter>(family, logical);
+		break;
+	case NativePhysicalImplementation::PROJECTION:
+		definition = FixtureDefinition<cbo::PhysicalProjection>(family, logical);
+		break;
+	default:
+
 		definition = make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size());
 	}
 	auto selected = MakeNativeExpression(std::move(definition));

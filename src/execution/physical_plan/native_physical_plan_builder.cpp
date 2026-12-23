@@ -36,7 +36,6 @@
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
-#include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
 #include "duckdb/optimizer/cbo/execution_mapping.hpp"
 #include "duckdb/execution/operator/join/physical_positional_join.hpp"
 #include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
@@ -50,18 +49,6 @@
 #include <limits>
 
 namespace duckdb {
-namespace {
-PhysicalOperator &BuildSelectedStreamingLimit(ClientContext &context, PhysicalPlanGenerator &generator,
-                                              LogicalLimit &limit, PhysicalOperator &child) {
-	PhysicalPlanGenerator::ValidateLimitOffsetOrder(context, limit, child);
-	auto &result = generator.Make<PhysicalStreamingLimit>(
-	    limit.types, std::move(limit.limit_val), std::move(limit.offset_val), limit.estimated_cardinality, false);
-	result.children.emplace_back(child);
-	return result;
-}
-
-} // namespace
-
 unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root,
                                                            idx_t cardinality) {
 	return FinishNativePlan(generator.context, std::move(generator.physical_plan), root, cardinality);
@@ -113,9 +100,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	};
 	if (auto mapping = node.mapping) {
 		cbo::ExecutionMapping::Inputs inputs;
-		inputs.reserve(node.children.size());
-		for (idx_t slot = 0; slot < node.children.size(); slot++) {
-			inputs.emplace_back(child(slot));
+		if (!mapping->CoversInputs()) {
+			inputs.reserve(node.children.size());
+			for (idx_t slot = 0; slot < node.children.size(); slot++) {
+				inputs.emplace_back(child(slot));
+			}
 		}
 		auto &result = mapping->Translate(generator.context, generator, binding, inputs);
 		if (result.GetTypes() != local.types) {
@@ -149,18 +138,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		                                       NativeBinding(*node.children[0]).local_operator->estimated_cardinality);
 		return BuildNativeTableInOut(generator.context, generator, get, finished, std::move(column_ids),
 		                             binding.Require<NativeTableInOutInputPlan>());
-	}
-	case NativePhysicalImplementation::STAGED_FILTER:
-	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-	case NativePhysicalImplementation::TABLE_SCAN: {
-		auto &prepared = binding.Execution<ScanExecution>();
-		auto &scan = EmitNativeScan(generator, prepared.source.get(), *prepared.scan);
-		if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER && local.types.empty()) {
-			// Empty native projections are identity, while the selected filter emits no columns.
-			scan.types.clear();
-		}
-		return scan;
 	}
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
@@ -241,26 +218,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 			prepare.prepared->types = prepare.prepared->physical_plan->Root().types;
 		}
 		return BuildNativePrepare(generator, prepare);
-	}
-	case NativePhysicalImplementation::DUMMY_SCAN:
-		return generator.CreatePlan(local.Cast<LogicalDummyScan>());
-	case NativePhysicalImplementation::EMPTY_RESULT:
-		return generator.CreatePlan(local.Cast<LogicalEmptyResult>());
-	case NativePhysicalImplementation::FILTER:
-		return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0),
-		                         binding.Execution<FilterExecution>().filter);
-	case NativePhysicalImplementation::PROJECTION: {
-		auto &input = child(0);
-		if (*binding.Execution<ProjectionExecution>().omit) {
-			return input;
-		}
-		auto &projection =
-		    generator.Make<PhysicalProjection>(local.types, std::move(local.expressions), local.estimated_cardinality);
-		projection.children.push_back(input);
-		if (binding.Execution<ProjectionExecution>().register_operator) {
-			binding.Execution<ProjectionExecution>().register_operator(generator.context, projection);
-		}
-		return projection;
 	}
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
@@ -366,8 +323,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		}
 		return BuildNativeSetOperation(generator.context, generator, local.Cast<LogicalSetOperation>(), children);
 	}
-	case NativePhysicalImplementation::STREAMING_LIMIT:
-		return BuildSelectedStreamingLimit(generator.context, generator, local.Cast<LogicalLimit>(), child(0));
 	default:
 		throw InternalException("Native selection changed after physical preflight");
 	}

@@ -4,7 +4,7 @@
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/execution/projection_plan.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
@@ -46,18 +46,6 @@
 #include <limits>
 
 namespace duckdb {
-static const cbo::PhysicalExpression &StagedFilterSource(const cbo::PhysicalExpression &node) {
-	reference<const cbo::PhysicalExpression> source = *node.children[0];
-	while (NativeBinding(source.get()).implementation == NativePhysicalImplementation::PROJECTION &&
-	       source.get().children.size() == 1) {
-		source = *source.get().children[0];
-	}
-	if (NativeBinding(source.get()).implementation != NativePhysicalImplementation::TABLE_SCAN) {
-		throw InternalException("Staged Filter lost its selected ordinary scan");
-	}
-	return source.get();
-}
-
 static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &logical) {
 	vector<pair<reference<LogicalCTE>, optional_idx>> scopes;
 	vector<pair<reference<LogicalOperator>, optional_idx>> pending {{logical, optional_idx()}};
@@ -572,54 +560,16 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpression &node) {
 	context.InterruptCheck();
 	auto &binding = NativeBinding(node);
-	// A staged filter consumes its scan program directly.
-	if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER) {
-		auto &get = NativeBinding(StagedFilterSource(node)).local_operator->Cast<LogicalGet>();
-		if (!get.function.projection_pushdown) {
-			throw InternalException("Staged source requires native projection support");
+	if (!node.mapping || !node.mapping->CoversInputs()) {
+		for (auto &child : node.children) {
+			FreezeSelectedBindings(context, *child);
 		}
-		get.projection_ids.clear();
-		for (auto index : binding.Require<TableScanPlan>()->final_columns) {
-			get.projection_ids.emplace_back(index);
-		}
-		get.types = binding.local_operator->types;
-		get.estimated_cardinality = binding.local_operator->estimated_cardinality;
-		auto &scan = *binding.Prepare<ScanExecution>(get).scan;
-		if (binding.local_operator->types.empty() && (scan.project || !scan.residual.empty())) {
-			throw InternalException("Zero-output staged Filter requires a direct native source");
-		}
-		return;
-	}
-	for (auto &child : node.children) {
-		FreezeSelectedBindings(context, *child);
 	}
 	if (auto mapping = node.mapping) {
 		mapping->Seal(context, node);
 		return;
 	}
 	switch (binding.implementation) {
-	case NativePhysicalImplementation::TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
-		binding.Prepare<ScanExecution>(binding.local_operator->Cast<LogicalGet>());
-		break;
-	case NativePhysicalImplementation::FILTER: {
-		auto &filter = binding.local_operator->Cast<LogicalFilter>();
-		auto choice = binding.Find<cbo::FilterImplementation>();
-		binding.Prepare<FilterExecution>().filter = PrepareNativeFilter(filter, choice != nullptr);
-		if (choice) {
-			vector<unique_ptr<Expression>> terms;
-			for (auto &expr : filter.expressions) {
-				terms.push_back(expr->Copy());
-			}
-			auto predicate = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
-			binding.Prepare<FilterExecution>().filter.selected = (*choice)->bind(context, *predicate);
-			if (!binding.Prepare<FilterExecution>().filter.selected) {
-				throw InvalidInputException("Selected filter binding unavailable");
-			}
-		}
-		break;
-	}
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
@@ -639,22 +589,6 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		}
 		if (ungrouped) {
 			input.register_operator = cbo::BindSummary(context, aggregate.expressions, rows);
-		}
-		break;
-	}
-	case NativePhysicalImplementation::PROJECTION: {
-		auto &projection = binding.local_operator->Cast<LogicalProjection>();
-		auto &input = *node.children.at(0);
-		auto omit = CanOmitNativeProjection(projection, NativeBinding(input).local_operator->types);
-		if (binding.Prepare<ProjectionExecution>().omit && *binding.Prepare<ProjectionExecution>().omit != omit) {
-			throw InternalException("Selected projection changed its priced layout before sealing");
-		}
-		binding.Prepare<ProjectionExecution>().omit = omit;
-		if (!omit) {
-			auto rows = input.known_rows;
-			binding.Prepare<ProjectionExecution>().register_operator =
-			    cbo::BindProjection(context, projection.expressions,
-			                        rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
 		}
 		break;
 	}
