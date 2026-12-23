@@ -11,7 +11,7 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/optimizer/cbo/implementation_offers.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/common/map.hpp"
@@ -6282,7 +6282,7 @@ struct NativePhysicalCandidateProvider::State {
 						PrepareProjectionWork(result.cost, owner.expression, expression_work, projection, environment,
 						                      work, *owner.children[0], nullptr, cursor.projection);
 					}
-					auto offer = selfevol::FilterExperiment::Prices(context);
+					auto offer = cbo::GetFilterOffer(context);
 					if (offer) {
 						const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
 						const auto &filter = snapshot.GetOperator().Cast<LogicalFilter>();
@@ -6300,13 +6300,11 @@ struct NativePhysicalCandidateProvider::State {
 							auto bindings = snapshot.GetChildOutputBindings()[0];
 							ColumnBindingResolver resolver(std::move(bindings), snapshot.GetChildOutputTypes()[0]);
 							resolver.VisitExpression(&predicate);
-							if (auto choice = offer(*predicate)) {
-								const auto &input = result.cost.inputs[0];
-								if (auto price = choice->Price(result.cost.extra_cpu_work, input.local_rows,
-								                               input.has_unknown_rows)) {
-									result.cost.extra_cpu_work = *price;
-									program = make_shared_ptr<const selfevol::FilterChoice>(*choice);
-								}
+							const auto &input = result.cost.inputs[0];
+							if (auto choice = offer(*predicate, result.cost.extra_cpu_work, input.local_rows,
+							                        input.has_unknown_rows)) {
+								result.cost.extra_cpu_work = choice->work;
+								program = make_shared_ptr<const cbo::FilterImplementation>(std::move(*choice));
 							}
 						}
 					}

@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -4450,6 +4451,35 @@ TEST_CASE("CBO sealed scan filter projection translates once after search and ex
 		REQUIRE_FALSE(prepared->HasError());
 		con.BeginTransaction();
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		class TestKernel final : public selfevol::FilterKernel {
+		public:
+			idx_t Id() const override {
+				return 1;
+			}
+			const char *Implementation() const override {
+				return "test";
+			}
+			std::optional<idx_t> TrySelect(const DataChunk &, SelectionVector &) const override {
+				return std::nullopt;
+			}
+		};
+		using Experiment = selfevol::FilterExperiment;
+		idx_t bindings = 0;
+		const bool priced = allowance != 0;
+		if (priced) {
+			Experiment::EnableCosting(*con.context, [&]() {
+				Experiment::Offer offer = [](const Expression &) {
+					return std::make_optional(selfevol::FilterChoice {1, 2, 0.5, 0});
+				};
+				Experiment::Binder binder = [&](const Expression &) -> unique_ptr<selfevol::FilterKernel> {
+					bindings++;
+					return make_uniq<TestKernel>();
+				};
+				return std::make_pair(offer, binder);
+			});
+		}
+		auto active = con.Submit("SELECT * FROM range(8192)");
+		REQUIRE_FALSE(active->HasError());
 		auto seal = [&]() {
 			Parser parser(*con.context);
 			parser.ParseQuery(sql);
@@ -4474,6 +4504,11 @@ TEST_CASE("CBO sealed scan filter projection translates once after search and ex
 			return NativePlanSelection::Seal(*con.context, std::move(plan));
 		};
 		auto sealed = seal();
+		if (priced) {
+			REQUIRE(bindings == 1);
+			Experiment::Disable(*con.context);
+		}
+		active.reset();
 		owner.physical_plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
 		REQUIRE_THROWS(CBOPlanTranslator::Translate(*con.context, std::move(sealed)));
 		auto &physical = owner.physical_plan->Root();

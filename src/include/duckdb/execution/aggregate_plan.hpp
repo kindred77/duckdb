@@ -1,9 +1,19 @@
 #pragma once
 
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/parser/group_by_node.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 
 namespace duckdb {
+
+class ClientContext;
+struct AggregateProjection {
+	vector<unique_ptr<Expression>> expressions;
+	vector<LogicalType> types;
+};
+AggregateProjection PrepareAggregateProjection(ClientContext &context, vector<unique_ptr<Expression>> &aggregates,
+                                               vector<unique_ptr<Expression>> &groups,
+                                               optional_ptr<vector<GroupingSet>> grouping_sets, bool extract_filters);
 
 struct AggregateObject;
 class BoundAggregateExpression;

@@ -347,11 +347,9 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	return group_by;
 }
 
-PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOperator &child,
-                                                                     vector<unique_ptr<Expression>> &aggregates,
-                                                                     vector<unique_ptr<Expression>> &groups,
-                                                                     optional_ptr<vector<GroupingSet>> grouping_sets,
-                                                                     bool extract_filters) {
+AggregateProjection PrepareAggregateProjection(ClientContext &context, vector<unique_ptr<Expression>> &aggregates,
+                                               vector<unique_ptr<Expression>> &groups,
+                                               optional_ptr<vector<GroupingSet>> grouping_sets, bool extract_filters) {
 	vector<unique_ptr<Expression>> expressions;
 	vector<LogicalType> types;
 
@@ -398,6 +396,16 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 			}
 		}
 	}
+	return {std::move(expressions), std::move(types)};
+}
+PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOperator &child,
+                                                                     vector<unique_ptr<Expression>> &aggregates,
+                                                                     vector<unique_ptr<Expression>> &groups,
+                                                                     optional_ptr<vector<GroupingSet>> grouping_sets,
+                                                                     bool extract_filters) {
+	auto projection = PrepareAggregateProjection(context, aggregates, groups, grouping_sets, extract_filters);
+	auto &expressions = projection.expressions;
+	auto &types = projection.types;
 	if (expressions.empty()) {
 		return child;
 	}

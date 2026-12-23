@@ -64,7 +64,6 @@ public:
 	enum class Target : uint8_t { JOIN, PROJECTION, SUMMARY };
 	DUCKDB_API static void EnableOperatorPricing(ClientContext &context, Target target, FilterChoice choice);
 	DUCKDB_API static void DisableOperatorPricing(ClientContext &context);
-	static void PriceOperator(ClientContext &context, const PhysicalOperator &op, std::optional<double> rows);
 	static bool Allowed(ClientContext &context, const PhysicalOperator &op, bool required = false);
 	DUCKDB_API static unique_ptr<Expression> BoundaryPredicate(const vector<BoundOrderByNode> &orders,
 	                                                           optional_ptr<const DataChunk> bound = nullptr);

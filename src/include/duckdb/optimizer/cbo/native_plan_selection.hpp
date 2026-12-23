@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/execution/aggregate_plan.hpp"
 
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
@@ -17,11 +18,13 @@ struct PerfectHashLayout {
 	vector<idx_t> bits;
 };
 
-using NativeSelectedProgram = std::variant<
-    std::monostate, PerfectHashLayout, shared_ptr<const TableScanPlan>, shared_ptr<const NativeCTEParameters>,
-    shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>, shared_ptr<const NativeAsOfLoopPlan>,
-    shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>,
-    shared_ptr<const NativeTopNRecipe>, shared_ptr<const NativeTopKeyRecipe>, shared_ptr<const selfevol::FilterChoice>>;
+using NativeSelectedProgram =
+    std::variant<std::monostate, PerfectHashLayout, shared_ptr<const TableScanPlan>,
+                 shared_ptr<const NativeCTEParameters>, shared_ptr<const NativeWindowRecipe>,
+                 shared_ptr<const NativeSampleRecipe>, shared_ptr<const NativeAsOfLoopPlan>,
+                 shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>,
+                 shared_ptr<const NativeTopNRecipe>, shared_ptr<const NativeTopKeyRecipe>,
+                 shared_ptr<const cbo::FilterImplementation>>;
 
 struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBinding> {
 	NativePhysicalImplementation implementation;
@@ -34,7 +37,12 @@ struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBind
 	unique_ptr<NativeScanBinding> scan;
 	optional<bool> omit_projection;
 	optional<NativeFilterBinding> filter;
-	std::function<void(ClientContext &, const PhysicalOperator &)> register_operator;
+	cbo::ExecutionRegistration register_operator;
+	struct AggregateInput {
+		AggregateProjection projection;
+		cbo::ExecutionRegistration register_projection;
+	};
+	unique_ptr<AggregateInput> aggregate_input;
 };
 
 inline NativePlanBinding &NativeBinding(cbo::PhysicalExpression &expression) {

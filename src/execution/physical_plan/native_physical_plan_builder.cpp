@@ -1,7 +1,7 @@
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
-#include "duckdb/selfevol/integration/operator_pricing.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/execution/operator/helper/physical_secure_view.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -26,7 +26,6 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
@@ -1052,8 +1051,8 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
 	case NativePhysicalImplementation::FILTER:
 		if (binding.implementation == NativePhysicalImplementation::FILTER &&
-		    std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(binding.program)) {
-			SelectedProgram<selfevol::FilterChoice>(node, "Missing selected filter program");
+		    std::holds_alternative<shared_ptr<const cbo::FilterImplementation>>(binding.program)) {
+			SelectedProgram<cbo::FilterImplementation>(node, "Missing selected filter program");
 			break;
 		}
 		DUCKDB_EXPLICIT_FALLTHROUGH;
@@ -1299,16 +1298,50 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 		binding.scan = PrepareNativeScan(binding.local_operator->Cast<LogicalGet>());
 		break;
-	case NativePhysicalImplementation::FILTER:
-		binding.filter =
-		    PrepareNativeFilter(binding.local_operator->Cast<LogicalFilter>(),
-		                        std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(binding.program));
+	case NativePhysicalImplementation::FILTER: {
+		auto &filter = binding.local_operator->Cast<LogicalFilter>();
+		auto choice = std::get_if<shared_ptr<const cbo::FilterImplementation>>(&binding.program);
+		binding.filter = PrepareNativeFilter(filter, choice != nullptr);
+		if (choice) {
+			vector<unique_ptr<Expression>> terms;
+			for (auto &expr : filter.expressions) {
+				terms.push_back(expr->Copy());
+			}
+			auto predicate = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+			binding.filter->selected = (*choice)->bind(context, *predicate);
+			if (!binding.filter->selected) {
+				throw InvalidInputException("Selected filter binding unavailable");
+			}
+		}
 		break;
+	}
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
+	case NativePhysicalImplementation::HASH_AGGREGATE:
+	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
+	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
+		auto &aggregate = binding.local_operator->Cast<LogicalAggregate>();
+		const bool ungrouped = binding.implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
+		binding.aggregate_input = make_uniq<NativePlanBinding::AggregateInput>();
+		auto &input = *binding.aggregate_input;
+		input.projection = PrepareAggregateProjection(context, aggregate.expressions, aggregate.groups,
+		                                              aggregate.grouping_sets, !ungrouped);
+		const auto known = node.children.at(0)->known_rows;
+		const auto rows = known.IsValid() ? std::optional<double>(known.GetIndex()) : std::nullopt;
+		if (!input.projection.expressions.empty() &&
+		    binding.implementation != NativePhysicalImplementation::LIMITED_DISTINCT) {
+			input.register_projection = cbo::BindProjection(context, input.projection.expressions, rows);
+		}
+		if (ungrouped) {
+			binding.register_operator = cbo::BindSummary(context, aggregate.expressions, rows);
+		}
+		break;
+	}
 	case NativePhysicalImplementation::HASH_JOIN: {
 		auto rows = node.children.at(0)->known_rows;
 		binding.register_operator =
-		    selfevol::SelectHashJoin(context, binding.local_operator->Cast<LogicalComparisonJoin>(),
-		                             rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+		    cbo::BindHashJoin(context, binding.local_operator->Cast<LogicalComparisonJoin>(),
+		                      rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
 		break;
 	}
 	case NativePhysicalImplementation::PROJECTION: {
@@ -1322,8 +1355,8 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		if (!omit) {
 			auto rows = input.known_rows;
 			binding.register_operator =
-			    selfevol::SelectProjection(context, projection.expressions,
-			                               rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+			    cbo::BindProjection(context, projection.expressions,
+			                        rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
 		}
 		break;
 	}
@@ -1437,12 +1470,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		}
 		return result;
 	}
-	auto price = [&](PhysicalOperator &op) -> PhysicalOperator & {
-		auto rows = node.children.front()->known_rows;
-		selfevol::FilterExperiment::PriceOperator(
-		    generator.context, op, rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
-		return op;
-	};
 	switch (binding.implementation) {
 	case NativePhysicalImplementation::WINDOW: {
 		const auto &program = std::get<shared_ptr<const NativeWindowRecipe>>(binding.program);
@@ -1567,10 +1594,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::EMPTY_RESULT:
 		return generator.CreatePlan(local.Cast<LogicalEmptyResult>());
 	case NativePhysicalImplementation::FILTER:
-		if (auto chosen = std::get_if<shared_ptr<const selfevol::FilterChoice>>(&binding.program)) {
-			return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0),
-			                         *binding.filter, chosen->get());
-		}
 		return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0), *binding.filter);
 	case NativePhysicalImplementation::PROJECTION: {
 		auto &input = child(0);
@@ -1621,9 +1644,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &right = child(1);
 		if (local.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 			auto &join = local.Cast<LogicalAnyJoin>();
-			return price(generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition)));
+			return generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition));
 		}
-		return price(generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right));
+		return generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right);
 	}
 	case NativePhysicalImplementation::DELIM_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
@@ -1632,19 +1655,18 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &right = child(1);
 		auto &join = local.Cast<LogicalComparisonJoin>();
 		auto &hash = BuildSelectedJoin(generator, join, NativePhysicalImplementation::HASH_JOIN, left, right);
-		return price(BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index));
+		return BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index);
 	}
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
 		auto &plan = std::get<shared_ptr<const NativeAsOfLoopPlan>>(binding.program);
-		return price(
-		    BuildAsOfLoopPlan(generator.context, generator, *plan, local.Cast<LogicalComparisonJoin>(), left, right));
+		return BuildAsOfLoopPlan(generator.context, generator, *plan, local.Cast<LogicalComparisonJoin>(), left, right);
 	}
 	case NativePhysicalImplementation::ASOF_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
-		return price(generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {}));
+		return generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {});
 	}
 	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
@@ -1662,29 +1684,39 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
-		return price(
-		    BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), binding.implementation, left, right));
+		return BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), binding.implementation, left, right);
 	}
+	case NativePhysicalImplementation::LIMITED_DISTINCT:
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 		auto &source = child(0);
+		reference<PhysicalOperator> input = source;
+		auto &prepared = *binding.aggregate_input;
+		if (!prepared.projection.expressions.empty()) {
+			auto &projection = generator.Make<PhysicalProjection>(std::move(prepared.projection.types),
+			                                                      std::move(prepared.projection.expressions),
+			                                                      source.estimated_cardinality);
+			projection.children.push_back(source);
+			if (prepared.register_projection) {
+				prepared.register_projection(generator.context, projection);
+			}
+			input = projection;
+		}
 		auto &aggregate =
-		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, source, nullptr,
+		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, input.get(),
+		                           binding.implementation == NativePhysicalImplementation::LIMITED_DISTINCT
+		                               ? std::get<shared_ptr<const NativeLimitedDistinctPlan>>(binding.program).get()
+		                               : nullptr,
 		                           binding.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE
 		                               ? std::move(std::get<PerfectHashLayout>(binding.program).bits)
 		                               : vector<idx_t>());
-		// Aggregate lowering can introduce its own input projection outside the selected child.
-		if (aggregate.children.size() == 1 && &aggregate.children[0].get() != &source &&
-		    aggregate.children[0].get().type == PhysicalOperatorType::PROJECTION) {
-			price(aggregate.children[0]);
+		if (binding.register_operator) {
+			binding.register_operator(generator.context, aggregate);
 		}
-		return price(aggregate);
+		return aggregate;
 	}
-	case NativePhysicalImplementation::LIMITED_DISTINCT:
-		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, child(0),
-		                              std::get<shared_ptr<const NativeLimitedDistinctPlan>>(binding.program));
 	case NativePhysicalImplementation::UNION_ALL:
 	case NativePhysicalImplementation::UNION_DISTINCT:
 	case NativePhysicalImplementation::EXCEPT_ALL:
@@ -1762,8 +1794,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedAggregate(
     PhysicalPlanGenerator &generator, LogicalAggregate &aggregate, NativePhysicalImplementation implementation,
     PhysicalOperator &child, optional_ptr<const NativeLimitedDistinctPlan> limited, vector<idx_t> required_bits) {
 	const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
-	auto &input = generator.ExtractAggregateExpressions(child, aggregate.expressions, aggregate.groups,
-	                                                    aggregate.grouping_sets, !ungrouped);
+	auto &input = child;
 	if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
 		if (!limited) {
 			throw InternalException("Missing frozen native limited distinct plan");

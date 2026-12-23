@@ -14,8 +14,7 @@
 namespace duckdb {
 
 static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
-                                         NativeFilterBinding &binding, optional_ptr<ClientContext> experiment,
-                                         optional_ptr<const selfevol::FilterChoice> choice = nullptr);
+                                         NativeFilterBinding &binding, optional_ptr<ClientContext> experiment);
 
 NativeFilterBinding PrepareNativeFilter(LogicalFilter &op, bool chosen) {
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
@@ -44,23 +43,20 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
 }
 
 PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
-                                    PhysicalOperator &child, NativeFilterBinding &binding,
-                                    optional_ptr<const selfevol::FilterChoice> choice) {
+                                    PhysicalOperator &child, NativeFilterBinding &binding) {
 	// CBO-selected plans must execute exactly their approved implementation.
-	return BuildFilterImpl(generator, op, child, binding, choice ? &context : nullptr, choice);
+	return BuildFilterImpl(generator, op, child, binding, nullptr);
 }
 
 static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
-                                         NativeFilterBinding &binding, optional_ptr<ClientContext> experiment,
-                                         optional_ptr<const selfevol::FilterChoice> choice) {
+                                         NativeFilterBinding &binding, optional_ptr<ClientContext> experiment) {
 	reference<PhysicalOperator> plan = child;
 	if (!op.expressions.empty()) {
 		// create a filter if there is anything to filter
 		auto &filter =
 		    generator.Make<PhysicalFilter>(plan.get().GetTypes(), std::move(op.expressions), op.estimated_cardinality);
-		if (choice) {
-			auto &physical = filter.Cast<PhysicalFilter>();
-			physical.kernel = selfevol::FilterExperiment::BindChosen(*experiment, *physical.expression, *choice);
+		if (binding.selected) {
+			binding.selected->Install(filter);
 		} else if (experiment) {
 			auto &physical = filter.Cast<PhysicalFilter>();
 			physical.kernel = selfevol::FilterExperiment::Bind(*experiment, *physical.expression);

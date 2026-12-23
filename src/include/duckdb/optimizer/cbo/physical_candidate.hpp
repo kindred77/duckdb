@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/implementation_offers.hpp"
 
 #include "duckdb/common/enums/order_preservation_type.hpp"
 
@@ -9,9 +10,7 @@
 #include <variant>
 
 namespace duckdb {
-namespace selfevol {
-struct FilterChoice;
-}
+
 class NativeRuleRegistry;
 void RegisterNativeImplementationRules(NativeRuleRegistry &registry);
 
@@ -34,7 +33,7 @@ using NativeCandidateProgram =
                  shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
                  shared_ptr<const NativeAsOfLoopPlan>, shared_ptr<const NativeCTEParameters>,
                  shared_ptr<const TableScanPlan>, shared_ptr<const NativeTableInOutInputPlan>,
-                 shared_ptr<const NativeLimitedDistinctPlan>, shared_ptr<const selfevol::FilterChoice>>;
+                 shared_ptr<const NativeLimitedDistinctPlan>, shared_ptr<const cbo::FilterImplementation>>;
 
 inline PhysicalOperatorId EncodeNativePhysicalOperator(NativePhysicalImplementation implementation,
                                                        bool alternate = false) {

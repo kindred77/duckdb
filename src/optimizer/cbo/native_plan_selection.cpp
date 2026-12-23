@@ -149,7 +149,7 @@ private:
 NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &parameters) {
 	switch (parameters.implementation) {
 	case NativePhysicalImplementation::FILTER:
-		if (auto choice = parameters.GetProgram<selfevol::FilterChoice>()) {
+		if (auto choice = parameters.GetProgram<cbo::FilterImplementation>()) {
 			return choice;
 		}
 		return std::monostate();

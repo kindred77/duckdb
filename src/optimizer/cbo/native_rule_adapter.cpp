@@ -24,7 +24,7 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
-#include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/optimizer/cbo/implementation_offers.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -568,7 +568,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		budget.CheckInterrupt();
 	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
-	const bool normalize = selfevol::FilterExperiment::PruneCBOInputs(optimizer.context, true);
+	const bool normalize = cbo::PruneInputs(optimizer.context, true);
 	if (normalize && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER)) {
 		budget.RecordMandatoryWork();
 		AggregateFunctionRewriter rewriter(optimizer);
@@ -584,8 +584,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	// Resolve column demand across consumers before optional search freezes their layouts.
 	const bool prune_outputs = needs_output_pruning && !plan->CTEContainsDML();
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
-	    (prune_outputs || eliminate_window || removed_keys || !views.empty() ||
-	     selfevol::FilterExperiment::PruneCBOInputs(optimizer.context) ||
+	    (prune_outputs || eliminate_window || removed_keys || !views.empty() || cbo::PruneInputs(optimizer.context) ||
 	     (prune_join && ReserveInputPass(budget, nodes)))) {
 		auto prune = [&]() {
 			RemoveUnusedColumns unused(

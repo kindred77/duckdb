@@ -1280,7 +1280,7 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 					REQUIRE(record->native_parameters->GetProgram<TableScanPlan>());
 					found++;
 				}
-				if (!staged && record->native_parameters->GetProgram<selfevol::FilterChoice>()) {
+				if (!staged && record->native_parameters->GetProgram<cbo::FilterImplementation>()) {
 					found++;
 				}
 			}

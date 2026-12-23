@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cbo/implementation_offers.hpp"
+#include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/selfevol/integration/operator_pricing.hpp"
 #include "duckdb/selfevol/common/connection_keys.hpp"
@@ -279,44 +281,19 @@ OperatorRegistration SelectProjection(ClientContext &context, const vector<uniqu
 	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::PROJECTION);
 }
 
-void FilterExperiment::PriceOperator(ClientContext &context, const PhysicalOperator &op, std::optional<double> rows) {
-	optional_ptr<OperatorPrices> prices;
-	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
-		if (s.GetStateTag() == &OPERATOR_TAG) {
-			prices = s.Cast<OperatorPrices>();
-		}
-	});
-	// One unit per input row. Only the replaceable local work competes.
-	if (!prices || !prices->price.Price(rows.value_or(0), rows.value_or(0), !rows)) {
-		return;
+static OperatorRegistration SelectSummary(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
+                                          std::optional<double> rows) {
+	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
+	if (!state || state->GetStateTag() != &OPERATOR_TAG) {
+		return {};
 	}
-	switch (prices->target) {
-	case Target::JOIN: {
-		if (op.type != PhysicalOperatorType::HASH_JOIN) {
-			return;
-		}
-		auto &join = op.Cast<PhysicalHashJoin>();
-		if (join.residual_info || join.conditions.size() != 1 || !join.conditions.front().IsComparison() ||
-		    join.conditions.front().GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-		    join.conditions.front().GetLHS().GetReturnType() != LogicalType::INTEGER) {
-			return;
-		}
-		break;
+	const auto &prices = state->Cast<OperatorPrices>();
+	if (prices.target != FilterExperiment::Target::SUMMARY ||
+	    !prices.price.Price(rows.value_or(0), rows.value_or(0), !rows) ||
+	    !AggregateExperiment::Bind(context, expressions)) {
+		return {};
 	}
-	case Target::PROJECTION:
-		if (op.type != PhysicalOperatorType::PROJECTION ||
-		    !ProjectionExperiment::Bind(context, op.Cast<PhysicalProjection>().select_list)) {
-			return;
-		}
-		break;
-	case Target::SUMMARY:
-		if (op.type != PhysicalOperatorType::UNGROUPED_AGGREGATE ||
-		    !AggregateExperiment::Bind(context, op.Cast<PhysicalUngroupedAggregate>().aggregates)) {
-			return;
-		}
-		break;
-	}
-	prices->selected.insert(op);
+	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::UNGROUPED_AGGREGATE);
 }
 bool FilterExperiment::Allowed(ClientContext &context, const PhysicalOperator &op, bool required) {
 	bool allowed = !required;
@@ -465,4 +442,64 @@ void FilterExperiment::BindScan(ClientContext &context, const Expression &expres
 	}
 }
 } // namespace selfevol
+} // namespace duckdb
+
+namespace duckdb {
+namespace cbo {
+
+class SelectedKernel final : public FilterExecutionBinding {
+public:
+	explicit SelectedKernel(unique_ptr<selfevol::FilterKernel> kernel) : kernel(std::move(kernel)) {
+	}
+	void Install(duckdb::PhysicalOperator &op) override {
+		if (!kernel) {
+			throw InternalException("Filter binding consumed twice");
+		}
+		op.Cast<PhysicalFilter>().kernel = std::move(kernel);
+	}
+
+private:
+	unique_ptr<selfevol::FilterKernel> kernel;
+};
+FilterOffer GetFilterOffer(ClientContext &context) {
+	auto offer = selfevol::FilterExperiment::Prices(context);
+	if (!offer) {
+		return {};
+	}
+	return [offer = std::move(offer)](const Expression &expression, double work, double rows,
+	                                  bool unknown) -> std::optional<FilterImplementation> {
+		auto choice = offer(expression);
+		if (!choice) {
+			return std::nullopt;
+		}
+		auto price = choice->Price(work, rows, unknown);
+		if (!price) {
+			return std::nullopt;
+		}
+		return FilterImplementation {
+		    *price,
+		    [selected = *choice](ClientContext &client,
+		                         const Expression &predicate) -> unique_ptr<FilterExecutionBinding> {
+			    return make_uniq<SelectedKernel>(selfevol::FilterExperiment::BindChosen(client, predicate, selected));
+		    }};
+	};
+}
+
+bool PruneInputs(ClientContext &context, bool normalize) {
+	return selfevol::FilterExperiment::PruneCBOInputs(context, normalize);
+}
+ExecutionRegistration BindProjection(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
+                                     std::optional<double> rows) {
+	return selfevol::SelectProjection(context, expressions, rows);
+}
+ExecutionRegistration BindHashJoin(ClientContext &context, const LogicalComparisonJoin &join,
+                                   std::optional<double> rows) {
+	return selfevol::SelectHashJoin(context, join, rows);
+}
+ExecutionRegistration BindSummary(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
+                                  std::optional<double> rows) {
+	return selfevol::SelectSummary(context, expressions, rows);
+}
+
+} // namespace cbo
 } // namespace duckdb
