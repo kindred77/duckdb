@@ -478,7 +478,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if ((!cache_delim && !recursive && input.operation != CostOperation::CTE &&
 		     input.operation != CostOperation::NESTED_LOOP_JOIN && input.operation != CostOperation::POSITIONAL_JOIN &&
 		     input.operation != CostOperation::ASOF_LOOP_JOIN) ||
-		    !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
+		    !block.column_count || !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO column data block layout");
 		}
 		idx_t next = 0;
@@ -1331,7 +1331,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 				cpu =
 				    AddCost(cpu, MultiplyCost(collections, MultiplyCost(vectors, double(block->vector_bytes.size()))));
 			}
-			cpu = AddCost(cpu, MultiplyCost(collections, rows));
+			// ColumnDataCollection appends each column separately, including duplicate references.
+			const auto values = !lower_bound && block ? MultiplyCost(rows, double(block->column_count)) : rows;
+			cpu = AddCost(cpu, MultiplyCost(collections, values));
 			read_bytes = write_bytes = AddCost(write_bytes, MultiplyCost(collections, MultiplyCost(rows, width)));
 		}
 		// Even an empty producer needs one pipeline invocation before its readers can finish.

@@ -5115,6 +5115,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!cursor.block) {
 			auto &buffers = BufferManager::GetBufferManager(context);
 			cursor.block = CostColumnDataBlock {buffers.GetBlockSize(), buffers.GetBlockAllocSize(), {}};
+			cursor.block->column_count = types.size();
 		}
 		auto &block = *cursor.block;
 		auto &columns = cursor.columns;

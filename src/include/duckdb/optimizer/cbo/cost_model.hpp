@@ -214,6 +214,8 @@ struct CostColumnDataBlock {
 	vector<idx_t> vector_bytes;
 	//! Oversized strings allocate a separate buffer per row immediately after their descriptor vector.
 	vector<DedicatedHeap> dedicated_heaps = {};
+	//! Logical columns copied per row, excluding string heap allocations.
+	idx_t column_count = 1;
 };
 
 struct CostInput {

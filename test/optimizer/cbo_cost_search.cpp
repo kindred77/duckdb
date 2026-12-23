@@ -1759,7 +1759,7 @@ TEST_CASE("CBO CTE rounds retained storage in payload blocks while costing logic
 	CHECK(lower.total <= cost.total);
 }
 
-TEST_CASE("CBO CTE startup charges each append segment per nonempty chunk",
+TEST_CASE("CBO CTE startup charges copied values and append segments separately",
           "[cbo][cbo_cost_search][cbo_cte_vector_work]") {
 	NativeCostModel model;
 	CostInput cte;
@@ -1772,12 +1772,12 @@ TEST_CASE("CBO CTE startup charges each append segment per nonempty chunk",
 		cte.cte_materialization_rows = rows;
 		cte.column_data_block = CostColumnDataBlock {262136, 262144, {32768}};
 		const auto single = model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
-		cte.column_data_block = CostColumnDataBlock {262136, 262144, {16384, 16384}};
+		cte.column_data_block = CostColumnDataBlock {262136, 262144, {16384, 16384}, {}, 2};
 		const auto pair = model.Estimate(cte, {}, {CostEstimate(), CostEstimate()});
 		REQUIRE(single.feasible);
 		REQUIRE(pair.feasible);
 		const auto chunks = (rows + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
-		CHECK(pair.cpu_work == single.cpu_work + chunks);
+		CHECK(pair.cpu_work == single.cpu_work + chunks + rows);
 		CHECK(pair.read_bytes == single.read_bytes);
 		CHECK(pair.write_bytes == single.write_bytes);
 		CHECK(pair.peak_memory_bytes == single.peak_memory_bytes);
