@@ -44,6 +44,8 @@ public:
 		}
 	}
 
+	optional_ptr<const ExecutionMapping> Mapping() const override;
+
 	optional_ptr<const vector<GroupExpressionId>> UnaryCoverage() const override {
 		return path;
 	}

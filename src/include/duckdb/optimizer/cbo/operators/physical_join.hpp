@@ -9,6 +9,8 @@
 namespace duckdb {
 namespace cbo {
 
+const ExecutionMapping &HashJoinMapping();
+
 //! Input slots describe execution roles. Search order does not permute these slots.
 template <CostOperation ALGORITHM>
 class PhysicalComparisonJoin final : public TypedPhysicalOperator<PhysicalComparisonJoin<ALGORITHM>> {
@@ -26,6 +28,13 @@ public:
 		    Parameters().conditions.empty()) {
 			throw InternalException("Invalid physical comparison join semantics");
 		}
+	}
+
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (ALGORITHM == CostOperation::HASH_JOIN) {
+			return HashJoinMapping();
+		}
+		return nullptr;
 	}
 
 	const LogicalComparisonJoin &Parameters() const {

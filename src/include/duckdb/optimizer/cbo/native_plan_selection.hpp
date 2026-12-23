@@ -33,9 +33,6 @@ struct AggregateExecution final : cbo::TypedPhysicalBinding<AggregateExecution> 
 	cbo::ExecutionRegistration register_projection;
 	cbo::ExecutionRegistration register_operator;
 };
-struct PublishedExecution final : cbo::TypedPhysicalBinding<PublishedExecution> {
-	cbo::UnaryFactory factory;
-};
 
 struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBinding> {
 	NativePhysicalImplementation implementation;

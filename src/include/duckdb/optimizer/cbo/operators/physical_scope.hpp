@@ -126,6 +126,9 @@ using PhysicalMaterializedCTE = PhysicalCTE<LogicalMaterializedCTE, CostOperatio
 class PhysicalDelimJoin final : public SnapshotOperator<PhysicalDelimJoin, LogicalComparisonJoin> {
 public:
 	using SnapshotOperator::SnapshotOperator;
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return HashJoinMapping();
+	}
 	bool AcceptsArity(idx_t count) const override {
 		return count == 2;
 	}

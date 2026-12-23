@@ -1,4 +1,4 @@
-#include "duckdb/optimizer/cbo/hash_join_execution.hpp"
+#include "duckdb/optimizer/cbo/execution_mapping.hpp"
 #include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
@@ -584,12 +584,8 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 	for (auto &child : node.children) {
 		FreezeSelectedBindings(context, *child);
 	}
-	if (binding.implementation == NativePhysicalImplementation::PUBLISHED) {
-		binding.Prepare<PublishedExecution>().factory =
-		    node.op->TryCast<cbo::PublishedOperator>()->version.bind(context, *binding.local_operator, binding.covered);
-		if (!binding.Prepare<PublishedExecution>().factory) {
-			throw InvalidInputException("Selected publication version unavailable");
-		}
+	if (auto mapping = node.mapping) {
+		mapping->Seal(context, node);
 		return;
 	}
 	switch (binding.implementation) {
@@ -635,25 +631,6 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		if (ungrouped) {
 			input.register_operator = cbo::BindSummary(context, aggregate.expressions, rows);
 		}
-		break;
-	}
-	case NativePhysicalImplementation::HASH_JOIN:
-	case NativePhysicalImplementation::DELIM_HASH_JOIN: {
-		auto &join = binding.local_operator->Cast<LogicalComparisonJoin>();
-		const auto &probe = *node.children.at(0);
-		const auto &build = *node.children.at(1);
-		cbo::ExecutionRegistration registration;
-		if (binding.implementation == NativePhysicalImplementation::HASH_JOIN) {
-			auto rows = probe.known_rows;
-			registration = cbo::BindHashJoin(context, join,
-			                                 rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
-		}
-		const auto &probe_types = NativeBinding(probe).local_operator->types;
-		const auto &build_types = NativeBinding(build).local_operator->types;
-		PreparedHashJoin layout(probe_types, build_types, std::move(join.conditions), join.join_type,
-		                        join.left_projection_map, join.right_projection_map, std::move(join.mark_types),
-		                        std::move(join.filter_pushdown));
-		binding.Prepare<cbo::HashJoinExecution>(std::move(layout), std::move(registration), probe_types, build_types);
 		break;
 	}
 	case NativePhysicalImplementation::PROJECTION: {

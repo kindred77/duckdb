@@ -37,7 +37,7 @@
 #include "duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
-#include "duckdb/optimizer/cbo/hash_join_execution.hpp"
+#include "duckdb/optimizer/cbo/execution_mapping.hpp"
 #include "duckdb/execution/operator/join/physical_positional_join.hpp"
 #include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
 #include "duckdb/execution/operator/join/physical_iejoin.hpp"
@@ -111,10 +111,15 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	auto child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreateSelectedPlan(generator, *node.children[slot]);
 	};
-	if (binding.implementation == NativePhysicalImplementation::PUBLISHED) {
-		auto &result = binding.Execution<PublishedExecution>().factory(generator, child(0));
+	if (auto mapping = node.mapping) {
+		cbo::ExecutionMapping::Inputs inputs;
+		inputs.reserve(node.children.size());
+		for (idx_t slot = 0; slot < node.children.size(); slot++) {
+			inputs.emplace_back(child(slot));
+		}
+		auto &result = mapping->Translate(generator.context, generator, binding, inputs);
 		if (result.GetTypes() != local.types) {
-			throw InternalException("Published physical operator changed output layout");
+			throw InternalException("Mapped physical operator changed output layout");
 		}
 		return result;
 	}
@@ -299,25 +304,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	}
 	case NativePhysicalImplementation::DELIM_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
-	case NativePhysicalImplementation::HASH_JOIN:
-	case NativePhysicalImplementation::DELIM_HASH_JOIN: {
-		auto &probe = child(0);
-		auto &build = child(1);
-		auto &fixed = binding.Execution<cbo::HashJoinExecution>();
-		if (probe.GetTypes() != fixed.probe_types || build.GetTypes() != fixed.build_types) {
-			throw InternalException("Sealed hash join input schema changed");
-		}
-		auto &join = local.Cast<LogicalComparisonJoin>();
-		auto &hash =
-		    generator.Make<PhysicalHashJoin>(join, probe, build, std::move(fixed.layout), join.estimated_cardinality);
-		if (binding.implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) {
-			return BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index);
-		}
-		if (fixed.register_operator) {
-			fixed.register_operator(generator.context, hash);
-		}
-		return hash;
-	}
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);

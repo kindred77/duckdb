@@ -24,6 +24,7 @@ struct PhysicalSourceCapabilities {
 namespace cbo {
 class LocalCostModel;
 class CostProgram;
+class ExecutionMapping;
 struct InputRequestContext;
 
 enum class Enforcement : uint8_t { SATISFIED, REQUIRED, PROHIBITED };
@@ -53,6 +54,10 @@ public:
 	const PhysicalOperatorId family;
 
 public:
+	virtual optional_ptr<const ExecutionMapping> Mapping() const {
+		return nullptr;
+	}
+
 	//! Logical steps in root-to-input order when one physical input covers a unary chain.
 	virtual optional_ptr<const vector<GroupExpressionId>> UnaryCoverage() const {
 		return nullptr;

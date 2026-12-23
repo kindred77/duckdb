@@ -61,7 +61,8 @@ private:
 class PhysicalExpression {
 public:
 	PhysicalExpression(shared_ptr<const PhysicalOperator> op_p, unique_ptr<PhysicalBinding> binding_p, idx_t version_p)
-	    : op(std::move(op_p)), implementation_version(version_p), binding(std::move(binding_p)) {
+	    : op(std::move(op_p)), mapping(op ? op->Mapping() : optional_ptr<const ExecutionMapping>()),
+	      implementation_version(version_p), binding(std::move(binding_p)) {
 		if (!binding) {
 			throw InternalException("Missing physical expression binding");
 		}
@@ -79,6 +80,8 @@ public:
 	}
 
 	const shared_ptr<const PhysicalOperator> op;
+	//! Fixed at extraction. Its lifetime is covered by the immutable operator definition.
+	const optional_ptr<const ExecutionMapping> mapping;
 	const idx_t implementation_version;
 	vector<unique_ptr<PhysicalExpression>> children;
 	vector<ColumnBinding> output_bindings;
