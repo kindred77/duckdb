@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/hash_join_execution.hpp"
 #include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
@@ -636,11 +637,23 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		}
 		break;
 	}
-	case NativePhysicalImplementation::HASH_JOIN: {
-		auto rows = node.children.at(0)->known_rows;
-		binding.Prepare<JoinExecution>().register_operator =
-		    cbo::BindHashJoin(context, binding.local_operator->Cast<LogicalComparisonJoin>(),
-		                      rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+	case NativePhysicalImplementation::HASH_JOIN:
+	case NativePhysicalImplementation::DELIM_HASH_JOIN: {
+		auto &join = binding.local_operator->Cast<LogicalComparisonJoin>();
+		const auto &probe = *node.children.at(0);
+		const auto &build = *node.children.at(1);
+		cbo::ExecutionRegistration registration;
+		if (binding.implementation == NativePhysicalImplementation::HASH_JOIN) {
+			auto rows = probe.known_rows;
+			registration = cbo::BindHashJoin(context, join,
+			                                 rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+		}
+		const auto &probe_types = NativeBinding(probe).local_operator->types;
+		const auto &build_types = NativeBinding(build).local_operator->types;
+		PreparedHashJoin layout(probe_types, build_types, std::move(join.conditions), join.join_type,
+		                        join.left_projection_map, join.right_projection_map, std::move(join.mark_types),
+		                        std::move(join.filter_pushdown));
+		binding.Prepare<cbo::HashJoinExecution>(std::move(layout), std::move(registration), probe_types, build_types);
 		break;
 	}
 	case NativePhysicalImplementation::PROJECTION: {

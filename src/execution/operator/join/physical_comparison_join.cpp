@@ -9,7 +9,18 @@ namespace duckdb {
 PhysicalComparisonJoin::PhysicalComparisonJoin(PhysicalPlan &physical_plan, LogicalOperator &op,
                                                PhysicalOperatorType type, vector<JoinCondition> conditions_p,
                                                JoinType join_type, idx_t estimated_cardinality)
-    : PhysicalJoin(physical_plan, op, type, join_type, estimated_cardinality) {
+    : PhysicalComparisonJoin(physical_plan, op, type, join_type, estimated_cardinality,
+                             PreparedJoinConditions(std::move(conditions_p))) {
+}
+
+PhysicalComparisonJoin::PhysicalComparisonJoin(PhysicalPlan &physical_plan, LogicalOperator &op,
+                                               PhysicalOperatorType type, JoinType join_type,
+                                               idx_t estimated_cardinality, PreparedJoinConditions prepared)
+    : PhysicalJoin(physical_plan, op, type, join_type, estimated_cardinality),
+      conditions(std::move(prepared.conditions)), predicate(std::move(prepared.predicate)) {
+}
+
+PreparedJoinConditions::PreparedJoinConditions(vector<JoinCondition> conditions_p) {
 	vector<JoinCondition> comparison_conditions;
 	vector<JoinCondition> arbitrary_conditions;
 
@@ -21,7 +32,7 @@ PhysicalComparisonJoin::PhysicalComparisonJoin(PhysicalPlan &physical_plan, Logi
 		}
 	}
 	conditions = std::move(comparison_conditions);
-	ReorderConditions(conditions);
+	PhysicalComparisonJoin::ReorderConditions(conditions);
 
 	if (!arbitrary_conditions.empty()) {
 		predicate = JoinCondition::CreateExpression(std::move(arbitrary_conditions));

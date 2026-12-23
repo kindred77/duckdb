@@ -26,9 +26,6 @@ struct ProjectionExecution final : cbo::TypedPhysicalBinding<ProjectionExecution
 	optional<bool> omit;
 	cbo::ExecutionRegistration register_operator;
 };
-struct JoinExecution final : cbo::TypedPhysicalBinding<JoinExecution> {
-	cbo::ExecutionRegistration register_operator;
-};
 struct AggregateExecution final : cbo::TypedPhysicalBinding<AggregateExecution> {
 	vector<idx_t> bits;
 	vector<column_t> partition_columns;

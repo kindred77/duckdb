@@ -17,12 +17,23 @@ class ColumnDataCollection;
 struct ColumnDataScanState;
 class LogicalGet;
 
+struct PreparedJoinConditions {
+	explicit PreparedJoinConditions(vector<JoinCondition> input);
+	vector<JoinCondition> conditions;
+	unique_ptr<Expression> predicate;
+};
+
 //! PhysicalJoin represents the base class of the join operators
 class PhysicalComparisonJoin : public PhysicalJoin {
 public:
 	PhysicalComparisonJoin(PhysicalPlan &physical_plan, LogicalOperator &op, PhysicalOperatorType type,
 	                       vector<JoinCondition> cond, JoinType join_type, idx_t estimated_cardinality);
 
+protected:
+	PhysicalComparisonJoin(PhysicalPlan &physical_plan, LogicalOperator &op, PhysicalOperatorType type,
+	                       JoinType join_type, idx_t estimated_cardinality, PreparedJoinConditions prepared);
+
+public:
 	vector<JoinCondition> conditions;
 	//! Non-comparison predicate for additional filtering (can be nullptr)
 	unique_ptr<Expression> predicate;

@@ -96,8 +96,10 @@ vector<const_reference<PhysicalOperator>> PhysicalJoin::GetSources() const {
 
 vector<idx_t> PhysicalJoin::FillProjectionMap(const PhysicalOperator &child,
                                               const vector<ProjectionIndex> &projection_map) {
-	const auto child_count = child.GetTypes().size();
+	return FillProjectionMap(child.GetTypes().size(), projection_map);
+}
 
+vector<idx_t> PhysicalJoin::FillProjectionMap(idx_t child_count, const vector<ProjectionIndex> &projection_map) {
 	vector<idx_t> result;
 	if (projection_map.empty()) {
 		// no projections - fill with all children

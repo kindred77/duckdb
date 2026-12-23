@@ -33,6 +33,7 @@ public:
 	static void ConstructMarkJoinResult(DataChunk &join_keys, DataChunk &left, DataChunk &result, bool found_match[],
 	                                    bool has_null, optional_ptr<const bool> found_unknown = nullptr);
 
+	static vector<idx_t> FillProjectionMap(idx_t child_count, const vector<ProjectionIndex> &projection_map);
 	static vector<idx_t> FillProjectionMap(const PhysicalOperator &child,
 	                                       const vector<ProjectionIndex> &projection_map);
 

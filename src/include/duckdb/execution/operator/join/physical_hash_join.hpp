@@ -30,17 +30,65 @@ struct ResidualPredicateInfo {
 	}
 };
 
-//! PhysicalHashJoin represents a hash loop join between two tables
-class PhysicalHashJoin : public PhysicalComparisonJoin {
-public:
-	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::HASH_JOIN;
+//! A complete key, payload and residual layout prepared before execution construction.
+struct PreparedHashJoin {
+	PreparedHashJoin(const vector<LogicalType> &lhs_input_types, const vector<LogicalType> &rhs_input_types,
+	                 vector<JoinCondition> conds, JoinType join_type,
+	                 const vector<ProjectionIndex> &left_projection_map,
+	                 const vector<ProjectionIndex> &right_projection_map, vector<LogicalType> delim_types,
+	                 unique_ptr<JoinFilterPushdownInfo> pushdown);
 
+	PreparedJoinConditions keys;
+	JoinType join_type;
+	unique_ptr<JoinFilterPushdownInfo> filter_pushdown;
 	struct JoinProjectionColumns {
 		vector<idx_t> col_idxs;
 		vector<LogicalType> col_types;
 	};
 
+	//! The types of the join keys
+	vector<LogicalType> condition_types;
+
+	//! The indices/types of the payload columns
+	JoinProjectionColumns payload_columns;
+	//! The indices/types of the lhs columns that need to be output
+	JoinProjectionColumns lhs_output_columns;
+	//! The indices/types of the rhs columns that need to be output
+	JoinProjectionColumns rhs_output_columns;
+
+	//! Duplicate eliminated types; only used for delim_joins (i.e. correlated subqueries)
+	vector<LogicalType> delim_types;
+
+	unique_ptr<ResidualPredicateInfo> residual_info;
+	//! For probe phase (includes predicate columns)
+	JoinProjectionColumns lhs_probe_columns;
+	//! Mapping from lhs_output_columns positions to lhs_probe_columns positions
+	vector<idx_t> lhs_output_in_probe;
+
+private:
+	static void ExtractResidualPredicateColumns(unique_ptr<Expression> &predicate, idx_t probe_column_count,
+	                                            vector<idx_t> &probe_column_ids, vector<idx_t> &build_column_ids);
+
+	void InitializeResidualPredicate(const vector<LogicalType> &lhs_input_types, const vector<idx_t> &probe_cols);
+
+	void InitializeBuildSide(JoinType join_type, const vector<LogicalType> &lhs_input_types,
+	                         const vector<LogicalType> &rhs_input_types,
+	                         const vector<ProjectionIndex> &right_projection_map, const vector<idx_t> &build_cols);
+	void MapResidualBuildColumns(const vector<LogicalType> &lhs_input_types, const vector<LogicalType> &rhs_input_types,
+	                             const vector<idx_t> &build_cols,
+	                             const unordered_map<idx_t, idx_t> &build_columns_in_conditions,
+	                             unordered_map<idx_t, idx_t> &build_input_to_layout);
+};
+
+//! PhysicalHashJoin represents a hash loop join between two tables
+class PhysicalHashJoin : public PhysicalComparisonJoin {
 public:
+	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::HASH_JOIN;
+
+	using JoinProjectionColumns = PreparedHashJoin::JoinProjectionColumns;
+
+	PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator &op, PhysicalOperator &left, PhysicalOperator &right,
+	                 PreparedHashJoin prepared, idx_t estimated_cardinality);
 	PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator &op, PhysicalOperator &left, PhysicalOperator &right,
 	                 vector<JoinCondition> conds, JoinType join_type,
 	                 const vector<ProjectionIndex> &left_projection_map,
@@ -131,19 +179,6 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
-
-private:
-	static void ExtractResidualPredicateColumns(unique_ptr<Expression> &predicate, idx_t probe_column_count,
-	                                            vector<idx_t> &probe_column_ids, vector<idx_t> &build_column_ids);
-
-	void InitializeResidualPredicate(const vector<LogicalType> &lhs_input_types, const vector<idx_t> &probe_cols);
-
-	void InitializeBuildSide(const vector<LogicalType> &lhs_input_types, const vector<LogicalType> &rhs_input_types,
-	                         const vector<ProjectionIndex> &right_projection_map, const vector<idx_t> &build_cols);
-	void MapResidualBuildColumns(const vector<LogicalType> &lhs_input_types, const vector<LogicalType> &rhs_input_types,
-	                             const vector<idx_t> &build_cols,
-	                             const unordered_map<idx_t, idx_t> &build_columns_in_conditions,
-	                             unordered_map<idx_t, idx_t> &build_input_to_layout);
 };
 
 } // namespace duckdb

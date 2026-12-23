@@ -47,19 +47,37 @@ PhysicalHashJoin::PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator 
                                    const vector<ProjectionIndex> &left_projection_map,
                                    const vector<ProjectionIndex> &right_projection_map, vector<LogicalType> delim_types,
                                    idx_t estimated_cardinality, unique_ptr<JoinFilterPushdownInfo> pushdown_info_p)
-    : PhysicalComparisonJoin(physical_plan, op, PhysicalOperatorType::HASH_JOIN, std::move(conds), join_type,
-                             estimated_cardinality),
-      delim_types(std::move(delim_types)) {
-	D_ASSERT(join_type != JoinType::MARK || !predicate);
-	filter_pushdown = std::move(pushdown_info_p);
+    : PhysicalHashJoin(physical_plan, op, left, right,
+                       PreparedHashJoin(left.GetTypes(), right.GetTypes(), std::move(conds), join_type,
+                                        left_projection_map, right_projection_map, std::move(delim_types),
+                                        std::move(pushdown_info_p)),
+                       estimated_cardinality) {
+}
 
+PhysicalHashJoin::PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator &op, PhysicalOperator &left,
+                                   PhysicalOperator &right, PreparedHashJoin prepared, idx_t estimated_cardinality)
+    : PhysicalComparisonJoin(physical_plan, op, PhysicalOperatorType::HASH_JOIN, prepared.join_type,
+                             estimated_cardinality, std::move(prepared.keys)),
+      condition_types(std::move(prepared.condition_types)), payload_columns(std::move(prepared.payload_columns)),
+      lhs_output_columns(std::move(prepared.lhs_output_columns)),
+      rhs_output_columns(std::move(prepared.rhs_output_columns)), delim_types(std::move(prepared.delim_types)),
+      residual_info(std::move(prepared.residual_info)), lhs_probe_columns(std::move(prepared.lhs_probe_columns)),
+      lhs_output_in_probe(std::move(prepared.lhs_output_in_probe)) {
+	filter_pushdown = std::move(prepared.filter_pushdown);
 	children.push_back(left);
 	children.push_back(right);
+}
 
-	auto &lhs_input_types = children[0].get().GetTypes();
-	auto &rhs_input_types = children[1].get().GetTypes();
-
-	for (auto &condition : conditions) {
+PreparedHashJoin::PreparedHashJoin(const vector<LogicalType> &lhs_input_types,
+                                   const vector<LogicalType> &rhs_input_types, vector<JoinCondition> conds,
+                                   JoinType join_type_p, const vector<ProjectionIndex> &left_projection_map,
+                                   const vector<ProjectionIndex> &right_projection_map,
+                                   vector<LogicalType> delim_types_p, unique_ptr<JoinFilterPushdownInfo> pushdown)
+    : keys(std::move(conds)), join_type(join_type_p), filter_pushdown(std::move(pushdown)),
+      delim_types(std::move(delim_types_p)) {
+	auto &predicate = keys.predicate;
+	D_ASSERT(join_type != JoinType::MARK || !predicate);
+	for (auto &condition : keys.conditions) {
 		D_ASSERT(condition.IsComparison());
 		condition_types.push_back(condition.GetLHS().GetReturnType());
 	}
@@ -73,7 +91,7 @@ PhysicalHashJoin::PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator 
 	}
 
 	// build lhs_output_columns
-	lhs_output_columns.col_idxs = FillProjectionMap(left, left_projection_map);
+	lhs_output_columns.col_idxs = PhysicalJoin::FillProjectionMap(lhs_input_types.size(), left_projection_map);
 	for (auto &lhs_col : lhs_output_columns.col_idxs) {
 		lhs_output_columns.col_types.push_back(lhs_input_types[lhs_col]);
 	}
@@ -96,7 +114,7 @@ PhysicalHashJoin::PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator 
 	}
 
 	// handle build side (RHS)
-	InitializeBuildSide(lhs_input_types, rhs_input_types, right_projection_map, build_cols);
+	InitializeBuildSide(join_type, lhs_input_types, rhs_input_types, right_projection_map, build_cols);
 }
 
 PhysicalHashJoin::PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator &op, PhysicalOperator &left,
@@ -106,7 +124,7 @@ PhysicalHashJoin::PhysicalHashJoin(PhysicalPlan &physical_plan, LogicalOperator 
                        nullptr) {
 }
 
-void PhysicalHashJoin::ExtractResidualPredicateColumns(unique_ptr<Expression> &predicate, idx_t probe_column_count,
+void PreparedHashJoin::ExtractResidualPredicateColumns(unique_ptr<Expression> &predicate, idx_t probe_column_count,
                                                        vector<idx_t> &probe_column_ids,
                                                        vector<idx_t> &build_column_ids) {
 	unordered_set<idx_t> probe_cols;
@@ -131,7 +149,7 @@ void PhysicalHashJoin::ExtractResidualPredicateColumns(unique_ptr<Expression> &p
 	build_column_ids.assign(build_cols.begin(), build_cols.end());
 }
 
-void PhysicalHashJoin::InitializeResidualPredicate(const vector<LogicalType> &lhs_input_types,
+void PreparedHashJoin::InitializeResidualPredicate(const vector<LogicalType> &lhs_input_types,
                                                    const vector<idx_t> &probe_cols) {
 	D_ASSERT(residual_info);
 	// build lhs_probe_columns (output + predicate columns)
@@ -172,7 +190,7 @@ void PhysicalHashJoin::InitializeResidualPredicate(const vector<LogicalType> &lh
 	}
 }
 
-void PhysicalHashJoin::InitializeBuildSide(const vector<LogicalType> &lhs_input_types,
+void PreparedHashJoin::InitializeBuildSide(JoinType join_type, const vector<LogicalType> &lhs_input_types,
                                            const vector<LogicalType> &rhs_input_types,
                                            const vector<ProjectionIndex> &right_projection_map,
                                            const vector<idx_t> &build_cols) {
@@ -181,7 +199,7 @@ void PhysicalHashJoin::InitializeBuildSide(const vector<LogicalType> &lhs_input_
 
 	// Only consider comparison conditions for the hash join conditions
 	idx_t cond_idx = 0;
-	for (auto &condition : conditions) {
+	for (auto &condition : keys.conditions) {
 		if (condition.GetRHS().GetExpressionClass() == ExpressionClass::BOUND_REF) {
 			auto build_input_idx = condition.GetRHS().Cast<BoundReferenceExpression>().Index();
 			build_columns_in_conditions.emplace(build_input_idx, cond_idx);
@@ -201,7 +219,7 @@ void PhysicalHashJoin::InitializeBuildSide(const vector<LogicalType> &lhs_input_
 	}
 
 	// for other join types
-	auto right_projection_map_copy = FillProjectionMap(children[1].get(), right_projection_map);
+	auto right_projection_map_copy = PhysicalJoin::FillProjectionMap(rhs_input_types.size(), right_projection_map);
 
 	// map ALL predicate columns (both in conditions and not)
 	MapResidualBuildColumns(lhs_input_types, rhs_input_types, build_cols, build_columns_in_conditions,
@@ -237,7 +255,7 @@ void PhysicalHashJoin::InitializeBuildSide(const vector<LogicalType> &lhs_input_
 	}
 }
 
-void PhysicalHashJoin::MapResidualBuildColumns(const vector<LogicalType> &lhs_input_types,
+void PreparedHashJoin::MapResidualBuildColumns(const vector<LogicalType> &lhs_input_types,
                                                const vector<LogicalType> &rhs_input_types,
                                                const vector<idx_t> &build_cols,
                                                const unordered_map<idx_t, idx_t> &build_columns_in_conditions,

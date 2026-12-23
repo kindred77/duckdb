@@ -37,7 +37,7 @@
 #include "duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/execution/operator/helper/physical_streaming_limit.hpp"
-#include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/optimizer/cbo/hash_join_execution.hpp"
 #include "duckdb/execution/operator/join/physical_positional_join.hpp"
 #include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
 #include "duckdb/execution/operator/join/physical_iejoin.hpp"
@@ -299,12 +299,24 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	}
 	case NativePhysicalImplementation::DELIM_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
+	case NativePhysicalImplementation::HASH_JOIN:
 	case NativePhysicalImplementation::DELIM_HASH_JOIN: {
-		auto &left = child(0);
-		auto &right = child(1);
+		auto &probe = child(0);
+		auto &build = child(1);
+		auto &fixed = binding.Execution<cbo::HashJoinExecution>();
+		if (probe.GetTypes() != fixed.probe_types || build.GetTypes() != fixed.build_types) {
+			throw InternalException("Sealed hash join input schema changed");
+		}
 		auto &join = local.Cast<LogicalComparisonJoin>();
-		auto &hash = BuildSelectedJoin(generator, join, NativePhysicalImplementation::HASH_JOIN, left, right);
-		return BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index);
+		auto &hash =
+		    generator.Make<PhysicalHashJoin>(join, probe, build, std::move(fixed.layout), join.estimated_cardinality);
+		if (binding.implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) {
+			return BuildDelimJoin(generator.context, generator, join, hash, ++generator.delim_index);
+		}
+		if (fixed.register_operator) {
+			fixed.register_operator(generator.context, hash);
+		}
+		return hash;
 	}
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
 		auto &left = child(0);
@@ -317,18 +329,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &right = child(1);
 		return generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {});
 	}
-	case NativePhysicalImplementation::HASH_JOIN:
-	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
-		auto &probe = child(0);
-		auto &build = child(1);
-		auto &join =
-		    BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), binding.implementation, probe, build);
-		if (binding.implementation == NativePhysicalImplementation::HASH_JOIN &&
-		    binding.Execution<JoinExecution>().register_operator) {
-			binding.Execution<JoinExecution>().register_operator(generator.context, join);
-		}
-		return join;
-	}
+	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::IE_JOIN:
 	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN: {
@@ -393,12 +394,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGener
 	if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN) {
 		return BuildNativeRecursiveKeyJoin(generator.context, generator, join, left, right);
 	}
-	if (implementation == NativePhysicalImplementation::HASH_JOIN) {
-		return generator.Make<PhysicalHashJoin>(join, left, right, std::move(join.conditions), join.join_type,
-		                                        join.left_projection_map, join.right_projection_map,
-		                                        std::move(join.mark_types), join.estimated_cardinality,
-		                                        std::move(join.filter_pushdown));
-	}
 	if (implementation == NativePhysicalImplementation::IE_JOIN) {
 		if (!generator.recursive_cte_tables.empty()) {
 			throw InternalException("Selected IEJoin cannot run inside a recursive CTE");
@@ -409,6 +404,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGener
 	}
 	if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
 		return generator.BuildPiecewiseMergeJoin(join, left, right);
+	}
+	if (implementation != NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+		throw InternalException("Missing selected join mapping");
 	}
 	auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, join.join_type != JoinType::MARK, true);
 	auto &result = generator.Make<PhysicalNestedLoopJoin>(generator.context, join, left, right,

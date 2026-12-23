@@ -1,4 +1,5 @@
 #include "cbo_plan_fixture.hpp"
+#include "duckdb/optimizer/cbo/hash_join_execution.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -174,6 +175,40 @@ TEST_CASE("CBO builder constructs the fixed join algorithm without legacy resele
 		REQUIRE(plan->Root().GetTypes() == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER});
 		plan->Root().Verify();
 	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO seals hash keys and payload slots before translating the join",
+          "[cbo][cbo_physical_builder][cbo_hash_layout]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hp(k INTEGER, v VARCHAR); CREATE TABLE hb(k INTEGER, v BIGINT)"));
+	con.BeginTransaction();
+	auto logical = BindPhysicalQuery(con, "SELECT a.v, b.v FROM hp a JOIN hb b ON a.k IS NOT DISTINCT FROM b.k");
+	auto join = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	REQUIRE(join);
+	auto &op = join->Cast<LogicalComparisonJoin>();
+	op.left_projection_map = {ProjectionIndex(1)};
+	op.right_projection_map = {ProjectionIndex(1)};
+	cbo::PhysicalPlan selection;
+	selection.root = MakeNativeBuilderFixture(*con.context, std::move(logical));
+	auto &selected = *selection.root->children.at(0);
+	REQUIRE(NativeBinding(selected).implementation == NativePhysicalImplementation::HASH_JOIN);
+	auto sealed = NativePlanSelection::Seal(*con.context, std::move(selection));
+	auto &layout = NativeBinding(selected).Execution<cbo::HashJoinExecution>().layout;
+	REQUIRE(layout.keys.conditions.size() == 1);
+	CHECK(layout.keys.conditions[0].GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	CHECK(layout.lhs_output_columns.col_idxs == vector<idx_t> {1});
+	CHECK(layout.payload_columns.col_idxs == vector<idx_t> {1});
+	CHECK(layout.rhs_output_columns.col_idxs == vector<idx_t> {1});
+	auto plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+	auto node = FindPhysicalType(plan->Root(), PhysicalOperatorType::HASH_JOIN);
+	REQUIRE(node);
+	const auto &hash = node->Cast<PhysicalHashJoin>();
+	CHECK(hash.conditions.at(0).GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	CHECK(hash.lhs_output_columns.col_types == vector<LogicalType> {LogicalType::VARCHAR});
+	CHECK(hash.payload_columns.col_types == vector<LogicalType> {LogicalType::BIGINT});
+	plan->Root().Verify();
 	con.Rollback();
 }
 
