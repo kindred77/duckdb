@@ -1,0 +1,121 @@
+{
+  "commit": "6da107ac1513ffd3117d42053a39e3f0b4c011ca",
+  "tree": "f87a6c583a3957265186d493efae5feb11d7fab5",
+  "version": "v2.1.0-dev100124",
+  "verified_files": 33705,
+  "build": "Linux RelWithDebInfo Ninja -j1",
+  "build_result": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 76.0,
+    "log_sha256": "c34b1a8d7f3be2f1aa5ea3961c347a8dd81527fcc4b7ad8fa53946af80ae995c"
+  },
+  "build_warnings": {
+    "rocksdb": 6,
+    "C compiler -frtti": 1
+  },
+  "runtime_sha256": {
+    "duckdb": "f066e9681d549956ff55f53fcedeb1c75c32cca1738d122415b12db594a69f97",
+    "libduckdb.so": "d0e23d97590572657bec6417be5f8f43ecf3db64ed34d483b158d33f62cd84c2",
+    "test.duckdb_extension": "2e81170a18693d3702df4f0ce55215c0273097ce26262369ed8fc76f8dc6cad6",
+    "rocksdb.duckdb_extension": "45fba225b51b741a85082d5a1a2ae942a05d7ec84e1122bf679dadd8629bf152",
+    "duckdb_tests.duckdb_extension": "61f5bbb8097c936f023bae3e082e64544305eecb588aff519cbb00e1cc47d1d9",
+    "yihudb_rocks_tests.duckdb_extension": "b2eb334fbf8e9750aeee4433af23c56f0ab6272c911b2fe5260c093ce9977cbf"
+  },
+  "runner": "scripts/ci/run_tests.py duckdb_tests --workers 1 --max-retries 0 --timeout-policy fail --test-flags=\"--max-threads 2\" except reset without thread override. Two CPU affinity throughout.",
+  "pool": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 41.0,
+    "log_sha256": "031c7985aa2c706798535c572ee458e097b428dbd235c1a1f6de80b7fa7ee4ee",
+    "passed": 18,
+    "skipped": 0,
+    "seconds": 3,
+    "selection_tsv_sha256": "303d412f2e6cc4f28c1681d091a904a8949743416f12d736c11d58531a33003f",
+    "tests": [
+      "BlockAllocator padding follows the selected shared BufferPool lifetime",
+      "Buffer pool counts cached reservations before granting the last bytes",
+      "BufferPoolReservation move assignment releases old reservation",
+      "Concurrent first spills and temporary buffer cleanup",
+      "Eviction consumes purge survivors before recently unpinned buffers",
+      "Hash buffer eviction can retry a failed spill without another unpin",
+      "Hash buffer eviction entries survive reuse and queue purging",
+      "Hash buffer unpin restores an entry consumed while pinned",
+      "Hash buffers reuse live eviction entries without changing tracked or storage-page recency",
+      "Rounded FileBuffer capacity does not change spill lengths",
+      "Temporary buffer cleanup after spill and destruction policy changes",
+      "Test buffer pool eviction: SetLimit evicts object cache",
+      "Test buffer pool eviction: failed to allocate space if every page and object cache entries non-evictable",
+      "Test buffer pool eviction: non-evictable objects are kept",
+      "Test buffer pool eviction: pages before object cache",
+      "Test buffer pool eviction: pinned pages can evict object cache",
+      "Test eviction queue: dead_nodes invariants hold under destroyable block churn",
+      "Test eviction queue: dead_nodes is incremented only for blocks with live queue entries"
+    ]
+  },
+  "gate": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 76.0,
+    "log_sha256": "b240933abb14efb54016232d70d7b118b2f7b2de1512f01580c64cf699b02901",
+    "passed": 1359,
+    "skipped": 0,
+    "seconds": 394,
+    "selection_tsv_sha256": "0b26fa55d73fa634cc47f88d37cdfd260de06d2e0321a72a2a8b079b093a2885"
+  },
+  "warnings_as_errors": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 63.0,
+    "log_sha256": "97d49e47e2c1a00402ab5124a00ffd4efd911e9bffde310f984fb6fc5c60b03f",
+    "passed": 44,
+    "skipped": 0,
+    "seconds": 8,
+    "selection_tsv_sha256": "70fcec3cd5dca928c4011232f781450d23687b2ca70c3dfea6b94e015ad0ec6c"
+  },
+  "disable_optimizer": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 48.0,
+    "log_sha256": "0755ec77689e3ca42762f43154716838cd812c411c3c8002128bf2c068b3abc2",
+    "passed": 44,
+    "skipped": 0,
+    "seconds": 6,
+    "selection_tsv_sha256": "70fcec3cd5dca928c4011232f781450d23687b2ca70c3dfea6b94e015ad0ec6c"
+  },
+  "default": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 66.0,
+    "log_sha256": "b6fc25ed5ff65e608ac294ee037114424df3572025921d3469acc6391aed27d0",
+    "passed": 10,
+    "skipped": 0,
+    "seconds": 55,
+    "selection_tsv_sha256": "6c9a70adfd62b09f065b59c9d5b06aa7ffa258442bee382eccf24077f1374136",
+    "tests": [
+      "Aggregate memory accounting tracks hits and replacement tuple storage",
+      "Repeated scan pushdown separates mandatory filters from optional and runtime filters",
+      "Test executing an optimized plan with a flipped delim join",
+      "test/optimizer/partial_aggregate_pushdown_exported_state_external.test_slow",
+      "test/optimizer/projection_placement.test",
+      "test/optimizer/statistics/finite_filter_range_cardinality.test",
+      "test/optimizer/zonemaps.test",
+      "test/sql/cte/materialized/cte_runtime_filter_sibling_dependencies.test",
+      "test/sql/sql_export/rewrite_qualification.test",
+      "test/sql/table_function/duckdb_functions.test_slow"
+    ]
+  },
+  "reset": {
+    "returncode": 0,
+    "thermal_abort": false,
+    "peak_cpu_c": 43.0,
+    "log_sha256": "ef5f2e56526803046c4fd8229ff941a271eaef977cd0aae2466ba56622ed4159",
+    "passed": 1,
+    "skipped": 0,
+    "seconds": 0,
+    "selection_tsv_sha256": "c574722936fcf3cac330df6b9bd1837dfc6d7d98aca332b0d05c2912cb01cf96",
+    "tests": [
+      "test/sql/settings/reset/reset_threads.test"
+    ]
+  }
+}
