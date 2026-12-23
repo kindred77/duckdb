@@ -35,6 +35,10 @@ public:
 		return arity == (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_GET ? 0 : 1);
 	}
 
+	SourceBehavior Sources() const override {
+		return LOGICAL::TYPE == LogicalOperatorType::LOGICAL_GET ? SourceBehavior::SINGLE : SourceBehavior::PROBE;
+	}
+
 	bool PreservesOrder() const override {
 		return LOGICAL::TYPE != LogicalOperatorType::LOGICAL_GET;
 	}

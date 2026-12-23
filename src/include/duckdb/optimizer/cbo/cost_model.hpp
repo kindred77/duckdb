@@ -298,6 +298,7 @@ struct LocalCostInput {
 	double expression_work;
 	const optional<TableScanWork> &scan_work;
 	CostFinalizeSource finalize_source;
+	idx_t build_child;
 };
 
 struct LocalCost {
@@ -318,6 +319,19 @@ public:
 	virtual LocalCost LowerBound(const LocalCostInput &input) const {
 		return {};
 	}
+};
+
+class JoinCostModel final : public LocalCostModel {
+public:
+	explicit JoinCostModel(CostOperation operation_p) : operation(operation_p) {
+	}
+	LocalCost Estimate(const LocalCostInput &input) const override;
+	LocalCost LowerBound(const LocalCostInput &input) const override {
+		return Estimate(input);
+	}
+
+private:
+	const CostOperation operation;
 };
 
 class RelationalCostModel final : public LocalCostModel {

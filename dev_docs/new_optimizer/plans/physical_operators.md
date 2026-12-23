@@ -142,7 +142,7 @@ Translator 的输入为已封闭的 `cbo::PhysicalPlan` 与宿主构造上下文
 
 ### 第三阶段 验证架构完整性
 
-- [ ] **3.1** 迁移 HashJoin、NestedLoopJoin，验证多输入、输入角色、子优化顺序与属性请求。
+- [x] **3.1** 迁移 HashJoin、NestedLoopJoin，验证多输入、输入角色、子优化顺序与属性请求。
 - [ ] **3.2** 迁移 HashAggregate、PerfectHashAggregate 和 Order Enforcer，验证复杂属性、强制方式、成本竞争与资源拒绝。
 - [ ] **3.3** 使用非 Native 测试提供方，执行第 4、6 节的自定义算子、跨算子融合、自动版本接入和独立成本模型用例。
 

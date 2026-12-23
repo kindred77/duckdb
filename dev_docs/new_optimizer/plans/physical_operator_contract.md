@@ -134,3 +134,9 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 - 定向 133/133 通过，零跳过。2.2 选择加新封闭用例、普通与分阶段及查找扫描、位置扫描、逻辑检查与依赖、投影省略和成本、宿主拒绝下推的行号与结构字段过滤。
 - `CBO sealed scan filter projection translates once after search and executes repeatedly` 在零预算和常规搜索下分别封闭计划。离开 Memo、Binder、提供方和搜索作用域后翻译，拒绝二次消费，核对执行算子与重复执行结果，含重排、重复列、NULL 及列表。
 - 既有哈希冲突、独立 Memo 换列、共享 CostContext 按出现展开与实际连接胜者用例覆盖不同参数、重复出现及父选非最低价孩子。补充取消、分阶段恢复、定价恢复及投影槽位 7/7 通过，零跳过。Ninja 复查无待编译对象。第二阶段按试点范围验收。
+
+### 3.1 连接算子验收
+
+从 `76a833db63a` 迁移比较连接的 HashJoin 和 NestedLoopJoin。算子定义持有连接语义、局部成本、输入角色和属性要求。HashJoin 先优化构建侧再优化探测侧，NestedLoopJoin 按输入顺序优化。现有 SelfEvol 哈希连接绑定在封闭前确定。
+
+定向 143/143 通过，零跳过。在 2.3 范围上增加原生连接顺序、单源、混合哈希键、分段归并连接及基数改变选胜对照。首次回归发现替换算子在封闭时已提前失败，拆分为算子替换与伪造单源证明两项独立检查后重跑通过。

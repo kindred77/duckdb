@@ -36,7 +36,12 @@ void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 }
 
 vector<idx_t> SearchCandidate::GetChildOptimizationOrder() const {
-	auto order = child_optimization_order;
+	auto order = op ? op->ChildOptimizationOrder() : vector<idx_t>();
+	if (order.empty()) {
+		order = child_optimization_order;
+	} else if (!child_optimization_order.empty() && child_optimization_order != order) {
+		throw InternalException("CBO candidate changed its physical child optimization order");
+	}
 	if (order.empty()) {
 		for (idx_t i = 0; i < children.size(); i++) {
 			order.push_back(i);

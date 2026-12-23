@@ -4808,7 +4808,20 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 		}
 	});
 	REQUIRE(changed_join);
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(forged_join)),
+	REQUIRE_THROWS_WITH(NativePlanSelection::Seal(*con.context, {std::move(forged_join)}),
+	                    Catch::Contains("physical operator changed before sealing"));
+
+	auto forged_proof = NativePlanSelection::ExtractPhysicalTree(memo, root, *first.best, provider, budget, *binder);
+	bool changed_proof = false;
+	VisitSelectedFixture(*forged_proof, [&](cbo::PhysicalExpression &node) {
+		if (NativeBinding(node).implementation == NativePhysicalImplementation::HASH_JOIN) {
+			REQUIRE_FALSE(node.single_source);
+			node.single_source = true;
+			changed_proof = true;
+		}
+	});
+	REQUIRE(changed_proof);
+	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(forged_proof)),
 	                    Catch::Contains("single source"));
 
 	Memo union_memo;

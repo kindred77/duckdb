@@ -13,6 +13,9 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 namespace cbo {
 class LocalCostModel;
 
+enum class InputRole : uint8_t { INPUT, PROBE, BUILD };
+enum class SourceBehavior : uint8_t { SINGLE, PROBE, MULTIPLE };
+
 //! Immutable implementation semantics. The enclosing expression owns its input slots.
 class PhysicalOperator {
 public:
@@ -29,6 +32,18 @@ public:
 
 	virtual bool AcceptsArity(idx_t arity) const {
 		return true;
+	}
+
+	virtual InputRole Role(idx_t slot) const {
+		return InputRole::INPUT;
+	}
+
+	virtual vector<idx_t> ChildOptimizationOrder() const {
+		return {};
+	}
+
+	virtual SourceBehavior Sources() const {
+		return SourceBehavior::MULTIPLE;
 	}
 
 	virtual bool PreservesOrder() const {

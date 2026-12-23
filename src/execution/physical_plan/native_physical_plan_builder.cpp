@@ -1261,6 +1261,13 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		    PrepareNativeFilter(binding.local_operator->Cast<LogicalFilter>(),
 		                        std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(binding.program));
 		break;
+	case NativePhysicalImplementation::HASH_JOIN: {
+		auto rows = node.children.at(0)->known_rows;
+		binding.register_operator =
+		    selfevol::SelectHashJoin(context, binding.local_operator->Cast<LogicalComparisonJoin>(),
+		                             rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+		break;
+	}
 	case NativePhysicalImplementation::PROJECTION: {
 		auto &projection = binding.local_operator->Cast<LogicalProjection>();
 		auto &input = *node.children.at(0);
@@ -1271,7 +1278,7 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		binding.omit_projection = omit;
 		if (!omit) {
 			auto rows = input.known_rows;
-			binding.register_projection =
+			binding.register_operator =
 			    selfevol::SelectProjection(context, projection.expressions,
 			                               rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
 		}
@@ -1523,8 +1530,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &projection =
 		    generator.Make<PhysicalProjection>(local.types, std::move(local.expressions), local.estimated_cardinality);
 		projection.children.push_back(input);
-		if (binding.register_projection) {
-			binding.register_projection(generator.context, projection);
+		if (binding.register_operator) {
+			binding.register_operator(generator.context, projection);
 		}
 		return projection;
 	}
@@ -1589,11 +1596,20 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &right = child(1);
 		return price(generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {}));
 	}
-	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
 	case NativePhysicalImplementation::HASH_JOIN:
-	case NativePhysicalImplementation::IE_JOIN:
-	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 	case NativePhysicalImplementation::NESTED_LOOP_JOIN: {
+		auto &probe = child(0);
+		auto &build = child(1);
+		auto &join =
+		    BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), binding.implementation, probe, build);
+		if (binding.register_operator) {
+			binding.register_operator(generator.context, join);
+		}
+		return join;
+	}
+	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
+	case NativePhysicalImplementation::IE_JOIN:
+	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
 		return price(

@@ -2363,6 +2363,26 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction",
 			auto expected_order = recipe.implementation != NativePhysicalImplementation::NESTED_LOOP_JOIN
 			                          ? vector<idx_t> {1, 0}
 			                          : vector<idx_t> {0, 1};
+			if (recipe.implementation == NativePhysicalImplementation::HASH_JOIN ||
+			    recipe.implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+				REQUIRE(candidate.op);
+				REQUIRE(candidate.op->Role(0) == cbo::InputRole::PROBE);
+				REQUIRE(candidate.op->Role(1) == cbo::InputRole::BUILD);
+				REQUIRE_THROWS(candidate.op->Role(2));
+				REQUIRE(candidate.op->ChildOptimizationOrder() == expected_order);
+				REQUIRE(candidate.op->CostModel());
+				CHECK(candidate.op->Sources() == (recipe.implementation == NativePhysicalImplementation::HASH_JOIN
+				                                      ? cbo::SourceBehavior::MULTIPLE
+				                                      : cbo::SourceBehavior::PROBE));
+				RequiredProperties parent;
+				parent.single_source = true;
+				RequiredProperties probe;
+				RequiredProperties build;
+				candidate.op->RequireInput(0, parent, probe);
+				candidate.op->RequireInput(1, parent, build);
+				CHECK(probe.single_source == (recipe.implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN));
+				CHECK_FALSE(build.single_source);
+			}
 			CHECK(candidate.GetChildOptimizationOrder() == expected_order);
 			auto properties = candidate.derive(required, {});
 			REQUIRE(properties.Satisfies(required, LocalTopology()));

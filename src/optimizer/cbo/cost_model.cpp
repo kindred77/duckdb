@@ -384,6 +384,24 @@ bool CostResources::operator==(const CostResources &other) const {
 	       require_known_memory == other.require_known_memory;
 }
 
+cbo::LocalCost cbo::JoinCostModel::Estimate(const LocalCostInput &input) const {
+	if (input.operation != operation || input.inputs.size() != 2 || input.build_child > 1 ||
+	    (operation != CostOperation::HASH_JOIN && operation != CostOperation::NESTED_LOOP_JOIN)) {
+		throw InvalidInputException("Invalid physical join cost request");
+	}
+	const auto &build = input.inputs[input.build_child];
+	const auto &probe = input.inputs[1 - input.build_child];
+	auto build_bytes = MultiplyCost(build.local_rows, build.width_bytes);
+	auto bytes = AddCost(build_bytes, MultiplyCost(probe.local_rows, probe.width_bytes));
+	auto rows = AddCost(build.local_rows, probe.local_rows);
+	if (operation == CostOperation::NESTED_LOOP_JOIN) {
+		rows = MultiplyCost(build.local_rows, probe.local_rows);
+		bytes = AddCost(bytes, MultiplyCost(build_bytes, probe.local_rows));
+	}
+	return {AddCost(input.expression_work, AddCost(rows, input.output.local_rows)), bytes, 0, build.local_rows,
+	        build_bytes};
+}
+
 cbo::LocalCost cbo::RelationalCostModel::Estimate(const LocalCostInput &input) const {
 	double cpu = input.expression_work;
 	double read_bytes = 0;
@@ -861,6 +879,28 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.statistics_unknown = result.statistics_unknown || source.has_unknown_rows;
 		read_bytes = AddCost(read_bytes, MultiplyCost(source.local_rows, source.width_bytes));
 	}
+	auto apply_local_cost = [&](const cbo::LocalCostModel &fallback) {
+		const cbo::LocalCostModel &model = local ? *local : fallback;
+		const cbo::LocalCostInput request {input.operation,      input.output,    input.inputs,
+		                                   input.extra_cpu_work, input.scan_work, input.finalize_source,
+		                                   input.build_child};
+		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
+		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
+		                   quote.state_bytes}) {
+			ValidateCostNumber(value);
+		}
+		// Native nested loops charge the build before probing, even for an empty probe.
+		if ((input.operation != CostOperation::NESTED_LOOP_JOIN && quote.startup_cpu > quote.cpu_work) ||
+		    quote.startup_bytes > AddCost(quote.read_bytes, quote.write_bytes)) {
+			throw InvalidInputException("CBO local startup exceeds total work");
+		}
+		cpu = quote.cpu_work;
+		read_bytes = quote.read_bytes;
+		write_bytes = quote.write_bytes;
+		startup_cpu = quote.startup_cpu;
+		startup_bytes = quote.startup_bytes;
+		memory = AddCost(memory, quote.state_bytes);
+	};
 	switch (input.operation) {
 	case CostOperation::UNION_ALL:
 		// UNION ALL connects child pipelines without a row-processing operator.
@@ -939,23 +979,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!local && input.operation == CostOperation::PROVIDER) {
 			throw InvalidInputException("Missing provider cost model");
 		}
-		const cbo::LocalCostModel &model = local ? *local : relational;
-		const cbo::LocalCostInput request {input.operation,      input.output,    input.inputs,
-		                                   input.extra_cpu_work, input.scan_work, input.finalize_source};
-		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
-		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
-		                   quote.state_bytes}) {
-			ValidateCostNumber(value);
-		}
-		if (quote.startup_cpu > quote.cpu_work || quote.startup_bytes > AddCost(quote.read_bytes, quote.write_bytes)) {
-			throw InvalidInputException("CBO local startup exceeds total work");
-		}
-		cpu = quote.cpu_work;
-		read_bytes = quote.read_bytes;
-		write_bytes = quote.write_bytes;
-		startup_cpu = quote.startup_cpu;
-		startup_bytes = quote.startup_bytes;
-		memory = AddCost(memory, quote.state_bytes);
+		apply_local_cost(relational);
 		break;
 	}
 	case CostOperation::TABLE_IN_OUT:
@@ -1126,15 +1150,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		auto &probe = input.inputs[1 - input.build_child];
 		result.build_rows = build.local_rows;
 		result.probe_rows = probe.local_rows;
-		if (input.operation == CostOperation::HASH_JOIN) {
-			cpu = AddCost(cpu, AddCost(AddCost(build.local_rows, probe.local_rows), input.output.local_rows));
-		} else {
-			cpu = AddCost(cpu, AddCost(MultiplyCost(build.local_rows, probe.local_rows), input.output.local_rows));
-			read_bytes =
-			    AddCost(read_bytes, MultiplyCost(MultiplyCost(build.local_rows, build.width_bytes), probe.local_rows));
-		}
-		startup_cpu = build.local_rows;
-		startup_bytes = MultiplyCost(build.local_rows, build.width_bytes);
+		apply_local_cost(cbo::JoinCostModel(input.operation));
 		if (cache_delim) {
 			const auto cached = MultiplyCost(probe.local_rows, probe.width_bytes);
 			memory =

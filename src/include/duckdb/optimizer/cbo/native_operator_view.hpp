@@ -80,6 +80,7 @@ public:
 	unique_ptr<LogicalOperator> CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions,
 	                                                        vector<unique_ptr<Expression>> groups) const;
 	const LogicalOperator &GetOperator() const;
+	bool MatchesParameters(const NativeOperatorSnapshot &other) const;
 	const vector<ColumnBinding> &GetOutputBindings() const;
 	const vector<vector<ColumnBinding>> &GetChildOutputBindings() const;
 	const vector<vector<LogicalType>> &GetChildOutputTypes() const;

@@ -80,7 +80,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ### 物理算子架构改造
 
-**当前进度**　已验收 2/5 个阶段。第二阶段试点已验证释放 Memo 和 Binder 后独立翻译、重复执行，定向 133 项及补充 7 项通过。继续 3.1 的多输入连接算子。
+**当前进度**　已验收 2/5 个阶段。第三阶段已验证两种连接算子的输入角色、优化顺序与单源请求，定向 143 项通过。继续 3.2 聚合与排序强制。
 
 本表是物理算子改造的进度入口。[实施方案第 7 节](plans/physical_operators.md#7-实施顺序与退出条件)定义 15 个步骤及各阶段退出条件。上文 #4、#6 用于追溯相关合同，改造进度统一按下表汇报。
 
@@ -88,7 +88,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 | --- | --- | --- | --- | --- | --- |
 | 1 | [现状审计与设计冻结](plans/physical_operators.md#第一阶段-现状审计与设计冻结) | 1.1–1.3 | 已验收 | 3/3 | [清点与基线](plans/physical_operator_contract.md#第一阶段行为基线) |
 | 2 | [建立物理算子体系，贯通完整链路](plans/physical_operators.md#第二阶段-建立物理算子体系贯通完整链路) | 2.1–2.3 | 已验收 | 3/3 | [2.1 独立物理表达式](plans/physical_operator_contract.md#21-独立物理表达式与验收) · [2.2 搜索](plans/physical_operator_contract.md#22-实现规则与验收) · [2.3 翻译](plans/physical_operator_contract.md#23-计划封闭与翻译验收) |
-| 3 | [验证架构完整性](plans/physical_operators.md#第三阶段-验证架构完整性) | 3.1–3.3 | 待开始 | 0/3 | — |
+| 3 | [验证架构完整性](plans/physical_operators.md#第三阶段-验证架构完整性) | 3.1–3.3 | 进行中 | 1/3 | [3.1 连接](plans/physical_operator_contract.md#31-连接算子验收) |
 | 4 | [全量迁移现有物理实现](plans/physical_operators.md#第四阶段-全量迁移现有物理实现) | 4.1–4.4 | 待开始 | 0/4 | — |
 | 5 | [清理与验收](plans/physical_operators.md#第五阶段-清理与验收) | 5.1–5.2 | 待开始 | 0/2 | — |
 

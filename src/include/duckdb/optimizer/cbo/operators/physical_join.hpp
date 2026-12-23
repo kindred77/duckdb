@@ -1,0 +1,87 @@
+#pragma once
+
+#include "duckdb/optimizer/cbo/cost_model.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+
+namespace duckdb {
+namespace cbo {
+
+//! Input slots describe execution roles. Search order does not permute these slots.
+template <CostOperation ALGORITHM>
+class PhysicalComparisonJoin final : public TypedPhysicalOperator<PhysicalComparisonJoin<ALGORITHM>> {
+public:
+	static constexpr idx_t PROBE = 0;
+	static constexpr idx_t BUILD = 1;
+	static_assert(ALGORITHM == CostOperation::HASH_JOIN || ALGORITHM == CostOperation::NESTED_LOOP_JOIN,
+	              "Invalid comparison join implementation");
+
+	PhysicalComparisonJoin(PhysicalOperatorId family, idx_t identity_p,
+	                       shared_ptr<const NativeOperatorSnapshot> semantics_p)
+	    : TypedPhysicalOperator<PhysicalComparisonJoin<ALGORITHM>>(family), identity(identity_p),
+	      semantics(std::move(semantics_p)) {
+		if (!semantics || semantics->GetOperator().type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    Parameters().conditions.empty()) {
+			throw InternalException("Invalid physical comparison join semantics");
+		}
+	}
+
+	const LogicalComparisonJoin &Parameters() const {
+		return semantics->GetOperator().Cast<LogicalComparisonJoin>();
+	}
+
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == 2;
+	}
+
+	InputRole Role(idx_t slot) const override {
+		if (slot > BUILD) {
+			throw InternalException("Invalid physical join input slot");
+		}
+		return slot == PROBE ? InputRole::PROBE : InputRole::BUILD;
+	}
+
+	vector<idx_t> ChildOptimizationOrder() const override {
+		if constexpr (ALGORITHM == CostOperation::HASH_JOIN) {
+			return {BUILD, PROBE};
+		}
+		return {PROBE, BUILD};
+	}
+
+	SourceBehavior Sources() const override {
+		if (ALGORITHM == CostOperation::HASH_JOIN || PropagatesBuildSide(Parameters().join_type)) {
+			return SourceBehavior::MULTIPLE;
+		}
+		return SourceBehavior::PROBE;
+	}
+
+	void RequireInput(idx_t slot, const RequiredProperties &parent, RequiredProperties &input) const override {
+		input.single_source =
+		    Role(slot) == InputRole::PROBE && Sources() == SourceBehavior::PROBE && parent.single_source;
+	}
+
+	optional_ptr<const LocalCostModel> CostModel() const override {
+		return model;
+	}
+
+	bool Equals(const PhysicalComparisonJoin &other) const {
+		return identity == other.identity &&
+		       (semantics == other.semantics || semantics->MatchesParameters(*other.semantics));
+	}
+
+	hash_t HashParameters() const override {
+		return CombineHash(Hash(identity), Hash(static_cast<uint8_t>(Parameters().join_type)));
+	}
+
+private:
+	const idx_t identity;
+	const shared_ptr<const NativeOperatorSnapshot> semantics;
+	const JoinCostModel model {ALGORITHM};
+};
+
+using PhysicalHashJoin = PhysicalComparisonJoin<CostOperation::HASH_JOIN>;
+using PhysicalNestedLoopJoin = PhysicalComparisonJoin<CostOperation::NESTED_LOOP_JOIN>;
+
+} // namespace cbo
+} // namespace duckdb

@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
@@ -374,7 +375,7 @@ RequiredProperties NativeSourceRequest(const RequiredProperties &required) {
 	result.native_single_source = required.native_single_source;
 	return result;
 }
-enum class NativeSourceKind : uint8_t { SINGLE, PROBE, MULTIPLE };
+using NativeSourceKind = cbo::SourceBehavior;
 
 NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplementation implementation) {
 	switch (implementation) {
@@ -447,12 +448,12 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 
 template <class OP, class LOGICAL>
 void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
-                            idx_t arity) {
+                            idx_t arity, LogicalOperatorType root = LOGICAL::TYPE) {
 	cbo::ImplementationRule rule;
 	rule.name = std::move(name);
 	rule.family = EncodeNativePhysicalOperator(implementation);
-	rule.pattern = MemoPattern::CreateOperatorPattern(LOGICAL::TYPE,
-	                                                  vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
+	rule.pattern =
+	    MemoPattern::CreateOperatorPattern(root, vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
 	rule.legal = [implementation](const LogicalOperator &op, idx_t count) {
 		return NativePhysicalPlanBuilder::IsSupported(op, implementation, count);
 	};
@@ -542,11 +543,9 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		return {NativePhysicalImplementation::ASOF_JOIN, NativePhysicalImplementation::ASOF_LOOP_JOIN};
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		using Impl = NativePhysicalImplementation;
-		vector<Impl> joins;
+		auto joins = std::move(matches);
 		if (NativePhysicalPlanBuilder::IsSupported(op, Impl::PIECEWISE_MERGE_JOIN, child_count)) {
-			joins = {Impl::NESTED_LOOP_JOIN, Impl::PIECEWISE_MERGE_JOIN};
-		} else {
-			joins = {Impl::HASH_JOIN, Impl::NESTED_LOOP_JOIN};
+			joins.push_back(Impl::PIECEWISE_MERGE_JOIN);
 		}
 		if (op.Cast<LogicalComparisonJoin>().conditions.size() >= 2 &&
 		    NativePhysicalPlanBuilder::IsSupported(op, Impl::IE_JOIN, child_count)) {
@@ -663,6 +662,12 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	                                                           NativePhysicalImplementation::FILTER, 1);
 	RegisterRelationalRule<cbo::PhysicalProjection, LogicalProjection>(registry, "ProjectToProjection",
 	                                                                   NativePhysicalImplementation::PROJECTION, 1);
+	RegisterRelationalRule<cbo::PhysicalHashJoin, LogicalComparisonJoin>(registry, "ComparisonToHashJoin",
+	                                                                     NativePhysicalImplementation::HASH_JOIN, 2,
+	                                                                     LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	RegisterRelationalRule<cbo::PhysicalNestedLoopJoin, LogicalComparisonJoin>(
+	    registry, "ComparisonToNestedLoopJoin", NativePhysicalImplementation::NESTED_LOOP_JOIN, 2,
+	    LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
 }
 
 struct NativePhysicalCandidateProvider::State {
@@ -6472,7 +6477,7 @@ struct NativePhysicalCandidateProvider::State {
 				return nullopt;
 			}
 		}
-		const auto source_kind = NativeSources(op, implementation);
+		const auto source_kind = definition ? definition->Sources() : NativeSources(op, implementation);
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
 		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		const bool required_materialization = cte && RequiresCTEMaterialization(environment);
@@ -6504,8 +6509,7 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.delim_producer = producer;
 			delim_scans = statistics.GetDelimScans(expression);
 		}
-		if (implementation == NativePhysicalImplementation::HASH_JOIN ||
-		    implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
+		if (implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
 		    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
 		    implementation == NativePhysicalImplementation::ASOF_JOIN ||
 		    implementation == NativePhysicalImplementation::IE_JOIN ||
@@ -6652,6 +6656,9 @@ struct NativePhysicalCandidateProvider::State {
 		} else if (definition) {
 			for (idx_t slot = 0; slot < child_requests.size(); slot++) {
 				definition->RequireInput(slot, required, child_requests[slot]);
+				if (definition->Role(slot) == cbo::InputRole::BUILD) {
+					result.cost.build_child = slot;
+				}
 			}
 		}
 		if (staged_filter) {
@@ -6662,7 +6669,8 @@ struct NativePhysicalCandidateProvider::State {
 			child_requests[0].allow_distinct_limit_projection = child_requests[0].distinct_limit.IsValid();
 		}
 
-		if (source_kind == NativeSourceKind::PROBE) {
+		if (source_kind == NativeSourceKind::PROBE &&
+		    (!definition || definition->Role(source_child) == cbo::InputRole::INPUT)) {
 			child_requests[source_child].single_source = required.single_source;
 		}
 		vector<idx_t> partition_input;
@@ -7243,7 +7251,7 @@ struct NativePhysicalCandidateProvider::State {
 		bool materialized_cte = false;
 	};
 
-	vector<SourceRequestVariant> SourceVariants(GroupExpressionId expression,
+	vector<SourceRequestVariant> SourceVariants(GroupExpressionId expression, const SearchCandidate &candidate,
 	                                            NativePhysicalImplementation implementation,
 	                                            const RequiredProperties &required,
 	                                            const SearchEnvironment &environment, NativeCandidateWork &work) {
@@ -7301,9 +7309,13 @@ struct NativePhysicalCandidateProvider::State {
 		case NativePhysicalImplementation::CROSS_PRODUCT:
 			routing = SourceRequestRouting::PROBE;
 			break;
+		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+			if (candidate.op && candidate.op->Sources() == NativeSourceKind::PROBE) {
+				routing = SourceRequestRouting::PROBE;
+			}
+			break;
 		case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 		case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
-		case NativePhysicalImplementation::NESTED_LOOP_JOIN:
 			if (!PropagatesBuildSide(op.Cast<LogicalJoin>().join_type)) {
 				routing = SourceRequestRouting::PROBE;
 			}
@@ -7378,7 +7390,8 @@ struct NativePhysicalCandidateProvider::State {
 			DerivedProperties facts;
 			SetNativeSourceProperties(facts, DescribeNativeSourceCapabilities(op, implementation, {}),
 			                          preserve_insertion_order);
-			facts.single_source = NativeSources(op, implementation) == NativeSourceKind::SINGLE;
+			facts.single_source = (candidate.op ? candidate.op->Sources() : NativeSources(op, implementation)) ==
+			                      NativeSourceKind::SINGLE;
 			facts.native_single_source = facts.single_source;
 			return facts.Satisfies(NativeSourceRequest(required), environment.topology)
 			           ? vector<SourceRequestVariant> {{routing, nullopt, optional_idx(), nullopt, optional_idx()}}
@@ -7442,7 +7455,8 @@ struct NativePhysicalCandidateProvider::State {
 				    !RequiresCTEMaterialization(environment)) {
 					materialized_cte = Build(expression, implementation, required, environment, work, true);
 				}
-				for (const auto &variant : SourceVariants(expression, implementation, required, environment, work)) {
+				for (const auto &variant :
+				     SourceVariants(expression, *candidate, implementation, required, environment, work)) {
 					const auto &base = variant.materialized_cte ? materialized_cte : candidate;
 					if (!base) {
 						continue;

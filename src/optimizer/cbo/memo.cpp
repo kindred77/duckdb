@@ -1935,6 +1935,21 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 	}
 }
 
+bool NativeOperatorSnapshot::MatchesParameters(const NativeOperatorSnapshot &other) const {
+	const auto &left = GetOperator();
+	const auto &right = other.GetOperator();
+	if (GetOutputBindings() != other.GetOutputBindings() ||
+	    GetChildOutputBindings() != other.GetChildOutputBindings() || left.types.size() != right.types.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < left.types.size(); i++) {
+		if (!left.types[i].EqualsIncludingCollation(right.types[i])) {
+			return false;
+		}
+	}
+	return OperatorParametersEqual(left, right);
+}
+
 struct Memo::MergeState {
 	MergeState(const std::function<void()> &check_interrupt, idx_t groups)
 	    : check_interrupt(check_interrupt), affected_parents(groups, false) {

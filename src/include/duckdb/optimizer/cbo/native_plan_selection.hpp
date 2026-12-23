@@ -28,7 +28,7 @@ struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBind
 	unique_ptr<NativeScanBinding> scan;
 	optional<bool> omit_projection;
 	optional<NativeFilterBinding> filter;
-	std::function<void(ClientContext &, const PhysicalOperator &)> register_projection;
+	std::function<void(ClientContext &, const PhysicalOperator &)> register_operator;
 };
 
 inline NativePlanBinding &NativeBinding(cbo::PhysicalExpression &expression) {

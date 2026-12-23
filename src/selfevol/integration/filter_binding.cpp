@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/selfevol/integration/operator_pricing.hpp"
 #include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
@@ -236,6 +237,33 @@ void FilterExperiment::DisableOperatorPricing(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    OPERATOR_KEY, [](ClientContextState &s) { return s.GetStateTag() == &OPERATOR_TAG; });
 }
+static OperatorRegistration RegisterSelectedOperator(shared_ptr<ClientContextState> state, PhysicalOperatorType type) {
+	return [state = std::move(state), type](ClientContext &client, const PhysicalOperator &op) {
+		if (client.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY) != state ||
+		    op.type != type) {
+			throw InvalidInputException("Selected operator pricing state changed");
+		}
+		state->Cast<OperatorPrices>().selected.insert(op);
+	};
+}
+
+OperatorRegistration SelectHashJoin(ClientContext &context, const LogicalComparisonJoin &join,
+                                    std::optional<double> rows) {
+	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
+	if (!state || state->GetStateTag() != &OPERATOR_TAG || join.conditions.size() != 1) {
+		return {};
+	}
+	const auto &prices = state->Cast<OperatorPrices>();
+	const auto &key = join.conditions.front();
+	if (prices.target != FilterExperiment::Target::JOIN || !key.IsComparison() ||
+	    key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    key.GetLHS().GetReturnType() != LogicalType::INTEGER ||
+	    !prices.price.Price(rows.value_or(0), rows.value_or(0), !rows)) {
+		return {};
+	}
+	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::HASH_JOIN);
+}
+
 OperatorRegistration SelectProjection(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
                                       std::optional<double> rows) {
 	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
@@ -248,13 +276,7 @@ OperatorRegistration SelectProjection(ClientContext &context, const vector<uniqu
 	    !ProjectionExperiment::Bind(context, expressions)) {
 		return {};
 	}
-	return [state = std::move(state)](ClientContext &client, const PhysicalOperator &op) {
-		if (client.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY) != state ||
-		    op.type != PhysicalOperatorType::PROJECTION) {
-			throw InvalidInputException("Selected projection pricing state changed");
-		}
-		state->Cast<OperatorPrices>().selected.insert(op);
-	};
+	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::PROJECTION);
 }
 
 void FilterExperiment::PriceOperator(ClientContext &context, const PhysicalOperator &op, std::optional<double> rows) {
