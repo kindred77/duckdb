@@ -144,6 +144,16 @@ GroupId cbo::PublishedOperator::Input(const Memo &memo, GroupExpressionId origin
 	return group;
 }
 
+bool NativeRuleRegistry::CanImplement(const LogicalOperator &op) const {
+	const auto arity = op.children.size();
+	for (const auto &rule : Implementations()) {
+		if (rule.standalone && rule.Matches(op, arity) && rule.standalone(op, arity)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 	if (frozen) {
 		throw InternalException("Native rule registry is frozen");

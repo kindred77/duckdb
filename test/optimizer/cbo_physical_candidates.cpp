@@ -318,11 +318,18 @@ TEST_CASE("CBO implementation rules freeze independently of exploration and emit
           "[cbo][cbo_physical_memo]") {
 	NativeRuleRegistry registry;
 	REQUIRE_THROWS(registry.Implementations());
+	LogicalDummyScan leaf(TableIndex(1));
+	REQUIRE_THROWS(registry.CanImplement(leaf));
+	NativeRuleRegistry empty;
+	empty.Freeze();
+	REQUIRE_FALSE(empty.CanImplement(leaf));
 	REQUIRE_THROWS(registry.RegisterImplementation({}));
 	RegisterNativeImplementationRules(registry);
 	REQUIRE_THROWS(RegisterNativeImplementationRules(registry));
 	registry.Freeze();
 	REQUIRE(registry.GetRuleCount() == 0);
+	REQUIRE(registry.CanImplement(leaf));
+	REQUIRE(DefaultImplementationRules().CanImplement(leaf));
 	REQUIRE_THROWS(RegisterNativeImplementationRules(registry));
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -4,7 +4,7 @@
 #include "duckdb/common/enums/order_preservation_type.hpp"
 
 #include "duckdb/optimizer/cbo/search_engine.hpp"
-#include "duckdb/optimizer/cbo/native_implementation.hpp"
+#include "duckdb/optimizer/cbo/native_family.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
 #include "duckdb/optimizer/cbo/family_parameters.hpp"
@@ -12,7 +12,6 @@
 namespace duckdb {
 
 class NativeRuleRegistry;
-void RegisterNativeImplementationRules(NativeRuleRegistry &registry);
 
 class NativeLimitedDistinctPlan;
 class NativeAggregateRecipe;
@@ -22,42 +21,6 @@ struct NativeAggregateCandidateProgram {
 	vector<shared_ptr<const BaseStatistics>> group_statistics;
 	shared_ptr<const NativeAggregateRecipe> expressions;
 };
-
-// Native family IDs are local to this provider. Published operators supply their own IDs.
-namespace native_family {
-constexpr idx_t ORDERED_SAMPLE = 53;
-constexpr idx_t ORDERED_SAMPLE_SCAN = 55;
-constexpr idx_t MATERIALIZED = 59;
-} // namespace native_family
-
-inline PhysicalOperatorId NativeFamily(NativePhysicalImplementation implementation) {
-	return PhysicalOperatorId(static_cast<idx_t>(implementation));
-}
-inline PhysicalOperatorId OrderedSampleFamily(NativePhysicalImplementation implementation) {
-	if (implementation == NativePhysicalImplementation::SAMPLE) {
-		return PhysicalOperatorId(native_family::ORDERED_SAMPLE);
-	}
-	if (implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
-		return PhysicalOperatorId(native_family::ORDERED_SAMPLE_SCAN);
-	}
-	throw InternalException("Invalid ordered sample source");
-}
-
-inline NativePhysicalImplementation NativeImplementation(PhysicalOperatorId family) {
-	switch (family.index) {
-	case native_family::ORDERED_SAMPLE:
-		return NativePhysicalImplementation::SAMPLE;
-	case native_family::ORDERED_SAMPLE_SCAN:
-		return NativePhysicalImplementation::SAMPLE_SCAN;
-	case native_family::MATERIALIZED:
-		return NativePhysicalImplementation::MATERIALIZED_CTE;
-	default:
-		if (family.index >= static_cast<idx_t>(NativePhysicalImplementation::PUBLISHED)) {
-			throw InternalException("Unknown native operator family");
-		}
-		return static_cast<NativePhysicalImplementation>(family.index);
-	}
-}
 
 struct NativeRegistration {
 	ImplementationId id;
@@ -109,8 +72,6 @@ public:
 	~NativePhysicalCandidateProvider() override;
 	shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
 	                                                       PhysicalOperatorId implementation) const override;
-	//! Check local registration before search. Child properties are checked on selected candidates.
-	static bool HasImplementation(const LogicalOperator &op);
 	idx_t GetVersion() const override;
 	OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
 	                                       PhysicalOperatorId implementation) const override;

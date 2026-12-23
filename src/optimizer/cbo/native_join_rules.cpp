@@ -2,7 +2,7 @@
 #include "duckdb/optimizer/projection_placement.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/deliminator.hpp"
@@ -680,7 +680,7 @@ static NativeRuleDefinition CreateDeliminatorRule() {
 			    return false;
 		    }
 		    plan->ResolveOperatorTypes();
-		    return plan->types == types && NativePhysicalCandidateProvider::HasImplementation(*plan);
+		    return plan->types == types && DefaultImplementationRules().CanImplement(*plan);
 	    },
 	    128, 128);
 	return rule;
@@ -727,7 +727,7 @@ static NativeRuleDefinition CreateSemiJoinRule(LogicalOperatorType type) {
 			    return false;
 		    }
 		    plan->ResolveOperatorTypes();
-		    return NativePhysicalCandidateProvider::HasImplementation(join);
+		    return DefaultImplementationRules().CanImplement(join);
 	    },
 	    64, 64);
 	return rule;

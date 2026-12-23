@@ -9,6 +9,7 @@
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include <optional>
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -323,7 +324,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		} catch (const NotImplementedException &) {
 			return false;
 		}
-		if (!IsSingletonOuterJoin(op) && !NativePhysicalCandidateProvider::HasImplementation(op)) {
+		if (!IsSingletonOuterJoin(op) && !DefaultImplementationRules().CanImplement(op)) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {

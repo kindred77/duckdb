@@ -18,7 +18,8 @@
 #include "duckdb/planner/operator/logical_explain.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/native_family.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -29,7 +30,21 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/list.hpp"
 namespace duckdb {
+
+const NativeRuleRegistry &DefaultImplementationRules() {
+	struct Defaults {
+		Defaults() {
+			RegisterNativeImplementationRules(registry);
+			registry.Freeze();
+		}
+		NativeRuleRegistry registry;
+	};
+	static const NoDestructor<Defaults> defaults;
+	return defaults->registry;
+}
+
 namespace {
+
 template <class OP>
 void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
                           MemoPattern pattern, std::function<bool(const LogicalOperator &, idx_t)> legal,
@@ -39,6 +54,12 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 	rule.family = family.IsValid() ? family : NativeFamily(implementation);
 	rule.pattern = std::move(pattern);
 	rule.legal = std::move(legal);
+	if (!family.IsValid() && implementation != NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
+	    implementation != NativePhysicalImplementation::STAGED_FILTER) {
+		rule.standalone = [implementation](const LogicalOperator &op, idx_t count) {
+			return NativeAdmission::IsSupported(op, implementation, count);
+		};
+	}
 	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
 		ImplementationTemplate result;
 		result.physical.op = make_shared_ptr<OP>(family, memo.GetLogicalExpressionIdentity(expression),
@@ -77,6 +98,11 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 	const auto implementation =
 	    pushed ? NativePhysicalImplementation::SAMPLE_SCAN : NativePhysicalImplementation::SAMPLE;
 	rule.family = ordered ? OrderedSampleFamily(implementation) : NativeFamily(implementation);
+	if (!ordered) {
+		rule.standalone = [implementation](const LogicalOperator &op, idx_t count) {
+			return NativeAdmission::IsSupported(op, implementation, count);
+		};
+	}
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalSample::TYPE, {MemoPattern::CreateGroupPattern()});
 	rule.legal = [](const LogicalOperator &op, idx_t arity) {
 		return arity == 1 && bool(op.Cast<LogicalSample>().sample_options);
@@ -95,6 +121,10 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 	cbo::ImplementationRule rule;
 	rule.name = "ColumnDataToScan";
+	rule.standalone = [](const LogicalOperator &op, idx_t count) {
+		return op.type != LogicalExpressionGet::TYPE &&
+		       NativeAdmission::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN, count);
+	};
 	rule.family = NativeFamily(NativePhysicalImplementation::COLUMN_DATA_SCAN);
 	rule.pattern = MemoPattern::CreateGroupPattern();
 	rule.legal = [](const LogicalOperator &op, idx_t arity) {

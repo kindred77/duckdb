@@ -5,7 +5,6 @@
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
-#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -298,18 +297,6 @@ RequiredProperties NativeSourceRequest(const RequiredProperties &required) {
 	return result;
 }
 using NativeSourceKind = cbo::SourceBehavior;
-
-const NativeRuleRegistry &DefaultImplementationRules() {
-	struct Defaults {
-		Defaults() {
-			RegisterNativeImplementationRules(registry);
-			registry.Freeze();
-		}
-		NativeRuleRegistry registry;
-	};
-	static const NoDestructor<Defaults> defaults;
-	return defaults->registry;
-}
 
 vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegistry &registry,
                                                            const LogicalOperator &op, idx_t child_count,
@@ -7401,15 +7388,6 @@ struct NativePhysicalCandidateProvider::State {
 	                             const RequiredProperties &required, const SearchEnvironment &environment,
 	                             SearchBudget &budget);
 };
-
-bool NativePhysicalCandidateProvider::HasImplementation(const LogicalOperator &op) {
-	for (auto implementation : NativeImplementations(DefaultImplementationRules(), op, op.children.size())) {
-		if (NativeAdmission::IsSupported(op, implementation, op.children.size())) {
-			return true;
-		}
-	}
-	return false;
-}
 
 NativePhysicalCandidateProvider::NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo,
                                                                  NativeStatisticsProvider &statistics)

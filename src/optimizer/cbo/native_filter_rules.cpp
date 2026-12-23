@@ -6,7 +6,7 @@
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
@@ -207,7 +207,7 @@ static NativeRuleDefinition CreateDomainRule() {
 			    auto keys = std::move(domain.children[0]);
 			    semi.children[1] = std::move(keys);
 		    }
-		    return NativePhysicalCandidateProvider::HasImplementation(restriction);
+		    return DefaultImplementationRules().CanImplement(restriction);
 	    },
 	    64, 64);
 	return rule;
@@ -303,7 +303,7 @@ static NativeRuleDefinition CreateInListRule(LogicalOperatorType type) {
 			    optimizer.context.InterruptCheck();
 			    if (++depth >= 64 || child->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 			        child->Cast<LogicalComparisonJoin>().join_type != JoinType::MARK ||
-			        !NativePhysicalCandidateProvider::HasImplementation(*child)) {
+			        !DefaultImplementationRules().CanImplement(*child)) {
 				    return false;
 			    }
 			    child = *child->children.front();
@@ -346,7 +346,7 @@ static NativeRuleDefinition CreateFilteringMarkRule() {
 			    return false;
 		    }
 		    auto &converted = *output.children.front();
-		    return NativePhysicalCandidateProvider::HasImplementation(converted);
+		    return DefaultImplementationRules().CanImplement(converted);
 	    },
 	    64, 64);
 	return rule;

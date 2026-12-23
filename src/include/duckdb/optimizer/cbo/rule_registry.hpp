@@ -126,6 +126,9 @@ struct ImplementationRule {
 
 	shared_ptr<const UnaryPublication> publication;
 
+	//! A standalone guarantee for rewrites that cannot rely on a later Memo match.
+	std::function<bool(const LogicalOperator &, idx_t)> standalone;
+
 	bool Matches(const LogicalOperator &op, idx_t arity) const;
 	ImplementationTemplate Apply(const Memo &memo, GroupExpressionId expression) const;
 };
@@ -141,6 +144,7 @@ public:
 	NativeRuleRegistry &operator=(NativeRuleRegistry &&) = delete;
 	RuleId RegisterRule(NativeRuleDefinition rule);
 	void RegisterImplementation(cbo::ImplementationRule rule);
+	bool CanImplement(const LogicalOperator &op) const;
 	void RegisterPublication(cbo::UnaryPublication snapshot);
 	const vector<cbo::ImplementationRule> &Implementations() const;
 	idx_t GetRuleCount() const;
@@ -153,6 +157,9 @@ private:
 	vector<cbo::ImplementationRule> implementations;
 	bool frozen = false;
 };
+
+void RegisterNativeImplementationRules(NativeRuleRegistry &registry);
+const NativeRuleRegistry &DefaultImplementationRules();
 
 struct NativeRuleTrigger {
 	RuleId rule;

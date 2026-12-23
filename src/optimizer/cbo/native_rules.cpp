@@ -4,7 +4,7 @@
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/window_self_join.hpp"
 #include "duckdb/optimizer/cbo/native_filter_properties.hpp"
 #include "duckdb/optimizer/grouping_sets_optimizer.hpp"
@@ -504,7 +504,7 @@ struct NativeRuleFragment::Generation {
 		auto &join = *plan->children.front()->children.front();
 		if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		    join.Cast<LogicalComparisonJoin>().join_type != JoinType::SEMI ||
-		    !NativePhysicalCandidateProvider::HasImplementation(join) || plan->GetColumnBindings() != outputs ||
+		    !DefaultImplementationRules().CanImplement(join) || plan->GetColumnBindings() != outputs ||
 		    plan->types != original_types) {
 			return false;
 		}
@@ -881,7 +881,7 @@ struct NativeRuleFragment::Generation {
 					auto &join = fragment->GetPlan()->Cast<LogicalComparisonJoin>();
 					BuildProbeSideOptimizer::FlipChildren(join);
 					join.ResolveOperatorTypes();
-					changed = NativePhysicalCandidateProvider::HasImplementation(join);
+					changed = DefaultImplementationRules().CanImplement(join);
 				} else if (*operation == OptimizerType::DUPLICATE_ELIMINATED_DOMAIN) {
 					changed = RemoveFixedRestriction(context);
 				} else {
@@ -2268,7 +2268,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		    if (!rewrite.TryShareWindowInput(plan)) {
 			    return false;
 		    }
-		    return NativePhysicalCandidateProvider::HasImplementation(*plan->children[1]);
+		    return DefaultImplementationRules().CanImplement(*plan->children[1]);
 	    },
 	    64, 64);
 	registry.RegisterRule(std::move(window));
