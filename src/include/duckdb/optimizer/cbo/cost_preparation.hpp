@@ -68,6 +68,9 @@ struct RequestCostInputs {
 	const SearchEnvironment &environment;
 	NativeCandidateWork &work;
 	std::function<void()> validate;
+	const PhysicalOperator &definition;
+	const MemoSlotMapping &outputs;
+	const optional<MemoSlotMapping> &last_input;
 	const shared_ptr<const NativeStatisticsSnapshot> &representative_input;
 };
 
@@ -80,6 +83,9 @@ public:
 	}
 	virtual bool RequireInputs(const RequestCostInputs &, vector<RequiredProperties> &) {
 		return true;
+	}
+	virtual bool RequestsPartitions() const {
+		return false;
 	}
 	virtual bool NeedsColumns() const {
 		return false;
@@ -121,6 +127,9 @@ public:
 class CostProgram {
 public:
 	virtual ~CostProgram() = default;
+	virtual bool DerivesStatistics() const {
+		return false;
+	}
 	virtual double ExpressionWork(const CostInput &cost) const = 0;
 	virtual unique_ptr<RequestCostTask> StartRequest() const {
 		return nullptr;

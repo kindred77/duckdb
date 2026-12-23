@@ -35,7 +35,11 @@ add_library_unity(
   access_execution.cpp
   cost_metadata.cpp
   column_data_cost.cpp
+  unique_keys.cpp
+  window_cost.cpp
+  sample_cost.cpp
   aggregate_cost.cpp
+  order_execution.cpp
   aggregate_execution.cpp
   set_execution.cpp
   join_execution.cpp

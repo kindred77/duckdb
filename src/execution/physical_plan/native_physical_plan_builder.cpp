@@ -16,13 +16,9 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
-#include "duckdb/execution/top_key_plan.hpp"
-#include "duckdb/execution/top_n_plan.hpp"
-#include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/execution/native_physical_plan_builder.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/main/query_profiler.hpp"
-#include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/optimizer/cbo/execution_mapping.hpp"
@@ -98,23 +94,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return result;
 	}
 	switch (binding.implementation) {
-	case NativePhysicalImplementation::WINDOW: {
-		const auto &program = binding.Require<NativeWindowRecipe>();
-		auto &input = child(0);
-		return BuildNativeWindowPlan(generator.context, generator, input, program->Copy(), local.estimated_cardinality);
-	}
-	case NativePhysicalImplementation::SAMPLE:
-	case NativePhysicalImplementation::SAMPLE_SCAN: {
-		const auto &program = binding.Require<NativeSampleRecipe>();
-		auto &input = child(0);
-		return BuildNativeSamplePlan(generator.context, generator, input, program->Copy(), local.estimated_cardinality);
-	}
-	case NativePhysicalImplementation::TOP_N:
-		return binding.Require<NativeTopNRecipe>()->Build(generator.context, generator, local.Cast<LogicalTopN>(),
-		                                                  child(0));
-	case NativePhysicalImplementation::TOP_KEY_FILTER:
-		return binding.Require<NativeTopKeyRecipe>()->Build(generator.context, generator,
-		                                                    local.Cast<LogicalTopKeyFilter>(), child(0));
 	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
 	case NativePhysicalImplementation::RECURSIVE_UNION:
 		return generator.BuildRecursiveUnion(local.Cast<LogicalRecursiveCTE>(), child);
@@ -180,8 +159,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		}
 		return BuildNativePrepare(generator, prepare);
 	}
-	case NativePhysicalImplementation::ORDER:
-		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
 	case NativePhysicalImplementation::DELIM_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
 	default:

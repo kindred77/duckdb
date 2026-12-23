@@ -59,6 +59,8 @@ struct CostMetadata {
 	bool force_external;
 	optional<vector<column_t>> PartitionColumns(const CostContext &input, const vector<idx_t> &columns,
 	                                            SearchBudget &budget);
+	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
+	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work);
 	std::function<idx_t()> GetVersion;
 
 	const NativeStatisticsSnapshot &SelectedFunctionInput(GroupId child, const CostContext &selected);

@@ -60,7 +60,8 @@ PhysicalOperator &BuildNativeProjection(PhysicalPlanGenerator &generator, Logica
 struct NativeFilterBinding;
 PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
                                     PhysicalOperator &child, NativeFilterBinding &binding);
-PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrder &op, PhysicalOperator &child);
+PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrder &op, PhysicalOperator &child,
+                                   vector<idx_t> projection_map);
 PhysicalOperator &BuildNativeUnnest(PhysicalPlanGenerator &generator, LogicalUnnest &op, PhysicalOperator &child);
 PhysicalOperator &BuildNativeCrossProduct(PhysicalPlanGenerator &generator, LogicalCrossProduct &op,
                                           PhysicalOperator &left, PhysicalOperator &right);

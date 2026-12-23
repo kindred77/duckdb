@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/pipeline_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/access_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
@@ -178,8 +179,14 @@ public:
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		if constexpr (LOGICAL::TYPE == LogicalLimit::TYPE) {
 			return LimitMapping();
+		} else if constexpr (OPERATION == CostOperation::TOP_N) {
+			return TopNMapping();
+		} else if constexpr (OPERATION == CostOperation::TOP_KEY_FILTER) {
+			return TopKeyMapping();
+		} else {
+			static_assert(OPERATION == CostOperation::SORT, "Unknown ordering operator");
+			return OrderMapping();
 		}
-		return nullptr;
 	}
 
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {

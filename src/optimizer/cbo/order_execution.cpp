@@ -1,0 +1,154 @@
+#include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
+#include "binding_validation.hpp"
+#include "duckdb/common/no_destructor.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
+#include "duckdb/execution/operator/join/physical_join.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/window_plan.hpp"
+#include "duckdb/execution/sample_plan.hpp"
+#include "duckdb/execution/top_key_plan.hpp"
+#include "duckdb/execution/top_n_plan.hpp"
+#include "duckdb/optimizer/group_by_top_key.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
+#include "duckdb/planner/operator/logical_sample.hpp"
+
+namespace duckdb {
+namespace cbo {
+namespace {
+void ValidateTopKeyPairs(ClientContext &context, LogicalOperator &logical) {
+	vector<NativeTopKeyPair> pairs;
+	if (!GroupByTopKey::DescribeExistingPairs(
+	        logical, pairs, [&]() { context.InterruptCheck(); }, false)) {
+		throw InternalException("Native physical graph contains an unpaired TopKey filter");
+	}
+}
+
+struct OrderExecution final : TypedPhysicalBinding<OrderExecution> {
+	vector<idx_t> positions;
+};
+class OrderEmitter final : public NativeExecutionMapping {
+public:
+	void Seal(ClientContext &, PhysicalExpression &node) const override {
+		auto &binding = NativeBinding(node);
+		auto &order = binding.local_operator->Cast<LogicalOrder>();
+		auto width = NativeBinding(*node.children.at(0)).local_operator->types.size();
+		binding.Prepare<OrderExecution>().positions =
+		    duckdb::PhysicalJoin::FillProjectionMap(width, order.projection_map);
+	}
+	duckdb::PhysicalOperator &Translate(ClientContext &, PhysicalPlanGenerator &generator, PhysicalBinding &state,
+	                                    const Inputs &inputs) const override {
+		auto &binding = state.Get<NativePlanBinding>();
+		auto &order = binding.local_operator->Cast<LogicalOrder>();
+		auto &child = inputs.at(0).get();
+
+		return BuildNativeOrder(generator, order, child, std::move(binding.Execution<OrderExecution>().positions));
+	}
+};
+
+template <class LOGICAL, class RECIPE>
+class TopEmitter final : public NativeExecutionMapping {
+public:
+	void ValidateLocal(BindingValidation &validation, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		if constexpr (std::is_same<LOGICAL, LogicalTopKeyFilter>::value) {
+			SelectedProgram<RECIPE>(node, "Missing frozen native TopKey program")
+			    .Validate(validation.context, logical.Cast<LOGICAL>());
+			validation.CheckGraph(ValidateTopKeyPairs);
+		} else {
+			SelectedProgram<RECIPE>(node, "Missing frozen native TopN program")
+			    .Validate(validation.context, logical.Cast<LOGICAL>());
+		}
+	}
+	void Seal(ClientContext &, PhysicalExpression &) const override {
+	}
+	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                    PhysicalBinding &state, const Inputs &inputs) const override {
+		auto &binding = state.Get<NativePlanBinding>();
+		return binding.Require<RECIPE>()->Build(context, generator, binding.local_operator->Cast<LOGICAL>(),
+		                                        inputs.at(0).get());
+	}
+};
+
+struct WindowExecution final : TypedPhysicalBinding<WindowExecution> {
+	NativeWindowPlan plan;
+};
+class WindowEmitter final : public NativeExecutionMapping {
+public:
+	void ValidateLocal(BindingValidation &, PhysicalExpression &node, LogicalOperator &logical) const override {
+		auto &program = NativeBinding(node).Prepare<WindowExecution>().plan;
+		program = SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program").Copy();
+		if (program.child_types != logical.children[0]->types || program.output_types != logical.types) {
+			throw InternalException("Frozen native Window program has a different input or output schema");
+		}
+	}
+
+	void Seal(ClientContext &, PhysicalExpression &) const override {
+	}
+	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                    PhysicalBinding &state, const Inputs &inputs) const override {
+		auto &binding = state.Get<NativePlanBinding>();
+		return BuildNativeWindowPlan(context, generator, inputs.at(0).get(),
+		                             std::move(binding.Execution<WindowExecution>().plan),
+		                             binding.local_operator->estimated_cardinality);
+	}
+};
+
+struct SampleExecution final : TypedPhysicalBinding<SampleExecution> {
+	NativeSamplePlan plan;
+};
+class SampleEmitter final : public NativeExecutionMapping {
+public:
+	void ValidateLocal(BindingValidation &, PhysicalExpression &node, LogicalOperator &op) const override {
+		auto &binding = NativeBinding(node);
+		auto &program = binding.Prepare<SampleExecution>().plan;
+		program = SelectedProgram<NativeSampleRecipe>(node, "Missing frozen native SAMPLE program").Copy();
+		auto implementation = binding.implementation;
+		auto &logical = op.Cast<LogicalSample>();
+		if (program.scan_pushdown != (implementation == NativePhysicalImplementation::SAMPLE_SCAN)) {
+			throw InternalException("Native sampling scan recipe has a different implementation");
+		}
+		auto &options = *logical.sample_options;
+		if (!program.options || program.options->method != options.method ||
+		    program.options->sample_size != options.sample_size ||
+		    program.options->is_percentage != options.is_percentage || program.options->seed != options.seed ||
+		    program.options->repeatable != options.repeatable) {
+			throw InternalException("Frozen native SAMPLE program has different options");
+		}
+	}
+
+	void Seal(ClientContext &, PhysicalExpression &) const override {
+	}
+	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                    PhysicalBinding &state, const Inputs &inputs) const override {
+		auto &binding = state.Get<NativePlanBinding>();
+		return BuildNativeSamplePlan(context, generator, inputs.at(0).get(),
+		                             std::move(binding.Execution<SampleExecution>().plan),
+		                             binding.local_operator->estimated_cardinality);
+	}
+};
+} // namespace
+const ExecutionMapping &OrderMapping() {
+	static const NoDestructor<OrderEmitter> mapping;
+	return *mapping;
+}
+const ExecutionMapping &TopNMapping() {
+	static const NoDestructor<TopEmitter<LogicalTopN, NativeTopNRecipe>> mapping;
+	return *mapping;
+}
+const ExecutionMapping &TopKeyMapping() {
+	static const NoDestructor<TopEmitter<LogicalTopKeyFilter, NativeTopKeyRecipe>> mapping;
+	return *mapping;
+}
+const ExecutionMapping &WindowMapping() {
+	static const NoDestructor<WindowEmitter> mapping;
+	return *mapping;
+}
+const ExecutionMapping &SampleMapping() {
+	static const NoDestructor<SampleEmitter> mapping;
+	return *mapping;
+}
+
+} // namespace cbo
+} // namespace duckdb

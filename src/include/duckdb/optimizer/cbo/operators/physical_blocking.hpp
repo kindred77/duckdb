@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/physical_operator.hpp"
@@ -92,6 +93,9 @@ using PhysicalLimitedDistinct = PhysicalAggregate<CostOperation::LIMITED_DISTINC
 
 class PhysicalOrderEnforcer final : public TypedPhysicalOperator<PhysicalOrderEnforcer> {
 public:
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return OrderMapping();
+	}
 	PhysicalOrderEnforcer(PhysicalOperatorId family, OrderSpec order_p)
 	    : TypedPhysicalOperator(family), order(std::move(order_p)) {
 		if (order.keys.empty()) {

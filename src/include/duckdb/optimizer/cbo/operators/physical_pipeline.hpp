@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -13,6 +14,7 @@
 namespace duckdb {
 namespace cbo {
 
+shared_ptr<const CostProgram> WindowPricing();
 class PipelineCostModel final : public LocalCostModel {
 public:
 	explicit PipelineCostModel(CostOperation operation_p) : operation(operation_p) {
@@ -60,9 +62,15 @@ public:
 		if constexpr (OPERATION == CostOperation::PASS_THROUGH) {
 			return SecureViewMapping();
 		}
+		if constexpr (OPERATION == CostOperation::WINDOW) {
+			return WindowMapping();
+		}
 		return nullptr;
 	}
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (OPERATION == CostOperation::WINDOW) {
+			return WindowPricing();
+		}
 		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT) {
 			return TableInputCost(scalar);
 		}
@@ -135,6 +143,9 @@ public:
 		return OutputLayout::Prefix();
 	}
 
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return SampleMapping();
+	}
 	PhysicalSample(PhysicalOperatorId family, idx_t identity, shared_ptr<const NativeOperatorSnapshot> semantics,
 	               bool pushed_p, bool ordered_p)
 	    : SnapshotOperator(family, identity, std::move(semantics)), pushed(pushed_p), ordered(ordered_p),
@@ -151,6 +162,8 @@ public:
 		       (!pushed || (pushdown_enabled && options.method == SampleMethod::SYSTEM_SAMPLE));
 	}
 
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &) const override;
+	void RefineInput(const InputRequestContext &input, ChildOptimizationRequest &request) const override;
 	bool SerialInput() const {
 		return ordered || (!pushed && SystemRows());
 	}

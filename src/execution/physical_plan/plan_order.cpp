@@ -9,15 +9,16 @@ namespace duckdb {
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalOrder &op) {
 	D_ASSERT(op.children.size() == 1);
 
-	return BuildNativeOrder(*this, op, CreatePlanRecursive(*op.children[0]));
+	auto &child = CreatePlanRecursive(*op.children[0]);
+	return BuildNativeOrder(*this, op, child, PhysicalJoin::FillProjectionMap(child, op.projection_map));
 }
 
-PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrder &op, PhysicalOperator &plan) {
+PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrder &op, PhysicalOperator &plan,
+                                   vector<idx_t> projection_map) {
 	if (op.orders.empty()) {
 		return plan;
 	}
 
-	auto projection_map = PhysicalJoin::FillProjectionMap(plan, op.projection_map);
 	auto &order = generator.Make<PhysicalOrder>(op.types, std::move(op.orders), std::move(projection_map),
 	                                            op.estimated_cardinality);
 	order.children.push_back(plan);

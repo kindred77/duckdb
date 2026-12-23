@@ -1,6 +1,5 @@
 #include "binding_validation.hpp"
 #include "duckdb/common/tree_renderer.hpp"
-#include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/execution/projection_plan.hpp"
@@ -26,15 +25,10 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
-#include "duckdb/execution/top_key_plan.hpp"
-#include "duckdb/execution/top_n_plan.hpp"
-#include "duckdb/optimizer/group_by_top_key.hpp"
-#include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
-#include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -149,35 +143,6 @@ void cbo::NativeExecutionMapping::Validate(BindingValidation &preflight, Physica
 
 namespace {
 using cbo::SelectedProgram;
-void ValidateWindowInput(const NativeWindowRecipe &recipe, const LogicalOperator &logical) {
-	auto program = recipe.Copy();
-	if (program.child_types != logical.children[0]->types || program.output_types != logical.types) {
-		throw InternalException("Frozen native Window program has a different input or output schema");
-	}
-}
-
-void ValidateSampleInput(const NativeSampleRecipe &recipe, const LogicalSample &logical,
-                         NativePhysicalImplementation implementation) {
-	auto program = recipe.Copy();
-	if (program.scan_pushdown != (implementation == NativePhysicalImplementation::SAMPLE_SCAN)) {
-		throw InternalException("Native sampling scan recipe has a different implementation");
-	}
-	auto &options = *logical.sample_options;
-	if (!program.options || program.options->method != options.method ||
-	    program.options->sample_size != options.sample_size ||
-	    program.options->is_percentage != options.is_percentage || program.options->seed != options.seed ||
-	    program.options->repeatable != options.repeatable) {
-		throw InternalException("Frozen native SAMPLE program has different options");
-	}
-}
-
-void ValidateTopKeyPairs(ClientContext &context, LogicalOperator &logical) {
-	vector<NativeTopKeyPair> pairs;
-	if (!GroupByTopKey::DescribeExistingPairs(
-	        logical, pairs, [&]() { context.InterruptCheck(); }, false)) {
-		throw InternalException("Native physical graph contains an unpaired TopKey filter");
-	}
-}
 bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node, LogicalOperator &logical,
                            cbo::BindingValidation &preflight) {
 	auto &binding = NativeBinding(node);
@@ -203,28 +168,9 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 	} else {
 		cbo::NativeExecutionMapping::ValidateOrigin(node, logical);
 		switch (binding.implementation) {
-		case NativePhysicalImplementation::WINDOW:
-			ValidateWindowInput(SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program"),
-			                    logical);
-			break;
-		case NativePhysicalImplementation::SAMPLE:
-		case NativePhysicalImplementation::SAMPLE_SCAN:
-			ValidateSampleInput(SelectedProgram<NativeSampleRecipe>(node, "Missing frozen native SAMPLE program"),
-			                    logical.Cast<LogicalSample>(), binding.implementation);
-			break;
-		case NativePhysicalImplementation::TOP_N:
-			SelectedProgram<NativeTopNRecipe>(node, "Missing frozen native TopN program")
-			    .Validate(context, logical.Cast<LogicalTopN>());
-			break;
-		case NativePhysicalImplementation::TOP_KEY_FILTER:
-			SelectedProgram<NativeTopKeyRecipe>(node, "Missing frozen native TopKey program")
-			    .Validate(context, logical.Cast<LogicalTopKeyFilter>());
-			preflight.CheckGraph(ValidateTopKeyPairs);
-			break;
 		case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
 		case NativePhysicalImplementation::RECURSIVE_UNION:
 		case NativePhysicalImplementation::DELIM_SCAN:
-		case NativePhysicalImplementation::ORDER:
 			if (binding.parameters) {
 				throw InternalException("Unexpected frozen program on the selected implementation");
 			}

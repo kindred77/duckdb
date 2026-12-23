@@ -107,6 +107,9 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 	                  : NativeFamily(kind);
 	shared_ptr<const cbo::PhysicalOperator> definition;
 	switch (kind) {
+	case NativePhysicalImplementation::ORDER:
+		definition = FixtureDefinition<cbo::PhysicalOrder>(family, logical);
+		break;
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 		definition = FixtureDefinition<cbo::PhysicalHashAggregate>(family, logical);
 		break;
@@ -144,7 +147,6 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 		definition = FixtureDefinition<cbo::PhysicalProjection>(family, logical);
 		break;
 	default:
-
 		definition = make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size());
 	}
 	auto selected = MakeNativeExpression(std::move(definition));
