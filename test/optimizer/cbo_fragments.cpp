@@ -952,7 +952,7 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
 	auto direct = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, fixed_budget, *binder);
-	CHECK(direct->implementation == implementation);
+	CHECK(NativeBinding(*direct).implementation == implementation);
 	REQUIRE(direct->children.size() == 2);
 	for (auto &child : direct->children) {
 		CHECK(child->output_positions == vector<idx_t> {0, 1});

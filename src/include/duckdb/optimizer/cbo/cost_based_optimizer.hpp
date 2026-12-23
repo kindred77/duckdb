@@ -64,17 +64,17 @@ public:
 	//! Inspect the completed search while its query-local contexts are still alive.
 	using SearchInspection = std::function<void(const Memo &, const SearchEngine &, const CostContext &)>;
 	//! Returns the selected nodes for optimizer tests before constructing executable operators.
-	NativePhysicalSelection OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
-	                                                            const SearchInspection &inspect = {});
+	cbo::PhysicalPlan OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
+	                                                      const SearchInspection &inspect = {});
 	const CostBasedOptimizerInfo &GetInfo() const;
 
 private:
-	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
-	                                   NativeSelectionPurpose purpose,
-	                                   optional_ptr<unique_ptr<LogicalOperator>> copy_owner = nullptr);
-	NativePhysicalSelection SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
-	                                        const SearchInspection &inspect = {},
-	                                        NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
+	cbo::PhysicalPlan SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
+	                             NativeSelectionPurpose purpose,
+	                             optional_ptr<unique_ptr<LogicalOperator>> copy_owner = nullptr);
+	cbo::PhysicalPlan SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
+	                                  const SearchInspection &inspect = {},
+	                                  NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
 	void CheckCurrent() const;
 	void EmitSelectedWarnings(idx_t &unordered_offset_warnings);
 

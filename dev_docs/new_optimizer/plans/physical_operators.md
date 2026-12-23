@@ -134,7 +134,7 @@ Translator 的输入为已封闭的 `cbo::PhysicalPlan` 与宿主构造上下文
 
 ### 第二阶段 建立物理算子体系，贯通完整链路
 
-- [ ] **2.1** 建立 PhysicalOperator、PhysicalExpression、ExpressionHandle 等核心抽象，明确结构身份、物理输入和所有权。
+- [x] **2.1** 建立 PhysicalOperator、PhysicalExpression、ExpressionHandle 等核心抽象，明确结构身份、物理输入和所有权。
 - [ ] **2.2** 改造 Memo、Implementation Rule、搜索上下文、属性和成本接口，贯通种子、常规搜索、暂停与恢复。
 - [ ] **2.3** 建立独立的 CBO PhysicalPlan、胜者抽取与 Translator，用 Scan、Filter、Projection 贯通真实 SQL 执行。
 

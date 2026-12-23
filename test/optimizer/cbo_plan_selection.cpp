@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -106,8 +107,7 @@ const CostContext &SelectedJoin(const Memo &memo, const CostContext &plan) {
 	throw InternalException("Missing selected test join");
 }
 
-void VisitSelectedFixture(NativeSelectedPhysicalNode &node,
-                          const std::function<void(NativeSelectedPhysicalNode &)> &visit) {
+void VisitSelectedFixture(cbo::PhysicalExpression &node, const std::function<void(cbo::PhysicalExpression &)> &visit) {
 	visit(node);
 	for (auto &child : node.children) {
 		VisitSelectedFixture(*child, visit);
@@ -725,7 +725,7 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 			CostBasedOptimizer optimizer(*planner.binder, *con.context);
 			auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
-			auto &writer = selected.root->local_operator->Cast<LogicalCopyToFile>();
+			auto &writer = NativeBinding(*selected.root).local_operator->Cast<LogicalCopyToFile>();
 			auto &data = writer.bind_data.read().Cast<WriterData>();
 			REQUIRE(data.calls == (disabled ? 0 : 1));
 			REQUIRE(data.ordered == !disabled);
@@ -3722,10 +3722,10 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 			REQUIRE(tree->children.size() == 1);
 		}
 		const auto &selected_node = &join == result.best.get() ? *tree : *tree->children[0];
-		CHECK(selected_node.implementation == implementation);
+		CHECK(NativeBinding(selected_node).implementation == implementation);
 		CHECK(selected_node.selected_cost == join.cost.total);
-		REQUIRE(selected_node.local_operator);
-		CHECK(selected_node.local_operator->children.empty());
+		REQUIRE(NativeBinding(selected_node).local_operator);
+		CHECK(NativeBinding(selected_node).local_operator->children.empty());
 		const auto &child_groups = memo.GetChildGroups(join.physical_expression);
 		REQUIRE(child_groups.size() == 2);
 		REQUIRE(selected_node.children.size() == 2);
@@ -3736,7 +3736,7 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 			CHECK(child.output_bindings == memo.GetOriginalOutputBindings(child_groups[slot]));
 			CHECK(child.source_cost_context == join.children[slot]->id.index);
 			CHECK(child.selected_cost == join.children[slot]->cost.total);
-			CHECK(child.physical_operator == expected.implementation);
+			CHECK(NativeBinding(child).physical_operator == expected.implementation);
 		}
 		auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
 		REQUIRE(selected);
@@ -3759,7 +3759,7 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 			auto alternative = NativePlanSelection::ExtractPhysicalTree(memo, root, *parent, provider, budget);
 			REQUIRE(alternative->children.size() == 1);
 			const auto &physical_child = memo.GetPhysicalExpression(child->physical_expression);
-			CHECK(alternative->children[0]->physical_operator == physical_child.implementation);
+			CHECK(NativeBinding(*alternative->children[0]).physical_operator == physical_child.implementation);
 			CHECK(alternative->children[0]->source_cost_context == child->id.index);
 			CHECK(alternative->children[0]->source_cost_context != child_context.best->id.index);
 			CHECK(alternative->children[0]->selected_cost == child->cost.total);
@@ -3946,7 +3946,7 @@ TEST_CASE("CBO prices ordinary, staged and lookup scans and binds only the froze
 			facts->ordinary = 0;
 			auto tree =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
-			REQUIRE(tree->implementation == expected);
+			REQUIRE(NativeBinding(*tree).implementation == expected);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
 			owner.names = planner.names;
@@ -3981,6 +3981,46 @@ TEST_CASE("CBO prices ordinary, staged and lookup scans and binds only the froze
 	}
 }
 
+TEST_CASE("CBO physical instances retain immutable winners and independent bindings after search",
+          "[cbo][cbo_direct_physical_selection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	cbo::PhysicalPlan first;
+	cbo::PhysicalPlan second;
+	{
+		Memo memo;
+		shared_ptr<Binder> binder;
+		auto root = BindSelectedQuery(con, memo, "SELECT i + 1 FROM range(10) t(i) WHERE i > 2", binder);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, RequiredProperties());
+		REQUIRE(result.best);
+		first.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+		second.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+		cbo::PhysicalExpressionHandle fixed(memo, *result.best);
+		REQUIRE(first.root->op.get() == &fixed.Operator());
+		REQUIRE(first.root->implementation_version == provider.GetVersion());
+	}
+	cbo::PhysicalExpressionHandle projection(*first.root);
+	REQUIRE(projection.Arity() == 1);
+	REQUIRE_THROWS(projection.Descriptor());
+	REQUIRE_THROWS(projection.Child(1));
+	REQUIRE(&projection.Operator() == second.root->op.get());
+	REQUIRE(NativeBinding(projection.Instance()).local_operator.get() !=
+	        NativeBinding(*second.root).local_operator.get());
+	cbo::PhysicalExpressionHandle filter(projection.Child(0));
+	REQUIRE(filter.Arity() == 1);
+	cbo::PhysicalExpressionHandle scan(filter.Child(0));
+	REQUIRE(scan.Arity() == 0);
+	CHECK(DecodeNativePhysicalOperator(projection.Operator().family) == NativePhysicalImplementation::PROJECTION);
+	CHECK(DecodeNativePhysicalOperator(filter.Operator().family) == NativePhysicalImplementation::FILTER);
+	CHECK(DecodeNativePhysicalOperator(scan.Operator().family) == NativePhysicalImplementation::TABLE_SCAN);
+	con.Rollback();
+}
+
 TEST_CASE("CBO direct physical extraction preserves the projection and filter above a native scan",
           "[cbo][cbo_plan_selection][cbo_direct_physical_selection]") {
 	DuckDB db(nullptr);
@@ -3999,23 +4039,23 @@ TEST_CASE("CBO direct physical extraction preserves the projection and filter ab
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
 	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget, *binder);
-	CHECK(tree->implementation == NativePhysicalImplementation::PROJECTION);
+	CHECK(NativeBinding(*tree).implementation == NativePhysicalImplementation::PROJECTION);
 	REQUIRE(tree->children.size() == 1);
 	const auto &filter = *tree->children[0];
-	CHECK(filter.implementation == NativePhysicalImplementation::FILTER);
-	REQUIRE(filter.local_operator);
-	CHECK(filter.local_operator->expressions.size() == 1);
-	CHECK(filter.local_operator->children.empty());
+	CHECK(NativeBinding(filter).implementation == NativePhysicalImplementation::FILTER);
+	REQUIRE(NativeBinding(filter).local_operator);
+	CHECK(NativeBinding(filter).local_operator->expressions.size() == 1);
+	CHECK(NativeBinding(filter).local_operator->children.empty());
 	REQUIRE(filter.children.size() == 1);
 	const auto &scan = *filter.children[0];
-	CHECK(scan.implementation == NativePhysicalImplementation::TABLE_SCAN);
+	CHECK(NativeBinding(scan).implementation == NativePhysicalImplementation::TABLE_SCAN);
 	CHECK(scan.children.empty());
 	REQUIRE(scan.bound_outputs.size() == 1);
 	CHECK(scan.bound_outputs[0] != scan.output_bindings[0]);
-	REQUIRE(scan.local_operator);
-	CHECK(scan.local_operator->Cast<LogicalGet>().bind_data);
-	optional_ptr<LogicalOperator> original = *tree->local_operator;
-	optional_ptr<LogicalOperator> original_child = *filter.local_operator;
+	REQUIRE(NativeBinding(scan).local_operator);
+	CHECK(NativeBinding(scan).local_operator->Cast<LogicalGet>().bind_data);
+	optional_ptr<LogicalOperator> original = *NativeBinding(*tree).local_operator;
+	optional_ptr<LogicalOperator> original_child = *NativeBinding(filter).local_operator;
 	auto checkpoint = [&]() {
 		budget.RecordMandatoryWork();
 	};
@@ -4025,13 +4065,13 @@ TEST_CASE("CBO direct physical extraction preserves the projection and filter ab
 		    CHECK(&logical == original.get());
 		    REQUIRE(logical.children.size() == 1);
 		    CHECK(logical.children[0].get() == original_child.get());
-		    CHECK_FALSE(filter.local_operator);
+		    CHECK_FALSE(NativeBinding(filter).local_operator);
 		    CHECK_FALSE(LogicalPlanVerifier::VerifyResolvedBindings(logical).HasError());
 	    },
 	    checkpoint);
-	CHECK(tree->local_operator.get() == original.get());
-	CHECK(filter.local_operator.get() == original_child.get());
-	CHECK(tree->local_operator->children.empty());
+	CHECK(NativeBinding(*tree).local_operator.get() == original.get());
+	CHECK(NativeBinding(filter).local_operator.get() == original_child.get());
+	CHECK(NativeBinding(*tree).local_operator->children.empty());
 	auto exported = NativePlanSelection::ConsumeLogicalTree(std::move(tree), checkpoint);
 	CHECK(exported.get() == original.get());
 	REQUIRE(exported->children.size() == 1);
@@ -4088,7 +4128,7 @@ TEST_CASE("CBO direct physical extraction expands a shared CostContext for each 
 	REQUIRE(selected.children[0] == selected.children[1]);
 	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget, *binder);
 	const auto &node = best->expression == cross ? *tree : *tree->children.at(0);
-	CHECK(node.implementation == NativePhysicalImplementation::CROSS_PRODUCT);
+	CHECK(NativeBinding(node).implementation == NativePhysicalImplementation::CROSS_PRODUCT);
 	REQUIRE(node.children.size() == 2);
 	REQUIRE(node.children[0].get() != node.children[1].get());
 	REQUIRE(node.children[0]->bound_outputs.size() == 1);
@@ -4123,7 +4163,7 @@ TEST_CASE("CBO direct physical extraction owns the selected zero-budget enforcer
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	unique_ptr<NativeSelectedPhysicalNode> tree;
+	unique_ptr<cbo::PhysicalExpression> tree;
 	{
 		Memo memo(maximum_depth);
 		shared_ptr<Binder> binder;
@@ -4147,7 +4187,7 @@ TEST_CASE("CBO direct physical extraction owns the selected zero-budget enforcer
 		tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget);
 		const auto &selected_child = memo.GetPhysicalExpression(best->children[0]->physical_expression);
 		REQUIRE(tree->children.size() == 1);
-		CHECK(tree->children[0]->physical_operator == selected_child.implementation);
+		CHECK(NativeBinding(*tree->children[0]).physical_operator == selected_child.implementation);
 		CHECK(budget.GetConsumedWork() == 0);
 		auto pruned = *best;
 		pruned.pruned = true;
@@ -4170,13 +4210,13 @@ TEST_CASE("CBO direct physical extraction owns the selected zero-budget enforcer
 		                  Catch::Contains("Cyclic native selection"));
 		cyclic->children[0].reset();
 	}
-	CHECK(tree->implementation == NativePhysicalImplementation::ORDER);
+	CHECK(NativeBinding(*tree).implementation == NativePhysicalImplementation::ORDER);
 	CHECK(tree->enforcer);
-	CHECK_FALSE(tree->local_operator);
-	REQUIRE(tree->enforced_keys.size() == 1);
+	CHECK_FALSE(NativeBinding(*tree).local_operator);
+	REQUIRE(NativeBinding(*tree).enforced_keys.size() == 1);
 	CHECK(tree->output_types == vector<LogicalType> {LogicalType::INTEGER});
-	REQUIRE(tree->children[0]->local_operator);
-	CHECK(tree->children[0]->local_operator->children.empty());
+	REQUIRE(NativeBinding(*tree->children[0]).local_operator);
+	CHECK(NativeBinding(*tree->children[0]).local_operator->children.empty());
 	con.Rollback();
 }
 
@@ -4199,7 +4239,7 @@ TEST_CASE("CBO selected sort enforcer extracts and builds with zero optional quo
 	REQUIRE(best);
 	REQUIRE(best->enforcer);
 	auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget, *binder);
-	REQUIRE(selected->local_operator->type == LogicalOperatorType::LOGICAL_ORDER_BY);
+	REQUIRE(NativeBinding(*selected).local_operator->type == LogicalOperatorType::LOGICAL_ORDER_BY);
 	REQUIRE(budget.GetConsumedWork() == 0);
 	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	REQUIRE(SelectedPhysicalCount(physical->Root(), PhysicalOperatorType::ORDER_BY) == 1);
@@ -4270,7 +4310,7 @@ TEST_CASE("CBO selected enforcer and root layout respect typed group aliases", "
 	CHECK(bound_order.orders[0].expression->Cast<BoundColumnRefExpression>().Binding() ==
 	      bound_order.children[0]->GetColumnBindings()[0]);
 	auto selected = NativePlanSelection::ExtractPhysicalTree(memo, alias, *best, provider, budget, *binder);
-	REQUIRE(selected->local_operator->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(NativeBinding(*selected).local_operator->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	REQUIRE(selected->output_types == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER});
 	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 	REQUIRE(physical->Root().GetTypes() == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER});
@@ -4700,10 +4740,10 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 	REQUIRE(physical->Root().GetSources().size() == 1);
 	auto forged_join = NativePlanSelection::ExtractPhysicalTree(memo, root, *single.best, provider, budget, *binder);
 	bool changed_join = false;
-	VisitSelectedFixture(*forged_join, [&](NativeSelectedPhysicalNode &node) {
-		if (node.implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
+	VisitSelectedFixture(*forged_join, [&](cbo::PhysicalExpression &node) {
+		if (NativeBinding(node).implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
 			REQUIRE(node.single_source);
-			node.implementation = NativePhysicalImplementation::HASH_JOIN;
+			NativeBinding(node).implementation = NativePhysicalImplementation::HASH_JOIN;
 			changed_join = true;
 		}
 	});
@@ -4819,9 +4859,9 @@ TEST_CASE("CBO fixed Window selections execute native modes after provider lifet
 			CHECK_FALSE(engine.Optimize(root, required, constrained).best);
 			auto missing =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
-			VisitSelectedFixture(*missing, [](NativeSelectedPhysicalNode &node) {
-				if (node.implementation == NativePhysicalImplementation::WINDOW) {
-					node.program = std::monostate();
+			VisitSelectedFixture(*missing, [](cbo::PhysicalExpression &node) {
+				if (NativeBinding(node).implementation == NativePhysicalImplementation::WINDOW) {
+					NativeBinding(node).program = std::monostate();
 				}
 			});
 			REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(missing)),
@@ -5290,8 +5330,8 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
 		CHECK(cte.properties.native_source_batch_index.value_or(false));
 		CHECK(cte.properties.order.keys.size() == 3);
 		auto extracted = NativePlanSelection::ExtractPhysicalTree(memo, root, cte, provider, budget, *planner.binder);
-		REQUIRE(extracted->implementation == NativePhysicalImplementation::MATERIALIZED_CTE);
-		const auto program = std::get<shared_ptr<const NativeCTEParameters>>(extracted->program);
+		REQUIRE(NativeBinding(*extracted).implementation == NativePhysicalImplementation::MATERIALIZED_CTE);
+		const auto program = std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*extracted).program);
 		REQUIRE(program);
 		CHECK(program->execution_policy == cte.input.cte_policy);
 		auto checkpoint = [&]() {
@@ -6541,7 +6581,7 @@ TEST_CASE("CBO fixed CTE graphs preserve all native adaptive fanout modes across
 		auto selected =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		REQUIRE(selected);
-		CHECK(std::get<shared_ptr<const NativeCTEParameters>>(selected->program) == parameters);
+		CHECK(std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*selected).program) == parameters);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
 		owner.names = planner.names;

@@ -5977,13 +5977,14 @@ TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual se
 							auto direct = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider,
 							                                                       budget, *planner.binder);
 							idx_t selected_samples = 0;
-							vector<duckdb::reference<const NativeSelectedPhysicalNode>> selected_nodes {*direct};
+							vector<duckdb::reference<const cbo::PhysicalExpression>> selected_nodes {*direct};
 							while (!selected_nodes.empty()) {
 								const auto &node = selected_nodes.back().get();
 								selected_nodes.pop_back();
-								if (node.implementation == NativePhysicalImplementation::SAMPLE) {
+								if (NativeBinding(node).implementation == NativePhysicalImplementation::SAMPLE) {
 									selected_samples++;
-									const auto &program = std::get<shared_ptr<const NativeSampleRecipe>>(node.program);
+									const auto &program =
+									    std::get<shared_ptr<const NativeSampleRecipe>>(NativeBinding(node).program);
 									REQUIRE(program);
 									CHECK(program->Copy().options->seed.IsValid() == seeded);
 								}
@@ -10200,8 +10201,8 @@ TEST_CASE("CBO table-in-out selected input statistics and pruning use the actual
 			REQUIRE(fixed->output_types == vector<LogicalType> {LogicalType::INTEGER});
 			auto direct =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *cost, provider, budget, *planner.binder);
-			CHECK(direct->implementation == NativePhysicalImplementation::TABLE_IN_OUT);
-			const auto &program = std::get<shared_ptr<const NativeTableInOutInputPlan>>(direct->program);
+			CHECK(NativeBinding(*direct).implementation == NativePhysicalImplementation::TABLE_IN_OUT);
+			const auto &program = std::get<shared_ptr<const NativeTableInOutInputPlan>>(NativeBinding(*direct).program);
 			CHECK(program == provider.GetParameters(*cost).GetProgram<NativeTableInOutInputPlan>());
 			REQUIRE(direct->children.size() == 1);
 			CHECK(direct->children[0]->source_cost_context == child.id.index);
@@ -10497,16 +10498,16 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	CHECK(model.Estimate(limited->input, resources, {child.cost}).rejection == CostRejection::UNKNOWN_MEMORY);
 	auto direct =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
-	CHECK(direct->implementation == NativePhysicalImplementation::STREAMING_LIMIT);
-	vector<reference<const NativeSelectedPhysicalNode>> nodes {*direct};
+	CHECK(NativeBinding(*direct).implementation == NativePhysicalImplementation::STREAMING_LIMIT);
+	vector<reference<const cbo::PhysicalExpression>> nodes {*direct};
 	idx_t distinct_nodes = 0;
 	while (!nodes.empty()) {
 		const auto &node = nodes.back().get();
 		nodes.pop_back();
-		if (node.implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
+		if (NativeBinding(node).implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
 			distinct_nodes++;
 			CHECK(node.source_cost_context == limited->id.index);
-			CHECK(std::get<shared_ptr<const NativeLimitedDistinctPlan>>(node.program) ==
+			CHECK(std::get<shared_ptr<const NativeLimitedDistinctPlan>>(NativeBinding(node).program) ==
 			      provider.GetParameters(*limited).GetProgram<NativeLimitedDistinctPlan>());
 		}
 		for (const auto &child_node : node.children) {
@@ -10544,7 +10545,7 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	}
 	auto artifact =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
-	artifact->local_operator->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
+	NativeBinding(*artifact).local_operator->Cast<LogicalLimit>().limit_val = BoundLimitNode::ConstantValue(100001);
 	REQUIRE_THROWS_MATCHES(NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact)), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL,
 	                                        Catch::Contains("Limited distinct lost its consuming LIMIT permission")));

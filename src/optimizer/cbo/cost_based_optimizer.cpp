@@ -516,11 +516,11 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 	return CanOptimizePlan(context, plan, depth, admission);
 }
 
-unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
-                                                                 NativePhysicalImplementation implementation,
-                                                                 idx_t stage, double selected_cost) {
-	auto wrapper = make_uniq<NativeSelectedPhysicalNode>();
-	wrapper->implementation = implementation;
+unique_ptr<cbo::PhysicalExpression> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
+                                                              NativePhysicalImplementation implementation, idx_t stage,
+                                                              double selected_cost) {
+	auto wrapper = MakeNativeExpression();
+	NativeBinding(*wrapper).implementation = implementation;
 	wrapper->source_stage = stage;
 	wrapper->source_cost_context = DConstants::INVALID_INDEX;
 	wrapper->selected_cost = selected_cost;
@@ -541,7 +541,7 @@ unique_ptr<NativeSelectedPhysicalNode> MakePhysicalStatementNode(unique_ptr<Logi
 		wrapper->output_positions.push_back(slot);
 	}
 	wrapper->estimated_cardinality = logical->estimated_cardinality;
-	wrapper->local_operator = std::move(logical);
+	NativeBinding(*wrapper).local_operator = std::move(logical);
 	return wrapper;
 }
 
@@ -587,9 +587,8 @@ bool CostBasedOptimizer::ShouldOptimize(ClientContext &context, const LogicalOpe
 	       CanOptimizeStatement(context, plan, 0, Admission::CLIENT);
 }
 
-NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
-                                                            const SearchInspection &inspect,
-                                                            NativeSelectionPurpose purpose) {
+cbo::PhysicalPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
+                                                      const SearchInspection &inspect, NativeSelectionPurpose purpose) {
 	CheckCurrent();
 	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth, Admission::DIRECT)) {
 		throw NotImplementedException("CBO statement is outside the registered native capability domain");
@@ -597,8 +596,8 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	const auto type = plan->type;
 	if (IsOrderedActionList(*plan)) {
 		// Preserve the binder's dependency order outside set-operation transformations.
-		NativePhysicalSelection selected;
-		vector<unique_ptr<NativeSelectedPhysicalNode>> actions;
+		cbo::PhysicalPlan selected;
+		vector<unique_ptr<cbo::PhysicalExpression>> actions;
 		for (auto &action : plan->children) {
 			auto branch = SelectStatement(std::move(action), depth + 1, inspect, purpose);
 			selected.unordered_offset_warnings += branch.unordered_offset_warnings;
@@ -730,9 +729,9 @@ void CostBasedOptimizer::CheckCurrent() const {
 	}
 }
 
-NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan,
-                                                       const SearchInspection &inspect, NativeSelectionPurpose purpose,
-                                                       optional_ptr<unique_ptr<LogicalOperator>> copy_owner) {
+cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
+                                                 NativeSelectionPurpose purpose,
+                                                 optional_ptr<unique_ptr<LogicalOperator>> copy_owner) {
 	const auto start = std::chrono::steady_clock::now();
 	auto &logger = Logger::Get(context);
 	const bool profile_enabled = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
@@ -953,21 +952,22 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	auto checkpoint = [&]() {
 		budget.RecordMandatoryWork();
 	};
-	NativePhysicalSelection artifact;
+	cbo::PhysicalPlan artifact;
 	artifact.root =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder, purpose);
 	const bool enable_filters = policy.enabled && !policy.disabled.count(OptimizerType::JOIN_FILTER_PUSHDOWN);
 	reference_set_t<LogicalOperator> endpoints;
 	bool has_join = false;
-	vector<pair<reference<const NativeSelectedPhysicalNode>, bool>> pending {{*artifact.root, false}};
+	vector<pair<reference<const cbo::PhysicalExpression>, bool>> pending {{*artifact.root, false}};
 	while (!pending.empty()) {
 		checkpoint();
 		const auto &node = pending.back().first.get();
-		const bool frozen = pending.back().second || node.implementation == NativePhysicalImplementation::STAGED_FILTER;
+		const bool frozen =
+		    pending.back().second || NativeBinding(node).implementation == NativePhysicalImplementation::STAGED_FILTER;
 		pending.pop_back();
 		if (enable_filters && !frozen) {
-			auto &op = *node.local_operator;
-			switch (node.implementation) {
+			auto &op = *NativeBinding(node).local_operator;
+			switch (NativeBinding(node).implementation) {
 			case NativePhysicalImplementation::TABLE_SCAN:
 				if (!op.Cast<LogicalGet>().has_pushed_projection) {
 					endpoints.insert(op);
@@ -984,7 +984,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 				break;
 			}
 		}
-		info.implementations.push_back(node.implementation);
+		info.implementations.push_back(NativeBinding(node).implementation);
 		artifact.unordered_offset_warnings += node.warn_unordered_offset ? 1 : 0;
 		for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
 			pending.emplace_back(**child, frozen);
@@ -1066,8 +1066,8 @@ unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(uni
 	CheckCurrent();
 	return logical;
 }
-NativePhysicalSelection CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
-                                                                                const SearchInspection &inspect) {
+cbo::PhysicalPlan CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
+                                                                          const SearchInspection &inspect) {
 	NativeCBORun run(running, failed);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};

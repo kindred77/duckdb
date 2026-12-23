@@ -3945,7 +3945,7 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 		auto earlier = NativePlanSelection::ExtractPhysicalTree(memo, root, *first, provider, budget);
 		CHECK(earlier->source_stage == stages[0].stage.index);
 		CHECK(earlier->source_cost_context == first->id.index);
-		CHECK(earlier->implementation == NativePhysicalImplementation::CROSS_PRODUCT);
+		CHECK(NativeBinding(*earlier).implementation == NativePhysicalImplementation::CROSS_PRODUCT);
 	}
 	auto winner = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget);
 	CHECK(winner->source_stage == selected.best->key.stage.index);

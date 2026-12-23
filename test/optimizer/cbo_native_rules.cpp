@@ -5870,10 +5870,10 @@ idx_t CommonAggregateCalls(const LogicalOperator &root, const string &name) {
 	return result;
 }
 
-idx_t CommonAggregateCalls(const NativeSelectedPhysicalNode &node, const string &name) {
-	auto calls = CommonAggregateCalls(*node.local_operator, name);
+idx_t CommonAggregateCalls(const cbo::PhysicalExpression &node, const string &name) {
+	auto calls = CommonAggregateCalls(*NativeBinding(node).local_operator, name);
 	if (name == "sum") {
-		calls += CommonAggregateCalls(*node.local_operator, "sum_no_overflow");
+		calls += CommonAggregateCalls(*NativeBinding(node).local_operator, "sum_no_overflow");
 	}
 	for (const auto &child : node.children) {
 		calls += CommonAggregateCalls(*child, name);
@@ -9787,7 +9787,7 @@ TEST_CASE("CBO frozen table-in-out input casts reject a changed selected schema"
 	REQUIRE(selected.best);
 	auto artifact =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *planner.binder);
-	artifact->local_operator->Cast<LogicalGet>().input_table_types[0] = LogicalType::VARCHAR;
+	NativeBinding(*artifact).local_operator->Cast<LogicalGet>().input_table_types[0] = LogicalType::VARCHAR;
 	REQUIRE_THROWS_MATCHES(
 	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact)), std::exception,
 	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale native table-in-out input projection")));
@@ -10052,11 +10052,11 @@ TEST_CASE("CBO distinct filter and shared-input rewrites have priced fixed nativ
 			idx_t distinct = 0;
 			idx_t filters = 0;
 			idx_t ctes = 0;
-			vector<const_reference<NativeSelectedPhysicalNode>> operators {*fixed};
+			vector<const_reference<cbo::PhysicalExpression>> operators {*fixed};
 			while (!operators.empty()) {
 				const auto &physical = operators.back().get();
 				operators.pop_back();
-				const auto &node = *physical.local_operator;
+				const auto &node = *NativeBinding(physical).local_operator;
 				filters += node.type == LogicalOperatorType::LOGICAL_FILTER;
 				if (node.type == LogicalOperatorType::LOGICAL_GET) {
 					filters += node.Cast<LogicalGet>().table_filters.HasFilters();

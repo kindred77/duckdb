@@ -855,21 +855,21 @@ void ValidateSampleInput(const NativeSampleRecipe &recipe, const LogicalSample &
 }
 
 template <class Program>
-const Program &SelectedProgram(const NativeSelectedPhysicalNode &node, const char *error) {
-	const auto program = std::get_if<shared_ptr<const Program>>(&node.program);
+const Program &SelectedProgram(const cbo::PhysicalExpression &node, const char *error) {
+	const auto program = std::get_if<shared_ptr<const Program>>(&NativeBinding(node).program);
 	if (!program || !*program) {
 		throw InternalException("%s", error);
 	}
 	return **program;
 }
 
-const NativeSelectedPhysicalNode &StagedFilterSource(const NativeSelectedPhysicalNode &node) {
-	reference<const NativeSelectedPhysicalNode> source = *node.children[0];
-	while (source.get().implementation == NativePhysicalImplementation::PROJECTION &&
+const cbo::PhysicalExpression &StagedFilterSource(const cbo::PhysicalExpression &node) {
+	reference<const cbo::PhysicalExpression> source = *node.children[0];
+	while (NativeBinding(source.get()).implementation == NativePhysicalImplementation::PROJECTION &&
 	       source.get().children.size() == 1) {
 		source = *source.get().children[0];
 	}
-	if (source.get().implementation != NativePhysicalImplementation::TABLE_SCAN) {
+	if (NativeBinding(source.get()).implementation != NativePhysicalImplementation::TABLE_SCAN) {
 		throw InternalException("Staged Filter lost its selected ordinary scan");
 	}
 	return source.get();
@@ -884,17 +884,18 @@ struct SelectedPreflight {
 	vector<reference<LogicalOperator>> prepared_inputs;
 };
 
-bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &node, LogicalOperator &logical,
+bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node, LogicalOperator &logical,
                            SelectedPreflight &preflight, optional_idx distinct_permission = {},
                            bool allow_projection = false) {
+	auto &binding = NativeBinding(node);
 	context.InterruptCheck();
-	if (auto rejection = NativeImplementationRejection(logical, node.implementation, node.children.size())) {
+	if (auto rejection = NativeImplementationRejection(logical, binding.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
 	if (logical.type == LogicalOperatorType::LOGICAL_PIVOT) {
 		NativeOperatorSnapshot::ValidateSupportedOperator(logical);
 	}
-	switch (node.implementation) {
+	switch (binding.implementation) {
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
 		if (logical.children.size() != 2 || !logical.children[0]) {
 			throw InternalException("Missing ASOF probe input");
@@ -908,7 +909,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::SAMPLE:
 	case NativePhysicalImplementation::SAMPLE_SCAN:
 		ValidateSampleInput(SelectedProgram<NativeSampleRecipe>(node, "Missing frozen native SAMPLE program"),
-		                    logical.Cast<LogicalSample>(), node.implementation);
+		                    logical.Cast<LogicalSample>(), binding.implementation);
 		break;
 	case NativePhysicalImplementation::TOP_N:
 		SelectedProgram<NativeTopNRecipe>(node, "Missing frozen native TopN program")
@@ -923,7 +924,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_FILTER: {
 		const auto &program = SelectedProgram<TableScanPlan>(node, "Missing frozen staged source program");
-		if (node.implementation == NativePhysicalImplementation::STAGED_FILTER) {
+		if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER) {
 			if (!program.compact_output || program.final_columns.size() != logical.types.size()) {
 				throw InternalException("Staged Filter has no frozen final source projection");
 			}
@@ -940,7 +941,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::LIMITED_DISTINCT: {
-		const auto program = std::get_if<shared_ptr<const NativeLimitedDistinctPlan>>(&node.program);
+		const auto program = std::get_if<shared_ptr<const NativeLimitedDistinctPlan>>(&binding.program);
 		if (!program || !*program) {
 			throw InternalException("Missing frozen native limited distinct plan");
 		}
@@ -951,8 +952,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::TABLE_SCAN: {
-		const auto scan = std::get_if<shared_ptr<const TableScanPlan>>(&node.program);
-		if ((scan && *scan) || (!scan && !std::holds_alternative<std::monostate>(node.program))) {
+		const auto scan = std::get_if<shared_ptr<const TableScanPlan>>(&binding.program);
+		if ((scan && *scan) || (!scan && !std::holds_alternative<std::monostate>(binding.program))) {
 			throw InternalException("Unexpected frozen program on a normal native scan");
 		}
 		break;
@@ -975,8 +976,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 					}
 				}
 			}
-			if (node.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
-			    (node.children[0]->implementation != NativePhysicalImplementation::DUMMY_SCAN ||
+			if (binding.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
+			    (NativeBinding(*node.children[0]).implementation != NativePhysicalImplementation::DUMMY_SCAN ||
 			     !values.IsFoldable())) {
 				throw InternalException("Native folded VALUES requires foldable rows and a dummy input");
 			}
@@ -985,7 +986,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 			NativeOperatorSnapshot::ValidateSupportedOperator(logical);
 		}
 		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			if (!std::holds_alternative<std::monostate>(node.program)) {
+			if (!std::holds_alternative<std::monostate>(binding.program)) {
 				throw InternalException("Unexpected frozen program on a native CTE consumer");
 			}
 			preflight.has_cte = true;
@@ -1008,8 +1009,8 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::HASH_AGGREGATE:
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
 	case NativePhysicalImplementation::FILTER:
-		if (node.implementation == NativePhysicalImplementation::FILTER &&
-		    std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(node.program)) {
+		if (binding.implementation == NativePhysicalImplementation::FILTER &&
+		    std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(binding.program)) {
 			SelectedProgram<selfevol::FilterChoice>(node, "Missing selected filter program");
 			break;
 		}
@@ -1023,15 +1024,15 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::POSITIONAL_JOIN:
 	case NativePhysicalImplementation::CROSS_PRODUCT:
 	case NativePhysicalImplementation::STREAMING_LIMIT:
-		if (!std::holds_alternative<std::monostate>(node.program)) {
+		if (!std::holds_alternative<std::monostate>(binding.program)) {
 			throw InternalException("Unexpected frozen program on the selected implementation");
 		}
 		break;
 	case NativePhysicalImplementation::MATERIALIZED_CTE: {
 		const auto &program = SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters");
-		const auto materialized = IsAlternateNativePhysicalOperator(node.physical_operator);
+		const auto materialized = IsAlternateNativePhysicalOperator(binding.physical_operator);
 		const auto policy = materialized ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
-		if (node.physical_operator != EncodeNativePhysicalOperator(node.implementation, materialized) ||
+		if (binding.physical_operator != EncodeNativePhysicalOperator(binding.implementation, materialized) ||
 		    program.execution_policy != policy) {
 			throw InternalException("Frozen native CTE program differs from the selected CTE execution policy");
 		}
@@ -1040,7 +1041,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::EXPLAIN: {
-		if (!std::holds_alternative<std::monostate>(node.program)) {
+		if (!std::holds_alternative<std::monostate>(binding.program)) {
 			throw InternalException("Unexpected frozen program on EXPLAIN");
 		}
 		auto &explain = logical.Cast<LogicalExplain>();
@@ -1056,7 +1057,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::DELETE_OPERATOR:
 	case NativePhysicalImplementation::MERGE_INTO: {
 		const auto &types = logical.children[0]->types;
-		if (!std::holds_alternative<std::monostate>(node.program) || types.empty()) {
+		if (!std::holds_alternative<std::monostate>(binding.program) || types.empty()) {
 			throw InternalException("Invalid selected mutation input");
 		}
 		if (logical.type == LogicalOperatorType::LOGICAL_DELETE) {
@@ -1099,7 +1100,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		                          ? logical.Cast<LogicalInsert>().table.GetColumns()
 		                          : logical.Cast<LogicalCreateTable>().info->Base().columns;
 		auto &types = logical.children[0]->types;
-		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != columns.PhysicalColumnCount()) {
+		if (!std::holds_alternative<std::monostate>(binding.program) || types.size() != columns.PhysicalColumnCount()) {
 			throw InternalException("Invalid selected write input layout");
 		}
 		idx_t slot = 0;
@@ -1112,19 +1113,19 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::EXPORT_DATABASE:
-		if (!std::holds_alternative<std::monostate>(node.program)) {
+		if (!std::holds_alternative<std::monostate>(binding.program)) {
 			throw InternalException("Unexpected frozen program on a selected export");
 		}
 		break;
 	case NativePhysicalImplementation::SET_VARIABLE:
-		if (!std::holds_alternative<std::monostate>(node.program) || logical.children[0]->types.size() != 1) {
+		if (!std::holds_alternative<std::monostate>(binding.program) || logical.children[0]->types.size() != 1) {
 			throw InternalException("Selected variable assignment requires a single input column");
 		}
 		break;
 	case NativePhysicalImplementation::VACUUM: {
 		auto &vacuum = logical.Cast<LogicalVacuum>();
 		const auto &types = logical.children[0]->types;
-		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != vacuum.column_id_map.size()) {
+		if (!std::holds_alternative<std::monostate>(binding.program) || types.size() != vacuum.column_id_map.size()) {
 			throw InternalException("Invalid selected VACUUM input layout");
 		}
 		const auto &columns = vacuum.table->GetColumns();
@@ -1143,7 +1144,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	}
 	case NativePhysicalImplementation::CREATE_TYPE: {
 		auto &types = logical.children[0]->types;
-		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != 1 ||
+		if (!std::holds_alternative<std::monostate>(binding.program) || types.size() != 1 ||
 		    types[0].id() != LogicalTypeId::VARCHAR) {
 			throw InternalException("Selected query enum requires a single VARCHAR input");
 		}
@@ -1152,7 +1153,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::COPY_TO_FILE: {
 		auto &copy = logical.Cast<LogicalCopyToFile>();
 		const auto &types = logical.children[0]->types;
-		if (!std::holds_alternative<std::monostate>(node.program) || types.size() != copy.expected_types.size() ||
+		if (!std::holds_alternative<std::monostate>(binding.program) || types.size() != copy.expected_types.size() ||
 		    copy.names.size() != types.size()) {
 			throw InternalException("Invalid selected COPY input layout");
 		}
@@ -1165,7 +1166,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		break;
 	}
 	case NativePhysicalImplementation::PREPARE: {
-		if (!std::holds_alternative<std::monostate>(node.program)) {
+		if (!std::holds_alternative<std::monostate>(binding.program)) {
 			throw InternalException("Unexpected frozen program on PREPARE");
 		}
 		auto &prepared = *logical.Cast<LogicalPrepare>().prepared;
@@ -1180,7 +1181,7 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	case NativePhysicalImplementation::EXCEPT_DISTINCT:
 	case NativePhysicalImplementation::INTERSECT_ALL:
 	case NativePhysicalImplementation::INTERSECT_DISTINCT:
-		if (!std::holds_alternative<std::monostate>(node.program)) {
+		if (!std::holds_alternative<std::monostate>(binding.program)) {
 			throw InternalException("Unexpected frozen program on a selected set operation");
 		}
 		for (auto &child : logical.children) {
@@ -1190,14 +1191,14 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 		}
 		break;
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
-		if (!std::holds_alternative<std::monostate>(node.program) ||
+		if (!std::holds_alternative<std::monostate>(binding.program) ||
 		    !PhysicalPlanGenerator::CanUsePartitionedAggregate(logical.Cast<LogicalAggregate>())) {
 			throw InternalException("Selected native partitioned aggregate has an invalid static layout");
 		}
 		break;
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE: {
 		vector<idx_t> bits;
-		if (!std::holds_alternative<std::monostate>(node.program) ||
+		if (!std::holds_alternative<std::monostate>(binding.program) ||
 		    !PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, logical.Cast<LogicalAggregate>(), bits)) {
 			throw InternalException("Selected native perfect hash aggregate has an invalid static layout");
 		}
@@ -1215,10 +1216,10 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 	for (idx_t slot = 0; slot < node.children.size(); slot++) {
 		optional_idx child_permission;
 		bool child_projection = false;
-		if (!slot && node.implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
+		if (!slot && binding.implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
 			child_permission = NativeLimitedDistinctPlan::GetLimit(logical.Cast<LogicalLimit>());
 			child_projection = child_permission.IsValid();
-		} else if (!slot && node.implementation == NativePhysicalImplementation::PROJECTION && allow_projection) {
+		} else if (!slot && binding.implementation == NativePhysicalImplementation::PROJECTION && allow_projection) {
 			child_permission = distinct_permission;
 		}
 		has_side_effects |= PreflightSelectedNode(context, *node.children[slot], *logical.children[slot], preflight,
@@ -1232,12 +1233,12 @@ bool PreflightSelectedNode(ClientContext &context, NativeSelectedPhysicalNode &n
 } // namespace
 
 unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
-                                                         unique_ptr<NativeSelectedPhysicalNode> selected,
+                                                         unique_ptr<cbo::PhysicalExpression> selected,
                                                          optional_ptr<LogicalDependencyList> dependencies) {
 	PhysicalPlanGenerator generator(context);
 	selected = NativePlanSelection::WithLogicalView(
 	    std::move(selected),
-	    [&](NativeSelectedPhysicalNode &root, LogicalOperator &logical) {
+	    [&](cbo::PhysicalExpression &root, LogicalOperator &logical) {
 		    SelectedPreflight preflight;
 		    PreflightSelectedNode(context, root, logical, preflight);
 		    if (preflight.has_delim && !NativePhysicalPlanBuilder::HasValidDelimScopes(context, logical)) {
@@ -1276,7 +1277,7 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 		generator.ArenaRef();
 		auto &root = CreateSelectedPlan(generator, *selected);
 		result = FinishNativePlan(context, std::move(generator.physical_plan), root,
-		                          selected->local_operator->estimated_cardinality);
+		                          NativeBinding(*selected).local_operator->estimated_cardinality);
 	}
 	result->Root().Verify();
 	if (dependencies) {
@@ -1288,7 +1289,7 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 }
 
 PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlan(PhysicalPlanGenerator &generator,
-                                                                NativeSelectedPhysicalNode &node) {
+                                                                cbo::PhysicalExpression &node) {
 	generator.context.InterruptCheck();
 	auto &physical = CreateSelectedPlanInternal(generator, node);
 	if (!node.repeatable) {
@@ -1301,8 +1302,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlan(PhysicalPlanGene
 }
 
 PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
-                                                                        NativeSelectedPhysicalNode &node) {
-	auto &local = *node.local_operator;
+                                                                        cbo::PhysicalExpression &node) {
+	auto &binding = NativeBinding(node);
+	auto &local = *binding.local_operator;
 	auto child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreateSelectedPlan(generator, *node.children[slot]);
 	};
@@ -1312,37 +1314,37 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		    generator.context, op, rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
 		return op;
 	};
-	switch (node.implementation) {
+	switch (binding.implementation) {
 	case NativePhysicalImplementation::WINDOW: {
-		const auto &program = std::get<shared_ptr<const NativeWindowRecipe>>(node.program);
+		const auto &program = std::get<shared_ptr<const NativeWindowRecipe>>(binding.program);
 		auto &input = child(0);
 		return BuildNativeWindowPlan(generator.context, generator, input, program->Copy(), local.estimated_cardinality);
 	}
 	case NativePhysicalImplementation::SAMPLE:
 	case NativePhysicalImplementation::SAMPLE_SCAN: {
-		const auto &program = std::get<shared_ptr<const NativeSampleRecipe>>(node.program);
+		const auto &program = std::get<shared_ptr<const NativeSampleRecipe>>(binding.program);
 		auto &input = child(0);
 		return BuildNativeSamplePlan(generator.context, generator, input, program->Copy(), local.estimated_cardinality);
 	}
 	case NativePhysicalImplementation::TOP_N:
-		return std::get<shared_ptr<const NativeTopNRecipe>>(node.program)
+		return std::get<shared_ptr<const NativeTopNRecipe>>(binding.program)
 		    ->Build(generator.context, generator, local.Cast<LogicalTopN>(), child(0));
 	case NativePhysicalImplementation::TOP_KEY_FILTER:
-		return std::get<shared_ptr<const NativeTopKeyRecipe>>(node.program)
+		return std::get<shared_ptr<const NativeTopKeyRecipe>>(binding.program)
 		    ->Build(generator.context, generator, local.Cast<LogicalTopKeyFilter>(), child(0));
 	case NativePhysicalImplementation::TABLE_IN_OUT: {
 		auto &get = local.Cast<LogicalGet>();
 		auto column_ids = get.GetColumnIds();
 		auto &input = child(0);
 		auto &finished = PrepareNativePlanRoot(generator.context, *generator.physical_plan, input,
-		                                       node.children[0]->local_operator->estimated_cardinality);
+		                                       NativeBinding(*node.children[0]).local_operator->estimated_cardinality);
 		return BuildNativeTableInOut(generator.context, generator, get, finished, std::move(column_ids),
-		                             std::get<shared_ptr<const NativeTableInOutInputPlan>>(node.program));
+		                             std::get<shared_ptr<const NativeTableInOutInputPlan>>(binding.program));
 	}
 	case NativePhysicalImplementation::STAGED_FILTER: {
 		const auto &source = StagedFilterSource(node);
-		return EmitStagedFilter(generator, local, source.local_operator->Cast<LogicalGet>(),
-		                        *std::get<shared_ptr<const TableScanPlan>>(node.program));
+		return EmitStagedFilter(generator, local, NativeBinding(source).local_operator->Cast<LogicalGet>(),
+		                        *std::get<shared_ptr<const TableScanPlan>>(binding.program));
 	}
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
@@ -1352,7 +1354,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (local.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			return generator.CreatePlan(local.Cast<LogicalExpressionGet>(), child(0),
-			                            node.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
+			                            binding.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
 		}
 		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = local.Cast<LogicalCTERef>();
@@ -1367,7 +1369,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::RECURSIVE_UNION:
 		return generator.BuildRecursiveUnion(local.Cast<LogicalRecursiveCTE>(), child);
 	case NativePhysicalImplementation::MATERIALIZED_CTE: {
-		const auto &program = *std::get<shared_ptr<const NativeCTEParameters>>(node.program);
+		const auto &program = *std::get<shared_ptr<const NativeCTEParameters>>(binding.program);
 		auto &result = BuildNativeMaterializedCTE(generator.context, generator, local.Cast<LogicalMaterializedCTE>(),
 		                                          program.producer_types, node.children[0]->subtree_has_side_effects,
 		                                          program.execution_policy, child);
@@ -1420,8 +1422,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 			PhysicalPlanGenerator inner(generator.context);
 			inner.ArenaRef();
 			auto &plan = CreateSelectedPlan(inner, input);
-			prepare.prepared->physical_plan = FinishNativePlan(generator.context, std::move(inner.physical_plan), plan,
-			                                                   input.local_operator->estimated_cardinality);
+			prepare.prepared->physical_plan =
+			    FinishNativePlan(generator.context, std::move(inner.physical_plan), plan,
+			                     NativeBinding(input).local_operator->estimated_cardinality);
 			prepare.prepared->physical_plan->Root().Verify();
 			prepare.prepared->types = prepare.prepared->physical_plan->Root().types;
 		}
@@ -1432,7 +1435,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::EMPTY_RESULT:
 		return generator.CreatePlan(local.Cast<LogicalEmptyResult>());
 	case NativePhysicalImplementation::FILTER:
-		if (auto chosen = std::get_if<shared_ptr<const selfevol::FilterChoice>>(&node.program)) {
+		if (auto chosen = std::get_if<shared_ptr<const selfevol::FilterChoice>>(&binding.program)) {
 			return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0),
 			                         chosen->get());
 		}
@@ -1457,7 +1460,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::POSITIONAL_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
-		if (node.implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
+		if (binding.implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
 			if (!PhysicalPositionalScan::IsSupportedInput(left) || !PhysicalPositionalScan::IsSupportedInput(right)) {
 				throw InternalException("Selected positional scan lost its direct inputs");
 			}
@@ -1491,7 +1494,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
 		auto &left = child(0);
 		auto &right = child(1);
-		auto &plan = std::get<shared_ptr<const NativeAsOfLoopPlan>>(node.program);
+		auto &plan = std::get<shared_ptr<const NativeAsOfLoopPlan>>(binding.program);
 		return price(
 		    BuildAsOfLoopPlan(generator.context, generator, *plan, local.Cast<LogicalComparisonJoin>(), left, right));
 	}
@@ -1508,7 +1511,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		auto &left = child(0);
 		auto &right = child(1);
 		return price(
-		    BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), node.implementation, left, right));
+		    BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), binding.implementation, left, right));
 	}
 	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
 	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
@@ -1516,7 +1519,7 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 		auto &source = child(0);
 		auto &aggregate =
-		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, source);
+		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, source);
 		// Aggregate lowering can introduce its own input projection outside the selected child.
 		if (aggregate.children.size() == 1 && &aggregate.children[0].get() != &source &&
 		    aggregate.children[0].get().type == PhysicalOperatorType::PROJECTION) {
@@ -1525,8 +1528,8 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		return price(aggregate);
 	}
 	case NativePhysicalImplementation::LIMITED_DISTINCT:
-		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), node.implementation, child(0),
-		                              std::get<shared_ptr<const NativeLimitedDistinctPlan>>(node.program));
+		return BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, child(0),
+		                              std::get<shared_ptr<const NativeLimitedDistinctPlan>>(binding.program));
 	case NativePhysicalImplementation::UNION_ALL:
 	case NativePhysicalImplementation::UNION_DISTINCT:
 	case NativePhysicalImplementation::EXCEPT_ALL:

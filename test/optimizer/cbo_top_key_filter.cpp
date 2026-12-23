@@ -268,19 +268,19 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *binder);
 			bool bound_top = false;
 			bool bound_key = false;
-			vector<reference<const NativeSelectedPhysicalNode>> pending {*direct};
+			vector<reference<const cbo::PhysicalExpression>> pending {*direct};
 			while (!pending.empty()) {
 				const auto &node = pending.back().get();
 				pending.pop_back();
-				if (node.implementation == NativePhysicalImplementation::TOP_N) {
-					REQUIRE(std::get<shared_ptr<const NativeTopNRecipe>>(node.program));
-					const auto &top = node.local_operator->Cast<LogicalTopN>();
+				if (NativeBinding(node).implementation == NativePhysicalImplementation::TOP_N) {
+					REQUIRE(std::get<shared_ptr<const NativeTopNRecipe>>(NativeBinding(node).program));
+					const auto &top = NativeBinding(node).local_operator->Cast<LogicalTopN>();
 					REQUIRE(top.dynamic_filter);
 					CHECK(top.dynamic_filter.get() != original_upper.get());
 					bound_top = true;
-				} else if (node.implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
-					REQUIRE(std::get<shared_ptr<const NativeTopKeyRecipe>>(node.program));
-					const auto &filter = node.local_operator->Cast<LogicalTopKeyFilter>();
+				} else if (NativeBinding(node).implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
+					REQUIRE(std::get<shared_ptr<const NativeTopKeyRecipe>>(NativeBinding(node).program));
+					const auto &filter = NativeBinding(node).local_operator->Cast<LogicalTopKeyFilter>();
 					REQUIRE(filter.dynamic_filter);
 					CHECK(filter.dynamic_filter.get() != original.get());
 					bound_key = true;
@@ -1836,16 +1836,16 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 			    },
 			    [&]() { budget.RecordMandatoryWork(); });
 			idx_t programs = 0;
-			vector<const_reference<NativeSelectedPhysicalNode>> selected_nodes {*artifact};
+			vector<const_reference<cbo::PhysicalExpression>> selected_nodes {*artifact};
 			while (!selected_nodes.empty()) {
 				const auto &node = selected_nodes.back().get();
 				selected_nodes.pop_back();
-				if (auto program = std::get_if<shared_ptr<const NativeTopNRecipe>>(&node.program)) {
+				if (auto program = std::get_if<shared_ptr<const NativeTopNRecipe>>(&NativeBinding(node).program)) {
 					REQUIRE(*program);
 					programs++;
 					REQUIRE((*program)->HasDynamicFilter() == bool(selected_states[0]));
 				}
-				if (auto program = std::get_if<shared_ptr<const NativeTopKeyRecipe>>(&node.program)) {
+				if (auto program = std::get_if<shared_ptr<const NativeTopKeyRecipe>>(&NativeBinding(node).program)) {
 					REQUIRE(*program);
 					programs++;
 					REQUIRE(expect_top_key);

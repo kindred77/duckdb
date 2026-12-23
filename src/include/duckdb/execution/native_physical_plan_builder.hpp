@@ -16,7 +16,9 @@
 
 namespace duckdb {
 class NativeLimitedDistinctPlan;
-struct NativeSelectedPhysicalNode;
+namespace cbo {
+class PhysicalExpression;
+}
 class ClientContext;
 class LogicalDependencyList;
 class PhysicalOperator;
@@ -121,13 +123,13 @@ class NativePhysicalPlanBuilder {
 public:
 	static bool HasValidDelimScopes(ClientContext &context, const LogicalOperator &root);
 	static bool IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation, idx_t child_count);
-	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<NativeSelectedPhysicalNode> selected,
+	static unique_ptr<PhysicalPlan> Plan(ClientContext &context, unique_ptr<cbo::PhysicalExpression> selected,
 	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
 
 private:
-	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, NativeSelectedPhysicalNode &node);
+	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, cbo::PhysicalExpression &node);
 	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
-	                                                    NativeSelectedPhysicalNode &node);
+	                                                    cbo::PhysicalExpression &node);
 	static PhysicalOperator &EmitStagedFilter(PhysicalPlanGenerator &generator, LogicalOperator &filter,
 	                                          LogicalGet &get, const TableScanPlan &program);
 	static PhysicalOperator &BuildSelectedJoin(PhysicalPlanGenerator &generator, LogicalComparisonJoin &join,
