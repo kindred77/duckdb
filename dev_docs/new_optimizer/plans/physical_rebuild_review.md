@@ -138,3 +138,46 @@ Memo 插入要求具体算子定义、匹配的族与合法元数，取消只靠
 | `ed961ab1278` | 递归键匹配、CTE 读写成本、Delim 绑定和输入二次优化归族任务。搜索调度按算子给定的输入位置和任务推进，新增第二输入反例。提取时由固定映射共同绑定动态过滤端点，以选中布局安装聚合程序。每次优化捕获连接级发布快照，普通 SQL 验证双输入算子竞争、连接隔离、拒绝非法 ABI、替换、移除与已准备计划的租约 | 713 项通过，零跳过，含输入二次优化、发布、作用域、动态过滤、成本前沿、选优与构造 |
 
 两个批次均为 reldebug、单 worker，范围有重叠，不累计。1.2 所列实现均已有物理定义、实现规则和执行映射。现有 SelfEvol 的过滤内核只参加局部报价，投影、连接和聚合执行登记保留独立宿主接口。新发布入口允许提交审核通过的完整实现与成本，测试采用独立扩展，未运行自动生成和训练。旧搜索服务、请求状态和构建引用的清理与逐入口复核归 5.1。
+
+## 5.1 删除旧体系
+
+### 搜索职责与所有权
+
+- 删除 `physical_candidate.cpp/.hpp`、`NativePhysicalCandidateProvider`、`CandidateLayout`、`FinalizationProgress` 和旧构建条目。测试、RocksDB 入口和专项探针使用同一套接口。保留通用 PhysicalCandidateProvider 作为搜索依赖，允许调度测试提供合成实现。
+- [PhysicalSearchSession](../../../src/optimizer/cbo/physical_search_session.cpp)只组装查询期对象和转交调用。SearchSnapshot 固定策略、版本和元数据。ImplementationMatcher 负责规则与版本匹配，SeedPlanner 负责初始路径。主实现由注册规则声明，不能再从整数区间反推合法算子。语句规则在关系 Memo 之外创建固定根。
+- [RequestScheduler](../../../src/optimizer/cbo/request_scheduler.cpp)处理一次请求。ExpressionRequest 消费物理定义，InputRequirements 和 RequestProperties 按槽位传递输入、统计及属性。OrderEnforcer 和 PublishedRequest 分别适配强制器和发布合同。每个任务自己持有 RequestCursor，校验版本、预算、表达式、属性和环境后才能恢复。交错宽排序测试让两个不同请求在同一会话和预算中每次各推进一步，验证完成后游标释放。
+- SearchCandidate 的四个行为回调改为 InputPolicy、StatisticsDemand、PropertyDerivation 和 QuoteProgram。复制报价只共享不可变程序。每次评价持有独立暂停状态，子选择、统计对或输入上下文变化时丢弃旧进度。[SelectedQuote](../../../src/optimizer/cbo/selected_cost.cpp)在选中输入上调用族定价任务。RecipeCatalog 登记和校验冻结参数。[提取器](../../../src/optimizer/cbo/native_plan_selection.cpp)仅依赖 SelectionCatalog 的版本与已选参数，按实际出现绑定列、覆盖及 CTE 作用域。排序键的复制和位置重绑归 OrderEmitter。
+- 注册新发布版本只需提交满足现有 ABI 的实现与报价。新增 ABI 要提供对应的宿主执行支持。通用 Job 不持有具体算法状态，新增普通算子不改调度器。H=1 实测，保留拓扑校验，不声明多机交付。
+
+### 逐入口复核
+
+沿 [CBOPlanTranslator](../../../src/execution/physical_plan/native_physical_plan_builder.cpp) 进入所选映射，再追踪其调用的宿主构造。检查依据为 1.2 的全量清单和每个构造点实际读取的数据。下表中的校验失败均中止当前构造，不触发备选规划。
+
+| 映射或入口 | 封口前已有的决定与允许的构造动作 |
+| --- | --- |
+| access_execution、pipeline_execution | 扫描版本、投影与过滤布局、过滤内核、VALUES 折叠方式及 TableInOut 输入转换已定。BuildNativeFilter 不传实验上下文。BuildValues、BindCTEReference、BuildNativeTableInOut、BuildNativeUnnest 消费相应布局。Pivot、SecureView、列扫描、空表和虚表直接构造 |
+| hash_join_execution、join_execution、set_execution | 条件、投影、payload、Delim 作用域、左右角色和重数处理固定。定位扫描和 IEJoin 校验实际输入。CrossProduct 直接连接两个输入。PreparedSetOperation 按已确定的 UNION、窗口、连接、投影及去重组合展开 |
+| PreparedAsOfLoop、PreparedRecursiveProbe | ASOF 反向连接、比较列、行号、聚合与输出槽在封口时重绑。递归状态键顺序来自报价，封口拆出残余谓词、排序探测键、绑定归一化和投影。构造核对实际状态扫描并安装已定的部分键索引。原生 PlanComparisonJoin 保留试选入口，CBO 不经过该入口 |
+| aggregate_execution、order_execution | 分组、前置投影、聚合算法、分区、位数、提前终止、动态过滤对、排序键、窗口组与采样模式固定。宿主按模板展开，验证线程、分区或批次能力。允许执行期生成未指定的随机种子 |
+| scope_execution | Delim 与 CTE 先安装可见范围再构造输入。物化策略、生产者输入能力、递归键与载荷程序已定。PREPARE 根据已定绑定条件开启独立 arena。普通根与独立根均使用封口捕获的验证模式 |
+| statement_execution | COPY、CTAS、INSERT、MERGE 只取固定模式。DuckCatalog 的带输入 PlanDelete、PlanUpdate 只转换位置与构造。CreateType、Export、Vacuum、SetVariable、Explain 和 Prepare 的 BuildNative 入口接收已构造输入或准备数据 |
+| published_execution | 只调用所选版本在封口时返回的工厂。租约随执行对象保留，禁止查询最新发布目录 |
+| 非 CBO 入口 | ClientContext 在 ShouldOptimize 返回假时调用原生逻辑优化器和 PhysicalPlanGenerator。原生 CreatePlan、PlanInternal 和目录无输入重载仍服务此路径。OptimizeLogicalForInspection 供显式逻辑检查，生产翻译不调用它 |
+
+
+### 5.1 证据
+
+`84c443f360c`。首次定向运行 180 通过、1 失败。SQL 发布用例在 PREPARE 报未知算子族。加上两个根验证用例，修复前 3 项失败。原因为主实现比较前调用了不含语句的关系族查询，以及构造读取封口后已重置的验证设置。改为先匹配登记的主实现，独立根和普通根均消费已捕获的设置。修复后单 worker 运行 263 项，全部通过、零跳过，包括交错恢复、SQL 发布、根验证、原生与 CBO 的 ASOF 和递归键用例。src、test 与 scripts/new_optimizer 中旧文件、旧 Provider、NativeSelectedPhysicalNode、CandidateLayout 和 FinalizationProgress 引用为零。
+
+### 5.2 集成验证范围与去重
+
+本次对全部关系算子、语句、Memo 输入、搜索任务、公共头、执行绑定和宿主构造的修改明显超过优化器领域的 10%。分族证据来自多个中间版本，无法证明最终组合下共享组、跨域作用域、零预算、异常及租约路径互不干扰。旧体系的全标签记录仍有失败后仅定向复测的情况，不能作为重建版证据。
+
+因此在 5.1 代码和定向检查稳定后，冻结源码、RelWithDebInfo 测试包与 shell，单 worker 串行运行以下范围。每个完整标签只跑一次，失败时按原因复测原项和相邻用例，保留原记录。
+
+1. `[cbo]` 完整领域。覆盖其余规则、Memo、属性、成本、客户端、取消、资源和结果，按 runner 的测试身份去重。
+2. `[selfevol]` 完整领域。过滤报价、投影/连接/聚合登记、作用域和版本生命周期涉及现有全部实验入口。独立发布测试无法验证这些宿主适配器。使用独立 bundle，避免重复 CBO 用例。
+3. RocksDB 的 CBO 竞争、分段计划、身份、零输出与分段过滤五个相邻标签。实际存储扫描和统计回调只能通过对应 bundle 验证。本次不改存储内核，不重复其他存储用例。
+4. [既定基线](../baseline/protocol.md) 11 例，同机静置至少 60 秒后 ABBA 交错。A 为 1.2 留存 shell，B 为最终集成 shell。两侧 CBO 开启、单线程、1 GB，核对输入、结果及二进制哈希。按 ClientContext 的两个不重叠计时区间加总 planner 与 physical_planner，后者包含 CBO 搜索、封口与翻译。原生优化器子计时不另加。仅对越过预定阈值的项目复测，无明显回退即停止。
+
+不运行 sanitizer。保留 Linux 本机证据，不把定向 SQL、三个独立 bundle 或微基线外推为 DuckDB 全仓、多平台或性能专项验收。
