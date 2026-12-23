@@ -72,6 +72,11 @@ public:
 		return InputRole::INPUT;
 	}
 
+	//! Request zero supplies the incumbent path. Other requests compete in ordinary exploration.
+	virtual idx_t OptimizationRequests(const RequiredProperties &, idx_t arity) const {
+		return 1;
+	}
+
 	virtual vector<idx_t> ChildOptimizationOrder() const {
 		return {};
 	}

@@ -1854,6 +1854,27 @@ struct SearchEngine::State {
 							throw InternalException("Prepared CBO candidate differs from its implementation template");
 						}
 						candidate.op = descriptor.op;
+						if (!request_count) {
+							request_count =
+							    candidate.op->OptimizationRequests(owner.key.required, candidate.children.size());
+							if (request_count == 0 || request_count > 100000 - candidate_heap.size()) {
+								throw InvalidInputException("Invalid CBO optimization request count");
+							}
+							if (request_count > 1 && candidate.optimization_request != 0) {
+								throw InternalException("Ambiguous CBO optimization request numbering");
+							}
+						}
+						// Keep the base candidate intact until all additional requests have been published.
+						while (next_request < request_count) {
+							if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
+								return SearchJobResult::YIELD;
+							}
+							candidate_heap.push_back(candidate);
+							candidate_heap.back().optimization_request = next_request++;
+							std::push_heap(candidate_heap.begin(), candidate_heap.end(), LaterCandidate);
+						}
+						next_request = 1;
+						request_count = 0;
 						candidate_heap.push_back(std::move(candidate));
 						pending_candidates.pop_back();
 						std::push_heap(candidate_heap.begin(), candidate_heap.end(), LaterCandidate);
@@ -1960,6 +1981,8 @@ struct SearchEngine::State {
 		idx_t next_template = 0;
 		idx_t next_member = 0;
 		idx_t next_enforcer = 0;
+		idx_t request_count = 0;
+		idx_t next_request = 1;
 		vector<SearchCandidate> pending_candidates;
 		vector<SearchCandidate> candidate_heap;
 		idx_t next_expression = 0;

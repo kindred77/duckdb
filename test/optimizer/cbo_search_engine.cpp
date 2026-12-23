@@ -2241,17 +2241,41 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest(true);
 	};
-	auto alternative = parent;
-	alternative.optimization_request = 1;
-	alternative.child_request = [](idx_t, const OptimizationContextKey &,
-	                               const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
+	class TwoRequests final : public cbo::TypedPhysicalOperator<TwoRequests> {
+	public:
+		TwoRequests() : TypedPhysicalOperator(PhysicalOperatorId(7)) {
+		}
+		idx_t OptimizationRequests(const RequiredProperties &, idx_t arity) const override {
+			REQUIRE(arity == 1);
+			return 2;
+		}
+		void RefineInput(const cbo::InputRequestContext &ctx, ChildOptimizationRequest &child) const override {
+			REQUIRE(ctx.request < 2);
+			child.required = FrameworkRequest(ctx.request == 0);
+		}
+		hash_t HashParameters() const override {
+			return 0;
+		}
+		bool Equals(const TwoRequests &) const {
+			return true;
+		}
 	};
-	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent,
-	                       alternative};
+	parent.op = make_shared_ptr<TwoRequests>();
+	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent};
 	provider.seeds = {1, 2, 7};
 	SearchEngine engine(memo, statistics, budget, provider, false);
-	auto result = engine.Optimize(root, FrameworkRequest());
+	const auto slice = GENERATE(idx_t(1), idx_t(10000));
+	SearchResult result;
+	for (idx_t attempt = 0; attempt < 256; attempt++) {
+		auto before = budget.GetConsumedWork();
+		result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(0), nullopt, slice}});
+		REQUIRE(budget.GetConsumedWork() - before <= slice);
+		if (result.outcome == SearchOutcome::COMPLETED) {
+			break;
+		}
+		REQUIRE(result.outcome ==
+		        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
+	}
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best);
 	REQUIRE(result.best->optimization_request == 1);
