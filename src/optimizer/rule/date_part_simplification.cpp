@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/rule/date_part_simplification.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
@@ -97,7 +98,9 @@ unique_ptr<Expression> DatePartSimplificationRule::Apply(LogicalOperator &op, ve
 	children.push_back(std::move(date_part.GetChildrenMutable()[1]));
 
 	FunctionBinder binder(rewriter.context);
-	return binder.BindScalarFunction(Identifier::DefaultSchema(), new_function_name, std::move(children));
+	auto result = binder.BindScalarFunction(Identifier::DefaultSchema(), new_function_name, std::move(children));
+	// A dynamic date_part binds as DOUBLE, even when the simplified unary function returns BIGINT.
+	return BoundCastExpression::AddCastToType(rewriter.context, std::move(result), date_part.GetReturnType());
 }
 
 } // namespace duckdb

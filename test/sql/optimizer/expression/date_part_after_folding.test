@@ -1,0 +1,23 @@
+# name: test/sql/optimizer/expression/date_part_after_folding.test
+# description: Simplifying a dynamic date_part specifier preserves its bound DOUBLE result
+# group: [expression]
+
+statement ok
+CREATE TABLE parts(spec VARCHAR, d DATE);
+
+statement ok
+INSERT INTO parts VALUES ('month', DATE '2024-02-29'), (NULL, NULL);
+
+query TRR
+SELECT typeof(date_part(CASE WHEN false THEN spec ELSE 'day' END, d)),
+       date_part(CASE WHEN false THEN spec ELSE 'day' END, d),
+       date_part(CASE WHEN false THEN spec ELSE 'year' END, d) + 0.5
+FROM parts ORDER BY d NULLS LAST;
+----
+DOUBLE	29	2024.5
+DOUBLE	NULL	NULL
+
+query I
+SELECT count(*) FROM parts WHERE date_part(CASE WHEN false THEN spec ELSE 'day' END, d) = 29.0;
+----
+1

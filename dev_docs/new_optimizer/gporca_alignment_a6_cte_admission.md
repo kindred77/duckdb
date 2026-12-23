@@ -1428,3 +1428,15 @@ EstimateCTEDelivery 的读者数不能证明无回退。Executor::InitializeInte
 调用 ResolveExternalInputs 才能判环。PhysicalCTE 的局部写入、全局工作表和并发读取可能同时持有块，
 ColumnDataAllocator 释放旧块的 pin 无法给出总驻留上界。保留原预留，结束本轮样本探索。
 #4 留出损失仍开放，重启准入调整需有执行器可兑现的直接交付约束或可验证的回退内存上界。
+
+### 复用运行时判环结果的边界（2026-12-23）
+
+核对 714cc6ffdbc。SearchEngine::PreferPlan 在 Memo 生命周期内先比较准入，再比较总成本。
+NativePlanSelection::ExtractPhysicalTree 只为选定计划移交固定节点。此时没有当前执行的管线。
+PhysicalOperator::BuildPipelines 会重置算子与 sink 状态，PhysicalCTE::BuildPipelines 每次重置
+读者注册。Executor::InitializeInternal 在收集全部 MetaPipeline 后才解析外部输入。即使某个
+读者支持直接输入，SelectExternalInputCandidates 仍按所有交换和内存选取序列化扇出，
+ResolveExternalInputs 还会纳入运行时过滤边并在判环后撤销直接交付。
+
+无法把上次执行的判环结果当作下次规划证明。预建第二份图或保留第二棵可执行树会改变固定构造、
+资源和重放合同。本轮停止这条路线。保留留出损失与原资源上限，重开条件沿用上节。

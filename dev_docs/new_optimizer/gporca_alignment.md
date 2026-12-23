@@ -1841,3 +1841,32 @@ ColumnDataCollection 的 TemplatedColumnDataCopy 对每列按行读取选区并�
 逐文件核对摘要。按冻结版失败清单恢复原选择和配置，专项 5/5、告警转错误 1/1、禁用优化器 2/2，
 无跳过。关闭这批已知回归。原始整组选集结果保留，不将失败集复验当作新版本全量通过。
 后续按 #4 交付保证、#6 矩阵、#9 产品门和 #11 平台范围继续。
+
+### #4 恢复条件与 #6 表达式规则覆盖
+
+[运行时判环结果](gporca_alignment_a6_cte_admission.md#复用运行时判环结果的边界2026-12-23)
+不能跨重放复用，留出准入仍开放。继续 #6 第 1 项的实际改写证明。
+原目录测试无法区分规则匹配、改变表达式和原生回退。40 条注册共用 ApplyRule，按规则名和已有
+SQL 内容选取 42 份文件，每份一次，单 worker、两核、预算 300000。仅独立临时树在
+NormalizeInput 的 VisitOperator 作用域内记录实际替换或就地改写的规则序号。按文件核对
+测试结果，失败和未命中单列。排除全库、全 CBO、重跑整个表达式目录和新增组合枚举。
+探针不进入产品，不将诊断构建当作交付验收。
+
+### #6 第 1 项实际改写和动态日期分量
+
+[逐文件命中记录](acceptance/artifacts/alignment/a6_expression_rule_hits.json)按 CreateDefaultRules
+的注册位置从 1 编号。仅在 NativeRuleAdapter::NormalizeInput 调用 VisitOperator 的线程作用域内，
+ApplyRule 返回替换或报告 rule_made_change 时记录。42 份中 35 份完整通过，覆盖 28 条。
+另 7 份在 EXPLAIN 或 EXPLAIN ANALYZE 失败，计入失败前的命中可观察到 34 条。失败行保留，
+后续语句不计通过。join_dependent_filter 第 27 行是易变谓词的计划断言，仍须核对实际求值。
+
+针对未在通过文件中观察到的 12 条规则，补充 expression_rewrite_boundaries.test。
+直接传常量日期分量由绑定器改写，改用 CASE 在重写阶段暴露常量后发现闰日返回 1.43e-322，
+预期 29。动态 date_part 绑定为 DOUBLE，替换后的 day 返回 BIGINT。原先直接交出替换表达式，
+现在用 BoundCastExpression::AddCastToType 转回原类型。新增原生回归检查类型、投影、加法、
+过滤及 NULL。新 CBO 文件通过并命中剩余 12 条。两批合计覆盖 40 个实际改写入口，
+不推断每条规则的所有条件或失败文件已验收。
+
+临时探针已撤，重新核对 33698 个输入，单任务恢复构建最高 79°C。无探针版本默认 6/6、
+开发 CBO 4/4，warnings_as_errors、disable_optimizer 分别 2/2，零跳过。包含两个新文件、
+日期、时间戳、间隔和日期截断相邻检查。未将诊断版计时用于产品评价。
