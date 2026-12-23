@@ -331,6 +331,26 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 		REQUIRE_THROWS(handle.SelectedChild(winner->children.size()));
 		const auto &descriptor = handle.Descriptor();
 		REQUIRE(descriptor.op);
+		REQUIRE(descriptor.op->AcceptsArity(handle.Arity()));
+		REQUIRE_FALSE(descriptor.op->AcceptsArity(handle.Arity() + 1));
+		REQUIRE(descriptor.op->PreservesOrder() == (family != NativePhysicalImplementation::TABLE_SCAN));
+		REQUIRE(descriptor.op->PreservesPartitions() == (family != NativePhysicalImplementation::TABLE_SCAN));
+		if (family == NativePhysicalImplementation::PROJECTION) {
+			REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(descriptor, {}), Catch::Contains("input arity"));
+			RequiredProperties parent;
+			parent.positional_input = PositionalInput::SCAN_OR_PROJECTION;
+			parent.allow_distinct_limit_projection = true;
+			parent.distinct_limit = 9;
+			RequiredProperties input;
+			descriptor.op->RequireInput(0, parent, input);
+			REQUIRE(input.positional_input == PositionalInput::SCAN);
+			REQUIRE(input.distinct_limit == parent.distinct_limit);
+			DerivedProperties child;
+			child.distinct_limit = 7;
+			DerivedProperties output;
+			descriptor.op->DeriveProperties({child}, output);
+			REQUIRE(output.distinct_limit == child.distinct_limit);
+		}
 		REQUIRE(DecodeNativePhysicalOperator(descriptor.op->family) == family);
 		auto duplicate = provider.CreateOperator(descriptor.origin, descriptor.implementation);
 		REQUIRE(duplicate);

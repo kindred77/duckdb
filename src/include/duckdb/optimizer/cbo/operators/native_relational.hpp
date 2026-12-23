@@ -26,6 +26,50 @@ public:
 		return semantics->GetOperator().template Cast<LOGICAL>();
 	}
 
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_GET ? 0 : 1);
+	}
+
+	bool PreservesOrder() const override {
+		return LOGICAL::TYPE != LogicalOperatorType::LOGICAL_GET;
+	}
+
+	bool PreservesPartitions() const override {
+		return LOGICAL::TYPE != LogicalOperatorType::LOGICAL_GET;
+	}
+
+	void RequireInput(idx_t slot, const RequiredProperties &parent, RequiredProperties &input) const override {
+		if (slot != 0 || !AcceptsArity(1)) {
+			throw InternalException("Invalid relational operator input");
+		}
+		if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_PROJECTION) {
+			if (parent.positional_input == PositionalInput::SCAN_OR_PROJECTION) {
+				input.positional_input = PositionalInput::SCAN;
+			}
+			if (parent.allow_distinct_limit_projection) {
+				input.distinct_limit = parent.distinct_limit;
+			}
+		}
+	}
+
+	void DeriveProperties(const vector<reference<const DerivedProperties>> &inputs,
+	                      DerivedProperties &output) const override {
+		if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_PROJECTION) {
+			if (inputs.size() == 1) {
+				output.distinct_limit = inputs[0].get().distinct_limit;
+			}
+		}
+	}
+
+	void DeriveLocalProperties(DerivedProperties &output) const override {
+		if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_GET) {
+			const auto &get = Parameters();
+			output.filter_scan_input = bool(get.function.get_staged_filter);
+			output.sample_scan_input = get.function.sampling_pushdown && !get.table_filters.HasFilters() &&
+			                           !get.dynamic_filters && !get.extra_info.sample_options && get.children.empty();
+		}
+	}
+
 	bool Equals(const NativeRelationalOperator &other) const {
 		if (identity != other.identity) {
 			return false;

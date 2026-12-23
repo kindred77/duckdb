@@ -771,7 +771,8 @@ struct SearchEngine::State {
 		PhysicalExpressionDescriptor physical;
 		physical.origin = candidate.expression;
 		physical.implementation = candidate.physical_operator;
-		physical.op = implementations.CreateOperator(physical.origin, physical.implementation);
+		physical.op =
+		    candidate.op ? candidate.op : implementations.CreateOperator(physical.origin, physical.implementation);
 		physical.implementation_version = context.key.implementations;
 		physical.optimization_level =
 		    implementations.GetOptimizationLevel(candidate.expression, candidate.physical_operator);
@@ -788,6 +789,8 @@ struct SearchEngine::State {
 			return false;
 		}
 		candidate.physical_expression = inserted->expression;
+		// A repeated seed can intern to an existing definition before the regular job reuses it.
+		candidate.op = memo.GetPhysicalExpression(inserted->expression).op;
 		return true;
 	}
 
@@ -1794,7 +1797,7 @@ struct SearchEngine::State {
 						auto &candidate = pending_candidates.back();
 						auto &descriptor = search.memo.GetPhysicalExpression(physical);
 						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
-						    candidate.physical_operator != descriptor.implementation ||
+						    candidate.physical_operator != descriptor.implementation || candidate.op != descriptor.op ||
 						    candidate.enforcer != descriptor.enforcer ||
 						    candidate.children != search.memo.GetChildGroups(physical)) {
 							throw InternalException("Prepared CBO candidate differs from its implementation template");

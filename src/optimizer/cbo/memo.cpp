@@ -3408,6 +3408,9 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	if (physical.op && physical.op->family != physical.implementation) {
 		throw InternalException("Physical operator family differs from the implementation template");
 	}
+	if (physical.op && !physical.op->AcceptsArity(children.size())) {
+		throw InternalException("Invalid physical operator input arity");
+	}
 	auto operator_hash = physical.op ? physical.op->HashValue() : Hash(physical.implementation.index);
 	auto hash = CombineHash(Hash(physical.origin.index), operator_hash);
 	hash = CombineHash(hash, Hash(physical.implementation_version));

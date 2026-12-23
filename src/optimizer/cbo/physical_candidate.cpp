@@ -357,15 +357,6 @@ PositionalInput PositionalScanCapability(const LogicalGet &get) {
 	return PositionalInput::SCAN;
 }
 
-bool IsNativeSampleScanInput(const LogicalOperator &op) {
-	if (op.type != LogicalOperatorType::LOGICAL_GET) {
-		return false;
-	}
-	auto &get = op.Cast<LogicalGet>();
-	return get.function.sampling_pushdown && !get.table_filters.HasFilters() && !get.dynamic_filters &&
-	       !get.extra_info.sample_options && get.children.empty();
-}
-
 bool HasNativeSourceRequest(const RequiredProperties &required) {
 	return required.filter_scan_input || required.sample_scan_input || required.single_source ||
 	       required.source_batch_index || required.preserve_source_order || required.native_source_order ||
@@ -6314,10 +6305,27 @@ struct NativePhysicalCandidateProvider::State {
 	};
 	unique_ptr<Preparation> suspended;
 
+	shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
+	                                                       PhysicalOperatorId implementation) const {
+		const auto &snapshot = memo.GetOperatorSnapshotOwner(expression);
+		const auto identity = memo.GetLogicalExpressionIdentity(expression);
+		switch (DecodeNativePhysicalOperator(implementation)) {
+		case NativePhysicalImplementation::TABLE_SCAN:
+			return make_shared_ptr<cbo::PhysicalScan>(implementation, identity, snapshot);
+		case NativePhysicalImplementation::FILTER:
+			return make_shared_ptr<cbo::PhysicalFilter>(implementation, identity, snapshot);
+		case NativePhysicalImplementation::PROJECTION:
+			return make_shared_ptr<cbo::PhysicalProjection>(implementation, identity, snapshot);
+		default:
+			return nullptr;
+		}
+	}
+
 	optional<SearchCandidate> Build(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                                const RequiredProperties &required, const SearchEnvironment &environment,
 	                                NativeCandidateWork &work, optional<bool> implementation_variant = nullopt,
-	                                optional_ptr<CandidateLayout> resume = nullptr) {
+	                                optional_ptr<CandidateLayout> resume = nullptr,
+	                                GroupExpressionId physical = GroupExpressionId()) {
 		if (resume && resume->completion) {
 			return CompleteCandidate(*resume->completion, implementation, required, environment, work, resume->walk);
 		}
@@ -6332,7 +6340,16 @@ struct NativePhysicalCandidateProvider::State {
 		const auto version = GetMemoVersion();
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &op = snapshot.GetOperator();
-		const auto &children = memo.GetChildGroups(expression);
+		const auto &children = memo.GetChildGroups(physical.IsValid() ? physical : expression);
+		auto definition = physical.IsValid() ? memo.GetPhysicalExpression(physical).op
+		                                     : CreateOperator(expression, EncodeNativePhysicalOperator(implementation));
+		auto properties = NativeCandidateProperties({});
+		if (definition) {
+			if (!definition->AcceptsArity(children.size())) {
+				throw InternalException("Invalid native physical input count");
+			}
+			definition->DeriveLocalProperties(properties);
+		}
 		const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
 		auto expression_count = scalar.node_count;
 		const auto can_push_order = scalar.can_push_order;
@@ -6360,8 +6377,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (implementation == NativePhysicalImplementation::WINDOW) {
 			return Window(expression, required, environment, work, resume);
 		}
-		if (required.sample_scan_input &&
-		    (implementation != NativePhysicalImplementation::TABLE_SCAN || !IsNativeSampleScanInput(op))) {
+		if (required.sample_scan_input && !properties.sample_scan_input) {
 			return nullopt;
 		}
 		if (implementation == NativePhysicalImplementation::SAMPLE ||
@@ -6369,8 +6385,7 @@ struct NativePhysicalCandidateProvider::State {
 			return Sample(expression, implementation, required, environment, work,
 			              implementation_variant.value_or(false), resume);
 		}
-		if (required.filter_scan_input && (implementation != NativePhysicalImplementation::TABLE_SCAN ||
-		                                   !op.Cast<LogicalGet>().function.get_staged_filter)) {
+		if (required.filter_scan_input && !properties.filter_scan_input) {
 			return nullopt;
 		}
 		const bool staged_filter = implementation == NativePhysicalImplementation::STAGED_FILTER;
@@ -6425,6 +6440,7 @@ struct NativePhysicalCandidateProvider::State {
 		SearchCandidate result;
 		result.physical_operator = EncodeNativePhysicalOperator(implementation, materialize_cte);
 		result.expression = expression;
+		result.op = definition;
 		result.children = children;
 		vector<TableIndex> delim_scans;
 		if (cte || recursive) {
@@ -6447,12 +6463,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto &layout = resume ? *resume : scratch;
 		PrepareOutputLayout(expression, layout, work);
 		auto &output_slots = *layout.outputs;
-		auto properties = NativeCandidateProperties({});
 		properties.positional_input = positional;
-		properties.filter_scan_input = implementation == NativePhysicalImplementation::TABLE_SCAN &&
-		                               bool(op.Cast<LogicalGet>().function.get_staged_filter);
-		properties.sample_scan_input =
-		    implementation == NativePhysicalImplementation::TABLE_SCAN && IsNativeSampleScanInput(op);
 		if ((implementation == NativePhysicalImplementation::TABLE_SCAN || staged_scan) &&
 		    (op.Cast<LogicalGet>().function.get_partition_info ||
 		     (implementation == NativePhysicalImplementation::TABLE_SCAN &&
@@ -6465,14 +6476,12 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		PrepareChildRequests(children, layout, work);
-		const bool transparent = cte || implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
-		                         implementation == NativePhysicalImplementation::PROJECTION ||
-		                         implementation == NativePhysicalImplementation::FILTER ||
+		const bool transparent = (definition && definition->PreservesOrder()) || cte ||
+		                         implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
 		                         implementation == NativePhysicalImplementation::STAGED_FILTER ||
 		                         implementation == NativePhysicalImplementation::STREAMING_LIMIT;
-		const bool partition_transparent = implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
-		                                   implementation == NativePhysicalImplementation::PROJECTION ||
-		                                   implementation == NativePhysicalImplementation::FILTER ||
+		const bool partition_transparent = (definition && definition->PreservesPartitions()) ||
+		                                   implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
 		                                   implementation == NativePhysicalImplementation::STAGED_FILTER;
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 		if (!required.single_value_partitions.empty() && !partition_transparent) {
@@ -6587,8 +6596,10 @@ struct NativePhysicalCandidateProvider::State {
 			for (auto &request : child_requests) {
 				request.positional_input = PositionalInput::SCAN_OR_PROJECTION;
 			}
-		} else if (implementation == NativePhysicalImplementation::PROJECTION && positional != PositionalInput::NONE) {
-			child_requests[0].positional_input = PositionalInput::SCAN;
+		} else if (definition) {
+			for (idx_t slot = 0; slot < child_requests.size(); slot++) {
+				definition->RequireInput(slot, required, child_requests[slot]);
+			}
 		}
 		if (staged_filter) {
 			child_requests[0].filter_scan_input = true;
@@ -6596,9 +6607,6 @@ struct NativePhysicalCandidateProvider::State {
 		if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
 			child_requests[0].distinct_limit = NativeLimitedDistinctPlan::GetLimit(op.Cast<LogicalLimit>());
 			child_requests[0].allow_distinct_limit_projection = child_requests[0].distinct_limit.IsValid();
-		} else if (implementation == NativePhysicalImplementation::PROJECTION &&
-		           required.allow_distinct_limit_projection) {
-			child_requests[0].distinct_limit = required.distinct_limit;
 		}
 
 		if (source_kind == NativeSourceKind::PROBE) {
@@ -6674,19 +6682,19 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			output_to_input = resume ? mapped : std::move(mapped);
 		}
-		result.derive = [this, expression, implementation, properties = std::move(properties),
-		                 input_to_output = std::move(input_to_output), output_to_input = std::move(output_to_input),
-		                 transparent, partition_transparent, partition_input = std::move(partition_input), source_kind,
-		                 source_child, cte, cte_scan, partition_output = required.single_value_partitions](
+		result.derive = [this, expression, implementation, definition, arity = children.size(),
+		                 properties = std::move(properties), input_to_output = std::move(input_to_output),
+		                 output_to_input = std::move(output_to_input), transparent, partition_transparent,
+		                 partition_input = std::move(partition_input), source_kind, source_child, cte, cte_scan,
+		                 partition_output = required.single_value_partitions](
 		                    const RequiredProperties &, const vector<reference<const DerivedProperties>> &selected) {
 			auto derived = properties;
-			if (implementation == NativePhysicalImplementation::PROJECTION && selected.size() == 1) {
-				derived.distinct_limit = selected[0].get().distinct_limit;
+			if (definition) {
+				definition->DeriveProperties(selected, derived);
 			}
 
 			auto sources = NativeChildSourceCapabilities(selected);
-			if (!cte && !cte_scan && (sources || source_kind == NativeSourceKind::SINGLE) &&
-			    selected.size() == memo.GetChildGroups(expression).size()) {
+			if (!cte && !cte_scan && (sources || source_kind == NativeSourceKind::SINGLE) && selected.size() == arity) {
 				SetNativeSourceProperties(
 				    derived,
 				    DescribeNativeSourceCapabilities(memo.GetOperatorSnapshot(expression).GetOperator(), implementation,
@@ -7776,19 +7784,7 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 
 shared_ptr<const cbo::PhysicalOperator>
 NativePhysicalCandidateProvider::CreateOperator(GroupExpressionId expression, PhysicalOperatorId implementation) const {
-	const auto &memo = state->memo;
-	const auto &snapshot = memo.GetOperatorSnapshotOwner(expression);
-	const auto identity = memo.GetLogicalExpressionIdentity(expression);
-	switch (DecodeNativePhysicalOperator(implementation)) {
-	case NativePhysicalImplementation::TABLE_SCAN:
-		return make_shared_ptr<cbo::PhysicalScan>(implementation, identity, snapshot);
-	case NativePhysicalImplementation::FILTER:
-		return make_shared_ptr<cbo::PhysicalFilter>(implementation, identity, snapshot);
-	case NativePhysicalImplementation::PROJECTION:
-		return make_shared_ptr<cbo::PhysicalProjection>(implementation, identity, snapshot);
-	default:
-		return nullptr;
-	}
+	return state->CreateOperator(expression, implementation);
 }
 
 bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
@@ -7874,8 +7870,9 @@ SearchCandidateBatch NativePhysicalCandidateProvider::State::Prepare(GroupId gro
 			if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
 				throw InternalException("Foreign native implementation template");
 			}
-			candidate = Build(expression, implementation, required, environment, work,
-			                  IsAlternateNativePhysicalOperator(physical->implementation), progress);
+			candidate =
+			    Build(expression, implementation, required, environment, work,
+			          IsAlternateNativePhysicalOperator(physical->implementation), progress, physical_expression);
 		}
 		if (candidate) {
 			if (physical) {

@@ -2,6 +2,7 @@
 
 #include "duckdb/common/typed_index.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/optimizer/cbo/properties.hpp"
 
 namespace duckdb {
 
@@ -21,6 +22,28 @@ public:
 	const PhysicalOperatorId family;
 
 public:
+	virtual bool AcceptsArity(idx_t arity) const {
+		return true;
+	}
+
+	virtual bool PreservesOrder() const {
+		return false;
+	}
+
+	virtual bool PreservesPartitions() const {
+		return false;
+	}
+
+	virtual void RequireInput(idx_t slot, const RequiredProperties &parent, RequiredProperties &input) const {
+	}
+
+	virtual void DeriveLocalProperties(DerivedProperties &output) const {
+	}
+
+	virtual void DeriveProperties(const vector<reference<const DerivedProperties>> &inputs,
+	                              DerivedProperties &output) const {
+	}
+
 	hash_t HashValue() const {
 		return CombineHash(Hash(family.index), HashParameters());
 	}
