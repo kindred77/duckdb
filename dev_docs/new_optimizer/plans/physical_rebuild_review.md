@@ -181,3 +181,37 @@ Memo 插入要求具体算子定义、匹配的族与合法元数，取消只靠
 4. [既定基线](../baseline/protocol.md) 11 例，同机静置至少 60 秒后 ABBA 交错。A 为 1.2 留存 shell，B 为最终集成 shell。两侧 CBO 开启、单线程、1 GB，核对输入、结果及二进制哈希。按 ClientContext 的两个不重叠计时区间加总 planner 与 physical_planner，后者包含 CBO 搜索、封口与翻译。原生优化器子计时不另加。仅对越过预定阈值的项目复测，无明显回退即停止。
 
 不运行 sanitizer。保留 Linux 本机证据，不把定向 SQL、三个独立 bundle 或微基线外推为 DuckDB 全仓、多平台或性能专项验收。
+
+## 5.2 集成验收
+
+Linux x86_64、GCC、Ninja -j2、RelWithDebInfo、H=1。生产代码 `84c443f360c`，范围登记 `f94697c901e`，测试修正 `8fcf4c0d886`。五个 Ninja 目标核对后仅余常驻 SelfEvol 依赖检查。使用 `scripts/ci/run_tests.py build/reldebug/duckdb --workers 1` 分别指定隔离的 --test-bundle-root。构建、各批测试与采样串行，监测封装及各核心温度。未启用 sanitizer。
+
+| 范围 | 结果及边界 |
+| --- | --- |
+| `[cbo]` | 1387 通过、2 失败、0 跳过。两项均在零预算时检查次数为零。SelectedRowEstimateInspector 只覆盖单候选入口，SeedPlanner 拆出后搜索经 GetSeedCandidates 取整个列表。仅修复测试，逐个包装列表里的候选，保留原行数、成本和检查次数断言 |
+| CBO 复测 | selected_rows、union_selected_rows、union_routing、union_origins、seed_price、seed_pair、seed_alternatives、sort_resume 八个 cbo 标签，共 10 项全部通过，含上述两项。仅更新 CBO 测试包，shell 哈希不变。未重跑完整标签 |
+| `[selfevol]` | 39 项全部通过，无跳过。覆盖已有宿主接点。多输入新算子与成本发布的验证由 CBO 独立扩展测试承担 |
+| RocksDB | rocks_scan 下 cbo_competition、staged_plan、staged_identity、zero_output_plan、staged_filter 五项全通过，无跳过 |
+
+### 产物 SHA-256
+
+| 产物 | 哈希 |
+| --- | --- |
+| 集成 shell | `2ff8c085a7d304ce376a8bccb03091d607debb6a384afc277abc992027f1a210` |
+| duckdb_tests 首跑 | `5481f20bf5f3196d411125e75ab1e33ffd898a18a34ae01e1a8a6c0c4f6abbb5` |
+| duckdb_tests 复测 | `680a0309b30302dc519ea24e9ed4b603e703e66e4c0eb6a6b2ba2bd5301cc644` |
+| yihudb_selfevol_tests | `b869e8f6ea274c502228bc805dded4e340b2646b2c251d76ed3750b60278d6e1` |
+| yihudb_rocks_tests | `19684992a0a7d70060040604c8fd7a730f01c91969b466e4f3b4c17949374b68` |
+| rocksdb | `6a08bedac39f1b9e3029bd8f42c8b176c2ed99824991d1b507b0b9b4ace03379` |
+
+### 明显回退检查
+
+2026-12-24 05:13 CST。沿 1.2 的 A 与上述 B 执行 ABBA。静置 61 秒，最高传感器读数由 56°C 降至 40°C，四轮开始时依次为 40、61、63、64°C，结束 63°C，无中断。四轮 fixture、cases 和 settings 一致，两侧各自的 shell 哈希稳定。每轮 11 例，每例两组，每组预热 2 次、测量 7 次，结果与 profile 均通过校验。本机原始数据位于忽略目录 `build/physical-rebuild/final-abba`。
+
+逐例比较规划、查询与 buffer 峰值，共 33 项，均未触发门限。最大正向耗时差在 q07_topn，规划中位数从 3.316 到 4.383 ms，查询从 5.377 到 7.115 ms。同版 A 的噪声分别为 2.185、3.576 ms，对应门限为 6.555、10.729 ms。buffer 峰值无增加。这组样本不支持收益结论，不展开调优。
+
+### 架构结论与保留范围
+
+复核 1.2 清单、3.2–3.3 的独立扩展、4.4 的连接发布与 5.1 的构造调用链。原先集中候选实现已删除，调度器只区分普通表达式、强制器和发布合同。算子族持有专属属性、定价和执行布局。CBOPlanTranslator 递归消费固定映射，输入作用域及独立执行树由所选映射请求。生产 CBO 路径无旧候选回退。
+
+本轮五阶段验收限于上述 Linux 单机架构与测试范围。未执行 DuckDB 全仓测试、跨平台或分布式验证。新增 ABI 仍需宿主适配。SelfEvol 自动训练及生成、原生逻辑规则全面迁移、旧优化器移除、默认切换和性能优化另行推进。
