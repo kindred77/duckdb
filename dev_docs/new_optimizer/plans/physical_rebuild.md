@@ -68,7 +68,7 @@ Native 和 SelfEvol 走同一注册与校验入口。注册算子族时提交稳
 
 ### 第四阶段 全量重建算子族
 
-- [ ] **4.1** Scan、Filter、Projection、Limit 及访问路径。
+- [x] **4.1** Scan、Filter、Projection、Limit 及访问路径。
 - [ ] **4.2** 其余 Join、Aggregate、集合运算及共享成本服务。
 - [ ] **4.3** Sort、TopN、Window、Sample 及顺序强制。
 - [ ] **4.4** CTE、递归、Delim、动态过滤、写入、COPY、语句包装、现有 SelfEvol 接点及矩阵剩余项。

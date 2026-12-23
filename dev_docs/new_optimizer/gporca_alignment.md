@@ -80,7 +80,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ### 物理算子架构改造
 
-**当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)已完成设计评审。新一轮已验收 3/5 个阶段、9/15 步，当前为 4.1。迁移成本不降低设计与扩展要求。
+**当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)已完成设计评审。新一轮已验收 3/5 个阶段、10/15 步，当前为 4.2。迁移成本不降低设计与扩展要求。
 
 上一轮在 `c99bd235b23` 完成了功能迁移与回归。复审发现集中式候选管理、COPY 翻译时决策和一元扩展限制，撤回整体架构验收结论。[原方案](plans/physical_operators.md)与[历史验证记录](plans/physical_operator_contract.md)保留供对照。
 
@@ -89,7 +89,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 | 1 | [源码审计与设计冻结](plans/physical_rebuild.md#第一阶段-源码审计与设计冻结) | 1.1–1.3 | 已验收 | 3/3 | [调用链、矩阵和决议](plans/physical_rebuild_review.md) |
 | 2 | [重建核心合同](plans/physical_rebuild.md#第二阶段-重建核心合同) | 2.1–2.3 | 已验收 | 3/3 | [2.1 物理表达式与结构身份](plans/physical_rebuild_review.md#21-物理表达式与结构身份) · [2.2 请求与上下文](plans/physical_rebuild_review.md#22-请求与上下文) · [2.3 局部报价与胜者](plans/physical_rebuild_review.md#23-局部报价与胜者) |
 | 3 | [贯通架构并验证扩展](plans/physical_rebuild.md#第三阶段-贯通架构并验证扩展) | 3.1–3.3 | 已验收 | 3/3 | [3.1 HashJoin 样板](plans/physical_rebuild_review.md#31-hashjoin-样板) · [3.2 双输入扩展](plans/physical_rebuild_review.md#32-双输入扩展) · [3.3 版本与架构复核](plans/physical_rebuild_review.md#33-版本与架构复核) |
-| 4 | [全量重建算子族](plans/physical_rebuild.md#第四阶段-全量重建算子族) | 4.1–4.4 | 进行中 | 0/4 | — |
+| 4 | [全量重建算子族](plans/physical_rebuild.md#第四阶段-全量重建算子族) | 4.1–4.4 | 进行中 | 1/4 | [4.1 访问路径](plans/physical_rebuild_review.md#41-访问路径) |
 | 5 | [删除旧体系与最终验收](plans/physical_rebuild.md#第五阶段-删除旧体系与最终验收) | 5.1–5.2 | 待开始 | 0/2 | — |
 
 **进展汇报与交接**　每次先按 1–5 的顺序列出五阶段状态和各阶段已验收步骤数，再说明当前阶段与步骤编号、本次完成内容、提交和验证结果、未决项或阻塞、下一步。步骤有验证证据才计数，阶段满足退出条件才标为已验收。阶段或步骤状态变化时同步更新本表和方案勾选项。拆分提交沿用原步骤编号，不增加阶段或改变验收范围。
