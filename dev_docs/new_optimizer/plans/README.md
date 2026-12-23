@@ -4,7 +4,7 @@
 
 | 方案 | 用途 | 与主清单的关系 |
 | --- | --- | --- |
-| [可扩展物理算子](physical_operators.md) | GPORCA 物理算子抽象、机械翻译、SelfEvol 自定义候选与成本 | 方向已确定，尚未实施。性能仅检查明显回退 |
+| [可扩展物理算子](physical_operators.md) | GPORCA 物理算子抽象、机械翻译、SelfEvol 自定义候选与成本 | [五阶段进度与汇报口径](../gporca_alignment.md#物理算子架构改造) · [15 个步骤](physical_operators.md#7-实施顺序与退出条件) |
 | [A5/A6](a5_a6.md) | 框架迁移、全族覆盖、语义与资源验收、成本校准 | Task 8–10 对照主清单的工作包 |
 | [A5.6 表达式与子计划共享](a5_6_expression_sharing.md) | E1–E8 的设计、验证方法与退出条件 | 属于 A5 Task 8，整体复验归 A6 |
 | [S5/S6 产品门](s5_s6.md) | 早期产品目标及持续有效的验收要求 | 保留 P0–P4，P5 默认切换另行安排 |
