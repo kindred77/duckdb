@@ -384,9 +384,9 @@ bool CostResources::operator==(const CostResources &other) const {
 	       require_known_memory == other.require_known_memory;
 }
 
-cbo::LocalCost cbo::BlockingCostModel::Estimate(const LocalCostInput &input) const {
+cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) const {
 	if (input.operation != operation || input.inputs.size() != 1) {
-		throw InvalidInputException("Invalid CBO blocking operator cost input");
+		throw InvalidInputException("Invalid CBO ordering operator cost input");
 	}
 	LocalCost quote;
 	auto &cpu = quote.cpu_work;
@@ -408,14 +408,44 @@ cbo::LocalCost cbo::BlockingCostModel::Estimate(const LocalCostInput &input) con
 		}
 		quote.startup_cpu = cpu;
 		quote.state_bytes = MultiplyCost(rows, row_width);
-
+	} else if (operation == CostOperation::TOP_N) {
+		const auto retained = MinValue(input.inputs[0].local_rows, input.retained_rows);
+		const auto comparisons = std::log2(MaxValue(2.0, retained));
+		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, comparisons));
+		cpu = AddCost(cpu, MultiplyCost(retained, comparisons));
+		quote.startup_cpu = cpu;
+		quote.state_bytes = MultiplyCost(retained, input.inputs[0].width_bytes);
+	} else if (operation == CostOperation::TOP_KEY_FILTER) {
+		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
+		const auto per_row = AddCost(words, std::log2(MaxValue(2.0, input.retained_rows)));
+		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, per_row));
+		quote.startup_cpu = MultiplyCost(MinValue(input.inputs[0].local_rows, double(STANDARD_VECTOR_SIZE)), per_row);
+		read_bytes = 0;
+	} else if (operation == CostOperation::LIMIT) {
+		cpu = AddCost(cpu, MinValue(input.inputs[0].local_rows, input.output.local_rows));
 	} else {
-		const auto rows = input.inputs[0].local_rows;
-		const auto slots = operation == CostOperation::PERFECT_HASH_AGGREGATE ? input.allocated_groups : 0;
-		cpu = AddCost(AddCost(cpu, AddCost(rows, input.output.local_rows)), slots);
-		quote.startup_cpu = AddCost(AddCost(rows, input.expression_work), slots);
-		quote.startup_bytes = read_bytes;
+		throw InvalidInputException("Invalid physical ordering operation");
 	}
+	return quote;
+}
+
+cbo::LocalCost cbo::BlockingCostModel::Estimate(const LocalCostInput &input) const {
+	if (input.operation != operation || input.inputs.size() != 1) {
+		throw InvalidInputException("Invalid CBO blocking operator cost input");
+	}
+	LocalCost quote;
+	auto &cpu = quote.cpu_work;
+	auto &read_bytes = quote.read_bytes;
+	cpu = input.expression_work;
+	read_bytes = input.input_bytes;
+	if (operation != CostOperation::HASH_AGGREGATE && operation != CostOperation::PERFECT_HASH_AGGREGATE) {
+		throw InvalidInputException("Invalid physical grouping operation");
+	}
+	const auto rows = input.inputs[0].local_rows;
+	const auto slots = operation == CostOperation::PERFECT_HASH_AGGREGATE ? input.allocated_groups : 0;
+	cpu = AddCost(AddCost(cpu, AddCost(rows, input.output.local_rows)), slots);
+	quote.startup_cpu = AddCost(AddCost(rows, input.expression_work), slots);
+	quote.startup_bytes = read_bytes;
 	return quote;
 }
 
@@ -917,9 +947,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	auto apply_local_cost = [&](const cbo::LocalCostModel &fallback) {
 		const cbo::LocalCostModel &model = local ? *local : fallback;
 		const cbo::LocalCostInput request {
-		    input.operation,         input.output,      input.inputs, input.extra_cpu_work,   input.scan_work,
-		    input.finalize_source,   input.build_child, read_bytes,   input.allocated_groups, input.sort_key_bytes,
-		    input.sort_payload_bytes};
+		    input.operation,          input.output,       input.inputs, input.extra_cpu_work,   input.scan_work,
+		    input.finalize_source,    input.build_child,  read_bytes,   input.allocated_groups, input.sort_key_bytes,
+		    input.sort_payload_bytes, input.retained_rows};
 		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
 		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
 		                   quote.state_bytes}) {
@@ -1262,28 +1292,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		memory_rows_unknown = input.output.has_unknown_rows;
 		break;
 	}
+	case CostOperation::TOP_N:
 	case CostOperation::SORT: {
-		apply_local_cost(cbo::BlockingCostModel(input.operation));
-		variable_memory = variable_memory || input.inputs[0].has_variable_width || input.inputs[0].has_unknown_rows;
-		memory_rows_unknown = input.inputs[0].has_unknown_rows;
-		break;
-	}
-	case CostOperation::TOP_N: {
-		auto retained = MinValue(input.inputs[0].local_rows, input.retained_rows);
-		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, std::log2(MaxValue(2.0, retained))));
-		cpu = AddCost(cpu, MultiplyCost(retained, std::log2(MaxValue(2.0, retained))));
-		startup_cpu = cpu;
-		memory = AddCost(memory, MultiplyCost(retained, input.inputs[0].width_bytes));
+		apply_local_cost(cbo::OrderingCostModel(input.operation));
 		variable_memory = variable_memory || input.inputs[0].has_variable_width || input.inputs[0].has_unknown_rows;
 		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;
 	}
 	case CostOperation::TOP_KEY_FILTER: {
-		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
-		const auto per_row = AddCost(words, std::log2(MaxValue(2.0, input.retained_rows)));
-		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, per_row));
-		startup_cpu = MultiplyCost(MinValue(input.inputs[0].local_rows, double(STANDARD_VECTOR_SIZE)), per_row);
-		read_bytes = 0;
+		apply_local_cost(cbo::OrderingCostModel(input.operation));
 		if (!lower_bound) {
 			memory = *input.top_key_memory_bytes;
 		}
@@ -1291,7 +1308,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 
 	case CostOperation::LIMIT:
-		cpu = AddCost(cpu, MinValue(input.inputs[0].local_rows, input.output.local_rows));
+		apply_local_cost(cbo::OrderingCostModel(input.operation));
 		break;
 	case CostOperation::SAMPLE_SCAN:
 		read_bytes = 0;

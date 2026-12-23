@@ -108,7 +108,7 @@ public:
 
 private:
 	const OrderSpec order;
-	const BlockingCostModel model {CostOperation::SORT};
+	const OrderingCostModel model {CostOperation::SORT};
 };
 
 } // namespace cbo

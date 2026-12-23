@@ -534,6 +534,13 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 	REQUIRE(templates.complete);
 	REQUIRE_FALSE(templates.expressions.empty());
 	auto &entry = templates.expressions.front();
+	if (!partitioned) {
+		REQUIRE(entry.physical.op);
+		REQUIRE(entry.physical.op->CostModel());
+		CHECK(entry.physical.op->Sources() == cbo::SourceBehavior::SINGLE);
+		CHECK_FALSE(entry.physical.op->PreservesOrder());
+		CHECK_FALSE(entry.physical.op->EnforcedOrder());
+	}
 	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
 	REQUIRE(physical);
 	OptimizationContextKey key;
@@ -1250,6 +1257,16 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 					continue;
 				}
 				if (staged && record->input.operation == CostOperation::FILTER_SCAN) {
+					const auto &definition = memo.GetPhysicalExpression(record->physical_expression).op;
+					REQUIRE(definition);
+					REQUIRE(definition->CostModel());
+					CHECK(definition->PreservesOrder());
+					CHECK(definition->PreservesPartitions());
+					RequiredProperties request;
+					definition->RequireInput(0, record->key.required, request);
+					CHECK(request.filter_scan_input);
+					REQUIRE(record->children.size() == 1);
+					CHECK(record->children[0]->key.required.filter_scan_input);
 					REQUIRE(record->native_parameters->GetProgram<TableScanPlan>());
 					found++;
 				}

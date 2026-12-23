@@ -3912,6 +3912,17 @@ TEST_CASE("CBO prices ordinary, staged and lookup scans and binds only the froze
 			unordered_set<Scan> implementations;
 			for (auto id : memo.GetGroupExpressions(root)) {
 				if (!memo.IsLogicalExpression(id)) {
+					const auto &scan = memo.GetPhysicalExpression(id);
+					REQUIRE(scan.op);
+					REQUIRE(scan.op->CostModel());
+					CHECK(scan.op->AcceptsArity(0));
+					CHECK_FALSE(scan.op->AcceptsArity(1));
+					DerivedProperties local;
+					scan.op->DeriveLocalProperties(local);
+					if (DecodeNativePhysicalOperator(scan.implementation) != Scan::TABLE_SCAN) {
+						CHECK_FALSE(local.sample_scan_input);
+						CHECK_FALSE(local.filter_scan_input);
+					}
 					implementations.insert(DecodeNativePhysicalOperator(memo.GetPhysicalExpression(id).implementation));
 				}
 			}

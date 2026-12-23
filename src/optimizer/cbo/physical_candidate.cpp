@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
@@ -99,6 +100,10 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 
 namespace duckdb {
+
+optional_idx cbo::PhysicalDistinctLimit(const LogicalLimit &limit) {
+	return NativeLimitedDistinctPlan::GetLimit(limit);
+}
 
 struct NativeWindowSourceProgress {
 	idx_t next = 0;
@@ -457,6 +462,10 @@ void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhy
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(root, vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
 	rule.legal = [implementation](const LogicalOperator &op, idx_t count) {
+		if constexpr (std::is_same<OP, cbo::PhysicalLookupScan>::value ||
+		              std::is_same<OP, cbo::PhysicalStagedScan>::value) {
+			return OP::Supports(op.Cast<LogicalGet>());
+		}
 		if constexpr (LOGICAL::TYPE == LogicalAggregate::TYPE) {
 			// Grouping legality is checked during interruptible aggregate preparation.
 			return count == 1;
@@ -490,6 +499,10 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
                                                            bool filter_source = false) {
 	vector<NativePhysicalImplementation> matches;
 	for (const auto &rule : registry.Implementations()) {
+		if (!filter_source &&
+		    rule.family == EncodeNativePhysicalOperator(NativePhysicalImplementation::STAGED_FILTER)) {
+			continue;
+		}
 		if (!rule.publication && rule.Matches(op, child_count)) {
 			matches.push_back(DecodeNativePhysicalOperator(rule.family));
 		}
@@ -509,27 +522,16 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		if (child_count) {
 			return {NativePhysicalImplementation::TABLE_IN_OUT};
 		}
-		{
-			const auto &get = op.Cast<LogicalGet>();
-			if (get.table_filters.ColumnFilterCount()) {
-				if (get.function.get_staged_scan) {
-					matches.push_back(NativePhysicalImplementation::STAGED_TABLE_SCAN);
-				}
-				if (get.function.get_lookup_scan) {
-					matches.push_back(NativePhysicalImplementation::LOOKUP_TABLE_SCAN);
-				}
-			}
-			return matches;
-		}
+		return matches;
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 		return {NativePhysicalImplementation::EXPRESSION_SCAN};
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
-		return {NativePhysicalImplementation::DUMMY_SCAN};
+	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+	case LogicalOperatorType::LOGICAL_LIMIT:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
+	case LogicalOperatorType::LOGICAL_TOP_N:
 	case LogicalOperatorType::LOGICAL_FILTER:
-		if (filter_source) {
-			matches.push_back(NativePhysicalImplementation::STAGED_FILTER);
-		}
-		return matches;
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return matches;
 	case LogicalOperatorType::LOGICAL_SAMPLE:
@@ -578,18 +580,10 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		}
 		return aggregates;
 	}
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		return {NativePhysicalImplementation::ORDER};
-	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
-		return {NativePhysicalImplementation::TOP_KEY_FILTER};
-	case LogicalOperatorType::LOGICAL_TOP_N:
-		return {NativePhysicalImplementation::TOP_N};
 	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
 		return {NativePhysicalImplementation::POSITIONAL_SCAN, NativePhysicalImplementation::POSITIONAL_JOIN};
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		return {NativePhysicalImplementation::CROSS_PRODUCT};
-	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
-		return {NativePhysicalImplementation::EMPTY_RESULT};
 	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
 		return {NativePhysicalImplementation::SECURE_VIEW};
 	case LogicalOperatorType::LOGICAL_PIVOT:
@@ -602,8 +596,6 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		return {NativePhysicalImplementation::EXCEPT_ALL, NativePhysicalImplementation::EXCEPT_DISTINCT};
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 		return {NativePhysicalImplementation::INTERSECT_ALL, NativePhysicalImplementation::INTERSECT_DISTINCT};
-	case LogicalOperatorType::LOGICAL_LIMIT:
-		return {NativePhysicalImplementation::STREAMING_LIMIT};
 	default:
 		return {};
 	}
@@ -688,6 +680,24 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	    registry, "AggregateToHashAggregate", NativePhysicalImplementation::HASH_AGGREGATE, 1);
 	RegisterRelationalRule<cbo::PhysicalPerfectHashAggregate, LogicalAggregate>(
 	    registry, "AggregateToPerfectHashAggregate", NativePhysicalImplementation::PERFECT_HASH_AGGREGATE, 1);
+	RegisterRelationalRule<cbo::PhysicalStagedScan, LogicalGet>(registry, "GetToStagedScan",
+	                                                            NativePhysicalImplementation::STAGED_TABLE_SCAN, 0);
+	RegisterRelationalRule<cbo::PhysicalLookupScan, LogicalGet>(registry, "GetToLookupScan",
+	                                                            NativePhysicalImplementation::LOOKUP_TABLE_SCAN, 0);
+	RegisterRelationalRule<cbo::PhysicalDummyScan, LogicalDummyScan>(registry, "DummyScanToDummyScan",
+	                                                                 NativePhysicalImplementation::DUMMY_SCAN, 0);
+	RegisterRelationalRule<cbo::PhysicalEmptyResult, LogicalEmptyResult>(registry, "EmptyResultToEmptyResult",
+	                                                                     NativePhysicalImplementation::EMPTY_RESULT, 0);
+	RegisterRelationalRule<cbo::PhysicalStagedFilter, LogicalFilter>(registry, "FilterToStagedFilter",
+	                                                                 NativePhysicalImplementation::STAGED_FILTER, 1);
+	RegisterRelationalRule<cbo::PhysicalOrder, LogicalOrder>(registry, "OrderToOrder",
+	                                                         NativePhysicalImplementation::ORDER, 1);
+	RegisterRelationalRule<cbo::PhysicalTopN, LogicalTopN>(registry, "TopNToTopN", NativePhysicalImplementation::TOP_N,
+	                                                       1);
+	RegisterRelationalRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(
+	    registry, "TopKeyFilterToTopKeyFilter", NativePhysicalImplementation::TOP_KEY_FILTER, 1);
+	RegisterRelationalRule<cbo::PhysicalStreamingLimit, LogicalLimit>(registry, "LimitToStreamingLimit",
+	                                                                  NativePhysicalImplementation::STREAMING_LIMIT, 1);
 }
 
 struct NativePhysicalCandidateProvider::State {
@@ -6664,13 +6674,8 @@ struct NativePhysicalCandidateProvider::State {
 			}
 		}
 		PrepareChildRequests(children, layout, work);
-		const bool transparent = (definition && definition->PreservesOrder()) || cte ||
-		                         implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
-		                         implementation == NativePhysicalImplementation::STAGED_FILTER ||
-		                         implementation == NativePhysicalImplementation::STREAMING_LIMIT;
-		const bool partition_transparent = (definition && definition->PreservesPartitions()) ||
-		                                   implementation == NativePhysicalImplementation::TOP_KEY_FILTER ||
-		                                   implementation == NativePhysicalImplementation::STAGED_FILTER;
+		const bool transparent = (definition && definition->PreservesOrder()) || cte;
+		const bool partition_transparent = definition && definition->PreservesPartitions();
 		const bool partitioned = implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE;
 		if (!required.single_value_partitions.empty() && !partition_transparent) {
 			if (implementation != NativePhysicalImplementation::TABLE_SCAN) {
@@ -6792,14 +6797,6 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 		}
-		if (staged_filter) {
-			child_requests[0].filter_scan_input = true;
-		}
-		if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
-			child_requests[0].distinct_limit = NativeLimitedDistinctPlan::GetLimit(op.Cast<LogicalLimit>());
-			child_requests[0].allow_distinct_limit_projection = child_requests[0].distinct_limit.IsValid();
-		}
-
 		if (source_kind == NativeSourceKind::PROBE &&
 		    (!definition || definition->Role(source_child) == cbo::InputRole::INPUT)) {
 			child_requests[source_child].single_source = required.single_source;
