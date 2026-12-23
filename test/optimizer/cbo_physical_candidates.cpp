@@ -760,7 +760,8 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	owner.baseline_statistics = snapshot;
 	start = budget.GetConsumedWork();
 	optional<FinalizedCandidate> finalized;
-	const auto expected_work = 2 + keys.size() * 2 + 1;
+	// Start, consume the child, hash each key once and register the refined estimate.
+	const auto expected_work = 2 + keys.size() + 1;
 	for (idx_t step = 0; step < expected_work; step++) {
 		SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		finalized = candidate.finalize(owner, budget, false);
@@ -774,7 +775,9 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	REQUIRE(finalized->parameters);
 	CHECK(NativeParameters(finalized->parameters)->estimated_cardinality == 0);
 	CHECK(NativeParameters(finalized->parameters)->enforced_order == required.order);
-	auto &copied = *NativeParameters(finalized->parameters)->EnforcedKeys();
+	auto frozen = NativeParameters(finalized->parameters)->EnforcedKeys();
+	REQUIRE(frozen == recipe.EnforcedKeys());
+	auto &copied = *frozen;
 	REQUIRE(copied.size() == keys.size());
 	for (idx_t i = 0; i < keys.size(); i++) {
 		CHECK(copied[i].Equals(keys[i]));

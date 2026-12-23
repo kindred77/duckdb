@@ -1,3 +1,5 @@
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "order_cost.hpp"
 #include "column_data_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/pipeline_cost.hpp"
 #include "source_statistics.hpp"
@@ -411,7 +413,17 @@ private:
 	}
 };
 class SetRequest final : public RequestCostTask {
+	VisibleOrder inherited;
+
 public:
+	bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &, DerivedProperties &properties) override {
+		auto source = inputs.memo.GetPartitionedOrderSource(inputs.expression);
+		if (source.IsValid()) {
+			const auto &snapshot = inputs.memo.GetOperatorSnapshot(source);
+			inherited.Derive(inputs, snapshot, snapshot.GetOperator().Cast<LogicalOrder>().orders, properties);
+		}
+		return true;
+	}
 	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
 		PrepareSetOperationCost(inputs.context, inputs.memo.GetOperatorSnapshot(inputs.expression),
 		                        double(inputs.scalar.node_count), inputs.work, cost, progress);

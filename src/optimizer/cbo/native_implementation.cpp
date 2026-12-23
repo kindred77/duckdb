@@ -96,22 +96,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 	idx_t arity = 1;
 	LogicalOperatorType expected;
 	switch (implementation) {
-	case NativePhysicalImplementation::SAMPLE_SCAN:
-	case NativePhysicalImplementation::SAMPLE:
-		expected = LogicalOperatorType::LOGICAL_SAMPLE;
-		break;
-	case NativePhysicalImplementation::WINDOW:
-		expected = LogicalOperatorType::LOGICAL_WINDOW;
-		break;
-	case NativePhysicalImplementation::ORDER:
-		expected = LogicalOperatorType::LOGICAL_ORDER_BY;
-		break;
-	case NativePhysicalImplementation::TOP_KEY_FILTER:
-		expected = LogicalOperatorType::LOGICAL_TOP_KEY_FILTER;
-		break;
-	case NativePhysicalImplementation::TOP_N:
-		expected = LogicalOperatorType::LOGICAL_TOP_N;
-		break;
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
 		break;
@@ -273,31 +257,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		    cte.correlated_columns.size() >= cte.column_count || cte.internal_types.size() != cte.column_count ||
 		    cte.union_all != (implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL)) {
 			return "Unsupported native recursive CTE layout or mode";
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_SAMPLE) {
-		auto &sample = op.Cast<LogicalSample>();
-		if (!sample.sample_options || sample.sample_options->method == SampleMethod::INVALID ||
-		    (sample.sample_options->method == SampleMethod::BERNOULLI_SAMPLE &&
-		     !sample.sample_options->is_percentage)) {
-			return "Native physical SAMPLE requires valid options";
-		}
-		if (implementation == NativePhysicalImplementation::SAMPLE_SCAN &&
-		    sample.sample_options->method != SampleMethod::SYSTEM_SAMPLE) {
-			return "Native sampling scan requires SYSTEM sampling";
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-		auto &filter = op.Cast<LogicalTopKeyFilter>();
-		if (filter.orders.empty() || !filter.limit) {
-			return "Native physical TopKey requires keys and a nonzero key capacity";
-		}
-	}
-
-	if (expected == LogicalOperatorType::LOGICAL_TOP_N) {
-		auto &topn = op.Cast<LogicalTopN>();
-		if (topn.orders.empty() || topn.limit > std::numeric_limits<idx_t>::max() - topn.offset) {
-			return "Native physical TopN recipe requires sort keys and a non-overflowing heap size";
 		}
 	}
 	return nullptr;

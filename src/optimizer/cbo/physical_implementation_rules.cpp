@@ -91,6 +91,19 @@ void RegisterShapeRule(NativeRuleRegistry &registry, string name, NativePhysical
 				return "Native table-in-out requires an input callback and a supported finalize layout";
 			}
 		}
+		if constexpr (LOGICAL::TYPE == LogicalTopKeyFilter::TYPE) {
+			auto &filter = op.Cast<LogicalTopKeyFilter>();
+			if (filter.orders.empty() || !filter.limit) {
+				return "Native physical TopKey requires keys and a nonzero key capacity";
+			}
+		}
+
+		if constexpr (LOGICAL::TYPE == LogicalTopN::TYPE) {
+			auto &topn = op.Cast<LogicalTopN>();
+			if (topn.orders.empty() || topn.limit > std::numeric_limits<idx_t>::max() - topn.offset) {
+				return "Native physical TopN recipe requires sort keys and a non-overflowing heap size";
+			}
+		}
 		if constexpr (LOGICAL::TYPE == LogicalLimit::TYPE) {
 			const auto type = op.Cast<LogicalLimit>().limit_val.Type();
 			if (type == LimitNodeType::CONSTANT_PERCENTAGE || type == LimitNodeType::EXPRESSION_PERCENTAGE) {
@@ -122,17 +135,6 @@ void RegisterShapeRule(NativeRuleRegistry &registry, string name, NativePhysical
 	}
 	RegisterPhysicalRule<OP>(registry, std::move(name), implementation, std::move(pattern), std::move(legal),
 	                         PhysicalOperatorId(), std::move(reject), std::move(child), any);
-}
-
-template <class OP, class LOGICAL>
-void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
-                            idx_t arity, LogicalOperatorType root = LOGICAL::TYPE) {
-	auto pattern =
-	    MemoPattern::CreateOperatorPattern(root, vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
-	auto legal = [implementation](const LogicalOperator &op, idx_t count) {
-		return NativeAdmission::IsSupported(op, implementation, count);
-	};
-	RegisterPhysicalRule<OP>(registry, std::move(name), implementation, std::move(pattern), std::move(legal));
 }
 
 template <class OP>
@@ -207,15 +209,28 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 	const auto implementation =
 	    pushed ? NativePhysicalImplementation::SAMPLE_SCAN : NativePhysicalImplementation::SAMPLE;
 	rule.family = ordered ? OrderedSampleFamily(implementation) : NativeFamily(implementation);
+	rule.reject = [pushed](const LogicalOperator &op, idx_t count) -> const char * {
+		if (op.type != LogicalSample::TYPE || count != 1) {
+			return "Native physical implementation does not match logical operator";
+		}
+		auto &sample = op.Cast<LogicalSample>();
+		if (!sample.sample_options || sample.sample_options->method == SampleMethod::INVALID ||
+		    (sample.sample_options->method == SampleMethod::BERNOULLI_SAMPLE &&
+		     !sample.sample_options->is_percentage)) {
+			return "Native physical SAMPLE requires valid options";
+		}
+		if (pushed && sample.sample_options->method != SampleMethod::SYSTEM_SAMPLE) {
+			return "Native sampling scan requires SYSTEM sampling";
+		}
+		return nullptr;
+	};
+	rule.legal = [reject = rule.reject](const LogicalOperator &op, idx_t count) {
+		return !reject(op, count);
+	};
 	if (!ordered) {
-		rule.standalone = [implementation](const LogicalOperator &op, idx_t count) {
-			return NativeAdmission::IsSupported(op, implementation, count);
-		};
+		rule.standalone = rule.legal;
 	}
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalSample::TYPE, {MemoPattern::CreateGroupPattern()});
-	rule.legal = [](const LogicalOperator &op, idx_t arity) {
-		return arity == 1 && bool(op.Cast<LogicalSample>().sample_options);
-	};
 	rule.generate = [family = rule.family, pushed, ordered](const Memo &memo, GroupExpressionId expression) {
 		ImplementationTemplate result;
 		result.physical.op =
@@ -359,12 +374,11 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	                                                                NativePhysicalImplementation::EMPTY_RESULT, 0);
 	RegisterShapeRule<cbo::PhysicalStagedFilter, LogicalFilter>(registry, "FilterToStagedFilter",
 	                                                            NativePhysicalImplementation::STAGED_FILTER, 1);
-	RegisterRelationalRule<cbo::PhysicalOrder, LogicalOrder>(registry, "OrderToOrder",
-	                                                         NativePhysicalImplementation::ORDER, 1);
-	RegisterRelationalRule<cbo::PhysicalTopN, LogicalTopN>(registry, "TopNToTopN", NativePhysicalImplementation::TOP_N,
-	                                                       1);
-	RegisterRelationalRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(
-	    registry, "TopKeyFilterToTopKeyFilter", NativePhysicalImplementation::TOP_KEY_FILTER, 1);
+	RegisterShapeRule<cbo::PhysicalOrder, LogicalOrder>(registry, "OrderToOrder", NativePhysicalImplementation::ORDER,
+	                                                    1);
+	RegisterShapeRule<cbo::PhysicalTopN, LogicalTopN>(registry, "TopNToTopN", NativePhysicalImplementation::TOP_N, 1);
+	RegisterShapeRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(registry, "TopKeyFilterToTopKeyFilter",
+	                                                                  NativePhysicalImplementation::TOP_KEY_FILTER, 1);
 	RegisterShapeRule<cbo::PhysicalStreamingLimit, LogicalLimit>(registry, "LimitToStreamingLimit",
 	                                                             NativePhysicalImplementation::STREAMING_LIMIT, 1);
 	RegisterColumnDataRule(registry);
@@ -372,8 +386,8 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 		RegisterSampleRule(registry, pushed, false);
 		RegisterSampleRule(registry, pushed, true);
 	}
-	RegisterRelationalRule<cbo::PhysicalWindow, LogicalWindow>(registry, "WindowToWindow",
-	                                                           NativePhysicalImplementation::WINDOW, 1);
+	RegisterShapeRule<cbo::PhysicalWindow, LogicalWindow>(registry, "WindowToWindow",
+	                                                      NativePhysicalImplementation::WINDOW, 1);
 	RegisterShapeRule<cbo::PhysicalTableInOut, LogicalGet>(registry, "GetToTableInOut",
 	                                                       NativePhysicalImplementation::TABLE_IN_OUT, 1);
 	RegisterShapeRule<cbo::PhysicalPivot, LogicalPivot>(registry, "PivotToPivot", NativePhysicalImplementation::PIVOT,

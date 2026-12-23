@@ -4,6 +4,15 @@
 
 namespace duckdb {
 namespace cbo {
+inline DerivedProperties SingleHostProperties(vector<PropertyColumn> columns) {
+	DerivedProperties result;
+	result.columns = std::move(columns);
+	result.distribution.type = DistributionType::SINGLE;
+	result.distribution.scope = PartitionScope::HOST;
+	result.distribution.placements = {0};
+	return result;
+}
+
 inline PhysicalSourceCapabilities SampleSources(const NativeSamplePlan &program,
                                                 const PhysicalSourceCapabilities &child) {
 	if (!program.options) {

@@ -1,0 +1,349 @@
+#include "order_cost.hpp"
+#include "duckdb/common/types/row/tuple_data_layout.hpp"
+#include "source_statistics.hpp"
+#include "source_properties.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_access.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
+#include "duckdb/optimizer/cbo/native_family.hpp"
+#include "duckdb/common/sorting/sort.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/execution/top_key_plan.hpp"
+
+namespace duckdb {
+namespace cbo {
+
+void VisibleOrder::Derive(const RequestCostInputs &inputs, const NativeOperatorSnapshot &snapshot,
+                          const vector<BoundOrderByNode> &orders, DerivedProperties &properties) {
+	auto &work = inputs.work;
+	const auto &bindings = snapshot.GetOutputBindings();
+	// A repeated output exposes the first slot in canonical group coordinates.
+	while (mapped < bindings.size()) {
+		work.Step();
+		auto slot = inputs.outputs.GetTarget(mapped);
+		auto entry = positions.emplace(bindings[mapped], slot);
+		if (!entry.second) {
+			entry.first->second = MinValue(entry.first->second, slot);
+		}
+		mapped++;
+	}
+	order.scope = PropertyScope::GLOBAL;
+	while (!complete && order.keys.size() < orders.size()) {
+		work.Step();
+		const auto &key = orders[order.keys.size()];
+		if (key.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			complete = true;
+			break;
+		}
+		const auto &column = key.expression->Cast<BoundColumnRefExpression>();
+		auto found = positions.find(column.Binding());
+		if (column.Depth() || found == positions.end()) {
+			complete = true;
+			break;
+		}
+		const auto &type = column.GetReturnType();
+		order.keys.push_back({found->second, key.type, key.null_order,
+		                      type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
+	}
+	properties.order = order;
+}
+
+namespace {
+void PrepareSortCost(ClientContext &context, const vector<BoundOrderByNode> &orders,
+                     const vector<PropertyColumn> &columns, NativeCandidateWork &work, SortCostProgress &cursor) {
+	D_ASSERT(!orders.empty());
+	if (!cursor.ready) {
+		while (cursor.types.size() < columns.size()) {
+			work.Step();
+			cursor.types.push_back(columns[cursor.types.size()].type);
+		}
+		if (!cursor.resolver) {
+			cursor.resolver = make_uniq<ColumnBindingResolver>(std::move(cursor.bindings), cursor.types);
+		}
+		while (cursor.orders.size() < orders.size()) {
+			work.Step();
+			cursor.orders.push_back(orders[cursor.orders.size()].Copy());
+			cursor.resolver->VisitExpression(&cursor.orders.back().expression);
+		}
+		duckdb::Sort sort(context, cursor.orders, cursor.types, std::move(cursor.projections));
+		cursor.key_bytes = double(sort.GetKeyLayout().GetRowWidth());
+		cursor.payload_bytes = double(sort.GetPayloadLayout().GetRowWidth());
+		cursor.variable_state = !sort.GetKeyLayout().AllConstant() || !sort.GetPayloadLayout().AllConstant();
+		work.budget.CheckInterrupt();
+		cursor.ready = true;
+		cursor.resolver.reset();
+		cursor.orders.clear();
+		cursor.types.clear();
+	}
+}
+void ApplySortCost(const SortCostProgress &cursor, CostInput &cost) {
+	cost.sort_key_bytes = cursor.key_bytes;
+	cost.sort_payload_bytes = cursor.payload_bytes;
+	cost.variable_state = cursor.variable_state;
+}
+
+idx_t TopKeyWorkers(idx_t native_threads, const SearchEnvironment &environment) {
+	return MaxValue<idx_t>(1, MinValue(native_threads, MinValue(environment.resources.max_threads,
+	                                                            environment.topology.workers_per_host)));
+}
+
+struct TopKeySourceProgress {
+	vector<pair<reference<const CostContext>, idx_t>> pending;
+	idx_t nodes = 0;
+	idx_t sources = 0;
+};
+
+idx_t TopKeyStateCapacity(idx_t native_threads, const CostContext &owner, NativeCandidateWork &work,
+                          TopKeySourceProgress &cursor) {
+	if (owner.children.size() != 1 || !owner.children[0]) {
+		throw InternalException("Stale or incomplete selected TopKey input");
+	}
+	if (!cursor.nodes && cursor.pending.empty()) {
+		cursor.pending.emplace_back(*owner.children[0], 0);
+	}
+	while (!cursor.pending.empty()) {
+		auto &entry = cursor.pending.back();
+		auto &plan = entry.first.get();
+		if (!entry.second) {
+			work.Step();
+			if (++cursor.nodes > 100000 || cursor.pending.size() > 1000) {
+				throw InvalidInputException("Native TopKey source traversal limit exceeded");
+			}
+			if (plan.children.empty()) {
+				cursor.sources++;
+			}
+		}
+		if (entry.second == plan.children.size()) {
+			cursor.pending.pop_back();
+			continue;
+		}
+		auto &child = plan.children[entry.second++];
+		if (!child) {
+			throw InternalException("Selected TopKey input source is missing");
+		}
+		cursor.pending.emplace_back(*child, 0);
+	}
+	const auto workers = TopKeyWorkers(native_threads, owner.key.environment);
+	const auto maximum = std::numeric_limits<idx_t>::max();
+	return cursor.sources > maximum / workers ? maximum : cursor.sources * workers;
+}
+
+class TopKeyTask final : public CostPreparationTask {
+public:
+	explicit TopKeyTask(shared_ptr<const NativeTopKeyMemory> memory) : memory(std::move(memory)) {
+	}
+	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
+		auto capacity = TopKeyStateCapacity(inputs.sources.native_threads, inputs.owner, inputs.work, progress);
+		cost.top_key_memory_bytes = memory->PeakBytes(capacity);
+		return true;
+	}
+
+private:
+	TopKeySourceProgress progress;
+	shared_ptr<const NativeTopKeyMemory> memory;
+};
+class OrderRequest final : public RequestCostTask {
+public:
+	bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &, DerivedProperties &properties) override {
+		const auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.expression);
+		const auto &op = snapshot.GetOperator();
+		if (op.type == LogicalTopN::TYPE) {
+			order_prefix.Derive(inputs, snapshot, op.Cast<LogicalTopN>().orders, properties);
+		} else if (!op.Cast<LogicalOrder>().orders.empty()) {
+			order_prefix.Derive(inputs, snapshot, op.Cast<LogicalOrder>().orders, properties);
+		}
+		return true;
+	}
+	bool RequireInputs(const RequestCostInputs &inputs, vector<RequiredProperties> &requests) override {
+		auto &work = inputs.work;
+		const auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.expression);
+		const auto &op = snapshot.GetOperator();
+		if (op.type != LogicalOrder::TYPE || op.Cast<LogicalOrder>().orders.empty()) {
+			return true;
+		}
+		auto &order = op.Cast<LogicalOrder>();
+		const auto &raw_bindings = snapshot.GetChildOutputBindings()[0];
+		auto &cost = progress;
+		if (!cost.ready && !cost.resolver) {
+			while (cost.bindings.size() < raw_bindings.size()) {
+				work.Step();
+				cost.bindings.push_back(raw_bindings[cost.bindings.size()]);
+			}
+			while (cost.projections.size() < order.projection_map.size()) {
+				work.Step();
+				cost.projections.push_back(order.projection_map[cost.projections.size()]);
+			}
+		}
+		PrepareSortCost(inputs.context, order.orders, requests.at(0).columns, work, cost);
+
+		return true;
+	}
+	bool Quote(const RequestCostInputs &, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+		if (progress.ready) {
+			ApplySortCost(progress, cost);
+		}
+		return true;
+	}
+
+private:
+	VisibleOrder order_prefix;
+	SortCostProgress progress;
+};
+class TopKeyRequest final : public RequestCostTask {
+public:
+	explicit TopKeyRequest(idx_t nodes) : nodes(nodes) {
+	}
+	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+		const auto &filter =
+		    inputs.memo.GetOperatorSnapshot(inputs.expression).GetOperator().Cast<LogicalTopKeyFilter>();
+		auto &work = inputs.work;
+		while (builder.KeyCount() < filter.orders.size()) {
+			work.Step();
+			builder.AddKey(filter.orders[builder.KeyCount()].expression->GetReturnType());
+		}
+		top_key = make_shared_ptr<const NativeTopKeyMemory>(builder.Describe(
+		    filter.limit, TopKeyWorkers(inputs.sources.native_threads, inputs.environment), [&]() { work.Step(); }));
+		auto &memory = *top_key;
+		cost.sort_key_bytes = memory.key_bytes;
+		cost.fixed_memory_bytes = memory.initial_bytes;
+		cost.top_key_memory_bytes = memory.peak_bytes;
+		cost.variable_state = memory.variable_width;
+
+		return true;
+	}
+	shared_ptr<const CostProgram> Bind() const override;
+
+private:
+	const idx_t nodes;
+	NativeTopKeyMemoryBuilder builder;
+	shared_ptr<const NativeTopKeyMemory> top_key;
+};
+class OrderProgram final : public CostProgram {
+public:
+	OrderProgram(idx_t nodes, bool filter, shared_ptr<const NativeTopKeyMemory> memory = nullptr)
+	    : nodes(nodes), filter(filter), memory(std::move(memory)) {
+	}
+	double ExpressionWork(const CostInput &cost) const override {
+		return MinValue(std::numeric_limits<double>::max(), double(nodes) * cost.inputs.at(0).local_rows);
+	}
+	unique_ptr<RequestCostTask> StartRequest() const override {
+		if (filter) {
+			return make_uniq<TopKeyRequest>(nodes);
+		}
+		return make_uniq<OrderRequest>();
+	}
+	unique_ptr<CostPreparationTask> Start() const override {
+		if (memory) {
+			return make_uniq<TopKeyTask>(memory);
+		}
+		return nullptr;
+	}
+
+private:
+	const idx_t nodes;
+	const bool filter;
+	shared_ptr<const NativeTopKeyMemory> memory;
+};
+shared_ptr<const CostProgram> TopKeyRequest::Bind() const {
+	return make_shared_ptr<const OrderProgram>(nodes, true, top_key);
+}
+} // namespace
+shared_ptr<const CostProgram> OrderingCost(CostOperation operation, const NativeScalarProperties &scalar) {
+	return make_shared_ptr<const OrderProgram>(scalar.node_count, operation == CostOperation::TOP_KEY_FILTER);
+}
+
+bool OrderEnforcement::Prepare(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
+                               GroupId group, const RequiredProperties &required, const SearchEnvironment &environment,
+                               NativeCandidateWork &work) {
+	if (!candidate) {
+		auto &enforced_keys = *keys;
+		while (enforced_keys.size() < required.order.keys.size()) {
+			auto &key = required.order.keys[enforced_keys.size()];
+			if (!expression) {
+				work.Step();
+				if (key.slot >= columns.size()) {
+					return false;
+				}
+				auto comparison_type = columns[key.slot].type;
+				if (!key.collation.empty()) {
+					if (comparison_type.id() != LogicalTypeId::VARCHAR) {
+						return false;
+					}
+					comparison_type = LogicalType::VARCHAR_COLLATION(key.collation);
+				}
+				expression = make_uniq<BoundColumnRefExpression>(
+				    columns[key.slot].type, ColumnBinding(TableIndex(0), ProjectionIndex(key.slot)));
+				ExpressionBinder::PushCollation(context, expression, comparison_type);
+				pending.emplace_back(*expression);
+			}
+			while (!pending.empty()) {
+				work.Step();
+				auto &current = pending.back().get();
+				pending.pop_back();
+				if (current.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+					collation_functions++;
+				}
+				ExpressionIterator::EnumerateChildren(current,
+				                                      [&](const Expression &child) { pending.emplace_back(child); });
+			}
+			enforced_keys.emplace_back(key.direction, key.null_order, std::move(expression));
+		}
+		auto properties = SingleHostProperties(columns);
+		auto definition = make_shared_ptr<cbo::PhysicalOrderEnforcer>(NativeFamily(NativePhysicalImplementation::ORDER),
+		                                                              required.order);
+		definition->DeriveLocalProperties(properties);
+		cbo::SetNativeSourceProperties(properties, {OrderPreservationType::FIXED_ORDER, true},
+		                               Settings::Get<PreserveInsertionOrderSetting>(context));
+		if (!properties.Satisfies(required, environment.topology)) {
+			return false;
+		}
+		candidate.emplace();
+		auto &result = *candidate;
+		result.physical_operator = NativeFamily(NativePhysicalImplementation::ORDER);
+		result.expression = memo.GetRepresentativeExpressionId(group);
+		result.children = {group};
+		result.enforcer = true;
+		result.op = definition;
+		RequiredProperties child;
+		definition->RequireInput(0, required, child);
+		child.columns = columns;
+		result.child_request = [child](idx_t index, const OptimizationContextKey &,
+		                               const vector<shared_ptr<const CostContext>> &) {
+			if (index) {
+				throw InternalException("Invalid native sort enforcer child");
+			}
+			return ChildOptimizationRequest(child);
+		};
+		result.derive = [properties](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+			return properties;
+		};
+		auto estimate = statistics.GetExpressionEstimate(result.expression);
+		result.op->ConfigureCost(result.cost);
+		result.cost.output =
+		    CostRelation {double(estimate.estimated_rows), double(estimate.estimated_rows), estimate.width_bytes,
+		                  estimate.has_unknown_rows, estimate.has_variable_width};
+		result.cost.extra_cpu_work =
+		    MinValue(std::numeric_limits<double>::max(), collation_functions * result.cost.output.global_rows);
+		result.cost.inputs = {result.cost.output};
+
+		estimated_rows = estimate.estimated_rows;
+	}
+	auto &result = *candidate;
+	if (!cost.ready) {
+		if (!cost.resolver) {
+			while (cost.bindings.size() < columns.size()) {
+				work.Step();
+				cost.bindings.emplace_back(TableIndex(0), ProjectionIndex(cost.bindings.size()));
+			}
+		}
+		PrepareSortCost(context, *keys, columns, work, cost);
+		ApplySortCost(cost, result.cost);
+		result.cost.topology = environment.topology;
+	}
+
+	return true;
+}
+} // namespace cbo
+} // namespace duckdb

@@ -46,6 +46,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "selected_layouts.hpp"
 #include "source_properties.hpp"
+#include "order_cost.hpp"
 #include "window_cost.hpp"
 #include "cost_metadata.hpp"
 #include "source_statistics.hpp"
@@ -73,15 +74,6 @@ idx_t NextNativeProviderVersion() {
 	static std::atomic<idx_t> next {1};
 	return next.fetch_add(1);
 }
-DerivedProperties NativeCandidateProperties(vector<PropertyColumn> columns) {
-	DerivedProperties result;
-	result.columns = std::move(columns);
-	result.distribution.type = DistributionType::SINGLE;
-	result.distribution.scope = PartitionScope::HOST;
-	result.distribution.placements = {0};
-	return result;
-}
-
 PhysicalSourceCapabilities DescribeSources(const cbo::PhysicalOperator &definition,
                                            const vector<PhysicalSourceCapabilities> &children) {
 	const auto policy = definition.SourceProperties();
@@ -573,49 +565,6 @@ struct NativePhysicalCandidateProvider::State {
 
 	// Each preparation cursor owns one frozen child layout. Charge the caller only after lookup can finish.
 	using InputSlots = cbo::InputSlots;
-	struct SortCostProgress {
-		vector<ColumnBinding> bindings;
-		vector<idx_t> projections;
-		vector<LogicalType> types;
-		unique_ptr<ColumnBindingResolver> resolver;
-		vector<BoundOrderByNode> orders;
-		double key_bytes = 0;
-		double payload_bytes = 0;
-		bool variable_state = false;
-		bool ready = false;
-	};
-
-	void PrepareSortCost(const vector<BoundOrderByNode> &orders, const vector<PropertyColumn> &columns,
-	                     NativeCandidateWork &work, CostInput &cost, SortCostProgress &cursor) {
-		D_ASSERT(!orders.empty());
-		if (!cursor.ready) {
-			while (cursor.types.size() < columns.size()) {
-				work.Step();
-				cursor.types.push_back(columns[cursor.types.size()].type);
-			}
-			if (!cursor.resolver) {
-				cursor.resolver = make_uniq<ColumnBindingResolver>(std::move(cursor.bindings), cursor.types);
-			}
-			while (cursor.orders.size() < orders.size()) {
-				work.Step();
-				cursor.orders.push_back(orders[cursor.orders.size()].Copy());
-				cursor.resolver->VisitExpression(&cursor.orders.back().expression);
-			}
-			duckdb::Sort sort(context, cursor.orders, cursor.types, std::move(cursor.projections));
-			cursor.key_bytes = double(sort.GetKeyLayout().GetRowWidth());
-			cursor.payload_bytes = double(sort.GetPayloadLayout().GetRowWidth());
-			cursor.variable_state = !sort.GetKeyLayout().AllConstant() || !sort.GetPayloadLayout().AllConstant();
-			work.budget.CheckInterrupt();
-			cursor.ready = true;
-			cursor.resolver.reset();
-			cursor.orders.clear();
-			cursor.types.clear();
-		}
-		cost.sort_key_bytes = cursor.key_bytes;
-		cost.sort_payload_bytes = cursor.payload_bytes;
-		cost.variable_state = cursor.variable_state;
-	}
-
 	static CostRelation EstimateRelation(const NativeStatisticsEstimate &estimate) {
 		const auto rows = double(estimate.estimated_rows);
 		return {rows, rows, estimate.width_bytes, estimate.has_unknown_rows, estimate.has_variable_width};
@@ -1243,51 +1192,6 @@ struct NativePhysicalCandidateProvider::State {
 		return consumers;
 	}
 
-	idx_t TopKeyWorkers(const SearchEnvironment &environment) const {
-		return MaxValue<idx_t>(1, MinValue(native_threads, MinValue(environment.resources.max_threads,
-		                                                            environment.topology.workers_per_host)));
-	}
-
-	struct TopKeySourceProgress {
-		vector<pair<reference<const CostContext>, idx_t>> pending;
-		idx_t nodes = 0;
-		idx_t sources = 0;
-	};
-
-	idx_t TopKeyStateCapacity(const CostContext &owner, NativeCandidateWork &work, TopKeySourceProgress &cursor) {
-		if (owner.children.size() != 1 || !owner.children[0]) {
-			throw InternalException("Stale or incomplete selected TopKey input");
-		}
-		if (!cursor.nodes && cursor.pending.empty()) {
-			cursor.pending.emplace_back(*owner.children[0], 0);
-		}
-		while (!cursor.pending.empty()) {
-			auto &entry = cursor.pending.back();
-			auto &plan = entry.first.get();
-			if (!entry.second) {
-				work.Step();
-				if (++cursor.nodes > 100000 || cursor.pending.size() > 1000) {
-					throw InvalidInputException("Native TopKey source traversal limit exceeded");
-				}
-				if (plan.children.empty()) {
-					cursor.sources++;
-				}
-			}
-			if (entry.second == plan.children.size()) {
-				cursor.pending.pop_back();
-				continue;
-			}
-			auto &child = plan.children[entry.second++];
-			if (!child) {
-				throw InternalException("Selected TopKey input source is missing");
-			}
-			cursor.pending.emplace_back(*child, 0);
-		}
-		const auto workers = TopKeyWorkers(owner.key.environment);
-		const auto maximum = std::numeric_limits<idx_t>::max();
-		return cursor.sources > maximum / workers ? maximum : cursor.sources * workers;
-	}
-
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -1301,8 +1205,6 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<CTEDeliveryProgress> delivery;
 		unique_ptr<cbo::CostPreparationTask> pricing;
 		unique_ptr<CTEOrderProgress> consumer;
-		unique_ptr<TopKeySourceProgress> top_key;
-		shared_ptr<vector<BoundOrderByNode>> keys;
 		shared_ptr<const cbo::FamilyParameters> program;
 		RegistrationProgress registration;
 		idx_t next_child = 0;
@@ -1312,7 +1214,6 @@ struct NativePhysicalCandidateProvider::State {
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
-	                      shared_ptr<const NativeTopKeyMemory> top_key = nullptr,
 	                      shared_ptr<const cbo::CostProgram> pricing = nullptr) {
 		work.Step();
 		candidate.derive_plan_statistics = !pricing || !pricing->DerivesStatistics();
@@ -1320,10 +1221,10 @@ struct NativePhysicalCandidateProvider::State {
 		auto base = NativeParameters(candidate.parameters);
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
-		candidate.finalize = [this, version, base, cost, derive, implementation, environment, expression_work, pricing,
-		                      top_key = std::move(top_key), finalization = shared_ptr<FinalizationProgress>()](
-		                         const CostContext &owner, SearchBudget &budget,
-		                         bool initial) mutable -> optional<FinalizedCandidate> {
+		candidate.finalize =
+		    [this, version, base, cost, derive, implementation, environment, expression_work, pricing,
+		     finalization = shared_ptr<FinalizationProgress>()](const CostContext &owner, SearchBudget &budget,
+		                                                        bool initial) mutable -> optional<FinalizedCandidate> {
 			NativeCandidateWork work {budget, initial};
 			const bool resumable =
 			    !initial && owner.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
@@ -1460,30 +1361,11 @@ struct NativePhysicalCandidateProvider::State {
 					const auto build = cache_delim ? 0 : result.cost.build_child;
 					cursor.collection->Prepare(metadata, owner.expression, build, *owner.children[build], work);
 				}
-				if (top_key) {
-					if (!cursor.top_key) {
-						cursor.top_key = make_uniq<TopKeySourceProgress>();
-					}
-					const auto capacity = TopKeyStateCapacity(owner, work, *cursor.top_key);
-					result.cost.top_key_memory_bytes = top_key->PeakBytes(capacity);
-				}
 				const auto &recipe = ValidateParameters(base, base->id);
 				auto &program = cursor.program;
-				const auto enforced = recipe.EnforcedKeys();
-				if (enforced) {
-					if (recipe.estimated_cardinality == owner.statistics->GetCardinalityForPlan()) {
-						BindNativeParameters(result, base);
-						return std::move(result);
-					}
-					if (!program) {
-						cursor.keys = make_shared_ptr<vector<BoundOrderByNode>>();
-						program = cbo::FreezeParameters<false>(cursor.keys);
-					}
-					auto &keys = *cursor.keys;
-					while (keys.size() < enforced->size()) {
-						work.Step();
-						keys.push_back((*enforced)[keys.size()].Copy());
-					}
+				if (owner.enforcer && recipe.estimated_cardinality == owner.statistics->GetCardinalityForPlan()) {
+					BindNativeParameters(result, base);
+					return std::move(result);
 				}
 				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
 					if (!cursor.collection) {
@@ -1594,27 +1476,6 @@ struct NativePhysicalCandidateProvider::State {
 		};
 	}
 
-	struct SortProgress {
-		vector<PropertyColumn> columns;
-		double collation_functions = 0;
-		unique_ptr<Expression> expression;
-		vector<reference<const Expression>> pending;
-		shared_ptr<vector<BoundOrderByNode>> keys = make_shared_ptr<vector<BoundOrderByNode>>();
-		shared_ptr<const cbo::FamilyParameters> program;
-		SortCostProgress cost;
-		RegistrationProgress registration;
-		optional<SearchCandidate> candidate;
-		idx_t estimated_rows = 0;
-	};
-
-	struct OrderProgress {
-		BindingPrefixIndex partition_outputs;
-		OrderSpec order;
-		bool key_paid = false;
-		bool prefix_complete = false;
-		SortCostProgress cost;
-	};
-
 	struct CandidateCompletion {
 		CandidateCompletion(SearchCandidate &&candidate, idx_t estimated_rows)
 		    : candidate(std::move(candidate)), estimated_rows(estimated_rows) {
@@ -1626,7 +1487,6 @@ struct NativePhysicalCandidateProvider::State {
 		idx_t estimated_rows;
 		idx_t expression_count = 0;
 		shared_ptr<const cbo::CostProgram> pricing;
-		shared_ptr<const NativeTopKeyMemory> top_key;
 		bool cost_ready = false;
 	};
 
@@ -1635,9 +1495,7 @@ struct NativePhysicalCandidateProvider::State {
 		vector<CostRelation> cost_inputs;
 		shared_ptr<const NativeStatisticsSnapshot> representative_input;
 		unique_ptr<CandidateCompletion> completion;
-		unique_ptr<NativeTopKeyMemoryBuilder> top_key;
-		unique_ptr<OrderProgress> ordered;
-		unique_ptr<SortProgress> sort;
+		unique_ptr<cbo::OrderEnforcement> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
 		vector<optional_idx> partition_slots;
@@ -1754,7 +1612,7 @@ struct NativePhysicalCandidateProvider::State {
 		                                                               const vector<shared_ptr<const CostContext>> &) {
 			return ChildOptimizationRequest(requests.at(slot));
 		};
-		auto output = NativeCandidateProperties(std::move(layout.columns));
+		auto output = cbo::SingleHostProperties(std::move(layout.columns));
 		if (registered_implementations >= 100000) {
 			throw InvalidInputException("Physical implementation limit exceeded");
 		}
@@ -1833,7 +1691,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!definition) {
 			throw InternalException("Missing native physical definition");
 		}
-		auto properties = NativeCandidateProperties({});
+		auto properties = cbo::SingleHostProperties({});
 		if (!definition->AcceptsArity(children.size())) {
 			throw InternalException("Invalid native physical input count");
 		}
@@ -1908,17 +1766,13 @@ struct NativePhysicalCandidateProvider::State {
 		    properties.single_value_partitions != required.single_value_partitions) {
 			return nullopt;
 		}
-		const bool ordered = implementation == NativePhysicalImplementation::ORDER ||
-		                     implementation == NativePhysicalImplementation::TOP_N;
 		auto &input_slots = layout.inputs;
 		auto &child_slots = layout.child_slots;
-		if ((transparent || ordered) && (children.size() == 1 || cte)) {
+		if (transparent && (children.size() == 1 || cte)) {
 			const auto &outputs = snapshot.GetOutputBindings();
 			D_ASSERT(child_slots && source_child + 1 == children.size());
 			const bool is_projection = definition->MapsExpressions();
-			if (transparent) {
-				layout.output_to_input.resize(layout.columns.size());
-			}
+			layout.output_to_input.resize(layout.columns.size());
 			layout.input_to_output.resize(layout.requests[source_child].columns.size());
 			for (auto &i = layout.output; i < outputs.size(); i++) {
 				if (!layout.output_paid) {
@@ -1937,9 +1791,7 @@ struct NativePhysicalCandidateProvider::State {
 					continue;
 				}
 				const auto target = output_slots.GetTarget(i);
-				if (transparent) {
-					layout.output_to_input[target] = raw;
-				}
+				layout.output_to_input[target] = raw;
 				// Repeated columns use the first canonical output, even after a group permutation.
 				auto &output = layout.input_to_output[child_slots->GetTarget(raw.GetIndex())];
 				if (!output.IsValid() || target < output.GetIndex()) {
@@ -1981,52 +1833,6 @@ struct NativePhysicalCandidateProvider::State {
 		vector<idx_t> partition_input;
 		if (partition_transparent) {
 			partition_input = resume ? layout.partition_input : std::move(layout.partition_input);
-		}
-		const auto partition_source = memo.GetPartitionedOrderSource(expression);
-		if (ordered || partition_source.IsValid()) {
-			if (!layout.ordered) {
-				layout.ordered = make_uniq<OrderProgress>();
-			}
-			auto &cursor = *layout.ordered;
-			cursor.order.scope = PropertyScope::GLOBAL;
-			const auto &source = partition_source.IsValid() ? memo.GetOperatorSnapshot(partition_source) : snapshot;
-			const auto &orders = implementation == NativePhysicalImplementation::TOP_N
-			                         ? op.Cast<LogicalTopN>().orders
-			                         : source.GetOperator().Cast<LogicalOrder>().orders;
-			while (!cursor.prefix_complete && cursor.order.keys.size() < orders.size()) {
-				auto &key = orders[cursor.order.keys.size()];
-				if (!cursor.key_paid) {
-					work.Step();
-					cursor.key_paid = true;
-				}
-				optional_idx output;
-				if (partition_source.IsValid()) {
-					// The partition UNION inherits the visible prefix of its original ORDER.
-					if (key.expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-						auto binding = key.expression->Cast<BoundColumnRefExpression>().Binding();
-						auto slot =
-						    cursor.partition_outputs.Find(source.GetOutputBindings(), binding, [&]() { work.Step(); });
-						if (slot.IsValid()) {
-							output = output_slots.GetTarget(slot.GetIndex());
-						}
-					}
-				} else {
-					auto slot = input_slots.Resolve(snapshot, *key.expression, work);
-					if (slot.IsValid() && slot.GetIndex() < input_to_output.size()) {
-						output = input_to_output[child_slots->GetTarget(slot.GetIndex())];
-					}
-				}
-				cursor.key_paid = false;
-				if (!output.IsValid()) {
-					cursor.prefix_complete = true;
-					break;
-				}
-				const auto &type = key.expression->GetReturnType();
-				cursor.order.keys.push_back(
-				    {output.GetIndex(), key.type, key.null_order,
-				     type.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(type) : ""});
-			}
-			properties.order = resume ? cursor.order : std::move(cursor.order);
 		}
 		const bool push_order = transparent && can_push_order;
 		vector<optional_idx> order_inputs;
@@ -2138,7 +1944,6 @@ struct NativePhysicalCandidateProvider::State {
 		    MinValue(std::numeric_limits<double>::max(),
 		             double(expression_count) * (result.cost.inputs.empty() ? result.cost.output.local_rows
 		                                                                    : result.cost.inputs[0].local_rows));
-		shared_ptr<const NativeTopKeyMemory> top_key;
 		definition->ConfigureCost(result.cost);
 		shared_ptr<const cbo::FamilyParameters> request_parameters;
 		if (layout.request_cost && !layout.request_cost->Quote(request_inputs, result.cost, request_parameters)) {
@@ -2164,43 +1969,6 @@ struct NativePhysicalCandidateProvider::State {
 			result.cost.extra_cpu_work = pricing->ExpressionWork(result.cost);
 			break;
 		}
-		case CostOperation::SORT: {
-			auto &order = op.Cast<LogicalOrder>();
-			const auto &raw_bindings = snapshot.GetChildOutputBindings()[0];
-			auto &cost = layout.ordered->cost;
-			if (!cost.ready && !cost.resolver) {
-				while (cost.bindings.size() < raw_bindings.size()) {
-					work.Step();
-					cost.bindings.push_back(raw_bindings[cost.bindings.size()]);
-				}
-				while (cost.projections.size() < order.projection_map.size()) {
-					work.Step();
-					cost.projections.push_back(order.projection_map[cost.projections.size()]);
-				}
-			}
-			PrepareSortCost(order.orders, child_requests[0].columns, work, result.cost, cost);
-			break;
-		}
-		case CostOperation::TOP_KEY_FILTER: {
-			auto &filter = op.Cast<LogicalTopKeyFilter>();
-			if (!layout.top_key) {
-				layout.top_key = make_uniq<NativeTopKeyMemoryBuilder>();
-			}
-			auto &builder = *layout.top_key;
-			while (builder.KeyCount() < filter.orders.size()) {
-				work.Step();
-				builder.AddKey(filter.orders[builder.KeyCount()].expression->GetReturnType());
-			}
-			top_key = make_shared_ptr<const NativeTopKeyMemory>(
-			    builder.Describe(filter.limit, TopKeyWorkers(environment), [&]() { work.Step(); }));
-			auto &memory = *top_key;
-			result.cost.sort_key_bytes = memory.key_bytes;
-			result.cost.fixed_memory_bytes = memory.initial_bytes;
-			result.cost.top_key_memory_bytes = memory.peak_bytes;
-			result.cost.variable_state = memory.variable_width;
-			break;
-		}
-
 		default:
 			break;
 		}
@@ -2232,7 +2000,6 @@ struct NativePhysicalCandidateProvider::State {
 		completion.program = std::move(request_parameters);
 		completion.expression_count = expression_count;
 		completion.pricing = std::move(pricing);
-		completion.top_key = std::move(top_key);
 		return CompleteCandidate(std::move(completion), implementation, required, environment, work, resume);
 	}
 
@@ -2257,17 +2024,18 @@ struct NativePhysicalCandidateProvider::State {
 		const auto expression = result.expression;
 		if (!result.parameters) {
 			BindNativeParameters(result,
-			                     Register(expression, implementation, {}, cursor.estimated_rows, work,
-			                              std::move(cursor.program), result.physical_operator, cursor.registration));
+			                     Register(expression, implementation, result.enforcer ? required.order : OrderSpec(),
+			                              cursor.estimated_rows, work, std::move(cursor.program),
+			                              result.physical_operator, cursor.registration));
 		}
 		if (!cursor.cost_ready) {
-			FinalizePlanCost(result, implementation, double(cursor.expression_count), environment, work, cursor.top_key,
+			FinalizePlanCost(result, implementation, double(cursor.expression_count), environment, work,
 			                 cursor.pricing);
 			cursor.cost_ready = true;
 		}
 		// All earlier mappings are complete. Reuse the walk for the reverse statistics coordinates.
 		PrepareStatisticsRequests(result, work, walk);
-		result.complete_for_template = !HasNativeSourceRequest(required) && result.op->ReusesSeed();
+		result.complete_for_template = !result.enforcer && !HasNativeSourceRequest(required) && result.op->ReusesSeed();
 		result.executable = true;
 		return std::move(result);
 	}
@@ -2605,111 +2373,24 @@ struct NativePhysicalCandidateProvider::State {
 			return nullopt;
 		}
 
-		SortProgress scratch;
-		if (resume && !resume->sort)
-			resume->sort = make_uniq<SortProgress>();
+		if (resume && resume->completion) {
+			return CompleteCandidate(*resume->completion, NativePhysicalImplementation::ORDER, required, environment,
+			                         work, resume->walk);
+		}
+		cbo::OrderEnforcement scratch;
+		if (resume && !resume->sort) {
+			resume->sort = make_uniq<cbo::OrderEnforcement>();
+		}
 		auto &cursor = resume ? *resume->sort : scratch;
-		auto &columns = cursor.columns;
-		auto &collation_functions = cursor.collation_functions;
-		if (!cursor.candidate) {
-			AppendColumns(group, work, columns);
-			auto &enforced_keys = *cursor.keys;
-			while (enforced_keys.size() < required.order.keys.size()) {
-				auto &key = required.order.keys[enforced_keys.size()];
-				auto &expression = cursor.expression;
-				auto &pending = cursor.pending;
-				if (!expression) {
-					work.Step();
-					if (key.slot >= columns.size()) {
-						return nullopt;
-					}
-					auto comparison_type = columns[key.slot].type;
-					if (!key.collation.empty()) {
-						if (comparison_type.id() != LogicalTypeId::VARCHAR) {
-							return nullopt;
-						}
-						comparison_type = LogicalType::VARCHAR_COLLATION(key.collation);
-					}
-					expression = make_uniq<BoundColumnRefExpression>(
-					    columns[key.slot].type, ColumnBinding(TableIndex(0), ProjectionIndex(key.slot)));
-					ExpressionBinder::PushCollation(context, expression, comparison_type);
-					pending.emplace_back(*expression);
-				}
-				while (!pending.empty()) {
-					work.Step();
-					auto &current = pending.back().get();
-					pending.pop_back();
-					if (current.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-						collation_functions = NativeCandidateAdd(collation_functions, 1);
-					}
-					ExpressionIterator::EnumerateChildren(
-					    current, [&](const Expression &child) { pending.emplace_back(child); });
-				}
-				enforced_keys.emplace_back(key.direction, key.null_order, std::move(expression));
-			}
-			auto properties = NativeCandidateProperties(columns);
-			auto definition = make_shared_ptr<cbo::PhysicalOrderEnforcer>(
-			    NativeFamily(NativePhysicalImplementation::ORDER), required.order);
-			definition->DeriveLocalProperties(properties);
-			cbo::SetNativeSourceProperties(properties, {OrderPreservationType::FIXED_ORDER, true},
-			                               preserve_insertion_order);
-			if (!properties.Satisfies(required, environment.topology)) {
-				return nullopt;
-			}
-			cursor.candidate.emplace();
-			auto &result = *cursor.candidate;
-			result.physical_operator = NativeFamily(NativePhysicalImplementation::ORDER);
-			result.expression = memo.GetRepresentativeExpressionId(group);
-			result.children = {group};
-			result.enforcer = true;
-			result.op = definition;
-			RequiredProperties child;
-			definition->RequireInput(0, required, child);
-			child.columns = columns;
-			result.child_request = [child](idx_t index, const OptimizationContextKey &,
-			                               const vector<shared_ptr<const CostContext>> &) {
-				if (index) {
-					throw InternalException("Invalid native sort enforcer child");
-				}
-				return ChildOptimizationRequest(child);
-			};
-			result.derive = [properties](const RequiredProperties &,
-			                             const vector<reference<const DerivedProperties>> &) {
-				return properties;
-			};
-			auto estimate = statistics.GetExpressionEstimate(result.expression);
-			result.op->ConfigureCost(result.cost);
-			result.cost.output = EstimateRelation(estimate);
-			result.cost.extra_cpu_work =
-			    MinValue(std::numeric_limits<double>::max(), collation_functions * result.cost.output.global_rows);
-			result.cost.inputs = {result.cost.output};
-
-			cursor.estimated_rows = estimate.estimated_rows;
+		AppendColumns(group, work, cursor.columns);
+		if (!cursor.Prepare(context, memo, statistics, group, required, environment, work)) {
+			return nullopt;
 		}
-		auto &result = *cursor.candidate;
-		if (!cursor.cost.ready) {
-			if (!cursor.cost.resolver) {
-				while (cursor.cost.bindings.size() < columns.size()) {
-					work.Step();
-					cursor.cost.bindings.emplace_back(TableIndex(0), ProjectionIndex(cursor.cost.bindings.size()));
-				}
-			}
-			PrepareSortCost(*cursor.keys, columns, work, result.cost, cursor.cost);
-			result.cost.topology = environment.topology;
-		}
-		if (!result.parameters) {
-			if (!cursor.program) {
-				cursor.program = cbo::FreezeParameters<false>(cursor.keys);
-			}
-			BindNativeParameters(result,
-			                     Register(result.expression, NativePhysicalImplementation::ORDER, required.order,
-			                              cursor.estimated_rows, work, std::move(cursor.program),
-			                              result.physical_operator, cursor.registration));
-		}
-		FinalizePlanCost(result, NativePhysicalImplementation::ORDER, collation_functions, environment, work);
-		PrepareStatisticsRequests(result, work);
-		result.executable = true;
-		return std::move(result);
+		CandidateCompletion completion(std::move(*cursor.candidate), cursor.estimated_rows);
+		completion.expression_count = cursor.collation_functions;
+		completion.program = cbo::FreezeParameters<false>(cursor.keys);
+		return CompleteCandidate(std::move(completion), NativePhysicalImplementation::ORDER, required, environment,
+		                         work, resume);
 	}
 
 	bool SupportsRequest(GroupId group, const RequiredProperties &required, const SearchEnvironment &environment,
@@ -2718,7 +2399,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!validated || !*validated) {
 			required.Validate(environment.topology);
 		}
-		const auto properties = NativeCandidateProperties({});
+		const auto properties = cbo::SingleHostProperties({});
 		if (environment.topology.hosts != 1 || !properties.rewindability.Satisfies(required.rewindability) ||
 		    !properties.distribution.Satisfies(required.distribution)) {
 			return false;

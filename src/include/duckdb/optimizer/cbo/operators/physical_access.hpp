@@ -169,6 +169,8 @@ private:
 
 optional_idx PhysicalDistinctLimit(const LogicalLimit &limit);
 
+shared_ptr<const CostProgram> OrderingCost(CostOperation operation, const NativeScalarProperties &scalar);
+
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL> {
 public:
@@ -193,7 +195,7 @@ public:
 		if constexpr (OPERATION == CostOperation::LIMIT) {
 			return LimitCost(scalar);
 		}
-		return nullptr;
+		return OrderingCost(OPERATION, scalar);
 	}
 	using SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
 

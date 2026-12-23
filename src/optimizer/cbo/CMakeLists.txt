@@ -39,6 +39,7 @@ add_library_unity(
   window_cost.cpp
   sample_cost.cpp
   aggregate_cost.cpp
+  order_cost.cpp
   order_execution.cpp
   aggregate_execution.cpp
   set_execution.cpp
