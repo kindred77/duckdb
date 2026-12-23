@@ -659,7 +659,12 @@ TEST_CASE("Synopsis endpoints own selected strings and respect dictionary validi
 		auto required = column;
 		required.nullable = false;
 		REQUIRE_THROWS(synopsis::Build(required, 1, 0, 0, selected));
-		return synopsis::Build(column, 1, 0, 0, selected);
+		REQUIRE_THROWS(synopsis::Build(required, 1, 0, 0, selected, true));
+		auto typed = synopsis::Build(column, 1, 0, 0, selected, true);
+		auto &allocator = Allocator::DefaultAllocator();
+		REQUIRE(synopsis::Encode(column, typed, allocator) ==
+		        synopsis::Encode(column, synopsis::Build(column, 1, 0, 0, selected), allocator));
+		return typed;
 	}();
 	REQUIRE(summary.coverage == synopsis::Coverage::SUPPORTED);
 	REQUIRE(summary.has_null);
@@ -673,6 +678,41 @@ TEST_CASE("Synopsis endpoints own selected strings and respect dictionary validi
 	encoded.clear();
 	REQUIRE(StringValue::Get(*decoded.minimum) == low);
 	REQUIRE(StringValue::Get(*decoded.maximum) == high);
+}
+
+TEST_CASE("Insert synopsis preserves integer extrema and unknown string coverage", "[rocks_synopsis_endpoints]") {
+	auto compare = [](const Vector &input) {
+		StorageColumn column {1, input.GetType(), true};
+		auto &allocator = Allocator::DefaultAllocator();
+		const auto original = synopsis::Build(column, 1, 0, 0, input);
+		const auto typed = synopsis::Build(column, 1, 0, 0, input, true);
+		REQUIRE(synopsis::Encode(column, original, allocator) == synopsis::Encode(column, typed, allocator));
+	};
+	Vector numbers(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(numbers, 4);
+		writer.WriteValue(0);
+		writer.WriteValue(INT64_MAX);
+		writer.WriteNull();
+		writer.WriteValue(INT64_MIN);
+	}
+	compare(numbers);
+	SelectionVector selection(3);
+	selection.set_index(0, 3);
+	selection.set_index(1, 2);
+	selection.set_index(2, 3);
+	Vector subset(numbers, selection, 3);
+	compare(subset);
+	Vector nulls(Value(LogicalType::BIGINT), count_t(8));
+	compare(nulls);
+	Vector strings(LogicalType::VARCHAR);
+	{
+		auto writer = FlatVector::Writer<string_t>(strings, 3);
+		writer.WriteValue("first");
+		writer.WriteNull();
+		writer.WriteValue(string(synopsis::STRING_BYTES + 1, 'x'));
+	}
+	compare(strings);
 }
 
 TEST_CASE("Direct synopsis reads reject invalid endpoint bitmaps and missing extrema", "[rocks_synopsis_direct]") {

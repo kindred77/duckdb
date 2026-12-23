@@ -1049,11 +1049,11 @@ void StageSynopsis(TransactionCore &transaction, const StorageColumn &column, Ta
 	transaction.pending.synopses.insert_or_assign(key, make_shared_ptr<const string>(std::move(bytes)));
 }
 void AppendSynopsis(TransactionCore &transaction, const StorageTableInfo &table, TabletId tablet,
-                    const StorageRowGroupInfo &group, const DataChunk &values) {
+                    const StorageRowGroupInfo &group, const DataChunk &values, bool typed) {
 	for (idx_t ordinal = 0; ordinal < table.definition.columns.size(); ++ordinal) {
 		const auto &column = table.definition.columns[ordinal];
 		auto page = synopsis::Build(column, uint32_t(group.row_group_id), uint32_t(ordinal), group.page_set_count,
-		                            values.data[ordinal]);
+		                            values.data[ordinal], typed);
 		StageSynopsis(transaction, column, table.table_id, tablet, page);
 		synopsis::ColumnSynopsis previous {uint32_t(group.row_group_id), uint32_t(ordinal), synopsis::GROUP_PAGE, 0};
 		const auto old_rows = group.row_count - values.size();
@@ -1389,7 +1389,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 		for (idx_t index = 0; index < table.definition.columns.size(); ++index) {
 			base.data[index].Reference(input.data[input_index(index)]);
 		}
-		AppendSynopsis(transaction, table, tablet, row_group, base);
+		AppendSynopsis(transaction, table, tablet, row_group, base, !transaction.compaction_options);
 		const auto first = row_group.row_count - count;
 		if (rewrite_output) {
 			Require(bool(transaction.compaction_options), "Streaming output requires maintenance");

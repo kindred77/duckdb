@@ -3,6 +3,7 @@
 #include "duckdb/rocksdb/column_page_codec.hpp"
 #include "duckdb/rocksdb/storage_encoding.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -165,8 +166,41 @@ bool FilterProofEnabled() {
 void MarkDirty(ColumnSynopsis &s) {
 	Unknown(s, Coverage::DIRTY);
 }
-ColumnSynopsis Build(const StorageColumn &column, uint32_t group, uint32_t ordinal, uint32_t page,
-                     const Vector &values) {
+template <class T>
+static void BuildTypedBounds(ColumnSynopsis &summary, const Vector &values) {
+	T low {}, high {};
+	auto input = values.Values<T>();
+	for (auto entry : input) {
+		if (!entry.IsValid()) {
+			summary.has_null = true;
+			continue;
+		}
+		const auto value = entry.GetValue();
+		if constexpr (std::is_same_v<T, string_t>) {
+			if (value.GetSize() > STRING_BYTES) {
+				Unknown(summary, Coverage::UNSUPPORTED);
+				return;
+			}
+			Require(Utf8Proc::IsValid(value.GetData(), value.GetSize()), "Invalid synopsis UTF8 endpoint");
+		}
+		if (!summary.has_non_null) {
+			low = high = value;
+			summary.has_non_null = true;
+		} else if (LessThan::Operation(value, low)) {
+			low = value;
+		} else if (GreaterThan::Operation(value, high)) {
+			high = value;
+		}
+	}
+	if (summary.has_non_null) {
+		// Only the two endpoints outlive the input batch.
+		summary.minimum = Value::CreateValue(low);
+		summary.maximum = Value::CreateValue(high);
+	}
+}
+
+ColumnSynopsis Build(const StorageColumn &column, uint32_t group, uint32_t ordinal, uint32_t page, const Vector &values,
+                     bool typed) {
 	Require(values.GetType().id() == column.type.id() && values.size() <= UINT32_MAX,
 	        "Invalid synopsis input type/rows");
 	ColumnSynopsis s {group, ordinal, page, uint32_t(values.size())};
@@ -194,7 +228,11 @@ ColumnSynopsis Build(const StorageColumn &column, uint32_t group, uint32_t ordin
 			}
 		}
 	};
-	if (column.type.id() == LogicalTypeId::VARCHAR) {
+	if (typed && column.type.id() == LogicalTypeId::BIGINT) {
+		BuildTypedBounds<int64_t>(s, values);
+	} else if (typed && column.type.id() == LogicalTypeId::VARCHAR) {
+		BuildTypedBounds<string_t>(s, values);
+	} else if (column.type.id() == LogicalTypeId::VARCHAR) {
 		auto strings = values.Values<string_t>();
 		for (auto entry : strings) {
 			if (!entry.IsValid()) {

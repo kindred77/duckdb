@@ -19,8 +19,8 @@ struct ColumnSynopsis {
 	std::optional<Value> max_page_minimum, min_page_maximum;
 };
 void MarkDirty(ColumnSynopsis &summary);
-ColumnSynopsis Build(const StorageColumn &column, uint32_t group, uint32_t ordinal, uint32_t page,
-                     const Vector &values);
+ColumnSynopsis Build(const StorageColumn &column, uint32_t group, uint32_t ordinal, uint32_t page, const Vector &values,
+                     bool typed = false);
 ColumnSynopsis Union(const StorageColumn &column, const ColumnSynopsis &a, const ColumnSynopsis &b);
 bool MayMatch(const StorageColumn &column, const ColumnSynopsis &summary, const ColumnPredicate &predicate);
 bool MayMatchAll(const StorageColumn &column, const ColumnSynopsis &summary,
