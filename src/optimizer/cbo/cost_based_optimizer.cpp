@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
@@ -636,7 +637,10 @@ NativePhysicalSelection CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOp
 	    plan->Cast<LogicalExplain>().explain_type == ExplainType::EXPLAIN_SQL) {
 		purpose = NativeSelectionPurpose::LOGICAL_INSPECTION;
 	}
-	auto selected = SelectStatement(std::move(plan->children[0]), depth + 1, inspect, purpose);
+	const bool writer_statistics = type == LogicalOperatorType::LOGICAL_COPY_TO_FILE &&
+	                               plan->Cast<LogicalCopyToFile>().function.copy_to_propagate_statistics;
+	auto selected = writer_statistics ? SelectPlan(std::move(plan->children[0]), inspect, purpose, plan)
+	                                  : SelectStatement(std::move(plan->children[0]), depth + 1, inspect, purpose);
 	const auto stage = selected.root->source_stage;
 	const auto cost = selected.root->selected_cost;
 	auto checkpoint = [&]() {
@@ -727,8 +731,8 @@ void CostBasedOptimizer::CheckCurrent() const {
 }
 
 NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan,
-                                                       const SearchInspection &inspect,
-                                                       NativeSelectionPurpose purpose) {
+                                                       const SearchInspection &inspect, NativeSelectionPurpose purpose,
+                                                       optional_ptr<unique_ptr<LogicalOperator>> copy_owner) {
 	const auto start = std::chrono::steady_clock::now();
 	auto &logger = Logger::Get(context);
 	const bool profile_enabled = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
@@ -804,7 +808,7 @@ NativePhysicalSelection CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperato
 	Optimizer native(binder, context);
 	LowerNativeInputOperators(plan, budget);
 	if (policy.enabled) {
-		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget);
+		plan = NativeRuleAdapter::NormalizeInput(native, std::move(plan), budget, copy_owner);
 	}
 	CTEFilterDependency::Clear(*plan);
 	Planner::VerifyPlan(context, plan);

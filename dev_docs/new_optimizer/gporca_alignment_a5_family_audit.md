@@ -753,7 +753,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 
 - #6 将原先拒绝的 PARTITION_BY、PER_THREAD_OUTPUT 和 FILE_SIZE_BYTES 接入同一个 COPY TO 包装。
   先核对分区槽位范围与输入布局，原生 CreatePlan 根据选定孩子处理顺序和批写限制。
-  排序键和路径表达式见下文有序导出及分区路径。copy_to_propagate_statistics 回调仍走原生入口。
+  排序键、路径表达式和 copy_to_propagate_statistics 回调见下文有序导出、分区路径及写入统计。
 - 直接安装选定计划，按非首列分区并从目录回读键，三种写法均核对返回行数和所有行值。
   定向 2 项、开启 CBO 的 6 个 SQL 文件、默认与相邻回归 163 项通过，均零跳过。最高采样 72°C。
   未断言实际并发写入数或轮转文件数。未增加外部依赖。
@@ -2506,6 +2506,19 @@ missing_1、missing_0，覆盖位置交换和 NULL。copypath.dmozoZ 导出和�
 pathsql.DZqCwU 开发配置 JSON、Parquet 分区路径与排序解析共 3/3，零跳过。
 
 ParquetCopyToPropagateStatistics 通过 bind_data.write() 修改 not_null_columns。
-原生传播按孩子绑定给出逐列可空统计，不能用基数估计推断无 NULL。含该回调的 COPY
+原生传播按孩子绑定给出逐列可空统计，不能用基数估计推断无 NULL。在本次路径复核时，含该回调的 COPY
 保留原生规划，Parquet 通过只证明兼容性。回调迁移需先证明选定孩子统计来源、
 绑定数据所有权和单次调用。本轮关闭路径表达式，不扩展写入器或探测执行。无新增依赖。
+
+### #6 写入统计（2026-12-23）
+
+含 copy_to_propagate_statistics 的 COPY 不再整句退出。SelectPlan 在 NormalizeInput 的
+原生统计传播期间接回写入节点，按原生孩子绑定读取统计并更新同一份写入绑定数据。
+传播后分离孩子进入 Memo，避免在候选、定价或构造时重调。所选根恢复原输出顺序，
+构造前逐列复核完整类型。沿用统计禁用和 DML CTE 边界，不把估计基数当作非空证明。
+
+独立增量树 copystats.roXANs 验证 33698 个文件，串行 29 步。COPY、EXPORT 及相邻
+SQL 9/9。测试回调记录 NULL 和非空列次序、开启一次和关闭零次、共享原绑定数据未改。
+开发配置 statcheck.L5CbGK 4/4，零跳过。issue_22144 逐一检查表、视图、子查询导出的
+Parquet schema 均为 REQUIRED、OPTIONAL、REQUIRED。其余三项为 JSON、Parquet 分区路径
+及 ORDER_BY 解析。本轮 COPY 三处入口缺口关闭，未对任意第三方写入器作兼容性承诺。

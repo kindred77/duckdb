@@ -269,7 +269,8 @@ bool DeferJoinAggregate(const LogicalAggregate &aggregate) {
 } // namespace
 
 unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
-                                                              SearchBudget &budget) {
+                                                              SearchBudget &budget,
+                                                              optional_ptr<unique_ptr<LogicalOperator>> copy_owner) {
 	budget.CheckInterrupt();
 	if (!plan) {
 		throw InternalException("CBO scalar preparation requires a logical plan");
@@ -630,13 +631,24 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
 	bool prune_payload = false;
 	// A redundant filter can be the last reference to the reader's original column.
-	const bool propagate = normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window;
+	const bool propagate =
+	    copy_owner || normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window;
 	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
 	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
 	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
 		budget.RecordMandatoryWork();
-		StatisticsPropagator propagator(optimizer, plan);
-		propagator.PropagateStatistics(plan);
+		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
+		auto &root = copy_owner ? *copy_owner : plan;
+		if (copy_owner) {
+			D_ASSERT(root->type == LogicalOperatorType::LOGICAL_COPY_TO_FILE && root->children.size() == 1 &&
+			         !root->children[0]);
+			root->children[0] = std::move(plan);
+		}
+		StatisticsPropagator propagator(optimizer, root);
+		propagator.PropagateStatistics(root);
+		if (copy_owner) {
+			plan = std::move(root->children[0]);
+		}
 		prune_payload = propagator.HasRemovedExpressions();
 		if (eliminate_window || fuse_window) {
 			window_stats = propagator.GetStatisticsMap();

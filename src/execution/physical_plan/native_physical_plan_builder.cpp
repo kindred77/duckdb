@@ -424,9 +424,6 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		auto &copy = op.Cast<LogicalCopyToFile>();
-		if (copy.function.copy_to_propagate_statistics) {
-			return "Native COPY does not support writer statistics callbacks";
-		}
 		// COPY binds writer keys to input positions before the copy function can change the select list.
 		for (auto &order : copy.order_columns) {
 			if (!order.expression || !SupportsWriterExpression(*order.expression, copy.expected_types)) {
