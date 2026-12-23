@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -519,7 +520,10 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 unique_ptr<cbo::PhysicalExpression> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
                                                               NativePhysicalImplementation implementation, idx_t stage,
                                                               double selected_cost) {
-	auto wrapper = MakeNativeExpression();
+	const auto family = EncodeNativePhysicalOperator(implementation);
+	auto wrapper =
+	    MakeNativeExpression(make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size()));
+	NativeBinding(*wrapper).physical_operator = family;
 	NativeBinding(*wrapper).implementation = implementation;
 	wrapper->source_stage = stage;
 	wrapper->source_cost_context = DConstants::INVALID_INDEX;

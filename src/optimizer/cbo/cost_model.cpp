@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
@@ -384,6 +385,49 @@ CostRelation CostRelation::FromSingleHostStatistics(const NativeStatisticsSnapsh
 bool CostResources::operator==(const CostResources &other) const {
 	return memory_limit_bytes == other.memory_limit_bytes && max_threads == other.max_threads &&
 	       require_known_memory == other.require_known_memory;
+}
+
+cbo::LocalCost cbo::ScopeCostModel::Estimate(const LocalCostInput &input) const {
+	if (!input.scope || input.operation != operation || input.inputs.size() != 2) {
+		throw InvalidInputException("Invalid scoped cost request");
+	}
+	LocalCost result;
+	const auto &seed = input.inputs[0];
+	result.cpu_work = input.expression_work;
+	if (operation == CostOperation::CTE) {
+		const auto &work = *input.scope;
+		result.cpu_work = AddCost(result.cpu_work, MultiplyCost(seed.Batches().chunks, work.direct));
+		result.cpu_work = AddCost(result.cpu_work, work.copied);
+		if (work.collections) {
+			result.cpu_work = AddCost(result.cpu_work, MultiplyCost(work.collections, work.vector_work));
+			result.cpu_work = AddCost(result.cpu_work, MultiplyCost(work.collections, work.values));
+		}
+		if (!work.lower_bound) {
+			result.cpu_work = MaxValue(1.0, result.cpu_work);
+		}
+		result.read_bytes = result.write_bytes =
+		    AddCost(MultiplyCost(work.copied, seed.width_bytes),
+		            MultiplyCost(work.collections, MultiplyCost(seed.local_rows, seed.width_bytes)));
+		result.startup_cpu = result.cpu_work;
+		result.startup_bytes = AddCost(result.read_bytes, result.write_bytes);
+		return result;
+	}
+	const bool distinct = operation == CostOperation::RECURSIVE_UNION;
+	const auto rows = input.processed_rows;
+	const auto width = input.output.width_bytes;
+	if (input.scope->using_key) {
+		result.cpu_work = AddCost(result.cpu_work, MultiplyCost(rows, distinct ? 3.0 : 2.0));
+		result.read_bytes = MultiplyCost(rows, seed.width_bytes);
+		result.write_bytes = MultiplyCost(rows, distinct ? width : seed.width_bytes);
+	} else {
+		const auto copies = input.scope->recurring ? 2.0 : 1.0;
+		const auto work = distinct ? 2.0 : 1.0;
+		result.cpu_work = AddCost(result.cpu_work, MultiplyCost(rows, work + copies - 1));
+		result.read_bytes = result.write_bytes = MultiplyCost(MultiplyCost(rows, width), copies);
+		result.startup_cpu = MultiplyCost(seed.local_rows, work);
+		result.startup_bytes = MultiplyCost(seed.local_rows, width);
+	}
+	return result;
 }
 
 cbo::LocalCost cbo::MultiInputCostModel::Estimate(const LocalCostInput &input) const {
@@ -1122,6 +1166,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.statistics_unknown = result.statistics_unknown || source.has_unknown_rows;
 		read_bytes = AddCost(read_bytes, MultiplyCost(source.local_rows, source.width_bytes));
 	}
+	cbo::ScopeWork scope;
 	auto apply_local_cost = [&](const cbo::LocalCostModel &fallback, double processed_rows = 0) {
 		const cbo::LocalCostModel &model = local ? *local : fallback;
 		const cbo::LocalCostInput request {input.operation,
@@ -1141,7 +1186,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		                                   processed_rows,
 		                                   write_bytes,
 		                                   input.group_state_bytes,
-		                                   input.threads};
+		                                   input.threads,
+		                                   &scope};
 		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
 		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
 		                   quote.state_bytes}) {
@@ -1457,13 +1503,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		repeat(result.spill_bytes, repeated.spill_bytes);
 
 		const auto rows = AddCost(seed.local_rows, MultiplyCost(iterations, step.local_rows));
+		scope.using_key = input.recursive_using_key;
+		scope.recurring = input.ref_recurring;
+		apply_local_cost(cbo::ScopeCostModel(input.operation), rows);
 		if (input.recursive_using_key) {
 			// The hash table is also the recurring scan source. Only the iteration frontiers are materialized.
 			const bool delta = input.operation == CostOperation::RECURSIVE_UNION;
 			const auto frontier_width = delta ? width : seed.width_bytes;
-			cpu = AddCost(cpu, MultiplyCost(rows, delta ? 3.0 : 2.0));
-			read_bytes = MultiplyCost(rows, seed.width_bytes);
-			write_bytes = MultiplyCost(rows, frontier_width);
 			memory = AddCost(memory, *input.aggregate_memory_bytes);
 			memory = AddCost(memory, ColumnDataBytes(MaxValue(seed.local_rows, step.local_rows), frontier_width,
 			                                         input.column_data_block, poll));
@@ -1471,15 +1517,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			result.memory_is_estimate = true;
 			break;
 		}
-		const auto copies = input.ref_recurring ? 2.0 : 1.0;
-		const auto work = input.operation == CostOperation::RECURSIVE_UNION ? 2.0 : 1.0;
-		cpu = AddCost(cpu, MultiplyCost(rows, work + copies - 1));
-		read_bytes = write_bytes = MultiplyCost(MultiplyCost(rows, width), copies);
-		// The seed sink completes before the first output scan. The step starts after that scan.
 		child_startup = children[0].total;
-		startup_cpu = MultiplyCost(seed.local_rows, work);
-		startup_bytes = MultiplyCost(seed.local_rows, width);
-
 		// The working and intermediate collections alternate. Only recurring scans keep the history.
 		auto collection = [&](double count) {
 			return ColumnDataBytes(count, width, input.column_data_block, poll);
@@ -1512,7 +1550,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const bool spool = delivery.buffered && chunks > PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS &&
 		                   BroadcastFanoutNeedsSpool(delivery.direct, delivery.buffered);
 		// Direct pipelines reference the input. Buffered pipelines share one chunk pool and at most one spool.
-		cpu = AddCost(cpu, MultiplyCost(chunks, double(delivery.direct)));
+		scope.direct = double(delivery.direct);
 		double pool_bytes = 0;
 		if (delivery.buffered) {
 			const auto ahead = double(input.cte_read_ahead_chunks);
@@ -1537,29 +1575,18 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			}
 			// ChunkPool allocates full vectors even when only part of each vector is copied.
 			const auto pool_rows = MultiplyCost(MinValue(chunks, pool_chunks), double(STANDARD_VECTOR_SIZE));
-			cpu = AddCost(cpu, copied);
-			read_bytes = write_bytes = MultiplyCost(copied, width);
+			scope.copied = copied;
 			pool_bytes = MultiplyCost(pool_rows, width);
 		}
-		const auto collections = double(table) + double(spool);
-		if (collections) {
-			if (!lower_bound && block) {
-				// ColumnDataCollection packs partial appends into full storage vectors.
-				const auto vectors = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
-				cpu =
-				    AddCost(cpu, MultiplyCost(collections, MultiplyCost(vectors, double(block->vector_bytes.size()))));
-			}
-			// ColumnDataCollection appends each column separately, including duplicate references.
-			const auto values = !lower_bound && block ? MultiplyCost(rows, double(block->column_count)) : rows;
-			cpu = AddCost(cpu, MultiplyCost(collections, values));
-			read_bytes = write_bytes = AddCost(write_bytes, MultiplyCost(collections, MultiplyCost(rows, width)));
+		scope.collections = double(table) + double(spool);
+		scope.lower_bound = lower_bound;
+		scope.values = rows;
+		if (scope.collections && !lower_bound && block) {
+			const auto vectors = std::ceil(rows / double(STANDARD_VECTOR_SIZE));
+			scope.vector_work = MultiplyCost(vectors, double(block->vector_bytes.size()));
+			scope.values = MultiplyCost(rows, double(block->column_count));
 		}
-		// Even an empty producer needs one pipeline invocation before its readers can finish.
-		if (!lower_bound) {
-			cpu = MaxValue(1.0, cpu);
-		}
-		startup_cpu = cpu;
-		startup_bytes = AddCost(read_bytes, write_bytes);
+		apply_local_cost(cbo::ScopeCostModel(input.operation));
 		if (!children.empty()) {
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}

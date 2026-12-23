@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
@@ -1147,6 +1148,14 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		                {}};
 		if (producer_width) {
 			REQUIRE(result.best->input.operation == CostOperation::CTE);
+			const auto &definition = memo.GetPhysicalExpression(result.best->physical_expression).op;
+			REQUIRE(definition);
+			CHECK(definition->ChildOptimizationOrder() == vector<idx_t>({0, 1}));
+			if (result.best->input.cte_policy == CTEExecutionPolicy::MATERIALIZE) {
+				REQUIRE(definition->TryCast<cbo::PhysicalMaterializedCTE>());
+			} else {
+				REQUIRE(definition->TryCast<cbo::PhysicalAdaptiveCTE>());
+			}
 			auto cte = provider.GetParameters(*result.best).GetProgram<NativeCTEParameters>();
 			REQUIRE(cte);
 			REQUIRE(cte->producer_types.size() == producer_width);

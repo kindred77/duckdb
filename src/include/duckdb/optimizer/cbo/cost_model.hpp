@@ -289,6 +289,7 @@ struct CostInput {
 };
 
 namespace cbo {
+struct ScopeWork;
 
 //! One execution on this host. Child prices, concurrency and execution counts belong to the cost service.
 struct LocalCostInput {
@@ -310,6 +311,7 @@ struct LocalCostInput {
 	double materialized_bytes = 0;
 	double group_state_bytes = 0;
 	idx_t threads = 1;
+	optional_ptr<const ScopeWork> scope = nullptr;
 };
 
 struct LocalCost {

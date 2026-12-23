@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/execution/projection_plan.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/selfevol/integration/operator_pricing.hpp"
@@ -915,6 +916,18 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 	}
 	if (auto rejection = NativeImplementationRejection(logical, binding.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
+	}
+	if (node.op) {
+		if (auto statement = node.op->TryCast<cbo::PhysicalStatement>()) {
+			if (statement->type != logical.type) {
+				throw InternalException("Selected statement changed before sealing");
+			}
+		}
+		if (auto layout = node.op->TryCast<cbo::PhysicalLayout>()) {
+			if (!node.layout || node.children.size() != 1 || layout->positions != node.children[0]->output_positions) {
+				throw InternalException("Selected output mapping changed before sealing");
+			}
+		}
 	}
 	if (node.op && (node.op->family != binding.physical_operator ||
 	                DecodeNativePhysicalOperator(node.op->family) != binding.implementation ||

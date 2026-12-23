@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
@@ -692,7 +693,9 @@ private:
 		if (++nodes > selection_node_limit || ++deepest_node >= selection_depth_limit) {
 			throw InvalidInputException("Native selection layout limit exceeded");
 		}
-		auto layout = MakeNativeExpression();
+		const auto family = EncodeNativePhysicalOperator(NativePhysicalImplementation::PROJECTION);
+		auto layout = MakeNativeExpression(make_shared_ptr<cbo::PhysicalLayout>(family, root->output_positions));
+		NativeBinding(*layout).physical_operator = family;
 		NativeBinding(*layout).implementation = NativePhysicalImplementation::PROJECTION;
 		layout->layout = true;
 		layout->enforcer = false;
