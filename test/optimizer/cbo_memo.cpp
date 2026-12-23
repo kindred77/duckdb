@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "cbo_test_helpers.hpp"
 #include <set>
 #include <optional>
@@ -348,10 +349,14 @@ TEST_CASE("CBO Memo invalidates physical templates after logical changes", "[cbo
 	definition.implementation = PhysicalOperatorId(1);
 	auto first = memo.InsertPhysicalExpression(definition, {});
 	REQUIRE(first);
+	cbo::PhysicalExpressionHandle handle(memo, first->expression);
+	REQUIRE(handle.ChildGroups().empty());
 	auto version = memo.GetVersion();
 	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(99)));
 	REQUIRE(memo.GetVersion() != version);
 	REQUIRE_THROWS_WITH(memo.GetPhysicalExpression(first->expression), Catch::Contains("Stale physical Memo"));
+	REQUIRE_THROWS(handle.Descriptor());
+	REQUIRE_THROWS(handle.ChildGroups());
 	auto replacement = memo.InsertPhysicalExpression(definition, {});
 	REQUIRE(replacement);
 	REQUIRE(replacement->expression != first->expression);

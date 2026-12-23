@@ -4,6 +4,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
+#include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/optimizer/projection_batch.hpp"
@@ -7773,6 +7774,23 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	return result;
 }
 
+shared_ptr<const cbo::PhysicalOperator>
+NativePhysicalCandidateProvider::CreateOperator(GroupExpressionId expression, PhysicalOperatorId implementation) const {
+	const auto &memo = state->memo;
+	const auto &snapshot = memo.GetOperatorSnapshotOwner(expression);
+	const auto identity = memo.GetLogicalExpressionIdentity(expression);
+	switch (DecodeNativePhysicalOperator(implementation)) {
+	case NativePhysicalImplementation::TABLE_SCAN:
+		return make_shared_ptr<cbo::PhysicalScan>(implementation, identity, snapshot);
+	case NativePhysicalImplementation::FILTER:
+		return make_shared_ptr<cbo::PhysicalFilter>(implementation, identity, snapshot);
+	case NativePhysicalImplementation::PROJECTION:
+		return make_shared_ptr<cbo::PhysicalProjection>(implementation, identity, snapshot);
+	default:
+		return nullptr;
+	}
+}
+
 bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
                                                                     ImplementationTemplateCursor &cursor) {
 	idx_t position = 0;
@@ -7793,6 +7811,7 @@ bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpress
 				PhysicalExpressionDescriptor physical;
 				physical.origin = expression;
 				physical.implementation = EncodeNativePhysicalOperator(implementation, variant);
+				physical.op = CreateOperator(expression, physical.implementation);
 				physical.implementation_version = version;
 				physical.optimization_level = GetOptimizationLevel(expression, physical.implementation);
 				cursor.expressions.push_back({std::move(physical), state->memo.GetChildGroups(expression)});

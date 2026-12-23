@@ -247,6 +247,7 @@ public:
 		return IsOriginalSharingPath(group) || IsOriginalProjectedAggregate(group);
 	}
 	const NativeOperatorSnapshot &GetOperatorSnapshot(GroupExpressionId expression) const;
+	const shared_ptr<const NativeOperatorSnapshot> &GetOperatorSnapshotOwner(GroupExpressionId expression) const;
 	const vector<GroupId> &GetChildGroups(GroupExpressionId expression) const;
 	GroupExpressionId GetPartitionedOrderSource(GroupExpressionId expression) const;
 	bool HasMergedScan(GroupExpressionId expression) const;
@@ -330,7 +331,7 @@ private:
 		hash_t indexed_hash = 0;
 		unordered_map<idx_t, SearchState> search_states;
 		optional<ExpressionOrigin> origin;
-		unique_ptr<NativeOperatorSnapshot> snapshot;
+		shared_ptr<const NativeOperatorSnapshot> snapshot;
 		mutable optional<pair<bool, hash_t>> frozen_single_expression_hash;
 		unique_ptr<const PhysicalExpressionDescriptor> physical;
 		//! Logical origins point to the tail. Physical members link to the next member, tail to head.

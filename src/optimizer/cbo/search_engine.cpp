@@ -771,6 +771,7 @@ struct SearchEngine::State {
 		PhysicalExpressionDescriptor physical;
 		physical.origin = candidate.expression;
 		physical.implementation = candidate.physical_operator;
+		physical.op = implementations.CreateOperator(physical.origin, physical.implementation);
 		physical.implementation_version = context.key.implementations;
 		physical.optimization_level =
 		    implementations.GetOptimizationLevel(candidate.expression, candidate.physical_operator);

@@ -88,3 +88,9 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 起点 `a15bc9c7045`。新增只读算子及类型化参数比较。Memo 按实现族和参数哈希查找，命中后核对实例参数，并校验算子族与模板一致。保留原有来源、版本、排序和孩子保护。未迁移提供方的空算子字段暂沿用原模板身份，随各族迁移消除。
 
 测试 `CBO Memo compares immutable physical parameters after a hash collision` 在接入比较前把不同槽位误合并，断言失败。接入后第一阶段选择加该例 26/26 通过，零跳过。Ninja 核实 CBO 与 Memo 测试对象均依赖新增头文件。下一步衔接实际算子实例、物理表达式与只读访问。
+
+### 2.1 试点算子与只读访问
+
+起点 `5ea76456520`。种子与常规候选通过同一提供方入口创建 Scan、Filter、Projection。算子共享只读语义快照，用当前 Memo 内的逻辑表达式身份保护重复求值。物理输入由组表达式持有。胜者检查用 `PhysicalExpressionHandle` 读取当前版本的物理输入，逻辑变更后拒绝旧句柄。
+
+第一阶段选择加结构身份和三层胜者测试 27/27 通过，零跳过。用例检查真实绑定查询的实现族、重建等价性、哈希、孩子组与胜者槽位，以及旧句柄失效。尚未证明脱离 Memo 翻译，下一步统一定价上下文与抽取实例的表达式访问。

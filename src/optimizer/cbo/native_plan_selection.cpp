@@ -7,6 +7,7 @@
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
@@ -306,14 +307,15 @@ private:
 		    plan.enforcer != !recipe.enforced_order.keys.empty()) {
 			throw InternalException("Native selection does not match its frozen implementation parameters");
 		}
-		auto &physical = memo.GetPhysicalExpression(plan.physical_expression);
+		cbo::PhysicalExpressionHandle handle(memo, plan.physical_expression);
+		auto &physical = handle.Descriptor();
 		if (physical.origin != plan.expression || physical.implementation != recipe.physical_operator ||
 		    physical.implementation_version != provider_version || physical.enforcer != plan.enforcer ||
 		    !(physical.order == recipe.enforced_order) ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(plan.physical_expression)) != plan.key.group) {
 			throw InternalException("Native selection does not match its physical Memo expression");
 		}
-		const auto &physical_children = memo.GetChildGroups(plan.physical_expression);
+		const auto &physical_children = handle.ChildGroups();
 		if (plan.enforcer) {
 			if (physical_children.size() != 1 || memo.ResolveGroup(physical_children[0]) != plan.key.group) {
 				throw InternalException("Native enforcer has invalid physical Memo children");

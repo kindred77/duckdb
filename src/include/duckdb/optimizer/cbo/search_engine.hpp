@@ -233,6 +233,10 @@ struct ImplementationTemplateCursor {
 class PhysicalCandidateProvider {
 public:
 	virtual ~PhysicalCandidateProvider() = default;
+	virtual shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
+	                                                               PhysicalOperatorId implementation) const {
+		return nullptr;
+	}
 	//! Changes when the available implementations or their semantics change, not for cache population.
 	virtual idx_t GetVersion() const = 0;
 	virtual OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,

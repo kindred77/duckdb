@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "duckdb/function/table_scan_work.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/transaction/local_storage.hpp"
@@ -306,6 +307,42 @@ GroupId BindCandidateQuery(Connection &con, Memo &memo, const string &sql, bool 
 		planner.plan->ResolveOperatorTypes();
 	}
 	return memo.InsertLogicalPlan(std::move(planner.plan));
+}
+
+TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo][cbo_physical_memo]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT i + 1 FROM range(10) t(i) WHERE i > 2");
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, RequiredProperties());
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	auto winner = result.best;
+	for (auto family : {NativePhysicalImplementation::PROJECTION, NativePhysicalImplementation::FILTER,
+	                    NativePhysicalImplementation::TABLE_SCAN}) {
+		REQUIRE(winner);
+		cbo::PhysicalExpressionHandle handle(memo, winner->physical_expression);
+		const auto &descriptor = handle.Descriptor();
+		REQUIRE(descriptor.op);
+		REQUIRE(DecodeNativePhysicalOperator(descriptor.op->family) == family);
+		auto duplicate = provider.CreateOperator(descriptor.origin, descriptor.implementation);
+		REQUIRE(duplicate);
+		REQUIRE(descriptor.op->Matches(*duplicate));
+		REQUIRE(descriptor.op->HashValue() == duplicate->HashValue());
+		REQUIRE(handle.ChildGroups().size() == winner->children.size());
+		if (family == NativePhysicalImplementation::TABLE_SCAN) {
+			REQUIRE(handle.ChildGroups().empty());
+		} else {
+			REQUIRE(handle.ChildGroups().size() == 1);
+			REQUIRE(handle.ChildGroups()[0] == winner->children[0]->key.group);
+			winner = winner->children[0];
+		}
+	}
+	con.Rollback();
 }
 
 void ReverseCandidateProjection(Memo &memo, GroupId input) {

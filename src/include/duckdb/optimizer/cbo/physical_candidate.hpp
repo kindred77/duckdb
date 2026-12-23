@@ -74,6 +74,8 @@ class NativePhysicalCandidateProvider : public PhysicalCandidateProvider {
 public:
 	NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics);
 	~NativePhysicalCandidateProvider() override;
+	shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
+	                                                       PhysicalOperatorId implementation) const override;
 	//! Check local registration before search. Child properties are checked on selected candidates.
 	static bool HasImplementation(const LogicalOperator &op);
 	idx_t GetVersion() const override;

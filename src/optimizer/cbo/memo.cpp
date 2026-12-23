@@ -3635,11 +3635,15 @@ const PhysicalExpressionDescriptor &Memo::GetPhysicalExpression(GroupExpressionI
 }
 
 const NativeOperatorSnapshot &Memo::GetOperatorSnapshot(GroupExpressionId expression) const {
+	return *GetOperatorSnapshotOwner(expression);
+}
+
+const shared_ptr<const NativeOperatorSnapshot> &Memo::GetOperatorSnapshotOwner(GroupExpressionId expression) const {
 	auto &entry = GetExpression(expression);
 	if (!entry.snapshot) {
 		throw InternalException("Physical Memo expression has no logical operator snapshot");
 	}
-	return *entry.snapshot;
+	return entry.snapshot;
 }
 
 const vector<GroupId> &Memo::GetChildGroups(GroupExpressionId expression) const {
