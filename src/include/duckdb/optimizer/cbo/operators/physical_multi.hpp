@@ -27,6 +27,10 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalBinaryJoin final : public SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	bool RequiresAlternativeSeed() const override {
+		return OPERATION == CostOperation::POSITIONAL_SCAN;
+	}
+
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		if constexpr (LOGICAL::TYPE == LogicalCrossProduct::TYPE) {
 			return CrossProductMapping();

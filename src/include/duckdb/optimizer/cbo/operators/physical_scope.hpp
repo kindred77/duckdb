@@ -27,6 +27,7 @@ private:
 	const CostOperation operation;
 };
 
+void CTESourceRequests(SourceRequests &requests, bool materialize);
 template <class LOGICAL, CostOperation OPERATION, bool MATERIALIZE = true>
 class PhysicalCTE final : public SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL> {
 public:
@@ -34,6 +35,13 @@ public:
 		return OPERATION == CostOperation::CTE ? OutputLayout::Prefix(SourceChild()) : OutputLayout {};
 	}
 
+	void EnumerateSources(SourceRequests &requests) const override {
+		if constexpr (OPERATION == CostOperation::CTE) {
+			CTESourceRequests(requests, MATERIALIZE);
+		} else {
+			cbo::PhysicalOperator::EnumerateSources(requests);
+		}
+	}
 	using SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL>::SnapshotOperator;
 	bool AcceptsArity(idx_t count) const override {
 		return count == 2;

@@ -46,6 +46,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "selected_layouts.hpp"
 #include "source_properties.hpp"
+#include "duckdb/optimizer/cbo/source_requests.hpp"
 #include "order_cost.hpp"
 #include "window_cost.hpp"
 #include "cost_metadata.hpp"
@@ -74,28 +75,6 @@ idx_t NextNativeProviderVersion() {
 	static std::atomic<idx_t> next {1};
 	return next.fetch_add(1);
 }
-PhysicalSourceCapabilities DescribeSources(const cbo::PhysicalOperator &definition,
-                                           const vector<PhysicalSourceCapabilities> &children) {
-	const auto policy = definition.SourceProperties();
-	if (policy.routing == cbo::SourceRouting::OWN) {
-		return policy.capabilities;
-	}
-	if (policy.routing == cbo::SourceRouting::INPUT) {
-		return children.at(definition.SourceChild());
-	}
-	PhysicalSourceCapabilities result {OrderPreservationType::INSERTION_ORDER, true};
-	for (auto &child : children) {
-		if (result.source_order == OrderPreservationType::INSERTION_ORDER) {
-			result.source_order = child.source_order;
-		}
-		result.supports_batch_index = result.supports_batch_index && child.supports_batch_index;
-	}
-	if (policy.routing == cbo::SourceRouting::PROBE) {
-		result.supports_batch_index = children.at(definition.SourceChild()).supports_batch_index;
-	}
-	return result;
-}
-
 optional<vector<PhysicalSourceCapabilities>>
 NativeChildSourceCapabilities(const vector<reference<const DerivedProperties>> &children) {
 	vector<PhysicalSourceCapabilities> result;
@@ -115,15 +94,6 @@ bool HasNativeSourceRequest(const RequiredProperties &required) {
 	       required.native_source_batch_index || required.native_single_source;
 }
 
-RequiredProperties NativeSourceRequest(const RequiredProperties &required) {
-	RequiredProperties result;
-	result.source_batch_index = required.source_batch_index;
-	result.preserve_source_order = required.preserve_source_order;
-	result.native_source_order = required.native_source_order;
-	result.native_source_batch_index = required.native_source_batch_index;
-	result.native_single_source = required.native_single_source;
-	return result;
-}
 using NativeSourceKind = cbo::SourceBehavior;
 
 template <class Selection>
@@ -2040,190 +2010,6 @@ struct NativePhysicalCandidateProvider::State {
 		return std::move(result);
 	}
 
-	enum class SourceRequestRouting : uint8_t {
-		OWN,
-		PASS,
-		CTE_QUERY,
-		ALL,
-		PROBE,
-		SAMPLE_BATCH,
-		SAMPLE_ORDERED,
-		SAMPLE_PARALLEL
-	};
-	struct SourceRequestVariant {
-		SourceRequestRouting routing;
-		optional<OrderPreservationType> order;
-		optional_idx first_non_insertion;
-		optional<bool> single_source;
-		optional_idx no_batch_child;
-		optional<PhysicalSourceCapabilities> cte_producer = nullopt;
-		bool materialized_cte = false;
-	};
-
-	vector<SourceRequestVariant> SourceVariants(GroupExpressionId expression, const SearchCandidate &candidate,
-	                                            NativePhysicalImplementation implementation,
-	                                            const RequiredProperties &required,
-	                                            const SearchEnvironment &environment, NativeCandidateWork &work) {
-		work.Step();
-		auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-		auto routing = SourceRequestRouting::OWN;
-		switch (implementation) {
-		case NativePhysicalImplementation::MATERIALIZED_CTE: {
-			vector<SourceRequestVariant> result {
-			    {SourceRequestRouting::CTE_QUERY, nullopt, optional_idx(), nullopt, optional_idx()}};
-			if (required.native_source_order || required.native_source_batch_index || required.source_batch_index ||
-			    required.preserve_source_order) {
-				for (auto order : {OrderPreservationType::NO_ORDER, OrderPreservationType::INSERTION_ORDER,
-				                   OrderPreservationType::FIXED_ORDER}) {
-					for (auto batch : {false, true}) {
-						work.Step();
-						auto variant = result[0];
-						variant.cte_producer = PhysicalSourceCapabilities {order, batch};
-						result.push_back(std::move(variant));
-					}
-				}
-			}
-			if (!RequiresCTEMaterialization(environment)) {
-				const auto adaptive_count = result.size();
-				for (idx_t index = 0; index < adaptive_count; index++) {
-					work.Step();
-					auto variant = result[index];
-					variant.materialized_cte = true;
-					result.push_back(std::move(variant));
-				}
-			}
-			return result;
-		}
-		case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-				return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
-			}
-			break;
-		case NativePhysicalImplementation::SAMPLE_SCAN:
-		case NativePhysicalImplementation::SAMPLE: {
-			auto &options = *op.Cast<LogicalSample>().sample_options;
-			if (options.method != SampleMethod::RESERVOIR_SAMPLE &&
-			    !(options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage)) {
-				return {{SourceRequestRouting::PASS, nullopt, optional_idx(), nullopt, optional_idx()}};
-			}
-			DerivedProperties facts;
-			cbo::SetNativeSourceProperties(facts, {OrderPreservationType::INSERTION_ORDER, false},
-			                               preserve_insertion_order);
-			facts.single_source = true;
-			facts.native_single_source = true;
-			const bool own_ok = facts.Satisfies(NativeSourceRequest(required), environment.topology);
-			if (options.method == SampleMethod::RESERVOIR_SAMPLE) {
-				return own_ok ? vector<SourceRequestVariant> {{SourceRequestRouting::OWN, nullopt, optional_idx(),
-				                                               nullopt, optional_idx()}}
-				              : vector<SourceRequestVariant> {};
-			}
-			vector<SourceRequestVariant> result;
-			if (native_threads > 1 && own_ok) {
-				result.push_back(
-				    {SourceRequestRouting::SAMPLE_BATCH, nullopt, optional_idx(), nullopt, optional_idx()});
-			}
-			result.push_back({SourceRequestRouting::SAMPLE_ORDERED, nullopt, optional_idx(), nullopt, optional_idx()});
-			if (!required.preserve_source_order) {
-				for (auto order : {OrderPreservationType::NO_ORDER, OrderPreservationType::INSERTION_ORDER}) {
-					if ((order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order) ||
-					    (required.native_source_order && *required.native_source_order != order)) {
-						continue;
-					}
-					result.push_back(
-					    {SourceRequestRouting::SAMPLE_PARALLEL, order, optional_idx(), nullopt, optional_idx()});
-				}
-			}
-			return result;
-		}
-		case NativePhysicalImplementation::WINDOW: {
-			auto program = cbo::DescribeWindow(metadata, expression, work);
-			bool blocking = false;
-			for (auto &group : program.groups) {
-				work.Step();
-				blocking = blocking || group.mode != NativeWindowMode::STREAMING;
-			}
-			if (!blocking) {
-				return {{SourceRequestRouting::PASS, nullopt, optional_idx(), nullopt, optional_idx()}};
-			}
-			DerivedProperties facts;
-			cbo::NativeWindowSourceProgress progress;
-			cbo::SetNativeSourceProperties(facts, cbo::DescribeWindowSource(program, {}, work, progress),
-			                               preserve_insertion_order);
-			facts.single_source = true;
-			facts.native_single_source = true;
-			vector<SourceRequestVariant> result;
-			if (facts.Satisfies(NativeSourceRequest(required), environment.topology)) {
-				result.push_back({SourceRequestRouting::OWN, nullopt, optional_idx(), nullopt, optional_idx()});
-				result.push_back({SourceRequestRouting::OWN, nullopt, optional_idx(), false, optional_idx()});
-			}
-			result.push_back({SourceRequestRouting::PASS, nullopt, optional_idx(), true, optional_idx()});
-			return result;
-		}
-		default:
-			break;
-		}
-		switch (candidate.op->SourceProperties().routing) {
-		case cbo::SourceRouting::ALL:
-			routing = SourceRequestRouting::ALL;
-			break;
-		case cbo::SourceRouting::INPUT:
-			routing = SourceRequestRouting::PASS;
-			break;
-		case cbo::SourceRouting::PROBE:
-			routing = SourceRequestRouting::PROBE;
-			break;
-		case cbo::SourceRouting::OWN:
-			break;
-		}
-		if (routing == SourceRequestRouting::PASS) {
-			return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
-		}
-		if (routing == SourceRequestRouting::OWN) {
-			DerivedProperties facts;
-			cbo::SetNativeSourceProperties(facts, DescribeSources(*candidate.op, {}), preserve_insertion_order);
-			facts.single_source = candidate.op->Sources() == NativeSourceKind::SINGLE;
-			facts.native_single_source = facts.single_source;
-			return facts.Satisfies(NativeSourceRequest(required), environment.topology)
-			           ? vector<SourceRequestVariant> {{routing, nullopt, optional_idx(), nullopt, optional_idx()}}
-			           : vector<SourceRequestVariant> {};
-		}
-		if (routing == SourceRequestRouting::ALL && required.native_single_source && *required.native_single_source) {
-			return {};
-		}
-		vector<OrderPreservationType> orders;
-		if (required.native_source_order) {
-			orders.push_back(*required.native_source_order);
-		} else if (required.preserve_source_order) {
-			orders.push_back(OrderPreservationType::FIXED_ORDER);
-			if (preserve_insertion_order) {
-				orders.push_back(OrderPreservationType::INSERTION_ORDER);
-			}
-		} else {
-			return {{routing, nullopt, optional_idx(), nullopt, optional_idx()}};
-		}
-		vector<SourceRequestVariant> result;
-		auto order_request = NativeSourceRequest(required);
-		order_request.native_source_batch_index = nullopt;
-		order_request.native_single_source = nullopt;
-		for (auto order : orders) {
-			work.Step();
-			DerivedProperties facts;
-			cbo::SetNativeSourceProperties(facts, {order, true}, preserve_insertion_order);
-			if (!facts.Satisfies(order_request, environment.topology)) {
-				continue;
-			}
-			if (order == OrderPreservationType::INSERTION_ORDER) {
-				result.push_back({routing, order, optional_idx(), nullopt, optional_idx()});
-			} else {
-				for (idx_t i = 0; i < memo.GetChildGroups(expression).size(); i++) {
-					work.Step();
-					result.push_back({routing, order, optional_idx(i), nullopt, optional_idx()});
-				}
-			}
-		}
-		return result;
-	}
-
 	vector<SearchCandidate> SourceSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                             const SearchEnvironment &environment, NativeCandidateWork &work) {
 		vector<SearchCandidate> result;
@@ -2235,124 +2021,45 @@ struct NativePhysicalCandidateProvider::State {
 		while (auto member = work.NextMember(memo, group, position)) {
 			const auto expression = *member;
 			for (auto implementation : Implementations(expression, work)) {
-				idx_t optimization_requests[] = {1, 1};
 				auto candidate = Build(expression, implementation, required, environment, work);
 				if (!candidate) {
 					continue;
 				}
-				optional<SearchCandidate> materialized_cte;
-				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE &&
-				    !RequiresCTEMaterialization(environment)) {
-					materialized_cte = Build(expression, implementation, required, environment, work,
-					                         PhysicalOperatorId(native_family::MATERIALIZED));
-				}
-				for (const auto &variant :
-				     SourceVariants(expression, *candidate, implementation, required, environment, work)) {
-					const auto &base = variant.materialized_cte ? materialized_cte : candidate;
-					if (!base) {
-						continue;
+				work.Step();
+				cbo::SourceRequests requests {expression,  required,
+				                              environment, work,
+				                              metadata,    preserve_insertion_order,
+				                              descriptors, MaxValue<idx_t>(candidate->children.size(), 1),
+				                              {}};
+				candidate->op->EnumerateSources(requests);
+				unordered_map<idx_t, optional<SearchCandidate>> alternatives;
+				unordered_map<idx_t, idx_t> request_ids;
+				for (auto &variant : requests.alternatives) {
+					reference<SearchCandidate> base = *candidate;
+					if (variant.family.IsValid() && variant.family != candidate->physical_operator) {
+						auto entry = alternatives.emplace(variant.family.index, nullopt);
+						if (entry.second) {
+							entry.first->second =
+							    Build(expression, implementation, required, environment, work, variant.family);
+						}
+						auto &alternative = entry.first->second;
+						if (!alternative) {
+							continue;
+						}
+						base = *alternative;
 					}
-					const bool negative_batch =
-					    required.native_source_batch_index && !*required.native_source_batch_index;
-					auto branches = negative_batch && variant.routing == SourceRequestRouting::ALL
-					                    ? base->children.size()
-					                    : idx_t(1);
-					for (idx_t branch = 0; branch < branches; branch++) {
-						work.Step();
-						auto size = MaxValue<idx_t>(base->children.size(), 1);
-						if (size > 100000 - descriptors) {
-							throw InvalidInputException("Native source request alternatives exceed their limit");
-						}
-						descriptors += size;
-						auto selection = variant;
-						if (negative_batch && (variant.routing == SourceRequestRouting::ALL ||
-						                       variant.routing == SourceRequestRouting::PROBE)) {
-							selection.no_batch_child =
-							    optional_idx(variant.routing == SourceRequestRouting::ALL ? branch : 0);
-						}
-						auto choice = *base;
-						if (variant.routing == SourceRequestRouting::SAMPLE_ORDERED) {
-							auto streaming = Build(expression, implementation, required, environment, work,
-							                       OrderedSampleFamily(implementation));
-							if (!streaming) {
-								continue;
-							}
-							choice = std::move(*streaming);
-						}
-						auto child_request = choice.child_request;
-						choice.child_request = [child_request,
-						                        selection](idx_t index, const OptimizationContextKey &context_key,
-						                                   const vector<shared_ptr<const CostContext>> &previous) {
-							const auto &required = context_key.required;
-							auto result = child_request(index, context_key, previous);
-							auto &request = result.required;
-							if (selection.cte_producer && index == 0) {
-								request.native_source_order = selection.cte_producer->source_order;
-								request.native_source_batch_index = selection.cte_producer->supports_batch_index;
-							} else if (selection.routing == SourceRequestRouting::SAMPLE_BATCH) {
-								request.preserve_source_order = true;
-								request.source_batch_index = true;
-								request.native_source_batch_index = true;
-							} else if (selection.routing == SourceRequestRouting::SAMPLE_ORDERED ||
-							           selection.routing == SourceRequestRouting::SAMPLE_PARALLEL) {
-								request.single_source = required.single_source;
-								request.source_batch_index = required.source_batch_index;
-								request.native_source_batch_index = required.native_source_batch_index;
-								request.native_single_source = required.native_single_source;
-								request.native_source_order = required.native_source_order;
-								if (selection.routing == SourceRequestRouting::SAMPLE_ORDERED) {
-									request.preserve_source_order = true;
-								} else {
-									request.native_source_order = selection.order;
-								}
-							} else if (selection.routing == SourceRequestRouting::PASS ||
-							           (selection.routing == SourceRequestRouting::CTE_QUERY && index == 1)) {
-								request.single_source = request.single_source || required.single_source;
-
-								request.source_batch_index = required.source_batch_index;
-								request.preserve_source_order = required.preserve_source_order;
-								request.native_source_order = required.native_source_order;
-								request.native_source_batch_index = required.native_source_batch_index;
-								request.native_single_source = required.native_single_source;
-							} else if (selection.routing != SourceRequestRouting::OWN &&
-							           selection.routing != SourceRequestRouting::CTE_QUERY) {
-								const bool batch =
-								    required.source_batch_index || required.native_source_batch_index.value_or(false);
-								const bool relevant = selection.routing == SourceRequestRouting::ALL || index == 0;
-								request.source_batch_index = batch && relevant;
-								if (batch && relevant && required.native_source_batch_index) {
-									request.native_source_batch_index = true;
-								}
-								if (selection.routing == SourceRequestRouting::PROBE && index == 0) {
-									request.native_single_source = required.native_single_source;
-								}
-								if (selection.order && (!selection.first_non_insertion.IsValid() ||
-								                        index <= selection.first_non_insertion.GetIndex())) {
-									request.native_source_order =
-									    selection.first_non_insertion.IsValid() &&
-									            index == selection.first_non_insertion.GetIndex()
-									        ? *selection.order
-									        : OrderPreservationType::INSERTION_ORDER;
-								}
-							}
-							if (selection.single_source) {
-								if (*selection.single_source) {
-									request.single_source = true;
-									if (!request.native_single_source) {
-										request.native_single_source = true;
-									}
-								} else {
-									request.native_single_source = false;
-								}
-							}
-							if (selection.no_batch_child.IsValid() && index == selection.no_batch_child.GetIndex()) {
-								request.native_source_batch_index = false;
-							}
-							return result;
+					auto choice = base.get();
+					if (variant.refine) {
+						choice.child_request = [original = choice.child_request, refine = std::move(variant.refine)](
+						                           idx_t slot, const OptimizationContextKey &key,
+						                           const vector<shared_ptr<const CostContext>> &selected) {
+							auto request = original(slot, key, selected);
+							refine(slot, key.required, request.required);
+							return request;
 						};
-						choice.optimization_request = optimization_requests[variant.materialized_cte]++;
-						result.push_back(std::move(choice));
 					}
+					choice.optimization_request = ++request_ids[choice.physical_operator.index];
+					result.push_back(std::move(choice));
 				}
 			}
 		}
@@ -2479,10 +2186,8 @@ optional<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidate(Grou
 	auto expression = state->memo.GetRepresentativeExpressionId(group);
 	for (auto implementation : state->Implementations(expression, work)) {
 		auto candidate = state->Build(expression, implementation, required, environment, work);
-		if (candidate &&
-		    (state->memo.GetOperatorSnapshot(expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF ||
-		     required.order.keys.empty() ||
-		     candidate->derive(required, {}).Satisfies(required, environment.topology))) {
+		if (candidate && (candidate->op->HasContextualOrder() || required.order.keys.empty() ||
+		                  candidate->derive(required, {}).Satisfies(required, environment.topology))) {
 			return candidate;
 		}
 	}
@@ -2501,9 +2206,8 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	if (!first) {
 		return result;
 	}
-	const auto first_kind = GetParameters(*first).implementation;
-	const auto first_expression = state->memo.GetRepresentativeExpressionId(state->memo.ResolveGroup(group));
-	if (state->memo.GetOperatorSnapshot(first_expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
+	const auto first_family = first->physical_operator;
+	if (first->op->HasContextualOrder()) {
 		result.push_back(std::move(*first));
 		NativeCandidateWork work {budget, true};
 		auto sort = state->Sort(group, required, environment, work);
@@ -2512,12 +2216,7 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 		}
 		return result;
 	}
-	const bool adaptive_cte = first_kind == NativePhysicalImplementation::MATERIALIZED_CTE &&
-	                          first->cost.cte_policy == CTEExecutionPolicy::ADAPTIVE;
-	const bool needs_alternatives =
-	    first->cost.memory_check_deferred || first_kind == NativePhysicalImplementation::LIMITED_DISTINCT ||
-	    first_kind == NativePhysicalImplementation::SAMPLE_SCAN || first_kind == NativePhysicalImplementation::SAMPLE ||
-	    first_kind == NativePhysicalImplementation::POSITIONAL_SCAN;
+	const bool needs_alternatives = first->cost.memory_check_deferred || first->op->RequiresAlternativeSeed();
 	result.push_back(std::move(*first));
 	if (!needs_alternatives) {
 		return result;
@@ -2527,25 +2226,23 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	auto expression = state->memo.GetRepresentativeExpressionId(group);
 	for (auto implementation : state->Implementations(expression, work)) {
 		work.Step();
-		if (implementation == NativePhysicalImplementation::SAMPLE ||
-		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
-			auto streaming = state->Build(expression, implementation, required, environment, work,
-			                              OrderedSampleFamily(implementation));
-			if (streaming) {
-				result.push_back(std::move(*streaming));
+		auto append = [&](PhysicalOperatorId family) {
+			if (family == first_family) {
+				return;
+			}
+			auto candidate = state->Build(expression, implementation, required, environment, work, family);
+			if (candidate && (required.order.keys.empty() ||
+			                  candidate->derive(required, {}).Satisfies(required, environment.topology))) {
+				result.push_back(std::move(*candidate));
+			}
+		};
+		const auto primary = NativeFamily(implementation);
+		for (const auto &rule : state->registry.Implementations()) {
+			if (!rule.publication && rule.family != primary && NativeImplementation(rule.family) == implementation) {
+				append(rule.family);
 			}
 		}
-		const bool materialized_cte = implementation == first_kind && adaptive_cte;
-		if (implementation == first_kind && !materialized_cte) {
-			continue;
-		}
-		auto candidate =
-		    state->Build(expression, implementation, required, environment, work,
-		                 materialized_cte ? PhysicalOperatorId(native_family::MATERIALIZED) : PhysicalOperatorId());
-		if (candidate && (required.order.keys.empty() ||
-		                  candidate->derive(required, {}).Satisfies(required, environment.topology))) {
-			result.push_back(std::move(*candidate));
-		}
+		append(primary);
 	}
 	return result;
 }
@@ -2766,20 +2463,11 @@ PhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapabilitie
 			}
 			return state->CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy);
 		}
-		if (auto window = recipe.GetProgram<NativeWindowRecipe>()) {
-			auto program = window->Copy();
-			cbo::NativeWindowSourceProgress progress;
-			return cbo::DescribeWindowSource(program, children.at(0), work, progress);
-		}
-		if (auto sample = recipe.GetProgram<NativeSampleRecipe>()) {
-			auto program = sample->Copy();
-			return cbo::SampleSources(program, children.at(0));
-		}
 		const auto &physical = state->memo.GetPhysicalExpression(selected.physical_expression);
 		if (!physical.op || physical.op->family != recipe.physical_operator) {
 			throw InternalException("Changed selected source definition");
 		}
-		return DescribeSources(*physical.op, children);
+		return physical.op->SelectedSources(recipe.parameters, children, work);
 	};
 	auto result = describe(input, 0);
 	if (state->GetVersion() != implementation_version || !(state->statistics.GetVersion() == statistics_version)) {

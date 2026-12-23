@@ -15,6 +15,10 @@ namespace duckdb {
 namespace cbo {
 
 shared_ptr<const CostProgram> WindowPricing();
+PhysicalSourceCapabilities SelectedWindowSources(const shared_ptr<const FamilyParameters> &parameters,
+                                                 const vector<PhysicalSourceCapabilities> &children,
+                                                 NativeCandidateWork &work);
+void WindowSourceRequests(SourceRequests &requests);
 class PipelineCostModel final : public LocalCostModel {
 public:
 	explicit PipelineCostModel(CostOperation operation_p) : operation(operation_p) {
@@ -36,6 +40,21 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalPipeline final : public SnapshotOperator<PhysicalPipeline<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	PhysicalSourceCapabilities SelectedSources(const shared_ptr<const FamilyParameters> &parameters,
+	                                           const vector<PhysicalSourceCapabilities> &children,
+	                                           NativeCandidateWork &work) const override {
+		if constexpr (OPERATION == CostOperation::WINDOW) {
+			return SelectedWindowSources(parameters, children, work);
+		}
+		return cbo::PhysicalOperator::SelectedSources(parameters, children, work);
+	}
+	void EnumerateSources(SourceRequests &requests) const override {
+		if constexpr (OPERATION == CostOperation::WINDOW) {
+			WindowSourceRequests(requests);
+		} else {
+			cbo::PhysicalOperator::EnumerateSources(requests);
+		}
+	}
 	OutputLayout Layout() const override {
 		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT) {
 			return OutputLayout::Suffix(this->Parameters().projected_input);
@@ -145,6 +164,13 @@ public:
 
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		return SampleMapping();
+	}
+	PhysicalSourceCapabilities SelectedSources(const shared_ptr<const FamilyParameters> &parameters,
+	                                           const vector<PhysicalSourceCapabilities> &children,
+	                                           NativeCandidateWork &work) const override;
+	void EnumerateSources(SourceRequests &requests) const override;
+	bool RequiresAlternativeSeed() const override {
+		return true;
 	}
 	PhysicalSample(PhysicalOperatorId family, idx_t identity, shared_ptr<const NativeOperatorSnapshot> semantics,
 	               bool pushed_p, bool ordered_p)

@@ -14,6 +14,7 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 
 struct GroupExpressionId;
 struct CostInput;
+struct NativeCandidateWork;
 struct NativeScalarProperties;
 struct CostContext;
 struct ChildOptimizationRequest;
@@ -25,8 +26,10 @@ struct PhysicalSourceCapabilities {
 
 namespace cbo {
 class LocalCostModel;
+class FamilyParameters;
 class CostProgram;
 class ExecutionMapping;
+struct SourceRequests;
 struct InputRequestContext;
 
 enum class Enforcement : uint8_t { SATISFIED, REQUIRED, PROHIBITED };
@@ -140,6 +143,18 @@ public:
 
 	virtual SourceBehavior Sources() const {
 		return SourceBehavior::MULTIPLE;
+	}
+
+	//! Enumerate source capability proofs for the first executable path.
+	virtual PhysicalSourceCapabilities SelectedSources(const shared_ptr<const FamilyParameters> &parameters,
+	                                                   const vector<PhysicalSourceCapabilities> &children,
+	                                                   NativeCandidateWork &work) const;
+	virtual void EnumerateSources(SourceRequests &requests) const;
+	virtual bool RequiresAlternativeSeed() const {
+		return false;
+	}
+	virtual bool HasContextualOrder() const {
+		return false;
 	}
 
 	virtual SourceContract SourceProperties() const {

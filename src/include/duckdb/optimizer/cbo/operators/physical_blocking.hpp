@@ -22,6 +22,9 @@ public:
 	                  ALGORITHM == CostOperation::UNGROUPED_AGGREGATE || ALGORITHM == CostOperation::LIMITED_DISTINCT,
 	              "Invalid aggregate implementation");
 
+	bool RequiresAlternativeSeed() const override {
+		return ALGORITHM == CostOperation::LIMITED_DISTINCT;
+	}
 	PhysicalAggregate(PhysicalOperatorId family, idx_t identity_p, shared_ptr<const NativeOperatorSnapshot> semantics_p)
 	    : TypedPhysicalOperator<PhysicalAggregate<ALGORITHM>>(family), identity(identity_p),
 	      semantics(std::move(semantics_p)) {

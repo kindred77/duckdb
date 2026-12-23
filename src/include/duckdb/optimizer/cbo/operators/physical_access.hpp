@@ -51,6 +51,9 @@ private:
 template <class LOGICAL, bool LOOKUP = false>
 class PhysicalLeafScan final : public SnapshotOperator<PhysicalLeafScan<LOGICAL, LOOKUP>, LOGICAL> {
 public:
+	bool HasContextualOrder() const override {
+		return LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CTE_REF;
+	}
 	using SnapshotOperator<PhysicalLeafScan<LOGICAL, LOOKUP>, LOGICAL>::SnapshotOperator;
 
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {

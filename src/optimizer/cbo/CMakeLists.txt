@@ -37,6 +37,8 @@ add_library_unity(
   column_data_cost.cpp
   unique_keys.cpp
   window_cost.cpp
+  source_requests.cpp
+  cte_requests.cpp
   sample_cost.cpp
   aggregate_cost.cpp
   order_cost.cpp

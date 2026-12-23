@@ -1,3 +1,5 @@
+#include "cost_metadata.hpp"
+#include "duckdb/optimizer/cbo/source_requests.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/family_parameters.hpp"
 #include "duckdb/optimizer/cbo/native_family.hpp"
@@ -314,6 +316,55 @@ void PhysicalSample::RefineInput(const InputRequestContext &input, ChildOptimiza
 		serial.resources.max_threads = 1;
 		request.environment = serial;
 	}
+}
+void PhysicalSample::EnumerateSources(SourceRequests &requests) const {
+	const auto &options = *Parameters().sample_options;
+	if (options.method != SampleMethod::RESERVOIR_SAMPLE && !SystemRows()) {
+		requests.Add(SourceRequests::Forward);
+		return;
+	}
+	const bool own = requests.Satisfies({OrderPreservationType::INSERTION_ORDER, false}, true);
+	if (options.method == SampleMethod::RESERVOIR_SAMPLE) {
+		if (own) {
+			requests.Add();
+		}
+		return;
+	}
+	if (requests.metadata.sources.native_threads > 1 && own) {
+		requests.Add([](idx_t, const RequiredProperties &, RequiredProperties &child) {
+			child.preserve_source_order = true;
+			child.source_batch_index = true;
+			child.native_source_batch_index = true;
+		});
+	}
+	requests.Add(
+	    [](idx_t slot, const RequiredProperties &parent, RequiredProperties &child) {
+		    SourceRequests::Forward(slot, parent, child);
+		    child.preserve_source_order = true;
+	    },
+	    OrderedSampleFamily(NativeImplementation(family)));
+	if (requests.required.preserve_source_order) {
+		return;
+	}
+	for (auto order : {OrderPreservationType::NO_ORDER, OrderPreservationType::INSERTION_ORDER}) {
+		if ((order == OrderPreservationType::INSERTION_ORDER && requests.preserve_insertion_order) ||
+		    (requests.required.native_source_order && *requests.required.native_source_order != order)) {
+			continue;
+		}
+		requests.Add([order](idx_t slot, const RequiredProperties &parent, RequiredProperties &child) {
+			SourceRequests::Forward(slot, parent, child);
+			child.native_source_order = order;
+		});
+	}
+}
+PhysicalSourceCapabilities PhysicalSample::SelectedSources(const shared_ptr<const FamilyParameters> &parameters,
+                                                           const vector<PhysicalSourceCapabilities> &children,
+                                                           NativeCandidateWork &work) const {
+	auto recipe = ReadParameters<NativeSampleRecipe>(parameters);
+	if (!recipe) {
+		throw InternalException("Missing selected sample parameters");
+	}
+	return SampleSources(recipe->Copy(), children.at(0));
 }
 } // namespace cbo
 } // namespace duckdb

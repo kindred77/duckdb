@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/source_requests.hpp"
 #include "window_cost.hpp"
 #include "unique_keys.hpp"
 #include "source_properties.hpp"
@@ -768,6 +769,42 @@ shared_ptr<const CostProgram> WindowPricing() {
 }
 NativeWindowPlan DescribeWindow(CostMetadata &metadata, GroupExpressionId expression, NativeCandidateWork &work) {
 	return WindowEstimator(metadata).DescribeWindow(expression, nullptr, work);
+}
+void WindowSourceRequests(SourceRequests &requests) {
+	auto &work = requests.work;
+	auto program = DescribeWindow(requests.metadata, requests.expression, work);
+	bool blocking = false;
+	for (auto &group : program.groups) {
+		work.Step();
+		blocking = blocking || group.mode != NativeWindowMode::STREAMING;
+	}
+	if (!blocking) {
+		requests.Add(SourceRequests::Forward);
+		return;
+	}
+	NativeWindowSourceProgress progress;
+	if (requests.Satisfies(DescribeWindowSource(program, {}, work, progress), true)) {
+		requests.Add();
+		requests.Add(
+		    [](idx_t, const RequiredProperties &, RequiredProperties &child) { child.native_single_source = false; });
+	}
+	requests.Add([](idx_t slot, const RequiredProperties &parent, RequiredProperties &child) {
+		SourceRequests::Forward(slot, parent, child);
+		child.single_source = true;
+		if (!child.native_single_source) {
+			child.native_single_source = true;
+		}
+	});
+}
+PhysicalSourceCapabilities SelectedWindowSources(const shared_ptr<const FamilyParameters> &parameters,
+                                                 const vector<PhysicalSourceCapabilities> &children,
+                                                 NativeCandidateWork &work) {
+	auto recipe = ReadParameters<NativeWindowRecipe>(parameters);
+	if (!recipe) {
+		throw InternalException("Missing selected window parameters");
+	}
+	NativeWindowSourceProgress progress;
+	return DescribeWindowSource(recipe->Copy(), children.at(0), work, progress);
 }
 } // namespace cbo
 } // namespace duckdb
