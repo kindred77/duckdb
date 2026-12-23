@@ -65,3 +65,20 @@
 首轮以 `[cbo_physical_memo]`、`[cbo_physical_builder]` 和固定胜者抽取用例核实基线，逐批加入对应族的 SQL、预算恢复与失败用例。记录实际构建、选择、跳过和失败。沿用客户端 CBO 设置、规则禁用项、阶段预算、统计对与 SelfEvol 默认关闭边界。按相同输入比较固定候选的输出布局、性质、成本、所选子计划及完整结果。
 
 每族切换时移除该族候选分派、`CopySelectedProgram` 参数分派、预检和执行重选职责，复用固定执行原语。最后一个消费者迁出后清除 `NativeCandidateParameters` 在搜索核心的引用、通用 program 容器、选中节点及编码适配。第五阶段核对清单。原生优化器调用方仍使用的宿主服务由独立入口保留。
+
+## 第一阶段行为基线
+
+2026-12-23，`0e917be8640` 的 src 与 test 相对 `04ed2de4c2f` 无差异。Linux i9-10850K，RelWithDebInfo，GCC，关闭 sanitizer。构建 shell、test_loadable_extension、duckdb_tests_loadable_extension。三并发在 368/372 步连续两次达到警戒温度，停止后降温，以单并发完成剩余对象和链接。Ninja 的 CBO 对象有 1087 项有效依赖，含 memo.hpp。
+
+默认测试目录中旧版 RocksDB 测试包与本次 CLI 版本冲突，扫描失败。单独指定只含本次 duckdb_tests.duckdb_extension 的目录，复用仓库 runner。以下选择验证物理 Memo、固定构造、绑定生命周期、错误拒绝及父节点选定的非最低成本子计划，25 通过、0 跳过、0 重试。RocksDB 专用测试另随相关路径验证。
+
+~~~sh
+python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/cbo-physical/bundles --workers 1 \
+  '[cbo_physical_memo],[cbo_physical_builder],CBO full native selection constructs the actual searched join winner'
+~~~
+
+| 产物 | SHA-256 |
+| --- | --- |
+| duckdb | `45390056bc084e13704d18d2483b2d1ddb7d355d2e6a02e448f5aa55cad47abb` |
+| test.duckdb_extension | `0d0e53b5f0eccc54684d3af9a2bbfa604edde022f9f462ed6abb83b2d9a54ffa` |
+| duckdb_tests.duckdb_extension | `abd042b739ffeaf304cd2ca95b12dfb237a89946b9bdd03a8c4d2c8818b394a1` |
