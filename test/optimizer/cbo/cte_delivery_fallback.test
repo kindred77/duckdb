@@ -52,3 +52,25 @@ EXPLAIN ANALYZE WITH c AS MATERIALIZED (SELECT i,repeat('x',32) payload FROM ran
 SELECT count(*),sum(length(l.payload)) FROM c l JOIN c r USING (i);
 ----
 analyzed_plan	<REGEX>:(?s).*Execution Mode: HYBRID_FANOUT.*Direct Consumers: 1.*Materialized Consumers: 1.*
+
+# One seed row feeds the recursive cross product. A generic equality estimate would
+# overstate both the frontier and the materialized recursive result.
+statement ok
+SET memory_limit='256MB';
+
+statement ok
+SET max_execution_time=10000;
+
+query I
+WITH RECURSIVE s AS MATERIALIZED (SELECT i FROM range(8193) t(i)),
+walk(x) AS (SELECT i FROM s WHERE i=0 UNION ALL SELECT i FROM s CROSS JOIN walk WHERE i=x+2048)
+SELECT sum(x) FROM walk;
+----
+20480
+
+query I
+WITH RECURSIVE s AS MATERIALIZED (SELECT i FROM generate_series(16384,0,-2) t(i)),
+walk(x) AS (SELECT i FROM s WHERE i=0 UNION ALL SELECT i FROM s CROSS JOIN walk WHERE i=x+4096)
+SELECT sum(x) FROM walk;
+----
+40960

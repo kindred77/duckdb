@@ -2048,3 +2048,26 @@ RequiresCTEMaterialization 对含递归查询要求物化，NativeCostModel 对�
 诊断中直接用 i=x+2048 做连接键未通过准入。rescanprobe.JGHnz6 对测试源改写为 CROSS JOIN
 后接 WHERE i=x+2048 时通过准入但直接优化报告无可行计划。8193 行表和 range 对照可选计划。
 测试源声明 200000 行，实际 8193 行。保留基数及资源条件差异，未将该形态计为通过。
+
+### #4 递归工作表准入的整数序列统计
+
+crossgate.fricd3 在普通 range(8193) 上复现 256 MB、2 GB 无可行计划，24 GB 可规划。
+crosscost.5YfNO4 单独检查成本树，i=0 缺少可用域，种子 1638.6 行，步骤约 268.5 万行，
+递归结果 26.85 亿行，外层工作表使峰值估计达 229.6 亿字节。复用 TableFunction::statistics、
+RangeFunctionBindData 和 EstimateEqualityRows，限定整数序列已绑定输入的不同值数。
+不调整资源上限、递归轮数或未知来源默认选择率。定向统计、递归与正反步长 69 项通过。
+
+按 TEST_CASE 分割 test/optimizer/cbo*.cpp，1319 项中 290 项直接使用 range 或 generate_series。
+旧验收没有该统计，局部测试无法覆盖跨族排名、固定计划和预算变化。安排一次 [cbo] 与三份
+table_function 整数序列测试，单 worker 两核，包含同版定向项以检查整组选集一致性。
+复用原两个驱动核对规划和估价，排除全库及计时。若出现明显回归，先核对统计来源和原假设。
+
+rangendv.jp5L9l 增量树 33705 项核对通过。rangegate.IsPUhB 共 1367/1367，零跳过和重试，
+最高 73°C。复验客户端 EXPLAIN，8193 行在 256 MB 可规划。正向 range 和反向 generate_series
+在此上限下执行分别得到 20480、40960。crossselected.PrLxHG 以 2 GB 读取完整优化流程胜者，
+8193 行种子估计 1 行，步骤 1638.6 行，根峰值估计约 15.2 MB。绕过准备的原始 Memo 驱动
+仍给出旧估计，不能将其作为产品胜者。测试后快进 58f9f971372 的存储文档和 RocksDB 测试。
+
+关闭整数序列等值种子缺失不同值统计。步骤内表达式等值过滤仍走默认选择率，
+20 万行无附加条件时估计 40000 行每步，根约 344.7 MB，2 GB 可规划，256 MB 仍拒绝。
+无列统计的自定义源仍拒绝。保留两项差异，不为该查询降低资源门或更改未知列的统一选择率。
