@@ -1,3 +1,4 @@
+#include "duckdb/execution/join_projection.hpp"
 #include "duckdb/execution/operator/join/physical_blockwise_nl_join.hpp"
 #include "duckdb/execution/operator/join/physical_cross_product.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
@@ -178,10 +179,11 @@ CreateRecursiveKeyProbeNormalizers(ClientContext &context, const PhysicalRecursi
 
 PhysicalOperator &PhysicalPlanGenerator::BuildPiecewiseMergeJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
                                                                  PhysicalOperator &right) {
-	auto pruned = ExtractPrunedJoinProjection(op, left, right, true, true);
+	auto pruned = PreparedJoinOutput::Prepare(op, left.GetTypes(), right.GetTypes(), true, true);
+	pruned.Begin(op);
 	auto &join = Make<PhysicalPiecewiseMergeJoin>(context, op, left, right, std::move(op.conditions), op.join_type,
 	                                              op.estimated_cardinality, std::move(op.filter_pushdown));
-	return RestorePrunedJoinProjection(op, join, std::move(pruned));
+	return pruned.Finish(*this, op, join);
 }
 
 static optional_ptr<PhysicalOperator> TryBuildRecursiveKeyJoin(ClientContext &context, PhysicalPlanGenerator &generator,
@@ -323,34 +325,41 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 	}
 	if (PhysicalNestedLoopJoin::IsSupported(op.conditions, op.join_type)) {
 		// inequality join: use nested loop, which only applies the left map of a MARK join
-		auto pruned = ExtractPrunedJoinProjection(op, left, right, op.join_type != JoinType::MARK, true);
+		auto pruned =
+		    PreparedJoinOutput::Prepare(op, left.GetTypes(), right.GetTypes(), op.join_type != JoinType::MARK, true);
+		pruned.Begin(op);
 		D_ASSERT(op.left_projection_map.empty() || op.join_type == JoinType::MARK);
 		auto &join = Make<PhysicalNestedLoopJoin>(context, op, left, right, std::move(op.conditions), op.join_type,
 		                                          op.estimated_cardinality, std::move(op.filter_pushdown));
-		return RestorePrunedJoinProjection(op, join, std::move(pruned));
+		return pruned.Finish(*this, op, join);
 	}
 
 	return BuildBlockwiseJoin(op, left, right);
 }
 
-PhysicalOperator &PhysicalPlanGenerator::BuildBlockwiseJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
-                                                            PhysicalOperator &right) {
+unique_ptr<Expression> BindBlockwisePredicate(LogicalComparisonJoin &op, idx_t left_width) {
 	// Only comparison keys are bound against separate inputs.
 	for (auto &cond : op.conditions) {
 		if (cond.IsComparison()) {
-			RewriteJoinCondition(cond.RightReference(), left.types.size());
+			RewriteJoinCondition(cond.RightReference(), left_width);
 		}
 	}
-	return BuildBlockwiseJoin(op, left, right, JoinCondition::CreateExpression(std::move(op.conditions)));
+	return JoinCondition::CreateExpression(std::move(op.conditions));
+}
+
+PhysicalOperator &PhysicalPlanGenerator::BuildBlockwiseJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
+                                                            PhysicalOperator &right) {
+	return BuildBlockwiseJoin(op, left, right, BindBlockwisePredicate(op, left.types.size()));
 }
 
 PhysicalOperator &PhysicalPlanGenerator::BuildBlockwiseJoin(LogicalJoin &op, PhysicalOperator &left,
                                                             PhysicalOperator &right, unique_ptr<Expression> condition) {
-	auto pruned = ExtractPrunedJoinProjection(op, left, right, true, true);
+	auto pruned = PreparedJoinOutput::Prepare(op, left.GetTypes(), right.GetTypes(), true, true);
+	pruned.Begin(op);
 	D_ASSERT(op.left_projection_map.empty());
 	auto &join =
 	    Make<PhysicalBlockwiseNLJoin>(op, left, right, std::move(condition), op.join_type, op.estimated_cardinality);
-	return RestorePrunedJoinProjection(op, join, std::move(pruned));
+	return pruned.Finish(*this, op, join);
 }
 
 static bool IsPruningMap(const vector<ProjectionIndex> &projection_map, idx_t input_width) {
@@ -368,122 +377,117 @@ static bool IsPruningMap(const vector<ProjectionIndex> &projection_map, idx_t in
 	return false;
 }
 
-PhysicalPlanGenerator::PrunedJoinProjection
-PhysicalPlanGenerator::ExtractPrunedJoinProjection(LogicalJoin &op, const PhysicalOperator &left,
-                                                   const PhysicalOperator &right, bool expand_left, bool expand_right) {
-	PrunedJoinProjection info;
-	const auto left_width = left.GetTypes().size();
-	const auto right_width = right.GetTypes().size();
+PreparedJoinOutput PreparedJoinOutput::Prepare(LogicalJoin &op, const vector<LogicalType> &left_types,
+                                               const vector<LogicalType> &right_types, bool expand_left,
+                                               bool expand_right) {
+	PreparedJoinOutput info;
+	const auto left_width = left_types.size();
+	const auto right_width = right_types.size();
 	const bool emits_left = op.join_type != JoinType::RIGHT_SEMI && op.join_type != JoinType::RIGHT_ANTI;
 	const bool emits_right =
 	    op.join_type != JoinType::SEMI && op.join_type != JoinType::ANTI && op.join_type != JoinType::MARK;
-	info.expanded_left = expand_left && emits_left && IsPruningMap(op.left_projection_map, left_width);
-	info.expanded_right = expand_right && emits_right && IsPruningMap(op.right_projection_map, right_width);
+	const bool expanded_left = expand_left && emits_left && IsPruningMap(op.left_projection_map, left_width);
+	const bool expanded_right = expand_right && emits_right && IsPruningMap(op.right_projection_map, right_width);
 	// a full identity map selects everything: drop it for operators that require an empty map
-	if (expand_left && !info.expanded_left && !op.left_projection_map.empty()) {
+	if (expand_left && !expanded_left && !op.left_projection_map.empty()) {
 		op.left_projection_map.clear();
 	}
-	if (expand_right && !info.expanded_right && !op.right_projection_map.empty()) {
+	if (expand_right && !expanded_right && !op.right_projection_map.empty()) {
 		op.right_projection_map.clear();
 	}
-	if (!info.expanded_left && !info.expanded_right) {
+	if (!expanded_left && !expanded_right) {
 		return info;
 	}
 	info.active = true;
-	info.original_types = op.types;
-	if (info.expanded_left) {
-		info.left_map = std::move(op.left_projection_map);
+	vector<ProjectionIndex> left_map, right_map;
+	const auto &original_types = op.types;
+	if (expanded_left) {
+		left_map = std::move(op.left_projection_map);
 		op.left_projection_map.clear();
 	}
-	if (info.expanded_right) {
-		info.right_map = std::move(op.right_projection_map);
+	if (expanded_right) {
+		right_map = std::move(op.right_projection_map);
 		op.right_projection_map.clear();
 	}
 	// emitted layout: per side either the full input or the original mapped columns,
 	// with the MARK column in between where the join type produces one
-	vector<LogicalType> emitted;
+	auto &emitted = info.types;
 	idx_t original_pos = 0;
 	if (emits_left) {
-		if (info.expanded_left) {
-			auto &left_types = left.GetTypes();
+		if (expanded_left) {
 			emitted.insert(emitted.end(), left_types.begin(), left_types.end());
-			original_pos += info.left_map.size();
+			original_pos += left_map.size();
 		} else {
 			idx_t count = op.left_projection_map.empty() ? left_width : op.left_projection_map.size();
-			emitted.insert(emitted.end(), info.original_types.begin(),
-			               info.original_types.begin() + NumericCast<int64_t>(count));
+			emitted.insert(emitted.end(), original_types.begin(), original_types.begin() + NumericCast<int64_t>(count));
 			original_pos += count;
 		}
 	}
 	if (op.join_type == JoinType::MARK) {
-		emitted.push_back(info.original_types[original_pos]);
+		emitted.push_back(original_types[original_pos]);
 		original_pos++;
 	}
 	if (emits_right) {
-		if (info.expanded_right) {
-			auto &right_types = right.GetTypes();
+		if (expanded_right) {
 			emitted.insert(emitted.end(), right_types.begin(), right_types.end());
 		} else {
-			emitted.insert(emitted.end(), info.original_types.begin() + NumericCast<int64_t>(original_pos),
-			               info.original_types.end());
+			emitted.insert(emitted.end(), original_types.begin() + NumericCast<int64_t>(original_pos),
+			               original_types.end());
 		}
 	}
-	op.types = std::move(emitted);
-	return info;
-}
-
-PhysicalOperator &PhysicalPlanGenerator::RestorePrunedJoinProjection(LogicalJoin &op, PhysicalOperator &join,
-                                                                     PrunedJoinProjection info) {
-	if (!info.active) {
-		return join;
-	}
-	auto &emitted_types = join.GetTypes();
-	const bool emits_left = op.join_type != JoinType::RIGHT_SEMI && op.join_type != JoinType::RIGHT_ANTI;
-	const bool emits_right =
-	    op.join_type != JoinType::SEMI && op.join_type != JoinType::ANTI && op.join_type != JoinType::MARK;
-	vector<unique_ptr<Expression>> select_list;
-	select_list.reserve(info.original_types.size());
+	auto &select_list = info.projection;
+	select_list.reserve(original_types.size());
 	idx_t emitted_pos = 0;
 	if (emits_left) {
 		idx_t emitted_left_width;
-		if (info.expanded_left) {
-			emitted_left_width = join.children[0].get().GetTypes().size();
-			for (auto &entry : info.left_map) {
+		if (expanded_left) {
+			emitted_left_width = left_width;
+			for (auto &entry : left_map) {
 				auto index = entry.GetIndex();
-				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted_types[index], index));
+				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted[index], index));
 			}
 		} else {
-			emitted_left_width = op.left_projection_map.empty() ? join.children[0].get().GetTypes().size()
-			                                                    : op.left_projection_map.size();
+			emitted_left_width = op.left_projection_map.empty() ? left_width : op.left_projection_map.size();
 			for (idx_t i = 0; i < emitted_left_width; i++) {
-				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted_types[i], i));
+				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted[i], i));
 			}
 		}
 		emitted_pos += emitted_left_width;
 	}
 	if (op.join_type == JoinType::MARK) {
-		select_list.push_back(make_uniq<BoundReferenceExpression>(emitted_types[emitted_pos], emitted_pos));
+		select_list.push_back(make_uniq<BoundReferenceExpression>(emitted[emitted_pos], emitted_pos));
 		emitted_pos++;
 	}
 	if (emits_right) {
-		if (info.expanded_right) {
-			for (auto &entry : info.right_map) {
+		if (expanded_right) {
+			for (auto &entry : right_map) {
 				auto index = emitted_pos + entry.GetIndex();
-				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted_types[index], index));
+				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted[index], index));
 			}
 		} else {
-			for (idx_t i = emitted_pos; i < emitted_types.size(); i++) {
-				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted_types[i], i));
+			for (idx_t i = emitted_pos; i < emitted.size(); i++) {
+				select_list.push_back(make_uniq<BoundReferenceExpression>(emitted[i], i));
 			}
 		}
 	}
-	D_ASSERT(select_list.size() == info.original_types.size());
-	auto &projection =
-	    Make<PhysicalProjection>(info.original_types, std::move(select_list), join.estimated_cardinality);
-	projection.children.emplace_back(join);
-	// callers of CreatePlan read the logical schema afterwards: restore it
-	op.types = std::move(info.original_types);
-	return projection;
+	D_ASSERT(select_list.size() == original_types.size());
+
+	return info;
+}
+void PreparedJoinOutput::Begin(LogicalJoin &join) {
+	if (active) {
+		types.swap(join.types);
+	}
+}
+PhysicalOperator &PreparedJoinOutput::Finish(PhysicalPlanGenerator &generator, LogicalJoin &op,
+                                             PhysicalOperator &join) {
+	if (!active) {
+		return join;
+	}
+	types.swap(op.types);
+	auto &result = generator.Make<PhysicalProjection>(op.types, std::move(projection), join.estimated_cardinality);
+	result.children.emplace_back(join);
+	return result;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalComparisonJoin &op) {

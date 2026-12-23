@@ -559,7 +559,6 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 
 static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpression &node) {
 	context.InterruptCheck();
-	auto &binding = NativeBinding(node);
 	if (!node.mapping || !node.mapping->CoversInputs()) {
 		for (auto &child : node.children) {
 			FreezeSelectedBindings(context, *child);
@@ -569,32 +568,7 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 		mapping->Seal(context, node);
 		return;
 	}
-	switch (binding.implementation) {
-	case NativePhysicalImplementation::LIMITED_DISTINCT:
-	case NativePhysicalImplementation::HASH_AGGREGATE:
-	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
-	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
-	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-		auto &aggregate = binding.local_operator->Cast<LogicalAggregate>();
-		const bool ungrouped = binding.implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 
-		auto &input = binding.Prepare<AggregateExecution>();
-		input.projection = PrepareAggregateProjection(context, aggregate.expressions, aggregate.groups,
-		                                              aggregate.grouping_sets, !ungrouped);
-		const auto known = node.children.at(0)->known_rows;
-		const auto rows = known.IsValid() ? std::optional<double>(known.GetIndex()) : std::nullopt;
-		if (!input.projection.expressions.empty() &&
-		    binding.implementation != NativePhysicalImplementation::LIMITED_DISTINCT) {
-			input.register_projection = cbo::BindProjection(context, input.projection.expressions, rows);
-		}
-		if (ungrouped) {
-			input.register_operator = cbo::BindSummary(context, aggregate.expressions, rows);
-		}
-		break;
-	}
-	default:
-		break;
-	}
 }
 
 cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::PhysicalPlan plan) {

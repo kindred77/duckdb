@@ -64,9 +64,6 @@ PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrde
 PhysicalOperator &BuildNativeUnnest(PhysicalPlanGenerator &generator, LogicalUnnest &op, PhysicalOperator &child);
 PhysicalOperator &BuildNativeCrossProduct(PhysicalPlanGenerator &generator, LogicalCrossProduct &op,
                                           PhysicalOperator &left, PhysicalOperator &right);
-PhysicalOperator &BuildNativeSetOperation(ClientContext &context, PhysicalPlanGenerator &generator,
-                                          LogicalSetOperation &op,
-                                          const ArenaLinkedList<reference<PhysicalOperator>> &children);
 bool NeedsNativeScanProjection(const vector<ColumnIndex> &column_ids, idx_t returned_columns);
 PhysicalOperator &BuildNativeTableInOut(ClientContext &context, PhysicalPlanGenerator &generator, LogicalGet &op,
                                         PhysicalOperator &input, vector<ColumnIndex> column_ids,

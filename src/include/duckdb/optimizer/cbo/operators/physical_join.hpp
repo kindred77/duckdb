@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/operators/join_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/join_cost.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
@@ -34,7 +35,7 @@ public:
 		if constexpr (ALGORITHM == CostOperation::HASH_JOIN) {
 			return HashJoinMapping();
 		}
-		return nullptr;
+		return NestedLoopMapping();
 	}
 
 	const LogicalComparisonJoin &Parameters() const {

@@ -19,14 +19,5 @@ private:
 	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, cbo::PhysicalExpression &node);
 	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
 	                                                    cbo::PhysicalExpression &node);
-	static PhysicalOperator &BuildSelectedJoin(PhysicalPlanGenerator &generator, LogicalComparisonJoin &join,
-	                                           NativePhysicalImplementation implementation, PhysicalOperator &left,
-	                                           PhysicalOperator &right);
-	static PhysicalOperator &BuildSelectedAggregate(PhysicalPlanGenerator &generator, LogicalAggregate &aggregate,
-	                                                NativePhysicalImplementation implementation,
-	                                                PhysicalOperator &child,
-	                                                optional_ptr<const NativeLimitedDistinctPlan> limited = nullptr,
-	                                                vector<idx_t> required_bits = {},
-	                                                vector<column_t> partition_columns = {});
 };
 } // namespace duckdb

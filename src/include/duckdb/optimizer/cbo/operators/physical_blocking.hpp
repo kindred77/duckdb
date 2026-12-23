@@ -9,6 +9,9 @@ namespace duckdb {
 namespace cbo {
 
 template <CostOperation ALGORITHM>
+const ExecutionMapping &AggregateMapping();
+
+template <CostOperation ALGORITHM>
 class PhysicalAggregate final : public TypedPhysicalOperator<PhysicalAggregate<ALGORITHM>> {
 public:
 	static_assert(ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE ||
@@ -24,6 +27,9 @@ public:
 		}
 	}
 
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return AggregateMapping<ALGORITHM>();
+	}
 	const LogicalAggregate &Parameters() const {
 		return semantics->GetOperator().Cast<LogicalAggregate>();
 	}

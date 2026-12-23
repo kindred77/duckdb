@@ -32,6 +32,9 @@ add_library_unity(
   projection_cost.cpp
   filter_cost.cpp
   access_execution.cpp
+  aggregate_execution.cpp
+  set_execution.cpp
+  join_execution.cpp
   hash_join_execution.cpp
   published_execution.cpp
   native_plan_selection.cpp

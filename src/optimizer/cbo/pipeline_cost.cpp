@@ -1,6 +1,8 @@
 #include "duckdb/optimizer/cbo/operators/pipeline_cost.hpp"
 #include "source_statistics.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
+#include "duckdb/execution/set_operation_plan.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -259,6 +261,68 @@ public:
 private:
 	unique_ptr<PipelineProgress> pipelines;
 };
+struct SetOperationProgress {
+	vector<SetOperationWindowMaterialization> layouts;
+	vector<CostWindowInput> windows;
+	idx_t input = 0;
+	double cpu = 0;
+};
+
+void PrepareSetOperationCost(ClientContext &context, const NativeOperatorSnapshot &snapshot, double expression_work,
+                             NativeCandidateWork &work, CostInput &cost, unique_ptr<SetOperationProgress> &progress) {
+	const auto &setop = snapshot.GetOperator().Cast<LogicalSetOperation>();
+	cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * cost.inputs.at(0).local_rows);
+	cost.groups = cost.output.local_rows;
+	cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
+	cost.variable_state = !setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION;
+	if (!cost.variable_state) {
+		return;
+	}
+	if (!progress) {
+		progress = make_uniq<SetOperationProgress>();
+		progress->cpu = cost.extra_cpu_work;
+		// Bag window layouts depend on the bound types, not on the selected input cardinalities.
+		if (setop.setop_all) {
+			if (cost.window_inputs.empty()) {
+				progress->layouts =
+				    GetSetOperationWindowMaterializations(context, setop, snapshot.GetChildOutputTypes());
+				work.budget.CheckInterrupt();
+			} else {
+				progress->windows = std::move(cost.window_inputs);
+			}
+		}
+	}
+	auto &cursor = *progress;
+	while (cursor.windows.size() < cursor.layouts.size()) {
+		work.Step();
+		const auto &layout = cursor.layouts[cursor.windows.size()];
+		CostWindowInput window;
+		window.grouping.width_bytes = double(layout.row_width);
+		window.grouping.has_variable_width = layout.variable_width;
+		window.partitioned = layout.partitioned;
+		window.sort_key_bytes = double(layout.sort_key_width);
+		window.sort_payload_bytes = double(layout.sort_payload_width);
+		window.variable_sort_width = layout.variable_sort_width;
+		cursor.windows.push_back(std::move(window));
+	}
+	for (auto &i = cursor.input; i < cost.inputs.size(); i++) {
+		work.Step();
+		const auto &input = cost.inputs[i];
+		if (setop.setop_all) {
+			auto &grouping = cursor.windows.at(i).grouping;
+			auto width = grouping.width_bytes;
+			auto variable = grouping.has_variable_width;
+			grouping = input;
+			grouping.width_bytes = width;
+			grouping.has_variable_width = variable;
+		}
+		cursor.cpu =
+		    NativeCandidateAdd(cursor.cpu, double(setop.column_count + (setop.setop_all ? 1 : 0)) * input.local_rows);
+	}
+	cost.extra_cpu_work = cursor.cpu;
+	cost.window_inputs = std::move(cursor.windows);
+}
+
 class UnionTask final : public CostPreparationTask {
 public:
 	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
@@ -339,6 +403,56 @@ private:
 		}
 	}
 };
+class SetRequest final : public RequestCostTask {
+public:
+	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+		PrepareSetOperationCost(inputs.context, inputs.memo.GetOperatorSnapshot(inputs.expression),
+		                        double(inputs.scalar.node_count), inputs.work, cost, progress);
+		return true;
+	}
+
+private:
+	unique_ptr<SetOperationProgress> progress;
+};
+class SetTask final : public CostPreparationTask {
+public:
+	SetTask(idx_t nodes, bool concatenate) : nodes(nodes) {
+		if (concatenate) {
+			batches = make_uniq<UnionTask>();
+		}
+	}
+	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
+		if (batches && !batches->Apply(inputs, cost)) {
+			return false;
+		}
+		PrepareSetOperationCost(inputs.context, inputs.memo.GetOperatorSnapshot(inputs.owner.expression), double(nodes),
+		                        inputs.work, cost, progress);
+		return true;
+	}
+
+private:
+	const idx_t nodes;
+	unique_ptr<UnionTask> batches;
+	unique_ptr<SetOperationProgress> progress;
+};
+class SetPricing final : public CostProgram {
+public:
+	SetPricing(idx_t nodes, bool concatenate) : nodes(nodes), concatenate(concatenate) {
+	}
+	double ExpressionWork(const CostInput &cost) const override {
+		return cost.extra_cpu_work;
+	}
+	unique_ptr<RequestCostTask> StartRequest() const override {
+		return make_uniq<SetRequest>();
+	}
+	unique_ptr<CostPreparationTask> Start() const override {
+		return make_uniq<SetTask>(nodes, concatenate);
+	}
+
+private:
+	const idx_t nodes;
+	const bool concatenate;
+};
 template <class TASK>
 class PipelinePricing final : public CostProgram {
 public:
@@ -361,8 +475,8 @@ shared_ptr<const CostProgram> LimitCost(const NativeScalarProperties &scalar) {
 shared_ptr<const CostProgram> CrossProductCost(const NativeScalarProperties &scalar) {
 	return make_shared_ptr<const PipelinePricing<CrossProductTask>>(scalar.node_count);
 }
-shared_ptr<const CostProgram> UnionCost(const NativeScalarProperties &scalar) {
-	return make_shared_ptr<const PipelinePricing<UnionTask>>(scalar.node_count);
+shared_ptr<const CostProgram> SetCost(const NativeScalarProperties &scalar, bool concatenate) {
+	return make_shared_ptr<const SetPricing>(scalar.node_count, concatenate);
 }
 } // namespace cbo
 } // namespace duckdb

@@ -1,4 +1,3 @@
-#include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
@@ -17,7 +16,6 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
-#include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/execution/top_n_plan.hpp"
 #include "duckdb/execution/sample_plan.hpp"
@@ -27,15 +25,7 @@
 #include "duckdb/execution/window_plan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
-#include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
-#include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
-#include "duckdb/execution/operator/aggregate/physical_partitioned_aggregate.hpp"
-#include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
 #include "duckdb/optimizer/cbo/execution_mapping.hpp"
-#include "duckdb/execution/operator/join/physical_positional_join.hpp"
-#include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
-#include "duckdb/execution/operator/join/physical_iejoin.hpp"
-#include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -192,175 +182,11 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	}
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
-	case NativePhysicalImplementation::POSITIONAL_SCAN:
-	case NativePhysicalImplementation::POSITIONAL_JOIN: {
-		auto &left = child(0);
-		auto &right = child(1);
-		if (binding.implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
-			if (!PhysicalPositionalScan::IsSupportedInput(left) || !PhysicalPositionalScan::IsSupportedInput(right)) {
-				throw InternalException("Selected positional scan lost its direct inputs");
-			}
-			return generator.Make<PhysicalPositionalScan>(local.types, left, right);
-		}
-		return generator.Make<PhysicalPositionalJoin>(local.types, left, right, local.estimated_cardinality);
-	}
-	case NativePhysicalImplementation::CROSS_PRODUCT: {
-		auto &left = child(0);
-		auto &right = child(1);
-		return BuildNativeCrossProduct(generator, local.Cast<LogicalCrossProduct>(), left, right);
-	}
-	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN: {
-		auto &left = child(0);
-		auto &right = child(1);
-		if (local.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-			auto &join = local.Cast<LogicalAnyJoin>();
-			return generator.BuildBlockwiseJoin(join, left, right, std::move(join.condition));
-		}
-		return generator.BuildBlockwiseJoin(local.Cast<LogicalComparisonJoin>(), left, right);
-	}
 	case NativePhysicalImplementation::DELIM_SCAN:
 		return generator.CreatePlan(local.Cast<LogicalDelimGet>());
-	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
-		auto &left = child(0);
-		auto &right = child(1);
-		auto &plan = binding.Require<NativeAsOfLoopPlan>();
-		return BuildAsOfLoopPlan(generator.context, generator, *plan, local.Cast<LogicalComparisonJoin>(), left, right);
-	}
-	case NativePhysicalImplementation::ASOF_JOIN: {
-		auto &left = child(0);
-		auto &right = child(1);
-		return generator.BuildSortedAsOfJoin(local.Cast<LogicalComparisonJoin>(), left, right, {}, {});
-	}
-	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
-	case NativePhysicalImplementation::IE_JOIN:
-	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN: {
-		auto &left = child(0);
-		auto &right = child(1);
-		return BuildSelectedJoin(generator, local.Cast<LogicalComparisonJoin>(), binding.implementation, left, right);
-	}
-	case NativePhysicalImplementation::LIMITED_DISTINCT:
-	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
-	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
-	case NativePhysicalImplementation::HASH_AGGREGATE:
-	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-		auto &source = child(0);
-		reference<PhysicalOperator> input = source;
-		auto &prepared = binding.Execution<AggregateExecution>();
-		if (!prepared.projection.expressions.empty()) {
-			auto &projection = generator.Make<PhysicalProjection>(std::move(prepared.projection.types),
-			                                                      std::move(prepared.projection.expressions),
-			                                                      source.estimated_cardinality);
-			projection.children.push_back(source);
-			if (prepared.register_projection) {
-				prepared.register_projection(generator.context, projection);
-			}
-			input = projection;
-		}
-		auto &aggregate = BuildSelectedAggregate(
-		    generator, local.Cast<LogicalAggregate>(), binding.implementation, input.get(),
-		    binding.implementation == NativePhysicalImplementation::LIMITED_DISTINCT
-		        ? binding.Require<NativeLimitedDistinctPlan>().get()
-		        : nullptr,
-		    binding.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ? std::move(prepared.bits)
-		                                                                                   : vector<idx_t>(),
-		    std::move(prepared.partition_columns));
-		if (prepared.register_operator) {
-			prepared.register_operator(generator.context, aggregate);
-		}
-		return aggregate;
-	}
-	case NativePhysicalImplementation::UNION_ALL:
-	case NativePhysicalImplementation::UNION_DISTINCT:
-	case NativePhysicalImplementation::EXCEPT_ALL:
-	case NativePhysicalImplementation::EXCEPT_DISTINCT:
-	case NativePhysicalImplementation::INTERSECT_ALL:
-	case NativePhysicalImplementation::INTERSECT_DISTINCT: {
-		ArenaLinkedList<reference<PhysicalOperator>> children(generator.ArenaRef());
-		for (idx_t slot = 0; slot < node.children.size(); slot++) {
-			children.push_back(child(slot));
-		}
-		return BuildNativeSetOperation(generator.context, generator, local.Cast<LogicalSetOperation>(), children);
-	}
 	default:
 		throw InternalException("Native selection changed after physical preflight");
 	}
-}
-
-PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGenerator &generator,
-                                                               LogicalComparisonJoin &join,
-                                                               NativePhysicalImplementation implementation,
-                                                               PhysicalOperator &left, PhysicalOperator &right) {
-	if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN) {
-		return BuildNativeRecursiveKeyJoin(generator.context, generator, join, left, right);
-	}
-	if (implementation == NativePhysicalImplementation::IE_JOIN) {
-		if (!generator.recursive_cte_tables.empty()) {
-			throw InternalException("Selected IEJoin cannot run inside a recursive CTE");
-		}
-		return generator.Make<PhysicalIEJoin>(generator.context, join, left, right, std::move(join.conditions),
-		                                      join.join_type, join.estimated_cardinality,
-		                                      std::move(join.filter_pushdown));
-	}
-	if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
-		return generator.BuildPiecewiseMergeJoin(join, left, right);
-	}
-	if (implementation != NativePhysicalImplementation::NESTED_LOOP_JOIN) {
-		throw InternalException("Missing selected join mapping");
-	}
-	auto pruned = generator.ExtractPrunedJoinProjection(join, left, right, join.join_type != JoinType::MARK, true);
-	auto &result = generator.Make<PhysicalNestedLoopJoin>(generator.context, join, left, right,
-	                                                      std::move(join.conditions), join.join_type,
-	                                                      join.estimated_cardinality, std::move(join.filter_pushdown));
-	return generator.RestorePrunedJoinProjection(join, result, std::move(pruned));
-}
-
-PhysicalOperator &
-NativePhysicalPlanBuilder::BuildSelectedAggregate(PhysicalPlanGenerator &generator, LogicalAggregate &aggregate,
-                                                  NativePhysicalImplementation implementation, PhysicalOperator &child,
-                                                  optional_ptr<const NativeLimitedDistinctPlan> limited,
-                                                  vector<idx_t> required_bits, vector<column_t> partition_columns) {
-	const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
-	auto &input = child;
-	if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
-		if (!limited) {
-			throw InternalException("Missing frozen native limited distinct plan");
-		}
-		const auto &program = *limited;
-
-		auto &result = generator.Make<PhysicalLimitedDistinct>(aggregate.types, std::move(aggregate.groups),
-		                                                       std::move(aggregate.expressions), program.limit,
-		                                                       aggregate.estimated_cardinality);
-		result.children.emplace_back(input);
-		return result;
-	}
-	if (ungrouped) {
-		auto &result =
-		    generator.Make<PhysicalUngroupedAggregate>(aggregate.types, std::move(aggregate.expressions),
-		                                               aggregate.estimated_cardinality, aggregate.distinct_validity);
-		result.children.emplace_back(input);
-		return result;
-	}
-	if (implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE) {
-		auto &result = generator.Make<PhysicalPartitionedAggregate>(
-		    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
-		    std::move(partition_columns), aggregate.estimated_cardinality);
-		result.children.emplace_back(input);
-		return result;
-	}
-	if (implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
-		auto &result = generator.Make<PhysicalPerfectHashAggregate>(
-		    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
-		    aggregate.group_stats, std::move(required_bits), aggregate.estimated_cardinality);
-		result.children.emplace_back(input);
-		return result;
-	}
-	auto &result = generator.Make<PhysicalHashAggregate>(
-	    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
-	    std::move(aggregate.grouping_sets), std::move(aggregate.grouping_functions), aggregate.estimated_cardinality,
-	    TupleDataValidityType::CAN_HAVE_NULL_VALUES, aggregate.distinct_validity);
-	result.children.emplace_back(input);
-	return result;
 }
 
 } // namespace duckdb

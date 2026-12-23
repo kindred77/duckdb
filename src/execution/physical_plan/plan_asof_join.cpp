@@ -1,3 +1,4 @@
+#include "duckdb/execution/join_projection.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
@@ -439,14 +440,15 @@ static idx_t ValidateAsOfConditions(LogicalComparisonJoin &op, vector<idx_t> &eq
 PhysicalOperator &PhysicalPlanGenerator::BuildSortedAsOfJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
                                                              PhysicalOperator &right, vector<column_t> lhs,
                                                              vector<column_t> rhs) {
-	auto pruned = ExtractPrunedJoinProjection(op, left, right, true, false);
+	auto pruned = PreparedJoinOutput::Prepare(op, left.GetTypes(), right.GetTypes(), true, false);
+	pruned.Begin(op);
 	auto &join = Make<PhysicalAsOfJoin>(op, left, right, std::move(lhs), std::move(rhs));
-	return RestorePrunedJoinProjection(op, join, std::move(pruned));
+	return pruned.Finish(*this, op, join);
 }
 
 PhysicalOperator &PhysicalPlanGenerator::PlanAsOfJoin(LogicalComparisonJoin &op) {
 	// The sorted ASOF operator emits the full left payload in child order. Pruning left projection maps are
-	// honored by ExtractPrunedJoinProjection, which wraps the operator in an explicit projection.
+	// honored by PreparedJoinOutput, which wraps the operator in an explicit projection.
 	// If we have a predicate and its a "simple" join, then we can just plan a regular join
 	switch (op.join_type) {
 	case JoinType::SEMI:

@@ -212,19 +212,6 @@ protected:
 	                                     unique_ptr<Expression> condition);
 	PhysicalOperator &BuildPiecewiseMergeJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
 	                                          PhysicalOperator &right);
-	//! Pruning projection maps lifted off a join whose physical operator emits full input widths
-	struct PrunedJoinProjection {
-		bool active = false;
-		bool expanded_left = false;
-		bool expanded_right = false;
-		vector<ProjectionIndex> left_map;
-		vector<ProjectionIndex> right_map;
-		vector<LogicalType> original_types;
-	};
-	PrunedJoinProjection ExtractPrunedJoinProjection(LogicalJoin &op, const PhysicalOperator &left,
-	                                                 const PhysicalOperator &right, bool expand_left,
-	                                                 bool expand_right);
-	PhysicalOperator &RestorePrunedJoinProjection(LogicalJoin &op, PhysicalOperator &join, PrunedJoinProjection info);
 	PhysicalOperator &PlanDelimJoin(LogicalComparisonJoin &op);
 	PhysicalOperator &ExtractAggregateExpressions(PhysicalOperator &child, vector<unique_ptr<Expression>> &expressions,
 	                                              vector<unique_ptr<Expression>> &groups,

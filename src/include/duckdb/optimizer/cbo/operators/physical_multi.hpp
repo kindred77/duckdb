@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/operators/join_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/join_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -26,6 +27,36 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalBinaryJoin final : public SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (LOGICAL::TYPE == LogicalCrossProduct::TYPE) {
+			return CrossProductMapping();
+		}
+		if constexpr (OPERATION == CostOperation::NESTED_LOOP_JOIN) {
+			return BlockwiseMapping();
+		}
+		if constexpr (OPERATION == CostOperation::PIECEWISE_MERGE_JOIN) {
+			return PiecewiseMapping();
+		}
+		if constexpr (OPERATION == CostOperation::IE_JOIN) {
+			return IEMapping();
+		}
+		if constexpr (OPERATION == CostOperation::ASOF_JOIN) {
+			return AsOfMapping();
+		}
+		if constexpr (OPERATION == CostOperation::ASOF_LOOP_JOIN) {
+			return AsOfLoopMapping();
+		}
+		if constexpr (OPERATION == CostOperation::POSITIONAL_SCAN) {
+			return PositionalScanMapping();
+		}
+		if constexpr (OPERATION == CostOperation::POSITIONAL_JOIN) {
+			return PositionalJoinMapping();
+		}
+		if constexpr (OPERATION == CostOperation::RECURSIVE_KEY_JOIN) {
+			return RecursiveKeyMapping();
+		}
+		throw InternalException("Missing binary join mapping");
+	}
 	PositionalInput Positional(PositionalInput, const NativeScalarProperties &) const override {
 		return OPERATION == CostOperation::POSITIONAL_SCAN ? PositionalInput::SCAN : PositionalInput::NONE;
 	}
@@ -146,14 +177,16 @@ using PhysicalPositionalJoin = PhysicalBinaryJoin<LogicalPositionalJoin, CostOpe
 using PhysicalPositionalScan = PhysicalBinaryJoin<LogicalPositionalJoin, CostOperation::POSITIONAL_SCAN>;
 using PhysicalRecursiveKeyJoin = PhysicalBinaryJoin<LogicalComparisonJoin, CostOperation::RECURSIVE_KEY_JOIN>;
 
+const ExecutionMapping &SetOperationMapping();
+
 template <CostOperation OPERATION>
 class PhysicalSetOperation final : public SnapshotOperator<PhysicalSetOperation<OPERATION>, LogicalSetOperation> {
 public:
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
-		if constexpr (OPERATION == CostOperation::UNION_ALL) {
-			return UnionCost(scalar);
-		}
-		return nullptr;
+		return SetCost(scalar, OPERATION == CostOperation::UNION_ALL);
+	}
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		return SetOperationMapping();
 	}
 	using SnapshotOperator<PhysicalSetOperation<OPERATION>, LogicalSetOperation>::SnapshotOperator;
 

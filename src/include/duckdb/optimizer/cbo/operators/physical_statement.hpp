@@ -6,6 +6,8 @@
 namespace duckdb {
 namespace cbo {
 
+const ExecutionMapping &SetOperationMapping();
+
 // Statement payloads belong to a single occurrence and are never memo alternatives.
 class PhysicalStatement final : public TypedPhysicalOperator<PhysicalStatement> {
 public:
@@ -13,6 +15,9 @@ public:
 	    : TypedPhysicalOperator(family), type(type), inputs(inputs) {
 	}
 	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if (type == LogicalOperatorType::LOGICAL_UNION) {
+			return SetOperationMapping();
+		}
 		if (type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
 			return ColumnScanMapping();
 		}

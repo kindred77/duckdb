@@ -1759,88 +1759,6 @@ struct NativePhysicalCandidateProvider::State {
 		return std::move(node);
 	}
 
-	struct SetOperationProgress {
-		vector<SetOperationWindowMaterialization> layouts;
-		vector<CostWindowInput> windows;
-		idx_t input = 0;
-		double cpu = 0;
-	};
-
-	void PrepareSetOperationCost(GroupExpressionId expression, NativePhysicalImplementation implementation,
-	                             double expression_work, NativeCandidateWork &work, CostInput &cost,
-	                             unique_ptr<SetOperationProgress> &progress) {
-		const auto &snapshot = memo.GetOperatorSnapshot(expression);
-		auto &setop = snapshot.GetOperator().Cast<LogicalSetOperation>();
-		cost.extra_cpu_work = MinValue(std::numeric_limits<double>::max(), expression_work * cost.inputs[0].local_rows);
-		if (implementation == NativePhysicalImplementation::UNION_ALL) {
-			cost.operation = CostOperation::UNION_ALL;
-		}
-		if (implementation == NativePhysicalImplementation::UNION_DISTINCT) {
-			cost.operation = CostOperation::UNION_DISTINCT;
-		}
-		if (implementation == NativePhysicalImplementation::EXCEPT_ALL) {
-			cost.operation = CostOperation::EXCEPT_ALL;
-		}
-		if (implementation == NativePhysicalImplementation::EXCEPT_DISTINCT) {
-			cost.operation = CostOperation::EXCEPT_DISTINCT;
-		}
-		if (implementation == NativePhysicalImplementation::INTERSECT_ALL) {
-			cost.operation = CostOperation::INTERSECT_ALL;
-		}
-		if (implementation == NativePhysicalImplementation::INTERSECT_DISTINCT) {
-			cost.operation = CostOperation::INTERSECT_DISTINCT;
-		}
-		cost.groups = cost.output.local_rows;
-		cost.group_state_bytes = NativeCandidateAdd(64, cost.output.width_bytes);
-		cost.variable_state = !setop.setop_all || setop.type != LogicalOperatorType::LOGICAL_UNION;
-		if (!cost.variable_state) {
-			return;
-		}
-		if (!progress) {
-			progress = make_uniq<SetOperationProgress>();
-			progress->cpu = cost.extra_cpu_work;
-			// Bag window layouts depend on the bound types, not on the selected input cardinalities.
-			if (setop.setop_all) {
-				if (cost.window_inputs.empty()) {
-					progress->layouts =
-					    GetSetOperationWindowMaterializations(context, setop, snapshot.GetChildOutputTypes());
-					work.budget.CheckInterrupt();
-				} else {
-					progress->windows = std::move(cost.window_inputs);
-				}
-			}
-		}
-		auto &cursor = *progress;
-		while (cursor.windows.size() < cursor.layouts.size()) {
-			work.Step();
-			const auto &layout = cursor.layouts[cursor.windows.size()];
-			CostWindowInput window;
-			window.grouping.width_bytes = double(layout.row_width);
-			window.grouping.has_variable_width = layout.variable_width;
-			window.partitioned = layout.partitioned;
-			window.sort_key_bytes = double(layout.sort_key_width);
-			window.sort_payload_bytes = double(layout.sort_payload_width);
-			window.variable_sort_width = layout.variable_sort_width;
-			cursor.windows.push_back(std::move(window));
-		}
-		for (auto &i = cursor.input; i < cost.inputs.size(); i++) {
-			work.Step();
-			const auto &input = cost.inputs[i];
-			if (setop.setop_all) {
-				auto &grouping = cursor.windows.at(i).grouping;
-				auto width = grouping.width_bytes;
-				auto variable = grouping.has_variable_width;
-				grouping = input;
-				grouping.width_bytes = width;
-				grouping.has_variable_width = variable;
-			}
-			cursor.cpu = NativeCandidateAdd(cursor.cpu,
-			                                double(setop.column_count + (setop.setop_all ? 1 : 0)) * input.local_rows);
-		}
-		cost.extra_cpu_work = cursor.cpu;
-		cost.window_inputs = std::move(cursor.windows);
-	}
-
 	struct AggregateProjectionProgress {
 		struct Pending {
 			reference<const Expression> expression;
@@ -4298,7 +4216,6 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<ColumnDataProgress> collection;
 		unique_ptr<CTEDeliveryProgress> delivery;
 		unique_ptr<AggregateCostProgress> aggregate;
-		unique_ptr<SetOperationProgress> setop;
 		unique_ptr<LimitedDistinctProgress> limited;
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<cbo::CostPreparationTask> pricing;
@@ -4634,19 +4551,6 @@ struct NativePhysicalCandidateProvider::State {
 						return nullopt;
 					}
 				}
-				switch (result.cost.operation) {
-				case CostOperation::UNION_ALL:
-				case CostOperation::UNION_DISTINCT:
-				case CostOperation::EXCEPT_ALL:
-				case CostOperation::EXCEPT_DISTINCT:
-				case CostOperation::INTERSECT_ALL:
-				case CostOperation::INTERSECT_DISTINCT:
-					PrepareSetOperationCost(recipe.expression, implementation, expression_work, work, result.cost,
-					                        cursor.setop);
-					break;
-				default:
-					break;
-				}
 				if (implementation != NativePhysicalImplementation::MATERIALIZED_CTE && !enforced) {
 					program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
 					                                   program ? program : recipe.parameters);
@@ -4732,7 +4636,6 @@ struct NativePhysicalCandidateProvider::State {
 		optional<bool> window_passthrough;
 		unique_ptr<WindowDescriptionProgress> window;
 		unique_ptr<AggregateCostProgress> aggregate;
-		unique_ptr<SetOperationProgress> setop;
 		unique_ptr<SortProgress> sort;
 		optional<MemoSlotMapping> outputs;
 		optional<MemoSlotMapping> child_slots;
@@ -5261,16 +5164,6 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		// Resolve metadata-dependent work and layouts. The physical definition fixes the algorithm.
 		switch (result.cost.operation) {
-		case CostOperation::UNION_ALL:
-		case CostOperation::UNION_DISTINCT:
-		case CostOperation::EXCEPT_ALL:
-		case CostOperation::EXCEPT_DISTINCT:
-		case CostOperation::INTERSECT_ALL:
-		case CostOperation::INTERSECT_DISTINCT: {
-			PrepareSetOperationCost(expression, implementation, double(expression_count), work, result.cost,
-			                        layout.setop);
-			break;
-		}
 		case CostOperation::RECURSIVE_KEY_JOIN: {
 			auto match = MatchRecursiveKeys(expression, work);
 			if (environment.topology.hosts != 1 || !match) {

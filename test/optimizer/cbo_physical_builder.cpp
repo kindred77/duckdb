@@ -3,6 +3,8 @@
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/native_relational.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "catch.hpp"
@@ -105,6 +107,18 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 	                  : NativeFamily(kind);
 	shared_ptr<const cbo::PhysicalOperator> definition;
 	switch (kind) {
+	case NativePhysicalImplementation::HASH_AGGREGATE:
+		definition = FixtureDefinition<cbo::PhysicalHashAggregate>(family, logical);
+		break;
+	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
+		definition = FixtureDefinition<cbo::PhysicalUngroupedAggregate>(family, logical);
+		break;
+	case NativePhysicalImplementation::CROSS_PRODUCT:
+		definition = FixtureDefinition<cbo::PhysicalCrossProduct>(family, logical);
+		break;
+	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+		definition = FixtureDefinition<cbo::PhysicalNestedLoopJoin>(family, logical);
+		break;
 	case NativePhysicalImplementation::HASH_JOIN:
 		definition = FixtureDefinition<cbo::PhysicalHashJoin>(family, logical);
 		break;
