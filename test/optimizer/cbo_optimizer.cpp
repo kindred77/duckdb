@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
 #include "cbo_cost_graph.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
@@ -14,7 +15,7 @@
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/execution/operator/helper/physical_prepare.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -147,11 +148,11 @@ private:
 			return;
 		}
 		auto finalize = std::move(candidate.finalize);
-		auto native_parameters = candidate.native_parameters;
+		auto parameters = candidate.parameters;
 		auto cost = candidate.cost;
 		auto derive = candidate.derive;
 		auto implementation = candidate.implementation;
-		candidate.finalize = [this, finalize, cost, derive, native_parameters,
+		candidate.finalize = [this, finalize, cost, derive, parameters,
 		                      implementation](const CostContext &cost_context, SearchBudget &budget,
 		                                      bool initial) -> optional<FinalizedCandidate> {
 			const auto &context_key = cost_context.key;
@@ -163,7 +164,7 @@ private:
 			} else {
 				FinalizedCandidate value;
 				value.implementation = implementation;
-				value.native_parameters = native_parameters;
+				value.parameters = parameters;
 				vector<reference<const DerivedProperties>> properties;
 				for (auto &child : selected) {
 					properties.push_back(child->properties);
@@ -1590,10 +1591,10 @@ TEST_CASE("CBO fixed UNION accepts more than two children and rejects recipe mis
 	auto &outer = logical->Cast<LogicalSetOperation>();
 	REQUIRE(outer.children.size() == 3);
 	logical->ResolveOperatorTypes();
-	REQUIRE(NativePhysicalPlanBuilder::IsSupported(outer, NativePhysicalImplementation::UNION_ALL, 3));
-	REQUIRE_FALSE(NativePhysicalPlanBuilder::IsSupported(outer, NativePhysicalImplementation::UNION_DISTINCT, 3));
-	REQUIRE_FALSE(NativePhysicalPlanBuilder::IsSupported(outer, NativePhysicalImplementation::UNION_ALL, 1));
-	REQUIRE_FALSE(NativePhysicalPlanBuilder::IsSupported(outer, NativePhysicalImplementation::EXCEPT_ALL, 3));
+	REQUIRE(NativeAdmission::IsSupported(outer, NativePhysicalImplementation::UNION_ALL, 3));
+	REQUIRE_FALSE(NativeAdmission::IsSupported(outer, NativePhysicalImplementation::UNION_DISTINCT, 3));
+	REQUIRE_FALSE(NativeAdmission::IsSupported(outer, NativePhysicalImplementation::UNION_ALL, 1));
+	REQUIRE_FALSE(NativeAdmission::IsSupported(outer, NativePhysicalImplementation::EXCEPT_ALL, 3));
 	CostBasedOptimizerOptions options;
 	options.optional_work_limit = 0;
 	CostBasedOptimizer optimizer(*binder, *con.context, options);
@@ -4506,7 +4507,7 @@ TEST_CASE("Complete native product search competes with its costed conditional C
 		auto fixed = NativePlanSelection::ExtractPhysicalTree(memo, root, *minimum, provider, budget, *binder);
 		auto &reference_owner =
 		    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared[0]->GetName()));
-		reference_owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(fixed));
+		reference_owner.physical_plan = SealAndTranslate(*con.context, std::move(fixed));
 		reference_owner.properties.always_require_rebind = false;
 		shared_ptr<Binder> product_binder;
 		auto product_plan = BindOptimizerQuery(con, sql, product_binder);

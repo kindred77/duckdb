@@ -61,6 +61,16 @@ public:
 		    Role(slot) == InputRole::PROBE && Sources() == SourceBehavior::PROBE && parent.single_source;
 	}
 
+	SourceContract SourceProperties() const override {
+		return Sources() == SourceBehavior::PROBE ? SourceContract::Forward(SourceRouting::PROBE)
+		                                          : SourceContract::Own(OrderPreservationType::NO_ORDER);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = ALGORITHM;
+		input.variable_state = true;
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}

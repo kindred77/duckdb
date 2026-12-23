@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "cbo_test_helpers.hpp"
 #include <set>
@@ -27,7 +28,7 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_candidate_plan.hpp"
 #include "duckdb/optimizer/cbo/memo_expression_handle.hpp"
@@ -2703,7 +2704,7 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 			auto tree =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, **found, provider, budget, *planner.binder);
 			auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.GetName()));
-			owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+			owner.physical_plan = SealAndTranslate(*con.context, std::move(tree));
 			owner.names = planner.names;
 			owner.types = planner.types;
 			owner.properties = planner.properties;
@@ -3259,7 +3260,7 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		}
 		auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *combined, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+		owner.physical_plan = SealAndTranslate(*con.context, std::move(tree));
 		owner.properties = planner.properties;
 		owner.properties.always_require_rebind = false;
 	}
@@ -3459,7 +3460,7 @@ static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
 				auto tree =
 				    NativePlanSelection::ExtractPhysicalTree(memo, root, *record, provider, budget, *planner.binder);
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(statement.GetName()));
-				owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+				owner.physical_plan = SealAndTranslate(*con.context, std::move(tree));
 				owner.properties = planner.properties;
 				owner.properties.always_require_rebind = false;
 				return;

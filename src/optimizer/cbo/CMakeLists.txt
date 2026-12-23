@@ -20,7 +20,10 @@ add_library_unity(
   cost_model.cpp
   memo_search.cpp
   search_engine.cpp
+  native_implementation.cpp
+  physical_implementation_rules.cpp
   physical_candidate.cpp
+  physical_plan_seal.cpp
   native_plan_selection.cpp
   cost_based_optimizer.cpp
   rule_registry.cpp

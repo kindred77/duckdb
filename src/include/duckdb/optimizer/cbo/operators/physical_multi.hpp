@@ -71,6 +71,33 @@ public:
 		}
 	}
 
+	SourceContract SourceProperties() const override {
+		if constexpr (OPERATION == CostOperation::POSITIONAL_SCAN || OPERATION == CostOperation::POSITIONAL_JOIN) {
+			return SourceContract::Own(OrderPreservationType::INSERTION_ORDER);
+		}
+		return Sources() == SourceBehavior::PROBE ? SourceContract::Forward(SourceRouting::PROBE)
+		                                          : SourceContract::Own(OrderPreservationType::NO_ORDER);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = OPERATION;
+		input.variable_state =
+		    OPERATION != CostOperation::POSITIONAL_SCAN && OPERATION != CostOperation::RECURSIVE_KEY_JOIN;
+		if constexpr (std::is_same<LOGICAL, LogicalJoin>::value) {
+			input.extra_cpu_work =
+			    MinValue(std::numeric_limits<double>::max(), input.extra_cpu_work * input.inputs.at(1).local_rows);
+		}
+		if constexpr (OPERATION == CostOperation::IE_JOIN || OPERATION == CostOperation::PIECEWISE_MERGE_JOIN) {
+			input.range_join_residuals =
+			    this->Parameters().conditions.size() - (OPERATION == CostOperation::IE_JOIN ? 2 : 1);
+			input.can_spill = false;
+		}
+		if constexpr (OPERATION == CostOperation::ASOF_JOIN || OPERATION == CostOperation::ASOF_LOOP_JOIN ||
+		              OPERATION == CostOperation::RECURSIVE_KEY_JOIN) {
+			input.can_spill = false;
+		}
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
@@ -106,6 +133,15 @@ public:
 		               OPERATION == CostOperation::INTERSECT_ALL
 		           ? SourceBehavior::MULTIPLE
 		           : SourceBehavior::SINGLE;
+	}
+
+	SourceContract SourceProperties() const override {
+		return OPERATION == CostOperation::UNION_ALL ? SourceContract::Forward(SourceRouting::ALL)
+		                                             : SourceContract::Own(OrderPreservationType::NO_ORDER);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = OPERATION;
 	}
 
 	optional_ptr<const LocalCostModel> CostModel() const override {

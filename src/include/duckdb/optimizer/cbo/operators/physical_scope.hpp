@@ -42,9 +42,43 @@ public:
 	vector<idx_t> ChildOptimizationOrder() const override {
 		return {0, 1};
 	}
+	SourceContract SourceProperties() const override {
+		return OPERATION == CostOperation::CTE ? SourceContract::Forward(SourceRouting::INPUT)
+		                                       : SourceContract::Own(OrderPreservationType::INSERTION_ORDER);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = OPERATION;
+		input.cte_policy = Policy();
+		if constexpr (OPERATION == CostOperation::CTE) {
+			input.memory_check_deferred = !MATERIALIZE;
+		} else {
+			input.ref_recurring = this->Parameters().ref_recurring;
+			input.recursive_using_key = !this->Parameters().key_targets.empty();
+			if (OPERATION == CostOperation::RECURSIVE_UNION || input.recursive_using_key) {
+				input.aggregate_memory_bytes = 0;
+			}
+		}
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
+	idx_t SourceChild() const override {
+		return OPERATION == CostOperation::CTE ? 1 : 0;
+	}
+
+	void DeriveProperties(const vector<reference<const DerivedProperties>> &selected,
+	                      DerivedProperties &derived) const override {
+		if (OPERATION == CostOperation::CTE && selected.size() == 2) {
+			const auto &query = selected[SourceChild()].get();
+			derived.source_batch_index = query.source_batch_index;
+			derived.preserve_source_order = query.preserve_source_order;
+			derived.native_source_order = query.native_source_order;
+			derived.native_source_batch_index = query.native_source_batch_index;
+		}
+	}
+
 	CTEExecutionPolicy Policy() const {
 		return MATERIALIZE ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
 	}
@@ -73,6 +107,11 @@ public:
 	vector<idx_t> ChildOptimizationOrder() const override {
 		return {Producer(), 1 - Producer()};
 	}
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = CostOperation::HASH_JOIN;
+		input.variable_state = true;
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}

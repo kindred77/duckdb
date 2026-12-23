@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
@@ -273,13 +274,13 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 				const auto &node = pending.back().get();
 				pending.pop_back();
 				if (NativeBinding(node).implementation == NativePhysicalImplementation::TOP_N) {
-					REQUIRE(std::get<shared_ptr<const NativeTopNRecipe>>(NativeBinding(node).program));
+					REQUIRE(NativeBinding(node).Require<NativeTopNRecipe>());
 					const auto &top = NativeBinding(node).local_operator->Cast<LogicalTopN>();
 					REQUIRE(top.dynamic_filter);
 					CHECK(top.dynamic_filter.get() != original_upper.get());
 					bound_top = true;
 				} else if (NativeBinding(node).implementation == NativePhysicalImplementation::TOP_KEY_FILTER) {
-					REQUIRE(std::get<shared_ptr<const NativeTopKeyRecipe>>(NativeBinding(node).program));
+					REQUIRE(NativeBinding(node).Require<NativeTopKeyRecipe>());
 					const auto &filter = NativeBinding(node).local_operator->Cast<LogicalTopKeyFilter>();
 					REQUIRE(filter.dynamic_filter);
 					CHECK(filter.dynamic_filter.get() != original.get());
@@ -291,7 +292,7 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			}
 			CHECK(bound_top);
 			CHECK(bound_key);
-			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
+			auto physical = SealAndTranslate(*con.context, std::move(direct));
 			auto &filter = FindPhysicalTopKey(physical->Root());
 			REQUIRE(filter.dynamic_filter);
 			REQUIRE(filter.dynamic_filter.get() != original.get());
@@ -1136,7 +1137,7 @@ TEST_CASE("CBO native TopN snapshots rebuild independent executable boundaries",
 				    REQUIRE_FALSE(chosen.dynamic_filter->initialized.load());
 			    },
 			    [&]() { budget.RecordMandatoryWork(); });
-			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
+			auto physical = SealAndTranslate(*con.context, std::move(artifact));
 			auto &topn = FindPhysicalTopN(physical->Root());
 			REQUIRE(topn.dynamic_filter);
 			REQUIRE(topn.dynamic_filter.get() != original.get());
@@ -1508,7 +1509,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 	}
 	auto artifact = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget, *binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
+	owner.physical_plan = SealAndTranslate(*con.context, std::move(artifact));
 	owner.properties.always_require_rebind = false;
 	optional_ptr<PhysicalOperator> physical_root = owner.physical_plan->Root();
 	con.Commit();
@@ -1840,12 +1841,12 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 			while (!selected_nodes.empty()) {
 				const auto &node = selected_nodes.back().get();
 				selected_nodes.pop_back();
-				if (auto program = std::get_if<shared_ptr<const NativeTopNRecipe>>(&NativeBinding(node).program)) {
+				if (auto program = NativeBinding(node).Find<NativeTopNRecipe>()) {
 					REQUIRE(*program);
 					programs++;
 					REQUIRE((*program)->HasDynamicFilter() == bool(selected_states[0]));
 				}
-				if (auto program = std::get_if<shared_ptr<const NativeTopKeyRecipe>>(&NativeBinding(node).program)) {
+				if (auto program = NativeBinding(node).Find<NativeTopKeyRecipe>()) {
 					REQUIRE(*program);
 					programs++;
 					REQUIRE(expect_top_key);
@@ -1856,7 +1857,7 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 				}
 			}
 			REQUIRE(programs == (expect_top_key ? 2 : 1));
-			auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
+			auto physical = SealAndTranslate(*con.context, std::move(artifact));
 			vector<shared_ptr<DynamicFilterData>> states {FindPhysicalTopN(physical->Root()).dynamic_filter};
 			idx_t physical_keys = 0;
 			vector<reference<PhysicalOperator>> physical_nodes {physical->Root()};
@@ -2244,7 +2245,7 @@ TEST_CASE("CBO fixed roots isolate multiple TopKey pairs over separate scan occu
 					REQUIRE(result.best);
 					auto artifact =
 					    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
-					auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact));
+					auto physical = SealAndTranslate(*con.context, std::move(artifact));
 					auto states = PhysicalPairBoundaries(physical->Root());
 					REQUIRE(states.size() == 4);
 					for (idx_t i = 0; i < states.size(); i++) {
@@ -3147,7 +3148,7 @@ TEST_CASE("CBO unordered grouped OFFSET warns at selected fixed construction and
 	auto artifact =
 	    NativePlanSelection::ExtractPhysicalTree(selected, root, *best.best, provider, fixed_budget, *binder);
 	REQUIRE_THROWS_MATCHES(
-	    NativePhysicalPlanBuilder::Plan(*con.context, std::move(artifact)), std::exception,
+	    SealAndTranslate(*con.context, std::move(artifact)), std::exception,
 	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("row order is not guaranteed")));
 	con.Rollback();
 	auto recovered = con.Query("SELECT count(*) FROM cbo_top_key_source");

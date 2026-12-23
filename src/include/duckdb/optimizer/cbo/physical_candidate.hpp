@@ -4,10 +4,10 @@
 #include "duckdb/common/enums/order_preservation_type.hpp"
 
 #include "duckdb/optimizer/cbo/search_engine.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
-#include <variant>
+#include "duckdb/optimizer/cbo/family_parameters.hpp"
 
 namespace duckdb {
 
@@ -18,37 +18,48 @@ class NativeLimitedDistinctPlan;
 class NativeAggregateRecipe;
 class NativeTableInOutInputPlan;
 
-struct NativePhysicalSourceCapabilities {
-	OrderPreservationType source_order = OrderPreservationType::INSERTION_ORDER;
-	bool supports_batch_index = false;
-};
-
 struct NativeAggregateCandidateProgram {
 	vector<shared_ptr<const BaseStatistics>> group_statistics;
 	shared_ptr<const NativeAggregateRecipe> expressions;
 };
 
-using NativeCandidateProgram =
-    std::variant<std::monostate, vector<BoundOrderByNode>, NativeAggregateCandidateProgram,
-                 shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
-                 shared_ptr<const NativeAsOfLoopPlan>, shared_ptr<const NativeCTEParameters>,
-                 shared_ptr<const TableScanPlan>, shared_ptr<const NativeTableInOutInputPlan>,
-                 shared_ptr<const NativeLimitedDistinctPlan>, shared_ptr<const cbo::FilterImplementation>>;
+// Native family IDs are local to this provider. Published operators supply their own IDs.
+namespace native_family {
+constexpr idx_t ORDERED_SAMPLE = 53;
+constexpr idx_t ORDERED_SAMPLE_SCAN = 55;
+constexpr idx_t MATERIALIZED = 59;
+} // namespace native_family
 
-inline PhysicalOperatorId EncodeNativePhysicalOperator(NativePhysicalImplementation implementation,
-                                                       bool alternate = false) {
-	return PhysicalOperatorId(static_cast<idx_t>(implementation) * 2 + alternate);
+inline PhysicalOperatorId NativeFamily(NativePhysicalImplementation implementation) {
+	return PhysicalOperatorId(static_cast<idx_t>(implementation));
+}
+inline PhysicalOperatorId OrderedSampleFamily(NativePhysicalImplementation implementation) {
+	if (implementation == NativePhysicalImplementation::SAMPLE) {
+		return PhysicalOperatorId(native_family::ORDERED_SAMPLE);
+	}
+	if (implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
+		return PhysicalOperatorId(native_family::ORDERED_SAMPLE_SCAN);
+	}
+	throw InternalException("Invalid ordered sample source");
 }
 
-inline NativePhysicalImplementation DecodeNativePhysicalOperator(PhysicalOperatorId implementation) {
-	return static_cast<NativePhysicalImplementation>(implementation.index / 2);
+inline NativePhysicalImplementation NativeImplementation(PhysicalOperatorId family) {
+	switch (family.index) {
+	case native_family::ORDERED_SAMPLE:
+		return NativePhysicalImplementation::SAMPLE;
+	case native_family::ORDERED_SAMPLE_SCAN:
+		return NativePhysicalImplementation::SAMPLE_SCAN;
+	case native_family::MATERIALIZED:
+		return NativePhysicalImplementation::MATERIALIZED_CTE;
+	default:
+		if (family.index >= static_cast<idx_t>(NativePhysicalImplementation::PUBLISHED)) {
+			throw InternalException("Unknown native operator family");
+		}
+		return static_cast<NativePhysicalImplementation>(family.index);
+	}
 }
 
-inline bool IsAlternateNativePhysicalOperator(PhysicalOperatorId implementation) {
-	return implementation.index % 2 != 0;
-}
-
-struct NativeCandidateParameters {
+struct NativeRegistration {
 	ImplementationId id;
 	GroupExpressionId expression;
 	NativePhysicalImplementation implementation;
@@ -58,19 +69,36 @@ struct NativeCandidateParameters {
 	idx_t provider_version;
 	idx_t memo_version;
 	idx_t memo_revision;
-	NativeCandidateProgram program;
+	shared_ptr<const cbo::FamilyParameters> parameters;
 	shared_ptr<const cbo::PhysicalOperator> publication;
-
-	const NativeAggregateCandidateProgram &AggregateProgram() const {
-		return std::get<NativeAggregateCandidateProgram>(program);
+};
+struct NativeCandidateParameters final : NativeRegistration, cbo::TypedPhysicalBinding<NativeCandidateParameters> {
+	explicit NativeCandidateParameters(NativeRegistration registration) : NativeRegistration(std::move(registration)) {
 	}
-
+	const NativeAggregateCandidateProgram &AggregateProgram() const {
+		auto value = cbo::ReadParameters<NativeAggregateCandidateProgram, false>(parameters);
+		if (!value) {
+			throw InternalException("Missing aggregate parameters");
+		}
+		return *value;
+	}
 	template <class Program>
 	shared_ptr<const Program> GetProgram() const {
-		const auto program_ptr = std::get_if<shared_ptr<const Program>>(&program);
-		return program_ptr ? *program_ptr : nullptr;
+		return cbo::ReadParameters<Program>(parameters);
+	}
+	shared_ptr<const vector<BoundOrderByNode>> EnforcedKeys() const {
+		return cbo::ReadParameters<vector<BoundOrderByNode>, false>(parameters);
 	}
 };
+
+inline shared_ptr<const NativeCandidateParameters>
+NativeParameters(const shared_ptr<const cbo::PhysicalBinding> &parameters) {
+	if (!parameters) {
+		return nullptr;
+	}
+	parameters->Get<NativeCandidateParameters>();
+	return shared_ptr_cast<const cbo::PhysicalBinding, const NativeCandidateParameters>(parameters);
+}
 
 //! Query-local fixed native implementations. Registration never constructs a physical operator.
 class NativePhysicalCandidateProvider : public PhysicalCandidateProvider {
@@ -91,14 +119,14 @@ public:
 	//! Structural unique keys in the requested group's stable output slots; never estimated NDV.
 	vector<vector<idx_t>> GetUniqueSets(GroupId group, SearchBudget &budget);
 	optional<vector<column_t>> GetSingleValuePartitionColumns(const CostContext &input, const vector<idx_t> &columns,
-	                                                          SearchBudget &budget);
+	                                                          SearchBudget &budget) const;
 
 	const NativeCandidateParameters &GetParameters(const SearchCandidate &candidate) const;
 	const NativeCandidateParameters &GetParameters(const FinalizedCandidate &candidate) const;
 	const NativeCandidateParameters &GetParameters(const CostContext &selected) const;
 	//! Native source facts of the selected graph, without constructing operators or execution state.
-	NativePhysicalSourceCapabilities GetSourceCapabilities(const CostContext &input, SearchBudget &budget,
-	                                                       bool initial = true) const;
+	PhysicalSourceCapabilities GetSourceCapabilities(const CostContext &input, SearchBudget &budget,
+	                                                 bool initial = true) const;
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                           const SearchEnvironment &environment, SearchBudget &budget) override;
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,

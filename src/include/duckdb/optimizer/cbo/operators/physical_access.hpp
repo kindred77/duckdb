@@ -65,6 +65,23 @@ public:
 		return SourceBehavior::SINGLE;
 	}
 
+	SourceContract SourceProperties() const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			const auto &function = this->Parameters().function;
+			return SourceContract::Own(function.order_preservation_type, bool(function.get_partition_data));
+		}
+		return SourceContract::Own(OrderPreservationType::INSERTION_ORDER,
+		                           LOGICAL::TYPE == LogicalEmptyResult::TYPE ||
+		                               LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CHUNK_GET);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = CostOperation::SCAN;
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			input.memory_check_deferred = this->Parameters().function.in_out_function != nullptr;
+		}
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
@@ -105,6 +122,10 @@ public:
 		input.filter_scan_input = true;
 	}
 
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = CostOperation::FILTER;
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
@@ -143,6 +164,22 @@ public:
 		if constexpr (OPERATION == CostOperation::LIMIT) {
 			input.distinct_limit = PhysicalDistinctLimit(this->Parameters());
 			input.allow_distinct_limit_projection = input.distinct_limit.IsValid();
+		}
+	}
+
+	SourceContract SourceProperties() const override {
+		return PreservesOrder() ? SourceContract::Forward(SourceRouting::INPUT)
+		                        : SourceContract::Own(OrderPreservationType::FIXED_ORDER, true);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = OPERATION;
+		if constexpr (OPERATION == CostOperation::TOP_N) {
+			input.retained_rows = double(this->Parameters().limit) + double(this->Parameters().offset);
+			input.variable_state = true;
+		} else if constexpr (OPERATION == CostOperation::TOP_KEY_FILTER) {
+			input.parallel = true;
+			input.retained_rows = double(this->Parameters().limit);
 		}
 	}
 

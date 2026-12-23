@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "cbo_cost_graph.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -1186,7 +1187,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		auto build = [&](const CostContext &record) {
 			auto selection =
 			    NativePlanSelection::ExtractPhysicalTree(memo, root, record, provider, budget, *planner.binder);
-			return NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+			return SealAndTranslate(*con.context, std::move(selection));
 		};
 		vector<unique_ptr<PhysicalPlan>> plans;
 		plans.push_back(build(*result.best));
@@ -1570,9 +1571,9 @@ TEST_CASE("CBO native implementation jobs remain available with exploration loca
 	for (auto &cost : engine.GetOptimizationContext(result.best->context).cost_contexts) {
 		if (!cost->enforcer) {
 			const auto &physical = memo.GetPhysicalExpression(cost->physical_expression);
-			priced.insert(DecodeNativePhysicalOperator(physical.implementation));
+			priced.insert(NativeImplementation(physical.implementation));
 			if (!cost->IsExecutable()) {
-				CHECK_FALSE(cost->native_parameters);
+				CHECK_FALSE(cost->parameters);
 			}
 		}
 	}

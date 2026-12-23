@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -830,7 +831,7 @@ TEST_CASE("CBO repeated multirow groups preserve independent cross product colum
 		auto best = engine.CreateIncumbent(root, required);
 		REQUIRE(best);
 		auto selected = NativePlanSelection::ExtractPhysicalTree(memo, root, *best, provider, budget, *binder);
-		auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected));
+		auto physical = SealAndTranslate(*con.context, std::move(selected));
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan = std::move(physical);
 		owner.properties.always_require_rebind = false;
@@ -965,7 +966,7 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 		    CHECK(exported.types == types);
 	    },
 	    [&]() { fixed_budget.RecordMandatoryWork(); });
-	auto physical = NativePhysicalPlanBuilder::Plan(*con.context, std::move(direct));
+	auto physical = SealAndTranslate(*con.context, std::move(direct));
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 	owner.physical_plan = std::move(physical);
 	owner.properties.always_require_rebind = false;

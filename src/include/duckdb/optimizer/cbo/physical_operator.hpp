@@ -11,12 +11,30 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 };
 
 struct GroupExpressionId;
+struct CostInput;
+
+struct PhysicalSourceCapabilities {
+	OrderPreservationType source_order = OrderPreservationType::INSERTION_ORDER;
+	bool supports_batch_index = false;
+};
 
 namespace cbo {
 class LocalCostModel;
 
 enum class InputRole : uint8_t { INPUT, PROBE, BUILD };
 enum class SourceBehavior : uint8_t { SINGLE, PROBE, MULTIPLE, SELECTED };
+
+enum class SourceRouting : uint8_t { OWN, INPUT, PROBE, ALL };
+struct SourceContract {
+	SourceRouting routing;
+	PhysicalSourceCapabilities capabilities;
+	static SourceContract Own(OrderPreservationType order, bool batch = false) {
+		return {SourceRouting::OWN, {order, batch}};
+	}
+	static SourceContract Forward(SourceRouting routing) {
+		return {routing, {}};
+	}
+};
 
 //! Immutable implementation semantics. The enclosing expression owns its input slots.
 class PhysicalOperator {
@@ -31,6 +49,10 @@ public:
 	//! Logical steps in root-to-input order when one physical input covers a unary chain.
 	virtual optional_ptr<const vector<GroupExpressionId>> UnaryCoverage() const {
 		return nullptr;
+	}
+
+	//! Initialize the local algorithm and its invariant resource requirements before metadata costing.
+	virtual void ConfigureCost(CostInput &input) const {
 	}
 
 	virtual optional_ptr<const LocalCostModel> CostModel() const {
@@ -49,8 +71,17 @@ public:
 		return {};
 	}
 
+	virtual idx_t SourceChild() const {
+		return 0;
+	}
+
 	virtual SourceBehavior Sources() const {
 		return SourceBehavior::MULTIPLE;
+	}
+
+	virtual SourceContract SourceProperties() const {
+		return Sources() == SourceBehavior::PROBE ? SourceContract::Forward(SourceRouting::INPUT)
+		                                          : SourceContract::Own(OrderPreservationType::NO_ORDER);
 	}
 
 	virtual optional_ptr<const OrderSpec> EnforcedOrder() const {

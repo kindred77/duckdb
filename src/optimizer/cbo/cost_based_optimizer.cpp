@@ -19,7 +19,7 @@
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/reference_map.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
@@ -391,7 +391,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		eligible->key_domains = has_grouped_input && !recursive && !plan.CTEContainsDML() &&
 		                        DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
 	}
-	return !has_delim || NativePhysicalPlanBuilder::HasValidDelimScopes(context, plan);
+	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }
 
 static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budget) {
@@ -488,15 +488,13 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		       CanOptimizeStatement(context, *plan.children.front(), depth + 1, admission);
 	}
 	if (plan.type == LogicalOperatorType::LOGICAL_EXPORT) {
-		if (!NativePhysicalPlanBuilder::IsSupported(plan, NativePhysicalImplementation::EXPORT_DATABASE,
-		                                            plan.children.size())) {
+		if (!NativeAdmission::IsSupported(plan, NativePhysicalImplementation::EXPORT_DATABASE, plan.children.size())) {
 			return false;
 		}
 		return CanOptimizeStatement(context, *plan.children.front(), depth + 1, admission);
 	}
 	if (IsOrderedActionList(plan)) {
-		if (!NativePhysicalPlanBuilder::IsSupported(plan, NativePhysicalImplementation::UNION_ALL,
-		                                            plan.children.size())) {
+		if (!NativeAdmission::IsSupported(plan, NativePhysicalImplementation::UNION_ALL, plan.children.size())) {
 			return false;
 		}
 		for (auto &action : plan.children) {
@@ -508,7 +506,7 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 		return true;
 	}
 	if (auto sink = StatementSink(plan.type)) {
-		return NativePhysicalPlanBuilder::IsSupported(plan, *sink, plan.children.size()) &&
+		return NativeAdmission::IsSupported(plan, *sink, plan.children.size()) &&
 		       CanOptimizePlan(context, *plan.children[0], depth + 1, admission);
 	}
 	if (plan.type == LogicalOperatorType::LOGICAL_EXPLAIN) {
@@ -520,7 +518,7 @@ bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, i
 unique_ptr<cbo::PhysicalExpression> MakePhysicalStatementNode(unique_ptr<LogicalOperator> logical,
                                                               NativePhysicalImplementation implementation, idx_t stage,
                                                               double selected_cost) {
-	const auto family = EncodeNativePhysicalOperator(implementation);
+	const auto family = NativeFamily(implementation);
 	auto wrapper =
 	    MakeNativeExpression(make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size()));
 	NativeBinding(*wrapper).physical_operator = family;

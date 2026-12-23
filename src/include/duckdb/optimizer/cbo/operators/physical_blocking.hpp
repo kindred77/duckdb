@@ -36,6 +36,17 @@ public:
 		return SourceBehavior::SINGLE;
 	}
 
+	SourceContract SourceProperties() const override {
+		return SourceContract::Own(ALGORITHM == CostOperation::PARTITIONED_AGGREGATE ||
+		                                   ALGORITHM == CostOperation::UNGROUPED_AGGREGATE
+		                               ? OrderPreservationType::INSERTION_ORDER
+		                               : OrderPreservationType::NO_ORDER);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = ALGORITHM;
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
@@ -93,6 +104,14 @@ public:
 		output.order = order;
 		output.single_source = true;
 		output.native_single_source = true;
+	}
+
+	SourceContract SourceProperties() const override {
+		return SourceContract::Own(OrderPreservationType::FIXED_ORDER, true);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = CostOperation::SORT;
 	}
 
 	optional_ptr<const LocalCostModel> CostModel() const override {

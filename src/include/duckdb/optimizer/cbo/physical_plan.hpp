@@ -11,6 +11,13 @@ namespace cbo {
 class PhysicalBinding {
 public:
 	virtual ~PhysicalBinding() = default;
+	template <class T>
+	optional_ptr<const T> TryGet() const {
+		if (&BindingType() != &Tag<T>()) {
+			return nullptr;
+		}
+		return static_cast<const T &>(*this);
+	}
 
 	template <class T>
 	T &Get() {

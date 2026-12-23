@@ -146,67 +146,6 @@ private:
 	TableIndex original;
 };
 
-NativeSelectedProgram CopySelectedProgram(const NativeCandidateParameters &parameters) {
-	switch (parameters.implementation) {
-	case NativePhysicalImplementation::FILTER:
-		if (auto choice = parameters.GetProgram<cbo::FilterImplementation>()) {
-			return choice;
-		}
-		return std::monostate();
-	case NativePhysicalImplementation::TABLE_SCAN:
-		return parameters.GetProgram<TableScanPlan>();
-	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_FILTER: {
-		auto program = parameters.GetProgram<TableScanPlan>();
-		if (!program) {
-			throw InternalException("Missing frozen staged source program");
-		}
-		return program;
-	}
-	case NativePhysicalImplementation::MATERIALIZED_CTE:
-		return parameters.GetProgram<NativeCTEParameters>();
-	case NativePhysicalImplementation::ASOF_LOOP_JOIN: {
-		auto program = parameters.GetProgram<NativeAsOfLoopPlan>();
-		if (!program) {
-			throw InternalException("Selected ASOF loop has no bound aggregates");
-		}
-		return program;
-	}
-	case NativePhysicalImplementation::WINDOW: {
-		auto program = parameters.GetProgram<NativeWindowRecipe>();
-		if (!program) {
-			throw InternalException("Selected Window has no frozen native program");
-		}
-		return program;
-	}
-	case NativePhysicalImplementation::SAMPLE:
-	case NativePhysicalImplementation::SAMPLE_SCAN: {
-		auto program = parameters.GetProgram<NativeSampleRecipe>();
-		if (!program) {
-			throw InternalException("Selected SAMPLE has no frozen native program");
-		}
-		return program;
-	}
-	case NativePhysicalImplementation::TABLE_IN_OUT: {
-		auto program = parameters.GetProgram<NativeTableInOutInputPlan>();
-		if (!program) {
-			throw InternalException("Missing frozen native table-in-out program");
-		}
-		return program;
-	}
-	case NativePhysicalImplementation::LIMITED_DISTINCT: {
-		auto program = parameters.GetProgram<NativeLimitedDistinctPlan>();
-		if (!program) {
-			throw InternalException("Missing frozen native LimitedDistinct program");
-		}
-		return program;
-	}
-	default:
-		return std::monostate();
-	}
-}
-
 bool UsesSetInputPositions(LogicalOperatorType type) {
 	return type == LogicalOperatorType::LOGICAL_PIVOT || type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
 	       type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
@@ -215,7 +154,7 @@ bool UsesSetInputPositions(LogicalOperatorType type) {
 
 void InstallAggregateProgram(LogicalOperator &logical, const NativeCandidateParameters &recipe,
                              const column_binding_map_t<ColumnBinding> &replacements, SearchBudget &budget) {
-	const auto program = std::get_if<NativeAggregateCandidateProgram>(&recipe.program);
+	const auto program = cbo::ReadParameters<NativeAggregateCandidateProgram, false>(recipe.parameters);
 	if (program && program->expressions) {
 		if (logical.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			throw InternalException("Selected aggregate metadata has a different operator layout");
@@ -373,7 +312,18 @@ private:
 		NativeBinding(*result).implementation = recipe.implementation;
 		NativeBinding(*result).physical_operator = recipe.physical_operator;
 		if (recipe.implementation == NativePhysicalImplementation::PROJECTION) {
-			NativeBinding(*result).omit_projection = plan.input.operation == CostOperation::PASS_THROUGH;
+			NativeBinding(*result).Prepare<ProjectionExecution>().omit =
+			    plan.input.operation == CostOperation::PASS_THROUGH;
+		}
+		if (recipe.implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE &&
+		    purpose == NativeSelectionPurpose::EXECUTION) {
+			const auto &child = *plan.children.at(0);
+			auto columns =
+			    provider.GetSingleValuePartitionColumns(child, child.key.required.single_value_partitions, budget);
+			if (!columns) {
+				throw InternalException("Selected partition source no longer satisfies the grouping request");
+			}
+			NativeBinding(*result).Prepare<AggregateExecution>().partition_columns = std::move(*columns);
 		}
 		result->source_stage = plan.key.stage.index;
 		result->source_cost_context = plan.id.index;
@@ -383,7 +333,7 @@ private:
 		result->enforcer = plan.enforcer;
 		result->single_source = plan.properties.single_source;
 		if (plan.enforcer) {
-			const auto keys = std::get_if<vector<BoundOrderByNode>>(&recipe.program);
+			const auto keys = recipe.EnforcedKeys();
 			if (!keys || keys->size() != recipe.enforced_order.keys.size()) {
 				throw InternalException("Selected native ORDER lost its normalized keys");
 			}
@@ -402,7 +352,9 @@ private:
 					    memo.GetOperatorSnapshot(path[i]).CopyOperatorWithoutChildren());
 				}
 			}
-			NativeBinding(*result).program = CopySelectedProgram(recipe);
+			if (recipe.parameters) {
+				NativeBinding(*result).parameters = recipe.parameters->Extract();
+			}
 		}
 		TableIndex cte_id;
 		TableIndex cte_instance;
@@ -416,7 +368,7 @@ private:
 			                   recipe.implementation == NativePhysicalImplementation::TABLE_IN_OUT;
 			if (logical.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 				auto &cte = logical.Cast<LogicalMaterializedCTE>();
-				cte_parameters = std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*result).program);
+				cte_parameters = NativeBinding(*result).Require<NativeCTEParameters>();
 				if (!cte_parameters || cte_parameters->execution_policy != plan.input.cte_policy ||
 				    cte_parameters->direct_grouped_consumers != plan.input.direct_grouped_consumers) {
 					throw InternalException("Native selection has inconsistent CTE execution policy");
@@ -530,7 +482,7 @@ private:
 					auto &filter = entry.logical.get().Cast<LogicalTopKeyFilter>();
 					auto program = make_shared_ptr<NativeTopKeyRecipe>(context, filter, pair.dynamic_filter_candidate);
 					program->Bind(context, filter);
-					NativeBinding(entry.selected.get()).program = std::move(program);
+					NativeBinding(entry.selected.get()).Set(std::move(program));
 				}
 			}
 			for (auto &entry : top_ns) {
@@ -538,7 +490,7 @@ private:
 				auto &top = entry.logical.get().Cast<LogicalTopN>();
 				auto program = make_shared_ptr<NativeTopNRecipe>(context, top);
 				program->Bind(context, top);
-				NativeBinding(entry.selected.get()).program = std::move(program);
+				NativeBinding(entry.selected.get()).Set(std::move(program));
 			}
 		};
 		return RunNativeLogicalView(std::move(root), bind, checkpoint, record);
@@ -693,7 +645,7 @@ private:
 		if (++nodes > selection_node_limit || ++deepest_node >= selection_depth_limit) {
 			throw InvalidInputException("Native selection layout limit exceeded");
 		}
-		const auto family = EncodeNativePhysicalOperator(NativePhysicalImplementation::PROJECTION);
+		const auto family = NativeFamily(NativePhysicalImplementation::PROJECTION);
 		auto layout = MakeNativeExpression(make_shared_ptr<cbo::PhysicalLayout>(family, root->output_positions));
 		NativeBinding(*layout).physical_operator = family;
 		NativeBinding(*layout).implementation = NativePhysicalImplementation::PROJECTION;

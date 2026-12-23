@@ -948,7 +948,7 @@ struct SearchEngine::State {
 		cost->context = id;
 		cost->key = context.key;
 		cost->implementation = candidate.implementation;
-		cost->native_parameters = candidate.native_parameters;
+		cost->parameters = candidate.parameters;
 		cost->optimization_request = candidate.optimization_request;
 		cost->derive_plan_statistics = candidate.derive_plan_statistics;
 		cost->expression = candidate.expression;
@@ -981,7 +981,7 @@ struct SearchEngine::State {
 		record->cost = std::move(cost);
 		record->pruned = pruned;
 		if (pruned || !record->cost.feasible) {
-			record->native_parameters.reset();
+			record->parameters.reset();
 		}
 		record->state = CostContextState::COSTED;
 		context.cost_contexts.push_back(record);
@@ -1051,19 +1051,19 @@ struct SearchEngine::State {
 			}
 		} else {
 			finalized.implementation = candidate.implementation;
-			finalized.native_parameters = candidate.native_parameters;
+			finalized.parameters = candidate.parameters;
 			finalized.properties = candidate.derive(context.key.required, ChildPropertyReferences(children));
 			finalized.cost = candidate.cost;
 			CheckStable();
 		}
-		if (candidate.native_parameters && !finalized.native_parameters) {
-			throw InternalException("Native candidate lost its finalized implementation parameters");
+		if (candidate.parameters && !finalized.parameters) {
+			throw InternalException("Candidate lost its finalized implementation parameters");
 		}
 		if (finalized.statistics) {
 			plan->RefineStatistics(*finalized.statistics, budget);
 		}
 		plan->implementation = finalized.implementation;
-		plan->native_parameters = std::move(finalized.native_parameters);
+		plan->parameters = std::move(finalized.parameters);
 		plan->properties = std::move(finalized.properties);
 		auto &properties = plan->properties;
 		properties.Validate(context.key.environment.topology);
@@ -1395,7 +1395,7 @@ struct SearchEngine::State {
 				    seed->input.operation == CostOperation::CTE &&
 				    seed->input.cte_policy == CTEExecutionPolicy::ADAPTIVE &&
 				    (!deferred_admissions.count(seed->id.index) ||
-				     (candidate.native_parameters && seed->children.size() == 2 &&
+				     (candidate.parameters && seed->children.size() == 2 &&
 				      seed->children[1]->input.operation == CostOperation::CTE &&
 				      deferred_admissions.count(seed->children[1]->id.index)))) {
 					frame.Advance();

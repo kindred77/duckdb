@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include <set>
 #include "duckdb/storage/database_size.hpp"
@@ -4559,8 +4560,8 @@ TEST_CASE("RocksDB prices and replays all three scan implementations for the sam
 					CHECK((candidate->input.scan_work->index_gets > 0) == (kind == Scan::LOOKUP_TABLE_SCAN));
 					auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *candidate, provider, budget,
 					                                                     *planner.binder);
-					REQUIRE(tree->implementation == kind);
-					plans.emplace(kind, NativePhysicalPlanBuilder::Plan(context, std::move(tree)));
+					REQUIRE(NativeBinding(*tree).implementation == kind);
+					plans.emplace(kind, SealAndTranslate(context, std::move(tree)));
 				}
 			}
 			REQUIRE(plans.size() == (pruning ? 1 : 3));

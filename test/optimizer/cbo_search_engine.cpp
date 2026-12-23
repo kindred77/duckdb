@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include "cbo_cost_graph.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -5444,7 +5445,7 @@ TEST_CASE("CBO reprices previously optimized groups after two staged projection 
 	vector<unique_ptr<PhysicalPlan>> plans;
 	for (auto group : groups) {
 		auto selection = NativePlanSelection::ExtractPhysicalTree(memo, group, *winner, provider, budget, *binder);
-		plans.push_back(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)));
+		plans.push_back(SealAndTranslate(*con.context, std::move(selection)));
 	}
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 	owner.properties.always_require_rebind = false;
@@ -5667,7 +5668,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	auto selection =
 	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+	owner.physical_plan = SealAndTranslate(*con.context, std::move(selection));
 	owner.names = planner.names;
 	owner.types = planner.types;
 	owner.properties = planner.properties;
@@ -5815,7 +5816,7 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 		auto selection =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+		owner.physical_plan = SealAndTranslate(*con.context, std::move(selection));
 		owner.names = planner.names;
 		owner.types = planner.types;
 		owner.properties = planner.properties;

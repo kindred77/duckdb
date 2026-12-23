@@ -1,6 +1,8 @@
+#include "cbo_plan_fixture.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
@@ -79,14 +81,20 @@ NativePhysicalImplementation FixtureImplementation(LogicalOperator &op, NativePh
 
 unique_ptr<cbo::PhysicalExpression>
 MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> logical,
-                         NativePhysicalImplementation join = NativePhysicalImplementation::HASH_JOIN) {
-	auto selected = MakeNativeExpression();
-	NativeBinding(*selected).implementation = FixtureImplementation(*logical, join);
-	NativeBinding(*selected).physical_operator = EncodeNativePhysicalOperator(NativeBinding(*selected).implementation);
+                         NativePhysicalImplementation join = NativePhysicalImplementation::HASH_JOIN,
+                         CTEExecutionPolicy policy = CTEExecutionPolicy::ADAPTIVE) {
+	auto kind = FixtureImplementation(*logical, join);
+	auto family = kind == NativePhysicalImplementation::MATERIALIZED_CTE && policy == CTEExecutionPolicy::MATERIALIZE
+	                  ? PhysicalOperatorId(native_family::MATERIALIZED)
+	                  : NativeFamily(kind);
+	auto selected =
+	    MakeNativeExpression(make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size()));
+	NativeBinding(*selected).implementation = kind;
+	NativeBinding(*selected).physical_operator = family;
 	if (NativeBinding(*selected).implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
 		logical->ResolveOperatorTypes();
-		NativeBinding(*selected).program = NativeCTEParameters::Freeze(
-		    context, logical->children[0]->types, logical->Cast<LogicalMaterializedCTE>().materialize);
+		NativeBinding(*selected).Set(NativeCTEParameters::Freeze(context, logical->children[0]->types,
+		                                                         logical->Cast<LogicalMaterializedCTE>().materialize));
 	}
 	for (auto &child : logical->children) {
 		selected->children.push_back(MakeNativeBuilderFixture(context, std::move(child), join));
@@ -151,7 +159,7 @@ TEST_CASE("CBO builder constructs the fixed join algorithm without legacy resele
 		REQUIRE(join);
 		join->Cast<LogicalComparisonJoin>().left_projection_map = {ProjectionIndex(1)};
 		LogicalDependencyList dependencies;
-		auto plan = NativePhysicalPlanBuilder::Plan(
+		auto plan = SealAndTranslate(
 		    *con.context, MakeNativeBuilderFixture(*con.context, std::move(logical), implementation), dependencies);
 		REQUIRE(dependencies.Set().size() == 2);
 		auto expected = implementation == NativePhysicalImplementation::HASH_JOIN
@@ -174,11 +182,10 @@ TEST_CASE("CBO builder rejects incomplete or mismatched selected nodes before co
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, nullptr), Catch::Contains("no root"));
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, nullptr), Catch::Contains("no root"));
 	auto selected = MakeNativeBuilderFixture(*con.context, BindPhysicalQuery(con, "SELECT 42"));
 	NativeBinding(*selected).implementation = NativePhysicalImplementation::HASH_JOIN;
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected)),
-	                    Catch::Contains("implementation"));
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected)), Catch::Contains("implementation"));
 	con.Rollback();
 }
 
@@ -210,7 +217,7 @@ TEST_CASE("CBO fixed native graphs execute and reuse after binder destruction", 
 				Planner planner(*con.context);
 				planner.CreatePlan(std::move(parser.statements[0]));
 				auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-				owner.physical_plan = NativePhysicalPlanBuilder::Plan(
+				owner.physical_plan = SealAndTranslate(
 				    *con.context, MakeNativeBuilderFixture(*con.context, std::move(planner.plan), implementation));
 				owner.names = planner.names;
 				owner.types = planner.types;
@@ -253,15 +260,13 @@ TEST_CASE("CBO fixed native builder rejects illegal join algorithms and malforme
 	con.BeginTransaction();
 	auto selected = MakeNativeBuilderFixture(
 	    *con.context, BindPhysicalQuery(con, "SELECT * FROM cb_illegal_left a JOIN cb_illegal_right b ON a.k<b.k"));
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected)),
-	                    Catch::Contains("requires equality"));
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected)), Catch::Contains("requires equality"));
 	selected = MakeNativeBuilderFixture(*con.context, BindPhysicalQuery(con, "SELECT 42"));
 	selected->children.emplace_back(nullptr);
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected)),
-	                    Catch::Contains("missing child"));
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected)), Catch::Contains("missing child"));
 	selected = MakeNativeBuilderFixture(*con.context, BindPhysicalQuery(con, "SELECT 42"));
 	selected->children.push_back(MakeNativeBuilderFixture(*con.context, BindPhysicalQuery(con, "SELECT 43")));
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected)),
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected)),
 	                    Catch::Contains("does not match logical operator"));
 	con.Rollback();
 }
@@ -279,12 +284,10 @@ TEST_CASE("CBO native builder checks selection ownership before dependency callb
 	};
 	auto selected = MakeNativeBuilderFixture(*con.context, std::move(logical));
 	selected->children.emplace_back(nullptr);
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected)),
-	                    Catch::Contains("missing child"));
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected)), Catch::Contains("missing child"));
 	selected = MakeNativeBuilderFixture(*con.context, BindPhysicalQuery(con, "SELECT 42"));
 	con.Interrupt();
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected)),
-	                    Catch::Contains("Interrupted!"));
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected)), Catch::Contains("Interrupted!"));
 	con.Rollback();
 }
 
@@ -316,7 +319,7 @@ TEST_CASE("CBO direct native preflight rejects a later child before any dependen
 	REQUIRE(join.children.size() == 2);
 	REQUIRE(NativeBinding(*join.children[1]).implementation == NativePhysicalImplementation::TABLE_SCAN);
 	NativeBinding(*join.children[1]).implementation = NativePhysicalImplementation::DUMMY_SCAN;
-	REQUIRE_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.root)),
+	REQUIRE_THROWS_WITH(SealAndTranslate(*con.context, std::move(selected.root)),
 	                    Catch::Contains("does not match logical operator"));
 	CHECK(direct_preflight_dependency_calls == 0);
 	con.Rollback();
@@ -350,7 +353,7 @@ TEST_CASE("CBO direct physical builder executes ordinary selected plans",
 		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selected.root));
+		owner.physical_plan = SealAndTranslate(*con.context, std::move(selected.root));
 		owner.properties.always_require_rebind = false;
 		root = owner.physical_plan->Root();
 	}
@@ -380,7 +383,7 @@ TEST_CASE("CBO native builder retains the native debug vector wrapper", "[cbo][c
 	con.BeginTransaction();
 	auto logical = BindPhysicalQuery(con, "SELECT 42");
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	auto plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+	auto plan = SealAndTranslate(*con.context, std::move(selection));
 	REQUIRE(plan->Root().type == PhysicalOperatorType::VERIFY_VECTOR);
 	REQUIRE(plan->Root().GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
 	con.Rollback();
@@ -418,9 +421,9 @@ TEST_CASE("CBO fixed CTE graphs retain selected join kernels and execute complet
 		REQUIRE(FindLogicalType(*planner.plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE));
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		owner.physical_plan.reset();
-		CHECK_NOTHROW(
-		    owner.physical_plan = NativePhysicalPlanBuilder::Plan(
-		        *con.context, MakeNativeBuilderFixture(*con.context, std::move(planner.plan), implementation)));
+		CHECK_NOTHROW(owner.physical_plan =
+		                  SealAndTranslate(*con.context, MakeNativeBuilderFixture(*con.context, std::move(planner.plan),
+		                                                                          implementation)));
 		if (!owner.physical_plan) {
 			con.Rollback();
 			return;
@@ -507,7 +510,7 @@ TEST_CASE("CBO fixed CTE scopes reject invalid consumers before dependency callb
 		owner.children[0] = std::move(self);
 	}
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)), Catch::Contains("CTE"));
+	CHECK_THROWS_WITH(SealAndTranslate(*con.context, std::move(selection)), Catch::Contains("CTE"));
 	con.Rollback();
 }
 
@@ -531,7 +534,7 @@ TEST_CASE("CBO fixed CTE producers evaluate side effects once per row and per ex
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-		owner.physical_plan = NativePhysicalPlanBuilder::Plan(
+		owner.physical_plan = SealAndTranslate(
 		    *con.context, MakeNativeBuilderFixture(*con.context, std::move(planner.plan), implementation));
 		auto cte = FindPhysicalType(owner.physical_plan->Root(), PhysicalOperatorType::CTE);
 		REQUIRE(cte);
@@ -653,7 +656,7 @@ TEST_CASE("CBO CTE extraction isolates producer and consumer identities across f
 					auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical), implementation);
 					auto &owner =
 					    *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
-					owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+					owner.physical_plan = SealAndTranslate(*con.context, std::move(selection));
 					owner.names = planner.names;
 					owner.types = planner.types;
 					owner.properties = planner.properties;
@@ -718,7 +721,7 @@ TEST_CASE("CBO CTE extraction restores a selected producer permutation before co
 	REQUIRE(cte);
 	CHECK(cte->children[0]->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::VARCHAR});
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	REQUIRE_NOTHROW(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)));
+	REQUIRE_NOTHROW(SealAndTranslate(*con.context, std::move(selection)));
 	REQUIRE_THROWS(memo.ExtractLogicalPlan(consumer, *planner.binder, budget));
 	con.Rollback();
 }
@@ -738,25 +741,25 @@ TEST_CASE("CBO frozen CTE parameters reject missing or changed logical contracts
 	auto owner = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
 	REQUIRE(owner);
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	auto parameters = std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*selection).program);
+	auto parameters = NativeBinding(*selection).Require<NativeCTEParameters>();
 	REQUIRE(parameters);
 	SECTION("missing parameters") {
-		NativeBinding(*selection).program = std::monostate();
+		NativeBinding(*selection).parameters.reset();
 	}
 	SECTION("different producer type") {
-		NativeBinding(*selection).program =
-		    NativeCTEParameters::Freeze(*con.context, {LogicalType::VARCHAR}, parameters->materialize);
+		NativeBinding(*selection)
+		    .Set(NativeCTEParameters::Freeze(*con.context, {LogicalType::VARCHAR}, parameters->materialize));
 	}
 	SECTION("different producer arity") {
-		NativeBinding(*selection).program = NativeCTEParameters::Freeze(*con.context, {}, parameters->materialize);
+		NativeBinding(*selection).Set(NativeCTEParameters::Freeze(*con.context, {}, parameters->materialize));
 	}
 	SECTION("different materialization policy") {
 		owner->Cast<LogicalMaterializedCTE>().materialize = CTEMaterialize::CTE_MATERIALIZE_NEVER;
 	}
 	SECTION("parameters attached to a consumer") {
-		NativeBinding(NativeFixtureCTEConsumer(*selection->children[1])).program = parameters;
+		NativeBinding(NativeFixtureCTEConsumer(*selection->children[1])).Set(parameters);
 	}
-	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)), Catch::Contains("CTE"));
+	CHECK_THROWS_WITH(SealAndTranslate(*con.context, std::move(selection)), Catch::Contains("CTE"));
 	con.Rollback();
 }
 
@@ -776,22 +779,22 @@ TEST_CASE("CBO native CTE preflight preserves the selected execution policy",
 			throw InternalException("CTE dependency ran before policy validation");
 		};
 	}
-	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	NativeBinding(*selection).physical_operator = EncodeNativePhysicalOperator(
-	    NativeBinding(*selection).implementation, selected_policy == CTEExecutionPolicy::MATERIALIZE);
-	const auto &parameters = *std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*selection).program);
+	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical), NativePhysicalImplementation::HASH_JOIN,
+	                                          selected_policy);
+	const auto &parameters = *NativeBinding(*selection).Require<NativeCTEParameters>();
 	const auto program_policy = same_policy
 	                                ? selected_policy
 	                                : (selected_policy == CTEExecutionPolicy::ADAPTIVE ? CTEExecutionPolicy::MATERIALIZE
 	                                                                                   : CTEExecutionPolicy::ADAPTIVE);
-	NativeBinding(*selection).program = NativeCTEParameters::Freeze(
-	    *con.context, parameters.producer_types, parameters.materialize, nullopt, nullopt, program_policy);
+	NativeBinding(*selection)
+	    .Set(NativeCTEParameters::Freeze(*con.context, parameters.producer_types, parameters.materialize, nullopt,
+	                                     nullopt, program_policy));
 	if (same_policy) {
-		auto result = NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection));
+		auto result = SealAndTranslate(*con.context, std::move(selection));
 		REQUIRE(result->Root().type == PhysicalOperatorType::CTE);
 		CHECK(bool(result->Root().Cast<PhysicalCTE>().exchange) == (selected_policy == CTEExecutionPolicy::ADAPTIVE));
 	} else {
-		CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)),
+		CHECK_THROWS_WITH(SealAndTranslate(*con.context, std::move(selection)),
 		                  Catch::Contains("selected CTE execution policy"));
 	}
 	con.Rollback();
@@ -806,13 +809,13 @@ TEST_CASE("CBO frozen CTE parameters verify selected source declarations against
 	con.BeginTransaction();
 	auto logical = BindPhysicalQuery(con, "WITH q AS MATERIALIZED (SELECT k FROM cb_cte_source) SELECT k FROM q");
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	auto parameters = std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*selection).program);
+	auto parameters = NativeBinding(*selection).Require<NativeCTEParameters>();
 	REQUIRE(parameters);
-	NativeBinding(*selection).program =
-	    NativeCTEParameters::Freeze(*con.context, parameters->producer_types, parameters->materialize,
-	                                batch ? optional<OrderPreservationType>() : OrderPreservationType::FIXED_ORDER,
-	                                batch ? optional<bool>(false) : optional<bool>());
-	CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)),
+	NativeBinding(*selection)
+	    .Set(NativeCTEParameters::Freeze(*con.context, parameters->producer_types, parameters->materialize,
+	                                     batch ? optional<OrderPreservationType>() : OrderPreservationType::FIXED_ORDER,
+	                                     batch ? optional<bool>(false) : optional<bool>()));
+	CHECK_THROWS_WITH(SealAndTranslate(*con.context, std::move(selection)),
 	                  Catch::Contains("CTE producer source declarations"));
 	con.Rollback();
 }
@@ -826,17 +829,17 @@ TEST_CASE("CBO frozen CTE producer types preserve collation in constructor valid
 	con.BeginTransaction();
 	auto logical = BindPhysicalQuery(con, "WITH q AS MATERIALIZED (SELECT k FROM cb_cte_collation) SELECT k FROM q");
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	auto parameters = std::get<shared_ptr<const NativeCTEParameters>>(NativeBinding(*selection).program);
+	auto parameters = NativeBinding(*selection).Require<NativeCTEParameters>();
 	REQUIRE(parameters);
 	REQUIRE(parameters->producer_types.size() == 1);
 	REQUIRE(parameters->producer_types[0].EqualsIncludingCollation(LogicalType::VARCHAR_COLLATION("nocase")));
 	if (changed) {
-		NativeBinding(*selection).program =
-		    NativeCTEParameters::Freeze(*con.context, {LogicalType::VARCHAR}, parameters->materialize);
-		CHECK_THROWS_WITH(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)),
+		NativeBinding(*selection)
+		    .Set(NativeCTEParameters::Freeze(*con.context, {LogicalType::VARCHAR}, parameters->materialize));
+		CHECK_THROWS_WITH(SealAndTranslate(*con.context, std::move(selection)),
 		                  Catch::Contains("CTE producer type changed"));
 	} else {
-		CHECK_NOTHROW(NativePhysicalPlanBuilder::Plan(*con.context, std::move(selection)));
+		CHECK_NOTHROW(SealAndTranslate(*con.context, std::move(selection)));
 	}
 	con.Rollback();
 }

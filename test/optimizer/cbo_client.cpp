@@ -10,7 +10,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/execution/native_physical_plan_builder.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -1542,27 +1542,27 @@ TEST_CASE("CBO mark metadata requires typed null-safe correlation keys and nativ
 	};
 	join.conditions.push_back(condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM));
 	join.mark_types = {LogicalType::INTEGER};
-	CHECK(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::NESTED_LOOP_JOIN, 2));
+	CHECK(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::NESTED_LOOP_JOIN, 2));
 	join.mark_types[0] = LogicalType::VARCHAR;
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
 	join.mark_types[0] = LogicalType::INTEGER;
 	join.conditions[0] = condition(ExpressionType::COMPARE_EQUAL);
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
 	join.conditions[0] = condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 	join.conditions.push_back(condition(ExpressionType::COMPARE_EQUAL));
-	CHECK(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::NESTED_LOOP_JOIN, 2));
+	CHECK(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::NESTED_LOOP_JOIN, 2));
 	join.conditions.back() = condition(ExpressionType::COMPARE_NOT_DISTINCT_FROM);
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
 	join.conditions.back() = condition(ExpressionType::COMPARE_EQUAL);
 	join.conditions.push_back(condition(ExpressionType::COMPARE_EQUAL));
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
 	join.conditions.pop_back();
 	join.conditions.pop_back();
 	join.duplicate_eliminated_columns.push_back(
 	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))));
-	CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
+	CHECK_FALSE(NativeAdmission::IsSupported(join, NativePhysicalImplementation::HASH_JOIN, 2));
 }
 
 TEST_CASE("CBO singleton preparation does not turn an empty preserving join into a cross product",

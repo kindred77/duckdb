@@ -73,7 +73,9 @@ struct CTEStatisticsInput {
 };
 
 struct CostContext;
-struct NativeCandidateParameters;
+namespace cbo {
+class PhysicalBinding;
+}
 
 struct CTEPlanInput {
 	TableIndex cte;
@@ -130,7 +132,7 @@ struct CostContext {
 	vector<shared_ptr<const CostContext>> children;
 	//! Session-local identity for bounded comparisons of shared selection graphs.
 	CostContextId id;
-	shared_ptr<const NativeCandidateParameters> native_parameters;
+	shared_ptr<const cbo::PhysicalBinding> parameters;
 	void DeriveStatistics(const Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget);
 	bool OwnsStatistics() const;
 	void RefineStatistics(const PlanStatistics &statistics, SearchBudget &budget);
@@ -177,7 +179,7 @@ struct FinalizedCandidate {
 	DerivedProperties properties;
 	CostInput cost;
 	optional<PlanStatistics> statistics;
-	shared_ptr<const NativeCandidateParameters> native_parameters;
+	shared_ptr<const cbo::PhysicalBinding> parameters;
 };
 
 struct SearchCandidate {
@@ -206,7 +208,7 @@ struct SearchCandidate {
 	std::function<DerivedProperties(const RequiredProperties &, const vector<reference<const DerivedProperties>> &)>
 	    derive;
 	//! Immutable parameters provided by the native implementation provider.
-	shared_ptr<const NativeCandidateParameters> native_parameters;
+	shared_ptr<const cbo::PhysicalBinding> parameters;
 	vector<idx_t> GetChildOptimizationOrder() const;
 };
 

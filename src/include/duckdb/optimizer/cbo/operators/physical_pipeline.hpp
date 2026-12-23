@@ -47,6 +47,30 @@ public:
 		return OPERATION == CostOperation::FOLDED_VALUES ? SourceBehavior::SINGLE : SourceBehavior::PROBE;
 	}
 
+	SourceContract SourceProperties() const override {
+		if constexpr (OPERATION == CostOperation::FOLDED_VALUES) {
+			return SourceContract::Own(OrderPreservationType::INSERTION_ORDER, true);
+		}
+		return SourceContract::Forward(SourceRouting::INPUT);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = OPERATION;
+		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT || OPERATION == CostOperation::FOLDED_VALUES ||
+		              OPERATION == CostOperation::RUNTIME_VALUES) {
+			input.memory_check_deferred = true;
+		}
+		if constexpr (OPERATION == CostOperation::FOLDED_VALUES || OPERATION == CostOperation::RUNTIME_VALUES) {
+			input.fixed_memory_bytes = 2 * double(STANDARD_VECTOR_SIZE) * input.output.width_bytes;
+		}
+		if constexpr (OPERATION == CostOperation::FOLDED_VALUES) {
+			input.can_spill = true;
+		}
+		if constexpr (OPERATION == CostOperation::PIVOT) {
+			input.pivot_columns = this->Parameters().bound_pivot.pivot_values.size();
+		}
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
@@ -103,6 +127,10 @@ public:
 			throw InternalException("Invalid sample input slot");
 		}
 		input.sample_scan_input = pushed;
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
 	}
 
 	optional_ptr<const LocalCostModel> CostModel() const override {

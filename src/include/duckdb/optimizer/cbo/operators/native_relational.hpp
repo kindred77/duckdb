@@ -27,6 +27,25 @@ public:
 		return semantics->GetOperator().template Cast<LOGICAL>();
 	}
 
+	SourceContract SourceProperties() const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			const auto &function = this->Parameters().function;
+			return SourceContract::Own(function.order_preservation_type, bool(function.get_partition_data));
+		}
+		return SourceContract::Forward(SourceRouting::INPUT);
+	}
+
+	void ConfigureCost(CostInput &input) const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			input.operation = CostOperation::SCAN;
+			input.memory_check_deferred = Parameters().function.in_out_function != nullptr;
+		} else if constexpr (LOGICAL::TYPE == LogicalFilter::TYPE) {
+			input.operation = CostOperation::FILTER;
+		} else {
+			input.operation = CostOperation::PROJECTION;
+		}
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return model;
 	}
