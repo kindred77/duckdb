@@ -1925,6 +1925,15 @@ TEST_CASE("CBO adaptive CTE materialization estimates do not become parent resid
 	auto combined = model.Estimate(parent, resources, {result});
 	REQUIRE(combined.feasible);
 	CHECK(combined.peak_memory_bytes == 272);
+	CHECK(result.deferred_admission);
+	CHECK(combined.deferred_admission);
+	auto exact = resources;
+	exact.memory_limit_bytes = 256;
+	auto admitted = model.Estimate(cte, exact, {CostEstimate(), CostEstimate()});
+	CHECK_FALSE(admitted.deferred_admission);
+	CHECK(model.Estimate(parent, exact, {admitted}).deferred_admission);
+	exact.memory_limit_bytes = 272;
+	CHECK_FALSE(model.Estimate(parent, exact, {admitted}).deferred_admission);
 	REQUIRE(combined.deferred_memory);
 	CHECK(combined.deferred_memory->required_peak_bytes == 16);
 	CHECK(combined.deferred_memory->conditional_peak_bytes == 256);

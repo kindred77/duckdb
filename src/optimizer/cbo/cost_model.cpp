@@ -1128,6 +1128,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			RejectCost(result, CostRejection::CHILD);
 			return result;
 		}
+		result.deferred_admission |= child.deferred_admission;
 		// The state scan identifies the existing recursive index. Only the probe pipeline runs.
 		if (input.operation == CostOperation::RECURSIVE_KEY_JOIN && i == 1) {
 			continue;
@@ -1712,6 +1713,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		conditional.required_peak_bytes = result.peak_memory_bytes;
 		result.deferred_memory = conditional;
 		result.peak_memory_bytes = AddCost(result.peak_memory_bytes, conditional.conditional_peak_bytes);
+	}
+	if (result.memory_check_deferred) {
+		// Compare both components before saturation. Conditional storage can still fit a hard limit.
+		const auto limit = resources.memory_limit_bytes;
+		result.deferred_admission |=
+		    !result.deferred_memory || (input.memory_check_deferred && input.operation != CostOperation::CTE) ||
+		    result.peak_memory_bytes > limit ||
+		    conditional.required_peak_bytes > MaxValue(0.0, limit - conditional.conditional_peak_bytes) ||
+		    conditional.conditional_peak_bytes > MaxValue(0.0, limit - conditional.required_peak_bytes);
 	}
 	cpu = MultiplyCost(cpu, input.executions);
 	read_bytes = MultiplyCost(read_bytes, input.executions);

@@ -6615,7 +6615,21 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 	auto alternative = parent;
 	alternative.implementation = ImplementationId(4);
 	alternative.physical_operator = PhysicalOperatorId(4);
-	alternative.op = make_shared_ptr<TestPhysicalOperator>(alternative.physical_operator);
+	class RefiningOperator final : public cbo::TypedPhysicalOperator<RefiningOperator> {
+	public:
+		explicit RefiningOperator(PhysicalOperatorId family) : TypedPhysicalOperator(family) {
+		}
+		bool MayRefineAfterCost() const override {
+			return true;
+		}
+		hash_t HashParameters() const override {
+			return 0;
+		}
+		bool Equals(const RefiningOperator &) const {
+			return true;
+		}
+	};
+	alternative.op = make_shared_ptr<RefiningOperator>(alternative.physical_operator);
 	alternative.finalize = [cost = parent.cost, unordered_work](const CostContext &plan, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(4);

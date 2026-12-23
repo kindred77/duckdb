@@ -515,7 +515,6 @@ struct SearchEngine::State {
 	idx_t cost_context_count = 0;
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
-	unordered_set<idx_t> deferred_admissions;
 	vector<unique_ptr<OptimizationContext>> contexts;
 	//! Sibling jobs can finalize before either cost is published. Do not retain discarded plans.
 	unordered_map<hash_t, weak_ptr<const CostContext>> logical_statistics;
@@ -878,7 +877,6 @@ struct SearchEngine::State {
 	struct PricingProgress {
 		vector<CostEstimate> children;
 		optional<CostEstimate> lower;
-		bool deferred_admission = false;
 		bool can_prune = true;
 		bool lower_started = false;
 	};
@@ -900,8 +898,8 @@ struct SearchEngine::State {
 	bool PreferPlan(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
 	                optional_ptr<FrontierCursor> cursor = nullptr) {
 		if (right) {
-			auto left_deferred = deferred_admissions.count(left->id.index) != 0;
-			auto right_deferred = deferred_admissions.count(right->id.index) != 0;
+			auto left_deferred = left->cost.deferred_admission;
+			auto right_deferred = right->cost.deferred_admission;
 			if (left_deferred != right_deferred) {
 				return !left_deferred;
 			}
@@ -1206,7 +1204,6 @@ struct SearchEngine::State {
 			}
 			auto &child = plan->children[children.size()];
 			children.push_back(child->cost);
-			pricing.deferred_admission |= deferred_admissions.count(child->id.index) != 0;
 			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.memory_check_deferred;
 		}
 		auto &input = plan->input;
@@ -1214,9 +1211,7 @@ struct SearchEngine::State {
 		const auto local_model = op->CostModel();
 		CostEstimate cost;
 		try {
-			// Even a dominated CTE can request a different producer order after costing.
-			if (pruning && !initial && pricing.can_prune && !context.frontier.empty() &&
-			    input.operation != CostOperation::CTE) {
+			if (pruning && !initial && pricing.can_prune && !context.frontier.empty() && !op->MayRefineAfterCost()) {
 				if (!pricing.lower) {
 					if (!pricing.lower_started && !budget.TryConsumeWork(SearchWork::GENERATE)) {
 						suspend();
@@ -1244,29 +1239,10 @@ struct SearchEngine::State {
 			suspend();
 			return;
 		}
-		auto deferred_admission = pricing.deferred_admission;
 		cursor.pricing.reset();
 		PublishCost(context, plan, cost);
 		if (!cost.feasible) {
 			return;
-		}
-		const auto memory_limit = context.key.environment.resources.memory_limit_bytes;
-		auto over_budget = cost.peak_memory_bytes > memory_limit;
-		if (cost.deferred_memory) {
-			const auto &memory = *cost.deferred_memory;
-			over_budget = over_budget ||
-			              memory.required_peak_bytes > MaxValue(0.0, memory_limit - memory.conditional_peak_bytes) ||
-			              memory.conditional_peak_bytes > MaxValue(0.0, memory_limit - memory.required_peak_bytes);
-		}
-		// A conditional estimate that fits is not a deferred allocation admission.
-		deferred_admission =
-		    deferred_admission || (cost.memory_check_deferred &&
-		                           (!cost.deferred_memory || over_budget ||
-		                            (input.memory_check_deferred && input.operation != CostOperation::CTE) ||
-		                            std::any_of(input.window_stages.begin(), input.window_stages.end(),
-		                                        [](const CostInput &stage) { return stage.memory_check_deferred; })));
-		if (deferred_admission) {
-			deferred_admissions.insert(plan->id.index);
 		}
 		if (initial && PreferPlan(plan, context.seed_plan)) {
 			context.seed_plan = plan;
@@ -1432,18 +1408,9 @@ struct SearchEngine::State {
 				}
 				ValidateCandidate(context, candidate);
 				RegisterPhysicalExpression(context, candidate, nullptr);
-				// Retry local admission failures. Leave combinations of nested fallbacks to optional search
-				// when the consumer CTE already requires deferred admission itself.
 				const auto &seed = context.seed_plan;
-				if (!candidate.optimization_request && candidate.cost.operation == CostOperation::CTE &&
-				    candidate.cost.cte_policy == CTEExecutionPolicy::MATERIALIZE &&
-				    !context.key.inputs.cte_plans.empty() && seed && seed->expression == candidate.expression &&
-				    seed->input.operation == CostOperation::CTE &&
-				    seed->input.cte_policy == CTEExecutionPolicy::ADAPTIVE &&
-				    (!deferred_admissions.count(seed->id.index) ||
-				     (candidate.parameters && seed->children.size() == 2 &&
-				      seed->children[1]->input.operation == CostOperation::CTE &&
-				      deferred_admissions.count(seed->children[1]->id.index)))) {
+				if (!candidate.optimization_request && seed && seed->expression == candidate.expression &&
+				    !candidate.op->ConsiderSeedAfter(*seed)) {
 					frame.Advance();
 					continue;
 				}

@@ -421,6 +421,8 @@ struct CostEstimate {
 	bool statistics_unknown = false;
 	bool memory_is_estimate = false;
 	bool memory_check_deferred = false;
+	//! At least one selected stage depends on admission at execution.
+	bool deferred_admission = false;
 	//! Keep both components explicitly: their saturated sum cannot recover the required peak.
 	optional<CostDeferredMemory> deferred_memory;
 

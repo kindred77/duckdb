@@ -113,6 +113,16 @@ public:
 	virtual void RefineInput(const InputRequestContext &, ChildOptimizationRequest &) const {
 	}
 
+	//! Pricing can produce another request even when this combination loses.
+	virtual bool MayRefineAfterCost() const {
+		return false;
+	}
+
+	//! Whether to try this implementation after another seed for the same expression.
+	virtual bool ConsiderSeedAfter(const CostContext &) const {
+		return true;
+	}
+
 	//! Called after child selection and property derivation, before costing or enforcement.
 	virtual bool ValidContext(const CostContext &) const {
 		return true;

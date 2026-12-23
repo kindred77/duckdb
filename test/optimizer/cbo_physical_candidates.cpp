@@ -717,6 +717,9 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	child->statistics = refined;
 	child->baseline_statistics = snapshot;
 	child->properties = selected.properties;
+	REQUIRE_THROWS_MATCHES(child->SelectedRelation(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selected executable child")));
+	child->state = CostContextState::COSTED;
 	CostContext owner;
 	owner.id = CostContextId(1);
 	owner.state = CostContextState::COSTING;

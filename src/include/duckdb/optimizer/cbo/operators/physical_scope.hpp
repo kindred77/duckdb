@@ -48,6 +48,24 @@ public:
 		                                       : SourceContract::Own(OrderPreservationType::INSERTION_ORDER);
 	}
 
+	bool MayRefineAfterCost() const override {
+		return OPERATION == CostOperation::CTE;
+	}
+
+	bool ConsiderSeedAfter(const CostContext &seed) const override {
+		if constexpr (OPERATION != CostOperation::CTE || !MATERIALIZE) {
+			return true;
+		}
+		if (seed.key.inputs.cte_plans.empty() || seed.input.operation != CostOperation::CTE ||
+		    seed.input.cte_policy != CTEExecutionPolicy::ADAPTIVE) {
+			return true;
+		}
+		// Retry a local failure. Nested fallbacks compete in optional search.
+		const auto &consumer = *seed.children.at(1);
+		return seed.cost.deferred_admission &&
+		       !(consumer.input.operation == CostOperation::CTE && consumer.cost.deferred_admission);
+	}
+
 	void RefineInput(const InputRequestContext &ctx, ChildOptimizationRequest &request) const override {
 		if (ctx.slot == 0) {
 			return;
