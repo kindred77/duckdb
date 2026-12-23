@@ -2575,6 +2575,75 @@ TEST_CASE("CBO replays one-to-many partial recursive key probes", "[cbo][cbo_pla
 	}
 }
 
+TEST_CASE("CBO preserves projected recursive probe and state layouts",
+          "[cbo][cbo_plan_selection][cbo_projected_recursive_key]") {
+	const auto partial = GENERATE(false, true);
+	CAPTURE(partial);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "WITH RECURSIVE t(a,b,v) USING KEY(a,b) AS (VALUES (1,1,0),(1,2,0),(2,2,0) UNION ALL "
+	                   "SELECT n.a,r.b,r.v+1 FROM t n JOIN recurring.t r ON r.a=n.a " +
+	                   string(partial ? "" : "AND r.b=n.b ") + "WHERE n.b=1 AND n.v<1) SELECT v FROM t ORDER BY a,b";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		idx_t joins = 0;
+		std::function<void(LogicalOperator &)> project = [&](LogicalOperator &op) {
+			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				auto &join = op.Cast<LogicalComparisonJoin>();
+				join.left_projection_map = {ProjectionIndex(2), ProjectionIndex(0), ProjectionIndex(1)};
+				join.right_projection_map = {ProjectionIndex(2), ProjectionIndex(1)};
+				REQUIRE(
+				    NativePhysicalPlanBuilder::IsSupported(join, NativePhysicalImplementation::RECURSIVE_KEY_JOIN, 2));
+				if (!partial) {
+					auto &condition = join.conditions.back();
+					const auto comparison = condition.GetComparisonType();
+					condition.SetComparisonType(ExpressionType::COMPARE_LESSTHAN);
+					CHECK_FALSE(NativePhysicalPlanBuilder::IsSupported(
+					    join, NativePhysicalImplementation::RECURSIVE_KEY_JOIN, 2));
+					condition.SetComparisonType(comparison);
+				}
+				joins++;
+			}
+			for (auto &child : op.children) {
+				project(*child);
+			}
+		};
+		project(*planner.plan);
+		REQUIRE(joins == 1);
+		planner.plan->ResolveOperatorTypes();
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		owner.physical_plan = optimizer.Optimize(std::move(planner.plan));
+		optional_ptr<const PhysicalRecursiveCTEKeyJoin> probe;
+		std::function<void(const PhysicalOperator &)> inspect = [&](const PhysicalOperator &op) {
+			if (op.type == PhysicalOperatorType::RECURSIVE_KEY_JOIN) {
+				probe = op.Cast<PhysicalRecursiveCTEKeyJoin>();
+			}
+			for (auto &child : op.children) {
+				inspect(child);
+			}
+		};
+		inspect(owner.physical_plan->Root());
+		REQUIRE(probe);
+		CHECK(probe->Layout().IsPartial() == partial);
+		CHECK(probe->Layout().LeftProjectionMap() == vector<idx_t>({2, 0, 1}));
+		CHECK(probe->Layout().RightProjectionMap() == vector<idx_t>({2, 1}));
+	}
+	con.Commit();
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto rows = prepared->Execute();
+		REQUIRE_NO_FAIL(*rows);
+		REQUIRE(CHECK_COLUMN(*rows, 0, {1, partial ? 1 : 0, 0}));
+	}
+}
+
 TEST_CASE("CBO matches only canonical recursive key normalization", "[cbo][cbo_plan_selection][cbo_normalized_key]") {
 	DuckDB db(nullptr);
 	Connection con(db);

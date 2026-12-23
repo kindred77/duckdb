@@ -2545,3 +2545,17 @@ wind.80dRZr 开发配置原文件分别在 14、16 行失败，后者相对历�
 一个 CTE、两个读者。两次执行核对根地址、700 个键各出现一次、每组和及每分区总和。
 winfixed.iM3ols 独立增量树两项 C++ 及两份默认 SQL 共 4/4，零跳过。
 新增回归不计入此前的 1358 项。未改生产代码或引入依赖。
+
+### 递归键探测的输出映射
+
+完整键和部分键测试在 recurproj.WTRz1t 都被 IsSupported 拒绝。原生 TryBuildRecursiveKeyJoin
+和 RecursiveCTEKeyJoinLayout 已支持双侧映射，直接复用。对带映射的 INNER 只允许等值和
+空值安全等值条件，保留键身份、排序规则和作用域检查。带非等值残余的映射仍走通用连接，
+因为过滤在探测后读取完整输入槽。没有更改左侧换向或小输入定价。
+
+recurmap.0ECreL 实际选中两类探测，左侧输出 2、0、1，右侧输出 2、1。各固定执行两次，
+完整键得到 1、0、0，部分键得到 1、1、0。残余反例拒绝准入。17 项通过，最高 76°C。
+独立树未包含 f39114b1802 的 Rocks 变化。开发预算 300000 另跑三份原 SQL，
+recursive_cte_key_identity_projection 通过，recursive_cte_key_probe 第 186 行在进入候选
+枚举前被 UNION 布局检查拒绝，recursive_cte_key_union_plan 第 66 行选 HASH_JOIN。
+原先第 775 行的记录不能代表当前首个失败。下一步修复裁列后的输入校验并复查原断言。

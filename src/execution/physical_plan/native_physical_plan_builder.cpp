@@ -618,10 +618,20 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 			}
 		}
 		idx_t range_count = 0;
-		if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
-		    (join.join_type != JoinType::INNER || !join.left_projection_map.empty() ||
-		     !join.right_projection_map.empty() || !join.HasEquality(range_count))) {
-			return "Recursive probe requires an unprojected inner equality join";
+		if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN) {
+			if (join.join_type != JoinType::INNER || !join.HasEquality(range_count)) {
+				return "Recursive probe requires an inner equality join";
+			}
+			// The probe emits mapped columns, but residuals reference the full concatenated inputs.
+			if (!join.left_projection_map.empty() || !join.right_projection_map.empty()) {
+				for (auto &condition : join.conditions) {
+					const auto comparison = condition.GetComparisonType();
+					if (comparison != ExpressionType::COMPARE_EQUAL &&
+					    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+						return "Projected recursive probe cannot apply residual predicates";
+					}
+				}
+			}
 		}
 		if (hash && !join.HasEquality(range_count)) {
 			return "Native physical hash join recipe requires equality";
