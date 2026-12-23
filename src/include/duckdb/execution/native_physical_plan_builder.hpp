@@ -141,6 +141,7 @@ private:
 	static PhysicalOperator &BuildSelectedAggregate(PhysicalPlanGenerator &generator, LogicalAggregate &aggregate,
 	                                                NativePhysicalImplementation implementation,
 	                                                PhysicalOperator &child,
-	                                                optional_ptr<const NativeLimitedDistinctPlan> limited = nullptr);
+	                                                optional_ptr<const NativeLimitedDistinctPlan> limited = nullptr,
+	                                                vector<idx_t> required_bits = {});
 };
 } // namespace duckdb

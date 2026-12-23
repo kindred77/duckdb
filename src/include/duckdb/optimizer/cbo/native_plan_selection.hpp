@@ -12,12 +12,15 @@
 namespace duckdb {
 class Binder;
 
-using NativeSelectedProgram =
-    std::variant<std::monostate, shared_ptr<const TableScanPlan>, shared_ptr<const NativeCTEParameters>,
-                 shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>,
-                 shared_ptr<const NativeAsOfLoopPlan>, shared_ptr<const NativeTableInOutInputPlan>,
-                 shared_ptr<const NativeLimitedDistinctPlan>, shared_ptr<const NativeTopNRecipe>,
-                 shared_ptr<const NativeTopKeyRecipe>, shared_ptr<const selfevol::FilterChoice>>;
+struct PerfectHashLayout {
+	vector<idx_t> bits;
+};
+
+using NativeSelectedProgram = std::variant<
+    std::monostate, PerfectHashLayout, shared_ptr<const TableScanPlan>, shared_ptr<const NativeCTEParameters>,
+    shared_ptr<const NativeWindowRecipe>, shared_ptr<const NativeSampleRecipe>, shared_ptr<const NativeAsOfLoopPlan>,
+    shared_ptr<const NativeTableInOutInputPlan>, shared_ptr<const NativeLimitedDistinctPlan>,
+    shared_ptr<const NativeTopNRecipe>, shared_ptr<const NativeTopKeyRecipe>, shared_ptr<const selfevol::FilterChoice>>;
 
 struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBinding> {
 	NativePhysicalImplementation implementation;

@@ -299,6 +299,10 @@ struct LocalCostInput {
 	const optional<TableScanWork> &scan_work;
 	CostFinalizeSource finalize_source;
 	idx_t build_child;
+	double input_bytes = 0;
+	double allocated_groups = 0;
+	double sort_key_bytes = 0;
+	double sort_payload_bytes = 0;
 };
 
 struct LocalCost {
@@ -319,6 +323,19 @@ public:
 	virtual LocalCost LowerBound(const LocalCostInput &input) const {
 		return {};
 	}
+};
+
+class BlockingCostModel final : public LocalCostModel {
+public:
+	explicit BlockingCostModel(CostOperation operation_p) : operation(operation_p) {
+	}
+	LocalCost Estimate(const LocalCostInput &input) const override;
+	LocalCost LowerBound(const LocalCostInput &input) const override {
+		return Estimate(input);
+	}
+
+private:
+	const CostOperation operation;
 };
 
 class JoinCostModel final : public LocalCostModel {

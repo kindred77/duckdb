@@ -1,0 +1,115 @@
+#pragma once
+
+#include "duckdb/optimizer/cbo/cost_model.hpp"
+#include "duckdb/optimizer/cbo/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+
+namespace duckdb {
+namespace cbo {
+
+template <CostOperation ALGORITHM>
+class PhysicalGroupedAggregate final : public TypedPhysicalOperator<PhysicalGroupedAggregate<ALGORITHM>> {
+public:
+	static_assert(ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE,
+	              "Invalid grouped aggregate implementation");
+
+	PhysicalGroupedAggregate(PhysicalOperatorId family, idx_t identity_p,
+	                         shared_ptr<const NativeOperatorSnapshot> semantics_p)
+	    : TypedPhysicalOperator<PhysicalGroupedAggregate<ALGORITHM>>(family), identity(identity_p),
+	      semantics(std::move(semantics_p)) {
+		if (!semantics || semantics->GetOperator().type != LogicalAggregate::TYPE) {
+			throw InternalException("Invalid grouped aggregate parameters");
+		}
+	}
+
+	const LogicalAggregate &Parameters() const {
+		return semantics->GetOperator().Cast<LogicalAggregate>();
+	}
+
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == 1;
+	}
+
+	SourceBehavior Sources() const override {
+		return SourceBehavior::SINGLE;
+	}
+
+	optional_ptr<const LocalCostModel> CostModel() const override {
+		return model;
+	}
+
+	bool Equals(const PhysicalGroupedAggregate &other) const {
+		return identity == other.identity &&
+		       (semantics == other.semantics || semantics->MatchesParameters(*other.semantics));
+	}
+
+	hash_t HashParameters() const override {
+		return CombineHash(Hash(identity), Hash(Parameters().groups.size()));
+	}
+
+private:
+	const idx_t identity;
+	const shared_ptr<const NativeOperatorSnapshot> semantics;
+	const BlockingCostModel model {ALGORITHM};
+};
+
+using PhysicalHashAggregate = PhysicalGroupedAggregate<CostOperation::HASH_AGGREGATE>;
+using PhysicalPerfectHashAggregate = PhysicalGroupedAggregate<CostOperation::PERFECT_HASH_AGGREGATE>;
+
+class PhysicalOrderEnforcer final : public TypedPhysicalOperator<PhysicalOrderEnforcer> {
+public:
+	PhysicalOrderEnforcer(PhysicalOperatorId family, OrderSpec order_p)
+	    : TypedPhysicalOperator(family), order(std::move(order_p)) {
+		if (order.keys.empty()) {
+			throw InternalException("Order enforcer requires an order");
+		}
+	}
+
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == 1;
+	}
+
+	SourceBehavior Sources() const override {
+		return SourceBehavior::SINGLE;
+	}
+
+	void RequireInput(idx_t slot, const RequiredProperties &parent, RequiredProperties &input) const override {
+		if (slot) {
+			throw InternalException("Invalid order enforcer input");
+		}
+		if (!(parent.order == order)) {
+			throw InternalException("Order enforcer request mismatch");
+		}
+		input.order = {};
+	}
+
+	void DeriveLocalProperties(DerivedProperties &output) const override {
+		output.order = order;
+		output.single_source = true;
+		output.native_single_source = true;
+	}
+
+	optional_ptr<const LocalCostModel> CostModel() const override {
+		return model;
+	}
+
+	bool Equals(const PhysicalOrderEnforcer &other) const {
+		return order == other.order;
+	}
+
+	hash_t HashParameters() const override {
+		return CombineHash(Hash(static_cast<uint8_t>(order.scope)), Hash(order.keys.size()));
+	}
+
+	optional_ptr<const OrderSpec> EnforcedOrder() const override {
+		return order;
+	}
+
+private:
+	const OrderSpec order;
+	const BlockingCostModel model {CostOperation::SORT};
+};
+
+} // namespace cbo
+} // namespace duckdb

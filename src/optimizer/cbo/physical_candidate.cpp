@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -455,6 +456,10 @@ void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhy
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(root, vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
 	rule.legal = [implementation](const LogicalOperator &op, idx_t count) {
+		if constexpr (LOGICAL::TYPE == LogicalAggregate::TYPE) {
+			// Grouping legality is checked during interruptible aggregate preparation.
+			return count == 1;
+		}
 		return NativePhysicalPlanBuilder::IsSupported(op, implementation, count);
 	};
 	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
@@ -558,10 +563,20 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		}
 		return joins;
 	}
-	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		return {NativePhysicalImplementation::LIMITED_DISTINCT, NativePhysicalImplementation::HASH_AGGREGATE,
-		        NativePhysicalImplementation::UNGROUPED_AGGREGATE, NativePhysicalImplementation::PERFECT_HASH_AGGREGATE,
-		        NativePhysicalImplementation::PARTITIONED_AGGREGATE};
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+		vector<NativePhysicalImplementation> aggregates;
+		for (auto kind :
+		     {NativePhysicalImplementation::LIMITED_DISTINCT, NativePhysicalImplementation::HASH_AGGREGATE,
+		      NativePhysicalImplementation::UNGROUPED_AGGREGATE, NativePhysicalImplementation::PERFECT_HASH_AGGREGATE,
+		      NativePhysicalImplementation::PARTITIONED_AGGREGATE}) {
+			if ((kind != NativePhysicalImplementation::HASH_AGGREGATE &&
+			     kind != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) ||
+			    std::find(matches.begin(), matches.end(), kind) != matches.end()) {
+				aggregates.push_back(kind);
+			}
+		}
+		return aggregates;
+	}
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		return {NativePhysicalImplementation::ORDER};
 	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
@@ -668,6 +683,10 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	RegisterRelationalRule<cbo::PhysicalNestedLoopJoin, LogicalComparisonJoin>(
 	    registry, "ComparisonToNestedLoopJoin", NativePhysicalImplementation::NESTED_LOOP_JOIN, 2,
 	    LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	RegisterRelationalRule<cbo::PhysicalHashAggregate, LogicalAggregate>(
+	    registry, "AggregateToHashAggregate", NativePhysicalImplementation::HASH_AGGREGATE, 1);
+	RegisterRelationalRule<cbo::PhysicalPerfectHashAggregate, LogicalAggregate>(
+	    registry, "AggregateToPerfectHashAggregate", NativePhysicalImplementation::PERFECT_HASH_AGGREGATE, 1);
 }
 
 struct NativePhysicalCandidateProvider::State {
@@ -7624,9 +7643,9 @@ struct NativePhysicalCandidateProvider::State {
 				enforced_keys.emplace_back(key.direction, key.null_order, std::move(expression));
 			}
 			auto properties = NativeCandidateProperties(columns);
-			properties.order = required.order;
-			properties.single_source = true;
-			properties.native_single_source = true;
+			auto definition = make_shared_ptr<cbo::PhysicalOrderEnforcer>(
+			    EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER), required.order);
+			definition->DeriveLocalProperties(properties);
 			SetNativeSourceProperties(properties, {OrderPreservationType::FIXED_ORDER, true}, preserve_insertion_order);
 			if (!properties.Satisfies(required, environment.topology)) {
 				return nullopt;
@@ -7637,7 +7656,9 @@ struct NativePhysicalCandidateProvider::State {
 			result.expression = memo.GetRepresentativeExpressionId(group);
 			result.children = {group};
 			result.enforcer = true;
+			result.op = definition;
 			RequiredProperties child;
+			definition->RequireInput(0, required, child);
 			child.columns = columns;
 			result.child_request = [child](idx_t index, const OptimizationContextKey &,
 			                               const vector<shared_ptr<const CostContext>> &) {
@@ -7934,6 +7955,12 @@ SearchCandidateBatch NativePhysicalCandidateProvider::State::Prepare(GroupId gro
 				throw InternalException("Foreign native enforcer template");
 			}
 			candidate = Sort(group, required, environment, work, progress);
+			if (candidate && physical) {
+				if (!physical->op || !candidate->op->Matches(*physical->op)) {
+					throw InternalException("Foreign native order definition");
+				}
+				candidate->op = physical->op;
+			}
 		} else {
 			auto expression = physical->origin;
 			auto implementation = DecodeNativePhysicalOperator(physical->implementation);

@@ -625,24 +625,27 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	selected.properties.distribution.type = DistributionType::SINGLE;
 	selected.properties.distribution.placements = {0};
 	required.order = WideSortOrder();
-	PhysicalExpressionDescriptor descriptor;
-	descriptor.origin = memo.GetRepresentativeExpressionId(group);
-	descriptor.implementation = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
-	descriptor.implementation_version = provider.GetVersion();
-	descriptor.enforcer = true;
-	descriptor.order = required.order;
-	auto entry = memo.InsertPhysicalExpression(std::move(descriptor), {group});
-	REQUIRE(entry);
-	auto prepare = [&]() {
-		return physical ? provider.PrepareCandidate(entry->expression, required, selected.key.environment, budget)
-		                : provider.GetEnforcers(selected, budget);
-	};
 	NativePhysicalCandidateProvider benchmark(*con.context, memo, statistics);
 	auto start = budget.GetConsumedWork();
 	auto reference = benchmark.GetEnforcers(selected, budget);
 	REQUIRE(reference.complete);
 	REQUIRE(reference.candidates.size() == 1);
 	auto work = budget.GetConsumedWork() - start;
+	PhysicalExpressionDescriptor descriptor;
+	descriptor.origin = memo.GetRepresentativeExpressionId(group);
+	descriptor.implementation = EncodeNativePhysicalOperator(NativePhysicalImplementation::ORDER);
+	descriptor.implementation_version = provider.GetVersion();
+	descriptor.enforcer = true;
+	descriptor.order = required.order;
+	descriptor.op = reference.candidates.front().op;
+	REQUIRE(descriptor.op);
+	REQUIRE(descriptor.op->EnforcedOrder());
+	auto entry = memo.InsertPhysicalExpression(std::move(descriptor), {group});
+	REQUIRE(entry);
+	auto prepare = [&]() {
+		return physical ? provider.PrepareCandidate(entry->expression, required, selected.key.environment, budget)
+		                : provider.GetEnforcers(selected, budget);
+	};
 	start = budget.GetConsumedWork();
 	SearchCandidateBatch batch;
 	idx_t stops = 0;

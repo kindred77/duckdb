@@ -3426,6 +3426,11 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	if (physical.op && !physical.op->AcceptsArity(children.size())) {
 		throw InternalException("Invalid physical operator input arity");
 	}
+	if (physical.op && physical.op->EnforcedOrder() &&
+	    (!physical.enforcer || !(*physical.op->EnforcedOrder() == physical.order) ||
+	     ResolveGroup(children.at(0)) != group)) {
+		throw InternalException("Invalid physical order enforcement");
+	}
 	auto operator_hash = physical.op ? physical.op->HashValue() : Hash(physical.implementation.index);
 	auto hash = CombineHash(Hash(physical.origin.index), operator_hash);
 	hash = CombineHash(hash, Hash(physical.implementation_version));

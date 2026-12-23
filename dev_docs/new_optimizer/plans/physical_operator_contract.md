@@ -140,3 +140,9 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 从 `76a833db63a` 迁移比较连接的 HashJoin 和 NestedLoopJoin。算子定义持有连接语义、局部成本、输入角色和属性要求。HashJoin 先优化构建侧再优化探测侧，NestedLoopJoin 按输入顺序优化。现有 SelfEvol 哈希连接绑定在封闭前确定。
 
 定向 143/143 通过，零跳过。在 2.3 范围上增加原生连接顺序、单源、混合哈希键、分段归并连接及基数改变选胜对照。首次回归发现替换算子在封闭时已提前失败，拆分为算子替换与伪造单源证明两项独立检查后重跑通过。
+
+### 3.2 聚合与排序验收
+
+从 `d74478feef6` 增加 HashAggregate、PerfectHashAggregate 和 Order Enforcer 定义。保留分组候选顺序、状态工作量、内存准入及排序计价口径。排序强制在同组请求无序输入，Memo 校验要求与定义一致。PerfectHashAggregate 封闭时固定分组键位宽，Translator 直接消费。
+
+定向 162/162 通过，零跳过。除 3.1 范围外覆盖宽排序恢复、排序键规范化、聚合状态启动成本、内存拒绝、子统计改变完美哈希资格、剪枝开关及穷举成本对照。新增排序方向伪造拒绝与封闭后修改阈值仍执行原算法断言。首次回归宽排序手工模板遗漏算子定义，改用独立提供方生成的定义后原预算和恢复断言通过。实验接点的全量隔离仍归 4.4。

@@ -1210,6 +1210,7 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 		    !PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, logical.Cast<LogicalAggregate>(), bits)) {
 			throw InternalException("Selected native perfect hash aggregate has an invalid static layout");
 		}
+		binding.program = PerfectHashLayout {std::move(bits)};
 		break;
 	}
 	default:
@@ -1621,7 +1622,10 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
 		auto &source = child(0);
 		auto &aggregate =
-		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, source);
+		    BuildSelectedAggregate(generator, local.Cast<LogicalAggregate>(), binding.implementation, source, nullptr,
+		                           binding.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE
+		                               ? std::move(std::get<PerfectHashLayout>(binding.program).bits)
+		                               : vector<idx_t>());
 		// Aggregate lowering can introduce its own input projection outside the selected child.
 		if (aggregate.children.size() == 1 && &aggregate.children[0].get() != &source &&
 		    aggregate.children[0].get().type == PhysicalOperatorType::PROJECTION) {
@@ -1705,10 +1709,9 @@ PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedJoin(PhysicalPlanGener
 	return generator.RestorePrunedJoinProjection(join, result, std::move(pruned));
 }
 
-PhysicalOperator &
-NativePhysicalPlanBuilder::BuildSelectedAggregate(PhysicalPlanGenerator &generator, LogicalAggregate &aggregate,
-                                                  NativePhysicalImplementation implementation, PhysicalOperator &child,
-                                                  optional_ptr<const NativeLimitedDistinctPlan> limited) {
+PhysicalOperator &NativePhysicalPlanBuilder::BuildSelectedAggregate(
+    PhysicalPlanGenerator &generator, LogicalAggregate &aggregate, NativePhysicalImplementation implementation,
+    PhysicalOperator &child, optional_ptr<const NativeLimitedDistinctPlan> limited, vector<idx_t> required_bits) {
 	const bool ungrouped = implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 	auto &input = generator.ExtractAggregateExpressions(child, aggregate.expressions, aggregate.groups,
 	                                                    aggregate.grouping_sets, !ungrouped);
@@ -1745,10 +1748,6 @@ NativePhysicalPlanBuilder::BuildSelectedAggregate(PhysicalPlanGenerator &generat
 		return result;
 	}
 	if (implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
-		vector<idx_t> required_bits;
-		if (!PhysicalPlanGenerator::CanUsePerfectHashAggregate(generator.context, aggregate, required_bits)) {
-			throw InternalException("Selected native perfect hash recipe is no longer legal");
-		}
 		auto &result = generator.Make<PhysicalPerfectHashAggregate>(
 		    generator.context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
 		    aggregate.group_stats, std::move(required_bits), aggregate.estimated_cardinality);

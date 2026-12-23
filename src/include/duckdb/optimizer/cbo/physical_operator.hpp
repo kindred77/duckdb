@@ -46,6 +46,10 @@ public:
 		return SourceBehavior::MULTIPLE;
 	}
 
+	virtual optional_ptr<const OrderSpec> EnforcedOrder() const {
+		return nullptr;
+	}
+
 	virtual bool PreservesOrder() const {
 		return false;
 	}

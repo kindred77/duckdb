@@ -4291,6 +4291,15 @@ TEST_CASE("CBO selected enforcer and root layout respect typed group aliases", "
 	auto best = engine.CreateIncumbent(root, required);
 	REQUIRE(best);
 	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, alias, *best, provider, budget);
+	REQUIRE(tree->op);
+	REQUIRE(tree->op->CostModel());
+	REQUIRE(tree->op->EnforcedOrder());
+	CHECK(*tree->op->EnforcedOrder() == required.order);
+	CHECK(best->children.at(0)->key.required.order.keys.empty());
+	auto wrong_order = memo.GetPhysicalExpression(best->physical_expression);
+	wrong_order.order.keys.front().direction = OrderType::DESCENDING;
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(wrong_order, {root}),
+	                    Catch::Contains("Invalid physical order enforcement"));
 	REQUIRE(tree->enforcer);
 	REQUIRE(tree->children.size() == 1);
 	CHECK(tree->output_types == vector<LogicalType> {LogicalType::VARCHAR, LogicalType::INTEGER});
@@ -10295,7 +10304,17 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	CHECK(aggregate->cost.total - aggregate->cost.startup == Approx(output_rows + remaining_finalize_work));
 	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *aggregate, provider, budget, *planner.binder);
-	owner.physical_plan = NativePhysicalPlanBuilder::Plan(*con.context, std::move(tree));
+	REQUIRE(tree->op);
+	REQUIRE(tree->op->CostModel());
+	CHECK(tree->op->Sources() == cbo::SourceBehavior::SINGLE);
+	CHECK_FALSE(tree->op->PreservesOrder());
+	auto sealed = NativePlanSelection::Seal(*con.context, {std::move(tree)});
+	if (perfect) {
+		REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
+	}
+	owner.physical_plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+	CHECK(owner.physical_plan->Root().type ==
+	      (perfect ? PhysicalOperatorType::PERFECT_HASH_GROUP_BY : PhysicalOperatorType::HASH_GROUP_BY));
 	owner.names = planner.names;
 	owner.types = planner.types;
 	owner.properties = planner.properties;
