@@ -1573,7 +1573,14 @@ MemoInsertion Memo::InsertGroupExpressionInternal(
 	for (idx_t i = 0; i < group->types.size(); i++) {
 		group->parent_slots.push_back(i);
 	}
-	if (binding_epoch == 0) {
+	// A merge elsewhere does not change the captured layout of a new expression.
+	auto unchanged = [&](GroupId child) {
+		const auto &input = *groups[child.index];
+		return input.parent == child && input.cache_epoch == input.logical_properties_version &&
+		       input.cached_slots == input.parent_slots && input.cached_bindings == input.original_bindings &&
+		       SameRecursiveTypes(input.cached_types, input.types);
+	};
+	if (binding_epoch == 0 || std::all_of(expression->children.begin(), expression->children.end(), unchanged)) {
 		group->cache_epoch = group->logical_properties_version;
 		group->cached_bindings = group->original_bindings;
 		group->cached_types = group->types;
