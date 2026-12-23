@@ -459,9 +459,18 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, Evi
                                                            idx_t extra_memory, idx_t memory_limit,
                                                            unique_ptr<FileBuffer> *buffer) {
 	TempBufferPoolReservation r(tag, *this, extra_memory);
+	auto fits = [&]() {
+		const auto used = GetUsedMemory(false);
+		// Small reservations can still be in the per-CPU counters when we decide to stop evicting.
+		constexpr auto cache_bound = MemoryUsage::MEMORY_USAGE_CACHE_COUNT * MemoryUsage::MEMORY_USAGE_CACHE_THRESHOLD;
+		if (used <= memory_limit && memory_limit - used > cache_bound) {
+			return true;
+		}
+		return GetUsedMemory() <= memory_limit;
+	};
 	bool found = false;
 
-	if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+	if (fits()) {
 		FlushForAllocation(extra_memory, memory_limit);
 		return {true, std::move(r)};
 	}
@@ -478,7 +487,7 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, Evi
 		// release the memory and mark the block as unloaded
 		handle->Unload(lock, context);
 
-		if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+		if (fits()) {
 			found = true;
 			return false;
 		}
