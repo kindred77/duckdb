@@ -1,0 +1,94 @@
+# name: test/optimizer/cbo/aggregate_small_memory.test
+# description: Small grouped state fits below the radix sink's capacity-based reservation
+# group: [optimizer]
+
+load {TEST_DIR}/cbo_aggregate_small_memory.duckdb
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE small AS SELECT i::INTEGER AS i, hash(i) AS j FROM range(100) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='4MB';
+
+statement ok
+SET max_execution_time=5000;
+
+statement ok
+SET debug_enable_cbo=true;
+
+query III
+SELECT count(*), sum(i), sum(n) FROM (SELECT i,j,count(*) AS n FROM small GROUP BY i,j) t;
+----
+100	4950	100
+
+# Empty inputs do not initialize the native sink HT, including with no optional search.
+statement ok
+SET memory_limit='1MB';
+
+query I
+SELECT count(*) FROM (SELECT i,j,count(*) AS n FROM small WHERE i<0 GROUP BY i,j) t;
+----
+0
+
+statement ok
+SET debug_cbo_budget=0;
+
+query I
+SELECT count(*) FROM (SELECT i,j,count(*) AS n FROM small WHERE i<0 GROUP BY i,j) t;
+----
+0
+
+query III
+SELECT count(*),sum(n),sum(g)
+FROM (SELECT i,grouping(i) AS g,count(*) AS n FROM small WHERE i<0 GROUP BY GROUPING SETS ((i),())) t;
+----
+1	0	1
+
+# Conditional admission does not make insufficient memory spillable.
+statement error
+SELECT count(*) FROM (SELECT i,j,count(*) AS n FROM small GROUP BY i,j) t;
+----
+Out of Memory
+
+# A directly admissible dense aggregate must also be available to zero-budget seeding.
+query II
+SELECT count(*),sum(n) FROM (SELECT i::TINYINT AS k,count(*) AS n FROM small GROUP BY k) t;
+----
+100	100
+
+statement ok
+RESET debug_cbo_budget;
+
+statement ok
+SET memory_limit='16MB';
+
+query II
+SELECT count(*),sum(x) FROM (SELECT i%10 AS k,first(i ORDER BY i DESC) AS x FROM small GROUP BY k) t;
+----
+10	945
+
+statement ok
+SET memory_limit='8MB';
+
+query III
+SELECT count(*),sum(n),sum(s)
+FROM (SELECT i%10 AS k,count(DISTINCT i) AS n,sum(DISTINCT i) AS s FROM small GROUP BY k) t;
+----
+10	100	4950
+
+query III
+SELECT count(*),sum(n),sum(g)
+FROM (SELECT i%10 AS k,grouping(i%10) AS g,count(*) AS n FROM small GROUP BY GROUPING SETS ((i%10),())) t;
+----
+11	200	1
