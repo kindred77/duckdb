@@ -80,14 +80,14 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ### 物理算子架构改造
 
-**当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)待设计评审。新一轮已验收 0/5 个阶段、0/15 步，下一项为 1.1 源码审计。迁移成本不降低设计与扩展要求。
+**当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)已完成设计评审。新一轮已验收 1/5 个阶段、3/15 步，当前为 2.1。迁移成本不降低设计与扩展要求。
 
 上一轮在 `c99bd235b23` 完成了功能迁移与回归。复审发现集中式候选管理、COPY 翻译时决策和一元扩展限制，撤回整体架构验收结论。[原方案](plans/physical_operators.md)与[历史验证记录](plans/physical_operator_contract.md)保留供对照。
 
 | 阶段 | 名称 | 步骤 | 状态 | 已验收步骤 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [源码审计与设计冻结](plans/physical_rebuild.md#第一阶段-源码审计与设计冻结) | 1.1–1.3 | 待开始 | 0/3 | — |
-| 2 | [重建核心合同](plans/physical_rebuild.md#第二阶段-重建核心合同) | 2.1–2.3 | 待开始 | 0/3 | — |
+| 1 | [源码审计与设计冻结](plans/physical_rebuild.md#第一阶段-源码审计与设计冻结) | 1.1–1.3 | 已验收 | 3/3 | [调用链、矩阵和决议](plans/physical_rebuild_review.md) |
+| 2 | [重建核心合同](plans/physical_rebuild.md#第二阶段-重建核心合同) | 2.1–2.3 | 进行中 | 0/3 | — |
 | 3 | [贯通架构并验证扩展](plans/physical_rebuild.md#第三阶段-贯通架构并验证扩展) | 3.1–3.3 | 待开始 | 0/3 | — |
 | 4 | [全量重建算子族](plans/physical_rebuild.md#第四阶段-全量重建算子族) | 4.1–4.4 | 待开始 | 0/4 | — |
 | 5 | [删除旧体系与最终验收](plans/physical_rebuild.md#第五阶段-删除旧体系与最终验收) | 5.1–5.2 | 待开始 | 0/2 | — |

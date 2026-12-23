@@ -1,0 +1,49 @@
+# 物理优化体系重建评审记录
+
+[实施方案](physical_rebuild.md) · [五阶段进度](../gporca_alignment.md#物理算子架构改造)
+
+## 1.1 参考实现调用链
+
+核对本机 `../yihudb` 的 `af834b1187d219fbdaffe86ffe7f35c1d03c6a23`，optimizer 下跟踪文件与 HEAD 一致。下列路径相对 `optimizer/libgpopt/src`。仅登记职责与调用关系，独立实现，不复制参考代码。参考文件有 Greenplum 版权声明，本地仓库及 optimizer 顶层未查到独立 LICENSE 或 NOTICE，不据此推断授权。将来迁入任何源文本前需另核出处、授权、署名和通知要求。
+
+| 调用点 | 参考行为 | 本仓库采用的边界 |
+| --- | --- | --- |
+| xforms/CXformImplementInnerJoin.cpp 的 Transform，engine/CEngine.cpp:451–542 | Xform 提交 HashJoin，NLJoin 是否随之生成取决于开关和已有结果。引擎将结果插入目标等价组 | 规则只生成合法备选，维持 DuckDB 已有候选集合与稳定平局顺序，不移植 GPDB 的剪枝偏好 |
+| search/CGroupExpression.cpp:917–1000 | 比较算子、元数和输入组，只有明确可交换的输入才排序 | 默认物理槽敏感，HashJoin 交换探测与构建端必须生成独立表达式。逻辑来源只作证明，出现身份按易变性及副作用保留 |
+| operators/CExpressionHandle.cpp:262–310、878，search/CJobGroupExpressionOptimization.cpp:201–225、469–549 | 视图附着表达式、组表达式或成本上下文，Job 按请求号、算子顺序和已完成子属性计算下一请求 | 视图有界借用，按物理槽索引。请求号与调度位置分离。上下文区分前序孩子影响，暂停恢复不能重做已付费工作 |
+| ../include/gpopt/operators/CPhysicalHashJoin.h:257，operators/CPhysicalHashJoin.cpp:289、320、822、1094、1209 | 右侧先行，排序、重扫、分布及强制由算子定义 | 构建槽 1 先优化，探测槽仍为 0。单机只提交宿主可兑现的属性。无须伪造分布交换 |
+| search/CJobGroupExpressionOptimization.cpp:679–711，search/CGroupExpression.cpp:394–446，cost/CCostModelGPDB.cpp:2240 | 先固定子上下文与选择，验证统计、上下文和计划后定价，再更新胜者。成本读取两侧行宽、行数和构建并行属性 | 族准备输入，估算器给局部分项，公共服务一次合成。保留本机资源口径，不移植参考常数 |
+| search/CMemo.cpp:348–391，translate/CTranslatorExprToDXL.cpp:5122 | 从选中上下文按组表达式槽读取 PccChild，标量组另取代表。翻译读取外侧、内侧、标量谓词及键 | DuckDB 绑定标量由族持有，不造第三个关系输入。按选中槽抽取，谓词拆分和裁剪封口前完成，直接构造 DuckDB 对象 |
+
+## 1.2 基线与替换矩阵
+
+产品源码基线 `c99bd235b23`。留存 shell 为 `build/physical-rebuild/duckdb-c99bd235b23`，SHA-256 为 `abac5f5ecd74e61dd7b19e8799d453540ad65a9d214a9c6d275ffde41dbfad84`，与[修复后记录](physical_operator_contract.md#52-集成验收)一致。沿用该记录的单线程、1 GB、CBO 开启、11 例协议及计时边界。最终重新用留存 shell 与新版本同机交错运行。旧全标签首轮有三处失败，修复后仅定向复测，不能宣称基线全绿。
+
+下表覆盖 native_implementation.hpp 的全部枚举，按目标族归口。每行迁移都要替换准入、请求、定价、恢复、绑定和映射，删除对应集中分派。额外身份 53、55 是有序采样，59 是强制物化。ORDER 同时覆盖强制排序，额外布局节点单独保留槽位证明。
+
+| 步骤 | 基线实现 | 迁移和反例 |
+| --- | --- | --- |
+| 4.1 | TABLE_SCAN DUMMY_SCAN EMPTY_RESULT STAGED_TABLE_SCAN LOOKUP_TABLE_SCAN COLUMN_DATA_SCAN | 保留扫描回调和能力，冻结访问路径、分段布局与零列输出，CTE 引用需生产者 |
+| 4.1 | FILTER STAGED_FILTER PROJECTION STREAMING_LIMIT | 选中过滤内核、投影省略、偏移与列顺序，禁止再推断 |
+| 4.1 | TABLE_IN_OUT EXPRESSION_SCAN UNNEST PIVOT SECURE_VIEW | 区分折叠和运行期求值，保留屏障、异常顺序与分区列 |
+| 3.1、4.2 | HASH_JOIN NESTED_LOOP_JOIN CROSS_PRODUCT PIECEWISE_MERGE_JOIN IE_JOIN BLOCKWISE_NL_JOIN | 算法与方向固定，独立孩子允许逆序调度，递归环境排除非法方案 |
+| 4.2 | POSITIONAL_SCAN POSITIONAL_JOIN ASOF_JOIN ASOF_LOOP_JOIN | 直接输入证明及 ASOF 算法冻结，不进入原生阈值选择入口 |
+| 4.2 | HASH_AGGREGATE PERFECT_HASH_AGGREGATE PARTITIONED_AGGREGATE UNGROUPED_AGGREGATE LIMITED_DISTINCT | 绑定前置投影、分区、状态内存与消费限制 |
+| 4.2 | UNION_ALL UNION_DISTINCT EXCEPT_ALL EXCEPT_DISTINCT INTERSECT_ALL INTERSECT_DISTINCT | 顺序、重复列及多重集语义，计费不能漏掉宿主展开 |
+| 4.3 | ORDER TOP_N TOP_KEY_FILTER WINDOW SAMPLE SAMPLE_SCAN | 空键透传、动态过滤端点、窗口分组及采样策略固定，保留随机数消费顺序 |
+| 4.4 | MATERIALIZED_CTE RECURSIVE_UNION_ALL RECURSIVE_UNION RECURSIVE_KEY_JOIN DELIM_HASH_JOIN DELIM_SCAN | 生产者、递归域、重复消费与消费者顺序，拒绝跨作用域引用 |
+| 4.4 | COPY_TO_FILE INSERT CREATE_TABLE_AS UPDATE DELETE_OPERATOR MERGE_INTO | 写入策略、目录能力、依赖、返回布局和副作用验证 |
+| 4.4 | CREATE_TYPE EXPORT_DATABASE VACUUM SET_VARIABLE EXPLAIN PREPARE | 保留包装语义、检查视图和重绑定，不以重建逻辑树执行 |
+| 3.2、4.4 | PUBLISHED | 一元链覆盖退回适配器，新增多输入合同及有版本的执行租约 |
+
+**间接决策清单。** 以下定位均以基线为准。native_physical_plan_builder.cpp:180 调用 plan_cte.cpp:37–50，既有物化策略仍需补齐源顺序、批次与交换完成策略。:208–215 的 MERGE、INSERT、CTAS、COPY 分别进入 plan_merge_into.cpp:253–348 的嵌套目录动作、plan_insert.cpp:105–106 的并行与批次判断、plan_create_table.cpp:22–23 的写入选择、plan_copy_to_file.cpp:20–55 的模式回调。目录层按能力提供规划描述和固定构造器，禁止翻译时重跑策略。其他现有 Build、CreatePlan、Make 入口按上表逐族追至构造终点，5.1 验收须有逐入口复核证据。
+
+**旧入口退出。** native_filter_rules、native_join_rules、native_rules 和 cost_based_optimizer 的 HasImplementation 改由规则注册服务回答。cost_based_optimizer 的 Provider 实例改为请求驱动的实现规则与搜索服务。native_plan_selection 的抽取器消除 Provider 引用，原生局部参数归各族。替换 SearchCandidate 回调和 CandidateLayout、FinalizationProgress 后删除旧 Provider、头文件、实现及构建引用。保留非 CBO 的原生规划入口和显式逻辑检查 API，不允许正常执行依赖检查视图。
+
+## 1.3 设计决议与失败路径
+
+- 注册快照拥有不可变的族定义、实现规则、成本服务和固定构造工厂。实现规则按逻辑模式匹配，生成物理定义、槽映射和覆盖证明。禁止从整数范围反推实现，保留原生平局次序作为独立排序键。无定义、重复身份、ABI 冲突在注册或插入前拒绝。
+- 物理表达式持有定义及输入拓扑。只读视图分别附着表达式、Memo 或已定价上下文，检查版本、槽位与生命周期。算子提供请求枚举、孩子优化顺序、子要求、属性推导、强制及合法性。可暂停计算通过每个请求独占的族任务保存进度，禁止公共结构扩充族字段。请求生成不能按执行拓扑序号推断优化顺序。
+- Job 负责预算、依赖、取消和前沿。取齐子选择后验证上下文，再由族生成冻结参数与成本输入。未知下界不剪枝。失败不发布部分胜者，重复恢复、取消和跨轮缓存失效按零预算及正常预算对照。保留现有调度器须先验证这些约束。
+- CostContext 持有稳定选择。抽取逐出现实例绑定，唯一所有权交给封闭计划，只读语义可共享，动态状态不可共享。Translator 通过计划所携的确定性映射调用宿主构造，禁止读取候选表或最新目录。销毁搜索对象再翻译、撤销后拒绝、构造中途异常释放租约均为必测反例。
+- 否决保留 Native Provider 并以虚函数转发的方案，因其仍控制可表达的输入拓扑和恢复数据。否决为自定义算法增加公共枚举分支，因其迫使每次扩展修改通用模块。第三阶段的独立双输入提供方必须能只靠注册运行，审查变更文件及执行结果后才放行第四阶段。
