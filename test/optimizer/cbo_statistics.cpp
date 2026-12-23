@@ -828,6 +828,29 @@ TEST_CASE("CBO fixed join keys lose multiplicity evidence independently of input
 	con.Rollback();
 }
 
+TEST_CASE("CBO cross product filters use a measured key domain only for independent expressions",
+          "[cbo][cbo_statistics][cbo_cross_domain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto estimate = [&](const string &predicate) {
+		Memo memo;
+		auto plan =
+		    BindStatisticsQuery(con, "SELECT * FROM range(100) l(i) CROSS JOIN range(10) r(j) WHERE " + predicate);
+		auto root = memo.InsertLogicalPlan(std::move(plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		return provider.GetGroupStatistics(root).relation.cardinality.GetDouble();
+	};
+	CHECK(estimate("i=j+1") == 10);
+	CHECK(estimate("j+1=i") == 10);
+	CHECK(estimate("j=i+1") == 100);
+	CHECK(estimate("i=i+1") == 200);
+	CHECK(estimate("i=i+j") == 200);
+	CHECK(estimate("i IS NOT DISTINCT FROM j+1") == 200);
+	con.Rollback();
+}
+
 TEST_CASE("CBO comparison joins require both canonical inputs for snapshot reuse",
           "[cbo][cbo_statistics][cbo_join_snapshot]") {
 	DuckDB db(nullptr);

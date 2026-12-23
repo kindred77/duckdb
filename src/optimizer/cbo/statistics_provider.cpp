@@ -37,6 +37,7 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -2175,6 +2176,59 @@ static column_binding_map_t<idx_t> DeriveInnerJoinEqualities(LogicalComparisonJo
 	return members;
 }
 
+static void RefineCrossProductEquality(const Memo &memo, GroupId input, const LogicalOperator &filter,
+                                       const RelationStats &source, RelationStats &result, SearchBudget &budget) {
+	if (filter.expressions.size() != 1 || filter.expressions[0]->GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
+		return;
+	}
+	auto representative = memo.GetRepresentativeExpressionId(input);
+	const auto &product = memo.GetOperatorSnapshot(representative);
+	if (product.GetOperator().type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+		return;
+	}
+	const auto &args = filter.expressions[0]->Cast<BoundFunctionExpression>().GetChildren();
+	const idx_t key = args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ? 0 : 1;
+	const auto &value = *args[1 - key];
+	if (args[key]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    value.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || value.IsVolatile()) {
+		return;
+	}
+	auto &column = args[key]->Cast<BoundColumnRefExpression>();
+	const auto slot = source.FindColumn(column.Binding());
+	if (column.Depth() || !slot.IsValid()) {
+		return;
+	}
+	const auto &stats = source.columns[slot.GetIndex()];
+	if (!stats.total_domain.IsObserved() || stats.current_domain.distinct_count <= 1) {
+		return;
+	}
+	auto checkpoint = [&]() {
+		budget.RecordMandatoryWork();
+	};
+	auto mapping = memo.GetSlotMapping(input, memo.GetExpressionGroup(representative), checkpoint);
+	const auto left_count = product.GetChildOutputBindings()[0].size();
+	const bool left = mapping.GetTarget(slot.GetIndex()) < left_count;
+	BindingPrefixIndex positions;
+	bool opposite = true;
+	bool found = false;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(value, [&](const BoundColumnRefExpression &ref) {
+		checkpoint();
+		auto index = positions.Find(
+		    source.columns.size(), ref.Binding(), [&](idx_t i) { return source.columns[i].binding; }, checkpoint);
+		found = true;
+		if (ref.Depth() || !index.IsValid() || (mapping.GetTarget(index.GetIndex()) < left_count) == left) {
+			opposite = false;
+		}
+	});
+	if (found && opposite) {
+		// Each opposite row supplies one lookup value, not a constant for the whole result.
+		auto rows = source.cardinality / stats.current_domain.distinct_count;
+		if (rows < result.cardinality) {
+			RelationStatisticsHelper::ApplyCardinality(result, rows);
+		}
+	}
+}
+
 NativeStatisticsView
 NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t depth,
                                            vector<NativeStatisticsView> children,
@@ -2437,6 +2491,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractLimitStats(limit, child_stats[0]);
 	} else {
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
+	}
+	if (relation && shape.type == LogicalOperatorType::LOGICAL_FILTER && !bound_outer && !partition) {
+		RefineCrossProductEquality(memo, groups[0], shape, children[0].relation, *relation, budget);
 	}
 	if (!relation) {
 		throw NotImplementedException("No local native statistics service for %s", shape.GetName());
