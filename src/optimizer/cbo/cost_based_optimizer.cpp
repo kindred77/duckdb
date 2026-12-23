@@ -415,28 +415,11 @@ static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budge
 }
 
 std::optional<NativePhysicalImplementation> StatementSink(LogicalOperatorType type) {
-	switch (type) {
-	case LogicalOperatorType::LOGICAL_UPDATE:
-		return NativePhysicalImplementation::UPDATE;
-	case LogicalOperatorType::LOGICAL_DELETE:
-		return NativePhysicalImplementation::DELETE_OPERATOR;
-	case LogicalOperatorType::LOGICAL_MERGE_INTO:
-		return NativePhysicalImplementation::MERGE_INTO;
-	case LogicalOperatorType::LOGICAL_INSERT:
-		return NativePhysicalImplementation::INSERT;
-	case LogicalOperatorType::LOGICAL_SET:
-		return NativePhysicalImplementation::SET_VARIABLE;
-	case LogicalOperatorType::LOGICAL_VACUUM:
-		return NativePhysicalImplementation::VACUUM;
-	case LogicalOperatorType::LOGICAL_CREATE_TYPE:
-		return NativePhysicalImplementation::CREATE_TYPE;
-	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
-		return NativePhysicalImplementation::CREATE_TABLE_AS;
-	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
-		return NativePhysicalImplementation::COPY_TO_FILE;
-	default:
-		return std::nullopt;
+	auto rule = cbo::StatementRule::Lookup(type);
+	if (rule && rule->sink) {
+		return rule->implementation;
 	}
+	return std::nullopt;
 }
 
 bool ReturnsRows(const LogicalOperator &op) {
@@ -520,8 +503,11 @@ unique_ptr<cbo::PhysicalExpression> MakePhysicalStatementNode(unique_ptr<Logical
                                                               NativePhysicalImplementation implementation, idx_t stage,
                                                               double selected_cost) {
 	const auto family = NativeFamily(implementation);
-	auto wrapper =
-	    MakeNativeExpression(make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size()));
+	auto rule = cbo::StatementRule::Lookup(logical->type);
+	if (!rule || rule->implementation != implementation) {
+		throw InternalException("Missing physical statement rule");
+	}
+	auto wrapper = MakeNativeExpression(rule->create.get()(family, logical->children.size()));
 	NativeBinding(*wrapper).physical_operator = family;
 	NativeBinding(*wrapper).implementation = implementation;
 	wrapper->source_stage = stage;

@@ -27,6 +27,8 @@ private:
 	const CostOperation operation;
 };
 
+const ExecutionMapping &MaterializedMapping();
+const ExecutionMapping &RecursiveMapping();
 void CTESourceRequests(SourceRequests &requests, bool materialize);
 template <class LOGICAL, CostOperation OPERATION, bool MATERIALIZE = true>
 class PhysicalCTE final : public SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL> {
@@ -35,6 +37,12 @@ public:
 		return OPERATION == CostOperation::CTE ? OutputLayout::Prefix(SourceChild()) : OutputLayout {};
 	}
 
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (OPERATION == CostOperation::CTE) {
+			return MaterializedMapping();
+		}
+		return RecursiveMapping();
+	}
 	void EnumerateSources(SourceRequests &requests) const override {
 		if constexpr (OPERATION == CostOperation::CTE) {
 			CTESourceRequests(requests, MATERIALIZE);

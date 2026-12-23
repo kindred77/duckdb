@@ -70,6 +70,8 @@ public:
 			return ColumnScanMapping();
 		} else if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CTE_REF) {
 			return CTEReferenceMapping();
+		} else if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			return DelimScanMapping();
 		} else if constexpr (LOGICAL::TYPE == LogicalDummyScan::TYPE) {
 			return DummyMapping();
 		} else if constexpr (LOGICAL::TYPE == LogicalEmptyResult::TYPE) {

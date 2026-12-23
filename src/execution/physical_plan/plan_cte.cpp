@@ -1,3 +1,5 @@
+#include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
@@ -18,13 +20,20 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalMaterializedCTE &op) 
 	auto build_child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreatePlanRecursive(*op.children[slot]);
 	};
-	return BuildNativeMaterializedCTE(context, *this, op, op.children[0]->types, cte_body_has_side_effects, policy,
-	                                  build_child);
+	return BuildNativeMaterializedCTE(
+	    context, *this, op, op.children[0]->types, cte_body_has_side_effects, policy,
+	    [&](PhysicalOperator &left) {
+		    return CTEProducerPlan::Bind(OrderPreservationRecursive(left), left.AllSourcesSupportBatchIndex(),
+		                                 Settings::Get<PreserveInsertionOrderSetting>(context),
+		                                 TaskScheduler::GetScheduler(context).NumberOfThreads());
+	    },
+	    build_child);
 }
 
 PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPlanGenerator &generator,
                                              LogicalMaterializedCTE &op, const vector<LogicalType> &producer_types,
                                              bool cte_body_has_side_effects, CTEExecutionPolicy policy,
+                                             const std::function<CTEProducerPlan(PhysicalOperator &)> &producer_plan,
                                              const std::function<PhysicalOperator &(idx_t)> &child) {
 	// Create the working_table that the PhysicalCTE will use for evaluation.
 	auto working_table = make_shared_ptr<ColumnDataCollection>(context, producer_types);
@@ -35,10 +44,10 @@ PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPla
 
 	// Create the plan for the left side. This is the materialization.
 	auto &left = child(0);
-	const auto cte_body_order = PhysicalPlanGenerator::OrderPreservationRecursive(left);
-	const auto preserve_cte_order = PhysicalPlanGenerator::PreserveInsertionOrder(context, left);
-	const auto use_batch_index = preserve_cte_order && PhysicalPlanGenerator::UseBatchIndex(context, left);
-	const auto source_order = preserve_cte_order ? cte_body_order : OrderPreservationType::NO_ORDER;
+	const auto prepared = producer_plan(left);
+	const auto source_order = prepared.source_order;
+	const auto preserve_cte_order = source_order != OrderPreservationType::NO_ORDER;
+	const auto use_batch_index = prepared.use_batch_index;
 	generator.materialized_cte_orders[op.table_index] = source_order;
 
 	shared_ptr<PipelineBroadcastExchange> exchange;

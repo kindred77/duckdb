@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/optimizer/cbo/native_family.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
@@ -96,42 +97,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 	idx_t arity = 1;
 	LogicalOperatorType expected;
 	switch (implementation) {
-	case NativePhysicalImplementation::EXPLAIN:
-		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
-		break;
-	case NativePhysicalImplementation::UPDATE:
-		expected = LogicalOperatorType::LOGICAL_UPDATE;
-		break;
-	case NativePhysicalImplementation::DELETE_OPERATOR:
-		expected = LogicalOperatorType::LOGICAL_DELETE;
-		break;
-	case NativePhysicalImplementation::MERGE_INTO:
-		expected = LogicalOperatorType::LOGICAL_MERGE_INTO;
-		break;
-	case NativePhysicalImplementation::INSERT:
-		expected = LogicalOperatorType::LOGICAL_INSERT;
-		break;
-	case NativePhysicalImplementation::CREATE_TABLE_AS:
-		expected = LogicalOperatorType::LOGICAL_CREATE_TABLE;
-		break;
-	case NativePhysicalImplementation::SET_VARIABLE:
-		expected = LogicalOperatorType::LOGICAL_SET;
-		break;
-	case NativePhysicalImplementation::VACUUM:
-		expected = LogicalOperatorType::LOGICAL_VACUUM;
-		break;
-	case NativePhysicalImplementation::CREATE_TYPE:
-		expected = LogicalOperatorType::LOGICAL_CREATE_TYPE;
-		break;
-	case NativePhysicalImplementation::EXPORT_DATABASE:
-		expected = LogicalOperatorType::LOGICAL_EXPORT;
-		break;
-	case NativePhysicalImplementation::COPY_TO_FILE:
-		expected = LogicalOperatorType::LOGICAL_COPY_TO_FILE;
-		break;
-	case NativePhysicalImplementation::PREPARE:
-		expected = LogicalOperatorType::LOGICAL_PREPARE;
-		break;
 	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
 	case NativePhysicalImplementation::RECURSIVE_UNION:
 		expected = LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
@@ -142,6 +107,18 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		arity = 2;
 		break;
 	default:
+		if (auto statement = cbo::StatementRule::Lookup(op.type)) {
+			if (statement->implementation == implementation && statement->sink) {
+				expected = op.type;
+				break;
+			}
+			if (statement->implementation == implementation &&
+			    (op.type == LogicalOperatorType::LOGICAL_EXPLAIN || op.type == LogicalOperatorType::LOGICAL_EXPORT ||
+			     op.type == LogicalOperatorType::LOGICAL_PREPARE)) {
+				expected = op.type;
+				break;
+			}
+		}
 		if (auto rule = DefaultImplementationRules().FindImplementation(NativeFamily(implementation))) {
 			if (rule->reject) {
 				return rule->reject(op, child_count);

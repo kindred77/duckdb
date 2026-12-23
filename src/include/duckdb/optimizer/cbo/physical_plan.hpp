@@ -88,12 +88,12 @@ public:
 	vector<LogicalType> output_types;
 	vector<ColumnBinding> bound_outputs;
 	vector<idx_t> output_positions;
+	optional<PhysicalSourceCapabilities> sources;
 	bool single_source = false;
 	bool layout = false;
 	bool warn_unordered_offset = false;
 	bool repeatable = false;
 	bool subtree_has_side_effects = false;
-	bool explain_single_plan = false;
 	idx_t source_stage = 0;
 	idx_t source_cost_context = 0;
 	idx_t estimated_cardinality = 0;

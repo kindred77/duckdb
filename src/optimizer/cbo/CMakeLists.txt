@@ -38,6 +38,8 @@ add_library_unity(
   unique_keys.cpp
   window_cost.cpp
   source_requests.cpp
+  statement_execution.cpp
+  scope_execution.cpp
   cte_requests.cpp
   sample_cost.cpp
   aggregate_cost.cpp

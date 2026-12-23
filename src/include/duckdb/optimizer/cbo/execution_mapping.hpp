@@ -6,12 +6,19 @@ namespace duckdb {
 class ClientContext;
 class LogicalOperator;
 class PhysicalOperator;
+class PhysicalPlan;
 class PhysicalPlanGenerator;
 
 namespace cbo {
 
 class BindingValidation;
 
+//! Scoped mappings open inputs only after installing producer state in the target arena.
+struct TranslationInputs {
+	idx_t arity;
+	std::function<duckdb::PhysicalOperator &(idx_t)> child;
+	std::function<unique_ptr<duckdb::PhysicalPlan>(idx_t)> independent;
+};
 //! One mapping per implementation. Occurrence state is owned by the sealed binding.
 class ExecutionMapping {
 public:
@@ -25,6 +32,25 @@ public:
 	//! Validate the complete logical view before binding any occurrence.
 	virtual void Validate(BindingValidation &validation, PhysicalExpression &node, LogicalOperator &logical) const = 0;
 	virtual void Seal(ClientContext &context, PhysicalExpression &expression) const = 0;
+	virtual duckdb::PhysicalOperator &Construct(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                            PhysicalBinding &binding, const TranslationInputs &inputs) const = 0;
+};
+
+class DirectExecutionMapping : public ExecutionMapping {
+public:
+	duckdb::PhysicalOperator &Construct(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                    PhysicalBinding &binding, const TranslationInputs &source) const final {
+		Inputs inputs;
+		if (!CoversInputs()) {
+			inputs.reserve(source.arity);
+			for (idx_t i = 0; i < source.arity; i++) {
+				inputs.emplace_back(source.child(i));
+			}
+		}
+		return Translate(context, generator, binding, inputs);
+	}
+
+protected:
 	virtual duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                            PhysicalBinding &binding, const Inputs &inputs) const = 0;
 };

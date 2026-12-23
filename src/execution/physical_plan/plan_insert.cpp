@@ -1,3 +1,4 @@
+#include "duckdb/execution/write_plan.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/execution/operator/persistent/physical_insert.hpp"
@@ -99,45 +100,67 @@ PhysicalOperator &PhysicalPlanGenerator::ResolveDefaultsProjection(LogicalInsert
 	return proj;
 }
 
+WriteSource WriteSource::Bind(ClientContext &context, OrderPreservationType order, bool supports_batch) {
+	bool preserve =
+	    order == OrderPreservationType::FIXED_ORDER ||
+	    (order == OrderPreservationType::INSERTION_ORDER && Settings::Get<PreserveInsertionOrderSetting>(context));
+	return {order, preserve, supports_batch, TaskScheduler::GetScheduler(context).NumberOfThreads() > 1};
+}
+WriteSource WriteSource::Inspect(ClientContext &context, PhysicalOperator &input) {
+	return Bind(context, PhysicalPlanGenerator::OrderPreservationRecursive(input), input.AllSourcesSupportBatchIndex());
+}
+void WriteSource::Verify(PhysicalOperator &input) const {
+	if (order != PhysicalPlanGenerator::OrderPreservationRecursive(input) ||
+	    batch != input.AllSourcesSupportBatchIndex()) {
+		throw InvalidInputException("Selected writer source declarations changed");
+	}
+}
+InsertMode DuckWritePlan::CreateAs(const WriteSource &source) {
+	if (!source.parallel) {
+		return InsertMode::SERIAL;
+	}
+	if (!source.preserve) {
+		return InsertMode::PARALLEL;
+	}
+	return source.batch ? InsertMode::BATCH : InsertMode::SERIAL;
+}
+InsertMode DuckWritePlan::Insert(const WriteSource &source, const LogicalInsert &op) {
+	if (op.return_chunk || op.on_conflict_info.action_type == OnConflictAction::UPDATE) {
+		return InsertMode::SERIAL;
+	}
+	auto mode = CreateAs(source);
+	if (mode == InsertMode::BATCH && op.on_conflict_info.action_type != OnConflictAction::THROW) {
+		return InsertMode::SERIAL;
+	}
+	return mode;
+}
 PhysicalOperator &DuckCatalog::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner, LogicalInsert &op,
                                           optional_ptr<PhysicalOperator> plan) {
 	D_ASSERT(plan);
-	bool parallel_streaming_insert = !PhysicalPlanGenerator::PreserveInsertionOrder(context, *plan);
-	bool use_batch_index = PhysicalPlanGenerator::UseBatchIndex(context, *plan);
-	auto num_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
-	if (op.return_chunk) {
-		// not supported for RETURNING (yet?)
-		parallel_streaming_insert = false;
-		use_batch_index = false;
-	}
-	if (op.on_conflict_info.action_type != OnConflictAction::THROW) {
-		// We don't support ON CONFLICT clause in batch insertion operation currently
-		use_batch_index = false;
-	}
-	if (op.on_conflict_info.action_type == OnConflictAction::UPDATE) {
-		// When we potentially need to perform updates, we have to check that row is not updated twice
-		// that currently needs to be done for every chunk, which would add a huge bottleneck to parallelized insertion
-		parallel_streaming_insert = false;
-	}
+	auto mode = DuckWritePlan::Insert(WriteSource::Inspect(context, *plan), op);
 	if (!op.column_index_map.empty()) {
 		//! Deprecated: The column_index_map is only populated by older versions.
 		plan = planner.ResolveDefaultsProjection(op, *plan);
 	}
-	if (use_batch_index && !parallel_streaming_insert) {
+	return DuckWritePlan::BuildInsert(planner, op, *plan, mode);
+}
+PhysicalOperator &DuckWritePlan::BuildInsert(PhysicalPlanGenerator &planner, LogicalInsert &op, PhysicalOperator &plan,
+                                             InsertMode mode) {
+	if (mode == InsertMode::BATCH) {
 		auto &insert = planner.Make<PhysicalBatchInsert>(op.types, op.table.Cast<DuckTableEntry>(),
 		                                                 std::move(op.bound_constraints), op.estimated_cardinality);
-		insert.children.push_back(*plan);
+		insert.children.push_back(plan);
 		return insert;
 	}
 
 	auto &insert = planner.Make<PhysicalInsert>(
 	    op.types, op.table.Cast<DuckTableEntry>(), std::move(op.bound_constraints), std::move(op.expressions),
 	    std::move(op.on_conflict_info.set_columns), std::move(op.on_conflict_info.set_types), op.estimated_cardinality,
-	    op.return_chunk, parallel_streaming_insert && num_threads > 1, op.on_conflict_info.action_type,
+	    op.return_chunk, mode == InsertMode::PARALLEL, op.on_conflict_info.action_type,
 	    std::move(op.on_conflict_info.on_conflict_condition), std::move(op.on_conflict_info.do_update_condition),
 	    std::move(op.on_conflict_info.on_conflict_filter), std::move(op.on_conflict_info.columns_to_fetch),
 	    op.on_conflict_info.update_is_del_and_insert);
-	insert.children.push_back(*plan);
+	insert.children.push_back(plan);
 	return insert;
 }
 

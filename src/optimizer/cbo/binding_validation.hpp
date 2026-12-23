@@ -51,7 +51,7 @@ const Program &SelectedProgram(const cbo::PhysicalExpression &node, const char *
 	return **program;
 }
 
-class NativeExecutionMapping : public ExecutionMapping {
+class NativeExecutionMapping : public DirectExecutionMapping {
 public:
 	static void ValidateOrigin(PhysicalExpression &node, LogicalOperator &logical);
 	void Validate(BindingValidation &, PhysicalExpression &, LogicalOperator &) const final;

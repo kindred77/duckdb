@@ -328,6 +328,11 @@ private:
 		result->known_rows = plan.statistics->rows;
 		result->selected_cost = plan.cost.total;
 		result->enforcer = plan.enforcer;
+		if (plan.properties.native_source_order &&
+		    (plan.properties.native_source_batch_index || plan.properties.source_batch_index)) {
+			result->sources =
+			    PhysicalSourceCapabilities {*plan.properties.native_source_order, plan.properties.source_batch_index};
+		}
 		result->single_source = plan.properties.single_source;
 		if (plan.enforcer) {
 			const auto keys = recipe.EnforcedKeys();
@@ -652,6 +657,7 @@ private:
 		layout->source_cost_context = DConstants::INVALID_INDEX;
 		layout->estimated_cardinality = root->estimated_cardinality;
 		layout->selected_cost = root->selected_cost;
+		layout->sources = root->sources;
 		layout->single_source = root->single_source;
 		NativeBinding(*layout).local_operator = NativeRuleFragment::CreateLayoutProjection(
 		    binder, NativeBinding(*root).local_operator->types, root->bound_outputs, root->output_positions,

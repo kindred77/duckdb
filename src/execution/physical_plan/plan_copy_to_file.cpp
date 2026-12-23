@@ -1,3 +1,4 @@
+#include "duckdb/execution/write_plan.hpp"
 #include "duckdb/execution/operator/persistent/physical_batch_copy_to_file.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -5,20 +6,9 @@
 
 namespace duckdb {
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op) {
-	auto &plan = CreatePlanRecursive(*op.children[0]);
-	return CreatePlan(op, plan);
-}
-
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, PhysicalOperator &plan) {
-	auto &fs = FileSystem::GetFileSystem(context);
-	op.file_path = fs.ExpandPath(op.file_path);
-	if (op.use_tmp_file) {
-		auto base = StringUtil::GetFileName(op.file_path);
-		op.file_path = StringUtil::ReplaceFileName(op.file_path, "tmp_" + base);
-	}
-	bool preserve_insertion_order = PhysicalPlanGenerator::PreserveInsertionOrder(context, plan);
-	bool supports_batch_index = PhysicalPlanGenerator::UseBatchIndex(context, plan);
+CopyFunctionExecutionMode BindCopyMode(const LogicalCopyToFile &op, const WriteSource &source) {
+	bool preserve_insertion_order = source.preserve;
+	bool supports_batch_index = source.parallel && source.batch;
 
 	if (op.preserve_order == PreserveOrderType::PRESERVE_ORDER) {
 		preserve_insertion_order = true;
@@ -36,7 +26,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, Physi
 		// rotated files are written one after another, so a required order is kept across them: by the batch
 		// writer, or by sinking sequentially. An unordered source's insertion order still writes in parallel
 		if (op.preserve_order == PreserveOrderType::AUTOMATIC) {
-			preserve_insertion_order = OrderPreservationRecursive(plan) == OrderPreservationType::FIXED_ORDER;
+			preserve_insertion_order = source.order == OrderPreservationType::FIXED_ORDER;
 		}
 		if (op.use_tmp_file || !op.function.file_size_bytes) {
 			supports_batch_index = false;
@@ -50,9 +40,30 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, Physi
 		if (!supports_batch_index) {
 			throw InternalException("BATCH_COPY_TO_FILE can only be used if batch indexes are supported");
 		}
+	}
+	return mode;
+}
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op) {
+	auto &plan = CreatePlanRecursive(*op.children[0]);
+	return CreatePlan(op, plan);
+}
+
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, PhysicalOperator &plan) {
+	auto mode = BindCopyMode(op, WriteSource::Inspect(context, plan));
+	return BuildCopyToFile(context, *this, op, plan, mode);
+}
+PhysicalOperator &BuildCopyToFile(ClientContext &context, PhysicalPlanGenerator &generator, LogicalCopyToFile &op,
+                                  PhysicalOperator &plan, CopyFunctionExecutionMode mode) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	op.file_path = fs.ExpandPath(op.file_path);
+	if (op.use_tmp_file) {
+		auto base = StringUtil::GetFileName(op.file_path);
+		op.file_path = StringUtil::ReplaceFileName(op.file_path, "tmp_" + base);
+	}
+	if (mode == CopyFunctionExecutionMode::BATCH_COPY_TO_FILE) {
 		// batched copy to file
-		auto &copy =
-		    Make<PhysicalBatchCopyToFile>(op.types, op.function, std::move(op.bind_data), op.estimated_cardinality);
+		auto &copy = generator.Make<PhysicalBatchCopyToFile>(op.types, op.function, std::move(op.bind_data),
+		                                                     op.estimated_cardinality);
 
 		auto &cast_copy = copy.Cast<PhysicalBatchCopyToFile>();
 		cast_copy.file_path = op.file_path;
@@ -75,7 +86,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCopyToFile &op, Physi
 	}
 
 	// COPY from select statement to file
-	auto &copy = Make<PhysicalCopyToFile>(op.types, op.function, std::move(op.bind_data), op.estimated_cardinality);
+	auto &copy =
+	    generator.Make<PhysicalCopyToFile>(op.types, op.function, std::move(op.bind_data), op.estimated_cardinality);
 
 	auto &cast_copy = copy.Cast<PhysicalCopyToFile>();
 	cast_copy.file_path = op.file_path;

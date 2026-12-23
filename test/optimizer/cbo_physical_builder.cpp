@@ -1,4 +1,6 @@
 #include "cbo_plan_fixture.hpp"
+#include "duckdb/optimizer/cbo/source_requests.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
 #include "duckdb/optimizer/cbo/hash_join_execution.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
@@ -107,6 +109,13 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 	                  : NativeFamily(kind);
 	shared_ptr<const cbo::PhysicalOperator> definition;
 	switch (kind) {
+	case NativePhysicalImplementation::MATERIALIZED_CTE:
+		if (policy == CTEExecutionPolicy::MATERIALIZE) {
+			definition = FixtureDefinition<cbo::PhysicalMaterializedCTE>(family, logical);
+		} else {
+			definition = FixtureDefinition<cbo::PhysicalAdaptiveCTE>(family, logical);
+		}
+		break;
 	case NativePhysicalImplementation::ORDER:
 		definition = FixtureDefinition<cbo::PhysicalOrder>(family, logical);
 		break;
@@ -147,7 +156,7 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 		definition = FixtureDefinition<cbo::PhysicalProjection>(family, logical);
 		break;
 	default:
-		definition = make_shared_ptr<cbo::PhysicalStatement>(family, logical->type, logical->children.size());
+		throw InternalException("Missing physical builder fixture definition");
 	}
 	auto selected = MakeNativeExpression(std::move(definition));
 	NativeBinding(*selected).implementation = kind;
@@ -161,6 +170,11 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 		selected->children.push_back(MakeNativeBuilderFixture(context, std::move(child), join));
 	}
 	logical->children.clear();
+	vector<PhysicalSourceCapabilities> sources;
+	for (auto &child : selected->children) {
+		sources.push_back(*child->sources);
+	}
+	selected->sources = cbo::DescribeSources(*selected->op, sources);
 	NativeBinding(*selected).local_operator = std::move(logical);
 	return selected;
 }
@@ -833,8 +847,6 @@ TEST_CASE("CBO frozen CTE parameters reject missing or changed logical contracts
 	source->Cast<LogicalGet>().function.dependency = [](LogicalDependencyList &, const FunctionData *) {
 		throw InvalidInputException("Unexpected dependency callback");
 	};
-	auto owner = FindLogicalType(*logical, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
-	REQUIRE(owner);
 	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
 	auto parameters = NativeBinding(*selection).Require<NativeCTEParameters>();
 	REQUIRE(parameters);
@@ -849,7 +861,8 @@ TEST_CASE("CBO frozen CTE parameters reject missing or changed logical contracts
 		NativeBinding(*selection).Set(NativeCTEParameters::Freeze(*con.context, {}, parameters->materialize));
 	}
 	SECTION("different materialization policy") {
-		owner->Cast<LogicalMaterializedCTE>().materialize = CTEMaterialize::CTE_MATERIALIZE_NEVER;
+		NativeBinding(*selection).local_operator->Cast<LogicalMaterializedCTE>().materialize =
+		    CTEMaterialize::CTE_MATERIALIZE_NEVER;
 	}
 	SECTION("parameters attached to a consumer") {
 		NativeBinding(NativeFixtureCTEConsumer(*selection->children[1])).Set(parameters);

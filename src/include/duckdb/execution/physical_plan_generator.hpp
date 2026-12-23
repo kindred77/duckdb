@@ -25,6 +25,7 @@ class NativePhysicalPlanBuilder;
 class NativeTableInOutInputPlan;
 class ColumnDataCollection;
 class PipelineBroadcastExchange;
+struct PreparedRecursiveUnion;
 class PhysicalRecursiveCTEStateScan;
 
 struct RecursiveCTEPlanningInfo {
@@ -140,6 +141,9 @@ public:
 
 public:
 	PhysicalOperator &BuildValues(LogicalExpressionGet &op, PhysicalOperator &input, bool fold_constants);
+	PhysicalOperator &BuildRecursiveUnion(LogicalRecursiveCTE &op, PreparedRecursiveUnion &fixed,
+	                                      const std::function<PhysicalOperator &(idx_t)> &child);
+	PhysicalOperator &BindDelimScan(LogicalDelimGet &op);
 	PhysicalOperator &BindCTEReference(LogicalCTERef &op);
 	PhysicalOperator &ResolveDefaultsProjection(LogicalInsert &op, PhysicalOperator &child);
 	//! Plans the copy without expanding op.file_path
@@ -198,8 +202,6 @@ protected:
 	PhysicalOperator &CreatePlan(LogicalVacuum &op);
 	PhysicalOperator &CreatePlan(LogicalUnnest &op);
 	PhysicalOperator &CreatePlan(LogicalRecursiveCTE &op);
-	PhysicalOperator &BuildRecursiveUnion(LogicalRecursiveCTE &op,
-	                                      const std::function<PhysicalOperator &(idx_t)> &child);
 	PhysicalOperator &CreatePlan(LogicalMaterializedCTE &op);
 	PhysicalOperator &CreatePlan(LogicalPivot &op);
 

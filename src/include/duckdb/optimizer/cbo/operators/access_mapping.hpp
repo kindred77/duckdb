@@ -5,6 +5,7 @@ namespace cbo {
 class PhysicalExpression;
 class ExecutionMapping;
 
+const ExecutionMapping &DelimScanMapping();
 const ExecutionMapping &ScanMapping();
 const ExecutionMapping &StagedFilterMapping();
 const PhysicalExpression &StagedFilterSource(const PhysicalExpression &node);

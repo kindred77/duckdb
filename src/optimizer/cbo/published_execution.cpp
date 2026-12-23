@@ -10,7 +10,7 @@ struct PublishedExecution final : TypedPhysicalBinding<PublishedExecution> {
 	PublishedFactory factory;
 };
 
-class PublicationMapping final : public ExecutionMapping {
+class PublicationMapping final : public DirectExecutionMapping {
 public:
 	void Validate(BindingValidation &, PhysicalExpression &node, LogicalOperator &logical) const override {
 		auto &binding = NativeBinding(node);

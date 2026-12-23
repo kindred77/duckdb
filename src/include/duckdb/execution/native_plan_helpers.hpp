@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/order_preservation_type.hpp"
 #include "duckdb/common/arena_linked_list.hpp"
 #include "duckdb/common/enums/cte_execution_policy.hpp"
 #include "duckdb/common/helper.hpp"
@@ -69,9 +70,19 @@ bool NeedsNativeScanProjection(const vector<ColumnIndex> &column_ids, idx_t retu
 PhysicalOperator &BuildNativeTableInOut(ClientContext &context, PhysicalPlanGenerator &generator, LogicalGet &op,
                                         PhysicalOperator &input, vector<ColumnIndex> column_ids,
                                         optional_ptr<const NativeTableInOutInputPlan> input_plan);
+struct CTEProducerPlan {
+	OrderPreservationType source_order;
+	bool use_batch_index;
+	static CTEProducerPlan Bind(OrderPreservationType order, bool batch, bool preserve_insertion_order, idx_t threads) {
+		const bool preserve = order == OrderPreservationType::FIXED_ORDER ||
+		                      (order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
+		return {preserve ? order : OrderPreservationType::NO_ORDER, preserve && threads > 1 && batch};
+	}
+};
 PhysicalOperator &BuildNativeMaterializedCTE(ClientContext &context, PhysicalPlanGenerator &generator,
                                              LogicalMaterializedCTE &op, const vector<LogicalType> &producer_types,
-                                             bool body_has_side_effects, CTEExecutionPolicy policy,
+                                             bool cte_body_has_side_effects, CTEExecutionPolicy policy,
+                                             const std::function<CTEProducerPlan(PhysicalOperator &)> &producer_plan,
                                              const std::function<PhysicalOperator &(idx_t)> &child);
 PhysicalOperator &BuildNativeExplain(ClientContext &context, PhysicalPlanGenerator &generator, LogicalExplain &op,
                                      PhysicalOperator &child, bool single_plan, string logical_plan_opt);

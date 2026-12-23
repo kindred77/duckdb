@@ -741,6 +741,38 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 	}
 }
 
+TEST_CASE("CBO fixes the COPY mode at seal and never calls the writer during translation",
+          "[cbo][cbo_copy_out][cbo_copy_seal]") {
+	static thread_local idx_t decisions = 0;
+	decisions = 0;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery("COPY (SELECT i FROM range(4) t(i) ORDER BY i) TO 'cbo_mode_probe.csv' (FORMAT CSV)");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &copy = planner.plan->Cast<LogicalCopyToFile>();
+		copy.function.execution_mode = [](bool preserve, bool batch) {
+			if (!preserve || batch || decisions++) {
+				throw InternalException("Unexpected COPY policy evaluation");
+			}
+			return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
+		};
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
+		REQUIRE(decisions == 0);
+		auto sealed = NativePlanSelection::Seal(*con.context, std::move(selected));
+		REQUIRE(decisions == 1);
+		auto result = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+		REQUIRE(result->Root().type == PhysicalOperatorType::COPY_TO_FILE);
+		REQUIRE(decisions == 1);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO builds a single COPY sink over the selected input", "[cbo][cbo_plan_selection][cbo_copy_out]") {
 	DuckDB db(nullptr);
 	Connection con(db);

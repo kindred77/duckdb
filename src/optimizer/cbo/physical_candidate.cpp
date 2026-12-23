@@ -866,12 +866,9 @@ struct NativePhysicalCandidateProvider::State {
 
 	PhysicalSourceCapabilities CTESourceCapabilities(const PhysicalSourceCapabilities &producer,
 	                                                 CTEExecutionPolicy policy) const {
-		const bool preserve =
-		    producer.source_order == OrderPreservationType::FIXED_ORDER ||
-		    (producer.source_order == OrderPreservationType::INSERTION_ORDER && preserve_insertion_order);
-		return {preserve ? producer.source_order : OrderPreservationType::NO_ORDER,
-		        policy == CTEExecutionPolicy::MATERIALIZE ||
-		            (preserve && native_threads > 1 && producer.supports_batch_index)};
+		const auto fixed = CTEProducerPlan::Bind(producer.source_order, producer.supports_batch_index,
+		                                         preserve_insertion_order, native_threads);
+		return {fixed.source_order, policy == CTEExecutionPolicy::MATERIALIZE || fixed.use_batch_index};
 	}
 
 	optional_ptr<const CTEPlanInput> CTEBinding(const CostContext &consumer) {

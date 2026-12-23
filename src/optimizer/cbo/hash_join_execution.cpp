@@ -11,6 +11,13 @@ namespace cbo {
 namespace {
 class HashMapping final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &validation, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		NativeExecutionMapping::ValidateLocal(validation, node, logical);
+		if (logical.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+			validation.CheckGraph(ValidateDelimScopes);
+		}
+	}
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		auto &join = binding.local_operator->Cast<LogicalComparisonJoin>();

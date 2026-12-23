@@ -1,43 +1,11 @@
 #include "binding_validation.hpp"
-#include "duckdb/common/tree_renderer.hpp"
-#include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
-#include "duckdb/execution/projection_plan.hpp"
-#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
-#include "duckdb/planner/operator/logical_secure_view.hpp"
-#include "duckdb/planner/operator/logical_copy_to_file.hpp"
-#include "duckdb/planner/operator/logical_create_table.hpp"
-#include "duckdb/planner/operator/logical_create.hpp"
-#include "duckdb/planner/operator/logical_set.hpp"
-#include "duckdb/planner/operator/logical_vacuum.hpp"
-#include "duckdb/planner/operator/logical_export.hpp"
-#include "duckdb/parser/parsed_data/create_type_info.hpp"
-#include "duckdb/planner/operator/logical_insert.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/operator/logical_update.hpp"
-#include "duckdb/planner/operator/logical_delete.hpp"
-#include "duckdb/planner/operator/logical_merge_into.hpp"
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
-#include "duckdb/planner/operator/logical_pivot.hpp"
-#include "duckdb/planner/operator/logical_recursive_cte.hpp"
-#include "duckdb/planner/operator/logical_any_join.hpp"
-#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/optimizer/cbo/native_implementation.hpp"
-#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
-#include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
-#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
-#include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
-#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/unordered_set.hpp"
-#include "duckdb/planner/operator/list.hpp"
-
-#include <limits>
 
 namespace duckdb {
 void cbo::ValidateCTEScopes(ClientContext &context, LogicalOperator &logical) {
@@ -142,18 +110,12 @@ void cbo::NativeExecutionMapping::Validate(BindingValidation &preflight, Physica
 }
 
 namespace {
-using cbo::SelectedProgram;
 bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node, LogicalOperator &logical,
                            cbo::BindingValidation &preflight) {
 	auto &binding = NativeBinding(node);
 	context.InterruptCheck();
 	if (!node.op || node.op->family != binding.physical_operator) {
 		throw InternalException("Selected physical operator changed before sealing");
-	}
-	if (auto statement = node.op->TryCast<cbo::PhysicalStatement>()) {
-		if (statement->type != logical.type) {
-			throw InternalException("Selected statement changed before sealing");
-		}
 	}
 	if (auto layout = node.op->TryCast<cbo::PhysicalLayout>()) {
 		if (!node.layout || node.children.size() != 1 || layout->positions != node.children[0]->output_positions) {
@@ -163,171 +125,10 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 	if (binding.covered.empty() && logical.children.size() != node.children.size()) {
 		throw InternalException("Selected physical layout changed during preflight");
 	}
-	if (node.mapping) {
-		node.mapping->Validate(preflight, node, logical);
-	} else {
-		cbo::NativeExecutionMapping::ValidateOrigin(node, logical);
-		switch (binding.implementation) {
-		case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
-		case NativePhysicalImplementation::RECURSIVE_UNION:
-		case NativePhysicalImplementation::DELIM_SCAN:
-			if (binding.parameters) {
-				throw InternalException("Unexpected frozen program on the selected implementation");
-			}
-			break;
-		case NativePhysicalImplementation::MATERIALIZED_CTE: {
-			const auto &program = SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters");
-			const auto materialized = binding.physical_operator.index == native_family::MATERIALIZED;
-			const auto policy = materialized ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
-			if ((!materialized && binding.physical_operator != NativeFamily(binding.implementation)) ||
-			    program.execution_policy != policy) {
-				throw InternalException("Frozen native CTE program differs from the selected CTE execution policy");
-			}
-			program.Validate(context, logical.Cast<LogicalMaterializedCTE>());
-			preflight.CheckGraph(cbo::ValidateCTEScopes);
-			break;
-		}
-		case NativePhysicalImplementation::EXPLAIN: {
-			if (binding.parameters) {
-				throw InternalException("Unexpected frozen program on EXPLAIN");
-			}
-			auto &explain = logical.Cast<LogicalExplain>();
-			auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
-			node.explain_single_plan = renderer && renderer->RendersSinglePlan();
-			if (!node.explain_single_plan && explain.explain_type != ExplainType::EXPLAIN_ANALYZE &&
-			    explain.logical_plan_opt.empty()) {
-				explain.logical_plan_opt = explain.children[0]->ToString(context, explain.format);
-			}
-			break;
-		}
-		case NativePhysicalImplementation::UPDATE:
-		case NativePhysicalImplementation::DELETE_OPERATOR:
-		case NativePhysicalImplementation::MERGE_INTO: {
-			const auto &types = logical.children[0]->types;
-			if (binding.parameters || types.empty()) {
-				throw InternalException("Invalid selected mutation input");
-			}
-			if (logical.type == LogicalOperatorType::LOGICAL_DELETE) {
-				auto &del = logical.Cast<LogicalDelete>();
-				if (del.expressions.front()->GetReturnType() != LogicalType::ROW_TYPE) {
-					throw InternalException("Selected DELETE lost its row identifier");
-				}
-			} else if (types.back() != LogicalType::ROW_TYPE) {
-				throw InternalException("Selected mutation lost its trailing row identifier");
-			}
-			if (logical.type == LogicalOperatorType::LOGICAL_UPDATE) {
-				auto &update = logical.Cast<LogicalUpdate>();
-				if (update.capture_old_rows) {
-					auto &columns = update.table.GetColumns();
-					if (update.old_row_columns.size() != columns.PhysicalColumnCount()) {
-						throw InternalException("Incomplete selected UPDATE old row");
-					}
-					idx_t i = 0;
-					for (auto &column : columns.Physical()) {
-						context.InterruptCheck();
-						auto slot = update.old_row_columns[i++];
-						if (slot >= types.size() - 1 || !types[slot].EqualsIncludingCollation(column.Type())) {
-							throw InternalException("Invalid selected UPDATE old column");
-						}
-					}
-				}
-			}
-			if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
-				auto &merge = logical.Cast<LogicalMergeInto>();
-				if (merge.row_id_start != types.size() - 1 ||
-				    (merge.source_marker.IsValid() && merge.source_marker.GetIndex() >= merge.row_id_start)) {
-					throw InternalException("Invalid selected MERGE row identifier or marker");
-				}
-			}
-			break;
-		}
-		case NativePhysicalImplementation::INSERT:
-		case NativePhysicalImplementation::CREATE_TABLE_AS: {
-			const auto &columns = logical.type == LogicalOperatorType::LOGICAL_INSERT
-			                          ? logical.Cast<LogicalInsert>().table.GetColumns()
-			                          : logical.Cast<LogicalCreateTable>().info->Base().columns;
-			auto &types = logical.children[0]->types;
-			if (binding.parameters || types.size() != columns.PhysicalColumnCount()) {
-				throw InternalException("Invalid selected write input layout");
-			}
-			idx_t slot = 0;
-			for (auto &col : columns.Physical()) {
-				context.InterruptCheck();
-				if (!types[slot++].EqualsIncludingCollation(col.Type())) {
-					throw InternalException("Selected write input changed column type");
-				}
-			}
-			break;
-		}
-		case NativePhysicalImplementation::EXPORT_DATABASE:
-			if (binding.parameters) {
-				throw InternalException("Unexpected frozen program on a selected export");
-			}
-			break;
-		case NativePhysicalImplementation::SET_VARIABLE:
-			if (binding.parameters || logical.children[0]->types.size() != 1) {
-				throw InternalException("Selected variable assignment requires a single input column");
-			}
-			break;
-		case NativePhysicalImplementation::VACUUM: {
-			auto &vacuum = logical.Cast<LogicalVacuum>();
-			const auto &types = logical.children[0]->types;
-			if (binding.parameters || types.size() != vacuum.column_id_map.size()) {
-				throw InternalException("Invalid selected VACUUM input layout");
-			}
-			const auto &columns = vacuum.table->GetColumns();
-			for (idx_t i = 0; i < types.size(); i++) {
-				context.InterruptCheck();
-				auto entry = vacuum.column_id_map.find(i);
-				if (entry == vacuum.column_id_map.end() || entry->second >= columns.PhysicalColumnCount()) {
-					throw InternalException("Invalid selected VACUUM column index");
-				}
-				const auto &column = columns.GetColumn(PhysicalIndex(entry->second));
-				if (column.GetName() != vacuum.info->columns[i] || !types[i].EqualsIncludingCollation(column.Type())) {
-					throw InternalException("Selected VACUUM input changed column identity or type");
-				}
-			}
-			break;
-		}
-		case NativePhysicalImplementation::CREATE_TYPE: {
-			auto &types = logical.children[0]->types;
-			if (binding.parameters || types.size() != 1 || types[0].id() != LogicalTypeId::VARCHAR) {
-				throw InternalException("Selected query enum requires a single VARCHAR input");
-			}
-			break;
-		}
-		case NativePhysicalImplementation::COPY_TO_FILE: {
-			auto &copy = logical.Cast<LogicalCopyToFile>();
-			const auto &types = logical.children[0]->types;
-			if (binding.parameters || types.size() != copy.expected_types.size() || copy.names.size() != types.size()) {
-				throw InternalException("Invalid selected COPY input layout");
-			}
-			for (idx_t i = 0; i < types.size(); i++) {
-				context.InterruptCheck();
-				if (!types[i].EqualsIncludingCollation(copy.expected_types[i])) {
-					throw InternalException("Selected COPY input changed column type");
-				}
-			}
-			break;
-		}
-		case NativePhysicalImplementation::PREPARE: {
-			if (binding.parameters) {
-				throw InternalException("Unexpected frozen program on PREPARE");
-			}
-			auto &prepared = *logical.Cast<LogicalPrepare>().prepared;
-			if (prepared.properties.bound_all_parameters && !prepared.properties.always_require_rebind) {
-				preflight.prepared_inputs.emplace_back(*logical.children[0]);
-			}
-			break;
-		}
-		default:
-			throw NotImplementedException("Selected implementation has no direct physical construction yet");
-		}
+	if (!node.mapping) {
+		throw InternalException("Missing selected physical mapping");
 	}
-	if (logical.type == LogicalOperatorType::LOGICAL_DELIM_GET ||
-	    logical.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
-		preflight.CheckGraph(cbo::ValidateDelimScopes);
-	}
+	node.mapping->Validate(preflight, node, logical);
 	bool has_side_effects = false;
 	bool repeatable = true;
 	reference<LogicalOperator> current(logical);
@@ -381,14 +182,12 @@ void cbo::BindingValidation::Resolve(LogicalOperator &logical) {
 
 static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpression &node) {
 	context.InterruptCheck();
-	if (!node.mapping || !node.mapping->CoversInputs()) {
+	if (!node.mapping->CoversInputs()) {
 		for (auto &child : node.children) {
 			FreezeSelectedBindings(context, *child);
 		}
 	}
-	if (auto mapping = node.mapping) {
-		mapping->Seal(context, node);
-	}
+	node.mapping->Seal(context, node);
 }
 
 cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::PhysicalPlan plan) {

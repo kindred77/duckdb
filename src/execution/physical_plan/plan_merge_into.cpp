@@ -1,3 +1,4 @@
+#include "duckdb/execution/write_plan.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
@@ -42,9 +43,10 @@ PhysicalOperator &PlanMergeActionSource(PhysicalPlanGenerator &planner, Physical
 //===--------------------------------------------------------------------===//
 // DuckDB merge into planning
 //===--------------------------------------------------------------------===//
-unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, LogicalMergeInto &op,
-                                                  PhysicalPlanGenerator &planner, PhysicalOperator &plan,
-                                                  MergeActionCondition condition, BoundMergeIntoAction &action) {
+static unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, LogicalMergeInto &op,
+                                                         PhysicalPlanGenerator &planner, PhysicalOperator &plan,
+                                                         MergeActionCondition condition, BoundMergeIntoAction &action,
+                                                         bool parallel_insert) {
 	auto result = make_uniq<MergeIntoOperator>();
 
 	result->action_type = action.action_type;
@@ -117,7 +119,7 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		result->op = planner.Make<PhysicalInsert>(
 		    std::move(return_types), op.table.Cast<DuckTableEntry>(), std::move(bound_constraints),
 		    std::move(set_expressions), std::move(set_columns), std::move(set_types), cardinality, op.return_chunk,
-		    !op.return_chunk, OnConflictAction::THROW, nullptr, nullptr, std::move(on_conflict_filter),
+		    parallel_insert, OnConflictAction::THROW, nullptr, nullptr, std::move(on_conflict_filter),
 		    std::move(columns_to_fetch), false);
 		result->op->children.push_back(action_input);
 		break;
@@ -135,31 +137,36 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 
 PhysicalOperator &DuckCatalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner,
                                              LogicalMergeInto &op, PhysicalOperator &plan) {
-	map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions;
+	return DuckMergePlan::Bind(op).Build(context, planner, op, plan);
+}
 
-	// plan the merge into clauses
-	// FIXME: disable parallelism when we have multiple INSERTs because they do not work nicely together currently
+DuckMergePlan DuckMergePlan::Bind(const LogicalMergeInto &op) {
 	idx_t append_count = 0;
+	for (auto &entry : op.actions) {
+		for (auto &action : entry.second) {
+			if (action->action_type == MergeActionType::MERGE_INSERT ||
+			    (action->action_type == MergeActionType::MERGE_UPDATE && action->update_is_del_and_insert)) {
+				append_count++;
+			}
+		}
+	}
+	// Multiple appenders must execute serially against a single table.
+	return {append_count <= 1 && !op.return_chunk, append_count > 1, !op.return_chunk};
+}
+PhysicalOperator &DuckMergePlan::Build(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
+                                       PhysicalOperator &plan) const {
+	map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions;
 	for (auto &entry : op.actions) {
 		vector<unique_ptr<MergeIntoOperator>> planned_actions;
 		for (auto &action : entry.second) {
-			if (action->action_type == MergeActionType::MERGE_INSERT) {
-				append_count++;
-			}
-			if (action->action_type == MergeActionType::MERGE_UPDATE && action->update_is_del_and_insert) {
-				append_count++;
-			}
-			planned_actions.push_back(PlanMergeIntoAction(context, op, planner, plan, entry.first, *action));
+			planned_actions.push_back(
+			    PlanMergeIntoAction(context, op, planner, plan, entry.first, *action, parallel_insert));
 		}
 		actions.emplace(entry.first, std::move(planned_actions));
 	}
 
-	bool parallel = append_count <= 1 && !op.return_chunk;
-	// multiple operators appending to the same table cannot run concurrently - run their actions one after the other
-	bool serialize_actions = append_count > 1;
-
 	return planner.Make<PhysicalMergeInto>(op.types, plan, std::move(actions), op.row_id_start, op.source_marker,
-	                                       parallel, op.return_chunk, serialize_actions);
+	                                       parallel, op.return_chunk, serialize);
 }
 
 //===--------------------------------------------------------------------===//
