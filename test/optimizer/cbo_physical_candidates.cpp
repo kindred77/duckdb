@@ -9700,6 +9700,13 @@ TEST_CASE("Native set operation search matches the selected statistics cross pro
 	SearchEnvironment environment;
 	auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
 	REQUIRE(candidate);
+	const auto &definition = memo.GetPhysicalExpression(result.best->physical_expression).op;
+	REQUIRE(definition);
+	REQUIRE(candidate->op);
+	CHECK(definition->Matches(*candidate->op));
+	REQUIRE(definition->CostModel());
+	CHECK(definition->AcceptsArity(3) == (type == LogicalOperatorType::LOGICAL_UNION));
+	CHECK(definition->Sources() == (all ? cbo::SourceBehavior::MULTIPLE : cbo::SourceBehavior::SINGLE));
 	NativeCostModel costs;
 	double exhaustive = std::numeric_limits<double>::max();
 	idx_t checked = 0;

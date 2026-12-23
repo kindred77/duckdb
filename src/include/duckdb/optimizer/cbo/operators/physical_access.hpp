@@ -20,7 +20,8 @@ class SnapshotOperator : public TypedPhysicalOperator<OP> {
 public:
 	SnapshotOperator(PhysicalOperatorId family, idx_t identity_p, shared_ptr<const NativeOperatorSnapshot> semantics_p)
 	    : TypedPhysicalOperator<OP>(family), identity(identity_p), semantics(std::move(semantics_p)) {
-		if (!semantics || semantics->GetOperator().type != LOGICAL::TYPE) {
+		if (!semantics ||
+		    (LOGICAL::TYPE != LogicalOperatorType::LOGICAL_INVALID && semantics->GetOperator().type != LOGICAL::TYPE)) {
 			throw InternalException("Invalid physical operator parameters");
 		}
 	}

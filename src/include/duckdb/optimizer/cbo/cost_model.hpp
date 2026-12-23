@@ -306,6 +306,10 @@ struct LocalCostInput {
 	double retained_rows = 0;
 	idx_t pivot_columns = 0;
 	bool sample_blocking = false;
+	double processed_rows = 0;
+	double materialized_bytes = 0;
+	double group_state_bytes = 0;
+	idx_t threads = 1;
 };
 
 struct LocalCost {

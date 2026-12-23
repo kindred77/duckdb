@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
@@ -385,6 +386,127 @@ bool CostResources::operator==(const CostResources &other) const {
 	       require_known_memory == other.require_known_memory;
 }
 
+cbo::LocalCost cbo::MultiInputCostModel::Estimate(const LocalCostInput &input) const {
+	if (input.operation != operation || input.inputs.size() < 2) {
+		throw InvalidInputException("Invalid multi-input physical cost request");
+	}
+	LocalCost quote;
+	auto &cpu = quote.cpu_work;
+	auto &read_bytes = quote.read_bytes;
+	auto &write_bytes = quote.write_bytes;
+	auto &startup_cpu = quote.startup_cpu;
+	auto &startup_bytes = quote.startup_bytes;
+	auto &memory = quote.state_bytes;
+	cpu = input.expression_work;
+	read_bytes = input.input_bytes;
+	write_bytes = input.materialized_bytes;
+	switch (operation) {
+	case CostOperation::UNION_ALL:
+		read_bytes = 0;
+		cpu = AddCost(cpu, double(input.inputs.size()));
+		break;
+	case CostOperation::UNION_DISTINCT:
+	case CostOperation::EXCEPT_ALL:
+	case CostOperation::EXCEPT_DISTINCT:
+	case CostOperation::INTERSECT_ALL:
+	case CostOperation::INTERSECT_DISTINCT:
+		cpu = AddCost(cpu, AddCost(input.processed_rows, input.output.local_rows));
+		if (operation != CostOperation::EXCEPT_ALL && operation != CostOperation::INTERSECT_ALL) {
+			cpu = AddCost(cpu, input.processed_rows);
+		}
+		startup_cpu = cpu;
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		break;
+	case CostOperation::ASOF_LOOP_JOIN: {
+		const auto &build = input.inputs[0];
+		const auto &probe = input.inputs[1];
+		const auto pairs = MultiplyCost(build.local_rows, probe.local_rows);
+		const auto matches = MaxValue(input.output.local_rows, MultiplyCost(0.5, pairs));
+		const auto numbered = AddCost(build.width_bytes, sizeof(int64_t));
+		const auto payload = MultiplyCost(build.local_rows, numbered);
+		const auto states =
+		    MultiplyCost(input.output.local_rows, AddCost(input.group_state_bytes, 2 * sizeof(int64_t)));
+		// The inverse loop streams matches into a blocking hash aggregate.
+		startup_cpu = AddCost(cpu, AddCost(build.local_rows, MultiplyCost(2, matches)));
+		cpu = AddCost(startup_cpu, input.output.local_rows);
+		write_bytes = AddCost(payload, states);
+		read_bytes = AddCost(read_bytes, MultiplyCost(payload, probe.local_rows));
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		break;
+	}
+	case CostOperation::ASOF_JOIN:
+	case CostOperation::IE_JOIN: {
+		const auto &right = input.inputs[1];
+		const auto &left = input.inputs[0];
+		const auto rows = AddCost(left.local_rows, right.local_rows);
+		const auto sort_work = [](double n) {
+			return MultiplyCost(n, std::log2(MaxValue(2.0, n)));
+		};
+		// Only IEJoin sorts two additional union orders.
+		auto sorts = AddCost(sort_work(left.local_rows), sort_work(right.local_rows));
+		const bool ie = input.operation == CostOperation::IE_JOIN;
+		if (ie) {
+			sorts = AddCost(sorts, MultiplyCost(2, sort_work(rows)));
+		}
+		startup_cpu = AddCost(cpu, AddCost(sorts, MultiplyCost(2, rows)));
+		cpu = AddCost(startup_cpu, AddCost(rows, input.output.local_rows));
+		auto inputs =
+		    AddCost(MultiplyCost(left.local_rows, left.width_bytes), MultiplyCost(right.local_rows, right.width_bytes));
+		// Estimate one row id per ASOF input row or four index entries for IEJoin.
+		auto indices = MultiplyCost(rows, (ie ? 4 : 1) * double(sizeof(int64_t)));
+		write_bytes = AddCost(inputs, indices);
+		read_bytes = AddCost(read_bytes, write_bytes);
+		startup_bytes = AddCost(read_bytes, write_bytes);
+		memory = AddCost(memory, AddCost(write_bytes, ie ? std::ceil(rows / 8) : 0));
+		break;
+	}
+	case CostOperation::PIECEWISE_MERGE_JOIN: {
+		const auto &build = input.inputs[1];
+		const auto &probe = input.inputs[0];
+		// The right sort is global. Each worker sorts one left chunk before walking the right runs.
+		const auto batch = MinValue(double(STANDARD_VECTOR_SIZE), probe.local_rows);
+		const auto chunks = std::ceil(probe.local_rows / double(STANDARD_VECTOR_SIZE));
+		const auto build_bytes = MultiplyCost(build.local_rows, build.width_bytes);
+		const auto probe_bytes = MultiplyCost(probe.local_rows, probe.width_bytes);
+		const auto build_sort = MultiplyCost(build.local_rows, std::log2(MaxValue(2.0, build.local_rows)));
+		const auto probe_sort = MultiplyCost(probe.local_rows, std::log2(MaxValue(2.0, batch)));
+		const auto merge = AddCost(MultiplyCost(chunks, build.local_rows), probe.local_rows);
+		cpu = AddCost(cpu, AddCost(AddCost(build_sort, probe_sort), AddCost(merge, input.output.local_rows)));
+		write_bytes = AddCost(build_bytes, probe_bytes);
+		read_bytes = AddCost(read_bytes, AddCost(MultiplyCost(chunks, build_bytes), probe_bytes));
+		startup_cpu = AddCost(build_sort, MultiplyCost(batch, std::log2(MaxValue(2.0, batch))));
+		startup_bytes = AddCost(build_bytes, MultiplyCost(batch, probe.width_bytes));
+		const auto active = MinValue(probe.local_rows, MultiplyCost(batch, double(input.threads)));
+		memory = AddCost(memory, AddCost(build_bytes, MultiplyCost(active, probe.width_bytes)));
+		break;
+	}
+	case CostOperation::POSITIONAL_SCAN:
+	case CostOperation::POSITIONAL_JOIN: {
+		const auto &left = input.inputs[0];
+		const auto &right = input.inputs[1];
+		cpu = AddCost(cpu, input.output.local_rows);
+		if (input.operation == CostOperation::POSITIONAL_SCAN) {
+			// One active chunk per input. Child scan work is already priced.
+			memory = AddCost(memory, MultiplyCost(STANDARD_VECTOR_SIZE, AddCost(left.width_bytes, right.width_bytes)));
+			break;
+		}
+		startup_cpu = right.local_rows;
+		startup_bytes = MultiplyCost(right.local_rows, right.width_bytes);
+		cpu = AddCost(cpu, startup_cpu);
+		write_bytes = AddCost(write_bytes, startup_bytes);
+		break;
+	}
+	case CostOperation::RECURSIVE_KEY_JOIN:
+		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
+		read_bytes =
+		    MultiplyCost(input.inputs[0].local_rows, AddCost(input.inputs[0].width_bytes, input.inputs[1].width_bytes));
+		break;
+	default:
+		throw InternalException("Invalid physical multi-input algorithm");
+	}
+	return quote;
+}
+
 cbo::LocalCost cbo::PipelineCostModel::Estimate(const LocalCostInput &input) const {
 	if (input.inputs.size() != 1 || (operation != CostOperation::WINDOW && input.operation != operation)) {
 		throw InvalidInputException("Invalid CBO pipeline cost request");
@@ -497,10 +619,7 @@ cbo::LocalCost cbo::BlockingCostModel::Estimate(const LocalCostInput &input) con
 	auto &read_bytes = quote.read_bytes;
 	cpu = input.expression_work;
 	read_bytes = input.input_bytes;
-	if (operation != CostOperation::HASH_AGGREGATE && operation != CostOperation::PERFECT_HASH_AGGREGATE) {
-		throw InvalidInputException("Invalid physical grouping operation");
-	}
-	const auto rows = input.inputs[0].local_rows;
+	const auto rows = operation == CostOperation::LIMITED_DISTINCT ? input.processed_rows : input.inputs[0].local_rows;
 	const auto slots = operation == CostOperation::PERFECT_HASH_AGGREGATE ? input.allocated_groups : 0;
 	cpu = AddCost(AddCost(cpu, AddCost(rows, input.output.local_rows)), slots);
 	quote.startup_cpu = AddCost(AddCost(rows, input.expression_work), slots);
@@ -1003,12 +1122,12 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.statistics_unknown = result.statistics_unknown || source.has_unknown_rows;
 		read_bytes = AddCost(read_bytes, MultiplyCost(source.local_rows, source.width_bytes));
 	}
-	auto apply_local_cost = [&](const cbo::LocalCostModel &fallback) {
+	auto apply_local_cost = [&](const cbo::LocalCostModel &fallback, double processed_rows = 0) {
 		const cbo::LocalCostModel &model = local ? *local : fallback;
 		const cbo::LocalCostInput request {input.operation,
 		                                   input.output,
 		                                   input.inputs,
-		                                   input.extra_cpu_work,
+		                                   cpu,
 		                                   input.scan_work,
 		                                   input.finalize_source,
 		                                   input.build_child,
@@ -1018,7 +1137,11 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		                                   input.sort_payload_bytes,
 		                                   input.retained_rows,
 		                                   input.pivot_columns,
-		                                   input.sample_blocking};
+		                                   input.sample_blocking,
+		                                   processed_rows,
+		                                   write_bytes,
+		                                   input.group_state_bytes,
+		                                   input.threads};
 		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
 		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
 		                   quote.state_bytes}) {
@@ -1038,9 +1161,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	};
 	switch (input.operation) {
 	case CostOperation::UNION_ALL:
-		// UNION ALL connects child pipelines without a row-processing operator.
-		read_bytes = 0;
-		cpu = AddCost(cpu, double(input.inputs.size()));
+		apply_local_cost(cbo::MultiInputCostModel(input.operation));
 		break;
 	case CostOperation::UNION_DISTINCT:
 	case CostOperation::EXCEPT_ALL:
@@ -1085,7 +1206,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			variable_memory = variable_memory || relation.has_variable_width || relation.has_unknown_rows;
 			memory_rows_unknown = memory_rows_unknown || relation.has_unknown_rows;
 		}
-		cpu = AddCost(cpu, AddCost(rows, input.output.local_rows));
+		apply_local_cost(cbo::MultiInputCostModel(input.operation), rows);
 		if (!union_distinct) {
 			auto &build = input.inputs[1];
 			result.build_rows = build.local_rows;
@@ -1095,11 +1216,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (!bag_join) {
 			result.groups = input.groups;
 			result.group_state_bytes = input.group_state_bytes;
-			cpu = AddCost(cpu, rows);
+
 			memory = AddCost(memory, MultiplyCost(input.groups, input.group_state_bytes));
 		}
-		startup_cpu = cpu;
-		startup_bytes = AddCost(read_bytes, write_bytes);
+
 		child_startup = result.child_cost;
 		break;
 	}
@@ -1136,21 +1256,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		result.probe_rows = probe.local_rows;
 		result.groups = input.output.local_rows;
 		result.group_state_bytes = input.group_state_bytes;
-		const auto pairs = MultiplyCost(build.local_rows, probe.local_rows);
-		const auto matches = MaxValue(result.groups, MultiplyCost(0.5, pairs));
+		apply_local_cost(cbo::MultiInputCostModel(input.operation));
 		const auto numbered = AddCost(build.width_bytes, sizeof(int64_t));
-		const auto payload = MultiplyCost(build.local_rows, numbered);
 		const auto states = MultiplyCost(result.groups, AddCost(input.group_state_bytes, 2 * sizeof(int64_t)));
 		auto buffered = ColumnDataBytes(build.local_rows, numbered, input.column_data_block, poll);
 		memory = AddCost(memory, AddCost(buffered, states));
 		variable_memory = true;
 		memory_rows_unknown = build.has_unknown_rows || input.output.has_unknown_rows;
-		// The inverse loop streams matches into a blocking hash aggregate.
-		startup_cpu = AddCost(cpu, AddCost(build.local_rows, MultiplyCost(2, matches)));
-		cpu = AddCost(startup_cpu, result.groups);
-		write_bytes = AddCost(payload, states);
-		read_bytes = AddCost(read_bytes, MultiplyCost(payload, probe.local_rows));
-		startup_bytes = AddCost(read_bytes, write_bytes);
 		child_startup = result.child_cost;
 		break;
 	}
@@ -1160,26 +1272,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto &left = input.inputs[0];
 		result.build_rows = right.local_rows;
 		result.probe_rows = left.local_rows;
-		const auto rows = AddCost(left.local_rows, right.local_rows);
-		const auto sort_work = [](double n) {
-			return MultiplyCost(n, std::log2(MaxValue(2.0, n)));
-		};
-		// Only IEJoin sorts two additional union orders.
-		auto sorts = AddCost(sort_work(left.local_rows), sort_work(right.local_rows));
-		const bool ie = input.operation == CostOperation::IE_JOIN;
-		if (ie) {
-			sorts = AddCost(sorts, MultiplyCost(2, sort_work(rows)));
-		}
-		startup_cpu = AddCost(cpu, AddCost(sorts, MultiplyCost(2, rows)));
-		cpu = AddCost(startup_cpu, AddCost(rows, input.output.local_rows));
-		auto inputs =
-		    AddCost(MultiplyCost(left.local_rows, left.width_bytes), MultiplyCost(right.local_rows, right.width_bytes));
-		// Estimate one row id per ASOF input row or four index entries for IEJoin.
-		auto indices = MultiplyCost(rows, (ie ? 4 : 1) * double(sizeof(int64_t)));
-		write_bytes = AddCost(inputs, indices);
-		read_bytes = AddCost(read_bytes, write_bytes);
-		startup_bytes = AddCost(read_bytes, write_bytes);
-		memory = AddCost(memory, AddCost(write_bytes, ie ? std::ceil(rows / 8) : 0));
+		apply_local_cost(cbo::MultiInputCostModel(input.operation));
 		variable_memory = true;
 		memory_rows_unknown = left.has_unknown_rows || right.has_unknown_rows;
 		child_startup = result.child_cost;
@@ -1190,21 +1283,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto &probe = input.inputs[0];
 		result.build_rows = build.local_rows;
 		result.probe_rows = probe.local_rows;
-		// The right sort is global. Each worker sorts one left chunk before walking the right runs.
-		const auto batch = MinValue(double(STANDARD_VECTOR_SIZE), probe.local_rows);
-		const auto chunks = std::ceil(probe.local_rows / double(STANDARD_VECTOR_SIZE));
-		const auto build_bytes = MultiplyCost(build.local_rows, build.width_bytes);
-		const auto probe_bytes = MultiplyCost(probe.local_rows, probe.width_bytes);
-		const auto build_sort = MultiplyCost(build.local_rows, std::log2(MaxValue(2.0, build.local_rows)));
-		const auto probe_sort = MultiplyCost(probe.local_rows, std::log2(MaxValue(2.0, batch)));
-		const auto merge = AddCost(MultiplyCost(chunks, build.local_rows), probe.local_rows);
-		cpu = AddCost(cpu, AddCost(AddCost(build_sort, probe_sort), AddCost(merge, input.output.local_rows)));
-		write_bytes = AddCost(build_bytes, probe_bytes);
-		read_bytes = AddCost(read_bytes, AddCost(MultiplyCost(chunks, build_bytes), probe_bytes));
-		startup_cpu = AddCost(build_sort, MultiplyCost(batch, std::log2(MaxValue(2.0, batch))));
-		startup_bytes = AddCost(build_bytes, MultiplyCost(batch, probe.width_bytes));
-		const auto active = MinValue(probe.local_rows, MultiplyCost(batch, double(input.threads)));
-		memory = AddCost(memory, AddCost(build_bytes, MultiplyCost(active, probe.width_bytes)));
+		apply_local_cost(cbo::MultiInputCostModel(input.operation));
 		memory_rows_unknown = build.has_unknown_rows || probe.has_unknown_rows;
 		variable_memory = variable_memory || build.has_variable_width || probe.has_variable_width;
 		if (!children.empty()) {
@@ -1216,19 +1295,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::POSITIONAL_JOIN: {
 		const auto &left = input.inputs[0];
 		const auto &right = input.inputs[1];
-		cpu = AddCost(cpu, input.output.local_rows);
+		apply_local_cost(cbo::MultiInputCostModel(input.operation));
 		variable_memory = variable_memory || left.has_variable_width || right.has_variable_width;
 		if (input.operation == CostOperation::POSITIONAL_SCAN) {
-			// One active chunk per input. Child scan work is already priced.
-			memory = AddCost(memory, MultiplyCost(STANDARD_VECTOR_SIZE, AddCost(left.width_bytes, right.width_bytes)));
 			break;
 		}
 		result.probe_rows = left.local_rows;
 		result.build_rows = right.local_rows;
-		startup_cpu = right.local_rows;
-		startup_bytes = MultiplyCost(right.local_rows, right.width_bytes);
-		cpu = AddCost(cpu, startup_cpu);
-		write_bytes = AddCost(write_bytes, startup_bytes);
 		memory = AddCost(memory, ColumnDataBytes(right.local_rows, right.width_bytes, input.column_data_block, poll));
 		memory_rows_unknown = right.has_unknown_rows;
 		if (!children.empty()) {
@@ -1239,9 +1312,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::RECURSIVE_KEY_JOIN: {
 		const auto &probe = input.inputs[0];
 		result.probe_rows = probe.local_rows;
-		cpu = AddCost(cpu, AddCost(probe.local_rows, input.output.local_rows));
+		apply_local_cost(cbo::MultiInputCostModel(input.operation));
 		const auto &state = input.inputs[1];
-		read_bytes = MultiplyCost(probe.local_rows, AddCost(probe.width_bytes, state.width_bytes));
 		if (input.recursive_partial_key) {
 			// The partial index grows by powers of two as new state groups arrive.
 			result.build_rows = state.local_rows;
@@ -1309,12 +1381,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		auto slots = perfect ? input.allocated_groups : input.groups;
 		result.groups = input.groups;
 		result.group_state_bytes = input.group_state_bytes;
-		if (perfect || input.operation == CostOperation::HASH_AGGREGATE) {
-			apply_local_cost(cbo::BlockingCostModel(input.operation));
-		} else {
-			cpu = AddCost(cpu, AddCost(consumed, input.output.local_rows));
-			startup_cpu = AddCost(consumed, input.extra_cpu_work);
-		}
+		apply_local_cost(cbo::BlockingCostModel(input.operation), consumed);
 		if (input.aggregate_state_work) {
 			auto &work = *input.aggregate_state_work;
 			// Validity-only updates avoid loading and adding the payload.

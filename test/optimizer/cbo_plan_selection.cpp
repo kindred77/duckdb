@@ -3090,7 +3090,7 @@ TEST_CASE("CBO charges ASOF expression keys on the selected inputs", "[cbo][cbo_
 	options.enable_pruning = false;
 	CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 	auto selected = optimizer.OptimizePhysicalSelectionForTesting(
-	    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &) {
+	    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &engine, const CostContext &) {
 		    bool sorted = false, loop = false;
 		    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 			    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
@@ -3100,6 +3100,14 @@ TEST_CASE("CBO charges ASOF expression keys on the selected inputs", "[cbo][cbo_
 				         input.operation != CostOperation::ASOF_LOOP_JOIN)) {
 					    continue;
 				    }
+				    const auto &definition = memo.GetPhysicalExpression(record->physical_expression).op;
+				    REQUIRE(definition);
+				    REQUIRE(definition->CostModel());
+				    const idx_t build = input.operation == CostOperation::ASOF_LOOP_JOIN ? 0 : 1;
+				    CHECK(definition->Role(build) == cbo::InputRole::BUILD);
+				    CHECK(definition->Role(1 - build) == cbo::InputRole::PROBE);
+				    CHECK(input.build_child == build);
+				    CHECK(definition->ChildOptimizationOrder() == vector<idx_t> {build, 1 - build});
 				    auto left = input.inputs.at(0).local_rows;
 				    auto right = input.inputs.at(1).local_rows;
 				    auto keys = 2 * (left + right);

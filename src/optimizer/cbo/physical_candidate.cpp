@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
@@ -454,15 +455,30 @@ NativeSourceKind NativeSources(const LogicalOperator &op, NativePhysicalImplemen
 	}
 }
 
-template <class OP, class LOGICAL>
-void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
-                            idx_t arity, LogicalOperatorType root = LOGICAL::TYPE) {
+template <class OP>
+void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
+                          MemoPattern pattern, std::function<bool(const LogicalOperator &, idx_t)> legal) {
 	cbo::ImplementationRule rule;
 	rule.name = std::move(name);
 	rule.family = EncodeNativePhysicalOperator(implementation);
-	rule.pattern =
+	rule.pattern = std::move(pattern);
+	rule.legal = std::move(legal);
+	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
+		ImplementationTemplate result;
+		result.physical.op = make_shared_ptr<OP>(family, memo.GetLogicalExpressionIdentity(expression),
+		                                         memo.GetOperatorSnapshotOwner(expression));
+		result.children = memo.GetChildGroups(expression);
+		return result;
+	};
+	registry.RegisterImplementation(std::move(rule));
+}
+
+template <class OP, class LOGICAL>
+void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
+                            idx_t arity, LogicalOperatorType root = LOGICAL::TYPE) {
+	auto pattern =
 	    MemoPattern::CreateOperatorPattern(root, vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
-	rule.legal = [implementation](const LogicalOperator &op, idx_t count) {
+	auto legal = [implementation](const LogicalOperator &op, idx_t count) {
 		if constexpr (std::is_same<OP, cbo::PhysicalLookupScan>::value ||
 		              std::is_same<OP, cbo::PhysicalStagedScan>::value) {
 			return OP::Supports(op.Cast<LogicalGet>());
@@ -473,14 +489,7 @@ void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhy
 		}
 		return NativePhysicalPlanBuilder::IsSupported(op, implementation, count);
 	};
-	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
-		ImplementationTemplate result;
-		result.physical.op = make_shared_ptr<OP>(family, memo.GetLogicalExpressionIdentity(expression),
-		                                         memo.GetOperatorSnapshotOwner(expression));
-		result.children = memo.GetChildGroups(expression);
-		return result;
-	};
-	registry.RegisterImplementation(std::move(rule));
+	RegisterPhysicalRule<OP>(registry, std::move(name), implementation, std::move(pattern), std::move(legal));
 }
 
 const NativeRuleRegistry &DefaultImplementationRules() {
@@ -500,6 +509,9 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
                                                            bool filter_source = false) {
 	vector<NativePhysicalImplementation> matches;
 	for (const auto &rule : registry.Implementations()) {
+		if (rule.family == EncodeNativePhysicalOperator(NativePhysicalImplementation::RECURSIVE_KEY_JOIN)) {
+			continue;
+		}
 		if (!filter_source &&
 		    rule.family == EncodeNativePhysicalOperator(NativePhysicalImplementation::STAGED_FILTER)) {
 			continue;
@@ -520,78 +532,12 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
-	case LogicalOperatorType::LOGICAL_CHUNK_GET:
-	case LogicalOperatorType::LOGICAL_CTE_REF:
-	case LogicalOperatorType::LOGICAL_GET:
-	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
-	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
-	case LogicalOperatorType::LOGICAL_PIVOT:
-	case LogicalOperatorType::LOGICAL_UNNEST:
-	case LogicalOperatorType::LOGICAL_WINDOW:
-	case LogicalOperatorType::LOGICAL_SAMPLE:
-	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
-	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
-	case LogicalOperatorType::LOGICAL_LIMIT:
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
-	case LogicalOperatorType::LOGICAL_TOP_N:
-	case LogicalOperatorType::LOGICAL_FILTER:
-	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return matches;
-	case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 		return {NativePhysicalImplementation::DELIM_HASH_JOIN};
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
 		return {NativePhysicalImplementation::DELIM_SCAN};
-	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		if (op.Cast<LogicalComparisonJoin>().HasArbitraryConditions()) {
-			return {NativePhysicalImplementation::ASOF_LOOP_JOIN};
-		}
-		return {NativePhysicalImplementation::ASOF_JOIN, NativePhysicalImplementation::ASOF_LOOP_JOIN};
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-		using Impl = NativePhysicalImplementation;
-		auto joins = std::move(matches);
-		if (NativePhysicalPlanBuilder::IsSupported(op, Impl::PIECEWISE_MERGE_JOIN, child_count)) {
-			joins.push_back(Impl::PIECEWISE_MERGE_JOIN);
-		}
-		if (op.Cast<LogicalComparisonJoin>().conditions.size() >= 2 &&
-		    NativePhysicalPlanBuilder::IsSupported(op, Impl::IE_JOIN, child_count)) {
-			joins.push_back(Impl::IE_JOIN);
-		}
-		if (!NativePhysicalPlanBuilder::IsSupported(op, Impl::NESTED_LOOP_JOIN, child_count) &&
-		    !NativePhysicalPlanBuilder::IsSupported(op, Impl::HASH_JOIN, child_count) &&
-		    NativePhysicalPlanBuilder::IsSupported(op, Impl::BLOCKWISE_NL_JOIN, child_count)) {
-			joins.push_back(Impl::BLOCKWISE_NL_JOIN);
-		}
-		return joins;
-	}
-	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
-		vector<NativePhysicalImplementation> aggregates;
-		for (auto kind :
-		     {NativePhysicalImplementation::LIMITED_DISTINCT, NativePhysicalImplementation::HASH_AGGREGATE,
-		      NativePhysicalImplementation::UNGROUPED_AGGREGATE, NativePhysicalImplementation::PERFECT_HASH_AGGREGATE,
-		      NativePhysicalImplementation::PARTITIONED_AGGREGATE}) {
-			if ((kind != NativePhysicalImplementation::HASH_AGGREGATE &&
-			     kind != NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) ||
-			    std::find(matches.begin(), matches.end(), kind) != matches.end()) {
-				aggregates.push_back(kind);
-			}
-		}
-		return aggregates;
-	}
-	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
-		return {NativePhysicalImplementation::POSITIONAL_SCAN, NativePhysicalImplementation::POSITIONAL_JOIN};
-	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		return {NativePhysicalImplementation::CROSS_PRODUCT};
-	case LogicalOperatorType::LOGICAL_UNION:
-		return {NativePhysicalImplementation::UNION_ALL, NativePhysicalImplementation::UNION_DISTINCT};
-	case LogicalOperatorType::LOGICAL_EXCEPT:
-		return {NativePhysicalImplementation::EXCEPT_ALL, NativePhysicalImplementation::EXCEPT_DISTINCT};
-	case LogicalOperatorType::LOGICAL_INTERSECT:
-		return {NativePhysicalImplementation::INTERSECT_ALL, NativePhysicalImplementation::INTERSECT_DISTINCT};
 	default:
-		return {};
+		return matches;
 	}
 }
 template <class Selection>
@@ -726,10 +672,77 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	RegisterRelationalRule<cbo::PhysicalNestedLoopJoin, LogicalComparisonJoin>(
 	    registry, "ComparisonToNestedLoopJoin", NativePhysicalImplementation::NESTED_LOOP_JOIN, 2,
 	    LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
-	RegisterRelationalRule<cbo::PhysicalHashAggregate, LogicalAggregate>(
-	    registry, "AggregateToHashAggregate", NativePhysicalImplementation::HASH_AGGREGATE, 1);
+	using Impl = NativePhysicalImplementation;
+	using Logical = LogicalOperatorType;
+	auto comparison = [](const LogicalOperator &op, idx_t count) {
+		return op.type == Logical::LOGICAL_COMPARISON_JOIN && count == 2;
+	};
+	RegisterPhysicalRule<cbo::PhysicalPiecewiseMergeJoin>(
+	    registry, "ComparisonToPiecewiseMerge", Impl::PIECEWISE_MERGE_JOIN, MemoPattern::CreateGroupPattern(),
+	    [comparison](const LogicalOperator &op, idx_t count) {
+		    return comparison(op, count) &&
+		           NativePhysicalPlanBuilder::IsSupported(op, Impl::PIECEWISE_MERGE_JOIN, count);
+	    });
+	RegisterPhysicalRule<cbo::PhysicalIEJoin>(
+	    registry, "ComparisonToIEJoin", Impl::IE_JOIN, MemoPattern::CreateGroupPattern(),
+	    [comparison](const LogicalOperator &op, idx_t count) {
+		    return comparison(op, count) && op.Cast<LogicalComparisonJoin>().conditions.size() >= 2 &&
+		           NativePhysicalPlanBuilder::IsSupported(op, Impl::IE_JOIN, count);
+	    });
+	RegisterPhysicalRule<cbo::PhysicalBlockwiseJoin>(
+	    registry, "JoinToBlockwise", Impl::BLOCKWISE_NL_JOIN, MemoPattern::CreateGroupPattern(),
+	    [comparison](const LogicalOperator &op, idx_t count) {
+		    return (op.type == Logical::LOGICAL_ANY_JOIN && count == 2) ||
+		           (comparison(op, count) &&
+		            !NativePhysicalPlanBuilder::IsSupported(op, Impl::NESTED_LOOP_JOIN, count) &&
+		            !NativePhysicalPlanBuilder::IsSupported(op, Impl::HASH_JOIN, count) &&
+		            NativePhysicalPlanBuilder::IsSupported(op, Impl::BLOCKWISE_NL_JOIN, count));
+	    });
+	RegisterPhysicalRule<cbo::PhysicalRecursiveKeyJoin>(registry, "ComparisonToRecursiveKey", Impl::RECURSIVE_KEY_JOIN,
+	                                                    MemoPattern::CreateGroupPattern(), comparison);
+	RegisterPhysicalRule<cbo::PhysicalAsOfJoin>(registry, "AsOfToSorted", Impl::ASOF_JOIN,
+	                                            MemoPattern::CreateGroupPattern(),
+	                                            [](const LogicalOperator &op, idx_t count) {
+		                                            return op.type == Logical::LOGICAL_ASOF_JOIN && count == 2 &&
+		                                                   !op.Cast<LogicalComparisonJoin>().HasArbitraryConditions();
+	                                            });
+	RegisterPhysicalRule<cbo::PhysicalAsOfLoopJoin>(
+	    registry, "AsOfToLoop", Impl::ASOF_LOOP_JOIN, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_ASOF_JOIN && count == 2; });
+	RegisterRelationalRule<cbo::PhysicalPositionalScan, LogicalPositionalJoin>(registry, "PositionalToScan",
+	                                                                           Impl::POSITIONAL_SCAN, 2);
+	RegisterRelationalRule<cbo::PhysicalPositionalJoin, LogicalPositionalJoin>(registry, "PositionalToJoin",
+	                                                                           Impl::POSITIONAL_JOIN, 2);
+	RegisterRelationalRule<cbo::PhysicalCrossProduct, LogicalCrossProduct>(registry, "CrossToProduct",
+	                                                                       Impl::CROSS_PRODUCT, 2);
+	RegisterRelationalRule<cbo::PhysicalLimitedDistinct, LogicalAggregate>(registry, "AggregateToLimitedDistinct",
+	                                                                       Impl::LIMITED_DISTINCT, 1);
+	RegisterRelationalRule<cbo::PhysicalHashAggregate, LogicalAggregate>(registry, "AggregateToHashAggregate",
+	                                                                     Impl::HASH_AGGREGATE, 1);
+	RegisterRelationalRule<cbo::PhysicalUngroupedAggregate, LogicalAggregate>(registry, "AggregateToUngroupedAggregate",
+	                                                                          Impl::UNGROUPED_AGGREGATE, 1);
 	RegisterRelationalRule<cbo::PhysicalPerfectHashAggregate, LogicalAggregate>(
-	    registry, "AggregateToPerfectHashAggregate", NativePhysicalImplementation::PERFECT_HASH_AGGREGATE, 1);
+	    registry, "AggregateToPerfectHashAggregate", Impl::PERFECT_HASH_AGGREGATE, 1);
+	RegisterRelationalRule<cbo::PhysicalPartitionedAggregate, LogicalAggregate>(
+	    registry, "AggregateToPartitionedAggregate", Impl::PARTITIONED_AGGREGATE, 1);
+	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::UNION_ALL>>(
+	    registry, "UnionToAll", Impl::UNION_ALL, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_UNION && count > 1; });
+	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::UNION_DISTINCT>>(
+	    registry, "UnionToDistinct", Impl::UNION_DISTINCT, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_UNION && count > 1; });
+	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::EXCEPT_ALL>>(
+	    registry, "ExceptToAll", Impl::EXCEPT_ALL, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_EXCEPT && count == 2; });
+	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::EXCEPT_DISTINCT>>(
+	    registry, "ExceptToDistinct", Impl::EXCEPT_DISTINCT, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_EXCEPT && count == 2; });
+	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::INTERSECT_ALL>>(
+	    registry, "IntersectToAll", Impl::INTERSECT_ALL, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_INTERSECT && count == 2; });
+	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::INTERSECT_DISTINCT>>(
+	    registry, "IntersectToDistinct", Impl::INTERSECT_DISTINCT, MemoPattern::CreateGroupPattern(),
+	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_INTERSECT && count == 2; });
 	RegisterRelationalRule<cbo::PhysicalStagedScan, LogicalGet>(registry, "GetToStagedScan",
 	                                                            NativePhysicalImplementation::STAGED_TABLE_SCAN, 0);
 	RegisterRelationalRule<cbo::PhysicalLookupScan, LogicalGet>(registry, "GetToLookupScan",
@@ -3752,9 +3765,10 @@ struct NativePhysicalCandidateProvider::State {
 	}
 	struct CandidateLayout;
 
-	optional<SearchCandidate> LimitedDistinct(GroupExpressionId expression, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, NativeCandidateWork &work,
-	                                          optional_ptr<CandidateLayout> resume) {
+	optional<SearchCandidate> LimitedDistinct(GroupExpressionId expression,
+	                                          shared_ptr<const cbo::PhysicalOperator> definition,
+	                                          const RequiredProperties &required, const SearchEnvironment &environment,
+	                                          NativeCandidateWork &work, optional_ptr<CandidateLayout> resume) {
 		if (!required.distinct_limit.IsValid() || !required.order.keys.empty() ||
 		    required.distinct_limit.GetIndex() > NativeLimitedDistinctPlan::MAXIMUM_LIMIT) {
 			return nullopt;
@@ -3781,6 +3795,7 @@ struct NativePhysicalCandidateProvider::State {
 		SearchCandidate result;
 		result.expression = expression;
 		result.children = {child};
+		result.op = std::move(definition);
 		result.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::LIMITED_DISTINCT);
 		auto input = std::move(layout.requests[0]);
 		result.child_request = [input = std::move(input)](idx_t index, const OptimizationContextKey &,
@@ -6644,7 +6659,7 @@ struct NativePhysicalCandidateProvider::State {
 			return nullopt;
 		}
 		if (implementation == NativePhysicalImplementation::LIMITED_DISTINCT) {
-			return LimitedDistinct(expression, required, environment, work, resume);
+			return LimitedDistinct(expression, definition, required, environment, work, resume);
 		}
 		if (implementation == NativePhysicalImplementation::WINDOW) {
 			return Window(expression, definition, required, environment, work, resume);
@@ -6721,13 +6736,6 @@ struct NativePhysicalCandidateProvider::State {
 			result.child_optimization_order = {producer, 1 - producer};
 			result.cost.delim_producer = producer;
 			delim_scans = statistics.GetDelimScans(expression);
-		}
-		if (implementation == NativePhysicalImplementation::POSITIONAL_JOIN ||
-		    implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN ||
-		    implementation == NativePhysicalImplementation::ASOF_JOIN ||
-		    implementation == NativePhysicalImplementation::IE_JOIN ||
-		    implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
-			result.child_optimization_order = {1, 0};
 		}
 		CandidateLayout scratch;
 		auto &layout = resume ? *resume : scratch;
@@ -6857,11 +6865,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto projection = resume ? layout.projection : std::move(layout.projection);
 		auto output_to_input = resume ? layout.output_to_input : std::move(layout.output_to_input);
 		auto input_to_output = resume ? layout.input_to_output : std::move(layout.input_to_output);
-		if (implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
-			for (auto &request : child_requests) {
-				request.positional_input = PositionalInput::SCAN_OR_PROJECTION;
-			}
-		} else if (definition) {
+		if (definition) {
 			for (idx_t slot = 0; slot < child_requests.size(); slot++) {
 				definition->RequireInput(slot, required, child_requests[slot]);
 				if (definition->Role(slot) == cbo::InputRole::BUILD) {
@@ -7226,7 +7230,6 @@ struct NativePhysicalCandidateProvider::State {
 			join_work.residual_nodes = expression_count - scalar.left_key_nodes - scalar.right_key_nodes +
 			                           op.Cast<LogicalComparisonJoin>().conditions.size();
 			result.cost.extra_cpu_work = join_work.Estimate(result.cost);
-			result.cost.build_child = 0;
 			result.cost.variable_state = true;
 			result.cost.can_spill = false;
 			break;

@@ -9,17 +9,18 @@ namespace duckdb {
 namespace cbo {
 
 template <CostOperation ALGORITHM>
-class PhysicalGroupedAggregate final : public TypedPhysicalOperator<PhysicalGroupedAggregate<ALGORITHM>> {
+class PhysicalAggregate final : public TypedPhysicalOperator<PhysicalAggregate<ALGORITHM>> {
 public:
-	static_assert(ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE,
-	              "Invalid grouped aggregate implementation");
+	static_assert(ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE ||
+	                  ALGORITHM == CostOperation::PARTITIONED_AGGREGATE ||
+	                  ALGORITHM == CostOperation::UNGROUPED_AGGREGATE || ALGORITHM == CostOperation::LIMITED_DISTINCT,
+	              "Invalid aggregate implementation");
 
-	PhysicalGroupedAggregate(PhysicalOperatorId family, idx_t identity_p,
-	                         shared_ptr<const NativeOperatorSnapshot> semantics_p)
-	    : TypedPhysicalOperator<PhysicalGroupedAggregate<ALGORITHM>>(family), identity(identity_p),
+	PhysicalAggregate(PhysicalOperatorId family, idx_t identity_p, shared_ptr<const NativeOperatorSnapshot> semantics_p)
+	    : TypedPhysicalOperator<PhysicalAggregate<ALGORITHM>>(family), identity(identity_p),
 	      semantics(std::move(semantics_p)) {
 		if (!semantics || semantics->GetOperator().type != LogicalAggregate::TYPE) {
-			throw InternalException("Invalid grouped aggregate parameters");
+			throw InternalException("Invalid aggregate parameters");
 		}
 	}
 
@@ -39,7 +40,7 @@ public:
 		return model;
 	}
 
-	bool Equals(const PhysicalGroupedAggregate &other) const {
+	bool Equals(const PhysicalAggregate &other) const {
 		return identity == other.identity &&
 		       (semantics == other.semantics || semantics->MatchesParameters(*other.semantics));
 	}
@@ -54,8 +55,12 @@ private:
 	const BlockingCostModel model {ALGORITHM};
 };
 
-using PhysicalHashAggregate = PhysicalGroupedAggregate<CostOperation::HASH_AGGREGATE>;
-using PhysicalPerfectHashAggregate = PhysicalGroupedAggregate<CostOperation::PERFECT_HASH_AGGREGATE>;
+using PhysicalHashAggregate = PhysicalAggregate<CostOperation::HASH_AGGREGATE>;
+using PhysicalPerfectHashAggregate = PhysicalAggregate<CostOperation::PERFECT_HASH_AGGREGATE>;
+
+using PhysicalPartitionedAggregate = PhysicalAggregate<CostOperation::PARTITIONED_AGGREGATE>;
+using PhysicalUngroupedAggregate = PhysicalAggregate<CostOperation::UNGROUPED_AGGREGATE>;
+using PhysicalLimitedDistinct = PhysicalAggregate<CostOperation::LIMITED_DISTINCT>;
 
 class PhysicalOrderEnforcer final : public TypedPhysicalOperator<PhysicalOrderEnforcer> {
 public:
