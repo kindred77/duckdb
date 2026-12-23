@@ -1891,3 +1891,21 @@ ExpressionFilter 统计判定，单机普通表扫描、单列可选 OR、至多
 string_prefix 已读取 1/82，predicate_factoring 提取的 OR 两项换序，date_trunc 的
 IS DISTINCT FROM 还含 NULL 分支。move_constants 浮点负号和 contains_to_in_clause
 稀疏列表的计划仍需区分求值或读取损失，禁止只为文本匹配改选计划。
+
+### #6 稀疏 IN 与零列过滤（2026-12-23）
+
+在 250 万随机排序整数上对照 count(*)，开发 CBO 预算 300000、两线程，
+the_id IN [1,42,999,12345,99999,100001] 触发 Zero-output Filter has a nonempty projection map。
+IN 改写生成 MARK 时以空映射推断全列输出，覆盖了只传递行数的合同。改用
+LogicalFilter::HasProjectionMap()，已有限列及零列都保持原样。filter_region 新增 IN
+及 NOT IN，连同原生 contains_to_in_clause、expression_rewrite_boundaries 共 3/3，零跳过。
+
+同表原生和 CBO 各三次均返回 6，墙钟分别 4–6 和 13–15 ms。另对 250 万个非空
+DOUBLE 求和统计 -x < -2.5，均返回 2499997，分别 3–4 和 5–6 ms。CBO 保留 isnan
+保护，稀疏列表原 EXPLAIN 使用过滤。计时含规划，不能据此归因于执行或证明增加读取。
+保留稀疏列表差距供 #9 同版评估，本轮不增加选胜特例。
+
+其余六份差异的临时副本只将 108 个 EXPLAIN 查询改作 statement ok，保留结果断言。
+五份通过，join_dependent_filter 在 require tpch 处跳过，未验后段 Q7、Q19。
+沿用此前 volatile 序列对照。原六份计划断言未改，诊断不计作原文件通过。
+结束本轮表达式差异分类，转回 #6 物理入口和剩余矩阵。

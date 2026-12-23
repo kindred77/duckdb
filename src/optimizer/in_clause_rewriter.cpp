@@ -190,7 +190,7 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 	if (current_op->type == LogicalOperatorType::LOGICAL_FILTER) {
 		// project out the mark index again
 		auto &filter = current_op->Cast<LogicalFilter>();
-		if (filter.projection_map.empty()) {
+		if (!filter.HasProjectionMap()) {
 			auto child_bindings = root->GetColumnBindings();
 			for (idx_t i = 0; i < child_bindings.size(); i++) {
 				if (child_bindings[i].table_index != mark_index) {
