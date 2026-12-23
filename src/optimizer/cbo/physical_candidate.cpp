@@ -7530,11 +7530,6 @@ vector<SearchCandidate> NativePhysicalCandidateProvider::GetSeedCandidates(Group
 	return result;
 }
 
-shared_ptr<const cbo::PhysicalOperator>
-NativePhysicalCandidateProvider::CreateOperator(GroupExpressionId expression, PhysicalOperatorId implementation) const {
-	return state->Implement(expression, implementation).physical.op;
-}
-
 bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
                                                                     ImplementationTemplateCursor &cursor) {
 	idx_t position = 0;

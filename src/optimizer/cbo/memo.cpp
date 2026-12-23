@@ -3420,18 +3420,20 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	RequiredProperties properties;
 	properties.order = physical.order;
 	properties.Validate(LocalTopology());
-	if (physical.op && physical.op->family != physical.implementation) {
+	if (!physical.op) {
+		throw InternalException("Memo physical expression has no operator definition");
+	}
+	if (physical.op->family != physical.implementation) {
 		throw InternalException("Physical operator family differs from the implementation template");
 	}
-	if (physical.op && !physical.op->AcceptsArity(children.size())) {
+	if (!physical.op->AcceptsArity(children.size())) {
 		throw InternalException("Invalid physical operator input arity");
 	}
-	if (physical.op && physical.op->EnforcedOrder() &&
-	    (!physical.enforcer || !(*physical.op->EnforcedOrder() == physical.order) ||
-	     ResolveGroup(children.at(0)) != group)) {
+	if (physical.op->EnforcedOrder() && (!physical.enforcer || !(*physical.op->EnforcedOrder() == physical.order) ||
+	                                     ResolveGroup(children.at(0)) != group)) {
 		throw InternalException("Invalid physical order enforcement");
 	}
-	if (physical.op && physical.op->UnaryCoverage()) {
+	if (physical.op->UnaryCoverage()) {
 		const auto &path = *physical.op->UnaryCoverage();
 		if (physical.enforcer || children.size() != 1 || path.empty() || path.front() != physical.origin) {
 			throw InternalException("Invalid unary coverage root");
@@ -3454,7 +3456,7 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 			throw InternalException("Invalid unary coverage input");
 		}
 	}
-	auto operator_hash = physical.op ? physical.op->HashValue() : Hash(physical.implementation.index);
+	auto operator_hash = physical.op->HashValue();
 	auto hash = CombineHash(Hash(physical.origin.index), operator_hash);
 	hash = CombineHash(hash, Hash(physical.implementation_version));
 	hash = CombineHash(hash, Hash(static_cast<uint8_t>(physical.optimization_level)));
@@ -3494,7 +3496,7 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 			    other.implementation_version == physical.implementation_version && other.memo_version == version &&
 			    other.enforcer == physical.enforcer && other.optimization_level == physical.optimization_level &&
 			    other.order == physical.order && expression.children == children &&
-			    (other.op == physical.op || (other.op && physical.op && other.op->Matches(*physical.op)))) {
+			    (other.op == physical.op || other.op->Matches(*physical.op))) {
 				return MemoInsertion {group, id};
 			}
 		}

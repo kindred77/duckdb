@@ -212,7 +212,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	} else if (needs_new) {
 		if (physical_expression.IsValid()) {
 			const auto &op = memo.GetPhysicalExpression(physical_expression).op;
-			if (op && op->UnaryCoverage()) {
+			if (op->UnaryCoverage()) {
 				const auto &cover = *op->UnaryCoverage();
 				for (idx_t i = cover.size(); i > 1; i--) {
 					budget.RecordMandatoryWork();
@@ -773,9 +773,9 @@ struct SearchEngine::State {
 
 	void ValidateCandidate(const OptimizationContext &context, const SearchCandidate &candidate) {
 		budget.RecordMandatoryWork();
-		if (!candidate.implementation.IsValid() || !candidate.physical_operator.IsValid() ||
-		    !candidate.expression.IsValid() || (!candidate.derive && !candidate.finalize) ||
-		    (!candidate.children.empty() && !candidate.child_request) ||
+		if (!candidate.implementation.IsValid() || !candidate.physical_operator.IsValid() || !candidate.op ||
+		    candidate.op->family != candidate.physical_operator || !candidate.expression.IsValid() ||
+		    (!candidate.derive && !candidate.finalize) || (!candidate.children.empty() && !candidate.child_request) ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key.group) {
 			throw InternalException("Invalid CBO implementation descriptor");
 		}
@@ -794,8 +794,7 @@ struct SearchEngine::State {
 		PhysicalExpressionDescriptor physical;
 		physical.origin = candidate.expression;
 		physical.implementation = candidate.physical_operator;
-		physical.op =
-		    candidate.op ? candidate.op : implementations.CreateOperator(physical.origin, physical.implementation);
+		physical.op = candidate.op;
 		physical.implementation_version = context.key.implementations;
 		physical.optimization_level =
 		    implementations.GetOptimizationLevel(candidate.expression, candidate.physical_operator);
@@ -1165,7 +1164,7 @@ struct SearchEngine::State {
 		}
 		auto &input = plan->input;
 		const auto &op = memo.GetPhysicalExpression(plan->physical_expression).op;
-		const auto local_model = op ? op->CostModel() : nullptr;
+		const auto local_model = op->CostModel();
 		CostEstimate cost;
 		try {
 			// Even a dominated CTE can request a different producer order after costing.
@@ -1488,7 +1487,7 @@ struct SearchEngine::State {
 					CostEstimate lower;
 					try {
 						lower = search.costs.GetLowerBound(input, owner.key.environment.resources, {},
-						                                   candidate.op ? candidate.op->CostModel() : nullptr);
+						                                   candidate.op->CostModel());
 					} catch (const CostDeadline &) {
 						return SearchJobResult::YIELD;
 					}
@@ -1824,11 +1823,13 @@ struct SearchEngine::State {
 						auto &candidate = pending_candidates.back();
 						auto &descriptor = search.memo.GetPhysicalExpression(physical);
 						if (candidate.physical_expression != physical || candidate.expression != descriptor.origin ||
-						    candidate.physical_operator != descriptor.implementation || candidate.op != descriptor.op ||
+						    candidate.physical_operator != descriptor.implementation || !candidate.op ||
+						    (candidate.op != descriptor.op && !descriptor.op->Matches(*candidate.op)) ||
 						    candidate.enforcer != descriptor.enforcer ||
 						    candidate.children != search.memo.GetChildGroups(physical)) {
 							throw InternalException("Prepared CBO candidate differs from its implementation template");
 						}
+						candidate.op = descriptor.op;
 						candidate_heap.push_back(std::move(candidate));
 						pending_candidates.pop_back();
 						std::push_heap(candidate_heap.begin(), candidate_heap.end(), LaterCandidate);

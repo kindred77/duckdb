@@ -70,8 +70,6 @@ public:
 	NativePhysicalCandidateProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
 	                                const NativeRuleRegistry &registry);
 	~NativePhysicalCandidateProvider() override;
-	shared_ptr<const cbo::PhysicalOperator> CreateOperator(GroupExpressionId expression,
-	                                                       PhysicalOperatorId implementation) const override;
 	idx_t GetVersion() const override;
 	OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
 	                                       PhysicalOperatorId implementation) const override;

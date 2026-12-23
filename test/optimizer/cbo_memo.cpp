@@ -1,3 +1,4 @@
+#include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "cbo_test_helpers.hpp"
@@ -296,6 +297,8 @@ TEST_CASE("CBO Memo compares immutable physical parameters after a hash collisio
 	PhysicalExpressionDescriptor definition;
 	definition.origin = memo.GetRepresentativeExpressionId(root);
 	definition.implementation = PhysicalOperatorId(17);
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {}), Catch::Contains("operator definition"));
+	REQUIRE(memo.GetExpressionCount() == 1);
 	definition.op = make_shared_ptr<TestScan>(1);
 	auto first = memo.InsertPhysicalExpression(definition, {});
 	REQUIRE(first);
@@ -319,6 +322,7 @@ TEST_CASE("CBO Memo interns physical templates separately from logical snapshots
 	PhysicalExpressionDescriptor definition;
 	definition.origin = source;
 	definition.implementation = PhysicalOperatorId(17);
+	definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 	definition.implementation_version = 8;
 	auto first = memo.InsertPhysicalExpression(definition, {});
 	REQUIRE(first);
@@ -336,6 +340,7 @@ TEST_CASE("CBO Memo interns physical templates separately from logical snapshots
 	REQUIRE(duplicate->expression == first->expression);
 	REQUIRE(memo.GetExpressionCount() == 2);
 	definition.implementation = PhysicalOperatorId(18);
+	definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 	auto alternate = memo.InsertPhysicalExpression(definition, {});
 	REQUIRE(alternate);
 	REQUIRE(alternate->expression != first->expression);
@@ -348,6 +353,7 @@ TEST_CASE("CBO Memo invalidates physical templates after logical changes", "[cbo
 	PhysicalExpressionDescriptor definition;
 	definition.origin = memo.GetRepresentativeExpressionId(root);
 	definition.implementation = PhysicalOperatorId(1);
+	definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 	auto first = memo.InsertPhysicalExpression(definition, {});
 	REQUIRE(first);
 	cbo::PhysicalExpressionHandle handle(memo, first->expression);
@@ -372,6 +378,7 @@ TEST_CASE("CBO Memo physical insertion is bounded and atomic under a shared perm
 	PhysicalExpressionDescriptor definition;
 	definition.origin = memo.GetRepresentativeExpressionId(root);
 	definition.implementation = PhysicalOperatorId(1);
+	definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 	definition.enforcer = true;
 	for (idx_t allowance = 0; allowance < 3; allowance++) {
 		idx_t used = 0;
@@ -388,6 +395,7 @@ TEST_CASE("CBO Memo physical insertion is bounded and atomic under a shared perm
 	auto members = memo.GetGroupExpressions(root);
 	CHECK(std::find(members.begin(), members.end(), first->expression) != members.end());
 	definition.implementation = PhysicalOperatorId(2);
+	definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {}), Catch::Contains("physical expression limit"));
 	REQUIRE(memo.GetExpressionCount() == 2);
 }
@@ -955,6 +963,7 @@ TEST_CASE("CBO Memo cursors isolate implementation origins across publication an
 	auto publish = [&](GroupExpressionId origin, idx_t implementation, bool enforcer) {
 		definition.origin = origin;
 		definition.implementation = PhysicalOperatorId(implementation);
+		definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 		definition.enforcer = enforcer;
 		auto inserted = memo.InsertPhysicalExpression(definition, {});
 		REQUIRE(inserted);
@@ -2499,6 +2508,7 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 				PhysicalExpressionDescriptor descriptor;
 				descriptor.origin = source;
 				descriptor.implementation = PhysicalOperatorId(start + i);
+				descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 				REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
 			}
 		};
@@ -3013,6 +3023,7 @@ TEST_CASE("CBO keeps feasible shared aggregate prefixes at Memo limits", "[cbo][
 			PhysicalExpressionDescriptor descriptor;
 			descriptor.origin = source;
 			descriptor.implementation = PhysicalOperatorId(1);
+			descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, branches));
 			Optimizer optimizer(*planner.binder, *con.context);
 			NativeRuleRegistry registry;
@@ -5774,6 +5785,7 @@ TEST_CASE("Memo logical property versions follow all reachable parents and raw a
 	PhysicalExpressionDescriptor definition;
 	definition.origin = memo.GetRepresentativeExpressionId(source);
 	definition.implementation = PhysicalOperatorId(17);
+	definition.op = make_shared_ptr<TestPhysicalOperator>(definition.implementation);
 	definition.implementation_version = 1;
 	auto memo_version = memo.GetVersion();
 	REQUIRE(memo.InsertPhysicalExpression(definition, memo.GetChildGroups(definition.origin)));

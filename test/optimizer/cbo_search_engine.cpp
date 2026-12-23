@@ -1,3 +1,4 @@
+#include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "cbo_cost_graph.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
@@ -55,6 +56,7 @@ SearchCandidate FrameworkLeaf(GroupExpressionId expression, idx_t id, double wor
 	SearchCandidate result;
 	result.implementation = ImplementationId(id);
 	result.physical_operator = PhysicalOperatorId(id);
+	result.op = make_shared_ptr<TestPhysicalOperator>(result.physical_operator);
 	result.expression = expression;
 	// Explicit framework feasibility only; native executable recipes are registered in S4.
 	result.executable = true;
@@ -254,6 +256,48 @@ TEST_CASE("CBO provider quotes change the winner with and without pruning", "[cb
 			REQUIRE(result.best);
 			REQUIRE(result.best->implementation == ImplementationId(price < 4 ? 2 : 1));
 			REQUIRE(result.best->cost.total == MinValue(price, 4.0));
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("CBO prepared operators must match the interned definition structurally", "[cbo][cbo_physical_memo]") {
+	class Parameter final : public cbo::TypedPhysicalOperator<Parameter> {
+	public:
+		explicit Parameter(idx_t value) : TypedPhysicalOperator(PhysicalOperatorId(2)), value(value) {
+		}
+		hash_t HashParameters() const override {
+			return 1;
+		}
+		bool Equals(const Parameter &other) const {
+			return value == other.value;
+		}
+		const idx_t value;
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	for (auto change : {false, true}) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.candidates = {FrameworkLeaf(expression, 1, 4), FrameworkLeaf(expression, 2, 1)};
+		provider.candidates[1].op = make_shared_ptr<Parameter>(7);
+		provider.seeds = {1};
+		provider.on_enumerate = [&]() {
+			provider.candidates[1].op = make_shared_ptr<Parameter>(change ? 8 : 7);
+		};
+		SearchEngine engine(memo, statistics, budget, provider);
+		if (change) {
+			REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()),
+			                    Catch::Contains("differs from its implementation template"));
+		} else {
+			auto result = engine.Optimize(root, FrameworkRequest());
+			REQUIRE(result.best);
+			CHECK(result.best->implementation == ImplementationId(2));
 		}
 	}
 	con.Rollback();
@@ -668,6 +712,7 @@ TEST_CASE("CBO frontier retains an evictable child with a larger peak", "[cbo][c
 			auto evictable = pinned;
 			evictable.implementation = ImplementationId(3);
 			evictable.physical_operator = PhysicalOperatorId(3);
+			evictable.op = make_shared_ptr<TestPhysicalOperator>(evictable.physical_operator);
 			evictable.cost.extra_cpu_work = 1;
 			evictable.cost.fixed_memory_bytes = 20;
 			evictable.cost.can_spill_while_scanning = true;
@@ -737,12 +782,14 @@ TEST_CASE("CBO frontier preserves allocations needed above a pinned source", "[c
 		auto large = small;
 		large.implementation = ImplementationId(3);
 		large.physical_operator = PhysicalOperatorId(3);
+		large.op = make_shared_ptr<TestPhysicalOperator>(large.physical_operator);
 		large.cost.fixed_memory_bytes = 30;
 		large.cost.inputs[0].width_bytes = 7;
 		large.cost.extra_cpu_work = 100;
 		auto middle = small;
 		middle.implementation = ImplementationId(4);
 		middle.physical_operator = PhysicalOperatorId(4);
+		middle.op = make_shared_ptr<TestPhysicalOperator>(middle.physical_operator);
 		middle.expression = middle_expression;
 		middle.children = {child_group};
 		middle.cost.can_spill_while_scanning = false;
@@ -1841,6 +1888,7 @@ TEST_CASE("CBO zero-budget seed alternatives check children before dropping a fa
 	auto fallback = preferred;
 	fallback.implementation = ImplementationId(3);
 	fallback.physical_operator = PhysicalOperatorId(3);
+	fallback.op = make_shared_ptr<TestPhysicalOperator>(fallback.physical_operator);
 	fallback.cost.memory_check_deferred = true;
 	fallback.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
 		return FrameworkRequest();
@@ -2723,6 +2771,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	auto alternative = preceding;
 	alternative.implementation = ImplementationId(3);
 	alternative.physical_operator = PhysicalOperatorId(3);
+	alternative.op = make_shared_ptr<TestPhysicalOperator>(alternative.physical_operator);
 	alternative.cost.output.global_rows = alternative.cost.output.local_rows = 20;
 	alternative.derive = [](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
 		DerivedProperties result;
@@ -2999,6 +3048,7 @@ TEST_CASE("CBO group optimization resumes across obsolete physical templates",
 			PhysicalExpressionDescriptor descriptor;
 			descriptor.origin = source;
 			descriptor.implementation = PhysicalOperatorId(i);
+			descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, {}));
 		}
 		memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(2)));
@@ -3421,6 +3471,7 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 			PhysicalExpressionDescriptor descriptor;
 			descriptor.origin = origin;
 			descriptor.implementation = PhysicalOperatorId(i);
+			descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(origin)));
 		}
 	};
@@ -5137,6 +5188,7 @@ TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller req
 	auto large = small;
 	large.implementation = ImplementationId(4);
 	large.physical_operator = PhysicalOperatorId(4);
+	large.op = make_shared_ptr<TestPhysicalOperator>(large.physical_operator);
 	large.cost.fixed_memory_bytes = 10;
 	large.cost.inputs[0].width_bytes = 100;
 	large.cost.extra_cpu_work = 1;
@@ -6066,6 +6118,7 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 				auto alternate = parent;
 				alternate.implementation = ImplementationId(6);
 				alternate.physical_operator = PhysicalOperatorId(6);
+				alternate.op = make_shared_ptr<TestPhysicalOperator>(alternate.physical_operator);
 				provider.candidates.push_back(std::move(alternate));
 			}
 			provider.candidates.push_back(std::move(parent));
@@ -6477,6 +6530,7 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 	auto alternative = parent;
 	alternative.implementation = ImplementationId(4);
 	alternative.physical_operator = PhysicalOperatorId(4);
+	alternative.op = make_shared_ptr<TestPhysicalOperator>(alternative.physical_operator);
 	alternative.finalize = [cost = parent.cost, unordered_work](const CostContext &plan, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(4);
@@ -6916,6 +6970,7 @@ TEST_CASE("Conditional CTE estimates inside the budget compete on cost without h
 	auto admitted = producer;
 	admitted.implementation = ImplementationId(2);
 	admitted.physical_operator = PhysicalOperatorId(2);
+	admitted.op = make_shared_ptr<TestPhysicalOperator>(admitted.physical_operator);
 	admitted.cost.extra_cpu_work = 100;
 	admitted.cost.memory_check_deferred = false;
 	auto query = FrameworkLeaf(memo.GetRepresentativeExpressionId(children[1]), 3, 0);
@@ -6933,6 +6988,7 @@ TEST_CASE("Conditional CTE estimates inside the budget compete on cost without h
 	auto normal = conditional;
 	normal.implementation = ImplementationId(20);
 	normal.physical_operator = PhysicalOperatorId(20);
+	normal.op = make_shared_ptr<TestPhysicalOperator>(normal.physical_operator);
 	normal.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 	normal.cost.extra_cpu_work = 1000;
 	normal.cost.memory_check_deferred = false;

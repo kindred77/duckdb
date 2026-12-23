@@ -1,3 +1,4 @@
+#include "cbo_test_operator.hpp"
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -2365,6 +2366,7 @@ CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, Gro
 	PhysicalExpressionDescriptor physical;
 	physical.origin = expression;
 	physical.implementation = PhysicalOperatorId(0);
+	physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 	auto insertion = memo.InsertPhysicalExpression(physical, groups);
 	CostContext parent;
 	parent.state = CostContextState::COSTING;

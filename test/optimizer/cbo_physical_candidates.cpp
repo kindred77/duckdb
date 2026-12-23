@@ -1,3 +1,4 @@
+#include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
@@ -407,7 +408,13 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 			REQUIRE(output.distinct_limit == child.distinct_limit);
 		}
 		REQUIRE(NativeImplementation(descriptor.op->family) == family);
-		auto duplicate = provider.CreateOperator(descriptor.origin, descriptor.implementation);
+		shared_ptr<const cbo::PhysicalOperator> duplicate;
+		for (const auto &rule : DefaultImplementationRules().Implementations()) {
+			if (rule.family == descriptor.implementation) {
+				duplicate = rule.Apply(memo, descriptor.origin).physical.op;
+				break;
+			}
+		}
 		REQUIRE(duplicate);
 		REQUIRE(descriptor.op->Matches(*duplicate));
 		REQUIRE(descriptor.op->HashValue() == duplicate->HashValue());
@@ -900,6 +907,7 @@ static void AddPhysicalTemplates(Memo &memo, GroupExpressionId origin, idx_t cou
 		PhysicalExpressionDescriptor descriptor;
 		descriptor.origin = origin;
 		descriptor.implementation = PhysicalOperatorId(i);
+		descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 		REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(origin)));
 	}
 }

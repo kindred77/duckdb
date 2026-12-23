@@ -1,3 +1,4 @@
+#include "cbo_test_operator.hpp"
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
@@ -1309,6 +1310,8 @@ TEST_CASE("CBO native matcher rejects physical insertion during binding enumerat
 		                                         PhysicalExpressionDescriptor physical;
 		                                         physical.origin = memo.GetRepresentativeExpressionId(root);
 		                                         physical.implementation = PhysicalOperatorId(1);
+		                                         physical.op =
+		                                             make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 		                                         auto children = memo.GetChildGroups(physical.origin);
 		                                         REQUIRE(memo.InsertPhysicalExpression(physical, children));
 		                                         return true;
@@ -1653,6 +1656,7 @@ TEST_CASE("CBO promises reject Memo changes before accepting, rejecting or suspe
 			PhysicalExpressionDescriptor descriptor;
 			descriptor.origin = source;
 			descriptor.implementation = PhysicalOperatorId(17);
+			descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
 		} else {
 			memo.InsertLogicalPlan(RuleConstant(99, 117));
@@ -2408,6 +2412,7 @@ TEST_CASE("CBO binding cursor resumes the child Cartesian product across physica
 			PhysicalExpressionDescriptor physical;
 			physical.origin = binding.expression;
 			physical.implementation = PhysicalOperatorId(1);
+			physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(physical, memo.GetChildGroups(binding.expression)));
 		}
 	}
@@ -3310,12 +3315,14 @@ TEST_CASE("CBO group expression lists retain order and ownership through merge a
 	PhysicalExpressionDescriptor physical;
 	physical.origin = first;
 	physical.implementation = PhysicalOperatorId(1);
+	physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 	REQUIRE(memo.InsertPhysicalExpression(physical, memo.GetChildGroups(first)));
 	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
 	auto second = memo.GetRepresentativeExpressionId(right);
 	memo.MergeGroups(left, right);
 	REQUIRE(memo.GetLogicalGroupExpressions(right) == vector<GroupExpressionId> {first, second});
 	physical.implementation = PhysicalOperatorId(2);
+	physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 	auto current = memo.InsertPhysicalExpression(physical, memo.GetChildGroups(first));
 	REQUIRE(current);
 	auto before = memo.GetGroupExpressions(left);
@@ -4915,6 +4922,7 @@ TEST_CASE("CBO expression binding rejects physical and opaque roots", "[cbo][cbo
 	PhysicalExpressionDescriptor descriptor;
 	descriptor.origin = expression;
 	descriptor.implementation = PhysicalOperatorId(1);
+	descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 	auto physical = memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(expression));
 	SearchBudget budget(*con.context, 1000);
 	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
@@ -4980,6 +4988,7 @@ TEST_CASE("CBO exploration state follows logical epochs and session ownership", 
 	PhysicalExpressionDescriptor physical;
 	physical.origin = expression;
 	physical.implementation = PhysicalOperatorId(1);
+	physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 	REQUIRE(memo.InsertPhysicalExpression(std::move(physical), memo.GetChildGroups(expression)));
 	REQUIRE(states.GetState(root) == MemoState::EXPLORED);
 	REQUIRE(states.GetState(expression) == MemoState::EXPLORED);
@@ -6695,6 +6704,7 @@ TEST_CASE("CBO binding read observers cannot modify the Memo or publish stale bi
 			                           PhysicalExpressionDescriptor descriptor;
 			                           descriptor.origin = head;
 			                           descriptor.implementation = PhysicalOperatorId(17);
+			                           descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			                           REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(head)));
 		                           } else {
 			                           memo.InsertLogicalPlan(RuleConstant(99, 117));
@@ -9080,6 +9090,7 @@ TEST_CASE("CBO logical cursors resume between members separated by retired imple
 			PhysicalExpressionDescriptor descriptor;
 			descriptor.origin = source;
 			descriptor.implementation = PhysicalOperatorId(i);
+			descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
 		}
 	};

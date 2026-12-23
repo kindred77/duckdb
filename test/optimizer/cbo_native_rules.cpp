@@ -1,3 +1,4 @@
+#include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "cbo_cost_graph.hpp"
@@ -12667,6 +12668,7 @@ TEST_CASE("CBO filter properties resume logical member reads across implementati
 			PhysicalExpressionDescriptor descriptor;
 			descriptor.origin = origin;
 			descriptor.implementation = PhysicalOperatorId(i);
+			descriptor.op = make_shared_ptr<TestPhysicalOperator>(descriptor.implementation);
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(origin)));
 		}
 	};
