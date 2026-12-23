@@ -1995,3 +1995,16 @@ laynew.Vxo0h7 的布局、历史归并、Memo、导出、Q16 等 34 项通过，
 第 186 行的准入错误。[部分键成本](gporca_alignment_a5_family_audit.md#递归探测的键提取与命中后过滤)
 已恢复第 66 行原计划，key_union_plan 整份通过。key_probe 第 775 行仍为通用连接计划差异。
 未将回退结果通过计作原计划验收。
+
+### #6 MARK 结果与原计划分开核对
+
+1dffc0ed739 对应增量树，开发 CBO 预算 300000。recsql.1NYc1h 的两个原文件均失败。
+`mark_join_binding_locality.test:46` 要求双 SEMI。mark1.lF8D3e 在开关剪枝时均生成该候选，
+外层 MARK 和 SEMI 使用相同的孩子记录 66、29，成本同为 35.0813。SEMI 恢复标记列多一次投影，
+整根 54.0876，高于选中根 49.0876。`mark_join_simplifier.test:24` 保留了 IS NOT DISTINCT FROM，
+原断言要求普通等号。保留两项原门，不调价，不放宽非空证明。
+
+recsql.zr2Zyh 仅把临时副本中 EXPLAIN 改为检查执行成功，保留全部结果断言，
+追加 0 至 99 的探测列对单键 1 的 NOT IN 预编译查询，向构建表插入 NULL 前后计数为 99 和 0。
+两份诊断副本通过，未覆盖所有后续计划形状。停止本轮计划差异探索。
+下一步回到 #4，核查新固定直接交付模式的取消、释放及重用是否有对应证据。
