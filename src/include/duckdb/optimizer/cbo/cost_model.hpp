@@ -57,7 +57,8 @@ enum class CostOperation : uint8_t {
 	RECURSIVE_UNION_ALL,
 	RECURSIVE_UNION,
 	PIVOT,
-	RECURSIVE_KEY_JOIN
+	RECURSIVE_KEY_JOIN,
+	PROVIDER
 };
 
 enum class CostFinalizeSource : uint8_t { NONE, PERFECT_HASH, UNGROUPED };
@@ -287,6 +288,48 @@ struct CostInput {
 	double consumed_rows = 0;
 };
 
+namespace cbo {
+
+//! One execution on this host. Child prices, concurrency and execution counts belong to the cost service.
+struct LocalCostInput {
+	CostOperation operation;
+	const CostRelation &output;
+	const vector<CostRelation> &inputs;
+	double expression_work;
+	const optional<TableScanWork> &scan_work;
+	CostFinalizeSource finalize_source;
+};
+
+struct LocalCost {
+	double cpu_work = 0;
+	double read_bytes = 0;
+	double write_bytes = 0;
+	double startup_cpu = 0;
+	double startup_bytes = 0;
+	//! Additional state beyond the fixed reservation in CostInput.
+	double state_bytes = 0;
+};
+
+class LocalCostModel {
+public:
+	virtual ~LocalCostModel() = default;
+	virtual LocalCost Estimate(const LocalCostInput &input) const = 0;
+	//! Without a proof only non-negativity is known.
+	virtual LocalCost LowerBound(const LocalCostInput &input) const {
+		return {};
+	}
+};
+
+class RelationalCostModel final : public LocalCostModel {
+public:
+	LocalCost Estimate(const LocalCostInput &input) const override;
+	LocalCost LowerBound(const LocalCostInput &input) const override {
+		return Estimate(input);
+	}
+};
+
+} // namespace cbo
+
 struct CostDeferredMemory {
 	double required_peak_bytes = 0;
 	double conditional_peak_bytes = 0;
@@ -336,15 +379,17 @@ public:
 	explicit NativeCostModel(std::function<void()> check_interrupt_p) : check_interrupt(std::move(check_interrupt_p)) {
 	}
 
-	CostEstimate Estimate(const CostInput &input, const CostResources &resources,
-	                      const vector<CostEstimate> &children) const;
+	CostEstimate Estimate(const CostInput &input, const CostResources &resources, const vector<CostEstimate> &children,
+	                      optional_ptr<const cbo::LocalCostModel> local = nullptr) const;
 	//! Supply all selected child costs once the inputs are fixed, or none before child optimization.
 	CostEstimate GetLowerBound(const CostInput &input, const CostResources &resources,
-	                           const vector<CostEstimate> &children = {}) const;
+	                           const vector<CostEstimate> &children = {},
+	                           optional_ptr<const cbo::LocalCostModel> local = nullptr) const;
 
 private:
 	CostEstimate EstimateInternal(const CostInput &input, const CostResources &resources,
-	                              const vector<CostEstimate> &children, bool lower_bound) const;
+	                              const vector<CostEstimate> &children, bool lower_bound,
+	                              optional_ptr<const cbo::LocalCostModel> local = nullptr) const;
 
 private:
 	std::function<void()> check_interrupt;

@@ -173,6 +173,8 @@ void ValidateRelation(const CostRelation &relation, const LocalTopology &topolog
 
 idx_t CostArity(CostOperation operation, idx_t input_count) {
 	switch (operation) {
+	case CostOperation::PROVIDER:
+		return input_count;
 	case CostOperation::UNION_ALL:
 	case CostOperation::UNION_DISTINCT:
 		return input_count >= 2 ? input_count : 2;
@@ -382,9 +384,56 @@ bool CostResources::operator==(const CostResources &other) const {
 	       require_known_memory == other.require_known_memory;
 }
 
+cbo::LocalCost cbo::RelationalCostModel::Estimate(const LocalCostInput &input) const {
+	double cpu = input.expression_work;
+	double read_bytes = 0;
+	double startup_cpu = 0;
+	switch (input.operation) {
+	case CostOperation::PASS_THROUGH:
+		break;
+	case CostOperation::FILTER_SCAN:
+	case CostOperation::SCAN:
+		cpu = AddCost(cpu, input.operation == CostOperation::FILTER_SCAN ? input.inputs[0].local_rows
+		                                                                 : input.output.local_rows);
+		if (input.scan_work) {
+			const auto &scan = *input.scan_work;
+			read_bytes = AddCost(AddCost(scan.base_bytes, scan.delta_bytes), scan.index_bytes);
+			for (auto work : {scan.base_gets, scan.delta_gets, scan.index_gets, scan.synopsis_gets,
+			                  scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches,
+			                  scan.selection_rows}) {
+				cpu = AddCost(cpu, work);
+			}
+		} else {
+			read_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
+		}
+		break;
+	case CostOperation::FILTER:
+	case CostOperation::PROJECTION:
+		read_bytes = MultiplyCost(input.inputs[0].local_rows, input.inputs[0].width_bytes);
+		// Charge result vector setup once before the first batch.
+		if (input.finalize_source != CostFinalizeSource::NONE) {
+			constexpr double dense_projection_setup = 96000;
+			constexpr double ungrouped_projection_setup = 12800;
+			startup_cpu = input.finalize_source == CostFinalizeSource::PERFECT_HASH ? dense_projection_setup
+			                                                                        : ungrouped_projection_setup;
+			cpu = AddCost(cpu, startup_cpu);
+		}
+		cpu = AddCost(cpu, input.inputs[0].local_rows);
+		break;
+	case CostOperation::VECTOR_PROJECTION:
+		read_bytes = 0;
+		cpu = AddCost(cpu, input.inputs[0].Batches().chunks);
+		break;
+	default:
+		throw InvalidInputException("Invalid relational cost operation");
+	}
+	return {cpu, read_bytes, 0, startup_cpu};
+}
+
 CostEstimate NativeCostModel::Estimate(const CostInput &input, const CostResources &resources,
-                                       const vector<CostEstimate> &children) const {
-	auto cost = EstimateInternal(input, resources, children, false);
+                                       const vector<CostEstimate> &children,
+                                       optional_ptr<const cbo::LocalCostModel> local) const {
+	auto cost = EstimateInternal(input, resources, children, false, local);
 	if (check_interrupt) {
 		check_interrupt();
 	}
@@ -392,11 +441,12 @@ CostEstimate NativeCostModel::Estimate(const CostInput &input, const CostResourc
 }
 
 CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostResources &resources,
-                                            const vector<CostEstimate> &children) const {
+                                            const vector<CostEstimate> &children,
+                                            optional_ptr<const cbo::LocalCostModel> local) const {
 	if (!children.empty() && children.size() != input.inputs.size()) {
 		throw InvalidInputException("CBO cost bound requires all selected children");
 	}
-	auto lower = EstimateInternal(input, resources, {}, true);
+	auto lower = EstimateInternal(input, resources, {}, true, local);
 	// Fused scans replace child work. Window stages add work in pipeline order, so regrouping can round up.
 	if (lower.feasible && !children.empty() && input.operation != CostOperation::FILTER_SCAN &&
 	    input.operation != CostOperation::WINDOW) {
@@ -417,7 +467,8 @@ CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostRe
 }
 
 CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const CostResources &resources,
-                                               const vector<CostEstimate> &children, bool lower_bound) const {
+                                               const vector<CostEstimate> &children, bool lower_bound,
+                                               optional_ptr<const cbo::LocalCostModel> local) const {
 	CostPoll poll {check_interrupt};
 	input.topology.Validate();
 	ValidateRelation(input.output, input.topology);
@@ -811,9 +862,6 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		read_bytes = AddCost(read_bytes, MultiplyCost(source.local_rows, source.width_bytes));
 	}
 	switch (input.operation) {
-	case CostOperation::PASS_THROUGH:
-		read_bytes = 0;
-		break;
 	case CostOperation::UNION_ALL:
 		// UNION ALL connects child pipelines without a row-processing operator.
 		read_bytes = 0;
@@ -880,38 +928,36 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		child_startup = result.child_cost;
 		break;
 	}
+	case CostOperation::PROVIDER:
+	case CostOperation::PASS_THROUGH:
 	case CostOperation::FILTER_SCAN:
 	case CostOperation::SCAN:
-		cpu = AddCost(cpu, input.operation == CostOperation::FILTER_SCAN ? input.inputs[0].local_rows
-		                                                                 : input.output.local_rows);
-		if (input.scan_work) {
-			const auto &scan = *input.scan_work;
-			read_bytes = AddCost(AddCost(scan.base_bytes, scan.delta_bytes), scan.index_bytes);
-			for (auto work : {scan.base_gets, scan.delta_gets, scan.index_gets, scan.synopsis_gets,
-			                  scan.storage_predicate_evaluations, scan.native_filter_rows, scan.candidate_batches,
-			                  scan.selection_rows}) {
-				cpu = AddCost(cpu, work);
-			}
-		} else {
-			read_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
-		}
-		break;
 	case CostOperation::FILTER:
 	case CostOperation::PROJECTION:
-		// Charge result vector setup once before the first batch.
-		if (input.finalize_source != CostFinalizeSource::NONE) {
-			constexpr double dense_projection_setup = 96000;
-			constexpr double ungrouped_projection_setup = 12800;
-			startup_cpu = input.finalize_source == CostFinalizeSource::PERFECT_HASH ? dense_projection_setup
-			                                                                        : ungrouped_projection_setup;
-			cpu = AddCost(cpu, startup_cpu);
+	case CostOperation::VECTOR_PROJECTION: {
+		cbo::RelationalCostModel relational;
+		if (!local && input.operation == CostOperation::PROVIDER) {
+			throw InvalidInputException("Missing provider cost model");
 		}
-		cpu = AddCost(cpu, input.inputs[0].local_rows);
+		const cbo::LocalCostModel &model = local ? *local : relational;
+		const cbo::LocalCostInput request {input.operation,      input.output,    input.inputs,
+		                                   input.extra_cpu_work, input.scan_work, input.finalize_source};
+		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
+		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
+		                   quote.state_bytes}) {
+			ValidateCostNumber(value);
+		}
+		if (quote.startup_cpu > quote.cpu_work || quote.startup_bytes > AddCost(quote.read_bytes, quote.write_bytes)) {
+			throw InvalidInputException("CBO local startup exceeds total work");
+		}
+		cpu = quote.cpu_work;
+		read_bytes = quote.read_bytes;
+		write_bytes = quote.write_bytes;
+		startup_cpu = quote.startup_cpu;
+		startup_bytes = quote.startup_bytes;
+		memory = AddCost(memory, quote.state_bytes);
 		break;
-	case CostOperation::VECTOR_PROJECTION:
-		read_bytes = 0;
-		cpu = AddCost(cpu, input.inputs[0].Batches().chunks);
-		break;
+	}
 	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::PIVOT:
 		// One label lookup per list entry is estimated from the requested output cells.

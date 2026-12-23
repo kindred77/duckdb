@@ -1141,6 +1141,8 @@ struct SearchEngine::State {
 			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.memory_check_deferred;
 		}
 		auto &input = plan->input;
+		const auto &op = memo.GetPhysicalExpression(plan->physical_expression).op;
+		const auto local_model = op ? op->CostModel() : nullptr;
 		CostEstimate cost;
 		try {
 			// Even a dominated CTE can request a different producer order after costing.
@@ -1152,7 +1154,8 @@ struct SearchEngine::State {
 						return;
 					}
 					pricing.lower_started = true;
-					pricing.lower = costs.GetLowerBound(input, context.key.environment.resources, children);
+					pricing.lower =
+					    costs.GetLowerBound(input, context.key.environment.resources, children, local_model);
 				}
 				if (CanPrune(context, *plan, *pricing.lower, cursor)) {
 					PublishCost(context, plan, *pricing.lower, true);
@@ -1167,7 +1170,7 @@ struct SearchEngine::State {
 				pricing.can_prune = false;
 			}
 			auto &model = mode == PricingMode::MANDATORY_SEED ? seed_costs : costs;
-			cost = model.Estimate(input, context.key.environment.resources, children);
+			cost = model.Estimate(input, context.key.environment.resources, children, local_model);
 		} catch (const CostDeadline &) {
 			suspend();
 			return;
@@ -1461,7 +1464,8 @@ struct SearchEngine::State {
 					auto input = search.CostForContext(candidate.cost, owner.key);
 					CostEstimate lower;
 					try {
-						lower = search.costs.GetLowerBound(input, owner.key.environment.resources);
+						lower = search.costs.GetLowerBound(input, owner.key.environment.resources, {},
+						                                   candidate.op ? candidate.op->CostModel() : nullptr);
 					} catch (const CostDeadline &) {
 						return SearchJobResult::YIELD;
 					}

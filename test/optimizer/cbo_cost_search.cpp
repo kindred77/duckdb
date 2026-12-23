@@ -25,6 +25,44 @@ CostInput CostScan(double rows, double width = 8) {
 }
 } // namespace
 
+TEST_CASE("CBO local quotes charge child work once and enforce resource limits", "[cbo][cbo_local_cost]") {
+	class Quote final : public cbo::LocalCostModel {
+	public:
+		cbo::LocalCost Estimate(const cbo::LocalCostInput &input) const override {
+			return {input.inputs.at(0).local_rows, 4096, 0, startup, 0, 30};
+		}
+		double startup = 2;
+	};
+	NativeCostModel model;
+	Quote quote;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::PROVIDER;
+	input.inputs = {CostRows(10)};
+	input.output = CostRows(2);
+	input.executions = 3;
+	input.fixed_memory_bytes = 5;
+	CostEstimate child;
+	child.total = 9;
+	child.startup = 1;
+	child.peak_memory_bytes = 7;
+	REQUIRE_THROWS(model.Estimate(input, resources, {child}));
+	auto lower = model.GetLowerBound(input, resources, {child}, quote);
+	REQUIRE(lower.total == 9);
+	auto cost = model.Estimate(input, resources, {child}, quote);
+	REQUIRE(cost.feasible);
+	REQUIRE(cost.child_cost == 9);
+	REQUIRE(cost.total == 42);
+	REQUIRE(cost.startup == 7);
+	REQUIRE(cost.peak_memory_bytes == 42);
+	resources.memory_limit_bytes = 41;
+	REQUIRE(model.Estimate(input, resources, {child}, quote).rejection == CostRejection::MEMORY);
+	for (auto invalid : {-1.0, 11.0, std::numeric_limits<double>::quiet_NaN()}) {
+		quote.startup = invalid;
+		REQUIRE_THROWS(model.Estimate(input, resources, {child}, quote));
+	}
+}
+
 TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "[cbo][cbo_topn]") {
 	NativeCostModel model;
 	CostResources resources;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/physical_operator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -24,6 +25,10 @@ public:
 
 	const LOGICAL &Parameters() const {
 		return semantics->GetOperator().template Cast<LOGICAL>();
+	}
+
+	optional_ptr<const LocalCostModel> CostModel() const override {
+		return model;
 	}
 
 	bool AcceptsArity(idx_t arity) const override {
@@ -107,6 +112,7 @@ public:
 	}
 
 private:
+	const RelationalCostModel model;
 	const idx_t identity;
 	const shared_ptr<const NativeOperatorSnapshot> semantics;
 };

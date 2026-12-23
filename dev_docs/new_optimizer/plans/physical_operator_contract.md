@@ -112,3 +112,9 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 起点 `6e71f7c0c7e`。沿用现有 Implementation Job、CandidateLayout 和 SearchCandidate 的可恢复准备流程。常规候选读取物理模板的算子与孩子；种子在插入后取回 Memo 规范算子。Memo 拒绝错误输入数。Scan 提供过滤和采样能力，Filter 与 Projection 声明顺序及分区传递，Projection 负责位置扫描和有限去重的子请求与去重上限推导。公共布局逻辑保留别名重映射。
 
 首轮 50 项通过，跨阶段根任务测试失败。重复种子复用 Memo 表达式后，候选仍指向等价的新定义，常规准备校验拒绝该候选。修正规范算子回填后原选择 51/51 通过，零跳过。覆盖 2.1 选择、宽布局和准备恢复、过滤报价、投影字符串工作量、有限去重与采样输入。2.2 仍需贯通独立成本接口与实现规则。
+
+### 2.2 独立局部成本模型
+
+起点 `c2a0410357d`。复用 NativeCostModel 的拓扑、执行次数、孩子累加、资源与溢写检查，将 Scan、Filter、Projection 的公式提取为 RelationalCostModel。搜索从已选物理定义取得 LocalCostModel，种子和常规候选沿用同一定价路径。模型读取单次执行的关系、表达式工作量和扫描事实，返回局部 CPU、读写、启动及附加状态。未提供下界证明时局部下界仅取零。通用 PROVIDER 入口拒绝缺失估算器、无效数值及启动超过总量的报价。
+
+定向 105/105 通过，零跳过。上一组加 `[cbo_local_cost]`、`[cbo_cost_search]`。测试提供方的种子报价 1 与 7 分别胜过和败给成本 4 的候选，开关剪枝结果一致。固定孩子成本 9、局部每次 11、三次执行得到总成本 42，内存需求 42 在预算 41 下被拒绝。此处仅验证定价与搜索，第三阶段仍须验证自定义执行及版本绑定。

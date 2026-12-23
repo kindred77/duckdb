@@ -11,6 +11,7 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 };
 
 namespace cbo {
+class LocalCostModel;
 
 //! Immutable implementation semantics. The enclosing expression owns its input slots.
 class PhysicalOperator {
@@ -22,6 +23,10 @@ public:
 	const PhysicalOperatorId family;
 
 public:
+	virtual optional_ptr<const LocalCostModel> CostModel() const {
+		return nullptr;
+	}
+
 	virtual bool AcceptsArity(idx_t arity) const {
 		return true;
 	}

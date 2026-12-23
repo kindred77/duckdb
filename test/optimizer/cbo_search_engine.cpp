@@ -139,6 +139,7 @@ public:
 			PhysicalExpressionDescriptor physical;
 			physical.origin = expression;
 			physical.implementation = candidate.physical_operator;
+			physical.op = candidate.op;
 			physical.implementation_version = version;
 			auto level = levels.find(candidate.physical_operator.index);
 			if (level != levels.end()) {
@@ -201,6 +202,61 @@ SearchCandidate FrameworkSort(GroupExpressionId expression, GroupId group) {
 	return result;
 }
 } // namespace
+
+TEST_CASE("CBO provider quotes change the winner with and without pruning", "[cbo][cbo_local_cost]") {
+	class Quote final : public cbo::LocalCostModel {
+	public:
+		explicit Quote(double price_p) : price(price_p) {
+		}
+		cbo::LocalCost Estimate(const cbo::LocalCostInput &) const override {
+			return {price};
+		}
+		const double price;
+	};
+	class Source final : public cbo::TypedPhysicalOperator<Source> {
+	public:
+		explicit Source(double price) : TypedPhysicalOperator(PhysicalOperatorId(2)), quote(price) {
+		}
+		optional_ptr<const cbo::LocalCostModel> CostModel() const override {
+			return quote;
+		}
+		hash_t HashParameters() const override {
+			return Hash(quote.price);
+		}
+		bool Equals(const Source &other) const {
+			return quote.price == other.quote.price;
+		}
+		const Quote quote;
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	for (auto pruning : {false, true}) {
+		for (auto price : {1.0, 7.0}) {
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+			auto expression = memo.GetRepresentativeExpressionId(root);
+			SearchBudget budget(*con.context, 10000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			FrameworkProvider provider(memo);
+			auto custom = FrameworkLeaf(expression, 2, 0);
+			custom.op = make_shared_ptr<Source>(price);
+			custom.cost.operation = CostOperation::PROVIDER;
+			provider.candidates = {FrameworkLeaf(expression, 1, 4), custom};
+			provider.seeds = {2};
+			SearchEngine engine(memo, statistics, budget, provider, pruning);
+			auto seed = engine.CreateIncumbent(root, FrameworkRequest());
+			REQUIRE(seed);
+			REQUIRE(seed->cost.total == price);
+			auto result = engine.Optimize(root, FrameworkRequest());
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			REQUIRE(result.best->implementation == ImplementationId(price < 4 ? 2 : 1));
+			REQUIRE(result.best->cost.total == MinValue(price, 4.0));
+		}
+	}
+	con.Rollback();
+}
 
 TEST_CASE("CBO context search separates Any and ordered winners", "[cbo][cbo_search_engine]") {
 	DuckDB db(nullptr);
