@@ -2,6 +2,10 @@
 # description: Test RESET setting for 'threads'
 # group: [reset]
 
+# Remove any startup thread override before recording the computed default.
+statement ok
+RESET threads;
+
 # Check default value of threads
 query I nosort default_value
 select current_setting('threads')
@@ -10,6 +14,11 @@ select current_setting('threads')
 # Set the 'threads' setting to something else
 statement ok
 SET threads=42
+
+query I
+SELECT current_setting('threads');
+----
+42
 
 statement ok
 RESET threads;
