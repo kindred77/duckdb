@@ -340,6 +340,9 @@ private:
 		auto result = MakeNativeExpression(physical.op, physical.implementation_version);
 		NativeBinding(*result).implementation = recipe.implementation;
 		NativeBinding(*result).physical_operator = recipe.physical_operator;
+		if (recipe.implementation == NativePhysicalImplementation::PROJECTION) {
+			NativeBinding(*result).omit_projection = plan.input.operation == CostOperation::PASS_THROUGH;
+		}
 		result->source_stage = plan.key.stage.index;
 		result->source_cost_context = plan.id.index;
 		result->estimated_cardinality = recipe.estimated_cardinality;

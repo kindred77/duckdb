@@ -1,3 +1,4 @@
+#include "duckdb/execution/native_filter_binding.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
@@ -13,32 +14,46 @@
 namespace duckdb {
 
 static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
-                                         optional_ptr<ClientContext> experiment,
+                                         NativeFilterBinding &binding, optional_ptr<ClientContext> experiment,
                                          optional_ptr<const selfevol::FilterChoice> choice = nullptr);
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
-	D_ASSERT(op.children.size() == 1);
-	return BuildFilterImpl(*this, op, CreatePlanRecursive(*op.children[0]), &context);
-}
-
-PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
-                                    PhysicalOperator &child, optional_ptr<const selfevol::FilterChoice> choice) {
-	// CBO-selected plans must execute exactly their approved implementation.
-	return BuildFilterImpl(generator, op, child, choice ? &context : nullptr, choice);
-}
-
-static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
-                                         optional_ptr<ClientContext> experiment,
-                                         optional_ptr<const selfevol::FilterChoice> choice) {
-	reference<PhysicalOperator> plan = child;
+NativeFilterBinding PrepareNativeFilter(LogicalFilter &op, bool chosen) {
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
 		if (ExpressionFilter::IsOptionalExpression(*op.expressions[i])) {
 			op.expressions.erase_at(i--);
 		}
 	}
-	if (choice && op.expressions.empty()) {
+	if (chosen && op.expressions.empty()) {
 		throw InternalException("Selected filter predicate changed");
 	}
+	NativeFilterBinding result;
+	result.project = op.HasProjectionMap();
+	if (result.project) {
+		for (idx_t i = 0; i < op.projection_map.size(); i++) {
+			result.projection.push_back(make_uniq<BoundReferenceExpression>(op.types.at(i), op.projection_map[i]));
+		}
+	}
+	return result;
+}
+
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalFilter &op) {
+	D_ASSERT(op.children.size() == 1);
+	auto &input = CreatePlanRecursive(*op.children[0]);
+	auto binding = PrepareNativeFilter(op, false);
+	return BuildFilterImpl(*this, op, input, binding, &context);
+}
+
+PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
+                                    PhysicalOperator &child, NativeFilterBinding &binding,
+                                    optional_ptr<const selfevol::FilterChoice> choice) {
+	// CBO-selected plans must execute exactly their approved implementation.
+	return BuildFilterImpl(generator, op, child, binding, choice ? &context : nullptr, choice);
+}
+
+static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, LogicalFilter &op, PhysicalOperator &child,
+                                         NativeFilterBinding &binding, optional_ptr<ClientContext> experiment,
+                                         optional_ptr<const selfevol::FilterChoice> choice) {
+	reference<PhysicalOperator> plan = child;
 	if (!op.expressions.empty()) {
 		// create a filter if there is anything to filter
 		auto &filter =
@@ -53,13 +68,9 @@ static PhysicalOperator &BuildFilterImpl(PhysicalPlanGenerator &generator, Logic
 		filter.children.push_back(plan);
 		plan = filter;
 	}
-	if (op.HasProjectionMap()) {
-		// there is a projection map, generate a physical projection
-		vector<unique_ptr<Expression>> select_list;
-		for (idx_t i = 0; i < op.projection_map.size(); i++) {
-			select_list.push_back(make_uniq<BoundReferenceExpression>(op.types[i], op.projection_map[i]));
-		}
-		auto &proj = generator.Make<PhysicalProjection>(op.types, std::move(select_list), op.estimated_cardinality);
+	if (binding.project) {
+		auto &proj =
+		    generator.Make<PhysicalProjection>(op.types, std::move(binding.projection), op.estimated_cardinality);
 		proj.children.push_back(plan);
 		plan = proj;
 	}

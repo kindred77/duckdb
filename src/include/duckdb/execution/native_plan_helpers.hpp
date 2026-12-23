@@ -58,8 +58,9 @@ unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<Phy
 
 PhysicalOperator &BuildNativeProjection(PhysicalPlanGenerator &generator, LogicalProjection &op,
                                         PhysicalOperator &child);
+struct NativeFilterBinding;
 PhysicalOperator &BuildNativeFilter(ClientContext &context, PhysicalPlanGenerator &generator, LogicalFilter &op,
-                                    PhysicalOperator &child,
+                                    PhysicalOperator &child, NativeFilterBinding &binding,
                                     optional_ptr<const selfevol::FilterChoice> choice = nullptr);
 PhysicalOperator &BuildNativeOrder(PhysicalPlanGenerator &generator, LogicalOrder &op, PhysicalOperator &child);
 PhysicalOperator &BuildNativeUnnest(PhysicalPlanGenerator &generator, LogicalUnnest &op, PhysicalOperator &child);

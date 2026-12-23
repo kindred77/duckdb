@@ -4404,6 +4404,66 @@ TEST_CASE("CBO native selection rejects malformed or stale graphs and preserves 
 	con.Rollback();
 }
 
+TEST_CASE("CBO sealed scan filter projection translates once after search and executes repeatedly",
+          "[cbo][cbo_direct_physical_selection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE frozen_input(k INTEGER, v VARCHAR, p INTEGER[]); "
+	                          "INSERT INTO frozen_input VALUES (1,'a',[1,NULL]),(-1,'b',[]),(3,NULL,NULL)"));
+	const string sql = "SELECT p, k+2 AS n, v, p AS repeated FROM frozen_input WHERE k > 0";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	for (auto allowance : {idx_t(0), idx_t(100000)}) {
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		auto seal = [&]() {
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, allowance);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			cbo::PhysicalPlan plan;
+			plan.root =
+			    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+			owner.names = planner.names;
+			owner.types = planner.types;
+			owner.properties = planner.properties;
+			return NativePlanSelection::Seal(*con.context, std::move(plan));
+		};
+		auto sealed = seal();
+		owner.physical_plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+		REQUIRE_THROWS(CBOPlanTranslator::Translate(*con.context, std::move(sealed)));
+		auto &physical = owner.physical_plan->Root();
+		CHECK(SelectedPhysicalCount(physical, PhysicalOperatorType::TABLE_SCAN) == 1);
+		CHECK(SelectedPhysicalCount(physical, PhysicalOperatorType::FILTER) == 1);
+		CHECK(SelectedPhysicalCount(physical, PhysicalOperatorType::PROJECTION) >= 1);
+		con.Commit();
+		for (idx_t repeat = 0; repeat < 2; repeat++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->GetTypes() == expected->GetTypes());
+			REQUIRE(result->Collection().Count() == expected->Collection().Count());
+			for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+				for (idx_t column = 0; column < expected->ColumnCount(); column++) {
+					CHECK(Value::NotDistinctFrom(result->Collection().GetValue(column, row),
+					                             expected->Collection().GetValue(column, row)));
+				}
+			}
+		}
+	}
+}
+
 TEST_CASE("CBO searched native graphs execute after Memo and Binder destruction", "[cbo][cbo_plan_selection]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -1,3 +1,6 @@
+#include "duckdb/execution/projection_plan.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
+#include "duckdb/selfevol/integration/operator_pricing.hpp"
 #include "duckdb/execution/operator/helper/physical_secure_view.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -892,6 +895,11 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 	if (auto rejection = NativeImplementationRejection(logical, binding.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
+	if (node.op && (node.op->family != binding.physical_operator ||
+	                DecodeNativePhysicalOperator(node.op->family) != binding.implementation ||
+	                !node.op->AcceptsArity(node.children.size()))) {
+		throw InternalException("Selected physical operator changed before sealing");
+	}
 	if (logical.type == LogicalOperatorType::LOGICAL_PIVOT) {
 		NativeOperatorSnapshot::ValidateSupportedOperator(logical);
 	}
@@ -1232,10 +1240,58 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 }
 } // namespace
 
+static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpression &node) {
+	context.InterruptCheck();
+	auto &binding = NativeBinding(node);
+	// A staged filter consumes its scan program directly.
+	if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER) {
+		return;
+	}
+	for (auto &child : node.children) {
+		FreezeSelectedBindings(context, *child);
+	}
+	switch (binding.implementation) {
+	case NativePhysicalImplementation::TABLE_SCAN:
+	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
+	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
+		binding.scan = PrepareNativeScan(binding.local_operator->Cast<LogicalGet>());
+		break;
+	case NativePhysicalImplementation::FILTER:
+		binding.filter =
+		    PrepareNativeFilter(binding.local_operator->Cast<LogicalFilter>(),
+		                        std::holds_alternative<shared_ptr<const selfevol::FilterChoice>>(binding.program));
+		break;
+	case NativePhysicalImplementation::PROJECTION: {
+		auto &projection = binding.local_operator->Cast<LogicalProjection>();
+		auto &input = *node.children.at(0);
+		auto omit = CanOmitNativeProjection(projection, NativeBinding(input).local_operator->types);
+		if (binding.omit_projection && *binding.omit_projection != omit) {
+			throw InternalException("Selected projection changed its priced layout before sealing");
+		}
+		binding.omit_projection = omit;
+		if (!omit) {
+			auto rows = input.known_rows;
+			binding.register_projection =
+			    selfevol::SelectProjection(context, projection.expressions,
+			                               rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
 unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
                                                          unique_ptr<cbo::PhysicalExpression> selected,
                                                          optional_ptr<LogicalDependencyList> dependencies) {
-	PhysicalPlanGenerator generator(context);
+	cbo::PhysicalPlan plan;
+	plan.root = std::move(selected);
+	return CBOPlanTranslator::Translate(context, NativePlanSelection::Seal(context, std::move(plan)), dependencies);
+}
+
+cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::PhysicalPlan plan) {
+	auto &selected = plan.root;
 	selected = NativePlanSelection::WithLogicalView(
 	    std::move(selected),
 	    [&](cbo::PhysicalExpression &root, LogicalOperator &logical) {
@@ -1271,13 +1327,29 @@ unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Plan(ClientContext &context,
 		    logical.estimated_cardinality = logical.EstimateCardinality(context);
 	    },
 	    [&]() { context.InterruptCheck(); });
+	FreezeSelectedBindings(context, *selected);
+	return cbo::SealedPhysicalPlan(context, std::move(plan));
+}
+
+unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root,
+                                                           idx_t cardinality) {
+	return FinishNativePlan(generator.context, std::move(generator.physical_plan), root, cardinality);
+}
+
+unique_ptr<PhysicalPlan> CBOPlanTranslator::Translate(ClientContext &context, cbo::SealedPhysicalPlan sealed,
+                                                      optional_ptr<LogicalDependencyList> dependencies) {
+	auto &selected = sealed.plan.root;
+	if (&sealed.context != &context || !selected) {
+		throw InvalidInputException("Invalid or consumed CBO plan for this context");
+	}
+	PhysicalPlanGenerator generator(context);
 	unique_ptr<PhysicalPlan> result;
 	{
 		auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerCreatePlan>();
 		generator.ArenaRef();
-		auto &root = CreateSelectedPlan(generator, *selected);
-		result = FinishNativePlan(context, std::move(generator.physical_plan), root,
-		                          NativeBinding(*selected).local_operator->estimated_cardinality);
+		auto &root = NativePhysicalPlanBuilder::CreateSelectedPlan(generator, *selected);
+		result = NativePhysicalPlanBuilder::Finish(generator, root,
+		                                           NativeBinding(*selected).local_operator->estimated_cardinality);
 	}
 	result->Root().Verify();
 	if (dependencies) {
@@ -1349,7 +1421,10 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
 	case NativePhysicalImplementation::TABLE_SCAN:
-		return generator.CreatePlan(local.Cast<LogicalGet>());
+		if (!binding.scan) {
+			throw InternalException("Missing frozen scan layout");
+		}
+		return EmitNativeScan(generator, local.Cast<LogicalGet>(), *binding.scan);
 	case NativePhysicalImplementation::EXPRESSION_SCAN:
 	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 		if (local.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
@@ -1437,11 +1512,22 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::FILTER:
 		if (auto chosen = std::get_if<shared_ptr<const selfevol::FilterChoice>>(&binding.program)) {
 			return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0),
-			                         chosen->get());
+			                         *binding.filter, chosen->get());
 		}
-		return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0));
-	case NativePhysicalImplementation::PROJECTION:
-		return price(BuildNativeProjection(generator, local.Cast<LogicalProjection>(), child(0)));
+		return BuildNativeFilter(generator.context, generator, local.Cast<LogicalFilter>(), child(0), *binding.filter);
+	case NativePhysicalImplementation::PROJECTION: {
+		auto &input = child(0);
+		if (*binding.omit_projection) {
+			return input;
+		}
+		auto &projection =
+		    generator.Make<PhysicalProjection>(local.types, std::move(local.expressions), local.estimated_cardinality);
+		projection.children.push_back(input);
+		if (binding.register_projection) {
+			binding.register_projection(generator.context, projection);
+		}
+		return projection;
+	}
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
 	case NativePhysicalImplementation::SECURE_VIEW: {

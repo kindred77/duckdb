@@ -124,3 +124,13 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 起点 `eb0d190c697`。扩展 NativeRuleRegistry，共享冻结时点，分开记录逻辑探索与物理实现，避免改变既有 RuleId、阶段配置和工作统计。GetToScan、FilterToFilter、ProjectToProjection 复用 MemoPattern 根匹配，按同一生成器向种子及常规实现 Job 交付带类型的算子和物理输入。注册时检查重复名称、族和回调，产出时验证类型族、输入数及定价器。沿用现有 ImplementationTemplateCursor、Memo 发布和上下文恢复。
 
 定向 121/121 通过，零跳过。上组加实现规则测试、`[cbo_implementation_jobs]`、`[cbo_first_path]`、取消与回调错误、种子复用与独立准备、单步预算下晚到投影选胜。Ninja 复查无待编译对象。2.2 验收。当前提供方仍用 Native 枚举表示未迁移实现，三项试点只使用一层模式；跨节点证明与非 Native 发布由 3.3 验证。下一步 2.3 进行计划封闭和翻译。
+
+### 2.3 计划封闭与翻译验收
+
+起点 `e0d27777026`。检查 NativePhysicalPlanBuilder、plan_get、plan_filter、plan_projection 和 SelfEvol 局部报价入口。复用宿主构造器与已有绑定解析，将全树预检、类型和列解析、扫描残留过滤与列恢复、Filter 可选谓词及投影列表、投影省略校验移至计划封闭。CBO 与普通生成器共享扫描及过滤布局准备。已选 Projection 的局部实验准入在封闭前完成，翻译仅登记原状态对应的实例；此局部实验不参与全局竞价。原生 Join、Aggregate 的实验入口后续随算子迁移。
+
+生产入口在选择后调用 `NativePlanSelection::Seal`，再交给 [CBOPlanTranslator](../../../src/include/duckdb/execution/cbo_plan_translator.hpp)。同一上下文只能消费一次。必要的原生语义视图在封闭前释放；翻译不运行优化或恢复逻辑树。当前仍复用 NativePhysicalPlanBuilder 执行分派，非 Native 提供方的可扩展映射留待 3.3 验收。
+
+- 定向 133/133 通过，零跳过。2.2 选择加新封闭用例、普通与分阶段及查找扫描、位置扫描、逻辑检查与依赖、投影省略和成本、宿主拒绝下推的行号与结构字段过滤。
+- `CBO sealed scan filter projection translates once after search and executes repeatedly` 在零预算和常规搜索下分别封闭计划。离开 Memo、Binder、提供方和搜索作用域后翻译，拒绝二次消费，核对执行算子与重复执行结果，含重排、重复列、NULL 及列表。
+- 既有哈希冲突、独立 Memo 换列、共享 CostContext 按出现展开与实际连接胜者用例覆盖不同参数、重复出现及父选非最低价孩子。补充取消、分阶段恢复、定价恢复及投影槽位 7/7 通过，零跳过。Ninja 复查无待编译对象。第二阶段按试点范围验收。

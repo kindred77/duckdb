@@ -2,7 +2,9 @@
 
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
 
-#include "duckdb/optimizer/cbo/physical_plan.hpp"
+#include "duckdb/execution/cbo_plan_translator.hpp"
+#include "duckdb/execution/native_scan_binding.hpp"
+#include "duckdb/execution/native_filter_binding.hpp"
 
 #include <functional>
 #include <variant>
@@ -23,6 +25,10 @@ struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBind
 	unique_ptr<LogicalOperator> local_operator;
 	vector<BoundOrderByNode> enforced_keys;
 	NativeSelectedProgram program;
+	unique_ptr<NativeScanBinding> scan;
+	optional<bool> omit_projection;
+	optional<NativeFilterBinding> filter;
+	std::function<void(ClientContext &, const PhysicalOperator &)> register_projection;
 };
 
 inline NativePlanBinding &NativeBinding(cbo::PhysicalExpression &expression) {
@@ -43,6 +49,8 @@ enum class NativeSelectionPurpose : uint8_t { EXECUTION, LOGICAL_INSPECTION };
 //! Materializes one fixed selection for logical inspection or native physical construction.
 class NativePlanSelection {
 public:
+	static cbo::SealedPhysicalPlan Seal(ClientContext &context, cbo::PhysicalPlan plan);
+
 	static unique_ptr<cbo::PhysicalExpression>
 	ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
 	                    const NativePhysicalCandidateProvider &provider, SearchBudget &budget,

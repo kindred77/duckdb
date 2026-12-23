@@ -1,3 +1,4 @@
+#include "duckdb/execution/native_scan_binding.hpp"
 #include "duckdb/execution/operator/scan/physical_expression_scan.hpp"
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
@@ -128,26 +129,11 @@ bool NeedsNativeScanProjection(const vector<ColumnIndex> &column_ids, idx_t retu
 	return false;
 }
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
-	auto column_ids = op.GetColumnIds();
-	if (!op.children.empty()) {
-		return CreateTableInOutPlan(op, nullptr);
-	}
-
-	if (!op.projected_input.empty()) {
-		throw InternalException("LogicalGet::project_input can only be set for table-in-out functions");
-	}
-
-	unique_ptr<TableFilterSet> table_filters;
-	if (op.table_filters.HasFilters()) {
-		table_filters = MoveTableFilters(op);
-	}
-
-	if (op.function.dependency) {
-		op.function.dependency(dependencies, op.bind_data.get());
-	}
-
-	optional_ptr<PhysicalOperator> filter;
+static unique_ptr<NativeScanBinding> PrepareScanLayout(LogicalGet &op, unique_ptr<TableFilterSet> filters) {
+	auto binding = make_uniq<NativeScanBinding>();
+	auto &table_filters = binding->filters;
+	table_filters = std::move(filters);
+	const auto &column_ids = op.GetColumnIds();
 	auto &projection_ids = op.projection_ids;
 	// A filter re-created above the scan must reference the scan's output layout: every column in order without
 	// projection pushdown, column_ids when projection_ids is empty, projection_ids otherwise
@@ -158,8 +144,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	const auto returned_column_count = projection_ids.size();
 
 	if (table_filters && op.function.supports_pushdown_type) {
-		vector<unique_ptr<Expression>> select_list;
-		unique_ptr<Expression> unsupported_filter;
+		auto &select_list = binding->residual;
 		unordered_set<ProjectionIndex> to_remove;
 
 		for (auto &entry : table_filters->ColumnFilters()) {
@@ -196,41 +181,17 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		for (auto &col : to_remove) {
 			table_filters->RemoveFilterByColumnIndex(col);
 		}
-
-		if (!select_list.empty()) {
-			vector<LogicalType> filter_types;
-			if (scan_emits_all_columns) {
-				filter_types = op.returned_types;
-			} else if (scan_emits_column_ids) {
-				for (auto &column_index : column_ids) {
-					filter_types.push_back(op.GetColumnType(column_index));
-				}
-			} else {
-				for (auto &c : projection_ids) {
-					filter_types.push_back(op.GetColumnType(column_ids[c]));
-				}
-			}
-			filter = Make<PhysicalFilter>(filter_types, std::move(select_list), op.estimated_cardinality);
-		}
 	}
 	op.ResolveOperatorTypes();
-	// create the table scan node
-	if (!op.function.projection_pushdown) {
-		// function does not support projection pushdown
-		auto &table_scan = Make<PhysicalTableScan>(
-		    op.returned_types, op.function, std::move(op.bind_data), op.returned_types, column_ids, vector<column_t>(),
-		    IdentifiersToStrings(op.names), std::move(table_filters), op.estimated_cardinality,
-		    std::move(op.extra_info), std::move(op.parameters), std::move(op.virtual_columns));
+	binding->pushdown = op.function.projection_pushdown;
+	binding->scan_types = binding->pushdown ? op.types : op.returned_types;
+	if (!binding->pushdown) {
 		if (!NeedsNativeScanProjection(column_ids, op.returned_types.size())) {
-			if (filter) {
-				filter->children.push_back(table_scan);
-				return *filter;
-			}
-			return table_scan;
+			return binding;
 		}
-		// push a projection on top that does the projection
-		vector<LogicalType> types;
-		vector<unique_ptr<Expression>> expressions;
+		binding->project = true;
+		auto &types = binding->output_types;
+		auto &expressions = binding->projection;
 		for (auto &column_id : column_ids) {
 			if (column_id.IsVirtualColumn()) {
 				throw NotImplementedException("Virtual columns require projection pushdown");
@@ -241,43 +202,83 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 				expressions.push_back(make_uniq<BoundReferenceExpression>(type, col_id));
 			}
 		}
-		auto &proj = Make<PhysicalProjection>(std::move(types), std::move(expressions), op.estimated_cardinality);
-		if (filter) {
-			filter->children.push_back(table_scan);
-			proj.children.push_back(*filter);
-			return proj;
-		}
-		proj.children.push_back(table_scan);
-		return proj;
+		return binding;
 	}
-	vector<idx_t> projection_indices;
-	for (auto &proj_id : op.projection_ids) {
-		projection_indices.push_back(proj_id);
+	for (auto &id : projection_ids) {
+		binding->projection_ids.push_back(id);
+	}
+	if (!binding->residual.empty() && projection_ids.size() != returned_column_count) {
+		binding->project = true;
+		for (idx_t i = 0; i < returned_column_count; i++) {
+			binding->output_types.push_back(binding->scan_types[i]);
+			binding->projection.push_back(make_uniq<BoundReferenceExpression>(binding->scan_types[i], i));
+		}
+	}
+	return binding;
+}
+
+unique_ptr<NativeScanBinding> PrepareNativeScan(LogicalGet &op) {
+	if (!op.children.empty() || !op.projected_input.empty()) {
+		throw InternalException("Selected scan cannot have table inputs");
+	}
+	auto binding = PrepareScanLayout(op, op.table_filters.HasFilters() ? MoveTableFilters(op) : nullptr);
+	if (binding->project) {
+		op.types = binding->output_types;
+	}
+	return binding;
+}
+
+static PhysicalOperator &EmitScanLayout(PhysicalPlanGenerator &generator, LogicalGet &op, NativeScanBinding &binding) {
+	auto &scan = generator.Make<PhysicalTableScan>(
+	    binding.scan_types, op.function, std::move(op.bind_data), op.returned_types, op.GetColumnIds(),
+	    std::move(binding.projection_ids), IdentifiersToStrings(op.names), std::move(binding.filters),
+	    op.estimated_cardinality, std::move(op.extra_info), std::move(op.parameters), std::move(op.virtual_columns));
+	if (binding.pushdown) {
+		scan.Cast<PhysicalTableScan>().dynamic_filters = op.dynamic_filters;
+	}
+	reference<PhysicalOperator> result = scan;
+	if (!binding.residual.empty()) {
+		auto &filter =
+		    generator.Make<PhysicalFilter>(binding.scan_types, std::move(binding.residual), op.estimated_cardinality);
+		filter.children.push_back(scan);
+		result = filter;
+	}
+	if (binding.project) {
+		auto &projection = generator.Make<PhysicalProjection>(std::move(binding.output_types),
+		                                                      std::move(binding.projection), op.estimated_cardinality);
+		projection.children.push_back(result);
+		return projection;
+	}
+	return result.get();
+}
+
+PhysicalOperator &EmitNativeScan(PhysicalPlanGenerator &generator, LogicalGet &op, NativeScanBinding &binding) {
+	if (op.function.dependency) {
+		op.function.dependency(generator.dependencies, op.bind_data.get());
+	}
+	return EmitScanLayout(generator, op, binding);
+}
+
+PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
+	if (!op.children.empty()) {
+		return CreateTableInOutPlan(op, nullptr);
 	}
 
-	auto &table_scan = Make<PhysicalTableScan>(
-	    op.types, op.function, std::move(op.bind_data), op.returned_types, column_ids, std::move(projection_indices),
-	    IdentifiersToStrings(op.names), std::move(table_filters), op.estimated_cardinality, std::move(op.extra_info),
-	    std::move(op.parameters), std::move(op.virtual_columns));
-	auto &cast_table_scan = table_scan.Cast<PhysicalTableScan>();
-	cast_table_scan.dynamic_filters = op.dynamic_filters;
-	if (!filter) {
-		return table_scan;
+	if (!op.projected_input.empty()) {
+		throw InternalException("LogicalGet::project_input can only be set for table-in-out functions");
 	}
-	filter->children.push_back(table_scan);
-	if (projection_ids.size() == returned_column_count) {
-		return *filter;
+
+	unique_ptr<TableFilterSet> table_filters;
+	if (op.table_filters.HasFilters()) {
+		table_filters = MoveTableFilters(op);
 	}
-	// drop the columns that only the filter reads
-	vector<LogicalType> types;
-	vector<unique_ptr<Expression>> expressions;
-	for (idx_t i = 0; i < returned_column_count; i++) {
-		types.push_back(filter->types[i]);
-		expressions.push_back(make_uniq<BoundReferenceExpression>(filter->types[i], i));
+
+	if (op.function.dependency) {
+		op.function.dependency(dependencies, op.bind_data.get());
 	}
-	auto &proj = Make<PhysicalProjection>(std::move(types), std::move(expressions), op.estimated_cardinality);
-	proj.children.push_back(*filter);
-	return proj;
+
+	auto binding = PrepareScanLayout(op, std::move(table_filters));
+	return EmitScanLayout(*this, op, *binding);
 }
 
 } // namespace duckdb

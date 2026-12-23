@@ -120,6 +120,8 @@ enum class NativePhysicalImplementation : uint8_t {
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
 class NativePhysicalPlanBuilder {
+	friend class CBOPlanTranslator;
+
 public:
 	static bool HasValidDelimScopes(ClientContext &context, const LogicalOperator &root);
 	static bool IsSupported(const LogicalOperator &op, NativePhysicalImplementation implementation, idx_t child_count);
@@ -127,6 +129,7 @@ public:
 	                                     optional_ptr<LogicalDependencyList> dependencies = nullptr);
 
 private:
+	static unique_ptr<PhysicalPlan> Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root, idx_t cardinality);
 	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, cbo::PhysicalExpression &node);
 	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
 	                                                    cbo::PhysicalExpression &node);

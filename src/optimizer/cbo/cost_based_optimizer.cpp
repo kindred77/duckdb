@@ -1053,7 +1053,9 @@ unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator
 	validate_configuration = {};
 	auto selected = SelectStatement(std::move(plan), 0);
 	const auto start = std::chrono::steady_clock::now();
-	auto physical = NativePhysicalPlanBuilder::Plan(context, std::move(selected.root));
+	auto sealed = NativePlanSelection::Seal(context, std::move(selected));
+	CheckCurrent();
+	auto physical = CBOPlanTranslator::Translate(context, std::move(sealed));
 	CheckCurrent();
 	info.native_build_time_ms = NativePlanningMilliseconds(start);
 	info.physical_built = true;

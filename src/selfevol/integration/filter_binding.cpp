@@ -1,3 +1,4 @@
+#include "duckdb/selfevol/integration/operator_pricing.hpp"
 #include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -235,6 +236,27 @@ void FilterExperiment::DisableOperatorPricing(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    OPERATOR_KEY, [](ClientContextState &s) { return s.GetStateTag() == &OPERATOR_TAG; });
 }
+OperatorRegistration SelectProjection(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
+                                      std::optional<double> rows) {
+	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
+	if (!state || state->GetStateTag() != &OPERATOR_TAG) {
+		return {};
+	}
+	auto &prices = state->Cast<OperatorPrices>();
+	if (prices.target != FilterExperiment::Target::PROJECTION ||
+	    !prices.price.Price(rows.value_or(0), rows.value_or(0), !rows) ||
+	    !ProjectionExperiment::Bind(context, expressions)) {
+		return {};
+	}
+	return [state = std::move(state)](ClientContext &client, const PhysicalOperator &op) {
+		if (client.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY) != state ||
+		    op.type != PhysicalOperatorType::PROJECTION) {
+			throw InvalidInputException("Selected projection pricing state changed");
+		}
+		state->Cast<OperatorPrices>().selected.insert(op);
+	};
+}
+
 void FilterExperiment::PriceOperator(ClientContext &context, const PhysicalOperator &op, std::optional<double> rows) {
 	optional_ptr<OperatorPrices> prices;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
