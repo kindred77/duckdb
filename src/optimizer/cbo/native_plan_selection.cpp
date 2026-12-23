@@ -1,3 +1,5 @@
+#include "selection_bindings.hpp"
+#include "duckdb/optimizer/cbo/execution_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
@@ -24,8 +26,6 @@
 
 namespace duckdb {
 namespace {
-using NativeViewNodeObserver = std::function<void(cbo::PhysicalExpression &, LogicalOperator &)>;
-
 struct NativeLogicalViewEntry {
 	optional_ptr<const LogicalOperator> logical;
 	LogicalOperatorType type;
@@ -33,8 +33,7 @@ struct NativeLogicalViewEntry {
 
 unique_ptr<LogicalOperator> TakeLogicalTree(cbo::PhysicalExpression &selected, idx_t depth, idx_t &nodes,
                                             const std::function<void()> &checkpoint,
-                                            optional_ptr<vector<NativeLogicalViewEntry>> entries = nullptr,
-                                            const NativeViewNodeObserver &observe = {}) {
+                                            optional_ptr<vector<NativeLogicalViewEntry>> entries = nullptr) {
 	checkpoint();
 	if (depth >= 1000 || ++nodes > 100000) {
 		throw InvalidInputException("Native selected logical view limit exceeded");
@@ -45,9 +44,6 @@ unique_ptr<LogicalOperator> TakeLogicalTree(cbo::PhysicalExpression &selected, i
 	}
 	if (entries) {
 		entries->push_back({*logical, logical->type});
-	}
-	if (observe) {
-		observe(selected, *logical);
 	}
 	reference<LogicalOperator> leaf(*logical);
 	for (auto &covered : NativeBinding(selected).covered) {
@@ -66,7 +62,7 @@ unique_ptr<LogicalOperator> TakeLogicalTree(cbo::PhysicalExpression &selected, i
 		if (!child) {
 			throw InternalException("Native selected logical view has a missing child");
 		}
-		leaf.get().children.push_back(TakeLogicalTree(*child, depth + 1, nodes, checkpoint, entries, observe));
+		leaf.get().children.push_back(TakeLogicalTree(*child, depth + 1, nodes, checkpoint, entries));
 	}
 	return logical;
 }
@@ -102,24 +98,18 @@ void RestoreLogicalView(cbo::PhysicalExpression &selected, unique_ptr<LogicalOpe
 
 unique_ptr<cbo::PhysicalExpression> RunNativeLogicalView(unique_ptr<cbo::PhysicalExpression> root,
                                                          const std::function<void(LogicalOperator &)> &inspect,
-                                                         const std::function<void()> &checkpoint,
-                                                         const NativeViewNodeObserver &observe = {}) {
+                                                         const std::function<void()> &checkpoint) {
 	if (!root) {
 		throw InternalException("Native selected logical view has no root");
 	}
 	idx_t nodes = 0;
 	vector<NativeLogicalViewEntry> entries;
-	auto logical = TakeLogicalTree(*root, 0, nodes, checkpoint, entries, observe);
+	auto logical = TakeLogicalTree(*root, 0, nodes, checkpoint, entries);
 	inspect(*logical);
 	idx_t position = 0;
 	RestoreLogicalView(*root, std::move(logical), entries, position, checkpoint);
 	return root;
 }
-
-struct SelectedBoundaryNode {
-	reference<cbo::PhysicalExpression> selected;
-	reference<LogicalOperator> logical;
-};
 
 struct NativeSelectedCTEBinding {
 	CTEPlanInput selection;
@@ -152,47 +142,6 @@ bool UsesSetInputPositions(LogicalOperatorType type) {
 	       type == LogicalOperatorType::LOGICAL_INTERSECT;
 }
 
-void InstallAggregateProgram(LogicalOperator &logical, const NativeCandidateParameters &recipe,
-                             const column_binding_map_t<ColumnBinding> &replacements, SearchBudget &budget) {
-	const auto program = cbo::ReadParameters<NativeAggregateCandidateProgram, false>(recipe.parameters);
-	if (program && program->expressions) {
-		if (logical.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			throw InternalException("Selected aggregate metadata has a different operator layout");
-		}
-		auto expressions = program->expressions->Copy();
-		if (expressions.size() != logical.expressions.size()) {
-			throw InternalException("Selected aggregate metadata has a different expression count");
-		}
-		for (idx_t i = 0; i < expressions.size(); i++) {
-			budget.RecordMandatoryWork();
-			if (!expressions[i]->GetReturnType().EqualsIncludingCollation(logical.expressions[i]->GetReturnType())) {
-				throw InternalException("Selected aggregate metadata changed its return type");
-			}
-			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-			    expressions[i], [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
-				    budget.RecordMandatoryWork();
-				    auto found = replacements.find(reference.Binding());
-				    if (reference.Depth() || found == replacements.end()) {
-					    throw InternalException("Selected aggregate metadata contains a foreign input binding");
-				    }
-				    slot = reference.WithBinding(found->second);
-			    });
-		}
-		logical.expressions = std::move(expressions);
-	}
-	if (recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE) {
-		auto &aggregate = logical.Cast<LogicalAggregate>();
-		if (!program || aggregate.groups.size() != program->group_statistics.size()) {
-			throw InternalException("Selected perfect hash group statistics mismatch");
-		}
-		aggregate.group_stats.clear();
-		for (auto &stats : program->group_statistics) {
-			budget.RecordMandatoryWork();
-			aggregate.group_stats.push_back(make_uniq<BaseStatistics>(stats->Copy()));
-		}
-	}
-}
-
 class NativeSelectionExtractor {
 public:
 	NativeSelectionExtractor(const Memo &memo, const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
@@ -213,8 +162,13 @@ public:
 		auto tree = ExtractPhysicalNode(root, selected, 0, deepest_node, binder);
 		if (binder) {
 			tree = RestoreLayout(std::move(tree), *binder, deepest_node);
-			if (needs_boundary_programs) {
-				tree = BindSelectedBoundaries(binder->context, std::move(tree));
+			if (!bindings.Empty()) {
+				auto checkpoint = [&]() {
+					budget.RecordMandatoryWork();
+				};
+				tree = RunNativeLogicalView(
+				    std::move(tree), [&](LogicalOperator &root) { bindings.Bind(binder->context, root, checkpoint); },
+				    checkpoint);
 			}
 		}
 		CheckCurrent();
@@ -233,7 +187,7 @@ private:
 	const idx_t selection_node_limit;
 	SearchStageId stage;
 	idx_t nodes = 0;
-	bool needs_boundary_programs = false;
+	cbo::SelectionBindings bindings;
 	reference_set_t<const CostContext> active;
 	unordered_map<TableIndex, NativeSelectedCTEBinding> physical_cte_producers;
 
@@ -310,18 +264,6 @@ private:
 		auto result = MakeNativeExpression(physical.op, physical.implementation_version);
 		NativeBinding(*result).implementation = recipe.implementation;
 		NativeBinding(*result).physical_operator = recipe.physical_operator;
-		if (recipe.implementation == NativePhysicalImplementation::PROJECTION) {
-			NativeBinding(*result).Prepare<ProjectionExecution>().omit =
-			    plan.input.operation == CostOperation::PASS_THROUGH;
-		}
-		if (recipe.implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE &&
-		    purpose == NativeSelectionPurpose::EXECUTION) {
-			const auto &columns = recipe.AggregateProgram().partition_columns;
-			if (columns.empty()) {
-				throw InternalException("Missing frozen partition source columns");
-			}
-			NativeBinding(*result).Prepare<AggregateExecution>().partition_columns = columns;
-		}
 		result->source_stage = plan.key.stage.index;
 		result->source_cost_context = plan.id.index;
 		result->estimated_cardinality = recipe.estimated_cardinality;
@@ -358,16 +300,19 @@ private:
 				NativeBinding(*result).parameters = recipe.parameters->Extract();
 			}
 		}
+		if (!result->mapping) {
+			throw InternalException("Missing selected physical mapping");
+		}
+		result->mapping->Extract({*result, plan, recipe, bindings, purpose});
 		TableIndex cte_id;
 		TableIndex cte_instance;
 		optional_ptr<const NativeCTEParameters> cte_parameters;
 		bool positional_input = false;
 		if (NativeBinding(*result).local_operator) {
 			auto &logical = *NativeBinding(*result).local_operator;
-			positional_input = UsesSetInputPositions(logical.type) ||
-			                   logical.type == LogicalOperatorType::LOGICAL_SECURE_VIEW ||
-			                   logical.type == LogicalOperatorType::LOGICAL_WINDOW ||
-			                   recipe.implementation == NativePhysicalImplementation::TABLE_IN_OUT;
+			positional_input =
+			    UsesSetInputPositions(logical.type) || logical.type == LogicalOperatorType::LOGICAL_SECURE_VIEW ||
+			    logical.type == LogicalOperatorType::LOGICAL_WINDOW || result->mapping->RequiresInputLayout();
 			if (logical.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 				auto &cte = logical.Cast<LogicalMaterializedCTE>();
 				cte_parameters = NativeBinding(*result).Require<NativeCTEParameters>();
@@ -387,17 +332,6 @@ private:
 				cte_instance = binder ? binder->GenerateTableIndex() : cte_id;
 			} else if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				BindSelectedCTEReference(plan, logical.Cast<LogicalCTERef>());
-			} else if (logical.type == LogicalOperatorType::LOGICAL_LIMIT) {
-				if (plan.children.size() != 1 || !plan.children[0]) {
-					throw InternalException("Selected LIMIT diagnostic has an invalid child");
-				}
-				result->warn_unordered_offset = logical.Cast<LogicalLimit>().RequiresOffsetOrderWarning(
-				    plan.children[0]->properties.preserve_source_order);
-			} else if (logical.type == LogicalOperatorType::LOGICAL_TOP_N) {
-				needs_boundary_programs = true;
-				result->warn_unordered_offset = logical.Cast<LogicalTopN>().warn_unordered_offset;
-			} else if (logical.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-				needs_boundary_programs = true;
 			}
 		}
 		cbo::PhysicalExpressionHandle handle(memo, plan);
@@ -456,46 +390,6 @@ private:
 		active.erase(plan);
 		CheckCurrent();
 		return result;
-	}
-
-	unique_ptr<cbo::PhysicalExpression> BindSelectedBoundaries(ClientContext &context,
-	                                                           unique_ptr<cbo::PhysicalExpression> root) {
-		reference_map_t<const LogicalTopKeyFilter, SelectedBoundaryNode> top_keys;
-		vector<SelectedBoundaryNode> top_ns;
-		auto record = [&](cbo::PhysicalExpression &selected, LogicalOperator &logical) {
-			if (logical.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
-				top_keys.emplace(logical.Cast<LogicalTopKeyFilter>(), SelectedBoundaryNode {selected, logical});
-			} else if (logical.type == LogicalOperatorType::LOGICAL_TOP_N) {
-				top_ns.push_back({selected, logical});
-			}
-		};
-		auto checkpoint = [&]() {
-			budget.RecordMandatoryWork();
-		};
-		auto bind = [&](LogicalOperator &logical) {
-			if (!top_keys.empty()) {
-				vector<NativeTopKeyPair> pairs;
-				if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, checkpoint, false)) {
-					throw InternalException("Selected native graph contains an unpaired TopKey filter");
-				}
-				for (auto &pair : pairs) {
-					checkpoint();
-					auto &entry = top_keys.at(*pair.filter);
-					auto &filter = entry.logical.get().Cast<LogicalTopKeyFilter>();
-					auto program = make_shared_ptr<NativeTopKeyRecipe>(context, filter, pair.dynamic_filter_candidate);
-					program->Bind(context, filter);
-					NativeBinding(entry.selected.get()).Set(std::move(program));
-				}
-			}
-			for (auto &entry : top_ns) {
-				checkpoint();
-				auto &top = entry.logical.get().Cast<LogicalTopN>();
-				auto program = make_shared_ptr<NativeTopNRecipe>(context, top);
-				program->Bind(context, top);
-				NativeBinding(entry.selected.get()).Set(std::move(program));
-			}
-		};
-		return RunNativeLogicalView(std::move(root), bind, checkpoint, record);
 	}
 
 	void BindSelectedCTEReference(const CostContext &plan, LogicalCTERef &reference) {
@@ -603,7 +497,7 @@ private:
 		}
 		// Sorted execution wrappers flatten ORDER BY into physical arguments that cannot be rebound as SQL.
 		if (purpose == NativeSelectionPurpose::EXECUTION) {
-			InstallAggregateProgram(logical, recipe, replacements, budget);
+			node.mapping->Rebind({logical, recipe, replacements, budget});
 		}
 		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(logical, inputs);
 		const auto positions = NativeRuleFragment::ResolveOutputPositions(

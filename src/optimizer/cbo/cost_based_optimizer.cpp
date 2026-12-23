@@ -61,7 +61,8 @@ namespace duckdb {
 namespace {
 class NativeCBORun {
 public:
-	NativeCBORun(bool &running, bool &failed) : running(running) {
+	NativeCBORun(bool &running, bool &failed, shared_ptr<const cbo::PublicationSnapshot> &publications)
+	    : publications(publications), running(running) {
 		if (running) {
 			failed = true;
 			throw InternalException("CBO optimizer cannot be reentered");
@@ -70,10 +71,12 @@ public:
 		failed = false;
 	}
 	~NativeCBORun() {
+		publications.reset();
 		running = false;
 	}
 
 private:
+	shared_ptr<const cbo::PublicationSnapshot> &publications;
 	bool &running;
 };
 
@@ -784,6 +787,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	RegisterNativePartitionedExecutionRules(registry);
 	RegisterNativeCommonSubExpressionRules(registry);
 	RegisterNativeImplementationRules(registry);
+	if (publications) {
+		publications->Register(registry);
+	}
 	registry.Freeze();
 	if (profile_enabled) {
 		task_profile.transform_calls.resize(registry.GetRuleCount(), 0);
@@ -1037,7 +1043,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 }
 
 unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator> plan) {
-	NativeCBORun run(running, failed);
+	NativeCBORun run(running, failed, publications);
+	publications = cbo::PublicationSnapshot::Capture(context);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};
 	auto selected = SelectStatement(std::move(plan), 0);
@@ -1051,7 +1058,8 @@ unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator
 	return physical;
 }
 unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(unique_ptr<LogicalOperator> plan) {
-	NativeCBORun run(running, failed);
+	NativeCBORun run(running, failed, publications);
+	publications = cbo::PublicationSnapshot::Capture(context);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};
 	auto selected = SelectStatement(std::move(plan), 0, {}, NativeSelectionPurpose::LOGICAL_INSPECTION);
@@ -1061,7 +1069,8 @@ unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(uni
 }
 cbo::PhysicalPlan CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
                                                                           const SearchInspection &inspect) {
-	NativeCBORun run(running, failed);
+	NativeCBORun run(running, failed, publications);
+	publications = cbo::PublicationSnapshot::Capture(context);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};
 	auto selected = SelectStatement(std::move(plan), 0, inspect);

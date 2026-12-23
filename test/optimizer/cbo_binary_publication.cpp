@@ -146,6 +146,47 @@ cbo::PhysicalPublication ProductSnapshot(const shared_ptr<ProductCatalog> &catal
 }
 } // namespace
 
+TEST_CASE("CBO SQL uses connection publications and preserves a prepared version after replacement",
+          "[cbo][cbo_binary_publication][cbo_sql_publication]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection isolated(db);
+	for (auto &connection : vector<reference<Connection>> {con, isolated}) {
+		REQUIRE_NO_FAIL(connection.get().Query("SET threads=1; SET debug_enable_cbo=true"));
+	}
+	auto first = make_shared_ptr<ProductCatalog>();
+	auto second = make_shared_ptr<ProductCatalog>();
+	const string sql = "SELECT a.i,b.j FROM range(100) a(i) CROSS JOIN range(2) b(j)";
+	cbo::PublicationSnapshot::Replace(*con.context, {ProductSnapshot(first, 1, true)});
+	auto invalid = ProductSnapshot(second, 2, true);
+	invalid.versions.back().abi++;
+	REQUIRE_THROWS_WITH(cbo::PublicationSnapshot::Replace(*con.context, {invalid}), Catch::Contains("ABI"));
+	REQUIRE_NO_FAIL(isolated.Query(sql));
+	REQUIRE(first->binds == 0);
+	{
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		REQUIRE(first->bound == 1);
+		REQUIRE(first->binds == 1);
+		cbo::PublicationSnapshot::Replace(*con.context, {ProductSnapshot(second, 2, true)});
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 200);
+		REQUIRE(second->bound == 2);
+		REQUIRE(second->binds == 1);
+		cbo::PublicationSnapshot::Replace(*con.context, {});
+		REQUIRE_FALSE(cbo::PublicationSnapshot::Capture(*con.context));
+		REQUIRE_NO_FAIL(con.Query(sql));
+		REQUIRE(second->binds == 1);
+		REQUIRE_FALSE(first->lease.expired());
+		auto previous = prepared->Execute();
+		REQUIRE_NO_FAIL(*previous);
+		REQUIRE(previous->Collection().Count() == 200);
+		REQUIRE(first->binds == 1);
+	}
+	REQUIRE(first->lease.expired());
+}
+
 TEST_CASE("CBO published binary operators compete with native plans and retain the selected version",
           "[cbo][cbo_publication][cbo_binary_publication]") {
 	enum class Scenario : uint8_t { NO_QUOTE, EXPENSIVE, FIRST, ORDERED, REVOKED, BIND_FAIL, BUILD_FAIL };

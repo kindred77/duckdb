@@ -96,12 +96,12 @@ enum class SearchTaskType : uint8_t {
 	IMPLEMENT_TRANSFORM,
 	MAIN,
 	OPTIMIZE_EXPRESSION,
-	OPTIMIZE_CTE
+	REFINE_INPUT
 };
 enum class SchedulerResult : uint8_t { COMPLETED, BUDGET_EXHAUSTED };
 
 struct SearchTaskProfile {
-	static constexpr idx_t TYPE_COUNT = static_cast<idx_t>(SearchTaskType::OPTIMIZE_CTE) + 1;
+	static constexpr idx_t TYPE_COUNT = static_cast<idx_t>(SearchTaskType::REFINE_INPUT) + 1;
 	std::array<idx_t, TYPE_COUNT> calls {};
 	std::array<idx_t, TYPE_COUNT> elapsed_ns {};
 	vector<idx_t> transform_calls;

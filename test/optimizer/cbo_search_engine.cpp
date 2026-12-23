@@ -6567,17 +6567,80 @@ TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_s
 	con.Rollback();
 }
 
-TEST_CASE("CBO pruning preserves a producer request from a dominated materialization", "[cbo][cbo_pruning_prices]") {
-	class ProducerProvider final : public FrameworkProvider {
+namespace {
+template <idx_t SLOT, bool CHARGE>
+class RefiningOperator final : public cbo::TypedPhysicalOperator<RefiningOperator<SLOT, CHARGE>> {
+	class Task final : public cbo::InputRefinementTask {
 	public:
-		using FrameworkProvider::FrameworkProvider;
-		optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &) override {
-			if (selected.implementation == ImplementationId(4)) {
-				return FrameworkRequest(true);
+		optional<RequiredProperties> Next(const CostContext &, SearchBudget &budget) override {
+			if (CHARGE && !budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullopt;
 			}
-			return nullopt;
+			return FrameworkRequest(true);
 		}
 	};
+
+public:
+	explicit RefiningOperator(PhysicalOperatorId family)
+	    : cbo::TypedPhysicalOperator<RefiningOperator<SLOT, CHARGE>>(family) {
+	}
+	optional<cbo::InputRefinement> Refinement() const override {
+		return cbo::InputRefinement {SLOT, [](const Memo &, NativeStatisticsProvider &) {
+			                             return make_uniq<Task>();
+		                             }};
+	}
+	hash_t HashParameters() const override {
+		return 0;
+	}
+	bool Equals(const RefiningOperator &) const {
+		return true;
+	}
+};
+} // namespace
+
+TEST_CASE("CBO a physical operator can refine its second input alone", "[cbo][cbo_stage_retry][cbo_input_refinement]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                                                  make_uniq<LogicalDummyScan>(TableIndex(1))));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(source);
+	auto left = memo.GetRepresentativeExpressionId(groups[0]);
+	auto right = memo.GetRepresentativeExpressionId(groups[1]);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto parent = FrameworkLeaf(source, 4, 1);
+	parent.op = make_shared_ptr<RefiningOperator<1, true>>(parent.physical_operator);
+	parent.children = groups;
+	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
+	parent.cost.inputs = {CostRelation(), CostRelation()};
+	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		return FrameworkRequest();
+	};
+	parent.finalize = [cost = parent.cost](const CostContext &plan, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = ImplementationId(4);
+		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		result.cost = cost;
+		result.cost.extra_cpu_work = plan.children.at(1)->properties.order.keys.empty() ? 100 : 0;
+		return result;
+	};
+	provider.candidates = {FrameworkLeaf(left, 1, 2), FrameworkLeaf(right, 2, 3), FrameworkSort(right, groups[1]),
+	                       parent};
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	REQUIRE(result.best->children.size() == 2);
+	CHECK(result.best->children[0]->key.required.order.keys.empty());
+	CHECK(result.best->children[1]->enforcer);
+	CHECK(result.best->children[1]->key.required.order == FrameworkRequest(true).order);
+	con.Rollback();
+}
+
+TEST_CASE("CBO pruning preserves a producer request from a dominated materialization", "[cbo][cbo_pruning_prices]") {
 	const auto pruning = GENERATE(false, true);
 	const auto unordered_work = GENERATE(15, 25);
 	CAPTURE(pruning, unordered_work);
@@ -6596,7 +6659,7 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 	auto consumer = memo.GetRepresentativeExpressionId(groups[1]);
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	ProducerProvider provider(memo);
+	FrameworkProvider provider(memo);
 	auto parent = FrameworkLeaf(expression, 5, 12);
 	parent.children = groups;
 	parent.cost.operation = CostOperation::CTE;
@@ -6619,21 +6682,7 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 	auto alternative = parent;
 	alternative.implementation = ImplementationId(4);
 	alternative.physical_operator = PhysicalOperatorId(4);
-	class RefiningOperator final : public cbo::TypedPhysicalOperator<RefiningOperator> {
-	public:
-		explicit RefiningOperator(PhysicalOperatorId family) : TypedPhysicalOperator(family) {
-		}
-		bool MayRefineAfterCost() const override {
-			return true;
-		}
-		hash_t HashParameters() const override {
-			return 0;
-		}
-		bool Equals(const RefiningOperator &) const {
-			return true;
-		}
-	};
-	alternative.op = make_shared_ptr<RefiningOperator>(alternative.physical_operator);
+	alternative.op = make_shared_ptr<RefiningOperator<0, false>>(alternative.physical_operator);
 	alternative.finalize = [cost = parent.cost, unordered_work](const CostContext &plan, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(4);
@@ -6660,16 +6709,6 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 
 TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
           "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
-	class ProducerProvider final : public FrameworkProvider {
-	public:
-		using FrameworkProvider::FrameworkProvider;
-		optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &budget) override {
-			if (selected.implementation == ImplementationId(4) && budget.TryConsumeWork(SearchWork::GENERATE)) {
-				return FrameworkRequest(true);
-			}
-			return nullopt;
-		}
-	};
 
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -6686,8 +6725,9 @@ TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
 		auto scan = memo.GetRepresentativeExpressionId(child);
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		ProducerProvider provider(memo);
+		FrameworkProvider provider(memo);
 		auto parent = FrameworkLeaf(source, 4, 1);
+		parent.op = make_shared_ptr<RefiningOperator<0, true>>(parent.physical_operator);
 		parent.children = {child};
 		parent.cost.operation = CostOperation::PROJECTION;
 		parent.cost.inputs = {CostRelation()};
@@ -6717,7 +6757,7 @@ TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
 		for (auto &event : engine.GetJobEvents()) {
 			if (event.type == SearchEventType::CREATED) {
 				main_jobs += event.key.type == SearchTaskType::MAIN;
-				producer += event.key.type == SearchTaskType::OPTIMIZE_CTE;
+				producer += event.key.type == SearchTaskType::REFINE_INPUT;
 				enforcer += event.key.type == SearchTaskType::ENFORCE;
 			} else if (event.type == SearchEventType::COMPLETED && event.key.type == SearchTaskType::MAIN) {
 				completed++;

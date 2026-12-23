@@ -511,7 +511,7 @@ struct SearchEngine::State {
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
 	idx_t run = 0;
-	idx_t next_cte_request = 0;
+	idx_t next_refinement = 0;
 	idx_t cost_context_count = 0;
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
@@ -1209,7 +1209,7 @@ struct SearchEngine::State {
 		const auto local_model = op->CostModel();
 		CostEstimate cost;
 		try {
-			if (pruning && !initial && pricing.can_prune && !context.frontier.empty() && !op->MayRefineAfterCost()) {
+			if (pruning && !initial && pricing.can_prune && !context.frontier.empty() && !op->Refinement()) {
 				if (!pricing.lower) {
 					if (!pricing.lower_started && !budget.TryConsumeWork(SearchWork::GENERATE)) {
 						suspend();
@@ -1472,8 +1472,8 @@ struct SearchEngine::State {
 	class ExpressionOptimizationJob final : public SearchJob {
 	public:
 		ExpressionOptimizationJob(State &search, OptimizationContextId context, SearchCandidate candidate,
-		                          bool cte_refinement = false)
-		    : search(search), context(context), candidate(std::move(candidate)), cte_refinement(cte_refinement) {
+		                          bool refined_input = false)
+		    : search(search), context(context), candidate(std::move(candidate)), refined_input(refined_input) {
 		}
 		SearchJobResult Execute() override {
 			search.CheckStable();
@@ -1489,6 +1489,10 @@ struct SearchEngine::State {
 					}
 					search.ValidateCandidate(owner, candidate);
 					order = candidate.GetChildOptimizationOrder();
+					refinement = candidate.op->Refinement();
+					if (refinement && (refinement->slot >= order.size() || !refinement->start)) {
+						throw InternalException("Invalid physical input refinement");
+					}
 					if (order.size() != search.memo.GetChildGroups(candidate.physical_expression).size()) {
 						throw InternalException("CBO implementation child arity mismatch");
 					}
@@ -1638,30 +1642,34 @@ struct SearchEngine::State {
 					frontier = {};
 					priced = true;
 				}
-				if (!cte_refinement && pending->IsExecutable()) {
-					if (!producer_request) {
-						auto request = search.implementations.GetCTEProducerRequest(*pending, search.budget);
+				if (!refined_input && pending->IsExecutable() && refinement) {
+					if (!refined_request) {
+						if (!refining) {
+							refining = refinement->start(search.memo, search.statistics);
+						}
+						auto request = refining->Next(*pending, search.budget);
 						search.CheckStable();
 						if (search.budget.IsExhausted()) {
 							return SearchJobResult::YIELD;
 						}
 						if (request) {
-							producer_request = make_uniq<RequiredProperties>(std::move(*request));
+							refined_request = make_uniq<RequiredProperties>(std::move(*request));
 						}
 					}
-					if (producer_request && !ScheduleProducer()) {
+					refining.reset();
+					if (refined_request && !ScheduleRefinement()) {
 						return SearchJobResult::YIELD;
 					}
 				}
 				priced = false;
 				pending.reset();
-				if (phase == ExpressionOptimizationState::OPTIMIZING_CTE_PRODUCER) {
+				if (phase == ExpressionOptimizationState::OPTIMIZING_REFINED_INPUT) {
 					return SearchJobResult::YIELD;
 				}
 				SetPhase(ExpressionOptimizationState::SELF_OPTIMIZED);
 				return SearchJobResult::YIELD;
 			}
-			if (phase == ExpressionOptimizationState::OPTIMIZING_CTE_PRODUCER) {
+			if (phase == ExpressionOptimizationState::OPTIMIZING_REFINED_INPUT) {
 				SetPhase(ExpressionOptimizationState::SELF_OPTIMIZED);
 				return SearchJobResult::YIELD;
 			}
@@ -1672,42 +1680,42 @@ struct SearchEngine::State {
 		}
 
 	private:
-		bool ScheduleProducer() {
-			while (next_request < cte_requests.size()) {
+		bool ScheduleRefinement() {
+			while (next_request < refined_requests.size()) {
 				if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
 					return false;
 				}
-				auto duplicate = cte_requests[next_request++] == *producer_request;
+				auto duplicate = refined_requests[next_request++] == *refined_request;
 				already_scheduled = already_scheduled || duplicate;
 			}
 			if (!already_scheduled) {
-				if (!producer_task) {
+				if (!refined_task) {
 					if (!search.budget.TryConsumeWork(SearchWork::GENERATE)) {
 						return false;
 					}
 					auto refined = candidate;
 					auto child_request = refined.child_request;
-					refined.child_request = [child_request, required = *producer_request](
+					refined.child_request = [child_request, slot = refinement->slot, required = *refined_request](
 					                            idx_t index, const OptimizationContextKey &parent,
 					                            const vector<shared_ptr<const CostContext>> &previous) {
 						auto result = child_request(index, parent, previous);
-						if (index == 0) {
+						if (index == slot) {
 							result.required = required;
 						}
 						return result;
 					};
-					producer_task = search.scheduler->ScheduleJob(
-					    {SearchTaskType::OPTIMIZE_CTE, context.index, search.next_cte_request++, search.run},
+					refined_task = search.scheduler->ScheduleJob(
+					    {SearchTaskType::REFINE_INPUT, context.index, search.next_refinement++, search.run},
 					    make_uniq<ExpressionOptimizationJob>(search, context, std::move(refined), true));
 				}
-				if (!search.scheduler->AddDependency(GetTaskId(), *producer_task)) {
+				if (!search.scheduler->AddDependency(GetTaskId(), *refined_task)) {
 					return false;
 				}
-				cte_requests.push_back(std::move(*producer_request));
-				producer_task.reset();
-				SetPhase(ExpressionOptimizationState::OPTIMIZING_CTE_PRODUCER);
+				refined_requests.push_back(std::move(*refined_request));
+				refined_task.reset();
+				SetPhase(ExpressionOptimizationState::OPTIMIZING_REFINED_INPUT);
 			}
-			producer_request.reset();
+			refined_request.reset();
 			next_request = 0;
 			already_scheduled = false;
 			return true;
@@ -1742,10 +1750,12 @@ struct SearchEngine::State {
 		State &search;
 		OptimizationContextId context;
 		SearchCandidate candidate;
-		bool cte_refinement;
-		vector<RequiredProperties> cte_requests;
-		unique_ptr<RequiredProperties> producer_request;
-		optional<SearchTaskId> producer_task;
+		optional<cbo::InputRefinement> refinement;
+		unique_ptr<cbo::InputRefinementTask> refining;
+		bool refined_input;
+		vector<RequiredProperties> refined_requests;
+		unique_ptr<RequiredProperties> refined_request;
+		optional<SearchTaskId> refined_task;
 		idx_t next_request = 0;
 		bool already_scheduled = false;
 		bool initialized = false;

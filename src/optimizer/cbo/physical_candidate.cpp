@@ -75,19 +75,6 @@ idx_t NextNativeProviderVersion() {
 	static std::atomic<idx_t> next {1};
 	return next.fetch_add(1);
 }
-optional<vector<PhysicalSourceCapabilities>>
-NativeChildSourceCapabilities(const vector<reference<const DerivedProperties>> &children) {
-	vector<PhysicalSourceCapabilities> result;
-	for (auto &child : children) {
-		if (!child.get().native_source_order ||
-		    (!child.get().native_source_batch_index && !child.get().source_batch_index)) {
-			return nullopt;
-		}
-		result.push_back({*child.get().native_source_order, child.get().source_batch_index});
-	}
-	return result;
-}
-
 bool HasNativeSourceRequest(const RequiredProperties &required) {
 	return required.filter_scan_input || required.sample_scan_input || required.single_source ||
 	       required.source_batch_index || required.preserve_source_order || required.native_source_order ||
@@ -310,133 +297,21 @@ struct NativePhysicalCandidateProvider::State {
 		return false;
 	}
 
-	bool RequiresCTEMaterialization(const SearchEnvironment &environment) const {
-		// A recursive term schedules its events separately. A producer cannot finish a direct consumer across
-		// schedules.
-		return environment.resources.require_known_memory || statistics.HasRecursiveCTE();
-	}
-
-	optional_ptr<const BoundColumnRefExpression> RecursiveKeyColumn(const Expression &expression,
-	                                                                NativeCandidateWork &work) const {
-		optional_ptr<const Expression> input = expression;
-		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-			work.budget.CheckInterrupt();
-			const auto &children = input->Cast<BoundFunctionExpression>().GetChildren();
-			if (children.size() != 1) {
-				return nullptr;
-			}
-			input = children.front().get();
-		}
-		if (input->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return nullptr;
-		}
-		const auto &column = input->Cast<BoundColumnRefExpression>();
-		const auto &type = column.GetReturnType();
-		if (column.Depth() != 0 || type.IsNested()) {
-			return nullptr;
-		}
-		if (type.IsIntegral()) {
-			if (input.get() != &expression) {
-				return nullptr;
-			}
-			return column;
-		}
-		unique_ptr<Expression> expected = column.Copy();
-		ExpressionBinder::PushCollation(context, expected, type);
-		if (!Expression::Equals(expression, *expected)) {
-			return nullptr;
-		}
-		return column;
-	}
-
-	struct RecursiveKeyMatch {
-		bool partial;
-		idx_t residuals;
-	};
-
-	optional<RecursiveKeyMatch> MatchRecursiveKeys(GroupExpressionId expression, NativeCandidateWork &work) const {
-		const auto &snapshot = memo.GetOperatorSnapshot(expression);
-		const auto &join = snapshot.GetOperator().Cast<LogicalComparisonJoin>();
-		const auto &children = memo.GetChildGroups(expression);
-		if (!NativeAdmission::IsSupported(join, NativePhysicalImplementation::RECURSIVE_KEY_JOIN, children.size())) {
-			return nullopt;
-		}
-		const auto &left = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(children[0])).GetOperator();
-		if (left.type == LogicalOperatorType::LOGICAL_CTE_REF && left.Cast<LogicalCTERef>().is_recurring) {
-			return nullopt;
-		}
-		auto reader = memo.GetRepresentativeExpressionId(children[1]);
-		const auto &state = memo.GetOperatorSnapshot(reader);
-		if (state.GetOperator().type != LogicalOperatorType::LOGICAL_CTE_REF) {
-			return nullopt;
-		}
-		const auto &ref = state.GetOperator().Cast<LogicalCTERef>();
-		if (!ref.is_recurring || ref.correlated_columns || memo.ResolveGroup(children[1]) != children[1] ||
-		    state.GetOutputBindings() != memo.GetOriginalOutputBindings(children[1])) {
-			return nullopt;
-		}
-		auto owner = statistics.GetUniqueCTEDefinition(reader);
-		if (!owner || !statistics.IsRecursiveCTEReference(reader)) {
-			return nullopt;
-		}
-		const auto &cte = memo.GetOperatorSnapshot(*owner).GetOperator().Cast<LogicalRecursiveCTE>();
-		if (cte.key_targets.empty()) {
-			return nullopt;
-		}
-		unordered_set<idx_t> keys;
-		for (auto &key : cte.key_targets) {
-			work.budget.CheckInterrupt();
-			keys.insert(key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex());
-		}
-		const auto &bindings = snapshot.GetChildOutputBindings()[1];
-		idx_t residuals = 0;
-		for (auto &condition : join.conditions) {
-			work.budget.CheckInterrupt();
-			auto comparison = condition.GetComparisonType();
-			if (comparison != ExpressionType::COMPARE_EQUAL &&
-			    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-				residuals++;
-				continue;
-			}
-			auto column = RecursiveKeyColumn(condition.GetRHS(), work);
-			auto probe = RecursiveKeyColumn(condition.GetLHS(), work);
-			if (!column || !probe || !column->GetReturnType().EqualsIncludingCollation(probe->GetReturnType())) {
-				return nullopt;
-			}
-			auto index = column->Binding().column_index;
-			if (!index.IsValid() || index.GetIndex() >= bindings.size() ||
-			    bindings[index.GetIndex()] != column->Binding() || !keys.erase(index.GetIndex())) {
-				return nullopt;
-			}
-		}
-		if (keys.size() == cte.key_targets.size()) {
-			return nullopt;
-		}
-		return RecursiveKeyMatch {!keys.empty(), residuals};
-	}
-
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
 	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
 		const auto &children = memo.GetChildGroups(expression);
 		vector<NativePhysicalImplementation> implementations;
 		for (const auto &rule : registry.Implementations()) {
-			if (rule.publication || rule.family == NativeFamily(NativePhysicalImplementation::RECURSIVE_KEY_JOIN)) {
+			if (rule.publication) {
 				continue;
 			}
 			auto kind = NativeImplementation(rule.family);
 			if (rule.family == NativeFamily(kind) && rule.Matches(op, children.size()) &&
-			    MatchesInputs(rule, expression, work)) {
+			    MatchesInputs(rule, expression, work) &&
+			    (!rule.eligible || rule.eligible(metadata, expression, work))) {
 				implementations.push_back(kind);
 			}
-		}
-		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
-			if (MatchRecursiveKeys(expression, work)) {
-				implementations.push_back(NativePhysicalImplementation::RECURSIVE_KEY_JOIN);
-			}
-			implementations.erase(
-			    std::remove(implementations.begin(), implementations.end(), NativePhysicalImplementation::IE_JOIN),
-			    implementations.end());
 		}
 		return implementations;
 	}
@@ -577,588 +452,6 @@ struct NativePhysicalCandidateProvider::State {
 		}
 	}
 
-	struct CTESafetyFrame {
-		enum class Role : uint8_t { PRODUCER, INPUT, QUERY };
-		CTESafetyFrame(const CostContext &plan, Role role) : plan(plan), role(role) {
-		}
-		reference<const CostContext> plan;
-		Role role;
-		bool entered = false;
-		bool checked = false;
-		idx_t child = 0;
-	};
-
-	struct CTEColumnFrame {
-		explicit CTEColumnFrame(const CostContext &plan) : plan(plan) {
-		}
-		reference<const CostContext> plan;
-		bool entered = false;
-		optional<MemoSlotMapping> outputs;
-		optional<MemoSlotMapping> inputs;
-		column_binding_map_t<optional_idx> bindings;
-		idx_t child = 0;
-		idx_t column = 0;
-	};
-
-	struct CTERequestProgress {
-		CostContextId id;
-		optional_ptr<SearchBudget> budget;
-		idx_t version = 0;
-		GroupExpressionId physical;
-		GroupExpressionId expression;
-		vector<shared_ptr<const CostContext>> children;
-		vector<CTESafetyFrame> safety;
-		reference_set_t<const CostContext> safe_producers;
-		idx_t root = 0;
-		vector<CTEColumnFrame> path;
-		idx_t nodes = 0;
-		Memo::SlotMappingProgress walk;
-		//! Completed child slots are consumed by the parent before advancing to the next child.
-		optional<vector<optional_idx>> columns;
-		optional<MemoSlotMapping> output;
-		optional<MemoSlotMapping> remap;
-		optional<RequiredProperties> required;
-		idx_t column = 0;
-		idx_t distribution = 0;
-		idx_t partition = 0;
-		idx_t order = 0;
-		OrderSpec requested;
-	};
-	unique_ptr<CTERequestProgress> cte_request;
-
-	bool CTEReorderSafe(CTERequestProgress &cursor, NativeCandidateWork &work) {
-		using Role = CTESafetyFrame::Role;
-		auto &stack = cursor.safety;
-		while (!stack.empty()) {
-			auto &frame = stack.back();
-			auto &plan = frame.plan.get();
-			if (!frame.entered) {
-				work.Step();
-				if (stack.size() > 1000 || ++cursor.nodes > 100000) {
-					throw InvalidInputException("Native CTE requirement graph exceeds its limit");
-				}
-				frame.entered = true;
-			}
-			if (!frame.checked) {
-				const auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
-				const auto &op = snapshot.GetOperator();
-				if (op.HasLocalSideEffects() ||
-				    (op.type == LogicalOperatorType::LOGICAL_GET &&
-				     op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
-					return false;
-				}
-				if (frame.role == Role::QUERY &&
-				    (op.type == LogicalOperatorType::LOGICAL_LIMIT || op.type == LogicalOperatorType::LOGICAL_TOP_N ||
-				     op.type == LogicalOperatorType::LOGICAL_SAMPLE || op.type == LogicalOperatorType::LOGICAL_WINDOW ||
-				     op.type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-				     op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)) {
-					return false;
-				}
-				const auto &scalar = snapshot.GetScalarProperties([&]() { work.Step(); });
-				if (!scalar.supported_bindings || !scalar.can_push_order) {
-					return false;
-				}
-				frame.checked = true;
-				if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-					auto input = CTEBinding(plan);
-					if (!input) {
-						return false;
-					}
-					if (!cursor.safe_producers.count(*input->producer)) {
-						stack.emplace_back(*input->producer, Role::PRODUCER);
-					}
-					continue;
-				}
-			}
-			if (frame.child == plan.children.size()) {
-				// Only completed producers can be reused. Query paths have stricter order barriers.
-				if (frame.role == Role::PRODUCER) {
-					cursor.safe_producers.insert(plan);
-				}
-				stack.pop_back();
-				continue;
-			}
-			auto &child = plan.children[frame.child++];
-			if (!child) {
-				return false;
-			}
-			const auto role = frame.role == Role::QUERY ? Role::QUERY : Role::INPUT;
-			stack.emplace_back(*child, role);
-		}
-		return true;
-	}
-
-	void CTEOutputColumns(TableIndex cte, NativeCandidateWork &work, CTERequestProgress &cursor) {
-		auto &path = cursor.path;
-		while (!path.empty()) {
-			auto &frame = path.back();
-			auto &plan = frame.plan.get();
-			if (!frame.entered) {
-				work.Step();
-				if (path.size() > 1000 || ++cursor.nodes > 100000) {
-					throw InvalidInputException("Native CTE column mapping exceeds its limit");
-				}
-				frame.entered = true;
-			}
-			if (plan.enforcer) {
-				if (plan.children.size() != 1 || plan.children[0]->key.group != plan.key.group) {
-					throw InternalException("Native CTE order mapping has an invalid enforcer");
-				}
-				if (!cursor.columns) {
-					path.emplace_back(*plan.children[0]);
-				} else {
-					path.pop_back();
-				}
-				continue;
-			}
-			auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
-			auto &op = snapshot.GetOperator();
-			if (!frame.outputs) {
-				frame.outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key.group, work, cursor.walk);
-			}
-			auto &outputs = *frame.outputs;
-			const bool ref = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
-			if (!ref && memo.GetChildGroups(plan.expression).size() != plan.children.size()) {
-				throw InternalException("Native CTE order mapping has an invalid child graph");
-			}
-			if (!ref && frame.child < plan.children.size()) {
-				auto &groups = memo.GetChildGroups(plan.expression);
-				auto &child = *plan.children[frame.child];
-				if (!cursor.columns) {
-					path.emplace_back(child);
-					continue;
-				}
-				if (!frame.inputs) {
-					frame.inputs = Slots(groups[frame.child], child.key.group, work, cursor.walk);
-				}
-				auto &bindings = snapshot.GetChildOutputBindings()[frame.child];
-				for (auto &j = frame.column; j < bindings.size(); j++) {
-					work.Step();
-					auto value = (*cursor.columns)[frame.inputs->GetTarget(j)];
-					auto inserted = frame.bindings.emplace(bindings[j], value);
-					auto &previous = inserted.first->second;
-					if (!inserted.second && (previous.IsValid() != value.IsValid() ||
-					                         (previous.IsValid() && previous.GetIndex() != value.GetIndex()))) {
-						previous = optional_idx();
-					}
-				}
-				cursor.columns.reset();
-				frame.inputs.reset();
-				frame.column = 0;
-				frame.child++;
-				continue;
-			}
-			if (!cursor.columns) {
-				cursor.columns.emplace(outputs.GetColumnCount());
-			}
-			if (!ref || op.Cast<LogicalCTERef>().cte_index == cte) {
-				for (auto &i = frame.column; i < outputs.GetColumnCount(); i++) {
-					work.Step();
-					if (ref) {
-						(*cursor.columns)[outputs.GetTarget(i)] = i;
-						continue;
-					}
-					auto binding = snapshot.GetOutputBindings()[i];
-					if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-						auto &expression = *op.expressions[i];
-						if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-						    expression.Cast<BoundColumnRefExpression>().Depth()) {
-							continue;
-						}
-						binding = expression.Cast<BoundColumnRefExpression>().Binding();
-					}
-					auto found = frame.bindings.find(binding);
-					if (found != frame.bindings.end()) {
-						(*cursor.columns)[outputs.GetTarget(i)] = found->second;
-					}
-				}
-			}
-			path.pop_back();
-		}
-	}
-
-	optional<RequiredProperties> CTEProducerRequest(const CostContext &selected, NativeCandidateWork &work,
-	                                                CTERequestProgress &cursor) {
-		if (cursor.children.empty()) {
-			work.Step();
-			if (selected.children.size() != 2 || !selected.IsExecutable()) {
-				throw InternalException("Native CTE reoptimization requires a complete selected sequence");
-			}
-			if (selected.children[1]->properties.order.keys.empty()) {
-				return nullopt;
-			}
-			cursor.children = selected.children;
-		}
-		auto &producer = *selected.children[0];
-		auto &query = *selected.children[1];
-		while (cursor.root < cursor.children.size()) {
-			if (cursor.safety.empty()) {
-				cursor.safety.emplace_back(*cursor.children[cursor.root], cursor.root == 1
-				                                                              ? CTESafetyFrame::Role::QUERY
-				                                                              : CTESafetyFrame::Role::PRODUCER);
-			}
-			if (!CTEReorderSafe(cursor, work)) {
-				return nullopt;
-			}
-			cursor.root++;
-		}
-		if (cursor.path.empty() && !cursor.columns) {
-			cursor.nodes = 0;
-			cursor.path.emplace_back(query);
-		}
-		if (!cursor.path.empty()) {
-			auto &op = memo.GetOperatorSnapshot(selected.expression).GetOperator().Cast<LogicalMaterializedCTE>();
-			CTEOutputColumns(op.table_index, work, cursor);
-		}
-		auto physical_child = memo.GetChildGroups(selected.physical_expression)[0];
-		if (!cursor.output) {
-			auto declared = memo.GetChildGroups(selected.expression)[0];
-			cursor.output = Slots(declared, physical_child, work, cursor.walk);
-		}
-		if (!cursor.remap) {
-			cursor.remap = Slots(producer.key.group, physical_child, work, cursor.walk);
-			cursor.required = producer.key.required;
-			cursor.requested.scope = query.properties.order.scope;
-		}
-		auto &required = *cursor.required;
-		auto &remap = *cursor.remap;
-		for (auto &i = cursor.column; i < required.columns.size(); i++) {
-			work.Step();
-			auto &slot = required.columns[i].slot;
-			slot = remap.GetTarget(slot);
-		}
-		for (auto &i = cursor.distribution; i < required.distribution.keys.size(); i++) {
-			work.Step();
-			auto &key = required.distribution.keys[i];
-			key = remap.GetTarget(key);
-		}
-		for (auto &i = cursor.partition; i < required.single_value_partitions.size(); i++) {
-			work.Step();
-			auto &key = required.single_value_partitions[i];
-			key = remap.GetTarget(key);
-		}
-		for (auto &i = cursor.order; i < required.order.keys.size(); i++) {
-			work.Step();
-			auto &slot = required.order.keys[i].slot;
-			slot = remap.GetTarget(slot);
-		}
-		auto &keys = cursor.requested.keys;
-		auto &columns = *cursor.columns;
-		while (keys.size() < query.properties.order.keys.size()) {
-			work.Step();
-			auto key = query.properties.order.keys[keys.size()];
-			if (key.slot >= columns.size() || !columns[key.slot].IsValid()) {
-				break;
-			}
-			auto source = columns[key.slot].GetIndex();
-			if (source >= cursor.output->GetColumnCount()) {
-				throw InternalException("Native CTE order mapping changes producer arity");
-			}
-			key.slot = cursor.output->GetTarget(source);
-			keys.push_back(std::move(key));
-		}
-		if (keys.empty() || cursor.requested == required.order) {
-			return nullopt;
-		}
-		required.order = std::move(cursor.requested);
-		return std::move(required);
-	}
-
-	PhysicalSourceCapabilities CTESourceCapabilities(const PhysicalSourceCapabilities &producer,
-	                                                 CTEExecutionPolicy policy) const {
-		const auto fixed = CTEProducerPlan::Bind(producer.source_order, producer.supports_batch_index,
-		                                         preserve_insertion_order, native_threads);
-		return {fixed.source_order, policy == CTEExecutionPolicy::MATERIALIZE || fixed.use_batch_index};
-	}
-
-	optional_ptr<const CTEPlanInput> CTEBinding(const CostContext &consumer) {
-		auto &ref = memo.GetOperatorSnapshot(consumer.expression).GetOperator().Cast<LogicalCTERef>();
-		optional_ptr<const CTEPlanInput> result;
-		for (auto &input : consumer.key.inputs.cte_plans) {
-			if (input.cte != ref.cte_index) {
-				continue;
-			}
-			if (result || !input.producer || !input.producer->IsExecutable() ||
-			    input.producer->key.stage != consumer.key.stage ||
-			    input.producer->key.implementations != GetVersion() ||
-			    !(input.producer->key.statistics == statistics.GetVersion()) ||
-			    memo.ResolveGroup(statistics.GetCTEProducerGroup(consumer.expression)) != input.producer->key.group) {
-				throw InvalidInputException("Native CTE physical input does not match its producer");
-			}
-			result = input;
-		}
-		return result;
-	}
-
-	struct CTEOrderProgress {
-		Memo::SlotMappingProgress walk;
-		optional<MemoSlotMapping> input;
-		optional<MemoSlotMapping> output;
-		vector<CTEPlanInput> bindings;
-	};
-
-	void DeriveCTEProperties(const CostContext &consumer, DerivedProperties &properties, NativeCandidateWork &work,
-	                         CTEOrderProgress &cursor) {
-		auto cte = CTEBinding(consumer);
-		if (!cte) {
-			return;
-		}
-		if (statistics.IsRecursiveCTEReference(consumer.expression)) {
-			cbo::SetNativeSourceProperties(properties, {OrderPreservationType::INSERTION_ORDER, false},
-			                               preserve_insertion_order);
-			return;
-		}
-		auto &producer = *cte->producer;
-		auto sources = NativeChildSourceCapabilities({producer.properties});
-		if (!sources) {
-			return;
-		}
-		auto caps = CTESourceCapabilities((*sources)[0], cte->execution_policy);
-		cbo::SetNativeSourceProperties(properties, caps, preserve_insertion_order);
-		if (caps.source_order == OrderPreservationType::NO_ORDER) {
-			return;
-		}
-		if (!cursor.input) {
-			auto input = statistics.GetCTEProducerGroup(consumer.expression);
-			cursor.input = Slots(producer.key.group, input, work, cursor.walk);
-		}
-		if (!cursor.output) {
-			cursor.output = Slots(memo.GetExpressionGroup(consumer.expression), consumer.key.group, work, cursor.walk);
-		}
-		if (cursor.input->GetColumnCount() != cursor.output->GetColumnCount()) {
-			throw InvalidInputException("Native CTE physical input changes its producer layout");
-		}
-		const auto &order = producer.properties.order;
-		properties.order.scope = order.scope;
-		auto &keys = properties.order.keys;
-		while (keys.size() < order.keys.size()) {
-			work.Step();
-			auto key = order.keys[keys.size()];
-			if (key.slot >= cursor.input->GetColumnCount()) {
-				throw InvalidInputException("Native CTE producer order has an invalid output slot");
-			}
-			key.slot = cursor.output->GetTarget(cursor.input->GetTarget(key.slot));
-			keys.push_back(std::move(key));
-		}
-	}
-
-	struct CTEDeliveryProgress {
-		using Mode = PipelineBroadcastExchangeConsumerMode;
-		struct Branch {
-			reference<const CostContext> node;
-			Mode mode;
-			bool waits_for_build;
-			double prefix = 0;
-			idx_t next_child = 0;
-			optional_idx references_before = optional_idx();
-			optional_ptr<const CostContext> nested_producer = nullptr;
-			bool grouped_input = false;
-		};
-
-		vector<Branch> pending;
-		PipelineBroadcastExchangeConsumerSummary consumers;
-		double prefix_rows = 0;
-		double gated_prefix_rows = 0;
-		idx_t gated_readers = 0;
-		idx_t grouped_readers = 0;
-		reference_set_t<const CostContext> independent_producers;
-		idx_t cte_references = 0;
-		bool exhaustive_reader = false;
-		bool blocking_sort = false;
-		bool started = false;
-	};
-
-	PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(const CostContext &owner, TableIndex cte,
-	                                                             NativeCandidateWork &work,
-	                                                             CTEDeliveryProgress &cursor) {
-		using Mode = CTEDeliveryProgress::Mode;
-		if (!cursor.started) {
-			cursor.pending.push_back({*owner.children[1], Mode::UNRESOLVED, false});
-			cursor.started = true;
-		}
-		while (!cursor.pending.empty()) {
-			work.Step();
-			const auto &node = cursor.pending.back().node.get();
-			auto mode = cursor.pending.back().mode;
-			const auto &branch = cursor.pending.back();
-			const bool depends =
-			    branch.references_before.IsValid() && cursor.cte_references != branch.references_before.GetIndex();
-			const bool waits_for_build = branch.waits_for_build || (!branch.nested_producer && depends);
-			auto prefix = cursor.pending.back().prefix;
-			const auto grouped_input = branch.grouped_input;
-			const auto next = cursor.pending.back().next_child;
-			if (!node.parameters || (node.enforcer && NativeParameters(node.parameters)->implementation !=
-			                                              NativePhysicalImplementation::ORDER)) {
-				return {};
-			}
-			const auto &parameters = node.parameters->Get<NativeCandidateParameters>();
-			const auto implementation = parameters.implementation;
-			const bool aggregate = implementation == NativePhysicalImplementation::HASH_AGGREGATE ||
-			                       implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE ||
-			                       implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE;
-			if (aggregate || (mode == Mode::DIRECT && implementation == NativePhysicalImplementation::PROJECTION)) {
-				// Both explicit projections and the projection extracted below an aggregate must be parallel.
-				const auto &snapshot = memo.GetOperatorSnapshot(node.expression);
-				if (snapshot.GetScalarProperties([&]() { work.Step(); }).requires_ordered_execution) {
-					return {};
-				}
-			}
-			// A nested body follows its producer. Publish independence only after the whole producer was visited.
-			if (branch.nested_producer && !depends) {
-				cursor.independent_producers.insert(*branch.nested_producer);
-			}
-			cursor.pending.pop_back();
-			switch (implementation) {
-			case NativePhysicalImplementation::TABLE_SCAN:
-			case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-			case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
-			case NativePhysicalImplementation::DUMMY_SCAN:
-				if (!node.children.empty()) {
-					return {};
-				}
-				continue;
-			case NativePhysicalImplementation::COLUMN_DATA_SCAN: {
-				const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
-				if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
-					return {};
-				}
-				const auto binding = CTEBinding(node);
-				if (binding && binding->cte != cte) {
-					// Only a dependency propagates across exchanges. The sibling owns its reader and prefix.
-					if (!cursor.independent_producers.count(*binding->producer)) {
-						cursor.cte_references++;
-					}
-					continue;
-				}
-				cursor.cte_references++;
-				if (!binding || binding->producer != owner.children[0] ||
-				    binding->execution_policy != CTEExecutionPolicy::ADAPTIVE) {
-					return {};
-				}
-				auto &consumers = cursor.consumers;
-				if (mode == Mode::DIRECT) {
-					consumers.direct++;
-					cursor.grouped_readers += idx_t(grouped_input);
-				} else if (mode == Mode::BUFFERED) {
-					auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
-					longest = MaxValue(longest, prefix);
-					consumers.buffered++;
-					cursor.gated_readers += idx_t(waits_for_build);
-				} else {
-					consumers.materialized++;
-					cursor.exhaustive_reader = !waits_for_build;
-				}
-				continue;
-			}
-			case NativePhysicalImplementation::HASH_AGGREGATE:
-			case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
-			case NativePhysicalImplementation::UNGROUPED_AGGREGATE: {
-				const auto &recipe = parameters.AggregateProgram().expressions;
-				// A limit above this sink bounds output groups, not the input of its own pipeline.
-				if (!recipe || (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE &&
-				                recipe->IsOrderDependent())) {
-					return {};
-				}
-				mode = Mode::DIRECT;
-				prefix = 0;
-				break;
-			}
-			case NativePhysicalImplementation::ORDER:
-				// A blocking sort consumes its entire input and does not accept direct external pushes.
-				if (node.input.operation == CostOperation::SORT) {
-					cursor.blocking_sort = true;
-					mode = Mode::UNRESOLVED;
-					prefix = 0;
-				}
-				break;
-			case NativePhysicalImplementation::STREAMING_LIMIT: {
-				const auto &limit = memo.GetOperatorSnapshot(node.expression).GetOperator().Cast<LogicalLimit>();
-				if (mode != Mode::UNRESOLVED || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
-				    !limit.limit_val.GetConstantValue() ||
-				    (limit.offset_val.Type() != LimitNodeType::UNSET &&
-				     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
-					return {};
-				}
-				const auto offset = limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE
-				                        ? double(limit.offset_val.GetConstantValue())
-				                        : 0;
-				prefix = NativeCandidateAdd(double(limit.limit_val.GetConstantValue()), offset);
-				mode = Mode::BUFFERED;
-				break;
-			}
-			case NativePhysicalImplementation::MATERIALIZED_CTE:
-				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
-					return {};
-				}
-				// The nested producer starts its own pipeline. Only its body inherits the parent build dependency.
-				cursor.pending.push_back(
-				    {*node.children[1], mode, waits_for_build, 0, 0, cursor.cte_references, *node.children[0]});
-				cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
-				continue;
-			case NativePhysicalImplementation::UNION_ALL:
-				if (mode != Mode::UNRESOLVED || node.children.size() < 2) {
-					return {};
-				}
-				// Union siblings inherit the same dependency. Keep wide fanouts interruptible.
-				if (next + 2 < node.children.size()) {
-					cursor.pending.push_back({node, mode, waits_for_build, 0, next + 1});
-				} else {
-					cursor.pending.push_back({*node.children[next + 1], mode, waits_for_build});
-				}
-				cursor.pending.push_back({*node.children[next], mode, waits_for_build});
-				continue;
-			case NativePhysicalImplementation::HASH_JOIN:
-			case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
-			case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
-			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-			case NativePhysicalImplementation::POSITIONAL_JOIN:
-			case NativePhysicalImplementation::CROSS_PRODUCT:
-				if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
-					return {};
-				}
-				// Visit the build first to distinguish independent inputs from possible exchange dependencies.
-				cursor.pending.push_back({*node.children[0], mode, waits_for_build, 0, 0, cursor.cte_references});
-				cursor.pending.push_back({*node.children[1], mode, false});
-				continue;
-			case NativePhysicalImplementation::PROJECTION:
-				break;
-			case NativePhysicalImplementation::FILTER:
-				if (mode == Mode::BUFFERED) {
-					return {};
-				}
-				break;
-			default:
-				return {};
-			}
-			if (node.children.size() != 1) {
-				return {};
-			}
-			cursor.pending.push_back({*node.children[0], mode, waits_for_build, prefix});
-			// Grouping creates a fresh sink pipeline. Require the scan immediately below it.
-			cursor.pending.back().grouped_input =
-			    aggregate && implementation != NativePhysicalImplementation::UNGROUPED_AGGREGATE;
-		}
-		auto consumers = cursor.consumers;
-		// Multiple readers behind blocking sorts need the complete pipeline dependency graph.
-		if (cursor.blocking_sort && consumers.materialized + consumers.ExchangeConsumerCount() != 1) {
-			return {};
-		}
-		// PhysicalCTE buffers a sole reader even without a stopping limit.
-		if (cursor.exhaustive_reader && consumers.materialized == 1 && !consumers.ExchangeConsumerCount()) {
-			consumers.materialized = 0;
-			consumers.buffered = 1;
-			cursor.prefix_rows = owner.children[0]->input.output.local_rows;
-		}
-		if (consumers.direct) {
-			// Direct pushes keep the producer live even when buffered readers cannot start yet.
-			cursor.prefix_rows = MaxValue(cursor.prefix_rows, cursor.gated_prefix_rows);
-		} else {
-			consumers.buffered -= cursor.gated_readers;
-			consumers.materialized += cursor.gated_readers;
-		}
-		return consumers;
-	}
-
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -1167,11 +460,8 @@ struct NativePhysicalCandidateProvider::State {
 		shared_ptr<const NativeStatisticsSnapshot> baseline;
 		vector<shared_ptr<const CostContext>> children;
 		FinalizedCandidate result;
-		unique_ptr<cbo::ColumnDataProgress> collection;
-		vector<LogicalType> collection_types;
-		unique_ptr<CTEDeliveryProgress> delivery;
+		OptimizationInputs bindings;
 		unique_ptr<cbo::CostPreparationTask> pricing;
-		unique_ptr<CTEOrderProgress> consumer;
 		shared_ptr<const cbo::FamilyParameters> program;
 		RegistrationProgress registration;
 		idx_t next_child = 0;
@@ -1199,7 +489,7 @@ struct NativePhysicalCandidateProvider::State {
 			if (saved && (saved.use_count() != 1 || saved->id != owner.id || saved->budget.get() != &budget ||
 			              saved->base != base || saved->statistics != owner.statistics ||
 			              saved->baseline != owner.baseline_statistics || saved->children != owner.children ||
-			              (saved->consumer && saved->consumer->bindings != owner.key.inputs.cte_plans))) {
+			              !(saved->bindings == owner.key.inputs))) {
 				saved.reset();
 			}
 			FinalizationProgress scratch;
@@ -1211,10 +501,6 @@ struct NativePhysicalCandidateProvider::State {
 				BindNativeParameters(result, Register(recipe.expression, implementation, recipe.enforced_order,
 				                                      estimate->GetCardinalityForPlan(), work, std::move(program),
 				                                      recipe.physical_operator, cursor.registration));
-				if (cursor.collection) {
-					result.cost.column_data_block = std::move(cursor.collection->block);
-
-				}
 				return std::move(result);
 			};
 			try {
@@ -1249,12 +535,6 @@ struct NativePhysicalCandidateProvider::State {
 					if (!child || !child->statistics || !child->baseline_statistics) {
 						throw InternalException("Native cost statistics require the selected child pair");
 					}
-					if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN && i == 1 &&
-					    (child->expression !=
-					         memo.GetRepresentativeExpressionId(memo.GetChildGroups(owner.expression)[1]) ||
-					     Parameters(*child).implementation != NativePhysicalImplementation::COLUMN_DATA_SCAN)) {
-						return nullopt;
-					}
 					if (!std::isfinite(child->cost.global_rows) || child->cost.global_rows < 0 ||
 					    !std::isfinite(child->cost.local_rows) || child->cost.local_rows < 0) {
 						throw InternalException("Invalid selected child row estimate");
@@ -1263,125 +543,22 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.output.has_unknown_rows =
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
 				}
-				if (!cursor.consumer) {
+				{
 					vector<reference<const DerivedProperties>> properties;
 					for (auto &child : owner.children) {
 						properties.push_back(child->properties);
 					}
 					result.properties = derive(owner.key.required, properties);
-					if (implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
-					    memo.GetOperatorSnapshot(owner.expression).GetOperator().type ==
-					        LogicalOperatorType::LOGICAL_CTE_REF) {
-						cursor.consumer = make_uniq<CTEOrderProgress>();
-					}
-				}
-				if (cursor.consumer) {
-					DeriveCTEProperties(owner, result.properties, work, *cursor.consumer);
 				}
 				auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
 				result.cost.extra_cpu_work =
 				    pricing ? pricing->ExpressionWork(result.cost)
 				            : MinValue(std::numeric_limits<double>::max(), expression_work * units);
-				const bool cache_delim = result.cost.delim_producer.IsValid() && !result.cost.delim_producer.GetIndex();
-				if (implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
-				    result.cost.recursive_using_key) {
-					auto &rec = memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalRecursiveCTE>();
-					vector<LogicalType> types;
-					vector<AggregateObject> aggregates;
-					vector<unique_ptr<Expression>> representatives;
-					if (result.cost.recursive_using_key) {
-						for (auto &payload : rec.payload_aggregates) {
-							work.budget.CheckInterrupt();
-							aggregates.emplace_back(payload->Cast<BoundAggregateExpression>());
-						}
-						for (auto &key : rec.key_targets) {
-							work.budget.CheckInterrupt();
-							unique_ptr<Expression> normalizer;
-							auto index = key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
-							auto representative =
-							    PrepareRecursiveKey(context, key->GetReturnType(), types.size(), index, normalizer);
-							types.push_back(normalizer->GetReturnType());
-							if (representative) {
-								aggregates.emplace_back(representative->Cast<BoundAggregateExpression>());
-								representatives.push_back(std::move(representative));
-							}
-						}
-					} else {
-						types = rec.internal_types;
-					}
-					types.push_back(LogicalType::HASH);
-					TupleDataLayout layout;
-					layout.Initialize(std::move(types), std::move(aggregates),
-					                  TupleDataValidityType::CAN_HAVE_NULL_VALUES);
-					auto memory = cbo::GroupedJoinMemory(context, layout, result.cost.output.local_rows,
-					                                     result.cost.output.width_bytes, 0);
-					if (!memory) {
-						return nullopt;
-					}
-					result.cost.aggregate_memory_bytes = *memory;
-				}
-				if (cache_delim || implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
-				    implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL) {
-					if (!cursor.collection) {
-						cursor.collection = make_uniq<cbo::ColumnDataProgress>();
-					}
-					const auto build = cache_delim ? 0 : result.cost.build_child;
-					cursor.collection->Prepare(metadata, owner.expression, build, *owner.children[build], work);
-				}
 				const auto &recipe = ValidateParameters(base, base->id);
 				auto &program = cursor.program;
 				if (owner.enforcer && recipe.estimated_cardinality == owner.statistics->GetCardinalityForPlan()) {
 					BindNativeParameters(result, base);
 					return std::move(result);
-				}
-				if (implementation == NativePhysicalImplementation::MATERIALIZED_CTE) {
-					if (!cursor.collection) {
-						cursor.collection = make_uniq<cbo::ColumnDataProgress>();
-					}
-					if (!program) {
-						auto &types = cursor.collection_types;
-						const auto &outputs = memo.GetOperatorSnapshot(recipe.expression).GetChildOutputTypes()[0];
-						while (types.size() < outputs.size()) {
-							work.Step();
-							types.push_back(outputs[types.size()]);
-						}
-						cursor.collection->Prepare(metadata, recipe.expression, 0, *owner.children[0], work);
-						auto &op =
-						    memo.GetOperatorSnapshot(recipe.expression).GetOperator().Cast<LogicalMaterializedCTE>();
-						if (result.cost.cte_policy == CTEExecutionPolicy::ADAPTIVE) {
-							if (!cursor.delivery) {
-								cursor.delivery = make_uniq<CTEDeliveryProgress>();
-							}
-							result.cost.cte_delivery =
-							    EstimateCTEDelivery(owner, op.table_index, work, *cursor.delivery);
-							const auto &delivery = result.cost.cte_delivery;
-							if (delivery.direct && delivery.direct == cursor.delivery->grouped_readers &&
-							    !delivery.buffered && !delivery.materialized) {
-								result.cost.direct_grouped_consumers = delivery.direct;
-							}
-							if (delivery.buffered) {
-								result.cost.consumed_rows = cursor.delivery->prefix_rows;
-								if (native_threads > 1) {
-									auto sources = NativeChildSourceCapabilities({owner.children[0]->properties});
-									// Pending batches have their own watermark when the exchange restores order.
-									const bool staged =
-									    !sources || CTESourceCapabilities((*sources)[0], result.cost.cte_policy)
-									                    .supports_batch_index;
-									result.cost.cte_read_ahead_chunks =
-									    PIPELINE_BROADCAST_HIGH_WATERMARK_CHUNKS * (staged ? 2 : 1);
-								}
-							}
-						}
-						auto &producer = owner.children[0]->properties;
-						auto batch_index = producer.native_source_batch_index;
-						if (!batch_index && producer.source_batch_index) {
-							batch_index = true;
-						}
-						program = cbo::FreezeParameters(NativeCTEParameters::Freeze(
-						    context, std::move(types), op.materialize, producer.native_source_order, batch_index,
-						    result.cost.cte_policy, result.cost.direct_grouped_consumers));
-					}
-					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}
 				if (pricing && !cursor.pricing) {
 					cursor.pricing = pricing->Start();
@@ -1433,9 +610,7 @@ struct NativePhysicalCandidateProvider::State {
 						saved->baseline = owner.baseline_statistics;
 						saved->children = owner.children;
 					}
-					if (saved->consumer && saved->consumer->bindings.empty()) {
-						saved->consumer->bindings = owner.key.inputs.cte_plans;
-					}
+					saved->bindings = owner.key.inputs;
 					finalization = std::move(saved);
 				}
 				return nullopt;
@@ -1614,15 +789,6 @@ struct NativePhysicalCandidateProvider::State {
 		return result;
 	}
 
-	ImplementationTemplate Implement(GroupExpressionId expression, PhysicalOperatorId implementation) const {
-		for (const auto &rule : registry.Implementations()) {
-			if (rule.family == implementation) {
-				return rule.Apply(memo, expression);
-			}
-		}
-		throw InternalException("Missing native implementation rule");
-	}
-
 	optional<SearchCandidate> Build(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                                const RequiredProperties &required, const SearchEnvironment &environment,
 	                                NativeCandidateWork &work,
@@ -1644,14 +810,31 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &op = snapshot.GetOperator();
 		ImplementationTemplate seed;
+		auto available = [&](const cbo::ImplementationRule &rule) {
+			return !rule.available || rule.available(metadata, environment);
+		};
 		if (!physical.IsValid()) {
 			if (!requested_family.IsValid()) {
-				requested_family = implementation == NativePhysicalImplementation::MATERIALIZED_CTE &&
-				                           RequiresCTEMaterialization(environment)
-				                       ? PhysicalOperatorId(native_family::MATERIALIZED)
-				                       : NativeFamily(implementation);
+				for (auto &rule : registry.Implementations()) {
+					if (!rule.publication && NativeImplementation(rule.family) == implementation && available(rule)) {
+						requested_family = rule.family;
+						break;
+					}
+				}
+				if (!requested_family.IsValid()) {
+					return nullopt;
+				}
 			}
-			seed = Implement(expression, requested_family);
+			auto rule = registry.FindImplementation(requested_family);
+			if (!rule || !available(*rule)) {
+				return nullopt;
+			}
+			seed = rule->Apply(memo, expression);
+		} else {
+			auto rule = registry.FindImplementation(memo.GetPhysicalExpression(physical).implementation);
+			if (!rule || !available(*rule)) {
+				return nullopt;
+			}
 		}
 		const auto &children = physical.IsValid() ? memo.GetChildGroups(physical) : seed.children;
 		auto definition = physical.IsValid() ? memo.GetPhysicalExpression(physical).op : seed.physical.op;
@@ -1681,14 +864,6 @@ struct NativePhysicalCandidateProvider::State {
 			return nullopt;
 		}
 		const auto source_kind = definition->Sources();
-		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
-		const bool required_materialization = cte && RequiresCTEMaterialization(environment);
-		const bool materialize_cte = cte && definition->TryCast<cbo::PhysicalMaterializedCTE>();
-		if (required_materialization && !materialize_cte) {
-			return nullopt;
-		}
-
-		const bool cte_scan = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 		const idx_t source_child = definition->SourceChild();
 		if (required.single_source && source_kind == NativeSourceKind::MULTIPLE) {
 			return nullopt;
@@ -1735,7 +910,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		auto &input_slots = layout.inputs;
 		auto &child_slots = layout.child_slots;
-		if (transparent && (children.size() == 1 || cte)) {
+		if (transparent && source_child + 1 == children.size()) {
 			const auto &outputs = snapshot.GetOutputBindings();
 			D_ASSERT(child_slots && source_child + 1 == children.size());
 			const bool is_projection = definition->MapsExpressions();
@@ -1824,13 +999,14 @@ struct NativePhysicalCandidateProvider::State {
 		result.derive = [this, definition, arity = children.size(), properties = std::move(properties),
 		                 input_to_output = std::move(input_to_output), output_to_input = std::move(output_to_input),
 		                 transparent, partition_transparent, partition_input = std::move(partition_input), source_kind,
-		                 source_child, cte, cte_scan, partition_output = required.single_value_partitions](
+		                 source_child, partition_output = required.single_value_partitions](
 		                    const RequiredProperties &, const vector<reference<const DerivedProperties>> &selected) {
 			auto derived = properties;
 			definition->DeriveProperties(selected, derived);
 
-			auto sources = NativeChildSourceCapabilities(selected);
-			if (!cte && !cte_scan && (sources || source_kind == NativeSourceKind::SINGLE) && selected.size() == arity) {
+			auto sources = cbo::NativeChildSourceCapabilities(selected);
+			if (!definition->HasContextualOrder() && (sources || source_kind == NativeSourceKind::SINGLE) &&
+			    selected.size() == arity) {
 				cbo::SetNativeSourceProperties(
 				    derived, DescribeSources(*definition, sources ? *sources : vector<PhysicalSourceCapabilities>()),
 				    preserve_insertion_order);
@@ -1916,28 +1092,13 @@ struct NativePhysicalCandidateProvider::State {
 		if (layout.request_cost && !layout.request_cost->Quote(request_inputs, result.cost, request_parameters)) {
 			return nullopt;
 		}
-		if (pricing) {
-			result.cost.extra_cpu_work = pricing->ExpressionWork(result.cost);
-		}
 		if (layout.request_cost) {
 			if (auto bound = layout.request_cost->Bind()) {
 				pricing = std::move(bound);
 			}
 		}
-		// Resolve metadata-dependent work and layouts. The physical definition fixes the algorithm.
-		switch (result.cost.operation) {
-		case CostOperation::RECURSIVE_KEY_JOIN: {
-			auto match = MatchRecursiveKeys(expression, work);
-			if (environment.topology.hosts != 1 || !match) {
-				return nullopt;
-			}
-			result.cost.recursive_partial_key = match->partial;
-			pricing = cbo::RecursiveProbeCost(scalar, match->residuals);
+		if (pricing) {
 			result.cost.extra_cpu_work = pricing->ExpressionWork(result.cost);
-			break;
-		}
-		default:
-			break;
 		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
 		                        source_child, push_order](idx_t index, const OptimizationContextKey &context_key,
@@ -2451,14 +1612,15 @@ PhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapabilitie
 		}
 		auto &op = state->memo.GetOperatorSnapshot(recipe.expression).GetOperator();
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto cte = state->CTEBinding(selected);
+			auto cte = state->metadata.CTEBinding(selected);
 			if (!cte) {
 				throw InvalidInputException("Native CTE source capabilities require a selected producer");
 			}
 			if (state->statistics.IsRecursiveCTEReference(recipe.expression)) {
 				return {OrderPreservationType::INSERTION_ORDER, false};
 			}
-			return state->CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy);
+			return cbo::CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy,
+			                                  state->preserve_insertion_order, state->native_threads);
 		}
 		const auto &physical = state->memo.GetPhysicalExpression(selected.physical_expression);
 		if (!physical.op || physical.op->family != recipe.physical_operator) {
@@ -2473,39 +1635,4 @@ PhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapabilitie
 	return result;
 }
 
-} // namespace duckdb
-
-namespace duckdb {
-optional<RequiredProperties> NativePhysicalCandidateProvider::GetCTEProducerRequest(const CostContext &selected,
-                                                                                    SearchBudget &budget) {
-	if (selected.enforcer || state->memo.GetOperatorSnapshot(selected.expression).GetOperator().type !=
-	                             LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		return nullopt;
-	}
-	NativeCandidateWork work {budget, false};
-	const auto version = state->GetVersion();
-	auto saved = std::move(state->cte_request);
-	if (saved && (saved->budget.get() != &budget || saved->version != version || saved->id != selected.id ||
-	              saved->expression != selected.expression || saved->physical != selected.physical_expression ||
-	              saved->children != selected.children)) {
-		saved.reset();
-	}
-	State::CTERequestProgress scratch;
-	try {
-		return state->CTEProducerRequest(selected, work, saved ? *saved : scratch);
-	} catch (const NativeCandidateBudgetExhausted &) {
-		if (selected.id.IsValid() && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit()) {
-			if (!saved) {
-				saved = make_uniq<State::CTERequestProgress>(std::move(scratch));
-				saved->budget = budget;
-				saved->version = version;
-				saved->id = selected.id;
-				saved->expression = selected.expression;
-				saved->physical = selected.physical_expression;
-			}
-			state->cte_request = std::move(saved);
-		}
-		return nullopt;
-	}
-}
 } // namespace duckdb

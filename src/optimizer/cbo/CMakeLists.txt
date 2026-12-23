@@ -39,6 +39,8 @@ add_library_unity(
   window_cost.cpp
   source_requests.cpp
   statement_execution.cpp
+  recursive_probe.cpp
+  scope_cost.cpp
   scope_execution.cpp
   cte_requests.cpp
   sample_cost.cpp
@@ -49,6 +51,7 @@ add_library_unity(
   set_execution.cpp
   join_execution.cpp
   hash_join_execution.cpp
+  publication_snapshot.cpp
   published_execution.cpp
   native_plan_selection.cpp
   cost_based_optimizer.cpp

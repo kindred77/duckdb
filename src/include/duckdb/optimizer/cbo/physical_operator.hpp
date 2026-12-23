@@ -13,6 +13,9 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 };
 
 struct GroupExpressionId;
+class Memo;
+class NativeStatisticsProvider;
+class SearchBudget;
 struct CostInput;
 struct NativeCandidateWork;
 struct NativeScalarProperties;
@@ -30,11 +33,36 @@ class FamilyParameters;
 class CostProgram;
 class ExecutionMapping;
 struct SourceRequests;
+//! A single selected combination can propose one alternative child requirement.
+class InputRefinementTask {
+public:
+	virtual ~InputRefinementTask() = default;
+	virtual optional<RequiredProperties> Next(const CostContext &selected, SearchBudget &budget) = 0;
+};
+struct InputRefinement {
+	idx_t slot;
+	std::function<unique_ptr<InputRefinementTask>(const Memo &, NativeStatisticsProvider &)> start;
+};
 struct InputRequestContext;
 
 enum class Enforcement : uint8_t { SATISFIED, REQUIRED, PROHIBITED };
 
 enum class InputRole : uint8_t { INPUT, PROBE, BUILD };
+//! How a selected pipeline can consume an adaptive producer.
+enum class ExchangeFlow : uint8_t {
+	UNKNOWN,
+	LEAF,
+	READER,
+	NESTED,
+	FORWARD,
+	FILTER,
+	PREFIX,
+	BARRIER,
+	FANOUT,
+	BUILD_FIRST,
+	GROUPED,
+	REDUCTION
+};
 enum class SourceBehavior : uint8_t { SINGLE, PROBE, MULTIPLE, SELECTED };
 
 enum class SourceRouting : uint8_t { OWN, INPUT, PROBE, ALL };
@@ -157,6 +185,9 @@ public:
 		return false;
 	}
 
+	virtual ExchangeFlow ExchangeInput() const {
+		return ExchangeFlow::UNKNOWN;
+	}
 	virtual SourceContract SourceProperties() const {
 		return Sources() == SourceBehavior::PROBE ? SourceContract::Forward(SourceRouting::INPUT)
 		                                          : SourceContract::Own(OrderPreservationType::NO_ORDER);
@@ -182,8 +213,8 @@ public:
 	}
 
 	//! Pricing can produce another request even when this combination loses.
-	virtual bool MayRefineAfterCost() const {
-		return false;
+	virtual optional<InputRefinement> Refinement() const {
+		return nullopt;
 	}
 
 	//! Whether to try this implementation after another seed for the same expression.

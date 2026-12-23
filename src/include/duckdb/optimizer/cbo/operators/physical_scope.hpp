@@ -29,10 +29,17 @@ private:
 
 const ExecutionMapping &MaterializedMapping();
 const ExecutionMapping &RecursiveMapping();
+shared_ptr<const CostProgram> CTEProducerCost(const NativeScalarProperties &scalar);
+shared_ptr<const CostProgram> RecursiveCost(const NativeScalarProperties &scalar);
+unique_ptr<InputRefinementTask> RefineProducer(const Memo &memo, NativeStatisticsProvider &statistics);
 void CTESourceRequests(SourceRequests &requests, bool materialize);
 template <class LOGICAL, CostOperation OPERATION, bool MATERIALIZE = true>
 class PhysicalCTE final : public SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return OPERATION == CostOperation::CTE ? ExchangeFlow::NESTED : ExchangeFlow::UNKNOWN;
+	}
+
 	OutputLayout Layout() const override {
 		return OPERATION == CostOperation::CTE ? OutputLayout::Prefix(SourceChild()) : OutputLayout {};
 	}
@@ -42,6 +49,12 @@ public:
 			return MaterializedMapping();
 		}
 		return RecursiveMapping();
+	}
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (OPERATION == CostOperation::CTE) {
+			return CTEProducerCost(scalar);
+		}
+		return RecursiveCost(scalar);
 	}
 	void EnumerateSources(SourceRequests &requests) const override {
 		if constexpr (OPERATION == CostOperation::CTE) {
@@ -68,10 +81,12 @@ public:
 		                                       : SourceContract::Own(OrderPreservationType::INSERTION_ORDER);
 	}
 
-	bool MayRefineAfterCost() const override {
-		return OPERATION == CostOperation::CTE;
+	optional<InputRefinement> Refinement() const override {
+		if constexpr (OPERATION == CostOperation::CTE) {
+			return InputRefinement {0, RefineProducer};
+		}
+		return nullopt;
 	}
-
 	bool ConsiderSeedAfter(const CostContext &seed) const override {
 		if constexpr (OPERATION != CostOperation::CTE || !MATERIALIZE) {
 			return true;

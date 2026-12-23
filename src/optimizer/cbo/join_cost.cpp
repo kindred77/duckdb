@@ -1,3 +1,5 @@
+#include "recursive_probe.hpp"
+#include "duckdb/optimizer/cbo/native_family.hpp"
 #include "column_data_cost.hpp"
 #include "duckdb/optimizer/cbo/family_parameters.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
@@ -167,14 +169,24 @@ bool PrepareCorrelatedMarkCost(const SelectedCostInputs &inputs, CostInput &cost
 class GroupedJoinTask final : public CostPreparationTask {
 public:
 	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
+		if (cost.delim_producer.IsValid() && !cost.delim_producer.GetIndex()) {
+			collection.Prepare(inputs.metadata, inputs.owner.expression, 0, *inputs.owner.children.at(0), inputs.work);
+		}
 		if (cost.delim_producer.IsValid() && !PrepareDelimCost(inputs, cost, mapping)) {
 			return false;
 		}
-		return PrepareCorrelatedMarkCost(inputs, cost, mark);
+		if (!PrepareCorrelatedMarkCost(inputs, cost, mark)) {
+			return false;
+		}
+		if (collection.block) {
+			cost.column_data_block = std::move(collection.block);
+		}
+		return true;
 	}
 
 private:
 	Memo::SlotMappingProgress mapping;
+	ColumnDataProgress collection;
 	unique_ptr<CorrelatedMarkProgress> mark;
 };
 
@@ -340,13 +352,58 @@ shared_ptr<const CostProgram> AsOfLoopCost(const NativeScalarProperties &scalar,
 	return program;
 }
 
-shared_ptr<const CostProgram> RecursiveProbeCost(const NativeScalarProperties &scalar, idx_t residuals) {
-	auto program = make_shared_ptr<ComparisonProgram>();
-	D_ASSERT(scalar.left_batch_keys >= residuals);
-	program->probe_nodes = scalar.left_key_nodes - residuals;
-	program->probe_batch_keys = scalar.left_batch_keys - residuals;
-	program->residual_nodes = residuals;
-	return program;
+namespace {
+class ProbeTask final : public CostPreparationTask {
+public:
+	bool Apply(const SelectedCostInputs &inputs, CostInput &) override {
+		const auto &state = *inputs.owner.children.at(1);
+		auto group = inputs.memo.GetChildGroups(inputs.owner.expression).at(1);
+		return state.expression == inputs.memo.GetRepresentativeExpressionId(group) &&
+		       inputs.family(state) == NativeFamily(NativePhysicalImplementation::COLUMN_DATA_SCAN);
+	}
+};
+class BoundProbe final : public ComparisonProgram {
+public:
+	unique_ptr<CostPreparationTask> Start() const override {
+		return make_uniq<ProbeTask>();
+	}
+};
+class ProbeRequest final : public RequestCostTask {
+public:
+	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+		if (inputs.environment.topology.hosts != 1) {
+			return false;
+		}
+		auto match = MatchRecursiveKeys(inputs.metadata, inputs.expression, inputs.work);
+		if (!match) {
+			return false;
+		}
+		cost.recursive_partial_key = match->partial;
+		auto &scalar = inputs.scalar;
+		auto program = make_shared_ptr<BoundProbe>();
+		D_ASSERT(scalar.left_batch_keys >= match->residuals);
+		program->probe_nodes = scalar.left_key_nodes - match->residuals;
+		program->probe_batch_keys = scalar.left_batch_keys - match->residuals;
+		program->residual_nodes = match->residuals;
+		bound = std::move(program);
+		return true;
+	}
+	shared_ptr<const CostProgram> Bind() const override {
+		return bound;
+	}
+
+private:
+	shared_ptr<const CostProgram> bound;
+};
+class ProbeProgram final : public ComparisonProgram {
+public:
+	unique_ptr<RequestCostTask> StartRequest() const override {
+		return make_uniq<ProbeRequest>();
+	}
+};
+} // namespace
+shared_ptr<const CostProgram> RecursiveProbeCost() {
+	return make_shared_ptr<const ProbeProgram>();
 }
 
 } // namespace cbo

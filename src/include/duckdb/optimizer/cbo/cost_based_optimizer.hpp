@@ -81,6 +81,7 @@ private:
 private:
 	Binder &binder;
 	ClientContext &context;
+	shared_ptr<const cbo::PublicationSnapshot> publications;
 	CostBasedOptimizerOptions options;
 	CostBasedOptimizerInfo info;
 	bool running = false;

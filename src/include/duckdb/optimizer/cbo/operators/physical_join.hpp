@@ -16,6 +16,10 @@ const ExecutionMapping &HashJoinMapping();
 template <CostOperation ALGORITHM>
 class PhysicalComparisonJoin final : public TypedPhysicalOperator<PhysicalComparisonJoin<ALGORITHM>> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return ExchangeFlow::BUILD_FIRST;
+	}
+
 	static constexpr idx_t PROBE = 0;
 	static constexpr idx_t BUILD = 1;
 	static_assert(ALGORITHM == CostOperation::HASH_JOIN || ALGORITHM == CostOperation::NESTED_LOOP_JOIN,

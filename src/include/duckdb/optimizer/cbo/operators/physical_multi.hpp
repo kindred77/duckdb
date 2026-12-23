@@ -27,6 +27,13 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalBinaryJoin final : public SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return OPERATION == CostOperation::POSITIONAL_JOIN || OPERATION == CostOperation::PIECEWISE_MERGE_JOIN ||
+		               OPERATION == CostOperation::NESTED_LOOP_JOIN
+		           ? ExchangeFlow::BUILD_FIRST
+		           : ExchangeFlow::UNKNOWN;
+	}
+
 	bool RequiresAlternativeSeed() const override {
 		return OPERATION == CostOperation::POSITIONAL_SCAN;
 	}
@@ -132,6 +139,9 @@ public:
 		if constexpr (LOGICAL::TYPE == LogicalCrossProduct::TYPE) {
 			return CrossProductCost(scalar);
 		}
+		if constexpr (OPERATION == CostOperation::RECURSIVE_KEY_JOIN) {
+			return RecursiveProbeCost();
+		}
 		if constexpr (OPERATION == CostOperation::ASOF_LOOP_JOIN) {
 			return AsOfLoopCost(scalar, this->Parameters().conditions.size());
 		}
@@ -188,6 +198,10 @@ const ExecutionMapping &SetOperationMapping();
 template <CostOperation OPERATION>
 class PhysicalSetOperation final : public SnapshotOperator<PhysicalSetOperation<OPERATION>, LogicalSetOperation> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return OPERATION == CostOperation::UNION_ALL ? ExchangeFlow::FANOUT : ExchangeFlow::UNKNOWN;
+	}
+
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
 		return SetCost(scalar, OPERATION == CostOperation::UNION_ALL);
 	}

@@ -4,6 +4,21 @@
 
 namespace duckdb {
 namespace cbo {
+PhysicalSourceCapabilities CTESourceCapabilities(const PhysicalSourceCapabilities &producer, CTEExecutionPolicy policy,
+                                                 bool preserve_insertion_order, idx_t native_threads);
+inline optional<vector<PhysicalSourceCapabilities>>
+NativeChildSourceCapabilities(const vector<reference<const DerivedProperties>> &children) {
+	vector<PhysicalSourceCapabilities> result;
+	for (auto &child : children) {
+		if (!child.get().native_source_order ||
+		    (!child.get().native_source_batch_index && !child.get().source_batch_index)) {
+			return nullopt;
+		}
+		result.push_back({*child.get().native_source_order, child.get().source_batch_index});
+	}
+	return result;
+}
+
 inline DerivedProperties SingleHostProperties(vector<PropertyColumn> columns) {
 	DerivedProperties result;
 	result.columns = std::move(columns);

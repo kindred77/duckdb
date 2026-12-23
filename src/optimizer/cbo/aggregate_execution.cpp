@@ -1,3 +1,6 @@
+#include "selection_bindings.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -17,6 +20,62 @@ namespace {
 template <CostOperation ALGORITHM>
 class AggregateEmitter final : public NativeExecutionMapping {
 public:
+	void Extract(const ExtractedOccurrence &occurrence) const override {
+		const auto &recipe = occurrence.recipe;
+		auto purpose = occurrence.purpose;
+		if (ALGORITHM == CostOperation::PARTITIONED_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
+			const auto &columns = recipe.AggregateProgram().partition_columns;
+			if (columns.empty()) {
+				throw InternalException("Missing frozen partition source columns");
+			}
+			NativeBinding(occurrence.node).Prepare<AggregateExecution>().partition_columns = columns;
+		}
+	}
+	void Rebind(const ReboundOccurrence &occurrence) const override {
+		auto &logical = occurrence.logical;
+		auto &recipe = occurrence.recipe;
+		auto &replacements = occurrence.replacements;
+		auto &budget = occurrence.budget;
+		const auto program = cbo::ReadParameters<NativeAggregateCandidateProgram, false>(recipe.parameters);
+		if (program && program->expressions) {
+			if (logical.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				throw InternalException("Selected aggregate metadata has a different operator layout");
+			}
+			auto expressions = program->expressions->Copy();
+			if (expressions.size() != logical.expressions.size()) {
+				throw InternalException("Selected aggregate metadata has a different expression count");
+			}
+			for (idx_t i = 0; i < expressions.size(); i++) {
+				budget.RecordMandatoryWork();
+				if (!expressions[i]->GetReturnType().EqualsIncludingCollation(
+				        logical.expressions[i]->GetReturnType())) {
+					throw InternalException("Selected aggregate metadata changed its return type");
+				}
+				ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+				    expressions[i], [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
+					    budget.RecordMandatoryWork();
+					    auto found = replacements.find(reference.Binding());
+					    if (reference.Depth() || found == replacements.end()) {
+						    throw InternalException("Selected aggregate metadata contains a foreign input binding");
+					    }
+					    slot = reference.WithBinding(found->second);
+				    });
+			}
+			logical.expressions = std::move(expressions);
+		}
+		if constexpr (ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE) {
+			auto &aggregate = logical.Cast<LogicalAggregate>();
+			if (!program || aggregate.groups.size() != program->group_statistics.size()) {
+				throw InternalException("Selected perfect hash group statistics mismatch");
+			}
+			aggregate.group_stats.clear();
+			for (auto &stats : program->group_statistics) {
+				budget.RecordMandatoryWork();
+				aggregate.group_stats.push_back(make_uniq<BaseStatistics>(stats->Copy()));
+			}
+		}
+	}
+
 	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
 	                   LogicalOperator &logical) const override {
 		auto &binding = NativeBinding(node);

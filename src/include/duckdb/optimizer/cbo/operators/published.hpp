@@ -5,6 +5,7 @@
 #include "duckdb/optimizer/cbo/execution_mapping.hpp"
 
 namespace duckdb {
+class NativeRuleRegistry;
 class PhysicalPlanGenerator;
 class PhysicalOperator;
 namespace cbo {
@@ -63,6 +64,18 @@ struct PhysicalPublication {
 private:
 	vector<InputConsumption> inputs;
 	std::function<shared_ptr<const PublishedOperator>(PublishedMatch)> instantiate;
+};
+
+//! A host publishes the complete approved set for a connection in one atomic replacement.
+class PublicationSnapshot {
+public:
+	static void Replace(ClientContext &context, vector<PhysicalPublication> approved);
+	static shared_ptr<const PublicationSnapshot> Capture(ClientContext &context);
+	explicit PublicationSnapshot(vector<PhysicalPublication> approved);
+	void Register(NativeRuleRegistry &registry) const;
+
+private:
+	const vector<PhysicalPublication> approved;
 };
 
 class PublishedOperator : public TypedPhysicalOperator<PublishedOperator> {

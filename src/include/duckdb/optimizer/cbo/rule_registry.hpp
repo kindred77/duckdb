@@ -15,6 +15,8 @@ class NativeFilterProperties;
 class NativeStatisticsProvider;
 class NativeStatisticsDependencies;
 class NativeRuleSearch;
+struct NativeCandidateWork;
+struct SearchEnvironment;
 struct NativeRulePolicy;
 
 enum class NativeRuleDependency : uint8_t {
@@ -115,6 +117,7 @@ struct NativeRuleDefinition {
 
 namespace cbo {
 
+struct CostMetadata;
 struct PhysicalPublication;
 
 //! A physical alternative is emitted into the matched root group, never chosen by the rule.
@@ -130,6 +133,9 @@ struct ImplementationRule {
 	//! A structural check shared by the implementation rule and plan preflight.
 	using Rejection = std::function<const char *(const LogicalOperator &, idx_t)>;
 	using ChildPredicate = std::function<bool(const LogicalOperator &, const LogicalOperator &)>;
+	//! Optional eligibility proofs that require Memo scope or a concrete search environment.
+	std::function<bool(const CostMetadata &, GroupExpressionId, NativeCandidateWork &)> eligible;
+	std::function<bool(const CostMetadata &, const SearchEnvironment &)> available;
 	ChildPredicate first_input;
 	bool any_member = false;
 	Rejection reject;

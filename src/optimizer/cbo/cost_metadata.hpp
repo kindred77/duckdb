@@ -51,6 +51,8 @@ struct FunctionMetadataProgress {
 	idx_t output = 0;
 };
 
+optional_ptr<const CTEPlanInput> ResolveCTEInput(const Memo &memo, NativeStatisticsProvider &statistics,
+                                                 const CostContext &consumer, idx_t version);
 struct CostMetadata {
 	ClientContext &context;
 	const Memo &memo;
@@ -61,6 +63,7 @@ struct CostMetadata {
 	                                            SearchBudget &budget);
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
 	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work);
+	optional_ptr<const CTEPlanInput> CTEBinding(const CostContext &consumer) const;
 	std::function<idx_t()> GetVersion;
 
 	const NativeStatisticsSnapshot &SelectedFunctionInput(GroupId child, const CostContext &selected);

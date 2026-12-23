@@ -17,6 +17,13 @@ const ExecutionMapping &AggregateMapping();
 template <CostOperation ALGORITHM>
 class PhysicalAggregate final : public TypedPhysicalOperator<PhysicalAggregate<ALGORITHM>> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE
+		           ? ExchangeFlow::GROUPED
+		       : ALGORITHM == CostOperation::UNGROUPED_AGGREGATE ? ExchangeFlow::REDUCTION
+		                                                         : ExchangeFlow::UNKNOWN;
+	}
+
 	static_assert(ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE ||
 	                  ALGORITHM == CostOperation::PARTITIONED_AGGREGATE ||
 	                  ALGORITHM == CostOperation::UNGROUPED_AGGREGATE || ALGORITHM == CostOperation::LIMITED_DISTINCT,
@@ -96,6 +103,10 @@ using PhysicalLimitedDistinct = PhysicalAggregate<CostOperation::LIMITED_DISTINC
 
 class PhysicalOrderEnforcer final : public TypedPhysicalOperator<PhysicalOrderEnforcer> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return ExchangeFlow::BARRIER;
+	}
+
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		return OrderMapping();
 	}

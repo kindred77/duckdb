@@ -18,6 +18,12 @@ PositionalInput PositionalScanCapability(const LogicalGet &get);
 template <class LOGICAL>
 class NativeRelationalOperator final : public TypedPhysicalOperator<NativeRelationalOperator<LOGICAL>> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return LOGICAL::TYPE == LogicalGet::TYPE      ? ExchangeFlow::LEAF
+		       : LOGICAL::TYPE == LogicalFilter::TYPE ? ExchangeFlow::FILTER
+		                                              : ExchangeFlow::FORWARD;
+	}
+
 	NativeRelationalOperator(PhysicalOperatorId family, idx_t identity_p,
 	                         shared_ptr<const NativeOperatorSnapshot> semantics_p)
 	    : TypedPhysicalOperator<NativeRelationalOperator<LOGICAL>>(family), identity(identity_p),

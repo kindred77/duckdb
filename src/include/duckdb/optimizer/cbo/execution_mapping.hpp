@@ -11,6 +11,9 @@ class PhysicalPlanGenerator;
 
 namespace cbo {
 
+class SelectionBindings;
+struct ExtractedOccurrence;
+struct ReboundOccurrence;
 class BindingValidation;
 
 //! Scoped mappings open inputs only after installing producer state in the target arena.
@@ -26,6 +29,15 @@ public:
 	virtual ~ExecutionMapping() = default;
 	//! Fused inputs describe coverage but have no separate execution objects.
 	virtual bool CoversInputs() const {
+		return false;
+	}
+
+	//! Attach local decisions before visiting children, then install expressions in rebound coordinates.
+	virtual void Extract(const ExtractedOccurrence &) const {
+	}
+	virtual void Rebind(const ReboundOccurrence &) const {
+	}
+	virtual bool RequiresInputLayout() const {
 		return false;
 	}
 

@@ -39,7 +39,7 @@ enum class ExpressionOptimizationState : uint8_t {
 	ENFORCED_PROPERTIES_CHECKED,
 	SELF_OPTIMIZED,
 	COMPLETED,
-	OPTIMIZING_CTE_PRODUCER
+	OPTIMIZING_REFINED_INPUT
 };
 
 struct SearchEnvironment {
@@ -283,9 +283,6 @@ public:
 	                                           ImplementationTemplateCursor &cursor) = 0;
 	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
 	                                              const SearchEnvironment &environment, SearchBudget &budget) = 0;
-	virtual optional<RequiredProperties> GetCTEProducerRequest(const CostContext &selected, SearchBudget &budget) {
-		return nullopt;
-	}
 	virtual SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) {
 		return {};
 	}

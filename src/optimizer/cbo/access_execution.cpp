@@ -1,3 +1,4 @@
+#include "selection_bindings.hpp"
 #include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
@@ -149,6 +150,11 @@ public:
 };
 class ProjectionAccess final : public NativeExecutionMapping {
 public:
+	void Extract(const ExtractedOccurrence &occurrence) const override {
+		NativeBinding(occurrence.node).Prepare<ProjectionExecution>().omit =
+		    occurrence.selection.input.operation == CostOperation::PASS_THROUGH;
+	}
+
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		auto &fixed = binding.Prepare<ProjectionExecution>();
@@ -187,6 +193,17 @@ public:
 };
 class LimitAccess final : public NativeExecutionMapping {
 public:
+	void Extract(const ExtractedOccurrence &occurrence) const override {
+		const auto &plan = occurrence.selection;
+		if (plan.children.size() != 1 || !plan.children[0]) {
+			throw InternalException("Selected LIMIT diagnostic has an invalid child");
+		}
+		occurrence.node.warn_unordered_offset =
+		    NativeBinding(occurrence.node)
+		        .local_operator->Cast<LogicalLimit>()
+		        .RequiresOffsetOrderWarning(plan.children[0]->properties.preserve_source_order);
+	}
+
 	void Seal(ClientContext &, PhysicalExpression &) const override {
 	}
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,

@@ -48,9 +48,16 @@ private:
 	const shared_ptr<const NativeOperatorSnapshot> semantics;
 };
 
+shared_ptr<const CostProgram> CTEReaderCost(const NativeScalarProperties &scalar);
 template <class LOGICAL, bool LOOKUP = false>
 class PhysicalLeafScan final : public SnapshotOperator<PhysicalLeafScan<LOGICAL, LOOKUP>, LOGICAL> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return HasContextualOrder()                                                           ? ExchangeFlow::READER
+		       : LOGICAL::TYPE == LogicalGet::TYPE || LOGICAL::TYPE == LogicalDummyScan::TYPE ? ExchangeFlow::LEAF
+		                                                                                      : ExchangeFlow::UNKNOWN;
+	}
+
 	bool HasContextualOrder() const override {
 		return LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CTE_REF;
 	}
@@ -59,6 +66,9 @@ public:
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
 			return ScanCost(LOOKUP ? ScanPath::LOOKUP : ScanPath::STAGED, scalar);
+		}
+		if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CTE_REF) {
+			return CTEReaderCost(scalar);
 		}
 		return nullptr;
 	}
@@ -179,6 +189,12 @@ shared_ptr<const CostProgram> OrderingCost(CostOperation operation, const Native
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	ExchangeFlow ExchangeInput() const override {
+		return OPERATION == CostOperation::SORT    ? ExchangeFlow::BARRIER
+		       : OPERATION == CostOperation::LIMIT ? ExchangeFlow::PREFIX
+		                                           : ExchangeFlow::UNKNOWN;
+	}
+
 	OutputLayout Layout() const override {
 		return OPERATION == CostOperation::SORT ? OutputLayout {} : OutputLayout::Prefix();
 	}

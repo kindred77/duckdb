@@ -1,3 +1,5 @@
+#include "recursive_probe.hpp"
+#include "cost_metadata.hpp"
 #include "join_rules.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
@@ -56,6 +58,20 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 	rule.name = std::move(name);
 	rule.family = family.IsValid() ? family : NativeFamily(implementation);
 	rule.pattern = std::move(pattern);
+	if constexpr (std::is_same<OP, cbo::PhysicalRecursiveKeyJoin>::value) {
+		rule.eligible = [](const cbo::CostMetadata &metadata, GroupExpressionId expression, NativeCandidateWork &work) {
+			return metadata.statistics.HasRecursiveCTE() && bool(cbo::MatchRecursiveKeys(metadata, expression, work));
+		};
+	} else if constexpr (std::is_same<OP, cbo::PhysicalIEJoin>::value) {
+		rule.eligible = [](const cbo::CostMetadata &metadata, GroupExpressionId, NativeCandidateWork &) {
+			return !metadata.statistics.HasRecursiveCTE();
+		};
+	} else if constexpr (std::is_same<OP, cbo::PhysicalAdaptiveCTE>::value) {
+		// A recursive term runs on a separate schedule from the direct consumer.
+		rule.available = [](const cbo::CostMetadata &metadata, const SearchEnvironment &environment) {
+			return !environment.resources.require_known_memory && !metadata.statistics.HasRecursiveCTE();
+		};
+	}
 	rule.first_input = std::move(child);
 	rule.any_member = any;
 	rule.reject = std::move(reject);

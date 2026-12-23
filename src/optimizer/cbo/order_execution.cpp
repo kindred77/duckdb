@@ -1,3 +1,5 @@
+#include "selection_bindings.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
 #include "binding_validation.hpp"
 #include "duckdb/common/no_destructor.hpp"
@@ -17,6 +19,38 @@
 namespace duckdb {
 namespace cbo {
 namespace {
+struct SelectedBoundaryNode {
+	reference<cbo::PhysicalExpression> selected;
+	reference<LogicalOperator> logical;
+};
+
+struct SelectedBounds final : TypedPhysicalBinding<SelectedBounds> {
+	reference_map_t<const LogicalTopKeyFilter, SelectedBoundaryNode> top_keys;
+	vector<SelectedBoundaryNode> top_ns;
+	void Bind(ClientContext &context, LogicalOperator &logical, const std::function<void()> &checkpoint) {
+		if (!top_keys.empty()) {
+			vector<NativeTopKeyPair> pairs;
+			if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, checkpoint, false)) {
+				throw InternalException("Selected native graph contains an unpaired TopKey filter");
+			}
+			for (auto &pair : pairs) {
+				checkpoint();
+				auto &entry = top_keys.at(*pair.filter);
+				auto &filter = entry.logical.get().Cast<LogicalTopKeyFilter>();
+				auto program = make_shared_ptr<NativeTopKeyRecipe>(context, filter, pair.dynamic_filter_candidate);
+				program->Bind(context, filter);
+				NativeBinding(entry.selected.get()).Set(std::move(program));
+			}
+		}
+		for (auto &entry : top_ns) {
+			checkpoint();
+			auto &top = entry.logical.get().Cast<LogicalTopN>();
+			auto program = make_shared_ptr<NativeTopNRecipe>(context, top);
+			program->Bind(context, top);
+			NativeBinding(entry.selected.get()).Set(std::move(program));
+		}
+	}
+};
 void ValidateTopKeyPairs(ClientContext &context, LogicalOperator &logical) {
 	vector<NativeTopKeyPair> pairs;
 	if (!GroupByTopKey::DescribeExistingPairs(
@@ -50,6 +84,18 @@ public:
 template <class LOGICAL, class RECIPE>
 class TopEmitter final : public NativeExecutionMapping {
 public:
+	void Extract(const ExtractedOccurrence &occurrence) const override {
+		auto &bounds = occurrence.bindings.Pass<SelectedBounds>();
+		auto &node = occurrence.node;
+		auto &logical = *NativeBinding(node).local_operator;
+		if constexpr (std::is_same<LOGICAL, LogicalTopKeyFilter>::value) {
+			bounds.top_keys.emplace(logical.Cast<LogicalTopKeyFilter>(), SelectedBoundaryNode {node, logical});
+		} else {
+			bounds.top_ns.push_back({node, logical});
+			node.warn_unordered_offset = logical.Cast<LogicalTopN>().warn_unordered_offset;
+		}
+	}
+
 	void ValidateLocal(BindingValidation &validation, PhysicalExpression &node,
 	                   LogicalOperator &logical) const override {
 		if constexpr (std::is_same<LOGICAL, LogicalTopKeyFilter>::value) {

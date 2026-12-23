@@ -6106,7 +6106,11 @@ TEST_CASE("CBO checks shared producer safety once per selected CTE plan", "[cbo]
 		REQUIRE(sequence->children.size() == 2);
 		REQUIRE(sequence->children[1]->properties.order.keys.size() == 2);
 		auto start = budget.GetConsumedWork(SearchWork::GENERATE);
-		auto request = provider.GetCTEProducerRequest(*sequence, budget);
+		auto refine = memo.GetPhysicalExpression(sequence->physical_expression).op->Refinement();
+		REQUIRE(refine);
+		REQUIRE(refine->slot == 0);
+		auto task = refine->start(memo, statistics);
+		auto request = task->Next(*sequence, budget);
 		auto work = budget.GetConsumedWork(SearchWork::GENERATE) - start;
 		REQUIRE(request);
 		REQUIRE(request->order.keys.size() == 2);
@@ -6117,9 +6121,10 @@ TEST_CASE("CBO checks shared producer safety once per selected CTE plan", "[cbo]
 		for (idx_t slice : {1, 7}) {
 			start = budget.GetConsumedWork(SearchWork::GENERATE);
 			optional<RequiredProperties> resumed;
+			task = refine->start(memo, statistics);
 			for (idx_t i = 0; i <= work && !resumed; i++) {
 				SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-				resumed = provider.GetCTEProducerRequest(*sequence, budget);
+				resumed = task->Next(*sequence, budget);
 				REQUIRE((resumed || scope.IsSearchStopped()));
 			}
 			REQUIRE(resumed == request);
@@ -6330,7 +6335,7 @@ TEST_CASE("CBO staged CTE producer requests preserve job counts and selected cos
 		auto &records = engine.GetOptimizationContext(result.best->context).cost_contexts;
 		Metrics metrics {result.best->cost.total, budget.GetConsumedWork(SearchWork::GENERATE), 0, records.size()};
 		for (auto &event : engine.GetJobEvents()) {
-			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::OPTIMIZE_CTE) {
+			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::REFINE_INPUT) {
 				metrics.jobs++;
 			}
 		}
@@ -6428,7 +6433,7 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 		vector<SearchTaskId> jobs;
 		vector<SearchTaskId> parents;
 		for (auto &event : engine.GetJobEvents()) {
-			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::OPTIMIZE_CTE) {
+			if (event.type == SearchEventType::CREATED && event.key.type == SearchTaskType::REFINE_INPUT) {
 				jobs.push_back(event.task);
 			}
 		}
@@ -6480,7 +6485,11 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 		if (quota) {
 			REQUIRE(baseline);
 			const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
-			auto serial = provider.GetCTEProducerRequest(*baseline, budget);
+			auto refine = memo.GetPhysicalExpression(baseline->physical_expression).op->Refinement();
+			REQUIRE(refine);
+			REQUIRE(refine->slot == 0);
+			auto task = refine->start(memo, statistics);
+			auto serial = task->Next(*baseline, budget);
 			const auto work = budget.GetConsumedWork(SearchWork::GENERATE) - before;
 			REQUIRE(bool(serial) == !effects);
 			if (serial) {
@@ -6491,9 +6500,10 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 				auto start = budget.GetConsumedWork(SearchWork::GENERATE);
 				optional<RequiredProperties> resumed;
 				bool complete = false;
+				task = refine->start(memo, statistics);
 				for (idx_t step = 0; step <= work; step++) {
 					SearchBudget::WorkScope scope(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-					resumed = provider.GetCTEProducerRequest(*baseline, budget);
+					resumed = task->Next(*baseline, budget);
 					if (!scope.IsSearchStopped()) {
 						complete = true;
 						break;
@@ -6624,7 +6634,7 @@ TEST_CASE("CBO interrupted CTE refinement budgets retain a complete executable i
 		CHECK(budget.GetConsumedWork() <= quota);
 		vector<SearchTaskId> incomplete;
 		for (auto &event : engine.GetJobEvents()) {
-			if (event.key.type != SearchTaskType::OPTIMIZE_CTE) {
+			if (event.key.type != SearchTaskType::REFINE_INPUT) {
 				continue;
 			}
 			if (event.type == SearchEventType::CREATED) {

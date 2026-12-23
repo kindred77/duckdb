@@ -23,6 +23,9 @@ struct TableInput final : TypedPhysicalBinding<TableInput> {
 };
 class TableInputMapping final : public NativeExecutionMapping {
 public:
+	bool RequiresInputLayout() const override {
+		return true;
+	}
 	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
 	                   LogicalOperator &logical) const override {
 		auto &get = logical.Cast<LogicalGet>();
