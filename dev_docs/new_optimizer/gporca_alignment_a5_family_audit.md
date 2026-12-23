@@ -2576,3 +2576,22 @@ urecfix.mbEpAk 改后通过。独立增量树核对 33705 份输入，串行最�
 开发配置预算 300000 三份原文件另跑。identity_projection 通过，key_probe 越过第 186 行，
 首败回到第 775 行 HASH_JOIN 断言。key_union_plan 第 66 行仍选 HASH_JOIN，
 未满足 RECURSIVE_PARTIAL_KEY_JOIN。两处保留原断言。后续优先区分第 66 行是缺少候选还是成本选择。
+
+### 递归探测的键提取与命中后过滤
+
+8cbfaad5ac4，r66.YtJ0Bh 对 recursive_cte_key_union_plan.test 第 66 行原查询记录两种剪枝下的
+可执行 CostContext。部分键候选存在。同一对输入的哈希连接键工作为 21，递归探测却按
+26214.4 行计费。实际 ExtractProbeKeys 逐批引用输入列，只在归一化时执行表达式；
+状态键已由递归表维护。BuildNativeRecursiveKeyJoin 在命中后才应用非等值列比较。
+
+复用 NativeComparisonJoinWork 和 NativeScalarProperties。资格检查同时给出部分匹配与
+残余数，直接列按探测批次计，归一化表达式保留逐行成本。命中数未知时按已有连接模型估算。
+保留部分索引维护、扩容估算和一对多读取。未修改通用哈希连接或嵌套循环定价。
+
+rprice.PidHS6 的两种剪枝下，键提取为 13 批。相同输入的递归探测总成本从 230046 降到
+203845，哈希连接保持 220141，单位为模型工作量。递归根成本约 4.574 亿降到 4.411 亿，
+上下文 20 增至 22。此对照不能证明墙钟收益。独立增量树 33705 项，最高 80°C，未含
+f39114b1802 的 Rocks 改动。24 项通过，覆盖部分键有无残余、归一化、换向及原默认 SQL。
+开发配置预算 300000 下 recursive_cte_key_union_plan.test 整份通过。recursive_cte_key_probe.test
+仍在原第 775 行要求 HASH_JOIN，实际 NESTED_LOOP_JOIN。两批零跳过。通用回退结果与计划差异
+仍按[既有记录](#递归状态的通用连接回退)分列，无新增误选证据时停止该方向。

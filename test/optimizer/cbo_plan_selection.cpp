@@ -2575,6 +2575,46 @@ TEST_CASE("CBO replays one-to-many partial recursive key probes", "[cbo][cbo_pla
 	}
 }
 
+TEST_CASE("CBO extracts recursive probe keys by batch and filters hits by row", "[cbo][cbo_partial_key]") {
+	const bool residual = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true; SET debug_cbo_budget=300000"));
+	const string sql = "WITH RECURSIVE t(a,b,v) USING KEY(a,b) AS (SELECT i,i%4,1 FROM range(4096) r(i) UNION ALL "
+	                   "SELECT n.a,r.b,r.v-1 FROM t n JOIN recurring.t r ON r.a=n.a " +
+	                   string(residual ? "AND r.b<=n.b " : "") + "WHERE n.v>0) TABLE t";
+	con.BeginTransaction();
+	{
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = false;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &) {
+			    bool found = false;
+			    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+				    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+					    const auto &input = record->input;
+					    if (!record->IsExecutable() || record->enforcer ||
+					        input.operation != CostOperation::RECURSIVE_KEY_JOIN) {
+						    continue;
+					    }
+					    REQUIRE(input.recursive_partial_key);
+					    const auto &probe = input.inputs[0];
+					    const auto hits = MaxValue(probe.local_rows, input.output.local_rows);
+					    CHECK(input.extra_cpu_work == probe.Batches().chunks + (residual ? hits : 0));
+					    found = true;
+				    }
+			    }
+			    REQUIRE(found);
+		    });
+	}
+	con.Commit();
+}
+
 TEST_CASE("CBO preserves projected recursive probe and state layouts",
           "[cbo][cbo_plan_selection][cbo_projected_recursive_key]") {
 	const auto partial = GENERATE(false, true);

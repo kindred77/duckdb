@@ -1987,3 +1987,11 @@ laynew.Vxo0h7 的布局、历史归并、Memo、导出、Q16 等 34 项通过，
   reset_threads 单独去除线程覆盖，保留两核亲和，1/1。各批零跳过、零重试。
 - 结束本版 Linux 集成复核。未跑全库。本门不覆盖开发配置的 AVG 原计划断言、规划开销、
   CTE 留出损失或其他平台。未发生相关变更时复用本记录。
+
+### #6 递归键与裁列复核
+
+[输出映射](gporca_alignment_a5_family_audit.md#递归键探测的输出映射)已覆盖完整键和部分键。
+[双递归输入裁列](gporca_alignment_a5_family_audit.md#裁列后的-union-all-输入类型)已修复
+第 186 行的准入错误。[部分键成本](gporca_alignment_a5_family_audit.md#递归探测的键提取与命中后过滤)
+已恢复第 66 行原计划，key_union_plan 整份通过。key_probe 第 775 行仍为通用连接计划差异。
+未将回退结果通过计作原计划验收。
