@@ -1,3 +1,4 @@
+#include "cbo_request_fixture.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
 #include "cbo_cost_graph.hpp"
@@ -51,7 +52,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/main/extension_helper.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
@@ -101,15 +102,15 @@ idx_t OptimizerPhysicalCount(const PhysicalOperator &plan, PhysicalOperatorType 
 	}
 	return count;
 }
-class SelectedRowEstimateInspector : public NativePhysicalCandidateProvider {
+class SelectedRowEstimateInspector : public PhysicalSearchSession {
 public:
 	SelectedRowEstimateInspector(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics)
-	    : NativePhysicalCandidateProvider(context, memo, statistics) {
+	    : PhysicalSearchSession(context, memo, statistics) {
 	}
 
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                           const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto candidate = NativePhysicalCandidateProvider::GetSeedCandidate(group, required, environment, budget);
+		auto candidate = PhysicalSearchSession::GetSeedCandidate(group, required, environment, budget);
 		if (candidate) {
 			Wrap(*candidate);
 		}
@@ -117,16 +118,18 @@ public:
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
-	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto batch = NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+	                                      const SearchEnvironment &environment, SearchBudget &budget,
+	                                      optional_ptr<RequestCursor> cursor = nullptr) override {
+		auto batch = PhysicalSearchSession::PrepareCandidate(physical, required, environment, budget, cursor);
 		for (auto &candidate : batch.candidates) {
 			Wrap(candidate);
 		}
 		return batch;
 	}
 
-	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
-		auto batch = NativePhysicalCandidateProvider::GetEnforcers(selected, budget);
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget,
+	                                  optional_ptr<RequestCursor> cursor = nullptr) override {
+		auto batch = PhysicalSearchSession::GetEnforcers(selected, budget, cursor);
 		for (auto &candidate : batch.candidates) {
 			Wrap(candidate);
 		}
@@ -147,65 +150,65 @@ private:
 		    candidate.cost.operation != CostOperation::UNION_ALL && candidate.cost.operation != CostOperation::SORT) {
 			return;
 		}
-		auto finalize = std::move(candidate.finalize);
+		auto finalize = std::move(candidate.pricing);
 		auto parameters = candidate.parameters;
 		auto cost = candidate.cost;
-		auto derive = candidate.derive;
+		auto derive = candidate.properties;
 		auto implementation = candidate.implementation;
-		candidate.finalize = [this, finalize, cost, derive, parameters,
-		                      implementation](const CostContext &cost_context, SearchBudget &budget,
-		                                      bool initial) -> optional<FinalizedCandidate> {
-			const auto &context_key = cost_context.key;
-			const auto &selected = cost_context.children;
-			const auto &required = context_key.required;
-			optional<FinalizedCandidate> result;
-			if (finalize) {
-				result = finalize(cost_context, budget, initial);
-			} else {
-				FinalizedCandidate value;
-				value.implementation = implementation;
-				value.parameters = parameters;
-				vector<reference<const DerivedProperties>> properties;
-				for (auto &child : selected) {
-					properties.push_back(child->properties);
-				}
-				value.properties = derive(required, properties);
-				value.cost = cost;
-				result = std::move(value);
-			}
-			if (result) {
-				REQUIRE_FALSE(selected.empty());
-				REQUIRE(result->cost.inputs.size() == selected.size());
-				double global_rows = 0;
-				double local_rows = 0;
-				bool unknown = false;
-				for (idx_t i = 0; i < selected.size(); i++) {
-					CAPTURE(result->cost.operation, selected[i]->expression.index, i);
-					REQUIRE(result->cost.inputs[i].global_rows == selected[i]->cost.global_rows);
-					REQUIRE(result->cost.inputs[i].local_rows == selected[i]->cost.local_rows);
-					REQUIRE(result->cost.inputs[i].has_unknown_rows == selected[i]->cost.statistics_unknown);
-					global_rows += selected[i]->cost.global_rows;
-					local_rows += selected[i]->cost.local_rows;
-					unknown = unknown || selected[i]->cost.statistics_unknown;
-				}
-				REQUIRE(result->cost.output.global_rows == global_rows);
-				REQUIRE(result->cost.output.local_rows == local_rows);
-				REQUIRE(result->cost.output.has_unknown_rows == unknown);
-				const auto &recipe = GetParameters(*result);
-				REQUIRE(recipe.estimated_cardinality == idx_t(global_rows));
-				inspected_enforcers += !recipe.enforced_order.keys.empty();
-				inspected_scalar += result->cost.operation == CostOperation::PROJECTION;
-				inspected++;
-				if (result->cost.operation == CostOperation::SORT) {
-					inspected_sorts++;
-				} else if (result->cost.operation == CostOperation::UNION_ALL) {
-					inspected_unions++;
-				} else {
-					inspected_projections++;
-				}
-			}
-			return result;
-		};
+		candidate.pricing = cbo::MakeFixturePrice(
+		    [this, finalize, cost, derive, parameters, implementation](
+		        const CostContext &cost_context, SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
+			    const auto &context_key = cost_context.key;
+			    const auto &selected = cost_context.children;
+			    const auto &required = context_key.required;
+			    optional<FinalizedCandidate> result;
+			    if (finalize) {
+				    result = finalize.Evaluate(cost_context, budget, initial);
+			    } else {
+				    FinalizedCandidate value;
+				    value.implementation = implementation;
+				    value.parameters = parameters;
+				    vector<reference<const DerivedProperties>> properties;
+				    for (auto &child : selected) {
+					    properties.push_back(child->properties);
+				    }
+				    value.properties = derive->Derive(required, properties);
+				    value.cost = cost;
+				    result = std::move(value);
+			    }
+			    if (result) {
+				    REQUIRE_FALSE(selected.empty());
+				    REQUIRE(result->cost.inputs.size() == selected.size());
+				    double global_rows = 0;
+				    double local_rows = 0;
+				    bool unknown = false;
+				    for (idx_t i = 0; i < selected.size(); i++) {
+					    CAPTURE(result->cost.operation, selected[i]->expression.index, i);
+					    REQUIRE(result->cost.inputs[i].global_rows == selected[i]->cost.global_rows);
+					    REQUIRE(result->cost.inputs[i].local_rows == selected[i]->cost.local_rows);
+					    REQUIRE(result->cost.inputs[i].has_unknown_rows == selected[i]->cost.statistics_unknown);
+					    global_rows += selected[i]->cost.global_rows;
+					    local_rows += selected[i]->cost.local_rows;
+					    unknown = unknown || selected[i]->cost.statistics_unknown;
+				    }
+				    REQUIRE(result->cost.output.global_rows == global_rows);
+				    REQUIRE(result->cost.output.local_rows == local_rows);
+				    REQUIRE(result->cost.output.has_unknown_rows == unknown);
+				    const auto &recipe = GetParameters(*result);
+				    REQUIRE(recipe.estimated_cardinality == idx_t(global_rows));
+				    inspected_enforcers += !recipe.enforced_order.keys.empty();
+				    inspected_scalar += result->cost.operation == CostOperation::PROJECTION;
+				    inspected++;
+				    if (result->cost.operation == CostOperation::SORT) {
+					    inspected_sorts++;
+				    } else if (result->cost.operation == CostOperation::UNION_ALL) {
+					    inspected_unions++;
+				    } else {
+					    inspected_projections++;
+				    }
+			    }
+			    return result;
+		    });
 	}
 };
 
@@ -1214,7 +1217,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 				}
 				SearchBudget budget(*con.context, quota);
 				NativeStatisticsProvider statistics(*con.context, memo, budget);
-				NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+				PhysicalSearchSession provider(*con.context, memo, statistics);
 				REQUIRE(source_alias.IsValid());
 				RequiredProperties alias_request;
 				alias_request.columns = alias_columns;
@@ -3514,7 +3517,7 @@ TEST_CASE("CBO native filters extract comma joins without losing source occurren
 			REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 			REQUIRE(memo.GetVersion() == version);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider);
@@ -3706,8 +3709,8 @@ TEST_CASE("CBO row-preserving candidates retain selected child cardinality", "[c
 				SearchEnvironment environment;
 				auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
 				REQUIRE(candidate);
-				REQUIRE(candidate->finalize);
-				auto finalized = candidate->finalize(
+				REQUIRE(candidate->pricing);
+				auto finalized = candidate->pricing.Evaluate(
 				    DirectFinalizationContext(*result.best, required, environment, {unknown}), control_budget, false);
 				REQUIRE(finalized);
 				REQUIRE(finalized->cost.inputs[0].has_unknown_rows);
@@ -3788,13 +3791,13 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 		REQUIRE(result.best);
 		REQUIRE(provider.inspected_unions > 0);
 		REQUIRE(result.best->children.size() == 2);
-		NativePhysicalCandidateProvider controls(*con.context, memo, statistics);
+		PhysicalSearchSession controls(*con.context, memo, statistics);
 		SearchBudget control_budget(*con.context, 1000000);
 		SearchEnvironment environment;
 		auto candidate = controls.GetSeedCandidate(root, required, environment, control_budget);
 		REQUIRE(candidate);
 		REQUIRE(candidate->cost.operation == CostOperation::UNION_ALL);
-		REQUIRE(candidate->finalize);
+		REQUIRE(candidate->pricing);
 		auto version = memo.GetVersion();
 		auto representative_rows = statistics.GetGroupStatistics(root).GetEstimatedRows();
 		struct RowCase {
@@ -3835,7 +3838,7 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 			owner.derive_plan_statistics = true;
 			owner.DeriveStatistics(memo, statistics, control_budget);
 			CHECK(owner.statistics->cardinality == CardinalityValue(entry.left) + CardinalityValue(entry.right));
-			auto finalized = candidate->finalize(owner, control_budget, false);
+			auto finalized = candidate->pricing.Evaluate(owner, control_budget, false);
 			REQUIRE(finalized);
 			REQUIRE(finalized->cost.inputs[0].global_rows == entry.left_cost);
 			REQUIRE(finalized->cost.inputs[1].global_rows == entry.right_cost);
@@ -3851,33 +3854,36 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 			auto right = result.best->children[1];
 			left->cost.global_rows = invalid;
 			REQUIRE_THROWS_MATCHES(
-			    candidate->finalize(DirectFinalizationContext(*result.best, required, environment, {left, right}),
-			                        control_budget, false),
+			    candidate->pricing.Evaluate(
+			        DirectFinalizationContext(*result.best, required, environment, {left, right}), control_budget,
+			        false),
 			    std::exception,
 			    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected child row estimate")));
 			left->cost.global_rows = 1;
 			left->cost.local_rows = invalid;
 			REQUIRE_THROWS_MATCHES(
-			    candidate->finalize(DirectFinalizationContext(*result.best, required, environment, {left, right}),
-			                        control_budget, false),
+			    candidate->pricing.Evaluate(
+			        DirectFinalizationContext(*result.best, required, environment, {left, right}), control_budget,
+			        false),
 			    std::exception,
 			    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Invalid selected child row estimate")));
 		}
 		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(DirectFinalizationContext(*result.best, required, environment, {}), control_budget,
-		                        false),
+		    candidate->pricing.Evaluate(DirectFinalizationContext(*result.best, required, environment, {}),
+		                                control_budget, false),
 		    std::exception,
 		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete native cost statistics")));
 		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(
+		    candidate->pricing.Evaluate(
 		        DirectFinalizationContext(*result.best, required, environment, {result.best->children[0]}),
 		        control_budget, false),
 		    std::exception,
 		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale or incomplete native cost statistics")));
 		REQUIRE_THROWS_MATCHES(
-		    candidate->finalize(DirectFinalizationContext(*result.best, required, environment,
-		                                                  {shared_ptr<const CostContext>(), result.best->children[1]}),
-		                        control_budget, false),
+		    candidate->pricing.Evaluate(
+		        DirectFinalizationContext(*result.best, required, environment,
+		                                  {shared_ptr<const CostContext>(), result.best->children[1]}),
+		        control_budget, false),
 		    std::exception,
 		    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("require the selected child pair")));
 		REQUIRE(memo.GetVersion() == version);
@@ -4487,7 +4493,7 @@ TEST_CASE("Complete native product search competes with its costed conditional C
 		NativeRuleSearch rules(native, memo, budget, registry);
 		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEnvironment environment;

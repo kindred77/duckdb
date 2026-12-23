@@ -16,7 +16,7 @@
 | 实际固定物理执行 | 原生固定 Join 根矩阵为关系数 2–8 × 三种预算，共 21 组、42 次执行；完整类型/元组多重集与实际固定根指针保持一致。7 组零预算明确检查实际 Hash Join 数量为关系数减一。 |
 | 旧消费者退出 | 手动调用子请求的统计、候选及优化器测试均迁移为完整物理槽向量，保留原属性/统计断言；实际生产请求发起点仍只有 Seed 和 Expression Job，原生包装仅转发同一向量。 |
 
-相关实现：[search_engine.hpp](../../../../src/include/duckdb/optimizer/cbo/search_engine.hpp)、[search_engine.cpp](../../../../src/optimizer/cbo/search_engine.cpp)、[physical_candidate.cpp](../../../../src/optimizer/cbo/physical_candidate.cpp)。
+相关实现：[search_engine.hpp](../../../../src/include/duckdb/optimizer/cbo/search_engine.hpp)、[search_engine.cpp](../../../../src/optimizer/cbo/search_engine.cpp)、`physical_candidate.cpp`（基线）。
 
 ## 验证与适用边界
 

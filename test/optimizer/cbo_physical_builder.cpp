@@ -30,6 +30,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/execution/operator/helper/physical_prepare.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 
 using namespace duckdb;
@@ -485,16 +486,41 @@ TEST_CASE("CBO direct physical builder executes ordinary selected plans",
 	CHECK(collections == 1);
 }
 
-TEST_CASE("CBO native builder retains the native debug vector wrapper", "[cbo][cbo_physical_builder]") {
+TEST_CASE("CBO native builder retains the native debug vector wrapper",
+          "[cbo][cbo_physical_builder][cbo_root_verification]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_verify_vector='dictionary_operator'"));
 	con.BeginTransaction();
 	auto logical = BindPhysicalQuery(con, "SELECT 42");
-	auto selection = MakeNativeBuilderFixture(*con.context, std::move(logical));
-	auto plan = SealAndTranslate(*con.context, std::move(selection));
+	cbo::PhysicalPlan selection;
+	selection.root = MakeNativeBuilderFixture(*con.context, std::move(logical));
+	auto sealed = NativePlanSelection::Seal(*con.context, std::move(selection));
+	REQUIRE_NO_FAIL(con.Query("RESET debug_verify_vector"));
+	auto plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
 	REQUIRE(plan->Root().type == PhysicalOperatorType::VERIFY_VECTOR);
 	REQUIRE(plan->Root().GetTypes() == vector<LogicalType> {LogicalType::INTEGER});
+	con.Rollback();
+}
+
+TEST_CASE("CBO freezes verification for PREPARE and its independent plan",
+          "[cbo][cbo_physical_builder][cbo_direct_statement][cbo_root_verification]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("PREPARE frozen_check AS SELECT 17 AS answer");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	CostBasedOptimizer optimizer(*planner.binder, *con.context);
+	auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
+	auto sealed = NativePlanSelection::Seal(*con.context, std::move(selected));
+	REQUIRE_NO_FAIL(con.Query("SET debug_verify_vector='dictionary_operator'"));
+	auto plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+	REQUIRE(plan->Root().type == PhysicalOperatorType::PREPARE);
+	auto &inner = plan->Root().Cast<PhysicalPrepare>().prepared->physical_plan;
+	REQUIRE(inner);
+	CHECK(inner->Root().type != PhysicalOperatorType::VERIFY_VECTOR);
 	con.Rollback();
 }
 

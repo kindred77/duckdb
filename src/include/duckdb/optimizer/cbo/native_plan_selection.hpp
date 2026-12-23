@@ -1,7 +1,8 @@
 #pragma once
 #include "duckdb/execution/aggregate_plan.hpp"
 
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/implementation_offers.hpp"
+#include "duckdb/optimizer/cbo/selection_catalog.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 
 #include "duckdb/execution/cbo_plan_translator.hpp"
@@ -96,9 +97,8 @@ public:
 	static cbo::SealedPhysicalPlan Seal(ClientContext &context, cbo::PhysicalPlan plan);
 
 	static unique_ptr<cbo::PhysicalExpression>
-	ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
-	                    const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
-	                    optional_ptr<Binder> binder = nullptr,
+	ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected, const SelectionCatalog &provider,
+	                    SearchBudget &budget, optional_ptr<Binder> binder = nullptr,
 	                    NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
 
 	//! Consume the node-local semantics as an ordinary logical tree for inspection.

@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/execution/operator/join/physical_cross_product.hpp"
@@ -165,7 +166,9 @@ TEST_CASE("CBO SQL uses connection publications and preserves a prepared version
 	REQUIRE(first->binds == 0);
 	{
 		auto prepared = con.Prepare(sql);
-		REQUIRE_FALSE(prepared->HasError());
+		if (prepared->HasError()) {
+			FAIL(prepared->GetError());
+		}
 		REQUIRE(first->bound == 1);
 		REQUIRE(first->binds == 1);
 		cbo::PublicationSnapshot::Replace(*con.context, {ProductSnapshot(second, 2, true)});
@@ -223,7 +226,7 @@ TEST_CASE("CBO published binary operators compete with native plans and retain t
 			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 			SearchBudget budget(*con.context, 100000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics, registry);
+			PhysicalSearchSession provider(*con.context, memo, statistics, registry);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, true);

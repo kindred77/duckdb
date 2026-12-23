@@ -8,7 +8,7 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include <optional>
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -829,7 +829,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
 	NativeStatisticsProvider statistics(context, memo, budget);
-	NativePhysicalCandidateProvider provider(context, memo, statistics, registry);
+	PhysicalSearchSession provider(context, memo, statistics, registry);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto environment = options.environment;

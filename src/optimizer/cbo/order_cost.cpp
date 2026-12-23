@@ -1,3 +1,4 @@
+#include "fixed_request.hpp"
 #include "order_cost.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "source_statistics.hpp"
@@ -309,16 +310,8 @@ bool OrderEnforcement::Prepare(ClientContext &context, const Memo &memo, NativeS
 		RequiredProperties child;
 		definition->RequireInput(0, required, child);
 		child.columns = columns;
-		result.child_request = [child](idx_t index, const OptimizationContextKey &,
-		                               const vector<shared_ptr<const CostContext>> &) {
-			if (index) {
-				throw InternalException("Invalid native sort enforcer child");
-			}
-			return ChildOptimizationRequest(child);
-		};
-		result.derive = [properties](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-			return properties;
-		};
+		result.inputs = make_shared_ptr<FixedInputs>(vector<RequiredProperties> {std::move(child)});
+		result.properties = make_shared_ptr<FixedProperties>(std::move(properties));
 		auto estimate = statistics.GetExpressionEstimate(result.expression);
 		result.op->ConfigureCost(result.cost);
 		result.cost.output =

@@ -24,7 +24,20 @@ add_library_unity(
   search_engine.cpp
   native_implementation.cpp
   physical_implementation_rules.cpp
-  physical_candidate.cpp
+  search_snapshot.cpp
+  recipe_catalog.cpp
+  implementation_matcher.cpp
+  input_requirements.cpp
+  selected_cost.cpp
+  recipe_builder.cpp
+  order_enforcer.cpp
+  published_request.cpp
+  request_properties.cpp
+  expression_request.cpp
+  seed_planner.cpp
+  request_scheduler.cpp
+  selected_sources.cpp
+  physical_search_session.cpp
   physical_plan_seal.cpp
   access_cost.cpp
   pipeline_execution.cpp

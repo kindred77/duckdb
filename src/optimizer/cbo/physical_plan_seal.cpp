@@ -98,7 +98,9 @@ void cbo::NativeExecutionMapping::ValidateOrigin(PhysicalExpression &node, Logic
 	if (auto rejection = NativeAdmission::Rejection(logical, binding.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
-	if (NativeImplementation(node.op->family) != binding.implementation ||
+	// Statement rules own their primary family outside the relational registry.
+	if ((node.op->family != NativeFamily(binding.implementation) &&
+	     NativeImplementation(node.op->family) != binding.implementation) ||
 	    !node.op->AcceptsArity(node.children.size())) {
 		throw InternalException("Selected physical operator changed before sealing");
 	}
@@ -201,7 +203,7 @@ cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::P
 	    },
 	    [&]() { context.InterruptCheck(); });
 	FreezeSelectedBindings(context, *selected);
-	return cbo::SealedPhysicalPlan(context, std::move(plan));
+	return cbo::SealedPhysicalPlan(context, std::move(plan), NativeRootVerification(context));
 }
 
 } // namespace duckdb

@@ -3,6 +3,7 @@
 #include "duckdb/optimizer/cbo/physical_plan.hpp"
 
 namespace duckdb {
+enum class DebugVectorVerification : uint8_t;
 class ClientContext;
 class NativePlanSelection;
 class CBOPlanTranslator;
@@ -20,11 +21,13 @@ public:
 	SealedPhysicalPlan(const SealedPhysicalPlan &) = delete;
 
 private:
-	SealedPhysicalPlan(ClientContext &context_p, PhysicalPlan plan_p) : context(context_p), plan(std::move(plan_p)) {
+	SealedPhysicalPlan(ClientContext &context_p, PhysicalPlan plan_p, DebugVectorVerification verification)
+	    : context(context_p), plan(std::move(plan_p)), verification(verification) {
 	}
 
 	ClientContext &context;
 	PhysicalPlan plan;
+	const DebugVectorVerification verification;
 };
 
 } // namespace cbo

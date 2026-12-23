@@ -38,13 +38,16 @@ void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 ChildOptimizationRequest SearchCandidate::RequestChild(NativeStatisticsProvider &statistics, idx_t slot,
                                                        const OptimizationContextKey &parent,
                                                        const vector<shared_ptr<const CostContext>> &selected) const {
-	if (!op || slot >= children.size() || !child_request) {
+	if (!op || slot >= children.size() || !inputs) {
 		throw InternalException("Invalid physical input request");
 	}
-	auto result = child_request(slot, parent, selected);
+	auto result = inputs->Request(slot, parent, selected);
+	if (refined_input && refined_input->first == slot) {
+		result.required = refined_input->second;
+	}
 	op->RefineInput({slot, optimization_request, expression, parent, selected, statistics}, result);
-	if (request_statistics) {
-		request_statistics(slot, parent, result);
+	if (statistics_demand) {
+		statistics_demand->Apply(slot, parent, result);
 	}
 	return result;
 }
@@ -818,11 +821,11 @@ struct SearchEngine::State {
 		budget.RecordMandatoryWork();
 		if (!candidate.implementation.IsValid() || !candidate.physical_operator.IsValid() || !candidate.op ||
 		    candidate.op->family != candidate.physical_operator || !candidate.expression.IsValid() ||
-		    (!candidate.derive && !candidate.finalize) || (!candidate.children.empty() && !candidate.child_request) ||
+		    (!candidate.properties && !candidate.pricing) || (!candidate.children.empty() && !candidate.inputs) ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key.group) {
 			throw InternalException("Invalid CBO implementation descriptor");
 		}
-		if (!candidate.finalize && candidate.children.size() != candidate.cost.inputs.size()) {
+		if (!candidate.pricing && candidate.children.size() != candidate.cost.inputs.size()) {
 			throw InternalException("CBO implementation child arity mismatch");
 		}
 		candidate.GetChildOptimizationOrder();
@@ -1075,8 +1078,8 @@ struct SearchEngine::State {
 			plan->DeriveStatistics(memo, statistics, budget);
 		}
 		FinalizedCandidate finalized;
-		if (candidate.finalize) {
-			auto result = candidate.finalize(*plan, budget, initial);
+		if (candidate.pricing) {
+			auto result = candidate.pricing.Evaluate(*plan, budget, initial);
 			CheckStable();
 			if (!result) {
 				if (suspended && budget.IsExhausted()) {
@@ -1091,7 +1094,8 @@ struct SearchEngine::State {
 		} else {
 			finalized.implementation = candidate.implementation;
 			finalized.parameters = candidate.parameters;
-			finalized.properties = candidate.derive(context.key.required, ChildPropertyReferences(children));
+			finalized.properties =
+			    candidate.properties->Derive(context.key.required, ChildPropertyReferences(children));
 			finalized.cost = candidate.cost;
 			CheckStable();
 		}
@@ -1499,7 +1503,7 @@ struct SearchEngine::State {
 					children.resize(order.size());
 					initialized = true;
 				}
-				if (!candidate.finalize) {
+				if (!candidate.pricing) {
 					auto input = search.CostForContext(candidate.cost, owner.key);
 					CostEstimate lower;
 					try {
@@ -1601,7 +1605,7 @@ struct SearchEngine::State {
 				}
 				if (enforcement == cbo::Enforcement::REQUIRED) {
 					if (enforcers.empty()) {
-						auto batch = search.implementations.GetEnforcers(*pending, search.budget);
+						auto batch = search.implementations.GetEnforcers(*pending, search.budget, preparation);
 						search.CheckStable();
 						if (search.budget.IsExhausted()) {
 							return SearchJobResult::YIELD;
@@ -1694,16 +1698,7 @@ struct SearchEngine::State {
 						return false;
 					}
 					auto refined = candidate;
-					auto child_request = refined.child_request;
-					refined.child_request = [child_request, slot = refinement->slot, required = *refined_request](
-					                            idx_t index, const OptimizationContextKey &parent,
-					                            const vector<shared_ptr<const CostContext>> &previous) {
-						auto result = child_request(index, parent, previous);
-						if (index == slot) {
-							result.required = required;
-						}
-						return result;
-					};
+					refined.refined_input = make_pair(refinement->slot, *refined_request);
 					refined_task = search.scheduler->ScheduleJob(
 					    {SearchTaskType::REFINE_INPUT, context.index, search.next_refinement++, search.run},
 					    make_uniq<ExpressionOptimizationJob>(search, context, std::move(refined), true));
@@ -1761,6 +1756,7 @@ struct SearchEngine::State {
 		bool initialized = false;
 		bool priced = false;
 		FrontierCursor frontier;
+		RequestCursor preparation;
 		vector<SearchCandidate> enforcers;
 		idx_t next_enforcer = 0;
 		ExpressionOptimizationState phase = ExpressionOptimizationState::INITIALIZED;
@@ -1827,8 +1823,8 @@ struct SearchEngine::State {
 							batch.candidates.push_back(std::move(*owner.prepared_seed));
 							owner.prepared_seed.reset();
 						} else {
-							batch = search.implementations.PrepareCandidate(physical, owner.key.required,
-							                                                owner.key.environment, search.budget);
+							batch = search.implementations.PrepareCandidate(
+							    physical, owner.key.required, owner.key.environment, search.budget, preparation);
 						}
 						search.CheckStable();
 						if (!batch.complete) {
@@ -1988,6 +1984,7 @@ struct SearchEngine::State {
 		idx_t next_enforcer = 0;
 		idx_t request_count = 0;
 		idx_t next_request = 1;
+		RequestCursor preparation;
 		vector<SearchCandidate> pending_candidates;
 		vector<SearchCandidate> candidate_heap;
 		idx_t next_expression = 0;

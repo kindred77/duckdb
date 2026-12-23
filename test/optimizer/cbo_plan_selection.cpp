@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -3513,7 +3514,7 @@ TEST_CASE("CBO binds blockwise and hash residual predicates against both full in
 			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 			SearchBudget budget(*con.context, 300000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider);
@@ -3591,7 +3592,7 @@ TEST_CASE("CBO prices and constructs single and double range joins",
 			                              binder);
 			SearchBudget budget(*con.context, 300000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -3754,7 +3755,7 @@ TEST_CASE("CBO full native selection constructs the actual searched join winner"
 		    BindSelectedQuery(con, memo, "SELECT a.k,b.k FROM " + table + " a JOIN " + table + " b ON a.k=b.k", binder);
 		SearchBudget budget(*con.context, 200000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -3942,7 +3943,7 @@ TEST_CASE("CBO prices ordinary, staged and lookup scans and binds only the froze
 			auto root = memo.InsertLogicalPlan(std::move(source));
 			SearchBudget budget(*con.context, 100000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -4050,7 +4051,7 @@ TEST_CASE("CBO physical instances retain immutable winners and independent bindi
 		auto root = BindSelectedQuery(con, memo, "SELECT i + 1 FROM range(10) t(i) WHERE i > 2", binder);
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider);
 		auto result = engine.Optimize(root, RequiredProperties());
 		REQUIRE(result.best);
@@ -4088,7 +4089,7 @@ TEST_CASE("CBO direct physical extraction preserves the projection and filter ab
 	const auto root = BindSelectedQuery(con, memo, "SELECT k + 1 FROM cs_filtered WHERE k > 0", binder);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -4172,7 +4173,7 @@ TEST_CASE("CBO direct physical extraction expands a shared CostContext for each 
 	REQUIRE(memo.GetOriginalOutputBindings(groups[0]) != memo.GetOriginalOutputBindings(groups[1]));
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -4226,7 +4227,7 @@ TEST_CASE("CBO direct physical extraction owns the selected zero-budget enforcer
 		auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
 		SearchBudget budget(*con.context, 0);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
@@ -4285,7 +4286,7 @@ TEST_CASE("CBO selected sort enforcer extracts and builds with zero optional quo
 	auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, ""}};
@@ -4311,8 +4312,8 @@ TEST_CASE("CBO extraction rejects a selection registered by another native provi
 	auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider first(*con.context, memo, statistics);
-	NativePhysicalCandidateProvider other(*con.context, memo, statistics);
+	PhysicalSearchSession first(*con.context, memo, statistics);
+	PhysicalSearchSession other(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = first.GetOutputColumns(root, budget);
 	SearchEngine first_engine(memo, statistics, budget, first);
@@ -4338,7 +4339,7 @@ TEST_CASE("CBO selected enforcer and root layout respect typed group aliases", "
 	memo.MergeGroups(root, alias, {1, 0});
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
@@ -4404,7 +4405,7 @@ TEST_CASE("CBO logical inspection does not run final native dependency callbacks
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -4427,7 +4428,7 @@ TEST_CASE("CBO native selection rejects malformed or stale graphs and preserves 
 	auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -4521,7 +4522,7 @@ TEST_CASE("CBO sealed scan filter projection translates once after search and ex
 			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 			SearchBudget budget(*con.context, allowance);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider);
@@ -4594,7 +4595,7 @@ TEST_CASE("CBO searched native graphs execute after Memo and Binder destruction"
 			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 			SearchBudget budget(*con.context, query == 2 ? 0 : 200000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			if (enforce) {
@@ -4660,7 +4661,7 @@ TEST_CASE("CBO rejected native view changes leave the Memo unchanged", "[cbo][cb
 	auto expression = memo.GetRepresentativeExpressionId(root);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -4702,7 +4703,7 @@ TEST_CASE("CBO selected collation enforcers execute native string ordering", "[c
 			auto root = BindSelectedQuery(con, memo, sql, binder);
 			SearchBudget budget(*con.context, 0);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			required.order.keys = {{0, OrderType::DESCENDING, OrderByNullType::NULLS_FIRST, collation},
@@ -4770,7 +4771,7 @@ TEST_CASE("CBO selected enforcers preserve native normalized type ordering", "[c
 			auto root = BindSelectedQuery(con, memo, sql, binder);
 			SearchBudget budget(*con.context, 0);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
@@ -4845,7 +4846,7 @@ TEST_CASE("CBO source proofs match native graphs across blocking and composite r
 			auto root = BindSelectedQuery(con, memo, entry.sql, binder);
 			SearchBudget budget(*con.context, limit);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider);
@@ -4881,7 +4882,7 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 	                              binder);
 	SearchBudget budget(*con.context, work_limit);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -4926,7 +4927,7 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 	auto union_root =
 	    BindSelectedQuery(con, union_memo, "SELECT k FROM cs_sources UNION ALL SELECT k FROM cs_sources", binder);
 	NativeStatisticsProvider union_statistics(*con.context, union_memo, budget);
-	NativePhysicalCandidateProvider union_provider(*con.context, union_memo, union_statistics);
+	PhysicalSearchSession union_provider(*con.context, union_memo, union_statistics);
 	RequiredProperties union_required;
 	union_required.columns = union_provider.GetOutputColumns(union_root, budget);
 	SearchEngine union_engine(union_memo, union_statistics, budget, union_provider);
@@ -4992,7 +4993,7 @@ TEST_CASE("CBO fixed Window selections execute native modes after provider lifet
 			auto root = BindSelectedQuery(con, memo, sql, binder);
 			SearchBudget budget(*con.context, optional_work);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider);
@@ -5095,7 +5096,7 @@ TEST_CASE("CBO fixed Window metadata preserves volatile RANGE evaluation counts"
 		auto root = BindSelectedQuery(con, memo, sql, binder);
 		SearchBudget budget(*con.context, optional_work);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -5216,7 +5217,7 @@ TEST_CASE("CBO fixed aggregate metadata survives provider lifetime under zero bu
 
 			SearchBudget budget(*con.context, optional_work);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider);
@@ -5275,7 +5276,7 @@ TEST_CASE("CBO extraction rejects mixed stage and statistics selection graphs", 
 	auto root = BindSelectedQuery(con, memo, "SELECT 42 x", binder);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -5335,7 +5336,7 @@ TEST_CASE("CBO native first path executes fixed scan filter project join and sor
 			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 			SearchBudget budget(*con.context, limit);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
@@ -5447,7 +5448,7 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
@@ -5605,7 +5606,7 @@ TEST_CASE("CBO CTE consumers inherit selected producer ordering and native excha
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 200000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -5715,7 +5716,7 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	}
 	SearchBudget budget(*con.context, 200000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -5785,22 +5786,22 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	// Switching only the producer must invalidate a suspended order, even for identical statistics.
 	auto candidate = provider.GetSeedCandidate(consumer->key.group, consumer->key.required, {}, budget);
 	REQUIRE(candidate);
-	REQUIRE(candidate->finalize);
+	REQUIRE(candidate->pricing);
 	auto owner = *selected.best;
 	owner.state = CostContextState::COSTING;
 	const auto before = budget.GetConsumedWork();
-	auto complete = candidate->finalize(owner, budget, false);
+	auto complete = candidate->pricing.Evaluate(owner, budget, false);
 	REQUIRE(complete);
 	REQUIRE(complete->properties.order == ordered.order);
 	const auto work = budget.GetConsumedWork() - before;
 	REQUIRE(work > 2);
 	{
 		SearchBudget::WorkScope scope(budget, work - 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		REQUIRE_FALSE(candidate->finalize(owner, budget, false));
+		REQUIRE_FALSE(candidate->pricing.Evaluate(owner, budget, false));
 		REQUIRE(scope.IsSearchStopped());
 	}
 	owner.key.inputs.cte_plans = consumer->key.inputs.cte_plans;
-	auto rebound = candidate->finalize(owner, budget, false);
+	auto rebound = candidate->pricing.Evaluate(owner, budget, false);
 	REQUIRE(rebound);
 	CHECK(rebound->properties.order.keys.empty());
 	CHECK(rebound->properties.native_source_order == consumer->properties.native_source_order);
@@ -5859,7 +5860,7 @@ TEST_CASE("CBO shared CTE consumers keep incompatible property requests independ
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, pruning);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -5996,7 +5997,7 @@ TEST_CASE("CBO CTE consumer sort keeps its enforced order through fixed native e
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 200000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, pruning);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -6090,7 +6091,7 @@ TEST_CASE("CBO checks shared producer safety once per selected CTE plan", "[cbo]
 		auto root = BindSelectedQuery(con, memo, sql, binder);
 		SearchBudget budget(*con.context, 200000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -6201,7 +6202,7 @@ TEST_CASE("CBO bounds nested CTE seed work under sustained memory pressure", "[c
 		auto root = BindSelectedQuery(con, memo, sql, binder);
 		SearchBudget budget(*con.context, allowance);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEnvironment environment;
@@ -6261,7 +6262,7 @@ TEST_CASE("CBO nested CTE seeds preserve the materialization fallback until adap
 	                              binder);
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEnvironment environment;
@@ -6311,7 +6312,7 @@ TEST_CASE("CBO staged CTE producer requests preserve job counts and selected cos
 		auto root = BindSelectedQuery(con, memo, sql, binder);
 		SearchBudget budget(*con.context, 200000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""},
@@ -6405,7 +6406,7 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""},
@@ -6585,7 +6586,7 @@ TEST_CASE("CBO CTE selection rejects a query that retained a different producer 
 	    BindSelectedQuery(con, memo, "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_mixed) SELECT k FROM q", binder);
 	SearchBudget budget(*con.context, 200000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -6623,7 +6624,7 @@ TEST_CASE("CBO interrupted CTE refinement budgets retain a complete executable i
 		    con, memo, "WITH q AS MATERIALIZED (SELECT k,v FROM cs_cte_budget) SELECT k,v FROM q", binder);
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
@@ -6678,7 +6679,7 @@ TEST_CASE("CBO CTE construction rejects changed planning policy before native de
 	    BindSelectedQuery(con, memo, "WITH q AS MATERIALIZED (SELECT k FROM cs_cte_frozen) SELECT k FROM q", binder);
 	SearchBudget budget(*con.context, 200000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -6745,7 +6746,7 @@ TEST_CASE("CBO fixed CTE graphs preserve all native adaptive fanout modes across
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 200000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -6980,7 +6981,7 @@ CTELifecyclePlan PrepareFixedSharingPlan(Connection &con, const string &sql, idx
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider, !execution_policy);
@@ -9254,7 +9255,7 @@ TEST_CASE("CBO adaptive CTE search retains a streamable fixed graph under its na
 			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 			SearchBudget budget(*con.context, quota);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -9648,7 +9649,7 @@ TEST_CASE("CBO initial plans can build a CTE with required native batch indexes"
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	required.native_source_batch_index = true;
@@ -9727,7 +9728,7 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 200000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	const auto seeds = provider.GetSeedCandidates(root, required, {}, budget);
@@ -9913,7 +9914,7 @@ TEST_CASE("CBO aggregate work follows shared native argument projections",
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -10008,7 +10009,7 @@ TEST_CASE("CBO scalar aggregate work distinguishes native state dispatch paths",
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -10082,7 +10083,7 @@ TEST_CASE("CBO grouped aggregate state work follows native grouping sets",
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -10153,7 +10154,7 @@ TEST_CASE("CBO hash aggregate costs selected scan key overlap", "[cbo][cbo_plan_
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -10226,7 +10227,7 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -10290,7 +10291,7 @@ TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -10374,7 +10375,7 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider, false);
@@ -10622,7 +10623,7 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 			auto root = BindSelectedQuery(con, memo, sql, binder);
 			SearchBudget budget(*con.context, 100000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics, registry);
+			PhysicalSearchSession provider(*con.context, memo, statistics, registry);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, false);

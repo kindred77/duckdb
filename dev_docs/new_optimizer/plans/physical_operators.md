@@ -24,7 +24,7 @@ CBO 按 GPORCA 的职责划分建立自己的物理算子体系。Implementation
 | 当前代码 | 审查发现与改造要求 |
 | --- | --- |
 | [Memo 物理描述](../../../src/include/duckdb/optimizer/cbo/memo.hpp)与[插入去重](../../../src/optimizer/cbo/memo.cpp) | 实现 ID、逻辑来源、版本、顺序和孩子参与去重。引入物理算子自身的结构哈希与等价判断，保留必要的出现身份、槽位和版本保护。 |
-| [候选提供器](../../../src/optimizer/cbo/physical_candidate.cpp)与[抽取器](../../../src/optimizer/cbo/native_plan_selection.cpp) | `AppendImplementationTemplates` 复制逻辑子组，`CheckPlan` 要求非 enforcer 的物理孩子与原逻辑孩子相同。这会拒绝跨节点融合。必须从规则提交到抽取一并改造，不能只删断言。 |
+| 基线 `physical_candidate.cpp`与[抽取器](../../../src/optimizer/cbo/native_plan_selection.cpp) | `AppendImplementationTemplates` 复制逻辑子组，`CheckPlan` 要求非 enforcer 的物理孩子与原逻辑孩子相同。这会拒绝跨节点融合。必须从规则提交到抽取一并改造，不能只删断言。 |
 | [搜索上下文](../../../src/include/duckdb/optimizer/cbo/search_engine.hpp)与[胜者节点](../../../src/include/duckdb/optimizer/cbo/native_plan_selection.hpp) | 通用搜索传递 `NativeCandidateParameters`。胜者的实现枚举、局部逻辑节点和另一份 program 由多处代码配对。用相同的算子定义贯穿 Memo 和胜者表达式，按阶段分离实例状态。 |
 | [原生构造器](../../../src/execution/physical_plan/native_physical_plan_builder.cpp)与[能力入口](../../../src/include/duckdb/execution/native_physical_plan_builder.hpp) | 资格判断、构造、局部报价混在一起。能力和限制在搜索前报告，Translator 只校验与绑定。 |
 | [规则入口](../../../src/optimizer/cbo/native_rule_adapter.cpp)、[胜者处理](../../../src/optimizer/cbo/cost_based_optimizer.cpp)与[实验接线](../../../src/selfevol/integration/filter_binding.cpp) | 输入改写读取实验状态，Filter 在候选期定价，部分投影、连接和聚合在构造时调用 `PriceOperator`。抽取后还借逻辑视图运行 JoinFilterPushdown。逐项划清决策、固定收尾和执行绑定的归属。 |

@@ -8,7 +8,7 @@
 namespace duckdb {
 unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root,
                                                            idx_t cardinality) {
-	return FinishNativePlan(generator.context, std::move(generator.physical_plan), root, cardinality);
+	return FinishNativePlan(verification, std::move(generator.physical_plan), root, cardinality);
 }
 
 unique_ptr<PhysicalPlan> CBOPlanTranslator::Translate(ClientContext &context, cbo::SealedPhysicalPlan sealed,
@@ -22,9 +22,9 @@ unique_ptr<PhysicalPlan> CBOPlanTranslator::Translate(ClientContext &context, cb
 	{
 		auto timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerCreatePlan>();
 		generator.ArenaRef();
-		auto &root = NativePhysicalPlanBuilder::CreateSelectedPlan(generator, *selected);
-		result = NativePhysicalPlanBuilder::Finish(generator, root,
-		                                           NativeBinding(*selected).local_operator->estimated_cardinality);
+		NativePhysicalPlanBuilder builder(sealed.verification);
+		auto &root = builder.CreateSelectedPlan(generator, *selected);
+		result = builder.Finish(generator, root, NativeBinding(*selected).local_operator->estimated_cardinality);
 	}
 	result->Root().Verify();
 	if (dependencies) {

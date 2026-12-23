@@ -9,6 +9,7 @@
 
 namespace duckdb {
 
+enum class NativePhysicalImplementation : uint8_t;
 class Optimizer;
 class MemoSearch;
 class NativeFilterProperties;
@@ -123,6 +124,7 @@ struct PhysicalPublication;
 //! A physical alternative is emitted into the matched root group, never chosen by the rule.
 struct ImplementationRule {
 	string name;
+	optional<NativePhysicalImplementation> native;
 	PhysicalOperatorId family;
 	MemoPattern pattern;
 	std::function<bool(const LogicalOperator &, idx_t)> legal;

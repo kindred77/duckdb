@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "selection_bindings.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
@@ -64,6 +67,52 @@ struct OrderExecution final : TypedPhysicalBinding<OrderExecution> {
 };
 class OrderEmitter final : public NativeExecutionMapping {
 public:
+	void Extract(const ExtractedOccurrence &occurrence) const override {
+		if (occurrence.selection.enforcer) {
+			const auto keys = occurrence.recipe.EnforcedKeys();
+			if (!keys || keys->size() != occurrence.recipe.enforced_order.keys.size()) {
+				throw InternalException("Selected native ORDER lost its normalized keys");
+			}
+			for (const auto &key : *keys) {
+				occurrence.budget.RecordMandatoryWork();
+				NativeBinding(occurrence.node).enforced_keys.push_back(key.Copy());
+			}
+		}
+	}
+	void BindEnforcer(const EnforcedOccurrence &occurrence) const override {
+		auto &node = occurrence.node;
+		auto &budget = occurrence.budget;
+		auto &specification = occurrence.recipe.enforced_order;
+		auto &mapping = occurrence.mapping;
+		if (NativeBinding(node).implementation != NativePhysicalImplementation::ORDER ||
+		    specification.keys.size() != NativeBinding(node).enforced_keys.size()) {
+			throw InternalException("Native selected order has invalid keys");
+		}
+		const auto &input = *node.children[0];
+
+		for (idx_t i = 0; i < NativeBinding(node).enforced_keys.size(); i++) {
+			budget.RecordMandatoryWork();
+			auto &key = NativeBinding(node).enforced_keys[i];
+			const auto source_slot = specification.keys[i].slot;
+			const auto position = input.output_positions.at(mapping.GetTarget(source_slot));
+			ExpressionIterator::VisitExpressionClassMutable(
+			    key.expression, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &expression) {
+				    budget.RecordMandatoryWork();
+				    auto &column = expression->Cast<BoundColumnRefExpression>();
+				    if (column.Depth() ||
+				        column.Binding() != ColumnBinding(TableIndex(0), ProjectionIndex(source_slot))) {
+					    throw InternalException("Invalid normalized native selection sort binding");
+				    }
+				    expression = column.WithBinding(input.bound_outputs.at(position));
+			    });
+		}
+		NativeBinding(node).local_operator = make_uniq<LogicalOrder>(std::move(NativeBinding(node).enforced_keys));
+		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(
+		    *NativeBinding(node).local_operator, {{NativeBinding(input).local_operator->types, input.bound_outputs}});
+		node.output_positions = input.output_positions;
+		NativeBinding(node).local_operator->SetEstimatedCardinality(node.estimated_cardinality);
+	}
+
 	void Seal(ClientContext &, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		auto &order = binding.local_operator->Cast<LogicalOrder>();

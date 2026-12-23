@@ -10,7 +10,7 @@
 
 | 基线问题 | 重建后的检查 |
 | --- | --- |
-| [候选管理器](../../../src/optimizer/cbo/physical_candidate.cpp)集中处理窗口定价、聚合状态、CTE 请求、发布及各族恢复状态 | 删除旧 Provider 和集中式候选体系。新增一族不改公共恢复结构，不在其他文件重建同类分派 |
+| 基线 `physical_candidate.cpp`集中处理窗口定价、聚合状态、CTE 请求、发布及各族恢复状态 | 删除旧 Provider 和集中式候选体系。新增一族不改公共恢复结构，不在其他文件重建同类分派 |
 | [COPY 构造](../../../src/execution/physical_plan/plan_copy_to_file.cpp)读取输入能力并调用 execution_mode，封口仅校验布局 | CBO 固定模式与依赖条件，构造只消费该决定。逐条追踪其他宿主入口至实际执行对象 |
 | [发布适配器](../../../src/include/duckdb/optimizer/cbo/operators/published.hpp)限定一元输入 | 通用注册允许多输入。保留一元融合为具体实例，再用双输入独立扩展证明通用性 |
 

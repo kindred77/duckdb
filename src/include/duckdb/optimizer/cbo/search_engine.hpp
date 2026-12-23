@@ -7,6 +7,9 @@
 
 namespace duckdb {
 
+namespace cbo {
+struct RequestScheduler;
+}
 class NativeRuleSearch;
 struct SearchTaskProfile;
 
@@ -206,6 +209,68 @@ struct FinalizedCandidate {
 	shared_ptr<const cbo::PhysicalBinding> parameters;
 };
 
+namespace cbo {
+class InputPolicy {
+public:
+	virtual ~InputPolicy() = default;
+	virtual ChildOptimizationRequest Request(idx_t slot, const OptimizationContextKey &parent,
+	                                         const vector<shared_ptr<const CostContext>> &selected) const = 0;
+};
+
+class StatisticsDemand {
+public:
+	virtual ~StatisticsDemand() = default;
+	virtual void Apply(idx_t slot, const OptimizationContextKey &parent, ChildOptimizationRequest &result) const = 0;
+};
+
+class PropertyDerivation {
+public:
+	virtual ~PropertyDerivation() = default;
+	virtual DerivedProperties Derive(const RequiredProperties &required,
+	                                 const vector<reference<const DerivedProperties>> &children) const = 0;
+};
+
+class QuoteState {
+public:
+	virtual ~QuoteState() = default;
+};
+class QuoteProgram {
+public:
+	virtual ~QuoteProgram() = default;
+	virtual optional<FinalizedCandidate> Evaluate(const CostContext &owner, SearchBudget &budget, bool initial,
+	                                              unique_ptr<QuoteState> &progress) const = 0;
+};
+
+//! A request can be copied into a different job. Only the immutable pricing program follows it.
+class CostEvaluation {
+public:
+	CostEvaluation() = default;
+	explicit CostEvaluation(shared_ptr<const QuoteProgram> program) : program(std::move(program)) {
+	}
+	CostEvaluation(const CostEvaluation &other) : program(other.program) {
+	}
+	CostEvaluation &operator=(const CostEvaluation &other) {
+		if (this != &other) {
+			progress.reset();
+			program = other.program;
+		}
+		return *this;
+	}
+	CostEvaluation(CostEvaluation &&) = default;
+	CostEvaluation &operator=(CostEvaluation &&) = default;
+	explicit operator bool() const {
+		return bool(program);
+	}
+	optional<FinalizedCandidate> Evaluate(const CostContext &owner, SearchBudget &budget, bool initial) const {
+		return program->Evaluate(owner, budget, initial, progress);
+	}
+
+private:
+	shared_ptr<const QuoteProgram> program;
+	mutable unique_ptr<QuoteState> progress;
+};
+} // namespace cbo
+
 struct SearchCandidate {
 	shared_ptr<const cbo::PhysicalOperator> op;
 	bool derive_plan_statistics = false;
@@ -223,19 +288,15 @@ struct SearchCandidate {
 	//! Physical child slots in optimization order; empty means increasing slot order.
 	vector<idx_t> child_optimization_order;
 	CostInput cost;
-	//! Freeze child-dependent implementation parameters before validating properties or comparing costs.
-	std::function<optional<FinalizedCandidate>(const CostContext &, SearchBudget &, bool)> finalize;
-	//! Selected children occupy physical slots; children not yet selected are null.
-	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
-	                                       const vector<shared_ptr<const CostContext>> &)>
-	    child_request;
-	std::function<void(idx_t, const OptimizationContextKey &, ChildOptimizationRequest &)> request_statistics;
+
+	cbo::CostEvaluation pricing;
+	shared_ptr<const cbo::InputPolicy> inputs;
+	shared_ptr<const cbo::StatisticsDemand> statistics_demand;
+	optional<pair<idx_t, RequiredProperties>> refined_input;
 	ChildOptimizationRequest RequestChild(NativeStatisticsProvider &statistics, idx_t slot,
 	                                      const OptimizationContextKey &parent,
 	                                      const vector<shared_ptr<const CostContext>> &selected) const;
-	std::function<DerivedProperties(const RequiredProperties &, const vector<reference<const DerivedProperties>> &)>
-	    derive;
-	//! Immutable parameters provided by the native implementation provider.
+	shared_ptr<const cbo::PropertyDerivation> properties;
 	shared_ptr<const cbo::PhysicalBinding> parameters;
 	vector<idx_t> GetChildOptimizationOrder() const;
 };
@@ -254,6 +315,20 @@ struct ImplementationTemplateBatch {
 struct ImplementationTemplateCursor {
 	vector<ImplementationTemplate> expressions;
 	idx_t next_input = 0;
+};
+
+//! A suspended request belongs to its scheduling job. Discarding the job cancels its private work.
+struct RequestCursor {
+	bool Suspended() const {
+		return bool(progress);
+	}
+
+private:
+	friend struct cbo::RequestScheduler;
+	struct State {
+		virtual ~State() = default;
+	};
+	unique_ptr<State> progress;
 };
 
 class PhysicalCandidateProvider {
@@ -282,8 +357,10 @@ public:
 	virtual bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                           ImplementationTemplateCursor &cursor) = 0;
 	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
-	                                              const SearchEnvironment &environment, SearchBudget &budget) = 0;
-	virtual SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) {
+	                                              const SearchEnvironment &environment, SearchBudget &budget,
+	                                              optional_ptr<RequestCursor> cursor = nullptr) = 0;
+	virtual SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget,
+	                                          optional_ptr<RequestCursor> cursor = nullptr) {
 		return {};
 	}
 };

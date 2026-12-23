@@ -63,7 +63,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/optimizer/sampling_pushdown.hpp"
 #include "duckdb/main/client_config.hpp"
@@ -584,7 +584,7 @@ TEST_CASE("CBO range partition cover preserves ordered bags and null placement",
 			REQUIRE(memo.ResolveGroup(inserted->group) == memo.ResolveGroup(target));
 			SearchBudget budget(*con.context, 100000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(target, budget);
 			auto candidates = CollectCandidatesForTest(provider, memo, target, required, {}, budget);
@@ -594,7 +594,7 @@ TEST_CASE("CBO range partition cover preserves ordered bags and null placement",
 					continue;
 				}
 				found = true;
-				auto properties = candidate.derive(required, {});
+				auto properties = candidate.properties->Derive(required, {});
 				REQUIRE(properties.order.keys.size() == 2);
 				REQUIRE(properties.order.scope == PropertyScope::GLOBAL);
 				REQUIRE(properties.order.keys[0].direction ==
@@ -2686,7 +2686,7 @@ TEST_CASE("CBO common subplan rule replays fixed and adaptive aggregate plans in
 		REQUIRE(rules.GetCandidateRecords().size() == (compact ? 2 : 1));
 		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == (compact ? 3 : 2));
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider, false);
@@ -3227,7 +3227,7 @@ TEST_CASE("CBO shares disjoint aggregate groups without extracting prior consume
 		}
 		work = budget.GetConsumedWork(SearchWork::GENERATE);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, slice == 1 ? !prune : prune);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -3452,7 +3452,7 @@ static void CheckSharedConsumers(Connection &con, const string &sql, bool prune,
 		}
 		work = budget.GetConsumedWork(SearchWork::GENERATE);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);

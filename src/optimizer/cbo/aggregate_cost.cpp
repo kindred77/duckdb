@@ -2,7 +2,7 @@
 #include "cost_metadata.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/selection_catalog.hpp"
 #include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"

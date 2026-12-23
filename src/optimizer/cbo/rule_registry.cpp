@@ -170,7 +170,8 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 	if (frozen) {
 		throw InternalException("Native rule registry is frozen");
 	}
-	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || bool(rule.generate) == bool(rule.publication)) {
+	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || bool(rule.generate) == bool(rule.publication) ||
+	    bool(rule.native) != bool(rule.generate)) {
 		throw InvalidInputException("Incomplete physical implementation rule");
 	}
 	if (rule.publication) {

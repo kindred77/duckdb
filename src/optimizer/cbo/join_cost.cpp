@@ -370,7 +370,8 @@ public:
 };
 class ProbeRequest final : public RequestCostTask {
 public:
-	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+	bool Quote(const RequestCostInputs &inputs, CostInput &cost,
+	           shared_ptr<const FamilyParameters> &parameters) override {
 		if (inputs.environment.topology.hosts != 1) {
 			return false;
 		}
@@ -385,6 +386,7 @@ public:
 		program->probe_nodes = scalar.left_key_nodes - match->residuals;
 		program->probe_batch_keys = scalar.left_batch_keys - match->residuals;
 		program->residual_nodes = match->residuals;
+		parameters = FreezeParameters(make_shared_ptr<RecursiveKeyMatch>(std::move(*match)));
 		bound = std::move(program);
 		return true;
 	}

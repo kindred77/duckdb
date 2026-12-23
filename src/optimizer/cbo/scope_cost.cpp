@@ -2,7 +2,7 @@
 #include "cost_metadata.hpp"
 #include "source_properties.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/selection_catalog.hpp"
 #include "duckdb/optimizer/cbo/family_parameters.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"

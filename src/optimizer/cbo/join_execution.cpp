@@ -1,3 +1,6 @@
+#include "duckdb/execution/asof_loop_plan.hpp"
+#include "recursive_probe.hpp"
+#include "duckdb/execution/recursive_probe_plan.hpp"
 #include "duckdb/optimizer/cbo/operators/join_mapping.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/join_projection.hpp"
@@ -81,24 +84,9 @@ public:
 	}
 };
 
-struct AsOfLoopEmitter;
 template <class IMPL>
 class BinaryEmitter final : public NativeExecutionMapping {
 public:
-	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
-	                   LogicalOperator &logical) const override {
-		if constexpr (std::is_same<IMPL, AsOfLoopEmitter>::value) {
-			if (logical.children.size() != 2 || !logical.children[0]) {
-				throw InternalException("Missing ASOF probe input");
-			}
-			ValidateAsOfLoopPlan(SelectedProgram<NativeAsOfLoopPlan>(node, "Missing ASOF loop plan"),
-			                     logical.Cast<LogicalComparisonJoin>(), logical.children[0]->types.size());
-
-		} else {
-			NativeExecutionMapping::ValidateLocal(preflight, node, logical);
-		}
-	}
-
 	void Seal(ClientContext &, PhysicalExpression &) const override {
 	}
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
@@ -129,13 +117,34 @@ struct IEEmitter {
 		                                              std::move(join.filter_pushdown));
 	}
 };
-struct AsOfLoopEmitter {
-	static duckdb::PhysicalOperator &Build(ClientContext &context, PhysicalPlanGenerator &generator,
-	                                       NativePlanBinding &binding, duckdb::PhysicalOperator &left,
-	                                       duckdb::PhysicalOperator &right) {
-		auto &local = *binding.local_operator;
-		return BuildAsOfLoopPlan(context, generator, *binding.Require<NativeAsOfLoopPlan>(),
-		                         local.Cast<LogicalComparisonJoin>(), left, right);
+struct AsOfExecution final : TypedPhysicalBinding<AsOfExecution> {
+	AsOfExecution(const NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op, const vector<LogicalType> &probe,
+	              const vector<LogicalType> &build)
+	    : fixed(plan, op, probe, build) {
+	}
+	PreparedAsOfLoop fixed;
+};
+class AsOfLoopEmitter final : public NativeExecutionMapping {
+public:
+	void ValidateLocal(BindingValidation &, PhysicalExpression &node, LogicalOperator &logical) const override {
+		if (logical.children.size() != 2 || !logical.children[0]) {
+			throw InternalException("Missing ASOF probe input");
+		}
+		ValidateAsOfLoopPlan(SelectedProgram<NativeAsOfLoopPlan>(node, "Missing ASOF loop plan"),
+		                     logical.Cast<LogicalComparisonJoin>(), logical.children[0]->types.size());
+	}
+	void Seal(ClientContext &, PhysicalExpression &node) const override {
+		auto &binding = NativeBinding(node);
+		binding.Prepare<AsOfExecution>(*binding.Require<NativeAsOfLoopPlan>(),
+		                               binding.local_operator->Cast<LogicalComparisonJoin>(),
+		                               NativeBinding(*node.children.at(0)).local_operator->types,
+		                               NativeBinding(*node.children.at(1)).local_operator->types);
+	}
+	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
+	                                    PhysicalBinding &state, const Inputs &inputs) const override {
+		auto &binding = state.Get<NativePlanBinding>();
+		return binding.Execution<AsOfExecution>().fixed.Build(
+		    context, generator, inputs.at(0).get(), inputs.at(1).get(), binding.local_operator->estimated_cardinality);
 	}
 };
 struct PositionalScanEmitter {
@@ -158,12 +167,28 @@ struct PositionalJoinEmitter {
 		return generator.Make<duckdb::PhysicalPositionalJoin>(local.types, left, right, local.estimated_cardinality);
 	}
 };
-struct RecursiveKeyEmitter {
-	static duckdb::PhysicalOperator &Build(ClientContext &context, PhysicalPlanGenerator &generator,
-	                                       NativePlanBinding &binding, duckdb::PhysicalOperator &left,
-	                                       duckdb::PhysicalOperator &right) {
-		auto &local = *binding.local_operator;
-		return BuildNativeRecursiveKeyJoin(context, generator, local.Cast<LogicalComparisonJoin>(), left, right);
+struct ProbeExecution final : TypedPhysicalBinding<ProbeExecution> {
+	PreparedRecursiveProbe plan;
+};
+class RecursiveKeyEmitter final : public NativeExecutionMapping {
+public:
+	void ValidateLocal(BindingValidation &, PhysicalExpression &node, LogicalOperator &) const override {
+		SelectedProgram<RecursiveKeyMatch>(node, "Missing recursive probe key layout");
+	}
+	void Seal(ClientContext &context, PhysicalExpression &node) const override {
+		auto &binding = NativeBinding(node);
+		const auto &match = *binding.Require<RecursiveKeyMatch>();
+		auto &fixed = binding.Prepare<ProbeExecution>();
+		fixed.plan = PreparedRecursiveProbe::BindSelected(
+		    context, binding.local_operator->Cast<LogicalComparisonJoin>(),
+		    NativeBinding(*node.children.at(0)).local_operator->types,
+		    NativeBinding(*node.children.at(1)).local_operator->types, match.distinct_idx, match.residuals);
+	}
+	duckdb::PhysicalOperator &Translate(ClientContext &, PhysicalPlanGenerator &generator, PhysicalBinding &state,
+	                                    const Inputs &inputs) const override {
+		auto &binding = state.Get<NativePlanBinding>();
+		return binding.Execution<ProbeExecution>().plan.Build(
+		    generator, binding.local_operator->Cast<LogicalComparisonJoin>(), inputs.at(0).get(), inputs.at(1).get());
 	}
 };
 } // namespace
@@ -192,7 +217,7 @@ const ExecutionMapping &AsOfMapping() {
 	return *mapping;
 }
 const ExecutionMapping &AsOfLoopMapping() {
-	static const NoDestructor<BinaryEmitter<AsOfLoopEmitter>> mapping;
+	static const NoDestructor<AsOfLoopEmitter> mapping;
 	return *mapping;
 }
 const ExecutionMapping &PositionalScanMapping() {
@@ -204,7 +229,7 @@ const ExecutionMapping &PositionalJoinMapping() {
 	return *mapping;
 }
 const ExecutionMapping &RecursiveKeyMapping() {
-	static const NoDestructor<BinaryEmitter<RecursiveKeyEmitter>> mapping;
+	static const NoDestructor<RecursiveKeyEmitter> mapping;
 	return *mapping;
 }
 } // namespace cbo

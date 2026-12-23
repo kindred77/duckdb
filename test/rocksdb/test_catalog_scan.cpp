@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include <set>
@@ -4386,7 +4387,7 @@ TEST_CASE("Rocks static key diagnostics distinguish scan rewrite eligibility fro
 		}
 		NativeStatisticsProvider statistics(context, memo, budget);
 		NativeRuleSearch rules(optimizer, memo, budget, registry, nullopt, statistics);
-		NativePhysicalCandidateProvider provider(context, memo, statistics);
+		PhysicalSearchSession provider(context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider, full, 100000, full ? &rules : nullptr);
@@ -4532,7 +4533,7 @@ TEST_CASE("RocksDB prices and replays all three scan implementations for the sam
 				auto root = memo.InsertLogicalPlan(std::move(source));
 				SearchBudget budget(context, 100000);
 				NativeStatisticsProvider statistics(context, memo, budget);
-				NativePhysicalCandidateProvider provider(context, memo, statistics);
+				PhysicalSearchSession provider(context, memo, statistics);
 				RequiredProperties required;
 				required.columns = provider.GetOutputColumns(root, budget);
 				SearchEngine engine(memo, statistics, budget, provider, pruning);

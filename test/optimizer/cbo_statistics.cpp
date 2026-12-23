@@ -9,7 +9,7 @@
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/search_engine.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
@@ -465,7 +465,7 @@ TEST_CASE("CBO projection costing reads a wide child estimate without copying co
 	const auto expression = memo.GetRepresentativeExpressionId(root);
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	auto templates = provider.GetImplementationTemplates(expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE(templates.expressions.size() == 1);
@@ -2279,7 +2279,7 @@ TEST_CASE("CBO native cost contexts own complete current and baseline statistics
 	    con, "SELECT a.k FROM cbo_cost_stats a JOIN cbo_cost_stats b ON a.k=b.k WHERE a.k<5 ORDER BY a.k"));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -2327,7 +2327,7 @@ TEST_CASE("CBO native sort enforcers pass through the selected statistics pair",
 	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k FROM cbo_enforced_stats"));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -2638,7 +2638,7 @@ TEST_CASE("CBO native child statistics requests include predicate inputs and inh
 	auto outer = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(77)));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	OptimizationContextKey key {root, required, statistics.GetVersion(), provider.GetVersion(), {}};
@@ -2687,7 +2687,7 @@ TEST_CASE("CBO incomplete cost statistics cannot pass execution or extraction ad
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -2733,7 +2733,7 @@ TEST_CASE("CBO child statistics columns cross merged groups in raw child coordin
 	memo.MergeGroups(swapped, original, {1, 0});
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto candidate = provider.GetSeedCandidate(root, required, {}, budget);
@@ -2767,7 +2767,7 @@ TEST_CASE("CBO same group sort statistics requests preserve parent needs and sor
 	auto root = memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT k,v FROM cbo_sort_stats"));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
@@ -2818,7 +2818,7 @@ TEST_CASE("CBO tiny estimated retention cannot establish aggregate hard memory a
 	auto view = statistics.GetExpressionStatistics(expression);
 	REQUIRE(view.relation.cardinality.GetDouble() < 1);
 	REQUIRE_FALSE(view.relation.IsEmpty());
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);

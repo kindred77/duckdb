@@ -121,9 +121,9 @@ flowchart LR
 ### 规划与构建
 
 - 在优化开始前捕获功能设置、能力代次、适用描述、策略版本与校准参数。维护阶段不得在搜索中途注入新候选。按稳定描述查找并固定可用资源，搜索阶段不 JIT、不建执行器、不借用客户数据。
-- 拟在[原生实现集合](../../src/include/duckdb/execution/native_physical_plan_builder.hpp)追加一个 `FUSED_FILTER`，代表相同输出属性、不同工作量的实现族。版本和策略进入程序参数。现有 [PhysicalOperatorId 编码](../../src/include/duckdb/optimizer/cbo/physical_candidate.hpp)的 alternate 是二值，禁止用其编码任意版本。保留 FILTER、STAGED_FILTER 和既有合法下推。
-- 在[候选提供器](../../src/optimizer/cbo/physical_candidate.cpp)统一处理资格、模板枚举、搜索预算、候选构建、属性推导和源请求传递。沿用现有搜索期限和可恢复游标，目录访问只读本次快照。覆盖正常搜索、快速路径与恢复路径，避免仅在一种入口出现候选。保持顺序、输出绑定、基数、选择率与原 Filter 一致，不能通过改变估计行数制造收益。
-- 同时贯通 NativeCandidateProgram、[NativeSelectedProgram](../../src/include/duckdb/optimizer/cbo/native_plan_selection.hpp)、[选择提取](../../src/optimizer/cbo/native_plan_selection.cpp)与[构建器](../../src/execution/physical_plan/native_physical_plan_builder.cpp)。复用 [BuildNativeFilter](../../src/execution/physical_plan/plan_filter.cpp) 处理投影映射，确保可选表达式清理和输入位置解析后仍与批准的描述一致。普通构建不触发自进化。版本缺失、布局变化时显式拒绝或由规划入口重规划。
+- 同一 Filter 内的内核报价沿用[过滤成本任务](../../src/optimizer/cbo/filter_cost.cpp)。需要改变物理形态的融合算子通过 [PhysicalPublication](../../src/include/duckdb/optimizer/cbo/operators/published.hpp) 注册，声明输入角色、语义覆盖、属性、版本、成本证据和构造合同。保留 FILTER、STAGED_FILTER 和合法下推。
+- 宿主将审核通过的全集交给 [PublicationSnapshot](../../src/optimizer/cbo/publication_snapshot.cpp)。连接更换快照后，新规划可见新版本。已有查询持有原快照，已绑定的计划持有执行租约。沿用 CBO 的搜索期限、预算和恢复机制。保持顺序、输出绑定、基数、选择率与原 Filter 一致。
+- [提取](../../src/optimizer/cbo/native_plan_selection.cpp)沿实际胜者锁定语义与输入。独立算子走[发布映射](../../src/optimizer/cbo/published_execution.cpp)，封口检查版本和布局，构造只消费冻结参数。版本不可用时拒绝，不在翻译期间改选。
 - 复用现有 PhysicalFilter，在局部 FilterState 持有可选融合状态。普通路径保留 [AdaptiveFilter](../../src/execution/adaptive_filter.cpp) 的谓词顺序调整。融合版固定操作顺序，只竞争已批准的入口。不能让两个采样机制在同一批同时调整策略。
 - 归档只保存稳定描述、设置、能力和版本。缺精确产物时拒绝精确重放。准备语句复用同一物理计划时仍绑定原租约，重新规划时才能见到新版本。EXPLAIN 展示策略与成本，实际采样结果只在执行画像中展示。
 

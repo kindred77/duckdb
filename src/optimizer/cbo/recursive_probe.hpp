@@ -4,6 +4,7 @@
 namespace duckdb {
 namespace cbo {
 struct RecursiveKeyMatch {
+	vector<idx_t> distinct_idx;
 	bool partial;
 	idx_t residuals;
 };

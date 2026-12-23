@@ -12,7 +12,7 @@
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/optimizer/join_order/filter_info.hpp"
@@ -950,7 +950,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		SearchBudget budget(*con.context, total);
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		NativeStatisticsProvider stats(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, stats);
+		PhysicalSearchSession provider(*con.context, memo, stats);
 		SearchEngine engine(memo, stats, budget, provider, prune, 100000, &rules);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -1551,7 +1551,7 @@ TEST_CASE("CBO native implementation jobs remain available with exploration loca
 	SearchBudget budget(*con.context, 100000);
 	NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);

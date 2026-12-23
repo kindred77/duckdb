@@ -148,7 +148,7 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::PlanInternal(LogicalOperator &op
 	ArenaRef();
 	op.estimated_cardinality = op.EstimateCardinality(context);
 	auto &root = CreatePlan(op);
-	return FinishNativePlan(context, std::move(physical_plan), root, op.estimated_cardinality);
+	return FinishNativePlan(NativeRootVerification(context), std::move(physical_plan), root, op.estimated_cardinality);
 }
 
 DebugVectorVerification NativeRootVerification(ClientContext &context) {
@@ -159,19 +159,14 @@ DebugVectorVerification NativeRootVerification(ClientContext &context) {
 	}
 	return DebugVectorVerification::NONE;
 }
-PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
-                                        idx_t cardinality) {
+unique_ptr<PhysicalPlan> FinishNativePlan(DebugVectorVerification verify, unique_ptr<PhysicalPlan> plan,
+                                          PhysicalOperator &root, idx_t cardinality) {
 	root.estimated_cardinality = cardinality;
-	auto verify = NativeRootVerification(context);
 	if (verify != DebugVectorVerification::NONE) {
-		return plan.Make<PhysicalVerifyVector>(root, verify);
+		plan->SetRoot(plan->Make<PhysicalVerifyVector>(root, verify));
+	} else {
+		plan->SetRoot(root);
 	}
-	return root;
-}
-
-unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<PhysicalPlan> plan, PhysicalOperator &root,
-                                          idx_t cardinality) {
-	plan->SetRoot(PrepareNativePlanRoot(context, *plan, root, cardinality));
 	return plan;
 }
 

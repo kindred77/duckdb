@@ -7,7 +7,7 @@
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
@@ -2153,7 +2153,7 @@ TEST_CASE("CBO locally bounded transformation jobs still implement and price nat
 	registry.RegisterRule(std::move(rule));
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 	RequiredProperties required;
@@ -4336,7 +4336,7 @@ TEST_CASE("CBO retired parents reuse only coordinate-equivalent opaque inputs",
 	REQUIRE(memo.ResolveExpression(retired) == memo.GetRepresentativeExpressionId(current));
 	REQUIRE(memo.HasSameOutputCoordinates(left, right) == (path != Path::SWAPPED));
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false, 10000, &rules);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(current, budget);
@@ -7410,7 +7410,7 @@ TEST_CASE("CBO prices all late child products after alternating representative c
 		const auto rule = registry.RegisterRule(LateChildProductRule());
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		SearchEngine engine(memo, statistics, budget, provider, pruning, 10000, &rules, true);
 		RequiredProperties required;

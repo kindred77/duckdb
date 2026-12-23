@@ -27,10 +27,6 @@ class NativeTableInOutInputPlan;
 class LogicalComparisonJoin;
 struct ColumnIndex;
 
-PhysicalOperator &BuildNativeRecursiveKeyJoin(ClientContext &context, PhysicalPlanGenerator &generator,
-                                              LogicalComparisonJoin &op, PhysicalOperator &probe,
-                                              PhysicalOperator &state);
-
 PhysicalOperator &BuildDelimJoin(ClientContext &context, PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
                                  PhysicalOperator &plan, idx_t delim_index);
 
@@ -41,20 +37,14 @@ class NativeAsOfLoopPlan;
 shared_ptr<const NativeAsOfLoopPlan> BindAsOfLoopPlan(ClientContext &context, const LogicalComparisonJoin &op,
                                                       idx_t probe_width, double &state_bytes);
 void ValidateAsOfLoopPlan(const NativeAsOfLoopPlan &plan, const LogicalComparisonJoin &op, idx_t probe_width);
-PhysicalOperator &BuildAsOfLoopPlan(ClientContext &context, PhysicalPlanGenerator &generator,
-                                    const NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op, PhysicalOperator &probe,
-                                    PhysicalOperator &build);
-
 bool SupportsAsOfLoopJoin(const LogicalComparisonJoin &op);
 
 void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &logical);
 void ResolveNativePlanColumns(ClientContext &context, LogicalOperator &logical);
 enum class DebugVectorVerification : uint8_t;
 DebugVectorVerification NativeRootVerification(ClientContext &context);
-PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
-                                        idx_t cardinality);
-unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<PhysicalPlan> plan, PhysicalOperator &root,
-                                          idx_t cardinality);
+unique_ptr<PhysicalPlan> FinishNativePlan(DebugVectorVerification verify, unique_ptr<PhysicalPlan> plan,
+                                          PhysicalOperator &root, idx_t cardinality);
 
 PhysicalOperator &BuildNativeProjection(PhysicalPlanGenerator &generator, LogicalProjection &op,
                                         PhysicalOperator &child);

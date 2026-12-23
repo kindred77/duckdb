@@ -46,6 +46,14 @@ const NativeRuleRegistry &DefaultImplementationRules() {
 	return defaults->registry;
 }
 
+NativePhysicalImplementation NativeImplementation(PhysicalOperatorId family) {
+	auto rule = DefaultImplementationRules().FindImplementation(family);
+	if (!rule || !rule->native) {
+		throw InternalException("Unknown native operator family");
+	}
+	return *rule->native;
+}
+
 namespace {
 
 template <class OP>
@@ -56,6 +64,7 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
                           cbo::ImplementationRule::ChildPredicate child = {}, bool any = false) {
 	cbo::ImplementationRule rule;
 	rule.name = std::move(name);
+	rule.native = implementation;
 	rule.family = family.IsValid() ? family : NativeFamily(implementation);
 	rule.pattern = std::move(pattern);
 	if constexpr (std::is_same<OP, cbo::PhysicalRecursiveKeyJoin>::value) {
@@ -224,6 +233,7 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 	}
 	const auto implementation =
 	    pushed ? NativePhysicalImplementation::SAMPLE_SCAN : NativePhysicalImplementation::SAMPLE;
+	rule.native = implementation;
 	rule.family = ordered ? OrderedSampleFamily(implementation) : NativeFamily(implementation);
 	rule.reject = [pushed](const LogicalOperator &op, idx_t count) -> const char * {
 		if (op.type != LogicalSample::TYPE || count != 1) {
@@ -260,6 +270,7 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 
 static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 	cbo::ImplementationRule rule;
+	rule.native = NativePhysicalImplementation::COLUMN_DATA_SCAN;
 	rule.name = "ColumnDataToScan";
 	rule.standalone = [](const LogicalOperator &op, idx_t count) {
 		return op.type != LogicalExpressionGet::TYPE &&

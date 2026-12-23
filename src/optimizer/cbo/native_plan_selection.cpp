@@ -2,27 +2,14 @@
 #include "duckdb/optimizer/cbo/execution_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
-#include "duckdb/execution/top_key_plan.hpp"
-#include "duckdb/planner/operator/logical_top_key_filter.hpp"
-#include "duckdb/execution/top_n_plan.hpp"
-#include "duckdb/optimizer/group_by_top_key.hpp"
-#include "duckdb/planner/operator/logical_top_n.hpp"
-#include "duckdb/planner/operator/logical_limit.hpp"
-#include "duckdb/execution/sample_plan.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
-#include "duckdb/execution/window_plan.hpp"
-#include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/optimizer/cbo/native_rule_fragment.hpp"
 #include "duckdb/common/reference_map.hpp"
-#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
-#include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
 namespace duckdb {
 namespace {
@@ -144,7 +131,7 @@ bool UsesSetInputPositions(LogicalOperatorType type) {
 
 class NativeSelectionExtractor {
 public:
-	NativeSelectionExtractor(const Memo &memo, const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
+	NativeSelectionExtractor(const Memo &memo, const SelectionCatalog &provider, SearchBudget &budget,
 	                         NativeSelectionPurpose purpose)
 	    : memo(memo), provider(provider), budget(budget), purpose(purpose), memo_version(memo.GetVersion()),
 	      provider_version(provider.GetVersion()), statistics_version(provider.GetStatisticsVersion()),
@@ -177,7 +164,7 @@ public:
 
 private:
 	const Memo &memo;
-	const NativePhysicalCandidateProvider &provider;
+	const SelectionCatalog &provider;
 	SearchBudget &budget;
 	const NativeSelectionPurpose purpose;
 	idx_t memo_version;
@@ -276,16 +263,7 @@ private:
 			    PhysicalSourceCapabilities {*plan.properties.native_source_order, plan.properties.source_batch_index};
 		}
 		result->single_source = plan.properties.single_source;
-		if (plan.enforcer) {
-			const auto keys = recipe.EnforcedKeys();
-			if (!keys || keys->size() != recipe.enforced_order.keys.size()) {
-				throw InternalException("Selected native ORDER lost its normalized keys");
-			}
-			for (const auto &key : *keys) {
-				budget.RecordMandatoryWork();
-				NativeBinding(*result).enforced_keys.push_back(key.Copy());
-			}
-		} else {
+		if (!plan.enforcer) {
 			NativeBinding(*result).local_operator =
 			    memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
 			if (recipe.publication) {
@@ -303,7 +281,7 @@ private:
 		if (!result->mapping) {
 			throw InternalException("Missing selected physical mapping");
 		}
-		result->mapping->Extract({*result, plan, recipe, bindings, purpose});
+		result->mapping->Extract({*result, plan, recipe, bindings, purpose, budget});
 		TableIndex cte_id;
 		TableIndex cte_instance;
 		optional_ptr<const NativeCTEParameters> cte_parameters;
@@ -381,7 +359,9 @@ private:
 		}
 		if (binder) {
 			if (plan.enforcer) {
-				BindSelectedOrder(*result, plan.key.group, raw_group, recipe.enforced_order);
+				const auto mapping =
+				    memo.GetSlotMapping(plan.key.group, raw_group, [&]() { budget.RecordMandatoryWork(); });
+				result->mapping->BindEnforcer({*result, recipe, mapping, budget});
 			} else {
 				BindSelectedLayout(*result, plan.expression, raw_group, recipe, *binder, cte_instance);
 			}
@@ -404,37 +384,6 @@ private:
 			}
 		}
 		throw InternalException("Native CTE query retained a different selected producer");
-	}
-
-	void BindSelectedOrder(cbo::PhysicalExpression &node, GroupId canonical, GroupId raw_group,
-	                       const OrderSpec &specification) {
-		if (NativeBinding(node).implementation != NativePhysicalImplementation::ORDER ||
-		    specification.keys.size() != NativeBinding(node).enforced_keys.size()) {
-			throw InternalException("Native selected order has invalid keys");
-		}
-		const auto &input = *node.children[0];
-		const auto mapping = memo.GetSlotMapping(canonical, raw_group, [&]() { budget.RecordMandatoryWork(); });
-		for (idx_t i = 0; i < NativeBinding(node).enforced_keys.size(); i++) {
-			budget.RecordMandatoryWork();
-			auto &key = NativeBinding(node).enforced_keys[i];
-			const auto source_slot = specification.keys[i].slot;
-			const auto position = input.output_positions.at(mapping.GetTarget(source_slot));
-			ExpressionIterator::VisitExpressionClassMutable(
-			    key.expression, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &expression) {
-				    budget.RecordMandatoryWork();
-				    auto &column = expression->Cast<BoundColumnRefExpression>();
-				    if (column.Depth() ||
-				        column.Binding() != ColumnBinding(TableIndex(0), ProjectionIndex(source_slot))) {
-					    throw InternalException("Invalid normalized native selection sort binding");
-				    }
-				    expression = column.WithBinding(input.bound_outputs.at(position));
-			    });
-		}
-		NativeBinding(node).local_operator = make_uniq<LogicalOrder>(std::move(NativeBinding(node).enforced_keys));
-		node.bound_outputs = NativeRuleFragment::ResolveLocalLayout(
-		    *NativeBinding(node).local_operator, {{NativeBinding(input).local_operator->types, input.bound_outputs}});
-		node.output_positions = input.output_positions;
-		NativeBinding(node).local_operator->SetEstimatedCardinality(node.estimated_cardinality);
 	}
 
 	void BindSelectedLayout(cbo::PhysicalExpression &node, GroupExpressionId expression, GroupId raw_group,
@@ -575,7 +524,7 @@ private:
 
 unique_ptr<cbo::PhysicalExpression>
 NativePlanSelection::ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
-                                         const NativePhysicalCandidateProvider &provider, SearchBudget &budget,
+                                         const SelectionCatalog &provider, SearchBudget &budget,
                                          optional_ptr<Binder> binder, NativeSelectionPurpose purpose) {
 	NativeSelectionExtractor extractor(memo, provider, budget, purpose);
 	return extractor.ExtractPhysicalTree(root, selected, binder);

@@ -1,3 +1,4 @@
+#include "duckdb/execution/asof_loop_plan.hpp"
 #include "duckdb/execution/join_projection.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
@@ -239,10 +240,10 @@ void ValidateAsOfLoopPlan(const NativeAsOfLoopPlan &plan, const LogicalCompariso
 	}
 }
 
-static PhysicalOperator &CreateAsOfLoop(ClientContext &context, PhysicalPlanGenerator &generator,
-                                        NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op, PhysicalOperator &probe,
-                                        PhysicalOperator &build, idx_t join_cardinality) {
-	// Plan a inverse nested loop join, then aggregate the values to choose the optimal match for each probe row.
+PreparedAsOfLoop::PreparedAsOfLoop(const NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op,
+                                   const vector<LogicalType> &probe_types, const vector<LogicalType> &build_types)
+    : join_op(InverseJoinType(op.join_type)), window_types(probe_types), output_types(op.types) {
+	// Plan an inverse nested loop join, then aggregate the values to choose the optimal match for each probe row.
 	// Use a row number primary key to handle duplicate probe values.
 	// aggregate the fields to produce at most one match per probe row,
 	// then project the columns back into the correct order and drop the primary key.
@@ -258,13 +259,6 @@ static PhysicalOperator &CreateAsOfLoop(ClientContext &context, PhysicalPlanGene
 	//    B     W pk:row_number
 	//          |
 	//          P
-
-	LogicalComparisonJoin join_op(InverseJoinType(op.join_type));
-
-	// Use the types of the planned children: planning a child can change the types of the logical operator
-	// (EXCEPT ALL/INTERSECT ALL append a ROW_NUMBER column to it)
-	const auto &probe_types = probe.GetTypes();
-	const auto &build_types = build.GetTypes();
 
 	join_op.types = build_types;
 	join_op.types.insert(join_op.types.end(), probe_types.begin(), probe_types.end());
@@ -319,19 +313,21 @@ static PhysicalOperator &CreateAsOfLoop(ClientContext &context, PhysicalPlanGene
 	}
 	// PhysicalHashAggregate requires that the arguments to aggregate functions be bound references,
 	// so we Project the (shared) ordering argument on the end of the join results.
-	vector<unique_ptr<Expression>> comp_list;
+
 	for (const auto &col_type : join_op.types) {
 		const auto col_idx = comp_list.size();
 		comp_list.emplace_back(make_uniq<BoundReferenceExpression>(col_type, col_idx));
 	}
-	vector<LogicalType> comp_types = join_op.types;
+	comp_types = join_op.types;
 	auto comp_expr = op.conditions[plan.range_index].GetRHS().Copy();
 	comp_types.emplace_back(comp_expr->GetReturnType());
 	comp_list.emplace_back(std::move(comp_expr));
 
 	// Map the frozen output slots onto the selected, reversed child layouts.
-	auto &aggregates = plan.aggregates;
-	vector<LogicalType> aggr_types(1, pk_type);
+	for (const auto &aggregate : plan.aggregates) {
+		aggregates.push_back(aggregate->Copy());
+	}
+	aggr_types.emplace_back(pk_type);
 	for (idx_t i = 0; i < aggregates.size(); i++) {
 		auto &args = aggregates[i]->Cast<BoundAggregateExpression>().GetChildrenMutable();
 		const auto position = i < plan.probe_columns
@@ -343,11 +339,16 @@ static PhysicalOperator &CreateAsOfLoop(ClientContext &context, PhysicalPlanGene
 		}
 		aggr_types.emplace_back(op.types[i]);
 	}
-	vector<unique_ptr<Expression>> window_select;
-	window_select.emplace_back(std::move(plan.row_number));
-	auto window_types = probe.GetTypes();
+	window_select.emplace_back(plan.row_number->Copy());
 	window_types.emplace_back(pk_type);
+	groups.emplace_back(make_uniq<BoundReferenceExpression>(pk_type, join_op.types.size() - 1));
+	for (idx_t slot = 1; slot < aggr_types.size(); slot++) {
+		project_list.emplace_back(make_uniq<BoundReferenceExpression>(aggr_types[slot], slot));
+	}
+}
 
+PhysicalOperator &PreparedAsOfLoop::Build(ClientContext &context, PhysicalPlanGenerator &generator,
+                                          PhysicalOperator &probe, PhysicalOperator &build, idx_t join_cardinality) {
 	auto &window = generator.Make<PhysicalStreamingWindow>(window_types, std::move(window_select), join_cardinality);
 	window.children.emplace_back(probe);
 
@@ -358,44 +359,13 @@ static PhysicalOperator &CreateAsOfLoop(ClientContext &context, PhysicalPlanGene
 	auto &comp_proj = generator.Make<PhysicalProjection>(std::move(comp_types), std::move(comp_list), join_cardinality);
 	comp_proj.children.emplace_back(join);
 
-	// Plan an aggregation on the output of the join, grouping by key;
-	// TODO: Can we make it perfect?
-	// Note that the NLJ produced all fields, but only the projected ones were aggregated
-	vector<unique_ptr<Expression>> groups;
-	auto pk_ref = make_uniq<BoundReferenceExpression>(pk_type, join_op.types.size() - 1);
-	groups.emplace_back(std::move(pk_ref));
-
 	auto &aggr = generator.Make<PhysicalHashAggregate>(context, aggr_types, std::move(aggregates), std::move(groups),
 	                                                   join_cardinality);
 	aggr.children.emplace_back(comp_proj);
 
-	// Project away primary/grouping key
-	// The aggregates were generated in the output order of the original ASOF,
-	// so we just have to shift away the pk
-	vector<unique_ptr<Expression>> project_list;
-	for (column_t i = 1; i < aggr.GetTypes().size(); ++i) {
-		auto col_ref = make_uniq<BoundReferenceExpression>(aggr.GetTypes()[i], i);
-		project_list.emplace_back(std::move(col_ref));
-	}
-
-	auto &proj = generator.Make<PhysicalProjection>(op.types, std::move(project_list), join_cardinality);
+	auto &proj = generator.Make<PhysicalProjection>(output_types, std::move(project_list), join_cardinality);
 	proj.children.emplace_back(aggr);
 	return proj;
-}
-
-PhysicalOperator &BuildAsOfLoopPlan(ClientContext &context, PhysicalPlanGenerator &generator,
-                                    const NativeAsOfLoopPlan &plan, LogicalComparisonJoin &op, PhysicalOperator &probe,
-                                    PhysicalOperator &build) {
-	NativeAsOfLoopPlan copy;
-	copy.probe_columns = plan.probe_columns;
-	copy.range_index = plan.range_index;
-	copy.comparison = plan.comparison;
-	copy.key_type = plan.key_type;
-	copy.row_number = plan.row_number->Copy();
-	for (auto &expr : plan.aggregates) {
-		copy.aggregates.push_back(expr->Copy());
-	}
-	return CreateAsOfLoop(context, generator, copy, op, probe, build, op.estimated_cardinality);
 }
 
 optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalComparisonJoin &op,
@@ -405,7 +375,8 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 	if (!plan) {
 		return nullptr;
 	}
-	return CreateAsOfLoop(context, *this, *plan, op, probe, build, join_cardinality);
+	PreparedAsOfLoop fixed(*plan, op, probe.GetTypes(), build.GetTypes());
+	return fixed.Build(context, *this, probe, build, join_cardinality);
 }
 
 static idx_t ValidateAsOfConditions(LogicalComparisonJoin &op, vector<idx_t> &equi_indexes) {

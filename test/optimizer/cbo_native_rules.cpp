@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
@@ -1337,7 +1338,7 @@ TEST_CASE("CBO common expression candidates share evaluation and keep the origin
 
 	if (conjunction) {
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		const auto expected = depth > 1 ? selected : original;
@@ -2787,7 +2788,7 @@ TEST_CASE("CBO Window string work follows sort, frame, FILTER and function slots
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -2950,7 +2951,7 @@ TEST_CASE("CBO streaming Window value work reflects native argument batches",
 		const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -3066,7 +3067,7 @@ TEST_CASE("CBO Window aggregate arguments price native sink and collection slots
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -3182,7 +3183,7 @@ TEST_CASE("CBO aggregate string work follows native argument and filter slots",
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -3252,7 +3253,7 @@ TEST_CASE("CBO projection prices nested vector references only on full batch pat
 		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider, false);
@@ -3432,7 +3433,7 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 		REQUIRE_FALSE(rules.GetCandidateRecords().empty());
 	}
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -3547,7 +3548,7 @@ TEST_CASE("CBO conditional projections retain their result alongside computed br
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -3640,7 +3641,7 @@ TEST_CASE("CBO case conversion widths survive a projection boundary", "[cbo][cbo
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -3835,7 +3836,7 @@ TEST_CASE("CBO fixed common expression candidates price and execute the same inp
 	CHECK_FALSE(memo.GetLogicalPropertiesVersion(root) == properties_before);
 
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEngine engine(memo, statistics, budget, provider, false);
@@ -4147,7 +4148,7 @@ TEST_CASE("CBO fixed common expression candidates admit and release wide project
 	const auto shared = rules.GetCandidateRecords()[0].insertion.expression;
 
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	SearchEnvironment environment;
@@ -4443,7 +4444,7 @@ TEST_CASE("CBO registers native aggregate function and distinct stage alternativ
 		}
 		CHECK(root_candidates > 0);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -5599,7 +5600,7 @@ static void CheckAggregateSearchGraph(Connection &con, const string &sql, const 
 		REQUIRE(status == SchedulerResult::COMPLETED);
 		REQUIRE(search.GetCandidateRecords().size() == publications);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -5949,7 +5950,7 @@ TEST_CASE("CBO native common aggregate alternatives share generated helper state
 	CHECK(found);
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -6560,7 +6561,7 @@ TEST_CASE("CBO weighs shared integer updates against finalization on dense and u
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	optional<double> total;
@@ -6615,7 +6616,7 @@ TEST_CASE("CBO prices clustered integer accumulation separately from validity up
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	optional<double> best;
@@ -6693,7 +6694,7 @@ TEST_CASE("CBO grouped and scalar AVG alternatives have costs and fixed native e
 		           CommonAggregateCalls(*plan, "count") == 1;
 	}
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -6886,7 +6887,7 @@ TEST_CASE("CBO nonnull COUNT statistics normalization enables native common stat
 	CHECK(shared);
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=true"));
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -7062,7 +7063,7 @@ TEST_CASE("CBO COUNT statistics alternatives preserve nullable distinct filtered
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -7660,7 +7661,7 @@ TEST_CASE("CBO native unused aggregate alternatives remove unreferenced list hel
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -7976,7 +7977,7 @@ TEST_CASE("CBO unused aggregate native limits stop atomically and resume the sam
 		REQUIRE(resumed.GetCandidateRecords().size() == 1);
 		REQUIRE(budget.GetConsumedWork() > limit);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -8147,7 +8148,7 @@ TEST_CASE("CBO unused aggregate alternatives preserve grouped empty filtered typ
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -8217,7 +8218,7 @@ TEST_CASE("CBO unused aggregate states preserve volatile input evaluation throug
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -8531,7 +8532,7 @@ TEST_CASE("CBO full registry propagates aggregate consumers across HAVING before
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -8780,7 +8781,7 @@ TEST_CASE("CBO aggregate consumers preserve nullable HAVING counts sums and nest
 		}
 		REQUIRE(outcome == SchedulerResult::COMPLETED);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -8955,7 +8956,7 @@ TEST_CASE("CBO unused aggregate consumers prune projection slots without removin
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -9303,7 +9304,7 @@ TEST_CASE("CBO intrinsic volatile aggregates retain both actual states in every 
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -9702,7 +9703,7 @@ TEST_CASE("CBO table-in-out cost includes the native implicit input cast project
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -9817,7 +9818,7 @@ TEST_CASE("CBO frozen table-in-out input casts reject a changed selected schema"
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	SearchBudget budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -10058,7 +10059,7 @@ TEST_CASE("CBO distinct filter and shared-input rewrites have priced fixed nativ
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		REQUIRE(rules.Explore() == SchedulerResult::COMPLETED);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, pruning);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -10263,7 +10264,7 @@ TEST_CASE("CBO group output metadata preserves bounded compression search and ag
 	}
 	NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, &rules);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -10589,7 +10590,7 @@ TEST_CASE("CBO compression and TopKey retain certified evaluation occurrences",
 	RegisterNativePartitionedExecutionRules(registry);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -11187,7 +11188,7 @@ TEST_CASE("Local column trimming preserves a volatile input below a comma filter
 		REQUIRE(candidate.rule == RuleId(1));
 		REQUIRE(memo.ResolveGroup(candidate.target) == memo.ResolveGroup(root));
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -11931,7 +11932,7 @@ TEST_CASE("A locally inferred filter candidate replays its fixed native physical
 		REQUIRE(rules.GetCandidateRecords().size() == 1);
 		auto candidate = rules.GetCandidateRecords()[0].insertion.expression;
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, false);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);

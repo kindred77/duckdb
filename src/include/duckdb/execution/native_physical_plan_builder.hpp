@@ -10,14 +10,17 @@
 #include "duckdb/optimizer/cbo/native_implementation.hpp"
 
 namespace duckdb {
+enum class DebugVectorVerification : uint8_t;
 //! Constructs an already selected graph using the native planner's arena and lifecycle.
 class NativePhysicalPlanBuilder {
 	friend class CBOPlanTranslator;
 
 private:
-	static unique_ptr<PhysicalPlan> Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root, idx_t cardinality);
-	static PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, cbo::PhysicalExpression &node);
-	static PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator,
-	                                                    cbo::PhysicalExpression &node);
+	explicit NativePhysicalPlanBuilder(DebugVectorVerification verification) : verification(verification) {
+	}
+	const DebugVectorVerification verification;
+	unique_ptr<PhysicalPlan> Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root, idx_t cardinality);
+	PhysicalOperator &CreateSelectedPlan(PhysicalPlanGenerator &generator, cbo::PhysicalExpression &node);
+	PhysicalOperator &CreateSelectedPlanInternal(PhysicalPlanGenerator &generator, cbo::PhysicalExpression &node);
 };
 } // namespace duckdb

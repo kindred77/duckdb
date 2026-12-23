@@ -1,10 +1,11 @@
+#include "cbo_request_fixture.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "cbo_cost_graph.hpp"
 #include "duckdb/optimizer/cbo/memo_search.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -62,11 +63,12 @@ SearchCandidate FrameworkLeaf(GroupExpressionId expression, idx_t id, double wor
 	// Explicit framework feasibility only; native executable recipes are registered in S4.
 	result.executable = true;
 	result.cost.extra_cpu_work = work;
-	result.derive = [ordered](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-		DerivedProperties properties;
-		static_cast<PlanProperties &>(properties) = FrameworkRequest(ordered);
-		return properties;
-	};
+	result.properties = cbo::MakeFixtureProperties(
+	    [ordered](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		    DerivedProperties properties;
+		    static_cast<PlanProperties &>(properties) = FrameworkRequest(ordered);
+		    return properties;
+	    });
 	return result;
 }
 
@@ -102,8 +104,9 @@ public:
 				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != group) {
 					continue;
 				}
-				if (candidate.finalize ||
-				    (candidate.derive && candidate.derive(required, {}).Satisfies(required, LocalTopology()))) {
+				if (candidate.pricing ||
+				    (candidate.properties &&
+				     candidate.properties->Derive(required, {}).Satisfies(required, LocalTopology()))) {
 					return candidate;
 				}
 			}
@@ -120,8 +123,9 @@ public:
 			for (auto &candidate : candidates) {
 				if (candidate.implementation.index == id &&
 				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) == group &&
-				    (candidate.finalize ||
-				     (candidate.derive && candidate.derive(required, {}).Satisfies(required, environment.topology)))) {
+				    (candidate.pricing ||
+				     (candidate.properties &&
+				      candidate.properties->Derive(required, {}).Satisfies(required, environment.topology)))) {
 					result.push_back(candidate);
 				}
 			}
@@ -151,7 +155,8 @@ public:
 		return true;
 	}
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
-	                                      const SearchEnvironment &, SearchBudget &budget) override {
+	                                      const SearchEnvironment &, SearchBudget &budget,
+	                                      optional_ptr<RequestCursor> cursor = nullptr) override {
 		enumerations++;
 		if (on_enumerate) {
 			on_enumerate();
@@ -172,7 +177,8 @@ public:
 		}
 		return result;
 	}
-	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget,
+	                                  optional_ptr<RequestCursor> cursor = nullptr) override {
 		auto group = selected.key.group;
 		auto &required = selected.key.required;
 		SearchCandidateBatch result;
@@ -197,9 +203,9 @@ SearchCandidate FrameworkSort(GroupExpressionId expression, GroupId group) {
 	result.children = {group};
 	result.cost.operation = CostOperation::SORT;
 	result.cost.inputs = {CostRelation()};
-	result.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	result.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	return result;
 }
 } // namespace
@@ -394,9 +400,9 @@ TEST_CASE("CBO context search fixes complete child requests and selected impleme
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest(true);
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(true); });
 	provider.candidates.push_back(parent);
 	provider.seeds = {1, 2, 4};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -577,17 +583,18 @@ TEST_CASE("CBO scalar identity preserves distinct child requests and their compl
 	for (bool ordered : {false, true}) {
 		auto parent = FrameworkLeaf(expression, ordered ? 4 : 3, ordered ? 1 : 4);
 		parent.children = {child};
-		parent.derive = [&, derive = parent.derive](const RequiredProperties &request,
-		                                            const vector<reference<const DerivedProperties>> &inputs) {
-			derivations++;
-			return derive(request, inputs);
-		};
+		parent.properties = cbo::MakeFixtureProperties(
+		    [&, derive = parent.properties](const RequiredProperties &request,
+		                                    const vector<reference<const DerivedProperties>> &inputs) {
+			    derivations++;
+			    return derive->Derive(request, inputs);
+		    });
 		parent.cost.operation = CostOperation::PROJECTION;
 		parent.cost.inputs = {CostRelation()};
-		parent.child_request = [ordered](idx_t, const OptimizationContextKey &,
-		                                 const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest(ordered);
-		};
+		parent.inputs = cbo::MakeFixtureInputs(
+		    [ordered](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+			    return FrameworkRequest(ordered);
+		    });
 		provider.candidates.push_back(std::move(parent));
 	}
 	provider.seeds = {1, 2, 3, 4};
@@ -700,9 +707,9 @@ TEST_CASE("CBO parent resource feasibility retains a slower smaller child", "[cb
 	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 	parent.cost.inputs = {CostRelation(), CostRelation()};
 	parent.cost.fixed_memory_bytes = 20;
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	provider.candidates = {fast, small, right, parent};
 	provider.seeds = {1, 3, 4};
 	SearchEnvironment environment;
@@ -749,10 +756,10 @@ TEST_CASE("CBO frontier retains an evictable child with a larger peak", "[cbo][c
 			pinned.cost.output = rows;
 			pinned.cost.inputs = {rows};
 			pinned.cost.can_spill = true;
-			pinned.child_request = [](idx_t, const OptimizationContextKey &,
-			                          const vector<shared_ptr<const CostContext>> &) {
-				return FrameworkRequest();
-			};
+			pinned.inputs = cbo::MakeFixtureInputs(
+			    [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+				    return FrameworkRequest();
+			    });
 			auto evictable = pinned;
 			evictable.implementation = ImplementationId(3);
 			evictable.physical_operator = PhysicalOperatorId(3);
@@ -765,7 +772,7 @@ TEST_CASE("CBO frontier retains an evictable child with a larger peak", "[cbo][c
 			parent.cost.operation = CostOperation::PROJECTION;
 			parent.cost.inputs = {rows};
 			parent.cost.fixed_memory_bytes = 30;
-			parent.child_request = pinned.child_request;
+			parent.inputs = pinned.inputs;
 			provider.candidates = {leaf, pinned, evictable, parent};
 			if (reverse) {
 				std::reverse(provider.candidates.begin(), provider.candidates.end());
@@ -820,9 +827,9 @@ TEST_CASE("CBO frontier preserves allocations needed above a pinned source", "[c
 		small.cost.inputs = {rows};
 		small.cost.fixed_memory_bytes = 20;
 		small.cost.can_spill = small.cost.can_spill_while_scanning = true;
-		small.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest();
-		};
+		small.inputs =
+		    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+		                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 		auto large = small;
 		large.implementation = ImplementationId(3);
 		large.physical_operator = PhysicalOperatorId(3);
@@ -842,7 +849,7 @@ TEST_CASE("CBO frontier preserves allocations needed above a pinned source", "[c
 		parent.children = {middle_group};
 		parent.cost.inputs = {rows};
 		parent.cost.fixed_memory_bytes = 65;
-		parent.child_request = small.child_request;
+		parent.inputs = small.inputs;
 		provider.candidates = {leaf, small, large, middle, parent};
 		provider.seeds = {1, 2, 4, 5};
 		SearchEnvironment environment;
@@ -885,10 +892,10 @@ TEST_CASE("CBO dependent child requests retain useful stronger properties", "[cb
 	parent.children = groups;
 	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 	parent.cost.inputs = {CostRelation(), CostRelation()};
-	parent.child_request = [](idx_t child, const OptimizationContextKey &,
-	                          const vector<shared_ptr<const CostContext>> &children) {
-		return FrameworkRequest(child == 1 && children[0]->properties.order.keys.empty());
-	};
+	parent.inputs = cbo::MakeFixtureInputs(
+	    [](idx_t child, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &children) {
+		    return FrameworkRequest(child == 1 && children[0]->properties.order.keys.empty());
+	    });
 	provider.candidates = {FrameworkLeaf(left_expr, 1, 1), FrameworkLeaf(left_expr, 2, 4, true),
 	                       FrameworkLeaf(right_expr, 3, 1), FrameworkLeaf(right_expr, 4, 20, true), parent};
 	provider.seeds = {1, 3, 4, 5};
@@ -935,10 +942,10 @@ TEST_CASE("CBO resource frontiers match a complete Cartesian enumeration", "[cbo
 			parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 			parent.cost.inputs = {CostRelation(), CostRelation()};
 			parent.cost.fixed_memory_bytes = 20;
-			parent.child_request = [](idx_t, const OptimizationContextKey &,
-			                          const vector<shared_ptr<const CostContext>> &) {
-				return FrameworkRequest();
-			};
+			parent.inputs = cbo::MakeFixtureInputs(
+			    [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+				    return FrameworkRequest();
+			    });
 			provider.candidates.push_back(parent);
 			provider.seeds = {2, 5, 6};
 			SearchEnvironment environment;
@@ -993,10 +1000,9 @@ TEST_CASE("CBO memory frontiers preserve deterministic ties when both children f
 		parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 		parent.cost.inputs = {CostRelation(), CostRelation()};
 		parent.cost.fixed_memory_bytes = 20;
-		parent.child_request = [](idx_t, const OptimizationContextKey &,
-		                          const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest();
-		};
+		parent.inputs =
+		    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+		                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 		provider.candidates = {large, small, right, parent};
 		provider.seeds = {2, 3, 4};
 		SearchEnvironment environment;
@@ -1051,14 +1057,15 @@ TEST_CASE("CBO fixed child environments isolate correlation and repeated executi
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		ChildOptimizationRequest request(FrameworkRequest());
-		SearchEnvironment environment;
-		environment.correlation = 17;
-		environment.executions = 3;
-		request.environment = environment;
-		return request;
-	};
+	parent.inputs = cbo::MakeFixtureInputs(
+	    [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		    ChildOptimizationRequest request(FrameworkRequest());
+		    SearchEnvironment environment;
+		    environment.correlation = 17;
+		    environment.executions = 3;
+		    request.environment = environment;
+		    return request;
+	    });
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 2), parent};
 	provider.seeds = {1, 2};
 	SearchEnvironment environment;
@@ -1152,13 +1159,14 @@ TEST_CASE("CBO context search normalizes aliased output slots before matching or
 	FrameworkProvider provider(memo);
 	for (idx_t slot = 0; slot < 2; slot++) {
 		auto candidate = FrameworkLeaf(expression, slot + 1, 2, true);
-		candidate.derive = [slot](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-			DerivedProperties properties;
-			properties.columns = {{0, LogicalType::INTEGER}, {1, LogicalType::INTEGER}};
-			properties.order.keys = {{slot, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
-			properties.order.scope = PropertyScope::GLOBAL;
-			return properties;
-		};
+		candidate.properties = cbo::MakeFixtureProperties(
+		    [slot](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+			    DerivedProperties properties;
+			    properties.columns = {{0, LogicalType::INTEGER}, {1, LogicalType::INTEGER}};
+			    properties.order.keys = {{slot, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
+			    properties.order.scope = PropertyScope::GLOBAL;
+			    return properties;
+		    });
 		provider.candidates.push_back(std::move(candidate));
 	}
 	provider.seeds = {1, 2};
@@ -1205,9 +1213,9 @@ TEST_CASE("CBO context task dependencies reject cyclic implementations", "[cbo][
 	candidate.children = {root};
 	candidate.cost.operation = CostOperation::PROJECTION;
 	candidate.cost.inputs = {CostRelation()};
-	candidate.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	candidate.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	provider.candidates = {candidate};
 	SearchEngine engine(memo, statistics, budget, provider);
 	REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("cycle"));
@@ -1257,9 +1265,9 @@ TEST_CASE("CBO incumbent construction keeps its registered child seed after opti
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
 	parent.cost.fixed_memory_bytes = 20;
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	provider.candidates = {fast, seed, parent};
 	provider.seeds = {2, 3};
 	SearchEnvironment environment;
@@ -1379,7 +1387,7 @@ TEST_CASE("CBO finalized implementations replace provisional cost and resource b
 	FrameworkProvider provider(memo);
 	auto dynamic = FrameworkLeaf(expression, 2, 1000);
 	dynamic.cost.fixed_memory_bytes = 1000000;
-	dynamic.finalize = [](const CostContext &cost_context, SearchBudget &, bool) {
+	dynamic.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
 		const auto &children = cost_context.children;
 		REQUIRE(children.empty());
 		FinalizedCandidate result;
@@ -1388,7 +1396,7 @@ TEST_CASE("CBO finalized implementations replace provisional cost and resource b
 		result.cost.extra_cpu_work = 2;
 		result.cost.fixed_memory_bytes = 4;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {FrameworkLeaf(expression, 1, 50), dynamic};
 	provider.seeds = {1};
 	SearchEnvironment environment;
@@ -1424,10 +1432,10 @@ TEST_CASE("CBO finalization freezes each actual child choice including zero budg
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
-	parent.finalize = [](const CostContext &cost_context, SearchBudget &, bool) {
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
+	parent.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
 		const auto &children = cost_context.children;
 		REQUIRE(children.size() == 1);
 		const bool ordered = !children[0]->properties.order.keys.empty();
@@ -1438,7 +1446,7 @@ TEST_CASE("CBO finalization freezes each actual child choice including zero budg
 		result.cost.inputs = {CostRelation()};
 		result.cost.extra_cpu_work = ordered ? 1 : 100;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent};
 	provider.seeds = {1, 2, 4};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -1473,7 +1481,7 @@ TEST_CASE("CBO rejects absent invalid or stale finalization results", "[cbo][cbo
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(expression, 1, 5);
-	candidate.finalize = [&](const CostContext &cost_context, SearchBudget &, bool) {
+	candidate.pricing = cbo::MakeFixturePrice([&](const CostContext &cost_context, SearchBudget &, bool) {
 		if (!mode) {
 			return optional<FinalizedCandidate>();
 		}
@@ -1489,7 +1497,7 @@ TEST_CASE("CBO rejects absent invalid or stale finalization results", "[cbo][cbo
 			result.properties.columns[0].type = LogicalType::VARCHAR;
 		}
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {candidate};
 	provider.seeds = {1};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -1516,10 +1524,10 @@ TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata",
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(expression, 1, 999);
-	candidate.derive = {};
+	candidate.properties = {};
 	candidate.cost.inputs = {CostRelation()};
 	candidate.cost.executions = std::numeric_limits<double>::quiet_NaN();
-	candidate.finalize = [](const CostContext &cost_context, SearchBudget &, bool mandatory) {
+	candidate.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool mandatory) {
 		const auto &children = cost_context.children;
 		REQUIRE(mandatory);
 		REQUIRE(children.empty());
@@ -1528,7 +1536,7 @@ TEST_CASE("CBO finalizer-only seeds do not inspect unused provisional metadata",
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost.extra_cpu_work = 3;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {candidate};
 	provider.seeds = {1};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -1567,17 +1575,17 @@ TEST_CASE("CBO retains different child batch sizes when a vector projection reve
 	large.cost.output = {rows, rows, 0};
 	auto parent = FrameworkLeaf(expression, 3, 0);
 	parent.children = {group};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
-	parent.finalize = [](const CostContext &owner, SearchBudget &, bool) {
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
+	parent.pricing = cbo::MakeFixturePrice([](const CostContext &owner, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(3);
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost.operation = CostOperation::VECTOR_PROJECTION;
 		result.cost.inputs = {owner.children[0]->input.output};
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {small, large, parent};
 	if (reverse) {
 		std::reverse(provider.candidates.begin(), provider.candidates.end());
@@ -1660,19 +1668,19 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 	parent.cost.inputs.resize(2);
 	parent.cost.cte_delivery.buffered = 1;
 	parent.cost.consumed_rows = later ? 257 : 1;
-	parent.child_request = [](idx_t index, const OptimizationContextKey &key,
-	                          const vector<shared_ptr<const CostContext>> &previous) {
-		ChildOptimizationRequest request(FrameworkRequest());
-		if (index == 1) {
-			auto inputs = key.inputs;
-			auto &producer = previous.at(0);
-			inputs.cte_statistics.push_back({TableIndex(77), producer->statistics, producer->baseline_statistics});
-			inputs.cte_plans.push_back({TableIndex(77), producer, CTEExecutionPolicy::ADAPTIVE});
-			request.inputs = std::move(inputs);
-		}
-		return request;
-	};
-	parent.finalize = [cost = parent.cost](const CostContext &owner, SearchBudget &, bool) {
+	parent.inputs = cbo::MakeFixtureInputs(
+	    [](idx_t index, const OptimizationContextKey &key, const vector<shared_ptr<const CostContext>> &previous) {
+		    ChildOptimizationRequest request(FrameworkRequest());
+		    if (index == 1) {
+			    auto inputs = key.inputs;
+			    auto &producer = previous.at(0);
+			    inputs.cte_statistics.push_back({TableIndex(77), producer->statistics, producer->baseline_statistics});
+			    inputs.cte_plans.push_back({TableIndex(77), producer, CTEExecutionPolicy::ADAPTIVE});
+			    request.inputs = std::move(inputs);
+		    }
+		    return request;
+	    });
+	parent.pricing = cbo::MakeFixturePrice([cost = parent.cost](const CostContext &owner, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(4);
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
@@ -1683,7 +1691,7 @@ TEST_CASE("CBO preserves equal batch producers with different pipeline boundarie
 			input.pipelines = std::move(input.uncached_pipelines);
 		}
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {full, split, FrameworkLeaf(consumer, 3, 0), parent};
 	if (reverse) {
 		std::reverse(provider.candidates.begin(), provider.candidates.end());
@@ -1728,21 +1736,21 @@ TEST_CASE("CBO retains a higher cost child when aggregate finalization changes t
 	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 0);
 	auto dense = FrameworkLeaf(middle, 2, 0);
 	dense.children = {child};
-	dense.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	dense.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	dense.cost.inputs = {CostRelation()};
 	dense.cost.operation = GENERATE(CostOperation::PERFECT_HASH_AGGREGATE, CostOperation::UNGROUPED_AGGREGATE);
 	dense.cost.allocated_groups = 1;
 	auto ordinary = FrameworkLeaf(middle, 3, 10);
 	ordinary.children = {child};
-	ordinary.child_request = dense.child_request;
+	ordinary.inputs = dense.inputs;
 	ordinary.cost.inputs = dense.cost.inputs;
 	ordinary.cost.operation = CostOperation::HASH_AGGREGATE;
 	auto parent = FrameworkLeaf(expression, 4, 0);
 	parent.children = {group};
-	parent.child_request = dense.child_request;
-	parent.finalize = [](const CostContext &owner, SearchBudget &, bool) {
+	parent.inputs = dense.inputs;
+	parent.pricing = cbo::MakeFixturePrice([](const CostContext &owner, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(5);
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
@@ -1750,7 +1758,7 @@ TEST_CASE("CBO retains a higher cost child when aggregate finalization changes t
 		result.cost.inputs = {CostRelation()};
 		result.cost.finalize_source = GetFinalizeSource(owner.children[0]->input.operation);
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {leaf, dense, ordinary, parent};
 	if (reverse) {
 		std::reverse(provider.candidates.begin(), provider.candidates.end());
@@ -1782,19 +1790,20 @@ TEST_CASE("CBO child frontiers retain complete partition source capabilities", "
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	auto capable = FrameworkLeaf(child_expression, 2, 6);
-	capable.derive = [](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-		DerivedProperties result;
-		static_cast<PlanProperties &>(result) = FrameworkRequest();
-		result.partition_source.source = optional_idx(17);
-		result.partition_source.columns = {optional_idx(0)};
-		return result;
-	};
+	capable.properties =
+	    cbo::MakeFixtureProperties([](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		    DerivedProperties result;
+		    static_cast<PlanProperties &>(result) = FrameworkRequest();
+		    result.partition_source.source = optional_idx(17);
+		    result.partition_source.columns = {optional_idx(0)};
+		    return result;
+	    });
 	auto parent = FrameworkLeaf(expression, 4, 999);
 	parent.children = {child};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
-	parent.finalize = [](const CostContext &cost_context, SearchBudget &, bool) {
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
+	parent.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
 		const auto &children = cost_context.children;
 		REQUIRE(children.size() == 1);
 		const bool available = children[0]->properties.partition_source.source.IsValid();
@@ -1805,7 +1814,7 @@ TEST_CASE("CBO child frontiers retain complete partition source capabilities", "
 		result.cost.inputs = {CostRelation()};
 		result.cost.extra_cpu_work = available ? 1 : 100;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), capable, parent};
 	provider.seeds = {1, 4};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -1844,10 +1853,10 @@ TEST_CASE("CBO normally admitted plans precede deferred memory checks", "[cbo][c
 			parent.children = {child};
 			parent.cost.operation = CostOperation::PROJECTION;
 			parent.cost.inputs = {CostRelation()};
-			parent.child_request = [](idx_t, const OptimizationContextKey &,
-			                          const vector<shared_ptr<const CostContext>> &) {
-				return FrameworkRequest();
-			};
+			parent.inputs = cbo::MakeFixtureInputs(
+			    [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+				    return FrameworkRequest();
+			    });
 			provider.candidates = {deferred, admitted, parent};
 			provider.seeds = {1, 3};
 			SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -1887,10 +1896,9 @@ TEST_CASE("CBO zero-budget seed alternatives retain the normally admitted choice
 		parent.children = {child};
 		parent.cost.operation = CostOperation::PROJECTION;
 		parent.cost.inputs = {CostRelation()};
-		parent.child_request = [](idx_t, const OptimizationContextKey &,
-		                          const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest();
-		};
+		parent.inputs =
+		    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+		                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 		provider.candidates = {deferred, admitted, parent};
 		provider.seeds = reverse ? vector<idx_t> {2, 1, 3} : vector<idx_t> {1, 2, 3};
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -1926,17 +1934,17 @@ TEST_CASE("CBO zero-budget seed alternatives check children before dropping a fa
 	preferred.children = {child};
 	preferred.cost.operation = CostOperation::PROJECTION;
 	preferred.cost.inputs = {CostRelation()};
-	preferred.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest(true);
-	};
+	preferred.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(true); });
 	auto fallback = preferred;
 	fallback.implementation = ImplementationId(3);
 	fallback.physical_operator = PhysicalOperatorId(3);
 	fallback.op = make_shared_ptr<TestPhysicalOperator>(fallback.physical_operator);
 	fallback.cost.memory_check_deferred = true;
-	fallback.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	fallback.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	provider.candidates = {leaf, preferred, fallback};
 	provider.seeds = {1, 2, 3};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -1963,7 +1971,8 @@ TEST_CASE("Source capabilities separate cached search contexts at zero and norma
 		FrameworkProvider provider(memo);
 		for (idx_t mask = 0; mask < 4; mask++) {
 			auto leaf = FrameworkLeaf(expression, mask + 1, double(mask + 1));
-			leaf.derive = [mask](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+			leaf.properties = cbo::MakeFixtureProperties([mask](const RequiredProperties &,
+			                                                    const vector<reference<const DerivedProperties>> &) {
 				DerivedProperties result;
 				static_cast<PlanProperties &>(result) = FrameworkRequest();
 				result.source_batch_index = bool(mask & 1);
@@ -1971,7 +1980,7 @@ TEST_CASE("Source capabilities separate cached search contexts at zero and norma
 				result.native_source_order =
 				    (mask & 2) ? OrderPreservationType::FIXED_ORDER : OrderPreservationType::NO_ORDER;
 				return result;
-			};
+			});
 			provider.candidates.push_back(leaf);
 			provider.seeds.push_back(mask + 1);
 		}
@@ -2045,23 +2054,23 @@ TEST_CASE("Exact source order survives child dominance when ancestor work differ
 		FrameworkProvider provider(memo);
 		for (idx_t id : {idx_t(1), idx_t(2)}) {
 			auto leaf = FrameworkLeaf(child_expression, id, double(id));
-			leaf.derive = [id](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+			leaf.properties = cbo::MakeFixtureProperties([id](const RequiredProperties &,
+			                                                  const vector<reference<const DerivedProperties>> &) {
 				DerivedProperties result;
 				static_cast<PlanProperties &>(result) = FrameworkRequest();
 				result.preserve_source_order = true;
 				result.native_source_order =
 				    id == 1 ? OrderPreservationType::INSERTION_ORDER : OrderPreservationType::FIXED_ORDER;
 				return result;
-			};
+			});
 			provider.candidates.push_back(leaf);
 		}
 		auto candidate = FrameworkLeaf(expression, 3, 0);
 		candidate.children = {child_group};
-		candidate.child_request = [](idx_t, const OptimizationContextKey &,
-		                             const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest();
-		};
-		candidate.finalize = [](const CostContext &cost_context, SearchBudget &, bool) {
+		candidate.inputs =
+		    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+		                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
+		candidate.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
 			const auto &children = cost_context.children;
 			FinalizedCandidate result;
 			result.implementation = ImplementationId(3);
@@ -2074,7 +2083,7 @@ TEST_CASE("Exact source order survives child dominance when ancestor work differ
 			        ? 0
 			        : 100;
 			return optional<FinalizedCandidate>(std::move(result));
-		};
+		});
 		provider.candidates.push_back(candidate);
 		provider.seeds = {1, 2, 3};
 		SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -2099,15 +2108,16 @@ TEST_CASE("Exact false source declarations separate cached contexts and mandator
 		FrameworkProvider provider(memo);
 		for (idx_t mask = 0; mask < 4; mask++) {
 			auto leaf = FrameworkLeaf(expression, mask + 1, double(mask + 1));
-			leaf.derive = [mask](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-				DerivedProperties result;
-				static_cast<PlanProperties &>(result) = FrameworkRequest();
-				result.source_batch_index = bool(mask & 1);
-				result.single_source = bool(mask & 2);
-				result.native_source_batch_index = bool(mask & 1);
-				result.native_single_source = bool(mask & 2);
-				return result;
-			};
+			leaf.properties = cbo::MakeFixtureProperties(
+			    [mask](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+				    DerivedProperties result;
+				    static_cast<PlanProperties &>(result) = FrameworkRequest();
+				    result.source_batch_index = bool(mask & 1);
+				    result.single_source = bool(mask & 2);
+				    result.native_source_batch_index = bool(mask & 1);
+				    result.native_single_source = bool(mask & 2);
+				    return result;
+			    });
 			provider.candidates.push_back(leaf);
 			provider.seeds.push_back(mask + 1);
 		}
@@ -2148,7 +2158,7 @@ TEST_CASE("CBO physical template identity is independent of finalized recipe and
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(expression, 7, 1);
-	candidate.finalize = [](const CostContext &cost_context, SearchBudget &, bool) {
+	candidate.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
 		const auto &context_key = cost_context.key;
 		const auto &environment = context_key.environment;
 		FinalizedCandidate result;
@@ -2156,7 +2166,7 @@ TEST_CASE("CBO physical template identity is independent of finalized recipe and
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost.extra_cpu_work = environment.executions;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {candidate};
 	provider.seeds = {7};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -2192,9 +2202,9 @@ TEST_CASE("CBO search stages isolate root and child optimization contexts", "[cb
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 2), parent};
 	provider.seeds = {1, 4};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -2236,9 +2246,9 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest(true);
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(true); });
 	class TwoRequests final : public cbo::TypedPhysicalOperator<TwoRequests> {
 	public:
 		TwoRequests() : TypedPhysicalOperator(PhysicalOperatorId(7)) {
@@ -2537,9 +2547,9 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 	result.children = std::move(children);
 	result.cost.operation = result.children.size() == 1 ? CostOperation::PROJECTION : CostOperation::HASH_JOIN;
 	result.cost.inputs.resize(result.children.size());
-	result.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	result.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	return result;
 }
 } // namespace
@@ -2562,24 +2572,24 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1);
 	auto current = FrameworkStatistics(statistics, child, 10, budget);
 	auto baseline = FrameworkStatistics(statistics, child, 100, budget);
-	leaf.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+	leaf.pricing = cbo::MakeFixturePrice([=](const CostContext &plan, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = leaf.implementation;
-		result.properties = leaf.derive(plan.key.required, {});
+		result.properties = leaf.properties->Derive(plan.key.required, {});
 		result.cost = leaf.cost;
 		result.statistics = PlanStatistics {current, baseline};
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	auto parent = FrameworkParent(expression, 2, {child});
 	parent.derive_plan_statistics = true;
 	auto physical = FrameworkStatistics(statistics, root, 3, budget);
 	PlanStatistics seed;
 	PlanStatistics sibling;
 	idx_t visits = 0;
-	parent.finalize = [&, parent](const CostContext &plan, SearchBudget &, bool initial) {
+	parent.pricing = cbo::MakeFixturePrice([&, parent](const CostContext &plan, SearchBudget &, bool initial) {
 		FinalizedCandidate result;
 		result.implementation = plan.implementation;
-		result.properties = parent.derive(plan.key.required, {});
+		result.properties = parent.properties->Derive(plan.key.required, {});
 		result.cost = parent.cost;
 		REQUIRE(plan.statistics);
 		REQUIRE(plan.baseline_statistics);
@@ -2604,10 +2614,10 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 			}
 		}
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	auto other = FrameworkParent(expression, 3, {child});
 	other.derive_plan_statistics = true;
-	other.finalize = parent.finalize;
+	other.pricing = parent.pricing;
 	provider.candidates = {leaf, parent, other};
 	provider.seeds = {1, 2};
 	SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -2649,7 +2659,7 @@ TEST_CASE("CBO input current baseline and CTE identity reach actual finalization
 	auto cte = FrameworkStatistics(statistics, root, 3, budget);
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 999);
-	candidate.finalize = [](const CostContext &cost_context, SearchBudget &, bool) {
+	candidate.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
 		const auto &key = cost_context.key;
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(1);
@@ -2658,7 +2668,7 @@ TEST_CASE("CBO input current baseline and CTE identity reach actual finalization
 		                             key.inputs.outer_statistics[0].baseline->estimated_rows / 10 +
 		                             key.inputs.cte_statistics[0].selected->estimated_rows;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {candidate};
 	provider.seeds = {1};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -2744,12 +2754,12 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 	provider.seeds = {1, 4};
 	auto required = FrameworkRequest();
 	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
-	provider.candidates[1].derive = [required](const RequiredProperties &,
-	                                           const vector<reference<const DerivedProperties>> &) {
-		DerivedProperties result;
-		static_cast<PlanProperties &>(result) = required;
-		return result;
-	};
+	provider.candidates[1].properties = cbo::MakeFixtureProperties(
+	    [required](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		    DerivedProperties result;
+		    static_cast<PlanProperties &>(result) = required;
+		    return result;
+	    });
 	auto frame = [&](idx_t rows) {
 		auto view = FrameworkStatistics(statistics, outer, rows, budget)->CopyStatistics(budget);
 		auto metadata = make_shared_ptr<BaseStatistics>(BaseStatistics::FromConstant(Value::INTEGER(rows)));
@@ -2841,32 +2851,33 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	alternative.physical_operator = PhysicalOperatorId(3);
 	alternative.op = make_shared_ptr<TestPhysicalOperator>(alternative.physical_operator);
 	alternative.cost.output.global_rows = alternative.cost.output.local_rows = 20;
-	alternative.derive = [](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-		DerivedProperties result;
-		static_cast<PlanProperties &>(result) = FrameworkRequest(true);
-		return result;
-	};
+	alternative.properties =
+	    cbo::MakeFixtureProperties([](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		    DerivedProperties result;
+		    static_cast<PlanProperties &>(result) = FrameworkRequest(true);
+		    return result;
+	    });
 	auto with_statistics = [&](SearchCandidate &candidate, idx_t rows) {
 		auto current = FrameworkStatistics(statistics, groups[first], rows, budget);
 		auto baseline = FrameworkStatistics(statistics, groups[first], (30 - rows) * 10, budget);
 		auto input = candidate.cost;
-		auto derive = candidate.derive;
+		auto derive = candidate.properties;
 		auto implementation = candidate.implementation;
-		candidate.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+		candidate.pricing = cbo::MakeFixturePrice([=](const CostContext &plan, SearchBudget &, bool) {
 			FinalizedCandidate result;
 			result.implementation = implementation;
-			result.properties = derive(plan.key.required, {});
+			result.properties = derive->Derive(plan.key.required, {});
 			result.cost = input;
 			result.statistics = PlanStatistics {current, baseline};
 			return optional<FinalizedCandidate>(std::move(result));
-		};
+		});
 	};
 	with_statistics(preceding, 10);
 	with_statistics(alternative, 20);
 	bool seen_ten = false;
 	bool seen_twenty = false;
 	auto following = FrameworkParent(second_expression, 4, {memo.GetChildGroups(second_expression)[0]});
-	following.finalize = [&](const CostContext &cost_context, SearchBudget &, bool) {
+	following.pricing = cbo::MakeFixturePrice([&](const CostContext &cost_context, SearchBudget &, bool) {
 		const auto &key = cost_context.key;
 		REQUIRE(key.inputs.outer_statistics.size() == 1);
 		auto &input = key.inputs.outer_statistics[0];
@@ -2883,7 +2894,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		result.cost.inputs.resize(1);
 		result.cost.extra_cpu_work = use_baseline ? input.baseline->estimated_rows : rows;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	auto parent = FrameworkParent(expression, 5, groups);
 	class DependentInputs final : public cbo::TypedPhysicalOperator<DependentInputs> {
 	public:
@@ -3057,7 +3068,7 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 	REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	auto expected = provider.GetImplementationTemplates(source, budget);
 	REQUIRE(expected.complete);
 	if (grouped) {
@@ -3297,7 +3308,7 @@ TEST_CASE("CBO implementation revalidates partially scheduled dependencies after
 	auto children = memo.GetChildGroups(source);
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider factory(*con.context, memo, statistics);
+	PhysicalSearchSession factory(*con.context, memo, statistics);
 	MemoSearch jobs(memo, budget, nullptr, &factory);
 	jobs.Prepare();
 	SearchScheduler exploration(budget);
@@ -3428,7 +3439,7 @@ TEST_CASE("CBO implementation links sibling dependencies in serial order across 
 		REQUIRE(children.size() == width);
 		SearchBudget budget(*con.context, quota);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider factory(*con.context, memo, statistics);
+		PhysicalSearchSession factory(*con.context, memo, statistics);
 		MemoSearch jobs(memo, budget, nullptr, &factory);
 		jobs.Prepare();
 		SearchScheduler exploration(budget);
@@ -3502,7 +3513,7 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 	SearchBudget budget(*con.context, 100000);
 	const auto logical_count = memo.GetExpressionCount();
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider factory(*con.context, memo, statistics);
+	PhysicalSearchSession factory(*con.context, memo, statistics);
 	PhysicalCandidateProvider &selected = native ? static_cast<PhysicalCandidateProvider &>(factory) : provider;
 	MemoSearch jobs(memo, budget, nullptr, &selected);
 	jobs.Prepare();
@@ -3554,7 +3565,7 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 	auto source = memo.GetRepresentativeExpressionId(input);
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	auto add_templates = [&](GroupExpressionId origin) {
 		for (idx_t i = 0; i < 65; i++) {
 			PhysicalExpressionDescriptor descriptor;
@@ -3651,9 +3662,9 @@ TEST_CASE("CBO implementation closure precedes parent request preparation", "[cb
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6), parent};
 	provider.seeds = {1, 4};
 	bool preparation_saw_child_closure = true;
@@ -3676,23 +3687,24 @@ TEST_CASE("CBO implementation closure precedes parent request preparation", "[cb
 }
 
 namespace {
-class ImplementationEpochProvider : public NativePhysicalCandidateProvider {
+class ImplementationEpochProvider : public PhysicalSearchSession {
 public:
 	ImplementationEpochProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
 	                            bool exhaust)
-	    : NativePhysicalCandidateProvider(context, memo, statistics), memo(memo), initial_version(memo.GetVersion()),
+	    : PhysicalSearchSession(context, memo, statistics), memo(memo), initial_version(memo.GetVersion()),
 	      exhaust(exhaust) {
 	}
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
 		seed_versions[group.index].push_back(memo.GetVersion());
-		return NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget);
+		return PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget);
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
-	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
+	                                      const SearchEnvironment &environment, SearchBudget &budget,
+	                                      optional_ptr<RequestCursor> cursor = nullptr) override {
 		prepared[memo.GetPhysicalExpression(physical).origin.index]++;
-		return NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+		return PhysicalSearchSession::PrepareCandidate(physical, required, environment, budget, cursor);
 	}
 
 	unordered_map<idx_t, idx_t> prepared;
@@ -3704,7 +3716,7 @@ public:
 			while (budget.TryConsumeWork(SearchWork::CONTEXT)) {
 			}
 		}
-		return NativePhysicalCandidateProvider::AppendImplementationTemplates(expression, budget, cursor);
+		return PhysicalSearchSession::AppendImplementationTemplates(expression, budget, cursor);
 	}
 
 private:
@@ -3788,7 +3800,7 @@ TEST_CASE("CBO prices a late projection against its original tree through single
 		registry.RegisterRule(std::move(rule));
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		SearchEngine engine(memo, statistics, budget, provider, pruning, 10000, &rules, true);
 		RequiredProperties required;
@@ -4114,7 +4126,7 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	registry.RegisterRule(std::move(rule));
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 	active_engine = engine;
@@ -4331,12 +4343,12 @@ TEST_CASE("CBO cancellation destroys prepared unpublished expression costs", "[c
 	FrameworkProvider provider(memo);
 	auto first = FrameworkLeaf(expression, 1, 2);
 	auto second = FrameworkLeaf(expression, 2, 3);
-	auto derive = second.derive;
-	second.derive = [&, derive](const RequiredProperties &required,
-	                            const vector<reference<const DerivedProperties>> &children) {
-		con.Interrupt();
-		return derive(required, children);
-	};
+	auto derive = second.properties;
+	second.properties = cbo::MakeFixtureProperties(
+	    [&, derive](const RequiredProperties &required, const vector<reference<const DerivedProperties>> &children) {
+		    con.Interrupt();
+		    return derive->Derive(required, children);
+	    });
 	provider.candidates = {first, second};
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
 	REQUIRE_THROWS_WITH(engine.Optimize(root, FrameworkRequest()), Catch::Contains("Interrupted!"));
@@ -4411,22 +4423,22 @@ unique_ptr<LogicalOperator> SharedOrderPlan() {
 	return make_uniq<LogicalCrossProduct>(constant(1, 11), constant(2, 22));
 }
 
-class OrderedSharedProvider : public NativePhysicalCandidateProvider {
+class OrderedSharedProvider : public PhysicalSearchSession {
 public:
 	OrderedSharedProvider(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
 	                      GroupExpressionId root, bool reverse)
-	    : NativePhysicalCandidateProvider(context, memo, statistics), context(context), root(root),
-	      first(reverse ? 1 : 0) {
+	    : PhysicalSearchSession(context, memo, statistics), context(context), root(root), first(reverse ? 1 : 0) {
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		return Observe(NativePhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget), true);
+		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget), true);
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
-	                                      const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto batch = NativePhysicalCandidateProvider::PrepareCandidate(physical, required, environment, budget);
+	                                      const SearchEnvironment &environment, SearchBudget &budget,
+	                                      optional_ptr<RequestCursor> cursor = nullptr) override {
+		auto batch = PhysicalSearchSession::PrepareCandidate(physical, required, environment, budget, cursor);
 		batch.candidates = Observe(std::move(batch.candidates), false);
 		return batch;
 	}
@@ -4443,10 +4455,10 @@ private:
 				continue;
 			}
 			candidate.child_optimization_order = {first, 1 - first};
-			auto request = std::move(candidate.child_request);
-			candidate.child_request = [this, initial, request, groups = candidate.children](
-			                              idx_t child, const OptimizationContextKey &key,
-			                              const vector<shared_ptr<const CostContext>> &selected) {
+			auto request = std::move(candidate.inputs);
+			candidate.inputs = cbo::MakeFixtureInputs([this, initial, request, groups = candidate.children](
+			                                              idx_t child, const OptimizationContextKey &key,
+			                                              const vector<shared_ptr<const CostContext>> &selected) {
 				REQUIRE(selected.size() == 2);
 				REQUIRE(child < 2);
 				REQUIRE_FALSE(selected[child]);
@@ -4464,8 +4476,8 @@ private:
 						context.InterruptCheck();
 					}
 				}
-				return request(child, key, selected);
-			};
+				return request->Request(child, key, selected);
+			});
 		}
 		return candidates;
 	}
@@ -4754,14 +4766,14 @@ TEST_CASE("CBO frontier preserves complete selected and baseline statistics for 
 		auto varying = FrameworkStatistics(statistics, child, rows, budget);
 		auto leaf = FrameworkLeaf(child_expression, id, id == 1 ? 1 : id == 2 ? 3 : 7);
 		auto input = leaf.cost;
-		leaf.finalize = [=](const CostContext &, SearchBudget &, bool) {
+		leaf.pricing = cbo::MakeFixturePrice([=](const CostContext &, SearchBudget &, bool) {
 			FinalizedCandidate result;
 			result.implementation = ImplementationId(id);
 			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 			result.cost = input;
 			result.statistics = baseline ? PlanStatistics {common, varying} : PlanStatistics {varying, common};
 			return optional<FinalizedCandidate>(std::move(result));
-		};
+		});
 		provider.candidates.push_back(std::move(leaf));
 		if (!only_feasible || rows <= 10) {
 			CostInput parent_input;
@@ -4774,7 +4786,7 @@ TEST_CASE("CBO frontier preserves complete selected and baseline statistics for 
 		}
 	}
 	auto parent = FrameworkParent(expression, 4, {child});
-	parent.finalize = [=](const CostContext &plan, SearchBudget &, bool) {
+	parent.pricing = cbo::MakeFixturePrice([=](const CostContext &plan, SearchBudget &, bool) {
 		REQUIRE(plan.children.size() == 1);
 		auto &selected = *plan.children[0];
 		auto rows = (baseline ? selected.baseline_statistics : selected.statistics)->estimated_rows;
@@ -4788,7 +4800,7 @@ TEST_CASE("CBO frontier preserves complete selected and baseline statistics for 
 		result.cost.inputs.resize(1);
 		result.cost.extra_cpu_work = rows;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates.push_back(std::move(parent));
 	provider.seeds = {1, 4};
 	SearchEngine engine(memo, statistics, budget, provider, pruning);
@@ -4812,7 +4824,8 @@ public:
 	EnforcerTimingProvider(const Memo &memo, GroupId group, idx_t &fixed)
 	    : FrameworkProvider(memo), group(group), fixed(fixed) {
 	}
-	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget) override {
+	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget,
+	                                  optional_ptr<RequestCursor> cursor = nullptr) override {
 		if (selected.key.group == group && !selected.key.required.order.keys.empty()) {
 			CHECK(selected.state == CostContextState::COSTING);
 			REQUIRE(selected.statistics);
@@ -4822,7 +4835,7 @@ public:
 			requests++;
 			early |= fixed == 0;
 		}
-		return FrameworkProvider::GetEnforcers(selected, budget);
+		return FrameworkProvider::GetEnforcers(selected, budget, cursor);
 	}
 	GroupId group;
 	idx_t &fixed;
@@ -4851,19 +4864,19 @@ TEST_CASE("CBO fixed child combinations trigger enforcers before group priority 
 		auto snapshot = FrameworkStatistics(statistics, child, id * 10, budget);
 		auto leaf = FrameworkLeaf(child_expression, id, double(id));
 		auto input = leaf.cost;
-		leaf.finalize = [=](const CostContext &, SearchBudget &, bool) {
+		leaf.pricing = cbo::MakeFixturePrice([=](const CostContext &, SearchBudget &, bool) {
 			FinalizedCandidate result;
 			result.implementation = ImplementationId(id);
 			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 			result.cost = input;
 			result.statistics = PlanStatistics {snapshot, snapshot};
 			return optional<FinalizedCandidate>(std::move(result));
-		};
+		});
 		provider.candidates.push_back(std::move(leaf));
 	}
 	auto parent = FrameworkParent(expression, 4, {child});
 	auto input = parent.cost;
-	parent.finalize = [&, input](const CostContext &plan, SearchBudget &, bool initial) {
+	parent.pricing = cbo::MakeFixturePrice([&, input](const CostContext &plan, SearchBudget &, bool initial) {
 		REQUIRE(plan.children.size() == 1);
 		REQUIRE(plan.children[0]->IsExecutable());
 		if (!initial && !plan.key.required.order.keys.empty()) {
@@ -4874,7 +4887,7 @@ TEST_CASE("CBO fixed child combinations trigger enforcers before group priority 
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest(natural);
 		result.cost = input;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates.push_back(std::move(parent));
 	provider.candidates.push_back(FrameworkSort(expression, root));
 	provider.seeds = {1, 4};
@@ -4940,27 +4953,27 @@ TEST_CASE("CBO explicit child order preserves physical slots and recomputes depe
 	parent.cost.inputs = {CostRelation(), CostRelation()};
 	vector<idx_t> requests;
 	vector<bool> suffix_ordered;
-	parent.child_request = [&](idx_t child, const OptimizationContextKey &,
-	                           const vector<shared_ptr<const CostContext>> &selected) {
-		requests.push_back(child);
-		CHECK(selected.size() == groups.size());
-		if (selected.size() != groups.size()) {
-			return FrameworkRequest();
-		}
-		CHECK_FALSE(selected[child]);
-		if (child == first) {
-			CHECK_FALSE(selected[last]);
-			return FrameworkRequest();
-		}
-		CHECK(child == last);
-		REQUIRE(selected[first]);
-		CHECK(selected[first]->key.group == groups[first]);
-		CHECK(selected[first]->statistics);
-		CHECK(selected[first]->baseline_statistics);
-		auto ordered = selected[first]->properties.order.keys.empty();
-		suffix_ordered.push_back(ordered);
-		return FrameworkRequest(ordered);
-	};
+	parent.inputs = cbo::MakeFixtureInputs(
+	    [&](idx_t child, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &selected) {
+		    requests.push_back(child);
+		    CHECK(selected.size() == groups.size());
+		    if (selected.size() != groups.size()) {
+			    return FrameworkRequest();
+		    }
+		    CHECK_FALSE(selected[child]);
+		    if (child == first) {
+			    CHECK_FALSE(selected[last]);
+			    return FrameworkRequest();
+		    }
+		    CHECK(child == last);
+		    REQUIRE(selected[first]);
+		    CHECK(selected[first]->key.group == groups[first]);
+		    CHECK(selected[first]->statistics);
+		    CHECK(selected[first]->baseline_statistics);
+		    auto ordered = selected[first]->properties.order.keys.empty();
+		    suffix_ordered.push_back(ordered);
+		    return FrameworkRequest(ordered);
+	    });
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[0]), 1, 1),
 	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[0]), 2, reverse ? 20 : 4, true),
 	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[1]), 3, 1),
@@ -5038,10 +5051,11 @@ TEST_CASE("CBO invalid child optimization permutations fail before issuing reque
 		break;
 	}
 	bool requested = false;
-	parent.child_request = [&](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		requested = true;
-		return FrameworkRequest();
-	};
+	parent.inputs = cbo::MakeFixtureInputs(
+	    [&](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		    requested = true;
+		    return FrameworkRequest();
+	    });
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[0]), 1, 1),
 	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(groups[1]), 3, 1), parent};
 	provider.seeds = {1, 3};
@@ -5081,11 +5095,12 @@ TEST_CASE("CBO scoped Filter publishes selected and baseline estimates as one pa
 	auto required = FrameworkRequest();
 	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
 	auto parent = FrameworkParent(expression, 3, {child});
-	parent.derive = [required](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-		DerivedProperties result;
-		static_cast<PlanProperties &>(result) = required;
-		return result;
-	};
+	parent.properties = cbo::MakeFixtureProperties(
+	    [required](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		    DerivedProperties result;
+		    static_cast<PlanProperties &>(result) = required;
+		    return result;
+	    });
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 1),
 	                       FrameworkParent(child_expression, 2, {dummy}), parent};
 	provider.seeds = {1, 2, 3};
@@ -5141,11 +5156,12 @@ TEST_CASE("CBO scoped INNER Join publishes selected and baseline estimates as on
 	auto required = FrameworkRequest();
 	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
 	auto parent = FrameworkParent(expression, 3, children);
-	parent.derive = [required](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-		DerivedProperties result;
-		static_cast<PlanProperties &>(result) = required;
-		return result;
-	};
+	parent.properties = cbo::MakeFixtureProperties(
+	    [required](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+		    DerivedProperties result;
+		    static_cast<PlanProperties &>(result) = required;
+		    return result;
+	    });
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 1),
 	                       FrameworkParent(child_expression, 2, {dummy}),
 	                       FrameworkLeaf(memo.GetRepresentativeExpressionId(right_dummy), 4, 1),
@@ -5205,9 +5221,9 @@ TEST_CASE("CBO equal peak candidates retain different output pipeline lifetimes"
 		item.cost.operation = op;
 		item.cost.inputs = {rows};
 		item.cost.output = rows;
-		item.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest();
-		};
+		item.inputs =
+		    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+		                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 		return item;
 	};
 	auto parent = unary(root, 5, CostOperation::PROJECTION);
@@ -5271,9 +5287,9 @@ TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller req
 	small.cost.inputs = {rows, rows};
 	small.cost.output = rows;
 	small.cost.fixed_memory_bytes = 50;
-	small.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	small.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	auto large = small;
 	large.implementation = ImplementationId(4);
 	large.physical_operator = PhysicalOperatorId(4);
@@ -5287,7 +5303,7 @@ TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller req
 	parent.cost.inputs = {rows};
 	parent.cost.output = rows;
 	parent.cost.fixed_memory_bytes = 60;
-	parent.child_request = small.child_request;
+	parent.inputs = small.inputs;
 	provider.candidates = {left, right, small, large, parent};
 	if (reverse) {
 		std::reverse(provider.candidates.begin(), provider.candidates.end());
@@ -5342,7 +5358,7 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	RegisterNativeJoinRules(registry);
 	SearchBudget budget(*con.context, 1000000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	REQUIRE(registry.GetRuleCount() > 0);
 	REQUIRE(registry.GetRuleName(RuleId(0)) == "native_join_graph_alternatives");
@@ -5506,7 +5522,7 @@ TEST_CASE("CBO reprices previously optimized groups after two staged projection 
 	}
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	SearchEngine engine(memo, statistics, budget, provider, pruning, 10000, &rules, true);
 	RequiredProperties required;
@@ -5787,7 +5803,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		auto reference_root = reference_memo.InsertLogicalPlan(std::move(uninterrupted));
 		SearchBudget reference_budget(*con.context, 1000000);
 		NativeStatisticsProvider reference_stats(*con.context, reference_memo, reference_budget);
-		NativePhysicalCandidateProvider reference_provider(*con.context, reference_memo, reference_stats);
+		PhysicalSearchSession reference_provider(*con.context, reference_memo, reference_stats);
 		NativeRuleRegistry reference_registry;
 		RegisterNativeJoinRules(reference_registry);
 		NativeRuleSearch reference_rules(optimizer, reference_memo, reference_budget, reference_registry);
@@ -5842,7 +5858,7 @@ TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen id
 	RegisterNativeJoinRules(registry);
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	NativeRuleSearch rules(optimizer, memo, budget, registry);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 	RequiredProperties required;
@@ -5906,7 +5922,7 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 		RegisterNativeJoinRules(registry);
 		SearchBudget budget(*con.context, query_limit);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 		RequiredProperties required;
@@ -5984,7 +6000,7 @@ TEST_CASE("CBO a locally stopped stage can search again without resetting the qu
 	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -6198,11 +6214,11 @@ TEST_CASE("CBO deep equal costs resume at the differing leaf", "[cbo][cbo_stage_
 			parent.children = {group};
 			parent.cost.operation = CostOperation::PROJECTION;
 			parent.cost.inputs = {CostRelation()};
-			parent.child_request = [&requests](idx_t, const OptimizationContextKey &,
-			                                   const vector<shared_ptr<const CostContext>> &) {
-				requests++;
-				return FrameworkRequest();
-			};
+			parent.inputs = cbo::MakeFixtureInputs(
+			    [&requests](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+				    requests++;
+				    return FrameworkRequest();
+			    });
 			if (optional_seed && i == 1) {
 				auto alternate = parent;
 				alternate.implementation = ImplementationId(6);
@@ -6278,11 +6294,11 @@ TEST_CASE("CBO late high priority enforcers remain eligible after damping",
 	provider.candidates = {FrameworkLeaf(source, 1, 1), FrameworkLeaf(source, 2, 1000, true),
 	                       FrameworkSort(source, root)};
 	idx_t requests = 0;
-	provider.candidates.back().child_request = [&](idx_t, const OptimizationContextKey &,
-	                                               const vector<shared_ptr<const CostContext>> &) {
-		requests++;
-		return FrameworkRequest();
-	};
+	provider.candidates.back().inputs = cbo::MakeFixtureInputs(
+	    [&](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+		    requests++;
+		    return FrameworkRequest();
+	    });
 	provider.SetLevel(2, OptimizationLevel::HIGH);
 	provider.SetLevel(3, OptimizationLevel::HIGH);
 	SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
@@ -6361,11 +6377,11 @@ TEST_CASE("CBO pricing resumes across selected child costs and the pruning front
 		for (idx_t i = 1; i <= alternatives; i++) {
 			auto candidate = FrameworkLeaf(expression, width + i, double(i));
 			candidate.children = children;
-			candidate.child_request = [](idx_t, const OptimizationContextKey &,
-			                             const vector<shared_ptr<const CostContext>> &) {
-				return FrameworkRequest();
-			};
-			candidate.finalize = [&, i](const CostContext &context, SearchBudget &, bool) {
+			candidate.inputs = cbo::MakeFixtureInputs(
+			    [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
+				    return FrameworkRequest();
+			    });
+			candidate.pricing = cbo::MakeFixturePrice([&, i](const CostContext &context, SearchBudget &, bool) {
 				owner = context.context;
 				finalized++;
 				FinalizedCandidate result;
@@ -6377,7 +6393,7 @@ TEST_CASE("CBO pricing resumes across selected child costs and the pruning front
 				// Only the last two can dominate one another.
 				result.cost.output.batch_rows = MinValue<idx_t>(i, alternatives - 1);
 				return optional<FinalizedCandidate>(std::move(result));
-			};
+			});
 			provider.candidates.push_back(std::move(candidate));
 		}
 		SearchEngine engine(memo, statistics, budget, provider, prune);
@@ -6443,12 +6459,13 @@ TEST_CASE("CBO frontier resumes across interleaved property groups and represent
 		auto add = [&](idx_t id, double work, double memory) {
 			auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), id, work);
 			candidate.cost.fixed_memory_bytes = memory;
-			candidate.derive = [id](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
-				DerivedProperties result;
-				static_cast<PlanProperties &>(result) = FrameworkRequest();
-				result.rewindability.rescan = id % 2 == 0;
-				return result;
-			};
+			candidate.properties = cbo::MakeFixtureProperties(
+			    [id](const RequiredProperties &, const vector<reference<const DerivedProperties>> &) {
+				    DerivedProperties result;
+				    static_cast<PlanProperties &>(result) = FrameworkRequest();
+				    result.rewindability.rescan = id % 2 == 0;
+				    return result;
+			    });
 			provider.candidates.push_back(std::move(candidate));
 		};
 		add(1, 6, 1);
@@ -6617,17 +6634,17 @@ TEST_CASE("CBO a physical operator can refine its second input alone", "[cbo][cb
 	parent.children = groups;
 	parent.cost.operation = CostOperation::NESTED_LOOP_JOIN;
 	parent.cost.inputs = {CostRelation(), CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
-	parent.finalize = [cost = parent.cost](const CostContext &plan, SearchBudget &, bool) {
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
+	parent.pricing = cbo::MakeFixturePrice([cost = parent.cost](const CostContext &plan, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(4);
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost = cost;
 		result.cost.extra_cpu_work = plan.children.at(1)->properties.order.keys.empty() ? 100 : 0;
 		return result;
-	};
+	});
 	provider.candidates = {FrameworkLeaf(left, 1, 2), FrameworkLeaf(right, 2, 3), FrameworkSort(right, groups[1]),
 	                       parent};
 	SearchEngine engine(memo, statistics, budget, provider, false);
@@ -6666,32 +6683,33 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 	parent.cost.cte_policy = CTEExecutionPolicy::MATERIALIZE;
 	parent.cost.cte_materialization_rows = 0;
 	parent.cost.inputs = {CostRelation(), CostRelation()};
-	parent.child_request = [](idx_t index, const OptimizationContextKey &key,
-	                          const vector<shared_ptr<const CostContext>> &previous) {
-		ChildOptimizationRequest request(FrameworkRequest(false));
-		if (index == 1) {
-			auto inputs = key.inputs;
-			auto &producer = previous.at(0);
-			REQUIRE(producer);
-			inputs.cte_statistics.push_back({TableIndex(77), producer->statistics, producer->baseline_statistics});
-			inputs.cte_plans.push_back({TableIndex(77), producer, CTEExecutionPolicy::MATERIALIZE});
-			request.inputs = std::move(inputs);
-		}
-		return request;
-	};
+	parent.inputs = cbo::MakeFixtureInputs(
+	    [](idx_t index, const OptimizationContextKey &key, const vector<shared_ptr<const CostContext>> &previous) {
+		    ChildOptimizationRequest request(FrameworkRequest(false));
+		    if (index == 1) {
+			    auto inputs = key.inputs;
+			    auto &producer = previous.at(0);
+			    REQUIRE(producer);
+			    inputs.cte_statistics.push_back({TableIndex(77), producer->statistics, producer->baseline_statistics});
+			    inputs.cte_plans.push_back({TableIndex(77), producer, CTEExecutionPolicy::MATERIALIZE});
+			    request.inputs = std::move(inputs);
+		    }
+		    return request;
+	    });
 	auto alternative = parent;
 	alternative.implementation = ImplementationId(4);
 	alternative.physical_operator = PhysicalOperatorId(4);
 	alternative.op = make_shared_ptr<RefiningOperator<0, false>>(alternative.physical_operator);
-	alternative.finalize = [cost = parent.cost, unordered_work](const CostContext &plan, SearchBudget &, bool) {
-		FinalizedCandidate result;
-		result.implementation = ImplementationId(4);
-		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
-		result.cost = cost;
-		// Only the larger local cost exceeds the incumbent without the two children.
-		result.cost.extra_cpu_work = plan.children[0]->properties.order.keys.empty() ? unordered_work : 0;
-		return optional<FinalizedCandidate>(std::move(result));
-	};
+	alternative.pricing =
+	    cbo::MakeFixturePrice([cost = parent.cost, unordered_work](const CostContext &plan, SearchBudget &, bool) {
+		    FinalizedCandidate result;
+		    result.implementation = ImplementationId(4);
+		    static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		    result.cost = cost;
+		    // Only the larger local cost exceeds the incumbent without the two children.
+		    result.cost.extra_cpu_work = plan.children[0]->properties.order.keys.empty() ? unordered_work : 0;
+		    return optional<FinalizedCandidate>(std::move(result));
+	    });
 	provider.candidates = {FrameworkLeaf(producer, 1, 2), FrameworkLeaf(consumer, 2, 2),
 	                       FrameworkSort(producer, groups[0]), parent, alternative};
 	provider.seeds = {1, 2, 5};
@@ -6731,10 +6749,9 @@ TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
 		parent.children = {child};
 		parent.cost.operation = CostOperation::PROJECTION;
 		parent.cost.inputs = {CostRelation()};
-		parent.child_request = [](idx_t, const OptimizationContextKey &,
-		                          const vector<shared_ptr<const CostContext>> &) {
-			return FrameworkRequest();
-		};
+		parent.inputs =
+		    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+		                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 		provider.candidates = {FrameworkLeaf(scan, 1, 2), FrameworkLeaf(scan, 2, 3), FrameworkSort(scan, child),
 		                       parent};
 		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
@@ -6850,15 +6867,15 @@ TEST_CASE("CBO resumes optional child seed pricing without publishing after the 
 	parent.children = {child};
 	parent.cost.operation = CostOperation::PROJECTION;
 	parent.cost.inputs = {CostRelation()};
-	parent.child_request = [](idx_t, const OptimizationContextKey &, const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	parent.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	auto leaf = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 7);
 	const idx_t timeout_ms = 250;
 	idx_t calls = 0;
 	OptimizationContextId owner;
 	CostContextId seed;
-	leaf.finalize = [&](const CostContext &context, SearchBudget &, bool initial) {
+	leaf.pricing = cbo::MakeFixturePrice([&](const CostContext &context, SearchBudget &, bool initial) {
 		if (initial) {
 			calls++;
 			owner = context.context;
@@ -6870,7 +6887,7 @@ TEST_CASE("CBO resumes optional child seed pricing without publishing after the 
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost.extra_cpu_work = 7;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates = {parent, leaf};
 	provider.seeds = {1};
 	SearchEngine engine(memo, statistics, budget, provider);
@@ -6922,7 +6939,7 @@ TEST_CASE("CBO stops before publishing a cost when the stage expires after final
 	const idx_t timeout_ms = 250;
 	idx_t calls = 0;
 	OptimizationContextId owner;
-	leaf.finalize = [&](const CostContext &context, SearchBudget &, bool) {
+	leaf.pricing = cbo::MakeFixturePrice([&](const CostContext &context, SearchBudget &, bool) {
 		calls++;
 		owner = context.context;
 		provider.after_finalize = [&]() {
@@ -6937,7 +6954,7 @@ TEST_CASE("CBO stops before publishing a cost when the stage expires after final
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
 		result.cost.extra_cpu_work = 7;
 		return optional<FinalizedCandidate>(std::move(result));
-	};
+	});
 	provider.candidates.push_back(std::move(leaf));
 	SearchEngine engine(memo, statistics, budget, provider);
 	const SearchStageId stage(10);
@@ -7124,10 +7141,9 @@ TEST_CASE("Conditional CTE estimates inside the budget compete on cost without h
 	conditional.cost.inputs = {producer.cost.output, query.cost.output};
 	conditional.cost.output = {1, 1, 8};
 	conditional.cost.memory_check_deferred = true;
-	conditional.child_request = [](idx_t, const OptimizationContextKey &,
-	                               const vector<shared_ptr<const CostContext>> &) {
-		return FrameworkRequest();
-	};
+	conditional.inputs =
+	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
+	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
 	auto normal = conditional;
 	normal.implementation = ImplementationId(20);
 	normal.physical_operator = PhysicalOperatorId(20);

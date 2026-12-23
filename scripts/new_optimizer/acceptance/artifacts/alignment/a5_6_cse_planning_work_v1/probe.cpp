@@ -65,7 +65,7 @@ void Measure(Connection &con, const string &name, const string &sql, bool cse, b
 	RegisterNativeCommonSubExpressionRules(registry);
 	NativeStatisticsProvider stats(context, memo, budget);
 	NativeRuleSearch rules(native, memo, budget, registry, nullopt, stats);
-	NativePhysicalCandidateProvider provider(context, memo, stats);
+	PhysicalSearchSession provider(context, memo, stats);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto environment = options.environment;

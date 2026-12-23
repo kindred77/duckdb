@@ -74,10 +74,13 @@ optional<RecursiveKeyMatch> MatchRecursiveKeys(const CostMetadata &metadata, Gro
 	if (cte.key_targets.empty()) {
 		return nullopt;
 	}
+	vector<idx_t> distinct_idx;
 	unordered_set<idx_t> keys;
 	for (auto &key : cte.key_targets) {
 		work.budget.CheckInterrupt();
-		keys.insert(key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex());
+		auto slot = key->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+		distinct_idx.push_back(slot);
+		keys.insert(slot);
 	}
 	const auto &bindings = snapshot.GetChildOutputBindings()[1];
 	idx_t residuals = 0;
@@ -102,7 +105,7 @@ optional<RecursiveKeyMatch> MatchRecursiveKeys(const CostMetadata &metadata, Gro
 	if (keys.size() == cte.key_targets.size()) {
 		return nullopt;
 	}
-	return RecursiveKeyMatch {!keys.empty(), residuals};
+	return RecursiveKeyMatch {std::move(distinct_idx), !keys.empty(), residuals};
 }
 
 } // namespace cbo

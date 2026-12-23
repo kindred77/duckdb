@@ -1,6 +1,6 @@
 #include "column_data_cost.hpp"
 #include "cost_metadata.hpp"
-#include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/selection_catalog.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"

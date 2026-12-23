@@ -44,6 +44,13 @@ struct ExtractedOccurrence {
 	const NativeCandidateParameters &recipe;
 	SelectionBindings &bindings;
 	NativeSelectionPurpose purpose;
+	SearchBudget &budget;
+};
+struct EnforcedOccurrence {
+	PhysicalExpression &node;
+	const NativeCandidateParameters &recipe;
+	const MemoSlotMapping &mapping;
+	SearchBudget &budget;
 };
 struct ReboundOccurrence {
 	LogicalOperator &logical;

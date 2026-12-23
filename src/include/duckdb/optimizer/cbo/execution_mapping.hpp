@@ -13,6 +13,7 @@ namespace cbo {
 
 class SelectionBindings;
 struct ExtractedOccurrence;
+struct EnforcedOccurrence;
 struct ReboundOccurrence;
 class BindingValidation;
 
@@ -34,6 +35,9 @@ public:
 
 	//! Attach local decisions before visiting children, then install expressions in rebound coordinates.
 	virtual void Extract(const ExtractedOccurrence &) const {
+	}
+	virtual void BindEnforcer(const EnforcedOccurrence &) const {
+		throw InternalException("Selected operator has no enforcer mapping");
 	}
 	virtual void Rebind(const ReboundOccurrence &) const {
 	}

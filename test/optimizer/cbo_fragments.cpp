@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "catch.hpp"
@@ -824,7 +825,7 @@ TEST_CASE("CBO repeated multirow groups preserve independent cross product colum
 		auto prepared = con.Prepare("SELECT 0::INTEGER a,0::INTEGER b");
 		REQUIRE_FALSE(prepared->HasError());
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
 		SearchEngine engine(memo, statistics, budget, provider);
@@ -946,7 +947,7 @@ TEST_CASE("CBO set operation extraction restores each child's output coordinates
 	con.BeginTransaction();
 	SearchBudget fixed_budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, memo, fixed_budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, fixed_budget);
 	SearchEngine engine(memo, statistics, fixed_budget, provider);

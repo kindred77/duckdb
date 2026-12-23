@@ -1,3 +1,4 @@
+#include "duckdb/execution/recursive_probe_plan.hpp"
 #include "duckdb/execution/join_projection.hpp"
 #include "duckdb/execution/operator/join/physical_blockwise_nl_join.hpp"
 #include "duckdb/execution/operator/join/physical_cross_product.hpp"
@@ -54,14 +55,14 @@ static unique_ptr<Expression> CreateRecursiveKeyNormalizer(ClientContext &contex
 	return result;
 }
 
-static optional_idx MatchRecursiveStateKey(ClientContext &context, const PhysicalRecursiveCTEStateScan &state_scan,
-                                           const Expression &expression) {
-	for (idx_t key_idx = 0; key_idx < state_scan.distinct_idx.size(); key_idx++) {
-		const auto state_idx = state_scan.distinct_idx[key_idx];
-		if (state_idx >= state_scan.GetTypes().size()) {
+static optional_idx MatchRecursiveStateKey(ClientContext &context, const vector<LogicalType> &state_types,
+                                           const vector<idx_t> &distinct_idx, const Expression &expression) {
+	for (idx_t key_idx = 0; key_idx < distinct_idx.size(); key_idx++) {
+		const auto state_idx = distinct_idx[key_idx];
+		if (state_idx >= state_types.size()) {
 			return optional_idx();
 		}
-		auto expected = CreateRecursiveKeyNormalizer(context, state_scan.GetTypes()[state_idx], state_idx);
+		auto expected = CreateRecursiveKeyNormalizer(context, state_types[state_idx], state_idx);
 		if (Expression::Equals(expression, *expected)) {
 			return key_idx;
 		}
@@ -69,10 +70,10 @@ static optional_idx MatchRecursiveStateKey(ClientContext &context, const Physica
 	return optional_idx();
 }
 
-static optional_idx MatchRecursiveProbeKey(ClientContext &context, const PhysicalOperator &probe,
+static optional_idx MatchRecursiveProbeKey(ClientContext &context, const vector<LogicalType> &probe,
                                            const LogicalType &key_type, const Expression &expression) {
-	for (idx_t probe_idx = 0; probe_idx < probe.GetTypes().size(); probe_idx++) {
-		if (probe.GetTypes()[probe_idx] != key_type) {
+	for (idx_t probe_idx = 0; probe_idx < probe.size(); probe_idx++) {
+		if (probe[probe_idx] != key_type) {
 			continue;
 		}
 		auto expected = CreateRecursiveKeyNormalizer(context, key_type, probe_idx);
@@ -89,21 +90,16 @@ struct RecursiveKeyProbe {
 	ExpressionType comparison;
 };
 
-static bool TryGetRecursiveKeyProbe(ClientContext &context, LogicalComparisonJoin &op, PhysicalOperator &left,
-                                    PhysicalOperator &right, optional_ptr<PhysicalRecursiveCTEStateScan> left_state,
-                                    optional_ptr<PhysicalRecursiveCTEStateScan> right_state,
-                                    vector<idx_t> &state_key_indices, vector<idx_t> &probe_key_indices,
-                                    vector<ExpressionType> &key_comparisons, bool &state_on_left) {
-	if (op.join_type != JoinType::INNER || (left_state && right_state)) {
+bool PreparedRecursiveProbe::TryBind(ClientContext &context, LogicalComparisonJoin &op, const vector<LogicalType> &left,
+                                     const vector<LogicalType> &right, const vector<idx_t> &keys, bool state_left) {
+	if (op.join_type != JoinType::INNER) {
 		return false;
 	}
-	auto state_scan = left_state ? left_state : right_state;
-	if (!state_scan) {
-		return false;
-	}
-	state_on_left = left_state != nullptr;
-	auto &probe = state_on_left ? right : left;
-	if (op.conditions.empty() || op.conditions.size() > state_scan->distinct_idx.size()) {
+	state_on_left = state_left;
+	const auto &state_types = state_on_left ? left : right;
+	const auto &probe = state_on_left ? right : left;
+	distinct_idx = keys;
+	if (op.conditions.empty() || op.conditions.size() > distinct_idx.size()) {
 		return false;
 	}
 
@@ -118,18 +114,15 @@ static bool TryGetRecursiveKeyProbe(ClientContext &context, LogicalComparisonJoi
 		}
 		auto &state_expr = state_on_left ? condition.GetLHS() : condition.GetRHS();
 		auto &probe_expr = state_on_left ? condition.GetRHS() : condition.GetLHS();
-		auto state_key_idx = MatchRecursiveStateKey(context, *state_scan, state_expr);
+		auto state_key_idx = MatchRecursiveStateKey(context, state_types, distinct_idx, state_expr);
 		if (!state_key_idx.IsValid()) {
 			return false;
 		}
 		const auto key_idx = state_key_idx.GetIndex();
-		const auto state_idx = state_scan->distinct_idx[key_idx];
-		const auto &key_type = state_scan->GetTypes()[state_idx];
+		const auto state_idx = distinct_idx[key_idx];
+		const auto &key_type = state_types[state_idx];
 		auto probe_key_idx = MatchRecursiveProbeKey(context, probe, key_type, probe_expr);
 		if (!probe_key_idx.IsValid()) {
-			return false;
-		}
-		if (key_idx >= state_scan->key_requires_normalization.size()) {
 			return false;
 		}
 		for (auto &key_probe : key_probes) {
@@ -150,31 +143,21 @@ static bool TryGetRecursiveKeyProbe(ClientContext &context, LogicalComparisonJoi
 		probe_key_indices.push_back(key_probe.probe_key_idx);
 		key_comparisons.push_back(key_probe.comparison);
 	}
-	return true;
-}
 
-static vector<unique_ptr<Expression>>
-CreateRecursiveKeyProbeNormalizers(ClientContext &context, const PhysicalRecursiveCTEStateScan &state_scan,
-                                   const vector<idx_t> &state_key_indices) {
-	vector<unique_ptr<Expression>> normalizers;
+	left_projection_map = PhysicalJoin::FillProjectionMap(left.size(), op.left_projection_map);
+	right_projection_map = PhysicalJoin::FillProjectionMap(right.size(), op.right_projection_map);
 	bool requires_normalization = false;
-	for (idx_t join_key_idx = 0; join_key_idx < state_key_indices.size(); join_key_idx++) {
-		const auto state_key_idx = state_key_indices[join_key_idx];
-		const auto state_column_idx = state_scan.distinct_idx[state_key_idx];
-		const auto &raw_type = state_scan.GetTypes()[state_column_idx];
-		bool normalized;
-		auto normalizer = CreateRecursiveKeyNormalizer(context, raw_type, join_key_idx, normalized);
-		if (normalized != state_scan.key_requires_normalization[state_key_idx] ||
-		    normalizer->GetReturnType() != state_scan.hash_key_types[state_key_idx]) {
-			throw InternalException("Inconsistent USING KEY probe collation normalization");
-		}
-		requires_normalization = requires_normalization || normalized;
-		normalizers.push_back(std::move(normalizer));
+	for (idx_t slot = 0; slot < state_key_indices.size(); slot++) {
+		const auto column = distinct_idx.at(state_key_indices[slot]);
+		bool normalize;
+		probe_key_normalizers.push_back(CreateRecursiveKeyNormalizer(context, state_types.at(column), slot, normalize));
+		normalized.push_back(normalize);
+		requires_normalization |= normalize;
 	}
 	if (!requires_normalization) {
-		normalizers.clear();
+		probe_key_normalizers.clear();
 	}
-	return normalizers;
+	return true;
 }
 
 PhysicalOperator &PhysicalPlanGenerator::BuildPiecewiseMergeJoin(LogicalComparisonJoin &op, PhysicalOperator &left,
@@ -191,64 +174,78 @@ static optional_ptr<PhysicalOperator> TryBuildRecursiveKeyJoin(ClientContext &co
                                                                PhysicalOperator &right) {
 	auto left_state = FindDirectRecursiveStateScan(left, generator.recursive_cte_planning);
 	auto right_state = FindDirectRecursiveStateScan(right, generator.recursive_cte_planning);
-	vector<idx_t> state_key_indices;
-	vector<idx_t> probe_key_indices;
-	vector<ExpressionType> key_comparisons;
-	bool state_on_left;
-	if (TryGetRecursiveKeyProbe(context, op, left, right, left_state, right_state, state_key_indices, probe_key_indices,
-	                            key_comparisons, state_on_left)) {
-		auto &state_scan = state_on_left ? *left_state : *right_state;
-		auto &probe = state_on_left ? right : left;
-		auto left_projection_map = PhysicalJoin::FillProjectionMap(left, op.left_projection_map);
-		auto right_projection_map = PhysicalJoin::FillProjectionMap(right, op.right_projection_map);
-		auto probe_key_normalizers = CreateRecursiveKeyProbeNormalizers(context, state_scan, state_key_indices);
-		if (state_key_indices.size() < state_scan.distinct_idx.size()) {
-			RecursiveCTEPartialKeySpec new_spec(state_key_indices, state_scan.distinct_idx.size());
-			bool found = false;
-			for (auto &spec : state_scan.partial_key_index_specs) {
-				found = found || spec == new_spec;
-			}
-			if (!found) {
-				state_scan.partial_key_index_specs.push_back(std::move(new_spec));
-			}
-		}
-		return generator.Make<PhysicalRecursiveCTEKeyJoin>(
-		    op, probe, state_scan, state_on_left, std::move(state_key_indices), std::move(probe_key_indices),
-		    std::move(key_comparisons), std::move(probe_key_normalizers), std::move(left_projection_map),
-		    std::move(right_projection_map), op.estimated_cardinality);
-	}
 
-	return nullptr;
+	if (bool(left_state) == bool(right_state)) {
+		return nullptr;
+	}
+	auto &state = left_state ? *left_state : *right_state;
+	PreparedRecursiveProbe fixed;
+	if (!fixed.TryBind(context, op, left.GetTypes(), right.GetTypes(), state.distinct_idx, bool(left_state))) {
+		return nullptr;
+	}
+	return fixed.Build(generator, op, left, right);
 }
 
-PhysicalOperator &BuildNativeRecursiveKeyJoin(ClientContext &context, PhysicalPlanGenerator &generator,
-                                              LogicalComparisonJoin &op, PhysicalOperator &probe,
-                                              PhysicalOperator &state) {
+PreparedRecursiveProbe PreparedRecursiveProbe::BindSelected(ClientContext &context, LogicalComparisonJoin &op,
+                                                            const vector<LogicalType> &probe,
+                                                            const vector<LogicalType> &state,
+                                                            const vector<idx_t> &distinct, idx_t residual_count) {
 	vector<JoinCondition> keys;
-	vector<unique_ptr<Expression>> residuals;
+	PreparedRecursiveProbe result;
 	for (auto &condition : op.conditions) {
 		auto comparison = condition.GetComparisonType();
 		if (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 			keys.push_back(std::move(condition));
 		} else {
-			RewriteJoinCondition(condition.RightReference(), probe.types.size());
-			residuals.push_back(JoinCondition::CreateExpression(std::move(condition)));
+			RewriteJoinCondition(condition.RightReference(), probe.size());
+			result.residuals.push_back(JoinCondition::CreateExpression(std::move(condition)));
 		}
 	}
 	op.conditions = std::move(keys);
-	auto scan = FindDirectRecursiveStateScan(state, generator.recursive_cte_planning);
-	if (!scan || op.conditions.empty() || scan->distinct_idx.size() < op.conditions.size()) {
-		throw InternalException("Selected recursive probe lost its state key");
-	}
-	auto join = TryBuildRecursiveKeyJoin(context, generator, op, probe, state);
-	if (!join) {
+
+	if (result.residuals.size() != residual_count || !result.TryBind(context, op, probe, state, distinct, false)) {
 		throw InternalException("Selected recursive probe no longer matches its key");
 	}
+	return result;
+}
+
+PhysicalOperator &PreparedRecursiveProbe::Build(PhysicalPlanGenerator &generator, LogicalComparisonJoin &op,
+                                                PhysicalOperator &left, PhysicalOperator &right) {
+	auto &probe = state_on_left ? right : left;
+	auto scan = FindDirectRecursiveStateScan(state_on_left ? left : right, generator.recursive_cte_planning);
+	if (!scan || scan->distinct_idx != distinct_idx ||
+	    FindDirectRecursiveStateScan(probe, generator.recursive_cte_planning)) {
+		throw InternalException("Selected recursive probe lost its state key");
+	}
+	auto &state_scan = *scan;
+	for (idx_t i = 0; i < state_key_indices.size(); i++) {
+		const auto key = state_key_indices[i];
+		const auto &type = probe_key_normalizers.empty() ? state_scan.GetTypes().at(distinct_idx.at(key))
+		                                                 : probe_key_normalizers.at(i)->GetReturnType();
+		if (state_scan.key_requires_normalization.at(key) != normalized.at(i) ||
+		    state_scan.hash_key_types.at(key) != type) {
+			throw InternalException("Inconsistent USING KEY probe collation normalization");
+		}
+	}
+	if (state_key_indices.size() < state_scan.distinct_idx.size()) {
+		RecursiveCTEPartialKeySpec new_spec(state_key_indices, state_scan.distinct_idx.size());
+		bool found = false;
+		for (auto &spec : state_scan.partial_key_index_specs) {
+			found = found || spec == new_spec;
+		}
+		if (!found) {
+			state_scan.partial_key_index_specs.push_back(std::move(new_spec));
+		}
+	}
+	auto &join = generator.Make<PhysicalRecursiveCTEKeyJoin>(
+	    op, probe, state_scan, state_on_left, std::move(state_key_indices), std::move(probe_key_indices),
+	    std::move(key_comparisons), std::move(probe_key_normalizers), std::move(left_projection_map),
+	    std::move(right_projection_map), op.estimated_cardinality);
 	if (residuals.empty()) {
-		return *join;
+		return join;
 	}
 	auto &filter = generator.Make<PhysicalFilter>(op.types, std::move(residuals), op.estimated_cardinality);
-	filter.children.push_back(*join);
+	filter.children.push_back(join);
 	return filter;
 }
 

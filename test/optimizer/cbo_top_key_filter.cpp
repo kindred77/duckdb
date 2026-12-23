@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -256,7 +257,7 @@ TEST_CASE("CBO paired top key plans own fresh producer and receiver state", "[cb
 			CAPTURE(limit);
 			SearchBudget budget(*con.context, limit);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			SearchEngine engine(memo, statistics, budget, provider);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
@@ -1117,7 +1118,7 @@ TEST_CASE("CBO native TopN snapshots rebuild independent executable boundaries",
 			CAPTURE(limit);
 			SearchBudget budget(*con.context, limit);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			SearchEngine engine(memo, statistics, budget, provider);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
@@ -1437,7 +1438,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 	auto root = memo.InsertLogicalPlan(std::move(logical));
 	SearchBudget budget(*con.context, limit);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
-	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
 	SearchEngine engine(memo, statistics, budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
@@ -1468,13 +1469,13 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 			auto candidate =
 			    provider.GetSeedCandidate(plan->key.group, plan->key.required, environment, control_budget);
 			REQUIRE(candidate);
-			REQUIRE(candidate->finalize);
+			REQUIRE(candidate->pricing);
 			auto child = make_shared_ptr<CostContext>(*plan->children[0]);
 			child->cost.global_rows = 1000;
 			child->cost.local_rows = 1000;
 			auto owner = *plan;
 			owner.children = {child};
-			auto finalized = candidate->finalize(owner, control_budget, true);
+			auto finalized = candidate->pricing.Evaluate(owner, control_budget, true);
 			REQUIRE(finalized);
 			CHECK(finalized->cost.inputs[0].global_rows == rows);
 			CHECK(finalized->cost.inputs[0].local_rows == rows);
@@ -1496,7 +1497,8 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 				} else {
 					child->baseline_statistics.reset();
 				}
-				REQUIRE_THROWS_WITH(candidate->finalize(owner, control_budget, true), Catch::Contains("statistics"));
+				REQUIRE_THROWS_WITH(candidate->pricing.Evaluate(owner, control_budget, true),
+				                    Catch::Contains("statistics"));
 			}
 		}
 		for (auto &child : plan->children) {
@@ -1556,7 +1558,7 @@ TEST_CASE("CBO TopKey staged costing retains every selected source", "[cbo][cbo_
 		auto root = memo.InsertLogicalPlan(std::move(FindUnaryTopKeyOwner(logical)));
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider, pruning);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -1617,7 +1619,7 @@ TEST_CASE("TopKey memory admission includes separate selected input source pipel
 		auto root = memo.InsertLogicalPlan(std::move(logical));
 		SearchBudget budget(*con.context, 0);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
 		SearchEngine engine(memo, statistics, budget, provider);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -1771,7 +1773,7 @@ void CheckTopKeyMatrix(Connection &con, Connection &oracle, const string &sql, i
 			CAPTURE(limit, threads);
 			SearchBudget budget(*con.context, limit);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
-			NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
 			SearchEngine engine(memo, statistics, budget, provider);
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
@@ -2234,7 +2236,7 @@ TEST_CASE("CBO fixed roots isolate multiple TopKey pairs over separate scan occu
 					CAPTURE(threads, limit);
 					SearchBudget budget(*con.context, limit);
 					NativeStatisticsProvider statistics(*con.context, memo, budget);
-					NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
+					PhysicalSearchSession provider(*con.context, memo, statistics);
 					SearchEngine engine(memo, statistics, budget, provider);
 					RequiredProperties required;
 					required.columns = provider.GetOutputColumns(root, budget);
@@ -3139,7 +3141,7 @@ TEST_CASE("CBO unordered grouped OFFSET warns at selected fixed construction and
 	auto root = selected.InsertLogicalPlan(std::move(paired));
 	SearchBudget fixed_budget(*con.context, 0);
 	NativeStatisticsProvider statistics(*con.context, selected, fixed_budget);
-	NativePhysicalCandidateProvider provider(*con.context, selected, statistics);
+	PhysicalSearchSession provider(*con.context, selected, statistics);
 	SearchEngine engine(selected, statistics, fixed_budget, provider);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, fixed_budget);
