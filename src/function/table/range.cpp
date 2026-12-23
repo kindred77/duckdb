@@ -5,6 +5,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
 
@@ -238,6 +239,16 @@ static OperatorResultType RangeFunction(ExecutionContext &context, TableFunction
 		}
 		return OperatorResultType::HAVE_MORE_OUTPUT;
 	}
+}
+
+static unique_ptr<BaseStatistics> RangeStatistics(ClientContext &, const FunctionData *bind_data, column_t column) {
+	if (!bind_data || column != 0) {
+		return nullptr;
+	}
+	// Each value of a bound integer progression occurs exactly once.
+	auto stats = BaseStatistics::CreateUnknown(LogicalType::BIGINT);
+	stats.SetDistinctCount(bind_data->Cast<RangeFunctionBindData>().cardinality);
+	return make_uniq<BaseStatistics>(std::move(stats));
 }
 
 unique_ptr<NodeStatistics> RangeCardinality(ClientContext &context, const FunctionData *bind_data_p) {
@@ -525,6 +536,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_function.table_scan_progress = RangeFunctionProgress;
 	range_function.in_out_function = RangeFunction<false>;
 	range_function.cardinality = RangeCardinality;
+	range_function.statistics = RangeStatistics;
 	range_function.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 	range_function.supports_bind_data_copy = true;
