@@ -471,8 +471,11 @@ CTE 运行时资源与模式切换切片已验证：[说明](gporca_alignment_a5
 - [x] [多分支流水线的交付成本](gporca_alignment_a6_cte_admission.md#多分支流水线的交付成本)已核对后续分支的换批、分段恢复及首分支相同但父级排名反转的剪枝对照。
 - [x] [首批偏移与缓冲前缀](gporca_alignment_a6_cte_admission.md#首批偏移与缓冲前缀)已核对直接、跨分支、分支内及嵌套 OFFSET 的交付量和候选保留。
 
-- [x] [嵌套聚合的直接交付与留出准入](gporca_alignment_a6_cte_admission.md#嵌套聚合的直接交付与留出准入)。修复重复聚合边界上的读者识别，留出仍受回退预留影响。
-- [x] [一次调度和峰值复核](gporca_alignment_a6_cte_admission.md#调度回退与峰值复核)。保留条件预留，未决资源门见下三项，随 #9 回验。
+- [x] [嵌套聚合的直接交付与留出准入](gporca_alignment_a6_cte_admission.md#嵌套聚合的直接交付与留出准入)。修复重复聚合边界上的读者识别。
+- [x] [独立分组留出](gporca_alignment_a6_cte_admission.md#固定分组输入的验收)与[本地峰值复验](gporca_alignment_a6_cte_admission.md#固定分组输入的峰值复验)。仅全部读者满足固定直接交付合同时免除回退预留。
+- [x] [双分组中断恢复](gporca_alignment.md#4-双分组直接交付中断恢复)和[双连接模式共存](gporca_alignment_a6_cte_admission.md#固定分组与混合自连接并发)。源内和外部取消后缩短输入，检查旧组退出。并发采样只支持交付与释放结论。
+- [x] [递归步骤内重扫](gporca_alignment.md#4-递归步骤内重扫)。验证物化工作表多批次探测与单次生产，保留通用重扫属性限制。
+- [x] [调度回退与峰值复核](gporca_alignment_a6_cte_admission.md#调度回退与峰值复核)。其余自适应模式保留条件预留，严格并发上界及 H>1 随 #9 核对。
 - [ ] 参考 `CPhysicalCTEProducer::FMaterialize` 与 `CCostModelGPDB::CostCTEProducer` 的明确物理模式职责，在 DuckDB 中表达流式共享、缓冲、物化和重复执行的适用条件、重扫要求、执行次数、读写量及资源生命周期。
 - [ ] 候选、要求/派生属性、成本输入、资源准入和最终固定构造消费同一模式合同；自适应执行分清必需/条件内存与对应成本，不统一按完整物化估价，也不绕过硬内存约束。
 - [ ] 复用[条件内存排名修复](gporca_alignment_a6_cte_admission.md)，不重新定位已修复的比较错误；用留出样本、消费者阻塞/取消/重扫及实际峰值关闭剩余模式与资源估价缺口。单次执行成功不等于峰值边界证明，A5.4 已验收的基础 CTE 流程保持关闭。

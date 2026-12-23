@@ -2034,3 +2034,17 @@ sink 和直接注册资格，PhysicalCTE 复核实际直接读者数。合同失
 
 **#4 [固定分组与混合自连接并发](gporca_alignment_a6_cte_admission.md#固定分组与混合自连接并发)**
 同实例双连接四轮均保持各自交付模式，结果与资源释放通过。关闭该组合核查，未证明严格并发峰值。
+
+### #4 递归步骤内重扫
+
+`[cbo_recursive_delivery]` 新增单、双线程固定计划。复用 CTELifecycleSource 与 InstallFixedQuery，
+在生产端投影前驱键，关闭 join_order、build_side_probe_side，确认两个工作表读者且没有交换。
+连接左侧为工作表扫描，右侧为递归增量，避免不变构建缓存掩盖重扫。四个整批加一行只生产一次，
+种子及各递归步骤按向量大小依次取出五个不同键。检查工作表总行数、初始化次数和活动源归零。
+rescanprod.lOO5AK 串行增量树核对 33705 项，递归交付、递归成本和连接输入 10/10，零跳过，最高 71°C。
+
+RequiresCTEMaterialization 对含递归查询要求物化，NativeCostModel 对递归步骤按估计次数累计 CPU、
+读写及溢写。该验证不赋予普通消费者通用 rewindability，也不证明估计次数和真实轮数相同。
+诊断中直接用 i=x+2048 做连接键未通过准入。rescanprobe.JGHnz6 对测试源改写为 CROSS JOIN
+后接 WHERE i=x+2048 时通过准入但直接优化报告无可行计划。8193 行表和 range 对照可选计划。
+测试源声明 200000 行，实际 8193 行。保留基数及资源条件差异，未将该形态计为通过。

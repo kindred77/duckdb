@@ -8792,6 +8792,55 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 	}
 }
 
+TEST_CASE("CBO recursive steps rescan later batches of one materialized producer",
+          "[cbo][cbo_plan_selection][cbo_recursive_delivery]") {
+	const auto threads = GENERATE(1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads) +
+	                          "; SET max_execution_time=10000; SET debug_enable_cbo=true; SET debug_cbo_budget=300000; "
+	                          "SET disabled_optimizers='join_order,build_side_probe_side'"));
+	auto control = CTELifecycleSource::Register(con);
+	const auto stride = STANDARD_VECTOR_SIZE;
+	control->rows = 4 * stride + 1;
+	const string sql = "WITH RECURSIVE s AS MATERIALIZED (SELECT i,i-" + to_string(stride) +
+	                   " AS prev FROM cbo_cte_lifecycle_source()), "
+	                   "walk(x) AS (SELECT i FROM s WHERE i=0 UNION ALL "
+	                   "SELECT i FROM s JOIN walk ON prev=x) SELECT x FROM walk ORDER BY x";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, sql, 300000);
+	REQUIRE(root.type == PhysicalOperatorType::CTE);
+	auto &cte = root.Cast<PhysicalCTE>();
+	REQUIRE_FALSE(cte.exchange);
+	REQUIRE(cte.cte_scans.size() == 2);
+	// The invariant build side can be cached between iterations. The probe must read s.
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::HASH_JOIN) == 1);
+	vector<reference<const PhysicalOperator>> pending {root};
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		if (op.type == PhysicalOperatorType::HASH_JOIN) {
+			REQUIRE(SelectedPhysicalCount(op.children[0], PhysicalOperatorType::CTE_SCAN) == 1);
+			REQUIRE(SelectedPhysicalCount(op.children[1], PhysicalOperatorType::RECURSIVE_CTE_SCAN) == 1);
+		}
+		for (auto &child : op.children) {
+			pending.push_back(child.get());
+		}
+	}
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 5);
+	for (idx_t row = 0; row < 5; row++) {
+		CHECK(result->Collection().GetValue(0, row) == Value::BIGINT(int64_t(row * stride)));
+	}
+	CHECK(control->initialized == 1);
+	CHECK(control->emitted == 4 * stride + 1);
+	CHECK(control->active == 0);
+	REQUIRE(cte.working_table);
+	CHECK(cte.working_table->Count() == 4 * stride + 1);
+}
+
 TEST_CASE("CBO fixed direct grouped readers restart after a producer interrupt",
           "[cbo][cbo_plan_selection][cbo_cte_grouped_readers][cbo_cte_grouped_interrupt]") {
 	const auto threads = GENERATE(1, 2);
