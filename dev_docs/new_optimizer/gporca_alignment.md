@@ -15,7 +15,7 @@
 
 对齐对象包括 `CMemo`、`CGroup`、`CGroupExpression`、`CBinding`、`CEngine`、`CJob*`、`CScheduler`、`COptimizationContext`、`CCostContext` 及属性请求/推导的协作方式。允许遵循 DuckDB 命名风格，但须保留清楚的类、方法和状态对应关系。优先对齐主 Job 调度路径；参考代码也存在递归优化路径，不能将任一高层阶段顺序当作完整的框架等价证明。
 
-DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理执行算子、基础统计来源和执行能力继续作为权威。首批具体规则沿用 DuckDB；不引入 ORCA operator 层次、MD、DXL、GPDB 成本系数或完整 GPOS。框架对象和搜索描述可以新增，不建立第二套 SQL 语义。
+DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理执行算子、基础统计来源和执行能力继续作为权威。CBO 自有物理算子体系对齐 GPORCA 的算子、表达式、上下文与翻译职责。按 DuckDB 基础设施实现，不直接依赖 ORCA 类库、MD、DXL、GPDB 成本系数或完整 GPOS。原生转换规则后续逐步迁入 CBO，保留同一套 SQL 语义。
 
 本文件的 `A0`–`A7` 是框架对齐工作包编号。当前执行顺序统一由第 3 节阶段表规定，历史切片中的“下一步”仅描述当时纪元。表中优先级只描述这些工作包的先后，与既有 P0–P4 产品验收编号分别管理；原产品待办仍有效。后续实施顺序以本文件为准，历史 GREEN 仍只证明对应源码纪元和验收范围，不能自动证明新框架已通过。
 
@@ -78,7 +78,11 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 - #6 见[算子族审计](alignment/a5/family_audit.md)和[覆盖矩阵](acceptance/s5_coverage_matrix.md)。
 - #9–#11 见[规划与执行对照](alignment/records/planning_and_integration.md#同版小语料预警)、[独立树验收](alignment/records/linux_and_costs.md)和[冻结版结果](alignment/records/integration_and_delivery.md#10-6da107a-冻结版集成)。
 
-[可扩展物理算子方案](plans/physical_operators.md)处于讨论阶段，尚未排入上表。
+### 物理算子架构改造
+
+[改造方案](plans/physical_operators.md)已完成架构评审，代码尚未实施。与 #6 的算子迁移和 #4 的共享交付合同衔接。
+按[实施顺序与退出条件](plans/physical_operators.md#7-实施顺序与退出条件)迁移到 CBO 自有物理计划，验证 Translator 机械映射与 SelfEvol 自动接入。
+本次范围只含重构及回归保护，明确可归因的明显降级才触发性能调查。上表中的既有优化目标独立跟踪，原生规则全面接管与旧优化器移除另行推进。
 
 ## 4. 实施与证据纪律
 

@@ -2,13 +2,13 @@
 
 **看当前工作，读[主清单的执行顺序与关闭条件](gporca_alignment.md#当前剩余事项的统一执行顺序)。写新方案，放到 [plans/](plans/README.md)。**
 
-新 CBO 从 DuckDB 已绑定逻辑计划出发，在 Memo 内比较实现、属性和成本，沿选中的子计划抽取胜者，最终交付 DuckDB 原生 `PhysicalPlan`。框架职责和流程参考 GPORCA，SQL 语义与执行能力沿用 DuckDB。
+新 CBO 从 DuckDB 已绑定逻辑计划出发，在 Memo 内比较实现、属性和成本，沿选中的子计划抽取 CBO 物理计划，目标是由 Translator 将它机械映射为 DuckDB 原生 `PhysicalPlan`。框架职责和流程参考 GPORCA，SQL 语义与执行能力沿用 DuckDB。
 
 ## 实施方案
 
 | 要做的事 | 入口 |
 | --- | --- |
-| 讨论 CBO 物理算子抽象和 SelfEvol 自定义算子、成本接入 | [可扩展物理算子方案草稿](plans/physical_operators.md) |
+| 查物理算子、Translator 与 SelfEvol 自动扩展的改造边界 | [物理算子改造方案](plans/physical_operators.md) |
 | 查框架迁移、算子覆盖和完整验收的任务拆分 | [A5/A6 实施方案](plans/a5_a6.md) |
 | 查公共表达式、共享输入和子计划的验收要求 | [A5.6 共享方案](plans/a5_6_expression_sharing.md) |
 | 查早期方案延续到现在的产品要求 | [S5/S6 产品门](plans/s5_s6.md) · [覆盖矩阵](acceptance/s5_coverage_matrix.md) |
