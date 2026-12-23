@@ -1,5 +1,6 @@
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/optimizer/cbo/native_type_width.hpp"
@@ -1336,13 +1337,46 @@ struct NativePhysicalCandidateProvider::State {
 		return MinValue(native_threads, bind.table.Cast<DuckTableEntry>().GetStorage().MaxThreads(context));
 	}
 
-	struct SinkCopyProgress {
-		Memo::SlotMappingProgress mapping;
-		optional_idx position;
+	struct PartitionReadProgress {
 		optional_idx count;
 		idx_t paid = 0;
 		optional<vector<PartitionColumnStatistics>> ranges;
 		idx_t range = 0;
+	};
+
+	bool ReadPartitionStatistics(const LogicalGet &get, ProjectionIndex column, NativeCandidateWork &work,
+	                             PartitionReadProgress &cursor) {
+		static constexpr idx_t MAX_ROW_GROUPS = 64;
+		if (!cursor.ranges) {
+			if (!cursor.count.IsValid()) {
+				const auto &bind = get.bind_data->Cast<TableScanBindData>();
+				auto &storage = bind.table.Cast<DuckTableEntry>().GetStorage();
+				const auto count = storage.GetRowGroupCountWithoutLoading(context);
+				if (count < 2 || count > MAX_ROW_GROUPS) {
+					return false;
+				}
+				cursor.count = count;
+			}
+			// Prepay enumeration and column capture. No row group lease may cross a stage boundary.
+			const auto count = cursor.count.GetIndex();
+			while (cursor.paid < 2 * count) {
+				work.Step();
+				cursor.paid++;
+			}
+			cursor.ranges = CaptureSourcePartitionColumnStatistics(context, get, column, count,
+			                                                       [&]() { work.budget.CheckInterrupt(); });
+			work.budget.CheckInterrupt();
+			GetVersion();
+			if (!cursor.ranges || cursor.ranges->size() != count) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	struct SinkCopyProgress : PartitionReadProgress {
+		Memo::SlotMappingProgress mapping;
+		optional_idx position;
 		idx_t nonempty = 0;
 		idx_t workers = 0;
 		double rows = 0;
@@ -1390,30 +1424,8 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto column =
 		    get.projection_ids.empty() ? ProjectionIndex(position.GetIndex()) : get.projection_ids[position.GetIndex()];
-		static constexpr idx_t MAX_ROW_GROUPS = 64;
-		if (!cursor.ranges) {
-			if (!cursor.count.IsValid()) {
-				const auto &bind = get.bind_data->Cast<TableScanBindData>();
-				auto &storage = bind.table.Cast<DuckTableEntry>().GetStorage();
-				const auto count = storage.GetRowGroupCountWithoutLoading(context);
-				if (count < 2 || count > MAX_ROW_GROUPS) {
-					return {};
-				}
-				cursor.count = count;
-			}
-			// Prepay enumeration and column capture. No row group lease may cross a stage boundary.
-			const auto count = cursor.count.GetIndex();
-			while (cursor.paid < 2 * count) {
-				work.Step();
-				cursor.paid++;
-			}
-			cursor.ranges = CaptureSourcePartitionColumnStatistics(context, get, column, count,
-			                                                       [&]() { work.budget.CheckInterrupt(); });
-			work.budget.CheckInterrupt();
-			GetVersion();
-			if (!cursor.ranges || cursor.ranges->size() != count) {
-				return {};
-			}
+		if (!ReadPartitionStatistics(get, column, work, cursor)) {
+			return {};
 		}
 		auto &endpoints = cursor.endpoints;
 		for (; cursor.range < cursor.ranges->size(); cursor.range++) {
@@ -1938,6 +1950,77 @@ struct NativePhysicalCandidateProvider::State {
 		auto mapping = Slots(child, selected.group, work, progress);
 		return selected.CopyRelationStatistics(
 		    mapping, memo.GetOperatorSnapshot(expression).GetChildOutputBindings()[child_index], work.budget);
+	}
+
+	struct ScanPruningProgress : PartitionReadProgress {
+		double rows = 0;
+		double skipped = 0;
+	};
+
+	void PrepareOptionalScanWork(CostInput &cost, const LogicalGet &get, NativeCandidateWork &work,
+	                             unique_ptr<ScanPruningProgress> &progress) {
+		if (!statistics_enabled || cost.topology.hosts != 1 || cost.output.has_unknown_rows ||
+		    get.table_filters.ColumnFilterCount() != 1 || get.table_filters.HasMultiColumnFilters() ||
+		    !get.function.get_partition_stats_bounded || !TableScanFunction::SupportsBindDataCopy(get.function) ||
+		    !get.bind_data || get.dynamic_filters || get.extra_info.sample_options) {
+			return;
+		}
+		const auto &bind = get.bind_data->Cast<TableScanBindData>();
+		if (bind.is_index_scan || bind.is_create_index || bind.order_options || bind.partitions_to_scan) {
+			return;
+		}
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			if (!ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+				return;
+			}
+			const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "PrepareOptionalScanWork");
+			auto predicate = ExpressionFilter::GetOptionalFilterChild(*filter.expr);
+			if (!predicate || predicate->GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+				return;
+			}
+			auto &terms = predicate->Cast<BoundConjunctionExpression>().GetChildren();
+			if (terms.size() > 16) {
+				return;
+			}
+			for (auto &term : terms) {
+				if (!BoundComparisonExpression::IsComparison(*term)) {
+					return;
+				}
+				auto &comparison = term->Cast<BoundFunctionExpression>();
+				if (BoundComparisonExpression::Left(comparison).GetExpressionClass() != ExpressionClass::BOUND_REF ||
+				    BoundComparisonExpression::Right(comparison).GetExpressionClass() !=
+				        ExpressionClass::BOUND_CONSTANT) {
+					return;
+				}
+			}
+			if (!progress) {
+				progress = make_uniq<ScanPruningProgress>();
+			}
+			auto &cursor = *progress;
+			if (!ReadPartitionStatistics(get, entry.GetIndex(), work, cursor)) {
+				return;
+			}
+			for (; cursor.range < cursor.ranges->size(); cursor.range++) {
+				work.Step();
+				auto &range = (*cursor.ranges)[cursor.range];
+				if (range.count_type != CountType::COUNT_EXACT || !range.min_max_exact || !range.statistics) {
+					return;
+				}
+				cursor.rows += double(range.count);
+				auto result = ExpressionFilter::CheckExpressionStatistics(*predicate, *range.statistics);
+				if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+				    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+					cursor.skipped += double(range.count);
+				}
+			}
+			// A zonemap hint saves reads, but the residual filter still owns selectivity.
+			if (cursor.skipped && cursor.rows == cost.output.local_rows) {
+				TableScanWork scan;
+				scan.synopsis_gets = double(cursor.ranges->size());
+				scan.base_bytes = (cursor.rows - cursor.skipped) * cost.output.width_bytes;
+				cost.scan_work = scan;
+			}
+		}
 	}
 
 	struct StringScanProgress {
@@ -6192,6 +6275,7 @@ struct NativePhysicalCandidateProvider::State {
 		ProjectionCostInputs projection;
 		ProjectionCostProgress projection_cost;
 		unique_ptr<ScanStringProgress> scan_strings;
+		unique_ptr<ScanPruningProgress> scan_pruning;
 		vector<optional_idx> output_to_input;
 		vector<optional_idx> input_to_output;
 		idx_t output = 0;
@@ -6720,6 +6804,7 @@ struct NativePhysicalCandidateProvider::State {
 			}
 			if (implementation == NativePhysicalImplementation::TABLE_SCAN && !result.cost.scan_work) {
 				PrepareScanStringWork(result.cost, expression, get, environment, work, layout.scan_strings);
+				PrepareOptionalScanWork(result.cost, get, work, layout.scan_pruning);
 			}
 			AccountScanStart(result.cost, implementation);
 			break;
