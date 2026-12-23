@@ -6,6 +6,8 @@
 
 **Goal:** 完成 S5 全覆盖、统一入口及 S6 校准、产品验收、默认切换和旧决策流程清理。
 
+当前持续目标为用户授权的 **P0–P4**，覆盖本计划工作包 1–10 的相关实现与验收。工作包 11 的默认切换/旧流程清理属于 P5，保留后续计划，不纳入当前完成声明；`debug_enable_cbo` 继续默认关闭。
+
 **Architecture:** 沿用原生 Memo、规则调度、属性/成本搜索及固定物理构造。每族先提供可执行保底，再登记合法候选；能力缺口必须关闭，不能靠旧 optimizer 隐藏回退宣布完成。
 
 **Tech Stack:** DuckDB C++17、原生执行器、sqllogictest、Catch、现有 profiler/构建工具。
@@ -13,6 +15,8 @@
 **Spec:** [design.md](design.md)、[implementation_plan.md](implementation_plan.md) §8–9、[interface_contracts.md](interface_contracts.md)、[physical_capabilities.md](physical_capabilities.md)、[rule_inventory.md](rule_inventory.md)、[baseline/protocol.md](baseline/protocol.md)。
 
 ## 全局约束
+
+- 本机负载必须遵守 [并发与温控要求](hardware_safety.md)：编译最多 `-j4`、链接最多 2、重型测试默认 2 workers；每批先检查 CPU package/core 温度，约 90°C 时不追加重负载，持续高温须中断降温。
 
 - 保留完整 S5/S6 范围；命名调整已完成，不重做。
 - GPORCA 机制参考树为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`；产品无 ORCA/GPOS/DXL 或第二套 Catalog。
@@ -37,14 +41,12 @@
 - [ ] 4. 固定关系族：UNNEST、表达式/物化扫描、window、集合操作、sample、表函数；逐族补齐快照/属性/统计/成本/构造及 SQL 差分。
 - [ ] 5. CTE/delim/递归：共享状态与 DAG、mandatory 聚合展开、作用域、取消/失败清理、低内存及副作用执行次数。
 - [ ] 6. 规则清单闭合：逐项迁入已有规范化、探索与 finalize 规则，列裁剪/生命周期/投影/动态过滤/物化改变成本时参与搜索或重估。
-- [ ] 7. 全入口：统一 Planner/API/SQL PREPARE/EXECUTE/rebind、BIND_ONLY、EXPLAIN/ExtractPlan/export/profiler；扩展 pre/post hook、Catalog 回调、嵌套规划及未知扩展固定合同；DML/DDL/事务命令。交付 planning_entrypoints.test、prepared_rebind.test、side_effects.test 和必要 API/extension 测试。
-- [ ] 8. S5 关闭：逐项审计 S0 规则和 67 分派/54 plan 文件内特殊路径；所有缺口有实际验证，生成 acceptance/s5_coverage_integration.md。全量和相关配置通过。
+- [ ] 7. 全入口：统一 Planner/API/SQL PREPARE/EXECUTE/rebind、BIND_ONLY、EXPLAIN/逻辑检查/export/profiler（main 已移除 ExtractPlan 公共 API，保留测试内逻辑检查入口）；扩展 pre/post hook、Catalog 回调、嵌套规划及未知扩展固定合同；DML/DDL/事务命令。交付 planning_entrypoints.test、prepared_rebind.test、side_effects.test 和必要 API/extension 测试。
+- [ ] 8. S5 关闭：逐项审计 S0 规则和 68 分派/55 plan 文件内特殊路径；所有缺口有实际验证，生成 acceptance/s5_coverage_integration.md。全量和相关配置通过。
 - [ ] 9. S6 测量：同数据/机器/线程/内存 ABBA；冻结产品负载和噪声门，再采规划、执行、RSS、I/O、实际行数和 spill。指定候选/小空间穷举检验排名损失；修正估计或模型，不逐 SQL 特判。
 - [ ] 10. S6 产品门：运行 make allunit、断言构建、test_configs、test_vector、目标编译器/平台及 C++17/依赖/许可审计；交付 s6_correctness.md、s6_performance.md、s6_dependency_audit.md。缺证据不判通过。
 - [ ] 11. 默认切换与清理：通过全部冻结门后切换；验证原生保守搜索/固定实现止损，再同时删除旧决策流程与对应选择开关。完成独立整体验收及最终覆盖矩阵。
 
-## 当前执行
+## 执行入口
 
-- 2026-12-05：用户授权继续 S5/S6；起点 `18f5b21a6aa`。先实施工作包 1，其余工作包在开工前按当前代码细化接口和失败测试，完成状态以验收矩阵证据为准。
-
-- 2026-12-05 换机收尾：用户要求暂停推进并交接；11 个工作包仍未闭合。新会话先读 [交接文档](handoff_20261205.md)，验证结果与下一优先项以该文档及最新源码绑定记录为准。
+以 [GPORCA 对齐清单](gporca_alignment.md) 确定执行顺序。历史覆盖见 [S5 矩阵](acceptance/s5_coverage_matrix.md)，验收范围见 [正确性](acceptance/s6_correctness.md)、[性能](acceptance/s6_performance.md)和[依赖](acceptance/s6_dependency_audit.md)。

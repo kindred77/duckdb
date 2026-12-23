@@ -2,20 +2,24 @@
 
 - 状态：实施中；S5/S6 未验收，默认入口未切换。
 - 起点：`18f5b21a6aa`；执行计划：[s5_s6_execution_plan.md](../s5_s6_execution_plan.md)。
-- [逐项矩阵](s5_coverage_matrix.md) 登记当前 67 个物理分派与 S0 的 59 个顶层调用点；未将有限实现误标为 S5 全覆盖。
+- [逐项矩阵](s5_coverage_matrix.md) 登记当前 68 个物理分派、55 个构造文件、65 个顶层调用点与 40 条表达式规则；历史 S0 计数保留作对照，未将有限实现误标为 S5 全覆盖。
 - S0 清单仍为完整范围：不能以本表的工作包数替代逐条规则和物理特殊路径验收。
 
 | 工作包 | 实现 | 验证 | 退出证据 |
 | --- | --- | --- | --- |
 | TopN 与 ORDER＋LIMIT 成本竞争 | 基础竞争、裁剪布局、纯投影链已接入；动态过滤/资源仍待闭合 | 本批完整验证通过，仍非全能力验收 | 见下方日志 |
 | CROSS PRODUCT / EMPTY RESULT 固定实现 | 基础实现已接入；资源能力待完整关闭 | 白盒 2/9、SQL 1/26 通过 | fixed_red.log → fixed_green.log / fixed_sql_green.log |
-| 完整聚合/去重实现与 mandatory 展开 | 未完成 | 未完成 | 待补 |
+| 完整聚合/去重实现与 mandatory 展开 | grouped/ungrouped/perfect/partitioned基础候选及共享内存布局已有增量；完整族未完成 | 定向证据见S6；mandatory/全部函数/资源并行仍未闭合 | [当前正确性记录](s6_correctness.md) |
 | 完整 Join 族/动态过滤/投影 | outer/semi/anti/普通 MARK 基础实现已接入；完整族未闭合 | 定向 3/25、SQL 1/117 通过 | 见 Join 记录 |
-| Window/集合/UNNEST/sample/表函数/固定关系族 | UNNEST 基础实现已接入；其余仍待迁入 | UNNEST 定向 1/5、SQL 1/64 通过 | 见 UNNEST 记录 |
+| Window/集合/UNNEST/sample/表函数/固定关系族 | Window/集合/UNNEST/SAMPLE原生固定配方及候选已有接入；完整族/表函数及特殊上下文未闭合 | 当前389纪元及各族封存证据见S6，不能替代完整资源/性能/入口门 | [当前正确性记录](s6_correctness.md)、[采样计划](../sample_execution_plan.md) |
 | CTE/delim/递归及共享状态 | 未完成 | 未完成 | 待补 |
 | 现有规则清单及后处理成本依赖闭合 | 未完成 | 未完成 | 待补 |
 | 全入口/扩展/命令与副作用 | 未完成 | 未完成 | 待补 |
-| 67 分派、54 文件特殊路径逐项关闭 | 未完成 | 未完成 | 待补 |
+| 68 分派、55 文件特殊路径逐项关闭 | 未完成 | 未完成 | 待补 |
+
+## 当前范围复核
+
+2026-12-07 注册库存（本地归档）仍为68原生switch case及55个plan_*.cpp（另有固定builder）；候选工厂直接枚举17类/25实现，不等同于68分派验收或完整入口。当前完整CBO389及采样定向已封存；完整默认快测和慢测包含的allunit等价范围正在单独运行，尚无通过结论。当前Linux编译依赖子集已刷新v12（本地归档），不关闭全部来源/载体/平台门。下方早期225等计数保留历史，不能把过时“Window/采样未接入”当作当前进度。
 
 ## 执行记录
 
@@ -264,3 +268,8 @@
 - **换机最终检查点**：[全目标构建](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/handoff_20261205_build.log) **29/29**；[源码绑定验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/handoff_20261205_verification.json) 覆盖 **66 个源码/测试文件**，源码、unittest/共享库/CLI 前后身份一致。format/diff、CBO **269/15630**、warnings/disable_optimizer 各 **13/845**、默认全量 **9553 通过、218 跳过（19 部分，134 秒）**。
 - 原生兼容 **59 项、56 通过，5036/5039 断言**，整体 failed：compression_expression_collation.test:69、partitioned_execution_coverage.test:**28**、setop_all_aggregate.test:43。注意分区失败从旧检查点 line 44 回到 ORDER line 28：纠正低估后 auto 选择普通 ORDER→PROJECTION→SEQ_SCAN，不能继续声称最新 ORDER UNION 形状通过，也未为此强选候选或修改期望。
 - 用户要求快速收尾，停止推进功能，本次将当前源码、文档和文本证据一并提交 push；提交身份以包含交接文档的提交为准。此前台账中的“未提交/push”是各历史检查点当时状态。S5/S6 仍未完成、默认关闭，恢复工作先读交接文档。
+
+## 补充验证边界
+
+- 分组聚合验证覆盖[小内存](../../../test/optimizer/cbo/aggregate_small_memory.test)与[大输入及溢写](../../../test/optimizer/cbo/aggregate_memory.test_slow)。正确结果不能单独证明峰值预测准确。
+- [采样](../sample_execution_plan.md)与 [TopKeyFilter](../top_key_filter_execution_plan.md) 分别核对求值身份与运行态隔离。窗口和集合操作的排名结论见 [S6 性能](s6_performance.md)。

@@ -6,6 +6,8 @@
 
 ## 配置与语料
 
+后续在当前 Linux 机器重放或做 S6 采样时，先执行 [本机并发与温控要求](../hardware_safety.md)。温度达到警戒区间时不启动重负载；静置窗口不能替代温度检查。原始冻结数据和历史配置不追溯修改。
+
 使用本分支源码构建的 C++17 优化 Release shell，记录 exe/DLL SHA256、版本和构建选项。参考构建仅链接 core_functions；Parquet/JSON/ICU 的运行验证不在本小语料内，不能凭它们的静态清单声称执行通过。选择 Release 是为测量优化执行性能，并避免 Windows PDB 自检/大型符号链接干扰；断言/RelWithDebInfo 与其他平台留在后续阶段验证。
 
 固定 `threads=2`、`memory_limit='1GB'`、自动安装/加载扩展关闭。单机 H=1，worker=2，不将机器逻辑 CPU 数当作 hosts。数据由 [fixture.sql](../../../scripts/new_optimizer/baseline/fixture.sql) 生成：20 万 fact、1000 dim、100 small、32 tiny 和 1000 intervals，ANALYZE 后只读；不读取既有业务数据库，不下载数据或扩展。

@@ -4,6 +4,8 @@
 
 **证据状态：源码已审计；新 CBO implementation 尚未实现。本清单不提供运行通过结论；S0 实际构建、定向测试与测量范围见 [S0 验收](acceptance/s0_baseline.md)。** 下文的“现有”表示代码路径存在，不表示所有类型/设置组合已验证。“迁移阶段”是工作归属，不是完成状态。
 
+> 2026-12-05 主线增量：当前为 **68 分派/55 个 plan 文件**，新增 `LOGICAL_TOP_KEY_FILTER` / `plan_top_key_filter.cpp`。下文 67/54 是原 S0 基线，所有运行结论仍受各检查点源码身份约束。
+
 ## 1. 范围与可复核计数
 
 入口为 [physical_plan_generator.cpp](../../src/execution/physical_plan_generator.cpp) 的 `CreatePlanInternal`。静态枚举得到 **67 个 `LogicalOperatorType` case**：63 个进入原生构造或扩展回调，4 个是明确拒绝路径；`src/execution/physical_plan/` 下共有 **54 个 `plan_*.cpp`**，本清单全部分配到下面的算子族。63 不是独立物理算法数：多种逻辑类型共享重载，单个重载也会生成多节点子图。
@@ -166,7 +168,7 @@ delim 先生成底层 comparison join，再按翻转方向收集/编号 DELIM_SC
 | --- | --- | --- |
 | UngroupedAggregate | groups 为空且 grouping sets 至多一个 | 独立无组实现；不能把 NULL/空输入的聚合结果改成无输出。函数状态与 DISTINCT 保留；不因缺 cluster-update callback 改成虚构路径。 |
 | PartitionedAggregate | 所有 aggregate 有 cluster-update callback；无 DISTINCT；grouping sets 至多一个且无 grouping functions；`HasSingleValuePartitions` 成功 | groups 必须 bound refs；只穿过 FILTER/直接 ref PROJECTION 到 TABLE_SCAN，映射到 base columns，表函数 `get_partition_info` 返回 SINGLE_VALUE_PARTITIONS。不是按 GROUP BY 任意 repartition 的执行器；不能通过虚拟 Exchange“补齐”这个能力。 |
-| PerfectHashAggregate | 整数内部类型 INT/UINT 8/16/32/64；无 DISTINCT，所有 aggregate 有 combine callback；grouping sets 至多一个且无 grouping functions | group min/max 必须存在且有效；8/16 位缺统计可构造类型全范围。差值可转 uint64 且小于 INT32_MAX，range+2 为 NULL/索引空间，合计 bits 不超过 `perfect_ht_threshold`。类型/编码边界是能力约束，bits 阈值兼有空间/收益策略，不能在未改变执行实现前任意放宽。 |
+| PerfectHashAggregate | 整数内部类型 INT/UINT 8/16/32/64；无 DISTINCT，所有 aggregate 有 combine 和 get-state-type callback，且无 state destructor；grouping sets 至多一个且无 grouping functions | group min/max 必须存在且有效；8/16 位缺统计可构造类型全范围。差值可转 uint64 且小于 INT32_MAX，range+2 为 NULL/索引空间，合计 bits 不超过 `perfect_ht_threshold`。通常还要求固定状态布局、无状态 export/import；单参数 min/max/approx_count_distinct 的非 LIST 布局有原生专用例外，sorted aggregate 缓冲不属于此例外。类型/编码/状态边界是能力约束，bits 阈值兼有空间/收益策略，不能在未改变执行实现前任意放宽。 |
 | HashAggregate | 一般分组保底，保留 grouping sets/functions、DISTINCT 等原生参数 | group stats 决定 `TupleDataValidityType`，缺统计保守允许 NULL；有并行 sink/source 且 SourceOrder=NO_ORDER。其 radix/临时内存实现由原生执行层负责，不能把 hash/perfect/partitioned 都声称为同一 spill 能力。 |
 
 现有顺序是 ungrouped → partitioned → perfect → hash，**不是四者对所有输入同时合法**。新 CBO 从共同合法范围生成候选，不删除一般合法保底；`perfect_ht_threshold`、表分区信息及统计版本进入 planning context，缺统计不阻止一般 hash 规划。DISTINCT 的 HashAggregate、集合去重和 delim distinct 各由各自原生入口构造，不能漏记为普通 AGGREGATE 重载已覆盖。
@@ -274,3 +276,9 @@ delim 先生成底层 comparison join，再按翻转方向收集/编号 DELIM_SC
 | 默认切换 | 所有缺口关闭，定向及产品矩阵通过，性能门使用预先冻结基线，Windows/Linux 及 C++17 结果有真实身份与日志 | 尚无通过证据，阻止 S6 默认切换 |
 
 高风险首先是“搜索声称的实现”与“原生实际构造/初始化策略”不一致：GET 的 ART 决策、CTE exchange 的 pipeline 退化、LIMIT 的构造后 aggregate 改写和 Catalog 回调都需明确策略归属。其次是列布局/投影与多节点实现被当成零成本，造成错误引用或坏计划；递归 frozen state、collation 和 non-repeatable 复用则有直接正确性风险。最后，不能把经验行数阈值当 SQL 合法性，也不能为了扩大搜索而删除仍受执行实现约束的门。所有未执行验证都保持未验证状态。
+
+## 12. main 新增 TopKeyFilter 的上下文合同
+
+`plan_top_key_filter.cpp` 构造原生 `PhysicalTopKeyFilter`，携带完整 orders、limit 和 dynamic_filter。逻辑合同保证最小 limit 个不同 key tuple 的输入行不会被删除，但其他组可能只剩部分行；输出不是恰好 limit 个组，也不是普通 FILTER 的行集等价替代。复制或移动它时必须保留上方同键 TopN 和聚合，不能将输出组视为完整关系供任意父节点使用。
+
+动态状态的所有权和重建边界见 [TopKeyFilter](top_key_filter_execution_plan.md)。采样源能力见 [SAMPLE](sample_execution_plan.md)。这两个逻辑族均需按[覆盖矩阵](acceptance/s5_coverage_matrix.md)单独验收。

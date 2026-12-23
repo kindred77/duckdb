@@ -109,6 +109,8 @@ S1 的实际声明、Merge 原始 slot 坐标、canonical 物化及只读表达�
 
 `NativeRuleAdapter::NormalizeInput` 接收 mandatory lowering 和 pre hook 之后的独占新输入，先做 secure view 统计权限分析，再调用原生 ExpressionRewriter/ConstantOrNullSimplification。它不调用整套旧 optimizer，不占可选预算；其固定输入遍历计 mandatory 工作。不得将此新输入分析当作 post hook 后放宽既有统计边界权限的工具。
 
+2026-12-05 布局修正：`NativeRuleFragment::CopyBinding` 显式借用当前 `Binder &`，用于从同一分配器取得必要布局投影的 TableIndex；fragment 生命周期不得超过 Binder。UNION/EXCEPT/INTERSECT 各 child 按独立位置 schema 消费，不将相同 raw binding 名跨分支合为一张替换表。抽取按 child 的输出映射恢复列次序和列数，新增投影计入工作量/节点预算，并通过只读布局回调登记固定 PROJECTION recipe；其他关系节点的绑定歧义拒绝保持。新增节点是确定性布局适配，不重新决定逻辑或物理算法；成本侧对布局适配工作仍需在完整 S5/S6 退出审计中核实。
+
 S2 已提供搜索结束后的整查询固定逻辑抽取：`NativeRuleFragment::ExtractLogicalPlan(memo, root_or_binding, ..., budget, binder)`。选择回调返回显式表达式 ID，默认代表为 O(1) 读取；最终抽取计 mandatory 工作，不重置可选配额。非恒等根输出布局由当前 Binder 分配 TableIndex 的显式投影恢复。该接口不负责成本选优；后续 CostContext 必须提供固定 child binding。
 
 S2 已扩充 aggregate/order/limit 的节点级快照。分组集合、分组函数、输入顺序/validity、排序方向/NULL 和 projection map、limit/offset/percentage/expression 及 unpruned offset 分别保留；估计和复制的统计不作为语义等价证据。复制全部使用原生字段和表达式服务。
@@ -135,11 +137,21 @@ ImplementationId 可以标识已登记的原生 adaptive 策略，例如 TABLE_S
 
 ## 8. 统计与成本
 
+2026-12-07 原生 hash 内存合同：`RadixPartitionedHashTable::CreateLayout`、`RadixHTMemoryConfig` 和 `AggregateStateSpilling::DescribeStateMemory` 提供纯元数据服务，成本构造不创建 sink/source/TemporaryMemoryState。布局包括 fake group、hash、对齐及绑定后的有序聚合 wrapper；FIXED、EXPORTABLE、UNKNOWN 分开，空 export plan 不等于不能 spill。`aggregate_memory_bytes` 表示含 resident floor 的总内存估计，模型取其与 fixed floor 的最大值，不能再次相加；容量 reservation 与实际占用分开。
+
+`memory_check_deferred` 表示估计可能超预算但条件分配尚未发生，不证明输入非空，也不豁免运行时预算。它使内存保持 estimated，沿 child 传播，严格 known-memory 拒绝；搜索先选非 deferred，再比较成本。deferred 不能支配已获准入候选，相应 scalar 资源提前剪枝也不能越过此边界。Native hash 仅对 FIXED 且 AllConstant 的状态声明源阶段逐出能力，未知/有析构状态不得据空 spill plan 取得此能力。
+
+`GetSeedCandidates` 默认兼容原单种子接口。原生首种子 deferred 时，可补充同一原始表达式已注册的有界物理选择（聚合最多四项）；逐项验证完整 child 请求和总成本，保存最优可行种子，其他候选 child 不可行不能丢掉 fallback。此为 mandatory seed 工作，不展开 optional 逻辑规则；零预算仍遵守取消、深度、循环与配置检查。证据见 原生内存与种子验收（本地归档）。
+
 `NativeStatisticsView` 提供来自 DuckDB 的 rows、width、NDV、NULL、范围及可用的相关/倾斜信息，连同来源、可信程度、作用域和版本。使用查询级拥有的统计副本或有明确有效期的原生引用；不引入 `IStatistics`、直方图/DXL 元数据闭包。
 
 S3.1 已实现 `NativeStatisticsProvider(context, memo, budget, parameter_version)`。GetGroupStatistics/GetExpressionStatistics 返回 query-owned 只读 metadata view 的值副本；GetVersion 包含唯一 session、原生 transaction/query、参数及 Memo 版本。Catalog 变化明确报 stale，未知 Catalog version 不产生跨查询缓存。Memo 变化清缓存；源 callback 内部改变 Memo 在结果入缓存前拒绝。稳定 group slots 用 GetOriginalOutputBindings/GetGroupSlotMapping 重绑，不展开完整逻辑树。
 
 rows/NDV 的未知状态与原生 fallback 分开；NULL/range/nested metadata 保存为 shared const BaseStatistics。width_bytes 是递归类型 inline storage 估计，has_variable_width 明确尚无 heap payload 平均字节数。源和派生数值均为原生估计，不当作精确 MVCC 行数或语义证明。只在 owned 局部副本上调用已审计的 node-local 原生估算服务，结构统计细化尚未接入时保守省略；不运行共享树 StatisticsPropagator。
+
+2026-12-06 完整来源通道：原生 GET 的完整表列来源仅存于 `NativeStatisticsProvider` 私有缓存，与统计值同时按 Memo 版本失效；返回的统计视图仍为 query-owned 值，不携带借用的 Catalog 引用。直接、同类型的投影按列传递来源，child group 别名按 `GetGroupSlotMapping` 恢复位置。过滤、ORDER/其他关系节点以及分区估计不延续完整来源；GET 自身的采样、过滤和 partition flags 沿用原生 `ColumnOriginHelper` 的拒绝条件。
+
+集合节点调用原生 `ExtractSetOperationStats` 的显式来源重载，传入同一位置布局的 child facts 与来源矩阵。原生逻辑树入口仍自行收集来源并调用同一算法；已观测 NDV 的完整来源采用原生未知重叠策略，缺失来源保持原生 fallback。不由布局占位节点推导完整来源，也不把来源或 NDV 点估计提升为值域互斥、唯一性或成员覆盖证明。
 
 `CostInput` 显式区分 global/local rows、host/worker scope、输入/输出 width、组数/状态、重复执行、子成本、资源/并行能力。`CostEstimate` 提供用于排序的非负标量及 startup、total、内存和工作量解释项；相同请求下的选择以预期完成时延为目标，真实不可执行的资源形态必须排除。
 
@@ -150,6 +162,14 @@ S3.2 成本基础已实现 `NativeCostModel::Estimate/GetLowerBound`：profile �
 未知统计采用原生估算与保守路径；不得把未知 NDV 当零。spill 只在原生实现支持且可计价时使用，不能将“超预算”一律视作算法非法或一律视作免费 spill。基数传播与可行性必须区分。
 
 S3 先用非负、单调的成本组合验证搜索；剪枝下界必须在该模型下成立。改变为 pipeline overlap、关键路径或复杂资源合成时，同时改上下文状态和下界验证，不能沿用不再可靠的剪枝。
+
+2026-12-07 源阶段内存回收合同：`can_spill_while_scanning` 默认关闭，且只能与 `can_spill` 同时声明。它表示原生实现产生输出时，除已计入 resident floor 的工作集/当前输出 pin 外，状态仍可被逐出；仅有 Sink spill 能力不足以声明此项。`CostEstimate.reclaimable_memory_bytes` 是保守共存峰值中可回收的一部分，必须有限、非负且不超过 peak。父节点可使用此额度，但必须计入额外读写/spill 工作，不能降低 child total 或免除自己的常驻状态。未声明额度的 child 仍按完整峰值共存计算；这不是完整 pipeline 生命周期或 RSS 模型。保留内存从预算直接分配，不能通过“大估计值减去大溢写量”计算小余量而越过资源限制。
+
+此额度影响搜索前沿：不同 child peak 会触发父节点不同的溢写量，使父节点后续固定保留量发生变化。因此涉及回收额度时，不能只按 total/peak，甚至不能只补一个 resident floor，就宣布一个不同峰值候选支配另一个。当前对这类候选保守保留不同 peak；相同 peak 才比较不可回收量。现有不含回收额度的支配规则保留。候选、child 或 incumbent 含额度时，不使用缺少完整内存分配状态的 scalar lower bound 提前作资源支配；lower bound 的真实不可行性检查仍保留。最终资源判断与成本继续使用完整 child 成本，预算与配置身份不变。原生提供器须先共享真实布局、最低保留、溢写及输出所有权事实才能启用此能力，不能据框架支持推断所有 hash/sort 状态都可回收。
+
+2026-12-06 投影计价修订：仅包含本地列引用及定长直接常量的投影使用 `VECTOR_PROJECTION`，按估计向量批数和表达式数计元数据工作，不再增加整份输入的逐行读取字节。批数暂按 `ceil(local_rows / STANDARD_VECTOR_SIZE)` 估计；稀疏过滤后的实际批数可能更高，这不是执行次数上界或毫秒标定。完全相同的 identity 投影能否删除仍由原生构造器按实际 child 布局判定。
+
+包含函数、转换、其他计算或变长直接常量的投影暂保留一般计价；例如绑定后的 `42::INTEGER` 是转换函数，不能仅凭 SQL 文本把它归类为直接常量。混合表达式、常量函数折叠、布局适配投影以及表达式缓冲区/变长值内存仍在完整成本审计范围内。此修订不改变搜索的非负相加和下界合同，验证状态见 S5 增量记录。
 
 ## 9. 调度、预算与失败
 
@@ -192,3 +212,43 @@ S7 planner-only 模拟不能成为新的物理执行类型，也不能作为 S6 
 S1–S4 可细化私有数据结构和参数包装，但不得改变原生元数据真源、逻辑/物理边界、共享候选不变性、hook 时序、错误传播或最终所有权。涉及这些语义的调整先更新本文件和相应验收断言，再实施；不是默认获得修改产品能力边界的授权。
 
 本合同的验证责任：S1 身份/映射/所有权；S2 规则/调度/中断；S3 属性/统计/成本与预算结果；S4 原生构造/seed/诊断基本通路；S5 全入口、扩展及生命周期；S6 产品/性能与依赖闭包。阶段未执行前不把合同写成已具备能力。
+
+### ORDER 范围的实际键与前缀证明
+
+范围选择必须保留选中键在原 ORDER 中的位置。非首键切分必须由绑定同一 Memo 的 NativeStatisticsProvider 证明此前每个本地列为非 NULL 单值；数值要求原生上下界按 ORDER 比较相等（包括 -0.0/+0.0 排序等价），字符串只接受精确上下界相等。缺失、其他 Memo 或可空/非单值证明均不能签发覆盖。切分方向、NULL 分支位置和边界类型来自实际键，分支仍执行完整原 ORDER，最终输出恢复隐藏列布局。
+
+### 聚合范围覆盖与统计边界
+
+ORDER 和聚合使用同一范围覆盖证书，Memo 保留原始 source 表达式及其所属查询。聚合的切分键必须是本地分组列，并出现在每个 grouping set 中；含该列的所有行（包括 NULL）只能归属一个完整范围，故每个输出组只在一个分支产生。保留原聚合函数、DISTINCT、filters、grouping sets/functions 及输出布局，不把输入加权行数当作输出组数。
+
+范围权重仅附着到各分支输入 FILTER。认证 UNION 根复用原始聚合表达式的输出统计，分支聚合继续从过滤后的输入独立推导。通用覆盖读取接口用于统计与 occurrence/片段守卫；仅当 source 确为 ORDER 时才向物理属性提供全局排序。可选片段不能丢弃这项证书后重复探索覆盖子树。
+
+## 2026-12-05 完整抽取的实例绑定
+
+`NativeRuleFragment::ExtractLogicalPlan` 的完整、mandatory 抽取对每次物化的算子实例重新分配拥有的表索引，索引由调用方借出的原生 Binder 生成。子输入按各自原始坐标映射到本次实际绑定；本实例自身的 projection、scan、UNNEST、aggregate、setop、MARK 输出与 empty-result 绑定也随实例重新分配。它不修改 Memo 的 group、slot、快照或已选算法。
+
+因此，同一纯多行 group 在两个输入中复用时，两个输入产生独立列域；不能只在父节点边界增加投影，再让内部 UNNEST/scan 等保持重复绑定。完整抽取后的 callback 和固定 recipe 构造使用本次实际输出坐标，查询仍执行已选择的物理实现。
+
+此合同只覆盖当前快照已支持的算子。可选片段仍须保留 opaque boundary 与原 group 的关联；CTE/delim/递归的共享绑定和作用域尚未实现，不能把独立实例重命名直接当作这些族的完整合同。无 Binder 的原始 Memo 导出和重复采样分支再优化路径仍有未闭合错误，不由此项通过替代。
+
+具有投影映射的原生 pass 根也构成输出布局边界。ProjectionPullup 在移动投影前用原生 identity projection 显式锚定该布局，保留排列、重复列和输出数量；不能假设根算子上方总有 SELECT projection 来消费绑定。
+
+## 2026-12-06 Memo 执行导出边界
+
+执行接口为 `Memo::ExtractLogicalPlan(group_or_expression, Binder &, SearchBudget &)`。group 参数的结果按该原始 group 的语义 slot 顺序返回；expression 参数固定根表达式，按其原始 owning group 的语义 slot 顺序返回，子节点仍选择代表表达式。调用方按语义 slot 映射消费新树，不能继续按旧 raw ColumnBinding 名访问重新分配的实例，也不能再次套用 canonical 物化排列。
+
+执行导出复用完整 mandatory `NativeRuleFragment` 抽取，使用同一查询的原生 TableIndex 分配器及预算。零可选额度仍完成导出，计入 mandatory work、检查取消并维持 Memo 深度/展开上限；完整抽取同时保留原有 1000 深度/100000 节点安全上限。根布局适配也计入节点上限与工作量。
+
+原来无 Binder 的方法更名为 `CopyRepresentativePlan(group_or_expression)`，只用于独占检查副本，保留 canonical 坐标与布局缓存；多次出现的关系仍可能暴露重复绑定，不能把检查副本直接交给执行或会改变统计/布局的原生优化。`GetOutputBindings` / `GetOutputSlotMapping` 的检查语义保持稳定。Memo 不保存 Binder/ClientContext 引用，导出结果也不借用 Memo 的可变 payload。
+
+本轮迁移了所有执行使用点，包括查询往返 hook、分区与采样覆盖、聚合和 Join 规则候选；检查字段、身份和缓存的单元用例明确使用检查复制。Join 候选由 `GetGroupSlotMapping` 恢复请求的 slot 次序，不把新树与旧绑定名拼接。采样回归仍比较导出再进入原生优化的完整结果，两处 cut 和逐值断言均保留。
+
+## 删除对象的版本与本地写入
+
+调用方已绑定目录项时，依赖处理前先比对对象身份，持有目录写锁后再次确认。若同名对象已替换，抛出事务冲突。级联删除允许多条路径抵达已移除的依赖，直接删除则将绑定后的缺失视为冲突。
+
+成功删除后释放目录锁，再按实际删除的表版本清理本事务的本地存储。即使删除时尚未分配存储，旧绑定的后续追加也必须继承删除状态。同名新表独立，重命名不清理表数据，其他事务的待提交写入仍受冲突检查。
+
+## 原生执行状态
+
+窗口计划保留绑定表达式和分区布局，选定的源能力须与实际物理子树相符。采样随机状态和 TopKey 动态边界按执行实例独立创建，分别见 [SAMPLE](sample_execution_plan.md) 和 [TopKeyFilter](top_key_filter_execution_plan.md)。

@@ -5,6 +5,11 @@
 - 状态：本清单为静态源码与既有测试入口清点，不实现新规则；S0 实际构建、定向运行与测量证据统一见 [S0 验收](acceptance/s0_baseline.md)。文中“有测试”仅表示文件存在、可作为后续定向验证入口，不表示该行已运行或全部分支已覆盖。
 - 本文的分类是 **S0 迁移合同提案**。现有代码仍是可变树 pass 与局部选择，不存在本文所描述的新 Memo 注册和候选提交能力。
 
+> 2026-12-05 主线合并增量：当前 `RunBuiltInOptimizers` 为 **65 个调用点、55 个类型**，默认表达式列表为 **40 条**。下文 59/53/39 及其编号是原 S0 基线，不作为新 main 完整覆盖证明。当前调用序列见 [S5 矩阵](acceptance/s5_coverage_matrix.md)，静态差异见 审计（本地归档）。
+
+
+2026-12-07 389纪元规则引用库存（本地归档）已绑定当前源码，复核 `RunBuiltInOptimizers` 的65调用点/55类型和默认40条表达式规则。库存保存逐项CBO CPP引用位置，11个顶层类型有显式引用、44个没有显式引用；这些数字仅是词法引用，迁移状态仍须按每次调用的合法性、成本/开关/阶段及执行证据判定。共享服务可隐式提供行为，出现枚举名也不能证明完整迁移。独立压缩规则等不属于65顶层调用的工作继续单独审计，不遗漏它们。当前完整默认快测与慢测队列运行中，源/运行构件冻结，未关闭P3/P0–P4。
+
 ## 1. 分类、开关与清点口径
 
 | 类别 | S0 合同提案 |
@@ -37,8 +42,8 @@
 | 8 | [FilterPullup::Rewrite](../../src/optimizer/filter_pullup.cpp)；`FILTER_PULLUP` | N/E | 按算子/Join 类型处理 NULL 扩展、相关引用、投影和 setop；与 pushdown 一起暴露更大谓词域，不得任意跨 LIMIT/窗口/副作用。 | [pullup_filters.test](../../test/optimizer/pullup_filters.test)、[pullup_join_expression_semantics.test](../../test/optimizer/pullup_join_expression_semantics.test) |
 | 9 | [FilterPushdown::Rewrite](../../src/optimizer/filter_pushdown.cpp)；`FILTER_PUSHDOWN` | N/E/I | 谓词组合/蕴含与扫描 filter 能力分开；不同 join、NULL、volatile、可抛错和 secure view 边界保留。初次运行早于域推导；FilterStatistics 内部可能再次运行。 | [table_filter_pushdown.test](../../test/optimizer/pushdown/table_filter_pushdown.test)、[filter_cannot_pushdown.test](../../test/optimizer/pushdown/filter_cannot_pushdown.test)、[secure_view_fallible_functions.test](../../test/sql/optimizer/secure_view_fallible_functions.test) |
 | 10、22 | [MarkJoinSimplifier::Optimize](../../src/optimizer/mark_join_simplifier.cpp)；`MARK_JOIN_SIMPLIFIER` | N/E | 只有 marker 的使用方式与 NULL 语义允许时简化，不能删除被投影或其他表达式读取的 marker。第一次在 key domain 前；第二次处理 IN/delim 新暴露的 marker。 | [mark_join_simplifier.test](../../test/optimizer/mark_join_simplifier.test)、[mark_join_binding_locality.test](../../test/optimizer/mark_join_binding_locality.test) |
-| 11 | [DuplicateEliminatedDomainOptimizer::Optimize](../../src/optimizer/duplicate_eliminated_domain_optimizer.cpp)；`DUPLICATE_ELIMINATED_DOMAIN` | E/I | 根据去重 key、扫描/聚合来源及已知域选择固定/共享/运行时 key domain；包含 DML 的 CTE 跳过，不能使用失效统计或跨副作用复用。marker 简化在其前。 | [fixed_key_domain.test](../../test/optimizer/fixed_key_domain.test)、[shared_key_domain.test](../../test/optimizer/shared_key_domain.test)、[runtime_key_domain_evaluation.test](../../test/optimizer/runtime_key_domain_evaluation.test) |
-| 12 | [CTEFilterPusher::Optimize](../../src/optimizer/cte_filter_pusher.cpp)；`CTE_FILTER_PUSHER` | N/E | 从 CTE 消费者收集可合并限制，下推到 materialized definition；多消费者、绑定、相关依赖及副作用不能混淆。结束后无条件清除临时依赖。 | [cte_domain_join_filter.test](../../test/optimizer/pushdown/cte_domain_join_filter.test)、[cte_semi_join_filter_transfer.test](../../test/optimizer/cte_semi_join_filter_transfer.test) |
+| 11 | [DuplicateEliminatedDomainOptimizer::Optimize](../../src/optimizer/duplicate_eliminated_domain/domain_optimizer.cpp)；`DUPLICATE_ELIMINATED_DOMAIN` | E/I | 根据去重 key、扫描/聚合来源及已知域选择固定/共享/运行时 key domain；包含 DML 的 CTE 跳过，不能使用失效统计或跨副作用复用。marker 简化在其前。 | [fixed_key_domain.test](../../test/optimizer/fixed_key_domain.test)、[shared_key_domain.test](../../test/optimizer/shared_key_domain.test)、[runtime_key_domain_evaluation.test](../../test/optimizer/runtime_key_domain_evaluation.test) |
+| 12 | [CTEFilterPusher::Optimize](https://github.com/kindred77/duckdb/blob/27798ef82f0b356d1f0b8f352e1208db99b99483/src/optimizer/cte_filter_pusher.cpp)；`CTE_FILTER_PUSHER` | N/E | 从 CTE 消费者收集可合并限制，下推到 materialized definition；多消费者、绑定、相关依赖及副作用不能混淆。结束后无条件清除临时依赖。 | [cte_domain_join_filter.test](../../test/optimizer/pushdown/cte_domain_join_filter.test)、[cte_semi_join_filter_transfer.test](../../test/optimizer/cte_semi_join_filter_transfer.test) |
 | 13 | [RegexRangeFilter::Rewrite](../../src/optimizer/regex_range_filter.cpp)；`REGEX_RANGE` | N/I | 从可识别 regex 范围补充过滤；保留原 regex 作剩余谓词及其匹配选项，不把范围近似当精确等价。先于 Join 枚举。 | [regex_optimizer.test](../../test/optimizer/regex_optimizer.test)、[regex_optimizer_coverage.test](../../test/optimizer/regex_optimizer_coverage.test) |
 | 14 | [InClauseRewriter::Rewrite](../../src/optimizer/in_clause_rewriter.cpp)；`IN_CLAUSE` | N/E | 常量 IN 可展开比较或转小型关系 Join；volatile probe 不得重复求值，NULL/NOT IN 的三值语义不丢失；可暴露新的 marker。 | [in_clause_rewriter_join.test](../../test/optimizer/in_clause_rewriter_join.test)、[not_in_null.test](../../test/optimizer/not_in_null.test) |
 | 15 | [Deliminator::Optimize](../../src/optimizer/deliminator.cpp)；`DELIMINATOR` | N/E | 只删除可证明冗余的 DelimGet/DelimJoin；去相关化产生的 NULL 相等性、唯一性与引用重绑定不可丢。不是“所有相关 Join 都可重排”。 | [deliminator.test](../../test/optimizer/deliminator.test)、[deliminator_nullability.test](../../test/optimizer/deliminator_nullability.test) |
@@ -89,7 +94,7 @@
 | [GroupingSetsOptimizer](../../src/optimizer/grouping_sets_optimizer.cpp) mandatory 模式 | X | 存在未 STATE_EXPORT 的 MANDATORY aggregate callback 时，将多 grouping sets 展为单 set 分支，才能执行下一步多阶段 lowering；这与可选 `GROUPING_SETS` cascade 不同。 | [grouping_sets_optimizer.test](../../test/optimizer/grouping_sets_optimizer.test)、[mode_rewrite.test](../../test/sql/aggregate/aggregates/mode_rewrite.test) |
 | [LogicalSecureView::AnalyzeStatistics](../../src/planner/operator/logical_secure_view.cpp) | X | 内建 pass 前、所有 rewrite 前分析视图自身是否限制统计；否则外部 pushdown filter 可能被误认成视图内部限制。现有全局 optimizer 关闭提前返回，不应误述为当前无条件运行。新路径必须保留安全屏障合同。 | [secure_view_statistics.test](../../test/sql/optimizer/secure_view_statistics.test)、[secure_view_join_order.test](../../test/sql/optimizer/secure_view_join_order.test) |
 | [FilterStatisticsOptimizer::Optimize](../../src/optimizer/filter_statistics.cpp) | N/X | 在 key domain 后/CTE filter 前，且无 DML CTE；有 delim join 时不做。多 binding filter 或扫描全 NULL 列比较时，内部仍用 `RunOptimizer(STATISTICS_PROPAGATION)` 的 FILTER_SIMPLIFICATION 模式；binding 改变后内部 `RunOptimizer(FILTER_PUSHDOWN)`。没有独立 `FILTER_STATISTICS` 类型。 | [statistics_all_null_comparison.test](../../test/optimizer/statistics/statistics_all_null_comparison.test)、[any_join_condition_pruning.test](../../test/optimizer/any_join_condition_pruning.test) |
-| [CTEFilterPusher::ClearDependencies](../../src/optimizer/cte_filter_pusher.cpp) | F/X | CTE filter pass 后无条件运行；全局关闭时返回前清理；pre-hook 调用前清理。清除的是临时依赖元数据，不是语义候选。 | [cte_semi_join_filter_transfer.test](../../test/optimizer/cte_semi_join_filter_transfer.test) 为相关回归；本轮未定位该清理函数的独立断言。 |
+| [CTEFilterPusher::ClearDependencies](https://github.com/kindred77/duckdb/blob/27798ef82f0b356d1f0b8f352e1208db99b99483/src/optimizer/cte_filter_pusher.cpp) | F/X | CTE filter pass 后无条件运行；全局关闭时返回前清理；pre-hook 调用前清理。清除的是临时依赖元数据，不是语义候选。 | [cte_semi_join_filter_transfer.test](../../test/optimizer/cte_semi_join_filter_transfer.test) 为相关回归；本轮未定位该清理函数的独立断言。 |
 | [MultiStageAggregateRewriter](../../src/optimizer/multi_stage_aggregate_rewriter.cpp)，UNCONDITIONAL | E/X | grouping sets 后、disjunctive join 前；回调按各函数的 optimizer type 控制；DISTINCT 由 `DISTINCT_AGGREGATE_REWRITE` 单独控制。没有独立 `MULTI_STAGE` pass。必须与 mandatory 模式区分。 | [distinct_aggregate_rewrite.test](../../test/sql/aggregate/distinct/rewrite/distinct_aggregate_rewrite.test)、[aggregate_rewrite.cpp](../../test/optimizer/aggregate_rewrite.cpp) |
 | 同类 COST_BASED 模式 | E | 仅 FULL statistics pass 真正执行后调用；传入 statistics_map、输入基数和列参数统计，bool cost callback 决定是否改写。若改写，再次运行传播并累计 removed-expressions 标记。此第二次传播并未另包顶层 `RunOptimizer`。 | [aggregate_rewrite.cpp](../../test/optimizer/aggregate_rewrite.cpp) 有 cost policy 框架用例；产品注册情况见第 6 节。 |
 | [CompressedMaterialization::Compress](../../src/optimizer/compressed_materialization.cpp) | I/E | 位于 `StatisticsPropagator` 内，FULL 模式且 `COMPRESSED_MATERIALIZATION` 未禁用才触发；FILTER_SIMPLIFICATION 不触发。压缩 group/join/order 等物化值并恢复祖先绑定；范围、NULL、类型和恢复统计影响合法性。 | [compressed_materialization_join_nulls.test](../../test/optimizer/compressed_materialization_join_nulls.test)、[compressed_materialization_variant.test](../../test/optimizer/compressed_materialization_variant.test) |
@@ -223,3 +228,15 @@ S2 首例应来自 [PartialAggregatePushdown](../../src/optimizer/partial_aggreg
 后续执行遵循 [implementation_plan.md](implementation_plan.md) 的 S1–S6 门：先冻结原生 payload/列映射/候选提交，S2 保留多个合法关系方案，S3 拆只读统计与统一成本，S4 直接产出原生 `PhysicalPlan`，S5 逐项关闭本清单的实现和验证缺口。旧 pass 的单一胜者或物理生成器的再次算法选择都不能冒充完整 Memo 搜索。所有“未找到独立测试”行均是显式覆盖缺口，默认切换前必须关闭。
 
 本清单检查手段为 `Get-Content` 静态读取和 `rg` 的注册/开关/回调/测试定位；另以只读 Python UTF-8 脚本计数并检查本文本地链接。本清单自身无测试通过声明；阶段运行证据统一见 S0 验收。
+
+## 8. main 合并后的待验收增量
+
+相对 `53edefdb7e5`，顶层新增 CONSTANT_PROPAGATION、GROUP_BY_TOP_KEY 两类，另增加 MARK_JOIN_SIMPLIFIER 一处、FILTER_PUSHDOWN 两处、CTE_FILTER_PUSHER 一处，总调用数增加 6。不能只补枚举名字：新的 CTE 限制传播/相关 domain join 阶段、前后置过滤及重复 MARK 简化的调用位置均须重新核对。
+
+| 增量 | 当前原生事实 | 新 CBO 退出条件 |
+| --- | --- | --- |
+| `CONSTANT_PROPAGATION` | 主线新增顶层常量传播阶段 | 与表达式局部重写分开检查跨算子绑定、NULL、求值次数及禁用策略；尚未关闭。 |
+| `GROUP_BY_TOP_KEY` / `LOGICAL_TOP_KEY_FILTER` | grouped aggregate 上方 TopN 只需要最小若干完整 key groups，流式过滤可留下其他不完整组 | 保留同键上层 TopN、limit+offset、NULL/collation、抛错屏障与动态过滤生命周期；不能把过滤器当输入行集等价候选。尚未关闭。 |
+| `BetweenNullSimplificationRule` | `CreateDefaultRules` 新增；有有效 bind data 且可标量求值的 BETWEEN input 为 NULL 时，替换为 BOOLEAN NULL | 检查原生 bounds 求值合同、volatile/throwing/参数和 NULL 语义；接入默认规则列表不等于已验收。相邻测试 `test/optimizer/between_null_input.test` 尚未在新 CBO 下取得本轮证据。 |
+
+原 39 条表达式规则没有删除。它们依赖的函数绑定、类型和规则实现已有主线更新，不能仅凭类名相同沿用旧通过结论。

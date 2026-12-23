@@ -1,5 +1,7 @@
 # S1：DuckDB 原生 Memo 验收
 
+当前执行导出 API 已升级为 `ExtractLogicalPlan(group_or_expression, Binder &, SearchBudget &)`，返回请求的原始语义 slot 顺序与独立实例绑定；无上下文的 canonical 检查复制为 `CopyRepresentativePlan`。下文的最初 S1 验收记录为历史接口，当前边界与后续验证见 [接口合同](../interface_contracts.md#2026-12-06-memo-执行导出边界)。
+
 - 分支：`cbo_20261204`；实施起点：`5d5214a88542edb39e3221dfb77829907ef682fc`。
 - 状态：阶段验收完成；已在 Linux 补齐 C++17 reldebug 构建、专项及完整默认回归。原 Windows 中断记录保留。
 - 范围：原生 Memo、快照、身份/输出映射和受控物化；生产优化链未切换，S2 未启动。
