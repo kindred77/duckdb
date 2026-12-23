@@ -74,6 +74,36 @@ vector<idx_t> SearchCandidate::GetChildOptimizationOrder() const {
 	return order;
 }
 
+CostRelation CostContext::SelectedRelation() const {
+	if (!IsExecutable()) {
+		throw InternalException("CBO cost input requires a selected executable child");
+	}
+	auto relation = CostRelation::FromSingleHostStatistics(*statistics);
+	relation.batch_rows = input.output.batch_rows;
+	if (relation.local_rows == input.output.local_rows) {
+		relation.pipelines = input.output.pipelines;
+		relation.uncached_pipelines = input.output.uncached_pipelines;
+	}
+	relation.has_unknown_rows = relation.has_unknown_rows || cost.statistics_unknown;
+	return relation;
+}
+
+CostInput CostContext::PrepareLocalInput(const cbo::PhysicalOperator &op) const {
+	if (!statistics || !op.AcceptsArity(children.size()) || !op.CostModel()) {
+		throw InternalException("Invalid CBO local cost context");
+	}
+	CostInput result;
+	result.output = CostRelation::FromSingleHostStatistics(*statistics);
+	for (const auto &child : children) {
+		if (!child) {
+			throw InternalException("Missing selected CBO cost input");
+		}
+		result.inputs.push_back(child->SelectedRelation());
+	}
+	op.ConfigureCost(result);
+	return result;
+}
+
 bool CostContext::OwnsStatistics() const {
 	return statistics && (statistics != group_statistics || baseline_statistics != group_statistics);
 }

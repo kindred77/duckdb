@@ -135,6 +135,8 @@ struct CostContext {
 	shared_ptr<const cbo::PhysicalBinding> parameters;
 	void DeriveStatistics(const Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget);
 	bool OwnsStatistics() const;
+	CostRelation SelectedRelation() const;
+	CostInput PrepareLocalInput(const cbo::PhysicalOperator &op) const;
 	void RefineStatistics(const PlanStatistics &statistics, SearchBudget &budget);
 	bool IsExecutable() const {
 		return state == CostContextState::COSTED && !pruned && cost.feasible && statistics && baseline_statistics;

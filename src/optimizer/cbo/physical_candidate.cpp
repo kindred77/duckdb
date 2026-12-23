@@ -1655,17 +1655,6 @@ struct NativePhysicalCandidateProvider::State {
 		return {rows, rows, estimate.width_bytes, estimate.has_unknown_rows, estimate.has_variable_width};
 	}
 
-	static CostRelation SelectedInputRelation(const CostContext &child) {
-		auto relation = CostRelation::FromSingleHostStatistics(*child.statistics);
-		relation.batch_rows = child.input.output.batch_rows;
-		if (relation.local_rows == child.input.output.local_rows) {
-			relation.pipelines = child.input.output.pipelines;
-			relation.uncached_pipelines = child.input.output.uncached_pipelines;
-		}
-		relation.has_unknown_rows = relation.has_unknown_rows || child.cost.statistics_unknown;
-		return relation;
-	}
-
 	CostRelation RepresentativeRelation(GroupId group) {
 		// Slot remapping does not change cardinality, total width or variable-width status.
 		return EstimateRelation(statistics.GetExpressionEstimate(memo.GetRepresentativeExpressionId(group)));
@@ -5620,7 +5609,7 @@ struct NativePhysicalCandidateProvider::State {
 					    !std::isfinite(child->cost.local_rows) || child->cost.local_rows < 0) {
 						throw InternalException("Invalid selected child row estimate");
 					}
-					result.cost.inputs[i] = SelectedInputRelation(*child);
+					result.cost.inputs[i] = child->SelectedRelation();
 					result.cost.output.has_unknown_rows =
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
 					if (implementation == NativePhysicalImplementation::UNION_ALL) {
@@ -6174,11 +6163,13 @@ struct NativePhysicalCandidateProvider::State {
 			FinalizedCandidate fixed;
 			BindNativeParameters(fixed, parameters);
 			fixed.properties = output;
-			const auto &source = *owner.children.at(0);
-			parameters->publication->DeriveProperties({source.properties}, fixed.properties);
-			fixed.cost.operation = CostOperation::PROVIDER;
-			fixed.cost.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
-			fixed.cost.inputs = {SelectedInputRelation(source)};
+			const auto &definition = *parameters->publication;
+			fixed.cost = owner.PrepareLocalInput(definition);
+			vector<reference<const DerivedProperties>> inputs;
+			for (const auto &child : owner.children) {
+				inputs.emplace_back(child->properties);
+			}
+			definition.DeriveProperties(inputs, fixed.properties);
 			return fixed;
 		};
 		return result;

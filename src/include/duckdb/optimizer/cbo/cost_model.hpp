@@ -219,11 +219,15 @@ struct CostColumnDataBlock {
 	idx_t column_count = 1;
 };
 
+enum class InputConsumption : uint8_t { STREAM, DRAIN };
+
 struct CostInput {
 	CostOperation operation = CostOperation::SCAN;
 	optional<TableScanWork> scan_work;
 	CostRelation output;
 	vector<CostRelation> inputs;
+	//! Empty means all inputs stream. Otherwise one entry per physical slot.
+	vector<InputConsumption> consumption;
 	//! Native DISTINCT source reads, once per aggregate and grouping set.
 	vector<CostRelation> distinct_inputs;
 	//! Native internal Window grouping layouts, in input order.

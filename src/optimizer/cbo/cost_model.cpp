@@ -778,6 +778,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	input.topology.Validate();
 	ValidateRelation(input.output, input.topology);
 	ValidateCostNumber(resources.memory_limit_bytes);
+	if (!input.consumption.empty() &&
+	    (input.operation != CostOperation::PROVIDER || input.consumption.size() != input.inputs.size())) {
+		throw InvalidInputException("CBO local quotes require one consumption mode per physical slot");
+	}
 	const bool recursive =
 	    input.operation == CostOperation::RECURSIVE_UNION || input.operation == CostOperation::RECURSIVE_UNION_ALL;
 	if ((input.ref_recurring || input.recursive_using_key) && !recursive) {
@@ -1085,6 +1089,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	for (idx_t i = 0; i < children.size(); i++) {
 		poll.Step();
 		auto &child = children[i];
+		const bool drain = !input.consumption.empty() && input.consumption[i] == InputConsumption::DRAIN;
 		ValidateCostNumber(child.total);
 		ValidateCostNumber(child.startup);
 		ValidateCostNumber(child.cpu_work);
@@ -1108,8 +1113,8 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			has_conditional_memory = true;
 			conditional.conditional_peak_bytes =
 			    AddCost(conditional.conditional_peak_bytes, deferred.conditional_peak_bytes);
-			conditional.output_pipeline_bytes =
-			    AddCost(conditional.output_pipeline_bytes, deferred.output_pipeline_bytes);
+			conditional.output_pipeline_bytes = AddCost(
+			    conditional.output_pipeline_bytes, drain ? deferred.retained_bytes : deferred.output_pipeline_bytes);
 			conditional.retained_bytes = AddCost(conditional.retained_bytes, deferred.retained_bytes);
 		}
 		if (child.reclaimable_memory_bytes > child.peak_memory_bytes) {
@@ -1135,7 +1140,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		child_memory = AddCost(child_memory, child.GetRequiredPeakMemory());
 		child_resident_memory =
 		    AddCost(child_resident_memory, child.GetRequiredPeakMemory() - child.reclaimable_memory_bytes);
-		child_startup = AddCost(child_startup, child.startup);
+		child_startup = AddCost(child_startup, drain ? child.total : child.startup);
 		result.statistics_unknown = result.statistics_unknown || child.statistics_unknown;
 		result.memory_is_estimate = result.memory_is_estimate || child.memory_is_estimate;
 		result.memory_check_deferred = result.memory_check_deferred || child.memory_check_deferred;

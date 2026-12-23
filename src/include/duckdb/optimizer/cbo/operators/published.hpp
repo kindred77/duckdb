@@ -48,6 +48,10 @@ public:
 		return path;
 	}
 
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = CostOperation::PROVIDER;
+	}
+
 	optional_ptr<const LocalCostModel> CostModel() const override {
 		return version.model;
 	}

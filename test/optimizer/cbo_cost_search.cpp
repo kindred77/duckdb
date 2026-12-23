@@ -2184,3 +2184,56 @@ TEST_CASE("CBO native DISTINCT replay reads retain child cost execution scaling 
 	CHECK_THROWS_MATCHES(model.Estimate(input, resources, {child}), std::exception,
 	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("hash aggregate inputs")));
 }
+
+TEST_CASE("CBO local quotes drain selected slots before startup and release transient buffers",
+          "[cbo][cbo_local_cost]") {
+	class Quote final : public cbo::LocalCostModel {
+	public:
+		cbo::LocalCost Estimate(const cbo::LocalCostInput &input) const override {
+			return {input.inputs.at(0).local_rows, 4096, 0, input.inputs.at(1).local_rows, 0, 30};
+		}
+	};
+	NativeCostModel model;
+	Quote quote;
+	CostResources resources;
+	resources.max_threads = 2;
+	CostInput input;
+	input.operation = CostOperation::PROVIDER;
+	input.inputs = {CostRows(10), CostRows(2)};
+	input.output = CostRows(1);
+	input.executions = 3;
+	input.threads = input.topology.workers_per_host = 2;
+	input.parallel = true;
+	CostEstimate probe, build;
+	probe.total = 9;
+	probe.startup = 1;
+	probe.peak_memory_bytes = 7;
+	build.total = 20;
+	build.startup = 4;
+	build.peak_memory_bytes = 5;
+	input.consumption = {InputConsumption::STREAM};
+	REQUIRE_THROWS(model.Estimate(input, resources, {probe, build}, quote));
+	input.consumption.push_back(InputConsumption::DRAIN);
+	REQUIRE_THROWS(model.Estimate(input, resources, {probe}, quote));
+	REQUIRE(model.GetLowerBound(input, resources, {probe, build}, quote).total == 29);
+	auto cost = model.Estimate(input, resources, {probe, build}, quote);
+	REQUIRE(cost.feasible);
+	REQUIRE(cost.child_cost == 29);
+	REQUIRE(cost.total == 47);
+	REQUIRE(cost.startup == 24);
+	REQUIRE(cost.peak_memory_bytes == 42);
+	resources.memory_limit_bytes = 41;
+	REQUIRE(model.Estimate(input, resources, {probe, build}, quote).rejection == CostRejection::MEMORY);
+	resources.memory_limit_bytes = 100;
+	build.deferred_memory = CostDeferredMemory {1, 4, 3, 1};
+	build.memory_is_estimate = build.memory_check_deferred = true;
+	cost = model.Estimate(input, resources, {probe, build}, quote);
+	REQUIRE(cost.deferred_memory);
+	REQUIRE(cost.deferred_memory->conditional_peak_bytes == 4);
+	REQUIRE(cost.deferred_memory->output_pipeline_bytes == 1);
+	std::swap(input.consumption[0], input.consumption[1]);
+	cost = model.Estimate(input, resources, {probe, build}, quote);
+	REQUIRE(cost.total == 47);
+	REQUIRE(cost.startup == 16);
+	REQUIRE(cost.deferred_memory->output_pipeline_bytes == 3);
+}
