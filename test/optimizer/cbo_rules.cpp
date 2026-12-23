@@ -3834,6 +3834,29 @@ TEST_CASE("Memo retains unrelated output layouts across group merges", "[cbo][cb
 	CHECK(remaps == before);
 }
 
+TEST_CASE("Memo seeds new layouts only from unchanged children after a merge", "[cbo][cbo_layout_locality]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto &remaps = profile.counters[static_cast<idx_t>(MemoProfileKind::REMAP)].calls;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto right = memo.InsertLogicalPlan(RuleConstant(2, 7));
+	memo.MergeGroups(left, right);
+	auto filter = [&](idx_t table, int32_t value) {
+		auto node = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		node->children.push_back(RuleConstant(table, value));
+		node->ResolveOperatorTypes();
+		return memo.InsertLogicalPlan(std::move(node));
+	};
+	auto independent = filter(3, 9);
+	auto before = remaps;
+	CHECK(memo.GetOutputBindings(independent) == memo.GetOriginalOutputBindings(independent));
+	CHECK(memo.GetOutputSlotMapping(independent) == vector<idx_t> {0});
+	CHECK(remaps == before);
+	auto dependent = filter(2, 7);
+	CHECK(memo.GetOutputBindings(dependent) == memo.GetOriginalOutputBindings(left));
+	CHECK(memo.CopyRepresentativePlan(dependent)->GetColumnBindings() == memo.GetOutputBindings(dependent));
+}
+
 TEST_CASE("CBO interrupts large member merges and index rebuilds without backing up unrelated groups",
           "[cbo][cbo_history_normalization]") {
 	const bool rebuilding = GENERATE(false, true);
