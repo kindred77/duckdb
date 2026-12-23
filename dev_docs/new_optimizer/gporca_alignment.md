@@ -81,6 +81,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 ### 物理算子架构改造
 
 **当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)于 2026-12-24 完成 5/5 个阶段、15/15 步。验收范围为 Linux 单机物理优化体系。
+由此衍生的[物理实现规则注册、匹配与复用方案](plans/implementation_rule_dispatch.md)尚待实施。按基线、索引、多规则同族、缓存与清理的顺序推进，验收标准见方案第 3 节。
 
 上一轮在 `c99bd235b23` 完成了功能迁移与回归。复审发现集中式候选管理、COPY 翻译时决策和一元扩展限制，撤回整体架构验收结论。[原方案](plans/physical_operators.md)与[历史验证记录](plans/physical_operator_contract.md)保留供对照。
 
