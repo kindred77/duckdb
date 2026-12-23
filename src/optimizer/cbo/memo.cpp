@@ -3405,7 +3405,11 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	RequiredProperties properties;
 	properties.order = physical.order;
 	properties.Validate(LocalTopology());
-	auto hash = CombineHash(Hash(physical.origin.index), Hash(physical.implementation.index));
+	if (physical.op && physical.op->family != physical.implementation) {
+		throw InternalException("Physical operator family differs from the implementation template");
+	}
+	auto operator_hash = physical.op ? physical.op->HashValue() : Hash(physical.implementation.index);
+	auto hash = CombineHash(Hash(physical.origin.index), operator_hash);
 	hash = CombineHash(hash, Hash(physical.implementation_version));
 	hash = CombineHash(hash, Hash(static_cast<uint8_t>(physical.optimization_level)));
 	hash = CombineHash(hash, Hash(version));
@@ -3443,7 +3447,8 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 			if (other.origin == physical.origin && other.implementation == physical.implementation &&
 			    other.implementation_version == physical.implementation_version && other.memo_version == version &&
 			    other.enforcer == physical.enforcer && other.optimization_level == physical.optimization_level &&
-			    other.order == physical.order && expression.children == children) {
+			    other.order == physical.order && expression.children == children &&
+			    (other.op == physical.op || (other.op && physical.op && other.op->Matches(*physical.op)))) {
 				return MemoInsertion {group, id};
 			}
 		}

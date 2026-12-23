@@ -9,6 +9,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/optimizer/cbo/properties.hpp"
+#include "duckdb/optimizer/cbo/physical_operator.hpp"
 #include "duckdb/logging/planning_callback_counter.hpp"
 #include <array>
 
@@ -39,10 +40,6 @@ struct ExpressionOrigin {
 	bool intermediate = false;
 };
 
-struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
-	using TypedIndex::TypedIndex;
-};
-
 enum class OptimizationLevel : uint8_t { LOW, HIGH };
 
 //! An implementation template, independent of estimated costs and frozen construction recipes.
@@ -54,6 +51,7 @@ struct PhysicalExpressionDescriptor {
 	bool enforcer = false;
 	OrderSpec order;
 	idx_t memo_version = 0;
+	shared_ptr<const cbo::PhysicalOperator> op;
 };
 
 //! Explicit merges are invalid, but search can discard a cyclic alternative after rollback.

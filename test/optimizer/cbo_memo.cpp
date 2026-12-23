@@ -273,6 +273,42 @@ TEST_CASE("CBO self slot mappings avoid traversing the same alias coordinates tw
 	CHECK(memo.GetVersion() == version);
 }
 
+TEST_CASE("CBO Memo compares immutable physical parameters after a hash collision", "[cbo][cbo_physical_memo]") {
+	class TestScan final : public cbo::TypedPhysicalOperator<TestScan> {
+	public:
+		explicit TestScan(idx_t slot_p) : TypedPhysicalOperator(PhysicalOperatorId(17)), slot(slot_p) {
+		}
+		hash_t HashParameters() const override {
+			return 42;
+		}
+		bool Equals(const TestScan &other) const {
+			return slot == other.slot;
+		}
+
+	private:
+		const idx_t slot;
+	};
+
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	PhysicalExpressionDescriptor definition;
+	definition.origin = memo.GetRepresentativeExpressionId(root);
+	definition.implementation = PhysicalOperatorId(17);
+	definition.op = make_shared_ptr<TestScan>(1);
+	auto first = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(first);
+	definition.op = make_shared_ptr<TestScan>(2);
+	auto second = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(second);
+	REQUIRE(first->expression != second->expression);
+	definition.op = make_shared_ptr<TestScan>(1);
+	auto duplicate = memo.InsertPhysicalExpression(definition, {});
+	REQUIRE(duplicate);
+	REQUIRE(duplicate->expression == first->expression);
+	definition.implementation = PhysicalOperatorId(18);
+	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(definition, {}), Catch::Contains("family"));
+}
+
 TEST_CASE("CBO Memo interns physical templates separately from logical snapshots", "[cbo][cbo_physical_memo]") {
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));

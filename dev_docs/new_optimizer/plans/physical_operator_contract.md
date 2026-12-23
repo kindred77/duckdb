@@ -82,3 +82,9 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 | duckdb | `45390056bc084e13704d18d2483b2d1ddb7d355d2e6a02e448f5aa55cad47abb` |
 | test.duckdb_extension | `0d0e53b5f0eccc54684d3af9a2bbfa604edde022f9f462ed6abb83b2d9a54ffa` |
 | duckdb_tests.duckdb_extension | `abd042b739ffeaf304cd2ca95b12dfb237a89946b9bdd03a8c4d2c8818b394a1` |
+
+## 2.1 物理算子结构身份
+
+起点 `a15bc9c7045`。新增只读算子及类型化参数比较。Memo 按实现族和参数哈希查找，命中后核对实例参数，并校验算子族与模板一致。保留原有来源、版本、排序和孩子保护。未迁移提供方的空算子字段暂沿用原模板身份，随各族迁移消除。
+
+测试 `CBO Memo compares immutable physical parameters after a hash collision` 在接入比较前把不同槽位误合并，断言失败。接入后第一阶段选择加该例 26/26 通过，零跳过。Ninja 核实 CBO 与 Memo 测试对象均依赖新增头文件。下一步衔接实际算子实例、物理表达式与只读访问。
