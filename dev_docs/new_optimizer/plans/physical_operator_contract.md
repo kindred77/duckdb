@@ -37,3 +37,31 @@
 - **4.1**　`DUMMY_SCAN`, `COLUMN_DATA_SCAN`, `EMPTY_RESULT`, `STREAMING_LIMIT`, `TOP_N`, `WINDOW`, `SAMPLE`, `SAMPLE_SCAN`, `TOP_KEY_FILTER`, `STAGED_TABLE_SCAN`, `STAGED_FILTER`, `TABLE_IN_OUT`, `EXPRESSION_SCAN`, `LOOKUP_TABLE_SCAN`, `UNNEST`
 - **4.2**　`PARTITIONED_AGGREGATE`, `UNGROUPED_AGGREGATE`, `LIMITED_DISTINCT`, `CROSS_PRODUCT`, `UNION_ALL`, `UNION_DISTINCT`, `EXCEPT_ALL`, `EXCEPT_DISTINCT`, `INTERSECT_ALL`, `INTERSECT_DISTINCT`, `PIECEWISE_MERGE_JOIN`, `IE_JOIN`, `BLOCKWISE_NL_JOIN`, `POSITIONAL_SCAN`, `POSITIONAL_JOIN`, `ASOF_JOIN`, `ASOF_LOOP_JOIN`, `PIVOT`
 - **4.3**　`EXPLAIN`, `PREPARE`, `MATERIALIZED_CTE`, `DELIM_HASH_JOIN`, `DELIM_SCAN`, `RECURSIVE_UNION_ALL`, `RECURSIVE_UNION`, `SECURE_VIEW`, `COPY_TO_FILE`, `INSERT`, `CREATE_TABLE_AS`, `UPDATE`, `DELETE_OPERATOR`, `MERGE_INTO`, `CREATE_TYPE`, `EXPORT_DATABASE`, `VACUUM`, `SET_VARIABLE`, `RECURSIVE_KEY_JOIN`
+
+## 变体、定价和执行基线
+
+按上方归属表逐族核对。以下位置均相对源码基线。候选在 `physical_candidate.cpp` 的 `AppendImplementationTemplates` 枚举，`PrepareCandidate` 按物理表达式准备，种子与强制路径另经 `GetSeedCandidates`、`GetEnforcers`。通过 `NativeSources` 和 `DescribeNativeSourceCapabilities` 检查来源，`SourceVariants` 分配各输入请求，`NativeCostModel` 计入局部成本及所选孩子。最终映射见 `native_physical_plan_builder.cpp` 的 `CreateSelectedPlanInternal`。
+
+| 实现族 | 请求、属性及计价差异 | 构造与对照重点 |
+| --- | --- | --- |
+| 表扫描、Lookup、Staged | SCAN，来源顺序和批次能力由表函数提供。采样与分阶段过滤对子扫描有限定 | 固定 Get，核对扫描参数、依赖时序、裁列与零列 |
+| Dummy、Empty、Delim、列数据和表达式扫描 | SCAN、FOLDED_VALUES 或 RUNTIME_VALUES。CTE 引用通过选中生产者取能力 | 固定叶子、表达式或引用，检查重复执行和副作用 |
+| Filter、Staged Filter、Projection | 输入属性透传。Filter 允许固定内核报价，Staged 单机定稿为 FILTER_SCAN，投影依表达式走 VECTOR_PROJECTION 或 PROJECTION | BuildNativeFilter、EmitStagedFilter、BuildNativeProjection，核对投影映射与过滤条件 |
+| Order、TopN、TopKey、Limit | SORT、TOP_N、TOP_KEY_FILTER、LIMIT。Order 同时有普通候选与同组 enforcer | 顺序键、排序规则、动态状态隔离及 LIMIT 的警告 |
+| Sample、Sample Scan | 两族各有 ordered_streaming 两种模板。储水池自供来源，SYSTEM 行数采样考虑批次、有序及输入顺序，其他形式透传 | 冻结 Sample 程序，核对扫描下推、线程与批次门 |
+| Window、Unnest、Table In/Out、Pivot、Secure View | WINDOW、UNNEST、TABLE_IN_OUT、PIVOT、PASS_THROUGH。表函数有独立输入布局 | 固定窗口程序、输入位置、输出类型及展开次数 |
+| Hash、Delim Hash、Nested Loop、Cross、Blockwise | 前两种走 HASH_JOIN，后三种走 NESTED_LOOP_JOIN。检查构建侧传播、子优化次序及物理槽 | 固定算法、连接条件、残余谓词、Delim 作用域和投影恢复 |
+| Piecewise Merge、IE、ASOF、ASOF Loop、Positional Scan/Join、Recursive Key | 各有同名成本操作，检查顺序、扫描资格、递归环境、ASOF Loop 绑定聚合和状态预算 | 分别验证两侧输入角色、NULL、位置语义和非法递归拒绝 |
+| Hash、Perfect Hash、Partitioned、Ungrouped Aggregate、Limited Distinct | 聚合程序定稿按具体实现计状态和分组工作量，Limited Distinct 单独准备 | BuildSelectedAggregate，核对输入投影、统计边界、分区能力和去重限制 |
+| UNION、EXCEPT、INTERSECT 的 ALL 与 DISTINCT | 六种集合成本，UNION ALL 向全部孩子传播来源需求 | BuildNativeSetOperation，检查重复行、NULL、实际列序 |
+| 递归 UNION ALL 与 UNION | 分别定价工作表与去重，固定种子和步骤输入 | 核对递归作用域、重扫、终止和内存准入 |
+| Materialized CTE | 低位编码区分 adaptive 和 materialize。查询侧传递需求，生产者按三种顺序与两种批次能力组合请求，受强制物化约束 | 绑定同一生产者，验证策略、直接消费者数量及独立实例 |
+| EXPLAIN、PREPARE、写入、导出、管理语句 | `MakePhysicalStatementNode` 接收已选成本及阶段。动作列表也可使用 UNION ALL 包装 | 逐项复核第 4.3 步的语句构造、动作顺序、依赖、结果和缓存身份 |
+
+三个具有二值模板的实现为 SAMPLE、SAMPLE_SCAN、MATERIALIZED_CTE。优化请求编号、实现模板和执行版本分别跟踪。原生枚举的 60 项包含语句包装，实际候选数量依赖绑定和能力。
+
+## 对照与旧入口退出
+
+首轮以 `[cbo_physical_memo]`、`[cbo_physical_builder]` 和固定胜者抽取用例核实基线，逐批加入对应族的 SQL、预算恢复与失败用例。记录实际构建、选择、跳过和失败。沿用客户端 CBO 设置、规则禁用项、阶段预算、统计对与 SelfEvol 默认关闭边界。按相同输入比较固定候选的输出布局、性质、成本、所选子计划及完整结果。
+
+每族切换时移除该族候选分派、`CopySelectedProgram` 参数分派、预检和执行重选职责，复用固定执行原语。最后一个消费者迁出后清除 `NativeCandidateParameters` 在搜索核心的引用、通用 program 容器、选中节点及编码适配。第五阶段核对清单。原生优化器调用方仍使用的宿主服务由独立入口保留。
