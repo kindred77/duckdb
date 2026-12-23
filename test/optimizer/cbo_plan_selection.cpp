@@ -7099,6 +7099,46 @@ TEST_CASE("CBO prices grouped CTE inputs alongside direct and materialized consu
 	}
 }
 
+TEST_CASE("CBO limits above grouped CTE sinks do not bound their inputs",
+          "[cbo][cbo_plan_selection][cbo_cte_grouped_readers][cbo_cte_sink_limit]") {
+	const auto threads = GENERATE(1, 2);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=" + to_string(threads) + "; CREATE TABLE t AS SELECT i%4 k FROM range(8192) t(i)"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT k FROM t) "
+	                   "(SELECT k,count(*) FROM q GROUP BY k LIMIT 2) UNION ALL "
+	                   "SELECT k,count(*) FROM q GROUP BY k";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(SelectedPhysicalCount(cte, PhysicalOperatorType::STREAMING_LIMIT) == 1);
+	for (idx_t run = 0; run < 2; run++) {
+		CAPTURE(threads, run);
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == 6);
+		vector<idx_t> counts(4, 0);
+		for (idx_t i = 0; i < 6; i++) {
+			auto key = result->Collection().GetValue(0, i).GetValue<int64_t>();
+			REQUIRE(key >= 0);
+			REQUIRE(key < 4);
+			counts[idx_t(key)]++;
+			CHECK(result->Collection().GetValue(1, i) == Value::BIGINT(2048));
+		}
+		for (auto count : counts) {
+			CHECK(count >= 1);
+			CHECK(count <= 2);
+		}
+		REQUIRE(cte.exchange);
+		const auto actual = cte.exchange->GetConsumerSummary();
+		REQUIRE(actual.direct == 2);
+		CHECK(plan.delivery.direct == actual.direct);
+		CHECK(plan.delivery_writes == 0);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == 0);
+	}
+}
+
 TEST_CASE("CBO prices the nearest aggregate sink for nested CTE consumers",
           "[cbo][cbo_plan_selection][cbo_cte_grouped_readers][cbo_cte_nested_sinks]") {
 	const auto threads = GENERATE(1, 2);
