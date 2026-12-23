@@ -1,7 +1,5 @@
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
-#include "duckdb/execution/operator/helper/physical_secure_view.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
-#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
@@ -16,13 +14,10 @@
 #include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
-#include "duckdb/execution/operator/projection/physical_pivot.hpp"
-#include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
-#include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/execution/top_n_plan.hpp"
 #include "duckdb/execution/sample_plan.hpp"
@@ -130,30 +125,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	case NativePhysicalImplementation::TOP_KEY_FILTER:
 		return binding.Require<NativeTopKeyRecipe>()->Build(generator.context, generator,
 		                                                    local.Cast<LogicalTopKeyFilter>(), child(0));
-	case NativePhysicalImplementation::TABLE_IN_OUT: {
-		auto &get = local.Cast<LogicalGet>();
-		auto column_ids = get.GetColumnIds();
-		auto &input = child(0);
-		auto &finished = PrepareNativePlanRoot(generator.context, *generator.physical_plan, input,
-		                                       NativeBinding(*node.children[0]).local_operator->estimated_cardinality);
-		return BuildNativeTableInOut(generator.context, generator, get, finished, std::move(column_ids),
-		                             binding.Require<NativeTableInOutInputPlan>());
-	}
-	case NativePhysicalImplementation::EXPRESSION_SCAN:
-	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		if (local.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
-			return generator.CreatePlan(local.Cast<LogicalExpressionGet>(), child(0),
-			                            binding.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
-		}
-		if (local.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			auto &ref = local.Cast<LogicalCTERef>();
-			if (!generator.materialized_ctes.count(ref.cte_index) &&
-			    !generator.recursive_cte_tables.count(ref.cte_index)) {
-				throw InternalException("Selected native CTE consumer lost its producer");
-			}
-			return generator.CreatePlan(ref);
-		}
-		return generator.CreatePlan(local.Cast<LogicalColumnDataGet>());
 	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
 	case NativePhysicalImplementation::RECURSIVE_UNION:
 		return generator.BuildRecursiveUnion(local.Cast<LogicalRecursiveCTE>(), child);
@@ -221,18 +192,6 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	}
 	case NativePhysicalImplementation::ORDER:
 		return BuildNativeOrder(generator, local.Cast<LogicalOrder>(), child(0));
-	case NativePhysicalImplementation::SECURE_VIEW: {
-		auto &view = local.Cast<LogicalSecureView>();
-		return generator.Make<PhysicalSecureView>(child(0), view.view_name, view.pushed_filters,
-		                                          view.estimated_cardinality);
-	}
-	case NativePhysicalImplementation::PIVOT: {
-		auto &input = child(0);
-		return generator.Make<PhysicalPivot>(std::move(local.types), input,
-		                                     std::move(local.Cast<LogicalPivot>().bound_pivot));
-	}
-	case NativePhysicalImplementation::UNNEST:
-		return BuildNativeUnnest(generator, local.Cast<LogicalUnnest>(), child(0));
 	case NativePhysicalImplementation::POSITIONAL_SCAN:
 	case NativePhysicalImplementation::POSITIONAL_JOIN: {
 		auto &left = child(0);

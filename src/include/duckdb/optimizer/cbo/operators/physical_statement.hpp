@@ -13,6 +13,9 @@ public:
 	    : TypedPhysicalOperator(family), type(type), inputs(inputs) {
 	}
 	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if (type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			return ColumnScanMapping();
+		}
 		if (type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			return ProjectionMapping();
 		}

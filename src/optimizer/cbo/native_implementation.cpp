@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cbo/native_family.hpp"
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -155,19 +157,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 	idx_t arity = 1;
 	LogicalOperatorType expected;
 	switch (implementation) {
-	case NativePhysicalImplementation::TABLE_SCAN:
-	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-		expected = LogicalOperatorType::LOGICAL_GET;
-		arity = 0;
-		break;
-	case NativePhysicalImplementation::TABLE_IN_OUT:
-		expected = LogicalOperatorType::LOGICAL_GET;
-		break;
-	case NativePhysicalImplementation::DUMMY_SCAN:
-		expected = LogicalOperatorType::LOGICAL_DUMMY_SCAN;
-		arity = 0;
-		break;
 	case NativePhysicalImplementation::UNION_ALL:
 	case NativePhysicalImplementation::UNION_DISTINCT:
 		expected = LogicalOperatorType::LOGICAL_UNION;
@@ -182,13 +171,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 	case NativePhysicalImplementation::INTERSECT_DISTINCT:
 		expected = LogicalOperatorType::LOGICAL_INTERSECT;
 		arity = 2;
-		break;
-	case NativePhysicalImplementation::STAGED_FILTER:
-	case NativePhysicalImplementation::FILTER:
-		expected = LogicalOperatorType::LOGICAL_FILTER;
-		break;
-	case NativePhysicalImplementation::PROJECTION:
-		expected = LogicalOperatorType::LOGICAL_PROJECTION;
 		break;
 	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 		expected = op.type == LogicalOperatorType::LOGICAL_ANY_JOIN ? LogicalOperatorType::LOGICAL_ANY_JOIN
@@ -248,22 +230,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		expected = LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 		arity = 2;
 		break;
-	case NativePhysicalImplementation::EMPTY_RESULT:
-		expected = LogicalOperatorType::LOGICAL_EMPTY_RESULT;
-		arity = 0;
-		break;
-	case NativePhysicalImplementation::SECURE_VIEW:
-		expected = LogicalOperatorType::LOGICAL_SECURE_VIEW;
-		break;
-	case NativePhysicalImplementation::PIVOT:
-		expected = LogicalOperatorType::LOGICAL_PIVOT;
-		break;
-	case NativePhysicalImplementation::UNNEST:
-		expected = LogicalOperatorType::LOGICAL_UNNEST;
-		break;
-	case NativePhysicalImplementation::EXPRESSION_SCAN:
-		expected = LogicalOperatorType::LOGICAL_EXPRESSION_GET;
-		break;
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
 		break;
@@ -300,16 +266,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 	case NativePhysicalImplementation::PREPARE:
 		expected = LogicalOperatorType::LOGICAL_PREPARE;
 		break;
-	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
-			expected = LogicalOperatorType::LOGICAL_EXPRESSION_GET;
-			arity = 1;
-		} else {
-			expected = op.type == LogicalOperatorType::LOGICAL_CTE_REF ? LogicalOperatorType::LOGICAL_CTE_REF
-			                                                           : LogicalOperatorType::LOGICAL_CHUNK_GET;
-			arity = 0;
-		}
-		break;
 	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
 	case NativePhysicalImplementation::RECURSIVE_UNION:
 		expected = LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
@@ -319,10 +275,12 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		expected = LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		arity = 2;
 		break;
-	case NativePhysicalImplementation::STREAMING_LIMIT:
-		expected = LogicalOperatorType::LOGICAL_LIMIT;
-		break;
 	default:
+		if (auto rule = DefaultImplementationRules().FindImplementation(NativeFamily(implementation))) {
+			if (rule->reject) {
+				return rule->reject(op, child_count);
+			}
+		}
 		return "Unknown native physical implementation";
 	}
 	if (op.type != expected || child_count != arity) {
@@ -426,12 +384,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 			return "Native COPY requires a safe path expression matching the partition input";
 		}
 	}
-	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
-		auto &get = op.Cast<LogicalGet>();
-		if (!get.function.in_out_function || (!get.projected_input.empty() && get.function.in_out_function_final)) {
-			return "Native table-in-out requires an input callback and a supported finalize layout";
-		}
-	}
 	if (expected == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 		auto &cte = op.Cast<LogicalRecursiveCTE>();
 		if ((cte.key_targets.empty() ? !cte.payload_aggregates.empty()
@@ -439,12 +391,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		    cte.correlated_columns.size() >= cte.column_count || cte.internal_types.size() != cte.column_count ||
 		    cte.union_all != (implementation == NativePhysicalImplementation::RECURSIVE_UNION_ALL)) {
 			return "Unsupported native recursive CTE layout or mode";
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &reference = op.Cast<LogicalCTERef>();
-		if (reference.chunk_types.empty() || reference.correlated_columns > reference.chunk_types.size()) {
-			return "Native CTE scan requires a reference with a valid layout";
 		}
 	}
 	if (expected == LogicalOperatorType::LOGICAL_UNION || expected == LogicalOperatorType::LOGICAL_EXCEPT ||
@@ -652,13 +598,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		auto ungrouped = aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
 		if (ungrouped != (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE)) {
 			return "Native physical aggregate implementation does not match grouping";
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_LIMIT) {
-		auto &limit = op.Cast<LogicalLimit>();
-		if (limit.limit_val.Type() == LimitNodeType::CONSTANT_PERCENTAGE ||
-		    limit.limit_val.Type() == LimitNodeType::EXPRESSION_PERCENTAGE) {
-			return "Native physical streaming limit recipe does not support percentage";
 		}
 	}
 	return nullptr;

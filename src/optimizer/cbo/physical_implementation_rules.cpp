@@ -48,16 +48,21 @@ namespace {
 template <class OP>
 void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
                           MemoPattern pattern, std::function<bool(const LogicalOperator &, idx_t)> legal,
-                          PhysicalOperatorId family = PhysicalOperatorId()) {
+                          PhysicalOperatorId family = PhysicalOperatorId(),
+                          cbo::ImplementationRule::Rejection reject = {},
+                          cbo::ImplementationRule::ChildPredicate child = {}, bool any = false) {
 	cbo::ImplementationRule rule;
 	rule.name = std::move(name);
 	rule.family = family.IsValid() ? family : NativeFamily(implementation);
 	rule.pattern = std::move(pattern);
+	rule.first_input = std::move(child);
+	rule.any_member = any;
+	rule.reject = std::move(reject);
 	rule.legal = std::move(legal);
 	if (!family.IsValid() && implementation != NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
 	    implementation != NativePhysicalImplementation::STAGED_FILTER) {
-		rule.standalone = [implementation](const LogicalOperator &op, idx_t count) {
-			return NativeAdmission::IsSupported(op, implementation, count);
+		rule.standalone = [implementation, check = rule.reject](const LogicalOperator &op, idx_t count) {
+			return check ? !check(op, count) : NativeAdmission::IsSupported(op, implementation, count);
 		};
 	}
 	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
@@ -71,15 +76,59 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 }
 
 template <class OP, class LOGICAL>
+void RegisterAccessRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
+                        idx_t arity) {
+	auto pattern = MemoPattern::CreateOperatorPattern(LOGICAL::TYPE,
+	                                                  vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
+	auto reject = [arity](const LogicalOperator &op, idx_t count) -> const char * {
+		if (op.type != LOGICAL::TYPE || count != arity) {
+			return "Native physical implementation does not match logical operator";
+		}
+		if constexpr (std::is_same<OP, cbo::PhysicalTableInOut>::value) {
+			auto &get = op.Cast<LogicalGet>();
+			if (!get.function.in_out_function || (!get.projected_input.empty() && get.function.in_out_function_final)) {
+				return "Native table-in-out requires an input callback and a supported finalize layout";
+			}
+		}
+		if constexpr (LOGICAL::TYPE == LogicalLimit::TYPE) {
+			const auto type = op.Cast<LogicalLimit>().limit_val.Type();
+			if (type == LimitNodeType::CONSTANT_PERCENTAGE || type == LimitNodeType::EXPRESSION_PERCENTAGE) {
+				return "Native physical streaming limit recipe does not support percentage";
+			}
+		}
+		return nullptr;
+	};
+	auto legal = [reject](const LogicalOperator &op, idx_t count) {
+		if (reject(op, count)) {
+			return false;
+		}
+		if constexpr (std::is_same<OP, cbo::PhysicalLookupScan>::value ||
+		              std::is_same<OP, cbo::PhysicalStagedScan>::value) {
+			return OP::Supports(op.Cast<LogicalGet>());
+		}
+		return true;
+	};
+	cbo::ImplementationRule::ChildPredicate child;
+	constexpr bool any = std::is_same<OP, cbo::PhysicalStagedFilter>::value;
+	if constexpr (any) {
+		child = [](const LogicalOperator &, const LogicalOperator &input) {
+			return input.type == LogicalGet::TYPE && input.Cast<LogicalGet>().function.get_staged_filter;
+		};
+	} else if constexpr (std::is_same<OP, cbo::PhysicalRuntimeValues>::value) {
+		child = [](const LogicalOperator &op, const LogicalOperator &input) {
+			return input.type != LogicalDummyScan::TYPE || !op.Cast<LogicalExpressionGet>().IsFoldable();
+		};
+	}
+	RegisterPhysicalRule<OP>(registry, std::move(name), implementation, std::move(pattern), std::move(legal),
+	                         PhysicalOperatorId(), std::move(reject), std::move(child), any);
+}
+
+template <class OP, class LOGICAL>
 void RegisterRelationalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
                             idx_t arity, LogicalOperatorType root = LOGICAL::TYPE) {
 	auto pattern =
 	    MemoPattern::CreateOperatorPattern(root, vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
 	auto legal = [implementation](const LogicalOperator &op, idx_t count) {
-		if constexpr (std::is_same<OP, cbo::PhysicalLookupScan>::value ||
-		              std::is_same<OP, cbo::PhysicalStagedScan>::value) {
-			return OP::Supports(op.Cast<LogicalGet>());
-		}
 		if constexpr (LOGICAL::TYPE == LogicalAggregate::TYPE) {
 			// Grouping legality is checked during interruptible aggregate preparation.
 			return count == 1;
@@ -125,6 +174,22 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		return op.type != LogicalExpressionGet::TYPE &&
 		       NativeAdmission::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN, count);
 	};
+	rule.reject = [](const LogicalOperator &op, idx_t count) -> const char * {
+		if (!((op.type == LogicalExpressionGet::TYPE && count == 1) ||
+		      (!count && (op.type == LogicalCTERef::TYPE || op.type == LogicalColumnDataGet::TYPE)))) {
+			return "Native physical implementation does not match logical operator";
+		}
+		if (op.type == LogicalCTERef::TYPE) {
+			auto &reference = op.Cast<LogicalCTERef>();
+			if (reference.chunk_types.empty() || reference.correlated_columns > reference.chunk_types.size()) {
+				return "Native CTE scan requires a reference with a valid layout";
+			}
+		}
+		return nullptr;
+	};
+	rule.first_input = [](const LogicalOperator &, const LogicalOperator &input) {
+		return input.type == LogicalDummyScan::TYPE;
+	};
 	rule.family = NativeFamily(NativePhysicalImplementation::COLUMN_DATA_SCAN);
 	rule.pattern = MemoPattern::CreateGroupPattern();
 	rule.legal = [](const LogicalOperator &op, idx_t arity) {
@@ -156,12 +221,12 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 
 } // namespace
 void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
-	RegisterRelationalRule<cbo::PhysicalScan, LogicalGet>(registry, "GetToScan",
-	                                                      NativePhysicalImplementation::TABLE_SCAN, 0);
-	RegisterRelationalRule<cbo::PhysicalFilter, LogicalFilter>(registry, "FilterToFilter",
-	                                                           NativePhysicalImplementation::FILTER, 1);
-	RegisterRelationalRule<cbo::PhysicalProjection, LogicalProjection>(registry, "ProjectToProjection",
-	                                                                   NativePhysicalImplementation::PROJECTION, 1);
+	RegisterAccessRule<cbo::PhysicalScan, LogicalGet>(registry, "GetToScan", NativePhysicalImplementation::TABLE_SCAN,
+	                                                  0);
+	RegisterAccessRule<cbo::PhysicalFilter, LogicalFilter>(registry, "FilterToFilter",
+	                                                       NativePhysicalImplementation::FILTER, 1);
+	RegisterAccessRule<cbo::PhysicalProjection, LogicalProjection>(registry, "ProjectToProjection",
+	                                                               NativePhysicalImplementation::PROJECTION, 1);
 	RegisterRelationalRule<cbo::PhysicalHashJoin, LogicalComparisonJoin>(registry, "ComparisonToHashJoin",
 	                                                                     NativePhysicalImplementation::HASH_JOIN, 2,
 	                                                                     LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
@@ -257,24 +322,24 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	RegisterPhysicalRule<cbo::PhysicalSetOperation<CostOperation::INTERSECT_DISTINCT>>(
 	    registry, "IntersectToDistinct", Impl::INTERSECT_DISTINCT, MemoPattern::CreateGroupPattern(),
 	    [](const LogicalOperator &op, idx_t count) { return op.type == Logical::LOGICAL_INTERSECT && count == 2; });
-	RegisterRelationalRule<cbo::PhysicalStagedScan, LogicalGet>(registry, "GetToStagedScan",
-	                                                            NativePhysicalImplementation::STAGED_TABLE_SCAN, 0);
-	RegisterRelationalRule<cbo::PhysicalLookupScan, LogicalGet>(registry, "GetToLookupScan",
-	                                                            NativePhysicalImplementation::LOOKUP_TABLE_SCAN, 0);
-	RegisterRelationalRule<cbo::PhysicalDummyScan, LogicalDummyScan>(registry, "DummyScanToDummyScan",
-	                                                                 NativePhysicalImplementation::DUMMY_SCAN, 0);
-	RegisterRelationalRule<cbo::PhysicalEmptyResult, LogicalEmptyResult>(registry, "EmptyResultToEmptyResult",
-	                                                                     NativePhysicalImplementation::EMPTY_RESULT, 0);
-	RegisterRelationalRule<cbo::PhysicalStagedFilter, LogicalFilter>(registry, "FilterToStagedFilter",
-	                                                                 NativePhysicalImplementation::STAGED_FILTER, 1);
+	RegisterAccessRule<cbo::PhysicalStagedScan, LogicalGet>(registry, "GetToStagedScan",
+	                                                        NativePhysicalImplementation::STAGED_TABLE_SCAN, 0);
+	RegisterAccessRule<cbo::PhysicalLookupScan, LogicalGet>(registry, "GetToLookupScan",
+	                                                        NativePhysicalImplementation::LOOKUP_TABLE_SCAN, 0);
+	RegisterAccessRule<cbo::PhysicalDummyScan, LogicalDummyScan>(registry, "DummyScanToDummyScan",
+	                                                             NativePhysicalImplementation::DUMMY_SCAN, 0);
+	RegisterAccessRule<cbo::PhysicalEmptyResult, LogicalEmptyResult>(registry, "EmptyResultToEmptyResult",
+	                                                                 NativePhysicalImplementation::EMPTY_RESULT, 0);
+	RegisterAccessRule<cbo::PhysicalStagedFilter, LogicalFilter>(registry, "FilterToStagedFilter",
+	                                                             NativePhysicalImplementation::STAGED_FILTER, 1);
 	RegisterRelationalRule<cbo::PhysicalOrder, LogicalOrder>(registry, "OrderToOrder",
 	                                                         NativePhysicalImplementation::ORDER, 1);
 	RegisterRelationalRule<cbo::PhysicalTopN, LogicalTopN>(registry, "TopNToTopN", NativePhysicalImplementation::TOP_N,
 	                                                       1);
 	RegisterRelationalRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(
 	    registry, "TopKeyFilterToTopKeyFilter", NativePhysicalImplementation::TOP_KEY_FILTER, 1);
-	RegisterRelationalRule<cbo::PhysicalStreamingLimit, LogicalLimit>(registry, "LimitToStreamingLimit",
-	                                                                  NativePhysicalImplementation::STREAMING_LIMIT, 1);
+	RegisterAccessRule<cbo::PhysicalStreamingLimit, LogicalLimit>(registry, "LimitToStreamingLimit",
+	                                                              NativePhysicalImplementation::STREAMING_LIMIT, 1);
 	RegisterColumnDataRule(registry);
 	for (bool pushed : {true, false}) {
 		RegisterSampleRule(registry, pushed, false);
@@ -282,15 +347,15 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	}
 	RegisterRelationalRule<cbo::PhysicalWindow, LogicalWindow>(registry, "WindowToWindow",
 	                                                           NativePhysicalImplementation::WINDOW, 1);
-	RegisterRelationalRule<cbo::PhysicalTableInOut, LogicalGet>(registry, "GetToTableInOut",
-	                                                            NativePhysicalImplementation::TABLE_IN_OUT, 1);
-	RegisterRelationalRule<cbo::PhysicalPivot, LogicalPivot>(registry, "PivotToPivot",
-	                                                         NativePhysicalImplementation::PIVOT, 1);
-	RegisterRelationalRule<cbo::PhysicalSecureView, LogicalSecureView>(registry, "SecureViewToSecureView",
-	                                                                   NativePhysicalImplementation::SECURE_VIEW, 1);
-	RegisterRelationalRule<cbo::PhysicalUnnest, LogicalUnnest>(registry, "UnnestToUnnest",
-	                                                           NativePhysicalImplementation::UNNEST, 1);
-	RegisterRelationalRule<cbo::PhysicalRuntimeValues, LogicalExpressionGet>(
+	RegisterAccessRule<cbo::PhysicalTableInOut, LogicalGet>(registry, "GetToTableInOut",
+	                                                        NativePhysicalImplementation::TABLE_IN_OUT, 1);
+	RegisterAccessRule<cbo::PhysicalPivot, LogicalPivot>(registry, "PivotToPivot", NativePhysicalImplementation::PIVOT,
+	                                                     1);
+	RegisterAccessRule<cbo::PhysicalSecureView, LogicalSecureView>(registry, "SecureViewToSecureView",
+	                                                               NativePhysicalImplementation::SECURE_VIEW, 1);
+	RegisterAccessRule<cbo::PhysicalUnnest, LogicalUnnest>(registry, "UnnestToUnnest",
+	                                                       NativePhysicalImplementation::UNNEST, 1);
+	RegisterAccessRule<cbo::PhysicalRuntimeValues, LogicalExpressionGet>(
 	    registry, "ExpressionGetToRuntimeValues", NativePhysicalImplementation::EXPRESSION_SCAN, 1);
 }
 

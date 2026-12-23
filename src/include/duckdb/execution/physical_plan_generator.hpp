@@ -139,6 +139,8 @@ public:
 	ArenaAllocator &ArenaRef();
 
 public:
+	PhysicalOperator &BuildValues(LogicalExpressionGet &op, PhysicalOperator &input, bool fold_constants);
+	PhysicalOperator &BindCTEReference(LogicalCTERef &op);
 	PhysicalOperator &ResolveDefaultsProjection(LogicalInsert &op, PhysicalOperator &child);
 	//! Plans the copy without expanding op.file_path
 	PhysicalOperator &CreatePlan(LogicalCopyToFile &op, PhysicalOperator &plan);
@@ -160,7 +162,6 @@ protected:
 	PhysicalOperator &CreatePlan(LogicalDummyScan &expr);
 	PhysicalOperator &CreatePlan(LogicalEmptyResult &op);
 	PhysicalOperator &CreatePlan(LogicalExpressionGet &op);
-	PhysicalOperator &CreatePlan(LogicalExpressionGet &op, PhysicalOperator &input, bool fold_constants);
 	PhysicalOperator &CreatePlan(LogicalExport &op);
 	PhysicalOperator &CreatePlan(LogicalFilter &op);
 	PhysicalOperator &CreatePlan(LogicalGet &op);
@@ -200,7 +201,6 @@ protected:
 	PhysicalOperator &BuildRecursiveUnion(LogicalRecursiveCTE &op,
 	                                      const std::function<PhysicalOperator &(idx_t)> &child);
 	PhysicalOperator &CreatePlan(LogicalMaterializedCTE &op);
-	PhysicalOperator &CreatePlan(LogicalCTERef &op);
 	PhysicalOperator &CreatePlan(LogicalPivot &op);
 
 	PhysicalOperator &PlanAsOfJoin(LogicalComparisonJoin &op);

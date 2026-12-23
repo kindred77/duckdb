@@ -2,6 +2,7 @@
 
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/map.hpp"
@@ -126,6 +127,12 @@ struct ImplementationRule {
 
 	shared_ptr<const PhysicalPublication> publication;
 
+	//! A structural check shared by the implementation rule and plan preflight.
+	using Rejection = std::function<const char *(const LogicalOperator &, idx_t)>;
+	using ChildPredicate = std::function<bool(const LogicalOperator &, const LogicalOperator &)>;
+	ChildPredicate first_input;
+	bool any_member = false;
+	Rejection reject;
 	//! A standalone guarantee for rewrites that cannot rely on a later Memo match.
 	std::function<bool(const LogicalOperator &, idx_t)> standalone;
 
@@ -146,6 +153,7 @@ public:
 	void RegisterImplementation(cbo::ImplementationRule rule);
 	bool CanImplement(const LogicalOperator &op) const;
 	void RegisterPublication(cbo::PhysicalPublication snapshot);
+	optional_ptr<const cbo::ImplementationRule> FindImplementation(PhysicalOperatorId family) const;
 	const vector<cbo::ImplementationRule> &Implementations() const;
 	idx_t GetRuleCount() const;
 	const string &GetRuleName(RuleId rule) const;
@@ -154,6 +162,7 @@ public:
 private:
 	friend class NativeRuleSearch;
 	vector<NativeRuleDefinition> rules;
+	unordered_map<idx_t, idx_t> family_index;
 	vector<cbo::ImplementationRule> implementations;
 	bool frozen = false;
 };

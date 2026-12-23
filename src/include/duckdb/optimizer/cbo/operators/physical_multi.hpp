@@ -26,6 +26,9 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalBinaryJoin final : public SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	PositionalInput Positional(PositionalInput, const NativeScalarProperties &) const override {
+		return OPERATION == CostOperation::POSITIONAL_SCAN ? PositionalInput::SCAN : PositionalInput::NONE;
+	}
 	OutputLayout Layout() const override {
 		return LOGICAL::TYPE == LogicalCrossProduct::TYPE || LOGICAL::TYPE == LogicalPositionalJoin::TYPE
 		           ? OutputLayout::Concatenate()
@@ -91,6 +94,9 @@ public:
 	}
 
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (LOGICAL::TYPE == LogicalCrossProduct::TYPE) {
+			return CrossProductCost(scalar);
+		}
 		if constexpr (OPERATION == CostOperation::ASOF_LOOP_JOIN) {
 			return ComparisonCost(scalar, this->Parameters().conditions.size());
 		}
@@ -143,6 +149,12 @@ using PhysicalRecursiveKeyJoin = PhysicalBinaryJoin<LogicalComparisonJoin, CostO
 template <CostOperation OPERATION>
 class PhysicalSetOperation final : public SnapshotOperator<PhysicalSetOperation<OPERATION>, LogicalSetOperation> {
 public:
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (OPERATION == CostOperation::UNION_ALL) {
+			return UnionCost(scalar);
+		}
+		return nullptr;
+	}
 	using SnapshotOperator<PhysicalSetOperation<OPERATION>, LogicalSetOperation>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {

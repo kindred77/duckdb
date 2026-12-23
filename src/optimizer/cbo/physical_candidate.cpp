@@ -26,7 +26,6 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
-#include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/top_key_plan.hpp"
 #include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -96,10 +95,6 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 
 namespace duckdb {
-
-optional_idx cbo::PhysicalDistinctLimit(const LogicalLimit &limit) {
-	return NativeLimitedDistinctPlan::GetLimit(limit);
-}
 
 struct NativeWindowSourceProgress {
 	idx_t next = 0;
@@ -211,17 +206,6 @@ optional<bool> NativeSingleSourceProof(const DerivedProperties &properties) {
 	return properties.single_source ? optional<bool>(true) : nullopt;
 }
 
-PositionalInput PositionalScanCapability(const LogicalGet &get) {
-	// A residual filter above a scan is not a valid positional input.
-	if (get.table_filters.HasFilters() && get.function.supports_pushdown_type) {
-		return PositionalInput::NONE;
-	}
-	if (!get.function.projection_pushdown && NeedsNativeScanProjection(get.GetColumnIds(), get.returned_types.size())) {
-		return PositionalInput::SCAN_OR_PROJECTION;
-	}
-	return PositionalInput::SCAN;
-}
-
 bool HasNativeSourceRequest(const RequiredProperties &required) {
 	return required.filter_scan_input || required.sample_scan_input || required.single_source ||
 	       required.source_batch_index || required.preserve_source_order || required.native_source_order ||
@@ -239,28 +223,6 @@ RequiredProperties NativeSourceRequest(const RequiredProperties &required) {
 }
 using NativeSourceKind = cbo::SourceBehavior;
 
-vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegistry &registry,
-                                                           const LogicalOperator &op, idx_t child_count,
-                                                           bool filter_source = false) {
-	vector<NativePhysicalImplementation> matches;
-	for (const auto &rule : registry.Implementations()) {
-		if (rule.family == NativeFamily(NativePhysicalImplementation::RECURSIVE_KEY_JOIN)) {
-			continue;
-		}
-		if (!filter_source && rule.family == NativeFamily(NativePhysicalImplementation::STAGED_FILTER)) {
-			continue;
-		}
-		if (op.type == LogicalExpressionGet::TYPE &&
-		    rule.family == NativeFamily(NativePhysicalImplementation::COLUMN_DATA_SCAN)) {
-			continue;
-		}
-		if (!rule.publication && rule.family == NativeFamily(NativeImplementation(rule.family)) &&
-		    rule.Matches(op, child_count)) {
-			matches.push_back(NativeImplementation(rule.family));
-		}
-	}
-	return matches;
-}
 template <class Selection>
 static void BindNativeParameters(Selection &selection, shared_ptr<const NativeCandidateParameters> parameters) {
 	selection.implementation = parameters->id;
@@ -290,11 +252,11 @@ struct NativePhysicalCandidateProvider::State {
 	mutable MemoVersion observed_memo_version;
 	mutable idx_t provider_version;
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
-	struct FilterSourceCheck {
+	struct GroupMatch {
 		idx_t next = 0;
 		optional<bool> supported;
 	};
-	mutable unordered_map<idx_t, FilterSourceCheck> filter_sources;
+	mutable unordered_map<idx_t, unordered_map<idx_t, GroupMatch>> group_matches;
 	mutable cbo::SelectedLayouts selected_layouts;
 	string default_collation;
 	idx_t perfect_hash_threshold;
@@ -360,7 +322,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		if (observed_memo_version != GetMemoVersion()) {
 			unique_sets_cache.clear();
-			filter_sources.clear();
+			group_matches.clear();
 			selected_layouts.Clear();
 			observed_memo_version = GetMemoVersion();
 			provider_version = NextNativeProviderVersion();
@@ -632,34 +594,33 @@ struct NativePhysicalCandidateProvider::State {
 		    };
 	}
 
-	bool HasDummyValuesInput(GroupExpressionId expression) const {
+	bool MatchesInputs(const cbo::ImplementationRule &rule, GroupExpressionId expression,
+	                   NativeCandidateWork &work) const {
 		const auto &children = memo.GetChildGroups(expression);
-		return children.size() == 1 &&
-		       memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(children[0])).GetOperator().type ==
-		           LogicalOperatorType::LOGICAL_DUMMY_SCAN;
-	}
-
-	bool SupportsStagedFilter(GroupId group, NativeCandidateWork &work) const {
+		if (!rule.first_input || children.empty()) {
+			return true;
+		}
+		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+		auto group = memo.ResolveGroup(children[0]);
+		if (!rule.any_member) {
+			return rule.first_input(op,
+			                        memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(group)).GetOperator());
+		}
 		if (observed_memo_version != GetMemoVersion()) {
 			GetVersion();
 		}
-		group = memo.ResolveGroup(group);
-		auto &check = filter_sources[group.index];
+		auto &check = group_matches[rule.family.index][expression.index];
 		if (check.supported.has_value()) {
 			return *check.supported;
 		}
-		// Publish a negative answer only after every input has been checked.
-		bool supported = false;
 		while (auto member = work.NextMember(memo, group, check.next)) {
-			const auto &source = memo.GetOperatorSnapshot(*member).GetOperator();
-			if (source.type == LogicalOperatorType::LOGICAL_GET &&
-			    source.Cast<LogicalGet>().function.get_staged_filter) {
-				supported = true;
-				break;
+			if (rule.first_input(op, memo.GetOperatorSnapshot(*member).GetOperator())) {
+				check.supported = true;
+				return true;
 			}
 		}
-		check.supported = supported;
-		return supported;
+		check.supported = false;
+		return false;
 	}
 
 	bool RequiresCTEMaterialization(const SearchEnvironment &environment) const {
@@ -770,14 +731,18 @@ struct NativePhysicalCandidateProvider::State {
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression,
 	                                                     NativeCandidateWork &work) const {
 		const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
-		if (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && HasDummyValuesInput(expression) &&
-		    op.Cast<LogicalExpressionGet>().IsFoldable()) {
-			return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
-		}
 		const auto &children = memo.GetChildGroups(expression);
-		const bool filter_source = op.type == LogicalOperatorType::LOGICAL_FILTER && children.size() == 1 &&
-		                           SupportsStagedFilter(children[0], work);
-		auto implementations = NativeImplementations(registry, op, children.size(), filter_source);
+		vector<NativePhysicalImplementation> implementations;
+		for (const auto &rule : registry.Implementations()) {
+			if (rule.publication || rule.family == NativeFamily(NativePhysicalImplementation::RECURSIVE_KEY_JOIN)) {
+				continue;
+			}
+			auto kind = NativeImplementation(rule.family);
+			if (rule.family == NativeFamily(kind) && rule.Matches(op, children.size()) &&
+			    MatchesInputs(rule, expression, work)) {
+				implementations.push_back(kind);
+			}
+		}
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && statistics.HasRecursiveCTE()) {
 			if (MatchRecursiveKeys(expression, work)) {
 				implementations.push_back(NativePhysicalImplementation::RECURSIVE_KEY_JOIN);
@@ -4322,224 +4287,6 @@ struct NativePhysicalCandidateProvider::State {
 		return cursor.sources > maximum / workers ? maximum : cursor.sources * workers;
 	}
 
-	// UNION ALL connects child pipelines without combining their chunks.
-	static void AddUnionBatch(CostRelation &output, const CostRelation &input, idx_t index) {
-		auto batch = input.batch_rows;
-		if (input.has_unknown_rows || input.local_rows <= 0) {
-			batch = STANDARD_VECTOR_SIZE;
-		} else if (input.local_rows < double(batch)) {
-			batch = idx_t(std::ceil(input.local_rows));
-		} else if (std::fmod(input.local_rows, double(batch)) != 0) {
-			batch = STANDARD_VECTOR_SIZE;
-		}
-		output.batch_rows = !index || output.batch_rows == batch ? batch : STANDARD_VECTOR_SIZE;
-	}
-
-	// CrossProductExecutor repeats the larger chunk for each row of the smaller one.
-	static idx_t CrossProductBatch(double rows, idx_t batch, double offset, double right, bool cache) {
-		const auto left = MinValue(rows, double(batch));
-		const auto width = MaxValue(left, right);
-		// A short first or last chunk can change the repeated width within this pipeline.
-		if (left > right && rows + offset > double(batch) && (offset || std::fmod(rows, double(batch)) != 0)) {
-			return STANDARD_VECTOR_SIZE;
-		}
-		const auto size = idx_t(std::ceil(width));
-		// The cache appends whole chunks and flushes before the next chunk would overflow.
-		if (cache && size && size <= CachingPhysicalOperator::CACHE_THRESHOLD) {
-			return (STANDARD_VECTOR_SIZE / size) * size;
-		}
-		return size;
-	}
-
-	static void AppendCrossProductBatches(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
-	                                      double right, double limit, bool continuation, bool cache,
-	                                      bool may_stop_early) {
-		cache = cache && !may_stop_early;
-		const auto first = offset ? MinValue(rows, double(batch) - offset) : 0;
-		const auto tail = std::fmod(rows - first, double(batch));
-		const auto complete = rows - first - tail;
-		auto emit = [&](double count, idx_t width) {
-			if (count > 0 && layout.Rows() < limit) {
-				layout.Append(MinValue(count, limit - layout.Rows()), width, 0, continuation, may_stop_early);
-				continuation = true;
-			}
-		};
-		const bool packed = right > STANDARD_VECTOR_SIZE;
-		if (std::floor(rows) != rows || std::floor(right) != right || (!packed && right >= double(batch))) {
-			emit(rows * right, packed ? STANDARD_VECTOR_SIZE : CrossProductBatch(rows, batch, offset, right, cache));
-			return;
-		}
-		const auto remainder = packed ? std::fmod(right, double(STANDARD_VECTOR_SIZE)) : right;
-		auto append = [&](double count, double width) {
-			if (count <= 0 || layout.Rows() >= limit) {
-				return;
-			}
-			if (packed) {
-				if (width == STANDARD_VECTOR_SIZE || !remainder) {
-					emit(count * right, STANDARD_VECTOR_SIZE);
-					return;
-				}
-				if (count > width) {
-					// Each short probe chunk starts a fresh scan of the same packed build input.
-					const auto size = CrossProductBatch(width, batch, 0, remainder, cache);
-					layout.Append(MinValue(count * right, limit - layout.Rows()), size, 0, continuation, may_stop_early,
-					              {width * (right - remainder), width * remainder});
-					continuation = true;
-					return;
-				}
-				emit(count * (right - remainder), STANDARD_VECTOR_SIZE);
-			}
-			emit(count * remainder, CrossProductBatch(width, batch, 0, remainder, cache));
-		};
-		append(first, first);
-		append(complete, double(batch));
-		append(tail, tail);
-	}
-
-	struct PipelineProgress {
-		CostPipelineLayout layout;
-		idx_t child = 0;
-		idx_t run = 0;
-		double skip = 0;
-	};
-
-	struct CrossProductInput {
-		double rows;
-		bool cache;
-	};
-
-	static void AppendCrossProductRun(CostPipelineLayout &layout, double rows, idx_t batch, double offset,
-	                                  CostPipelineLayout::Cycle cycle, CrossProductInput build, double limit,
-	                                  bool continuation, bool may_stop_early) {
-		auto append = [&](double count, idx_t width, double skip) {
-			if (count > 0 && layout.Rows() < limit) {
-				AppendCrossProductBatches(layout, count, width, skip, build.rows, limit, continuation, build.cache,
-				                          may_stop_early);
-				continuation = true;
-			}
-		};
-		if (!cycle.full_rows) {
-			append(rows, batch, offset);
-			return;
-		}
-		const auto right = build.rows;
-		const auto probe = MinValue(cycle.tail_rows, double(batch));
-		const bool uniform = std::fmod(cycle.tail_rows, probe) == 0;
-		const bool cache = build.cache && !may_stop_early;
-		auto complete = [&](double count, double prefix, double repetitions) {
-			if (!count || layout.Rows() >= limit) {
-				return;
-			}
-			const auto rows_out = MinValue(count * right, limit - layout.Rows());
-			if (right <= STANDARD_VECTOR_SIZE && std::floor(right) == right && (right >= probe || uniform)) {
-				const auto width = CrossProductBatch(probe, batch, 0, right, cache);
-				layout.Append(rows_out, width, 0, continuation, may_stop_early,
-				              {cycle.full_rows * right, cycle.tail_rows * right, prefix * right, repetitions});
-			} else if (right > STANDARD_VECTOR_SIZE && std::floor(right) == right && uniform && repetitions == 1) {
-				const auto remainder = std::fmod(right, double(STANDARD_VECTOR_SIZE));
-				if (!remainder || probe == STANDARD_VECTOR_SIZE) {
-					layout.Append(rows_out, STANDARD_VECTOR_SIZE, 0, continuation, may_stop_early);
-				} else {
-					// Each short probe restarts the packed build after the full-width prefix.
-					const auto width = CrossProductBatch(probe, batch, 0, remainder, cache);
-					layout.Append(rows_out, width, 0, continuation, may_stop_early,
-					              {probe * (right - remainder), probe * remainder, (prefix + cycle.full_rows) * right,
-					               cycle.tail_rows / probe});
-				}
-			} else {
-				// More nesting or unequal probe tails require additional widths within each scan.
-				append(count, STANDARD_VECTOR_SIZE, 0);
-				return;
-			}
-			continuation = true;
-		};
-		// Only boundary scans can have shortened chunks. Keep the intervening scans compressed.
-		auto scan = [&](double start, double count) {
-			const auto full = MinValue(count, MaxValue(0.0, cycle.full_rows - start));
-			append(full, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
-			const auto tail_offset = MaxValue(0.0, start - cycle.full_rows);
-			append(count - full, batch, std::fmod(tail_offset, double(batch)));
-		};
-		auto slice = [&](double start, double count) {
-			const auto prefix = MinValue(count, MaxValue(0.0, cycle.prefix_rows - start));
-			append(prefix, STANDARD_VECTOR_SIZE, std::fmod(start, double(STANDARD_VECTOR_SIZE)));
-			count -= prefix;
-			const auto in_scan = std::fmod(MaxValue(0.0, start - cycle.prefix_rows), cycle.ScanRows());
-			if (in_scan) {
-				const auto first = MinValue(count, cycle.ScanRows() - in_scan);
-				scan(in_scan, first);
-				count -= first;
-			}
-			const auto tail = std::fmod(count, cycle.ScanRows());
-			complete(count - tail, 0, 1);
-			scan(0, tail);
-		};
-		if (offset) {
-			const auto first = MinValue(rows, cycle.Rows() - offset);
-			slice(offset, first);
-			rows -= first;
-		}
-		const auto tail = std::fmod(rows, cycle.Rows());
-		complete(rows - tail, cycle.prefix_rows, cycle.repetitions);
-		slice(0, tail);
-	}
-
-	static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
-	                             unique_ptr<PipelineProgress> &progress, optional<CrossProductInput> cross = nullopt,
-	                             bool uncached = false) {
-		auto &output = uncached ? cost.output.uncached_pipelines : cost.output.pipelines;
-		if (output || !cost.output.local_rows || cost.output.has_unknown_rows) {
-			return;
-		}
-		if (!progress) {
-			progress = make_uniq<PipelineProgress>();
-			progress->skip = offset;
-		}
-		auto &cursor = *progress;
-		auto &layout = cursor.layout;
-		// A cross product streams the left pipelines and scans its packed right input for each left chunk.
-		const auto inputs = cross ? idx_t(1) : cost.inputs.size();
-		for (auto &i = cursor.child; i < inputs && layout.Rows() < cost.output.local_rows; i++) {
-			const auto &input = cost.inputs[i];
-			const auto &pipelines = uncached && input.uncached_pipelines ? input.uncached_pipelines : input.pipelines;
-			const auto count = pipelines ? pipelines->Runs().size() : 1;
-			for (auto &j = cursor.run; j < count && layout.Rows() < cost.output.local_rows; j++) {
-				work.Step();
-				auto rows = input.local_rows;
-				auto batch = input.batch_rows;
-				CostPipelineLayout::Cycle cycle {};
-				double first_offset = 0;
-				bool continuation = false;
-				bool may_stop_early = cost.operation == CostOperation::LIMIT;
-				if (pipelines) {
-					const auto &entries = pipelines->Runs();
-					rows = entries[j].end_rows - (j ? entries[j - 1].end_rows : 0);
-					batch = entries[j].batch_rows;
-					cycle = entries[j].cycle;
-					first_offset = entries[j].first_offset;
-					continuation = entries[j].first_run != j;
-					may_stop_early |= entries[j].may_stop_early;
-				}
-				if (cross) {
-					AppendCrossProductRun(layout, rows, batch, first_offset, cycle, *cross, cost.output.local_rows,
-					                      continuation, may_stop_early);
-					continue;
-				}
-				const auto skipped = MinValue(cursor.skip, rows);
-				cursor.skip -= skipped;
-				if (skipped > 0) {
-					first_offset = std::fmod(first_offset + skipped, cycle.full_rows ? cycle.Rows() : double(batch));
-				}
-				layout.Append(MinValue(rows - skipped, cost.output.local_rows - layout.Rows()), batch, first_offset,
-				              continuation, may_stop_early, cycle);
-			}
-			cursor.run = 0;
-		}
-		if (layout.Rows() == cost.output.local_rows) {
-			output = make_shared_ptr<CostPipelineLayout>(std::move(layout));
-		}
-	}
-
 	struct FinalizationProgress {
 		CostContextId id;
 		optional_ptr<SearchBudget> budget;
@@ -4556,11 +4303,6 @@ struct NativePhysicalCandidateProvider::State {
 		unique_ptr<SampleCostProgress> sample;
 		unique_ptr<cbo::CostPreparationTask> pricing;
 		unique_ptr<CTEOrderProgress> consumer;
-		unique_ptr<PipelineProgress> pipelines;
-		unique_ptr<PipelineProgress> uncached;
-		bool has_uncached = false;
-		idx_t cache_column = 0;
-		bool cache_supported = true;
 		unique_ptr<TopKeySourceProgress> top_key;
 		shared_ptr<vector<BoundOrderByNode>> keys;
 		shared_ptr<const cbo::FamilyParameters> program;
@@ -4569,50 +4311,6 @@ struct NativePhysicalCandidateProvider::State {
 		bool started = false;
 		bool ready = false;
 	};
-
-	void PrepareCrossProduct(CostInput &cost, GroupExpressionId expression, NativeCandidateWork &work,
-	                         FinalizationProgress &cursor) {
-		const auto &left = cost.inputs[0];
-		const auto &right = cost.inputs[1];
-		if (left.has_unknown_rows || right.has_unknown_rows || left.local_rows <= 0 || right.local_rows <= 0) {
-			return;
-		}
-		if (native_threads != 1) {
-			const auto width = MaxValue(left.local_rows, right.local_rows);
-			if (left.local_rows <= double(left.batch_rows) && right.local_rows <= double(right.batch_rows) &&
-			    width > CachingPhysicalOperator::CACHE_THRESHOLD) {
-				cost.output.batch_rows = idx_t(std::ceil(width));
-			}
-			return;
-		}
-		const bool uneven =
-		    left.local_rows > double(left.batch_rows) && std::fmod(left.local_rows, double(left.batch_rows)) != 0;
-		const auto build_tail = std::fmod(right.local_rows, double(STANDARD_VECTOR_SIZE));
-		const bool small =
-		    build_tail > 0 && build_tail <= CachingPhysicalOperator::CACHE_THRESHOLD &&
-		    (left.pipelines || uneven ||
-		     MinValue(left.local_rows, double(left.batch_rows)) <= CachingPhysicalOperator::CACHE_THRESHOLD);
-		if (small && cache_operators && cursor.cache_supported) {
-			// PhysicalCrossProduct checks its complete output before a parent projection can drop columns.
-			const auto &types = memo.GetOperatorSnapshot(expression).GetOperator().types;
-			for (auto &i = cursor.cache_column; i < types.size(); i++) {
-				work.Step();
-				if (!CachingPhysicalOperator::CanCacheType(types[i])) {
-					cursor.cache_supported = false;
-					break;
-				}
-			}
-		}
-		const bool cache = cache_operators && cursor.cache_supported;
-		if (left.pipelines || uneven || right.local_rows > STANDARD_VECTOR_SIZE) {
-			PreparePipelines(cost, 0, work, cursor.pipelines, CrossProductInput {right.local_rows, cache});
-		} else {
-			cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows, cache);
-		}
-		if ((small && cache) || left.uncached_pipelines) {
-			PreparePipelines(cost, 0, work, cursor.uncached, CrossProductInput {right.local_rows, false}, true);
-		}
-	}
 
 	void FinalizePlanCost(SearchCandidate &candidate, NativePhysicalImplementation implementation,
 	                      double expression_work, const SearchEnvironment &environment, NativeCandidateWork &work,
@@ -4707,10 +4405,6 @@ struct NativePhysicalCandidateProvider::State {
 					result.cost.inputs[i] = child->SelectedRelation();
 					result.cost.output.has_unknown_rows =
 					    result.cost.output.has_unknown_rows || result.cost.inputs[i].has_unknown_rows;
-					if (implementation == NativePhysicalImplementation::UNION_ALL) {
-						AddUnionBatch(result.cost.output, result.cost.inputs[i], i);
-						cursor.has_uncached |= bool(result.cost.inputs[i].uncached_pipelines);
-					}
 				}
 				if (!cursor.consumer) {
 					vector<reference<const DerivedProperties>> properties;
@@ -4744,9 +4438,6 @@ struct NativePhysicalCandidateProvider::State {
 				result.cost.extra_cpu_work =
 				    pricing ? pricing->ExpressionWork(result.cost)
 				            : MinValue(std::numeric_limits<double>::max(), expression_work * units);
-				if (implementation == NativePhysicalImplementation::CROSS_PRODUCT) {
-					PrepareCrossProduct(result.cost, owner.expression, work, cursor);
-				}
 				const bool cache_delim = result.cost.delim_producer.IsValid() && !result.cost.delim_producer.GetIndex();
 				if (implementation == NativePhysicalImplementation::RECURSIVE_UNION ||
 				    result.cost.recursive_using_key) {
@@ -4796,36 +4487,6 @@ struct NativePhysicalCandidateProvider::State {
 					}
 					const auto build = cache_delim ? 0 : result.cost.build_child;
 					PrepareColumnDataLayout(owner.expression, build, *owner.children[build], work, *cursor.collection);
-				}
-				if (implementation == NativePhysicalImplementation::UNION_ALL && native_threads == 1) {
-					PreparePipelines(result.cost, 0, work, cursor.pipelines);
-					if (cursor.has_uncached) {
-						PreparePipelines(result.cost, 0, work, cursor.uncached, nullopt, true);
-					}
-				}
-				if (implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
-					auto &input = result.cost.inputs[0];
-					// Pipeline::CanStopSourceEarly disables caching along the streaming path.
-					if (input.uncached_pipelines) {
-						input.pipelines = std::move(input.uncached_pipelines);
-						if (input.pipelines->Runs().size() == 1 && !input.pipelines->Runs().front().cycle.full_rows) {
-							input.batch_rows = input.pipelines->Runs().front().batch_rows;
-						}
-					}
-					result.cost.output.batch_rows = input.batch_rows;
-					if (native_threads == 1) {
-						const auto &offset =
-						    memo.GetOperatorSnapshot(owner.expression).GetOperator().Cast<LogicalLimit>().offset_val;
-						if (offset.Type() == LimitNodeType::CONSTANT_VALUE || offset.Type() == LimitNodeType::UNSET) {
-							const auto skip =
-							    offset.Type() == LimitNodeType::UNSET ? 0 : double(offset.GetConstantValue());
-							// Even an aligned limit changes caching for later operators in this pipeline.
-							PreparePipelines(result.cost, skip, work, cursor.pipelines);
-						}
-					} else if (rows == input.local_rows) {
-						result.cost.output.uncached_pipelines = input.uncached_pipelines;
-						result.cost.output.pipelines = input.pipelines;
-					}
 				}
 				if (top_key) {
 					if (!cursor.top_key) {
@@ -5279,16 +4940,7 @@ struct NativePhysicalCandidateProvider::State {
 		if (!scalar.supported_bindings || !NativeAdmission::IsSupported(op, implementation, children.size())) {
 			return nullopt;
 		}
-		auto positional = PositionalInput::NONE;
-		if (implementation == NativePhysicalImplementation::POSITIONAL_SCAN) {
-			positional = PositionalInput::SCAN;
-		} else if (implementation == NativePhysicalImplementation::TABLE_SCAN &&
-		           required.positional_input != PositionalInput::NONE) {
-			positional = PositionalScanCapability(op.Cast<LogicalGet>());
-		} else if (implementation == NativePhysicalImplementation::PROJECTION && !scalar.requires_ordered_execution &&
-		           required.positional_input == PositionalInput::SCAN_OR_PROJECTION) {
-			positional = PositionalInput::SCAN_OR_PROJECTION;
-		}
+		const auto positional = definition->Positional(required.positional_input, scalar);
 		if (required.positional_input != PositionalInput::NONE && positional != PositionalInput::SCAN &&
 		    positional != required.positional_input) {
 			return nullopt;
@@ -5308,17 +4960,6 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		if (required.filter_scan_input && !properties.filter_scan_input) {
 			return nullopt;
-		}
-		const bool staged_filter = implementation == NativePhysicalImplementation::STAGED_FILTER;
-		if (staged_filter && environment.topology.hosts != 1) {
-			return nullopt;
-		}
-		shared_ptr<const NativeTableInOutInputPlan> table_in_out_program;
-		if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {
-			table_in_out_program =
-			    NativeTableInOutInputPlan::Prepare(context, snapshot.GetChildOutputTypes()[0],
-			                                       op.Cast<LogicalGet>().input_table_types, [&]() { work.Step(); });
-			expression_count += table_in_out_program->expression_work;
 		}
 		const auto source_kind = definition->Sources();
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
@@ -5371,7 +5012,7 @@ struct NativePhysicalCandidateProvider::State {
 		if ((transparent || ordered) && (children.size() == 1 || cte)) {
 			const auto &outputs = snapshot.GetOutputBindings();
 			D_ASSERT(child_slots && source_child + 1 == children.size());
-			const bool is_projection = implementation == NativePhysicalImplementation::PROJECTION;
+			const bool is_projection = definition->MapsExpressions();
 			if (transparent) {
 				layout.output_to_input.resize(layout.columns.size());
 			}
@@ -5630,33 +5271,6 @@ struct NativePhysicalCandidateProvider::State {
 			                        layout.setop);
 			break;
 		}
-		case CostOperation::RUNTIME_VALUES: {
-			if (!HasDummyValuesInput(expression)) {
-				result.cost.fixed_memory_bytes *=
-				    double(MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
-			}
-			break;
-		}
-		case CostOperation::PIVOT: {
-			const auto &info = op.Cast<LogicalPivot>().bound_pivot;
-
-			const auto workers = MinValue(
-			    native_threads, MinValue(environment.resources.max_threads, environment.topology.workers_per_host));
-			auto checkpoint = [&]() {
-				work.budget.CheckInterrupt();
-			};
-			double bytes = 0;
-			for (idx_t i = 0; i < info.pivot_values.size(); i++) {
-				checkpoint();
-				const auto &type = info.types[info.group_count + i];
-				auto width = NativeStatisticsView::EstimateTypeWidth(type, result.cost.variable_state, checkpoint);
-				bytes = NativeCandidateAdd(bytes, double(info.pivot_values[i].size() + sizeof(idx_t) + sizeof(string)) +
-				                                      double(workers) * (width * double(STANDARD_VECTOR_SIZE) +
-				                                                         double(ValidityMask::STANDARD_MASK_SIZE)));
-			}
-			result.cost.fixed_memory_bytes = bytes;
-			break;
-		}
 		case CostOperation::RECURSIVE_KEY_JOIN: {
 			auto match = MatchRecursiveKeys(expression, work);
 			if (environment.topology.hosts != 1 || !match) {
@@ -5757,8 +5371,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		CandidateCompletion completion(std::move(result), estimate.estimated_rows);
 		completion.program = AggregateOrSourceProgram(std::move(group_statistics), std::move(aggregate_program),
-		                                              table_in_out_program ? cbo::FreezeParameters(table_in_out_program)
-		                                                                   : std::move(request_parameters));
+		                                              std::move(request_parameters));
 		completion.expression_count = expression_count;
 		completion.pricing = std::move(pricing);
 		completion.top_key = std::move(top_key);
@@ -5804,9 +5417,7 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		// All earlier mappings are complete. Reuse the walk for the reverse statistics coordinates.
 		PrepareStatisticsRequests(result, work, walk);
-		result.complete_for_template =
-		    !HasNativeSourceRequest(required) && (implementation == NativePhysicalImplementation::PROJECTION ||
-		                                          implementation == NativePhysicalImplementation::FILTER);
+		result.complete_for_template = !HasNativeSourceRequest(required) && result.op->ReusesSeed();
 		result.executable = true;
 		return std::move(result);
 	}

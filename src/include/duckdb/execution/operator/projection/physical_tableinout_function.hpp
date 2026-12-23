@@ -34,6 +34,18 @@ public:
 	idx_t expression_work = 0;
 };
 
+//! One construction per request. A checkpoint may suspend without rebuilding bound casts.
+class NativeTableInputBuilder {
+public:
+	NativeTableInputBuilder(const vector<LogicalType> &input, const vector<LogicalType> &table);
+	shared_ptr<const NativeTableInOutInputPlan> Resume(ClientContext &context, const std::function<void()> &checkpoint);
+
+private:
+	shared_ptr<NativeTableInOutInputPlan> result;
+	bool cast = false;
+	vector<const_reference<Expression>> pending;
+};
+
 class PhysicalTableInOutFunction : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::INOUT_FUNCTION;

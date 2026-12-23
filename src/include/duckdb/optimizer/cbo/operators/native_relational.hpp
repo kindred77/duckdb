@@ -12,6 +12,8 @@
 namespace duckdb {
 namespace cbo {
 
+PositionalInput PositionalScanCapability(const LogicalGet &get);
+
 //! The logical expression identity is unique within a Memo, including repeated evaluations.
 template <class LOGICAL>
 class NativeRelationalOperator final : public TypedPhysicalOperator<NativeRelationalOperator<LOGICAL>> {
@@ -25,6 +27,22 @@ public:
 		}
 	}
 
+	PositionalInput Positional(PositionalInput requested, const NativeScalarProperties &scalar) const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			return requested == PositionalInput::NONE ? requested : PositionalScanCapability(Parameters());
+		}
+		if (MapsExpressions() && !scalar.requires_ordered_execution &&
+		    requested == PositionalInput::SCAN_OR_PROJECTION) {
+			return requested;
+		}
+		return PositionalInput::NONE;
+	}
+	bool MapsExpressions() const override {
+		return LOGICAL::TYPE == LogicalProjection::TYPE;
+	}
+	bool ReusesSeed() const override {
+		return LOGICAL::TYPE != LogicalGet::TYPE;
+	}
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
 			return ScanCost(ScanPath::ORDINARY, scalar);

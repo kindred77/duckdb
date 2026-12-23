@@ -151,12 +151,19 @@ unique_ptr<PhysicalPlan> PhysicalPlanGenerator::PlanInternal(LogicalOperator &op
 	return FinishNativePlan(context, std::move(physical_plan), root, op.estimated_cardinality);
 }
 
-PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
-                                        idx_t cardinality) {
-	root.estimated_cardinality = cardinality;
+DebugVectorVerification NativeRootVerification(ClientContext &context) {
 	auto verify = Settings::Get<DebugVerifyVectorSetting>(context);
 	if (verify != DebugVectorVerification::NONE && verify != DebugVectorVerification::DICTIONARY_EXPRESSION &&
 	    verify != DebugVectorVerification::VARIANT_VECTOR && verify != DebugVectorVerification::SHREDDED_VECTOR) {
+		return verify;
+	}
+	return DebugVectorVerification::NONE;
+}
+PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
+                                        idx_t cardinality) {
+	root.estimated_cardinality = cardinality;
+	auto verify = NativeRootVerification(context);
+	if (verify != DebugVectorVerification::NONE) {
 		return plan.Make<PhysicalVerifyVector>(root, verify);
 	}
 	return root;
@@ -306,7 +313,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlanInternal(LogicalOperator &op)
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return CreatePlan(op.Cast<LogicalMaterializedCTE>());
 	case LogicalOperatorType::LOGICAL_CTE_REF:
-		return CreatePlan(op.Cast<LogicalCTERef>());
+		return BindCTEReference(op.Cast<LogicalCTERef>());
 	case LogicalOperatorType::LOGICAL_EXPORT:
 		return CreatePlan(op.Cast<LogicalExport>());
 	case LogicalOperatorType::LOGICAL_SET:

@@ -1,5 +1,6 @@
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/optimizer/cbo/hash_join_execution.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
@@ -106,6 +107,9 @@ MakeNativeBuilderFixture(ClientContext &context, unique_ptr<LogicalOperator> log
 	switch (kind) {
 	case NativePhysicalImplementation::HASH_JOIN:
 		definition = FixtureDefinition<cbo::PhysicalHashJoin>(family, logical);
+		break;
+	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+		definition = FixtureDefinition<cbo::PhysicalCTEReference>(family, logical);
 		break;
 	case NativePhysicalImplementation::TABLE_SCAN:
 		definition = FixtureDefinition<cbo::PhysicalScan>(family, logical);

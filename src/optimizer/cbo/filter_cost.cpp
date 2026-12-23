@@ -167,12 +167,27 @@ public:
 private:
 	vector<unique_ptr<Expression>> terms;
 };
+class StagedFilterRequest final : public RequestCostTask {
+public:
+	bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &, DerivedProperties &) override {
+		return inputs.environment.topology.hosts == 1;
+	}
+	bool Quote(const RequestCostInputs &, CostInput &, shared_ptr<const FamilyParameters> &) override {
+		return true;
+	}
+};
 class FilterPricing final : public CostProgram {
 public:
 	FilterPricing(bool staged, idx_t nodes) : staged(staged), nodes(nodes) {
 	}
 	double ExpressionWork(const CostInput &cost) const override {
 		return MinValue(std::numeric_limits<double>::max(), double(nodes) * cost.inputs.at(0).local_rows);
+	}
+	unique_ptr<RequestCostTask> StartRequest() const override {
+		if (staged) {
+			return make_uniq<StagedFilterRequest>();
+		}
+		return nullptr;
 	}
 	unique_ptr<CostPreparationTask> Start() const override {
 		if (staged) {

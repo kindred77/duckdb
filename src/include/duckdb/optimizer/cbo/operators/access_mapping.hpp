@@ -14,5 +14,13 @@ const ExecutionMapping &LimitMapping();
 const ExecutionMapping &DummyMapping();
 const ExecutionMapping &EmptyMapping();
 
+const ExecutionMapping &ColumnScanMapping();
+const ExecutionMapping &CTEReferenceMapping();
+const ExecutionMapping &TableInOutMapping();
+const ExecutionMapping &RuntimeValuesMapping();
+const ExecutionMapping &FoldedValuesMapping();
+const ExecutionMapping &UnnestMapping();
+const ExecutionMapping &PivotMapping();
+const ExecutionMapping &SecureViewMapping();
 } // namespace cbo
 } // namespace duckdb

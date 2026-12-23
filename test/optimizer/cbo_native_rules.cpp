@@ -1,3 +1,4 @@
+#include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -9637,6 +9638,41 @@ TEST_CASE("CBO table-in-out functions retain native TABLE casts ordinality nulls
 	auto actual = con.Query(sql);
 	CheckCommonAggregateRows(*actual, expected);
 	REQUIRE(actual->GetTypes() == native->GetTypes());
+}
+
+TEST_CASE("CBO table input resumes across every cast and expression checkpoint",
+          "[cbo][cbo_a58_table_in_out_cast_cost]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	vector<LogicalType> input(16, LogicalType::INTEGER);
+	auto target = input;
+	target[3] = LogicalType::BIGINT;
+	idx_t steps = 0;
+	auto reference_plan = NativeTableInOutInputPlan::Prepare(*con.context, input, target, [&]() { ++steps; });
+	NativeTableInputBuilder builder(input, target);
+	struct Suspend {};
+	shared_ptr<const NativeTableInOutInputPlan> plan;
+	idx_t stops = 0;
+	while (!plan) {
+		bool paid = false;
+		try {
+			plan = builder.Resume(*con.context, [&]() {
+				if (paid) {
+					throw Suspend {};
+				}
+				paid = true;
+			});
+		} catch (const Suspend &) {
+			REQUIRE(++stops < steps);
+		}
+	}
+	CHECK(stops + 1 == steps);
+	CHECK(plan->types == target);
+	CHECK(plan->expression_work == reference_plan->expression_work);
+	CHECK(Expression::ListEquals(plan->expressions, reference_plan->expressions));
+	REQUIRE_THROWS(builder.Resume(*con.context, {}));
+	con.Rollback();
 }
 
 TEST_CASE("CBO table-in-out cost includes the native implicit input cast projection",

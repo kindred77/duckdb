@@ -114,6 +114,16 @@ public:
 		return {};
 	}
 
+	virtual PositionalInput Positional(PositionalInput requested, const NativeScalarProperties &scalar) const {
+		return PositionalInput::NONE;
+	}
+	virtual bool MapsExpressions() const {
+		return false;
+	}
+	virtual bool ReusesSeed() const {
+		return false;
+	}
+
 	virtual OutputLayout Layout() const {
 		return {};
 	}

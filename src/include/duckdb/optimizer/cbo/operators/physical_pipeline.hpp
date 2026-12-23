@@ -41,6 +41,39 @@ public:
 		return OPERATION == CostOperation::UNNEST ? OutputLayout::Prefix() : OutputLayout {};
 	}
 
+	optional_ptr<const ExecutionMapping> Mapping() const override {
+		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT) {
+			return TableInOutMapping();
+		}
+		if constexpr (OPERATION == CostOperation::RUNTIME_VALUES) {
+			return RuntimeValuesMapping();
+		}
+		if constexpr (OPERATION == CostOperation::FOLDED_VALUES) {
+			return FoldedValuesMapping();
+		}
+		if constexpr (OPERATION == CostOperation::UNNEST) {
+			return UnnestMapping();
+		}
+		if constexpr (OPERATION == CostOperation::PIVOT) {
+			return PivotMapping();
+		}
+		if constexpr (OPERATION == CostOperation::PASS_THROUGH) {
+			return SecureViewMapping();
+		}
+		return nullptr;
+	}
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT) {
+			return TableInputCost(scalar);
+		}
+		if constexpr (OPERATION == CostOperation::RUNTIME_VALUES) {
+			return RuntimeValuesCost(scalar);
+		}
+		if constexpr (OPERATION == CostOperation::PIVOT) {
+			return PivotCost(scalar);
+		}
+		return nullptr;
+	}
 	using SnapshotOperator<PhysicalPipeline<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {

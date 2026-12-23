@@ -200,6 +200,15 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 	implementations.push_back(std::move(rule));
 }
 
+optional_ptr<const cbo::ImplementationRule> NativeRuleRegistry::FindImplementation(PhysicalOperatorId family) const {
+	const auto &rules = Implementations();
+	auto found = family_index.find(family.index);
+	if (found == family_index.end()) {
+		return nullptr;
+	}
+	return rules.at(found->second);
+}
+
 const vector<cbo::ImplementationRule> &NativeRuleRegistry::Implementations() const {
 	if (!frozen) {
 		throw InternalException("Physical implementation rules require a frozen registry");
@@ -252,6 +261,12 @@ idx_t NativeRuleRegistry::GetRuleCount() const {
 }
 
 void NativeRuleRegistry::Freeze() {
+	if (frozen) {
+		return;
+	}
+	for (idx_t i = 0; i < implementations.size(); ++i) {
+		family_index.emplace(implementations[i].family.index, i);
+	}
 	frozen = true;
 }
 

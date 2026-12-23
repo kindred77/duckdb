@@ -12,14 +12,27 @@ namespace duckdb {
 shared_ptr<const NativeTableInOutInputPlan>
 NativeTableInOutInputPlan::Prepare(ClientContext &context, const vector<LogicalType> &input_types,
                                    const vector<LogicalType> &table_types, const std::function<void()> &checkpoint) {
+	NativeTableInputBuilder builder(input_types, table_types);
+	return builder.Resume(context, checkpoint);
+}
+
+NativeTableInputBuilder::NativeTableInputBuilder(const vector<LogicalType> &input_types,
+                                                 const vector<LogicalType> &table_types)
+    : result(make_shared_ptr<NativeTableInOutInputPlan>()) {
 	if (input_types.size() < table_types.size()) {
 		throw InternalException("Table-in-out input has fewer columns than its declared types");
 	}
-	auto result = make_shared_ptr<NativeTableInOutInputPlan>();
 	result->input_types = input_types;
 	result->table_types = table_types;
-	bool cast = false;
-	for (idx_t i = 0; i < input_types.size(); i++) {
+}
+shared_ptr<const NativeTableInOutInputPlan> NativeTableInputBuilder::Resume(ClientContext &context,
+                                                                            const std::function<void()> &checkpoint) {
+	if (!result) {
+		throw InternalException("Completed table input builder cannot be resumed");
+	}
+	const auto &input_types = result->input_types;
+	const auto &table_types = result->table_types;
+	for (idx_t i = result->types.size(); i < input_types.size(); i++) {
 		if (checkpoint) {
 			checkpoint();
 		}
@@ -35,12 +48,13 @@ NativeTableInOutInputPlan::Prepare(ClientContext &context, const vector<LogicalT
 	}
 	if (!cast) {
 		result->expressions.clear();
-		return result;
+		return std::move(result);
 	}
-	result->expression_work = 1;
-	vector<const_reference<Expression>> pending;
-	for (auto &expression : result->expressions) {
-		pending.push_back(*expression);
+	if (!result->expression_work) {
+		result->expression_work = 1;
+		for (auto &expression : result->expressions) {
+			pending.push_back(*expression);
+		}
 	}
 	while (!pending.empty()) {
 		if (checkpoint) {
@@ -51,7 +65,7 @@ NativeTableInOutInputPlan::Prepare(ClientContext &context, const vector<LogicalT
 		result->expression_work++;
 		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) { pending.push_back(child); });
 	}
-	return result;
+	return std::move(result);
 }
 
 void NativeTableInOutInputPlan::Validate(const vector<LogicalType> &input, const vector<LogicalType> &table) const {

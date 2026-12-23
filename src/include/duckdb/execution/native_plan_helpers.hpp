@@ -48,6 +48,8 @@ bool SupportsAsOfLoopJoin(const LogicalComparisonJoin &op);
 
 void ResolveNativePlanBindings(ClientContext &context, LogicalOperator &logical);
 void ResolveNativePlanColumns(ClientContext &context, LogicalOperator &logical);
+enum class DebugVectorVerification : uint8_t;
+DebugVectorVerification NativeRootVerification(ClientContext &context);
 PhysicalOperator &PrepareNativePlanRoot(ClientContext &context, PhysicalPlan &plan, PhysicalOperator &root,
                                         idx_t cardinality);
 unique_ptr<PhysicalPlan> FinishNativePlan(ClientContext &context, unique_ptr<PhysicalPlan> plan, PhysicalOperator &root,

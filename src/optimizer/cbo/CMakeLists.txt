@@ -26,6 +26,9 @@ add_library_unity(
   physical_candidate.cpp
   physical_plan_seal.cpp
   access_cost.cpp
+  pipeline_execution.cpp
+  input_cost.cpp
+  pipeline_cost.cpp
   projection_cost.cpp
   filter_cost.cpp
   access_execution.cpp

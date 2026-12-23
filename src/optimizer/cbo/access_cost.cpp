@@ -3,6 +3,8 @@
 #include "duckdb/optimizer/cbo/family_parameters.hpp"
 #include "duckdb/optimizer/cbo/native_scalar_walk.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
+#include "duckdb/optimizer/cbo/operators/native_relational.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/function/table/table_scan.hpp"
@@ -18,6 +20,17 @@
 
 namespace duckdb {
 namespace cbo {
+PositionalInput PositionalScanCapability(const LogicalGet &get) {
+	// A residual filter above a scan is not a valid positional input.
+	if (get.table_filters.HasFilters() && get.function.supports_pushdown_type) {
+		return PositionalInput::NONE;
+	}
+	if (!get.function.projection_pushdown && NeedsNativeScanProjection(get.GetColumnIds(), get.returned_types.size())) {
+		return PositionalInput::SCAN_OR_PROJECTION;
+	}
+	return PositionalInput::SCAN;
+}
+
 idx_t SourceStatistics::NativeRowGroupWorkers(const LogicalGet &get) const {
 	if (native_threads == 1 || verify_parallelism || !statistics_enabled || !get.function.get_partition_stats_bounded ||
 	    !TableScanFunction::SupportsBindDataCopy(get.function)) {

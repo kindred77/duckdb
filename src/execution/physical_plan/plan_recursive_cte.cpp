@@ -209,7 +209,7 @@ PhysicalOperator &PhysicalPlanGenerator::BuildRecursiveUnion(LogicalRecursiveCTE
 	return cte;
 }
 
-PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCTERef &op) {
+PhysicalOperator &PhysicalPlanGenerator::BindCTEReference(LogicalCTERef &op) {
 	D_ASSERT(op.children.empty());
 
 	// Check if this LogicalCTERef is supposed to scan a materialized CTE.

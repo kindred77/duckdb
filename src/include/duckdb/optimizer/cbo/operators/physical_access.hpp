@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/pipeline_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/access_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 
@@ -61,6 +62,10 @@ public:
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
 			return ScanMapping();
+		} else if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			return ColumnScanMapping();
+		} else if constexpr (LOGICAL::TYPE == LogicalOperatorType::LOGICAL_CTE_REF) {
+			return CTEReferenceMapping();
 		} else if constexpr (LOGICAL::TYPE == LogicalDummyScan::TYPE) {
 			return DummyMapping();
 		} else if constexpr (LOGICAL::TYPE == LogicalEmptyResult::TYPE) {
@@ -177,6 +182,12 @@ public:
 		return nullptr;
 	}
 
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (OPERATION == CostOperation::LIMIT) {
+			return LimitCost(scalar);
+		}
+		return nullptr;
+	}
 	using SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {
