@@ -2648,8 +2648,8 @@ TEST_CASE("CBO native child statistics requests include predicate inputs and inh
 	key.inputs.cte_statistics = {{TableIndex(91), frame, frame}};
 	auto projection = provider.GetSeedCandidate(root, required, {}, budget);
 	REQUIRE(projection);
-	auto project_child =
-	    projection->child_request(0, key, vector<shared_ptr<const CostContext>>(projection->children.size()));
+	auto project_child = projection->RequestChild(statistics, 0, key,
+	                                              vector<shared_ptr<const CostContext>>(projection->children.size()));
 	REQUIRE(project_child.inputs);
 	REQUIRE(project_child.inputs->outer_statistics == key.inputs.outer_statistics);
 	REQUIRE(project_child.inputs->cte_statistics == key.inputs.cte_statistics);
@@ -2660,8 +2660,8 @@ TEST_CASE("CBO native child statistics requests include predicate inputs and inh
 	key.group = filter;
 	key.required = project_child.required;
 	key.inputs = *project_child.inputs;
-	auto filter_child = filter_candidate->child_request(
-	    0, key, vector<shared_ptr<const CostContext>>(filter_candidate->children.size()));
+	auto filter_child = filter_candidate->RequestChild(
+	    statistics, 0, key, vector<shared_ptr<const CostContext>>(filter_candidate->children.size()));
 	REQUIRE(filter_child.inputs);
 	REQUIRE(filter_child.inputs->relational.statistics_columns.size() == 2);
 	REQUIRE(filter_child.inputs->outer_statistics == key.inputs.outer_statistics);
@@ -2739,7 +2739,8 @@ TEST_CASE("CBO child statistics columns cross merged groups in raw child coordin
 	auto candidate = provider.GetSeedCandidate(root, required, {}, budget);
 	REQUIRE(candidate);
 	OptimizationContextKey key {root, required, statistics.GetVersion(), provider.GetVersion(), {}};
-	auto request = candidate->child_request(0, key, vector<shared_ptr<const CostContext>>(candidate->children.size()));
+	auto request =
+	    candidate->RequestChild(statistics, 0, key, vector<shared_ptr<const CostContext>>(candidate->children.size()));
 	REQUIRE(request.inputs);
 	REQUIRE(request.inputs->relational.statistics_columns.size() == 1);
 	REQUIRE(request.inputs->relational.statistics_columns[0].slot == 0);
@@ -2779,7 +2780,8 @@ TEST_CASE("CBO same group sort statistics requests preserve parent needs and sor
 		if (!candidate.enforcer) {
 			continue;
 		}
-		auto child = candidate.child_request(0, key, vector<shared_ptr<const CostContext>>(candidate.children.size()));
+		auto child = candidate.RequestChild(statistics, 0, key,
+		                                    vector<shared_ptr<const CostContext>>(candidate.children.size()));
 		REQUIRE(child.inputs);
 		const auto &needed = child.inputs->relational.statistics_columns;
 		REQUIRE(needed.size() == 2);

@@ -700,15 +700,13 @@ struct NativePhysicalCandidateProvider::State {
 				    canonical, owner, [&]() { work.Step(); }, progress);
 			}
 		}
-		candidate.child_request =
-		    [this, version, request = std::move(candidate.child_request), layout = std::move(layout),
-		     dependencies = std::move(dependencies), output_slots = std::move(output_slots),
-		     children = candidate.children.size()](idx_t child, const OptimizationContextKey &parent,
-		                                           const vector<shared_ptr<const CostContext>> &previous) {
+		candidate.request_statistics =
+		    [this, version, layout = std::move(layout), dependencies = std::move(dependencies),
+		     output_slots = std::move(output_slots), children = candidate.children.size()](
+		        idx_t child, const OptimizationContextKey &parent, ChildOptimizationRequest &result) {
 			    if (version != GetMemoVersion() || child >= children) {
 				    throw InternalException("Stale or invalid native statistics child request");
 			    }
-			    auto result = request(child, parent, previous);
 			    auto inputs = result.inputs ? *result.inputs : parent.inputs;
 			    auto columns = result.inputs ? result.inputs->relational.statistics_columns : vector<PropertyColumn>();
 			    if (dependencies) {
@@ -741,7 +739,6 @@ struct NativePhysicalCandidateProvider::State {
 			    columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
 			    inputs.relational.statistics_columns = std::move(columns);
 			    result.inputs = std::move(inputs);
-			    return result;
 		    };
 	}
 
@@ -6807,9 +6804,8 @@ struct NativePhysicalCandidateProvider::State {
 			break;
 		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
-		                        this, definition, expression, source_child,
-		                        push_order](idx_t index, const OptimizationContextKey &context_key,
-		                                    const vector<shared_ptr<const CostContext>> &previous) {
+		                        source_child, push_order](idx_t index, const OptimizationContextKey &context_key,
+		                                                  const vector<shared_ptr<const CostContext>> &) {
 			const auto &required = context_key.required;
 			if (index >= child_requests.size()) {
 				throw InternalException("Invalid native physical child request");
@@ -6826,9 +6822,7 @@ struct NativePhysicalCandidateProvider::State {
 					request.order.keys.push_back(std::move(key));
 				}
 			}
-			ChildOptimizationRequest result(std::move(request));
-			definition->RefineInput({index, expression, context_key, previous, statistics}, result);
-			return result;
+			return ChildOptimizationRequest(std::move(request));
 		};
 		if (version != GetMemoVersion()) {
 			throw InternalException("Memo changed during native physical candidate registration");

@@ -35,6 +35,20 @@ void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 	}
 }
 
+ChildOptimizationRequest SearchCandidate::RequestChild(NativeStatisticsProvider &statistics, idx_t slot,
+                                                       const OptimizationContextKey &parent,
+                                                       const vector<shared_ptr<const CostContext>> &selected) const {
+	if (!op || slot >= children.size() || !child_request) {
+		throw InternalException("Invalid physical input request");
+	}
+	auto result = child_request(slot, parent, selected);
+	op->RefineInput({slot, optimization_request, expression, parent, selected, statistics}, result);
+	if (request_statistics) {
+		request_statistics(slot, parent, result);
+	}
+	return result;
+}
+
 vector<idx_t> SearchCandidate::GetChildOptimizationOrder() const {
 	auto order = op ? op->ChildOptimizationOrder() : vector<idx_t>();
 	if (order.empty()) {
@@ -1337,7 +1351,7 @@ struct SearchEngine::State {
 	OptimizationContextKey ChildKey(const SearchCandidate &candidate, GroupId group, idx_t index,
 	                                const OptimizationContextKey &parent,
 	                                const vector<shared_ptr<const CostContext>> &children) {
-		auto request = candidate.child_request(index, parent, children);
+		auto request = candidate.RequestChild(statistics, index, parent, children);
 		CheckStable();
 		return MakeKey(group, std::move(request.required),
 		               request.environment ? *request.environment : parent.environment, parent.stage,

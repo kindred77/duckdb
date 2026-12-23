@@ -588,7 +588,7 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 	CHECK(candidate.derive(key.required, {}).order == expected);
 	REQUIRE(candidate.children.size() == (partitioned ? 2 : 1));
 	for (idx_t i = 0; i < candidate.children.size(); i++) {
-		CHECK(candidate.child_request(i, key, {}).required.columns ==
+		CHECK(candidate.RequestChild(statistics, i, key, {}).required.columns ==
 		      provider.GetOutputColumns(candidate.children[i], budget));
 	}
 	if (partitioned) {
@@ -694,7 +694,7 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	CHECK(candidate.cost.sort_payload_bytes == expected.cost.sort_payload_bytes);
 	CHECK(candidate.cost.extra_cpu_work == expected.cost.extra_cpu_work);
 	CHECK(candidate.derive(required, {}).order == required.order);
-	CHECK(candidate.child_request(0, selected.key, {}).required.order.keys.empty());
+	CHECK(candidate.RequestChild(statistics, 0, selected.key, {}).required.order.keys.empty());
 	auto &recipe = provider.GetParameters(candidate);
 	CHECK(recipe.enforced_order == required.order);
 	auto &keys = *recipe.EnforcedKeys();
@@ -841,7 +841,7 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	CHECK(candidate.physical_expression == physical->expression);
 	REQUIRE(candidate.children.size() == idx_t(repeated ? 1 : shape));
 	for (idx_t child = 0; child < candidate.children.size(); child++) {
-		auto request = candidate.child_request(child, key, {});
+		auto request = candidate.RequestChild(statistics, child, key, {});
 		auto declared = memo.GetOutputLayout(candidate.children[child]);
 		REQUIRE(request.required.columns.size() == declared.GetColumnCount());
 		for (idx_t i = 0; i < declared.GetColumnCount(); i++) {
@@ -964,7 +964,7 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - context == (single_source ? templates_to_skip : 0));
 		REQUIRE(candidate.finalize);
 		CHECK(candidate.derive(key.required, {}).columns == key.required.columns);
-		auto request = candidate.child_request(0, key, {});
+		auto request = candidate.RequestChild(statistics, 0, key, {});
 		REQUIRE(request.required.columns.size() == 48);
 		auto declared = memo.GetOutputLayout(child);
 		for (idx_t i = 0; i < 48; i++) {
@@ -982,7 +982,7 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 		const auto cold = budget.GetConsumedWork(SearchWork::GENERATE) - start;
 		auto repeat = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
 		CHECK(repeat.implementation == candidate.implementation);
-		auto repeated_request = repeat.child_request(0, key, {});
+		auto repeated_request = repeat.RequestChild(statistics, 0, key, {});
 		REQUIRE(repeated_request.inputs);
 		CHECK(repeated_request.inputs->relational.statistics_columns == expected);
 		return make_pair(cold, budget.GetConsumedWork(SearchWork::GENERATE) - start - cold);
@@ -1502,7 +1502,7 @@ TEST_CASE("CBO candidate preparation indexes only the binding prefix read by a p
 		key.required.order.keys = {{1, OrderType::ASCENDING, OrderByNullType::NULLS_FIRST, ""}};
 		const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
 		auto candidate = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
-		auto request = candidate.child_request(0, key, {});
+		auto request = candidate.RequestChild(statistics, 0, key, {});
 		REQUIRE(request.required.columns.size() == width);
 		REQUIRE(request.required.order.keys.size() == 1);
 		CHECK(request.required.order.keys.front().slot == slot);
@@ -1770,8 +1770,8 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 		CHECK(warm_work <= 37);
 	}
 	key.inputs.relational.statistics_columns = {columns[alias ? mapping[1] : 1]};
-	auto left = first.child_request(0, key, {});
-	auto right = first.child_request(1, key, {});
+	auto left = first.RequestChild(statistics, 0, key, {});
+	auto right = first.RequestChild(statistics, 1, key, {});
 	REQUIRE(left.inputs);
 	REQUIRE(right.inputs);
 	CHECK(left.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0], columns[1]});
@@ -1793,14 +1793,14 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 		second = std::move(resumed.candidates.front());
 	}
 	key.inputs.relational.statistics_columns = {columns[alias ? mapping[6] : 6]};
-	left = second.child_request(0, key, {});
-	right = second.child_request(1, key, {});
+	left = second.RequestChild(statistics, 0, key, {});
+	right = second.RequestChild(statistics, 1, key, {});
 	REQUIRE(left.inputs);
 	REQUIRE(right.inputs);
 	CHECK(left.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0]});
 	CHECK(right.inputs->relational.statistics_columns == vector<PropertyColumn> {columns[0], columns[2]});
 	BindCandidateQuery(con, memo, "SELECT 'unrelated'::VARCHAR");
-	CHECK_THROWS_WITH(second.child_request(0, key, {}),
+	CHECK_THROWS_WITH(second.RequestChild(statistics, 0, key, {}),
 	                  Catch::Contains("Stale or invalid native statistics child request"));
 	con.Rollback();
 }
@@ -2433,9 +2433,8 @@ TEST_CASE("CBO native candidate legality agrees with fixed construction",
 			REQUIRE(properties.Satisfies(required, LocalTopology()));
 			REQUIRE(properties.order.keys.empty());
 			for (idx_t child = 0; child < 2; child++) {
-				auto request =
-				    candidate.child_request(child, OptimizationContextKey {GroupId(), required},
-				                            vector<shared_ptr<const CostContext>>(candidate.children.size()));
+				auto request = candidate.RequestChild(statistics, child, OptimizationContextKey {GroupId(), required},
+				                                      vector<shared_ptr<const CostContext>>(candidate.children.size()));
 				REQUIRE(request.required.columns.size() == 1);
 				REQUIRE(request.required.order.keys.empty());
 			}
@@ -2830,8 +2829,8 @@ TEST_CASE("CBO native ordered child requests map projection output slots",
 		if (provider.GetParameters(candidate).implementation != NativePhysicalImplementation::PROJECTION) {
 			continue;
 		}
-		auto child_request = candidate.child_request(0, OptimizationContextKey {GroupId(), required},
-		                                             vector<shared_ptr<const CostContext>>(candidate.children.size()));
+		auto child_request = candidate.RequestChild(statistics, 0, OptimizationContextKey {GroupId(), required},
+		                                            vector<shared_ptr<const CostContext>>(candidate.children.size()));
 		REQUIRE(child_request.required.order.keys.size() == 1);
 		REQUIRE(child_request.required.order.keys[0].slot == 1);
 		REQUIRE(child_request.required.single_value_partitions == vector<idx_t> {1});
@@ -3070,8 +3069,8 @@ TEST_CASE("CBO native projection registration work grows linearly with column co
 		REQUIRE(candidates.complete);
 		REQUIRE(candidates.candidates.size() == 1);
 		REQUIRE(candidates.candidates[0]
-		            .child_request(0, OptimizationContextKey {GroupId(), required},
-		                           vector<shared_ptr<const CostContext>>(candidates.candidates[0].children.size()))
+		            .RequestChild(statistics, 0, OptimizationContextKey {GroupId(), required},
+		                          vector<shared_ptr<const CostContext>>(candidates.candidates[0].children.size()))
 		            .required.columns.size() == columns);
 		work.push_back(budget.GetConsumedWork());
 	}
@@ -3304,12 +3303,12 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 		for (auto &candidate : constrained.candidates) {
 			REQUIRE(provider.GetParameters(candidate).implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN);
 			REQUIRE(candidate
-			            .child_request(0, OptimizationContextKey {GroupId(), required},
-			                           vector<shared_ptr<const CostContext>>(candidate.children.size()))
+			            .RequestChild(statistics, 0, OptimizationContextKey {GroupId(), required},
+			                          vector<shared_ptr<const CostContext>>(candidate.children.size()))
 			            .required.single_source);
 			REQUIRE_FALSE(candidate
-			                  .child_request(1, OptimizationContextKey {GroupId(), required},
-			                                 vector<shared_ptr<const CostContext>>(candidate.children.size()))
+			                  .RequestChild(statistics, 1, OptimizationContextKey {GroupId(), required},
+			                                vector<shared_ptr<const CostContext>>(candidate.children.size()))
 			                  .required.single_source);
 		}
 	}

@@ -2863,24 +2863,39 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		return optional<FinalizedCandidate>(std::move(result));
 	};
 	auto parent = FrameworkParent(expression, 5, groups);
-	parent.child_optimization_order = {first, second};
-	parent.child_request = [&](idx_t child, const OptimizationContextKey &key,
-	                           const vector<shared_ptr<const CostContext>> &prefix) {
-		REQUIRE(prefix.size() == 2);
-		REQUIRE_FALSE(prefix[child]);
-		ChildOptimizationRequest request(FrameworkRequest());
-		if (child == second) {
-			REQUIRE(prefix[first]);
-			REQUIRE(prefix[first]->statistics);
-			REQUIRE(prefix[first]->baseline_statistics);
-			OptimizationInputs inputs = key.inputs;
-			inputs.outer_statistics.push_back({prefix[first]->statistics, prefix[first]->baseline_statistics, 1});
-			request.inputs = std::move(inputs);
-		} else {
-			REQUIRE_FALSE(prefix[second]);
+	class DependentInputs final : public cbo::TypedPhysicalOperator<DependentInputs> {
+	public:
+		explicit DependentInputs(idx_t first) : TypedPhysicalOperator(PhysicalOperatorId(5)), first(first) {
 		}
-		return request;
+		bool AcceptsArity(idx_t arity) const override {
+			return arity == 2;
+		}
+		vector<idx_t> ChildOptimizationOrder() const override {
+			return {first, 1 - first};
+		}
+		void RefineInput(const cbo::InputRequestContext &ctx, ChildOptimizationRequest &request) const override {
+			REQUIRE(ctx.selected.size() == 2);
+			REQUIRE_FALSE(ctx.selected[ctx.slot]);
+			if (ctx.slot == first) {
+				REQUIRE_FALSE(ctx.selected[1 - first]);
+				return;
+			}
+			const auto &producer = ctx.Producer(first);
+			OptimizationInputs inputs = ctx.parent.inputs;
+			inputs.outer_statistics.push_back({producer->statistics, producer->baseline_statistics, 1});
+			request.inputs = std::move(inputs);
+		}
+		hash_t HashParameters() const override {
+			return Hash(first);
+		}
+		bool Equals(const DependentInputs &other) const {
+			return first == other.first;
+		}
+
+	private:
+		const idx_t first;
 	};
+	parent.op = make_shared_ptr<DependentInputs>(first);
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(dummy), 1, 0), preceding, alternative,
 	                       following, parent};
 	provider.seeds = {1, 2, 4, 5};

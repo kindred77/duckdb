@@ -179,6 +179,7 @@ namespace cbo {
 //! Borrowed only while deriving one child request. Slot order is independent of scheduling order.
 struct InputRequestContext {
 	idx_t slot;
+	idx_t request;
 	GroupExpressionId expression;
 	const OptimizationContextKey &parent;
 	const vector<shared_ptr<const CostContext>> &selected;
@@ -226,6 +227,10 @@ struct SearchCandidate {
 	std::function<ChildOptimizationRequest(idx_t, const OptimizationContextKey &,
 	                                       const vector<shared_ptr<const CostContext>> &)>
 	    child_request;
+	std::function<void(idx_t, const OptimizationContextKey &, ChildOptimizationRequest &)> request_statistics;
+	ChildOptimizationRequest RequestChild(NativeStatisticsProvider &statistics, idx_t slot,
+	                                      const OptimizationContextKey &parent,
+	                                      const vector<shared_ptr<const CostContext>> &selected) const;
 	std::function<DerivedProperties(const RequiredProperties &, const vector<reference<const DerivedProperties>> &)>
 	    derive;
 	//! Immutable parameters provided by the native implementation provider.
