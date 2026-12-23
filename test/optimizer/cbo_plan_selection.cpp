@@ -6838,6 +6838,40 @@ CTELifecyclePlan PrepareFixedCTEPlan(Connection &con, const string &sql, idx_t q
 	                               execution_policy);
 }
 
+void InterruptWaitingCTE(Connection &con, CTELifecyclePlan &plan, CTELifecycleSource::Control &control) {
+	control.waiting = false;
+	control.wait_for_interrupt = true;
+	atomic<bool> finished {false};
+	atomic<bool> interrupted_while_active {false};
+	thread interrupter([&]() {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (!finished && std::chrono::steady_clock::now() < deadline) {
+			if (control.waiting) {
+				interrupted_while_active = control.active == 1 && control.emitted == 3 * STANDARD_VECTOR_SIZE;
+				con.Interrupt();
+				return;
+			}
+			ThreadUtil::SleepMs(1);
+		}
+	});
+	unique_ptr<QueryResult> failed;
+	try {
+		failed = plan.prepared->Execute();
+	} catch (...) {
+		finished = true;
+		interrupter.join();
+		throw;
+	}
+	finished = true;
+	interrupter.join();
+	control.wait_for_interrupt = false;
+	REQUIRE(interrupted_while_active);
+	REQUIRE(failed);
+	REQUIRE(failed->HasError());
+	CHECK(failed->GetErrorObject().Type() == ExceptionType::INTERRUPT);
+	failed.reset();
+}
+
 void CheckCTELifecycleResult(QueryResult &result, QueryResult &expected, PhysicalOperator &root, CTEExecutionMode mode,
                              idx_t rows = CTELifecycleSource::ROWS) {
 	REQUIRE_NO_FAIL(result);
@@ -8761,6 +8795,8 @@ TEST_CASE("CBO CTE distinguishes early producer stop from buffered and hybrid de
 TEST_CASE("CBO fixed direct grouped readers restart after a producer interrupt",
           "[cbo][cbo_plan_selection][cbo_cte_grouped_readers][cbo_cte_grouped_interrupt]") {
 	const auto threads = GENERATE(1, 2);
+	const auto external = GENERATE(false, true);
+	CAPTURE(threads, external);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
@@ -8773,8 +8809,10 @@ TEST_CASE("CBO fixed direct grouped readers restart after a producer interrupt",
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	REQUIRE(cte.direct_grouped_consumers == 2);
-	control->fault = CTELifecycleSource::Fault::INTERRUPT;
-	{
+	if (external) {
+		InterruptWaitingCTE(con, plan, *control);
+	} else {
+		control->fault = CTELifecycleSource::Fault::INTERRUPT;
 		auto failed = plan.prepared->Execute();
 		REQUIRE(failed->HasError());
 		REQUIRE(failed->GetErrorObject().Type() == ExceptionType::INTERRUPT);
@@ -8782,16 +8820,19 @@ TEST_CASE("CBO fixed direct grouped readers restart after a producer interrupt",
 	CHECK(control->emitted == 3 * STANDARD_VECTOR_SIZE);
 	CHECK(control->active == 0);
 	control->fault = CTELifecycleSource::Fault::NONE;
+	// A full replay would hide groups retained from the interrupted batches.
+	control->rows = 17;
 	{
 		auto result = plan.prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
-		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BIGINT(257)}));
-		REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(509)}));
+		REQUIRE(CHECK_COLUMN(*result, 0, {Value::BIGINT(17)}));
+		REQUIRE(CHECK_COLUMN(*result, 1, {Value::BIGINT(17)}));
 		REQUIRE(cte.exchange);
 		CHECK(cte.exchange->GetConsumerSummary().direct == 2);
 		REQUIRE(cte.working_table);
 		CHECK(cte.working_table->Count() == 0);
 	}
+	CHECK(control->emitted == 17);
 	CHECK(control->initialized == 2);
 	CHECK(control->active == 0);
 	plan.prepared.reset();
@@ -9279,37 +9320,7 @@ TEST_CASE("CBO fixed CTE modes recover after an external interrupt during a wait
 	};
 	for (idx_t repeat = 0; repeat < 2; repeat++) {
 		CAPTURE(repeat);
-		control->waiting = false;
-		control->wait_for_interrupt = true;
-		atomic<bool> finished {false};
-		atomic<bool> interrupted_while_active {false};
-		thread interrupter([&]() {
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-			while (!finished && std::chrono::steady_clock::now() < deadline) {
-				if (control->waiting) {
-					interrupted_while_active = control->active == 1 && control->emitted == 3 * STANDARD_VECTOR_SIZE;
-					con.Interrupt();
-					return;
-				}
-				ThreadUtil::SleepMs(1);
-			}
-		});
-		unique_ptr<QueryResult> failed;
-		try {
-			failed = plan.prepared->Execute();
-		} catch (...) {
-			finished = true;
-			interrupter.join();
-			throw;
-		}
-		finished = true;
-		interrupter.join();
-		control->wait_for_interrupt = false;
-		REQUIRE(interrupted_while_active);
-		REQUIRE(failed);
-		REQUIRE(failed->HasError());
-		CHECK(failed->GetErrorObject().Type() == ExceptionType::INTERRUPT);
-		failed.reset();
+		InterruptWaitingCTE(con, plan, *control);
 		CHECK(control->emitted == 3 * STANDARD_VECTOR_SIZE);
 		CHECK(control->active == 0);
 		if (mode != CTEExecutionMode::STREAMING_FANOUT) {
