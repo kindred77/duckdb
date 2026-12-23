@@ -1,3 +1,4 @@
+#include "duckdb/main/config.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
@@ -300,3 +301,28 @@ TEST_CASE("Test scheduling with no threads", "[api]") {
 	REQUIRE_NO_FAIL(*query_1);
 }
 #endif
+
+TEST_CASE("RESET threads restores computed defaults after startup overrides", "[api][threads_reset_defaults]") {
+	const auto expected = DBConfig::GetSystemMaxThreads();
+	const auto startup = expected == 1 ? idx_t(2) : idx_t(1);
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(int64_t(startup)));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto initial = con.Query("SELECT current_setting('threads')");
+	REQUIRE_NO_FAIL(*initial);
+	REQUIRE(initial->Collection().GetValue(0, 0).GetValue<int64_t>() == int64_t(startup));
+	REQUIRE(startup != expected);
+	REQUIRE_NO_FAIL(con.Query("RESET threads"));
+	auto reset = con.Query("SELECT current_setting('threads')");
+	REQUIRE_NO_FAIL(*reset);
+	REQUIRE(reset->Collection().GetValue(0, 0).GetValue<int64_t>() == int64_t(expected));
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + std::to_string(startup)));
+	auto changed = con.Query("SELECT current_setting('threads')");
+	REQUIRE_NO_FAIL(*changed);
+	REQUIRE(changed->Collection().GetValue(0, 0).GetValue<int64_t>() == int64_t(startup));
+	REQUIRE_NO_FAIL(con.Query("RESET threads"));
+	auto again = con.Query("SELECT current_setting('threads')");
+	REQUIRE_NO_FAIL(*again);
+	REQUIRE(again->Collection().GetValue(0, 0).GetValue<int64_t>() == int64_t(expected));
+}

@@ -1,0 +1,60 @@
+# name: test/optimizer/cbo/aggregate_memory.test_slow
+# description: CBO grouped aggregation remains feasible within native fixed-width memory requirements
+# group: [optimizer]
+
+load {TEST_DIR}/cbo_aggregate_memory.duckdb
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE test AS
+SELECT
+    i::INTEGER AS i,
+    (i % 10)::TINYINT AS recurring,
+    42::DOUBLE AS constant_col,
+    CASE WHEN i = 0 THEN NULL ELSE i::INTEGER END AS nullable_i,
+    'a'::VARCHAR AS constant_varchar,
+    CASE WHEN i % 2 = 0 THEN 'a' ELSE 'b' END AS recurring_varchar,
+    'a'::BLOB AS constant_blob
+FROM range(5000000) t(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='256MB';
+
+statement ok
+SET max_execution_time=30000;
+
+statement ok
+SET debug_enable_cbo=true;
+
+# The native tuple layout fits; a coarse per-group proxy must not reject every plan.
+query I
+SELECT count(*) FROM (SELECT i, recurring, count(*) AS n FROM test GROUP BY i, recurring) t;
+----
+5000000
+
+# Consume both keys and aggregate states as well as checking the number of groups.
+query IIII
+SELECT count(*), sum(i), sum(recurring), sum(n)
+FROM (SELECT i, recurring, count(*) AS n FROM test GROUP BY i, recurring) t;
+----
+5000000	12499997500000	22500000	5000000
+
+# Fixed-size aggregate states can also spill when the full grouped state no longer fits.
+statement ok
+SET memory_limit='64MB';
+
+query IIII
+SELECT count(*), sum(i), sum(recurring), sum(n)
+FROM (SELECT i, recurring, count(*) AS n FROM test GROUP BY i, recurring) t;
+----
+5000000	12499997500000	22500000	5000000

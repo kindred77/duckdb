@@ -1,0 +1,153 @@
+# name: test/sql/sample/prepared_rebind_side_effects.test
+# description: SAMPLE prepared execution rebinds metadata and preserves sequence evaluation counts
+# group: [sample]
+
+foreach method reservoir bernoulli system
+
+statement ok
+CREATE TABLE sample_bind(i INTEGER);
+
+statement ok
+INSERT INTO sample_bind SELECT i FROM range(10) t(i);
+
+statement ok
+PREPARE sample_star AS SELECT * FROM sample_bind USING SAMPLE 100 PERCENT ({method},42);
+
+query I rowsort
+EXECUTE sample_star;
+----
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+
+statement ok
+ALTER TABLE sample_bind ADD COLUMN s VARCHAR DEFAULT 'text';
+
+query IT rowsort
+EXECUTE sample_star;
+----
+0	text
+1	text
+2	text
+3	text
+4	text
+5	text
+6	text
+7	text
+8	text
+9	text
+
+statement ok
+PREPARE sample_param AS SELECT count(*) FROM (SELECT * FROM sample_bind WHERE i >= $1) t USING SAMPLE 100 PERCENT ({method},42);
+
+query I
+EXECUTE sample_param(0);
+----
+10
+
+query I
+EXECUTE sample_param(5);
+----
+5
+
+query I
+EXECUTE sample_param(100);
+----
+0
+
+statement ok
+INSERT INTO sample_bind SELECT i,'more' FROM range(10,20) t(i);
+
+query I
+EXECUTE sample_param(5);
+----
+15
+
+statement ok
+DROP TABLE sample_bind;
+
+statement error
+EXECUTE sample_star;
+----
+<REGEX>:.*sample_bind.*does not exist.*
+
+statement ok
+CREATE TABLE sample_bind(i VARCHAR, s DOUBLE);
+
+statement ok
+INSERT INTO sample_bind VALUES ('replacement',4.5);
+
+query TR
+EXECUTE sample_star;
+----
+replacement	4.5
+
+statement ok
+DEALLOCATE sample_star;
+
+statement ok
+DEALLOCATE sample_param;
+
+statement ok
+DROP TABLE sample_bind;
+
+endloop
+
+statement ok
+CREATE SEQUENCE sample_inner_sequence;
+
+statement ok
+PREPARE sample_inner_effect AS SELECT count(*),sum(v)>0 FROM (SELECT nextval('sample_inner_sequence') v FROM range(1000)) t USING SAMPLE 100 ROWS (reservoir,42);
+
+query II
+EXECUTE sample_inner_effect;
+----
+100	true
+
+query I
+SELECT currval('sample_inner_sequence');
+----
+1000
+
+query II
+EXECUTE sample_inner_effect;
+----
+100	true
+
+query I
+SELECT currval('sample_inner_sequence');
+----
+2000
+
+statement ok
+CREATE SEQUENCE sample_outer_sequence;
+
+statement ok
+PREPARE sample_outer_effect AS SELECT count(*),sum(nextval('sample_outer_sequence')) FROM range(1000) t USING SAMPLE 100 ROWS (reservoir,42);
+
+query II
+EXECUTE sample_outer_effect;
+----
+100	5050
+
+query I
+SELECT currval('sample_outer_sequence');
+----
+100
+
+query II
+EXECUTE sample_outer_effect;
+----
+100	15050
+
+query I
+SELECT currval('sample_outer_sequence');
+----
+200

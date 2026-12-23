@@ -1,0 +1,59 @@
+# name: test/sql/sample/system_rows_transaction_precision.test
+# description: SYSTEM row sampling retains precision for transaction-local row IDs
+# group: [sample]
+
+statement ok
+SET threads=2;
+
+statement ok
+CREATE TABLE precision_sample(i BIGINT);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO precision_sample SELECT i FROM range(100003) t(i);
+
+foreach target 0 1 17 1000 33333 50001 66667 99999 100003 200006
+
+foreach seed 42 84
+
+query I
+SELECT count(*) BETWEEN greatest(least({target},100003)-2,0) AND least({target},100003) FROM precision_sample USING SAMPLE {target} ROWS (system,{seed});
+----
+true
+
+endloop
+
+endloop
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO precision_sample SELECT i+100003 FROM range(100003) t(i);
+
+foreach target 0 1 17 1000 33333 50001 66667 99999 100003 200006
+
+foreach seed 42 84
+
+# Two independent storage ranges can each round their retained count down by one.
+query I
+SELECT count(*) BETWEEN greatest(least({target},200006)-2,0) AND least({target},200006) FROM precision_sample USING SAMPLE {target} ROWS (system,{seed});
+----
+true
+
+endloop
+
+endloop
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM precision_sample;
+----
+100003
