@@ -74,6 +74,8 @@ public:
 
 	DUCKDB_API bool DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
 	                          bool allow_drop_internal = false);
+	DUCKDB_API bool DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
+	                          bool allow_drop_internal, optional_ptr<CatalogEntry> expected_entry);
 	DUCKDB_API bool DropEntry(ClientContext &context, const Identifier &name, bool cascade,
 	                          bool allow_drop_internal = false);
 	//! Verify that the entry referenced by the dependency is still alive
@@ -145,8 +147,6 @@ public:
 	void SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults);
 
 private:
-	bool DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
-	                      bool allow_drop_internal = false);
 	//! Given a root entry, gets the entry valid for this transaction, 'visible' is used to indicate whether the entry
 	//! is actually visible to the transaction
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current, bool &visible);

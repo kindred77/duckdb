@@ -165,6 +165,7 @@ public:
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> MoveEntries();
 	vector<shared_ptr<LocalTableStorage>> GetEntries() const;
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
+	void DropTable(DataTable &table);
 	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
@@ -175,6 +176,8 @@ private:
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
+	//! Dropped table versions, including those without local storage yet.
+	reference_set_t<const DataTable> dropped_tables;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet

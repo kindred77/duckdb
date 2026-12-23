@@ -1,0 +1,37 @@
+# name: test/sql/catalog/drop_shared_dependency_diamond.test
+# description: Cascade handles a dependent reached both directly and through another view
+# group: [catalog]
+
+statement ok
+SET enable_view_dependencies=true;
+
+statement ok
+CREATE TABLE cascade_root(i INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO cascade_root VALUES (7);
+
+statement ok
+CREATE VIEW cascade_mid AS SELECT i FROM cascade_root;
+
+statement ok
+CREATE VIEW cascade_leaf AS SELECT a.i FROM cascade_root a JOIN cascade_mid b USING(i);
+
+statement ok
+DROP TABLE cascade_root CASCADE;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE view_name IN ('cascade_mid','cascade_leaf');
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name='cascade_root';
+----
+0

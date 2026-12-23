@@ -413,22 +413,6 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	return true;
 }
 
-bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
-                                  bool allow_drop_internal) {
-	auto entry = GetEntry(transaction, name);
-	if (!entry) {
-		return false;
-	}
-	if (entry->internal && !allow_drop_internal) {
-		throw CatalogException("Cannot drop entry %s because it is an internal system entry", entry->name);
-	}
-	// check any dependencies of this object
-	D_ASSERT(entry->ParentCatalog().IsDuckCatalog());
-	auto &duck_catalog = entry->ParentCatalog().Cast<DuckCatalog>();
-	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade);
-	return true;
-}
-
 bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identifier &name, bool allow_drop_internal) {
 	// lock the catalog for writing
 	// we can only delete an entry that exists
@@ -460,12 +444,45 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 
 bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
                            bool allow_drop_internal) {
-	if (!DropDependencies(transaction, name, cascade, allow_drop_internal)) {
+	return DropEntry(transaction, name, cascade, allow_drop_internal, nullptr);
+}
+
+bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
+                           bool allow_drop_internal, optional_ptr<CatalogEntry> expected_entry) {
+	auto entry = GetEntry(transaction, name);
+	if (!entry) {
 		return false;
 	}
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
-	lock_guard<mutex> read_lock(catalog_lock);
-	return DropEntryInternal(transaction, name, allow_drop_internal);
+	if (expected_entry && !RefersToSameObject(*entry, *expected_entry)) {
+		throw TransactionException("Catalog write-write conflict on drop of %s", name);
+	}
+	if (entry->internal && !allow_drop_internal) {
+		throw CatalogException("Cannot drop entry %s because it is an internal system entry", entry->name);
+	}
+	D_ASSERT(entry->ParentCatalog().IsDuckCatalog());
+	auto &duck_catalog = entry->ParentCatalog().Cast<DuckCatalog>();
+	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade);
+
+	{
+		lock_guard<mutex> write_lock(catalog.GetWriteLock());
+		lock_guard<mutex> read_lock(catalog_lock);
+		auto dropped_entry = GetEntryInternal(transaction, name);
+		if (!dropped_entry) {
+			return false;
+		}
+		if (!RefersToSameObject(*dropped_entry, *entry)) {
+			throw TransactionException("Catalog write-write conflict on drop of %s", name);
+		}
+		if (!DropEntryInternal(transaction, name, allow_drop_internal)) {
+			return false;
+		}
+	}
+	// Clean the version that was removed, after releasing the catalog locks.
+	if (transaction.transaction && entry->type == CatalogType::TABLE_ENTRY) {
+		auto &local_storage = LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>());
+		local_storage.DropTable(entry->Cast<TableCatalogEntry>().GetStorage());
+	}
+	return true;
 }
 
 bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool cascade, bool allow_drop_internal) {

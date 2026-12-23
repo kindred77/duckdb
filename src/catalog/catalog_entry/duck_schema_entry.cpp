@@ -143,7 +143,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 				throw CatalogException("Existing object %s is of type %s, trying to replace with type %s", entry_name,
 				                       CatalogTypeToString(old_entry->type), CatalogTypeToString(entry_type));
 			}
-			(void)DropEntryInternal(transaction, *old_entry, entry_name, false, entry->internal);
+			DropEntryInternal(transaction, *old_entry, entry_name, false, entry->internal);
 		}
 	}
 	// now try to add the entry
@@ -163,7 +163,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 	return result;
 }
 
-bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogEntry &entry, const Identifier &name,
+void DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogEntry &entry, const Identifier &name,
                                         bool cascade, bool allow_drop_internal) {
 	vector<unique_ptr<AlterForeignKeyInfo>> fk_arrays;
 	if (entry.type == CatalogType::TABLE_ENTRY) {
@@ -171,17 +171,15 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
 	}
 
-	OnDropEntry(transaction, entry);
 	auto &set = GetCatalogSet(entry.type);
-	if (!set.DropEntry(transaction, name, cascade, allow_drop_internal)) {
-		return false;
+	if (!set.DropEntry(transaction, name, cascade, allow_drop_internal, entry)) {
+		throw TransactionException("Catalog write-write conflict on drop of %s", name);
 	}
 
 	// remove the foreign key constraint in main key table if main key table's name is valid
 	for (auto &fk_info : fk_arrays) {
 		Alter(transaction, *fk_info);
 	}
-	return true;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
@@ -374,23 +372,8 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		                       CatalogTypeToString(info.type));
 	}
 
-	if (!DropEntryInternal(transaction, *existing_entry, info.GetQualifiedName().Name(), info.cascade,
-	                       info.allow_drop_internal)) {
-		throw InternalException("Could not drop element because of an internal error");
-	}
-}
-
-void DuckSchemaEntry::OnDropEntry(CatalogTransaction transaction, CatalogEntry &entry) {
-	if (!transaction.transaction) {
-		return;
-	}
-	if (entry.type != CatalogType::TABLE_ENTRY) {
-		return;
-	}
-	// if we have transaction local insertions for this table - clear them
-	auto &table_entry = entry.Cast<TableCatalogEntry>();
-	auto &local_storage = LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>());
-	local_storage.DropTable(table_entry.GetStorage());
+	DropEntryInternal(transaction, *existing_entry, info.GetQualifiedName().Name(), info.cascade,
+	                  info.allow_drop_internal);
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::LookupEntry(CatalogTransaction transaction,

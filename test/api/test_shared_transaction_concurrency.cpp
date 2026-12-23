@@ -1,9 +1,15 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
+#include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/main/appender.hpp"
+#include "duckdb/parser/qualified_name.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -291,6 +297,120 @@ TEST_CASE("Concurrent reads run alongside writes on a shared transaction", "[api
 		REQUIRE(Scalar(shared[1], "SELECT count(*) FROM s") == 100002);
 		shared.Commit();
 	}
+}
+
+TEST_CASE("Shared transaction drops cover late bound appends", "[api][transaction][shared_transaction_late_drop]") {
+	const bool existing_storage = GENERATE(false, true);
+	auto path = TestCreatePath("shared_transaction_late_drop.db");
+	DeleteDatabase(path);
+	{
+		SharedTransaction shared(2, path);
+		REQUIRE_NO_FAIL(shared[0].Query("SET GLOBAL checkpoint_on_shutdown=false"));
+		REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE r(a INTEGER)"));
+		shared.Share();
+		if (existing_storage) {
+			REQUIRE_NO_FAIL(shared[0].Query("INSERT INTO r VALUES (7)"));
+		}
+		auto &bound_table = Catalog::GetEntry<TableCatalogEntry>(*shared[0].context, QualifiedName::Parse("r"));
+		{
+			InternalAppender appender(*shared[0].context, bound_table);
+			REQUIRE_NO_FAIL(shared[1].Query("CREATE OR REPLACE TABLE r AS SELECT 99::INTEGER AS a"));
+			appender.BeginRow();
+			appender.Append<int32_t>(42);
+			appender.EndRow();
+			appender.Flush();
+		}
+		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM r") == 1);
+		REQUIRE(Scalar(shared[0], "SELECT min(a) FROM r") == 99);
+		shared.Commit();
+		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM r") == 1);
+		REQUIRE(Scalar(shared[0], "SELECT min(a) FROM r") == 99);
+	}
+	{
+		DuckDB reopened(path);
+		Connection con(reopened);
+		REQUIRE(Scalar(con, "SELECT count(*) FROM r") == 1);
+		REQUIRE(Scalar(con, "SELECT min(a) FROM r") == 99);
+	}
+	DeleteDatabase(path);
+}
+
+TEST_CASE("Shared transaction drops clean the version actually removed", "[api][transaction][shared_replace_drop]") {
+	auto path = TestCreatePath("shared_replace_drop.db");
+	DeleteDatabase(path);
+	{
+		SharedTransaction shared(2, path);
+		REQUIRE_NO_FAIL(shared[0].Query("SET GLOBAL checkpoint_on_shutdown=false"));
+		REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE r AS SELECT 7::INTEGER a"));
+		shared.Share();
+		auto &old_entry = Catalog::GetEntry<TableCatalogEntry>(*shared[0].context, QualifiedName::Parse("r"));
+		auto &catalog = old_entry.ParentCatalog();
+		// The schema cleaned its lookup before another connection replaced that version.
+		LocalStorage::Get(*shared[0].context, catalog).DropTable(old_entry.GetStorage());
+		REQUIRE_NO_FAIL(shared[1].Query("CREATE OR REPLACE TABLE r AS SELECT 99::INTEGER a"));
+		auto &replacement = Catalog::GetEntry<TableCatalogEntry>(*shared[0].context, QualifiedName::Parse("r"));
+		REQUIRE(old_entry.oid != replacement.oid);
+		auto &schema = replacement.ParentSchema().Cast<DuckSchemaEntry>();
+		auto transaction = catalog.GetCatalogTransaction(*shared[0].context);
+		// The catalog drop now resolves the name to the replacement rather than the old lookup.
+		REQUIRE(schema.GetCatalogSet(CatalogType::TABLE_ENTRY).DropEntry(transaction, Identifier("r"), false));
+		REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE r AS SELECT 101::INTEGER a"));
+		REQUIRE(Scalar(shared[0], "SELECT count(*) FROM r") == 1);
+		shared.Commit();
+		REQUIRE(Scalar(shared[0], "SELECT min(a) FROM r") == 101);
+	}
+	{
+		DuckDB reopened(path);
+		Connection con(reopened);
+		REQUIRE(Scalar(con, "SELECT count(*) FROM r") == 1);
+		REQUIRE(Scalar(con, "SELECT min(a) FROM r") == 101);
+	}
+	DeleteDatabase(path);
+}
+
+TEST_CASE("Shared transaction drops validate their lookup version", "[api][transaction][shared_replace_drop]") {
+	const bool stale = GENERATE(false, true);
+	SharedTransaction shared(2);
+	REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE r AS SELECT 7::INTEGER a"));
+	shared.Share();
+	REQUIRE_NO_FAIL(shared[0].Query("INSERT INTO r VALUES (8)"));
+	auto &entry = Catalog::GetEntry<TableCatalogEntry>(*shared[0].context, QualifiedName::Parse("r"));
+	auto &catalog = entry.ParentCatalog();
+	auto &set = entry.ParentSchema().Cast<DuckSchemaEntry>().GetCatalogSet(CatalogType::TABLE_ENTRY);
+	if (stale) {
+		REQUIRE_NO_FAIL(shared[1].Query("CREATE OR REPLACE TABLE r AS SELECT 99::INTEGER a"));
+	}
+	auto transaction = catalog.GetCatalogTransaction(*shared[0].context);
+	if (stale) {
+		string message;
+		try {
+			set.DropEntry(transaction, Identifier("r"), false, false, entry);
+		} catch (TransactionException &error) {
+			message = error.what();
+		}
+		REQUIRE(message.find("Catalog write-write conflict on drop") != string::npos);
+		REQUIRE(Scalar(shared[0], "SELECT min(a) FROM r") == 99);
+	} else {
+		REQUIRE(set.DropEntry(transaction, Identifier("r"), false, false, entry));
+		REQUIRE_FALSE(set.DropEntry(transaction, Identifier("r"), false, false, entry));
+		REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE r AS SELECT 101::INTEGER a"));
+	}
+	shared.Commit();
+	REQUIRE(Scalar(shared[0], "SELECT min(a) FROM r") == (stale ? 99 : 101));
+}
+
+TEST_CASE("External drops still conflict with pending writes", "[api][transaction][shared_replace_drop]") {
+	const auto statement =
+	    GENERATE(string("INSERT INTO r VALUES (42)"), string("UPDATE r SET a=42"), string("DELETE FROM r"));
+	DuckDB db(nullptr);
+	Connection writer(db), dropper(db);
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE r AS SELECT 7::INTEGER a"));
+	REQUIRE_NO_FAIL(writer.Query("BEGIN"));
+	REQUIRE_NO_FAIL(writer.Query(statement));
+	REQUIRE_NO_FAIL(dropper.Query("DROP TABLE r"));
+	auto committed = writer.Query("COMMIT");
+	REQUIRE(committed->HasError());
+	REQUIRE(committed->GetError().find("dropped") != string::npos);
 }
 
 TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
