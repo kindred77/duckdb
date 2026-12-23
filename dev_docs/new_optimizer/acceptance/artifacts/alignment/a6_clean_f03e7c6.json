@@ -1,0 +1,91 @@
+{
+  "commit": "f03e7c6b381bae328ccf127ffc8763a3e2176646",
+  "tree": "144ce248ae2a3c08788088b003c9137e82f54a44",
+  "version": "v2.1.0-dev100091",
+  "verified_files": 33696,
+  "build": "Linux RelWithDebInfo Ninja -j1",
+  "build_warnings": {
+    "rocksdb": 9,
+    "C compiler -frtti": 1
+  },
+  "runtime_sha256": {
+    "duckdb": "56bd6428b7bcf54c34753d7d741da71cb09469f4c6480f397022b446b882d4fb",
+    "libduckdb.so": "716975a5211406c5e6e87f13c07552b20765837e3256277d2dd7333bf50687ed",
+    "test.duckdb_extension": "681f611099bbde016e29ea36f9ec45b2b4266e9de5e4df62dd27964f652a2fb1",
+    "rocksdb.duckdb_extension": "762c559e88a8f512e49cdae61ce2153cf56092165d08ddfc733d9448b13ddcc0",
+    "duckdb_tests.duckdb_extension": "4e6b734a20a2002dd44882cc8d6f096ac48787e69e86271bae74dfce559bf98f",
+    "yihudb_rocks_tests.duckdb_extension": "fa3aa94c53a9d5087d276869e1a4f72bf75b30754208a034137d745eeeff22b7"
+  },
+  "runner": "scripts/ci/run_tests.py duckdb_tests --workers 1 --max-retries 0 --timeout-policy fail --test-flags=\"--max-threads 2\" except reset (no override)",
+  "build_result": {
+    "returncode": 0,
+    "peak_cpu_c": 81.0,
+    "log_sha256": "80cf20d3c50f8ce4bc0c7c44fadc2cc7503c08bd07c8269ee820e7b5b9336f3f"
+  },
+  "default_result": {
+    "returncode": 0,
+    "peak_cpu_c": 63.0,
+    "log_sha256": "187e443a3c56a7b9320230f69335e6e509d7974903af08aedd05329b1b0c8a38",
+    "passed": 10,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 52,
+    "sorted_names_sha256": "c7ff99eb7c7e6e0fc7afb7966bc286d96a40449fa5dc4ecba57add321d6be741",
+    "failures": []
+  },
+  "disable_optimizer_result": {
+    "returncode": 1,
+    "peak_cpu_c": 34.0,
+    "log_sha256": "e5c9976d791d5220cc6aa0115837dbcf94c71323fbcd4ce36bcdd92c7dee4428",
+    "passed": 41,
+    "failed": 2,
+    "skipped": 0,
+    "seconds": 4,
+    "sorted_names_sha256": "05c405f2929bc636008128adab01adce3d51c0fb646bbb4f749169b5ff3924df",
+    "failures": [
+      "sql:test/optimizer/cbo/native_unused_aggregate.test",
+      "sql:test/optimizer/cbo/unnest.test"
+    ]
+  },
+  "gate_result": {
+    "returncode": 1,
+    "peak_cpu_c": 76.0,
+    "log_sha256": "0bf6f4f00b90ad659f8b4e9abbdf165c2fd807d46b59b26bf947f73819a0f7c8",
+    "passed": 1347,
+    "failed": 5,
+    "skipped": 0,
+    "seconds": 362,
+    "sorted_names_sha256": "cf163be00ec97672bddcdaa50f545705ae9c992486f61294e4e5678abfaaa964",
+    "failures": [
+      "cpp:duckdb_tests:CBO common aggregate sharing competes with independent execution under pruning",
+      "cpp:duckdb_tests:CBO common subplan rule replays fixed and adaptive aggregate plans in one Memo",
+      "cpp:duckdb_tests:CBO fixed domains preserve duplicate demand and empty groups",
+      "cpp:duckdb_tests:Limited distinct charges direct keys by batch and hashes every consumed row",
+      "sql:test/optimizer/cbo/materialized_aggregate_reuse.test"
+    ]
+  },
+  "reset_result": {
+    "returncode": 0,
+    "peak_cpu_c": 41.0,
+    "log_sha256": "d27ca7ecda2ee9ad4e6da3be2cc32e1ae405ca06d2917db8f8160cd1a928a1f7",
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 1,
+    "sorted_names_sha256": "04d070656aed6a31405f36b4d5d7f6932ece110af05c94d18568934ae9d2712f",
+    "failures": []
+  },
+  "warnings_as_errors_result": {
+    "returncode": 1,
+    "peak_cpu_c": 45.0,
+    "log_sha256": "1a20020a4be18b1dd8855af3e1df0830ba483094bd6f545fabed509924851be9",
+    "passed": 42,
+    "failed": 1,
+    "skipped": 0,
+    "seconds": 9,
+    "sorted_names_sha256": "05c405f2929bc636008128adab01adce3d51c0fb646bbb4f749169b5ff3924df",
+    "failures": [
+      "sql:test/optimizer/cbo/materialized_aggregate_reuse.test"
+    ]
+  }
+}
