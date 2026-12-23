@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/access_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 
 #include "duckdb/optimizer/cbo/cost_model.hpp"
@@ -22,6 +23,15 @@ public:
 		if (!semantics || semantics->GetOperator().type != LOGICAL::TYPE) {
 			throw InternalException("Invalid native physical operator semantics");
 		}
+	}
+
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			return ScanCost(ScanPath::ORDINARY, scalar);
+		} else if constexpr (LOGICAL::TYPE == LogicalFilter::TYPE) {
+			return FilterCost(false, scalar);
+		}
+		return nullptr;
 	}
 
 	optional_ptr<const ExecutionMapping> Mapping() const override {

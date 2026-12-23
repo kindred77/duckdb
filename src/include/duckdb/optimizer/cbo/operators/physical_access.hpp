@@ -1,4 +1,5 @@
 #pragma once
+#include "duckdb/optimizer/cbo/operators/access_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
 
 #include "duckdb/optimizer/cbo/cost_model.hpp"
@@ -49,6 +50,13 @@ template <class LOGICAL, bool LOOKUP = false>
 class PhysicalLeafScan final : public SnapshotOperator<PhysicalLeafScan<LOGICAL, LOOKUP>, LOGICAL> {
 public:
 	using SnapshotOperator<PhysicalLeafScan<LOGICAL, LOOKUP>, LOGICAL>::SnapshotOperator;
+
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
+			return ScanCost(LOOKUP ? ScanPath::LOOKUP : ScanPath::STAGED, scalar);
+		}
+		return nullptr;
+	}
 
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {
@@ -111,6 +119,9 @@ class PhysicalStagedFilter final : public SnapshotOperator<PhysicalStagedFilter,
 public:
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		return StagedFilterMapping();
+	}
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		return FilterCost(true, scalar);
 	}
 
 	using SnapshotOperator::SnapshotOperator;

@@ -51,11 +51,42 @@ inline idx_t NativeCandidateEstimatedRows(double rows) {
 
 namespace cbo {
 
+class FamilyParameters;
+struct SourceStatistics;
+
+struct RequestCostInputs {
+	ClientContext &context;
+	const Memo &memo;
+	NativeStatisticsProvider &statistics;
+	SourceStatistics &sources;
+	GroupExpressionId expression;
+	const RequiredProperties &required;
+	const SearchEnvironment &environment;
+	NativeCandidateWork &work;
+	std::function<void()> validate;
+};
+
+class RequestCostTask {
+public:
+	virtual ~RequestCostTask() = default;
+	virtual bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &outputs,
+	                    DerivedProperties &properties) {
+		return inputs.required.single_value_partitions.empty();
+	}
+	virtual bool Quote(const RequestCostInputs &inputs, CostInput &cost,
+	                   shared_ptr<const FamilyParameters> &parameters) = 0;
+};
+
 //! Borrowed during one call. A suspended task retains only its own progress.
 struct SelectedCostInputs {
 	ClientContext &context;
 	const LogicalOperator &logical;
 	NativeCandidateWork &work;
+	const Memo &memo;
+	const CostContext &owner;
+	SourceStatistics &sources;
+	shared_ptr<const FamilyParameters> &parameters;
+	std::function<PhysicalOperatorId(const CostContext &)> family;
 	std::function<RelationStats(idx_t, Memo::SlotMappingProgress &)> relation;
 	std::function<void()> validate;
 };
@@ -71,6 +102,9 @@ class CostProgram {
 public:
 	virtual ~CostProgram() = default;
 	virtual double ExpressionWork(const CostInput &cost) const = 0;
+	virtual unique_ptr<RequestCostTask> StartRequest() const {
+		return nullptr;
+	}
 	virtual unique_ptr<CostPreparationTask> Start() const {
 		return nullptr;
 	}
