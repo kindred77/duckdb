@@ -50,6 +50,7 @@ add_library_unity(test_cbo_physical_builder OBJECT cbo_physical_builder.cpp)
 add_library_unity(test_cbo_physical_candidates OBJECT
                   cbo_physical_candidates.cpp)
 add_library_unity(test_cbo_plan_selection OBJECT cbo_plan_selection.cpp)
+add_library_unity(test_cbo_binary_publication OBJECT cbo_binary_publication.cpp)
 add_library_unity(test_cbo_optimizer OBJECT cbo_optimizer.cpp)
 add_library_unity(test_cbo_top_key_filter OBJECT cbo_top_key_filter.cpp)
 add_library_unity(test_cbo_client OBJECT cbo_client.cpp)
@@ -73,6 +74,7 @@ set(UNITTEST_OBJECT_FILES
     $<TARGET_OBJECTS:test_cbo_physical_builder>
     $<TARGET_OBJECTS:test_cbo_physical_candidates>
     $<TARGET_OBJECTS:test_cbo_plan_selection>
+    $<TARGET_OBJECTS:test_cbo_binary_publication>
     $<TARGET_OBJECTS:test_cbo_optimizer>
     $<TARGET_OBJECTS:test_cbo_top_key_filter>
     $<TARGET_OBJECTS:test_cbo_client>)
