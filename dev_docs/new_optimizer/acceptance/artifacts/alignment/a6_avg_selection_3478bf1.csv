@@ -1,0 +1,9 @@
+sample,rows,groups,operator,states,choice,native_and_cbo_sorted_csv_sha256
+bigger,786432,32,PERFECT_HASH_GROUP_BY,sum_no_overflow(#1) count(#1),split,3eaef5d203c7969c58de178d05f529875ba8f8dcc9e105e64d06ede0b65d86dd
+holdout,262144,2,PERFECT_HASH_GROUP_BY,avg(#1) sum_no_overflow(#1),avg,c9e8ebfb741da01269b9fcef169e187a225a763730e41e5d3dfedf5c94798112
+large,1048576,2,PERFECT_HASH_GROUP_BY,avg(#1) sum_no_overflow(#1),avg,6fc155f09fa3d350356acf62adff060bc13b00354c1fdd6eebadba149c7d6ca2
+many,1572864,128,PERFECT_HASH_GROUP_BY,sum_no_overflow(#1) count(#1),split,7c4c4db6a148d24f387193f621acae59304ab65b871a83045963a6c709fd5b80
+medium,32768,2,PERFECT_HASH_GROUP_BY,avg(#1) sum_no_overflow(#1),avg,d959ef0c7a75f2066ec9e3b221976af30352dd414277b80a119a1aba221508b6
+sparse2,786432,2,PERFECT_HASH_GROUP_BY,avg(#1) sum_no_overflow(#1),avg,3baf564f817a96ec60428acbae783baac1c841537bc484a42296b50696099fee
+sparse32,786432,32,PERFECT_HASH_GROUP_BY,sum_no_overflow(#1) count(#1),split,67d10e33ff0ecd0b3f5feb8762c8a45928ed48b2e65ce5a59e8d1bdead38be06
+two,786432,2,PERFECT_HASH_GROUP_BY,avg(#1) sum_no_overflow(#1),avg,87f991c423e4f173448c44d8872f67266b3a9ef008e2f14cd53924127fd8a303
