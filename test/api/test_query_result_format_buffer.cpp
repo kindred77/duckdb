@@ -97,9 +97,19 @@ TEST_CASE("A producer parks while several sliced units are still pending in its 
 	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='2KB'"));
 
 	SECTION("the simple store") {
+		auto threads = GENERATE(1, 4);
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
 		auto handle = SubmitFormatted(con, "SELECT i FROM range(20000) t(i)", 300);
 		DrainWatchdog watchdog(con);
 		QueryResultStream<TestFormat> stream(std::move(handle));
+		if (STANDARD_VECTOR_SIZE >= 2 * 300) {
+			// Observe the park before a consumer pop deposits the pending unit and wakes its producer
+			Deadline deadline;
+			while (!stream.GetBufferedData().HasBlockedSink()) {
+				REQUIRE(!IsTerminal(stream.ExecuteTask()));
+				REQUIRE(!deadline.Passed());
+			}
+		}
 		auto report = Drain(stream);
 		RequireAscending(report.rows, 20000);
 		REQUIRE(report.unit_count >= 20000 / 300);
